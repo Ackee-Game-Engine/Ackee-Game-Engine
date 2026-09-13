@@ -6,6 +6,7 @@ use glam::Vec2;
 use crate::{Context, Entity};
 
 /// Linear RGBA.
+#[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Color {
     pub r: f32,

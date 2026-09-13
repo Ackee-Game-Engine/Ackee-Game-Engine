@@ -12,6 +12,7 @@
 
 - [Scenes and prefabs](scenes.md)
 - [The gameplay API](gameplay-api.md)
+- [Properties, functions and events](reflection.md)
 - [Input](input.md)
 - [Physics](physics.md)
 - [Audio](audio.md)

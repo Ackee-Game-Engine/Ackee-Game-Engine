@@ -4,8 +4,10 @@ use std::alloc::{self, Layout};
 use std::ptr::NonNull;
 
 use ackee_ecs::ComponentId;
-use ackee_reflect::FieldDesc;
-use ackee_script_api::{AckeeCallbackFn, AckeeConstructFn, AckeeDestructFn, AckeeTickFn};
+use ackee_reflect::{EventDesc, FieldDesc, FunctionDesc};
+use ackee_script_api::{
+    AckeeCallbackFn, AckeeConstructFn, AckeeDestructFn, AckeeInvokeFn, AckeeTickFn,
+};
 
 /// Function pointers into the currently loaded module code for a type.
 #[derive(Debug, Clone, Copy)]
@@ -27,6 +29,9 @@ pub(crate) struct ScriptType {
     pub(crate) module: usize,
     pub(crate) layout: Layout,
     pub(crate) fields: Vec<FieldDesc>,
+    /// Functions with their module entry points (replaced on reload with the vtable).
+    pub(crate) functions: Vec<(FunctionDesc, AckeeInvokeFn)>,
+    pub(crate) events: Vec<EventDesc>,
     /// `None` once the type's module is unloaded or the type was removed by a reload.
     pub(crate) vtable: Option<ScriptVTable>,
 }

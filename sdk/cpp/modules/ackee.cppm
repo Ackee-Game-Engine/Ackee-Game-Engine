@@ -18,11 +18,13 @@ using ackee::ApiVersion;
 using ackee::sdk_version;
 
 using ackee::Color;
+using ackee::Mat4;
 using ackee::Quat;
 using ackee::Rect;
 using ackee::Transform;
 using ackee::Vec2;
 using ackee::Vec3;
+using ackee::Vec4;
 
 using ackee::Align;
 using ackee::Component;
@@ -41,9 +43,46 @@ using ackee::Property;
 using ackee::PropertyValue;
 using ackee::TransformRef;
 
+// Reflection v2.
+using ackee::Array;
+using ackee::AssetPath;
+using ackee::EnumTraits;
+using ackee::String;
+using ackee::Value;
+
+// Property options.
+using ackee::category;
+using ackee::hidden;
+using ackee::notify;
+using ackee::quantize;
+using ackee::range;
+using ackee::read_only;
+using ackee::replicated;
+using ackee::save_game;
+using ackee::step;
+using ackee::tooltip;
+using ackee::transient;
+
+// Function and event options.
+using ackee::client;
+using ackee::graph;
+using ackee::multicast;
+using ackee::param;
+using ackee::params;
+using ackee::pure;
+using ackee::reliable;
+using ackee::server;
+
 // Used by the macros in <ackee/macros.hpp>.
 namespace detail {
+using ackee::detail::event_params;
+using ackee::detail::EventList;
+using ackee::detail::field_meta;
 using ackee::detail::FixedString;
+using ackee::detail::function_options;
+using ackee::detail::FunctionList;
+using ackee::detail::make_event;
+using ackee::detail::make_function;
 using ackee::detail::Registrar;
 } // namespace detail
 } // namespace ackee

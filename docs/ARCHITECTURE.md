@@ -27,7 +27,7 @@ Ackee is a modular 3D and 2D game engine written in Rust. Gameplay code lives in
 |---|---|
 | `ackee_core` | Math (glam), logging (tracing), time, generational handles, errors, the frame profiler |
 | `ackee_ecs` | Archetype ECS with runtime-registered component types |
-| `ackee_reflect` | Type descriptors (fields, offsets, property types) shared by both languages |
+| `ackee_reflect` | Type descriptors (fields, offsets, types and metadata), values, engine-allocated strings and arrays, and function and event descriptions shared by both languages |
 | `ackee_platform` | Window, input devices, input action maps |
 | `ackee_render` | wgpu renderer: PBR, shadows, skinned meshes, sprites, particles, post-processing, in-game UI |
 | `ackee_asset` | glTF (meshes, materials, skins, animation clips) and image import, cooked models |
@@ -68,11 +68,19 @@ C++ component types aren't known when the engine is compiled. The ECS therefore 
 - Component types are addressed as `module.Type` (e.g. `spinner_cpp.Spinner`).
 - Lifecycle: `on_begin_play` runs on the first update, then `on_tick(dt)` every frame and `on_fixed_tick(step)` every fixed simulation step, then `on_end_play` when the entity (or an ancestor) is despawned through the host. Despawns requested by scripts are deferred to the end of the update.
 - ABI data a module hands back grows through sized extension tables since 1.3; the 1.2 structs are frozen ([ADR 0011](adr/0011-abi-extension-tables.md)).
+- **Reflection v2 (ABI 1.4, [ADR 0012](adr/0012-reflection-v2.md)).**
+  - Properties can be strings, arrays, enums, structs, entities, asset paths and matrices, with flags and editor metadata.
+  - String and array buffers come from the engine's allocator, so the engine can write them into module objects and the module frees them.
+  - Components expose functions and events. `call_function` reaches a function of any component in either language, and the engine's own functions (`natives.rs`) share the same descriptions.
+  - A component can't be called through the engine while its own callback runs.
 - The loader rejects modules that target another ABI major version, C++ older than C++20, or Rust older than edition 2024 / rustc 1.89.
 
 ### 4. C++ SDK (C++20 minimum)
 - `ackee::Component` base class with virtual lifecycle callbacks, in the style of Unreal's gameplay framework, plus engine access (`transform()`, `key_down()`, `spawn()`, …) that is only valid inside callbacks.
 - **Properties:** `ACKEE_PROPERTY(float, speed) = 1.0f;` declares an `ackee::Property<float, "speed">`, which uses a C++20 string-literal template argument and behaves like a `float`. The SDK finds property offsets by constructing a prototype object while property constructors record their addresses, so it never needs `offsetof` on polymorphic classes.
+  - Options such as `ackee::replicated` or `ackee::range(0, 100)` become a compile-time metadata template argument.
+  - Properties of struct types (`ACKEE_STRUCT`) register their own members against the struct; a depth counter keeps them out of the component.
+  - `ACKEE_ENUM`, `ACKEE_FUNCTIONS` / `ACKEE_FUNCTION` and `ACKEE_EVENTS` / `ACKEE_EVENT` describe enums, callable member functions (thunks come from the member function pointer's type) and events.
 - `ACKEE_REGISTER(Type)` adds the class to the module; `ackee_add_module(<name> SOURCES …)` (from `find_package(ackee)`) builds the shared library and generates the exported entry point.
 - Exceptions are caught at the boundary and logged. A component whose constructor throws during registration is skipped, and the rest of the module still loads.
 - `ackee::sdk` requires `cxx_std_20`. Projects can raise it to C++23 or C++26, and the headers `#error` on older standards.
@@ -82,6 +90,7 @@ C++ component types aren't known when the engine is compiled. The ECS therefore 
 
 ### 5. Rust SDK (edition 2024 minimum)
 - A module is a `cdylib` crate. `#[derive(Component)]` reflects fields marked `#[property]`, the `Behaviour` trait provides the lifecycle callbacks, and `ackee::module!("name", [Types…])` exports the entry point.
+- `#[property(...)]` options, `#[event(...)]`, `#[derive(ackee::Enum)]`, `#[derive(ackee::Struct)]` and `#[ackee::functions]` fill the ABI 1.4 tables. `module!` finds each component's functions through an inherent `__ackee_functions()` that `#[ackee::functions]` generates, falling back to an empty table.
 - Panics are caught at the boundary and logged.
 - **Static mode** (linking gameplay into the player with no FFI cost for shipping builds) is deferred: packaged games load their release-built module through the C ABI, whose per-call cost has not shown up in profiles.
 - The workspace sets `edition = "2024"` and `rust-version = "1.89"` (edition 2024 needs 1.85; wgpu 30 needs 1.87; rapier 0.35 needs 1.89 through its math dependencies), and every crate inherits them.

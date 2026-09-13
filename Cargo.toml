@@ -25,6 +25,7 @@ members = [
     "samples/demo_rust",
     "samples/blaster_rust",
     "crates/ackee_script_host/test_modules/probe_rust",
+    "crates/ackee_script_host/test_modules/probe_abi_1_1",
 ]
 
 [workspace.package]

@@ -10,7 +10,7 @@ use ackee_platform::{Input, KeyCode};
 use ackee_scene::Transform;
 use ackee_script_api::*;
 
-use crate::{api_gameplay, api_hierarchy, api_media};
+use crate::{ScriptEvent, ScriptHost, api_gameplay, api_hierarchy, api_media, api_reflect};
 use crate::{from_abi_entity, to_abi_entity};
 
 pub(crate) static HOST_API: AckeeApi = AckeeApi {
@@ -71,40 +71,61 @@ pub(crate) static HOST_API: AckeeApi = AckeeApi {
     set_parent: api_hierarchy::set_parent,
     child_count: api_hierarchy::child_count,
     child_at: api_hierarchy::child_at,
+    string_assign: api_reflect::string_assign,
+    string_release: api_reflect::string_release,
+    array_resize: api_reflect::array_resize,
+    array_release: api_reflect::array_release,
+    call_function: api_reflect::call_function,
+    event_emit: api_reflect::event_emit,
+    component_get_field: api_reflect::component_get_field,
+    component_set_field: api_reflect::component_set_field,
 };
 
 /// State behind the opaque `host` pointer during script callbacks.
 pub(crate) struct HostState {
-    /// Valid only while a callback runs (set by [`HostState::call`]).
+    /// Valid only while a callback runs (set by [`HostState::call_object`]).
     world: *mut World,
     elapsed: f64,
     despawns: Vec<Entity>,
+    /// The host running the callbacks, for type lookups. Only read while callbacks run.
+    pub(crate) script_host: *const ScriptHost,
+    /// Objects whose callback or function is running; they can't be called or have their
+    /// fields accessed through the engine meanwhile.
+    pub(crate) active_objects: Vec<*mut u8>,
+    /// Events emitted during the callbacks, delivered afterwards.
+    pub(crate) events: Vec<ScriptEvent>,
 }
 
 impl HostState {
-    pub(crate) fn new(elapsed: f64) -> Self {
+    pub(crate) fn new(host: &ScriptHost) -> Self {
         Self {
             world: std::ptr::null_mut(),
-            elapsed,
+            elapsed: host.elapsed,
             despawns: Vec::new(),
+            script_host: host,
+            active_objects: Vec::new(),
+            events: Vec::new(),
         }
     }
 
-    /// Runs a module callback with a context for `entity`.
-    pub(crate) fn call(
+    /// Runs a module callback on `object` with a context for `entity`.
+    pub(crate) fn call_object(
         &mut self,
         world: &mut World,
         entity: Entity,
+        object: *mut u8,
         callback: impl FnOnce(*const AckeeContext) -> AckeeStatus,
     ) -> AckeeStatus {
-        self.world = world;
+        let previous = std::mem::replace(&mut self.world, world);
+        self.active_objects.push(object);
         let context = AckeeContext {
             api: &HOST_API,
             host: (self as *mut Self).cast::<c_void>(),
             entity: to_abi_entity(entity),
         };
         let status = callback(&context);
-        self.world = std::ptr::null_mut();
+        self.active_objects.pop();
+        self.world = previous;
         status
     }
 

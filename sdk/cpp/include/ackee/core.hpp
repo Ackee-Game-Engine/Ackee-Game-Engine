@@ -5,8 +5,11 @@
 
 #include "config.hpp"
 #include "math.hpp"
+#include "reflect.hpp"
+#include "types.hpp"
 #include "version.hpp"
 
+#include <array>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
@@ -17,150 +20,18 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <type_traits>
 #include <utility>
+#include <deque>
 #include <vector>
 
 namespace ackee {
 
-// ----- Entities, keys, logging -------------------------------------------------------------
-
-class Entity {
-public:
-    constexpr Entity() noexcept = default;
-    constexpr explicit Entity(AckeeEntity raw) noexcept : raw_(raw) {}
-
-    [[nodiscard]] constexpr std::uint32_t index() const noexcept { return raw_.index; }
-    [[nodiscard]] constexpr std::uint32_t generation() const noexcept { return raw_.generation; }
-    [[nodiscard]] constexpr AckeeEntity raw() const noexcept { return raw_; }
-
-    friend constexpr bool operator==(const Entity& a, const Entity& b) noexcept {
-        return a.raw_.index == b.raw_.index && a.raw_.generation == b.raw_.generation;
-    }
-
-private:
-    AckeeEntity raw_{};
-};
-
-enum class Key : std::uint32_t {
-    A = ACKEE_KEY_A, B = ACKEE_KEY_B, C = ACKEE_KEY_C, D = ACKEE_KEY_D, E = ACKEE_KEY_E,
-    F = ACKEE_KEY_F, G = ACKEE_KEY_G, H = ACKEE_KEY_H, I = ACKEE_KEY_I, J = ACKEE_KEY_J,
-    K = ACKEE_KEY_K, L = ACKEE_KEY_L, M = ACKEE_KEY_M, N = ACKEE_KEY_N, O = ACKEE_KEY_O,
-    P = ACKEE_KEY_P, Q = ACKEE_KEY_Q, R = ACKEE_KEY_R, S = ACKEE_KEY_S, T = ACKEE_KEY_T,
-    U = ACKEE_KEY_U, V = ACKEE_KEY_V, W = ACKEE_KEY_W, X = ACKEE_KEY_X, Y = ACKEE_KEY_Y,
-    Z = ACKEE_KEY_Z,
-    Digit0 = ACKEE_KEY_DIGIT_0, Digit1 = ACKEE_KEY_DIGIT_1, Digit2 = ACKEE_KEY_DIGIT_2,
-    Digit3 = ACKEE_KEY_DIGIT_3, Digit4 = ACKEE_KEY_DIGIT_4, Digit5 = ACKEE_KEY_DIGIT_5,
-    Digit6 = ACKEE_KEY_DIGIT_6, Digit7 = ACKEE_KEY_DIGIT_7, Digit8 = ACKEE_KEY_DIGIT_8,
-    Digit9 = ACKEE_KEY_DIGIT_9,
-    Space = ACKEE_KEY_SPACE, Enter = ACKEE_KEY_ENTER, Escape = ACKEE_KEY_ESCAPE,
-    Tab = ACKEE_KEY_TAB, Backspace = ACKEE_KEY_BACKSPACE,
-    Left = ACKEE_KEY_LEFT, Right = ACKEE_KEY_RIGHT, Up = ACKEE_KEY_UP, Down = ACKEE_KEY_DOWN,
-    ShiftLeft = ACKEE_KEY_SHIFT_LEFT, ShiftRight = ACKEE_KEY_SHIFT_RIGHT,
-    ControlLeft = ACKEE_KEY_CONTROL_LEFT, ControlRight = ACKEE_KEY_CONTROL_RIGHT,
-    AltLeft = ACKEE_KEY_ALT_LEFT, AltRight = ACKEE_KEY_ALT_RIGHT,
-};
-
-enum class MouseButton : std::uint32_t {
-    Left = ACKEE_MOUSE_LEFT,
-    Right = ACKEE_MOUSE_RIGHT,
-    Middle = ACKEE_MOUSE_MIDDLE,
-};
-
-/// Horizontal alignment of UI text relative to its position.
-enum class Align : std::uint32_t {
-    Left = ACKEE_ALIGN_LEFT,
-    Center = ACKEE_ALIGN_CENTER,
-    Right = ACKEE_ALIGN_RIGHT,
-};
-
-/// Width of a line of UI text in UI units (the UI font is monospace).
-[[nodiscard]] constexpr float text_width(std::string_view text, float size) noexcept {
-    std::size_t characters = 0;
-    for (const char c : text) {
-        // Count UTF-8 sequence starts, not continuation bytes.
-        if ((static_cast<unsigned char>(c) & 0xC0) != 0x80) {
-            ++characters;
-        }
-    }
-    return static_cast<float>(characters) * 0.6021f * size;
-}
-
-/// Times a region in the engine's profiler until destroyed. See `Component::profile`.
-class ProfileScope {
-public:
-    ProfileScope(const AckeeApi& api, void* host) noexcept : api_(&api), host_(host) {}
-    ProfileScope(const ProfileScope&) = delete;
-    ProfileScope& operator=(const ProfileScope&) = delete;
-    ~ProfileScope() { api_->profile_end(host_); }
-
-private:
-    const AckeeApi* api_;
-    void* host_;
-};
-
-enum class LogLevel : std::uint32_t {
-    Trace = ACKEE_LOG_TRACE,
-    Debug = ACKEE_LOG_DEBUG,
-    Info = ACKEE_LOG_INFO,
-    Warn = ACKEE_LOG_WARN,
-    Error = ACKEE_LOG_ERROR,
-};
-
-namespace detail {
-
-inline const AckeeApi*& api_storage() noexcept {
-    static const AckeeApi* api = nullptr;
-    return api;
-}
-
-} // namespace detail
-
-/// Writes a message to the engine log. Safe to call anywhere once the module is loaded.
-inline void log(LogLevel level, std::string_view message) noexcept {
-    if (const AckeeApi* api = detail::api_storage()) {
-        api->log(nullptr, static_cast<std::uint32_t>(level), message.data(), message.size());
-    }
-}
-
-template <class... Args>
-void log_info(std::format_string<Args...> fmt, Args&&... args) {
-    log(LogLevel::Info, std::format(fmt, std::forward<Args>(args)...));
-}
-
-template <class... Args>
-void log_warn(std::format_string<Args...> fmt, Args&&... args) {
-    log(LogLevel::Warn, std::format(fmt, std::forward<Args>(args)...));
-}
-
-template <class... Args>
-void log_error(std::format_string<Args...> fmt, Args&&... args) {
-    log(LogLevel::Error, std::format(fmt, std::forward<Args>(args)...));
-}
-
 // ----- Properties --------------------------------------------------------------------------
 
-/// Types a reflected property can have.
-template <class T>
-concept PropertyValue =
-    std::same_as<T, bool> || std::same_as<T, std::int32_t> || std::same_as<T, std::int64_t> ||
-    std::same_as<T, std::uint32_t> || std::same_as<T, std::uint64_t> || std::same_as<T, float> ||
-    std::same_as<T, double> || std::same_as<T, Vec3> || std::same_as<T, Quat>;
 
 namespace detail {
-
-template <PropertyValue T>
-[[nodiscard]] constexpr std::uint32_t property_type_id() noexcept {
-    if (std::same_as<T, bool>) return ACKEE_PROPERTY_BOOL;
-    if (std::same_as<T, std::int32_t>) return ACKEE_PROPERTY_I32;
-    if (std::same_as<T, std::int64_t>) return ACKEE_PROPERTY_I64;
-    if (std::same_as<T, std::uint32_t>) return ACKEE_PROPERTY_U32;
-    if (std::same_as<T, std::uint64_t>) return ACKEE_PROPERTY_U64;
-    if (std::same_as<T, float>) return ACKEE_PROPERTY_F32;
-    if (std::same_as<T, double>) return ACKEE_PROPERTY_F64;
-    if (std::same_as<T, Vec3>) return ACKEE_PROPERTY_VEC3;
-    return ACKEE_PROPERTY_QUAT;
-}
 
 /// A string literal usable as a template argument (C++20 class-type NTTP).
 template <std::size_t N>
@@ -174,36 +45,28 @@ struct FixedString {
     }
 };
 
-/// Records property addresses while a prototype object is being constructed.
-struct FieldCollector {
-    std::vector<AckeeFieldInfo>* fields = nullptr;
-    std::uintptr_t begin = 0;
-    std::size_t size = 0;
-
-    void add(const char* name, std::uint32_t type, const void* address) {
-        const auto addr = reinterpret_cast<std::uintptr_t>(address);
-        if (addr >= begin && addr < begin + size) {
-            fields->push_back(AckeeFieldInfo{name, type, static_cast<std::uint32_t>(addr - begin)});
-        }
-    }
+/// First base of every property: counts properties under construction (see
+/// `property_depth`).
+struct PropertyConstruction {
+    PropertyConstruction() noexcept { ++property_depth(); }
 };
-
-inline FieldCollector*& active_collector() noexcept {
-    thread_local FieldCollector* collector = nullptr;
-    return collector;
-}
 
 } // namespace detail
 
-/// A reflected member. Declare with `ACKEE_PROPERTY(float, speed) = 1.0f;`.
+/// A reflected member. Declare with `ACKEE_PROPERTY(float, speed) = 1.0f;`, optionally with
+/// options: `ACKEE_PROPERTY(float, health, ackee::replicated, ackee::range(0, 100)) = 100;`.
 ///
 /// Behaves like a `T` (implicit conversion, assignment, compound assignment). Reflected
 /// properties show up in the editor and keep their values across hot reloads.
-template <PropertyValue T, detail::FixedString Name>
-class Property {
+template <PropertyValue T, detail::FixedString Name, detail::FieldMeta Meta = detail::FieldMeta{}>
+class Property : private detail::PropertyConstruction {
 public:
     Property() : value_{} { track(); }
     Property(const T& value) : value_(value) { track(); } // NOLINT(google-explicit-constructor)
+    template <class U>
+        requires std::constructible_from<T, U&&> && (!std::same_as<std::remove_cvref_t<U>, T>) &&
+                 (!std::same_as<std::remove_cvref_t<U>, Property>)
+    Property(U&& value) : value_(std::forward<U>(value)) { track(); } // NOLINT(google-explicit-constructor)
     Property(const Property& other) : value_(other.value_) { track(); }
 
     Property& operator=(const Property& other) {
@@ -212,6 +75,12 @@ public:
     }
     Property& operator=(const T& value) {
         value_ = value;
+        return *this;
+    }
+    template <class U>
+        requires(!std::same_as<std::remove_cvref_t<U>, Property>) && requires(T& t, U&& u) { t = std::forward<U>(u); }
+    Property& operator=(U&& value) {
+        value_ = std::forward<U>(value);
         return *this;
     }
 
@@ -246,8 +115,12 @@ public:
 
 private:
     void track() {
-        if (detail::FieldCollector* collector = detail::active_collector()) {
-            collector->add(Name.data, detail::property_type_id<T>(), &value_);
+        // Members of a struct property constructed inside this one saw a deeper level and
+        // stayed out of the collector; this property registers at the level it lives on.
+        if (--detail::property_depth() == 0) {
+            if (detail::FieldCollector* collector = detail::active_collector()) {
+                collector->add<T>(Name.data, &value_, Meta);
+            }
         }
     }
 
@@ -564,6 +437,54 @@ protected:
         return children;
     }
 
+
+    // ----- ABI 1.4: functions, events and reflected fields ---------------------------------
+
+    /// Calls a function of a component (in any language) on an entity:
+    /// `call_function(door, "Door", "open", 2.5f)`. Returns its result (an empty `Value`
+    /// for functions without one), or nothing if the call failed.
+    template <class... Args>
+        requires(detail::FunctionValue<std::remove_cvref_t<Args>> && ...)
+    std::optional<Value> call_function(Entity e, std::string_view component, std::string_view function,
+                                       const Args&... args) {
+        const std::array<AckeeValue, sizeof...(Args)> values{detail::ValueTraits<std::remove_cvref_t<Args>>::to_value(args)...};
+        AckeeValue out{};
+        if (api().call_function(context().host, e.raw(), AckeeStr{component.data(), component.size()},
+                                AckeeStr{function.data(), function.size()}, values.data(),
+                                static_cast<std::uint32_t>(values.size()), &out) != ACKEE_OK) {
+            return std::nullopt;
+        }
+        return Value{out};
+    }
+
+    /// Emits an event this component declares with ACKEE_EVENTS: `emit_event("opened", 2.5f)`.
+    template <class... Args>
+        requires(detail::FunctionValue<std::remove_cvref_t<Args>> && ...)
+    bool emit_event(std::string_view event, const Args&... args) {
+        const std::array<AckeeValue, sizeof...(Args)> values{detail::ValueTraits<std::remove_cvref_t<Args>>::to_value(args)...};
+        return api().event_emit(context().host, entity().raw(), AckeeStr{event.data(), event.size()},
+                                values.data(), static_cast<std::uint32_t>(values.size())) == ACKEE_OK;
+    }
+
+    /// Reads a reflected property of a component on an entity.
+    [[nodiscard]] std::optional<Value> get_field(Entity e, std::string_view component, std::string_view field) const {
+        AckeeValue out{};
+        if (api().component_get_field(context().host, e.raw(), AckeeStr{component.data(), component.size()},
+                                      AckeeStr{field.data(), field.size()}, &out) != ACKEE_OK) {
+            return std::nullopt;
+        }
+        return Value{out};
+    }
+
+    /// Writes a reflected property of a component on an entity.
+    template <class T>
+        requires detail::FunctionValue<std::remove_cvref_t<T>>
+    bool set_field(Entity e, std::string_view component, std::string_view field, const T& value) {
+        const AckeeValue raw = detail::ValueTraits<std::remove_cvref_t<T>>::to_value(value);
+        return api().component_set_field(context().host, e.raw(), AckeeStr{component.data(), component.size()},
+                                         AckeeStr{field.data(), field.size()}, &raw) == ACKEE_OK;
+    }
+
     // ----- ABI 1.1: sound, status, prefabs, saves --------------------------------------------
 
     /// Plays a sound file relative to the game's asset directory. `volume` is linear.
@@ -638,17 +559,22 @@ struct ComponentAccess {
     static void set_context(Component& component, const AckeeContext* ctx) noexcept { component.ctx_ = ctx; }
 };
 
+struct FunctionList;
+struct EventList;
+
 struct ComponentEntry {
     const char* name;
     std::size_t size;
     std::size_t align;
-    void (*collect_fields)(std::vector<AckeeFieldInfo>&);
+    void (*collect_fields)(std::vector<AckeeFieldInfo>&, std::vector<AckeeFieldExt>&, TypeRegistry&);
     AckeeStatus (*construct)(void*);
     void (*destruct)(void*);
     AckeeStatus (*on_begin_play)(void*, const AckeeContext*);
     AckeeStatus (*on_tick)(void*, const AckeeContext*, float);
     AckeeStatus (*on_end_play)(void*, const AckeeContext*);
     AckeeStatus (*on_fixed_tick)(void*, const AckeeContext*, float);
+    void (*register_functions)(FunctionList&);
+    void (*register_events)(EventList&);
 };
 
 inline std::vector<ComponentEntry>& registry() {
@@ -702,21 +628,9 @@ struct Trampolines {
     }
 
     /// Builds a prototype object and records where its properties live.
-    static void collect_fields(std::vector<AckeeFieldInfo>& fields) {
-        const std::align_val_t align{alignof(T)};
-        void* buffer = ::operator new(sizeof(T), align);
-        FieldCollector collector{&fields, reinterpret_cast<std::uintptr_t>(buffer), sizeof(T)};
-        active_collector() = &collector;
-        try {
-            T* prototype = ::new (buffer) T();
-            active_collector() = nullptr;
-            prototype->~T();
-        } catch (...) {
-            active_collector() = nullptr;
-            ::operator delete(buffer, align);
-            throw;
-        }
-        ::operator delete(buffer, align);
+    static void collect_fields(std::vector<AckeeFieldInfo>& fields, std::vector<AckeeFieldExt>& exts,
+                               TypeRegistry& types) {
+        collect_prototype<T>(FieldCollector{&fields, &exts, &types, 0, 0});
     }
 
 private:
@@ -735,6 +649,246 @@ private:
     }
 };
 
+
+} // namespace detail
+
+namespace detail {
+
+struct FunctionOptions {
+    std::uint32_t flags = 0;
+    std::array<const char*, 16> names{};
+    std::size_t name_count = 0;
+};
+
+struct FunctionFlagModifier {
+    std::uint32_t flags;
+    constexpr void apply(FunctionOptions& options) const noexcept { options.flags |= flags; }
+};
+
+struct ParamNamesModifier {
+    std::array<const char*, 16> names{};
+    std::size_t count = 0;
+    constexpr void apply(FunctionOptions& options) const noexcept {
+        options.names = names;
+        options.name_count = count;
+    }
+};
+
+template <class... Modifiers>
+[[nodiscard]] constexpr FunctionOptions function_options(const Modifiers&... modifiers) noexcept {
+    FunctionOptions options{};
+    (modifiers.apply(options), ...);
+    return options;
+}
+
+template <class F>
+struct MemberFunction;
+
+template <class C, class R, class... A>
+struct MemberFunction<R (C::*)(A...)> {
+    using Class = C;
+    using Return = R;
+    using Args = std::tuple<std::remove_cvref_t<A>...>;
+};
+template <class C, class R, class... A>
+struct MemberFunction<R (C::*)(A...) const> : MemberFunction<R (C::*)(A...)> {};
+template <class C, class R, class... A>
+struct MemberFunction<R (C::*)(A...) noexcept> : MemberFunction<R (C::*)(A...)> {};
+template <class C, class R, class... A>
+struct MemberFunction<R (C::*)(A...) const noexcept> : MemberFunction<R (C::*)(A...)> {};
+
+struct FunctionEntry {
+    const char* name;
+    std::uint32_t flags;
+    std::vector<AckeeParamInfo> params;
+    std::uint32_t return_type;
+    const char* return_type_name;
+    AckeeStatus (*invoke)(void*, const AckeeContext*, const AckeeValue*, std::uint32_t, AckeeValue*) noexcept;
+    void (*register_types)(TypeRegistry&);
+};
+
+template <class R>
+struct ReturnInfo {
+    static constexpr std::uint32_t type = ValueTraits<R>::type;
+    [[nodiscard]] static const char* type_name() noexcept { return ValueTraits<R>::type_name(); }
+    static void register_types(TypeRegistry& registry) { ValueTraits<R>::register_types(registry); }
+};
+
+template <>
+struct ReturnInfo<void> {
+    static constexpr std::uint32_t type = 0;
+    [[nodiscard]] static const char* type_name() noexcept { return nullptr; }
+    static void register_types(TypeRegistry&) {}
+};
+
+template <auto Fn, class Tuple, std::size_t... I>
+AckeeStatus call_member(typename MemberFunction<std::remove_cvref_t<decltype(Fn)>>::Class& component,
+                        const AckeeValue* args, AckeeValue* out, std::index_sequence<I...>) {
+    using Return = typename MemberFunction<std::remove_cvref_t<decltype(Fn)>>::Return;
+    std::tuple<std::optional<std::tuple_element_t<I, Tuple>>...> converted{
+        ValueTraits<std::tuple_element_t<I, Tuple>>::from_value(args[I])...};
+    bool complete = true;
+    ((complete = complete && std::get<I>(converted).has_value()), ...);
+    if (!complete) {
+        return ACKEE_ERROR;
+    }
+    if constexpr (std::is_void_v<Return>) {
+        (component.*Fn)(*std::get<I>(converted)...);
+        *out = AckeeValue{};
+    } else {
+        *out = ValueTraits<std::remove_cvref_t<Return>>::to_value((component.*Fn)(*std::get<I>(converted)...));
+    }
+    return ACKEE_OK;
+}
+
+template <auto Fn>
+AckeeStatus invoke_member(void* object, const AckeeContext* ctx, const AckeeValue* args, std::uint32_t count,
+                          AckeeValue* out) noexcept {
+    using M = MemberFunction<std::remove_cvref_t<decltype(Fn)>>;
+    using C = typename M::Class;
+    using Args = typename M::Args;
+    if (count != std::tuple_size_v<Args>) {
+        return ACKEE_ERROR;
+    }
+    C& component = *static_cast<C*>(object);
+    ComponentAccess::set_context(component, ctx);
+    AckeeStatus status = ACKEE_OK;
+    try {
+        status = call_member<Fn, Args>(component, args, out, std::make_index_sequence<std::tuple_size_v<Args>>{});
+    } catch (...) {
+        status = report_current_exception(C::ackee_type_name, "function");
+    }
+    ComponentAccess::set_context(component, nullptr);
+    return status;
+}
+
+template <auto Fn>
+[[nodiscard]] FunctionEntry make_function(const char* name, const FunctionOptions& options) {
+    using M = MemberFunction<std::remove_cvref_t<decltype(Fn)>>;
+    using Args = typename M::Args;
+    using Return = std::remove_cvref_t<typename M::Return>;
+    FunctionEntry entry{name, options.flags, {}, ReturnInfo<Return>::type, ReturnInfo<Return>::type_name(),
+                        &invoke_member<Fn>, nullptr};
+    const std::size_t count = std::tuple_size_v<Args>;
+    for (std::size_t i = 0; i < count; ++i) {
+        entry.params.push_back(AckeeParamInfo{i < options.name_count ? options.names[i] : nullptr, 0, 0, nullptr});
+    }
+    std::size_t i = 0;
+    std::apply(
+        [&](auto&&... values) {
+            ((entry.params[i].type_ = ValueTraits<std::remove_cvref_t<decltype(values)>>::type,
+              entry.params[i].type_name = ValueTraits<std::remove_cvref_t<decltype(values)>>::type_name(), ++i),
+             ...);
+        },
+        Args{});
+    entry.register_types = [](TypeRegistry& registry) {
+        std::apply([&](auto&&... values) {
+            ((ValueTraits<std::remove_cvref_t<decltype(values)>>::register_types(registry)), ...);
+        }, Args{});
+        ReturnInfo<Return>::register_types(registry);
+    };
+    return entry;
+}
+
+struct EventEntry {
+    const char* name;
+    std::vector<AckeeParamInfo> params;
+    std::vector<void (*)(TypeRegistry&)> register_types;
+};
+
+template <class T>
+struct EventParam {
+    const char* name;
+};
+
+template <class T>
+constexpr std::uint32_t param_type(const EventParam<T>&) noexcept { return ValueTraits<T>::type; }
+template <class T>
+const char* param_type_name(const EventParam<T>&) noexcept { return ValueTraits<T>::type_name(); }
+template <class T>
+void (*param_register(const EventParam<T>&))(TypeRegistry&) { return &ValueTraits<T>::register_types; }
+
+/// An event's parameters, for ACKEE_EVENT (which adds the name).
+template <class... Params>
+[[nodiscard]] EventEntry event_params(const Params&... params) {
+    EventEntry entry{nullptr, {}, {}};
+    ((entry.params.push_back(AckeeParamInfo{params.name, param_type(params), 0, param_type_name(params)}),
+      entry.register_types.push_back(param_register(params))),
+     ...);
+    return entry;
+}
+
+[[nodiscard]] inline EventEntry make_event(const char* name, EventEntry entry) {
+    entry.name = name;
+    return entry;
+}
+
+struct FunctionList {
+    std::vector<FunctionEntry> entries;
+    template <class... Entries>
+    void add_all(Entries&&... functions) { (entries.push_back(std::forward<Entries>(functions)), ...); }
+};
+
+struct EventList {
+    std::vector<EventEntry> entries;
+    template <class... Entries>
+    void add_all(Entries&&... events) { (entries.push_back(std::forward<Entries>(events)), ...); }
+};
+
+} // namespace detail
+
+/// Function options for ACKEE_FUNCTION.
+inline constexpr detail::FunctionFlagModifier pure{ACKEE_FUNCTION_PURE};
+inline constexpr detail::FunctionFlagModifier graph{ACKEE_FUNCTION_GRAPH_CALLABLE};
+inline constexpr detail::FunctionFlagModifier server{ACKEE_FUNCTION_RPC_SERVER};
+inline constexpr detail::FunctionFlagModifier client{ACKEE_FUNCTION_RPC_CLIENT};
+inline constexpr detail::FunctionFlagModifier multicast{ACKEE_FUNCTION_RPC_MULTICAST};
+inline constexpr detail::FunctionFlagModifier reliable{ACKEE_FUNCTION_RELIABLE};
+
+/// Names a function's parameters (C++ can't see them): `ackee::params("speed", "count")`.
+template <class... Names>
+    requires(std::convertible_to<Names, const char*> && ...) && (sizeof...(Names) <= 16)
+[[nodiscard]] constexpr detail::ParamNamesModifier params(const Names&... names) noexcept {
+    detail::ParamNamesModifier modifier{};
+    ((modifier.names[modifier.count++] = names), ...);
+    return modifier;
+}
+
+/// An event parameter for ACKEE_EVENT: `ackee::param<float>("speed")`.
+template <class T>
+    requires detail::FunctionValue<T>
+[[nodiscard]] constexpr detail::EventParam<T> param(const char* name) noexcept {
+    return {name};
+}
+
+namespace detail {
+
+template <class T>
+concept HasFunctions = requires(FunctionList& list) { T::ackee_register_functions(list); };
+
+template <class T>
+concept HasEvents = requires(EventList& list) { T::ackee_register_events(list); };
+
+template <class T, bool = HasFunctions<T>>
+struct FunctionsOf {
+    static void register_all(FunctionList&) {}
+};
+
+template <class T>
+struct FunctionsOf<T, true> {
+    static void register_all(FunctionList& list) { T::ackee_register_functions(list); }
+};
+
+template <class T, bool = HasEvents<T>>
+struct EventsOf {
+    static void register_all(EventList&) {}
+};
+
+template <class T>
+struct EventsOf<T, true> {
+    static void register_all(EventList& list) { T::ackee_register_events(list); }
+};
+
 template <class T>
 struct Registrar {
     Registrar() {
@@ -749,6 +903,8 @@ struct Registrar {
             &Trampolines<T>::on_tick,
             &Trampolines<T>::on_end_play,
             &Trampolines<T>::on_fixed_tick,
+            &FunctionsOf<T>::register_all,
+            &EventsOf<T>::register_all,
         });
     }
 };
@@ -769,7 +925,16 @@ struct Registrar {
 /// Builds (once) the description returned by `ackee_module_init`.
 [[nodiscard]] inline const AckeeModuleDesc* build_module_desc(const AckeeApi* api, const char* module_name) {
     api_storage() = api;
-    static std::vector<std::vector<AckeeFieldInfo>> fields;
+    struct ComponentTables {
+        std::vector<AckeeFieldInfo> fields;
+        std::vector<AckeeFieldExt> field_exts;
+        FunctionList functions;
+        std::vector<AckeeFunctionInfo> function_infos;
+        EventList events;
+        std::vector<AckeeEventInfo> event_infos;
+    };
+    static std::deque<ComponentTables> tables;
+    static TypeRegistry types;
     static std::vector<AckeeComponentInfo> components;
     static std::vector<AckeeComponentExt> component_exts;
     static AckeeModuleExt ext{};
@@ -777,37 +942,81 @@ struct Registrar {
     static bool built = false;
     if (!built) {
         const std::vector<ComponentEntry>& entries = registry();
-        fields.resize(entries.size());
         components.reserve(entries.size());
         component_exts.reserve(entries.size());
-        for (std::size_t i = 0; i < entries.size(); ++i) {
-            const ComponentEntry& e = entries[i];
+        for (const ComponentEntry& e : entries) {
+            ComponentTables& t = tables.emplace_back();
             try {
-                e.collect_fields(fields[i]);
+                e.collect_fields(t.fields, t.field_exts, types);
+                if (e.register_functions != nullptr) {
+                    e.register_functions(t.functions);
+                }
+                if (e.register_events != nullptr) {
+                    e.register_events(t.events);
+                }
             } catch (...) {
                 // One broken component (e.g. a throwing constructor) must not take the module down.
                 report_current_exception(e.name, "constructor (during registration; component skipped)");
+                tables.pop_back();
                 continue;
+            }
+            for (FunctionEntry& function : t.functions.entries) {
+                function.register_types(types);
+                t.function_infos.push_back(AckeeFunctionInfo{
+                    function.name,
+                    function.flags,
+                    static_cast<std::uint32_t>(function.params.size()),
+                    function.params.data(),
+                    function.return_type,
+                    0,
+                    function.return_type_name,
+                    function.invoke,
+                });
+            }
+            for (EventEntry& event : t.events.entries) {
+                for (const auto register_param : event.register_types) {
+                    register_param(types);
+                }
+                t.event_infos.push_back(AckeeEventInfo{
+                    event.name,
+                    static_cast<std::uint32_t>(event.params.size()),
+                    0,
+                    event.params.data(),
+                });
             }
             components.push_back(AckeeComponentInfo{
                 e.name,
                 e.size,
                 e.align,
-                fields[i].data(),
-                static_cast<std::uint32_t>(fields[i].size()),
+                t.fields.data(),
+                static_cast<std::uint32_t>(t.fields.size()),
                 e.construct,
                 e.destruct,
                 e.on_begin_play,
                 e.on_tick,
                 e.on_end_play,
             });
-            component_exts.push_back(AckeeComponentExt{e.on_fixed_tick});
+            AckeeComponentExt component_ext{};
+            component_ext.on_fixed_tick = e.on_fixed_tick;
+            component_ext.field_ext_size = static_cast<std::uint32_t>(sizeof(AckeeFieldExt));
+            component_ext.function_count = static_cast<std::uint32_t>(t.function_infos.size());
+            component_ext.field_ext = t.field_exts.data();
+            component_ext.function_size = static_cast<std::uint32_t>(sizeof(AckeeFunctionInfo));
+            component_ext.event_count = static_cast<std::uint32_t>(t.event_infos.size());
+            component_ext.functions = t.function_infos.data();
+            component_ext.event_size = static_cast<std::uint32_t>(sizeof(AckeeEventInfo));
+            component_ext.events = t.event_infos.data();
+            component_exts.push_back(component_ext);
         }
-        ext = AckeeModuleExt{
-            static_cast<std::uint32_t>(sizeof(AckeeModuleExt)),
-            static_cast<std::uint32_t>(sizeof(AckeeComponentExt)),
-            component_exts.data(),
-        };
+        ext.struct_size = static_cast<std::uint32_t>(sizeof(AckeeModuleExt));
+        ext.component_ext_size = static_cast<std::uint32_t>(sizeof(AckeeComponentExt));
+        ext.component_ext = component_exts.data();
+        ext.enum_count = static_cast<std::uint32_t>(types.enums().size());
+        ext.enum_info_size = static_cast<std::uint32_t>(sizeof(AckeeEnumInfo));
+        ext.enums = types.enums().data();
+        ext.struct_count = static_cast<std::uint32_t>(types.structs().size());
+        ext.struct_info_size = static_cast<std::uint32_t>(sizeof(AckeeStructInfo));
+        ext.structs = types.structs().data();
         desc = AckeeModuleDesc{
             ACKEE_API_VERSION_MAJOR,
             ACKEE_API_VERSION_MINOR,

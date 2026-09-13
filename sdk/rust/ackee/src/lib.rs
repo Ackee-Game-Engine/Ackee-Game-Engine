@@ -27,22 +27,33 @@
 //! ackee::module!("my_game", [Spinner]);
 //! ```
 //!
+//! Properties can be strings, arrays, enums and structs too, with metadata for the editor
+//! and replication (see [`Component`](macro@Component)); methods marked with
+//! [`functions`] can be called by name from the engine and from other modules in either
+//! language.
+//!
 //! Panics inside callbacks are caught at the module boundary and reported to the
 //! engine log; they never unwind into the engine.
 
 mod context;
+mod functions;
 mod hierarchy;
 mod key;
 mod media;
+mod reflect;
 mod transform;
 
 use std::ffi::CStr;
 
-pub use ackee_macros::Component;
+pub use ackee_macros::{Component, Enum, Struct, functions};
 pub use context::{CharacterMove, Context, Entity, LogLevel, RayHit, TransformMut, log};
-pub use glam::{Quat, Vec2, Vec3};
+pub use functions::OwnedValue;
+pub use glam::{Mat4, Quat, Vec2, Vec3, Vec4};
 pub use key::Key;
 pub use media::{Align, Color, MouseButton, ProfileScope, Rect, text_width};
+pub use reflect::{
+    AArray, AString, ArrayElement, AssetPath, FunctionArg, FunctionReturn, Property, Value,
+};
 pub use transform::Transform;
 
 /// Raw C ABI types, for advanced use.
@@ -53,8 +64,9 @@ pub mod ffi {
 /// The types most modules need.
 pub mod prelude {
     pub use crate::{
-        Align, Behaviour, CharacterMove, Color, Component, Context, Entity, Key, LogLevel,
-        MouseButton, Quat, RayHit, Rect, Transform, Vec2, Vec3,
+        AArray, AString, Align, AssetPath, Behaviour, CharacterMove, Color, Component, Context,
+        Entity, Key, LogLevel, Mat4, MouseButton, Quat, RayHit, Rect, Transform, Value, Vec2, Vec3,
+        Vec4,
     };
 }
 
@@ -64,6 +76,12 @@ pub trait Component: Default + 'static {
     const NAME: &'static CStr;
     /// Reflected properties (fields marked `#[property]`).
     const FIELDS: &'static [__private::FieldInfo];
+    /// Property metadata, parallel to `FIELDS`.
+    const FIELD_EXTS: &'static [__private::FieldExt] = &[];
+    /// Events the component can emit (`#[event(...)]`).
+    const EVENTS: &'static [__private::EventEntry] = &[];
+    /// Adds the enums and structs the component's properties and events use.
+    fn register_types(_types: &mut __private::TypeRegistry) {}
 }
 
 /// Lifecycle callbacks, in the spirit of Unity's `Start`/`Update` and Unreal's `BeginPlay`/`Tick`.
@@ -78,44 +96,6 @@ pub trait Behaviour: Component {
     /// Called when the entity is despawned (if play had begun).
     fn on_end_play(&mut self, _ctx: &mut Context<'_>) {}
 }
-
-/// Types that can be reflected properties.
-///
-/// # Safety
-/// `TYPE` must be the `ACKEE_PROPERTY_*` constant whose memory layout matches `Self`.
-pub unsafe trait Property {
-    const TYPE: u32;
-}
-
-macro_rules! impl_property {
-    ($($ty:ty => $id:ident),* $(,)?) => {
-        $(
-            // SAFETY: the constant names the matching primitive layout.
-            unsafe impl Property for $ty {
-                const TYPE: u32 = ffi::$id;
-            }
-        )*
-    };
-}
-
-impl_property! {
-    bool => ACKEE_PROPERTY_BOOL,
-    i32 => ACKEE_PROPERTY_I32,
-    i64 => ACKEE_PROPERTY_I64,
-    u32 => ACKEE_PROPERTY_U32,
-    u64 => ACKEE_PROPERTY_U64,
-    f32 => ACKEE_PROPERTY_F32,
-    f64 => ACKEE_PROPERTY_F64,
-    Vec3 => ACKEE_PROPERTY_VEC3,
-    Quat => ACKEE_PROPERTY_QUAT,
-}
-
-// glam layouts relied on by the Vec3/Quat property types.
-const _: () = {
-    assert!(size_of::<Vec3>() == 12);
-    assert!(size_of::<Quat>() == 16);
-    assert!(size_of::<bool>() == 1);
-};
 
 /// Exports the module entry point. Use exactly once per module crate.
 ///
@@ -136,10 +116,14 @@ macro_rules! module {
             static DESC: ::std::sync::OnceLock<$crate::__private::ModuleDesc> = ::std::sync::OnceLock::new();
             $crate::__private::init_module(api, || {
                 DESC.get_or_init(|| {
+                    #[allow(unused_imports)]
+                    use $crate::__private::NoFunctions as _;
                     $crate::__private::ModuleDesc::new(
                         ::core::concat!($name, "\0"),
                         $crate::__private::module_edition!(),
-                        ::std::vec![$($crate::__private::component_entry::<$component>()),*],
+                        ::std::vec![$($crate::__private::component_entry::<$component>(
+                            <$component>::__ackee_functions(),
+                        )),*],
                     )
                 })
             })
@@ -155,7 +139,10 @@ pub mod __private {
     pub use ackee_macros::__module_edition as module_edition;
     use ackee_script_api::*;
 
-    use crate::{Behaviour, Component, Context, LogLevel};
+    pub use crate::functions::{
+        EventEntry, FunctionEntry, FunctionTable, NoFunctions, ParamEntry, invoke,
+    };
+    use crate::{Behaviour, Component, Context, LogLevel, Property};
 
     /// An [`AckeeFieldInfo`] that can live in a `const`.
     #[repr(transparent)]
@@ -173,12 +160,156 @@ pub mod __private {
         }
     }
 
+    const fn c_ptr(text: Option<&'static CStr>) -> *const std::ffi::c_char {
+        match text {
+            Some(text) => text.as_ptr(),
+            None => std::ptr::null(),
+        }
+    }
+
+    /// An [`AckeeFieldExt`] that can live in a `const`, built with `#[property(...)]`
+    /// options.
+    #[repr(transparent)]
+    #[derive(Debug, Clone, Copy)]
+    pub struct FieldExt(AckeeFieldExt);
+
+    impl FieldExt {
+        pub const fn of<T: Property>() -> Self {
+            Self(AckeeFieldExt {
+                flags: 0,
+                element_type: T::ELEMENT_TYPE,
+                type_name: c_ptr(T::TYPE_NAME),
+                array_length: T::ARRAY_LENGTH,
+                quantize_bits: 0,
+                quantize_min: 0.0,
+                quantize_max: 0.0,
+                range_min: 0.0,
+                range_max: 0.0,
+                step: 0.0,
+                tooltip: std::ptr::null(),
+                category: std::ptr::null(),
+                notify: std::ptr::null(),
+            })
+        }
+
+        pub const fn with_flags(mut self, flags: u32) -> Self {
+            self.0.flags |= flags;
+            self
+        }
+
+        pub const fn with_range(mut self, min: f64, max: f64) -> Self {
+            self.0.flags |= ACKEE_FIELD_HAS_RANGE;
+            self.0.range_min = min;
+            self.0.range_max = max;
+            self
+        }
+
+        pub const fn with_step(mut self, step: f64) -> Self {
+            self.0.flags |= ACKEE_FIELD_HAS_STEP;
+            self.0.step = step;
+            self
+        }
+
+        pub const fn with_quantization(mut self, min: f64, max: f64, bits: u32) -> Self {
+            self.0.quantize_min = min;
+            self.0.quantize_max = max;
+            self.0.quantize_bits = bits;
+            self
+        }
+
+        pub const fn with_tooltip(mut self, text: &'static CStr) -> Self {
+            self.0.tooltip = text.as_ptr();
+            self
+        }
+
+        pub const fn with_category(mut self, text: &'static CStr) -> Self {
+            self.0.category = text.as_ptr();
+            self
+        }
+
+        pub const fn with_notify(mut self, function: &'static CStr) -> Self {
+            self.0.notify = function.as_ptr();
+            self
+        }
+    }
+
+    // SAFETY: the pointers inside refer to 'static C strings.
+    unsafe impl Sync for FieldExt {}
+
+    /// A named value of an enum, for `#[derive(Enum)]`.
+    #[repr(transparent)]
+    #[derive(Debug, Clone, Copy)]
+    pub struct EnumValue(AckeeEnumValue);
+
+    impl EnumValue {
+        pub const fn new(name: &'static CStr, value: i32) -> Self {
+            Self(AckeeEnumValue {
+                name: name.as_ptr(),
+                value,
+                _reserved: 0,
+            })
+        }
+    }
+
+    /// The enums and structs a module uses, collected while its description is built.
+    #[derive(Debug, Default)]
+    pub struct TypeRegistry {
+        enums: Vec<AckeeEnumInfo>,
+        structs: Vec<AckeeStructInfo>,
+    }
+
+    /// Whether a registered name (a 'static C string) equals `name`.
+    fn same_name(registered: *const std::ffi::c_char, name: &CStr) -> bool {
+        // SAFETY: registered names come from `&'static CStr`s.
+        unsafe { CStr::from_ptr(registered) == name }
+    }
+
+    impl TypeRegistry {
+        pub fn add_enum(&mut self, name: &'static CStr, values: &'static [EnumValue]) {
+            if self.enums.iter().any(|e| same_name(e.name, name)) {
+                return;
+            }
+            self.enums.push(AckeeEnumInfo {
+                name: name.as_ptr(),
+                values: values.as_ptr().cast(),
+                value_count: values.len() as u32,
+                _reserved: 0,
+            });
+        }
+
+        /// Adds a struct; returns `false` if it was already registered (so the caller
+        /// doesn't register its field types again).
+        pub fn add_struct(
+            &mut self,
+            name: &'static CStr,
+            size: usize,
+            align: usize,
+            fields: &'static [FieldInfo],
+            field_exts: &'static [FieldExt],
+        ) -> bool {
+            if self.structs.iter().any(|s| same_name(s.name, name)) {
+                return false;
+            }
+            self.structs.push(AckeeStructInfo {
+                name: name.as_ptr(),
+                size: size as u64,
+                align: align as u64,
+                fields: fields.as_ptr().cast(),
+                field_count: fields.len() as u32,
+                field_ext_size: size_of::<AckeeFieldExt>() as u32,
+                field_ext: field_exts.as_ptr().cast(),
+            });
+            true
+        }
+    }
+
     /// Owns the module description handed to the engine.
     #[derive(Debug)]
     pub struct ModuleDesc {
         desc: AckeeModuleDesc,
         _components: Vec<AckeeComponentInfo>,
         _component_exts: Vec<AckeeComponentExt>,
+        _types: TypeRegistry,
         _ext: Box<AckeeModuleExt>,
     }
 
@@ -193,6 +324,8 @@ pub mod __private {
     pub struct ComponentEntry {
         pub info: AckeeComponentInfo,
         pub ext: AckeeComponentExt,
+        pub register_types: fn(&mut TypeRegistry),
+        pub register_function_types: fn(&mut TypeRegistry),
     }
 
     impl ModuleDesc {
@@ -204,10 +337,21 @@ pub mod __private {
             let toolchain = concat!(env!("ACKEE_RUSTC_VERSION"), "\0");
             let components: Vec<AckeeComponentInfo> = entries.iter().map(|e| e.info).collect();
             let component_exts: Vec<AckeeComponentExt> = entries.iter().map(|e| e.ext).collect();
+            let mut types = TypeRegistry::default();
+            for entry in &entries {
+                (entry.register_types)(&mut types);
+                (entry.register_function_types)(&mut types);
+            }
             let ext = Box::new(AckeeModuleExt {
                 struct_size: size_of::<AckeeModuleExt>() as u32,
                 component_ext_size: size_of::<AckeeComponentExt>() as u32,
                 component_ext: component_exts.as_ptr(),
+                enum_count: types.enums.len() as u32,
+                enum_info_size: size_of::<AckeeEnumInfo>() as u32,
+                enums: types.enums.as_ptr(),
+                struct_count: types.structs.len() as u32,
+                struct_info_size: size_of::<AckeeStructInfo>() as u32,
+                structs: types.structs.as_ptr(),
             });
             let desc = AckeeModuleDesc {
                 abi_major: ACKEE_API_VERSION_MAJOR,
@@ -224,6 +368,7 @@ pub mod __private {
                 desc,
                 _components: components,
                 _component_exts: component_exts,
+                _types: types,
                 _ext: ext,
             }
         }
@@ -253,45 +398,56 @@ pub mod __private {
         }
     }
 
-    pub const fn component_entry<T: Behaviour>() -> ComponentEntry {
+    pub fn component_entry<T: Behaviour>(functions: FunctionTable) -> ComponentEntry {
+        assert_eq!(
+            T::FIELD_EXTS.len(),
+            T::FIELDS.len(),
+            "property metadata must parallel the properties"
+        );
         ComponentEntry {
             info: component_info::<T>(),
             ext: AckeeComponentExt {
                 on_fixed_tick: Some(on_fixed_tick::<T>),
+                field_ext_size: size_of::<AckeeFieldExt>() as u32,
+                function_count: functions.entries.len() as u32,
+                field_ext: T::FIELD_EXTS.as_ptr().cast(),
+                function_size: size_of::<AckeeFunctionInfo>() as u32,
+                event_count: T::EVENTS.len() as u32,
+                functions: functions.entries.as_ptr().cast(),
+                event_size: size_of::<AckeeEventInfo>() as u32,
+                _reserved: 0,
+                events: T::EVENTS.as_ptr().cast(),
             },
+            register_types: register_component_types::<T>,
+            register_function_types: functions.register,
         }
     }
 
-    unsafe extern "C" fn on_fixed_tick<T: Behaviour>(
-        object: *mut c_void,
-        ctx: *const AckeeContext,
-        step: f32,
-    ) -> AckeeStatus {
-        // SAFETY: forwarded engine contract.
-        unsafe {
-            with_object::<T>(object, ctx, "on_fixed_tick", |this, ctx| {
-                this.on_fixed_tick(ctx, step)
-            })
-        }
+    fn register_component_types<T: Component>(types: &mut TypeRegistry) {
+        T::register_types(types);
     }
 
     fn guard<T: Component>(callback: &str, f: impl FnOnce()) -> AckeeStatus {
         match catch_unwind(AssertUnwindSafe(f)) {
             Ok(()) => ACKEE_OK,
             Err(payload) => {
-                let message = payload
-                    .downcast_ref::<&str>()
-                    .map(|s| (*s).to_owned())
-                    .or_else(|| payload.downcast_ref::<String>().cloned())
-                    .unwrap_or_else(|| "non-string panic payload".into());
-                let type_name = T::NAME.to_str().unwrap_or("?");
-                crate::log(
-                    LogLevel::Error,
-                    &format!("{type_name}::{callback} panicked: {message}"),
-                );
+                report_panic::<T>(callback, &*payload);
                 ACKEE_ERROR
             }
         }
+    }
+
+    pub(crate) fn report_panic<T: Component>(callback: &str, payload: &(dyn std::any::Any + Send)) {
+        let message = payload
+            .downcast_ref::<&str>()
+            .map(|s| (*s).to_owned())
+            .or_else(|| payload.downcast_ref::<String>().cloned())
+            .unwrap_or_else(|| "non-string panic payload".into());
+        let type_name = T::NAME.to_str().unwrap_or("?");
+        crate::log(
+            LogLevel::Error,
+            &format!("{type_name}::{callback} panicked: {message}"),
+        );
     }
 
     unsafe extern "C" fn construct<T: Behaviour>(object: *mut c_void) -> AckeeStatus {
@@ -308,7 +464,7 @@ pub mod __private {
 
     /// # Safety
     /// `object` must be a live `T` and `ctx` a valid context, both for the duration of the call.
-    unsafe fn with_object<T: Behaviour>(
+    pub(crate) unsafe fn with_object<T: Component>(
         object: *mut c_void,
         ctx: *const AckeeContext,
         callback: &str,
@@ -342,6 +498,19 @@ pub mod __private {
     ) -> AckeeStatus {
         // SAFETY: forwarded engine contract.
         unsafe { with_object::<T>(object, ctx, "on_tick", |this, ctx| this.on_tick(ctx, dt)) }
+    }
+
+    unsafe extern "C" fn on_fixed_tick<T: Behaviour>(
+        object: *mut c_void,
+        ctx: *const AckeeContext,
+        step: f32,
+    ) -> AckeeStatus {
+        // SAFETY: forwarded engine contract.
+        unsafe {
+            with_object::<T>(object, ctx, "on_fixed_tick", |this, ctx| {
+                this.on_fixed_tick(ctx, step)
+            })
+        }
     }
 
     unsafe extern "C" fn on_end_play<T: Behaviour>(

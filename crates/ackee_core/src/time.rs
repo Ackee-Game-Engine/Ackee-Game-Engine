@@ -1,6 +1,9 @@
 //! Frame timing.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+// `std::time::Instant` panics on wasm32; `web_time` is the same type natively.
+use web_time::Instant;
 
 /// Per-frame timing information, updated once at the start of every frame.
 #[derive(Debug, Clone)]

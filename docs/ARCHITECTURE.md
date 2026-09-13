@@ -143,6 +143,7 @@ A `Schedule` runs four stages every frame. `FixedUpdate` runs once per whole ste
 
 ### 10. Renderer ([ADR 0003](adr/0003-wgpu-renderer.md), [ADR 0015](adr/0015-render-graph-and-tiers.md))
 - Built on wgpu 30 with WGSL shaders.
+- **No blocking in the frame path:** the windowed runner creates the renderer by polling its creation future from the event loop, and `Renderer::read_pixels_async` reads frames back as a future; the blocking forms (`pollster`, `read_pixels`) remain for headless runs, the editor, tests and tools. Timing uses `web-time`, so the same code runs in browsers.
 - **Frame graph:** each frame is a `RenderGraph` of passes (`shadow pass`, `forward pass`, `post-processing`, `ui`) that declare the textures they read and write. The graph validates the data flow, culls passes without visible results, and takes transient textures (the depth buffer) from a pool that reuses them across frames.
 - **Tiers:** `RenderCaps` puts the GPU in `Tier::Full` (compute and storage buffers) or `Tier::Downlevel` (WebGL2-class); `ACKEE_RENDER_TIER=downlevel` forces Downlevel. Features state their behaviour per tier, and shaders see `TIER_FULL` or `TIER_DOWNLEVEL`.
 - **Shaders:** a preprocessor handles `#include` and `#ifdef`. In development the renderer builds shaders from `crates/ackee_render/src/shaders` (or `ACKEE_SHADER_DIR`) and rebuilds pipelines when a file changes, keeping the old ones if the new code doesn't validate.

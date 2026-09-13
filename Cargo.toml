@@ -65,6 +65,8 @@ kira = { version = "0.12", default-features = false, features = ["cpal", "wav", 
 libloading = "0.8.9"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 pollster = "1.0"
+# std::time::Instant on native targets, performance.now() in browsers.
+web-time = "1.1"
 rapier3d = "0.35"
 ron = "0.12"
 serde = { version = "1.0", features = ["derive"] }

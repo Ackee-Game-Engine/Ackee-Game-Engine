@@ -218,14 +218,14 @@ Internal work that networking, graphs, ragdolls, terrain and web would otherwise
   - `RenderCaps` selects `Tier::Full` or `Tier::Downlevel`; `ACKEE_RENDER_TIER=downlevel` or `Renderer::set_tier` forces Downlevel on desktop for testing.
   - A WGSL preprocessor (`#include`, `#define`, `#ifdef TIER_FULL`) and shader hot reload from disk in dev builds, keeping the old pipelines when an edit fails to validate.
   - `docs/ARCHITECTURE.md` §10 and ADR 0003 updated.
-- [ ] **Platform readiness**
-  - `ackee_core::time` uses `web-time` instead of `std::time::Instant`.
-  - The winit runner creates the renderer asynchronously; `pollster` stays only in headless, test and CLI code.
-  - Async texture readback, with a blocking helper for tests.
-- [ ] **CI**
-  - A `macos-14` job: Rust tests, headless Metal rendering, spinner and demo parity with Apple Clang.
-  - A `wasm-check` job: `cargo check --target wasm32-unknown-unknown` for core, ecs, reflect, scene, physics and render.
-  - A cross-platform determinism job comparing world-hash artifacts from Windows, Linux and macOS.
+- [x] **Platform readiness**
+  - `ackee_core::time` and the profiler use `web-time` instead of `std::time::Instant`.
+  - The winit runner creates the renderer asynchronously: it polls the creation future from the event loop (spinning the loop while it's pending) and starts the app when it's ready; `pollster` stays only in headless, editor, test and CLI code.
+  - `read_texture_async` / `Renderer::read_pixels_async` return a `Readback` future that never blocks; `read_texture` is the blocking helper for tests and tools.
+- [ ] **CI** (GitHub Actions is off for this repository; local equivalents in `scripts/ci-local.sh`)
+  - [ ] A `macos-14` job: Rust tests, headless Metal rendering, spinner and demo parity with Apple Clang. (Needs a Mac.)
+  - [ ] A `wasm-check` job: `scripts/ci-local.sh wasm-check` runs `cargo check --target wasm32-unknown-unknown` for core, ecs, reflect, scene, physics, render, asset and vfs (without the disk fallback). Not run yet: the target isn't installed on the development machine.
+  - [ ] A cross-platform determinism job comparing world-hash artifacts from Windows, Linux and macOS. `scripts/ci-local.sh determinism` writes `target/ci-local/determinism-hash.txt` for that comparison; only Windows has produced one.
 
 **Done when:**
 - [x] Demo and spinner parity (reports and screenshots) is unchanged after the render graph port, the new schedule and the scene format change. (All parity, editor and headless screenshots were byte-identical before and after the port.)

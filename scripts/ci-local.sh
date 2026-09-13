@@ -20,6 +20,10 @@
 #   cpp-sdk       the C++ SDK in C++20 and C++23 with modules (MSVC on Windows; the
 #                 default compiler elsewhere), warnings as errors, with ctest
 #
+# Not run by default (pass the name):
+#   wasm-check    `cargo check --target wasm32-unknown-unknown` for the runtime crates the web
+#                 player needs; requires `rustup target add wasm32-unknown-unknown`
+#
 # Logs and screenshots go to target/ci-local/ (override with ACKEE_CI_OUT). The script
 # runs every requested step and exits non-zero if any failed.
 #
@@ -118,6 +122,15 @@ step_determinism() {
     cargo clippy -p ackee_player --features deterministic -- -D warnings
     ACKEE_DETERMINISM_OUT="$out/determinism-hash.txt"         cargo test -p ackee_physics --features deterministic --test determinism
     cargo test --release -p ackee_physics --features deterministic --test determinism
+}
+
+step_wasm_check() {
+    if ! rustup target list --installed | grep -q '^wasm32-unknown-unknown$'; then
+        echo "the wasm32-unknown-unknown target is not installed: rustup target add wasm32-unknown-unknown"
+        return 1
+    fi
+    cargo check --target wasm32-unknown-unknown         -p ackee_core -p ackee_ecs -p ackee_reflect -p ackee_scene -p ackee_physics         -p ackee_render -p ackee_asset
+    cargo check --target wasm32-unknown-unknown -p ackee_vfs --no-default-features
 }
 
 step_miri() {

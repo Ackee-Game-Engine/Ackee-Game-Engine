@@ -1,0 +1,666 @@
+//! Scenes, physics, audio, input actions and save games wired into an [`App`].
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
+
+use ackee_asset::{MeshData, ModelData};
+use ackee_audio::Audio;
+use ackee_core::math::Vec3;
+use ackee_core::{Handle, Time};
+use ackee_ecs::{Entity, World};
+use ackee_physics::{CharacterController, Collider, Physics, RigidBody};
+use ackee_platform::{Input, InputMap, InputRecording};
+use ackee_render::{
+    Camera, DirectionalLight, GpuMesh, GpuTexture, MaterialDesc, MeshRenderer, Renderer,
+};
+use ackee_scene::format::{EntityDesc, MeshDesc, PropertyLiteral, SceneFile, TransformDesc};
+use ackee_scene::{EngineRequests, Globals, Name, SceneEntity, Transform};
+use ackee_script_host::ScriptHost;
+
+use crate::app::{App, Plugin};
+
+/// Where the current game's files live.
+#[derive(Debug, Clone)]
+pub struct GameAssets {
+    /// Directory scene, prefab, texture and sound paths are relative to.
+    pub root: PathBuf,
+    /// The scene loaded at startup (and reloaded by "restart").
+    pub scene: PathBuf,
+    /// Directory for save games.
+    pub save_dir: PathBuf,
+}
+
+impl GameAssets {
+    pub fn save_path(&self, slot: &str) -> PathBuf {
+        let slot: String = slot
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '_' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        self.save_dir.join(format!("{slot}.ron"))
+    }
+}
+
+/// The status line set by gameplay code (shown in the window title).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StatusText(pub String);
+
+/// Replays recorded input instead of reading the keyboard.
+#[derive(Debug, Clone, Default)]
+pub struct InputReplay(pub InputRecording);
+
+/// Scene gameplay: physics, audio, input actions, save games and the startup scene.
+///
+/// Systems added, in order: input replay → physics step → gameplay scripts (if a
+/// [`ScriptHost`] is present) → engine requests (sounds, prefabs, status, save/load).
+#[derive(Debug, Clone)]
+pub struct GamePlugin {
+    pub assets: GameAssets,
+    pub input_map: Option<PathBuf>,
+    /// Play sounds on the audio device (otherwise sounds are only recorded).
+    pub audio_output: bool,
+    pub hot_reload: bool,
+}
+
+impl Plugin for GamePlugin {
+    fn build(&self, app: &mut App) {
+        let world = app.world_mut();
+        world.insert_resource(Physics::default());
+        world.insert_resource(if self.audio_output {
+            Audio::new()
+        } else {
+            Audio::silent()
+        });
+        world.insert_resource(Globals::default());
+        world.insert_resource(EngineRequests::default());
+        world.insert_resource(StatusText::default());
+        world.insert_resource(self.assets.clone());
+        let map = match &self.input_map {
+            Some(path) => InputMap::load(path).unwrap_or_else(|e| {
+                ackee_core::log::error!(%e, "using an empty input map");
+                InputMap::default()
+            }),
+            None => InputMap::default(),
+        };
+        world.insert_resource(map);
+        if world.resource::<ScriptHost>().is_none() {
+            world.insert_resource(ScriptHost::new());
+        }
+
+        let scene_path = self.assets.scene.clone();
+        app.add_startup_system(move |world| {
+            if let Err(error) = load_scene_file(world, &scene_path) {
+                ackee_core::log::error!(%error, "failed to load the startup scene");
+            }
+        });
+
+        app.add_system(|world| {
+            let frame = world
+                .resource::<Time>()
+                .map_or(0, Time::frame)
+                .saturating_sub(1);
+            if let Some(replay) = world.remove_resource::<InputReplay>() {
+                if let Some(input) = world.resource_mut::<Input>() {
+                    replay.0.apply(frame, input);
+                }
+                world.insert_resource(replay);
+            }
+        });
+        app.add_system(|world| {
+            let dt = world.resource::<Time>().map_or(Duration::ZERO, Time::delta);
+            world.resource_scope::<Physics, _>(|world, physics| physics.step(world, dt));
+        });
+        let hot_reload = self.hot_reload;
+        app.add_system(move |world| {
+            let dt = world.resource::<Time>().map_or(0.0, Time::delta_secs);
+            world.resource_scope::<ScriptHost, _>(|world, host| {
+                if hot_reload {
+                    host.poll_hot_reload(world);
+                }
+                host.update(world, dt);
+            });
+        });
+        app.add_system(process_requests);
+        if self.hot_reload {
+            app.add_system(hot_reload_assets);
+        }
+    }
+}
+
+/// Applies [`EngineRequests`] made by gameplay code this frame.
+pub fn process_requests(world: &mut World) {
+    let Some(requests) = world.resource_mut::<EngineRequests>().map(std::mem::take) else {
+        return;
+    };
+    let Some(assets) = world.resource::<GameAssets>().cloned() else {
+        return;
+    };
+
+    for (path, volume) in requests.sounds {
+        if let Some(audio) = world.resource_mut::<Audio>() {
+            audio.play(assets.root.join(path), volume);
+        }
+    }
+    for prefab in requests.prefabs {
+        let desc = EntityDesc {
+            prefab: Some(prefab.path.clone()),
+            transform: TransformDesc::from_transform(&prefab.transform),
+            ..Default::default()
+        };
+        let single = SceneFile {
+            entities: vec![desc],
+            ..Default::default()
+        };
+        match single.resolve_prefabs(&assets.root) {
+            Ok(resolved) => {
+                if world.is_alive(prefab.entity) {
+                    attach_entity(world, prefab.entity, &resolved.entities[0], &assets.root);
+                }
+            }
+            Err(error) => ackee_core::log::error!(%error, "cannot spawn prefab"),
+        }
+    }
+    if let Some(text) = requests.status_text
+        && world.resource::<StatusText>().is_none_or(|s| s.0 != text)
+    {
+        ackee_core::log::info!(status = %text, "status");
+        world.insert_resource(StatusText(text));
+    }
+    if let Some(slot) = requests.save {
+        let path = assets.save_path(&slot);
+        match capture_scene(world).save(&path) {
+            Ok(()) => ackee_core::log::info!(path = %path.display(), "game saved"),
+            Err(error) => ackee_core::log::error!(%error, "save failed"),
+        }
+    }
+    if let Some(slot) = requests.load {
+        let path = assets.save_path(&slot);
+        match SceneFile::load(&path) {
+            Ok(scene) => {
+                clear_scene(world);
+                if let Err(error) = spawn_scene(world, &scene, &assets.root) {
+                    ackee_core::log::error!(%error, "load failed");
+                } else {
+                    ackee_core::log::info!(path = %path.display(), "game loaded");
+                }
+            }
+            Err(error) => ackee_core::log::error!(%error, "load failed"),
+        }
+    }
+}
+
+/// Loads a scene file (resolving prefabs relative to it) and spawns it.
+pub fn load_scene_file(world: &mut World, path: &Path) -> Result<Vec<Entity>, String> {
+    let scene = SceneFile::load(path).map_err(|e| e.to_string())?;
+    let root = path.parent().unwrap_or(Path::new("."));
+    spawn_scene(world, &scene, root)
+}
+
+/// Spawns every entity of a scene and merges its globals.
+pub fn spawn_scene(
+    world: &mut World,
+    scene: &SceneFile,
+    asset_root: &Path,
+) -> Result<Vec<Entity>, String> {
+    let scene = scene
+        .resolve_prefabs(asset_root)
+        .map_err(|e| e.to_string())?;
+    if world.resource::<Globals>().is_none() {
+        world.insert_resource(Globals::default());
+    }
+    world
+        .resource_mut::<Globals>()
+        .expect("inserted above")
+        .0
+        .extend(scene.globals.clone());
+    Ok(scene
+        .entities
+        .iter()
+        .map(|desc| {
+            let entity = world.spawn();
+            attach_entity(world, entity, desc, asset_root);
+            entity
+        })
+        .collect())
+}
+
+/// Despawns every scene entity (without running `on_end_play`).
+pub fn clear_scene(world: &mut World) {
+    let entities: Vec<Entity> = world
+        .query_ref::<(Entity, &SceneEntity)>()
+        .map(|(e, _)| e)
+        .collect();
+    for entity in entities {
+        world.despawn(entity);
+    }
+    if let Some(physics) = world.resource_mut::<Physics>() {
+        physics.clear();
+    }
+    if let Some(globals) = world.resource_mut::<Globals>() {
+        globals.0.clear();
+    }
+}
+
+/// Adds the components described by a (prefab-resolved) entity description.
+pub fn attach_entity(world: &mut World, entity: Entity, desc: &EntityDesc, asset_root: &Path) {
+    let transform = desc.transform.to_transform();
+    let _ = world.insert(entity, transform);
+    let _ = world.insert(
+        entity,
+        SceneEntity {
+            source: desc.clone(),
+        },
+    );
+    if let Some(name) = &desc.name {
+        let _ = world.insert(entity, Name(name.clone()));
+    }
+    if let Some(camera) = desc.camera {
+        let _ = world.insert(
+            entity,
+            Camera {
+                fov_y_radians: camera.fov_degrees.to_radians(),
+                near: camera.near,
+                far: camera.far,
+                clear_color: camera.clear_color.map(f64::from),
+                active: true,
+            },
+        );
+    }
+    if let Some(light) = desc.directional_light {
+        let _ = world.insert(
+            entity,
+            DirectionalLight {
+                color: light.color,
+                intensity: light.intensity,
+                ambient: light.ambient,
+                shadows: light.shadows,
+            },
+        );
+    }
+    if let Some(body) = desc.rigid_body {
+        let _ = world.insert(entity, RigidBody(body));
+    }
+    if let Some(collider) = desc.collider {
+        let _ = world.insert(entity, Collider(collider));
+    }
+    if let Some(controller) = desc.character_controller {
+        let _ = world.insert(
+            entity,
+            CharacterController {
+                desc: controller,
+                grounded: false,
+            },
+        );
+    }
+    if let Some(mesh) = &desc.mesh {
+        attach_mesh(world, entity, mesh, desc, asset_root);
+    }
+    if !desc.components.is_empty() && world.resource::<ScriptHost>().is_some() {
+        world.resource_scope::<ScriptHost, _>(|world, host| {
+            for component in &desc.components {
+                let result = host.resolve_type(&component.type_name).and_then(|name| {
+                    host.add_script(world, entity, &name)?;
+                    let types = host.property_types(&name);
+                    for (property, literal) in &component.properties {
+                        let Some((_, ty)) = types.iter().find(|(n, _)| n == property) else {
+                            ackee_core::log::warn!(component = %name, property, "unknown property in scene");
+                            continue;
+                        };
+                        match literal.to_value(*ty) {
+                            Some(value) => host.set_property(world, entity, &name, property, value)?,
+                            None => ackee_core::log::warn!(component = %name, property, "property has the wrong type"),
+                        }
+                    }
+                    Ok(())
+                });
+                if let Err(error) = result {
+                    ackee_core::log::error!(%error, entity = ?desc.name, "cannot add component");
+                }
+            }
+        });
+    }
+}
+
+/// Uploaded meshes and textures, shared by entities that use the same asset.
+#[derive(Debug, Default)]
+struct RenderAssetCache {
+    meshes: HashMap<String, Handle<GpuMesh>>,
+    /// Image files.
+    textures: HashMap<PathBuf, Handle<GpuTexture>>,
+    /// Base color textures embedded in glTF files.
+    model_textures: HashMap<PathBuf, Handle<GpuTexture>>,
+    /// Meshes loaded from glTF files.
+    model_meshes: HashMap<PathBuf, Handle<GpuMesh>>,
+    models: HashMap<PathBuf, ModelData>,
+    /// Modification times of loaded files, for hot reload.
+    watched: HashMap<PathBuf, Option<SystemTime>>,
+}
+
+impl RenderAssetCache {
+    fn watch(&mut self, path: &Path) {
+        self.watched
+            .entry(path.to_owned())
+            .or_insert_with(|| modified(path));
+    }
+}
+
+fn modified(path: &Path) -> Option<SystemTime> {
+    std::fs::metadata(path).and_then(|m| m.modified()).ok()
+}
+
+/// State of the asset watcher (see [`hot_reload_assets`]).
+#[derive(Debug, Default)]
+struct AssetWatch {
+    next_check: f32,
+    scene_modified: Option<SystemTime>,
+}
+
+/// Reloads textures, glTF meshes and the startup scene when their files change on disk.
+/// Checks twice per second.
+pub fn hot_reload_assets(world: &mut World) {
+    let now = world.resource::<Time>().map_or(0.0, Time::elapsed_secs);
+    if world.resource::<AssetWatch>().is_none() {
+        let scene_modified = world
+            .resource::<GameAssets>()
+            .and_then(|a| modified(&a.scene));
+        world.insert_resource(AssetWatch {
+            next_check: 0.0,
+            scene_modified,
+        });
+    }
+    let watch = world.resource_mut::<AssetWatch>().expect("inserted above");
+    if now < watch.next_check {
+        return;
+    }
+    watch.next_check = now + 0.5;
+
+    // The scene itself: reload the level (a fresh start) when it is edited.
+    if let Some(assets) = world.resource::<GameAssets>().cloned() {
+        let current = modified(&assets.scene);
+        let watch = world.resource_mut::<AssetWatch>().expect("inserted above");
+        if current.is_some() && current != watch.scene_modified {
+            watch.scene_modified = current;
+            clear_scene(world);
+            match load_scene_file(world, &assets.scene) {
+                Ok(_) => {
+                    ackee_core::log::info!(scene = %assets.scene.display(), "hot reloaded scene")
+                }
+                Err(error) => ackee_core::log::error!(%error, "scene reload failed"),
+            }
+            return;
+        }
+    }
+
+    let (Some(mut cache), true) = (
+        world.remove_resource::<RenderAssetCache>(),
+        world.resource::<Renderer>().is_some(),
+    ) else {
+        return;
+    };
+    let changed: Vec<PathBuf> = cache
+        .watched
+        .iter()
+        .filter(|(path, time)| {
+            let current = modified(path);
+            current.is_some() && current != **time
+        })
+        .map(|(path, _)| path.clone())
+        .collect();
+    let renderer = world.resource_mut::<Renderer>().expect("checked above");
+    for path in changed {
+        if let Some(&handle) = cache.textures.get(&path) {
+            match ackee_asset::load_image(&path) {
+                Ok(image) => {
+                    renderer.replace_texture(handle, &image);
+                    ackee_core::log::info!(path = %path.display(), "hot reloaded texture");
+                }
+                Err(error) => {
+                    ackee_core::log::warn!(%error, "texture reload failed; will retry");
+                    continue;
+                }
+            }
+        }
+        if cache.models.contains_key(&path) {
+            match ackee_asset::load_gltf(&path) {
+                Ok(model) if !model.primitives.is_empty() => {
+                    if let Some(&mesh) = cache.model_meshes.get(&path) {
+                        renderer.replace_mesh(mesh, &model.primitives[0].mesh);
+                    }
+                    let image = model.primitives[0]
+                        .material
+                        .and_then(|i| model.materials[i].base_color_texture)
+                        .map(|i| &model.images[i]);
+                    if let (Some(image), Some(&texture)) = (image, cache.model_textures.get(&path))
+                    {
+                        renderer.replace_texture(texture, image);
+                    }
+                    cache.models.insert(path.clone(), model);
+                    ackee_core::log::info!(path = %path.display(), "hot reloaded model");
+                }
+                _ => {
+                    ackee_core::log::warn!(path = %path.display(), "model reload failed; will retry");
+                    continue;
+                }
+            }
+        }
+        cache.watched.insert(path.clone(), modified(&path));
+    }
+    world.insert_resource(cache);
+}
+
+fn attach_mesh(
+    world: &mut World,
+    entity: Entity,
+    mesh: &MeshDesc,
+    desc: &EntityDesc,
+    asset_root: &Path,
+) {
+    if world.resource::<Renderer>().is_none() {
+        return; // headless simulation
+    }
+    if world.resource::<RenderAssetCache>().is_none() {
+        world.insert_resource(RenderAssetCache::default());
+    }
+    let mut cache = world
+        .remove_resource::<RenderAssetCache>()
+        .expect("inserted above");
+    let renderer = world.resource_mut::<Renderer>().expect("checked above");
+    let material_desc = desc.material.clone().unwrap_or_default();
+
+    let mut model_texture = None;
+    let key = format!("{mesh:?}");
+    let mesh_handle = match cache.meshes.get(&key) {
+        Some(handle) => Some(*handle),
+        None => {
+            let data = match mesh {
+                MeshDesc::Cube => Some(MeshData::cube(1.0)),
+                MeshDesc::Sphere => Some(MeshData::sphere(0.5, 32, 16)),
+                MeshDesc::Plane { uv_repeat } => Some(MeshData::plane(1.0, *uv_repeat)),
+                MeshDesc::Capsule {
+                    radius,
+                    half_height,
+                } => Some(MeshData::capsule(*radius, *half_height, 24, 8)),
+                MeshDesc::Gltf(path) => load_model(&mut cache, &asset_root.join(path))
+                    .map(|m| m.primitives[0].mesh.clone()),
+            };
+            data.map(|data| {
+                let handle = renderer.upload_mesh(&data);
+                cache.meshes.insert(key, handle);
+                if let MeshDesc::Gltf(path) = mesh {
+                    cache.model_meshes.insert(asset_root.join(path), handle);
+                }
+                handle
+            })
+        }
+    };
+    if let MeshDesc::Gltf(path) = mesh {
+        let path = asset_root.join(path);
+        if let Some(image) = load_model(&mut cache, &path).and_then(|model| {
+            let material = model.primitives[0].material.map(|i| &model.materials[i])?;
+            material.base_color_texture.map(|i| model.images[i].clone())
+        }) {
+            let handle = *cache
+                .model_textures
+                .entry(path)
+                .or_insert_with(|| renderer.upload_texture(&image));
+            model_texture = Some(handle);
+        }
+    }
+    let texture = match &material_desc.texture {
+        Some(file) => {
+            let path = asset_root.join(file);
+            match cache.textures.get(&path) {
+                Some(handle) => Some(*handle),
+                None => match ackee_asset::load_image(&path) {
+                    Ok(image) => {
+                        let handle = renderer.upload_texture(&image);
+                        cache.watch(&path);
+                        cache.textures.insert(path, handle);
+                        Some(handle)
+                    }
+                    Err(error) => {
+                        ackee_core::log::error!(%error, "cannot load texture");
+                        None
+                    }
+                },
+            }
+        }
+        None => model_texture,
+    };
+    if let Some(mesh) = mesh_handle {
+        let material = renderer.create_material(MaterialDesc {
+            base_color: material_desc.base_color,
+            base_color_texture: texture,
+            metallic: material_desc.metallic,
+            roughness: material_desc.roughness,
+            emissive: material_desc.emissive,
+        });
+        let _ = world.insert(entity, MeshRenderer { mesh, material });
+    }
+    world.insert_resource(cache);
+}
+
+fn load_model<'a>(cache: &'a mut RenderAssetCache, path: &Path) -> Option<&'a ModelData> {
+    if !cache.models.contains_key(path) {
+        match ackee_asset::load_gltf(path) {
+            Ok(model) if !model.primitives.is_empty() => {
+                cache.watch(path);
+                cache.models.insert(path.to_owned(), model);
+            }
+            Ok(_) => ackee_core::log::error!(path = %path.display(), "glTF has no meshes"),
+            Err(error) => ackee_core::log::error!(%error, "cannot load glTF"),
+        }
+    }
+    cache.models.get(path)
+}
+
+/// Snapshots scene entities (transforms, velocities, script properties) and globals.
+pub fn capture_scene(world: &World) -> SceneFile {
+    let host = world.resource::<ScriptHost>();
+    let physics = world.resource::<Physics>();
+    let mut entities: Vec<(Entity, EntityDesc)> = world
+        .query_ref::<(Entity, &SceneEntity, &Transform)>()
+        .map(|(entity, scene, transform)| {
+            let mut desc = scene.source.clone();
+            desc.transform = TransformDesc::from_transform(transform);
+            if let (Some(body), Some(physics)) = (&mut desc.rigid_body, physics)
+                && let Some(velocity) = physics.linear_velocity(entity)
+            {
+                body.linear_velocity = velocity.to_array();
+            }
+            if let Some(host) = host {
+                for component in &mut desc.components {
+                    let Ok(name) = host.resolve_type(&component.type_name) else {
+                        continue;
+                    };
+                    for (property, value) in host.properties(world, entity, &name) {
+                        component
+                            .properties
+                            .insert(property, PropertyLiteral::from_value(&value));
+                    }
+                }
+            }
+            (entity, desc)
+        })
+        .collect();
+    entities.sort_by_key(|(entity, _)| entity.index());
+    SceneFile {
+        entities: entities.into_iter().map(|(_, desc)| desc).collect(),
+        globals: world
+            .resource::<Globals>()
+            .map(|g| g.0.clone())
+            .unwrap_or_default(),
+    }
+}
+
+/// A snapshot for comparing runs: globals and named entity positions.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct GameReport {
+    pub frames: u64,
+    pub globals: std::collections::BTreeMap<String, f64>,
+    pub positions: std::collections::BTreeMap<String, Vec3>,
+    pub sounds: Vec<String>,
+}
+
+impl GameReport {
+    pub fn capture(world: &World) -> Self {
+        let root = world
+            .resource::<GameAssets>()
+            .map(|a| a.root.clone())
+            .unwrap_or_default();
+        Self {
+            frames: world.resource::<Time>().map_or(0, Time::frame),
+            globals: world
+                .resource::<Globals>()
+                .map(|g| g.0.clone())
+                .unwrap_or_default(),
+            positions: world
+                .query_ref::<(&Name, &Transform, &SceneEntity)>()
+                .map(|(name, t, _)| (name.0.clone(), t.translation))
+                .collect(),
+            sounds: world
+                .resource::<Audio>()
+                .map(|a| {
+                    a.played()
+                        .iter()
+                        .map(|s| {
+                            s.path
+                                .strip_prefix(&root)
+                                .unwrap_or(&s.path)
+                                .to_string_lossy()
+                                .replace('\\', "/")
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
+        }
+    }
+
+    /// Serializes as simple JSON (no dependencies needed to read it).
+    pub fn to_json(&self) -> String {
+        let globals: Vec<String> = self
+            .globals
+            .iter()
+            .map(|(k, v)| format!("    {k:?}: {v}"))
+            .collect();
+        let positions: Vec<String> = self
+            .positions
+            .iter()
+            .map(|(k, v)| format!("    {k:?}: [{}, {}, {}]", v.x, v.y, v.z))
+            .collect();
+        let sounds: Vec<String> = self.sounds.iter().map(|s| format!("{s:?}")).collect();
+        format!(
+            "{{\n  \"frames\": {},\n  \"globals\": {{\n{}\n  }},\n  \"positions\": {{\n{}\n  }},\n  \"sounds\": [{}]\n}}\n",
+            self.frames,
+            globals.join(",\n"),
+            positions.join(",\n"),
+            sounds.join(", ")
+        )
+    }
+}

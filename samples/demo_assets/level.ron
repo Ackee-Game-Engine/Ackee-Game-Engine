@@ -1,0 +1,86 @@
+// Phase 3 demo level, shared by samples/demo_rust and samples/demo_cpp.
+// Asset paths are relative to this directory. Colliders are absolute sizes.
+(
+    globals: { "score": 0.0, "camera_yaw": 0.0 },
+    entities: [
+        // ----- Environment -----------------------------------------------------------------
+        (
+            name: Some("Sun"),
+            transform: (rotation: (-50.0, 35.0, 0.0)),
+            directional_light: Some((color: (1.0, 0.95, 0.85), intensity: 1.1, ambient: (0.16, 0.19, 0.25))),
+        ),
+        (
+            name: Some("Camera"),
+            transform: (translation: (0.0, 5.0, 16.0), look_at: Some((0.0, 1.0, 8.0))),
+            camera: Some((fov_degrees: 60.0, clear_color: (0.36, 0.52, 0.72, 1.0))),
+            components: [(type: "CameraFollow")],
+        ),
+        (
+            name: Some("GameManager"),
+            components: [(type: "ScoreManager", properties: { "total": 6 })],
+        ),
+        (
+            name: Some("Floor"),
+            mesh: Some(Plane(uv_repeat: 10.0)),
+            material: Some((texture: Some("textures/grid.png"), roughness: 0.95)),
+            transform: (scale: (40.0, 1.0, 40.0)),
+        ),
+        (
+            name: Some("Ground"),
+            transform: (translation: (0.0, -0.5, 0.0)),
+            rigid_body: Some((kind: Fixed)),
+            collider: Some((shape: Cuboid(half_extents: (20.0, 0.5, 20.0)))),
+        ),
+
+        // ----- Boundary walls ----------------------------------------------------------------
+        (prefab: Some("prefabs/block.ron"), name: Some("WallNorth"), transform: (translation: (0.0, 0.75, -20.5), scale: (42.0, 1.5, 1.0)),
+         collider: Some((shape: Cuboid(half_extents: (21.0, 0.75, 0.5))))),
+        (prefab: Some("prefabs/block.ron"), name: Some("WallSouth"), transform: (translation: (0.0, 0.75, 20.5), scale: (42.0, 1.5, 1.0)),
+         collider: Some((shape: Cuboid(half_extents: (21.0, 0.75, 0.5))))),
+        (prefab: Some("prefabs/block.ron"), name: Some("WallEast"), transform: (translation: (20.5, 0.75, 0.0), scale: (1.0, 1.5, 40.0)),
+         collider: Some((shape: Cuboid(half_extents: (0.5, 0.75, 20.0))))),
+        (prefab: Some("prefabs/block.ron"), name: Some("WallWest"), transform: (translation: (-20.5, 0.75, 0.0), scale: (1.0, 1.5, 40.0)),
+         collider: Some((shape: Cuboid(half_extents: (0.5, 0.75, 20.0))))),
+
+        // ----- Platform with a ramp ------------------------------------------------------------
+        (prefab: Some("prefabs/block.ron"), name: Some("Platform"), transform: (translation: (6.0, 1.0, -6.0), scale: (4.0, 2.0, 4.0)),
+         material: Some((base_color: (0.45, 0.5, 0.62, 1.0), roughness: 0.8)),
+         collider: Some((shape: Cuboid(half_extents: (2.0, 1.0, 2.0))))),
+        (prefab: Some("prefabs/block.ron"), name: Some("Ramp"), transform: (translation: (6.0, 0.95, -1.9), rotation: (26.6, 0.0, 0.0), scale: (3.0, 0.3, 4.6)),
+         material: Some((base_color: (0.62, 0.52, 0.42, 1.0), roughness: 0.85)),
+         collider: Some((shape: Cuboid(half_extents: (1.5, 0.15, 2.3))))),
+
+        // ----- Stairs ----------------------------------------------------------------------------
+        (prefab: Some("prefabs/block.ron"), name: Some("Step1"), transform: (translation: (-6.0, 0.15, -1.0), scale: (3.0, 0.3, 2.0)),
+         collider: Some((shape: Cuboid(half_extents: (1.5, 0.15, 1.0))))),
+        (prefab: Some("prefabs/block.ron"), name: Some("Step2"), transform: (translation: (-6.0, 0.3, -3.0), scale: (3.0, 0.6, 2.0)),
+         collider: Some((shape: Cuboid(half_extents: (1.5, 0.3, 1.0))))),
+        (prefab: Some("prefabs/block.ron"), name: Some("Step3"), transform: (translation: (-6.0, 0.45, -5.0), scale: (3.0, 0.9, 2.0)),
+         collider: Some((shape: Cuboid(half_extents: (1.5, 0.45, 1.0))))),
+
+        // ----- Pushable crates -------------------------------------------------------------------
+        (prefab: Some("prefabs/crate.ron"), name: Some("Crate1"), transform: (translation: (4.0, 0.5, 3.0))),
+        (prefab: Some("prefabs/crate.ron"), name: Some("Crate2"), transform: (translation: (5.2, 0.5, 3.0))),
+        (prefab: Some("prefabs/crate.ron"), name: Some("Crate3"), transform: (translation: (4.6, 1.5, 3.0))),
+        (prefab: Some("prefabs/crate.ron"), name: Some("Crate4"), transform: (translation: (-3.0, 0.5, 2.0), rotation: (0.0, 30.0, 0.0))),
+
+        // ----- Pickups (6) --------------------------------------------------------------------------
+        (prefab: Some("prefabs/pickup.ron"), name: Some("PickupPath1"), transform: (translation: (0.0, 0.8, 3.0))),
+        (prefab: Some("prefabs/pickup.ron"), name: Some("PickupPath2"), transform: (translation: (0.0, 0.8, -1.0))),
+        (prefab: Some("prefabs/pickup.ron"), name: Some("PickupPlatform"), transform: (translation: (6.0, 2.8, -6.0))),
+        (prefab: Some("prefabs/pickup.ron"), name: Some("PickupStairs"), transform: (translation: (-6.0, 1.7, -5.0))),
+        (prefab: Some("prefabs/pickup.ron"), name: Some("PickupCrates"), transform: (translation: (4.6, 0.8, 5.0))),
+        (prefab: Some("prefabs/pickup.ron"), name: Some("PickupCorner"), transform: (translation: (-10.0, 0.8, 10.0))),
+
+        // ----- Player ------------------------------------------------------------------------------
+        (
+            name: Some("Player"),
+            transform: (translation: (0.0, 1.0, 8.0)),
+            mesh: Some(Capsule(radius: 0.4, half_height: 0.5)),
+            material: Some((base_color: (0.2, 0.45, 0.95, 1.0), roughness: 0.4, metallic: 0.1)),
+            collider: Some((shape: Capsule(half_height: 0.5, radius: 0.4))),
+            character_controller: Some((step_height: 0.35, max_slope_degrees: 50.0, snap_to_ground: 0.3)),
+            components: [(type: "PlayerController")],
+        ),
+    ],
+)

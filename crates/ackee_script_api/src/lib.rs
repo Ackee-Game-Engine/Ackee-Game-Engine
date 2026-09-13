@@ -31,7 +31,7 @@ use std::ffi::{c_char, c_void};
 /// Major ABI version. Bumped only for breaking changes.
 pub const ACKEE_API_VERSION_MAJOR: u32 = 1;
 /// Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-pub const ACKEE_API_VERSION_MINOR: u32 = 0;
+pub const ACKEE_API_VERSION_MINOR: u32 = 1;
 
 /// Name of the function every module exports.
 pub const ACKEE_MODULE_INIT_SYMBOL: &str = "ackee_module_init";
@@ -276,6 +276,117 @@ pub struct AckeeApi {
     pub key_down: unsafe extern "C" fn(host: *mut c_void, key: u32) -> bool,
     /// Was the key pressed this frame?
     pub key_pressed: unsafe extern "C" fn(host: *mut c_void, key: u32) -> bool,
+
+    // ----- ABI 1.1 --------------------------------------------------------------------------
+    // Names and paths are UTF-8, passed as pointer + length (not NUL-terminated).
+    /// First entity with this name, or an entity with generation 0 if none.
+    pub find_entity:
+        unsafe extern "C" fn(host: *mut c_void, name: *const c_char, length: usize) -> AckeeEntity,
+    /// Writes up to `capacity` bytes of the entity's name to `out`; returns the full length
+    /// (0 if the entity has no name).
+    pub entity_name: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        out: *mut c_char,
+        capacity: usize,
+    ) -> usize,
+    /// A named number shared by all gameplay code and saved with the game (0 if unset).
+    pub global_get:
+        unsafe extern "C" fn(host: *mut c_void, name: *const c_char, length: usize) -> f64,
+    pub global_set:
+        unsafe extern "C" fn(host: *mut c_void, name: *const c_char, length: usize, value: f64),
+    /// Is any binding of the named input action held?
+    pub action_down:
+        unsafe extern "C" fn(host: *mut c_void, name: *const c_char, length: usize) -> bool,
+    /// Was any binding of the named input action pressed this frame?
+    pub action_pressed:
+        unsafe extern "C" fn(host: *mut c_void, name: *const c_char, length: usize) -> bool,
+    /// Value of a named input axis in [-1, 1].
+    pub axis_value:
+        unsafe extern "C" fn(host: *mut c_void, name: *const c_char, length: usize) -> f32,
+    pub velocity_get: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        out: *mut AckeeVec3,
+    ) -> AckeeStatus,
+    pub velocity_set: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        value: *const AckeeVec3,
+    ) -> AckeeStatus,
+    pub apply_impulse: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        impulse: *const AckeeVec3,
+    ) -> AckeeStatus,
+    /// Moves a character-controller entity by `desired` (world units), sliding along
+    /// obstacles, climbing steps and pushing dynamic bodies.
+    pub move_character: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        desired: *const AckeeVec3,
+        delta_seconds: f32,
+        out: *mut AckeeCharacterMove,
+    ) -> AckeeStatus,
+    /// Closest solid hit along a ray (sensors ignored); `exclude` may be a zero entity.
+    pub raycast: unsafe extern "C" fn(
+        host: *mut c_void,
+        origin: *const AckeeVec3,
+        direction: *const AckeeVec3,
+        max_distance: f32,
+        exclude: AckeeEntity,
+        out: *mut AckeeRayHit,
+    ) -> bool,
+    /// Entities overlapping the entity's sensor collider. Writes up to `capacity` entities and
+    /// returns the total count.
+    pub overlaps: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        out: *mut AckeeEntity,
+        capacity: u32,
+    ) -> u32,
+    /// Plays a sound file, relative to the game's asset directory. `volume` is linear.
+    pub play_sound: unsafe extern "C" fn(
+        host: *mut c_void,
+        path: *const c_char,
+        length: usize,
+        volume: f32,
+    ) -> AckeeStatus,
+    /// Short status line shown by the player (window title); replaces the previous one.
+    pub set_status_text:
+        unsafe extern "C" fn(host: *mut c_void, text: *const c_char, length: usize),
+    /// Spawns a prefab (relative to the asset directory) at `transform`. The returned entity
+    /// exists immediately; its components are added at the end of the script update.
+    pub spawn_prefab: unsafe extern "C" fn(
+        host: *mut c_void,
+        path: *const c_char,
+        length: usize,
+        transform: *const AckeeTransform,
+    ) -> AckeeEntity,
+    /// Saves the game to a named slot at the end of the frame.
+    pub request_save:
+        unsafe extern "C" fn(host: *mut c_void, slot: *const c_char, length: usize) -> AckeeStatus,
+    /// Loads the game from a named slot at the end of the frame (replacing the scene).
+    pub request_load:
+        unsafe extern "C" fn(host: *mut c_void, slot: *const c_char, length: usize) -> AckeeStatus,
+}
+
+/// Result of [`AckeeApi::move_character`].
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct AckeeCharacterMove {
+    pub translation: AckeeVec3,
+    pub grounded: bool,
+}
+
+/// Result of [`AckeeApi::raycast`].
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct AckeeRayHit {
+    pub entity: AckeeEntity,
+    pub distance: f32,
+    pub point: AckeeVec3,
+    pub normal: AckeeVec3,
 }
 
 /// Signature of the exported `ackee_module_init` function.
@@ -287,6 +398,8 @@ const _: () = {
     assert!(size_of::<AckeeVec3>() == 12);
     assert!(size_of::<AckeeQuat>() == 16);
     assert!(size_of::<AckeeTransform>() == 40);
+    assert!(size_of::<AckeeCharacterMove>() == 16);
+    assert!(size_of::<AckeeRayHit>() == 36);
     assert!(std::mem::offset_of!(AckeeTransform, rotation) == 12);
     assert!(std::mem::offset_of!(AckeeTransform, scale) == 28);
 };

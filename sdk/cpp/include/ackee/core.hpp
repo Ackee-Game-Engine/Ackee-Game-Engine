@@ -276,6 +276,124 @@ protected:
     bool despawn(Entity e) { return api().despawn(context().host, e.raw()) == ACKEE_OK; }
     [[nodiscard]] bool is_alive(Entity e) const { return api().entity_is_alive(context().host, e.raw()); }
 
+    // ----- ABI 1.1: names, globals, input actions ------------------------------------------
+
+    /// The first entity with this name.
+    [[nodiscard]] std::optional<Entity> find_entity(std::string_view name) const {
+        const AckeeEntity raw = api().find_entity(context().host, name.data(), name.size());
+        return raw.generation != 0 ? std::optional<Entity>(Entity{raw}) : std::nullopt;
+    }
+    [[nodiscard]] std::string entity_name(Entity e) const {
+        const std::size_t length = api().entity_name(context().host, e.raw(), nullptr, 0);
+        std::string name(length, '\0');
+        if (length > 0) {
+            api().entity_name(context().host, e.raw(), name.data(), length);
+        }
+        return name;
+    }
+    /// A named number shared by all gameplay code and saved with the game (0 if unset).
+    [[nodiscard]] double global(std::string_view name) const {
+        return api().global_get(context().host, name.data(), name.size());
+    }
+    void set_global(std::string_view name, double value) {
+        api().global_set(context().host, name.data(), name.size(), value);
+    }
+    /// Is the named input action (from the game's input map) held?
+    [[nodiscard]] bool action_down(std::string_view action) const {
+        return api().action_down(context().host, action.data(), action.size());
+    }
+    [[nodiscard]] bool action_pressed(std::string_view action) const {
+        return api().action_pressed(context().host, action.data(), action.size());
+    }
+    /// A named input axis in [-1, 1].
+    [[nodiscard]] float axis(std::string_view name) const {
+        return api().axis_value(context().host, name.data(), name.size());
+    }
+
+    // ----- ABI 1.1: physics -------------------------------------------------------------------
+
+    struct CharacterMove {
+        Vec3 translation;
+        bool grounded;
+    };
+    struct RayHit {
+        Entity entity;
+        float distance;
+        Vec3 point;
+        Vec3 normal;
+    };
+
+    [[nodiscard]] std::optional<Vec3> velocity(Entity e) const {
+        AckeeVec3 out{};
+        if (api().velocity_get(context().host, e.raw(), &out) != ACKEE_OK) {
+            return std::nullopt;
+        }
+        return Vec3{out.x, out.y, out.z};
+    }
+    bool set_velocity(Entity e, Vec3 v) {
+        const AckeeVec3 raw{v.x, v.y, v.z};
+        return api().velocity_set(context().host, e.raw(), &raw) == ACKEE_OK;
+    }
+    bool apply_impulse(Entity e, Vec3 impulse) {
+        const AckeeVec3 raw{impulse.x, impulse.y, impulse.z};
+        return api().apply_impulse(context().host, e.raw(), &raw) == ACKEE_OK;
+    }
+    /// Moves this entity's character controller by `desired` world units.
+    std::optional<CharacterMove> move_character(Vec3 desired, float delta_seconds) {
+        const AckeeVec3 raw{desired.x, desired.y, desired.z};
+        AckeeCharacterMove out{};
+        if (api().move_character(context().host, context().entity, &raw, delta_seconds, &out) != ACKEE_OK) {
+            return std::nullopt;
+        }
+        return CharacterMove{{out.translation.x, out.translation.y, out.translation.z}, out.grounded};
+    }
+    /// Closest solid hit along a ray (sensors ignored).
+    [[nodiscard]] std::optional<RayHit> raycast(Vec3 origin, Vec3 direction, float max_distance,
+                                                std::optional<Entity> exclude = std::nullopt) const {
+        const AckeeVec3 o{origin.x, origin.y, origin.z};
+        const AckeeVec3 d{direction.x, direction.y, direction.z};
+        AckeeRayHit out{};
+        const AckeeEntity excluded = exclude ? exclude->raw() : AckeeEntity{};
+        if (!api().raycast(context().host, &o, &d, max_distance, excluded, &out)) {
+            return std::nullopt;
+        }
+        return RayHit{Entity{out.entity}, out.distance, {out.point.x, out.point.y, out.point.z},
+                      {out.normal.x, out.normal.y, out.normal.z}};
+    }
+    /// Entities overlapping this entity's sensor collider.
+    [[nodiscard]] std::vector<Entity> overlaps() const {
+        std::vector<AckeeEntity> raw(16);
+        std::uint32_t count = api().overlaps(context().host, context().entity, raw.data(), 16);
+        if (count > raw.size()) {
+            raw.resize(count);
+            count = api().overlaps(context().host, context().entity, raw.data(), count);
+        }
+        std::vector<Entity> entities;
+        entities.reserve(count);
+        for (std::uint32_t i = 0; i < count && i < raw.size(); ++i) {
+            entities.emplace_back(raw[i]);
+        }
+        return entities;
+    }
+
+    // ----- ABI 1.1: sound, status, prefabs, saves --------------------------------------------
+
+    /// Plays a sound file relative to the game's asset directory. `volume` is linear.
+    void play_sound(std::string_view path, float volume = 1.0f) {
+        api().play_sound(context().host, path.data(), path.size(), volume);
+    }
+    /// Replaces the status line shown by the player.
+    void set_status(std::string_view text) { api().set_status_text(context().host, text.data(), text.size()); }
+    /// Spawns a prefab; its components are added at the end of this frame's script update.
+    Entity spawn_prefab(std::string_view path, const Transform& transform) {
+        const AckeeTransform raw = transform.to_abi();
+        return Entity{api().spawn_prefab(context().host, path.data(), path.size(), &raw)};
+    }
+    /// Saves the game to a named slot at the end of the frame.
+    void save_game(std::string_view slot) { api().request_save(context().host, slot.data(), slot.size()); }
+    /// Loads the game from a named slot at the end of the frame.
+    void load_game(std::string_view slot) { api().request_load(context().host, slot.data(), slot.size()); }
+
 private:
     friend struct detail::ComponentAccess;
     friend class TransformRef;

@@ -17,6 +17,7 @@ struct Runner {
     app: App,
     window: Option<Arc<Window>>,
     error: Option<EngineError>,
+    shown_status: String,
 }
 
 pub(crate) fn run_windowed(app: App) -> Result<(), EngineError> {
@@ -25,10 +26,12 @@ pub(crate) fn run_windowed(app: App) -> Result<(), EngineError> {
         app,
         window: None,
         error: None,
+        shown_status: String::new(),
     };
     event_loop
         .run_app(&mut runner)
         .map_err(EngineError::EventLoop)?;
+    runner.app.run_shutdown();
     runner.error.map_or(Ok(()), Err)
 }
 
@@ -85,6 +88,19 @@ impl ApplicationHandler for Runner {
             WindowEvent::RedrawRequested => {
                 if let Err(e) = self.app.frame() {
                     return self.fail(event_loop, e);
+                }
+                if let (Some(window), Some(status)) = (
+                    &self.window,
+                    self.app.world.resource::<crate::game::StatusText>(),
+                ) && status.0 != self.shown_status
+                {
+                    self.shown_status.clone_from(&status.0);
+                    let title = if status.0.is_empty() {
+                        self.app.window.title.clone()
+                    } else {
+                        format!("{} - {}", self.app.window.title, status.0)
+                    };
+                    window.set_title(&title);
                 }
                 let limit_reached = self
                     .app

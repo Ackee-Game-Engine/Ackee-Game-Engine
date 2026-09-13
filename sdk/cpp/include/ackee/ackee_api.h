@@ -16,7 +16,7 @@
 #define ACKEE_API_VERSION_MAJOR 1
 
 // Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-#define ACKEE_API_VERSION_MINOR 0
+#define ACKEE_API_VERSION_MINOR 1
 
 #define ACKEE_LANGUAGE_CPP 1
 
@@ -191,6 +191,20 @@ typedef struct {
     uint32_t offset;
 } AckeeFieldInfo;
 
+// Result of [`AckeeApi::move_character`].
+typedef struct {
+    AckeeVec3 translation;
+    bool grounded;
+} AckeeCharacterMove;
+
+// Result of [`AckeeApi::raycast`].
+typedef struct {
+    AckeeEntity entity;
+    float distance;
+    AckeeVec3 point;
+    AckeeVec3 normal;
+} AckeeRayHit;
+
 // Engine functions available to modules. Append-only; see the crate docs.
 //
 // Every function takes the `host` pointer from [`AckeeContext`]. Only `log` may be
@@ -216,6 +230,54 @@ typedef struct {
     bool (*key_down)(void *host, uint32_t key);
     // Was the key pressed this frame?
     bool (*key_pressed)(void *host, uint32_t key);
+    // First entity with this name, or an entity with generation 0 if none.
+    AckeeEntity (*find_entity)(void *host, const char *name, size_t length);
+    // Writes up to `capacity` bytes of the entity's name to `out`; returns the full length
+    // (0 if the entity has no name).
+    size_t (*entity_name)(void *host, AckeeEntity entity, char *out, size_t capacity);
+    // A named number shared by all gameplay code and saved with the game (0 if unset).
+    double (*global_get)(void *host, const char *name, size_t length);
+    void (*global_set)(void *host, const char *name, size_t length, double value);
+    // Is any binding of the named input action held?
+    bool (*action_down)(void *host, const char *name, size_t length);
+    // Was any binding of the named input action pressed this frame?
+    bool (*action_pressed)(void *host, const char *name, size_t length);
+    // Value of a named input axis in [-1, 1].
+    float (*axis_value)(void *host, const char *name, size_t length);
+    AckeeStatus (*velocity_get)(void *host, AckeeEntity entity, AckeeVec3 *out);
+    AckeeStatus (*velocity_set)(void *host, AckeeEntity entity, const AckeeVec3 *value);
+    AckeeStatus (*apply_impulse)(void *host, AckeeEntity entity, const AckeeVec3 *impulse);
+    // Moves a character-controller entity by `desired` (world units), sliding along
+    // obstacles, climbing steps and pushing dynamic bodies.
+    AckeeStatus (*move_character)(void *host,
+                                  AckeeEntity entity,
+                                  const AckeeVec3 *desired,
+                                  float delta_seconds,
+                                  AckeeCharacterMove *out);
+    // Closest solid hit along a ray (sensors ignored); `exclude` may be a zero entity.
+    bool (*raycast)(void *host,
+                    const AckeeVec3 *origin,
+                    const AckeeVec3 *direction,
+                    float max_distance,
+                    AckeeEntity exclude,
+                    AckeeRayHit *out);
+    // Entities overlapping the entity's sensor collider. Writes up to `capacity` entities and
+    // returns the total count.
+    uint32_t (*overlaps)(void *host, AckeeEntity entity, AckeeEntity *out, uint32_t capacity);
+    // Plays a sound file, relative to the game's asset directory. `volume` is linear.
+    AckeeStatus (*play_sound)(void *host, const char *path, size_t length, float volume);
+    // Short status line shown by the player (window title); replaces the previous one.
+    void (*set_status_text)(void *host, const char *text, size_t length);
+    // Spawns a prefab (relative to the asset directory) at `transform`. The returned entity
+    // exists immediately; its components are added at the end of the script update.
+    AckeeEntity (*spawn_prefab)(void *host,
+                                const char *path,
+                                size_t length,
+                                const AckeeTransform *transform);
+    // Saves the game to a named slot at the end of the frame.
+    AckeeStatus (*request_save)(void *host, const char *slot, size_t length);
+    // Loads the game from a named slot at the end of the frame (replacing the scene).
+    AckeeStatus (*request_load)(void *host, const char *slot, size_t length);
 } AckeeApi;
 
 // Per-call context handed to component callbacks.

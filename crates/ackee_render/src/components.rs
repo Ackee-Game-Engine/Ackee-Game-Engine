@@ -37,8 +37,10 @@ pub struct DirectionalLight {
     /// Linear RGB color.
     pub color: [f32; 3],
     pub intensity: f32,
-    /// Linear RGB ambient light added everywhere (Phase 1 stand-in for GI).
+    /// Linear RGB ambient light added everywhere (a stand-in for global illumination).
     pub ambient: [f32; 3],
+    /// Cast shadows from meshes around the camera.
+    pub shadows: bool,
 }
 
 impl Component for DirectionalLight {}
@@ -47,9 +49,9 @@ impl Default for DirectionalLight {
     fn default() -> Self {
         Self {
             color: [1.0, 0.97, 0.9],
-            // No tonemapping until Phase 3, so keep lit surfaces below 1.0.
             intensity: 1.15,
             ambient: [0.10, 0.11, 0.14],
+            shadows: true,
         }
     }
 }

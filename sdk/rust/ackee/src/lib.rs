@@ -37,7 +37,7 @@ mod transform;
 use std::ffi::CStr;
 
 pub use ackee_macros::Component;
-pub use context::{Context, Entity, LogLevel, TransformMut, log};
+pub use context::{CharacterMove, Context, Entity, LogLevel, RayHit, TransformMut, log};
 pub use glam::{Quat, Vec3};
 pub use key::Key;
 pub use transform::Transform;
@@ -49,7 +49,10 @@ pub mod ffi {
 
 /// The types most modules need.
 pub mod prelude {
-    pub use crate::{Behaviour, Component, Context, Entity, Key, LogLevel, Quat, Transform, Vec3};
+    pub use crate::{
+        Behaviour, CharacterMove, Component, Context, Entity, Key, LogLevel, Quat, RayHit,
+        Transform, Vec3,
+    };
 }
 
 /// A component type that can be attached to entities. Derive it with `#[derive(Component)]`.

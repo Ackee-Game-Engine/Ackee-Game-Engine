@@ -8,5 +8,11 @@ license.workspace = true
 authors.workspace = true
 publish = false
 
+[dependencies]
+ackee_core.workspace = true
+ackee_ecs.workspace = true
+ackee_scene.workspace = true
+rapier3d.workspace = true
+
 [lints]
 workspace = true

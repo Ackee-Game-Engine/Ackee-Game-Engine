@@ -16,10 +16,10 @@ jobs:
       fail-fast: false
       matrix:
         os: [windows-latest, ubuntu-24.04]
-        # 1.87 is the minimum supported Rust (edition 2024).
-        toolchain: ["1.87", stable]
+        # 1.89 is the minimum supported Rust (edition 2024).
+        toolchain: ["1.89", stable]
     env:
-      # Overrides rust-toolchain.toml so the MSRV job really uses 1.87.
+      # Overrides rust-toolchain.toml so the MSRV job really uses 1.89.
       RUSTUP_TOOLCHAIN: ${{ matrix.toolchain }}
       # GPU tests must run, not skip: software adapters are provided below
       # (lavapipe on Linux, WARP via DX12 on Windows).
@@ -30,9 +30,9 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install Rust ${{ matrix.toolchain }}
         run: rustup toolchain install ${{ matrix.toolchain }} --profile minimal --component rustfmt,clippy
-      - name: Install software Vulkan (lavapipe)
+      - name: Install software Vulkan (lavapipe) and ALSA headers (audio)
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers
+        run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers libasound2-dev
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.toolchain }}
@@ -52,6 +52,15 @@ jobs:
           target/debug/ackee run samples/spinner_cpp --frames 45 --screenshot spinner_cpp.png
           target/debug/ackee run samples/spinner_rust --frames 45 --screenshot spinner_rust.png
           cmp spinner_cpp.png spinner_rust.png
+      - name: Demo in C++ and Rust plays and renders identically (replayed input)
+        shell: bash
+        run: |
+          replay=samples/demo_assets/replays/collect.ron
+          for lang in cpp rust; do
+            target/debug/ackee run samples/demo_$lang --mute --frames 240 --replay $replay --screenshot demo_$lang.png --report demo_$lang.json
+          done
+          cmp demo_cpp.json demo_rust.json
+          cmp demo_cpp.png demo_rust.png
       - uses: actions/upload-artifact@v4
         if: matrix.toolchain == 'stable'
         with:
@@ -60,6 +69,10 @@ jobs:
             spinning_cube.png
             spinner_cpp.png
             spinner_rust.png
+            demo_cpp.png
+            demo_rust.png
+            demo_cpp.json
+            demo_rust.json
 
   miri:
     name: Miri (unsafe code in ackee_core / ackee_ecs / ackee_reflect)

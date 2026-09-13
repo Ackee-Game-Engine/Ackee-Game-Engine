@@ -266,13 +266,13 @@ impl<'w, Q: QueryData> Iterator for QueryIter<'w, Q> {
 
     fn next(&mut self) -> Option<Self::Item> {
         loop {
-            if let Some((fetch, len)) = &self.current {
-                if self.row < *len {
-                    let row = self.row;
-                    self.row += 1;
-                    // SAFETY: row < archetype length, and each row is yielded once.
-                    return Some(unsafe { Q::item(fetch, row) });
-                }
+            if let Some((fetch, len)) = &self.current
+                && self.row < *len
+            {
+                let row = self.row;
+                self.row += 1;
+                // SAFETY: row < archetype length, and each row is yielded once.
+                return Some(unsafe { Q::item(fetch, row) });
             }
             let state = self.state?;
             let archetype = self.archetypes.get(self.next_archetype)?;

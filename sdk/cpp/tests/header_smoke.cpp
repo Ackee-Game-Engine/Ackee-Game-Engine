@@ -29,7 +29,7 @@ int main() {
     static_assert(ackee::api_version.is_compatible_with_host(host));
     static_assert(!ackee::ApiVersion{.major = 2, .minor = 0}.is_compatible_with_host(host));
     static_assert(ackee::api_version < host);
-    static_assert(ackee::api_version.packed() == (1u << 16));
+    static_assert(ackee::api_version.packed() == ((ACKEE_API_VERSION_MAJOR << 16) | ACKEE_API_VERSION_MINOR));
 
     const ackee::ApiVersion versions[] = {k_module_built_against, ackee::api_version};
     if (!all_equal<ackee::ApiVersion>(versions)) {

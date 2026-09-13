@@ -25,6 +25,16 @@ pub struct Manifest {
     pub project: ProjectSection,
     #[serde(default)]
     pub demo: DemoSection,
+    /// A scene-based game (Phase 3): `ackee run` loads this scene instead of the demo cube.
+    pub game: Option<GameSection>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct GameSection {
+    /// Startup scene, relative to the project directory.
+    pub scene: String,
+    /// Input map, relative to the project directory.
+    pub input: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -92,6 +102,17 @@ mod tests {
         let minimal: Manifest =
             toml::from_str("[project]\nname = \"x\"\nlanguage = \"rust\"\n").unwrap();
         assert!(minimal.demo.components.is_empty());
+        assert!(minimal.game.is_none());
+        let game: Manifest = toml::from_str(
+            "[project]
+name = \"g\"
+language = \"rust\"
+[game]
+scene = \"assets/level.ron\"
+",
+        )
+        .unwrap();
+        assert_eq!(game.game.unwrap().scene, "assets/level.ron");
     }
 
     #[test]

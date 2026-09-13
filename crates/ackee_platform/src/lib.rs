@@ -3,9 +3,12 @@
 //! The window and event loop themselves are driven by `ackee_engine`; this crate
 //! turns platform events into an [`Input`] resource that gameplay code reads.
 
+mod actions;
+
 use std::collections::HashSet;
 
 use ackee_core::math::Vec2;
+pub use actions::{AxisBinding, Binding, InputMap, InputRecording, KeyEvent};
 pub use winit::event::MouseButton;
 use winit::event::{ElementState, WindowEvent};
 pub use winit::keyboard::KeyCode;
@@ -89,6 +92,20 @@ impl Input {
     /// Scroll since last frame, in lines.
     pub fn scroll_delta(&self) -> Vec2 {
         self.scroll_delta
+    }
+
+    /// Keys pressed this frame, in a stable order.
+    pub fn pressed_keys(&self) -> Vec<KeyCode> {
+        let mut keys: Vec<_> = self.keys_pressed.iter().copied().collect();
+        keys.sort_by_key(|k| format!("{k:?}"));
+        keys
+    }
+
+    /// Keys released this frame, in a stable order.
+    pub fn released_keys(&self) -> Vec<KeyCode> {
+        let mut keys: Vec<_> = self.keys_released.iter().copied().collect();
+        keys.sort_by_key(|k| format!("{k:?}"));
+        keys
     }
 
     /// Records a key press or release (also used by tests and input replays).

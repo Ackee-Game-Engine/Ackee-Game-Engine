@@ -10,6 +10,7 @@ use ackee_platform::{Input, KeyCode};
 use ackee_scene::Transform;
 use ackee_script_api::*;
 
+use crate::api_gameplay;
 use crate::{from_abi_entity, to_abi_entity};
 
 pub(crate) static HOST_API: AckeeApi = AckeeApi {
@@ -25,6 +26,24 @@ pub(crate) static HOST_API: AckeeApi = AckeeApi {
     set_transform: host_set_transform,
     key_down: host_key_down,
     key_pressed: host_key_pressed,
+    find_entity: api_gameplay::find_entity,
+    entity_name: api_gameplay::entity_name,
+    global_get: api_gameplay::global_get,
+    global_set: api_gameplay::global_set,
+    action_down: api_gameplay::action_down,
+    action_pressed: api_gameplay::action_pressed,
+    axis_value: api_gameplay::axis_value,
+    velocity_get: api_gameplay::velocity_get,
+    velocity_set: api_gameplay::velocity_set,
+    apply_impulse: api_gameplay::apply_impulse,
+    move_character: api_gameplay::move_character,
+    raycast: api_gameplay::raycast,
+    overlaps: api_gameplay::overlaps,
+    play_sound: api_gameplay::play_sound,
+    set_status_text: api_gameplay::set_status_text,
+    spawn_prefab: api_gameplay::spawn_prefab,
+    request_save: api_gameplay::request_save,
+    request_load: api_gameplay::request_load,
 };
 
 /// State behind the opaque `host` pointer during script callbacks.
@@ -68,7 +87,7 @@ impl HostState {
 }
 
 /// Runs `f` with the host state and world, catching panics (which must not unwind into C).
-fn with_host<T>(
+pub(crate) fn with_host<T>(
     host: *mut c_void,
     default: T,
     f: impl FnOnce(&mut HostState, &mut World) -> T,

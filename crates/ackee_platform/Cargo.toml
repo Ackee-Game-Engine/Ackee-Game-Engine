@@ -10,7 +10,9 @@ publish = false
 
 [dependencies]
 ackee_core.workspace = true
-winit.workspace = true
+ron.workspace = true
+serde.workspace = true
+winit = { workspace = true, features = ["serde"] }
 
 [lints]
 workspace = true

@@ -24,9 +24,10 @@ USAGE:
         Create a gameplay module project (default language: cpp).
     ackee build [project-dir]
         Build the project's module. Rust projects must use edition 2024 or newer.
-    ackee run [project-dir] [--frames N] [--screenshot out.png] [--no-hot-reload]
-        Build, then run the module in the player. While it runs, `ackee build`
-        in another terminal hot-reloads the change.
+    ackee run [project-dir] [--frames N] [--screenshot out.png] [--no-hot-reload] [--mute]
+              [--replay input.ron] [--record input.ron] [--report report.json]
+        Build, then run the project's scene (or demo cube) in the player. While it
+        runs, `ackee build` in another terminal hot-reloads the change.
     ackee --version";
 
 fn main() -> ExitCode {
@@ -147,7 +148,17 @@ fn cmd_build(args: &[String]) -> Result<(), String> {
 }
 
 fn cmd_run(args: &[String]) -> Result<(), String> {
-    let parsed = parse(args, &["--no-hot-reload"], &["--frames", "--screenshot"])?;
+    let parsed = parse(
+        args,
+        &["--no-hot-reload", "--mute"],
+        &[
+            "--frames",
+            "--screenshot",
+            "--replay",
+            "--record",
+            "--report",
+        ],
+    )?;
     let project = project::Project::load(&parsed.project_dir()?)?;
     let module = builder::build(&project)?;
     println!("built {}", module.display());
@@ -155,7 +166,20 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
     let player = paths::player_executable()?;
     let mut command = std::process::Command::new(&player);
     command.arg("--module").arg(&module);
-    for component in &project.manifest.demo.components {
+    if let Some(game) = &project.manifest.game {
+        command.arg("--scene").arg(project.dir.join(&game.scene));
+        if let Some(input) = &game.input {
+            command.arg("--input").arg(project.dir.join(input));
+        }
+    }
+    for component in project
+        .manifest
+        .game
+        .is_none()
+        .then_some(&project.manifest.demo.components)
+        .into_iter()
+        .flatten()
+    {
         command
             .arg("--component")
             .arg(format!("{}.{component}", project.manifest.project.name));
@@ -165,6 +189,14 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
     }
     if let Some(screenshot) = parsed.value("--screenshot") {
         command.args(["--screenshot", screenshot]);
+    }
+    for option in ["--replay", "--record", "--report"] {
+        if let Some(value) = parsed.value(option) {
+            command.args([option, value]);
+        }
+    }
+    if parsed.has("--mute") {
+        command.arg("--mute");
     }
     if parsed.has("--no-hot-reload") {
         command.arg("--no-hot-reload");

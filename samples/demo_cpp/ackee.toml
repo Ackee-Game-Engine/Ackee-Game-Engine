@@ -1,0 +1,7 @@
+[project]
+name = "demo_cpp"
+language = "cpp"
+
+[game]
+scene = "../demo_assets/level.ron"
+input = "../demo_assets/input.ron"

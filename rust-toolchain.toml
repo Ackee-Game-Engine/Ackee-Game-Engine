@@ -1,5 +1,5 @@
 [toolchain]
-# Latest stable. Minimum supported Rust is 1.87 (edition 2024; wgpu 30 needs 1.87), enforced by
+# Latest stable. Minimum supported Rust is 1.89 (edition 2024; rapier 0.35 needs 1.89), enforced by
 # `rust-version` in Cargo.toml and a dedicated CI job.
 channel = "stable"
 components = ["rustfmt", "clippy"]

@@ -126,7 +126,9 @@ fn index(editor: &Editor, name: &str) -> usize {
 #[test]
 fn edits_undo_redo_and_save() {
     let assets = demo_copy("edit");
-    let original = SceneFile::load(&assets.join("level.ron")).unwrap();
+    let mut original = SceneFile::load(&assets.join("level.ron")).unwrap();
+    // The editor gives every entity an id when it opens a scene that lacks them.
+    assert!(original.assign_missing_ids());
     let mut editor = open(&assets, Vec::new());
     assert_eq!(editor.document(), &original);
     assert!(!editor.is_dirty());
@@ -824,4 +826,180 @@ fn inspector_shows_the_same_properties_for_cpp_and_rust() {
     let Some(cpp) = cpp_module() else { return };
     let cpp = inspect_player(cpp, "C++");
     assert_eq!(cpp, rust, "both languages reflect identical properties");
+}
+
+fn probe_module() -> PathBuf {
+    static PATH: OnceLock<PathBuf> = OnceLock::new();
+    PATH.get_or_init(|| {
+        let target = root().join("target/ackee-test-modules/probe_rust");
+        let status = Command::new(env!("CARGO"))
+            .args(["build", "-p", "probe_rust", "--target-dir"])
+            .arg(&target)
+            .current_dir(root())
+            .status()
+            .unwrap();
+        assert!(status.success(), "building probe_rust failed");
+        target.join("debug").join(format!(
+            "{}probe_rust{}",
+            std::env::consts::DLL_PREFIX,
+            std::env::consts::DLL_SUFFIX
+        ))
+    })
+    .clone()
+}
+
+fn live_property(
+    editor: &Editor,
+    entity: Entity,
+    component: &str,
+    property: &str,
+) -> PropertyValue {
+    editor
+        .components(entity)
+        .into_iter()
+        .find(|c| c.type_name == component)
+        .and_then(|c| c.properties.into_iter().find(|p| p.name == property))
+        .map(|p| p.value)
+        .unwrap_or_else(|| panic!("no {component}.{property}"))
+}
+
+fn scene_property(
+    editor: &Editor,
+    entity: Entity,
+    component: &str,
+    property: &str,
+) -> Option<PropertyLiteral> {
+    editor
+        .description(entity)?
+        .components
+        .into_iter()
+        .find(|c| c.type_name == component)?
+        .properties
+        .get(property)
+        .cloned()
+}
+
+#[test]
+fn entity_references_follow_ids_through_duplicates_and_saves() {
+    use ackee_editor_core::DropTarget;
+    use ackee_engine::scene::format::EntityDesc;
+
+    let assets = demo_copy("ids");
+    std::fs::write(
+        assets.join("prefabs/lamp.ron"),
+        r#"(name: Some("Lamp"), children: [(name: Some("Bulb"))])"#,
+    )
+    .unwrap();
+    let mut editor = open(&assets, vec![probe_module()]);
+    let id = |editor: &Editor, entity: Entity| editor.description(entity).unwrap().id.unwrap();
+    let with_id = |editor: &Editor, name: &str, wanted: u64| {
+        editor
+            .hierarchy()
+            .into_iter()
+            .filter(|row| row.label.starts_with(name))
+            .map(|row| row.entity)
+            .find(|&e| id(editor, e) == wanted)
+            .unwrap_or_else(|| panic!("no {name} with id {wanted}"))
+    };
+    let mut ids: Vec<u64> = Vec::new();
+    for entity in &editor.document().entities {
+        entity.visit(&mut |e| ids.push(e.id.expect("opened scenes get ids")));
+    }
+
+    // New entities get fresh authored ids.
+    let door = editor
+        .create(
+            EntityDesc {
+                name: Some("Door".into()),
+                ..Default::default()
+            },
+            "Create",
+        )
+        .unwrap();
+    let switch = editor
+        .create_in(
+            Some(door),
+            EntityDesc {
+                name: Some("Switch".into()),
+                ..Default::default()
+            },
+            "Create",
+        )
+        .unwrap();
+    let (door_id, switch_id) = (id(&editor, door), id(&editor, switch));
+    assert!(!ids.contains(&door_id) && !ids.contains(&switch_id) && door_id != switch_id);
+
+    // An entity property is stored as the target's id and set on the live component.
+    editor.add_component(door, "Inventory").unwrap();
+    // Changing components respawns the entity (and its children).
+    let (door, switch) = (
+        with_id(&editor, "Door", door_id),
+        with_id(&editor, "Switch", switch_id),
+    );
+    editor
+        .set_property(
+            door,
+            "Inventory",
+            "target",
+            PropertyValue::Entity(switch.to_bits()),
+            None,
+        )
+        .unwrap();
+    assert_eq!(
+        scene_property(&editor, door, "Inventory", "target"),
+        Some(PropertyLiteral::Number(switch_id as f64))
+    );
+    assert_eq!(
+        live_property(&editor, door, "Inventory", "target"),
+        PropertyValue::Entity(switch.to_bits())
+    );
+
+    // Entities inherited from a prefab have no lasting id, so they can't be referenced.
+    let lamp = editor
+        .instantiate(&assets.join("prefabs/lamp.ron"), Vec3::ZERO)
+        .unwrap();
+    let bulb = editor.children_of(lamp)[0];
+    let refused = editor.set_property(
+        door,
+        "Inventory",
+        "target",
+        PropertyValue::Entity(bulb.to_bits()),
+        None,
+    );
+    assert!(refused.unwrap_err().contains("saved in this scene"));
+
+    // A copy of the door points at the copy of its switch.
+    let door_copy = editor.duplicate(door).unwrap();
+    let switch_copy = editor.children_of(door_copy)[0];
+    let copy_switch_id = id(&editor, switch_copy);
+    assert_ne!(copy_switch_id, switch_id);
+    assert_eq!(
+        scene_property(&editor, door_copy, "Inventory", "target"),
+        Some(PropertyLiteral::Number(copy_switch_id as f64))
+    );
+    assert_eq!(
+        live_property(&editor, door_copy, "Inventory", "target"),
+        PropertyValue::Entity(switch_copy.to_bits())
+    );
+
+    // Moving the switch out keeps the reference; so do saving and opening again.
+    editor.reparent(&[switch], DropTarget::After(lamp)).unwrap();
+    let (door, switch) = (
+        with_id(&editor, "Door", door_id),
+        with_id(&editor, "Switch", switch_id),
+    );
+    assert_eq!(
+        live_property(&editor, door, "Inventory", "target"),
+        PropertyValue::Entity(switch.to_bits())
+    );
+    editor.save().unwrap();
+    let editor = open(&assets, vec![probe_module()]);
+    let (door, switch) = (
+        with_id(&editor, "Door", door_id),
+        with_id(&editor, "Switch", switch_id),
+    );
+    assert_eq!(
+        live_property(&editor, door, "Inventory", "target"),
+        PropertyValue::Entity(switch.to_bits())
+    );
 }

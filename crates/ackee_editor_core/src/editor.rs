@@ -20,7 +20,8 @@ use ackee_engine::core::math::{Quat, Vec3};
 use ackee_engine::ecs::{Entity, World};
 use ackee_engine::game::{
     GameAssets, GamePlugin, SceneEnvironment, apply_environment, attach_entity_tree, clear_scene,
-    despawn_entity, game_schedule, reload_changed_render_assets,
+    despawn_entity, finish_entity_refs, game_schedule, reload_changed_render_assets,
+    resolve_entity_refs,
 };
 use ackee_engine::platform::Input;
 use ackee_engine::reflect::{FieldMeta, PropertyValue, TypeDesc};
@@ -30,6 +31,7 @@ use ackee_engine::scene::format::{
     PropertyLiteral, SceneFile, TransformDesc,
 };
 use ackee_engine::scene::hierarchy;
+use ackee_engine::scene::ids::{self, RUNTIME_IDS_START};
 use ackee_engine::scene::{Globals, Name, SceneEntity, Transform};
 use ackee_engine::script_host::ScriptHost;
 use ackee_project::Project;
@@ -796,6 +798,9 @@ impl Editor {
     }
 
     fn after_document_replaced(&mut self) {
+        // Every authored entity gets an id, so properties can refer to it. Older scenes
+        // gain them on their next save.
+        self.document.assign_missing_ids();
         self.history.clear();
         self.saved_state = self.history.state_id();
         self.selection.clear();
@@ -878,6 +883,8 @@ impl Editor {
     ) -> Node {
         let entity = self.world.spawn();
         attach_entity_tree(&mut self.world, entity, resolved, &self.asset_root);
+        // References to this entity (or from it) that were waiting can be set now.
+        resolve_entity_refs(&mut self.world);
         if let Some((parent, index)) = parent
             && let Err(error) =
                 hierarchy::set_parent_at(&mut self.world, entity, Some(parent), index, false)
@@ -896,7 +903,7 @@ impl Editor {
             globals.0.clone_from(&self.document.globals);
         }
         let descriptions = self.document.entities.clone();
-        descriptions
+        let spawned = descriptions
             .iter()
             .map(|desc| {
                 let resolved = self.resolve(desc);
@@ -904,7 +911,9 @@ impl Editor {
                 attach_entity_tree(&mut self.world, entity, &resolved, &self.asset_root);
                 (entity, resolved)
             })
-            .collect()
+            .collect();
+        finish_entity_refs(&mut self.world);
+        spawned
     }
 
     /// Respawns the edit-mode world from the document, keeping the selection.
@@ -1082,10 +1091,14 @@ impl Editor {
                 else {
                     return false;
                 };
-                literal.to_value(&ty).is_some_and(|value| {
-                    host.set_property(world, entity, &qualified, property, value)
-                        .is_ok()
-                })
+                literal
+                    .to_value_resolving(&ty, &|id| {
+                        ids::entity_for_id(world, id).map(Entity::to_bits)
+                    })
+                    .is_some_and(|value| {
+                        host.set_property(world, entity, &qualified, property, value)
+                            .is_ok()
+                    })
             })
         })
     }
@@ -1284,10 +1297,11 @@ impl Editor {
                 [parent_path, vec![count]].concat()
             }
         };
-        let desc = EntityDesc {
+        let mut desc = EntityDesc {
             name: desc.name.as_deref().map(|n| self.unique_name(n)),
             ..desc
         };
+        self.give_fresh_ids(&mut desc);
         self.perform(
             Edit::Insert {
                 path: path.clone(),
@@ -1374,6 +1388,7 @@ impl Editor {
                 .and_then(|d| d.name)
                 .unwrap_or_else(|| "Entity".into());
             copy.name = Some(self.unique_name(&base));
+            self.give_fresh_ids(&mut copy);
             let mut copy_path = path.clone();
             *copy_path.last_mut().expect("paths are not empty") += 1;
             self.apply_step(
@@ -1389,6 +1404,37 @@ impl Editor {
         copies.reverse();
         self.set_selection(copies.clone());
         Ok(copies)
+    }
+
+    /// Gives an entity tree about to be added new authored ids, moving references between
+    /// its entities along (so a copied door still points at its copied switch).
+    fn give_fresh_ids(&self, desc: &mut EntityDesc) {
+        let mut next = self.document.next_authored_id();
+        let mut renamed = HashMap::new();
+        desc.visit_mut(&mut |e| {
+            if let Some(old) = e.id {
+                renamed.insert(old, next);
+            }
+            e.id = Some(next);
+            next += 1;
+        });
+        let Some(host) = self.world.resource::<ScriptHost>() else {
+            return;
+        };
+        desc.visit_mut(&mut |e| {
+            for component in &mut e.components {
+                let Ok(qualified) = host.resolve_type(&component.type_name) else {
+                    continue;
+                };
+                let types = host.property_types(&qualified);
+                for (property, literal) in &mut component.properties {
+                    if let Some((_, ty)) = types.iter().find(|(n, _)| n == property) {
+                        literal
+                            .map_entity_ids(ty, &mut |id| renamed.get(&id).copied().unwrap_or(id));
+                    }
+                }
+            }
+        });
     }
 
     /// Deletes an entity with its children.
@@ -1740,8 +1786,23 @@ impl Editor {
             .find(|f| f.name == property)
             .map(|f| f.ty)
             .ok_or_else(|| format!("`{component}` has no property `{property}`"))?;
-        let literal = PropertyLiteral::from_value(&value, &ty)
-            .ok_or_else(|| format!("`{property}` can't be stored in a scene yet"))?;
+        let world = &self.world;
+        let literal = PropertyLiteral::from_value_resolving(&value, &ty, &|bits| {
+            let target = Entity::from_bits(bits);
+            world
+                .is_alive(target)
+                .then(|| ids::scene_id_of(world, target))
+                .flatten()
+                // Runtime ids (entities inherited from prefabs) don't last.
+                .filter(|&id| id < RUNTIME_IDS_START)
+        })
+        .ok_or_else(|| {
+            if ty.contains_entities() {
+                format!("`{property}` can only refer to entities saved in this scene")
+            } else {
+                format!("`{property}` can't be stored in a scene")
+            }
+        })?;
         self.modify(entity, &format!("Set {property}"), merge_key, |desc| {
             if let Some(c) = desc
                 .components

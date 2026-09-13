@@ -33,6 +33,10 @@ either language.
   body, collider, character controller, sprite, 2D camera, particles, animator) and gameplay
   component properties, with a language badge for each component. Prefab instances show
   overridden values, which you can reset. **Add Component** adds any of them.
+  - Engine components are drawn from their reflected fields (ranges become sliders, colors
+    color pickers, asset paths drop targets).
+  - To set an entity property, drag an entity from the hierarchy onto the field. Copies made with
+    Duplicate point at each other's copies.
 - **Scene Settings:** the environment (exposure, bloom, tonemapping, gravity, random seed) and
   globals.
 - **Content Browser:** the asset directory. Open scenes, place prefabs and models, and drag

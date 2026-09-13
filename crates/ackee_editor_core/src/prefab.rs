@@ -83,6 +83,7 @@ pub fn instance_overrides(template: &EntityDesc, prefab: &str, edited: &EntityDe
         .collect();
 
     EntityDesc {
+        id: edited.id,
         name: differs(&template.name, &edited.name),
         prefab: Some(prefab.to_owned()),
         transform,

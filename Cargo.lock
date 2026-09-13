@@ -175,6 +175,18 @@ dependencies = [
 [[package]]
 name = "ackee_reflect"
 version = "0.1.0"
+dependencies = [
+ "ackee_reflect_derive",
+]
+
+[[package]]
+name = "ackee_reflect_derive"
+version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
 
 [[package]]
 name = "ackee_render"

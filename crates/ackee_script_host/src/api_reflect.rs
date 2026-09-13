@@ -7,7 +7,10 @@ use ackee_reflect::raw::{self, RawArray, RawString};
 use ackee_reflect::{PropertyValue, TypeDesc};
 use ackee_script_api::*;
 
-use crate::api::{HOST_API, with_host};
+use ackee_ecs::{Entity, World};
+use ackee_scene::EngineComponents;
+
+use crate::api::{HOST_API, HostState, with_host};
 use crate::api_gameplay::text;
 use crate::values::{from_abi_value, to_abi_value};
 use crate::{ScriptEvent, from_abi_entity};
@@ -283,7 +286,7 @@ pub(crate) unsafe extern "C" fn component_get_field(
         let entity = from_abi_entity(entity);
         let Some((object, desc)) = script_host.field_location(world, entity, component, field)
         else {
-            return ACKEE_ERROR;
+            return engine_get_field(state, world, entity, component, field, out);
         };
         if !crate::types::passable(&desc.ty) || state.active_objects.contains(&object) {
             return ACKEE_ERROR;
@@ -344,7 +347,7 @@ pub(crate) unsafe extern "C" fn component_set_field(
         let entity = from_abi_entity(entity);
         let Some((object, desc)) = script_host.field_location(world, entity, component, field)
         else {
-            return ACKEE_ERROR;
+            return engine_set_field(world, entity, component, field, value);
         };
         if state.active_objects.contains(&object) {
             return ACKEE_ERROR;
@@ -360,4 +363,86 @@ pub(crate) unsafe extern "C" fn component_set_field(
             Err(_) => ACKEE_ERROR,
         }
     })
+}
+
+/// Reads a field of a reflected engine component (`Transform`, `Camera`, ...). Text is kept
+/// in the host state, so it stays valid until the callbacks finish.
+fn engine_get_field(
+    state: &mut HostState,
+    world: &World,
+    entity: Entity,
+    component: &str,
+    field: &str,
+    out: *mut AckeeValue,
+) -> AckeeStatus {
+    let Some(value) = world
+        .resource::<EngineComponents>()
+        .and_then(|registry| registry.get_field(world, entity, component, field))
+    else {
+        return ACKEE_ERROR;
+    };
+    let is_string = matches!(value, PropertyValue::String(_));
+    let value = match value {
+        PropertyValue::String(text) | PropertyValue::Asset(text) => {
+            state.engine_text.push(text);
+            let kept = state.engine_text.last().expect("just pushed");
+            let borrowed = AckeeStr {
+                data: kept.as_ptr().cast(),
+                length: kept.len(),
+            };
+            AckeeValue {
+                type_: if is_string {
+                    ACKEE_PROPERTY_STRING
+                } else {
+                    ACKEE_PROPERTY_ASSET
+                },
+                _reserved: 0,
+                data: AckeeValueData { string: borrowed },
+            }
+        }
+        other => match to_abi_value(&other) {
+            Some(value) => value,
+            None => return ACKEE_ERROR,
+        },
+    };
+    // SAFETY: `out` is writable (module contract).
+    unsafe { out.write(value) };
+    ACKEE_OK
+}
+
+/// Writes a field of a reflected engine component.
+fn engine_set_field(
+    world: &mut World,
+    entity: Entity,
+    component: &str,
+    field: &str,
+    value: &AckeeValue,
+) -> AckeeStatus {
+    let Some(registry) = world.resource::<EngineComponents>() else {
+        return ACKEE_ERROR;
+    };
+    let Some(ty) = registry
+        .get(component)
+        .and_then(|c| c.field(field))
+        .map(|f| f.ty.clone())
+    else {
+        return ACKEE_ERROR;
+    };
+    // SAFETY: the value's strings are valid for the call (module contract).
+    let Some(converted) = (unsafe { from_abi_value(value, &ty) }) else {
+        return ACKEE_ERROR;
+    };
+    // The registry is a plain resource; take it out so the setter can borrow the world.
+    let Some(registry) = world.remove_resource::<EngineComponents>() else {
+        return ACKEE_ERROR;
+    };
+    let result = registry.set_field(world, entity, component, field, converted);
+    world.insert_resource(registry);
+    match result {
+        Ok(()) => ACKEE_OK,
+        Err(error) => {
+            ackee_core::log::warn!(target: "script", %error, "component_set_field failed");
+            ACKEE_ERROR
+        }
+    }
 }

@@ -94,6 +94,8 @@ pub(crate) struct HostState {
     pub(crate) active_objects: Vec<*mut u8>,
     /// Events emitted during the callbacks, delivered afterwards.
     pub(crate) events: Vec<ScriptEvent>,
+    /// Text read from engine components, kept alive until the callbacks finish.
+    pub(crate) engine_text: Vec<String>,
 }
 
 impl HostState {
@@ -105,6 +107,7 @@ impl HostState {
             script_host: host,
             active_objects: Vec::new(),
             events: Vec::new(),
+            engine_text: Vec::new(),
         }
     }
 

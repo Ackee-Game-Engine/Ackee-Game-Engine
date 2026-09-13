@@ -18,6 +18,7 @@
 
 mod app;
 pub mod cook;
+pub mod engine_components;
 mod error;
 pub mod game;
 mod runner;

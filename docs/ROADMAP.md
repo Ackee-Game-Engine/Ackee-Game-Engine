@@ -180,7 +180,7 @@ Internal work that networking, graphs, ragdolls, terrain and web would otherwise
     - `ackee package --static` generates a player crate that links the module in. Hot reload is off for static modules.
     - Required on the web, and preferred for signed macOS builds.
 - [x] **Reflection v2** (`crates/ackee_reflect`, [ADR 0012](adr/0012-reflection-v2.md))
-  - New types: `String`, `Entity` reference, `Enum`, `Vec2`, `Vec4`, `Color`, `Mat4`, `Asset` path, fixed and dynamic `Array`, nested `Struct`. `TypeDesc` describes full types on the host; `PropertyValue` holds any value; scenes store text, lists and maps (entity references wait for stable ids).
+  - New types: `String`, `Entity` reference, `Enum`, `Vec2`, `Vec4`, `Color`, `Mat4`, `Asset` path, fixed and dynamic `Array`, nested `Struct`. `TypeDesc` describes full types on the host; `PropertyValue` holds any value; scenes store text, lists and maps.
   - Flags: `REPLICATED`, `REP_NOTIFY`, `SAVE_GAME`, `TRANSIENT`, `EDIT_READ_ONLY`, `HIDDEN`. Metadata: range, step, tooltip, category, quantization (min, max, bits), notify function. The inspector uses them.
   - `AckeeString` and `AckeeArray` buffers come from the engine's allocator (`string_assign`, `array_resize`), so either side writes and the other frees. SDK wrappers: C++ `ackee::String` / `ackee::Array<T>` / `ackee::AssetPath`, Rust `ackee::AString` / `ackee::AArray<T>` / `ackee::AssetPath`. The derives (`Enum`, `Struct`) live in `ackee_macros`.
 - [x] **ABI extension tables** ([ADR 0011](adr/0011-abi-extension-tables.md))
@@ -193,11 +193,11 @@ Internal work that networking, graphs, ragdolls, terrain and web would otherwise
   - Host natives (find entity, globals, spawn prefab, raycast, sound, status, log) use the same descriptors in `ackee_script_host/src/natives.rs`, so graphs and RPCs see one registry.
   - Rust SDK: `#[ackee::functions] impl T { #[function(graph)] fn open(&mut self, ctx: &mut Context, speed: f32) -> bool }`, `#[event(opened(speed: f32))]` and `#[property(replicated, notify = on_health, range(0.0, 100.0))]`.
   - C++ SDK: `ACKEE_FUNCTIONS(ACKEE_FUNCTION(open, ackee::graph, ackee::params("speed")))` with thunks generated from the member-function-pointer type, `ACKEE_EVENTS(ACKEE_EVENT(opened, ackee::param<float>("speed")))`, and `ACKEE_PROPERTY(float, health, ackee::replicated, ackee::notify("on_health"), ackee::range(0, 100))`.
-- [ ] **Engine components reflected** (`Transform`, `MeshRenderer`, `SkinnedMeshRenderer`, material, `Camera`, `Camera2d`, lights, `Sprite`, particle emitters, `Animator`, `RigidBody`, `Collider`, `CharacterController`)
-  - The inspector becomes generic; hand-written widgets remain only as optional custom editors.
-  - `component_get_field` / `component_set_field` in the ABI, so later phases need fewer bespoke functions.
-  - Scene format stores engine components by type name in `components`, like gameplay components. Earlier files migrate on load.
-- [ ] **Stable identity:** `SceneId(u64)` assigned at authoring and saved in scenes (prefab instances use `hash(instance id, prefab-local id)`), plus an `EntityMap` resource. Entity references serialize as `SceneId`.
+- [x] **Engine components reflected** ([ADR 0013](adr/0013-engine-reflection-and-scene-ids.md))
+  - `ackee_reflect::Reflect` with `#[derive(Reflect)]`; the scene descriptions derive it, and the inspector draws them generically (mesh and collider shapes keep custom editors).
+  - An `EngineComponents` resource: `Transform`, `Name`, `Camera`, `Camera2d`, `DirectionalLight`, `Sprite`, `ParticleEmitter`, `Animator`, and read-only `RigidBody`, `Collider`, `CharacterController`. `component_get_field` / `component_set_field` reach them from both languages. (`MeshRenderer` and `SkinnedMeshRenderer` hold GPU handles and aren't reflected.)
+  - Decided against storing engine components by type name in scene files: the typed sections stay, and reflection gives tools uniform access (ADR 0013).
+- [x] **Stable identity:** `SceneId(u64)` and an `EntityMap` resource. `EntityDesc::id` is authored (the editor assigns ids on open, create and duplicate); other entities get runtime ids that saves keep. Entity references in scenes and saves serialize as scene ids, including forward references. Prefab-internal entities get runtime ids for now instead of `hash(instance id, prefab-local id)`.
 - [x] **ECS** (`crates/ackee_ecs`, [ADR 0010](adr/0010-ecs-filters-change-ticks-commands.md))
   - `With<T>` and `Without<T>` query filters.
   - Per-column change ticks with `Changed<T>` and `Added<T>`.
@@ -208,7 +208,7 @@ Internal work that networking, graphs, ragdolls, terrain and web would otherwise
   - Stages: `PreUpdate`, `FixedUpdate` (0–8 runs per frame from the `FixedTime` resource), `Update`, `PostUpdate`; rendering follows. Labelled systems with before/after ordering. Still single-threaded.
   - `FixedTime` counts ticks. Physics and the new script `on_fixed_tick` run in `FixedUpdate`; `on_tick` stays variable-rate. Animation sampling moves to `FixedUpdate` with ragdolls in Phase 8.
   - Render interpolation: opt-in `Interpolated` entities record their transform before each fixed step, and rendering blends by `FixedTime::alpha()`.
-- [ ] **Binary serialization** (`crates/ackee_reflect/src/binary.rs`): `BitWriter` / `BitReader`, ranged-float and smallest-three quaternion quantizers, varints, and reflected value encoding with a schema hash.
+- [x] **Binary serialization** (`crates/ackee_reflect/src/binary.rs`): `BitWriter` / `BitReader`, ranged-float and smallest-three quaternion quantizers, varints, and reflected value encoding with a schema hash.
 - [ ] **Physics foundations**
   - `Physics::snapshot()` and `restore()`, covering rapier state plus the Ackee entity maps.
   - A `deterministic` cargo feature that enables `rapier3d/enhanced-determinism`, selected by `[physics] deterministic` in `ackee.toml`.
@@ -555,7 +555,7 @@ Each is written as an ADR in `docs/adr/` when its phase starts. Phase 5 used 000
 | 6 | Asynchronous VFS sources | A `Source` trait behind `ackee_vfs` mounts (pack, directory, HTTP), `read_async`, and no `std::fs` fallback on wasm. |
 | 6 | Reflection v2 and ABI extension tables (ADR 0011, ADR 0012) | Freeze V1 descriptor structs; trailing `ext` pointer gated by `abi_minor >= 3`; host-allocated strings and arrays. |
 | 6 | Function and event registry (ADR 0012) | `AckeeFunctionInfo` / `AckeeEventInfo` with `AckeeValue` arguments; one registry for natives, graphs, RPCs and `call_function`. |
-| 6 | Stable identities | `SceneId` at authoring, `NetId` at runtime (derived from `SceneId` for level entities). |
+| 6 | Reflected engine components and stable identities (ADR 0013) | `Reflect` derive for engine types and an `EngineComponents` registry; typed scene sections stay. `SceneId` at authoring (runtime ids above 2^40), `NetId` at runtime (derived from `SceneId` for level entities); binary value encoding with a schema hash. |
 | 6 | Schedule, fixed update and interpolation (ADR 0008) | Named stages, `FixedUpdate`, `on_fixed_tick`, interpolation by `alpha()`; still single-threaded. |
 | 6 | ECS additions (ADR 0010) | Filters, change ticks, command buffers, `NonSend` resources (instead of wgpu's `fragile-send-sync-non-atomic-wasm`). |
 | 6 | Render graph and capability tiers | Passes declare resources; Full (WebGPU baseline) and Downlevel (WebGL2); every feature states its behaviour per tier. Supersedes the render-graph wording in ADR 0003. |

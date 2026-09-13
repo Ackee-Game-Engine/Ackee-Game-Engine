@@ -4,15 +4,18 @@
 use ackee_editor_core::assets::{AssetKind, classify};
 use ackee_editor_core::{ComponentView, Editor, PropertyRow};
 use ackee_engine::ecs::Entity;
-use ackee_engine::reflect::{FieldFlags, FieldMeta, PropertyValue, TypeDesc};
+use std::path::Path;
+
+use ackee_engine::reflect::{FieldDesc, FieldFlags, FieldMeta, PropertyValue, Reflect, TypeDesc};
 use ackee_engine::scene::format::{
-    AnimatorDesc, BodyKind, Camera2dDesc, CameraDesc, CharacterControllerDesc, ColliderDesc,
-    EntityDesc, LightDesc, MaterialDesc, MeshDesc, ParticlesDesc, RigidBodyDesc, ShapeDesc,
-    SpriteAnimationDesc, SpriteDesc, TransformDesc,
+    AnimatorDesc, Camera2dDesc, CameraDesc, CharacterControllerDesc, ColliderDesc, EntityDesc,
+    LightDesc, MaterialDesc, MeshDesc, ParticlesDesc, RigidBodyDesc, ShapeDesc, SpriteDesc,
+    TransformDesc,
 };
 use egui::{Color32, RichText, Ui};
 
 use crate::app::UiState;
+use crate::hierarchy::RowPayload;
 use crate::viewport::AssetPayload;
 
 pub fn show(ui: &mut Ui, editor: &mut Editor, state: &mut UiState) {
@@ -55,28 +58,28 @@ pub fn show(ui: &mut Ui, editor: &mut Editor, state: &mut UiState) {
                     "Material",
                     &mut desc.material,
                     !inherited(|t| t.material.is_some()),
-                    |ui, material| material_ui(ui, material, editor.asset_root()),
+                    |ui, material| reflected_ui(ui, "material", material, editor.asset_root()),
                 );
                 optional(
                     ui,
                     "Camera",
                     &mut desc.camera,
                     !inherited(|t| t.camera.is_some()),
-                    camera_ui,
+                    |ui, camera| reflected_ui(ui, "camera", camera, editor.asset_root()),
                 );
                 optional(
                     ui,
                     "Directional Light",
                     &mut desc.directional_light,
                     !inherited(|t| t.directional_light.is_some()),
-                    light_ui,
+                    |ui, light| reflected_ui(ui, "light", light, editor.asset_root()),
                 );
                 optional(
                     ui,
                     "Rigid Body",
                     &mut desc.rigid_body,
                     !inherited(|t| t.rigid_body.is_some()),
-                    body_ui,
+                    |ui, body| reflected_ui(ui, "body", body, editor.asset_root()),
                 );
                 optional(
                     ui,
@@ -90,35 +93,37 @@ pub fn show(ui: &mut Ui, editor: &mut Editor, state: &mut UiState) {
                     "Character Controller",
                     &mut desc.character_controller,
                     !inherited(|t| t.character_controller.is_some()),
-                    controller_ui,
+                    |ui, controller| {
+                        reflected_ui(ui, "controller", controller, editor.asset_root())
+                    },
                 );
                 optional(
                     ui,
                     "Sprite",
                     &mut desc.sprite,
                     !inherited(|t| t.sprite.is_some()),
-                    |ui, sprite| sprite_ui(ui, sprite, editor.asset_root()),
+                    |ui, sprite| reflected_ui(ui, "sprite", sprite, editor.asset_root()),
                 );
                 optional(
                     ui,
                     "2D Camera",
                     &mut desc.camera_2d,
                     !inherited(|t| t.camera_2d.is_some()),
-                    camera_2d_ui,
+                    |ui, camera| reflected_ui(ui, "camera_2d", camera, editor.asset_root()),
                 );
                 optional(
                     ui,
                     "Particles",
                     &mut desc.particles,
                     !inherited(|t| t.particles.is_some()),
-                    |ui, particles| particles_ui(ui, particles, editor.asset_root()),
+                    |ui, particles| reflected_ui(ui, "particles", particles, editor.asset_root()),
                 );
                 optional(
                     ui,
                     "Animator",
                     &mut desc.animator,
                     !inherited(|t| t.animator.is_some()),
-                    animator_ui,
+                    |ui, animator| reflected_ui(ui, "animator", animator, editor.asset_root()),
                 );
             });
 
@@ -259,22 +264,6 @@ fn vec3(ui: &mut Ui, label: &str, value: &mut [f32; 3], speed: f32) {
     ui.end_row();
 }
 
-fn rgb(ui: &mut Ui, label: &str, value: &mut [f32; 3]) {
-    ui.label(label);
-    ui.horizontal(|ui| {
-        ui.color_edit_button_rgb(value);
-        for component in value.iter_mut() {
-            ui.add(
-                egui::DragValue::new(component)
-                    .speed(0.01)
-                    .range(0.0..=100.0)
-                    .max_decimals(2),
-            );
-        }
-    });
-    ui.end_row();
-}
-
 fn transform_ui(ui: &mut Ui, transform: &mut TransformDesc, editor: &Editor, entity: Entity) {
     grid(ui, "transform", |ui| {
         vec3(ui, "Position", &mut transform.translation, 0.05);
@@ -338,7 +327,7 @@ fn mesh_ui(ui: &mut Ui, mesh: &mut MeshDesc, asset_root: &std::path::Path) {
             }
             MeshDesc::Gltf(path) => {
                 ui.label("Model");
-                asset_field(ui, path, asset_root, AssetKind::Model);
+                asset_field_of(ui, path, asset_root, Some(AssetKind::Model));
                 ui.end_row();
             }
             MeshDesc::Cube | MeshDesc::Sphere => {}
@@ -358,12 +347,17 @@ fn mesh_ui(ui: &mut Ui, mesh: &mut MeshDesc, asset_root: &std::path::Path) {
     }
 }
 
-/// A path field that accepts drops of `kind` from the content browser.
-fn asset_field(
+/// A path field that accepts drops from the content browser.
+fn asset_field(ui: &mut Ui, path: &mut String, asset_root: &Path) -> bool {
+    asset_field_of(ui, path, asset_root, None)
+}
+
+/// Like [`asset_field`], accepting only assets of `kind` when given.
+fn asset_field_of(
     ui: &mut Ui,
     path: &mut String,
-    asset_root: &std::path::Path,
-    kind: AssetKind,
+    asset_root: &Path,
+    kind: Option<AssetKind>,
 ) -> bool {
     let label = if path.is_empty() {
         "(drop here)".to_owned()
@@ -372,117 +366,21 @@ fn asset_field(
     };
     let response = ui
         .add(egui::Button::new(RichText::new(label).monospace()).min_size(egui::vec2(160.0, 0.0)))
-        .on_hover_text(format!(
-            "Drag a {} from the content browser",
-            kind.label().to_lowercase()
-        ));
+        .on_hover_text(match kind {
+            Some(kind) => format!(
+                "Drag a {} from the content browser",
+                kind.label().to_lowercase()
+            ),
+            None => "Drag a file from the content browser".to_owned(),
+        });
     if let Some(payload) = response.dnd_release_payload::<AssetPayload>()
-        && classify(&payload.0) == kind
+        && kind.is_none_or(|kind| classify(&payload.0) == kind)
         && let Some(relative) = ackee_project::relative_to(&payload.0, asset_root)
     {
         *path = relative;
         return true;
     }
     false
-}
-
-fn material_ui(ui: &mut Ui, material: &mut MaterialDesc, asset_root: &std::path::Path) {
-    grid(ui, "material", |ui| {
-        ui.label("Base color");
-        ui.horizontal(|ui| {
-            let mut color = [
-                material.base_color[0],
-                material.base_color[1],
-                material.base_color[2],
-            ];
-            if ui.color_edit_button_rgb(&mut color).changed() {
-                material.base_color[..3].copy_from_slice(&color);
-            }
-            ui.add(
-                egui::DragValue::new(&mut material.base_color[3])
-                    .speed(0.01)
-                    .range(0.0..=1.0)
-                    .prefix("A "),
-            );
-        });
-        ui.end_row();
-        ui.label("Texture");
-        ui.horizontal(|ui| {
-            let mut path = material.texture.clone().unwrap_or_default();
-            if asset_field(ui, &mut path, asset_root, AssetKind::Texture) {
-                material.texture = Some(path);
-            }
-            if material.texture.is_some() && ui.small_button("Clear").clicked() {
-                material.texture = None;
-            }
-        });
-        ui.end_row();
-        slider(ui, "Metallic", &mut material.metallic, 0.0..=1.0);
-        slider(ui, "Roughness", &mut material.roughness, 0.0..=1.0);
-        rgb(ui, "Emissive", &mut material.emissive);
-    });
-}
-
-fn camera_ui(ui: &mut Ui, camera: &mut CameraDesc) {
-    grid(ui, "camera", |ui| {
-        slider(ui, "Field of view", &mut camera.fov_degrees, 10.0..=120.0);
-        drag(ui, "Near", &mut camera.near, 0.01);
-        drag(ui, "Far", &mut camera.far, 1.0);
-        let mut clear = [
-            camera.clear_color[0],
-            camera.clear_color[1],
-            camera.clear_color[2],
-        ];
-        rgb(ui, "Clear color", &mut clear);
-        camera.clear_color[..3].copy_from_slice(&clear);
-    });
-}
-
-fn light_ui(ui: &mut Ui, light: &mut LightDesc) {
-    grid(ui, "light", |ui| {
-        rgb(ui, "Color", &mut light.color);
-        drag(ui, "Intensity", &mut light.intensity, 0.02);
-        rgb(ui, "Ambient", &mut light.ambient);
-        ui.label("Shadows");
-        ui.checkbox(&mut light.shadows, "");
-        ui.end_row();
-    });
-}
-
-fn body_ui(ui: &mut Ui, body: &mut RigidBodyDesc) {
-    grid(ui, "body", |ui| {
-        ui.label("Type");
-        egui::ComboBox::from_id_salt("body_kind")
-            .selected_text(format!("{:?}", body.kind))
-            .show_ui(ui, |ui| {
-                for kind in [BodyKind::Dynamic, BodyKind::Fixed, BodyKind::Kinematic] {
-                    ui.selectable_value(&mut body.kind, kind, format!("{kind:?}"));
-                }
-            });
-        ui.end_row();
-        ui.label("Mass");
-        ui.horizontal(|ui| {
-            let mut custom = body.mass.is_some();
-            if ui.checkbox(&mut custom, "Custom").changed() {
-                body.mass = custom.then_some(1.0);
-            }
-            if let Some(mass) = &mut body.mass {
-                ui.add(
-                    egui::DragValue::new(mass)
-                        .speed(0.05)
-                        .range(0.001..=f32::MAX)
-                        .suffix(" kg"),
-                );
-            }
-        });
-        ui.end_row();
-        drag(ui, "Linear damping", &mut body.linear_damping, 0.01);
-        drag(ui, "Angular damping", &mut body.angular_damping, 0.01);
-        ui.label("Lock rotations");
-        ui.checkbox(&mut body.lock_rotations, "");
-        ui.end_row();
-        vec3(ui, "Initial velocity", &mut body.linear_velocity, 0.05);
-    });
 }
 
 fn collider_ui(ui: &mut Ui, collider: &mut ColliderDesc) {
@@ -536,269 +434,58 @@ fn collider_ui(ui: &mut Ui, collider: &mut ColliderDesc) {
     });
 }
 
-fn controller_ui(ui: &mut Ui, controller: &mut CharacterControllerDesc) {
-    grid(ui, "controller", |ui| {
-        slider(
-            ui,
-            "Max slope",
-            &mut controller.max_slope_degrees,
-            0.0..=89.0,
-        );
-        drag(ui, "Step height", &mut controller.step_height, 0.01);
-        drag(ui, "Snap to ground", &mut controller.snap_to_ground, 0.01);
-        drag(ui, "Push strength", &mut controller.push_strength, 0.05);
+/// An engine component edited through its reflected description. Mesh and collider shapes
+/// keep their own editors; everything else comes from the fields' types and metadata.
+fn reflected_ui<T: Reflect>(ui: &mut Ui, id: &str, target: &mut T, asset_root: &Path) {
+    let env = WidgetEnv {
+        asset_root,
+        entity_name: &|_| None,
+    };
+    let TypeDesc::Struct(desc) = T::type_desc() else {
+        return;
+    };
+    let PropertyValue::Struct(mut fields) = target.to_value() else {
+        return;
+    };
+    let mut changed = false;
+    grid(ui, id, |ui| {
+        for (name, value) in fields.iter_mut() {
+            let Some(field) = desc.fields.iter().find(|f| &f.name == name) else {
+                continue;
+            };
+            if field.meta.flags.contains(FieldFlags::HIDDEN) {
+                continue;
+            }
+            let label = ui.label(field_label(field));
+            if let Some(tooltip) = &field.meta.tooltip {
+                label.on_hover_text(tooltip);
+            }
+            let read_only = field.meta.flags.contains(FieldFlags::EDIT_READ_ONLY);
+            changed |= ui
+                .add_enabled_ui(!read_only, |ui| {
+                    value_widget(ui, &field.ty, &field.meta, value, &env)
+                })
+                .inner;
+            ui.end_row();
+        }
     });
-}
-
-fn sprite_ui(ui: &mut Ui, sprite: &mut SpriteDesc, asset_root: &std::path::Path) {
-    grid(ui, "sprite", |ui| {
-        ui.label("Texture");
-        ui.horizontal(|ui| {
-            let mut path = sprite.texture.clone().unwrap_or_default();
-            if asset_field(ui, &mut path, asset_root, AssetKind::Texture) {
-                sprite.texture = Some(path);
-            }
-            if sprite.texture.is_some() && ui.small_button("Clear").clicked() {
-                sprite.texture = None;
-            }
-        });
-        ui.end_row();
-        ui.label("Color");
-        ui.horizontal(|ui| {
-            let mut color = [sprite.color[0], sprite.color[1], sprite.color[2]];
-            if ui.color_edit_button_rgb(&mut color).changed() {
-                sprite.color[..3].copy_from_slice(&color);
-            }
-            for component in &mut sprite.color {
-                ui.add(
-                    egui::DragValue::new(component)
-                        .speed(0.01)
-                        .range(0.0..=100.0)
-                        .max_decimals(2),
-                );
-            }
-        });
-        ui.end_row();
-        ui.label("Size");
-        ui.horizontal(|ui| {
-            for component in &mut sprite.size {
-                ui.add(egui::DragValue::new(component).speed(0.02).max_decimals(3));
-            }
-        });
-        ui.end_row();
-        ui.label("Anchor");
-        ui.horizontal(|ui| {
-            for component in &mut sprite.anchor {
-                ui.add(
-                    egui::DragValue::new(component)
-                        .speed(0.01)
-                        .range(0.0..=1.0)
-                        .max_decimals(2),
-                );
-            }
-        });
-        ui.end_row();
-        ui.label("Layer");
-        ui.add(egui::DragValue::new(&mut sprite.layer));
-        ui.end_row();
-        ui.label("Flip");
-        ui.horizontal(|ui| {
-            ui.checkbox(&mut sprite.flip_x, "X");
-            ui.checkbox(&mut sprite.flip_y, "Y");
-        });
-        ui.end_row();
-        ui.label("Sheet");
-        ui.horizontal(|ui| {
-            ui.add(
-                egui::DragValue::new(&mut sprite.sheet[0])
-                    .range(1..=64)
-                    .prefix("cols "),
-            );
-            ui.add(
-                egui::DragValue::new(&mut sprite.sheet[1])
-                    .range(1..=64)
-                    .prefix("rows "),
-            );
-        });
-        ui.end_row();
-        ui.label("Frame");
-        ui.add(
-            egui::DragValue::new(&mut sprite.frame)
-                .range(0..=sprite.sheet[0] * sprite.sheet[1] - 1),
-        );
-        ui.end_row();
-    });
-    ui.label(RichText::new("Animations").strong());
-    let mut remove = None;
-    for (i, animation) in sprite.animations.iter_mut().enumerate() {
-        ui.horizontal(|ui| {
-            ui.add(egui::TextEdit::singleline(&mut animation.name).desired_width(80.0));
-            ui.add(egui::DragValue::new(&mut animation.first).prefix("from "));
-            ui.add(egui::DragValue::new(&mut animation.last).prefix("to "));
-            ui.add(
-                egui::DragValue::new(&mut animation.fps)
-                    .speed(0.2)
-                    .suffix(" fps"),
-            );
-            ui.checkbox(&mut animation.looping, "loop");
-            if ui.small_button("x").clicked() {
-                remove = Some(i);
-            }
-        });
+    if changed {
+        // The widgets only produce values of the right types.
+        let _ = target.apply(&PropertyValue::Struct(fields));
     }
-    if let Some(i) = remove {
-        sprite.animations.remove(i);
+}
+
+/// `label`, or the field name with spaces: `linear_damping` becomes `Linear damping`.
+fn field_label(field: &FieldDesc) -> String {
+    if let Some(label) = &field.meta.label {
+        return label.clone();
     }
-    ui.horizontal(|ui| {
-        if ui.small_button("Add animation").clicked() {
-            sprite.animations.push(SpriteAnimationDesc {
-                name: format!("Animation{}", sprite.animations.len() + 1),
-                ..Default::default()
-            });
-        }
-        let names: Vec<String> = sprite.animations.iter().map(|a| a.name.clone()).collect();
-        egui::ComboBox::from_id_salt("sprite_play")
-            .selected_text(sprite.play.clone().unwrap_or_else(|| "(none)".into()))
-            .show_ui(ui, |ui| {
-                ui.selectable_value(&mut sprite.play, None, "(none)");
-                for name in names {
-                    ui.selectable_value(&mut sprite.play, Some(name.clone()), name);
-                }
-            });
-        ui.label("plays at start");
-    });
-}
-
-fn camera_2d_ui(ui: &mut Ui, camera: &mut Camera2dDesc) {
-    grid(ui, "camera_2d", |ui| {
-        drag(ui, "Visible height", &mut camera.height, 0.1);
-        let mut clear = [
-            camera.clear_color[0],
-            camera.clear_color[1],
-            camera.clear_color[2],
-        ];
-        rgb(ui, "Clear color", &mut clear);
-        camera.clear_color[..3].copy_from_slice(&clear);
-    });
-}
-
-fn range_pair(ui: &mut Ui, label: &str, value: &mut [f32; 2], speed: f32) {
-    ui.label(label);
-    ui.horizontal(|ui| {
-        ui.add(
-            egui::DragValue::new(&mut value[0])
-                .speed(speed)
-                .max_decimals(3),
-        );
-        ui.label("to");
-        ui.add(
-            egui::DragValue::new(&mut value[1])
-                .speed(speed)
-                .max_decimals(3),
-        );
-    });
-    ui.end_row();
-}
-
-fn rgba(ui: &mut Ui, label: &str, value: &mut [f32; 4]) {
-    ui.label(label);
-    ui.horizontal(|ui| {
-        let mut color = [value[0], value[1], value[2]];
-        if ui.color_edit_button_rgb(&mut color).changed() {
-            value[..3].copy_from_slice(&color);
-        }
-        for component in value.iter_mut() {
-            ui.add(
-                egui::DragValue::new(component)
-                    .speed(0.01)
-                    .range(0.0..=100.0)
-                    .max_decimals(2),
-            );
-        }
-    });
-    ui.end_row();
-}
-
-fn particles_ui(ui: &mut Ui, particles: &mut ParticlesDesc, asset_root: &std::path::Path) {
-    grid(ui, "particles", |ui| {
-        ui.label("Emitting");
-        ui.checkbox(&mut particles.emitting, "");
-        ui.end_row();
-        drag(ui, "Rate", &mut particles.rate, 0.5);
-        ui.label("Burst");
-        ui.add(egui::DragValue::new(&mut particles.burst));
-        ui.end_row();
-        ui.label("Max particles");
-        ui.add(egui::DragValue::new(&mut particles.max_particles).range(1..=100_000));
-        ui.end_row();
-        range_pair(ui, "Lifetime", &mut particles.lifetime, 0.02);
-        range_pair(ui, "Speed", &mut particles.speed, 0.05);
-        vec3(ui, "Direction", &mut particles.direction, 0.02);
-        slider(ui, "Spread", &mut particles.spread_degrees, 0.0..=180.0);
-        ui.label("Flat (2D)");
-        ui.checkbox(&mut particles.flat, "");
-        ui.end_row();
-        vec3(ui, "Area", &mut particles.area, 0.05);
-        vec3(ui, "Gravity", &mut particles.gravity, 0.05);
-        drag(ui, "Drag", &mut particles.drag, 0.02);
-        range_pair(ui, "Size", &mut particles.size, 0.01);
-        rgba(ui, "Start color", &mut particles.color_start);
-        rgba(ui, "End color", &mut particles.color_end);
-        ui.label("Texture");
-        ui.horizontal(|ui| {
-            let mut path = particles.texture.clone().unwrap_or_default();
-            if asset_field(ui, &mut path, asset_root, AssetKind::Texture) {
-                particles.texture = Some(path);
-            }
-            if particles.texture.is_some() && ui.small_button("Clear").clicked() {
-                particles.texture = None;
-            }
-        });
-        ui.end_row();
-        ui.label("Additive");
-        ui.checkbox(&mut particles.additive, "");
-        ui.end_row();
-        ui.label("Duration");
-        ui.horizontal(|ui| {
-            let mut limited = particles.duration.is_some();
-            if ui.checkbox(&mut limited, "").changed() {
-                particles.duration = limited.then_some(1.0);
-            }
-            if let Some(duration) = &mut particles.duration {
-                ui.add(
-                    egui::DragValue::new(duration)
-                        .speed(0.02)
-                        .range(0.0..=f32::MAX)
-                        .suffix(" s"),
-                );
-            }
-        });
-        ui.end_row();
-        ui.label("Despawn when done");
-        ui.checkbox(&mut particles.despawn_when_done, "");
-        ui.end_row();
-    });
-}
-
-fn animator_ui(ui: &mut Ui, animator: &mut AnimatorDesc) {
-    grid(ui, "animator", |ui| {
-        ui.label("Clip");
-        let mut clip = animator.clip.clone().unwrap_or_default();
-        if ui
-            .add(egui::TextEdit::singleline(&mut clip).hint_text("first clip"))
-            .changed()
-        {
-            animator.clip = (!clip.is_empty()).then_some(clip);
-        }
-        ui.end_row();
-        drag(ui, "Speed", &mut animator.speed, 0.02);
-        ui.label("Looping");
-        ui.checkbox(&mut animator.looping, "");
-        ui.end_row();
-        ui.label("Playing");
-        ui.checkbox(&mut animator.playing, "");
-        ui.end_row();
-    });
+    let text = field.name.replace('_', " ");
+    let mut chars = text.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => text,
+    }
 }
 
 fn gameplay_component(
@@ -902,7 +589,14 @@ fn property_row(
         let read_only = property.meta.flags.contains(FieldFlags::EDIT_READ_ONLY);
         let changed = ui
             .add_enabled_ui(!read_only, |ui| {
-                value_widget(ui, &property.ty, &property.meta, &mut value)
+                let env = WidgetEnv {
+                    asset_root: editor.asset_root(),
+                    entity_name: &|bits| {
+                        let desc = editor.description(Entity::from_bits(bits))?;
+                        Some(desc.name.unwrap_or_else(|| "(unnamed)".into()))
+                    },
+                };
+                value_widget(ui, &property.ty, &property.meta, &mut value, &env)
             })
             .inner;
         if changed {
@@ -963,8 +657,77 @@ fn floats(ui: &mut Ui, values: &mut [f32], labels: &[&str], meta: &FieldMeta) ->
 }
 
 /// Edits a reflected value in place. Returns whether it changed.
-fn value_widget(ui: &mut Ui, ty: &TypeDesc, meta: &FieldMeta, value: &mut PropertyValue) -> bool {
+/// What value widgets need besides the value itself.
+struct WidgetEnv<'a> {
+    /// Asset fields store paths relative to it.
+    asset_root: &'a Path,
+    /// The name of the entity with these bits, if it exists.
+    entity_name: &'a dyn Fn(u64) -> Option<String>,
+}
+
+fn value_widget(
+    ui: &mut Ui,
+    ty: &TypeDesc,
+    meta: &FieldMeta,
+    value: &mut PropertyValue,
+    env: &WidgetEnv<'_>,
+) -> bool {
     match (ty, value) {
+        (TypeDesc::Array(element), PropertyValue::Array(items))
+            if meta.hint.as_deref() == Some("optional") =>
+        {
+            let mut set = !items.is_empty();
+            let mut changed = false;
+            ui.horizontal(|ui| {
+                if ui.checkbox(&mut set, "").changed() {
+                    changed = true;
+                    if set {
+                        items.push(match PropertyValue::default_for(element) {
+                            // Optional numbers (masses, durations) start at one.
+                            PropertyValue::F32(_) => PropertyValue::F32(1.0),
+                            other => other,
+                        });
+                    } else {
+                        items.clear();
+                    }
+                }
+                if let Some(item) = items.first_mut() {
+                    let inner = FieldMeta {
+                        hint: None,
+                        ..meta.clone()
+                    };
+                    changed |= value_widget(ui, element, &inner, item, env);
+                }
+            });
+            changed
+        }
+        (_, PropertyValue::F32(v)) if meta.range.is_some() => {
+            let (min, max) = meta.range.expect("checked");
+            ui.add(egui::Slider::new(v, min as f32..=max as f32))
+                .changed()
+        }
+        (_, PropertyValue::Vec3(v)) if meta.hint.as_deref() == Some("color") => {
+            let mut changed = ui.color_edit_button_rgb(v).changed();
+            for component in v.iter_mut() {
+                changed |= ui
+                    .add(
+                        egui::DragValue::new(component)
+                            .speed(0.01)
+                            .range(0.0..=100.0)
+                            .max_decimals(2),
+                    )
+                    .changed();
+            }
+            changed
+        }
+        (_, PropertyValue::Asset(path)) => {
+            let mut changed = asset_field(ui, path, env.asset_root);
+            if !path.is_empty() && ui.small_button("Clear").clicked() {
+                path.clear();
+                changed = true;
+            }
+            changed
+        }
         (_, PropertyValue::Bool(v)) => ui.checkbox(v, "").changed(),
         (_, PropertyValue::I32(v)) => drag_value(ui, v, meta, 1.0, 0),
         (_, PropertyValue::I64(v)) => drag_value(ui, v, meta, 1.0, 0),
@@ -1009,16 +772,27 @@ fn value_widget(ui: &mut Ui, ty: &TypeDesc, meta: &FieldMeta, value: &mut Proper
             });
             changed
         }
-        (_, PropertyValue::String(text) | PropertyValue::Asset(text)) => ui
+        (_, PropertyValue::String(text)) => ui
             .add(egui::TextEdit::singleline(text).desired_width(160.0))
             .changed(),
         (_, PropertyValue::Entity(bits)) => {
-            ui.label(if *bits == 0 {
-                "none".to_owned()
-            } else {
-                format!("entity {}", *bits & 0xFFFF_FFFF)
-            });
-            false
+            let label = match *bits {
+                0 => "(none)".to_owned(),
+                bits => (env.entity_name)(bits).unwrap_or_else(|| "(missing)".into()),
+            };
+            let response = ui
+                .add(egui::Button::new(label).min_size(egui::vec2(160.0, 0.0)))
+                .on_hover_text("Drag an entity from the hierarchy");
+            let mut changed = false;
+            if let Some(payload) = response.dnd_release_payload::<RowPayload>() {
+                *bits = payload.0.to_bits();
+                changed = true;
+            }
+            if *bits != 0 && ui.small_button("Clear").clicked() {
+                *bits = 0;
+                changed = true;
+            }
+            changed
         }
         (TypeDesc::Enum(desc), PropertyValue::Enum(v)) => {
             let mut changed = false;
@@ -1044,7 +818,7 @@ fn value_widget(ui: &mut Ui, ty: &TypeDesc, meta: &FieldMeta, value: &mut Proper
                     }
                     ui.horizontal(|ui| {
                         ui.label(RichText::new(name.as_str()).small());
-                        changed |= value_widget(ui, &field.ty, &field.meta, field_value);
+                        changed |= value_widget(ui, &field.ty, &field.meta, field_value, env);
                     });
                 }
             });
@@ -1061,7 +835,7 @@ fn value_widget(ui: &mut Ui, ty: &TypeDesc, meta: &FieldMeta, value: &mut Proper
                 for (i, item) in items.iter_mut().enumerate() {
                     ui.horizontal(|ui| {
                         ui.label(RichText::new(i.to_string()).small().weak());
-                        changed |= value_widget(ui, element, meta, item);
+                        changed |= value_widget(ui, element, meta, item, env);
                         if growable && ui.small_button("x").on_hover_text("Remove").clicked() {
                             remove = Some(i);
                         }

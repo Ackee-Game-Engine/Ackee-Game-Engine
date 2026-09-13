@@ -1,0 +1,98 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  rust:
+    name: Rust ${{ matrix.toolchain }} / ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-24.04]
+        # 1.85 is the minimum supported Rust (edition 2024).
+        toolchain: ["1.85", stable]
+    env:
+      # Overrides rust-toolchain.toml so the MSRV job really uses 1.85.
+      RUSTUP_TOOLCHAIN: ${{ matrix.toolchain }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust ${{ matrix.toolchain }}
+        run: rustup toolchain install ${{ matrix.toolchain }} --profile minimal --component rustfmt,clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.toolchain }}
+      - name: rustfmt
+        if: matrix.toolchain == 'stable'
+        run: cargo fmt --all --check
+      - name: clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: test
+        run: cargo test --workspace
+
+  rust-editions:
+    name: Rust edition guard
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: All crates use edition 2024+
+        run: bash scripts/check-rust-editions.sh
+      - name: Guard rejects an edition 2021 crate
+        run: |
+          sed -i 's/^edition.workspace = true$/edition = "2021"/' crates/ackee_core/Cargo.toml
+          if bash scripts/check-rust-editions.sh; then
+            echo "::error::edition guard accepted an edition 2021 crate"
+            exit 1
+          fi
+          git checkout -- crates/ackee_core/Cargo.toml
+
+  cpp-sdk:
+    name: C++${{ matrix.std }} / ${{ matrix.name }}${{ matrix.modules == 'ON' && ' / modules' || '' }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # GCC 13: headers only (CMake module support needs GCC 14).
+          - { name: gcc-13, os: ubuntu-24.04, cc: gcc-13, cxx: g++-13, std: 20, modules: OFF }
+          - { name: gcc-13, os: ubuntu-24.04, cc: gcc-13, cxx: g++-13, std: 23, modules: OFF }
+          - { name: gcc-14, os: ubuntu-24.04, cc: gcc-14, cxx: g++-14, std: 20, modules: ON }
+          - { name: gcc-14, os: ubuntu-24.04, cc: gcc-14, cxx: g++-14, std: 23, modules: ON }
+          - { name: gcc-14, os: ubuntu-24.04, cc: gcc-14, cxx: g++-14, std: 26, modules: ON }
+          - { name: clang-18, os: ubuntu-24.04, cc: clang-18, cxx: clang++-18, std: 20, modules: ON }
+          - { name: clang-18, os: ubuntu-24.04, cc: clang-18, cxx: clang++-18, std: 23, modules: ON }
+          - { name: clang-18, os: ubuntu-24.04, cc: clang-18, cxx: clang++-18, std: 26, modules: ON }
+          - { name: msvc, os: windows-latest, cc: cl, cxx: cl, std: 20, modules: ON }
+          - { name: msvc, os: windows-latest, cc: cl, cxx: cl, std: 23, modules: ON }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: lukka/get-cmake@latest
+      - name: Install compilers
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y g++-13 g++-14 clang-18 clang-tools-18
+      - name: MSVC developer environment
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+      - name: Configure
+        shell: bash
+        run: >
+          cmake -S sdk/cpp -B build/sdk -G Ninja
+          -DCMAKE_BUILD_TYPE=Debug
+          -DCMAKE_C_COMPILER=${{ matrix.cc }}
+          -DCMAKE_CXX_COMPILER=${{ matrix.cxx }}
+          -DCMAKE_CXX_STANDARD=${{ matrix.std }}
+          -DCMAKE_CXX_STANDARD_REQUIRED=ON
+          -DCMAKE_CXX_EXTENSIONS=OFF
+          -DACKEE_USE_MODULES=${{ matrix.modules }}
+          -DACKEE_BUILD_TESTS=ON
+          -DACKEE_WARNINGS_AS_ERRORS=ON
+      - name: Build
+        run: cmake --build build/sdk
+      - name: Test (includes C++17 rejection test)
+        run: ctest --test-dir build/sdk --output-on-failure

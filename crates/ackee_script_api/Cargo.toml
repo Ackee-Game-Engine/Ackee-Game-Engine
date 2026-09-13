@@ -1,0 +1,12 @@
+[package]
+name = "ackee_script_api"
+description = "The stable C ABI exposed to gameplay modules written in C++ or Rust."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish = false
+
+[lints]
+workspace = true

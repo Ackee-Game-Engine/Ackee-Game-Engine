@@ -1,0 +1,12 @@
+[package]
+name = "ackee_ecs"
+description = "Archetype ECS with runtime-registered component types, shared by Rust and C++ gameplay code."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish = false
+
+[lints]
+workspace = true

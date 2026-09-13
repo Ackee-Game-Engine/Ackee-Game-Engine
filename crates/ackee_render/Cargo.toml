@@ -1,0 +1,12 @@
+[package]
+name = "ackee_render"
+description = "wgpu-based renderer: render graph, PBR materials, shadows and post-processing."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish = false
+
+[lints]
+workspace = true

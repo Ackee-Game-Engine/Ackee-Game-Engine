@@ -1,0 +1,58 @@
+# Ackee Engine Roadmap
+
+Language baselines apply to every phase: **C++20 or newer** and **Rust edition 2024 or newer**. Every scripting sample ships in both Rust and C++.
+
+## Phase 0: Foundation ← *current*
+- [x] Architecture doc, roadmap, and first ADRs
+- [x] Cargo workspace (edition 2024, rust-version 1.85) with crate skeletons
+- [x] C++20+ SDK stub: headers, `import ackee;` module, CMake package, C++17 rejection test
+- [x] CI: Rust on Windows and Linux (1.85 and stable), edition guard, C++ matrix (MSVC / Clang 18 / GCC 13–14 × C++20 / 23 / 26)
+- [x] Toolchain installed locally; Rust (1.85 and stable) and the C++ SDK (MSVC, C++20/23, modules) pass locally
+- [ ] Push to GitHub and get CI green (Linux GCC/Clang jobs have only run in CI)
+
+**Done when:** `cargo build`, `cargo clippy -D warnings` and `cargo test` pass; CI is green; the edition guard rejects an edition 2021 crate; C++17 builds are rejected.
+
+## Phase 1: Core runtime. Milestone: "Spinning Cube"
+- `ackee_core`: math, logging, time, generational handles
+- `ackee_ecs`: archetype storage, dynamic component registration, queries, tests
+- `ackee_platform`: window and input
+- `ackee_render`: wgpu setup, forward pipeline, camera, mesh/material handles
+- `ackee_asset`: glTF mesh loading
+- `ackee_engine`: App, plugins, main loop
+
+**Done when:** a lit, textured glTF cube spins in a window on Windows and Linux (`cargo run -p ackee_player --example spinning_cube`).
+
+## Phase 2: Dual-language scripting. Milestone: "Hello C++ and Rust"
+- `ackee_reflect` and `ackee_script_api` V1: entities, components, transform, input, logging, time
+- cbindgen C header; C++20 SDK headers and `ackee` module; `find_package(ackee)` → `ackee::sdk`
+- Rust SDK and proc macros
+- `ackee_script_host`: module loading and hot reload
+- `ackee_cli`: `ackee new` (C++ or Rust template), `ackee build`, `ackee run`
+
+**Done when:**
+- The same Spinner component exists in C++ and in Rust, and editing either one and rebuilding updates the running game.
+- The ABI test runs in C++20, 23 and 26.
+- C++20 and C++23 modules load together in one process.
+- `ackee build` rejects an edition 2021 game crate.
+
+## Phase 3: Gameplay systems. Milestone: "Playable Demo" (Rust and C++)
+PBR, shadow maps, tonemapping and bloom, rapier physics, kira audio, input action maps, scene/prefab save and load, and asset hot reload. API V1.x changes are additions only.
+
+The demo is a small third-person physics game: move and jump, push objects, collect pickups, sound effects, and save/load.
+- `samples/demo_rust/`: all gameplay in Rust
+- `samples/demo_cpp/`: all gameplay in C++20
+- `samples/demo_assets/`: shared assets, scenes and prefabs
+- Both implement the same components: `PlayerController`, `CameraFollow`, `Pickup`, `ScoreManager`.
+
+**Done when:**
+- Both demos are playable and hot-reload.
+- CI runs both headless with the same recorded input, and they reach the same final score and player position (within tolerance).
+
+## Phase 4: Editor. Milestone: "Ackee Editor"
+egui editor with a docked layout: viewport with gizmos, hierarchy, reflection-driven inspector (C++ and Rust properties), content browser, play-in-editor with scene snapshot and restore, undo/redo, and project settings.
+
+## Phase 5: Production readiness
+Asset cooking and `ackee package`, skeletal animation, particles, in-game UI, 2D sprite renderer, profiler integration, documentation site, more samples.
+
+## Future and stretch
+Networking and replication, visual scripting, macOS and Web, terrain, clustered lighting and GI. Optionally, a restricted C++→Rust conversion tool for porting math and utility code.

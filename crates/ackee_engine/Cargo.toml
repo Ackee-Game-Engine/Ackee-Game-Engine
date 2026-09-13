@@ -1,0 +1,12 @@
+[package]
+name = "ackee_engine"
+description = "Application, plugin system and main loop that tie the engine subsystems together."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish = false
+
+[lints]
+workspace = true

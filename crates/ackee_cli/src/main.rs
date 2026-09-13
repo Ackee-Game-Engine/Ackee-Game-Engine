@@ -7,10 +7,12 @@
 //! ackee edit [project-dir] [--scene level.ron] [--screenshot out.png] [--select Name]
 //! ackee cook [project-dir] [--out game.ackpak]
 //! ackee package [project-dir] [--out dir]
+//! ackee parity [name...] [--samples dir] [--out dir]
 //! ```
 
 mod builder;
 mod package;
+mod parity;
 mod paths;
 mod templates;
 
@@ -43,6 +45,10 @@ USAGE:
         Build the module in release mode, cook the assets and assemble a runnable game:
         the player (renamed after the project), the module, the pack and game.toml.
         Default output: <project>/dist/<name>/
+    ackee parity [sample...] [--samples samples] [--out target/parity]
+        Run every sample in <samples>/parity.toml (or the named ones) in C++ and Rust
+        with the same input and check that screenshots and reports are identical, for
+        dynamic and (where the table says so) packaged builds.
     ackee --version";
 
 fn main() -> ExitCode {
@@ -68,6 +74,7 @@ fn run(args: &[String]) -> Result<(), String> {
         "edit" => cmd_edit(rest),
         "cook" => cmd_cook(rest),
         "package" => cmd_package(rest),
+        "parity" => cmd_parity(rest),
         "--version" | "-V" => {
             println!("ackee {}", env!("CARGO_PKG_VERSION"));
             Ok(())
@@ -298,6 +305,20 @@ fn require_deterministic_player(player: &std::path::Path) -> Result<(), String> 
          --features deterministic`",
         player.display()
     ))
+}
+
+fn cmd_parity(args: &[String]) -> Result<(), String> {
+    let parsed = parse(args, &[], &["--samples", "--out"])?;
+    let options = parity::Options {
+        samples: PathBuf::from(parsed.value("--samples").unwrap_or("samples")),
+        out: PathBuf::from(parsed.value("--out").unwrap_or("target/parity")),
+        only: parsed.positional.clone(),
+    };
+    for line in parity::run(&options)? {
+        println!("{line}");
+    }
+    println!("parity: all samples match");
+    Ok(())
 }
 
 fn cmd_edit(args: &[String]) -> Result<(), String> {

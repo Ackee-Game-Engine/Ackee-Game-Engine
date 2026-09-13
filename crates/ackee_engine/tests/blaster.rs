@@ -1,4 +1,5 @@
-//! Ackee Blaster, the 2D sample, in both languages: same scene, same input, same outcome.
+//! Ackee Blaster, the 2D sample: shooting, losing and restarting, and the same outcome in
+//! both languages.
 //!
 //! Builds `samples/blaster_rust` and `samples/blaster_cpp` and simulates each without a GPU.
 
@@ -86,26 +87,24 @@ fn asteroids_end_the_game_and_restart_restores_it() {
     );
 }
 
+/// The recorded replay is compared through `samples/parity.toml` (`tests/parity.rs`); this
+/// adds losing every life and restarting.
 #[test]
-fn cpp_and_rust_blaster_play_identically() {
+fn cpp_and_rust_blaster_lose_and_restart_identically() {
     let Some(cpp) = support::cpp_module("blaster_cpp") else {
         return;
     };
     let rust = support::rust_module("blaster_rust");
-    for (name, recording, frames) in [
-        ("replay", replay(), 900),
-        ("idle", idle_then_restart(1600), 1700),
-    ] {
-        let rust_dir = support::scratch("blaster", &format!("parity_rust_{name}"));
-        let cpp_dir = support::scratch("blaster", &format!("parity_cpp_{name}"));
-        let rust_report = support::simulate(&rust, &assets(), recording.clone(), frames, &rust_dir);
-        let cpp_report = support::simulate(&cpp, &assets(), recording, frames, &cpp_dir);
-        std::fs::write(rust_dir.join("report.json"), rust_report.to_json()).unwrap();
-        std::fs::write(cpp_dir.join("report.json"), cpp_report.to_json()).unwrap();
-        assert_eq!(
-            cpp_report.to_json(),
-            rust_report.to_json(),
-            "{name}: identical outcomes"
-        );
-    }
+    let recording = idle_then_restart(1600);
+    let rust_dir = support::scratch("blaster", "parity_rust_idle");
+    let cpp_dir = support::scratch("blaster", "parity_cpp_idle");
+    let rust_report = support::simulate(&rust, &assets(), recording.clone(), 1700, &rust_dir);
+    let cpp_report = support::simulate(&cpp, &assets(), recording, 1700, &cpp_dir);
+    std::fs::write(rust_dir.join("report.json"), rust_report.to_json()).unwrap();
+    std::fs::write(cpp_dir.join("report.json"), cpp_report.to_json()).unwrap();
+    assert_eq!(
+        cpp_report.to_json(),
+        rust_report.to_json(),
+        "identical outcomes"
+    );
 }

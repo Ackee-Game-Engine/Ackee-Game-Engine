@@ -161,7 +161,7 @@ Internal work that networking, graphs, ragdolls, terrain and web would otherwise
 **Builds on Phase 5:** `ackee_vfs` packs and cooking, `ackee package` / `game.toml`, `Animator`, the profiler, and the test support in `crates/ackee_engine/tests/support/`.
 
 - [ ] **Foundations Phase 5 did not cover**
-  - [ ] **Parity harness as a sample list:** extend `crates/ackee_engine/tests/support/mod.rs` so that adding a sample to a table covers build, replay, report and screenshot comparison, for dynamic and packaged builds alike. CI loops over the same table.
+  - [x] **Parity harness as a sample list:** `samples/parity.toml` (parsed by `ackee_project::parity`). `ackee parity` runs every listed sample in C++ and Rust with the same replay and requires byte-identical screenshots and reports, for dynamic and packaged builds; `crates/ackee_engine/tests/parity.rs` simulates the replayed samples headless from the same table; `scripts/ci-local.sh parity` runs `ackee parity`.
   - [x] **Transform hierarchy** (`crates/ackee_scene/src/hierarchy.rs`, [ADR 0009](adr/0009-transform-hierarchy.md))
     - [x] `Parent` and `Children` components. `Transform` becomes local, and `propagate_transforms` computes `GlobalTransform` for entities in hierarchies only, so flat scenes keep their components and archetype order.
     - [x] Physics simulates in world space and writes local transforms back; the renderer draws world transforms.

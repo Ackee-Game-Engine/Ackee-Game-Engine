@@ -153,7 +153,7 @@ A `Schedule` runs four stages every frame. `FixedUpdate` runs once per whole ste
 - **Hot reload:** meshes and textures can be replaced in place, so existing handles and materials pick up the new data.
 
 ### 11. Determinism and language parity
-Gameplay code in either language calls the same C ABI, and the engine runs physics and scripts at a fixed step during replays. The C++ SDK's math is written to match glam's floating-point operations (for example, normalizing by multiplying with the reciprocal length), so the same recorded input produces the same world. `crates/ackee_engine/tests/demo.rs` checks this for the demo, and CI additionally compares rendered frames.
+Gameplay code in either language calls the same C ABI, and the engine runs physics and scripts at a fixed step during replays. The C++ SDK's math is written to match glam's floating-point operations (for example, normalizing by multiplying with the reciprocal length), so the same recorded input produces the same world. Every sample in `samples/parity.toml` is checked: `crates/ackee_engine/tests/parity.rs` simulates the replayed ones headless and compares reports, and `ackee parity` runs all of them in the player, dynamic and packaged, and compares screenshots and reports byte for byte.
 
 ### 12. Editor ([ADR 0005](adr/0005-editor-architecture.md))
 - **Documents and undo:** the editor edits the scene document. Each change is an `Edit` with before and after values, recorded in a `History`; a gizmo drag or slider drag merges into one undo step. The world mirrors the document entity by entity: transforms and gameplay properties update in place, other changes respawn the entity.

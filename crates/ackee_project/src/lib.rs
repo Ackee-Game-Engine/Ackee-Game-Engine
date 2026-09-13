@@ -17,6 +17,7 @@
 //! ```
 
 pub mod launcher;
+pub mod parity;
 
 use std::path::{Path, PathBuf};
 

@@ -1,0 +1,24 @@
+# Samples that exist in C++ and Rust, and how to check they behave identically.
+#
+# `ackee parity` (run by `scripts/ci-local.sh parity`) runs samples/<name>_cpp and
+# samples/<name>_rust in the player with the same input and requires byte-identical
+# screenshots and reports, and with `package = true` also packages both and compares the
+# packaged runs. The engine's tests (crates/ackee_engine/tests/parity.rs) simulate the samples
+# that have a replay headless and compare their reports. Add a sample here to get all of it.
+
+[[sample]]
+name = "spinner"
+frames = 45
+
+[[sample]]
+name = "demo"
+frames = 240
+replay = "demo_assets/replays/collect.ron"
+simulate_frames = 360
+
+[[sample]]
+name = "blaster"
+frames = 600
+replay = "blaster_assets/replays/play.ron"
+simulate_frames = 900
+package = true

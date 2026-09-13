@@ -5,68 +5,14 @@
 
 mod common;
 
-use std::path::PathBuf;
 use std::process::Command;
-use std::sync::OnceLock;
 
 use ackee_ecs::World;
 use ackee_reflect::PropertyValue;
 use ackee_scene::Transform;
 use ackee_script_host::{Language, ScriptHost};
 
-/// Configures and builds the probe project once; returns its `bin` directory.
-fn probe_cpp_bin() -> Option<PathBuf> {
-    static BIN: OnceLock<Option<PathBuf>> = OnceLock::new();
-    BIN.get_or_init(|| {
-        let required = std::env::var_os("ACKEE_REQUIRE_CPP").is_some();
-        let skip = |why: String| {
-            assert!(
-                !required,
-                "C++ module tests are required but cannot run: {why}"
-            );
-            eprintln!("skipping C++ module tests: {why}");
-            None
-        };
-        if Command::new("cmake").arg("--version").output().is_err() {
-            return skip("cmake not found on PATH".into());
-        }
-        let root = common::workspace_root();
-        let source = root.join("crates/ackee_script_host/test_modules/probe_cpp");
-        let build = root.join("target/ackee-test-modules/cpp");
-        let configure = Command::new("cmake")
-            .arg("-S")
-            .arg(&source)
-            .arg("-B")
-            .arg(&build)
-            .output()
-            .unwrap();
-        if !configure.status.success() {
-            return skip(format!(
-                "cmake configure failed:\n{}",
-                String::from_utf8_lossy(&configure.stderr)
-            ));
-        }
-        let compile = Command::new("cmake")
-            .arg("--build")
-            .arg(&build)
-            .args(["--config", "Debug", "--parallel"])
-            .output()
-            .unwrap();
-        if !compile.status.success() {
-            return skip(format!(
-                "cmake build failed:\n{}{}",
-                String::from_utf8_lossy(&compile.stdout),
-                String::from_utf8_lossy(&compile.stderr)
-            ));
-        }
-        Some(build.join("bin"))
-    })
-    .clone()
-}
-
-fn module_path(bin: &std::path::Path, target: &str) -> PathBuf {
-    bin.join(format!("{target}{}", std::env::consts::DLL_SUFFIX))
-}
+use common::{module_path, probe_cpp_bin};
 
 #[test]
 fn cpp20_and_cpp23_modules_run_side_by_side() {
@@ -91,8 +37,10 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
     assert_eq!(
         host.type_names(),
         [
+            "probe_cpp20.CppInventory",
             "probe_cpp20.CppProbe",
             "probe_cpp20.CppRig",
+            "probe_cpp23.CppInventory",
             "probe_cpp23.CppProbe",
             "probe_cpp23.CppRig"
         ]

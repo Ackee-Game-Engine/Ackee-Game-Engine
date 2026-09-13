@@ -19,19 +19,25 @@ boundary and logged.
 
 ## Versions
 
-The API version is `major.minor` (currently **1.3**). A module records the version it was built
+The API version is `major.minor` (currently **1.4**). A module records the version it was built
 against:
 
 - the **major** version must match the engine's exactly;
 - the engine's **minor** version must be at least the module's.
 
 Minor versions only ever *append* functions to the end of the table and never change existing
-ones, so modules built against 1.0, 1.1 or 1.2 keep working with a 1.3 engine.
+ones, so modules built against earlier minors keep working with a newer engine. A test module
+written against the frozen 1.1 layouts (`test_modules/probe_abi_1_1`) checks this.
 
 The data a module hands back (its description, components and fields) can't grow the same way,
 because the module owns those arrays. Their 1.2 layout is frozen. Since 1.3 the module
 description ends with a pointer to extension tables that record their own sizes, and new module
 data (such as `on_fixed_tick`) goes there. The SDKs fill them in for you.
+
+Since 1.4 those tables also carry property metadata, enums, structs, functions and events, and
+properties can be strings and arrays. Their contents live in buffers from the engine's allocator
+(`string_assign`, `array_resize`), so either side can write them and the other can free them.
+Function arguments and results cross the boundary as `AckeeValue`, a tagged union.
 
 | Version | Added |
 |---|---|
@@ -39,6 +45,7 @@ data (such as `on_fixed_tick`) goes there. The SDKs fill them in for you.
 | 1.1 | Names, globals, input actions and axes, physics, sounds, status text, prefabs, save/load |
 | 1.2 | Mouse, seeded random numbers, UI drawing, particles, skeletal and sprite animation, profiling scopes |
 | 1.3 | `on_fixed_tick`, fixed tick and step length, local transforms, parents and children; extension tables |
+| 1.4 | String, array, enum, struct, entity, asset and matrix properties with metadata; functions and events; calling functions and reading and writing fields of other components |
 
 Rust modules additionally record the edition and compiler they were built with; the engine
 refuses modules older than edition 2024.
@@ -57,4 +64,5 @@ To add an engine function:
 
 See [ADR 0001](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0001-c-abi-over-cxx.md),
 [ADR 0004](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0004-script-object-model.md)
-and [ADR 0011](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0011-abi-extension-tables.md).
+[ADR 0011](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0011-abi-extension-tables.md)
+and [ADR 0012](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0012-reflection-v2.md).

@@ -31,6 +31,16 @@ child relative to its parent. Despawning an entity despawns its children too.
 `Transform` has `translation`, `rotation` (a quaternion) and `scale`, plus helpers:
 `from_xyz`, `looking_at`, `looking_to`, `rotate_x/y/z` and `forward`.
 
+## Other components
+
+| Rust | C++ | |
+|---|---|---|
+| `ctx.call_function(e, "Door", "open", &[Value::F32(2.0)])` | `call_function(e, "Door", "open", 2.0f)` | Call a function of a component, in either language |
+| `ctx.field(e, "Door", "owner")` / `ctx.set_field(e, "Door", "gold", v)` | `get_field(e, "Door", "owner")` / `set_field(e, "Door", "gold", v)` | Read or write a property |
+| `ctx.emit_event("opened", &[...])` | `emit_event("opened", ...)` | Emit an event this component declares |
+
+See [Properties, functions and events](reflection.md).
+
 ## Game state
 
 | Rust | C++ | |

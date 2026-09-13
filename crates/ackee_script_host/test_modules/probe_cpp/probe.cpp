@@ -1,7 +1,10 @@
 // C++ probe module used by ackee_script_host tests.
 #include <ackee/ackee.hpp>
 
+#include <array>
 #include <cstdint>
+#include <optional>
+#include <string_view>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -91,3 +94,105 @@ public:
     }
 };
 ACKEE_REGISTER(CppRig);
+
+// Exercises reflection v2 (ABI 1.4). Must match `Inventory` in probe_rust property for
+// property and function for function.
+enum class Mood : std::int32_t { Calm = 0, Angry = 3, Sleepy = 7 };
+ACKEE_ENUM(Mood, Calm, Angry, Sleepy);
+
+// Types with commas need an alias inside ACKEE_PROPERTY.
+using Slots = std::array<std::uint32_t, 3>;
+
+struct Stats {
+    ACKEE_STRUCT(Stats)
+    ACKEE_PROPERTY(float, health, ackee::range(0.0, 100.0)) = 100.0f;
+    ACKEE_PROPERTY(std::int32_t, level) = 1;
+    ACKEE_PROPERTY(ackee::String, title) = "Rookie";
+    ACKEE_PROPERTY(Mood, mood) = Mood::Calm;
+};
+
+class CppInventory : public ackee::Component {
+    ACKEE_COMPONENT(CppInventory)
+public:
+    ACKEE_PROPERTY(ackee::String, owner, ackee::tooltip("Who owns it"), ackee::category("Identity")) = "Nobody";
+    ACKEE_PROPERTY(ackee::AssetPath, icon, ackee::category("Identity")) = "textures/chest.png";
+    ACKEE_PROPERTY(ackee::Array<ackee::String>, items) = ackee::Array<ackee::String>{"sword"};
+    ACKEE_PROPERTY(ackee::Array<std::int32_t>, counts) = ackee::Array<std::int32_t>{1};
+    ACKEE_PROPERTY(Mood, mood, ackee::notify("on_mood"), ackee::replicated) = Mood::Calm;
+    ACKEE_PROPERTY(ackee::Entity, target);
+    ACKEE_PROPERTY(Stats, stats);
+    ACKEE_PROPERTY(ackee::Array<Stats>, history);
+    ACKEE_PROPERTY(Slots, slots) = Slots{1, 2, 3};
+    ACKEE_PROPERTY(ackee::Color, tint) = ackee::Color::white();
+    ACKEE_PROPERTY(ackee::Vec2, offset) = ackee::Vec2{0.5f, -0.5f};
+    ACKEE_PROPERTY(ackee::Vec4, plane) = ackee::Vec4{0.0f, 1.0f, 0.0f, 2.0f};
+    ACKEE_PROPERTY(ackee::Mat4, basis);
+    ACKEE_PROPERTY(std::uint32_t, cache, ackee::transient) = 0;
+    ACKEE_PROPERTY(std::int64_t, gold, ackee::save_game, ackee::read_only) = 250;
+    ACKEE_PROPERTY(double, secret, ackee::hidden, ackee::step(0.5)) = 0.25;
+    ACKEE_PROPERTY(ackee::Vec3, velocity, ackee::quantize(-10.0, 10.0, 12));
+    ACKEE_PROPERTY(bool, notified) = false;
+
+    std::int32_t add_item(std::string_view name, std::int32_t count) {
+        items->push_back(ackee::String(name));
+        counts->push_back(count);
+        Stats record = stats.get();
+        record.level = static_cast<std::int32_t>(items->size());
+        history->push_back(record);
+        emit_event("item_added", name, count);
+        return static_cast<std::int32_t>(items->size());
+    }
+
+    std::int32_t total() const {
+        std::int32_t sum = 0;
+        for (const std::int32_t count : counts.get()) {
+            sum += count;
+        }
+        return sum;
+    }
+
+    Mood set_mood(Mood value) {
+        const Mood previous = mood;
+        mood = value;
+        stats->mood = value;
+        emit_event("mood_changed", value);
+        return previous;
+    }
+
+    void on_mood() { notified = true; }
+
+    ackee::Vec3 aim(ackee::Entity who, double scale, ackee::Vec3 direction) {
+        target = who;
+        return direction * static_cast<float>(scale);
+    }
+
+    std::int32_t total_of(ackee::Entity other, std::string_view component) {
+        const auto result = call_function(other, component, "total");
+        const auto value = result ? result->as<std::int32_t>() : std::nullopt;
+        return value.value_or(-1);
+    }
+
+    bool copy_owner_from(ackee::Entity other, std::string_view component) {
+        const auto value = get_field(other, component, "owner");
+        const auto owner = value ? value->as<std::string>() : std::nullopt;
+        if (!owner) {
+            return false;
+        }
+        this->owner = *owner;
+        return set_field(other, component, "gold", gold.get());
+    }
+
+    ACKEE_FUNCTIONS(
+        ACKEE_FUNCTION(add_item, ackee::graph, ackee::params("name", "count")),
+        ACKEE_FUNCTION(total, ackee::pure, ackee::graph),
+        ACKEE_FUNCTION(set_mood, ackee::params("mood")),
+        ACKEE_FUNCTION(on_mood),
+        ACKEE_FUNCTION(aim, ackee::server, ackee::reliable, ackee::params("target", "scale", "direction")),
+        ACKEE_FUNCTION(total_of, ackee::params("other", "component")),
+        ACKEE_FUNCTION(copy_owner_from, ackee::params("other", "component")))
+
+    ACKEE_EVENTS(
+        ACKEE_EVENT(item_added, ackee::param<std::string_view>("name"), ackee::param<std::int32_t>("count")),
+        ACKEE_EVENT(mood_changed, ackee::param<Mood>("mood")))
+};
+ACKEE_REGISTER(CppInventory);

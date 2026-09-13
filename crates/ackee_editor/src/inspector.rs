@@ -2,9 +2,9 @@
 //! through the scene description; gameplay components (C++ or Rust) through reflection.
 
 use ackee_editor_core::assets::{AssetKind, classify};
-use ackee_editor_core::{ComponentView, Editor};
+use ackee_editor_core::{ComponentView, Editor, PropertyRow};
 use ackee_engine::ecs::Entity;
-use ackee_engine::reflect::PropertyValue;
+use ackee_engine::reflect::{FieldFlags, FieldMeta, PropertyValue, TypeDesc};
 use ackee_engine::scene::format::{
     AnimatorDesc, BodyKind, Camera2dDesc, CameraDesc, CharacterControllerDesc, ColliderDesc,
     EntityDesc, LightDesc, MaterialDesc, MeshDesc, ParticlesDesc, RigidBodyDesc, ShapeDesc,
@@ -840,38 +840,31 @@ fn gameplay_component(
                         .color(Color32::from_rgb(240, 180, 90)),
                 );
             }
-            grid(ui, &format!("props_{}", component.type_name), |ui| {
-                for property in &component.properties {
-                    let label = RichText::new(&property.name);
-                    let label = if property.overridden { label.strong() } else { label };
-                    ui.label(label).on_hover_text(if property.overridden {
-                        format!("{:?}, set in the scene", property.ty)
-                    } else {
-                        format!("{:?}, component default", property.ty)
-                    });
-                    ui.horizontal(|ui| {
-                        let mut value = property.value;
-                        if property_widget(ui, &mut value) {
-                            let result = editor.set_property(
-                                entity,
-                                &component.type_name,
-                                &property.name,
-                                value,
-                                Some("property".into()),
-                            );
-                            state.report(result);
-                        }
-                        if editing
-                            && property.overridden
-                            && ui.small_button("Reset").on_hover_text("Use the component's default").clicked()
-                        {
-                            let result = editor.reset_property(entity, &component.type_name, &property.name);
-                            state.report(result);
-                        }
-                    });
-                    ui.end_row();
+            // Properties grouped by category, in declaration order; hidden ones are skipped.
+            let visible = |p: &&PropertyRow| !p.meta.flags.contains(FieldFlags::HIDDEN);
+            let mut categories: Vec<Option<&str>> = Vec::new();
+            for property in component.properties.iter().filter(visible) {
+                let category = property.meta.category.as_deref();
+                if !categories.contains(&category) {
+                    categories.push(category);
                 }
-            });
+            }
+            for category in categories {
+                if let Some(category) = category {
+                    ui.label(RichText::new(category).small().strong());
+                }
+                let id = format!("props_{}_{}", component.type_name, category.unwrap_or(""));
+                grid(ui, &id, |ui| {
+                    for property in component
+                        .properties
+                        .iter()
+                        .filter(visible)
+                        .filter(|p| p.meta.category.as_deref() == category)
+                    {
+                        property_row(ui, editor, state, entity, component, property, editing);
+                    }
+                });
+            }
             if editing && !component.inherited && ui.small_button("Remove").clicked() {
                 let result = editor.remove_component(entity, &component.type_name);
                 state.report(result);
@@ -879,41 +872,115 @@ fn gameplay_component(
         });
 }
 
-/// Edits a reflected value in place. Returns whether it changed.
-fn property_widget(ui: &mut Ui, value: &mut PropertyValue) -> bool {
-    match value {
-        PropertyValue::Bool(v) => ui.checkbox(v, "").changed(),
-        PropertyValue::I32(v) => ui.add(egui::DragValue::new(v)).changed(),
-        PropertyValue::I64(v) => ui.add(egui::DragValue::new(v)).changed(),
-        PropertyValue::U32(v) => ui.add(egui::DragValue::new(v)).changed(),
-        PropertyValue::U64(v) => ui.add(egui::DragValue::new(v)).changed(),
-        PropertyValue::F32(v) => ui
-            .add(egui::DragValue::new(v).speed(0.05).max_decimals(3))
-            .changed(),
-        PropertyValue::F64(v) => ui
-            .add(egui::DragValue::new(v).speed(0.05).max_decimals(4))
-            .changed(),
-        PropertyValue::Vec3(v) => {
-            let mut changed = false;
-            for (component, axis) in v.iter_mut().zip(["X", "Y", "Z"]) {
-                changed |= ui
-                    .add(
-                        egui::DragValue::new(component)
-                            .speed(0.05)
-                            .prefix(format!("{axis} "))
-                            .max_decimals(3),
-                    )
-                    .changed();
-            }
-            changed
+fn property_row(
+    ui: &mut Ui,
+    editor: &mut Editor,
+    state: &mut UiState,
+    entity: Entity,
+    component: &ComponentView,
+    property: &PropertyRow,
+    editing: bool,
+) {
+    let label = RichText::new(&property.name);
+    let label = if property.overridden {
+        label.strong()
+    } else {
+        label
+    };
+    let origin = if property.overridden {
+        "set in the scene"
+    } else {
+        "component default"
+    };
+    let hover = match &property.meta.tooltip {
+        Some(tooltip) => format!("{tooltip}\n\n{}, {origin}", property.ty),
+        None => format!("{}, {origin}", property.ty),
+    };
+    ui.label(label).on_hover_text(hover);
+    ui.horizontal(|ui| {
+        let mut value = property.value.clone();
+        let read_only = property.meta.flags.contains(FieldFlags::EDIT_READ_ONLY);
+        let changed = ui
+            .add_enabled_ui(!read_only, |ui| {
+                value_widget(ui, &property.ty, &property.meta, &mut value)
+            })
+            .inner;
+        if changed {
+            let result = editor.set_property(
+                entity,
+                &component.type_name,
+                &property.name,
+                value,
+                Some("property".into()),
+            );
+            state.report(result);
         }
-        PropertyValue::Quat(v) => {
-            let mut changed = false;
-            for component in v.iter_mut() {
-                changed |= ui
-                    .add(egui::DragValue::new(component).speed(0.01).max_decimals(3))
-                    .changed();
-            }
+        if editing
+            && property.overridden
+            && ui
+                .small_button("Reset")
+                .on_hover_text("Use the component's default")
+                .clicked()
+        {
+            let result = editor.reset_property(entity, &component.type_name, &property.name);
+            state.report(result);
+        }
+    });
+    ui.end_row();
+}
+
+fn drag_value<N: egui::emath::Numeric>(
+    ui: &mut Ui,
+    value: &mut N,
+    meta: &FieldMeta,
+    speed: f64,
+    decimals: usize,
+) -> bool {
+    let mut widget = egui::DragValue::new(value)
+        .speed(meta.step.unwrap_or(speed))
+        .max_decimals(decimals);
+    if let Some((min, max)) = meta.range {
+        widget = widget.range(min..=max);
+    }
+    ui.add(widget).changed()
+}
+
+fn floats(ui: &mut Ui, values: &mut [f32], labels: &[&str], meta: &FieldMeta) -> bool {
+    let mut changed = false;
+    for (i, component) in values.iter_mut().enumerate() {
+        let mut widget = egui::DragValue::new(component)
+            .speed(meta.step.unwrap_or(0.05))
+            .max_decimals(3);
+        if let Some(label) = labels.get(i) {
+            widget = widget.prefix(format!("{label} "));
+        }
+        if let Some((min, max)) = meta.range {
+            widget = widget.range(min..=max);
+        }
+        changed |= ui.add(widget).changed();
+    }
+    changed
+}
+
+/// Edits a reflected value in place. Returns whether it changed.
+fn value_widget(ui: &mut Ui, ty: &TypeDesc, meta: &FieldMeta, value: &mut PropertyValue) -> bool {
+    match (ty, value) {
+        (_, PropertyValue::Bool(v)) => ui.checkbox(v, "").changed(),
+        (_, PropertyValue::I32(v)) => drag_value(ui, v, meta, 1.0, 0),
+        (_, PropertyValue::I64(v)) => drag_value(ui, v, meta, 1.0, 0),
+        (_, PropertyValue::U32(v)) => drag_value(ui, v, meta, 1.0, 0),
+        (_, PropertyValue::U64(v)) => drag_value(ui, v, meta, 1.0, 0),
+        (_, PropertyValue::F32(v)) => drag_value(ui, v, meta, 0.05, 3),
+        (_, PropertyValue::F64(v)) => drag_value(ui, v, meta, 0.05, 4),
+        (_, PropertyValue::Vec2(v)) => floats(ui, v, &["X", "Y"], meta),
+        (_, PropertyValue::Vec3(v)) => floats(ui, v, &["X", "Y", "Z"], meta),
+        (_, PropertyValue::Vec4(v)) => floats(ui, v, &["X", "Y", "Z", "W"], meta),
+        (_, PropertyValue::Quat(v)) => {
+            let fine = FieldMeta {
+                step: Some(0.01),
+                ..FieldMeta::default()
+            };
+            let changed = floats(ui, v, &[], &fine);
             if changed {
                 let length = v.iter().map(|x| x * x).sum::<f32>().sqrt();
                 if length > 1e-6 {
@@ -921,6 +988,99 @@ fn property_widget(ui: &mut Ui, value: &mut PropertyValue) -> bool {
                 }
             }
             changed
+        }
+        (_, PropertyValue::Color(v)) => ui.color_edit_button_rgba_unmultiplied(v).changed(),
+        (_, PropertyValue::Mat4(v)) => {
+            let mut changed = false;
+            ui.vertical(|ui| {
+                for row in 0..4 {
+                    ui.horizontal(|ui| {
+                        for column in 0..4 {
+                            changed |= ui
+                                .add(
+                                    egui::DragValue::new(&mut v[column * 4 + row])
+                                        .speed(0.01)
+                                        .max_decimals(3),
+                                )
+                                .changed();
+                        }
+                    });
+                }
+            });
+            changed
+        }
+        (_, PropertyValue::String(text) | PropertyValue::Asset(text)) => ui
+            .add(egui::TextEdit::singleline(text).desired_width(160.0))
+            .changed(),
+        (_, PropertyValue::Entity(bits)) => {
+            ui.label(if *bits == 0 {
+                "none".to_owned()
+            } else {
+                format!("entity {}", *bits & 0xFFFF_FFFF)
+            });
+            false
+        }
+        (TypeDesc::Enum(desc), PropertyValue::Enum(v)) => {
+            let mut changed = false;
+            let current = desc.name_of(*v).unwrap_or("?").to_owned();
+            egui::ComboBox::from_id_salt(ui.next_auto_id())
+                .selected_text(current)
+                .show_ui(ui, |ui| {
+                    for (name, option) in &desc.values {
+                        changed |= ui.selectable_value(v, *option, name).changed();
+                    }
+                });
+            changed
+        }
+        (TypeDesc::Struct(desc), PropertyValue::Struct(fields)) => {
+            let mut changed = false;
+            ui.vertical(|ui| {
+                for (name, field_value) in fields.iter_mut() {
+                    let Some(field) = desc.fields.iter().find(|f| &f.name == name) else {
+                        continue;
+                    };
+                    if field.meta.flags.contains(FieldFlags::HIDDEN) {
+                        continue;
+                    }
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(name.as_str()).small());
+                        changed |= value_widget(ui, &field.ty, &field.meta, field_value);
+                    });
+                }
+            });
+            changed
+        }
+        (
+            TypeDesc::Array(element) | TypeDesc::FixedArray(element, _),
+            PropertyValue::Array(items),
+        ) => {
+            let growable = matches!(ty, TypeDesc::Array(_));
+            let mut changed = false;
+            let mut remove = None;
+            ui.vertical(|ui| {
+                for (i, item) in items.iter_mut().enumerate() {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(i.to_string()).small().weak());
+                        changed |= value_widget(ui, element, meta, item);
+                        if growable && ui.small_button("x").on_hover_text("Remove").clicked() {
+                            remove = Some(i);
+                        }
+                    });
+                }
+                if growable && ui.small_button("+ Add").clicked() {
+                    items.push(PropertyValue::default_for(element));
+                    changed = true;
+                }
+            });
+            if let Some(i) = remove {
+                items.remove(i);
+                changed = true;
+            }
+            changed
+        }
+        _ => {
+            ui.label(RichText::new("(unsupported)").weak());
+            false
         }
     }
 }

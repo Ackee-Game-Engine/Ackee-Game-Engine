@@ -83,11 +83,15 @@ step_clippy_editor() {
     RUSTUP_TOOLCHAIN=1.96 cargo clippy -p ackee_editor --all-targets -- -D warnings
 }
 
+# The CLI's package test runs `ackee_player` from the target directory when it exists, so
+# build it first: a player left over from an older build would load modules of another ABI.
 step_test() {
+    cargo build -p ackee_player -p ackee_cli || return 1
     ACKEE_TEST_OUTPUT="$out" cargo test --workspace --no-fail-fast
 }
 
 step_test_msrv() {
+    RUSTUP_TOOLCHAIN=1.89 cargo build -p ackee_player -p ackee_cli || return 1
     RUSTUP_TOOLCHAIN=1.89 cargo test --workspace --exclude ackee_editor --no-fail-fast
 }
 

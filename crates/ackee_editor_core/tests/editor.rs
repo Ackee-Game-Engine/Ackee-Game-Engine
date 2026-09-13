@@ -13,7 +13,7 @@ use ackee_editor_core::picking::Ray;
 use ackee_editor_core::{Editor, EditorOptions, PlayState, Preset};
 use ackee_engine::core::math::{Quat, Vec3};
 use ackee_engine::ecs::{Entity, World};
-use ackee_engine::reflect::{PropertyType, PropertyValue};
+use ackee_engine::reflect::{PropertyValue, TypeDesc};
 use ackee_engine::scene::format::{PropertyLiteral, SceneFile};
 
 fn root() -> PathBuf {
@@ -637,7 +637,7 @@ fn environment_settings_are_undoable_scene_data() {
 }
 
 /// Inspects and edits the Player's controller, in whichever language the module uses.
-fn inspect_player(module: PathBuf, language_prefix: &str) -> Vec<(String, PropertyType)> {
+fn inspect_player(module: PathBuf, language_prefix: &str) -> Vec<(String, TypeDesc)> {
     let assets = demo_copy(&format!("inspect_{language_prefix}"));
     let mut editor = open(&assets, vec![module]);
     let player = find(&editor, "Player");
@@ -671,10 +671,10 @@ fn inspect_player(module: PathBuf, language_prefix: &str) -> Vec<(String, Proper
         .unwrap();
     assert_eq!(move_speed.value, PropertyValue::F32(5.0));
     assert!(!move_speed.overridden);
-    let signature: Vec<(String, PropertyType)> = controller
+    let signature: Vec<(String, TypeDesc)> = controller
         .properties
         .iter()
-        .map(|p| (p.name.clone(), p.ty))
+        .map(|p| (p.name.clone(), p.ty.clone()))
         .collect();
 
     // Edit a property: stored in the scene and written into the live object.
@@ -785,7 +785,8 @@ fn inspect_player(module: PathBuf, language_prefix: &str) -> Vec<(String, Proper
         .iter()
         .find(|p| p.name == "jump_speed")
         .unwrap()
-        .value;
+        .value
+        .clone();
     assert_eq!(jump, PropertyValue::F32(7.0));
 
     let camera = find(&editor, "Camera");

@@ -534,26 +534,39 @@ pub struct ComponentDesc {
 }
 
 /// A property value as written in a scene; its exact type comes from the component.
+///
+/// - Numbers, `true`/`false`, and lists of numbers for vectors, colors and matrices.
+/// - Strings for text, asset paths and enum values (by name).
+/// - Lists for arrays, and maps of field names for structs.
+///
+/// Entity references aren't stored yet (they need stable scene ids).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum PropertyLiteral {
     Bool(bool),
     Number(f64),
+    Text(String),
     Vector(Vec<f64>),
+    List(Vec<PropertyLiteral>),
+    Map(BTreeMap<String, PropertyLiteral>),
 }
 
 impl PropertyLiteral {
     /// Converts to a reflected value of the given type.
-    pub fn to_value(
-        &self,
-        ty: ackee_reflect::PropertyType,
-    ) -> Option<ackee_reflect::PropertyValue> {
-        use ackee_reflect::{PropertyType as T, PropertyValue as V};
-        let vector = |n: usize| match self {
-            Self::Vector(v) if v.len() == n => {
-                Some(v.iter().map(|x| *x as f32).collect::<Vec<_>>())
+    pub fn to_value(&self, ty: &ackee_reflect::TypeDesc) -> Option<ackee_reflect::PropertyValue> {
+        use ackee_reflect::{PropertyValue as V, TypeDesc as T};
+        let floats = |n: usize| -> Option<Vec<f32>> {
+            match self {
+                Self::Vector(v) if v.len() == n => Some(v.iter().map(|x| *x as f32).collect()),
+                _ => None,
             }
-            _ => None,
+        };
+        let items = || -> Option<Vec<Self>> {
+            match self {
+                Self::Vector(v) => Some(v.iter().map(|x| Self::Number(*x)).collect()),
+                Self::List(items) => Some(items.clone()),
+                _ => None,
+            }
         };
         Some(match (ty, self) {
             (T::Bool, Self::Bool(b)) => V::Bool(*b),
@@ -563,25 +576,106 @@ impl PropertyLiteral {
             (T::U64, Self::Number(n)) if *n >= 0.0 => V::U64(*n as u64),
             (T::F32, Self::Number(n)) => V::F32(*n as f32),
             (T::F64, Self::Number(n)) => V::F64(*n),
-            (T::Vec3, _) => V::Vec3(vector(3)?.try_into().ok()?),
-            (T::Quat, _) => V::Quat(vector(4)?.try_into().ok()?),
+            (T::Vec2, _) => V::Vec2(floats(2)?.try_into().ok()?),
+            (T::Vec3, _) => V::Vec3(floats(3)?.try_into().ok()?),
+            (T::Vec4, _) => V::Vec4(floats(4)?.try_into().ok()?),
+            (T::Quat, _) => V::Quat(floats(4)?.try_into().ok()?),
+            (T::Color, _) => V::Color(floats(4)?.try_into().ok()?),
+            (T::Mat4, _) => V::Mat4(floats(16)?.try_into().ok()?),
+            (T::String, Self::Text(s)) => V::String(s.clone()),
+            (T::Asset, Self::Text(s)) => V::Asset(s.clone()),
+            (T::Enum(desc), Self::Text(name)) => V::Enum(desc.value_of(name)?),
+            (T::Enum(desc), Self::Number(n)) => {
+                let value = *n as i32;
+                desc.name_of(value)?;
+                V::Enum(value)
+            }
+            (T::Array(element), _) => V::Array(
+                items()?
+                    .iter()
+                    .map(|item| item.to_value(element))
+                    .collect::<Option<_>>()?,
+            ),
+            (T::FixedArray(element, count), _) => {
+                let items = items()?;
+                if items.len() != *count {
+                    return None;
+                }
+                V::Array(
+                    items
+                        .iter()
+                        .map(|item| item.to_value(element))
+                        .collect::<Option<_>>()?,
+                )
+            }
+            // Fields the struct no longer has are skipped, so scenes survive field removals.
+            (T::Struct(desc), Self::Map(entries)) => V::Struct(
+                desc.fields
+                    .iter()
+                    .filter_map(|field| {
+                        let literal = entries.get(&field.name)?;
+                        Some(literal.to_value(&field.ty).map(|v| (field.name.clone(), v)))
+                    })
+                    .collect::<Option<_>>()?,
+            ),
             _ => return None,
         })
     }
 
-    pub fn from_value(value: &ackee_reflect::PropertyValue) -> Self {
-        use ackee_reflect::PropertyValue as V;
-        match *value {
-            V::Bool(b) => Self::Bool(b),
-            V::I32(v) => Self::Number(f64::from(v)),
-            V::I64(v) => Self::Number(v as f64),
-            V::U32(v) => Self::Number(f64::from(v)),
-            V::U64(v) => Self::Number(v as f64),
-            V::F32(v) => Self::Number(f64::from(v)),
-            V::F64(v) => Self::Number(v),
-            V::Vec3(v) => Self::Vector(v.iter().map(|x| f64::from(*x)).collect()),
-            V::Quat(v) => Self::Vector(v.iter().map(|x| f64::from(*x)).collect()),
-        }
+    /// The scene form of a value of type `ty`, or `None` for values scenes can't store
+    /// (entity references).
+    pub fn from_value(
+        value: &ackee_reflect::PropertyValue,
+        ty: &ackee_reflect::TypeDesc,
+    ) -> Option<Self> {
+        use ackee_reflect::{PropertyValue as V, TypeDesc as T};
+        let floats = |v: &[f32]| Self::Vector(v.iter().map(|x| f64::from(*x)).collect());
+        Some(match (value, ty) {
+            (V::Bool(b), _) => Self::Bool(*b),
+            (V::I32(v), _) => Self::Number(f64::from(*v)),
+            (V::I64(v), _) => Self::Number(*v as f64),
+            (V::U32(v), _) => Self::Number(f64::from(*v)),
+            (V::U64(v), _) => Self::Number(*v as f64),
+            (V::F32(v), _) => Self::Number(f64::from(*v)),
+            (V::F64(v), _) => Self::Number(*v),
+            (V::Vec2(v), _) => floats(v),
+            (V::Vec3(v), _) => floats(v),
+            (V::Vec4(v) | V::Quat(v) | V::Color(v), _) => floats(v),
+            (V::Mat4(v), _) => floats(v),
+            (V::String(s) | V::Asset(s), _) => Self::Text(s.clone()),
+            (V::Enum(v), T::Enum(desc)) => Self::Text(desc.name_of(*v)?.to_owned()),
+            (V::Enum(v), _) => Self::Number(f64::from(*v)),
+            (V::Entity(_), _) => return None,
+            (V::Array(items), T::Array(element) | T::FixedArray(element, _)) => {
+                let literals = items
+                    .iter()
+                    .map(|item| Self::from_value(item, element))
+                    .collect::<Option<Vec<_>>>()?;
+                if literals.iter().all(|l| matches!(l, Self::Number(_))) && !literals.is_empty() {
+                    Self::Vector(
+                        literals
+                            .iter()
+                            .map(|l| match l {
+                                Self::Number(n) => *n,
+                                _ => unreachable!("checked above"),
+                            })
+                            .collect(),
+                    )
+                } else {
+                    Self::List(literals)
+                }
+            }
+            (V::Struct(fields), T::Struct(desc)) => Self::Map(
+                fields
+                    .iter()
+                    .filter_map(|(name, v)| {
+                        let field = desc.fields.iter().find(|f| &f.name == name)?;
+                        Some((name.clone(), Self::from_value(v, &field.ty)?))
+                    })
+                    .collect(),
+            ),
+            (V::Array(_) | V::Struct(_), _) => return None,
+        })
     }
 }
 
@@ -916,28 +1010,102 @@ mod tests {
 
     #[test]
     fn property_literals_convert_by_type() {
-        use ackee_reflect::{PropertyType as T, PropertyValue as V};
+        use ackee_reflect::{PropertyValue as V, TypeDesc as T};
         assert_eq!(
-            PropertyLiteral::Number(3.0).to_value(T::F32),
+            PropertyLiteral::Number(3.0).to_value(&T::F32),
             Some(V::F32(3.0))
         );
         assert_eq!(
-            PropertyLiteral::Number(3.0).to_value(T::I32),
+            PropertyLiteral::Number(3.0).to_value(&T::I32),
             Some(V::I32(3))
         );
-        assert_eq!(PropertyLiteral::Number(-1.0).to_value(T::U32), None);
-        assert_eq!(PropertyLiteral::Bool(true).to_value(T::F32), None);
+        assert_eq!(PropertyLiteral::Number(-1.0).to_value(&T::U32), None);
+        assert_eq!(PropertyLiteral::Bool(true).to_value(&T::F32), None);
         assert_eq!(
-            PropertyLiteral::Vector(vec![1.0, 2.0, 3.0]).to_value(T::Vec3),
+            PropertyLiteral::Vector(vec![1.0, 2.0, 3.0]).to_value(&T::Vec3),
             Some(V::Vec3([1.0, 2.0, 3.0]))
         );
         assert_eq!(
-            PropertyLiteral::Vector(vec![1.0, 2.0]).to_value(T::Vec3),
+            PropertyLiteral::Vector(vec![1.0, 2.0]).to_value(&T::Vec3),
             None
         );
         assert_eq!(
-            PropertyLiteral::from_value(&V::I32(7)),
-            PropertyLiteral::Number(7.0)
+            PropertyLiteral::from_value(&V::I32(7), &T::I32),
+            Some(PropertyLiteral::Number(7.0))
+        );
+    }
+
+    #[test]
+    fn rich_property_literals_round_trip_through_ron() {
+        use std::sync::Arc;
+
+        use ackee_reflect::{EnumDesc, FieldDesc, PropertyValue as V, StructDesc, TypeDesc as T};
+        let mood = T::Enum(Arc::new(EnumDesc {
+            name: "Mood".into(),
+            values: vec![("Calm".into(), 0), ("Angry".into(), 3)],
+        }));
+        let stats = T::Struct(Arc::new(StructDesc {
+            name: "Stats".into(),
+            size: 24,
+            align: 8,
+            fields: vec![
+                FieldDesc::new("title", T::String, 0),
+                FieldDesc::new("health", T::F32, 16),
+                FieldDesc::new("mood", mood.clone(), 20),
+            ],
+        }));
+        let cases = [
+            (T::String, V::String("Ackee \"engine\"".into())),
+            (T::Asset, V::Asset("textures/a.png".into())),
+            (mood.clone(), V::Enum(3)),
+            (T::Color, V::Color([1.0, 0.5, 0.25, 1.0])),
+            (
+                T::Array(Box::new(T::I32)),
+                V::Array(vec![V::I32(1), V::I32(2)]),
+            ),
+            (
+                T::Array(Box::new(T::String)),
+                V::Array(vec![V::String("a".into())]),
+            ),
+            (T::Array(Box::new(T::I32)), V::Array(vec![])),
+            (
+                T::FixedArray(Box::new(mood.clone()), 2),
+                V::Array(vec![V::Enum(0), V::Enum(3)]),
+            ),
+            (
+                stats.clone(),
+                V::Struct(vec![
+                    ("title".into(), V::String("Hero".into())),
+                    ("health".into(), V::F32(80.0)),
+                    ("mood".into(), V::Enum(0)),
+                ]),
+            ),
+            (
+                T::Array(Box::new(stats.clone())),
+                V::Array(vec![V::Struct(vec![
+                    ("title".into(), V::String("A".into())),
+                    ("health".into(), V::F32(1.0)),
+                    ("mood".into(), V::Enum(3)),
+                ])]),
+            ),
+        ];
+        for (ty, value) in cases {
+            let literal = PropertyLiteral::from_value(&value, &ty).unwrap();
+            let text = ron::to_string(&literal).unwrap();
+            let parsed: PropertyLiteral = ron::from_str(&text).unwrap();
+            assert_eq!(parsed.to_value(&ty), Some(value.clone()), "{ty}: {text}");
+        }
+        assert_eq!(
+            PropertyLiteral::Text("Angry".into()).to_value(&mood),
+            Some(V::Enum(3))
+        );
+        assert_eq!(PropertyLiteral::Text("Sad".into()).to_value(&mood), None);
+        assert_eq!(PropertyLiteral::from_value(&V::Entity(5), &T::Entity), None);
+        // Removed struct fields are skipped rather than failing the whole value.
+        let old: PropertyLiteral = ron::from_str(r#"{ "title": "Old", "removed": 1.0 }"#).unwrap();
+        assert_eq!(
+            old.to_value(&stats),
+            Some(V::Struct(vec![("title".into(), V::String("Old".into()))]))
         );
     }
 

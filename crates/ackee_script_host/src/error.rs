@@ -1,8 +1,6 @@
 use std::fmt;
 use std::path::PathBuf;
 
-use ackee_reflect::PropertyType;
-
 #[derive(Debug)]
 pub enum ScriptError {
     ModuleNotFound(PathBuf),
@@ -59,10 +57,24 @@ pub enum ScriptError {
         type_name: String,
         property: String,
     },
-    PropertyType {
+    /// A value that doesn't fit a property's type.
+    PropertyValue {
         property: String,
-        expected: PropertyType,
-        got: PropertyType,
+        message: String,
+    },
+    UnknownFunction {
+        type_name: String,
+        function: String,
+    },
+    MissingComponent {
+        entity: ackee_ecs::Entity,
+        type_name: String,
+    },
+    InvalidArguments(String),
+    /// The function reported an error (an exception or panic in module code, or a result
+    /// of the wrong type).
+    FunctionFailed {
+        function: String,
     },
     Ecs(ackee_ecs::EcsError),
 }
@@ -145,16 +157,18 @@ impl fmt::Display for ScriptError {
                     "`{type_name}` has no property `{property}` (or the entity lacks the component)"
                 )
             }
-            Self::PropertyType {
-                property,
-                expected,
-                got,
-            } => {
-                write!(
-                    f,
-                    "property `{property}` has type {expected:?}, not {got:?}"
-                )
+            Self::PropertyValue { property, message } => {
+                write!(f, "cannot set property `{property}`: {message}")
             }
+            Self::UnknownFunction {
+                type_name,
+                function,
+            } => write!(f, "`{type_name}` has no function `{function}`"),
+            Self::MissingComponent { entity, type_name } => {
+                write!(f, "entity {entity:?} has no `{type_name}`")
+            }
+            Self::InvalidArguments(message) => f.write_str(message),
+            Self::FunctionFailed { function } => write!(f, "function `{function}` failed"),
             Self::Ecs(e) => write!(f, "{e}"),
         }
     }

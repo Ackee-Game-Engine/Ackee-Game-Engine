@@ -2,6 +2,11 @@
 
 #![allow(dead_code)]
 
+mod inventory;
+
+#[allow(unused_imports)]
+pub use inventory::inventory_transcript;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Mutex, OnceLock};
@@ -47,6 +52,28 @@ pub fn probe_rust(variant: &'static str) -> PathBuf {
     assert!(path.is_file(), "missing {}", path.display());
     builds.push((variant, path.clone()));
     path
+}
+
+/// Builds the frozen ABI 1.1 probe module and returns its path.
+pub fn probe_abi_1_1() -> PathBuf {
+    static PATH: OnceLock<PathBuf> = OnceLock::new();
+    PATH.get_or_init(|| {
+        let target_dir = workspace_root()
+            .join("target")
+            .join("ackee-test-modules")
+            .join("abi_1_1");
+        let status = Command::new(env!("CARGO"))
+            .args(["build", "-p", "probe_abi_1_1", "--target-dir"])
+            .arg(&target_dir)
+            .current_dir(workspace_root())
+            .status()
+            .expect("cargo runs");
+        assert!(status.success(), "building probe_abi_1_1 failed");
+        target_dir
+            .join("debug")
+            .join(library_file_name("probe_abi_1_1"))
+    })
+    .clone()
 }
 
 pub fn library_file_name(stem: &str) -> String {
@@ -145,4 +172,58 @@ pub fn check_rig(
 pub fn copy(from: &Path, to: &Path) {
     std::fs::copy(from, to)
         .unwrap_or_else(|e| panic!("copy {} -> {}: {e}", from.display(), to.display()));
+}
+
+/// Configures and builds the probe project once; returns its `bin` directory.
+pub fn probe_cpp_bin() -> Option<PathBuf> {
+    static BIN: OnceLock<Option<PathBuf>> = OnceLock::new();
+    BIN.get_or_init(|| {
+        let required = std::env::var_os("ACKEE_REQUIRE_CPP").is_some();
+        let skip = |why: String| {
+            assert!(
+                !required,
+                "C++ module tests are required but cannot run: {why}"
+            );
+            eprintln!("skipping C++ module tests: {why}");
+            None
+        };
+        if Command::new("cmake").arg("--version").output().is_err() {
+            return skip("cmake not found on PATH".into());
+        }
+        let root = workspace_root();
+        let source = root.join("crates/ackee_script_host/test_modules/probe_cpp");
+        let build = root.join("target/ackee-test-modules/cpp");
+        let configure = Command::new("cmake")
+            .arg("-S")
+            .arg(&source)
+            .arg("-B")
+            .arg(&build)
+            .output()
+            .unwrap();
+        if !configure.status.success() {
+            return skip(format!(
+                "cmake configure failed:\n{}",
+                String::from_utf8_lossy(&configure.stderr)
+            ));
+        }
+        let compile = Command::new("cmake")
+            .arg("--build")
+            .arg(&build)
+            .args(["--config", "Debug", "--parallel"])
+            .output()
+            .unwrap();
+        if !compile.status.success() {
+            return skip(format!(
+                "cmake build failed:\n{}{}",
+                String::from_utf8_lossy(&compile.stdout),
+                String::from_utf8_lossy(&compile.stderr)
+            ));
+        }
+        Some(build.join("bin"))
+    })
+    .clone()
+}
+
+pub fn module_path(bin: &std::path::Path, target: &str) -> PathBuf {
+    bin.join(format!("{target}{}", std::env::consts::DLL_SUFFIX))
 }

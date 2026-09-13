@@ -37,7 +37,7 @@ fn abi_vec3(v: Vec3) -> AckeeVec3 {
     }
 }
 
-fn requests(world: &mut World) -> &mut EngineRequests {
+pub(crate) fn requests(world: &mut World) -> &mut EngineRequests {
     if world.resource::<EngineRequests>().is_none() {
         world.insert_resource(EngineRequests::default());
     }
@@ -57,6 +57,15 @@ fn with_physics<T>(
     world.resource_scope::<Physics, _>(f)
 }
 
+/// The first entity (lowest index) with this name.
+pub(crate) fn find_named(world: &World, name: &str) -> Option<Entity> {
+    world
+        .query_ref::<(Entity, &Name)>()
+        .filter(|(_, n)| n.0 == name)
+        .map(|(e, _)| e)
+        .min_by_key(|e| e.index())
+}
+
 pub(crate) unsafe extern "C" fn find_entity(
     host: *mut c_void,
     name: *const c_char,
@@ -67,11 +76,7 @@ pub(crate) unsafe extern "C" fn find_entity(
         return AckeeEntity::default();
     };
     with_host(host, AckeeEntity::default(), |_, world| {
-        world
-            .query_ref::<(Entity, &Name)>()
-            .filter(|(_, n)| n.0 == name)
-            .map(|(e, _)| e)
-            .min_by_key(|e| e.index())
+        find_named(world, name)
             .map(to_abi_entity)
             .unwrap_or_default()
     })

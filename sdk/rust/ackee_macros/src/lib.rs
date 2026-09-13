@@ -1,9 +1,15 @@
 //! Procedural macros for the Ackee Rust SDK. Use them through the `ackee` crate.
 
 use proc_macro::TokenStream;
-use proc_macro2::{Literal, Span};
-use quote::quote;
-use syn::{Data, DeriveInput, Fields, parse_macro_input};
+use proc_macro2::{Literal, Span, TokenStream as TokenStream2};
+use quote::{format_ident, quote};
+use syn::parse::{Parse, ParseStream};
+use syn::punctuated::Punctuated;
+use syn::spanned::Spanned;
+use syn::{
+    Attribute, Data, DeriveInput, Expr, ExprLit, ExprUnary, Fields, FnArg, ImplItem, ItemImpl, Lit,
+    Meta, Pat, ReturnType, Token, Type, UnOp, parse_macro_input,
+};
 
 mod edition;
 
@@ -11,70 +17,67 @@ mod edition;
 ///
 /// ```ignore
 /// #[derive(Component, Default)]
-/// pub struct Spinner {
-///     #[property]
-///     degrees_per_second: f32,
+/// #[event(opened(speed: f32))]
+/// pub struct Door {
+///     #[property(range(0.0, 10.0), tooltip = "Metres per second")]
+///     speed: f32,
+///     #[property(replicated, notify = on_state)]
+///     state: DoorState,
 ///     cache: Vec<u8>, // not reflected
 /// }
 /// ```
-#[proc_macro_derive(Component, attributes(property))]
+#[proc_macro_derive(Component, attributes(property, event))]
 pub fn derive_component(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
-    match expand_component(&input) {
-        Ok(tokens) => tokens.into(),
-        Err(error) => error.to_compile_error().into(),
-    }
+    expand_component(&input)
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
 }
 
-fn expand_component(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
-    let name = &input.ident;
-    if !input.generics.params.is_empty() {
-        return Err(syn::Error::new_spanned(
-            &input.generics,
-            "Ackee components cannot be generic",
-        ));
-    }
-    let Data::Struct(data) = &input.data else {
-        return Err(syn::Error::new_spanned(
-            name,
-            "`#[derive(Component)]` only supports structs",
-        ));
-    };
-    let fields = match &data.fields {
-        Fields::Named(named) => named.named.iter().collect::<Vec<_>>(),
-        Fields::Unit => Vec::new(),
-        Fields::Unnamed(_) => {
-            return Err(syn::Error::new_spanned(
-                name,
-                "component properties need named fields",
-            ));
-        }
-    };
+/// Makes a `#[repr(i32)]` enum of unit variants usable as a property, array element,
+/// function parameter or result.
+#[proc_macro_derive(Enum)]
+pub fn derive_enum(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as DeriveInput);
+    expand_enum(&input)
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
 
-    let mut infos = Vec::new();
-    for field in fields {
-        if !field.attrs.iter().any(|a| a.path().is_ident("property")) {
-            continue;
-        }
-        let ident = field.ident.as_ref().expect("named field");
-        let ty = &field.ty;
-        let field_name = c_string_literal(&ident.to_string());
-        infos.push(quote! {
-            ::ackee::__private::FieldInfo::new(
-                #field_name,
-                <#ty as ::ackee::Property>::TYPE,
-                ::core::mem::offset_of!(#name, #ident),
-            )
-        });
-    }
-    let type_name = c_string_literal(&name.to_string());
+/// Makes a struct usable as a property or array element. Every field is reflected (and
+/// may carry `#[property(...)]` metadata), so every field must be a property type.
+#[proc_macro_derive(Struct, attributes(property))]
+pub fn derive_struct(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as DeriveInput);
+    expand_struct(&input)
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
 
-    Ok(quote! {
-        impl ::ackee::Component for #name {
-            const NAME: &'static ::core::ffi::CStr = #type_name;
-            const FIELDS: &'static [::ackee::__private::FieldInfo] = &[#(#infos),*];
-        }
-    })
+/// Exposes methods marked `#[function]` to the engine, other modules (in either language)
+/// and visual scripts.
+///
+/// ```ignore
+/// #[ackee::functions]
+/// impl Door {
+///     #[function(graph)]
+///     fn open(&mut self, ctx: &mut Context<'_>, speed: f32) -> bool { ... }
+/// }
+/// ```
+#[proc_macro_attribute]
+pub fn functions(attr: TokenStream, item: TokenStream) -> TokenStream {
+    if !attr.is_empty() {
+        return syn::Error::new(
+            Span::call_site(),
+            "`#[ackee::functions]` takes no arguments",
+        )
+        .into_compile_error()
+        .into();
+    }
+    let item = parse_macro_input!(item as ItemImpl);
+    expand_functions(item)
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
 }
 
 fn c_string_literal(value: &str) -> Literal {
@@ -82,6 +85,617 @@ fn c_string_literal(value: &str) -> Literal {
     let mut literal = Literal::c_string(&c_string);
     literal.set_span(Span::call_site());
     literal
+}
+
+fn named_fields(input: &DeriveInput, what: &str) -> syn::Result<Vec<syn::Field>> {
+    if !input.generics.params.is_empty() {
+        return Err(syn::Error::new_spanned(
+            &input.generics,
+            format!("Ackee {what}s cannot be generic"),
+        ));
+    }
+    let Data::Struct(data) = &input.data else {
+        return Err(syn::Error::new_spanned(
+            &input.ident,
+            format!("`#[derive({what})]` only supports structs"),
+        ));
+    };
+    match &data.fields {
+        Fields::Named(named) => Ok(named.named.iter().cloned().collect()),
+        Fields::Unit => Ok(Vec::new()),
+        Fields::Unnamed(_) => Err(syn::Error::new_spanned(
+            &input.ident,
+            "reflected fields need names",
+        )),
+    }
+}
+
+// ----- Property metadata -------------------------------------------------------------------
+
+/// `#[property(...)]` arguments, turned into a `FieldExt` builder chain.
+fn property_ext(ty: &Type, attr: Option<&Attribute>) -> syn::Result<TokenStream2> {
+    let ty = static_lifetimes(ty);
+    let mut chain = quote!(::ackee::__private::FieldExt::of::<#ty>());
+    let Some(attr) = attr else {
+        return Ok(chain);
+    };
+    if matches!(attr.meta, Meta::Path(_)) {
+        return Ok(chain);
+    }
+    let items = attr.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)?;
+    for item in items {
+        let name = item
+            .path()
+            .get_ident()
+            .map(ToString::to_string)
+            .unwrap_or_default();
+        let flag = |constant: &str| {
+            let constant = format_ident!("{constant}");
+            quote!(.with_flags(::ackee::ffi::#constant))
+        };
+        chain.extend(match (name.as_str(), &item) {
+            ("replicated", Meta::Path(_)) => flag("ACKEE_FIELD_REPLICATED"),
+            ("save_game", Meta::Path(_)) => flag("ACKEE_FIELD_SAVE_GAME"),
+            ("transient", Meta::Path(_)) => flag("ACKEE_FIELD_TRANSIENT"),
+            ("read_only", Meta::Path(_)) => flag("ACKEE_FIELD_EDIT_READ_ONLY"),
+            ("hidden", Meta::Path(_)) => flag("ACKEE_FIELD_HIDDEN"),
+            ("notify", Meta::NameValue(nv)) => {
+                let function = match &nv.value {
+                    Expr::Path(p) if p.path.get_ident().is_some() => {
+                        p.path.get_ident().expect("checked").to_string()
+                    }
+                    Expr::Lit(ExprLit {
+                        lit: Lit::Str(s), ..
+                    }) => s.value(),
+                    other => {
+                        return Err(syn::Error::new_spanned(
+                            other,
+                            "`notify` names a function: `notify = on_health`",
+                        ));
+                    }
+                };
+                let function = c_string_literal(&function);
+                quote!(.with_flags(::ackee::ffi::ACKEE_FIELD_REP_NOTIFY).with_notify(#function))
+            }
+            ("tooltip" | "category", Meta::NameValue(nv)) => {
+                let Expr::Lit(ExprLit {
+                    lit: Lit::Str(text),
+                    ..
+                }) = &nv.value
+                else {
+                    return Err(syn::Error::new_spanned(&nv.value, "expected a string"));
+                };
+                let text = c_string_literal(&text.value());
+                let method = format_ident!("with_{name}");
+                quote!(.#method(#text))
+            }
+            ("step", Meta::NameValue(nv)) => {
+                let value = &nv.value;
+                quote!(.with_step((#value) as f64))
+            }
+            ("range", Meta::List(list)) => {
+                let args = list.parse_args_with(Punctuated::<Expr, Token![,]>::parse_terminated)?;
+                let [min, max] = <[Expr; 2]>::try_from(args.into_iter().collect::<Vec<_>>())
+                    .map_err(|_| syn::Error::new_spanned(list, "expected `range(min, max)`"))?;
+                quote!(.with_range((#min) as f64, (#max) as f64))
+            }
+            ("quantize", Meta::List(list)) => {
+                let args = list.parse_args_with(Punctuated::<Expr, Token![,]>::parse_terminated)?;
+                let [min, max, bits] = <[Expr; 3]>::try_from(args.into_iter().collect::<Vec<_>>())
+                    .map_err(|_| {
+                        syn::Error::new_spanned(list, "expected `quantize(min, max, bits)`")
+                    })?;
+                quote!(.with_quantization((#min) as f64, (#max) as f64, (#bits) as u32))
+            }
+            _ => {
+                return Err(syn::Error::new_spanned(
+                    &item,
+                    "unknown property option (expected replicated, notify = f, save_game, \
+                     transient, read_only, hidden, range(min, max), step = x, tooltip = \"..\", \
+                     category = \"..\" or quantize(min, max, bits))",
+                ));
+            }
+        });
+    }
+    Ok(chain)
+}
+
+/// Replaces reference lifetimes with `'static`, so types like `&str` can be named in
+/// `const` items.
+fn static_lifetimes(ty: &Type) -> Type {
+    match ty {
+        Type::Reference(reference) => {
+            let mut reference = reference.clone();
+            reference.lifetime = Some(syn::Lifetime::new("'static", Span::call_site()));
+            reference.elem = Box::new(static_lifetimes(&reference.elem));
+            Type::Reference(reference)
+        }
+        other => other.clone(),
+    }
+}
+
+struct ReflectedField {
+    ident: syn::Ident,
+    ty: Type,
+    info: TokenStream2,
+    ext: TokenStream2,
+}
+
+fn reflect_field(
+    owner: &syn::Ident,
+    field: &syn::Field,
+    attr: Option<&Attribute>,
+) -> syn::Result<ReflectedField> {
+    let ident = field.ident.clone().expect("named field");
+    let ty = field.ty.clone();
+    let field_name = c_string_literal(&ident.to_string());
+    let info = quote! {
+        ::ackee::__private::FieldInfo::new(
+            #field_name,
+            <#ty as ::ackee::Property>::TYPE,
+            ::core::mem::offset_of!(#owner, #ident),
+        )
+    };
+    let ext = property_ext(&ty, attr)?;
+    Ok(ReflectedField {
+        ident,
+        ty,
+        info,
+        ext,
+    })
+}
+
+// ----- Components --------------------------------------------------------------------------
+
+struct EventDecl {
+    name: syn::Ident,
+    params: Punctuated<EventParam, Token![,]>,
+}
+
+struct EventParam {
+    name: syn::Ident,
+    ty: Type,
+}
+
+impl Parse for EventDecl {
+    fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
+        let name = input.parse()?;
+        let content;
+        syn::parenthesized!(content in input);
+        let params = content.parse_terminated(
+            |p| {
+                let name = p.parse()?;
+                p.parse::<Token![:]>()?;
+                Ok(EventParam {
+                    name,
+                    ty: p.parse()?,
+                })
+            },
+            Token![,],
+        )?;
+        Ok(Self { name, params })
+    }
+}
+
+fn expand_component(input: &DeriveInput) -> syn::Result<TokenStream2> {
+    let name = &input.ident;
+    let fields = named_fields(input, "Component")?;
+
+    let mut reflected = Vec::new();
+    for field in &fields {
+        if let Some(attr) = field.attrs.iter().find(|a| a.path().is_ident("property")) {
+            reflected.push(reflect_field(name, field, Some(attr))?);
+        }
+    }
+    let infos = reflected.iter().map(|f| &f.info);
+    let exts = reflected.iter().map(|f| &f.ext);
+    let field_types = reflected.iter().map(|f| &f.ty);
+
+    let mut events = Vec::new();
+    let mut event_types = Vec::new();
+    for attr in input.attrs.iter().filter(|a| a.path().is_ident("event")) {
+        let declarations =
+            attr.parse_args_with(Punctuated::<EventDecl, Token![,]>::parse_terminated)?;
+        for decl in declarations {
+            let event_name = c_string_literal(&decl.name.to_string());
+            let params = decl.params.iter().map(|p| {
+                let param_name = c_string_literal(&p.name.to_string());
+                let ty = static_lifetimes(&p.ty);
+                event_types.push(ty.clone());
+                quote!(::ackee::__private::ParamEntry::new::<#ty>(#param_name))
+            });
+            let params: Vec<_> = params.collect();
+            events.push(quote! {
+                ::ackee::__private::EventEntry::new(#event_name, &[#(#params),*])
+            });
+        }
+    }
+    let type_name = c_string_literal(&name.to_string());
+
+    Ok(quote! {
+        impl ::ackee::Component for #name {
+            const NAME: &'static ::core::ffi::CStr = #type_name;
+            const FIELDS: &'static [::ackee::__private::FieldInfo] = &[#(#infos),*];
+            const FIELD_EXTS: &'static [::ackee::__private::FieldExt] = &[#(#exts),*];
+            const EVENTS: &'static [::ackee::__private::EventEntry] = &[#(#events),*];
+            fn register_types(types: &mut ::ackee::__private::TypeRegistry) {
+                #(<#field_types as ::ackee::Property>::register_types(types);)*
+                #(<#event_types as ::ackee::FunctionArg<'static>>::register_types(types);)*
+            }
+        }
+    })
+}
+
+// ----- Enums -------------------------------------------------------------------------------
+
+fn discriminant(expr: &Expr) -> Option<i64> {
+    match expr {
+        Expr::Lit(ExprLit {
+            lit: Lit::Int(int), ..
+        }) => int.base10_parse().ok(),
+        Expr::Unary(ExprUnary {
+            op: UnOp::Neg(_),
+            expr,
+            ..
+        }) => discriminant(expr).map(|v| -v),
+        Expr::Group(group) => discriminant(&group.expr),
+        Expr::Paren(paren) => discriminant(&paren.expr),
+        _ => None,
+    }
+}
+
+fn expand_enum(input: &DeriveInput) -> syn::Result<TokenStream2> {
+    let name = &input.ident;
+    let Data::Enum(data) = &input.data else {
+        return Err(syn::Error::new_spanned(
+            name,
+            "`#[derive(Enum)]` only supports enums",
+        ));
+    };
+    if !input.generics.params.is_empty() {
+        return Err(syn::Error::new_spanned(
+            &input.generics,
+            "Ackee enums cannot be generic",
+        ));
+    }
+    let repr_i32 = input.attrs.iter().any(|a| {
+        a.path().is_ident("repr")
+            && a.parse_args::<syn::Ident>()
+                .is_ok_and(|ident| ident == "i32")
+    });
+    if !repr_i32 {
+        return Err(syn::Error::new_spanned(
+            name,
+            "Ackee enums need `#[repr(i32)]` (the engine stores them as i32)",
+        ));
+    }
+    let mut next: i64 = 0;
+    let mut variants = Vec::new();
+    for variant in &data.variants {
+        if !matches!(variant.fields, Fields::Unit) {
+            return Err(syn::Error::new_spanned(
+                variant,
+                "Ackee enum variants can't have fields",
+            ));
+        }
+        let value = match &variant.discriminant {
+            Some((_, expr)) => discriminant(expr).ok_or_else(|| {
+                syn::Error::new_spanned(expr, "use an integer literal discriminant")
+            })?,
+            None => next,
+        };
+        let value = i32::try_from(value)
+            .map_err(|_| syn::Error::new(variant.span(), "discriminant doesn't fit in i32"))?;
+        next = i64::from(value) + 1;
+        variants.push((variant.ident.clone(), value));
+    }
+    if variants.is_empty() {
+        return Err(syn::Error::new_spanned(
+            name,
+            "Ackee enums need at least one variant",
+        ));
+    }
+    let type_name = c_string_literal(&name.to_string());
+    let value_entries = variants.iter().map(|(ident, value)| {
+        let label = c_string_literal(&ident.to_string());
+        quote!(::ackee::__private::EnumValue::new(#label, #value))
+    });
+    let from_arms = variants
+        .iter()
+        .map(|(ident, value)| quote!(#value => ::core::option::Option::Some(Self::#ident)));
+    let to_arms = variants
+        .iter()
+        .map(|(ident, value)| quote!(Self::#ident => #value));
+    // The engine creates array elements as zero bytes, which must be a valid variant.
+    let array_element = variants.iter().any(|(_, v)| *v == 0).then(|| {
+        quote! {
+            // SAFETY: 0 is one of the enum's discriminants.
+            unsafe impl ::ackee::ArrayElement for #name {}
+        }
+    });
+
+    Ok(quote! {
+        // SAFETY: `#[repr(i32)]` (checked by the derive) matches ACKEE_PROPERTY_ENUM.
+        unsafe impl ::ackee::Property for #name {
+            const TYPE: u32 = ::ackee::ffi::ACKEE_PROPERTY_ENUM;
+            const TYPE_NAME: ::core::option::Option<&'static ::core::ffi::CStr> =
+                ::core::option::Option::Some(#type_name);
+            fn register_types(types: &mut ::ackee::__private::TypeRegistry) {
+                const VALUES: &[::ackee::__private::EnumValue] = &[#(#value_entries),*];
+                types.add_enum(#type_name, VALUES);
+            }
+        }
+        #array_element
+        impl ::ackee::FunctionArg<'_> for #name {
+            const TYPE: u32 = ::ackee::ffi::ACKEE_PROPERTY_ENUM;
+            const TYPE_NAME: ::core::option::Option<&'static ::core::ffi::CStr> =
+                ::core::option::Option::Some(#type_name);
+            fn from_value(value: ::ackee::Value<'_>) -> ::core::option::Option<Self> {
+                match value {
+                    ::ackee::Value::Enum(v) => match v {
+                        #(#from_arms,)*
+                        _ => ::core::option::Option::None,
+                    },
+                    _ => ::core::option::Option::None,
+                }
+            }
+            fn register_types(types: &mut ::ackee::__private::TypeRegistry) {
+                <Self as ::ackee::Property>::register_types(types);
+            }
+        }
+        impl ::ackee::FunctionReturn for #name {
+            const TYPE: u32 = ::ackee::ffi::ACKEE_PROPERTY_ENUM;
+            const TYPE_NAME: ::core::option::Option<&'static ::core::ffi::CStr> =
+                ::core::option::Option::Some(#type_name);
+            fn to_value(&self) -> ::core::option::Option<::ackee::Value<'static>> {
+                ::core::option::Option::Some(::ackee::Value::Enum(match self {
+                    #(#to_arms,)*
+                }))
+            }
+            fn register_types(types: &mut ::ackee::__private::TypeRegistry) {
+                <Self as ::ackee::Property>::register_types(types);
+            }
+        }
+    })
+}
+
+// ----- Structs -----------------------------------------------------------------------------
+
+fn expand_struct(input: &DeriveInput) -> syn::Result<TokenStream2> {
+    let name = &input.ident;
+    let fields = named_fields(input, "Struct")?;
+    let mut reflected = Vec::new();
+    for field in &fields {
+        let attr = field.attrs.iter().find(|a| a.path().is_ident("property"));
+        reflected.push(reflect_field(name, field, attr)?);
+    }
+    let infos = reflected.iter().map(|f| &f.info);
+    let exts = reflected.iter().map(|f| &f.ext);
+    let types: Vec<_> = reflected.iter().map(|f| &f.ty).collect();
+    let idents = reflected.iter().map(|f| &f.ident);
+    let type_name = c_string_literal(&name.to_string());
+
+    Ok(quote! {
+        // SAFETY: the layout is described field by field with `offset_of!`.
+        unsafe impl ::ackee::Property for #name {
+            const TYPE: u32 = ::ackee::ffi::ACKEE_PROPERTY_STRUCT;
+            const TYPE_NAME: ::core::option::Option<&'static ::core::ffi::CStr> =
+                ::core::option::Option::Some(#type_name);
+            fn register_types(types: &mut ::ackee::__private::TypeRegistry) {
+                const FIELDS: &[::ackee::__private::FieldInfo] = &[#(#infos),*];
+                const FIELD_EXTS: &[::ackee::__private::FieldExt] = &[#(#exts),*];
+                if types.add_struct(
+                    #type_name,
+                    ::core::mem::size_of::<#name>(),
+                    ::core::mem::align_of::<#name>(),
+                    FIELDS,
+                    FIELD_EXTS,
+                ) {
+                    #(<#types as ::ackee::Property>::register_types(types);)*
+                }
+            }
+        }
+        // SAFETY: every field is an `ArrayElement` (checked below), so zero bytes are valid.
+        unsafe impl ::ackee::ArrayElement for #name {}
+        const _: () = {
+            fn every_field_is_an_array_element(value: &#name) {
+                fn check<T: ::ackee::ArrayElement>(_: &T) {}
+                #(check(&value.#idents);)*
+            }
+        };
+    })
+}
+
+// ----- Functions ---------------------------------------------------------------------------
+
+fn function_flags(attr: &Attribute) -> syn::Result<TokenStream2> {
+    if matches!(attr.meta, Meta::Path(_)) {
+        return Ok(quote!(0));
+    }
+    let items = attr.parse_args_with(Punctuated::<syn::Ident, Token![,]>::parse_terminated)?;
+    let mut flags = Vec::new();
+    for item in items {
+        let constant = match item.to_string().as_str() {
+            "pure" => "ACKEE_FUNCTION_PURE",
+            "graph" => "ACKEE_FUNCTION_GRAPH_CALLABLE",
+            "server" => "ACKEE_FUNCTION_RPC_SERVER",
+            "client" => "ACKEE_FUNCTION_RPC_CLIENT",
+            "multicast" => "ACKEE_FUNCTION_RPC_MULTICAST",
+            "reliable" => "ACKEE_FUNCTION_RELIABLE",
+            _ => {
+                return Err(syn::Error::new_spanned(
+                    item,
+                    "unknown function option (expected pure, graph, server, client, multicast or reliable)",
+                ));
+            }
+        };
+        let constant = format_ident!("{constant}");
+        flags.push(quote!(::ackee::ffi::#constant));
+    }
+    Ok(quote!(0 #(| #flags)*))
+}
+
+fn is_context(ty: &Type) -> bool {
+    let Type::Reference(reference) = ty else {
+        return false;
+    };
+    let Type::Path(path) = &*reference.elem else {
+        return false;
+    };
+    reference.mutability.is_some()
+        && path
+            .path
+            .segments
+            .last()
+            .is_some_and(|segment| segment.ident == "Context")
+}
+
+fn expand_functions(mut item: ItemImpl) -> syn::Result<TokenStream2> {
+    if let Some((_, path, _)) = &item.trait_ {
+        return Err(syn::Error::new_spanned(
+            path,
+            "`#[ackee::functions]` goes on an inherent `impl` block",
+        ));
+    }
+    let self_ty = item.self_ty.clone();
+    let mut entries = Vec::new();
+    let mut thunks = Vec::new();
+    let mut param_statics = Vec::new();
+    let mut registrations = Vec::new();
+
+    for impl_item in &mut item.items {
+        let ImplItem::Fn(method) = impl_item else {
+            continue;
+        };
+        let Some(position) = method
+            .attrs
+            .iter()
+            .position(|a| a.path().is_ident("function"))
+        else {
+            continue;
+        };
+        let attr = method.attrs.remove(position);
+        let flags = function_flags(&attr)?;
+        let method_name = method.sig.ident.clone();
+        let index = entries.len();
+
+        let mut inputs = method.sig.inputs.iter();
+        match inputs.next() {
+            Some(FnArg::Receiver(_)) => {}
+            _ => {
+                return Err(syn::Error::new_spanned(
+                    &method.sig,
+                    "functions take `&self` or `&mut self`",
+                ));
+            }
+        }
+        let mut takes_context = false;
+        let mut params = Vec::new();
+        for (i, input) in inputs.enumerate() {
+            let FnArg::Typed(typed) = input else {
+                unreachable!("only the first input is a receiver");
+            };
+            if i == 0 && is_context(&typed.ty) {
+                takes_context = true;
+                continue;
+            }
+            let Pat::Ident(pat) = &*typed.pat else {
+                return Err(syn::Error::new_spanned(
+                    &typed.pat,
+                    "name function parameters",
+                ));
+            };
+            params.push((pat.ident.clone(), (*typed.ty).clone()));
+        }
+        let return_ty = match &method.sig.output {
+            ReturnType::Default => syn::parse_quote!(()),
+            ReturnType::Type(_, ty) => (**ty).clone(),
+        };
+
+        let params_static = format_ident!("__ACKEE_PARAMS_{index}");
+        let param_entries = params.iter().map(|(ident, ty)| {
+            let label = c_string_literal(ident.to_string().trim_start_matches("r#"));
+            let ty = static_lifetimes(ty);
+            quote!(::ackee::__private::ParamEntry::new::<#ty>(#label))
+        });
+        let count = params.len();
+        param_statics.push(quote! {
+            static #params_static: [::ackee::__private::ParamEntry; #count] = [#(#param_entries),*];
+        });
+        for (_, ty) in &params {
+            let ty = static_lifetimes(ty);
+            registrations
+                .push(quote!(<#ty as ::ackee::FunctionArg<'static>>::register_types(types);));
+        }
+        registrations.push(quote!(<#return_ty as ::ackee::FunctionReturn>::register_types(types);));
+
+        let thunk = format_ident!("__ackee_thunk_{method_name}");
+        let conversions = params.iter().enumerate().map(|(i, (ident, ty))| {
+            quote! {
+                let #ident = <#ty as ::ackee::FunctionArg<'_>>::from_value(*args.get(#i)?)?;
+            }
+        });
+        let arg_names = params.iter().map(|(ident, _)| ident);
+        let context_arg = takes_context.then(|| quote!(ctx,));
+        let label = method_name.to_string();
+        thunks.push(quote! {
+            unsafe extern "C" fn #thunk(
+                object: *mut ::core::ffi::c_void,
+                context: *const ::ackee::ffi::AckeeContext,
+                args: *const ::ackee::ffi::AckeeValue,
+                arg_count: u32,
+                out: *mut ::ackee::ffi::AckeeValue,
+            ) -> ::ackee::ffi::AckeeStatus {
+                // SAFETY: forwarded engine contract.
+                unsafe {
+                    ::ackee::__private::invoke::<#self_ty>(
+                        object, context, args, arg_count, out, #label,
+                        |this, ctx, args| {
+                            let _ = &ctx;
+                            #(#conversions)*
+                            let result: #return_ty = this.#method_name(#context_arg #(#arg_names),*);
+                            ::core::option::Option::Some(
+                                <#return_ty as ::ackee::FunctionReturn>::to_value(&result),
+                            )
+                        },
+                    )
+                }
+            }
+        });
+        let function_name = c_string_literal(&label);
+        entries.push(quote! {
+            ::ackee::__private::FunctionEntry::new(
+                #function_name,
+                #flags,
+                &#params_static,
+                <#return_ty as ::ackee::FunctionReturn>::TYPE,
+                <#return_ty as ::ackee::FunctionReturn>::TYPE_NAME,
+                #thunk,
+            )
+        });
+    }
+
+    let count = entries.len();
+    Ok(quote! {
+        #item
+
+        impl #self_ty {
+            #[doc(hidden)]
+            pub fn __ackee_functions() -> ::ackee::__private::FunctionTable {
+                #(#thunks)*
+                #(#param_statics)*
+                static __ACKEE_ENTRIES: [::ackee::__private::FunctionEntry; #count] = [#(#entries),*];
+                fn register(types: &mut ::ackee::__private::TypeRegistry) {
+                    let _ = &types;
+                    #(#registrations)*
+                }
+                ::ackee::__private::FunctionTable {
+                    entries: &__ACKEE_ENTRIES,
+                    register,
+                }
+            }
+        }
+    })
 }
 
 /// Expands to the calling crate's Rust edition as a `u32`, or to a compile error if it

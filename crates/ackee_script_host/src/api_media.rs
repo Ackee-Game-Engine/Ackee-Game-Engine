@@ -355,8 +355,9 @@ mod tests {
         entity: ackee_ecs::Entity,
         f: impl FnOnce(&AckeeApi, *mut c_void, AckeeEntity),
     ) {
-        let mut state = HostState::new(0.0);
-        state.call(world, entity, |context| {
+        let host = crate::ScriptHost::new();
+        let mut state = HostState::new(&host);
+        state.call_object(world, entity, std::ptr::null_mut(), |context| {
             // SAFETY: the context is valid for this callback.
             let context = unsafe { &*context };
             f(&HOST_API, context.host, context.entity);

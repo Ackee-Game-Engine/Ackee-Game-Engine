@@ -88,7 +88,12 @@ ACKEE_REGISTER(Rotator);
 | `bool` | `bool` |
 | `i32`, `i64`, `u32`, `u64` | `std::int32_t`, `std::int64_t`, `std::uint32_t`, `std::uint64_t` |
 | `f32`, `f64` | `float`, `double` |
-| `Vec3`, `Quat` | `ackee::Vec3`, `ackee::Quat` |
+| `Vec2`, `Vec3`, `Vec4`, `Quat`, `Mat4`, `Color` | `ackee::Vec2`, `Vec3`, `Vec4`, `Quat`, `Mat4`, `Color` |
+| `AString`, `AssetPath`, `Entity` | `ackee::String`, `ackee::AssetPath`, `ackee::Entity` |
+| `AArray<T>`, `[T; N]`, enums, structs | `ackee::Array<T>`, `std::array<T, N>`, enums, structs |
+
+Properties can also carry options such as ranges, tooltips and replication flags. See
+[Properties, functions and events](reflection.md).
 
 ## Lifecycle
 

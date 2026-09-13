@@ -656,7 +656,7 @@ pub fn attach_entity(world: &mut World, entity: Entity, desc: &EntityDesc, asset
                             ackee_core::log::warn!(component = %name, property, "unknown property in scene");
                             continue;
                         };
-                        match literal.to_value(*ty) {
+                        match literal.to_value(ty) {
                             Some(value) => host.set_property(world, entity, &name, property, value)?,
                             None => ackee_core::log::warn!(component = %name, property, "property has the wrong type"),
                         }
@@ -1031,10 +1031,21 @@ pub fn capture_scene(world: &World) -> SceneFile {
                     let Ok(name) = host.resolve_type(&component.type_name) else {
                         continue;
                     };
+                    let fields = host.fields(&name);
                     for (property, value) in host.properties(world, entity, &name) {
-                        component
-                            .properties
-                            .insert(property, PropertyLiteral::from_value(&value));
+                        let Some(field) = fields.iter().find(|f| f.name == property) else {
+                            continue;
+                        };
+                        if field
+                            .meta
+                            .flags
+                            .contains(ackee_reflect::FieldFlags::TRANSIENT)
+                        {
+                            continue;
+                        }
+                        if let Some(literal) = PropertyLiteral::from_value(&value, &field.ty) {
+                            component.properties.insert(property, literal);
+                        }
                     }
                 }
             }

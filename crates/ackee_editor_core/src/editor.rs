@@ -23,7 +23,7 @@ use ackee_engine::game::{
     despawn_entity, game_schedule, reload_changed_render_assets,
 };
 use ackee_engine::platform::Input;
-use ackee_engine::reflect::{PropertyType, PropertyValue};
+use ackee_engine::reflect::{FieldMeta, PropertyValue, TypeDesc};
 use ackee_engine::render::{Camera, DirectionalLight};
 use ackee_engine::scene::format::{
     CameraDesc, ComponentDesc, EntityDesc, EnvironmentDesc, LightDesc, MaterialDesc, MeshDesc,
@@ -104,7 +104,9 @@ pub enum DropTarget {
 #[derive(Debug, Clone, PartialEq)]
 pub struct PropertyRow {
     pub name: String,
-    pub ty: PropertyType,
+    pub ty: TypeDesc,
+    /// Flags, range, tooltip and category for the inspector.
+    pub meta: FieldMeta,
     pub value: PropertyValue,
     /// Set by the scene (or prefab) rather than the component's default.
     pub overridden: bool,
@@ -1080,7 +1082,7 @@ impl Editor {
                 else {
                     return false;
                 };
-                literal.to_value(ty).is_some_and(|value| {
+                literal.to_value(&ty).is_some_and(|value| {
                     host.set_property(world, entity, &qualified, property, value)
                         .is_ok()
                 })
@@ -1644,15 +1646,16 @@ impl Editor {
                 .map(|(_, info)| info.language_label())
         };
         let live = |qualified: &str, overrides: &BTreeMap<String, PropertyLiteral>| {
-            let types = host.property_types(qualified);
+            let fields = host.fields(qualified);
             host.properties(&self.world, entity, qualified)
                 .into_iter()
                 .filter_map(|(name, value)| {
-                    let ty = types.iter().find(|(n, _)| *n == name)?.1;
+                    let field = fields.iter().find(|f| f.name == name)?;
                     Some(PropertyRow {
                         overridden: overrides.contains_key(&name),
                         name,
-                        ty,
+                        ty: field.ty.clone(),
+                        meta: field.meta.clone(),
                         value,
                     })
                 })
@@ -1726,7 +1729,19 @@ impl Editor {
                 })
                 .map_err(|e| e.to_string());
         }
-        let literal = PropertyLiteral::from_value(&value);
+        let host = self
+            .world
+            .resource::<ScriptHost>()
+            .ok_or("no script host")?;
+        let qualified = host.resolve_type(component).map_err(|e| e.to_string())?;
+        let ty = host
+            .fields(&qualified)
+            .into_iter()
+            .find(|f| f.name == property)
+            .map(|f| f.ty)
+            .ok_or_else(|| format!("`{component}` has no property `{property}`"))?;
+        let literal = PropertyLiteral::from_value(&value, &ty)
+            .ok_or_else(|| format!("`{property}` can't be stored in a scene yet"))?;
         self.modify(entity, &format!("Set {property}"), merge_key, |desc| {
             if let Some(c) = desc
                 .components

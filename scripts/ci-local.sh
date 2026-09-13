@@ -19,17 +19,18 @@
 #   book          mdBook build
 #   cpp-sdk       the C++ SDK in C++20 and C++23 with modules (MSVC on Windows; the
 #                 default compiler elsewhere), warnings as errors, with ctest
-#
-# Not run by default (pass the name):
+#   cpp-sdk-linux the C++ SDK with GCC 13, GCC 14 and Clang 18 in C++20/23/26
+#                 (scripts/cpp-sdk-matrix.sh; through WSL on Windows)
 #   wasm-check    `cargo check --target wasm32-unknown-unknown` for the runtime crates the web
-#                 player needs; requires `rustup target add wasm32-unknown-unknown`
+#                 player needs (with and without deterministic physics)
 #
 # Logs and screenshots go to target/ci-local/ (override with ACKEE_CI_OUT). The script
 # runs every requested step and exits non-zero if any failed.
 #
-# Needs: rustup with the stable, 1.89, 1.96 and nightly (miri) toolchains; CMake and
-# Ninja; mdbook; jq; on Windows, Visual Studio or its Build Tools. CI also runs the C++
-# SDK with GCC and Clang and the Rust jobs on Linux; those need a Linux machine.
+# Needs: rustup with the stable, 1.89, 1.96 and nightly (miri) toolchains and the
+# wasm32-unknown-unknown target; CMake and Ninja; mdbook; jq; on Windows, Visual Studio or
+# its Build Tools, and WSL with g++-13, g++-14, clang-18, clang-tools-18, cmake and
+# ninja-build. The Rust jobs on Linux and macOS need those machines.
 set -uo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -42,7 +43,7 @@ export CARGO_PROFILE_DEV_DEBUG=line-tables-only
 export ACKEE_REQUIRE_GPU=1
 export ACKEE_REQUIRE_CPP=1
 
-all_steps=(editions fmt clippy clippy-msrv clippy-editor test test-msrv parity determinism miri book cpp-sdk)
+all_steps=(editions fmt clippy clippy-msrv clippy-editor test test-msrv parity determinism miri book cpp-sdk cpp-sdk-linux wasm-check)
 steps=("$@")
 if [[ ${#steps[@]} -eq 0 ]]; then
     steps=("${all_steps[@]}")
@@ -120,17 +121,40 @@ step_parity() {
 step_determinism() {
     set -e
     cargo clippy -p ackee_player --features deterministic -- -D warnings
-    ACKEE_DETERMINISM_OUT="$out/determinism-hash.txt"         cargo test -p ackee_physics --features deterministic --test determinism
+    ACKEE_DETERMINISM_OUT="$out/determinism-hash.txt" \
+        cargo test -p ackee_physics --features deterministic --test determinism
     cargo test --release -p ackee_physics --features deterministic --test determinism
 }
 
 step_wasm_check() {
+    set -e
     if ! rustup target list --installed | grep -q '^wasm32-unknown-unknown$'; then
         echo "the wasm32-unknown-unknown target is not installed: rustup target add wasm32-unknown-unknown"
         return 1
     fi
-    cargo check --target wasm32-unknown-unknown         -p ackee_core -p ackee_ecs -p ackee_reflect -p ackee_scene -p ackee_physics         -p ackee_render -p ackee_asset
+    cargo check --target wasm32-unknown-unknown \
+        -p ackee_core -p ackee_ecs -p ackee_reflect -p ackee_scene -p ackee_physics \
+        -p ackee_render -p ackee_asset
+    cargo check --target wasm32-unknown-unknown -p ackee_physics --features deterministic
     cargo check --target wasm32-unknown-unknown -p ackee_vfs --no-default-features
+}
+
+# The Linux C++ compilers from CI (GCC 13, GCC 14 and Clang 18, C++20 to C++26) through
+# scripts/cpp-sdk-matrix.sh: natively on Linux, in WSL (`ACKEE_WSL_DISTRO`, default Ubuntu)
+# on Windows.
+step_cpp_sdk_linux() {
+    if ! is_windows; then
+        bash scripts/cpp-sdk-matrix.sh
+        return
+    fi
+    local distro=${ACKEE_WSL_DISTRO:-Ubuntu}
+    local wsl_root
+    wsl_root=$(MSYS_NO_PATHCONV=1 wsl.exe -d "$distro" -- wslpath -a "$(cygpath -m "$root")" | tr -d '\r')
+    if [[ -z $wsl_root ]]; then
+        echo "WSL distribution '$distro' is not available (set ACKEE_WSL_DISTRO)"
+        return 1
+    fi
+    MSYS_NO_PATHCONV=1 wsl.exe -d "$distro" -- bash "$wsl_root/scripts/cpp-sdk-matrix.sh" | tr -d '\r'
 }
 
 step_miri() {

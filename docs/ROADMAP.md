@@ -34,12 +34,12 @@ Language baselines apply to every phase: **C++20 or newer** and **Rust edition 2
 - [x] `ackee_cli`: `ackee new` (C++ or Rust), `ackee build`, `ackee run`
 - [x] `ackee_player --module ... --component ...`; `ScriptPlugin` for apps
 - [x] `samples/spinner_cpp` and `samples/spinner_rust`
-- [ ] Rust static-link mode for shipping builds (deferred; see Phase 5 and [ADR 0006](adr/0006-content-packs.md))
-- [ ] Verified on Linux and with GCC/Clang (CI)
+- [x] Rust static-link mode for shipping builds (done in Phase 6, [ADR 0016](adr/0016-static-module-linking.md))
+- [x] Verified with GCC/Clang: the C++ SDK builds and passes its tests with GCC 13, GCC 14 and Clang 18 in C++20/23/26 (`scripts/ci-local.sh cpp-sdk-linux`, in WSL), and the C++ samples build as shared and static modules with GCC 14 and Clang 18. (The Rust side on Linux is still unverified.)
 
 **Done when:**
 - [x] The same Spinner component exists in C++ and in Rust, and editing either one and rebuilding updates the running game (verified live on Windows with `ackee run` + `ackee build`; the two render byte-identical frames).
-- [x] The SDK behaviour/ABI test builds in C++20, 23 and 26 (C++20/23 verified locally with MSVC; 26 and GCC/Clang in CI).
+- [x] The SDK behaviour/ABI test builds in C++20, 23 and 26 (C++20/23 with MSVC; C++20/23/26 with GCC 13/14 and Clang 18 in WSL).
 - [x] C++20 and C++23 modules load together in one process.
 - [x] `ackee build` rejects an edition 2021 game crate (before compiling; the SDK macro and the engine loader also refuse it).
 
@@ -171,7 +171,7 @@ Internal work that networking, graphs, ragdolls, terrain and web would otherwise
   - [x] **Asynchronous sources for `ackee_vfs`**
     - A `Source` trait behind the (still process-global) mount table: `Pack` and `DirectorySource` now, `Http` in Phase 11. `mount_source` mounts any source; later mounts win.
     - `read_async` returns a `Pending` (poll, await or wait) served by a small I/O worker pool, inline on wasm32. `ackee_asset::AssetLoader<T>` reads asynchronously and decodes images, models and text on the workers, polled per frame. The game plugin keeps its synchronous spawn-time loads so replays stay frame-exact.
-    - The disk fallback is the default `disk` feature; builds without it only see mounted sources. (The wasm32 build itself is checked with the `wasm-check` job, not yet run.)
+    - The disk fallback is the default `disk` feature; builds without it only see mounted sources, and that configuration builds for wasm32 (`wasm-check`).
   - [x] **Static-link module mode** (deferred in Phase 5, ADR 0006)
     - `ScriptHost::register_static(world, name, init)` (and `App::register_static_module`) next to libloading; static modules never hot reload.
     - Rust: with the SDK's `static-link` feature, `ackee::module!` emits `ackee_module_init` as a plain public function instead of an exported symbol (a feature instead of `cfg(ackee_static)`, which would warn in every module crate). Module crates add `rlib` to their crate types.
@@ -211,7 +211,7 @@ Internal work that networking, graphs, ragdolls, terrain and web would otherwise
 - [ ] **Physics foundations** ([ADR 0014](adr/0014-physics-snapshots-and-determinism.md))
   - [x] `Physics::snapshot()` and `restore()`, covering rapier state, the Ackee entity maps, the fixed-step accumulator and simulated transforms; `Physics::world_hash()`.
   - [x] A `deterministic` cargo feature (physics, engine, player) that enables `rapier3d/enhanced-determinism`. `[physics] deterministic` in `ackee.toml` makes `ackee run` and `ackee package` require a player built with it.
-  - [ ] `ackee_physics` builds for wasm32.
+  - [x] `ackee_physics` builds for wasm32, with and without `deterministic` (`scripts/ci-local.sh wasm-check`).
 - [x] **Render graph and tiers** (`crates/ackee_render/src/graph.rs`, [ADR 0015](adr/0015-render-graph-and-tiers.md))
   - Passes declare the textures they read and write; the graph validates the data flow against insertion order, culls passes without visible results, and pools transient textures across frames. (Buffers aren't graph resources yet.)
   - The existing shadow, forward, post-processing (bloom and tonemap) and UI passes are graph passes; output is byte-identical to before the port.
@@ -224,7 +224,8 @@ Internal work that networking, graphs, ragdolls, terrain and web would otherwise
   - `read_texture_async` / `Renderer::read_pixels_async` return a `Readback` future that never blocks; `read_texture` is the blocking helper for tests and tools.
 - [ ] **CI** (GitHub Actions is off for this repository; local equivalents in `scripts/ci-local.sh`)
   - [ ] A `macos-14` job: Rust tests, headless Metal rendering, spinner and demo parity with Apple Clang. (Needs a Mac.)
-  - [ ] A `wasm-check` job: `scripts/ci-local.sh wasm-check` runs `cargo check --target wasm32-unknown-unknown` for core, ecs, reflect, scene, physics, render, asset and vfs (without the disk fallback). Not run yet: the target isn't installed on the development machine.
+  - [x] A `wasm-check` job: `scripts/ci-local.sh wasm-check` runs `cargo check --target wasm32-unknown-unknown` for core, ecs, reflect, scene, physics (also deterministic), render, asset and vfs (without the disk fallback). Passes.
+  - [x] The Linux C++ matrix from the old workflow (GCC 13, GCC 14 and Clang 18 × C++20/23/26, modules where supported): `scripts/ci-local.sh cpp-sdk-linux` through WSL. Passes.
   - [ ] A cross-platform determinism job comparing world-hash artifacts from Windows, Linux and macOS. `scripts/ci-local.sh determinism` writes `target/ci-local/determinism-hash.txt` for that comparison; only Windows has produced one.
 
 **Done when:**
@@ -233,7 +234,7 @@ Internal work that networking, graphs, ragdolls, terrain and web would otherwise
 - [x] A function declared with `ACKEE_FUNCTION` and one declared with `#[function]` give identical results when the host calls them by name, and events emitted from either language reach host subscribers.
 - [ ] Physics: snapshot at tick 300, restore, simulate to 600, and the world hash equals an uninterrupted run (done: `crates/ackee_physics/tests/determinism.rs`). With `deterministic` on, the hash after 3600 ticks matches on Windows, Linux and macOS (the reference hash is from Windows; Linux and macOS not yet run).
 - [x] Rendered transforms of interpolated entities equal the blend of the previous and current fixed states (`crates/ackee_render/tests/headless.rs`).
-- [ ] The `wasm-check` and macOS jobs are green.
+- [ ] The `wasm-check` and macOS jobs are green. (`wasm-check` is green; macOS needs a Mac.)
 
 **Risks:** string and array ownership across compilers; the parallel extension arrays falling out of sync; the render graph port changing byte-identical screenshots (keep golden images from before the port); rapier snapshot size (fine for rewinding small worlds; networking uses its own compact snapshots).
 

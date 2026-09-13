@@ -60,8 +60,28 @@ Every field is optional.
 | `animator` | [Skeletal animation](animation.md) |
 | `rigid_body`, `collider`, `character_controller` | [Physics](physics.md) |
 | `components` | Gameplay components: `(type: "Name", properties: { "field": value })` |
+| `children` | Child entities, whose transforms are relative to this one |
 
 Property values are numbers, booleans or lists of numbers (for `Vec3` and `Quat`).
+
+## Children
+
+Nest entities to move them together. A child's `transform` is relative to its parent:
+
+```ron
+(
+    name: Some("Cart"),
+    transform: (translation: (10.0, 0.0, 0.0)),
+    children: [
+        (name: Some("Wheel"), mesh: Some(Sphere), transform: (translation: (1.0, -0.5, 0.0))),
+        (name: Some("Seat"), prefab: Some("prefabs/seat.ron"), transform: (translation: (0.0, 1.0, 0.0))),
+    ],
+)
+```
+
+Children can have prefabs and children of their own. A prefab's children come first, followed by
+any the instance adds. Physics bodies on children simulate in world space. Despawning an entity
+despawns its children, and saves keep the hierarchy.
 
 ## Prefabs
 
@@ -81,7 +101,8 @@ A prefab is a single entity in its own file:
 ```
 
 An instance's fields win over the prefab's. Its transform places the prefab (scales multiply),
-and component properties are merged by component type. Prefabs can include other prefabs.
+component properties are merged by component type, and its children are added after the prefab's.
+Prefabs can include other prefabs.
 
 Spawn prefabs at runtime with `spawn_prefab("prefabs/pickup.ron", transform)`.
 

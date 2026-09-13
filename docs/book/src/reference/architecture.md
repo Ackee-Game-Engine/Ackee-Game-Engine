@@ -29,13 +29,20 @@ editor's logic, without UI) and `ackee_editor` (the egui application).
 
 ## A frame
 
-1. **Input:** window events, or the next frame of an input replay.
-2. **Physics:** a fixed 60 Hz rapier step; kinematic bodies follow their transforms.
-3. **Scripts:** every gameplay component's `on_tick`, grouped by type, in module order.
-4. **Engine requests:** sounds, prefab spawns, save/load, status text, particle bursts.
-5. **Animation and particles:** skeletal poses, sprite frames, particle simulation.
-6. **Render:** shadow pass, then forward pass (meshes, skinned meshes, sprites, particles) into an
+A frame runs the stages of the app's schedule, then renders:
+
+1. **Pre-update:** window events, or the next frame of an input replay.
+2. **Fixed update**, once per fixed step (60 per second by default, so zero, one or several times
+   a frame): every gameplay component's `on_fixed_tick`, then a rapier physics step.
+3. **Update:** every gameplay component's `on_tick`, grouped by type, in module order; then
+   engine requests (sounds, prefab spawns, save/load, status text, particle bursts); then
+   skeletal poses, sprite frames and particle simulation.
+4. **Post-update:** world transforms of parented entities are recomputed.
+5. **Render:** shadow pass, then forward pass (meshes, skinned meshes, sprites, particles) into an
    HDR target, then bloom and tonemapping, then the UI.
+
+Engine code and games can add their own systems to any stage, and order them around the engine's
+by label.
 
 Each of these steps is timed by the [profiler](../profiling.md).
 

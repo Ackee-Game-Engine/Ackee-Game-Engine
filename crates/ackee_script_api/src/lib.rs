@@ -23,6 +23,12 @@
 //! A module is compatible when its `abi_major` equals the host's and its
 //! `abi_minor` is not newer. New functions are only ever appended to
 //! [`AckeeApi`], which bumps the minor version.
+//!
+//! The structs a module hands to the host ([`AckeeModuleDesc`], [`AckeeComponentInfo`],
+//! [`AckeeFieldInfo`]) are frozen as they were in 1.2: modules own those arrays, so
+//! their layout can't grow. Since 1.3, `AckeeModuleDesc` ends with an `ext` pointer
+//! (read only when the module's `abi_minor` is at least 3) to an [`AckeeModuleExt`]
+//! whose tables record their own sizes; new module data is appended there.
 
 #![allow(non_camel_case_types)]
 
@@ -31,7 +37,10 @@ use std::ffi::{c_char, c_void};
 /// Major ABI version. Bumped only for breaking changes.
 pub const ACKEE_API_VERSION_MAJOR: u32 = 1;
 /// Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-pub const ACKEE_API_VERSION_MINOR: u32 = 2;
+pub const ACKEE_API_VERSION_MINOR: u32 = 3;
+
+/// First minor version whose [`AckeeModuleDesc`] has the `ext` field.
+pub const ACKEE_MODULE_EXT_MINOR: u32 = 3;
 
 /// Name of the function every module exports.
 pub const ACKEE_MODULE_INIT_SYMBOL: &str = "ackee_module_init";
@@ -273,6 +282,40 @@ pub struct AckeeModuleDesc {
     pub toolchain: *const c_char,
     pub components: *const AckeeComponentInfo,
     pub component_count: u32,
+
+    // ----- ABI 1.3 --------------------------------------------------------------------------
+    /// Extension data, or null. Only present (and read) when `abi_minor >= 3`.
+    pub ext: *const AckeeModuleExt,
+}
+
+/// Module data added after 1.2. Append-only: the host reads only the fields that fit in
+/// `struct_size`, and each table entry only up to the table's entry size.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct AckeeModuleExt {
+    /// `sizeof(AckeeModuleExt)` as built by the module.
+    pub struct_size: u32,
+    /// `sizeof(AckeeComponentExt)` as built by the module.
+    pub component_ext_size: u32,
+    /// One entry per component, in the order of [`AckeeModuleDesc::components`], each
+    /// `component_ext_size` bytes; or null.
+    pub component_ext: *const AckeeComponentExt,
+}
+
+/// Component callbacks and data added after 1.2.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct AckeeComponentExt {
+    /// Called once per fixed simulation step (before physics) with the fixed step length,
+    /// for objects that have begun play (`on_begin_play` comes with the first frame
+    /// update, so an object added during a frame gets fixed ticks from the next frame).
+    pub on_fixed_tick: Option<
+        unsafe extern "C" fn(
+            object: *mut c_void,
+            context: *const AckeeContext,
+            step_seconds: f32,
+        ) -> AckeeStatus,
+    >,
 }
 
 /// Engine functions available to modules. Append-only; see the crate docs.
@@ -294,14 +337,16 @@ pub struct AckeeApi {
     pub entity_is_alive: unsafe extern "C" fn(host: *mut c_void, entity: AckeeEntity) -> bool,
     /// Spawns an empty entity immediately.
     pub spawn: unsafe extern "C" fn(host: *mut c_void) -> AckeeEntity,
-    /// Despawns an entity at the end of the current script update.
+    /// Despawns an entity (and its children) at the end of the current script update.
     pub despawn: unsafe extern "C" fn(host: *mut c_void, entity: AckeeEntity) -> AckeeStatus,
+    /// The entity's transform in world space (composed through its parents).
     pub get_transform: unsafe extern "C" fn(
         host: *mut c_void,
         entity: AckeeEntity,
         out: *mut AckeeTransform,
     ) -> AckeeStatus,
-    /// Sets (adding if missing) the entity's transform.
+    /// Places the entity at a world-space transform (adding a transform if missing); for a
+    /// child, its local transform is set to whatever achieves that.
     pub set_transform: unsafe extern "C" fn(
         host: *mut c_void,
         entity: AckeeEntity,
@@ -483,6 +528,40 @@ pub struct AckeeApi {
     /// Starts a named profiler scope; close it with `profile_end` in the same callback.
     pub profile_begin: unsafe extern "C" fn(host: *mut c_void, name: *const c_char, length: usize),
     pub profile_end: unsafe extern "C" fn(host: *mut c_void),
+
+    // ----- ABI 1.3 --------------------------------------------------------------------------
+    /// Number of fixed simulation steps so far; inside `on_fixed_tick`, the current step
+    /// (starting at 1).
+    pub fixed_tick: unsafe extern "C" fn(host: *mut c_void) -> u64,
+    /// Length of a fixed simulation step in seconds.
+    pub fixed_step_seconds: unsafe extern "C" fn(host: *mut c_void) -> f32,
+    /// The entity's transform relative to its parent (the world transform if it has none).
+    pub get_local_transform: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        out: *mut AckeeTransform,
+    ) -> AckeeStatus,
+    /// Sets the entity's transform relative to its parent (adding a transform if missing).
+    pub set_local_transform: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        value: *const AckeeTransform,
+    ) -> AckeeStatus,
+    /// The entity's parent, or an entity with generation 0 if it has none.
+    pub get_parent: unsafe extern "C" fn(host: *mut c_void, entity: AckeeEntity) -> AckeeEntity,
+    /// Makes `parent` the entity's parent (appending it to the parent's children), or
+    /// detaches it when `parent` has generation 0. With `keep_world_transform` the entity
+    /// stays where it is; otherwise it keeps its local transform. Fails on cycles.
+    pub set_parent: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        parent: AckeeEntity,
+        keep_world_transform: bool,
+    ) -> AckeeStatus,
+    pub child_count: unsafe extern "C" fn(host: *mut c_void, entity: AckeeEntity) -> u32,
+    /// The child at `index`, or an entity with generation 0 if out of range.
+    pub child_at:
+        unsafe extern "C" fn(host: *mut c_void, entity: AckeeEntity, index: u32) -> AckeeEntity,
 }
 
 /// Result of [`AckeeApi::move_character`].
@@ -519,6 +598,17 @@ const _: () = {
     assert!(size_of::<AckeeRect>() == 16);
     assert!(std::mem::offset_of!(AckeeTransform, rotation) == 12);
     assert!(std::mem::offset_of!(AckeeTransform, scale) == 28);
+};
+
+/// Size of an [`AckeeModuleDesc`] built against ABI 1.0–1.2 (everything before `ext`).
+#[cfg(target_pointer_width = "64")]
+pub const ACKEE_MODULE_DESC_V1_SIZE: usize = 48;
+#[cfg(target_pointer_width = "64")]
+const _: () = {
+    assert!(std::mem::offset_of!(AckeeModuleDesc, ext) == ACKEE_MODULE_DESC_V1_SIZE);
+    assert!(size_of::<AckeeModuleDesc>() == 56);
+    assert!(size_of::<AckeeModuleExt>() == 16);
+    assert!(size_of::<AckeeComponentExt>() == 8);
 };
 
 #[cfg(test)]

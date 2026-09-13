@@ -19,20 +19,26 @@ boundary and logged.
 
 ## Versions
 
-The API version is `major.minor` (currently **1.2**). A module records the version it was built
+The API version is `major.minor` (currently **1.3**). A module records the version it was built
 against:
 
 - the **major** version must match the engine's exactly;
 - the engine's **minor** version must be at least the module's.
 
 Minor versions only ever *append* functions to the end of the table and never change existing
-ones, so modules built against 1.0 or 1.1 keep working with a 1.2 engine.
+ones, so modules built against 1.0, 1.1 or 1.2 keep working with a 1.3 engine.
+
+The data a module hands back (its description, components and fields) can't grow the same way,
+because the module owns those arrays. Their 1.2 layout is frozen. Since 1.3 the module
+description ends with a pointer to extension tables that record their own sizes, and new module
+data (such as `on_fixed_tick`) goes there. The SDKs fill them in for you.
 
 | Version | Added |
 |---|---|
 | 1.0 | Entities, transforms, input keys, logging, time, component registration and reflection |
 | 1.1 | Names, globals, input actions and axes, physics, sounds, status text, prefabs, save/load |
 | 1.2 | Mouse, seeded random numbers, UI drawing, particles, skeletal and sprite animation, profiling scopes |
+| 1.3 | `on_fixed_tick`, fixed tick and step length, local transforms, parents and children; extension tables |
 
 Rust modules additionally record the edition and compiler they were built with; the engine
 refuses modules older than edition 2024.
@@ -49,5 +55,6 @@ To add an engine function:
 4. Wrap it in both SDKs (`sdk/rust/ackee` and `sdk/cpp/include/ackee`) and the `ackee.cppm`
    module, and cover it in the SDK tests.
 
-See [ADR 0001](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0001-c-abi-over-cxx.md)
-and [ADR 0004](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0004-script-object-model.md).
+See [ADR 0001](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0001-c-abi-over-cxx.md),
+[ADR 0004](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0004-script-object-model.md)
+and [ADR 0011](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0011-abi-extension-tables.md).

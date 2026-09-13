@@ -5,6 +5,9 @@
 //! to entities with a `Transform`; [`Physics::step`] creates the matching rapier
 //! objects, simulates in fixed steps and writes dynamic bodies back to `Transform`.
 //! Collider sizes are absolute (not scaled by the transform).
+//!
+//! Bodies simulate in world space. An entity with a parent is placed from its world
+//! transform and written back as the local transform that puts it at the simulated pose.
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -16,6 +19,7 @@ use ackee_scene::Transform;
 pub use ackee_scene::format::{
     BodyKind, CharacterControllerDesc, ColliderDesc, RigidBodyDesc, ShapeDesc,
 };
+use ackee_scene::hierarchy::{Parent, set_world_transform, world_transform};
 use rapier3d::control::{CharacterAutostep, CharacterLength, KinematicCharacterController};
 use rapier3d::prelude::*;
 
@@ -126,46 +130,73 @@ impl Physics {
         self.records.len()
     }
 
-    /// Contact and sensor events from the steps run by the last [`Physics::step`].
+    /// Contact and sensor events from the steps run since [`Physics::begin_frame`] (or by
+    /// the last [`Physics::step`]).
     pub fn events(&self) -> &[ContactEvent] {
         &self.events
     }
 
+    /// Length of one simulation step.
+    pub fn fixed_step(&self) -> Duration {
+        self.fixed.step()
+    }
+
     /// Advances the simulation by `delta` (in fixed steps), after syncing ECS changes.
     /// Returns the number of fixed steps taken.
+    ///
+    /// For code that drives physics itself. A schedule with a fixed-update stage calls
+    /// [`Physics::begin_frame`] once per frame and [`Physics::step_fixed`] once per fixed
+    /// step instead.
     pub fn step(&mut self, world: &mut World, delta: Duration) -> u32 {
         self.sync(world);
         self.events.clear();
         let steps = self.fixed.advance(delta);
         for _ in 0..steps {
-            let (collision_send, collision_recv) = std::sync::mpsc::channel();
-            let (force_send, _force_recv) = std::sync::mpsc::channel();
-            let collector = ChannelEventCollector::new(collision_send, force_send);
-            self.world.step_with_events(&(), &collector);
-            while let Ok(event) = collision_recv.try_recv() {
-                let (h1, h2, started, sensor) = match event {
-                    CollisionEvent::Started(a, b, flags) => {
-                        (a, b, true, flags.contains(CollisionEventFlags::SENSOR))
-                    }
-                    CollisionEvent::Stopped(a, b, flags) => {
-                        (a, b, false, flags.contains(CollisionEventFlags::SENSOR))
-                    }
-                };
-                if let (Some(&a), Some(&b)) = (
-                    self.entity_by_collider.get(&h1),
-                    self.entity_by_collider.get(&h2),
-                ) {
-                    self.events.push(ContactEvent {
-                        a,
-                        b,
-                        started,
-                        sensor,
-                    });
-                }
-            }
+            self.simulate();
         }
         self.write_back(world);
         steps
+    }
+
+    /// Starts a frame: forgets the previous frame's contact events.
+    pub fn begin_frame(&mut self) {
+        self.events.clear();
+    }
+
+    /// Runs exactly one simulation step: syncs ECS changes, steps, and writes poses back.
+    /// Contact events accumulate until the next [`Physics::begin_frame`].
+    pub fn step_fixed(&mut self, world: &mut World) {
+        self.sync(world);
+        self.simulate();
+        self.write_back(world);
+    }
+
+    fn simulate(&mut self) {
+        let (collision_send, collision_recv) = std::sync::mpsc::channel();
+        let (force_send, _force_recv) = std::sync::mpsc::channel();
+        let collector = ChannelEventCollector::new(collision_send, force_send);
+        self.world.step_with_events(&(), &collector);
+        while let Ok(event) = collision_recv.try_recv() {
+            let (h1, h2, started, sensor) = match event {
+                CollisionEvent::Started(a, b, flags) => {
+                    (a, b, true, flags.contains(CollisionEventFlags::SENSOR))
+                }
+                CollisionEvent::Stopped(a, b, flags) => {
+                    (a, b, false, flags.contains(CollisionEventFlags::SENSOR))
+                }
+            };
+            if let (Some(&a), Some(&b)) = (
+                self.entity_by_collider.get(&h1),
+                self.entity_by_collider.get(&h2),
+            ) {
+                self.events.push(ContactEvent {
+                    a,
+                    b,
+                    started,
+                    sensor,
+                });
+            }
+        }
     }
 
     /// Creates rapier objects for new physics entities, removes those of despawned
@@ -197,15 +228,22 @@ impl Physics {
                 Option<&CharacterController>,
             )>()
             .filter(|(e, ..)| !self.records.contains_key(e))
-            .map(|(e, t, c, rb, cc)| (e, *t, rb.copied(), *c, cc.copied()))
+            .map(|(e, t, c, rb, cc)| {
+                let t = if world.has::<Parent>(e) {
+                    world_transform(world, e).unwrap_or(*t)
+                } else {
+                    *t
+                };
+                (e, t, rb.copied(), *c, cc.copied())
+            })
             .collect();
         for (entity, transform, body, collider, character) in candidates {
             self.insert(entity, &transform, body, collider, character.is_some());
         }
 
-        // Teleports: a Transform that differs from what physics last wrote.
-        for (entity, transform) in world.query_ref::<(Entity, &Transform)>() {
-            let Some(record) = self.records.get_mut(&entity) else {
+        // Teleports: a world transform that differs from what physics last wrote.
+        for (entity, record) in &mut self.records {
+            let Some(transform) = world_transform(world, *entity) else {
                 continue;
             };
             if record.synced.translation == transform.translation
@@ -213,7 +251,7 @@ impl Physics {
             {
                 continue;
             }
-            record.synced = *transform;
+            record.synced = transform;
             if let Some(body) = self.world.bodies.get_mut(record.body) {
                 let pose = Pose::from_parts(transform.translation, transform.rotation);
                 if body.is_kinematic() {
@@ -322,7 +360,15 @@ impl Physics {
                 continue;
             }
             let pose = body.position();
-            if let Some(transform) = world.get_mut::<Transform>(*entity) {
+            if world.has::<Parent>(*entity) {
+                let Some(mut target) = world_transform(world, *entity) else {
+                    continue;
+                };
+                target.translation = pose.translation;
+                target.rotation = pose.rotation;
+                set_world_transform(world, *entity, target);
+                record.synced = world_transform(world, *entity).unwrap_or(target);
+            } else if let Some(transform) = world.get_mut::<Transform>(*entity) {
                 transform.translation = pose.translation;
                 transform.rotation = pose.rotation;
                 record.synced = *transform;
@@ -370,7 +416,7 @@ impl Physics {
         let collider_handle = record.collider?;
         let body_handle = record.body;
         let controller_desc = world.get::<CharacterController>(entity)?.desc;
-        let transform = *world.get::<Transform>(entity)?;
+        let transform = world_transform(world, entity)?;
         let shape = self
             .world
             .colliders
@@ -422,7 +468,14 @@ impl Physics {
         if let Some(body) = self.world.bodies.get_mut(body_handle) {
             body.set_next_kinematic_translation(new_translation);
         }
-        if let Some(t) = world.get_mut::<Transform>(entity) {
+        let mut moved = transform;
+        moved.translation = new_translation;
+        if world.has::<Parent>(entity) {
+            set_world_transform(world, entity, moved);
+            if let Some(record) = self.records.get_mut(&entity) {
+                record.synced = moved;
+            }
+        } else if let Some(t) = world.get_mut::<Transform>(entity) {
             t.translation = new_translation;
             let synced = *t;
             if let Some(record) = self.records.get_mut(&entity) {

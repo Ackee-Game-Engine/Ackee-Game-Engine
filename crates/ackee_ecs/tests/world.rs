@@ -3,7 +3,10 @@ use std::ptr::NonNull;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use ackee_ecs::{Component, ComponentDescriptor, EcsError, Entity, World};
+use ackee_ecs::{
+    Added, Changed, CommandQueue, Component, ComponentDescriptor, EcsError, Entity, With, Without,
+    World,
+};
 
 #[derive(Debug, PartialEq, Clone, Copy)]
 struct Position(f32, f32);
@@ -303,6 +306,199 @@ fn query_rejects_mutable_aliasing() {
     let mut world = World::new();
     world.spawn_bundle(Position(0.0, 0.0));
     let _ = world.query::<(&mut Position, &Position)>();
+}
+
+#[test]
+fn with_and_without_filters() {
+    let mut world = World::new();
+    let moving = world.spawn_bundle((Position(0.0, 0.0), Velocity(1.0, 0.0)));
+    let marked = world.spawn_bundle((Position(1.0, 0.0), Marker));
+    let both = world.spawn_bundle((Position(2.0, 0.0), Velocity(1.0, 0.0), Marker));
+
+    let entities = |world: &World| -> Vec<Entity> {
+        let mut e: Vec<_> = world
+            .query_ref_filtered::<Entity, (With<Position>, Without<Marker>)>()
+            .collect();
+        e.sort_by_key(|e| e.index());
+        e
+    };
+    assert_eq!(entities(&world), vec![moving]);
+
+    for pos in world.query_filtered::<&mut Position, With<Marker>>() {
+        pos.1 = 5.0;
+    }
+    assert_eq!(world.get::<Position>(moving), Some(&Position(0.0, 0.0)));
+    assert_eq!(world.get::<Position>(marked), Some(&Position(1.0, 5.0)));
+    assert_eq!(world.get::<Position>(both), Some(&Position(2.0, 5.0)));
+
+    assert_eq!(
+        world.query_ref_filtered::<Entity, With<Name>>().count(),
+        0,
+        "With an unregistered component matches nothing"
+    );
+    assert_eq!(
+        world.query_ref_filtered::<Entity, Without<Name>>().count(),
+        3,
+        "Without an unregistered component matches everything"
+    );
+}
+
+#[test]
+fn added_and_changed_track_ticks() {
+    let mut world = World::new();
+    let a = world.spawn_bundle(Position(0.0, 0.0));
+    let b = world.spawn_bundle((Position(0.0, 0.0), Velocity(0.0, 0.0)));
+
+    // Without a schedule, everything so far is new.
+    assert_eq!(
+        world
+            .query_ref_filtered::<Entity, Added<Position>>()
+            .count(),
+        2
+    );
+
+    world.clear_trackers();
+    assert_eq!(
+        world
+            .query_ref_filtered::<Entity, Added<Position>>()
+            .count(),
+        0
+    );
+    assert_eq!(
+        world
+            .query_ref_filtered::<Entity, Changed<Position>>()
+            .count(),
+        0
+    );
+
+    // Mutable query access marks exactly the rows it yields.
+    for pos in world.query_filtered::<&mut Position, With<Velocity>>() {
+        pos.0 = 1.0;
+    }
+    let changed: Vec<_> = world
+        .query_ref_filtered::<Entity, Changed<Position>>()
+        .collect();
+    assert_eq!(changed, vec![b]);
+    assert_eq!(
+        world
+            .query_ref_filtered::<Entity, Added<Position>>()
+            .count(),
+        0
+    );
+
+    // get_mut, insert-over and archetype moves keep or update ticks as expected.
+    world.clear_trackers();
+    world.get_mut::<Position>(a).unwrap().1 = 2.0;
+    world.insert(b, Name("b".into())).unwrap(); // moves b; Position keeps its ticks
+    let changed: Vec<_> = world
+        .query_ref_filtered::<Entity, Changed<Position>>()
+        .collect();
+    assert_eq!(changed, vec![a]);
+    let added: Vec<_> = world.query_ref_filtered::<Entity, Added<Name>>().collect();
+    assert_eq!(added, vec![b]);
+
+    world.clear_trackers();
+    world.insert(a, Position(9.0, 9.0)).unwrap();
+    let ticks = world.component_ticks::<Position>(a).unwrap();
+    assert!(ticks.is_changed(world.last_change_tick()));
+    assert!(!ticks.is_added(world.last_change_tick()));
+}
+
+#[test]
+fn schedule_style_ticks_hide_a_systems_own_changes() {
+    let mut world = World::new();
+    let e = world.spawn_bundle(Position(0.0, 0.0));
+    let mut writer_last_run = 0;
+    let mut reader_last_run = 0;
+
+    // Writer runs: sees the spawn as added, changes the value.
+    world.set_last_change_tick(writer_last_run);
+    assert_eq!(
+        world
+            .query_ref_filtered::<Entity, Added<Position>>()
+            .count(),
+        1
+    );
+    world.get_mut::<Position>(e).unwrap().0 = 1.0;
+    writer_last_run = world.increment_change_tick();
+
+    // Reader runs after: sees the change.
+    world.set_last_change_tick(reader_last_run);
+    assert_eq!(
+        world
+            .query_ref_filtered::<Entity, Changed<Position>>()
+            .count(),
+        1
+    );
+    reader_last_run = world.increment_change_tick();
+
+    // Writer runs again: its own earlier change is not reported back to it.
+    world.set_last_change_tick(writer_last_run);
+    assert_eq!(
+        world
+            .query_ref_filtered::<Entity, Changed<Position>>()
+            .count(),
+        0
+    );
+    world.increment_change_tick();
+
+    // Reader again: nothing new.
+    world.set_last_change_tick(reader_last_run);
+    assert_eq!(
+        world
+            .query_ref_filtered::<Entity, Changed<Position>>()
+            .count(),
+        0
+    );
+}
+
+#[test]
+fn command_queues_apply_in_order() {
+    let mut world = World::new();
+    let e = world.spawn_bundle(Position(0.0, 0.0));
+    let mut commands = CommandQueue::default();
+    for (entity, _) in world.query::<(Entity, &Position)>() {
+        commands.insert(entity, Velocity(3.0, 0.0));
+        commands.remove::<Position>(entity);
+    }
+    commands.spawn_bundle((Position(7.0, 0.0), Marker));
+    assert_eq!(commands.len(), 3);
+    commands.apply(&mut world);
+    assert!(commands.is_empty());
+    assert_eq!(world.get::<Velocity>(e), Some(&Velocity(3.0, 0.0)));
+    assert!(!world.has::<Position>(e));
+    assert_eq!(
+        world
+            .query_ref_filtered::<&Position, With<Marker>>()
+            .count(),
+        1
+    );
+
+    // The world's own queue, including commands queued by commands.
+    world.commands().push(move |world| {
+        world.commands().despawn(e);
+    });
+    world.apply_commands();
+    assert!(!world.is_alive(e));
+    assert!(world.commands().is_empty());
+}
+
+#[test]
+fn non_send_resources() {
+    use std::rc::Rc;
+    let mut world = World::new();
+    let shared = Rc::new(5);
+    assert!(world.insert_non_send(Rc::clone(&shared)).is_none());
+    assert_eq!(**world.non_send::<Rc<i32>>().unwrap(), 5);
+    let value = world.non_send_scope::<Rc<i32>, _>(|world, rc| {
+        world.spawn_bundle(Position(**rc as f32, 0.0));
+        **rc + 1
+    });
+    assert_eq!(value, 6);
+    assert_eq!(Rc::strong_count(&shared), 2);
+    world.remove_non_send::<Rc<i32>>();
+    assert_eq!(Rc::strong_count(&shared), 1);
+    assert!(world.non_send_mut::<Rc<i32>>().is_none());
 }
 
 #[test]

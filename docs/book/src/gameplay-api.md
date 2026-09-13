@@ -12,13 +12,21 @@ or empty means the entity is gone or lacks the needed component.
 | Rust | C++ | |
 |---|---|---|
 | `ctx.entity()` | `entity()` | This component's entity |
-| `ctx.transform()` / `ctx.set_transform(&t)` | `get_transform()` / `set_transform(t)` | Own transform |
+| `ctx.transform()` / `ctx.set_transform(&t)` | `get_transform()` / `set_transform(t)` | Own transform, in world space |
 | `ctx.transform_mut().rotate_y(a)` | `transform().rotate_y(a)` | Edit own transform in place |
 | `ctx.transform_of(e)` / `ctx.set_transform_of(e, &t)` | `get_transform(e)` / `set_transform(e, t)` | Another entity's |
 | `ctx.find_entity("Name")` | `find_entity("Name")` | First entity with that name |
 | `ctx.entity_name(e)` | `entity_name(e)` | |
 | `ctx.spawn()` / `ctx.despawn(e)` / `ctx.is_alive(e)` | `spawn()` / `despawn(e)` / `is_alive(e)` | |
 | `ctx.spawn_prefab(path, &t)` | `spawn_prefab(path, t)` | Instantiate a prefab file |
+| `ctx.local_transform()` / `ctx.set_local_transform(&t)` | `get_local_transform()` / `set_local_transform(t)` | Relative to the parent (also `_of(e)` / `(e, t)` forms) |
+| `ctx.parent_of(e)` / `ctx.children_of(e)` | `parent_of(e)` / `children_of(e)` | The hierarchy |
+| `ctx.set_parent(e, Some(p), keep_world)` | `set_parent(e, p, keep_world)` | Parent (or detach with `None` / `std::nullopt`) |
+| `ctx.fixed_tick()` / `ctx.fixed_step()` | `fixed_tick()` / `fixed_step()` | Fixed simulation steps so far, and their length |
+
+A child's transform follows its parent. `transform` and `set_transform` always work in world
+space, so code that doesn't use parenting needs no changes; use the local versions to move a
+child relative to its parent. Despawning an entity despawns its children too.
 
 `Transform` has `translation`, `rotation` (a quaternion) and `scale`, plus helpers:
 `from_xyz`, `looking_at`, `looking_to`, `rotate_x/y/z` and `forward`.

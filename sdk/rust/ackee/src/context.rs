@@ -106,7 +106,8 @@ impl<'a> Context<'a> {
         unsafe { (self.api().time_elapsed)(self.raw.host) }
     }
 
-    /// This entity's transform (identity if it has none).
+    /// This entity's transform in world space (identity if it has none). See
+    /// [`Context::local_transform`] for the transform relative to its parent.
     pub fn transform(&self) -> Transform {
         self.transform_of(self.entity()).unwrap_or_default()
     }

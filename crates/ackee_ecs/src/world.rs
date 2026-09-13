@@ -9,18 +9,29 @@ use std::ptr::NonNull;
 use crate::archetype::{Archetype, ArchetypeId};
 use crate::blob_vec::BlobVec;
 use crate::bundle::Bundle;
+use crate::change::{ComponentTicks, Ticks};
+use crate::commands::CommandQueue;
 use crate::component::{Component, ComponentDescriptor, ComponentId, Components};
 use crate::entity::{Entities, Entity, EntityLocation};
 use crate::error::EcsError;
-use crate::query::{QueryData, QueryIter, ReadOnlyQueryData};
+use crate::query::{QueryData, QueryFilter, QueryIter, ReadOnlyQueryData};
 
 /// Owns all entities, their components, and global resources.
+///
+/// A world may hold [non-`Send` resources](World::insert_non_send), so it is not
+/// `Send` itself: it stays on the thread that created it.
 pub struct World {
     entities: Entities,
     components: Components,
     archetypes: Vec<Archetype>,
     archetype_ids: HashMap<Box<[ComponentId]>, ArchetypeId>,
     resources: HashMap<TypeId, Box<dyn Any + Send + Sync>>,
+    non_send: HashMap<TypeId, Box<dyn Any>>,
+    /// The tick that additions and mutable access are stamped with.
+    change_tick: u64,
+    /// Changes stamped after this tick count as new for `Added` / `Changed` filters.
+    last_change_tick: u64,
+    commands: CommandQueue,
 }
 
 impl Default for World {
@@ -36,6 +47,8 @@ impl fmt::Debug for World {
             .field("archetypes", &self.archetypes.len())
             .field("component_types", &self.components.len())
             .field("resources", &self.resources.len())
+            .field("non_send_resources", &self.non_send.len())
+            .field("change_tick", &self.change_tick)
             .finish()
     }
 }
@@ -48,10 +61,79 @@ impl World {
             archetypes: Vec::new(),
             archetype_ids: HashMap::new(),
             resources: HashMap::new(),
+            non_send: HashMap::new(),
+            change_tick: 1,
+            last_change_tick: 0,
+            commands: CommandQueue::default(),
         };
         let empty = world.archetype_for(&[]);
         debug_assert_eq!(empty, ArchetypeId::EMPTY);
         world
+    }
+
+    // ----- Change ticks -------------------------------------------------------------
+
+    /// The tick that additions and mutable access are currently stamped with.
+    pub fn change_tick(&self) -> u64 {
+        self.change_tick
+    }
+
+    /// Changes stamped after this tick are reported by `Added` and `Changed` filters.
+    pub fn last_change_tick(&self) -> u64 {
+        self.last_change_tick
+    }
+
+    /// Sets the tick after which changes count as new, typically the tick at which the
+    /// system about to run last ran.
+    pub fn set_last_change_tick(&mut self, tick: u64) {
+        self.last_change_tick = tick;
+    }
+
+    /// Advances the change tick and returns the tick that was current until now.
+    ///
+    /// A schedule calls this after each system and remembers the returned tick as the
+    /// system's last run, so the system's own changes are not reported back to it.
+    pub fn increment_change_tick(&mut self) -> u64 {
+        let tick = self.change_tick;
+        self.change_tick += 1;
+        tick
+    }
+
+    /// Marks every change so far as seen: later `Added` / `Changed` filters only report
+    /// what happens after this call. For code that runs without a schedule.
+    pub fn clear_trackers(&mut self) {
+        self.last_change_tick = self.increment_change_tick();
+    }
+
+    fn ticks(&self) -> Ticks {
+        Ticks {
+            last_run: self.last_change_tick,
+            this_run: self.change_tick,
+        }
+    }
+
+    /// The ticks of an entity's component, if it has it.
+    pub fn component_ticks<T: Component>(&self, entity: Entity) -> Option<ComponentTicks> {
+        let id = self.components.id_of::<T>()?;
+        let location = self.entities.location(entity)?;
+        let column = self.archetypes[location.archetype.index()].column(id)?;
+        Some(column.ticks(location.row))
+    }
+
+    // ----- Deferred commands --------------------------------------------------------
+
+    /// The world's own command queue, applied by [`World::apply_commands`] (which a
+    /// schedule calls at the end of every stage).
+    pub fn commands(&mut self) -> &mut CommandQueue {
+        &mut self.commands
+    }
+
+    /// Applies the world's queued commands, including any they queue in turn.
+    pub fn apply_commands(&mut self) {
+        while !self.commands.is_empty() {
+            let mut queue = std::mem::take(&mut self.commands);
+            queue.apply(self);
+        }
     }
 
     // ----- Component registration -------------------------------------------------
@@ -115,6 +197,7 @@ impl World {
 
         let archetype_id = self.archetype_for(&sorted);
         let entity = self.entities.alloc();
+        let tick = self.change_tick;
         let archetype = &mut self.archetypes[archetype_id.index()];
         let row = archetype.len();
         let mut ids = ids.into_iter();
@@ -127,7 +210,7 @@ impl World {
                 .expect("archetype has every bundle component");
             // SAFETY: the Bundle contract guarantees `ptr` is a valid value of component `id`
             // whose ownership is handed to us.
-            unsafe { archetype.columns[column].push(ptr) };
+            unsafe { archetype.columns[column].push(ptr, tick) };
         });
         archetype.entities.push(entity);
         self.entities.set_location(
@@ -194,10 +277,11 @@ impl World {
             .entities
             .location(entity)
             .ok_or(EcsError::NoSuchEntity(entity))?;
+        let tick = self.change_tick;
         let archetype = &mut self.archetypes[location.archetype.index()];
         if let Some(column) = archetype.column_index(id) {
             // SAFETY: the row is in bounds and `value` is valid for this column (caller contract).
-            unsafe { archetype.columns[column].replace(location.row, value.as_ptr()) };
+            unsafe { archetype.columns[column].replace(location.row, value.as_ptr(), tick) };
             return Ok(());
         }
         let target = self.add_edge(location.archetype, id);
@@ -276,8 +360,15 @@ impl World {
     }
 
     /// Pointer to a component value, for writing. Valid until the world is next mutated.
+    ///
+    /// Marks the value as changed.
     pub fn get_mut_by_id(&mut self, entity: Entity, id: ComponentId) -> Option<NonNull<u8>> {
-        self.get_by_id(entity, id)
+        let location = self.entities.location(entity)?;
+        let tick = self.change_tick;
+        let archetype = &mut self.archetypes[location.archetype.index()];
+        let column = &mut archetype.columns[archetype.column_index(id)?];
+        column.mark_changed(location.row, tick);
+        Some(column.get_ptr(location.row))
     }
 
     /// All live entities that have the component `id` (for runtime-typed code such as
@@ -296,14 +387,27 @@ impl World {
     ///
     /// Panics if `Q` would alias a component (e.g. `(&mut A, &A)`).
     pub fn query<Q: QueryData>(&mut self) -> QueryIter<'_, Q> {
+        self.query_filtered::<Q, ()>()
+    }
+
+    /// Like [`World::query`], yielding only entities that also match the filter `F`,
+    /// e.g. `world.query_filtered::<&mut A, (With<B>, Changed<C>)>()`.
+    pub fn query_filtered<Q: QueryData, F: QueryFilter>(&mut self) -> QueryIter<'_, Q, F> {
+        let ticks = self.ticks();
         // SAFETY: `&mut self` gives the iterator exclusive access for its lifetime.
-        unsafe { QueryIter::new(&self.archetypes, &self.components) }
+        unsafe { QueryIter::new(&self.archetypes, &self.components, ticks) }
     }
 
     /// Like [`World::query`], for read-only queries on a shared world.
     pub fn query_ref<Q: ReadOnlyQueryData>(&self) -> QueryIter<'_, Q> {
-        // SAFETY: the query never writes, so shared access is sufficient.
-        unsafe { QueryIter::new(&self.archetypes, &self.components) }
+        self.query_ref_filtered::<Q, ()>()
+    }
+
+    /// Like [`World::query_filtered`], for read-only queries on a shared world.
+    pub fn query_ref_filtered<Q: ReadOnlyQueryData, F: QueryFilter>(&self) -> QueryIter<'_, Q, F> {
+        // SAFETY: the query never writes (not even change ticks), so shared access is
+        // sufficient.
+        unsafe { QueryIter::new(&self.archetypes, &self.components, self.ticks()) }
     }
 
     // ----- Resources ---------------------------------------------------------------------
@@ -349,6 +453,50 @@ impl World {
             .unwrap_or_else(|| panic!("resource {} does not exist", std::any::type_name::<R>()));
         let result = f(self, &mut resource);
         self.insert_resource(resource);
+        result
+    }
+
+    // ----- Non-Send resources -------------------------------------------------------------
+
+    /// Inserts a resource that must stay on this thread (e.g. GPU or audio handles on
+    /// the web), returning the previous value of that type.
+    pub fn insert_non_send<R: 'static>(&mut self, resource: R) -> Option<R> {
+        self.non_send
+            .insert(TypeId::of::<R>(), Box::new(resource))
+            .map(|old| {
+                *old.downcast::<R>()
+                    .expect("resource map is keyed by TypeId")
+            })
+    }
+
+    pub fn remove_non_send<R: 'static>(&mut self) -> Option<R> {
+        self.non_send.remove(&TypeId::of::<R>()).map(|old| {
+            *old.downcast::<R>()
+                .expect("resource map is keyed by TypeId")
+        })
+    }
+
+    pub fn non_send<R: 'static>(&self) -> Option<&R> {
+        self.non_send
+            .get(&TypeId::of::<R>())
+            .and_then(|r| r.downcast_ref())
+    }
+
+    pub fn non_send_mut<R: 'static>(&mut self) -> Option<&mut R> {
+        self.non_send
+            .get_mut(&TypeId::of::<R>())
+            .and_then(|r| r.downcast_mut())
+    }
+
+    /// Like [`World::resource_scope`], for non-Send resources.
+    ///
+    /// Panics if the resource doesn't exist.
+    pub fn non_send_scope<R: 'static, U>(&mut self, f: impl FnOnce(&mut World, &mut R) -> U) -> U {
+        let mut resource = self
+            .remove_non_send::<R>()
+            .unwrap_or_else(|| panic!("resource {} does not exist", std::any::type_name::<R>()));
+        let result = f(self, &mut resource);
+        self.insert_non_send(resource);
         result
     }
 
@@ -438,7 +586,9 @@ impl World {
             unsafe {
                 match (dst.column_index(*id), removed_out) {
                     (Some(j), _) => column.swap_remove_into(location.row, &mut dst.columns[j]),
-                    (None, Some(out)) => column.swap_remove_into_ptr(location.row, out),
+                    (None, Some(out)) => {
+                        column.swap_remove_into_ptr(location.row, out);
+                    }
                     (None, None) => column.swap_remove_and_drop(location.row),
                 }
             }
@@ -448,7 +598,7 @@ impl World {
                 .column_index(id)
                 .expect("target archetype has the inserted component");
             // SAFETY: `ptr` is a valid value of component `id` (caller contract).
-            unsafe { dst.columns[j].push(ptr) };
+            unsafe { dst.columns[j].push(ptr, self.change_tick) };
         }
 
         src.entities.swap_remove(location.row);

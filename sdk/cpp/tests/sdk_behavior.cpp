@@ -97,6 +97,27 @@ class Empty : public ackee::Component {
 };
 ACKEE_REGISTER(Empty);
 
+// Exercises the ABI 1.3 fixed-step and hierarchy wrappers.
+class Rigged : public ackee::Component {
+    ACKEE_COMPONENT(Rigged)
+public:
+    ACKEE_PROPERTY(std::int32_t, fixed_ticks) = 0;
+    bool hierarchy_ok = false;
+
+    void on_fixed_tick(float step) override {
+        fixed_ticks += 1;
+        const ackee::Entity child{AckeeEntity{5, 1}};
+        const auto local = get_local_transform(child);
+        const auto kids = children_of(entity());
+        hierarchy_ok = step == 0.02f && fixed_tick() == 77 && fixed_step() == 0.02f && local &&
+                       local->translation == ackee::Vec3{1.0f, 2.0f, 3.0f} &&
+                       set_local_transform(child, ackee::Transform{}) && parent_of(child) == entity() &&
+                       !parent_of(entity()) && set_parent(child, entity()) && !set_parent(child, std::nullopt, false) &&
+                       kids.size() == 2 && kids[1].index() == 11;
+    }
+};
+ACKEE_REGISTER(Rigged);
+
 // Accessing the engine outside a callback must throw, not crash.
 class OutsideAccess : public ackee::Component {
     ACKEE_COMPONENT(OutsideAccess)
@@ -233,6 +254,21 @@ AckeeStatus fake_sprite_flip(void*, AckeeEntity, bool, bool) { return ACKEE_ERRO
 void fake_profile_begin(void*, const char*, std::size_t) { ++g_media.profile_depth; }
 void fake_profile_end(void*) { --g_media.profile_depth; }
 
+// ABI 1.3
+std::uint64_t fake_fixed_tick(void*) { return 77; }
+float fake_fixed_step(void*) { return 0.02f; }
+AckeeStatus fake_get_local(void*, AckeeEntity, AckeeTransform* out) {
+    *out = AckeeTransform{{1.0f, 2.0f, 3.0f}, {0.0f, 0.0f, 0.0f, 1.0f}, {1.0f, 1.0f, 1.0f}};
+    return ACKEE_OK;
+}
+AckeeStatus fake_set_local(void*, AckeeEntity e, const AckeeTransform*) { return e.index == 5 ? ACKEE_OK : ACKEE_ERROR; }
+AckeeEntity fake_get_parent(void*, AckeeEntity e) { return e.index == 5 ? AckeeEntity{7, 3} : AckeeEntity{}; }
+AckeeStatus fake_set_parent(void*, AckeeEntity, AckeeEntity parent, bool keep_world) {
+    return keep_world && parent.generation != 0 ? ACKEE_OK : ACKEE_ERROR;
+}
+std::uint32_t fake_child_count(void*, AckeeEntity) { return 2; }
+AckeeEntity fake_child_at(void*, AckeeEntity, std::uint32_t index) { return AckeeEntity{10 + index, 1}; }
+
 const AckeeApi g_api{
     ACKEE_API_VERSION_MAJOR,
     ACKEE_API_VERSION_MINOR,
@@ -283,6 +319,14 @@ const AckeeApi g_api{
     fake_sprite_flip,
     fake_profile_begin,
     fake_profile_end,
+    fake_fixed_tick,
+    fake_fixed_step,
+    fake_get_local,
+    fake_set_local,
+    fake_get_parent,
+    fake_set_parent,
+    fake_child_count,
+    fake_child_at,
 };
 
 const AckeeComponentInfo* find(const AckeeModuleDesc& desc, std::string_view name) {
@@ -327,7 +371,7 @@ int main() {
     check(desc->language == ACKEE_LANGUAGE_CPP, "language");
     check(desc->language_version == static_cast<std::uint32_t>(ACKEE_CPLUSPLUS), "language version");
     check(desc->language_version >= 202002, "C++20 or newer");
-    check(desc->component_count == 3, "Mover, Empty and Gameplay registered; OutsideAccess skipped");
+    check(desc->component_count == 4, "Mover, Gameplay, Empty and Rigged registered; OutsideAccess skipped");
     check(find(*desc, "OutsideAccess") == nullptr, "component with a throwing constructor is skipped");
     check(!g_engine.logs.empty() && g_engine.logs.front().find("OutsideAccess") != std::string::npos,
           "skipped component is reported");
@@ -399,6 +443,24 @@ int main() {
     check(g_media.burst == 12 && g_media.animation == "Walk", "particles and animation");
     check(g_media.profile_depth == 0, "profile scope closed");
     gameplay->destruct(gameplay_memory.get());
+
+    // ABI 1.3: the extension table parallels the components and carries on_fixed_tick.
+    check(desc->ext != nullptr && desc->ext->struct_size == sizeof(AckeeModuleExt) &&
+              desc->ext->component_ext_size == sizeof(AckeeComponentExt) && desc->ext->component_ext != nullptr,
+          "module extension table");
+    const AckeeComponentInfo* rigged = find(*desc, "Rigged");
+    check(rigged != nullptr, "Rigged registered");
+    if (rigged != nullptr && desc->ext != nullptr) {
+        const auto index = static_cast<std::size_t>(rigged - desc->components);
+        const AckeeComponentExt& ext = desc->ext->component_ext[index];
+        check(ext.on_fixed_tick != nullptr, "on_fixed_tick exported");
+        auto rigged_memory = allocate(*rigged);
+        check(rigged->construct(rigged_memory.get()) == ACKEE_OK, "construct rigged");
+        check(ext.on_fixed_tick(rigged_memory.get(), &ctx, 0.02f) == ACKEE_OK, "fixed tick");
+        auto* r = static_cast<Rigged*>(rigged_memory.get());
+        check(r->fixed_ticks == 1 && r->hierarchy_ok, "all ABI 1.3 wrappers returned the expected values");
+        rigged->destruct(rigged_memory.get());
+    }
 
     ackee::log_info("{} + {} = {}", 1, 2, 3);
     check(g_engine.logs.back() == "2:1 + 2 = 3", "std::format logging");

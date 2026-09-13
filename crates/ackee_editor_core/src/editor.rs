@@ -15,8 +15,8 @@ use ackee_engine::core::Time;
 use ackee_engine::core::math::{Quat, Vec3};
 use ackee_engine::ecs::{Entity, World};
 use ackee_engine::game::{
-    GameAssets, GamePlugin, SceneEnvironment, apply_environment, attach_entity, clear_scene,
-    despawn_entity, game_frame, reload_changed_render_assets,
+    GameAssets, GamePlugin, SceneEnvironment, apply_environment, attach_entity_tree, clear_scene,
+    despawn_entity, game_schedule, reload_changed_render_assets,
 };
 use ackee_engine::platform::Input;
 use ackee_engine::reflect::{PropertyType, PropertyValue};
@@ -253,6 +253,8 @@ pub struct Editor {
     bounds: MeshBounds,
     audio: bool,
     input_map: Option<PathBuf>,
+    /// Play mode: the gameplay systems (rebuilt when play starts).
+    play_schedule: ackee_engine::Schedule,
     pub camera: EditorCamera,
 }
 
@@ -323,6 +325,7 @@ impl Editor {
             bounds: MeshBounds::default(),
             audio: options.audio,
             input_map,
+            play_schedule: ackee_engine::Schedule::new(),
             camera: EditorCamera::default(),
         };
         match scene_path {
@@ -562,7 +565,7 @@ impl Editor {
 
     fn spawn(&mut self, resolved: &EntityDesc) -> Entity {
         let entity = self.world.spawn();
-        attach_entity(&mut self.world, entity, resolved, &self.asset_root);
+        attach_entity_tree(&mut self.world, entity, resolved, &self.asset_root);
         entity
     }
 
@@ -1334,9 +1337,12 @@ impl Editor {
                     .selection
                     .and_then(|e| self.entities.iter().position(|&x| x == e));
                 self.world.insert_resource(Time::default());
+                self.world
+                    .insert_resource(ackee_engine::core::FixedTime::default());
                 self.world.insert_resource(Input::default());
                 self.world
                     .remove_resource::<ackee_engine::physics::Physics>();
+                self.play_schedule = game_schedule(true);
                 self.install_game_resources();
                 let (entities, _) = self.spawn_document();
                 self.play_entities = entities;
@@ -1383,7 +1389,7 @@ impl Editor {
         if let Some(time) = self.world.resource_mut::<Time>() {
             time.update_with_delta(delta);
         }
-        game_frame(&mut self.world, true);
+        self.play_schedule.run(&mut self.world);
     }
 
     /// Advances the editor by `delta`: gameplay while playing; in edit mode, reloading
@@ -1416,6 +1422,7 @@ impl Editor {
                     self.rebuild();
                 }
                 reload_changed_render_assets(&mut self.world);
+                ackee_engine::scene::hierarchy::propagate_transforms(&mut self.world);
             }
         }
     }

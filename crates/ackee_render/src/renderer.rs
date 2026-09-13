@@ -7,7 +7,8 @@ use ackee_asset::{ImageData, MeshData};
 use ackee_core::math::{Mat4, Vec3};
 use ackee_core::{Handle, Pool};
 use ackee_ecs::World;
-use ackee_scene::Transform;
+use ackee_scene::hierarchy::render_transform;
+use ackee_scene::{GlobalTransform, Interpolated, Transform};
 use bytemuck::{Pod, Zeroable};
 use wgpu::util::DeviceExt;
 
@@ -974,11 +975,20 @@ impl Renderer {
     // ----- Rendering ---------------------------------------------------------------------
 
     /// Draws the world from its first active `Camera`, or else its first active `Camera2d`.
+    ///
+    /// Entities are placed with their world transform (`GlobalTransform` in hierarchies),
+    /// blended between fixed steps when they are `Interpolated`.
     pub fn render_world(&mut self, world: &World) -> Result<(), RenderError> {
+        let alpha = interpolation_alpha(world);
         let camera = world
-            .query_ref::<(&Transform, &Camera)>()
-            .find(|(_, camera)| camera.active)
-            .map(|(t, c)| (*t, *c));
+            .query_ref::<(
+                &Transform,
+                Option<&GlobalTransform>,
+                Option<&Interpolated>,
+                &Camera,
+            )>()
+            .find(|(.., camera)| camera.active)
+            .map(|(t, g, i, c)| (render_transform(t, g, i, alpha), *c));
         self.render_world_with_camera(world, camera)
     }
 
@@ -989,10 +999,16 @@ impl Renderer {
         world: &World,
         camera: Option<(Transform, Camera)>,
     ) -> Result<(), RenderError> {
+        let alpha = interpolation_alpha(world);
         let (light_transform, light) = world
-            .query_ref::<(&Transform, &DirectionalLight)>()
+            .query_ref::<(
+                &Transform,
+                Option<&GlobalTransform>,
+                Option<&Interpolated>,
+                &DirectionalLight,
+            )>()
             .next()
-            .map(|(t, l)| (*t, *l))
+            .map(|(t, g, i, l)| (render_transform(t, g, i, alpha), *l))
             .unwrap_or_else(|| {
                 (
                     Transform::default().looking_to(Vec3::new(-0.4, -1.0, -0.6), Vec3::Y),
@@ -1001,9 +1017,14 @@ impl Renderer {
             });
         let aspect = self.width as f32 / self.height as f32;
         let camera_2d = world
-            .query_ref::<(&Transform, &Camera2d)>()
-            .find(|(_, camera)| camera.active)
-            .map(|(t, c)| (*t, *c));
+            .query_ref::<(
+                &Transform,
+                Option<&GlobalTransform>,
+                Option<&Interpolated>,
+                &Camera2d,
+            )>()
+            .find(|(.., camera)| camera.active)
+            .map(|(t, g, i, c)| (render_transform(t, g, i, alpha), *c));
 
         let view = match (camera, camera_2d) {
             (Some((transform, camera)), _) => {
@@ -1063,16 +1084,31 @@ impl Renderer {
 
         let content = FrameContent {
             meshes: world
-                .query_ref::<(&Transform, &MeshRenderer)>()
-                .map(|(t, r)| (t.matrix(), *r))
+                .query_ref::<(
+                    &Transform,
+                    Option<&GlobalTransform>,
+                    Option<&Interpolated>,
+                    &MeshRenderer,
+                )>()
+                .map(|(t, g, i, r)| (render_transform(t, g, i, alpha).matrix(), *r))
                 .collect(),
             skinned: world
-                .query_ref::<(&Transform, &SkinnedMeshRenderer)>()
-                .map(|(t, r)| (t.matrix(), r))
+                .query_ref::<(
+                    &Transform,
+                    Option<&GlobalTransform>,
+                    Option<&Interpolated>,
+                    &SkinnedMeshRenderer,
+                )>()
+                .map(|(t, g, i, r)| (render_transform(t, g, i, alpha).matrix(), r))
                 .collect(),
             sprites: world
-                .query_ref::<(&Transform, &Sprite)>()
-                .map(|(t, s)| (t.matrix(), *s))
+                .query_ref::<(
+                    &Transform,
+                    Option<&GlobalTransform>,
+                    Option<&Interpolated>,
+                    &Sprite,
+                )>()
+                .map(|(t, g, i, s)| (render_transform(t, g, i, alpha).matrix(), *s))
                 .collect(),
             particles: world.query_ref::<&ParticleEmitter>().collect(),
             ui: world.resource::<ackee_scene::ui::UiCanvas>(),
@@ -1569,6 +1605,13 @@ async fn request_device(
         })
         .await
         .map_err(RenderError::RequestDevice)
+}
+
+/// How far rendering is between the last two fixed steps (only used for `Interpolated`).
+fn interpolation_alpha(world: &World) -> f32 {
+    world
+        .resource::<ackee_core::FixedTime>()
+        .map_or(1.0, ackee_core::FixedTime::alpha)
 }
 
 fn create_offscreen_target(

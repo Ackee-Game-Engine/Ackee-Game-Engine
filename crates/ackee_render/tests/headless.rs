@@ -23,6 +23,73 @@ fn headless_renderer(width: u32, height: u32) -> Option<Renderer> {
     }
 }
 
+/// Renders a lit cube placed by `place` (which spawns it and returns nothing).
+fn render_cube(renderer: &mut Renderer, place: impl FnOnce(&mut World, MeshRenderer)) -> Vec<u8> {
+    let mesh = renderer.upload_mesh(&ackee_asset::MeshData::cube(1.0));
+    let material = renderer.create_material(MaterialDesc::default());
+    let mut world = World::new();
+    world.spawn_bundle((
+        Transform::from_xyz(3.0, 3.0, 6.0).looking_at(Vec3::ZERO, Vec3::Y),
+        Camera::default(),
+    ));
+    world.spawn_bundle((
+        Transform::default().looking_to(Vec3::new(-0.5, -1.0, -0.8), Vec3::Y),
+        DirectionalLight::default(),
+    ));
+    place(&mut world, MeshRenderer { mesh, material });
+    renderer.render_world(&world).unwrap();
+    renderer.read_pixels().unwrap().rgba8
+}
+
+#[test]
+fn children_and_interpolated_entities_render_at_their_world_transforms() {
+    use ackee_scene::Interpolated;
+    use ackee_scene::hierarchy::{propagate_transforms, set_parent};
+    let Some(mut renderer) = headless_renderer(160, 120) else {
+        return;
+    };
+
+    let reference = render_cube(&mut renderer, |world, cube| {
+        world.spawn_bundle((Transform::from_xyz(1.0, 0.0, 0.0), cube));
+    });
+    let parented = render_cube(&mut renderer, |world, cube| {
+        let parent = world.spawn_bundle(Transform::from_xyz(-1.0, 0.0, 0.0));
+        let child = world.spawn_bundle((Transform::from_xyz(2.0, 0.0, 0.0), cube));
+        set_parent(world, child, Some(parent), false).unwrap();
+        propagate_transforms(world);
+    });
+    assert!(
+        reference == parented,
+        "a child renders at its world transform"
+    );
+
+    // Interpolated with alpha 0.5 between x = 0 and x = 2 renders at x = 1.
+    let interpolated = render_cube(&mut renderer, |world, cube| {
+        let mut fixed = ackee_core::FixedTime::new(std::time::Duration::from_millis(10));
+        fixed.advance(std::time::Duration::from_millis(5));
+        world.insert_resource(fixed);
+        world.spawn_bundle((
+            Transform::from_xyz(2.0, 0.0, 0.0),
+            Interpolated {
+                previous: Some(Transform::from_xyz(0.0, 0.0, 0.0)),
+            },
+            cube,
+        ));
+    });
+    assert!(
+        reference == interpolated,
+        "interpolated entities blend by alpha"
+    );
+
+    let moved = render_cube(&mut renderer, |world, cube| {
+        world.spawn_bundle((Transform::from_xyz(-1.0, 0.0, 0.0), cube));
+    });
+    assert!(
+        reference != moved,
+        "the comparison is sensitive to position"
+    );
+}
+
 #[test]
 fn renders_textured_cube_from_gltf() {
     let Some(mut renderer) = headless_renderer(320, 240) else {

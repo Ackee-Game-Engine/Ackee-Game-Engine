@@ -70,6 +70,78 @@ pub fn scratch_dir(name: &str) -> PathBuf {
     dir
 }
 
+/// Runs the ABI 1.3 scenario of the `Rig` / `CppRig` probe components (fixed ticks and
+/// parenting) and checks the results, which must be identical in both languages.
+pub fn check_rig(
+    host: &mut ackee_script_host::ScriptHost,
+    world: &mut ackee_ecs::World,
+    type_name: &str,
+) {
+    use ackee_core::FixedTime;
+    use ackee_reflect::PropertyValue;
+    use ackee_scene::Transform;
+
+    let get = |host: &ackee_script_host::ScriptHost, world: &ackee_ecs::World, e, name| {
+        host.get_property(world, e, type_name, name)
+            .unwrap_or_else(|| panic!("{type_name}.{name} missing"))
+    };
+    let step = 1.0 / 60.0;
+    world.insert_resource(FixedTime::default());
+    let fixed_step = |host: &mut ackee_script_host::ScriptHost, world: &mut ackee_ecs::World| {
+        world.resource_mut::<FixedTime>().unwrap().begin_step();
+        host.fixed_update(world, step);
+    };
+
+    let rig = world.spawn_bundle(Transform::from_xyz(0.0, 5.0, 0.0));
+    host.add_script(world, rig, type_name).unwrap();
+
+    // Before on_begin_play, fixed ticks don't reach the object.
+    fixed_step(host, world);
+    assert_eq!(get(host, world, rig, "fixed_ticks"), PropertyValue::I32(0));
+
+    host.update(world, step);
+    assert_eq!(get(host, world, rig, "parented"), PropertyValue::Bool(true));
+    assert_eq!(get(host, world, rig, "child_count"), PropertyValue::U32(1));
+    assert_eq!(
+        get(host, world, rig, "child_world_y"),
+        PropertyValue::F32(6.0)
+    );
+    assert_eq!(
+        get(host, world, rig, "child_local_y"),
+        PropertyValue::F32(1.0)
+    );
+    assert_eq!(
+        get(host, world, rig, "parent_matches"),
+        PropertyValue::Bool(true)
+    );
+
+    for _ in 0..3 {
+        fixed_step(host, world);
+    }
+    assert_eq!(get(host, world, rig, "fixed_ticks"), PropertyValue::I32(3));
+    assert_eq!(
+        get(host, world, rig, "last_fixed_tick"),
+        PropertyValue::U64(4)
+    );
+    assert_eq!(
+        get(host, world, rig, "fixed_step"),
+        PropertyValue::F32(step)
+    );
+
+    // Moving the parent moves the child in world space.
+    world.get_mut::<Transform>(rig).unwrap().translation.y = 10.0;
+    host.update(world, step);
+    assert_eq!(
+        get(host, world, rig, "child_world_y"),
+        PropertyValue::F32(11.0)
+    );
+
+    // Despawning the parent despawns the child.
+    let child = ackee_scene::hierarchy::children(world, rig)[0];
+    assert!(host.despawn(world, rig));
+    assert!(!world.is_alive(child));
+}
+
 pub fn copy(from: &Path, to: &Path) {
     std::fs::copy(from, to)
         .unwrap_or_else(|e| panic!("copy {} -> {}: {e}", from.display(), to.display()));

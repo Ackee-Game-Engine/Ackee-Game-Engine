@@ -6,7 +6,7 @@
 //! ackee run [project-dir] [--frames N] [--screenshot out.png] [--no-hot-reload]
 //! ackee edit [project-dir] [--scene level.ron] [--screenshot out.png] [--select Name]
 //! ackee cook [project-dir] [--out game.ackpak]
-//! ackee package [project-dir] [--out dir]
+//! ackee package [project-dir] [--out dir] [--static]
 //! ackee parity [name...] [--samples dir] [--out dir]
 //! ```
 
@@ -14,6 +14,7 @@ mod builder;
 mod package;
 mod parity;
 mod paths;
+mod static_player;
 mod templates;
 
 use std::path::PathBuf;
@@ -41,9 +42,11 @@ USAGE:
     ackee cook [project-dir] [--out game.ackpak]
         Cook the game's assets (everything in the startup scene's directory) into a
         content pack. Default output: <project>/dist/<name>.ackpak
-    ackee package [project-dir] [--out dir]
+    ackee package [project-dir] [--out dir] [--static]
         Build the module in release mode, cook the assets and assemble a runnable game:
         the player (renamed after the project), the module, the pack and game.toml.
+        With --static the module is linked into a player built for the game instead of
+        shipped as a library (no hot reload; needed for the web and signed macOS builds).
         Default output: <project>/dist/<name>/
     ackee parity [sample...] [--samples samples] [--out target/parity]
         Run every sample in <samples>/parity.toml (or the named ones) in C++ and Rust
@@ -266,21 +269,27 @@ fn cmd_cook(args: &[String]) -> Result<(), String> {
 }
 
 fn cmd_package(args: &[String]) -> Result<(), String> {
-    let parsed = parse(args, &[], &["--out"])?;
+    let parsed = parse(args, &["--static"], &["--out"])?;
     let project = Project::load(&parsed.project_dir()?)?;
     let out = match parsed.value("--out") {
         Some(out) => PathBuf::from(out),
         None => package::default_dist(&project).join(&project.manifest.project.name),
     };
-    let player = paths::player_executable()?;
-    if project.manifest.physics.deterministic {
-        require_deterministic_player(&player)?;
-    }
+    let player = if parsed.has("--static") {
+        // Built for the game, with deterministic physics when the project asks for it.
+        package::Player::Static
+    } else {
+        let player = paths::player_executable()?;
+        if project.manifest.physics.deterministic {
+            require_deterministic_player(&player)?;
+        }
+        package::Player::Stock(player)
+    };
     let packaged = package::package(&project, &player, &out)?;
     println!("packaged {}", packaged.dir.display());
     println!("  {}", package::summary(&packaged.report, &packaged.pack));
     println!("run it:  {}", packaged.executable.display());
-    if cfg!(debug_assertions) {
+    if cfg!(debug_assertions) && matches!(player, package::Player::Stock(_)) {
         println!(
             "note: this is a debug build of the player; for shipping, build it with \
              `cargo build --release -p ackee_cli -p ackee_player` and package with that `ackee`"

@@ -2,9 +2,11 @@
 #
 # `ackee parity` (run by `scripts/ci-local.sh parity`) runs samples/<name>_cpp and
 # samples/<name>_rust in the player with the same input and requires byte-identical
-# screenshots and reports, and with `package = true` also packages both and compares the
-# packaged runs. The engine's tests (crates/ackee_engine/tests/parity.rs) simulate the samples
-# that have a replay headless and compare their reports. Add a sample here to get all of it.
+# screenshots and reports. With `package = true` it also packages both and compares the
+# packaged runs; with `static = true`, the same with the module linked into the player
+# (`ackee package --static`). The engine's tests (crates/ackee_engine/tests/parity.rs)
+# simulate the samples that have a replay headless and compare their reports. Add a sample
+# here to get all of it.
 
 [[sample]]
 name = "spinner"
@@ -22,3 +24,4 @@ frames = 600
 replay = "blaster_assets/replays/play.ron"
 simulate_frames = 900
 package = true
+static = true

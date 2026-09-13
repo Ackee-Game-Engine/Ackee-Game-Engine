@@ -97,19 +97,23 @@ pub trait Behaviour: Component {
     fn on_end_play(&mut self, _ctx: &mut Context<'_>) {}
 }
 
-/// Exports the module entry point. Use exactly once per module crate.
+/// Exports the module entry point. Use exactly once per module crate, at its root.
 ///
 /// ```ignore
 /// ackee::module!("my_game", [Spinner, Health]);
 /// ```
+///
+/// The entry point is `ackee_module_init`: an exported symbol when the module is a library the
+/// engine loads, and a plain public function (`my_game::ackee_module_init`) with the SDK's
+/// `static-link` feature, for linking the module into a player executable.
 #[macro_export]
 macro_rules! module {
     ($name:literal, [$($component:ty),* $(,)?]) => {
+        $crate::__entry_point! {
         /// Entry point called by the Ackee engine after loading this module.
         ///
         /// # Safety
         /// Must only be called by the engine, with a valid API table.
-        #[unsafe(no_mangle)]
         pub unsafe extern "C" fn ackee_module_init(
             api: *const $crate::ffi::AckeeApi,
         ) -> *const $crate::ffi::AckeeModuleDesc {
@@ -128,6 +132,26 @@ macro_rules! module {
                 })
             })
         }
+        }
+    };
+}
+
+#[cfg(not(feature = "static-link"))]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __entry_point {
+    ($item:item) => {
+        #[unsafe(no_mangle)]
+        $item
+    };
+}
+
+#[cfg(feature = "static-link")]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __entry_point {
+    ($item:item) => {
+        $item
     };
 }
 

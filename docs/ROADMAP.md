@@ -172,11 +172,11 @@ Internal work that networking, graphs, ragdolls, terrain and web would otherwise
     - A `Source` trait behind the (still process-global) mount table: `Pack` and `DirectorySource` now, `Http` in Phase 11. `mount_source` mounts any source; later mounts win.
     - `read_async` returns a `Pending` (poll, await or wait) served by a small I/O worker pool, inline on wasm32. `ackee_asset::AssetLoader<T>` reads asynchronously and decodes images, models and text on the workers, polled per frame. The game plugin keeps its synchronous spawn-time loads so replays stay frame-exact.
     - The disk fallback is the default `disk` feature; builds without it only see mounted sources. (The wasm32 build itself is checked with the `wasm-check` job, not yet run.)
-  - [ ] **Static-link module mode** (deferred in Phase 5, ADR 0006)
-    - `ScriptHost::register_static(name, init)` next to libloading.
-    - Rust: `ackee::module!` also emits a non-exported `ackee_module_desc` under `cfg(ackee_static)`.
-    - C++: `ackee_add_module(<name> STATIC)` emits `ackee_module_init_<name>`.
-    - `ackee package --static` generates a player crate that links the module in. Hot reload is off for static modules.
+  - [x] **Static-link module mode** (deferred in Phase 5, ADR 0006)
+    - `ScriptHost::register_static(world, name, init)` (and `App::register_static_module`) next to libloading; static modules never hot reload.
+    - Rust: with the SDK's `static-link` feature, `ackee::module!` emits `ackee_module_init` as a plain public function instead of an exported symbol (a feature instead of `cfg(ackee_static)`, which would warn in every module crate). Module crates add `rlib` to their crate types.
+    - C++: `ackee_add_module(<name> STATIC)` or `-DACKEE_STATIC_MODULES=ON` builds a static library with `ackee_module_init_<name>`, linked whole. One C++ module per executable.
+    - `ackee package --static` generates a player crate (`ackee_player` is now a library too) that links the module in; `game.toml` lists it under `linked`. `ackee parity` compares static packages for samples marked `static = true`.
     - Required on the web, and preferred for signed macOS builds.
 - [x] **Reflection v2** (`crates/ackee_reflect`, [ADR 0012](adr/0012-reflection-v2.md))
   - New types: `String`, `Entity` reference, `Enum`, `Vec2`, `Vec4`, `Color`, `Mat4`, `Asset` path, fixed and dynamic `Array`, nested `Struct`. `TypeDesc` describes full types on the host; `PropertyValue` holds any value; scenes store text, lists and maps.

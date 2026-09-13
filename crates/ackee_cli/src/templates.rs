@@ -34,7 +34,7 @@ pub fn create(
                     .replace("{engine}", &engine),
             ),
             ("src/lib.rs", RUST_LIB.replace("{name}", name)),
-            (".gitignore", "/target/\n".into()),
+            (".gitignore", "/target/\n/build-static/\n/dist/\n".into()),
         ],
         Language::Cpp => vec![
             ("ackee.toml", manifest(name, "cpp")),
@@ -45,7 +45,10 @@ pub fn create(
                     .replace("{engine}", &engine),
             ),
             ("src/rotator.cpp", CPP_SOURCE.into()),
-            (".gitignore", "/build/\n".into()),
+            (
+                ".gitignore",
+                "/build/\n/build-release/\n/build-static/\n/dist/\n".into(),
+            ),
         ],
     };
     for (relative, contents) in files {
@@ -75,7 +78,8 @@ rust-version = "1.89"
 publish = false
 
 [lib]
-crate-type = ["cdylib"]
+# rlib too, so `ackee package --static` can link the module into a player.
+crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 ackee = { path = "{engine}/sdk/rust/ackee" }

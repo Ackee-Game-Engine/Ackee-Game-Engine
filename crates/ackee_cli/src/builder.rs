@@ -46,8 +46,28 @@ struct Package {
     manifest_path: PathBuf,
 }
 
+/// The Cargo package name of a Rust project.
+pub fn rust_package_name(project: &Project) -> Result<String, String> {
+    Ok(rust_package(project)?.name)
+}
+
 /// Fails unless the project's package uses edition 2024 or newer. Runs before any compilation.
 pub fn check_rust_edition(project: &Project) -> Result<(), String> {
+    let package = rust_package(project)?;
+    let manifest = project.dir.join("Cargo.toml");
+    let edition: u32 = package.edition.parse().unwrap_or(2015);
+    if edition < MIN_EDITION {
+        return Err(format!(
+            "`{}` uses Rust edition {edition}, but Ackee gameplay modules require edition {MIN_EDITION} or newer.\n\
+             fix: set `edition = \"{MIN_EDITION}\"` in {}",
+            package.name,
+            manifest.display()
+        ));
+    }
+    Ok(())
+}
+
+fn rust_package(project: &Project) -> Result<Package, String> {
     let manifest = project.dir.join("Cargo.toml");
     let output = cargo()
         .args([
@@ -68,21 +88,11 @@ pub fn check_rust_edition(project: &Project) -> Result<(), String> {
     }
     let metadata: Metadata = serde_json::from_slice(&output.stdout)
         .map_err(|e| format!("unexpected cargo metadata output: {e}"))?;
-    let package = metadata
+    metadata
         .packages
-        .iter()
+        .into_iter()
         .find(|p| normalize(&p.manifest_path).ok().as_deref() == Some(manifest.as_path()))
-        .ok_or_else(|| format!("`{}` does not define a package", manifest.display()))?;
-    let edition: u32 = package.edition.parse().unwrap_or(2015);
-    if edition < MIN_EDITION {
-        return Err(format!(
-            "`{}` uses Rust edition {edition}, but Ackee gameplay modules require edition {MIN_EDITION} or newer.\n\
-             fix: set `edition = \"{MIN_EDITION}\"` in {}",
-            package.name,
-            manifest.display()
-        ));
-    }
-    Ok(())
+        .ok_or_else(|| format!("`{}` does not define a package", manifest.display()))
 }
 
 #[derive(Deserialize)]
@@ -189,6 +199,45 @@ fn build_cpp(project: &Project, profile: Profile) -> Result<PathBuf, String> {
         Err(format!(
             "expected `{}` after building; does CMakeLists.txt call `ackee_add_module({name} ...)`?",
             module.display()
+        ))
+    }
+}
+
+/// Builds a C++ project as a static library (release) in `build_dir` and returns the directory
+/// holding it.
+pub fn build_cpp_static(project: &Project, build_dir: &std::path::Path) -> Result<PathBuf, String> {
+    if !build_dir.join("CMakeCache.txt").is_file() {
+        run(
+            Command::new("cmake")
+                .arg("-S")
+                .arg(&project.dir)
+                .arg("-B")
+                .arg(build_dir)
+                .args(["-DCMAKE_BUILD_TYPE=Release", "-DACKEE_STATIC_MODULES=ON"]),
+            "cmake configure",
+        )?;
+    }
+    run(
+        Command::new("cmake").arg("--build").arg(build_dir).args([
+            "--config",
+            "Release",
+            "--parallel",
+        ]),
+        "cmake build",
+    )?;
+    let name = &project.manifest.project.name;
+    let dir = build_dir.join("bin");
+    let library = if cfg!(target_env = "msvc") {
+        format!("{name}.lib")
+    } else {
+        format!("lib{name}.a")
+    };
+    if dir.join(&library).is_file() {
+        Ok(dir)
+    } else {
+        Err(format!(
+            "expected `{}` after building; does CMakeLists.txt call `ackee_add_module({name} ...)`?",
+            dir.join(library).display()
         ))
     }
 }

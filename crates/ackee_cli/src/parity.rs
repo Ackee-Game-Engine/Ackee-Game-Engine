@@ -107,20 +107,39 @@ fn check_sample(ackee: &Path, options: &Options, sample: &ParitySample) -> Vec<C
         );
     }
 
-    // Packaged runs match the dynamic ones.
-    if sample.package {
+    // Packaged runs (the stock player with the module library, or a player with the module
+    // linked in) match the dynamic ones.
+    let kinds = [("", sample.package), ("static", sample.static_link)];
+    for (kind, wanted) in kinds {
+        if !wanted {
+            continue;
+        }
+        let suffix = if kind.is_empty() {
+            "_packaged".to_owned()
+        } else {
+            format!("_{kind}")
+        };
+        let label = if kind.is_empty() { "packaged" } else { kind };
         for language in LANGUAGES {
             let dir = sample.project_dir(&options.samples, language);
-            let dist = out.join("dist").join(format!("{}_{language}", sample.name));
+            let dist = out.join("dist").join(format!(
+                "{}_{language}{}",
+                sample.name,
+                suffix.replace("_packaged", "")
+            ));
             let _ = std::fs::remove_dir_all(&dist);
-            let packaged = status(
-                Command::new(ackee)
-                    .arg("package")
-                    .arg(&dir)
-                    .arg("--out")
-                    .arg(&dist),
-            );
-            checks.push((format!("package {language}"), packaged.clone()));
+            let mut package = Command::new(ackee);
+            package.arg("package").arg(&dir).arg("--out").arg(&dist);
+            if !kind.is_empty() {
+                package.arg("--static");
+            }
+            let packaged = status(&mut package);
+            let action = if kind.is_empty() {
+                "package"
+            } else {
+                "package static"
+            };
+            checks.push((format!("{action} {language}"), packaged.clone()));
             if packaged.is_err() {
                 continue;
             }
@@ -135,27 +154,25 @@ fn check_sample(ackee: &Path, options: &Options, sample: &ParitySample) -> Vec<C
                 .args(["--mute", "--frames"])
                 .arg(sample.frames.to_string())
                 .args(["--save-dir", "saves", "--screenshot"])
-                .arg(file(language, "_packaged", "png"));
+                .arg(file(language, &suffix, "png"));
             if let Some(replay) = &replay {
                 command.arg("--replay").arg(replay);
             }
             if has_report {
-                command
-                    .arg("--report")
-                    .arg(file(language, "_packaged", "json"));
+                command.arg("--report").arg(file(language, &suffix, "json"));
             }
-            checks.push((format!("run packaged {language}"), status(&mut command)));
+            checks.push((format!("run {label} {language}"), status(&mut command)));
             compare(
                 &mut checks,
-                &format!("packaged {language} screenshot matches"),
-                file(language, "_packaged", "png"),
+                &format!("{label} {language} screenshot matches"),
+                file(language, &suffix, "png"),
                 file(language, "", "png"),
             );
             if has_report {
                 compare(
                     &mut checks,
-                    &format!("packaged {language} report matches"),
-                    file(language, "_packaged", "json"),
+                    &format!("{label} {language} report matches"),
+                    file(language, &suffix, "json"),
                     file(language, "", "json"),
                 );
             }

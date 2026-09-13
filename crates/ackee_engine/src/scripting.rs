@@ -55,6 +55,27 @@ impl Plugin for ScriptPlugin {
 }
 
 impl App {
+    /// Registers a gameplay module linked into the executable (adding the host if needed).
+    /// It works like a loaded module but never hot reloads.
+    ///
+    /// # Safety
+    /// `init` must be the module's entry point, linked into this program (see
+    /// [`ScriptHost::register_static`]).
+    pub unsafe fn register_static_module(
+        &mut self,
+        name: &str,
+        init: ackee_script_host::ffi::AckeeModuleInitFn,
+    ) -> Result<ModuleId, ScriptError> {
+        if self.world().resource::<ScriptHost>().is_none() {
+            self.world_mut().insert_resource(ScriptHost::new());
+        }
+        self.world_mut()
+            .resource_scope::<ScriptHost, _>(|world, host| {
+                // SAFETY: forwarded caller contract.
+                unsafe { host.register_static(world, name, init) }
+            })
+    }
+
     /// Loads a gameplay module into the app's [`ScriptHost`] (adding the host if needed).
     pub fn load_module(&mut self, path: impl AsRef<Path>) -> Result<ModuleId, ScriptError> {
         if self.world().resource::<ScriptHost>().is_none() {

@@ -30,7 +30,8 @@ pub use error::RenderError;
 pub use particles::ParticleEmitter;
 pub use post::PostSettings;
 pub use renderer::{
-    GpuMesh, GpuTexture, Material, MaterialDesc, Renderer, RendererInfo, read_texture,
+    GpuMesh, GpuTexture, Material, MaterialDesc, Readback, Renderer, RendererInfo, read_texture,
+    read_texture_async,
 };
 
 /// Re-exported so applications can pass wgpu surface targets without a direct dependency.

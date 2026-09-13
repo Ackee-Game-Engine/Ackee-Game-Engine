@@ -2,7 +2,6 @@
 //! post-processing and UI passes.
 
 use std::borrow::Cow;
-use std::sync::mpsc;
 
 use ackee_asset::{ImageData, MeshData};
 use ackee_core::math::{Mat4, Vec3};
@@ -1484,21 +1483,100 @@ impl Renderer {
         Ok(())
     }
 
-    /// Reads the last rendered frame back from an offscreen renderer.
+    /// Reads the last rendered frame back from an offscreen renderer, blocking until the GPU
+    /// finishes.
     pub fn read_pixels(&self) -> Result<ImageData, RenderError> {
         let Target::Offscreen { texture, .. } = &self.target else {
             return Err(RenderError::NotOffscreen);
         };
         read_texture(&self.device, &self.queue, texture)
     }
+
+    /// Like [`Renderer::read_pixels`], without blocking: poll or await the result (from a
+    /// later frame, say). Required in browsers, where the main thread can't wait for the GPU.
+    pub fn read_pixels_async(&self) -> Result<Readback, RenderError> {
+        let Target::Offscreen { texture, .. } = &self.target else {
+            return Err(RenderError::NotOffscreen);
+        };
+        Ok(read_texture_async(&self.device, &self.queue, texture))
+    }
 }
 
-/// Reads an RGBA8 texture (created with `COPY_SRC`) back to the CPU.
-pub fn read_texture(
+/// A texture copy on its way back from the GPU. Resolves to the pixels.
+///
+/// Each poll gives the device a chance to finish the copy without blocking and asks to be
+/// polled again until it has, so it works with any executor, or polled once per frame.
+pub struct Readback {
+    device: wgpu::Device,
+    buffer: wgpu::Buffer,
+    mapped: std::sync::Arc<std::sync::Mutex<Option<Result<(), wgpu::BufferAsyncError>>>>,
+    width: u32,
+    height: u32,
+    padded: u32,
+}
+
+impl std::fmt::Debug for Readback {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Readback")
+            .field("size", &(self.width, self.height))
+            .finish_non_exhaustive()
+    }
+}
+
+impl std::future::Future for Readback {
+    type Output = Result<ImageData, RenderError>;
+
+    fn poll(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Self::Output> {
+        let taken = || self.mapped.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let mut state = taken();
+        if state.is_none() {
+            // Runs the map callback if the copy is done; never blocks.
+            if let Err(e) = self.device.poll(wgpu::PollType::Poll) {
+                return std::task::Poll::Ready(Err(RenderError::Readback(e.to_string())));
+            }
+            state = taken();
+        }
+        match state {
+            None => {
+                cx.waker().wake_by_ref();
+                std::task::Poll::Pending
+            }
+            Some(Err(e)) => std::task::Poll::Ready(Err(RenderError::Readback(e.to_string()))),
+            Some(Ok(())) => std::task::Poll::Ready(self.copy_out()),
+        }
+    }
+}
+
+impl Readback {
+    fn copy_out(&self) -> Result<ImageData, RenderError> {
+        let unpadded = self.width * 4;
+        let mapped = self
+            .buffer
+            .get_mapped_range(..)
+            .map_err(|e| RenderError::Readback(e.to_string()))?;
+        let mut rgba8 = Vec::with_capacity((unpadded * self.height) as usize);
+        for row in mapped.chunks_exact(self.padded as usize) {
+            rgba8.extend_from_slice(&row[..unpadded as usize]);
+        }
+        drop(mapped);
+        self.buffer.unmap();
+        Ok(ImageData {
+            width: self.width,
+            height: self.height,
+            rgba8,
+        })
+    }
+}
+
+/// Starts copying an RGBA8 texture (created with `COPY_SRC`) back to the CPU.
+pub fn read_texture_async(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     texture: &wgpu::Texture,
-) -> Result<ImageData, RenderError> {
+) -> Readback {
     let size = texture.size();
     let (width, height) = (size.width, size.height);
     let unpadded = width * 4;
@@ -1529,37 +1607,34 @@ pub fn read_texture(
             depth_or_array_layers: 1,
         },
     );
-    let submission = queue.submit([encoder.finish()]);
-
-    let (sender, receiver) = mpsc::channel();
+    queue.submit([encoder.finish()]);
+    let mapped = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let slot = std::sync::Arc::clone(&mapped);
     buffer.map_async(wgpu::MapMode::Read, .., move |result| {
-        let _ = sender.send(result);
+        *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(result);
     });
-    device
-        .poll(wgpu::PollType::Wait {
-            submission_index: Some(submission),
-            timeout: None,
-        })
-        .map_err(|e| RenderError::Readback(e.to_string()))?;
-    receiver
-        .recv()
-        .map_err(|e| RenderError::Readback(e.to_string()))?
-        .map_err(|e| RenderError::Readback(e.to_string()))?;
-
-    let mapped = buffer
-        .get_mapped_range(..)
-        .map_err(|e| RenderError::Readback(e.to_string()))?;
-    let mut rgba8 = Vec::with_capacity((unpadded * height) as usize);
-    for row in mapped.chunks_exact(padded as usize) {
-        rgba8.extend_from_slice(&row[..unpadded as usize]);
-    }
-    drop(mapped);
-    buffer.unmap();
-    Ok(ImageData {
+    Readback {
+        device: device.clone(),
+        buffer,
+        mapped,
         width,
         height,
-        rgba8,
-    })
+        padded,
+    }
+}
+
+/// Reads an RGBA8 texture (created with `COPY_SRC`) back to the CPU, blocking until the GPU
+/// finishes (for tests, screenshots and tools; not available in browsers).
+pub fn read_texture(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    texture: &wgpu::Texture,
+) -> Result<ImageData, RenderError> {
+    let readback = read_texture_async(device, queue, texture);
+    device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .map_err(|e| RenderError::Readback(e.to_string()))?;
+    pollster::block_on(readback)
 }
 
 async fn request_adapter(

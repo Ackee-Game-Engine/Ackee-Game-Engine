@@ -1,10 +1,13 @@
 // Smoke test: the SDK is usable through `import ackee;` plus the macros header.
-import ackee;
-#include <ackee/macros.hpp>
-
+//
+// Standard headers come before the import: GCC 14 rejects textual includes of headers the
+// imported module already pulled in (redefinition errors in <type_traits>).
 #include <array>
 #include <cstdint>
 #include <string_view>
+
+import ackee;
+#include <ackee/macros.hpp>
 
 enum class Phase : std::int32_t { Off, On };
 ACKEE_ENUM(Phase, Off, On);

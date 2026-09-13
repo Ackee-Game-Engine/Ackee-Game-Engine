@@ -2,6 +2,7 @@
 //!
 //! Skips when no GPU adapter is available, unless `ACKEE_REQUIRE_GPU=1` is set.
 
+use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -79,6 +80,30 @@ fn the_downlevel_tier_renders_the_same_frame_today() {
     } else {
         assert!(renderer.set_tier(Tier::Full).is_err());
     }
+}
+
+#[test]
+fn frames_read_back_the_same_without_blocking() {
+    let Some(mut renderer) = headless_renderer(80, 48) else {
+        return;
+    };
+    let world = scene(&mut renderer);
+    let blocking = render(&mut renderer, &world);
+    // Poll the readback the way a frame loop would, then as a future.
+    let mut readback = std::pin::pin!(renderer.read_pixels_async().unwrap());
+    let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+    let mut polls = 0;
+    let image = loop {
+        polls += 1;
+        if let std::task::Poll::Ready(image) = readback.as_mut().poll(&mut context) {
+            break image.unwrap();
+        }
+        assert!(polls < 10_000, "the readback never finished");
+        std::thread::sleep(Duration::from_millis(1));
+    };
+    assert_eq!(image.rgba8, blocking.rgba8);
+    let awaited = pollster::block_on(renderer.read_pixels_async().unwrap()).unwrap();
+    assert_eq!(awaited.rgba8, blocking.rgba8);
 }
 
 #[test]

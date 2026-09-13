@@ -1,4 +1,16 @@
-//! Core types for Ackee Engine: math, logging, time, generational handles and errors.
+//! Core types for Ackee Engine: math, logging, time and generational handles.
+
+pub mod handle;
+pub mod log;
+pub mod time;
+
+/// Math types (vectors, quaternions, matrices). Re-exported from `glam`.
+pub mod math {
+    pub use glam::*;
+}
+
+pub use handle::{Handle, Pool};
+pub use time::{FixedTimestep, Time};
 
 /// Engine version, taken from the workspace `Cargo.toml`.
 pub const ENGINE_VERSION: &str = env!("CARGO_PKG_VERSION");

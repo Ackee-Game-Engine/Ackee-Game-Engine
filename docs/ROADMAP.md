@@ -2,23 +2,26 @@
 
 Language baselines apply to every phase: **C++20 or newer** and **Rust edition 2024 or newer**. Every scripting sample ships in both Rust and C++.
 
-## Phase 0: Foundation ← *current*
+## Phase 0: Foundation
 - [x] Architecture doc, roadmap, and first ADRs
-- [x] Cargo workspace (edition 2024, rust-version 1.85) with crate skeletons
+- [x] Cargo workspace (edition 2024, rust-version 1.87) with crate skeletons
 - [x] C++20+ SDK stub: headers, `import ackee;` module, CMake package, C++17 rejection test
-- [x] CI: Rust on Windows and Linux (1.85 and stable), edition guard, C++ matrix (MSVC / Clang 18 / GCC 13–14 × C++20 / 23 / 26)
-- [x] Toolchain installed locally; Rust (1.85 and stable) and the C++ SDK (MSVC, C++20/23, modules) pass locally
-- [ ] Push to GitHub and get CI green (Linux GCC/Clang jobs have only run in CI)
+- [x] CI: Rust on Windows and Linux (1.87 and stable), edition guard, C++ matrix (MSVC / Clang 18 / GCC 13–14 × C++20 / 23 / 26)
+- [x] Toolchain installed locally; Rust (1.87 and stable) and the C++ SDK (MSVC, C++20/23, modules) pass locally
+- [ ] Push to GitHub and get CI green (the Linux GCC/Clang jobs have not run yet)
 
 **Done when:** `cargo build`, `cargo clippy -D warnings` and `cargo test` pass; CI is green; the edition guard rejects an edition 2021 crate; C++17 builds are rejected.
 
-## Phase 1: Core runtime. Milestone: "Spinning Cube"
-- `ackee_core`: math, logging, time, generational handles
-- `ackee_ecs`: archetype storage, dynamic component registration, queries, tests
-- `ackee_platform`: window and input
-- `ackee_render`: wgpu setup, forward pipeline, camera, mesh/material handles
-- `ackee_asset`: glTF mesh loading
-- `ackee_engine`: App, plugins, main loop
+## Phase 1: Core runtime. Milestone: "Spinning Cube" ← *current*
+- [x] `ackee_core`: math (glam), logging, time and fixed timestep, generational handles and `Pool`
+- [x] `ackee_ecs`: archetype storage, runtime (foreign) component registration, bundles, typed queries, resources; tests pass under Miri
+- [x] `ackee_platform`: window config and input state
+- [x] `ackee_render`: wgpu 30 setup (window surface or offscreen), textured and lit forward pipeline, `Camera` / `DirectionalLight` / `MeshRenderer` components, pixel readback
+- [x] `ackee_asset`: glTF 2.0 import (meshes, materials, embedded images); sample `samples/assets/cube.gltf`
+- [x] `ackee_scene`: `Transform`
+- [x] `ackee_engine`: `App`, `Plugin`, startup and per-frame systems, windowed and headless run loops
+- [x] Verified on Windows (RTX 4070 / Vulkan): headless render test, screenshot, and 180 frames in a real window
+- [ ] Verified on Linux (runs in CI via lavapipe once the repo is pushed)
 
 **Done when:** a lit, textured glTF cube spins in a window on Windows and Linux (`cargo run -p ackee_player --example spinning_cube`).
 

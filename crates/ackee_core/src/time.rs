@@ -1,0 +1,141 @@
+//! Frame timing.
+
+use std::time::{Duration, Instant};
+
+/// Per-frame timing information, updated once at the start of every frame.
+#[derive(Debug, Clone)]
+pub struct Time {
+    last_update: Option<Instant>,
+    delta: Duration,
+    elapsed: Duration,
+    frame: u64,
+    /// Upper bound for a single frame's delta, so a debugger pause or window
+    /// drag doesn't produce one enormous step.
+    max_delta: Duration,
+}
+
+impl Default for Time {
+    fn default() -> Self {
+        Self {
+            last_update: None,
+            delta: Duration::ZERO,
+            elapsed: Duration::ZERO,
+            frame: 0,
+            max_delta: Duration::from_millis(250),
+        }
+    }
+}
+
+impl Time {
+    /// Advances time using the wall clock.
+    pub fn update(&mut self) {
+        let now = Instant::now();
+        let delta = self.last_update.map_or(Duration::ZERO, |last| now - last);
+        self.last_update = Some(now);
+        self.update_with_delta(delta);
+    }
+
+    /// Advances time by an explicit amount (tests, replays, fixed-rate capture).
+    pub fn update_with_delta(&mut self, delta: Duration) {
+        self.delta = delta.min(self.max_delta);
+        self.elapsed += self.delta;
+        self.frame += 1;
+    }
+
+    /// Duration of the previous frame.
+    pub fn delta(&self) -> Duration {
+        self.delta
+    }
+
+    /// Duration of the previous frame in seconds.
+    pub fn delta_secs(&self) -> f32 {
+        self.delta.as_secs_f32()
+    }
+
+    /// Total (clamped) time since the first update.
+    pub fn elapsed(&self) -> Duration {
+        self.elapsed
+    }
+
+    pub fn elapsed_secs(&self) -> f32 {
+        self.elapsed.as_secs_f32()
+    }
+
+    /// Number of updates so far.
+    pub fn frame(&self) -> u64 {
+        self.frame
+    }
+}
+
+/// Accumulates frame time and reports how many fixed steps (e.g. physics) to run.
+#[derive(Debug, Clone)]
+pub struct FixedTimestep {
+    step: Duration,
+    accumulator: Duration,
+    max_steps_per_frame: u32,
+}
+
+impl FixedTimestep {
+    pub fn new(step: Duration) -> Self {
+        assert!(!step.is_zero(), "fixed timestep must be non-zero");
+        Self {
+            step,
+            accumulator: Duration::ZERO,
+            max_steps_per_frame: 8,
+        }
+    }
+
+    pub fn step(&self) -> Duration {
+        self.step
+    }
+
+    /// Adds `delta` and returns the number of steps to simulate this frame.
+    /// Excess time beyond `max_steps_per_frame` is dropped to avoid a spiral of death.
+    pub fn advance(&mut self, delta: Duration) -> u32 {
+        self.accumulator += delta;
+        let mut steps = 0;
+        while self.accumulator >= self.step && steps < self.max_steps_per_frame {
+            self.accumulator -= self.step;
+            steps += 1;
+        }
+        if steps == self.max_steps_per_frame {
+            self.accumulator = self.accumulator.min(self.step);
+        }
+        steps
+    }
+
+    /// How far we are into the next step, in `[0, 1)`, for render interpolation.
+    pub fn alpha(&self) -> f32 {
+        self.accumulator.as_secs_f32() / self.step.as_secs_f32()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn time_accumulates_and_clamps() {
+        let mut time = Time::default();
+        time.update_with_delta(Duration::from_millis(16));
+        time.update_with_delta(Duration::from_secs(5));
+        assert_eq!(time.frame(), 2);
+        assert_eq!(time.delta(), Duration::from_millis(250));
+        assert_eq!(time.elapsed(), Duration::from_millis(266));
+    }
+
+    #[test]
+    fn fixed_timestep_counts_steps_and_keeps_remainder() {
+        let mut fixed = FixedTimestep::new(Duration::from_millis(10));
+        assert_eq!(fixed.advance(Duration::from_millis(25)), 2);
+        assert!((fixed.alpha() - 0.5).abs() < 1e-6);
+        assert_eq!(fixed.advance(Duration::from_millis(5)), 1);
+    }
+
+    #[test]
+    fn fixed_timestep_limits_catch_up() {
+        let mut fixed = FixedTimestep::new(Duration::from_millis(10));
+        assert_eq!(fixed.advance(Duration::from_secs(10)), 8);
+        assert!(fixed.alpha() <= 1.0);
+    }
+}

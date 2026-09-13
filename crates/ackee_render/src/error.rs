@@ -1,0 +1,33 @@
+use std::fmt;
+
+#[derive(Debug)]
+pub enum RenderError {
+    CreateSurface(wgpu::CreateSurfaceError),
+    NoAdapter(wgpu::RequestAdapterError),
+    RequestDevice(wgpu::RequestDeviceError),
+    /// The adapter cannot present to the window surface.
+    SurfaceUnsupported,
+    /// The surface reported a validation error while acquiring a frame.
+    SurfaceValidation,
+    /// Pixel readback was requested from a renderer that targets a window.
+    NotOffscreen,
+    Readback(String),
+}
+
+impl fmt::Display for RenderError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::CreateSurface(e) => write!(f, "failed to create a window surface: {e}"),
+            Self::NoAdapter(e) => write!(f, "no suitable GPU adapter found: {e}"),
+            Self::RequestDevice(e) => write!(f, "failed to create a GPU device: {e}"),
+            Self::SurfaceUnsupported => write!(f, "the GPU adapter cannot present to this window"),
+            Self::SurfaceValidation => {
+                write!(f, "validation error while acquiring a surface texture")
+            }
+            Self::NotOffscreen => write!(f, "pixel readback requires an offscreen renderer"),
+            Self::Readback(e) => write!(f, "failed to read back pixels: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for RenderError {}

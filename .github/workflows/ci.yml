@@ -16,15 +16,21 @@ jobs:
       fail-fast: false
       matrix:
         os: [windows-latest, ubuntu-24.04]
-        # 1.85 is the minimum supported Rust (edition 2024).
-        toolchain: ["1.85", stable]
+        # 1.87 is the minimum supported Rust (edition 2024).
+        toolchain: ["1.87", stable]
     env:
-      # Overrides rust-toolchain.toml so the MSRV job really uses 1.85.
+      # Overrides rust-toolchain.toml so the MSRV job really uses 1.87.
       RUSTUP_TOOLCHAIN: ${{ matrix.toolchain }}
+      # GPU tests must run, not skip: software adapters are provided below
+      # (lavapipe on Linux, WARP via DX12 on Windows).
+      ACKEE_REQUIRE_GPU: "1"
     steps:
       - uses: actions/checkout@v4
       - name: Install Rust ${{ matrix.toolchain }}
         run: rustup toolchain install ${{ matrix.toolchain }} --profile minimal --component rustfmt,clippy
+      - name: Install software Vulkan (lavapipe)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.toolchain }}
@@ -35,6 +41,24 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: test
         run: cargo test --workspace
+      - name: Spinning cube smoke test (headless)
+        run: cargo run -p ackee_player --example spinning_cube -- --frames 30 --screenshot spinning_cube.png
+      - uses: actions/upload-artifact@v4
+        if: matrix.toolchain == 'stable'
+        with:
+          name: spinning-cube-${{ matrix.os }}
+          path: spinning_cube.png
+
+  miri:
+    name: Miri (unsafe code in ackee_core / ackee_ecs)
+    runs-on: ubuntu-24.04
+    env:
+      RUSTUP_TOOLCHAIN: nightly
+      MIRIFLAGS: -Zmiri-strict-provenance
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install nightly --profile minimal --component miri
+      - run: cargo miri test -p ackee_core -p ackee_ecs
 
   rust-editions:
     name: Rust edition guard

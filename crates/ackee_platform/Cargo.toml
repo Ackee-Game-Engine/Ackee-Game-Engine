@@ -8,5 +8,9 @@ license.workspace = true
 authors.workspace = true
 publish = false
 
+[dependencies]
+ackee_core.workspace = true
+winit.workspace = true
+
 [lints]
 workspace = true

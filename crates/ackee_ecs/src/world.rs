@@ -1,0 +1,470 @@
+//! The [`World`]: entities, component storage and resources.
+
+use std::any::{Any, TypeId};
+use std::collections::HashMap;
+use std::fmt;
+use std::mem::{ManuallyDrop, MaybeUninit};
+use std::ptr::NonNull;
+
+use crate::archetype::{Archetype, ArchetypeId};
+use crate::blob_vec::BlobVec;
+use crate::bundle::Bundle;
+use crate::component::{Component, ComponentDescriptor, ComponentId, Components};
+use crate::entity::{Entities, Entity, EntityLocation};
+use crate::error::EcsError;
+use crate::query::{QueryData, QueryIter, ReadOnlyQueryData};
+
+/// Owns all entities, their components, and global resources.
+pub struct World {
+    entities: Entities,
+    components: Components,
+    archetypes: Vec<Archetype>,
+    archetype_ids: HashMap<Box<[ComponentId]>, ArchetypeId>,
+    resources: HashMap<TypeId, Box<dyn Any + Send + Sync>>,
+}
+
+impl Default for World {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl fmt::Debug for World {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("World")
+            .field("entities", &self.entities.len())
+            .field("archetypes", &self.archetypes.len())
+            .field("component_types", &self.components.len())
+            .field("resources", &self.resources.len())
+            .finish()
+    }
+}
+
+impl World {
+    pub fn new() -> Self {
+        let mut world = Self {
+            entities: Entities::default(),
+            components: Components::default(),
+            archetypes: Vec::new(),
+            archetype_ids: HashMap::new(),
+            resources: HashMap::new(),
+        };
+        let empty = world.archetype_for(&[]);
+        debug_assert_eq!(empty, ArchetypeId::EMPTY);
+        world
+    }
+
+    // ----- Component registration -------------------------------------------------
+
+    /// Registers a Rust component type (idempotent) and returns its id.
+    pub fn register_component<T: Component>(&mut self) -> ComponentId {
+        self.components
+            .register(ComponentDescriptor::of::<T>())
+            .unwrap_or_else(|e| panic!("failed to register {}: {e}", std::any::type_name::<T>()))
+    }
+
+    /// Registers a component from a runtime descriptor (e.g. a C++ component).
+    pub fn register_component_descriptor(
+        &mut self,
+        descriptor: ComponentDescriptor,
+    ) -> Result<ComponentId, EcsError> {
+        self.components.register(descriptor)
+    }
+
+    pub fn component_id<T: Component>(&self) -> Option<ComponentId> {
+        self.components.id_of::<T>()
+    }
+
+    pub fn component_id_by_name(&self, name: &str) -> Option<ComponentId> {
+        self.components.id_by_name(name)
+    }
+
+    pub fn component_descriptor(&self, id: ComponentId) -> Option<&ComponentDescriptor> {
+        self.components.get(id)
+    }
+
+    // ----- Entities -----------------------------------------------------------------
+
+    /// Number of live entities.
+    pub fn entity_count(&self) -> usize {
+        self.entities.len()
+    }
+
+    pub fn is_alive(&self, entity: Entity) -> bool {
+        self.entities.location(entity).is_some()
+    }
+
+    /// Spawns an entity with no components.
+    pub fn spawn(&mut self) -> Entity {
+        self.spawn_bundle(())
+    }
+
+    /// Spawns an entity with a component or tuple of components.
+    ///
+    /// Panics if the bundle contains the same component type twice.
+    pub fn spawn_bundle<B: Bundle>(&mut self, bundle: B) -> Entity {
+        let mut ids = Vec::new();
+        B::register_components(self, &mut ids);
+        let mut sorted = ids.clone();
+        sorted.sort_unstable();
+        assert!(
+            sorted.windows(2).all(|w| w[0] != w[1]),
+            "bundle {} contains duplicate component types",
+            std::any::type_name::<B>()
+        );
+
+        let archetype_id = self.archetype_for(&sorted);
+        let entity = self.entities.alloc();
+        let archetype = &mut self.archetypes[archetype_id.index()];
+        let row = archetype.len();
+        let mut ids = ids.into_iter();
+        bundle.take_components(&mut |ptr| {
+            let id = ids
+                .next()
+                .expect("bundle yields one value per registered id");
+            let column = archetype
+                .column_index(id)
+                .expect("archetype has every bundle component");
+            // SAFETY: the Bundle contract guarantees `ptr` is a valid value of component `id`
+            // whose ownership is handed to us.
+            unsafe { archetype.columns[column].push(ptr) };
+        });
+        archetype.entities.push(entity);
+        self.entities.set_location(
+            entity,
+            EntityLocation {
+                archetype: archetype_id,
+                row,
+            },
+        );
+        entity
+    }
+
+    /// Despawns an entity and drops its components. Returns `false` if it was not alive.
+    pub fn despawn(&mut self, entity: Entity) -> bool {
+        let Some(location) = self.entities.location(entity) else {
+            return false;
+        };
+        let archetype = &mut self.archetypes[location.archetype.index()];
+        for column in archetype.columns.iter_mut() {
+            // SAFETY: the entity's row is in bounds for every column of its archetype.
+            unsafe { column.swap_remove_and_drop(location.row) };
+        }
+        archetype.entities.swap_remove(location.row);
+        if let Some(&moved) = archetype.entities.get(location.row) {
+            self.entities.set_location(moved, location);
+        }
+        self.entities.free(entity);
+        true
+    }
+
+    // ----- Component access ----------------------------------------------------------
+
+    /// Adds a component, replacing (and dropping) any existing value of that type.
+    pub fn insert<T: Component>(&mut self, entity: Entity, value: T) -> Result<(), EcsError> {
+        let id = self.register_component::<T>();
+        let mut value = ManuallyDrop::new(value);
+        let ptr = NonNull::from(&mut *value).cast::<u8>();
+        // SAFETY: `id` is the component id of `T` and `ptr` points to a valid `T` that we
+        // own. On success its ownership moves into the world.
+        let result = unsafe { self.insert_by_id(entity, id, ptr) };
+        if result.is_err() {
+            // SAFETY: on error the world did not take ownership, so we drop it once here.
+            unsafe { ManuallyDrop::drop(&mut value) };
+        }
+        result
+    }
+
+    /// Adds a component by id, moving the value's bytes from `value`.
+    ///
+    /// # Safety
+    /// `value` must point to a valid value of the component type registered as `id`.
+    /// On `Ok`, ownership moves into the world and the caller must not drop or use the
+    /// value. On `Err`, the caller keeps ownership.
+    pub unsafe fn insert_by_id(
+        &mut self,
+        entity: Entity,
+        id: ComponentId,
+        value: NonNull<u8>,
+    ) -> Result<(), EcsError> {
+        if self.components.get(id).is_none() {
+            return Err(EcsError::UnknownComponent(id));
+        }
+        let location = self
+            .entities
+            .location(entity)
+            .ok_or(EcsError::NoSuchEntity(entity))?;
+        let archetype = &mut self.archetypes[location.archetype.index()];
+        if let Some(column) = archetype.column_index(id) {
+            // SAFETY: the row is in bounds and `value` is valid for this column (caller contract).
+            unsafe { archetype.columns[column].replace(location.row, value.as_ptr()) };
+            return Ok(());
+        }
+        let target = self.add_edge(location.archetype, id);
+        // SAFETY: `target` = source components + `id`, and `value` is a valid `id` value.
+        unsafe { self.move_entity(entity, location, target, Some((id, value.as_ptr())), None) };
+        Ok(())
+    }
+
+    /// Removes a component and returns it, or `None` if the entity doesn't have it.
+    pub fn remove<T: Component>(&mut self, entity: Entity) -> Option<T> {
+        let id = self.components.id_of::<T>()?;
+        let location = self.entities.location(entity)?;
+        if !self.archetypes[location.archetype.index()].has(id) {
+            return None;
+        }
+        let target = self.remove_edge(location.archetype, id);
+        let mut out = MaybeUninit::<T>::uninit();
+        // SAFETY: `target` = source components - `id`; the removed `T` is moved into `out`.
+        unsafe {
+            self.move_entity(
+                entity,
+                location,
+                target,
+                None,
+                Some(out.as_mut_ptr().cast()),
+            );
+            Some(out.assume_init())
+        }
+    }
+
+    /// Removes and drops a component by id. Returns `false` if it wasn't present.
+    pub fn remove_by_id(&mut self, entity: Entity, id: ComponentId) -> bool {
+        let Some(location) = self.entities.location(entity) else {
+            return false;
+        };
+        if !self.archetypes[location.archetype.index()].has(id) {
+            return false;
+        }
+        let target = self.remove_edge(location.archetype, id);
+        // SAFETY: `target` = source components - `id`; the removed value is dropped.
+        unsafe { self.move_entity(entity, location, target, None, None) };
+        true
+    }
+
+    pub fn has<T: Component>(&self, entity: Entity) -> bool {
+        self.components
+            .id_of::<T>()
+            .is_some_and(|id| self.has_by_id(entity, id))
+    }
+
+    pub fn has_by_id(&self, entity: Entity, id: ComponentId) -> bool {
+        self.entities
+            .location(entity)
+            .is_some_and(|loc| self.archetypes[loc.archetype.index()].has(id))
+    }
+
+    pub fn get<T: Component>(&self, entity: Entity) -> Option<&T> {
+        let id = self.components.id_of::<T>()?;
+        // SAFETY: the pointer refers to a live `T`, borrowed immutably along with `self`.
+        self.get_by_id(entity, id)
+            .map(|ptr| unsafe { ptr.cast::<T>().as_ref() })
+    }
+
+    pub fn get_mut<T: Component>(&mut self, entity: Entity) -> Option<&mut T> {
+        let id = self.components.id_of::<T>()?;
+        // SAFETY: the pointer refers to a live `T`, borrowed mutably along with `self`.
+        self.get_mut_by_id(entity, id)
+            .map(|ptr| unsafe { ptr.cast::<T>().as_mut() })
+    }
+
+    /// Pointer to a component value. Valid until the world is next mutated.
+    pub fn get_by_id(&self, entity: Entity, id: ComponentId) -> Option<NonNull<u8>> {
+        let location = self.entities.location(entity)?;
+        let column = self.archetypes[location.archetype.index()].column(id)?;
+        Some(column.get_ptr(location.row))
+    }
+
+    /// Pointer to a component value, for writing. Valid until the world is next mutated.
+    pub fn get_mut_by_id(&mut self, entity: Entity, id: ComponentId) -> Option<NonNull<u8>> {
+        self.get_by_id(entity, id)
+    }
+
+    // ----- Queries -----------------------------------------------------------------------
+
+    /// Iterates over all entities matching `Q`, e.g. `world.query::<(&mut A, &B)>()`.
+    ///
+    /// Panics if `Q` would alias a component (e.g. `(&mut A, &A)`).
+    pub fn query<Q: QueryData>(&mut self) -> QueryIter<'_, Q> {
+        // SAFETY: `&mut self` gives the iterator exclusive access for its lifetime.
+        unsafe { QueryIter::new(&self.archetypes, &self.components) }
+    }
+
+    /// Like [`World::query`], for read-only queries on a shared world.
+    pub fn query_ref<Q: ReadOnlyQueryData>(&self) -> QueryIter<'_, Q> {
+        // SAFETY: the query never writes, so shared access is sufficient.
+        unsafe { QueryIter::new(&self.archetypes, &self.components) }
+    }
+
+    // ----- Resources ---------------------------------------------------------------------
+
+    /// Inserts a global resource, returning the previous value of that type.
+    pub fn insert_resource<R: Send + Sync + 'static>(&mut self, resource: R) -> Option<R> {
+        self.resources
+            .insert(TypeId::of::<R>(), Box::new(resource))
+            .map(|old| {
+                *old.downcast::<R>()
+                    .expect("resource map is keyed by TypeId")
+            })
+    }
+
+    pub fn remove_resource<R: Send + Sync + 'static>(&mut self) -> Option<R> {
+        self.resources.remove(&TypeId::of::<R>()).map(|old| {
+            *old.downcast::<R>()
+                .expect("resource map is keyed by TypeId")
+        })
+    }
+
+    pub fn resource<R: Send + Sync + 'static>(&self) -> Option<&R> {
+        self.resources
+            .get(&TypeId::of::<R>())
+            .and_then(|r| r.downcast_ref())
+    }
+
+    pub fn resource_mut<R: Send + Sync + 'static>(&mut self) -> Option<&mut R> {
+        self.resources
+            .get_mut(&TypeId::of::<R>())
+            .and_then(|r| r.downcast_mut())
+    }
+
+    /// Temporarily takes a resource out of the world so both can be borrowed mutably.
+    ///
+    /// Panics if the resource doesn't exist.
+    pub fn resource_scope<R: Send + Sync + 'static, U>(
+        &mut self,
+        f: impl FnOnce(&mut World, &mut R) -> U,
+    ) -> U {
+        let mut resource = self
+            .remove_resource::<R>()
+            .unwrap_or_else(|| panic!("resource {} does not exist", std::any::type_name::<R>()));
+        let result = f(self, &mut resource);
+        self.insert_resource(resource);
+        result
+    }
+
+    // ----- Archetype management ------------------------------------------------------
+
+    fn archetype_for(&mut self, sorted: &[ComponentId]) -> ArchetypeId {
+        if let Some(&id) = self.archetype_ids.get(sorted) {
+            return id;
+        }
+        let columns = sorted
+            .iter()
+            .map(|&id| {
+                let d = self.components.get(id).expect("component is registered");
+                BlobVec::new(d.layout(), d.drop_fn())
+            })
+            .collect();
+        let id = ArchetypeId(u32::try_from(self.archetypes.len()).expect("too many archetypes"));
+        self.archetypes.push(Archetype::new(sorted.into(), columns));
+        self.archetype_ids.insert(sorted.into(), id);
+        id
+    }
+
+    fn add_edge(&mut self, from: ArchetypeId, component: ComponentId) -> ArchetypeId {
+        if let Some(&to) = self.archetypes[from.index()].add_edges.get(&component) {
+            return to;
+        }
+        let mut components = self.archetypes[from.index()].components.to_vec();
+        components.push(component);
+        components.sort_unstable();
+        let to = self.archetype_for(&components);
+        self.archetypes[from.index()]
+            .add_edges
+            .insert(component, to);
+        self.archetypes[to.index()]
+            .remove_edges
+            .insert(component, from);
+        to
+    }
+
+    fn remove_edge(&mut self, from: ArchetypeId, component: ComponentId) -> ArchetypeId {
+        if let Some(&to) = self.archetypes[from.index()].remove_edges.get(&component) {
+            return to;
+        }
+        let components: Vec<_> = self.archetypes[from.index()]
+            .components
+            .iter()
+            .copied()
+            .filter(|&c| c != component)
+            .collect();
+        let to = self.archetype_for(&components);
+        self.archetypes[from.index()]
+            .remove_edges
+            .insert(component, to);
+        self.archetypes[to.index()]
+            .add_edges
+            .insert(component, from);
+        to
+    }
+
+    /// Moves an entity's row from its archetype to `target`.
+    ///
+    /// Components present in both are moved. The at most one component missing from
+    /// `target` is moved into `removed_out` if given, otherwise dropped. `inserted`
+    /// supplies the value for the at most one component that only `target` has.
+    ///
+    /// # Safety
+    /// `target` must differ from the source by exactly the inserted or removed
+    /// component; `inserted` must point to a valid value that ownership moves from;
+    /// `removed_out` must be valid for writing the removed component.
+    unsafe fn move_entity(
+        &mut self,
+        entity: Entity,
+        location: EntityLocation,
+        target: ArchetypeId,
+        inserted: Option<(ComponentId, *const u8)>,
+        removed_out: Option<*mut u8>,
+    ) {
+        let (src, dst) = two_mut(
+            &mut self.archetypes,
+            location.archetype.index(),
+            target.index(),
+        );
+        for (i, id) in src.components.iter().enumerate() {
+            let column = &mut src.columns[i];
+            // SAFETY: the row is in bounds for every source column; destination columns
+            // store the same component type; `removed_out` is valid (caller contract).
+            unsafe {
+                match (dst.column_index(*id), removed_out) {
+                    (Some(j), _) => column.swap_remove_into(location.row, &mut dst.columns[j]),
+                    (None, Some(out)) => column.swap_remove_into_ptr(location.row, out),
+                    (None, None) => column.swap_remove_and_drop(location.row),
+                }
+            }
+        }
+        if let Some((id, ptr)) = inserted {
+            let j = dst
+                .column_index(id)
+                .expect("target archetype has the inserted component");
+            // SAFETY: `ptr` is a valid value of component `id` (caller contract).
+            unsafe { dst.columns[j].push(ptr) };
+        }
+
+        src.entities.swap_remove(location.row);
+        if let Some(&moved) = src.entities.get(location.row) {
+            self.entities.set_location(moved, location);
+        }
+        let row = dst.entities.len();
+        dst.entities.push(entity);
+        self.entities.set_location(
+            entity,
+            EntityLocation {
+                archetype: target,
+                row,
+            },
+        );
+        debug_assert!(dst.columns.iter().all(|c| c.len() == dst.entities.len()));
+    }
+}
+
+fn two_mut<T>(slice: &mut [T], a: usize, b: usize) -> (&mut T, &mut T) {
+    assert_ne!(a, b);
+    if a < b {
+        let (left, right) = slice.split_at_mut(b);
+        (&mut left[a], &mut right[0])
+    } else {
+        let (left, right) = slice.split_at_mut(a);
+        (&mut right[0], &mut left[b])
+    }
+}

@@ -67,7 +67,7 @@ C++ component types aren't known when the engine is compiled. The ECS therefore 
 ### 4. Rust SDK (edition 2024 minimum)
 - **Static mode** links gameplay into the player with no FFI cost, for shipping builds.
 - **Dylib mode** goes through the C ABI so hot reload works. Rust has no stable ABI of its own.
-- The workspace sets `edition = "2024"` and `rust-version = "1.85"`, and every crate inherits them.
+- The workspace sets `edition = "2024"` and `rust-version = "1.87"` (edition 2024 needs 1.85; wgpu 30 needs 1.87), and every crate inherits them.
 - FFI code uses the 2024 forms (`unsafe extern`, `#[unsafe(no_mangle)]`), and `unsafe_op_in_unsafe_fn` is set to deny.
 - **Enforced in three places:**
   - the CI edition guard ([scripts/check-rust-editions.sh](../scripts/check-rust-editions.sh))

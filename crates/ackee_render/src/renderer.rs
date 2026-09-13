@@ -1,0 +1,887 @@
+//! GPU device, render targets, resources and the forward pass.
+
+use std::borrow::Cow;
+use std::sync::mpsc;
+
+use ackee_asset::{ImageData, MeshData};
+use ackee_core::math::{Mat4, Vec3};
+use ackee_core::{Handle, Pool};
+use ackee_ecs::World;
+use ackee_scene::Transform;
+use bytemuck::{Pod, Zeroable};
+use wgpu::util::DeviceExt;
+
+use crate::components::{Camera, DirectionalLight, MeshRenderer};
+use crate::error::RenderError;
+
+const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+const OFFSCREEN_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+
+/// Mesh uploaded to the GPU.
+#[derive(Debug)]
+pub struct GpuMesh {
+    vertex_buffer: wgpu::Buffer,
+    index_buffer: wgpu::Buffer,
+    index_count: u32,
+}
+
+/// Texture uploaded to the GPU.
+#[derive(Debug)]
+pub struct GpuTexture {
+    _texture: wgpu::Texture,
+    view: wgpu::TextureView,
+}
+
+/// A material instance ready to bind.
+#[derive(Debug)]
+pub struct Material {
+    bind_group: wgpu::BindGroup,
+    _uniform: wgpu::Buffer,
+}
+
+/// Parameters for [`Renderer::create_material`].
+#[derive(Debug, Clone, Copy)]
+pub struct MaterialDesc {
+    /// Linear RGBA multiplier for the base color texture.
+    pub base_color: [f32; 4],
+    /// `None` uses a white texture.
+    pub base_color_texture: Option<Handle<GpuTexture>>,
+    pub specular_strength: f32,
+    pub shininess: f32,
+}
+
+impl Default for MaterialDesc {
+    fn default() -> Self {
+        Self {
+            base_color: [1.0; 4],
+            base_color_texture: None,
+            specular_strength: 0.25,
+            shininess: 32.0,
+        }
+    }
+}
+
+/// Information about the GPU in use.
+#[derive(Debug, Clone)]
+pub struct RendererInfo {
+    pub adapter_name: String,
+    pub backend: String,
+    pub device_type: String,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct Vertex {
+    position: [f32; 3],
+    normal: [f32; 3],
+    uv: [f32; 2],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct FrameUniform {
+    view_proj: [[f32; 4]; 4],
+    camera_position: [f32; 4],
+    light_direction: [f32; 4],
+    light_color: [f32; 4],
+    ambient_color: [f32; 4],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct ObjectUniform {
+    model: [[f32; 4]; 4],
+    normal_matrix: [[f32; 4]; 4],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct MaterialUniform {
+    base_color: [f32; 4],
+    params: [f32; 4],
+}
+
+enum Target {
+    Surface {
+        surface: wgpu::Surface<'static>,
+        config: wgpu::SurfaceConfiguration,
+    },
+    Offscreen {
+        texture: wgpu::Texture,
+        view: wgpu::TextureView,
+    },
+}
+
+/// Owns the GPU device and all GPU resources, and draws the scene.
+pub struct Renderer {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    info: RendererInfo,
+    target: Target,
+    color_format: wgpu::TextureFormat,
+    width: u32,
+    height: u32,
+    depth_view: wgpu::TextureView,
+
+    pipeline: wgpu::RenderPipeline,
+    material_layout: wgpu::BindGroupLayout,
+    object_layout: wgpu::BindGroupLayout,
+    frame_buffer: wgpu::Buffer,
+    frame_bind_group: wgpu::BindGroup,
+    object_buffer: wgpu::Buffer,
+    object_bind_group: wgpu::BindGroup,
+    object_capacity: usize,
+    object_stride: u64,
+    sampler: wgpu::Sampler,
+
+    meshes: Pool<GpuMesh>,
+    textures: Pool<GpuTexture>,
+    materials: Pool<Material>,
+    white_texture: Handle<GpuTexture>,
+}
+
+impl std::fmt::Debug for Renderer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Renderer")
+            .field("info", &self.info)
+            .field("size", &(self.width, self.height))
+            .field("color_format", &self.color_format)
+            .field("meshes", &self.meshes.len())
+            .field("materials", &self.materials.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Renderer {
+    /// Creates a renderer that presents to a window.
+    pub async fn with_surface(
+        target: impl Into<wgpu::SurfaceTarget<'static>>,
+        width: u32,
+        height: u32,
+        vsync: bool,
+    ) -> Result<Self, RenderError> {
+        let instance =
+            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+        let surface = instance
+            .create_surface(target)
+            .map_err(RenderError::CreateSurface)?;
+        let adapter = request_adapter(&instance, Some(&surface)).await?;
+        let (device, queue) = request_device(&adapter).await?;
+
+        let caps = surface.get_capabilities(&adapter);
+        let format = caps
+            .formats
+            .iter()
+            .copied()
+            .find(|f| f.is_srgb())
+            .or(caps.formats.first().copied());
+        let mut config = surface
+            .get_default_config(&adapter, width.max(1), height.max(1))
+            .ok_or(RenderError::SurfaceUnsupported)?;
+        config.format = format.ok_or(RenderError::SurfaceUnsupported)?;
+        config.present_mode = if vsync {
+            wgpu::PresentMode::AutoVsync
+        } else {
+            wgpu::PresentMode::AutoNoVsync
+        };
+        surface.configure(&device, &config);
+
+        let color_format = config.format;
+        Ok(Self::build(
+            device,
+            queue,
+            adapter.get_info(),
+            Target::Surface { surface, config },
+            color_format,
+            width.max(1),
+            height.max(1),
+        ))
+    }
+
+    /// Creates a renderer that draws into an offscreen texture (tests, screenshots, CI).
+    pub async fn headless(width: u32, height: u32) -> Result<Self, RenderError> {
+        let instance =
+            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+        let adapter = request_adapter(&instance, None).await?;
+        let (device, queue) = request_device(&adapter).await?;
+        let (width, height) = (width.max(1), height.max(1));
+        let (texture, view) = create_offscreen_target(&device, width, height);
+        Ok(Self::build(
+            device,
+            queue,
+            adapter.get_info(),
+            Target::Offscreen { texture, view },
+            OFFSCREEN_FORMAT,
+            width,
+            height,
+        ))
+    }
+
+    fn build(
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+        adapter_info: wgpu::AdapterInfo,
+        target: Target,
+        color_format: wgpu::TextureFormat,
+        width: u32,
+        height: u32,
+    ) -> Self {
+        let info = RendererInfo {
+            adapter_name: adapter_info.name,
+            backend: format!("{:?}", adapter_info.backend),
+            device_type: format!("{:?}", adapter_info.device_type),
+        };
+        tracing::info!(adapter = %info.adapter_name, backend = %info.backend, "renderer initialized");
+
+        let uniform_entry = |binding, visibility, dynamic| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: dynamic,
+                min_binding_size: None,
+            },
+            count: None,
+        };
+        let frame_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("ackee frame layout"),
+            entries: &[uniform_entry(0, wgpu::ShaderStages::VERTEX_FRAGMENT, false)],
+        });
+        let material_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("ackee material layout"),
+            entries: &[
+                uniform_entry(0, wgpu::ShaderStages::FRAGMENT, false),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+        let object_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("ackee object layout"),
+            entries: &[uniform_entry(0, wgpu::ShaderStages::VERTEX, true)],
+        });
+
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("ackee forward shader"),
+            source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(include_str!("shaders/forward.wgsl"))),
+        });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("ackee forward layout"),
+            bind_group_layouts: &[
+                Some(&frame_layout),
+                Some(&material_layout),
+                Some(&object_layout),
+            ],
+            immediate_size: 0,
+        });
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("ackee forward pipeline"),
+            layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_main"),
+                compilation_options: Default::default(),
+                buffers: &[Some(wgpu::VertexBufferLayout {
+                    array_stride: size_of::<Vertex>() as u64,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2],
+                })],
+            },
+            primitive: wgpu::PrimitiveState { cull_mode: Some(wgpu::Face::Back), ..Default::default() },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH_FORMAT,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::Less),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_main"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: color_format,
+                    blend: Some(wgpu::BlendState::REPLACE),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+
+        let frame_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("ackee frame uniforms"),
+            size: size_of::<FrameUniform>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let frame_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("ackee frame bind group"),
+            layout: &frame_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: frame_buffer.as_entire_binding(),
+            }],
+        });
+
+        let alignment = u64::from(device.limits().min_uniform_buffer_offset_alignment);
+        let object_stride = (size_of::<ObjectUniform>() as u64).div_ceil(alignment) * alignment;
+        let object_capacity = 64;
+        let (object_buffer, object_bind_group) =
+            create_object_buffer(&device, &object_layout, object_capacity, object_stride);
+
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("ackee linear repeat sampler"),
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::Repeat,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+
+        let depth_view = create_depth_view(&device, width, height);
+
+        let mut renderer = Self {
+            device,
+            queue,
+            info,
+            target,
+            color_format,
+            width,
+            height,
+            depth_view,
+            pipeline,
+            material_layout,
+            object_layout,
+            frame_buffer,
+            frame_bind_group,
+            object_buffer,
+            object_bind_group,
+            object_capacity,
+            object_stride,
+            sampler,
+            meshes: Pool::new(),
+            textures: Pool::new(),
+            materials: Pool::new(),
+            white_texture: Handle::from_raw_parts(u32::MAX, 0),
+        };
+        renderer.white_texture = renderer.upload_texture(&ImageData {
+            width: 1,
+            height: 1,
+            rgba8: vec![255, 255, 255, 255],
+        });
+        renderer
+    }
+
+    pub fn info(&self) -> &RendererInfo {
+        &self.info
+    }
+
+    pub fn size(&self) -> (u32, u32) {
+        (self.width, self.height)
+    }
+
+    /// Resizes the render target. Zero sizes (minimized windows) are ignored.
+    pub fn resize(&mut self, width: u32, height: u32) {
+        if width == 0 || height == 0 || (width, height) == (self.width, self.height) {
+            return;
+        }
+        self.width = width;
+        self.height = height;
+        match &mut self.target {
+            Target::Surface { surface, config } => {
+                config.width = width;
+                config.height = height;
+                surface.configure(&self.device, config);
+            }
+            Target::Offscreen { texture, view } => {
+                (*texture, *view) = create_offscreen_target(&self.device, width, height);
+            }
+        }
+        self.depth_view = create_depth_view(&self.device, width, height);
+    }
+
+    // ----- Resources ---------------------------------------------------------------------
+
+    pub fn upload_mesh(&mut self, mesh: &MeshData) -> Handle<GpuMesh> {
+        let vertices: Vec<Vertex> = (0..mesh.vertex_count())
+            .map(|i| Vertex {
+                position: mesh.positions[i],
+                normal: mesh.normals.get(i).copied().unwrap_or([0.0, 1.0, 0.0]),
+                uv: mesh.uvs.get(i).copied().unwrap_or_default(),
+            })
+            .collect();
+        let vertex_buffer = self
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("ackee mesh vertices"),
+                contents: bytemuck::cast_slice(&vertices),
+                usage: wgpu::BufferUsages::VERTEX,
+            });
+        let index_buffer = self
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("ackee mesh indices"),
+                contents: bytemuck::cast_slice(&mesh.indices),
+                usage: wgpu::BufferUsages::INDEX,
+            });
+        let index_count = u32::try_from(mesh.indices.len()).expect("mesh has too many indices");
+        self.meshes.insert(GpuMesh {
+            vertex_buffer,
+            index_buffer,
+            index_count,
+        })
+    }
+
+    /// Uploads an sRGB color texture.
+    pub fn upload_texture(&mut self, image: &ImageData) -> Handle<GpuTexture> {
+        assert_eq!(
+            image.rgba8.len(),
+            (image.width * image.height * 4) as usize,
+            "image data size mismatch"
+        );
+        let texture = self.device.create_texture_with_data(
+            &self.queue,
+            &wgpu::TextureDescriptor {
+                label: Some("ackee texture"),
+                size: wgpu::Extent3d {
+                    width: image.width,
+                    height: image.height,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8UnormSrgb,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            },
+            wgpu::util::TextureDataOrder::LayerMajor,
+            &image.rgba8,
+        );
+        let view = texture.create_view(&Default::default());
+        self.textures.insert(GpuTexture {
+            _texture: texture,
+            view,
+        })
+    }
+
+    /// Creates a material. Panics if `base_color_texture` is a stale handle.
+    pub fn create_material(&mut self, desc: MaterialDesc) -> Handle<Material> {
+        let texture = self
+            .textures
+            .get(desc.base_color_texture.unwrap_or(self.white_texture))
+            .expect("material texture handle is valid");
+        let uniform = self
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("ackee material uniforms"),
+                contents: bytemuck::bytes_of(&MaterialUniform {
+                    base_color: desc.base_color,
+                    params: [desc.specular_strength, desc.shininess, 0.0, 0.0],
+                }),
+                usage: wgpu::BufferUsages::UNIFORM,
+            });
+        let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("ackee material bind group"),
+            layout: &self.material_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: uniform.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&texture.view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                },
+            ],
+        });
+        self.materials.insert(Material {
+            bind_group,
+            _uniform: uniform,
+        })
+    }
+
+    // ----- Rendering ---------------------------------------------------------------------
+
+    /// Draws every `MeshRenderer` in the world from the first active `Camera`.
+    pub fn render_world(&mut self, world: &World) -> Result<(), RenderError> {
+        let camera = world
+            .query_ref::<(&Transform, &Camera)>()
+            .find(|(_, camera)| camera.active)
+            .map(|(t, c)| (*t, *c));
+        let (light_transform, light) = world
+            .query_ref::<(&Transform, &DirectionalLight)>()
+            .next()
+            .map(|(t, l)| (*t, *l))
+            .unwrap_or_else(|| {
+                (
+                    Transform::default().looking_to(Vec3::new(-0.4, -1.0, -0.6), Vec3::Y),
+                    DirectionalLight::default(),
+                )
+            });
+
+        let Some((camera_transform, camera)) = camera else {
+            return self.draw(
+                Mat4::IDENTITY,
+                Vec3::ZERO,
+                Camera::default().clear_color,
+                &light_transform,
+                &light,
+                &[],
+            );
+        };
+
+        let aspect = self.width as f32 / self.height as f32;
+        let view = camera_transform.matrix().inverse();
+        // wgpu clip space matches DirectX: depth in [0, 1], Y up.
+        let proj = ackee_core::math::camera::rh::proj::directx::perspective(
+            camera.fov_y_radians,
+            aspect,
+            camera.near,
+            camera.far,
+        );
+        let draws: Vec<(Mat4, MeshRenderer)> = world
+            .query_ref::<(&Transform, &MeshRenderer)>()
+            .map(|(t, r)| (t.matrix(), *r))
+            .collect();
+        self.draw(
+            proj * view,
+            camera_transform.translation,
+            camera.clear_color,
+            &light_transform,
+            &light,
+            &draws,
+        )
+    }
+
+    fn draw(
+        &mut self,
+        view_proj: Mat4,
+        camera_position: Vec3,
+        clear_color: [f64; 4],
+        light_transform: &Transform,
+        light: &DirectionalLight,
+        draws: &[(Mat4, MeshRenderer)],
+    ) -> Result<(), RenderError> {
+        // Acquire the frame first so a skipped frame does no work.
+        let surface_texture = match &mut self.target {
+            Target::Surface { surface, config } => match surface.get_current_texture() {
+                wgpu::CurrentSurfaceTexture::Success(texture) => Some(texture),
+                wgpu::CurrentSurfaceTexture::Suboptimal(texture) => {
+                    surface.configure(&self.device, config);
+                    Some(texture)
+                }
+                wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
+                    return Ok(());
+                }
+                wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
+                    surface.configure(&self.device, config);
+                    return Ok(());
+                }
+                wgpu::CurrentSurfaceTexture::Validation => {
+                    return Err(RenderError::SurfaceValidation);
+                }
+            },
+            Target::Offscreen { .. } => None,
+        };
+
+        let color = light.color.map(|c| c * light.intensity);
+        let frame = FrameUniform {
+            view_proj: view_proj.to_cols_array_2d(),
+            camera_position: camera_position.extend(1.0).to_array(),
+            light_direction: light_transform.forward().extend(0.0).to_array(),
+            light_color: [color[0], color[1], color[2], 1.0],
+            ambient_color: [light.ambient[0], light.ambient[1], light.ambient[2], 1.0],
+        };
+        self.queue
+            .write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&frame));
+
+        // Per-object uniforms, packed at the dynamic-offset stride.
+        let visible: Vec<_> = draws
+            .iter()
+            .filter(|(_, r)| self.meshes.contains(r.mesh) && self.materials.contains(r.material))
+            .collect();
+        if visible.len() > self.object_capacity {
+            self.object_capacity = visible.len().next_power_of_two();
+            (self.object_buffer, self.object_bind_group) = create_object_buffer(
+                &self.device,
+                &self.object_layout,
+                self.object_capacity,
+                self.object_stride,
+            );
+        }
+        if !visible.is_empty() {
+            let mut bytes = vec![0u8; visible.len() * self.object_stride as usize];
+            for (i, (model, _)) in visible.iter().enumerate() {
+                let object = ObjectUniform {
+                    model: model.to_cols_array_2d(),
+                    normal_matrix: model.inverse().transpose().to_cols_array_2d(),
+                };
+                let offset = i * self.object_stride as usize;
+                bytes[offset..offset + size_of::<ObjectUniform>()]
+                    .copy_from_slice(bytemuck::bytes_of(&object));
+            }
+            self.queue.write_buffer(&self.object_buffer, 0, &bytes);
+        }
+
+        let surface_view = surface_texture
+            .as_ref()
+            .map(|t| t.texture.create_view(&Default::default()));
+        let color_view = match (&self.target, &surface_view) {
+            (Target::Offscreen { view, .. }, _) => view,
+            (Target::Surface { .. }, Some(view)) => view,
+            (Target::Surface { .. }, None) => unreachable!("surface frames are acquired above"),
+        };
+
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("ackee frame"),
+            });
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("ackee forward pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: color_view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color {
+                            r: clear_color[0],
+                            g: clear_color[1],
+                            b: clear_color[2],
+                            a: clear_color[3],
+                        }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &self.depth_view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&self.pipeline);
+            pass.set_bind_group(0, &self.frame_bind_group, &[]);
+            for (i, (_, renderer)) in visible.iter().enumerate() {
+                let mesh = self.meshes.get(renderer.mesh).expect("filtered above");
+                let material = self
+                    .materials
+                    .get(renderer.material)
+                    .expect("filtered above");
+                pass.set_bind_group(1, &material.bind_group, &[]);
+                pass.set_bind_group(
+                    2,
+                    &self.object_bind_group,
+                    &[(i as u64 * self.object_stride) as u32],
+                );
+                pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
+                pass.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..mesh.index_count, 0, 0..1);
+            }
+        }
+        self.queue.submit([encoder.finish()]);
+        if let Some(texture) = surface_texture {
+            self.queue.present(texture);
+        }
+        Ok(())
+    }
+
+    /// Reads the last rendered frame back from an offscreen renderer.
+    pub fn read_pixels(&self) -> Result<ImageData, RenderError> {
+        let Target::Offscreen { texture, .. } = &self.target else {
+            return Err(RenderError::NotOffscreen);
+        };
+        let (width, height) = (self.width, self.height);
+        let unpadded = width * 4;
+        let padded = unpadded.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
+            * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("ackee readback"),
+            size: u64::from(padded * height),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("ackee readback"),
+            });
+        encoder.copy_texture_to_buffer(
+            texture.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(padded),
+                    rows_per_image: None,
+                },
+            },
+            wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+        );
+        let submission = self.queue.submit([encoder.finish()]);
+
+        let (sender, receiver) = mpsc::channel();
+        buffer.map_async(wgpu::MapMode::Read, .., move |result| {
+            let _ = sender.send(result);
+        });
+        self.device
+            .poll(wgpu::PollType::Wait {
+                submission_index: Some(submission),
+                timeout: None,
+            })
+            .map_err(|e| RenderError::Readback(e.to_string()))?;
+        receiver
+            .recv()
+            .map_err(|e| RenderError::Readback(e.to_string()))?
+            .map_err(|e| RenderError::Readback(e.to_string()))?;
+
+        let mapped = buffer
+            .get_mapped_range(..)
+            .map_err(|e| RenderError::Readback(e.to_string()))?;
+        let mut rgba8 = Vec::with_capacity((unpadded * height) as usize);
+        for row in mapped.chunks_exact(padded as usize) {
+            rgba8.extend_from_slice(&row[..unpadded as usize]);
+        }
+        drop(mapped);
+        buffer.unmap();
+        Ok(ImageData {
+            width,
+            height,
+            rgba8,
+        })
+    }
+}
+
+async fn request_adapter(
+    instance: &wgpu::Instance,
+    surface: Option<&wgpu::Surface<'_>>,
+) -> Result<wgpu::Adapter, RenderError> {
+    let options = |force_fallback_adapter| wgpu::RequestAdapterOptions {
+        power_preference: wgpu::PowerPreference::HighPerformance,
+        force_fallback_adapter,
+        compatible_surface: surface,
+        apply_limit_buckets: false,
+    };
+    match instance.request_adapter(&options(false)).await {
+        Ok(adapter) => Ok(adapter),
+        Err(error) => {
+            tracing::warn!(%error, "no hardware adapter; trying a software fallback adapter");
+            instance
+                .request_adapter(&options(true))
+                .await
+                .map_err(RenderError::NoAdapter)
+        }
+    }
+}
+
+async fn request_device(
+    adapter: &wgpu::Adapter,
+) -> Result<(wgpu::Device, wgpu::Queue), RenderError> {
+    adapter
+        .request_device(&wgpu::DeviceDescriptor {
+            label: Some("ackee device"),
+            required_limits: wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()),
+            ..Default::default()
+        })
+        .await
+        .map_err(RenderError::RequestDevice)
+}
+
+fn create_offscreen_target(
+    device: &wgpu::Device,
+    width: u32,
+    height: u32,
+) -> (wgpu::Texture, wgpu::TextureView) {
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("ackee offscreen color"),
+        size: wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: OFFSCREEN_FORMAT,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let view = texture.create_view(&Default::default());
+    (texture, view)
+}
+
+fn create_depth_view(device: &wgpu::Device, width: u32, height: u32) -> wgpu::TextureView {
+    device
+        .create_texture(&wgpu::TextureDescriptor {
+            label: Some("ackee depth"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: DEPTH_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        })
+        .create_view(&Default::default())
+}
+
+fn create_object_buffer(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    capacity: usize,
+    stride: u64,
+) -> (wgpu::Buffer, wgpu::BindGroup) {
+    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("ackee object uniforms"),
+        size: capacity as u64 * stride,
+        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("ackee object bind group"),
+        layout,
+        entries: &[wgpu::BindGroupEntry {
+            binding: 0,
+            resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                buffer: &buffer,
+                offset: 0,
+                size: wgpu::BufferSize::new(size_of::<ObjectUniform>() as u64),
+            }),
+        }],
+    });
+    (buffer, bind_group)
+}

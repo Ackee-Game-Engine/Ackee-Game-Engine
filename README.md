@@ -2,7 +2,7 @@
 
 A 3D game engine written in Rust, inspired by Unity and Unreal. Write gameplay code in **C++** or **Rust**, whichever you prefer.
 
-> **Status:** Phase 0 (foundation). Nothing is playable yet. See [docs/ROADMAP.md](docs/ROADMAP.md).
+> **Status:** Phase 1 (core runtime). A textured glTF cube renders and spins; scripting arrives in Phase 2. See [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Goals
 - **Two gameplay languages.** C++ developers write normal modern C++ against the Ackee C++ SDK and never need to touch Rust. Rust developers use the Rust SDK. Both languages talk to the engine through the same stable C ABI, and both hot-reload.
@@ -51,12 +51,22 @@ ackee::register!(Spinner);
 ## Building
 
 Requirements:
-- Rust 1.85 or newer (installed with [rustup](https://rustup.rs)). On Windows, use the MSVC toolchain.
+- Rust 1.87 or newer (installed with [rustup](https://rustup.rs)). On Windows, use the MSVC toolchain.
 - C++ SDK: CMake 3.28+, Ninja, and one of MSVC 19.38+ (VS 2022 17.8), Clang 17+, or GCC 13+. Modules need GCC 14+.
 
 ```bash
 cargo build --workspace
 cargo test --workspace
+```
+
+Run the Phase 1 milestone (Esc closes the window):
+```bash
+cargo run -p ackee_player --example spinning_cube
+```
+
+Or render it without a window and save a screenshot:
+```bash
+cargo run -p ackee_player --example spinning_cube -- --frames 90 --screenshot cube.png
 ```
 
 ```bash

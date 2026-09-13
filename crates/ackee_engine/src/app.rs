@@ -1,0 +1,223 @@
+//! The [`App`] builder and per-frame update.
+
+use std::time::Duration;
+
+use ackee_asset::ImageData;
+use ackee_core::Time;
+use ackee_ecs::World;
+use ackee_platform::{Input, WindowConfig};
+use ackee_render::Renderer;
+
+use crate::error::EngineError;
+
+/// Extends an [`App`] with systems, resources and startup logic.
+pub trait Plugin {
+    fn build(&self, app: &mut App);
+}
+
+/// Insert this resource from any system to close the app after the current frame.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct AppExit;
+
+type StartupSystem = Box<dyn FnOnce(&mut World)>;
+type System = Box<dyn FnMut(&mut World)>;
+
+/// An Ackee application: a world, the systems that update it, and how to run it.
+pub struct App {
+    pub(crate) world: World,
+    pub(crate) startup: Vec<StartupSystem>,
+    pub(crate) systems: Vec<System>,
+    pub(crate) window: WindowConfig,
+    pub(crate) frame_limit: Option<u64>,
+    pub(crate) fixed_delta: Option<Duration>,
+}
+
+impl std::fmt::Debug for App {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("App")
+            .field("world", &self.world)
+            .field("startup_systems", &self.startup.len())
+            .field("systems", &self.systems.len())
+            .field("window", &self.window)
+            .finish()
+    }
+}
+
+impl Default for App {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl App {
+    /// Creates an app with the `Time` and `Input` resources.
+    pub fn new() -> Self {
+        ackee_core::log::init();
+        let mut world = World::new();
+        world.insert_resource(Time::default());
+        world.insert_resource(Input::default());
+        Self {
+            world,
+            startup: Vec::new(),
+            systems: Vec::new(),
+            window: WindowConfig::default(),
+            frame_limit: None,
+            fixed_delta: None,
+        }
+    }
+
+    pub fn world(&self) -> &World {
+        &self.world
+    }
+
+    pub fn world_mut(&mut self) -> &mut World {
+        &mut self.world
+    }
+
+    pub fn set_window(&mut self, window: WindowConfig) -> &mut Self {
+        self.window = window;
+        self
+    }
+
+    pub fn add_plugin(&mut self, plugin: impl Plugin) -> &mut Self {
+        plugin.build(self);
+        self
+    }
+
+    /// Runs once, after the renderer exists (so it can upload meshes and textures).
+    pub fn add_startup_system(&mut self, system: impl FnOnce(&mut World) + 'static) -> &mut Self {
+        self.startup.push(Box::new(system));
+        self
+    }
+
+    /// Runs every frame, in the order added.
+    pub fn add_system(&mut self, system: impl FnMut(&mut World) + 'static) -> &mut Self {
+        self.systems.push(Box::new(system));
+        self
+    }
+
+    /// Exits after this many frames (useful for smoke tests).
+    pub fn set_frame_limit(&mut self, frames: Option<u64>) -> &mut Self {
+        self.frame_limit = frames;
+        self
+    }
+
+    /// Advances time by a fixed amount each frame instead of the wall clock.
+    pub fn set_fixed_delta(&mut self, delta: Option<Duration>) -> &mut Self {
+        self.fixed_delta = delta;
+        self
+    }
+
+    /// Opens a window and runs until it is closed, `AppExit` is inserted, or the frame limit is hit.
+    pub fn run(self) -> Result<(), EngineError> {
+        crate::runner::run_windowed(self)
+    }
+
+    /// Runs `frames` frames into an offscreen target and returns the final image.
+    ///
+    /// Uses a fixed 1/60 s time step unless [`App::set_fixed_delta`] set another.
+    pub fn run_headless(
+        mut self,
+        width: u32,
+        height: u32,
+        frames: u64,
+    ) -> Result<ImageData, EngineError> {
+        let renderer = pollster::block_on(Renderer::headless(width, height))?;
+        self.fixed_delta
+            .get_or_insert(Duration::from_secs_f64(1.0 / 60.0));
+        self.world.insert_resource(renderer);
+        self.run_startup();
+        for _ in 0..frames {
+            self.frame()?;
+            if self.world.resource::<AppExit>().is_some() {
+                break;
+            }
+        }
+        let renderer = self
+            .world
+            .resource::<Renderer>()
+            .expect("renderer resource exists");
+        Ok(renderer.read_pixels()?)
+    }
+
+    pub(crate) fn run_startup(&mut self) {
+        for system in std::mem::take(&mut self.startup) {
+            system(&mut self.world);
+        }
+    }
+
+    /// One frame: advance time, run systems, render, clear per-frame input.
+    pub(crate) fn frame(&mut self) -> Result<(), EngineError> {
+        let fixed_delta = self.fixed_delta;
+        let time = self
+            .world
+            .resource_mut::<Time>()
+            .expect("Time resource exists");
+        match fixed_delta {
+            Some(delta) => time.update_with_delta(delta),
+            None => time.update(),
+        }
+
+        for system in &mut self.systems {
+            system(&mut self.world);
+        }
+
+        if self.world.resource::<Renderer>().is_some() {
+            self.world
+                .resource_scope::<Renderer, _>(|world, renderer| renderer.render_world(world))?;
+        }
+
+        if let Some(input) = self.world.resource_mut::<Input>() {
+            input.end_frame();
+        }
+        Ok(())
+    }
+
+    pub(crate) fn frame_count(&self) -> u64 {
+        self.world.resource::<Time>().map_or(0, Time::frame)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    struct CounterPlugin(Rc<Cell<u32>>);
+
+    impl Plugin for CounterPlugin {
+        fn build(&self, app: &mut App) {
+            let counter = self.0.clone();
+            app.add_system(move |_| counter.set(counter.get() + 1));
+        }
+    }
+
+    #[test]
+    fn frames_advance_time_and_run_systems_in_order() {
+        let ticks = Rc::new(Cell::new(0));
+        let order = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let mut app = App::new();
+        app.set_fixed_delta(Some(Duration::from_millis(10)));
+        app.add_plugin(CounterPlugin(ticks.clone()));
+        let (a, b) = (order.clone(), order.clone());
+        app.add_system(move |_| a.borrow_mut().push("a"));
+        app.add_system(move |_| b.borrow_mut().push("b"));
+        app.add_startup_system(|world| {
+            world.insert_resource(42u32);
+        });
+
+        app.run_startup();
+        for _ in 0..3 {
+            app.frame().unwrap();
+        }
+        assert_eq!(ticks.get(), 3);
+        assert_eq!(*order.borrow(), ["a", "b", "a", "b", "a", "b"]);
+        assert_eq!(app.world().resource::<u32>(), Some(&42));
+        assert_eq!(app.frame_count(), 3);
+        assert_eq!(
+            app.world().resource::<Time>().unwrap().elapsed(),
+            Duration::from_millis(30)
+        );
+    }
+}

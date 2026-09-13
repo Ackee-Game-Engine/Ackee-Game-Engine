@@ -1,0 +1,16 @@
+// Scripted input used by the C++/Rust demo parity test (frames at 60 Hz).
+// Walk forward through two pickups, jump once, orbit the camera, walk on.
+(
+    events: [
+        (frame: 0, key: KeyW, down: true),
+        (frame: 45, key: Space, down: true),
+        (frame: 47, key: Space, down: false),
+        (frame: 140, key: KeyW, down: false),
+        (frame: 150, key: KeyE, down: true),
+        (frame: 180, key: KeyE, down: false),
+        (frame: 180, key: KeyW, down: true),
+        (frame: 240, key: KeyD, down: true),
+        (frame: 270, key: KeyD, down: false),
+        (frame: 300, key: KeyW, down: false),
+    ],
+)

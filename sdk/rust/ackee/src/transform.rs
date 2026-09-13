@@ -43,6 +43,22 @@ impl Transform {
         self.rotate(Quat::from_rotation_z(radians));
     }
 
+    /// Rotates so the forward axis (-Z) points at `target` (same math as the engine).
+    #[must_use]
+    pub fn looking_at(self, target: Vec3, up: Vec3) -> Self {
+        self.looking_to(target - self.translation, up)
+    }
+
+    /// Rotates so the forward axis (-Z) points along `direction`.
+    #[must_use]
+    pub fn looking_to(mut self, direction: Vec3, up: Vec3) -> Self {
+        let forward = direction.normalize_or(Vec3::NEG_Z);
+        let right = up.cross(-forward).normalize_or(Vec3::X);
+        let up = (-forward).cross(right);
+        self.rotation = Quat::from_mat3(&glam::Mat3::from_cols(right, up, -forward));
+        self
+    }
+
     /// Forward direction (-Z).
     pub fn forward(&self) -> Vec3 {
         self.rotation * Vec3::NEG_Z

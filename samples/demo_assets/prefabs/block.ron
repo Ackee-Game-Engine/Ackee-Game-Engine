@@ -1,0 +1,6 @@
+// Static level geometry: a 1x1x1 box scaled by the instance (collider sized per instance).
+(
+    mesh: Some(Cube),
+    material: Some((base_color: (0.55, 0.58, 0.66, 1.0), roughness: 0.9)),
+    rigid_body: Some((kind: Fixed)),
+)

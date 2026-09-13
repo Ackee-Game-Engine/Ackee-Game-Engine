@@ -26,8 +26,13 @@ struct Vec3 {
     }
     [[nodiscard]] float length() const noexcept { return std::sqrt(dot(*this)); }
     [[nodiscard]] Vec3 normalized() const noexcept {
+        // Multiply by the reciprocal (as glam does) so C++ and Rust gameplay agree bit for bit.
         const float len = length();
-        return len > 0.0f ? Vec3{x / len, y / len, z / len} : Vec3{};
+        if (!(len > 0.0f)) {
+            return Vec3{};
+        }
+        const float inv = 1.0f / len;
+        return Vec3{x * inv, y * inv, z * inv};
     }
 
     constexpr Vec3& operator+=(Vec3 o) noexcept { x += o.x; y += o.y; z += o.z; return *this; }
@@ -61,7 +66,11 @@ struct Quat {
 
     [[nodiscard]] Quat normalized() const noexcept {
         const float len = std::sqrt(x * x + y * y + z * z + w * w);
-        return len > 0.0f ? Quat{x / len, y / len, z / len, w / len} : Quat{};
+        if (!(len > 0.0f)) {
+            return Quat{};
+        }
+        const float inv = 1.0f / len;
+        return Quat{x * inv, y * inv, z * inv, w * inv};
     }
 
     /// Rotates a vector.
@@ -96,6 +105,56 @@ struct Transform {
     void rotate_y(float radians) noexcept { rotate(Quat::from_rotation_y(radians)); }
     void rotate_z(float radians) noexcept { rotate(Quat::from_rotation_z(radians)); }
     [[nodiscard]] constexpr Vec3 forward() const noexcept { return rotation.rotate(Vec3::forward()); }
+
+    /// Rotates so the forward axis (-Z) points at `target` (same math as the engine).
+    [[nodiscard]] Transform looking_at(Vec3 target, Vec3 up = Vec3::up()) const noexcept {
+        return looking_to(target - translation, up);
+    }
+
+    /// Rotates so the forward axis (-Z) points along `direction`.
+    [[nodiscard]] Transform looking_to(Vec3 direction, Vec3 up = Vec3::up()) const noexcept {
+        Vec3 forward = direction.normalized();
+        if (forward == Vec3{}) {
+            forward = Vec3::forward();
+        }
+        Vec3 right = up.cross(-forward).normalized();
+        if (right == Vec3{}) {
+            right = Vec3{1.0f, 0.0f, 0.0f};
+        }
+        const Vec3 new_up = (-forward).cross(right);
+        Transform result = *this;
+        result.rotation = quat_from_basis(right, new_up, -forward);
+        return result;
+    }
+
+    /// Quaternion from orthonormal basis columns (x, y, z), as glam's `Quat::from_mat3`.
+    [[nodiscard]] static Quat quat_from_basis(Vec3 x, Vec3 y, Vec3 z) noexcept {
+        const float m00 = x.x, m01 = y.x, m02 = z.x;
+        const float m10 = x.y, m11 = y.y, m12 = z.y;
+        const float m20 = x.z, m21 = y.z, m22 = z.z;
+        if (m22 <= 0.0f) {
+            const float dif10 = m11 - m00;
+            const float omm22 = 1.0f - m22;
+            if (dif10 <= 0.0f) {
+                const float four_xsq = omm22 - dif10;
+                const float inv4x = 0.5f / std::sqrt(four_xsq);
+                return {four_xsq * inv4x, (m10 + m01) * inv4x, (m20 + m02) * inv4x, (m21 - m12) * inv4x};
+            }
+            const float four_ysq = omm22 + dif10;
+            const float inv4y = 0.5f / std::sqrt(four_ysq);
+            return {(m10 + m01) * inv4y, four_ysq * inv4y, (m21 + m12) * inv4y, (m02 - m20) * inv4y};
+        }
+        const float sum10 = m11 + m00;
+        const float opm22 = 1.0f + m22;
+        if (sum10 <= 0.0f) {
+            const float four_zsq = opm22 - sum10;
+            const float inv4z = 0.5f / std::sqrt(four_zsq);
+            return {(m20 + m02) * inv4z, (m21 + m12) * inv4z, four_zsq * inv4z, (m10 - m01) * inv4z};
+        }
+        const float four_wsq = opm22 + sum10;
+        const float inv4w = 0.5f / std::sqrt(four_wsq);
+        return {(m21 - m12) * inv4w, (m02 - m20) * inv4w, (m10 - m01) * inv4w, four_wsq * inv4w};
+    }
 
     [[nodiscard]] static constexpr Transform from_abi(const AckeeTransform& t) noexcept {
         return {

@@ -1,0 +1,419 @@
+//! HDR scene target, bloom and the tonemapping composite.
+
+use std::borrow::Cow;
+
+use bytemuck::{Pod, Zeroable};
+use wgpu::util::DeviceExt;
+
+pub(crate) const HDR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+const MAX_BLOOM_MIPS: usize = 6;
+
+/// Post-processing settings.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PostSettings {
+    /// HDR luminance above which pixels contribute to bloom.
+    pub bloom_threshold: f32,
+    pub bloom_intensity: f32,
+    pub exposure: f32,
+}
+
+impl Default for PostSettings {
+    fn default() -> Self {
+        Self {
+            bloom_threshold: 1.0,
+            bloom_intensity: 0.35,
+            exposure: 1.0,
+        }
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct Params {
+    texel_size: [f32; 2],
+    value: f32,
+    intensity: f32,
+    exposure: f32,
+    _pad: [f32; 3],
+}
+
+struct Pass {
+    target: usize,
+    bind_group: wgpu::BindGroup,
+    /// Kept alive alongside the bind group that references it.
+    _params: wgpu::Buffer,
+}
+
+pub(crate) struct PostProcess {
+    sampler: wgpu::Sampler,
+    source_layout: wgpu::BindGroupLayout,
+    bloom_layout: wgpu::BindGroupLayout,
+    bright: wgpu::RenderPipeline,
+    downsample: wgpu::RenderPipeline,
+    upsample: wgpu::RenderPipeline,
+    composite: wgpu::RenderPipeline,
+    pub(crate) hdr_view: wgpu::TextureView,
+    mips: Vec<wgpu::TextureView>,
+    down_passes: Vec<Pass>,
+    up_passes: Vec<Pass>,
+    /// Scene bind group, bloom bind group, and the params buffer they use.
+    composite_pass: (wgpu::BindGroup, wgpu::BindGroup, wgpu::Buffer),
+    pub(crate) settings: PostSettings,
+}
+
+impl PostProcess {
+    pub(crate) fn new(
+        device: &wgpu::Device,
+        output_format: wgpu::TextureFormat,
+        width: u32,
+        height: u32,
+    ) -> Self {
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("ackee post shader"),
+            source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(include_str!("shaders/post.wgsl"))),
+        });
+        let source_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("ackee post source layout"),
+            entries: &[
+                texture_entry(0),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+            ],
+        });
+        let bloom_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("ackee post bloom layout"),
+            entries: &[texture_entry(0)],
+        });
+        let single = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("ackee post layout"),
+            bind_group_layouts: &[Some(&source_layout)],
+            immediate_size: 0,
+        });
+        let double = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("ackee composite layout"),
+            bind_group_layouts: &[Some(&source_layout), Some(&bloom_layout)],
+            immediate_size: 0,
+        });
+        let pipeline = |label, layout: &wgpu::PipelineLayout, entry, format, blend| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_fullscreen"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                primitive: Default::default(),
+                depth_stencil: None,
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some(entry),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format,
+                        blend,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let additive = wgpu::BlendState {
+            color: wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::One,
+                dst_factor: wgpu::BlendFactor::One,
+                operation: wgpu::BlendOperation::Add,
+            },
+            alpha: wgpu::BlendComponent::REPLACE,
+        };
+        let bright = pipeline("ackee bloom bright", &single, "fs_bright", HDR_FORMAT, None);
+        let downsample = pipeline(
+            "ackee bloom downsample",
+            &single,
+            "fs_downsample",
+            HDR_FORMAT,
+            None,
+        );
+        let upsample = pipeline(
+            "ackee bloom upsample",
+            &single,
+            "fs_upsample",
+            HDR_FORMAT,
+            Some(additive),
+        );
+        let composite = pipeline(
+            "ackee composite",
+            &double,
+            "fs_composite",
+            output_format,
+            None,
+        );
+
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("ackee post sampler"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+
+        let placeholder = create_target(device, 1, 1, "placeholder");
+        let dummy_buffer = uniform(device, Params::zeroed());
+        let dummy_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &bloom_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(&placeholder),
+            }],
+        });
+        let mut post = Self {
+            sampler,
+            source_layout,
+            bloom_layout,
+            bright,
+            downsample,
+            upsample,
+            composite,
+            hdr_view: placeholder,
+            mips: Vec::new(),
+            down_passes: Vec::new(),
+            up_passes: Vec::new(),
+            composite_pass: (dummy_group.clone(), dummy_group, dummy_buffer),
+            settings: PostSettings::default(),
+        };
+        post.resize(device, width, height);
+        post
+    }
+
+    pub(crate) fn resize(&mut self, device: &wgpu::Device, width: u32, height: u32) {
+        self.hdr_view = create_target(device, width, height, "ackee hdr scene");
+        self.mips.clear();
+        let (mut w, mut h) = (width, height);
+        while self.mips.len() < MAX_BLOOM_MIPS && w > 8 && h > 8 {
+            w = (w / 2).max(1);
+            h = (h / 2).max(1);
+            self.mips
+                .push(create_target(device, w, h, "ackee bloom mip"));
+        }
+        let size_of_view = |view: &wgpu::TextureView| {
+            let size = view.texture().size();
+            [1.0 / size.width as f32, 1.0 / size.height as f32]
+        };
+
+        // Downsample passes: hdr -> mip0 (bright pass), mip i -> mip i+1.
+        self.down_passes.clear();
+        for target in 0..self.mips.len() {
+            let source = if target == 0 {
+                &self.hdr_view
+            } else {
+                &self.mips[target - 1]
+            };
+            let params = Params {
+                texel_size: size_of_view(source),
+                value: self.settings.bloom_threshold,
+                ..Params::zeroed()
+            };
+            self.down_passes
+                .push(self.pass(device, source, target, params));
+        }
+        // Upsample passes: mip i+1 -> mip i (additive), from smallest to largest.
+        self.up_passes.clear();
+        for target in (0..self.mips.len().saturating_sub(1)).rev() {
+            let source = &self.mips[target + 1];
+            let params = Params {
+                texel_size: size_of_view(source),
+                value: 1.0,
+                ..Params::zeroed()
+            };
+            self.up_passes
+                .push(self.pass(device, source, target, params));
+        }
+
+        let params = Params {
+            texel_size: size_of_view(&self.hdr_view),
+            intensity: if self.mips.is_empty() {
+                0.0
+            } else {
+                self.settings.bloom_intensity
+            },
+            exposure: self.settings.exposure,
+            ..Params::zeroed()
+        };
+        let buffer = uniform(device, params);
+        let scene_group = self.source_group(device, &self.hdr_view, &buffer);
+        let bloom_view = self.mips.first().unwrap_or(&self.hdr_view);
+        let bloom_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("ackee composite bloom"),
+            layout: &self.bloom_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(bloom_view),
+            }],
+        });
+        self.composite_pass = (scene_group, bloom_group, buffer);
+    }
+
+    fn pass(
+        &self,
+        device: &wgpu::Device,
+        source: &wgpu::TextureView,
+        target: usize,
+        params: Params,
+    ) -> Pass {
+        let params = uniform(device, params);
+        Pass {
+            target,
+            bind_group: self.source_group(device, source, &params),
+            _params: params,
+        }
+    }
+
+    fn source_group(
+        &self,
+        device: &wgpu::Device,
+        source: &wgpu::TextureView,
+        params: &wgpu::Buffer,
+    ) -> wgpu::BindGroup {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("ackee post source"),
+            layout: &self.source_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(source),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: params.as_entire_binding(),
+                },
+            ],
+        })
+    }
+
+    /// Runs bloom and writes the tonemapped image into `output`.
+    pub(crate) fn run(&self, encoder: &mut wgpu::CommandEncoder, output: &wgpu::TextureView) {
+        for pass in &self.down_passes {
+            let pipeline = if pass.target == 0 {
+                &self.bright
+            } else {
+                &self.downsample
+            };
+            fullscreen(
+                encoder,
+                &self.mips[pass.target],
+                wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                pipeline,
+                &[&pass.bind_group],
+            );
+        }
+        for pass in &self.up_passes {
+            fullscreen(
+                encoder,
+                &self.mips[pass.target],
+                wgpu::LoadOp::Load,
+                &self.upsample,
+                &[&pass.bind_group],
+            );
+        }
+        fullscreen(
+            encoder,
+            output,
+            wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+            &self.composite,
+            &[&self.composite_pass.0, &self.composite_pass.1],
+        );
+    }
+}
+
+fn fullscreen(
+    encoder: &mut wgpu::CommandEncoder,
+    target: &wgpu::TextureView,
+    load: wgpu::LoadOp<wgpu::Color>,
+    pipeline: &wgpu::RenderPipeline,
+    groups: &[&wgpu::BindGroup],
+) {
+    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("ackee post pass"),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: target,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load,
+                store: wgpu::StoreOp::Store,
+            },
+        })],
+        depth_stencil_attachment: None,
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    });
+    pass.set_pipeline(pipeline);
+    for (i, group) in groups.iter().enumerate() {
+        pass.set_bind_group(i as u32, *group, &[]);
+    }
+    pass.draw(0..3, 0..1);
+}
+
+fn texture_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Texture {
+            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+            view_dimension: wgpu::TextureViewDimension::D2,
+            multisampled: false,
+        },
+        count: None,
+    }
+}
+
+fn create_target(device: &wgpu::Device, width: u32, height: u32, label: &str) -> wgpu::TextureView {
+    device
+        .create_texture(&wgpu::TextureDescriptor {
+            label: Some(label),
+            size: wgpu::Extent3d {
+                width: width.max(1),
+                height: height.max(1),
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: HDR_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        })
+        .create_view(&Default::default())
+}
+
+fn uniform(device: &wgpu::Device, params: Params) -> wgpu::Buffer {
+    device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("ackee post params"),
+        contents: bytemuck::bytes_of(&params),
+        usage: wgpu::BufferUsages::UNIFORM,
+    })
+}

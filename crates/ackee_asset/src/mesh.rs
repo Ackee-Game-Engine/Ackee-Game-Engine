@@ -47,6 +47,72 @@ impl MeshData {
         }
         mesh
     }
+
+    /// A square in the XZ plane facing +Y, centered at the origin. UVs repeat `uv_repeat` times.
+    pub fn plane(size: f32, uv_repeat: f32) -> Self {
+        let h = size / 2.0;
+        let r = uv_repeat;
+        MeshData {
+            positions: vec![[-h, 0.0, -h], [-h, 0.0, h], [h, 0.0, h], [h, 0.0, -h]],
+            normals: vec![[0.0, 1.0, 0.0]; 4],
+            uvs: vec![[0.0, 0.0], [0.0, r], [r, r], [r, 0.0]],
+            indices: vec![0, 1, 2, 0, 2, 3],
+        }
+    }
+
+    /// A UV sphere centered at the origin.
+    pub fn sphere(radius: f32, segments: u32, rings: u32) -> Self {
+        Self::capsule(radius, 0.0, segments, (rings / 2).max(2))
+    }
+
+    /// A capsule along Y: a cylinder of `2 * half_height` capped by hemispheres of `radius`.
+    /// `rings` is the number of latitude bands per hemisphere.
+    pub fn capsule(radius: f32, half_height: f32, segments: u32, rings: u32) -> Self {
+        use std::f32::consts::{FRAC_PI_2, TAU};
+        let segments = segments.max(3);
+        let rings = rings.max(1);
+        let total_height = 2.0 * (half_height + radius);
+
+        // Latitude rows from the north pole to the south pole; the equator is duplicated so the
+        // top hemisphere sits `half_height` above and the bottom one below.
+        let mut rows = Vec::new();
+        for i in 0..=rings {
+            rows.push((i as f32 / rings as f32 * FRAC_PI_2, half_height));
+        }
+        for i in 0..=rings {
+            rows.push((
+                FRAC_PI_2 + i as f32 / rings as f32 * FRAC_PI_2,
+                -half_height,
+            ));
+        }
+
+        let mut mesh = MeshData::default();
+        for &(phi, offset) in &rows {
+            for j in 0..=segments {
+                let theta = j as f32 / segments as f32 * TAU;
+                let n = [phi.sin() * theta.cos(), phi.cos(), phi.sin() * theta.sin()];
+                let p = [n[0] * radius, n[1] * radius + offset, n[2] * radius];
+                mesh.positions.push(p);
+                mesh.normals.push(n);
+                let v = if total_height > 0.0 {
+                    0.5 - p[1] / total_height
+                } else {
+                    0.0
+                };
+                mesh.uvs.push([j as f32 / segments as f32, v]);
+            }
+        }
+        let columns = segments + 1;
+        for r in 0..rows.len() as u32 - 1 {
+            for j in 0..segments {
+                let a = r * columns + j;
+                let b = a + columns;
+                let (c, d) = (a + 1, b + 1);
+                mesh.indices.extend_from_slice(&[a, c, b, c, d, b]);
+            }
+        }
+        mesh
+    }
 }
 
 /// 8-bit RGBA image. Color images are sRGB-encoded.
@@ -125,6 +191,68 @@ pub struct ModelData {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every non-degenerate triangle winds counter-clockwise around its outward normal.
+    fn assert_outward(mesh: &MeshData) {
+        assert_eq!(mesh.positions.len(), mesh.normals.len());
+        assert_eq!(mesh.positions.len(), mesh.uvs.len());
+        for tri in mesh.indices.chunks(3) {
+            let [a, b, c] = [0, 1, 2].map(|i| mesh.positions[tri[i] as usize]);
+            let e1 = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+            let e2 = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+            let cross = [
+                e1[1] * e2[2] - e1[2] * e2[1],
+                e1[2] * e2[0] - e1[0] * e2[2],
+                e1[0] * e2[1] - e1[1] * e2[0],
+            ];
+            let len = (cross[0] * cross[0] + cross[1] * cross[1] + cross[2] * cross[2]).sqrt();
+            if len < 1e-6 {
+                continue; // degenerate (poles, zero-height bands)
+            }
+            let n: [f32; 3] = std::array::from_fn(|k| {
+                tri.iter()
+                    .map(|&i| mesh.normals[i as usize][k])
+                    .sum::<f32>()
+            });
+            let dot: f32 = (0..3).map(|i| cross[i] * n[i]).sum();
+            assert!(
+                dot > 0.0,
+                "triangle {tri:?} winds clockwise relative to its normal"
+            );
+        }
+    }
+
+    #[test]
+    fn procedural_shapes_are_outward_and_sized() {
+        let plane = MeshData::plane(4.0, 2.0);
+        assert_outward(&plane);
+        assert!(
+            plane
+                .positions
+                .iter()
+                .all(|p| p[1] == 0.0 && p[0].abs() == 2.0)
+        );
+
+        let sphere = MeshData::sphere(0.5, 16, 12);
+        assert_outward(&sphere);
+        for p in &sphere.positions {
+            let r = (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt();
+            assert!((r - 0.5).abs() < 1e-4, "vertex off the sphere: {p:?}");
+        }
+
+        let capsule = MeshData::capsule(0.4, 0.5, 16, 6);
+        assert_outward(&capsule);
+        let (min_y, max_y) = capsule
+            .positions
+            .iter()
+            .fold((f32::MAX, f32::MIN), |(lo, hi), p| {
+                (lo.min(p[1]), hi.max(p[1]))
+            });
+        assert!(
+            (max_y - 0.9).abs() < 1e-4 && (min_y + 0.9).abs() < 1e-4,
+            "{min_y}..{max_y}"
+        );
+    }
 
     #[test]
     fn cube_has_outward_ccw_faces() {

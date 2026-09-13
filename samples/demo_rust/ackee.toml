@@ -1,0 +1,7 @@
+[project]
+name = "demo_rust"
+language = "rust"
+
+[game]
+scene = "../demo_assets/level.ron"
+input = "../demo_assets/input.ron"

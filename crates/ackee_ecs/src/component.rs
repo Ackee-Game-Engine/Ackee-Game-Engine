@@ -100,10 +100,10 @@ impl Components {
         &mut self,
         descriptor: ComponentDescriptor,
     ) -> Result<ComponentId, EcsError> {
-        if let Some(type_id) = descriptor.type_id {
-            if let Some(&id) = self.by_type.get(&type_id) {
-                return Ok(id);
-            }
+        if let Some(type_id) = descriptor.type_id
+            && let Some(&id) = self.by_type.get(&type_id)
+        {
+            return Ok(id);
         }
         if let Some(&id) = self.by_name.get(&descriptor.name) {
             let existing = &mut self.descriptors[id.0 as usize];

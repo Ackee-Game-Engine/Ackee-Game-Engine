@@ -21,12 +21,14 @@ pub struct AppExit;
 
 type StartupSystem = Box<dyn FnOnce(&mut World)>;
 type System = Box<dyn FnMut(&mut World)>;
+type ShutdownSystem = Box<dyn FnOnce(&mut World)>;
 
 /// An Ackee application: a world, the systems that update it, and how to run it.
 pub struct App {
     pub(crate) world: World,
     pub(crate) startup: Vec<StartupSystem>,
     pub(crate) systems: Vec<System>,
+    pub(crate) shutdown: Vec<ShutdownSystem>,
     pub(crate) window: WindowConfig,
     pub(crate) frame_limit: Option<u64>,
     pub(crate) fixed_delta: Option<Duration>,
@@ -60,6 +62,7 @@ impl App {
             world,
             startup: Vec::new(),
             systems: Vec::new(),
+            shutdown: Vec::new(),
             window: WindowConfig::default(),
             frame_limit: None,
             fixed_delta: None,
@@ -93,6 +96,13 @@ impl App {
     /// Runs every frame, in the order added.
     pub fn add_system(&mut self, system: impl FnMut(&mut World) + 'static) -> &mut Self {
         self.systems.push(Box::new(system));
+        self
+    }
+
+    /// Runs once when the app stops (window closed, `AppExit`, frame limit, or end of a
+    /// headless run), e.g. to write reports or recordings.
+    pub fn add_shutdown_system(&mut self, system: impl FnOnce(&mut World) + 'static) -> &mut Self {
+        self.shutdown.push(Box::new(system));
         self
     }
 
@@ -133,11 +143,35 @@ impl App {
                 break;
             }
         }
-        let renderer = self
+        let image = self
             .world
             .resource::<Renderer>()
-            .expect("renderer resource exists");
-        Ok(renderer.read_pixels()?)
+            .expect("renderer resource exists")
+            .read_pixels()?;
+        self.run_shutdown();
+        Ok(image)
+    }
+
+    /// Runs `frames` frames without a window or GPU (gameplay, physics and scripts only),
+    /// with a fixed 1/60 s time step unless another was set. Returns the final world.
+    pub fn run_simulation(mut self, frames: u64) -> Result<World, EngineError> {
+        self.fixed_delta
+            .get_or_insert(Duration::from_secs_f64(1.0 / 60.0));
+        self.run_startup();
+        for _ in 0..frames {
+            self.frame()?;
+            if self.world.resource::<AppExit>().is_some() {
+                break;
+            }
+        }
+        self.run_shutdown();
+        Ok(self.world)
+    }
+
+    pub(crate) fn run_shutdown(&mut self) {
+        for system in std::mem::take(&mut self.shutdown) {
+            system(&mut self.world);
+        }
     }
 
     pub(crate) fn run_startup(&mut self) {

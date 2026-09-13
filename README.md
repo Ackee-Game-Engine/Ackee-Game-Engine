@@ -2,13 +2,34 @@
 
 A 3D game engine written in Rust, inspired by Unity and Unreal. Write gameplay code in **C++** or **Rust**, whichever you prefer.
 
-> **Status:** Phase 2 (scripting). Gameplay components run and hot-reload in C++ and Rust. See [docs/ROADMAP.md](docs/ROADMAP.md).
+> **Status:** Phase 3 (gameplay systems). A playable physics demo runs with identical gameplay written in C++ and in Rust. See [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Goals
 - **Two gameplay languages.** C++ developers write normal modern C++ against the Ackee C++ SDK and never need to touch Rust. Rust developers use the Rust SDK. Both languages talk to the engine through the same stable C ABI, and both hot-reload.
 - **Familiar concepts.** Actors and components, lifecycle callbacks (`on_begin_play`, `on_tick`, `on_end_play`), reflected properties that show up in the editor, prefabs, and a visual editor.
 - **Modern baselines only.** C++20 or newer and Rust edition 2024 or newer.
 - **Platforms:** Windows and Linux first, using wgpu (DX12/Vulkan).
+
+## Play the demo
+
+The Phase 3 demo is the same game written twice: [samples/demo_cpp](samples/demo_cpp/src) (C++20) and [samples/demo_rust](samples/demo_rust/src/lib.rs) (Rust). Both load the shared level in [samples/demo_assets](samples/demo_assets/level.ron).
+
+```bash
+cargo build -p ackee_cli -p ackee_player
+```
+```bash
+target/debug/ackee run samples/demo_cpp
+```
+```bash
+target/debug/ackee run samples/demo_rust
+```
+
+Controls: **WASD** or arrows to move, **Space** to jump, **Q/E** to orbit the camera, **F5** quick save, **F9** quick load, **Esc** to quit. Collect all six pickups; walk into crates to push them.
+
+Watch a recorded run instead of playing:
+```bash
+target/debug/ackee run samples/demo_rust --replay samples/demo_assets/replays/collect.ron
+```
 
 ## Writing gameplay code
 
@@ -80,7 +101,7 @@ The running game swaps in the new code. Properties you changed at runtime keep t
 ## Building
 
 Requirements:
-- Rust 1.87 or newer (installed with [rustup](https://rustup.rs)). On Windows, use the MSVC toolchain.
+- Rust 1.89 or newer (installed with [rustup](https://rustup.rs)). On Windows, use the MSVC toolchain.
 - C++ modules and the C++ SDK: CMake 3.28+ and one of MSVC 19.38+ (VS 2022 17.8), Clang 17+, or GCC 13+. `import ackee;` additionally needs Ninja (or VS 17.8+) and GCC 14+ on Linux.
 
 ```bash

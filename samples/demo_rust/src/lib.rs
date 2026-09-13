@@ -1,0 +1,270 @@
+//! Phase 3 demo gameplay in Rust. `samples/demo_cpp` implements the same components in
+//! C++20; both run the shared scene in `samples/demo_assets` and behave identically.
+//!
+//! Controls: WASD / arrows to move, Space to jump, Q/E to orbit the camera,
+//! F5 to save, F9 to load.
+
+use ackee::prelude::*;
+
+/// Walks relative to the camera, jumps, and respawns after falling off the level.
+#[derive(Component, Debug)]
+pub struct PlayerController {
+    #[property]
+    move_speed: f32,
+    #[property]
+    jump_speed: f32,
+    #[property]
+    gravity: f32,
+    #[property]
+    vertical_velocity: f32,
+    #[property]
+    grounded: bool,
+    #[property]
+    spawn_point: Vec3,
+    #[property]
+    initialized: bool,
+}
+
+impl Default for PlayerController {
+    fn default() -> Self {
+        Self {
+            move_speed: 5.0,
+            jump_speed: 7.0,
+            gravity: 20.0,
+            vertical_velocity: 0.0,
+            grounded: false,
+            spawn_point: Vec3::ZERO,
+            initialized: false,
+        }
+    }
+}
+
+impl Behaviour for PlayerController {
+    fn on_begin_play(&mut self, ctx: &mut Context<'_>) {
+        if !self.initialized {
+            self.spawn_point = ctx.transform().translation;
+            self.initialized = true;
+        }
+    }
+
+    fn on_tick(&mut self, ctx: &mut Context<'_>, dt: f32) {
+        // Movement is relative to the camera's orbit angle (published by CameraFollow).
+        let yaw = ctx.global("camera_yaw") as f32;
+        let forward = Vec3::new(-yaw.sin(), 0.0, -yaw.cos());
+        let right = Vec3::new(yaw.cos(), 0.0, -yaw.sin());
+        let mut direction = forward * ctx.axis("MoveForward") + right * ctx.axis("MoveRight");
+        if direction.length() > 1.0 {
+            direction = direction.normalize();
+        }
+
+        self.vertical_velocity -= self.gravity * dt;
+        if self.grounded && ctx.action_pressed("Jump") {
+            self.vertical_velocity = self.jump_speed;
+            ctx.play_sound("sounds/jump.wav", 0.6);
+        }
+
+        let desired =
+            direction * (self.move_speed * dt) + Vec3::new(0.0, self.vertical_velocity * dt, 0.0);
+        if let Some(movement) = ctx.move_character(desired, dt) {
+            self.grounded = movement.grounded;
+            if self.grounded && self.vertical_velocity < 0.0 {
+                self.vertical_velocity = -1.0;
+            }
+        }
+
+        if direction.length() > 0.01 {
+            let facing = (-direction.x).atan2(-direction.z);
+            ctx.transform_mut().rotation = Quat::from_rotation_y(facing);
+        }
+
+        if ctx.transform().translation.y < -10.0 {
+            let respawn = Transform {
+                translation: self.spawn_point,
+                ..ctx.transform()
+            };
+            ctx.set_transform(&respawn);
+            self.vertical_velocity = 0.0;
+            let falls = ctx.global("falls") + 1.0;
+            ctx.set_global("falls", falls);
+        }
+    }
+}
+
+/// Orbits the player at a distance and height, smoothing its movement.
+#[derive(Component, Debug)]
+pub struct CameraFollow {
+    #[property]
+    distance: f32,
+    #[property]
+    height: f32,
+    #[property]
+    orbit_degrees_per_second: f32,
+    #[property]
+    smoothing: f32,
+    #[property]
+    yaw: f32,
+    #[property]
+    initialized: bool,
+}
+
+impl Default for CameraFollow {
+    fn default() -> Self {
+        Self {
+            distance: 8.0,
+            height: 4.0,
+            orbit_degrees_per_second: 90.0,
+            smoothing: 6.0,
+            yaw: 0.0,
+            initialized: false,
+        }
+    }
+}
+
+impl Behaviour for CameraFollow {
+    fn on_tick(&mut self, ctx: &mut Context<'_>, dt: f32) {
+        let Some(player) = ctx.find_entity("Player") else {
+            return;
+        };
+        let Some(target) = ctx.transform_of(player) else {
+            return;
+        };
+        self.yaw += ctx.axis("CameraOrbit") * self.orbit_degrees_per_second.to_radians() * dt;
+
+        let focus = target.translation + Vec3::new(0.0, 1.0, 0.0);
+        let desired = target.translation
+            + Vec3::new(
+                self.yaw.sin() * self.distance,
+                self.height,
+                self.yaw.cos() * self.distance,
+            );
+        let current = ctx.transform().translation;
+        let position = if self.initialized {
+            current + (desired - current) * (self.smoothing * dt).min(1.0)
+        } else {
+            self.initialized = true;
+            desired
+        };
+        let camera = Transform {
+            translation: position,
+            ..ctx.transform()
+        }
+        .looking_at(focus, Vec3::Y);
+        ctx.set_transform(&camera);
+        ctx.set_global("camera_yaw", f64::from(self.yaw));
+    }
+}
+
+/// Spins and bobs; adds to the score and disappears when the player touches it.
+#[derive(Component, Debug)]
+pub struct Pickup {
+    #[property]
+    value: f32,
+    #[property]
+    spin_degrees_per_second: f32,
+    #[property]
+    bob_height: f32,
+    #[property]
+    bob_speed: f32,
+    #[property]
+    base_height: f32,
+    #[property]
+    age: f32,
+    #[property]
+    initialized: bool,
+}
+
+impl Default for Pickup {
+    fn default() -> Self {
+        Self {
+            value: 1.0,
+            spin_degrees_per_second: 120.0,
+            bob_height: 0.2,
+            bob_speed: 3.0,
+            base_height: 0.0,
+            age: 0.0,
+            initialized: false,
+        }
+    }
+}
+
+impl Behaviour for Pickup {
+    fn on_tick(&mut self, ctx: &mut Context<'_>, dt: f32) {
+        if !self.initialized {
+            self.base_height = ctx.transform().translation.y;
+            self.initialized = true;
+        }
+        self.age += dt;
+        {
+            let mut transform = ctx.transform_mut();
+            transform.rotation =
+                Quat::from_rotation_y((self.spin_degrees_per_second * self.age).to_radians());
+            transform.translation.y =
+                self.base_height + self.bob_height * (self.age * self.bob_speed).sin();
+        }
+
+        let touched_by_player = ctx
+            .overlaps()
+            .into_iter()
+            .any(|e| ctx.entity_name(e).as_deref() == Some("Player"));
+        if touched_by_player {
+            let score = ctx.global("score") + f64::from(self.value);
+            ctx.set_global("score", score);
+            ctx.play_sound("sounds/pickup.wav", 0.8);
+            let me = ctx.entity();
+            ctx.despawn(me);
+        }
+    }
+}
+
+/// Shows the score, detects the win, and handles quick save / quick load.
+#[derive(Component, Debug)]
+pub struct ScoreManager {
+    #[property]
+    total: f32,
+    #[property]
+    shown_score: f32,
+    #[property]
+    won: bool,
+}
+
+impl Default for ScoreManager {
+    fn default() -> Self {
+        Self {
+            total: 6.0,
+            shown_score: -1.0,
+            won: false,
+        }
+    }
+}
+
+impl Behaviour for ScoreManager {
+    fn on_tick(&mut self, ctx: &mut Context<'_>, _dt: f32) {
+        let score = ctx.global("score") as f32;
+        if score >= self.total && !self.won {
+            self.won = true;
+            ctx.set_global("won", 1.0);
+            ctx.play_sound("sounds/win.wav", 1.0);
+            ctx.info(format_args!("All {} pickups collected!", self.total));
+        }
+        if score != self.shown_score {
+            self.shown_score = score;
+            let status = if self.won {
+                format!("You collected all {}!  (F9: load quicksave)", self.total)
+            } else {
+                format!("Score: {score} / {}   (F5 save, F9 load)", self.total)
+            };
+            ctx.set_status(&status);
+        }
+        if ctx.action_pressed("Save") {
+            ctx.save_game("quicksave");
+        }
+        if ctx.action_pressed("Load") {
+            ctx.load_game("quicksave");
+        }
+    }
+}
+
+ackee::module!(
+    "demo_rust",
+    [PlayerController, CameraFollow, Pickup, ScoreManager]
+);

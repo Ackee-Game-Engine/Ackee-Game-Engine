@@ -16,6 +16,7 @@
 //! 4. Construct new objects and restore properties by name and type.
 
 mod api;
+mod api_gameplay;
 mod error;
 mod module;
 mod slot;
@@ -316,6 +317,75 @@ impl ScriptHost {
         Ok(object)
     }
 
+    /// Resolves `Type` (unique across loaded modules) or `module.Type` to a qualified name.
+    pub fn resolve_type(&self, name: &str) -> Result<String, ScriptError> {
+        if self.component_id(name).is_some() {
+            return Ok(name.to_owned());
+        }
+        let matches: Vec<String> = self
+            .type_names()
+            .into_iter()
+            .filter(|n| n.rsplit('.').next() == Some(name))
+            .collect();
+        match matches.as_slice() {
+            [single] => Ok(single.clone()),
+            [] => Err(ScriptError::UnknownType(name.to_owned())),
+            _ => Err(ScriptError::AmbiguousType {
+                name: name.to_owned(),
+                candidates: matches,
+            }),
+        }
+    }
+
+    /// Qualified names of the script components on `entity`.
+    pub fn scripts_on(&self, world: &World, entity: Entity) -> Vec<String> {
+        self.type_names()
+            .into_iter()
+            .filter(|name| self.has_script(world, entity, name))
+            .collect()
+    }
+
+    pub fn has_script(&self, world: &World, entity: Entity, type_name: &str) -> bool {
+        self.component_id(type_name)
+            .is_some_and(|id| world.has_by_id(entity, id))
+    }
+
+    /// All reflected properties of a script component, in declaration order.
+    pub fn properties(
+        &self,
+        world: &World,
+        entity: Entity,
+        type_name: &str,
+    ) -> Vec<(String, PropertyValue)> {
+        let Some(&index) = self.type_by_name.get(type_name) else {
+            return Vec::new();
+        };
+        self.ty(index)
+            .fields
+            .iter()
+            .filter_map(|f| {
+                Some((
+                    f.name.clone(),
+                    self.get_property(world, entity, type_name, &f.name)?,
+                ))
+            })
+            .collect()
+    }
+
+    /// The reflected property types of a component type.
+    pub fn property_types(&self, type_name: &str) -> Vec<(String, ackee_reflect::PropertyType)> {
+        self.type_by_name
+            .get(type_name)
+            .map(|&i| {
+                self.ty(i)
+                    .fields
+                    .iter()
+                    .map(|f| (f.name.clone(), f.ty))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     /// Reads a reflected property of the script component `type_name` on `entity`.
     pub fn get_property(
         &self,
@@ -544,16 +614,16 @@ impl ScriptHost {
             // SAFETY: type records are never freed; no mutation happens in this loop.
             let ty = unsafe { ty_ptr.as_ref() };
             let entities = world.entities_with(ty.component_id);
-            if !entities.is_empty() {
-                if let Ok(prototype) = self.create_object(ty_ptr) {
-                    // SAFETY: a freshly constructed object of this type, destroyed right after.
-                    unsafe {
-                        old_defaults.insert(
-                            type_index,
-                            ackee_reflect::capture(&ty.fields, prototype.as_ptr()),
-                        );
-                        slot::destroy_object(prototype.as_ptr(), ty_ptr.as_ptr());
-                    }
+            if !entities.is_empty()
+                && let Ok(prototype) = self.create_object(ty_ptr)
+            {
+                // SAFETY: a freshly constructed object of this type, destroyed right after.
+                unsafe {
+                    old_defaults.insert(
+                        type_index,
+                        ackee_reflect::capture(&ty.fields, prototype.as_ptr()),
+                    );
+                    slot::destroy_object(prototype.as_ptr(), ty_ptr.as_ptr());
                 }
             }
             for entity in entities {

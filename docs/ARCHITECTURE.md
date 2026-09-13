@@ -60,7 +60,7 @@ C++ component types aren't known when the engine is compiled. The ECS therefore 
 - The engine allocates each script object on the heap and the module constructs it in place. The ECS stores only a small slot (object pointer plus a host-owned type record), so objects are never byte-copied. That keeps C++ classes with vtables, `std::string` and similar members safe.
 - Component types are addressed as `module.Type` (e.g. `spinner_cpp.Spinner`).
 - Lifecycle: `on_begin_play` runs on the first update, then `on_tick(dt)` every frame, then `on_end_play` when the entity is despawned through the host. Despawns requested by scripts are deferred to the end of the update.
-- The loader rejects modules that target another ABI major version, C++ older than C++20, or Rust older than edition 2024 / rustc 1.87.
+- The loader rejects modules that target another ABI major version, C++ older than C++20, or Rust older than edition 2024 / rustc 1.89.
 
 ### 4. C++ SDK (C++20 minimum)
 - `ackee::Component` base class with virtual lifecycle callbacks, in the style of Unreal's gameplay framework, plus engine access (`transform()`, `key_down()`, `spawn()`, …) that is only valid inside callbacks.
@@ -76,7 +76,7 @@ C++ component types aren't known when the engine is compiled. The ECS therefore 
 - A module is a `cdylib` crate. `#[derive(Component)]` reflects fields marked `#[property]`, the `Behaviour` trait provides the lifecycle callbacks, and `ackee::module!("name", [Types…])` exports the entry point.
 - Panics are caught at the boundary and logged.
 - **Static mode** (linking gameplay into the player with no FFI cost for shipping builds) is planned for Phase 5; Phase 2 modules always load through the C ABI.
-- The workspace sets `edition = "2024"` and `rust-version = "1.87"` (edition 2024 needs 1.85; wgpu 30 needs 1.87), and every crate inherits them.
+- The workspace sets `edition = "2024"` and `rust-version = "1.89"` (edition 2024 needs 1.85; wgpu 30 needs 1.87; rapier 0.35 needs 1.89 through its math dependencies), and every crate inherits them.
 - FFI code uses the 2024 forms (`unsafe extern`, `#[unsafe(no_mangle)]`), and `unsafe_op_in_unsafe_fn` is set to deny.
 - **Edition 2024 is enforced in four places:**
   - the CI edition guard for engine crates ([scripts/check-rust-editions.sh](../scripts/check-rust-editions.sh))
@@ -92,10 +92,27 @@ When a module file changes (debounced, so the linker can finish writing):
 4. Construct new objects and restore properties by name and type. Properties that still held the old default take the new default instead, so editing a default in source updates the running game, while values changed at runtime are kept.
 
 ### 7. Frame loop
-Input → script tick (main thread) → parallel ECS systems (rayon) → physics step → render extract → render. A dedicated render thread can come later.
+`GamePlugin` runs these systems in order every frame: input replay (if any) → physics step (fixed 60 Hz sub-steps) → gameplay scripts → engine requests made by scripts (sounds, prefab spawns, status text, save/load) → asset hot reload → render.
 
-### 8. Renderer ([ADR 0003](adr/0003-wgpu-renderer.md))
-Built on wgpu (DX12/Vulkan on the target platforms) with WGSL shaders. It starts as a forward renderer and grows into a render graph with PBR, shadow maps and post-processing.
+### 8. Scenes, prefabs and saves
+- Scenes are RON files: a flat list of entity descriptions (mesh, material, camera, light, rigid body, collider, character controller, gameplay components with property overrides) plus named globals. Prefabs are single entity descriptions that instances override.
+- Every asset path (prefabs, meshes, textures, sounds) is relative to the game's asset directory, the startup scene's directory.
+- Components are named without a module (`"Pickup"`), resolved against the loaded modules, so one scene serves a C++ and a Rust implementation.
+- A save is a scene: each scene entity's description, with its current transform, velocity and every reflected script property, plus the globals. Loading clears the scene and spawns the save.
+
+### 9. Physics, input and audio
+- **Physics:** rapier3d 0.35, which uses glam directly. Entities with a `Collider` (and optionally `RigidBody`) get rapier bodies on the next step. Dynamic bodies write back to `Transform`. Transforms changed by gameplay code teleport their bodies. `CharacterController` entities are moved with a kinematic controller that climbs steps, snaps to the ground and pushes dynamic bodies. Collider sizes are absolute.
+- **Input:** an `InputMap` (RON) maps action and axis names to keys and mouse buttons. `InputRecording` stores frame-indexed key events; replays run at a fixed 60 Hz step, so a recording plays out identically in a window or headless.
+- **Audio:** kira runs on its own thread behind a channel, so the `Audio` resource is `Send + Sync`. Without a device, or in headless runs, sounds are recorded but not played; tests and reports use that record.
+
+### 10. Renderer ([ADR 0003](adr/0003-wgpu-renderer.md))
+- Built on wgpu 30 with WGSL shaders.
+- **Forward pass:** metallic-roughness PBR (GGX), a directional light with a 2048² PCF shadow map that follows the camera and snaps to texels, a hemisphere ambient term and emissive, written to an `Rgba16Float` HDR target.
+- **Post-processing:** bloom (13-tap bright-pass downsample chain, tent upsample), exposure and ACES tonemapping into the sRGB window or offscreen target.
+- **Hot reload:** meshes and textures can be replaced in place, so existing handles and materials pick up the new data.
+
+### 11. Determinism and language parity
+Gameplay code in either language calls the same C ABI, and the engine runs physics and scripts at a fixed step during replays. The C++ SDK's math is written to match glam's floating-point operations (for example, normalizing by multiplying with the reciprocal length), so the same recorded input produces the same world. `crates/ackee_engine/tests/demo.rs` checks this for the demo, and CI additionally compares rendered frames.
 
 ## Main third-party crates
-glam, winit, wgpu, naga, gltf, image, rapier3d, kira, gilrs, serde, ron, notify, libloading, cbindgen, rayon, tracing, egui / egui_dock / transform-gizmo-egui (editor), puffin or tracy (profiling).
+In use: glam, winit, wgpu, naga, gltf, image, rapier3d, kira, serde, ron, libloading, cbindgen, tracing, bytemuck, syn/quote (SDK macros). Planned: gilrs (gamepads), rayon, egui / egui_dock / transform-gizmo-egui (editor), puffin or tracy (profiling).

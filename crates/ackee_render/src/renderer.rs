@@ -16,6 +16,12 @@ use crate::error::RenderError;
 
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const OFFSCREEN_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+const SHADOW_MAP_SIZE: u32 = 2048;
+/// Half the width of the square area around the camera that receives shadows.
+const SHADOW_HALF_EXTENT: f32 = 24.0;
+const SHADOW_DEPTH_RANGE: f32 = 100.0;
+/// The shadowed area is centered this far in front of the camera.
+const SHADOW_FOCUS_DISTANCE: f32 = 10.0;
 
 /// Mesh uploaded to the GPU.
 #[derive(Debug)]
@@ -37,17 +43,22 @@ pub struct GpuTexture {
 pub struct Material {
     bind_group: wgpu::BindGroup,
     _uniform: wgpu::Buffer,
+    desc: MaterialDesc,
 }
 
-/// Parameters for [`Renderer::create_material`].
+/// Parameters for [`Renderer::create_material`] (metallic-roughness PBR).
 #[derive(Debug, Clone, Copy)]
 pub struct MaterialDesc {
     /// Linear RGBA multiplier for the base color texture.
     pub base_color: [f32; 4],
     /// `None` uses a white texture.
     pub base_color_texture: Option<Handle<GpuTexture>>,
-    pub specular_strength: f32,
-    pub shininess: f32,
+    /// 0 = dielectric, 1 = metal.
+    pub metallic: f32,
+    /// 0 = mirror-like, 1 = fully rough.
+    pub roughness: f32,
+    /// Linear RGB light emitted by the surface.
+    pub emissive: [f32; 3],
 }
 
 impl Default for MaterialDesc {
@@ -55,8 +66,9 @@ impl Default for MaterialDesc {
         Self {
             base_color: [1.0; 4],
             base_color_texture: None,
-            specular_strength: 0.25,
-            shininess: 32.0,
+            metallic: 0.0,
+            roughness: 0.6,
+            emissive: [0.0; 3],
         }
     }
 }
@@ -85,6 +97,9 @@ struct FrameUniform {
     light_direction: [f32; 4],
     light_color: [f32; 4],
     ambient_color: [f32; 4],
+    light_view_proj: [[f32; 4]; 4],
+    /// x: shadows enabled, y: depth bias, z: 1 / shadow map size
+    shadow_params: [f32; 4],
 }
 
 #[repr(C)]
@@ -98,7 +113,18 @@ struct ObjectUniform {
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct MaterialUniform {
     base_color: [f32; 4],
+    /// x: metallic, y: roughness
     params: [f32; 4],
+    /// rgb: emissive
+    emissive: [f32; 4],
+}
+
+/// The camera values a frame is drawn with.
+struct FrameCamera {
+    view_proj: Mat4,
+    position: Vec3,
+    forward: Vec3,
+    clear_color: [f64; 4],
 }
 
 enum Target {
@@ -138,6 +164,12 @@ pub struct Renderer {
     textures: Pool<GpuTexture>,
     materials: Pool<Material>,
     white_texture: Handle<GpuTexture>,
+
+    post: crate::post::PostProcess,
+    shadow_pipeline: wgpu::RenderPipeline,
+    shadow_view: wgpu::TextureView,
+    shadow_bind_group: wgpu::BindGroup,
+    shadow_light_buffer: wgpu::Buffer,
 }
 
 impl std::fmt::Debug for Renderer {
@@ -245,7 +277,25 @@ impl Renderer {
         };
         let frame_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("ackee frame layout"),
-            entries: &[uniform_entry(0, wgpu::ShaderStages::VERTEX_FRAGMENT, false)],
+            entries: &[
+                uniform_entry(0, wgpu::ShaderStages::VERTEX_FRAGMENT, false),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Depth,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
+                    count: None,
+                },
+            ],
         });
         let material_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("ackee material layout"),
@@ -314,11 +364,100 @@ impl Renderer {
                 entry_point: Some("fs_main"),
                 compilation_options: Default::default(),
                 targets: &[Some(wgpu::ColorTargetState {
-                    format: color_format,
+                    format: crate::post::HDR_FORMAT,
                     blend: Some(wgpu::BlendState::REPLACE),
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
             }),
+            multiview_mask: None,
+            cache: None,
+        });
+
+        // Directional light shadow map.
+        let shadow_view = device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some("ackee shadow map"),
+                size: wgpu::Extent3d {
+                    width: SHADOW_MAP_SIZE,
+                    height: SHADOW_MAP_SIZE,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: DEPTH_FORMAT,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            })
+            .create_view(&Default::default());
+        let shadow_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("ackee shadow sampler"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            compare: Some(wgpu::CompareFunction::LessEqual),
+            ..Default::default()
+        });
+        let shadow_light_layout =
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("ackee shadow light layout"),
+                entries: &[uniform_entry(0, wgpu::ShaderStages::VERTEX, false)],
+            });
+        let shadow_light_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("ackee shadow light"),
+            size: 64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let shadow_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("ackee shadow light bind group"),
+            layout: &shadow_light_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: shadow_light_buffer.as_entire_binding(),
+            }],
+        });
+        let shadow_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("ackee shadow shader"),
+            source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(include_str!("shaders/shadow.wgsl"))),
+        });
+        let shadow_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("ackee shadow layout"),
+            bind_group_layouts: &[Some(&shadow_light_layout), Some(&object_layout)],
+            immediate_size: 0,
+        });
+        let shadow_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("ackee shadow pipeline"),
+            layout: Some(&shadow_layout),
+            vertex: wgpu::VertexState {
+                module: &shadow_shader,
+                entry_point: Some("vs_shadow"),
+                compilation_options: Default::default(),
+                buffers: &[Some(wgpu::VertexBufferLayout {
+                    array_stride: size_of::<Vertex>() as u64,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &wgpu::vertex_attr_array![0 => Float32x3],
+                })],
+            },
+            primitive: wgpu::PrimitiveState {
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH_FORMAT,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::Less),
+                stencil: Default::default(),
+                bias: wgpu::DepthBiasState {
+                    constant: 2,
+                    slope_scale: 2.0,
+                    clamp: 0.0,
+                },
+            }),
+            multisample: Default::default(),
+            fragment: None,
             multiview_mask: None,
             cache: None,
         });
@@ -332,10 +471,20 @@ impl Renderer {
         let frame_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("ackee frame bind group"),
             layout: &frame_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: frame_buffer.as_entire_binding(),
-            }],
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: frame_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&shadow_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Sampler(&shadow_sampler),
+                },
+            ],
         });
 
         let alignment = u64::from(device.limits().min_uniform_buffer_offset_alignment);
@@ -354,8 +503,14 @@ impl Renderer {
         });
 
         let depth_view = create_depth_view(&device, width, height);
+        let post = crate::post::PostProcess::new(&device, color_format, width, height);
 
         let mut renderer = Self {
+            post,
+            shadow_pipeline,
+            shadow_view,
+            shadow_bind_group,
+            shadow_light_buffer,
             device,
             queue,
             info,
@@ -413,6 +568,17 @@ impl Renderer {
             }
         }
         self.depth_view = create_depth_view(&self.device, width, height);
+        self.post.resize(&self.device, width, height);
+    }
+
+    /// Bloom and exposure settings.
+    pub fn post_settings(&self) -> crate::post::PostSettings {
+        self.post.settings
+    }
+
+    pub fn set_post_settings(&mut self, settings: crate::post::PostSettings) {
+        self.post.settings = settings;
+        self.post.resize(&self.device, self.width, self.height);
     }
 
     // ----- Resources ---------------------------------------------------------------------
@@ -482,17 +648,29 @@ impl Renderer {
 
     /// Creates a material. Panics if `base_color_texture` is a stale handle.
     pub fn create_material(&mut self, desc: MaterialDesc) -> Handle<Material> {
+        let material = self.build_material(desc);
+        self.materials.insert(material)
+    }
+
+    fn build_material(&self, desc: MaterialDesc) -> Material {
         let texture = self
             .textures
             .get(desc.base_color_texture.unwrap_or(self.white_texture))
-            .expect("material texture handle is valid");
+            .or_else(|| self.textures.get(self.white_texture))
+            .expect("the white texture always exists");
         let uniform = self
             .device
             .create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("ackee material uniforms"),
                 contents: bytemuck::bytes_of(&MaterialUniform {
                     base_color: desc.base_color,
-                    params: [desc.specular_strength, desc.shininess, 0.0, 0.0],
+                    params: [
+                        desc.metallic.clamp(0.0, 1.0),
+                        desc.roughness.clamp(0.04, 1.0),
+                        0.0,
+                        0.0,
+                    ],
+                    emissive: [desc.emissive[0], desc.emissive[1], desc.emissive[2], 0.0],
                 }),
                 usage: wgpu::BufferUsages::UNIFORM,
             });
@@ -514,10 +692,46 @@ impl Renderer {
                 },
             ],
         });
-        self.materials.insert(Material {
+        Material {
             bind_group,
             _uniform: uniform,
-        })
+            desc,
+        }
+    }
+
+    /// Replaces a mesh's data in place (hot reload); existing handles see the new mesh.
+    pub fn replace_mesh(&mut self, handle: Handle<GpuMesh>, mesh: &MeshData) -> bool {
+        if !self.meshes.contains(handle) {
+            return false;
+        }
+        let uploaded = self.upload_mesh(mesh);
+        let new_mesh = self.meshes.remove(uploaded).expect("just uploaded");
+        *self.meshes.get_mut(handle).expect("checked above") = new_mesh;
+        true
+    }
+
+    /// Replaces a texture's pixels in place (hot reload) and refreshes materials using it.
+    pub fn replace_texture(&mut self, handle: Handle<GpuTexture>, image: &ImageData) -> bool {
+        if !self.textures.contains(handle) {
+            return false;
+        }
+        let uploaded = self.upload_texture(image);
+        let new_texture = self.textures.remove(uploaded).expect("just uploaded");
+        *self.textures.get_mut(handle).expect("checked above") = new_texture;
+        let affected: Vec<_> = self
+            .materials
+            .iter()
+            .filter(|(_, m)| m.desc.base_color_texture == Some(handle))
+            .map(|(h, m)| (h, m.desc))
+            .collect();
+        for (material_handle, desc) in affected {
+            let rebuilt = self.build_material(desc);
+            *self
+                .materials
+                .get_mut(material_handle)
+                .expect("iterated above") = rebuilt;
+        }
+        true
     }
 
     // ----- Rendering ---------------------------------------------------------------------
@@ -540,14 +754,13 @@ impl Renderer {
             });
 
         let Some((camera_transform, camera)) = camera else {
-            return self.draw(
-                Mat4::IDENTITY,
-                Vec3::ZERO,
-                Camera::default().clear_color,
-                &light_transform,
-                &light,
-                &[],
-            );
+            let view = FrameCamera {
+                view_proj: Mat4::IDENTITY,
+                position: Vec3::ZERO,
+                forward: Vec3::NEG_Z,
+                clear_color: Camera::default().clear_color,
+            };
+            return self.draw(&view, &light_transform, &light, &[]);
         };
 
         let aspect = self.width as f32 / self.height as f32;
@@ -563,21 +776,18 @@ impl Renderer {
             .query_ref::<(&Transform, &MeshRenderer)>()
             .map(|(t, r)| (t.matrix(), *r))
             .collect();
-        self.draw(
-            proj * view,
-            camera_transform.translation,
-            camera.clear_color,
-            &light_transform,
-            &light,
-            &draws,
-        )
+        let view = FrameCamera {
+            view_proj: proj * view,
+            position: camera_transform.translation,
+            forward: camera_transform.forward(),
+            clear_color: camera.clear_color,
+        };
+        self.draw(&view, &light_transform, &light, &draws)
     }
 
     fn draw(
         &mut self,
-        view_proj: Mat4,
-        camera_position: Vec3,
-        clear_color: [f64; 4],
+        camera: &FrameCamera,
         light_transform: &Transform,
         light: &DirectionalLight,
         draws: &[(Mat4, MeshRenderer)],
@@ -605,12 +815,29 @@ impl Renderer {
         };
 
         let color = light.color.map(|c| c * light.intensity);
+        let (view_proj, camera_position, clear_color) =
+            (camera.view_proj, camera.position, camera.clear_color);
+        let focus = camera.position + camera.forward * SHADOW_FOCUS_DISTANCE;
+        let light_view_proj = shadow_view_proj(focus, light_transform.forward());
+        let light_matrix = light_view_proj.to_cols_array_2d();
+        self.queue.write_buffer(
+            &self.shadow_light_buffer,
+            0,
+            bytemuck::bytes_of(&light_matrix),
+        );
         let frame = FrameUniform {
             view_proj: view_proj.to_cols_array_2d(),
             camera_position: camera_position.extend(1.0).to_array(),
             light_direction: light_transform.forward().extend(0.0).to_array(),
             light_color: [color[0], color[1], color[2], 1.0],
             ambient_color: [light.ambient[0], light.ambient[1], light.ambient[2], 1.0],
+            light_view_proj: light_matrix,
+            shadow_params: [
+                f32::from(u8::from(light.shadows)),
+                0.0015,
+                1.0 / SHADOW_MAP_SIZE as f32,
+                0.0,
+            ],
         };
         self.queue
             .write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&frame));
@@ -657,11 +884,41 @@ impl Renderer {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("ackee frame"),
             });
+        if light.shadows {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("ackee shadow pass"),
+                color_attachments: &[],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &self.shadow_view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&self.shadow_pipeline);
+            pass.set_bind_group(0, &self.shadow_bind_group, &[]);
+            for (i, (_, renderer)) in visible.iter().enumerate() {
+                let mesh = self.meshes.get(renderer.mesh).expect("filtered above");
+                pass.set_bind_group(
+                    1,
+                    &self.object_bind_group,
+                    &[(i as u64 * self.object_stride) as u32],
+                );
+                pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
+                pass.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..mesh.index_count, 0, 0..1);
+            }
+        }
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("ackee forward pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: color_view,
+                    view: &self.post.hdr_view,
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
@@ -705,6 +962,7 @@ impl Renderer {
                 pass.draw_indexed(0..mesh.index_count, 0, 0..1);
             }
         }
+        self.post.run(&mut encoder, color_view);
         self.queue.submit([encoder.finish()]);
         if let Some(texture) = surface_texture {
             self.queue.present(texture);
@@ -884,4 +1142,29 @@ fn create_object_buffer(
         }],
     });
     (buffer, bind_group)
+}
+
+/// Orthographic light projection around `focus`, snapped to shadow-map texels so shadows
+/// do not shimmer as the camera moves.
+fn shadow_view_proj(focus: Vec3, light_direction: Vec3) -> Mat4 {
+    use ackee_core::math::camera::rh::{proj::directx::orthographic, view::look_to_mat4};
+    let direction = light_direction.normalize_or(Vec3::NEG_Y);
+    let up = if direction.y.abs() > 0.99 {
+        Vec3::Z
+    } else {
+        Vec3::Y
+    };
+    let rotation = look_to_mat4(Vec3::ZERO, direction, up);
+    let texel = 2.0 * SHADOW_HALF_EXTENT / SHADOW_MAP_SIZE as f32;
+    let mut center = rotation.transform_point3(focus);
+    center.x = (center.x / texel).round() * texel;
+    center.y = (center.y / texel).round() * texel;
+    let center = rotation.inverse().transform_point3(center);
+    let view = look_to_mat4(
+        center - direction * (SHADOW_DEPTH_RANGE * 0.5),
+        direction,
+        up,
+    );
+    let e = SHADOW_HALF_EXTENT;
+    orthographic(-e, e, -e, e, 0.0, SHADOW_DEPTH_RANGE) * view
 }

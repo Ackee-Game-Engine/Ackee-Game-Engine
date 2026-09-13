@@ -1,7 +1,9 @@
 //! Transform hierarchy, the Actor facade, and scene/prefab serialization.
 //!
-//! Phase 1 provides [`Transform`]; parent/child hierarchy, the `Actor` facade and
-//! scene files arrive in later phases.
+//! Provides [`Transform`], [`Name`], and the scene/prefab file format ([`format`]).
+//! Spawning scenes into a world lives in `ackee_engine`, which knows every subsystem.
+
+pub mod format;
 
 use ackee_core::math::{Mat4, Quat, Vec3};
 use ackee_ecs::Component;
@@ -15,6 +17,44 @@ pub struct Transform {
 }
 
 impl Component for Transform {}
+
+/// A human-readable entity name, used to find entities from gameplay code and in saves.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Name(pub String);
+
+impl Component for Name {}
+
+/// Marks entities that belong to the loaded scene (and are saved and cleared with it).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SceneEntity {
+    /// The fully resolved description the entity was spawned from.
+    pub source: format::EntityDesc,
+}
+
+impl Component for SceneEntity {}
+
+/// Named numbers shared by gameplay code (score, collected items, ...), saved with the game.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Globals(pub std::collections::BTreeMap<String, f64>);
+
+/// Work requested by gameplay code, applied by the engine at the end of the frame.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct EngineRequests {
+    /// Sound files (relative to the asset directory) and linear volumes.
+    pub sounds: Vec<(String, f32)>,
+    pub status_text: Option<String>,
+    /// Prefabs (relative to the asset directory) to instantiate on already-spawned entities.
+    pub prefabs: Vec<PrefabRequest>,
+    pub save: Option<String>,
+    pub load: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct PrefabRequest {
+    pub entity: ackee_ecs::Entity,
+    pub path: String,
+    pub transform: Transform,
+}
 
 impl Default for Transform {
     fn default() -> Self {

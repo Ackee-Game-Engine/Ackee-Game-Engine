@@ -1,12 +1,12 @@
-//! Standalone player: loads gameplay modules and runs them in a demo scene.
-//!
-//! Phase 2 has no scene files yet, so the player builds a small scene (camera,
-//! light, textured cube) and attaches the requested components to the cube.
+//! Standalone player: loads gameplay modules and runs a scene.
 //!
 //! ```text
-//! ackee_player --module path/to/spinner_cpp.dll --component Spinner
-//! ackee_player --module a.dll --module b.so --component a.Mover --component b.Health
-//!              [--frames N] [--screenshot out.png] [--no-hot-reload]
+//! ackee_player --module demo_rust.dll --scene samples/demo_assets/level.ron
+//!              [--input input.ron] [--replay replay.ron] [--record replay.ron]
+//!              [--report report.json] [--save-dir dir]
+//!              [--frames N] [--screenshot out.png | --simulate] [--no-hot-reload] [--mute]
+//!
+//! ackee_player --module spinner_cpp.dll --component Spinner      (no scene: demo cube)
 //! ```
 
 use std::path::PathBuf;
@@ -14,8 +14,9 @@ use std::process::ExitCode;
 
 use ackee_engine::prelude::*;
 
-const USAGE: &str = "usage: ackee_player --module <path>... [--component <Type|module.Type>]... \
-                     [--frames N] [--screenshot out.png] [--no-hot-reload]";
+const USAGE: &str = "usage: ackee_player --module <path>... [--scene level.ron [--input input.ron]] \
+                     [--component <Type|module.Type>]... [--replay r.ron] [--record r.ron] [--report r.json] \
+                     [--save-dir dir] [--frames N] [--screenshot out.png | --simulate] [--no-hot-reload] [--mute]";
 
 #[derive(Debug, Default)]
 struct Args {
@@ -24,6 +25,14 @@ struct Args {
     frames: Option<u64>,
     screenshot: Option<PathBuf>,
     hot_reload: bool,
+    scene: Option<PathBuf>,
+    input: Option<PathBuf>,
+    replay: Option<PathBuf>,
+    record: Option<PathBuf>,
+    report: Option<PathBuf>,
+    save_dir: Option<PathBuf>,
+    simulate: bool,
+    mute: bool,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -46,6 +55,14 @@ fn parse_args() -> Result<Args, String> {
             }
             "--screenshot" => args.screenshot = Some(value("--screenshot")?.into()),
             "--no-hot-reload" => args.hot_reload = false,
+            "--scene" => args.scene = Some(value("--scene")?.into()),
+            "--input" => args.input = Some(value("--input")?.into()),
+            "--replay" => args.replay = Some(value("--replay")?.into()),
+            "--record" => args.record = Some(value("--record")?.into()),
+            "--report" => args.report = Some(value("--report")?.into()),
+            "--save-dir" => args.save_dir = Some(value("--save-dir")?.into()),
+            "--simulate" => args.simulate = true,
+            "--mute" => args.mute = true,
             "--help" | "-h" => return Err(USAGE.into()),
             other => return Err(format!("unknown argument `{other}`\n{USAGE}")),
         }
@@ -167,18 +184,105 @@ fn run() -> Result<(), String> {
         .map(|name| resolve_component(host, name))
         .collect::<Result<Vec<_>, _>>()?;
 
-    let title = format!("Ackee Player — {}", components.join(", "));
-    app.set_window(WindowConfig {
-        title,
-        ..Default::default()
-    })
-    .set_frame_limit(args.frames)
-    .add_plugin(ScriptPlugin {
-        hot_reload: args.hot_reload && args.screenshot.is_none(),
-    })
-    .add_startup_system(move |world| spawn_demo_scene(world, &components))
-    .add_system(close_on_escape);
+    let headless = args.screenshot.is_some() || args.simulate;
+    match &args.scene {
+        Some(scene) => {
+            use ackee_engine::game::{GameAssets, GamePlugin, GameReport, InputReplay};
+            use ackee_engine::platform::InputRecording;
 
+            let scene = normalize(scene)?;
+            let root = scene.parent().map(PathBuf::from).unwrap_or_default();
+            let save_dir = args.save_dir.clone().unwrap_or_else(|| root.join("saves"));
+            let name = scene
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            app.set_window(WindowConfig {
+                title: format!("Ackee Player - {name}"),
+                ..Default::default()
+            })
+            .set_frame_limit(args.frames)
+            .add_plugin(GamePlugin {
+                assets: GameAssets {
+                    root,
+                    scene: scene.clone(),
+                    save_dir,
+                },
+                input_map: args.input.clone(),
+                audio_output: !args.mute && !headless,
+                hot_reload: args.hot_reload && !headless,
+            });
+            if let Some(path) = &args.replay {
+                let recording = InputRecording::load(path)?;
+                app.world_mut().insert_resource(InputReplay(recording));
+                // Recordings are frame-indexed: replay them at a fixed 60 Hz so every run
+                // (windowed or headless, any display refresh rate) plays out the same.
+                app.set_fixed_delta(Some(std::time::Duration::from_secs_f64(1.0 / 60.0)));
+            }
+            if let Some(path) = args.record.clone() {
+                app.world_mut().insert_resource(InputRecording::default());
+                app.add_system(|world| {
+                    let frame = world
+                        .resource::<Time>()
+                        .map_or(0, Time::frame)
+                        .saturating_sub(1);
+                    world.resource_scope::<InputRecording, _>(|world, recording| {
+                        if let Some(input) = world.resource::<Input>() {
+                            recording.record(frame, input);
+                        }
+                    });
+                });
+                app.add_shutdown_system(move |world| {
+                    if let Some(recording) = world.resource::<InputRecording>() {
+                        match recording.save(&path) {
+                            Ok(()) => println!("recorded input to {}", path.display()),
+                            Err(e) => eprintln!("error: {e}"),
+                        }
+                    }
+                });
+            }
+            if let Some(path) = args.report.clone() {
+                app.add_shutdown_system(move |world| {
+                    match std::fs::write(&path, GameReport::capture(world).to_json()) {
+                        Ok(()) => println!("wrote report {}", path.display()),
+                        Err(e) => eprintln!("error: cannot write {}: {e}", path.display()),
+                    }
+                });
+            }
+            if !components.is_empty() {
+                return Err(
+                    "--component is only used without --scene (scenes list their components)"
+                        .into(),
+                );
+            }
+        }
+        None => {
+            if components.is_empty() {
+                return Err(format!(
+                    "give a --scene, or --component names for the demo cube
+{USAGE}"
+                ));
+            }
+            let title = format!("Ackee Player - {}", components.join(", "));
+            app.set_window(WindowConfig {
+                title,
+                ..Default::default()
+            })
+            .set_frame_limit(args.frames)
+            .add_plugin(ScriptPlugin {
+                hot_reload: args.hot_reload && !headless,
+            })
+            .add_startup_system(move |world| spawn_demo_scene(world, &components));
+        }
+    }
+    app.add_system(close_on_escape);
+
+    if args.simulate {
+        let frames = args.frames.unwrap_or(600);
+        app.run_simulation(frames).map_err(|e| e.to_string())?;
+        println!("simulated {frames} frames");
+        return Ok(());
+    }
     match args.screenshot {
         Some(path) => {
             let image = app
@@ -192,6 +296,19 @@ fn run() -> Result<(), String> {
         }
         None => app.run().map_err(|e| e.to_string()),
     }
+}
+
+fn normalize(path: &std::path::Path) -> Result<PathBuf, String> {
+    let canonical = path
+        .canonicalize()
+        .map_err(|e| format!("`{}`: {e}", path.display()))?;
+    // Drop Windows' `\\?\` verbatim prefix so paths stay readable and tool-friendly.
+    Ok(
+        match canonical.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
+            Some(stripped) => PathBuf::from(stripped),
+            None => canonical,
+        },
+    )
 }
 
 fn main() -> ExitCode {

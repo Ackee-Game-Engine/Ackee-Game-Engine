@@ -7,6 +7,22 @@ mod gltf_import;
 mod mesh;
 
 pub use gltf_import::load_gltf;
+
+/// Loads a PNG or JPEG file as sRGB RGBA8.
+pub fn load_image(path: impl AsRef<std::path::Path>) -> Result<ImageData, AssetError> {
+    let path = path.as_ref();
+    let image = image::open(path)
+        .map_err(|e| AssetError::Unsupported {
+            path: path.to_owned(),
+            reason: e.to_string(),
+        })?
+        .to_rgba8();
+    Ok(ImageData {
+        width: image.width(),
+        height: image.height(),
+        rgba8: image.into_raw(),
+    })
+}
 pub use mesh::{ImageData, MaterialData, MeshData, ModelData, Primitive};
 
 use std::fmt;

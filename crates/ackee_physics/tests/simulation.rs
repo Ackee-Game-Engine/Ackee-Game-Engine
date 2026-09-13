@@ -1,0 +1,281 @@
+use std::time::Duration;
+
+use ackee_core::math::Vec3;
+use ackee_ecs::{Entity, World};
+use ackee_physics::*;
+use ackee_scene::Transform;
+
+const FRAME: Duration = Duration::from_micros(16_667);
+
+fn ground(world: &mut World) -> Entity {
+    world.spawn_bundle((
+        Transform::from_xyz(0.0, -0.5, 0.0),
+        RigidBody(RigidBodyDesc {
+            kind: BodyKind::Fixed,
+            ..Default::default()
+        }),
+        Collider(ColliderDesc {
+            shape: ShapeDesc::Cuboid {
+                half_extents: [20.0, 0.5, 20.0],
+            },
+            ..Default::default()
+        }),
+    ))
+}
+
+fn dynamic_box(world: &mut World, at: Vec3) -> Entity {
+    world.spawn_bundle((
+        Transform::from_translation(at),
+        RigidBody(RigidBodyDesc::default()),
+        Collider(ColliderDesc {
+            shape: ShapeDesc::Cuboid {
+                half_extents: [0.5; 3],
+            },
+            ..Default::default()
+        }),
+    ))
+}
+
+fn character(world: &mut World, at: Vec3) -> Entity {
+    world.spawn_bundle((
+        Transform::from_translation(at),
+        Collider(ColliderDesc {
+            shape: ShapeDesc::Capsule {
+                half_height: 0.5,
+                radius: 0.4,
+            },
+            ..Default::default()
+        }),
+        CharacterController {
+            desc: CharacterControllerDesc::default(),
+            grounded: false,
+        },
+    ))
+}
+
+fn y(world: &World, e: Entity) -> f32 {
+    world.get::<Transform>(e).unwrap().translation.y
+}
+
+#[test]
+fn box_falls_and_rests_on_ground() {
+    let mut world = World::new();
+    let mut physics = Physics::default();
+    ground(&mut world);
+    let crate_ = dynamic_box(&mut world, Vec3::new(0.0, 5.0, 0.0));
+
+    assert_eq!(
+        physics.step(&mut world, FRAME),
+        1,
+        "one fixed step per 60 Hz frame"
+    );
+    assert_eq!(physics.body_count(), 2);
+    assert!(y(&world, crate_) < 5.0, "gravity pulls the box down");
+    for _ in 0..180 {
+        physics.step(&mut world, FRAME);
+    }
+    assert!(
+        (y(&world, crate_) - 0.5).abs() < 0.02,
+        "box rests on the ground, y = {}",
+        y(&world, crate_)
+    );
+    assert!(physics.linear_velocity(crate_).unwrap().length() < 0.05);
+    assert!(
+        physics.events().is_empty() || physics.events().iter().all(|e| !e.sensor),
+        "no sensor events"
+    );
+}
+
+#[test]
+fn velocity_impulse_and_teleport() {
+    let mut world = World::new();
+    let mut physics = Physics::new(Vec3::ZERO, FRAME);
+    let ball = world.spawn_bundle((
+        Transform::default(),
+        RigidBody(RigidBodyDesc::default()),
+        Collider(ColliderDesc {
+            shape: ShapeDesc::Ball { radius: 0.5 },
+            ..Default::default()
+        }),
+    ));
+    physics.sync(&mut world);
+    assert!(physics.set_linear_velocity(ball, Vec3::new(2.0, 0.0, 0.0)));
+    for _ in 0..60 {
+        physics.step(&mut world, FRAME);
+    }
+    let x = world.get::<Transform>(ball).unwrap().translation.x;
+    assert!(
+        (x - 2.0).abs() < 0.05,
+        "moved 2 m in 1 s without gravity: {x}"
+    );
+
+    physics.apply_impulse(ball, Vec3::new(0.0, 0.0, 10.0));
+    assert!(physics.linear_velocity(ball).unwrap().z > 0.0);
+
+    // Gameplay code teleports the body by writing its Transform.
+    world.get_mut::<Transform>(ball).unwrap().translation = Vec3::new(-10.0, 3.0, 0.0);
+    physics.step(&mut world, FRAME);
+    let t = world.get::<Transform>(ball).unwrap().translation;
+    assert!(
+        (t.x + 10.0).abs() < 0.2 && (t.y - 3.0).abs() < 0.01,
+        "teleported: {t}"
+    );
+}
+
+#[test]
+fn character_walks_is_grounded_and_blocked_by_walls() {
+    let mut world = World::new();
+    let mut physics = Physics::default();
+    ground(&mut world);
+    world.spawn_bundle((
+        Transform::from_xyz(3.0, 1.0, 0.0),
+        RigidBody(RigidBodyDesc {
+            kind: BodyKind::Fixed,
+            ..Default::default()
+        }),
+        Collider(ColliderDesc {
+            shape: ShapeDesc::Cuboid {
+                half_extents: [0.5, 1.0, 5.0],
+            },
+            ..Default::default()
+        }),
+    ));
+    let player = character(&mut world, Vec3::new(0.0, 1.0, 0.0));
+    physics.step(&mut world, FRAME);
+
+    let dt = FRAME.as_secs_f32();
+    let mut grounded = false;
+    for _ in 0..120 {
+        // Walk towards the wall at 3 m/s with gravity-like downward motion.
+        let result = physics
+            .move_character(&mut world, player, Vec3::new(3.0 * dt, -2.0 * dt, 0.0), dt)
+            .unwrap();
+        grounded = result.grounded;
+        physics.step(&mut world, FRAME);
+    }
+    let t = world.get::<Transform>(player).unwrap().translation;
+    assert!(grounded, "standing on the ground");
+    assert!(world.get::<CharacterController>(player).unwrap().grounded);
+    assert!(
+        (t.y - 0.9).abs() < 0.1,
+        "capsule bottom on the ground: y = {}",
+        t.y
+    );
+    assert!(
+        t.x < 2.2 && t.x > 1.5,
+        "stopped by the wall at x = 2.5 minus radius: x = {}",
+        t.x
+    );
+}
+
+#[test]
+fn character_pushes_dynamic_bodies() {
+    let mut world = World::new();
+    let mut physics = Physics::default();
+    ground(&mut world);
+    let crate_ = dynamic_box(&mut world, Vec3::new(1.5, 0.5, 0.0));
+    let player = character(&mut world, Vec3::new(0.0, 0.9, 0.0));
+    for _ in 0..30 {
+        physics.step(&mut world, FRAME);
+    }
+    let start = world.get::<Transform>(crate_).unwrap().translation.x;
+    let dt = FRAME.as_secs_f32();
+    for _ in 0..90 {
+        physics.move_character(&mut world, player, Vec3::new(2.5 * dt, -dt, 0.0), dt);
+        physics.step(&mut world, FRAME);
+    }
+    let end = world.get::<Transform>(crate_).unwrap().translation.x;
+    assert!(end > start + 0.5, "crate pushed from {start} to {end}");
+}
+
+#[test]
+fn sensors_report_overlaps_and_events() {
+    let mut world = World::new();
+    let mut physics = Physics::default();
+    ground(&mut world);
+    let pickup = world.spawn_bundle((
+        Transform::from_xyz(2.0, 1.0, 0.0),
+        Collider(ColliderDesc {
+            shape: ShapeDesc::Ball { radius: 0.5 },
+            sensor: true,
+            ..Default::default()
+        }),
+    ));
+    let player = character(&mut world, Vec3::new(0.0, 0.9, 0.0));
+    physics.step(&mut world, FRAME);
+    assert!(physics.overlapping(pickup).is_empty());
+
+    let dt = FRAME.as_secs_f32();
+    let mut started = false;
+    for _ in 0..60 {
+        physics.move_character(&mut world, player, Vec3::new(3.0 * dt, 0.0, 0.0), dt);
+        physics.step(&mut world, FRAME);
+        started |= physics
+            .events()
+            .iter()
+            .any(|e| e.started && e.sensor && [e.a, e.b].contains(&pickup));
+        if !physics.overlapping(pickup).is_empty() {
+            break;
+        }
+    }
+    assert_eq!(physics.overlapping(pickup), vec![player]);
+    assert_eq!(physics.overlapping(player), vec![pickup]);
+    assert!(started, "a sensor start event was reported");
+    let x = world.get::<Transform>(player).unwrap().translation.x;
+    assert!(x < 2.0, "sensors don't block the character (x = {x})");
+}
+
+#[test]
+fn raycasts_hit_the_closest_solid() {
+    let mut world = World::new();
+    let mut physics = Physics::default();
+    let floor = ground(&mut world);
+    let crate_ = dynamic_box(&mut world, Vec3::new(0.0, 3.0, 0.0));
+    world.spawn_bundle((
+        Transform::from_xyz(0.0, 6.0, 0.0),
+        Collider(ColliderDesc {
+            shape: ShapeDesc::Ball { radius: 1.0 },
+            sensor: true,
+            ..Default::default()
+        }),
+    ));
+    // New bodies become queryable once a step has updated the broad phase.
+    physics.step(&mut world, FRAME);
+
+    let hit = physics
+        .raycast(Vec3::new(0.0, 10.0, 0.0), Vec3::NEG_Y, 100.0, None)
+        .expect("hits the crate");
+    assert_eq!(hit.entity, crate_, "sensor above is ignored");
+    let top = world.get::<Transform>(crate_).unwrap().translation.y + 0.5;
+    assert!(
+        (hit.distance - (10.0 - top)).abs() < 0.01,
+        "distance {} (crate top at {top})",
+        hit.distance
+    );
+    assert!((hit.normal - Vec3::Y).length() < 1e-3);
+
+    let hit = physics
+        .raycast(Vec3::new(0.0, 10.0, 0.0), Vec3::NEG_Y, 100.0, Some(crate_))
+        .unwrap();
+    assert_eq!(hit.entity, floor, "excluded entity is skipped");
+    assert!(
+        physics
+            .raycast(Vec3::new(0.0, 10.0, 0.0), Vec3::Y, 100.0, None)
+            .is_none()
+    );
+}
+
+#[test]
+fn despawned_entities_leave_the_simulation() {
+    let mut world = World::new();
+    let mut physics = Physics::default();
+    ground(&mut world);
+    let crate_ = dynamic_box(&mut world, Vec3::new(0.0, 2.0, 0.0));
+    physics.step(&mut world, FRAME);
+    assert_eq!(physics.body_count(), 2);
+    world.despawn(crate_);
+    physics.step(&mut world, FRAME);
+    assert_eq!(physics.body_count(), 1);
+    physics.clear();
+    assert_eq!(physics.body_count(), 0);
+}

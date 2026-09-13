@@ -50,6 +50,10 @@ pub enum ScriptError {
     },
     DuplicateType(String),
     UnknownType(String),
+    AmbiguousType {
+        name: String,
+        candidates: Vec<String>,
+    },
     ConstructFailed(String),
     UnknownProperty {
         type_name: String,
@@ -124,6 +128,13 @@ impl fmt::Display for ScriptError {
             }
             Self::DuplicateType(name) => write!(f, "component type `{name}` is already registered"),
             Self::UnknownType(name) => write!(f, "no loaded component type named `{name}`"),
+            Self::AmbiguousType { name, candidates } => {
+                write!(
+                    f,
+                    "component name `{name}` is ambiguous; use one of: {}",
+                    candidates.join(", ")
+                )
+            }
             Self::ConstructFailed(name) => write!(f, "constructor of `{name}` failed"),
             Self::UnknownProperty {
                 type_name,

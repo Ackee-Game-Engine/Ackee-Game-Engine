@@ -6,6 +6,8 @@ use std::sync::atomic::{AtomicPtr, Ordering};
 
 use ackee_script_api::*;
 
+use glam::Vec3;
+
 use crate::{Key, Transform};
 
 static API: AtomicPtr<AckeeApi> = AtomicPtr::new(std::ptr::null_mut());
@@ -173,6 +175,214 @@ impl<'a> Context<'a> {
 
     pub fn warn(&self, message: impl fmt::Display) {
         self.log(LogLevel::Warn, message);
+    }
+
+    // ----- ABI 1.1: names, globals, input actions ----------------------------------------
+
+    /// The first entity with this name.
+    pub fn find_entity(&self, name: &str) -> Option<Entity> {
+        // SAFETY: `name` is valid UTF-8 for its length.
+        let raw =
+            unsafe { (self.api().find_entity)(self.raw.host, name.as_ptr().cast(), name.len()) };
+        (raw.generation != 0).then_some(Entity(raw))
+    }
+
+    pub fn entity_name(&self, entity: Entity) -> Option<String> {
+        // SAFETY: a null buffer with capacity 0 only queries the length.
+        let length =
+            unsafe { (self.api().entity_name)(self.raw.host, entity.0, std::ptr::null_mut(), 0) };
+        if length == 0 {
+            return None;
+        }
+        let mut buffer = vec![0u8; length];
+        // SAFETY: `buffer` is writable for `length` bytes.
+        unsafe {
+            (self.api().entity_name)(self.raw.host, entity.0, buffer.as_mut_ptr().cast(), length)
+        };
+        String::from_utf8(buffer).ok()
+    }
+
+    /// A named number shared by all gameplay code and saved with the game (0 if unset).
+    pub fn global(&self, name: &str) -> f64 {
+        // SAFETY: `name` is valid for its length.
+        unsafe { (self.api().global_get)(self.raw.host, name.as_ptr().cast(), name.len()) }
+    }
+
+    pub fn set_global(&mut self, name: &str, value: f64) {
+        // SAFETY: `name` is valid for its length.
+        unsafe { (self.api().global_set)(self.raw.host, name.as_ptr().cast(), name.len(), value) }
+    }
+
+    /// Is the named input action (from the game's input map) held?
+    pub fn action_down(&self, action: &str) -> bool {
+        // SAFETY: `action` is valid for its length.
+        unsafe { (self.api().action_down)(self.raw.host, action.as_ptr().cast(), action.len()) }
+    }
+
+    /// Was the named input action pressed this frame?
+    pub fn action_pressed(&self, action: &str) -> bool {
+        // SAFETY: `action` is valid for its length.
+        unsafe { (self.api().action_pressed)(self.raw.host, action.as_ptr().cast(), action.len()) }
+    }
+
+    /// A named input axis in [-1, 1].
+    pub fn axis(&self, axis: &str) -> f32 {
+        // SAFETY: `axis` is valid for its length.
+        unsafe { (self.api().axis_value)(self.raw.host, axis.as_ptr().cast(), axis.len()) }
+    }
+
+    // ----- ABI 1.1: physics ---------------------------------------------------------------
+
+    pub fn velocity(&self, entity: Entity) -> Option<Vec3> {
+        let mut out = AckeeVec3::default();
+        // SAFETY: `out` is writable.
+        let status = unsafe { (self.api().velocity_get)(self.raw.host, entity.0, &mut out) };
+        (status == ACKEE_OK).then(|| Vec3::new(out.x, out.y, out.z))
+    }
+
+    pub fn set_velocity(&mut self, entity: Entity, velocity: Vec3) -> bool {
+        let raw = raw_vec3(velocity);
+        // SAFETY: `raw` is readable.
+        unsafe { (self.api().velocity_set)(self.raw.host, entity.0, &raw) == ACKEE_OK }
+    }
+
+    pub fn apply_impulse(&mut self, entity: Entity, impulse: Vec3) -> bool {
+        let raw = raw_vec3(impulse);
+        // SAFETY: `raw` is readable.
+        unsafe { (self.api().apply_impulse)(self.raw.host, entity.0, &raw) == ACKEE_OK }
+    }
+
+    /// Moves this entity's character controller by `desired` world units.
+    pub fn move_character(&mut self, desired: Vec3, delta_seconds: f32) -> Option<CharacterMove> {
+        let raw = raw_vec3(desired);
+        let mut out = AckeeCharacterMove::default();
+        // SAFETY: `raw` is readable and `out` writable.
+        let status = unsafe {
+            (self.api().move_character)(
+                self.raw.host,
+                self.raw.entity,
+                &raw,
+                delta_seconds,
+                &mut out,
+            )
+        };
+        (status == ACKEE_OK).then(|| CharacterMove {
+            translation: Vec3::new(out.translation.x, out.translation.y, out.translation.z),
+            grounded: out.grounded,
+        })
+    }
+
+    /// Closest solid hit along a ray (sensors ignored).
+    pub fn raycast(
+        &self,
+        origin: Vec3,
+        direction: Vec3,
+        max_distance: f32,
+        exclude: Option<Entity>,
+    ) -> Option<RayHit> {
+        let (origin, direction) = (raw_vec3(origin), raw_vec3(direction));
+        let mut out = AckeeRayHit::default();
+        let exclude = exclude.map_or(AckeeEntity::default(), |e| e.0);
+        // SAFETY: inputs are readable and `out` writable.
+        let hit = unsafe {
+            (self.api().raycast)(
+                self.raw.host,
+                &origin,
+                &direction,
+                max_distance,
+                exclude,
+                &mut out,
+            )
+        };
+        hit.then(|| RayHit {
+            entity: Entity(out.entity),
+            distance: out.distance,
+            point: Vec3::new(out.point.x, out.point.y, out.point.z),
+            normal: Vec3::new(out.normal.x, out.normal.y, out.normal.z),
+        })
+    }
+
+    /// Entities overlapping this entity's sensor collider.
+    pub fn overlaps(&self) -> Vec<Entity> {
+        let mut buffer = [AckeeEntity::default(); 16];
+        // SAFETY: `buffer` holds 16 entities.
+        let count = unsafe {
+            (self.api().overlaps)(self.raw.host, self.raw.entity, buffer.as_mut_ptr(), 16)
+        } as usize;
+        if count <= buffer.len() {
+            return buffer[..count].iter().map(|e| Entity(*e)).collect();
+        }
+        let mut all = vec![AckeeEntity::default(); count];
+        // SAFETY: `all` holds `count` entities.
+        let count = unsafe {
+            (self.api().overlaps)(
+                self.raw.host,
+                self.raw.entity,
+                all.as_mut_ptr(),
+                count as u32,
+            )
+        };
+        all.truncate(count as usize);
+        all.into_iter().map(Entity).collect()
+    }
+
+    // ----- ABI 1.1: sound, status, prefabs, saves -----------------------------------------
+
+    /// Plays a sound file relative to the game's asset directory. `volume` is linear.
+    pub fn play_sound(&mut self, path: &str, volume: f32) {
+        // SAFETY: `path` is valid for its length.
+        unsafe { (self.api().play_sound)(self.raw.host, path.as_ptr().cast(), path.len(), volume) };
+    }
+
+    /// Replaces the status line shown by the player.
+    pub fn set_status(&mut self, text: &str) {
+        // SAFETY: `text` is valid for its length.
+        unsafe { (self.api().set_status_text)(self.raw.host, text.as_ptr().cast(), text.len()) };
+    }
+
+    /// Spawns a prefab; its components are added at the end of this frame's script update.
+    pub fn spawn_prefab(&mut self, path: &str, transform: &Transform) -> Entity {
+        let raw = transform.to_raw();
+        // SAFETY: `path` is valid for its length and `raw` is readable.
+        Entity(unsafe {
+            (self.api().spawn_prefab)(self.raw.host, path.as_ptr().cast(), path.len(), &raw)
+        })
+    }
+
+    /// Saves the game to a named slot at the end of the frame.
+    pub fn save_game(&mut self, slot: &str) {
+        // SAFETY: `slot` is valid for its length.
+        unsafe { (self.api().request_save)(self.raw.host, slot.as_ptr().cast(), slot.len()) };
+    }
+
+    /// Loads the game from a named slot at the end of the frame.
+    pub fn load_game(&mut self, slot: &str) {
+        // SAFETY: `slot` is valid for its length.
+        unsafe { (self.api().request_load)(self.raw.host, slot.as_ptr().cast(), slot.len()) };
+    }
+}
+
+/// Result of [`Context::move_character`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CharacterMove {
+    pub translation: Vec3,
+    pub grounded: bool,
+}
+
+/// Result of [`Context::raycast`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RayHit {
+    pub entity: Entity,
+    pub distance: f32,
+    pub point: Vec3,
+    pub normal: Vec3,
+}
+
+fn raw_vec3(v: Vec3) -> AckeeVec3 {
+    AckeeVec3 {
+        x: v.x,
+        y: v.y,
+        z: v.z,
     }
 }
 

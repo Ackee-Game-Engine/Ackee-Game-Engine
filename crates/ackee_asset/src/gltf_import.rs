@@ -118,12 +118,16 @@ fn convert_image(path: &Path, image: gltf::image::Data) -> Result<ImageData, Ass
         Format::R8G8B8A8 => image.pixels,
         Format::R8G8B8 => image
             .pixels
-            .chunks_exact(3)
+            .as_chunks::<3>()
+            .0
+            .iter()
             .flat_map(|p| [p[0], p[1], p[2], 255])
             .collect(),
         Format::R8G8 => image
             .pixels
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .flat_map(|p| [p[0], p[0], p[0], p[1]])
             .collect(),
         Format::R8 => image.pixels.iter().flat_map(|&v| [v, v, v, 255]).collect(),
@@ -144,7 +148,7 @@ fn convert_image(path: &Path, image: gltf::image::Data) -> Result<ImageData, Ass
 
 fn flat_normals(positions: &[[f32; 3]], indices: &[u32]) -> Vec<[f32; 3]> {
     let mut normals = vec![[0.0; 3]; positions.len()];
-    for tri in indices.chunks_exact(3) {
+    for tri in indices.as_chunks::<3>().0 {
         let [a, b, c] = [0, 1, 2].map(|i| positions[tri[i] as usize]);
         let e1 = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
         let e2 = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];

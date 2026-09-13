@@ -16,7 +16,7 @@ use crate::slot::ScriptVTable;
 /// Minimum supported language versions (see docs/ARCHITECTURE.md).
 const MIN_CPLUSPLUS: u32 = 202002;
 const MIN_RUST_EDITION: u32 = 2024;
-const MIN_RUSTC: (u32, u32) = (1, 87);
+const MIN_RUSTC: (u32, u32) = (1, 89);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Language {

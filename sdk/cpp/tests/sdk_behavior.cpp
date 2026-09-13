@@ -3,6 +3,7 @@
 // exception containment and logging. Runs in every C++ standard the CI matrix builds.
 #include <ackee/ackee.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -45,6 +46,30 @@ public:
     void on_end_play() override { despawn(entity()); }
 };
 ACKEE_REGISTER(Mover);
+
+// Exercises the ABI 1.1 gameplay functions through the SDK wrappers.
+class Gameplay : public ackee::Component {
+    ACKEE_COMPONENT(Gameplay)
+public:
+    ACKEE_PROPERTY(bool, ok) = false;
+
+    void on_tick(float dt) override {
+        const auto player = find_entity("Player");
+        const auto hit = raycast({0, 0, 0}, {0, 0, -1}, 10.0f);
+        const auto move = move_character({1.0f, 0.0f, 0.0f}, dt);
+        const auto touching = overlaps();
+        set_global("score", global("score") + 1.0);
+        set_status("status line");
+        play_sound("sounds/pickup.wav", 0.5f);
+        ok = player && entity_name(*player) == "Player" && !find_entity("Nobody") && action_pressed("Jump") &&
+             !action_down("Fire") && axis("MoveForward") == 0.5f && velocity(*player)->y == 2.0f && hit &&
+             hit->entity.index() == 9 && hit->distance == 4.0f && move && move->grounded &&
+             move->translation.x == 1.0f && touching.size() == 1 && touching[0] == *player &&
+             spawn_prefab("prefabs/crate.ron", ackee::Transform{}).index() == 12;
+        save_game("slot");
+    }
+};
+ACKEE_REGISTER(Gameplay);
 
 class Empty : public ackee::Component {
     ACKEE_COMPONENT(Empty)
@@ -100,6 +125,47 @@ AckeeStatus fake_set_transform(void*, AckeeEntity, const AckeeTransform* value) 
 }
 bool fake_key(void*, std::uint32_t key) { return key == ACKEE_KEY_SPACE; }
 
+// ABI 1.1
+std::string g_status;
+double g_score = 0.0;
+AckeeEntity fake_find(void*, const char* name, std::size_t length) {
+    return std::string_view(name, length) == "Player" ? AckeeEntity{5, 1} : AckeeEntity{};
+}
+std::size_t fake_entity_name(void*, AckeeEntity e, char* out, std::size_t capacity) {
+    const std::string_view name = e.index == 5 ? "Player" : "";
+    if (out != nullptr) {
+        std::memcpy(out, name.data(), std::min(capacity, name.size()));
+    }
+    return name.size();
+}
+double fake_global_get(void*, const char*, std::size_t) { return g_score; }
+void fake_global_set(void*, const char*, std::size_t, double value) { g_score = value; }
+bool fake_action(void*, const char* name, std::size_t length) { return std::string_view(name, length) == "Jump"; }
+float fake_axis(void*, const char*, std::size_t) { return 0.5f; }
+AckeeStatus fake_velocity_get(void*, AckeeEntity, AckeeVec3* out) {
+    *out = AckeeVec3{1.0f, 2.0f, 3.0f};
+    return ACKEE_OK;
+}
+AckeeStatus fake_vector_op(void*, AckeeEntity, const AckeeVec3*) { return ACKEE_OK; }
+AckeeStatus fake_move(void*, AckeeEntity, const AckeeVec3* desired, float, AckeeCharacterMove* out) {
+    *out = AckeeCharacterMove{*desired, true};
+    return ACKEE_OK;
+}
+bool fake_raycast(void*, const AckeeVec3*, const AckeeVec3*, float, AckeeEntity, AckeeRayHit* out) {
+    *out = AckeeRayHit{AckeeEntity{9, 1}, 4.0f, {0.0f, 0.0f, -4.0f}, {0.0f, 0.0f, 1.0f}};
+    return true;
+}
+std::uint32_t fake_overlaps(void*, AckeeEntity, AckeeEntity* out, std::uint32_t capacity) {
+    if (capacity > 0) {
+        out[0] = AckeeEntity{5, 1};
+    }
+    return 1;
+}
+AckeeStatus fake_path_op(void*, const char*, std::size_t, float) { return ACKEE_OK; }
+void fake_status(void*, const char* text, std::size_t length) { g_status.assign(text, length); }
+AckeeEntity fake_spawn_prefab(void*, const char*, std::size_t, const AckeeTransform*) { return AckeeEntity{12, 1}; }
+AckeeStatus fake_slot(void*, const char*, std::size_t) { return ACKEE_OK; }
+
 const AckeeApi g_api{
     ACKEE_API_VERSION_MAJOR,
     ACKEE_API_VERSION_MINOR,
@@ -113,6 +179,24 @@ const AckeeApi g_api{
     fake_set_transform,
     fake_key,
     fake_key,
+    fake_find,
+    fake_entity_name,
+    fake_global_get,
+    fake_global_set,
+    fake_action,
+    fake_action,
+    fake_axis,
+    fake_velocity_get,
+    fake_vector_op,
+    fake_vector_op,
+    fake_move,
+    fake_raycast,
+    fake_overlaps,
+    fake_path_op,
+    fake_status,
+    fake_spawn_prefab,
+    fake_slot,
+    fake_slot,
 };
 
 const AckeeComponentInfo* find(const AckeeModuleDesc& desc, std::string_view name) {
@@ -157,7 +241,7 @@ int main() {
     check(desc->language == ACKEE_LANGUAGE_CPP, "language");
     check(desc->language_version == static_cast<std::uint32_t>(ACKEE_CPLUSPLUS), "language version");
     check(desc->language_version >= 202002, "C++20 or newer");
-    check(desc->component_count == 2, "Mover and Empty registered; OutsideAccess skipped");
+    check(desc->component_count == 3, "Mover, Empty and Gameplay registered; OutsideAccess skipped");
     check(find(*desc, "OutsideAccess") == nullptr, "component with a throwing constructor is skipped");
     check(!g_engine.logs.empty() && g_engine.logs.front().find("OutsideAccess") != std::string::npos,
           "skipped component is reported");
@@ -214,6 +298,16 @@ int main() {
     check(mover->on_end_play(memory.get(), &ctx) == ACKEE_OK, "end play");
     check(g_engine.despawned.size() == 1 && g_engine.despawned[0].index == 7, "despawn used the context entity");
     mover->destruct(memory.get());
+
+    // ABI 1.1 wrappers.
+    const AckeeComponentInfo* gameplay = find(*desc, "Gameplay");
+    check(gameplay != nullptr, "Gameplay registered");
+    auto gameplay_memory = allocate(*gameplay);
+    check(gameplay->construct(gameplay_memory.get()) == ACKEE_OK, "construct gameplay");
+    check(gameplay->on_tick(gameplay_memory.get(), &ctx, 0.016f) == ACKEE_OK, "gameplay tick");
+    check(static_cast<Gameplay*>(gameplay_memory.get())->ok.get(), "all ABI 1.1 wrappers returned the expected values");
+    check(g_score == 1.0 && g_status == "status line", "globals and status text");
+    gameplay->destruct(gameplay_memory.get());
 
     ackee::log_info("{} + {} = {}", 1, 2, 3);
     check(g_engine.logs.back() == "2:1 + 2 = 3", "std::format logging");

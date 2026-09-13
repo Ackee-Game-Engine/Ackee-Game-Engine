@@ -1,0 +1,184 @@
+//! The content browser's view of the asset directory.
+
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum AssetKind {
+    Folder,
+    Scene,
+    Prefab,
+    Model,
+    Texture,
+    Sound,
+    InputMap,
+    InputRecording,
+    Other,
+}
+
+impl AssetKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Folder => "Folder",
+            Self::Scene => "Scene",
+            Self::Prefab => "Prefab",
+            Self::Model => "Model",
+            Self::Texture => "Texture",
+            Self::Sound => "Sound",
+            Self::InputMap => "Input map",
+            Self::InputRecording => "Input recording",
+            Self::Other => "File",
+        }
+    }
+
+    /// Whether the asset can be placed in a scene (dragged into the viewport).
+    pub fn is_placeable(self) -> bool {
+        matches!(self, Self::Prefab | Self::Model)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AssetEntry {
+    pub path: PathBuf,
+    pub name: String,
+    pub kind: AssetKind,
+}
+
+/// Decides what kind of asset a file is, from its extension and, for RON files, its
+/// top-level fields.
+pub fn classify(path: &Path) -> AssetKind {
+    if path.is_dir() {
+        return AssetKind::Folder;
+    }
+    let extension = path
+        .extension()
+        .map(|e| e.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    match extension.as_str() {
+        "gltf" | "glb" => AssetKind::Model,
+        "png" | "jpg" | "jpeg" => AssetKind::Texture,
+        "wav" | "ogg" | "mp3" | "flac" => AssetKind::Sound,
+        "ron" => std::fs::read_to_string(path)
+            .map(|text| classify_ron(&text))
+            .unwrap_or(AssetKind::Other),
+        _ => AssetKind::Other,
+    }
+}
+
+/// Classifies RON text by its top-level struct fields.
+pub fn classify_ron(text: &str) -> AssetKind {
+    let Ok(ron::Value::Map(map)) = ron::from_str::<ron::Value>(text) else {
+        return AssetKind::Other;
+    };
+    let has = |key: &str| {
+        map.iter()
+            .any(|(k, _)| matches!(k, ron::Value::String(s) if s == key))
+    };
+    if has("entities") {
+        AssetKind::Scene
+    } else if has("actions") || has("axes") {
+        AssetKind::InputMap
+    } else if has("events") {
+        AssetKind::InputRecording
+    } else if [
+        "name",
+        "prefab",
+        "mesh",
+        "components",
+        "collider",
+        "rigid_body",
+        "camera",
+        "directional_light",
+        "material",
+        "transform",
+    ]
+    .iter()
+    .any(|key| has(key))
+    {
+        AssetKind::Prefab
+    } else {
+        AssetKind::Other
+    }
+}
+
+/// The entries of a directory: folders first, then files, each sorted by name. Hidden
+/// entries (starting with `.`) are skipped.
+pub fn list_directory(dir: &Path) -> std::io::Result<Vec<AssetEntry>> {
+    let mut entries: Vec<AssetEntry> = std::fs::read_dir(dir)?
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with('.') {
+                return None;
+            }
+            let path = entry.path();
+            Some(AssetEntry {
+                kind: classify(&path),
+                path,
+                name,
+            })
+        })
+        .collect();
+    entries.sort_by(|a, b| {
+        (a.kind != AssetKind::Folder)
+            .cmp(&(b.kind != AssetKind::Folder))
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
+    Ok(entries)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classifies_ron_files_by_content() {
+        assert_eq!(classify_ron("(entities: [])"), AssetKind::Scene);
+        assert_eq!(
+            classify_ron("(globals: {}, entities: [(name: Some(\"A\"))])"),
+            AssetKind::Scene
+        );
+        assert_eq!(
+            classify_ron("(name: Some(\"Pickup\"), mesh: Some(Sphere))"),
+            AssetKind::Prefab
+        );
+        assert_eq!(classify_ron("(actions: {}, axes: {})"), AssetKind::InputMap);
+        assert_eq!(classify_ron("(events: [])"), AssetKind::InputRecording);
+        assert_eq!(classify_ron("(unrelated: 1)"), AssetKind::Other);
+        assert_eq!(classify_ron("not ron"), AssetKind::Other);
+    }
+
+    #[test]
+    fn lists_the_demo_assets() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../samples/demo_assets");
+        let entries = list_directory(&root).unwrap();
+        let summary: Vec<(&str, AssetKind)> =
+            entries.iter().map(|e| (e.name.as_str(), e.kind)).collect();
+        assert_eq!(
+            summary[..4],
+            [
+                ("prefabs", AssetKind::Folder),
+                ("replays", AssetKind::Folder),
+                ("sounds", AssetKind::Folder),
+                ("textures", AssetKind::Folder),
+            ]
+        );
+        assert!(summary.contains(&("level.ron", AssetKind::Scene)));
+        assert!(summary.contains(&("input.ron", AssetKind::InputMap)));
+
+        let prefabs = list_directory(&root.join("prefabs")).unwrap();
+        assert!(
+            prefabs.iter().all(|e| e.kind == AssetKind::Prefab),
+            "{prefabs:?}"
+        );
+        assert_eq!(
+            classify(&root.join("replays/collect.ron")),
+            AssetKind::InputRecording
+        );
+        assert_eq!(
+            classify(&root.join("textures/grid.png")),
+            AssetKind::Texture
+        );
+        assert_eq!(classify(&root.join("sounds/jump.wav")), AssetKind::Sound);
+        assert!(AssetKind::Prefab.is_placeable() && !AssetKind::Scene.is_placeable());
+    }
+}

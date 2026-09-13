@@ -1,0 +1,113 @@
+//! Renders the whole editor UI offscreen on the demo level.
+//!
+//! Skips (passes with a message) when no GPU adapter is available, unless
+//! `ACKEE_REQUIRE_GPU=1` is set, as it is in CI.
+
+use std::path::PathBuf;
+
+use ackee_editor::{EditorApp, ViewCamera};
+use ackee_editor_core::EditorOptions;
+use ackee_engine::asset::ImageData;
+use ackee_engine::core::log::LogBuffer;
+
+fn demo_scene() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../samples/demo_assets/level.ron")
+}
+
+fn render(setup: impl FnOnce(&mut EditorApp), frames: u32) -> Option<ImageData> {
+    let options = EditorOptions {
+        scene: Some(demo_scene()),
+        ..Default::default()
+    };
+    match ackee_editor::screenshot(options, [1280, 720], frames, LogBuffer::new(100), setup) {
+        Ok(image) => Some(image),
+        Err(error)
+            if error.contains("no suitable GPU adapter")
+                && std::env::var_os("ACKEE_REQUIRE_GPU").is_none() =>
+        {
+            eprintln!("skipping GPU test: {error}");
+            None
+        }
+        Err(error) => panic!("{error}"),
+    }
+}
+
+fn distinct_colors(image: &ImageData, x: std::ops::Range<u32>, y: std::ops::Range<u32>) -> usize {
+    let mut colors = std::collections::HashSet::new();
+    for y in y.step_by(7) {
+        for x in x.clone().step_by(7) {
+            colors.insert(image.pixel(x, y));
+        }
+    }
+    colors.len()
+}
+
+fn save(image: &ImageData, name: &str) {
+    if let Some(dir) = std::env::var_os("ACKEE_TEST_OUTPUT") {
+        image.save_png(PathBuf::from(dir).join(name)).unwrap();
+    }
+}
+
+#[test]
+fn editor_renders_panels_and_the_scene() {
+    let Some(image) = render(
+        |app| {
+            let crate3 = app
+                .editor
+                .hierarchy()
+                .into_iter()
+                .find(|row| row.label == "Crate3")
+                .map(|row| row.entity);
+            app.editor.select(crate3);
+        },
+        4,
+    ) else {
+        return;
+    };
+    assert_eq!((image.width, image.height), (1280, 720));
+    save(&image, "editor.png");
+
+    // The viewport (center) shows the lit, textured level; the side panels show text on a
+    // flat background.
+    let viewport = distinct_colors(&image, 360..920, 120..420);
+    assert!(
+        viewport > 60,
+        "viewport shows the scene ({viewport} colors)"
+    );
+    let hierarchy = distinct_colors(&image, 10..200, 100..600);
+    assert!(
+        hierarchy > 4,
+        "hierarchy lists entities ({hierarchy} colors)"
+    );
+    let menu = image.pixel(640, 8);
+    assert!(
+        menu[..3].iter().all(|&c| c < 80),
+        "dark theme menu bar, got {menu:?}"
+    );
+}
+
+#[test]
+fn play_mode_shows_the_game_camera() {
+    let Some(editing) = render(|_| {}, 3) else {
+        return;
+    };
+    let Some(playing) = render(
+        |app| {
+            app.toggle_play();
+            assert_eq!(app.ui.view, ViewCamera::Game);
+        },
+        30,
+    ) else {
+        return;
+    };
+    save(&playing, "editor_playing.png");
+    let differing = (120..420)
+        .step_by(10)
+        .flat_map(|y| (360..920).step_by(10).map(move |x| (x, y)))
+        .filter(|&(x, y)| editing.pixel(x, y) != playing.pixel(x, y))
+        .count();
+    assert!(
+        differing > 500,
+        "the game camera sees a different view ({differing} pixels differ)"
+    );
+}

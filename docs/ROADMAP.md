@@ -43,7 +43,7 @@ Language baselines apply to every phase: **C++20 or newer** and **Rust edition 2
 - [x] C++20 and C++23 modules load together in one process.
 - [x] `ackee build` rejects an edition 2021 game crate (before compiling; the SDK macro and the engine loader also refuse it).
 
-## Phase 3: Gameplay systems. Milestone: "Playable Demo" (Rust and C++) ← *current*
+## Phase 3: Gameplay systems. Milestone: "Playable Demo" (Rust and C++)
 - [x] Scenes and prefabs (RON): meshes, PBR materials, cameras, lights, physics, character controllers, gameplay components with property overrides; unqualified component names so one scene serves both languages
 - [x] Physics (rapier3d 0.35): rigid bodies, colliders, sensors, kinematic character controller that pushes dynamic bodies, raycasts, overlaps, fixed 60 Hz step
 - [x] Input action maps and axes (RON), frame-indexed input recording and replay
@@ -61,8 +61,23 @@ The demo is a small third-person physics game: move and jump, push crates, colle
 - [x] Both demos are playable and hot-reload.
 - [x] With the same recorded input, both reach the same score and positions: the parity test compares simulation reports, and CI also compares rendered screenshots (byte-identical on Windows).
 
-## Phase 4: Editor. Milestone: "Ackee Editor"
-egui editor with a docked layout: viewport with gizmos, hierarchy, reflection-driven inspector (C++ and Rust properties), content browser, play-in-editor with scene snapshot and restore, undo/redo, and project settings.
+## Phase 4: Editor. Milestone: "Ackee Editor" ← *current*
+- [x] `ackee_editor_core` (no UI, Rust 1.89): scene documents, undo/redo with merged drags, entity-by-entity world sync, prefab overrides, picking, scene camera, asset classification, background builds, play-in-editor
+- [x] `ackee_editor` (egui 0.36, Rust 1.96): docked layout (egui_dock), menus, toolbar, shortcuts, dialogs
+- [x] Viewport: scene and game cameras, fly/orbit/pan/zoom, click to select, translate/rotate/scale gizmo (transform-gizmo-egui) with local/world and snapping, grid, selection bounds, camera and light markers, drag-and-drop placement of prefabs and models
+- [x] Hierarchy: create presets, select, rename, reorder, duplicate, delete, filter; prefab instances marked
+- [x] Inspector: every engine component (mesh, material, camera, light, rigid body, collider, character controller) and reflected gameplay properties from C++ and Rust modules, with language badges, overrides, reset, add and remove
+- [x] Content browser: folders, scenes, prefabs, models, textures, sounds; open scenes, place assets, assign textures by drag and drop
+- [x] Play, pause, step and stop, with the scene restored on stop; the game gets keyboard input while playing
+- [x] Scene settings (exposure, bloom, gravity, globals, saved in the scene) and project settings (`ackee.toml` `[game]` and `[window]`, comments preserved)
+- [x] Console with engine log and build output; Build button runs `ackee build` and the module hot-reloads
+- [x] `ackee edit <project>`; headless editor screenshots (`--screenshot`) used by tests and CI
+- [ ] Multi-selection and parenting (needs a transform hierarchy in the scene format)
+- [ ] Verified on Linux (CI)
+
+**Done when:**
+- [x] The demo level can be edited, undone, played and saved in the editor for both the C++ and Rust projects (verified by `crates/ackee_editor_core/tests/editor.rs` and interactively on Windows).
+- [x] The inspector shows identical reflected properties for the C++ and Rust implementations of the demo components.
 
 ## Phase 5: Production readiness
 Asset cooking and `ackee package`, skeletal animation, particles, in-game UI, 2D sprite renderer, profiler integration, documentation site, more samples.

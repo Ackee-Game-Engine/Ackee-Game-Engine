@@ -1,12 +1,27 @@
 [package]
 name = "ackee_editor"
-description = "The Ackee Editor (Phase 4): scene view, hierarchy, inspector and content browser."
+description = "The Ackee Editor: docked scene view, hierarchy, inspector, content browser and play-in-editor."
 version.workspace = true
 edition.workspace = true
-rust-version.workspace = true
+# The editor UI (egui 0.36 and its gizmo) needs a newer compiler than the runtime and
+# SDKs, which stay at the workspace minimum. See docs/adr/0005-editor-architecture.md.
+rust-version = "1.96"
 license.workspace = true
 authors.workspace = true
 publish = false
+
+[dependencies]
+ackee_editor_core.workspace = true
+ackee_engine.workspace = true
+ackee_project.workspace = true
+egui = "0.36"
+egui-wgpu = { version = "0.36", default-features = false, features = ["winit"] }
+egui-winit = { version = "0.36", default-features = false, features = ["clipboard", "links", "wayland", "x11"] }
+egui_dock = "0.21"
+pollster.workspace = true
+transform-gizmo-egui = "0.11"
+wgpu.workspace = true
+winit.workspace = true
 
 [lints]
 workspace = true

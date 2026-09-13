@@ -1,0 +1,21 @@
+//! Editor logic without a user interface: scene documents with undo/redo, keeping a live
+//! world in sync with them, picking, the scene camera, the content browser's asset model,
+//! project settings, background builds, and play-in-editor.
+//!
+//! The `ackee_editor` crate puts an egui interface on top. Keeping the logic here means it
+//! is tested without a window and builds with the same Rust version as the runtime.
+
+pub mod assets;
+pub mod build;
+pub mod camera;
+mod editor;
+pub mod history;
+pub mod picking;
+pub mod prefab;
+
+pub use camera::EditorCamera;
+pub use editor::{
+    ComponentView, Editor, EditorOptions, EntityKind, HierarchyRow, PlayState, Preset, PropertyRow,
+    transform_desc,
+};
+pub use history::{Edit, History};

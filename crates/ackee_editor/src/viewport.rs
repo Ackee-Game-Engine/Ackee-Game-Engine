@@ -1,0 +1,425 @@
+//! The scene view: the rendered scene, camera navigation, picking, the transform gizmo,
+//! overlays (grid, selection bounds, camera and light markers) and asset drops.
+
+use std::path::PathBuf;
+
+use ackee_editor_core::picking::Ray;
+use ackee_editor_core::{Editor, EditorCamera, EntityKind, PlayState};
+use ackee_engine::core::math::{Mat4, Vec2, Vec3};
+use ackee_engine::scene::Transform;
+use egui::{Color32, PointerButton, Pos2, Rect, Stroke};
+use transform_gizmo_egui::math::{DMat4, DQuat, DVec3};
+use transform_gizmo_egui::{GizmoConfig, GizmoExt, GizmoMode, GizmoOrientation, GizmoVisuals};
+
+use crate::app::{GizmoKind, UiState, ViewCamera};
+
+/// Dragged from the content browser.
+#[derive(Debug, Clone)]
+pub struct AssetPayload(pub PathBuf);
+
+/// A camera navigation drag in progress.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Navigation {
+    Look,
+    Pan,
+    Orbit,
+}
+
+pub fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
+    let rect = ui.available_rect_before_wrap();
+    ui.allocate_rect(rect, egui::Sense::hover());
+    let pixels_per_point = ui.ctx().pixels_per_point();
+    state.viewport_pixels = Some([
+        (rect.width() * pixels_per_point).round().max(1.0) as u32,
+        (rect.height() * pixels_per_point).round().max(1.0) as u32,
+    ]);
+    let painter = ui.painter_at(rect);
+    match state.viewport_texture {
+        Some(texture) => {
+            painter.image(
+                texture,
+                rect,
+                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                Color32::WHITE,
+            );
+        }
+        None => {
+            painter.rect_filled(rect, 0.0, Color32::from_gray(24));
+        }
+    }
+
+    let game_view = state.view == ViewCamera::Game;
+    let hovered = ui.rect_contains_pointer(rect);
+    let aspect = rect.width() / rect.height().max(1.0);
+
+    if game_view {
+        let text = match editor.game_camera() {
+            Some(_) if editor.state() == PlayState::Editing => "Game view (press Play to run)",
+            Some(_) => "",
+            None => "The scene has no active camera",
+        };
+        overlay_text(&painter, rect, text);
+        if editor.state() == PlayState::Playing
+            && hovered
+            && ui.input(|i| i.pointer.primary_pressed())
+        {
+            state.game_has_focus = true;
+        }
+        handle_drop(ui, editor, state, rect, hovered, aspect);
+        return;
+    }
+
+    navigate(ui, editor, state, rect, hovered);
+    draw_grid(&painter, &editor.camera, rect);
+    draw_markers(&painter, editor, rect);
+    if let Some(entity) = editor.selection() {
+        draw_selection(&painter, editor, entity, rect);
+    }
+
+    let gizmo_used = gizmo(ui, editor, state, rect);
+
+    if hovered
+        && !gizmo_used
+        && state.navigation.is_none()
+        && ui.input(|i| i.pointer.primary_clicked() && !i.modifiers.alt)
+        && let Some(pos) = ui.input(|i| i.pointer.interact_pos())
+    {
+        let ray = viewport_ray(&editor.camera, rect, pos);
+        let picked = editor.pick(&ray);
+        editor.select(picked);
+        if editor.state() == PlayState::Playing {
+            state.game_has_focus = false;
+        }
+    }
+
+    handle_drop(ui, editor, state, rect, hovered, aspect);
+    overlay_text(
+        &painter,
+        rect,
+        "RMB drag: look + WASD/QE fly   MMB drag: pan   Alt+LMB: orbit   Wheel: zoom   F: frame",
+    );
+}
+
+fn overlay_text(painter: &egui::Painter, rect: Rect, text: &str) {
+    if text.is_empty() {
+        return;
+    }
+    painter.text(
+        rect.left_top() + egui::vec2(8.0, 6.0),
+        egui::Align2::LEFT_TOP,
+        text,
+        egui::FontId::proportional(12.0),
+        Color32::from_white_alpha(150),
+    );
+}
+
+fn viewport_ray(camera: &EditorCamera, rect: Rect, pos: Pos2) -> Ray {
+    let uv = Vec2::new(
+        (pos.x - rect.left()) / rect.width().max(1.0),
+        (pos.y - rect.top()) / rect.height().max(1.0),
+    );
+    camera.ray(uv, rect.width() / rect.height().max(1.0))
+}
+
+fn navigate(ui: &egui::Ui, editor: &mut Editor, state: &mut UiState, rect: Rect, hovered: bool) {
+    let input = ui.input(|i| i.clone());
+    let pointer = &input.pointer;
+    if hovered && state.navigation.is_none() {
+        state.navigation = if pointer.button_pressed(PointerButton::Secondary) {
+            Some(Navigation::Look)
+        } else if pointer.button_pressed(PointerButton::Middle) {
+            Some(Navigation::Pan)
+        } else if pointer.button_pressed(PointerButton::Primary) && input.modifiers.alt {
+            Some(Navigation::Orbit)
+        } else {
+            None
+        };
+    }
+    let delta = pointer.delta();
+    let delta = Vec2::new(delta.x, delta.y);
+    match state.navigation {
+        Some(Navigation::Look) if pointer.secondary_down() => {
+            editor.camera.look(delta);
+            let speed = editor.camera.distance.clamp(2.0, 60.0)
+                * if input.modifiers.shift { 3.0 } else { 1.0 }
+                * input.stable_dt.min(0.1);
+            let axis = |positive: egui::Key, negative: egui::Key| {
+                f32::from(u8::from(input.key_down(positive)))
+                    - f32::from(u8::from(input.key_down(negative)))
+            };
+            let fly = Vec3::new(
+                axis(egui::Key::D, egui::Key::A),
+                axis(egui::Key::E, egui::Key::Q),
+                axis(egui::Key::W, egui::Key::S),
+            );
+            if fly != Vec3::ZERO {
+                editor.camera.fly(fly * speed);
+                ui.ctx().request_repaint();
+            }
+        }
+        Some(Navigation::Pan) if pointer.middle_down() => editor.camera.pan(delta, rect.height()),
+        Some(Navigation::Orbit) if pointer.primary_down() => editor.camera.orbit(delta),
+        Some(_) => state.navigation = None,
+        None => {}
+    }
+    if hovered {
+        let scroll = input.smooth_scroll_delta.y;
+        if scroll != 0.0 {
+            editor.camera.zoom(scroll / 60.0);
+        }
+    }
+}
+
+fn to_dmat4(matrix: Mat4) -> DMat4 {
+    DMat4::from_cols_array(&matrix.to_cols_array().map(f64::from))
+}
+
+/// Shows the transform gizmo on the selection. Returns whether the pointer is using it.
+fn gizmo(ui: &egui::Ui, editor: &mut Editor, state: &mut UiState, rect: Rect) -> bool {
+    let (Some(entity), true) = (editor.selection(), state.navigation.is_none()) else {
+        return false;
+    };
+    let Some(transform) = editor.transform(entity) else {
+        return false;
+    };
+    let camera = editor.camera;
+    let aspect = rect.width() / rect.height().max(1.0);
+    // The gizmo expects an OpenGL-style depth range; screen positions are the same.
+    let projection = ackee_engine::core::math::camera::rh::proj::opengl::perspective(
+        camera.fov_y_degrees.to_radians(),
+        aspect,
+        camera.near,
+        camera.far,
+    );
+    let snapping = state.snapping || ui.input(|i| i.modifiers.command);
+    state.gizmo.update_config(GizmoConfig {
+        view_matrix: to_dmat4(camera.view()).into(),
+        projection_matrix: to_dmat4(projection).into(),
+        viewport: rect,
+        modes: match state.gizmo_kind {
+            GizmoKind::Translate => GizmoMode::all_translate(),
+            GizmoKind::Rotate => GizmoMode::all_rotate(),
+            GizmoKind::Scale => GizmoMode::all_scale(),
+        },
+        orientation: if state.gizmo_local {
+            GizmoOrientation::Local
+        } else {
+            GizmoOrientation::Global
+        },
+        snapping,
+        snap_distance: 0.5,
+        snap_angle: 15f32.to_radians(),
+        snap_scale: 0.1,
+        visuals: GizmoVisuals {
+            gizmo_size: 90.0,
+            stroke_width: 3.0,
+            ..Default::default()
+        },
+        pixels_per_point: ui.ctx().pixels_per_point(),
+        ..*state.gizmo.config()
+    });
+    let target = transform_gizmo_egui::math::Transform::from_scale_rotation_translation(
+        DVec3::from_array(transform.scale.to_array().map(f64::from)),
+        DQuat::from_array(transform.rotation.to_array().map(f64::from)),
+        DVec3::from_array(transform.translation.to_array().map(f64::from)),
+    );
+    if let Some((_, updated)) = state.gizmo.interact(ui, &[target])
+        && let Some(updated) = updated.first()
+    {
+        let scale = DVec3::from(updated.scale);
+        let rotation = DQuat::from(updated.rotation);
+        let translation = DVec3::from(updated.translation);
+        let moved = Transform {
+            translation: Vec3::new(
+                translation.x as f32,
+                translation.y as f32,
+                translation.z as f32,
+            ),
+            rotation: ackee_engine::core::math::Quat::from_xyzw(
+                rotation.x as f32,
+                rotation.y as f32,
+                rotation.z as f32,
+                rotation.w as f32,
+            ),
+            scale: Vec3::new(scale.x as f32, scale.y as f32, scale.z as f32),
+        };
+        let result = editor.set_transform(entity, moved, Some("gizmo".into()));
+        state.report(result);
+        return true;
+    }
+    state.gizmo.is_focused()
+}
+
+/// Projects a world-space segment into the viewport, clipped against the near plane.
+fn project_segment(camera: &EditorCamera, rect: Rect, a: Vec3, b: Vec3) -> Option<(Pos2, Pos2)> {
+    let view = camera.view();
+    let (mut a, mut b) = (view.transform_point3(a), view.transform_point3(b));
+    let near = -camera.near * 1.01;
+    if a.z > near && b.z > near {
+        return None;
+    }
+    if a.z > near {
+        a = b + (a - b) * ((near - b.z) / (a.z - b.z));
+    } else if b.z > near {
+        b = a + (b - a) * ((near - a.z) / (b.z - a.z));
+    }
+    let projection = camera.projection(rect.width() / rect.height().max(1.0));
+    let to_screen = |p: Vec3| {
+        let ndc = projection.project_point3(p);
+        Pos2::new(
+            rect.left() + (ndc.x + 1.0) * 0.5 * rect.width(),
+            rect.top() + (1.0 - ndc.y) * 0.5 * rect.height(),
+        )
+    };
+    Some((to_screen(a), to_screen(b)))
+}
+
+fn draw_grid(painter: &egui::Painter, camera: &EditorCamera, rect: Rect) {
+    let extent = 50;
+    for i in -extent..=extent {
+        let major = i % 10 == 0;
+        let alpha = if i == 0 {
+            0
+        } else if major {
+            60
+        } else {
+            22
+        };
+        if alpha == 0 {
+            continue;
+        }
+        let stroke = Stroke::new(1.0, Color32::from_white_alpha(alpha));
+        let (f, e) = (i as f32, extent as f32);
+        for (a, b) in [
+            (Vec3::new(f, 0.0, -e), Vec3::new(f, 0.0, e)),
+            (Vec3::new(-e, 0.0, f), Vec3::new(e, 0.0, f)),
+        ] {
+            if let Some((p, q)) = project_segment(camera, rect, a, b) {
+                painter.line_segment([p, q], stroke);
+            }
+        }
+    }
+    let e = extent as f32;
+    for (axis, color) in [
+        (Vec3::X, Color32::from_rgb(200, 70, 90)),
+        (Vec3::Z, Color32::from_rgb(70, 120, 220)),
+    ] {
+        if let Some((p, q)) = project_segment(camera, rect, -axis * e, axis * e) {
+            painter.line_segment([p, q], Stroke::new(1.5, color.gamma_multiply(0.8)));
+        }
+    }
+}
+
+fn draw_markers(painter: &egui::Painter, editor: &Editor, rect: Rect) {
+    let aspect = rect.width() / rect.height().max(1.0);
+    for (entity, transform, kind) in editor.markers() {
+        let Some(uv) = editor.camera.project(transform.translation, aspect) else {
+            continue;
+        };
+        let pos = Pos2::new(
+            rect.left() + uv.x * rect.width(),
+            rect.top() + uv.y * rect.height(),
+        );
+        if !rect.contains(pos) {
+            continue;
+        }
+        let selected = editor.selection() == Some(entity);
+        let color = match kind {
+            EntityKind::Light => Color32::from_rgb(255, 214, 90),
+            _ => Color32::from_rgb(150, 200, 255),
+        };
+        let color = if selected { Color32::WHITE } else { color };
+        painter.circle_stroke(pos, 9.0, Stroke::new(2.0, color));
+        let label = if kind == EntityKind::Light { "L" } else { "C" };
+        painter.text(
+            pos,
+            egui::Align2::CENTER_CENTER,
+            label,
+            egui::FontId::monospace(11.0),
+            color,
+        );
+        // Where it points.
+        if let Some((p, q)) = project_segment(
+            &editor.camera,
+            rect,
+            transform.translation,
+            transform.translation + transform.forward() * 1.5,
+        ) {
+            painter.line_segment([p, q], Stroke::new(1.5, color.gamma_multiply(0.8)));
+        }
+    }
+}
+
+fn draw_selection(
+    painter: &egui::Painter,
+    editor: &mut Editor,
+    entity: ackee_engine::ecs::Entity,
+    rect: Rect,
+) {
+    const EDGES: [(usize, usize); 12] = [
+        (0, 1),
+        (1, 2),
+        (2, 3),
+        (3, 0),
+        (4, 5),
+        (5, 6),
+        (6, 7),
+        (7, 4),
+        (0, 4),
+        (1, 5),
+        (2, 6),
+        (3, 7),
+    ];
+    let stroke = Stroke::new(1.5, Color32::from_rgb(255, 170, 40));
+    for (bounds, matrix) in editor.shapes(entity) {
+        let corners = bounds.corners().map(|c| matrix.transform_point3(c));
+        for (a, b) in EDGES {
+            if let Some((p, q)) = project_segment(&editor.camera, rect, corners[a], corners[b]) {
+                painter.line_segment([p, q], stroke);
+            }
+        }
+    }
+}
+
+/// Places prefabs and models dropped from the content browser where the cursor points.
+fn handle_drop(
+    ui: &egui::Ui,
+    editor: &mut Editor,
+    state: &mut UiState,
+    rect: Rect,
+    hovered: bool,
+    _aspect: f32,
+) {
+    let ctx = ui.ctx();
+    if !hovered || !egui::DragAndDrop::has_payload_of_type::<AssetPayload>(ctx) {
+        return;
+    }
+    let Some(pos) = ui.input(|i| i.pointer.hover_pos()) else {
+        return;
+    };
+    let ray = viewport_ray(&editor.camera, rect, pos);
+    let point = ray
+        .intersect_plane_y(0.0)
+        .filter(|p| p.distance(ray.origin) < 500.0)
+        .unwrap_or(ray.origin + ray.direction * 10.0);
+    if let Some(uv) = editor
+        .camera
+        .project(point, rect.width() / rect.height().max(1.0))
+    {
+        let at = Pos2::new(
+            rect.left() + uv.x * rect.width(),
+            rect.top() + uv.y * rect.height(),
+        );
+        ui.painter_at(rect).circle_stroke(
+            at,
+            12.0,
+            Stroke::new(2.0, Color32::from_rgb(120, 220, 140)),
+        );
+    }
+    if ui.input(|i| i.pointer.any_released())
+        && let Some(payload) = egui::DragAndDrop::take_payload::<AssetPayload>(ctx)
+    {
+        let result = editor.instantiate(&payload.0, point);
+        state.report(result);
+    }
+}

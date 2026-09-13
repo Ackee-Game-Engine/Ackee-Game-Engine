@@ -5,6 +5,7 @@
 //!              [--input input.ron] [--replay replay.ron] [--record replay.ron]
 //!              [--report report.json] [--save-dir dir]
 //!              [--frames N] [--screenshot out.png | --simulate] [--no-hot-reload] [--mute]
+//!              [--title T] [--window-size WxH] [--no-vsync]
 //!
 //! ackee_player --module spinner_cpp.dll --component Spinner      (no scene: demo cube)
 //! ```
@@ -16,7 +17,8 @@ use ackee_engine::prelude::*;
 
 const USAGE: &str = "usage: ackee_player --module <path>... [--scene level.ron [--input input.ron]] \
                      [--component <Type|module.Type>]... [--replay r.ron] [--record r.ron] [--report r.json] \
-                     [--save-dir dir] [--frames N] [--screenshot out.png | --simulate] [--no-hot-reload] [--mute]";
+                     [--save-dir dir] [--frames N] [--screenshot out.png | --simulate] [--no-hot-reload] [--mute] \
+                     [--title T] [--window-size WxH] [--no-vsync]";
 
 #[derive(Debug, Default)]
 struct Args {
@@ -33,11 +35,15 @@ struct Args {
     save_dir: Option<PathBuf>,
     simulate: bool,
     mute: bool,
+    title: Option<String>,
+    window_size: Option<(u32, u32)>,
+    vsync: bool,
 }
 
 fn parse_args() -> Result<Args, String> {
     let mut args = Args {
         hot_reload: true,
+        vsync: true,
         ..Default::default()
     };
     let mut it = std::env::args().skip(1);
@@ -63,6 +69,18 @@ fn parse_args() -> Result<Args, String> {
             "--save-dir" => args.save_dir = Some(value("--save-dir")?.into()),
             "--simulate" => args.simulate = true,
             "--mute" => args.mute = true,
+            "--title" => args.title = Some(value("--title")?),
+            "--window-size" => {
+                let text = value("--window-size")?;
+                args.window_size = text
+                    .split_once('x')
+                    .and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)))
+                    .filter(|&(w, h)| w > 0 && h > 0);
+                if args.window_size.is_none() {
+                    return Err(format!("--window-size expects WIDTHxHEIGHT, got `{text}`"));
+                }
+            }
+            "--no-vsync" => args.vsync = false,
             "--help" | "-h" => return Err(USAGE.into()),
             other => return Err(format!("unknown argument `{other}`\n{USAGE}")),
         }
@@ -147,6 +165,20 @@ fn spawn_demo_scene(world: &mut World, components: &[String]) {
     });
 }
 
+fn window_config(args: &Args, default_title: String) -> WindowConfig {
+    let defaults = WindowConfig::default();
+    let (width, height) = args
+        .window_size
+        .unwrap_or((defaults.width, defaults.height));
+    WindowConfig {
+        title: args.title.clone().unwrap_or(default_title),
+        width,
+        height,
+        vsync: args.vsync,
+        ..defaults
+    }
+}
+
 fn close_on_escape(world: &mut World) {
     if world
         .resource::<Input>()
@@ -197,21 +229,18 @@ fn run() -> Result<(), String> {
                 .file_stem()
                 .map(|s| s.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            app.set_window(WindowConfig {
-                title: format!("Ackee Player - {name}"),
-                ..Default::default()
-            })
-            .set_frame_limit(args.frames)
-            .add_plugin(GamePlugin {
-                assets: GameAssets {
-                    root,
-                    scene: scene.clone(),
-                    save_dir,
-                },
-                input_map: args.input.clone(),
-                audio_output: !args.mute && !headless,
-                hot_reload: args.hot_reload && !headless,
-            });
+            app.set_window(window_config(&args, format!("Ackee Player - {name}")))
+                .set_frame_limit(args.frames)
+                .add_plugin(GamePlugin {
+                    assets: GameAssets {
+                        root,
+                        scene: scene.clone(),
+                        save_dir,
+                    },
+                    input_map: args.input.clone(),
+                    audio_output: !args.mute && !headless,
+                    hot_reload: args.hot_reload && !headless,
+                });
             if let Some(path) = &args.replay {
                 let recording = InputRecording::load(path)?;
                 app.world_mut().insert_resource(InputReplay(recording));
@@ -264,15 +293,12 @@ fn run() -> Result<(), String> {
                 ));
             }
             let title = format!("Ackee Player - {}", components.join(", "));
-            app.set_window(WindowConfig {
-                title,
-                ..Default::default()
-            })
-            .set_frame_limit(args.frames)
-            .add_plugin(ScriptPlugin {
-                hot_reload: args.hot_reload && !headless,
-            })
-            .add_startup_system(move |world| spawn_demo_scene(world, &components));
+            app.set_window(window_config(&args, title))
+                .set_frame_limit(args.frames)
+                .add_plugin(ScriptPlugin {
+                    hot_reload: args.hot_reload && !headless,
+                })
+                .add_startup_system(move |world| spawn_demo_scene(world, &components));
         }
     }
     app.add_system(close_on_escape);

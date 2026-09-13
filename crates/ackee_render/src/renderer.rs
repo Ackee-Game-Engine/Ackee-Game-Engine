@@ -140,10 +140,13 @@ enum Target {
 
 /// Owns the GPU device and all GPU resources, and draws the scene.
 pub struct Renderer {
+    adapter: wgpu::Adapter,
     device: wgpu::Device,
     queue: wgpu::Queue,
     info: RendererInfo,
     target: Target,
+    /// Incremented whenever the offscreen target texture is recreated.
+    target_generation: u64,
     color_format: wgpu::TextureFormat,
     width: u32,
     height: u32,
@@ -192,8 +195,7 @@ impl Renderer {
         height: u32,
         vsync: bool,
     ) -> Result<Self, RenderError> {
-        let instance =
-            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+        let instance = Self::create_instance();
         let surface = instance
             .create_surface(target)
             .map_err(RenderError::CreateSurface)?;
@@ -220,9 +222,9 @@ impl Renderer {
 
         let color_format = config.format;
         Ok(Self::build(
+            adapter,
             device,
             queue,
-            adapter.get_info(),
             Target::Surface { surface, config },
             color_format,
             width.max(1),
@@ -232,16 +234,28 @@ impl Renderer {
 
     /// Creates a renderer that draws into an offscreen texture (tests, screenshots, CI).
     pub async fn headless(width: u32, height: u32) -> Result<Self, RenderError> {
-        let instance =
-            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
-        let adapter = request_adapter(&instance, None).await?;
+        let instance = Self::create_instance();
+        Self::offscreen(&instance, None, width, height).await
+    }
+
+    /// Creates a renderer that draws into an offscreen texture on an adapter that can also
+    /// present to `surface`. The caller owns the surface and can draw its own UI into it with
+    /// [`Renderer::device`], showing the scene via [`Renderer::target_view`] (the editor
+    /// does this).
+    pub async fn offscreen(
+        instance: &wgpu::Instance,
+        compatible_surface: Option<&wgpu::Surface<'_>>,
+        width: u32,
+        height: u32,
+    ) -> Result<Self, RenderError> {
+        let adapter = request_adapter(instance, compatible_surface).await?;
         let (device, queue) = request_device(&adapter).await?;
         let (width, height) = (width.max(1), height.max(1));
         let (texture, view) = create_offscreen_target(&device, width, height);
         Ok(Self::build(
+            adapter,
             device,
             queue,
-            adapter.get_info(),
             Target::Offscreen { texture, view },
             OFFSCREEN_FORMAT,
             width,
@@ -249,15 +263,21 @@ impl Renderer {
         ))
     }
 
+    /// A wgpu instance configured from the environment (`WGPU_BACKEND` and friends).
+    pub fn create_instance() -> wgpu::Instance {
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env())
+    }
+
     fn build(
+        adapter: wgpu::Adapter,
         device: wgpu::Device,
         queue: wgpu::Queue,
-        adapter_info: wgpu::AdapterInfo,
         target: Target,
         color_format: wgpu::TextureFormat,
         width: u32,
         height: u32,
     ) -> Self {
+        let adapter_info = adapter.get_info();
         let info = RendererInfo {
             adapter_name: adapter_info.name,
             backend: format!("{:?}", adapter_info.backend),
@@ -511,10 +531,12 @@ impl Renderer {
             shadow_view,
             shadow_bind_group,
             shadow_light_buffer,
+            adapter,
             device,
             queue,
             info,
             target,
+            target_generation: 0,
             color_format,
             width,
             height,
@@ -550,6 +572,31 @@ impl Renderer {
         (self.width, self.height)
     }
 
+    pub fn adapter(&self) -> &wgpu::Adapter {
+        &self.adapter
+    }
+
+    pub fn device(&self) -> &wgpu::Device {
+        &self.device
+    }
+
+    pub fn queue(&self) -> &wgpu::Queue {
+        &self.queue
+    }
+
+    /// The offscreen color target (sRGB RGBA8, sampleable), or `None` for window renderers.
+    pub fn target_view(&self) -> Option<&wgpu::TextureView> {
+        match &self.target {
+            Target::Offscreen { view, .. } => Some(view),
+            Target::Surface { .. } => None,
+        }
+    }
+
+    /// Changes whenever [`Renderer::target_view`] is replaced by a new texture (on resize).
+    pub fn target_generation(&self) -> u64 {
+        self.target_generation
+    }
+
     /// Resizes the render target. Zero sizes (minimized windows) are ignored.
     pub fn resize(&mut self, width: u32, height: u32) {
         if width == 0 || height == 0 || (width, height) == (self.width, self.height) {
@@ -565,6 +612,7 @@ impl Renderer {
             }
             Target::Offscreen { texture, view } => {
                 (*texture, *view) = create_offscreen_target(&self.device, width, height);
+                self.target_generation += 1;
             }
         }
         self.depth_view = create_depth_view(&self.device, width, height);
@@ -650,6 +698,15 @@ impl Renderer {
     pub fn create_material(&mut self, desc: MaterialDesc) -> Handle<Material> {
         let material = self.build_material(desc);
         self.materials.insert(material)
+    }
+
+    /// Frees a material. Entities still referencing it are skipped when drawing.
+    pub fn remove_material(&mut self, handle: Handle<Material>) -> bool {
+        self.materials.remove(handle).is_some()
+    }
+
+    pub fn material_count(&self) -> usize {
+        self.materials.len()
     }
 
     fn build_material(&self, desc: MaterialDesc) -> Material {
@@ -742,6 +799,16 @@ impl Renderer {
             .query_ref::<(&Transform, &Camera)>()
             .find(|(_, camera)| camera.active)
             .map(|(t, c)| (*t, *c));
+        self.render_world_with_camera(world, camera)
+    }
+
+    /// Draws every `MeshRenderer` in the world from the given viewpoint (for example an
+    /// editor camera that is not an entity). `None` clears the frame.
+    pub fn render_world_with_camera(
+        &mut self,
+        world: &World,
+        camera: Option<(Transform, Camera)>,
+    ) -> Result<(), RenderError> {
         let (light_transform, light) = world
             .query_ref::<(&Transform, &DirectionalLight)>()
             .next()
@@ -975,69 +1042,77 @@ impl Renderer {
         let Target::Offscreen { texture, .. } = &self.target else {
             return Err(RenderError::NotOffscreen);
         };
-        let (width, height) = (self.width, self.height);
-        let unpadded = width * 4;
-        let padded = unpadded.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
-            * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
-        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("ackee readback"),
-            size: u64::from(padded * height),
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
-        let mut encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("ackee readback"),
-            });
-        encoder.copy_texture_to_buffer(
-            texture.as_image_copy(),
-            wgpu::TexelCopyBufferInfo {
-                buffer: &buffer,
-                layout: wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(padded),
-                    rows_per_image: None,
-                },
-            },
-            wgpu::Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
-            },
-        );
-        let submission = self.queue.submit([encoder.finish()]);
+        read_texture(&self.device, &self.queue, texture)
+    }
+}
 
-        let (sender, receiver) = mpsc::channel();
-        buffer.map_async(wgpu::MapMode::Read, .., move |result| {
-            let _ = sender.send(result);
-        });
-        self.device
-            .poll(wgpu::PollType::Wait {
-                submission_index: Some(submission),
-                timeout: None,
-            })
-            .map_err(|e| RenderError::Readback(e.to_string()))?;
-        receiver
-            .recv()
-            .map_err(|e| RenderError::Readback(e.to_string()))?
-            .map_err(|e| RenderError::Readback(e.to_string()))?;
-
-        let mapped = buffer
-            .get_mapped_range(..)
-            .map_err(|e| RenderError::Readback(e.to_string()))?;
-        let mut rgba8 = Vec::with_capacity((unpadded * height) as usize);
-        for row in mapped.chunks_exact(padded as usize) {
-            rgba8.extend_from_slice(&row[..unpadded as usize]);
-        }
-        drop(mapped);
-        buffer.unmap();
-        Ok(ImageData {
+/// Reads an RGBA8 texture (created with `COPY_SRC`) back to the CPU.
+pub fn read_texture(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    texture: &wgpu::Texture,
+) -> Result<ImageData, RenderError> {
+    let size = texture.size();
+    let (width, height) = (size.width, size.height);
+    let unpadded = width * 4;
+    let padded =
+        unpadded.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("ackee readback"),
+        size: u64::from(padded * height),
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+        label: Some("ackee readback"),
+    });
+    encoder.copy_texture_to_buffer(
+        texture.as_image_copy(),
+        wgpu::TexelCopyBufferInfo {
+            buffer: &buffer,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(padded),
+                rows_per_image: None,
+            },
+        },
+        wgpu::Extent3d {
             width,
             height,
-            rgba8,
+            depth_or_array_layers: 1,
+        },
+    );
+    let submission = queue.submit([encoder.finish()]);
+
+    let (sender, receiver) = mpsc::channel();
+    buffer.map_async(wgpu::MapMode::Read, .., move |result| {
+        let _ = sender.send(result);
+    });
+    device
+        .poll(wgpu::PollType::Wait {
+            submission_index: Some(submission),
+            timeout: None,
         })
+        .map_err(|e| RenderError::Readback(e.to_string()))?;
+    receiver
+        .recv()
+        .map_err(|e| RenderError::Readback(e.to_string()))?
+        .map_err(|e| RenderError::Readback(e.to_string()))?;
+
+    let mapped = buffer
+        .get_mapped_range(..)
+        .map_err(|e| RenderError::Readback(e.to_string()))?;
+    let mut rgba8 = Vec::with_capacity((unpadded * height) as usize);
+    for row in mapped.chunks_exact(padded as usize) {
+        rgba8.extend_from_slice(&row[..unpadded as usize]);
     }
+    drop(mapped);
+    buffer.unmap();
+    Ok(ImageData {
+        width,
+        height,
+        rgba8,
+    })
 }
 
 async fn request_adapter(
@@ -1091,7 +1166,9 @@ fn create_offscreen_target(
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
         format: OFFSCREEN_FORMAT,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+            | wgpu::TextureUsages::COPY_SRC
+            | wgpu::TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
     });
     let view = texture.create_view(&Default::default());

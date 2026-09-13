@@ -1,0 +1,131 @@
+//! `ackee_editor`: the Ackee Editor. Usually started with `ackee edit <project>`.
+//!
+//! ```text
+//! ackee_editor [--project dir] [--scene level.ron] [--module game.dll]... [--input input.ron]
+//!              [--mute] [--frames N] [--screenshot out.png [--size 1600x900] [--select Name] [--play N]]
+//! ```
+
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use ackee_editor::{EditorApp, ViewCamera};
+use ackee_editor_core::EditorOptions;
+
+const USAGE: &str = "usage: ackee_editor [--project dir] [--scene level.ron] [--module game.dll]... \
+                     [--input input.ron] [--mute] \
+                     [--screenshot out.png [--size WxH] [--frames N] [--select Name] [--play frames]]";
+
+#[derive(Debug, Default)]
+struct Args {
+    options: EditorOptions,
+    screenshot: Option<PathBuf>,
+    size: [u32; 2],
+    frames: Option<u32>,
+    select: Option<String>,
+    play: Option<u32>,
+}
+
+fn parse_args() -> Result<Args, String> {
+    let mut args = Args {
+        size: [1600, 900],
+        ..Default::default()
+    };
+    args.options.audio = true;
+    let mut it = std::env::args().skip(1);
+    while let Some(arg) = it.next() {
+        let mut value = |name: &str| {
+            it.next()
+                .ok_or_else(|| format!("{name} needs a value\n{USAGE}"))
+        };
+        match arg.as_str() {
+            "--project" => args.options.project = Some(value("--project")?.into()),
+            "--scene" => args.options.scene = Some(value("--scene")?.into()),
+            "--module" => args.options.modules.push(value("--module")?.into()),
+            "--input" => args.options.input_map = Some(value("--input")?.into()),
+            "--mute" => args.options.audio = false,
+            "--screenshot" => args.screenshot = Some(value("--screenshot")?.into()),
+            "--size" => {
+                let text = value("--size")?;
+                let (w, h) = text
+                    .split_once('x')
+                    .ok_or_else(|| format!("--size expects WIDTHxHEIGHT, got `{text}`"))?;
+                args.size = [
+                    w.parse().map_err(|_| format!("bad width `{w}`"))?,
+                    h.parse().map_err(|_| format!("bad height `{h}`"))?,
+                ];
+            }
+            "--frames" => {
+                args.frames = Some(
+                    value("--frames")?
+                        .parse()
+                        .map_err(|_| "--frames needs a number".to_string())?,
+                );
+            }
+            "--select" => args.select = Some(value("--select")?),
+            "--play" => {
+                args.play = Some(
+                    value("--play")?
+                        .parse()
+                        .map_err(|_| "--play needs a number of frames".to_string())?,
+                );
+            }
+            "--help" | "-h" => return Err(USAGE.into()),
+            other => return Err(format!("unknown argument `{other}`\n{USAGE}")),
+        }
+    }
+    Ok(args)
+}
+
+fn run() -> Result<(), String> {
+    let log = ackee_engine::core::log::init_with_capture(2000)
+        .unwrap_or_else(|| ackee_engine::core::log::LogBuffer::new(2000));
+    let mut args = parse_args()?;
+    let Some(path) = args.screenshot.take() else {
+        return ackee_editor::run(args.options, log, args.frames.map(u64::from));
+    };
+
+    args.options.audio = false;
+    let select = args.select.clone();
+    let play = args.play;
+    let image = ackee_editor::screenshot(
+        args.options,
+        args.size,
+        args.frames.unwrap_or(4) + play.unwrap_or(0),
+        log,
+        |app: &mut EditorApp| {
+            if let Some(name) = &select {
+                let entity = app
+                    .editor
+                    .hierarchy()
+                    .into_iter()
+                    .find(|row| &row.label == name)
+                    .map(|row| row.entity);
+                if entity.is_none() {
+                    eprintln!("warning: no entity named `{name}` to select");
+                }
+                app.editor.select(entity);
+                app.editor.frame_selection();
+                app.editor.camera.distance *= 2.5;
+            }
+            if play.is_some() {
+                app.toggle_play();
+                app.ui.view = ViewCamera::Game;
+            }
+        },
+    )?;
+    image
+        .save_png(&path)
+        .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    println!("saved {}", path.display());
+    Ok(())
+}
+
+fn main() -> ExitCode {
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(message) => {
+            eprintln!("error: {message}");
+            ExitCode::FAILURE
+        }
+    }
+}

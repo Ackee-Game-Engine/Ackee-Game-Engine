@@ -30,39 +30,92 @@ use ackee_core::math::{EulerRot, Quat, Vec3};
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SceneFile {
-    pub entities: Vec<EntityDesc>,
+    #[serde(skip_serializing_if = "is_default")]
+    pub environment: EnvironmentDesc,
     /// Named numbers shared by gameplay code (score, collected count, ...).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub globals: BTreeMap<String, f64>,
+    pub entities: Vec<EntityDesc>,
+}
+
+/// Scene-wide settings: post-processing and physics.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EnvironmentDesc {
+    pub exposure: f32,
+    /// HDR luminance above which pixels bloom.
+    pub bloom_threshold: f32,
+    pub bloom_intensity: f32,
+    /// Meters per second squared.
+    pub gravity: [f32; 3],
+}
+
+impl Default for EnvironmentDesc {
+    fn default() -> Self {
+        Self {
+            exposure: 1.0,
+            bloom_threshold: 1.0,
+            bloom_intensity: 0.35,
+            gravity: [0.0, -9.81, 0.0],
+        }
+    }
+}
+
+fn is_default<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct EntityDesc {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     /// Prefab file. Like every asset path in scenes and prefabs, relative to the game's
     /// asset directory (the directory of the startup scene).
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub prefab: Option<String>,
+    #[serde(skip_serializing_if = "is_default")]
     pub transform: TransformDesc,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub mesh: Option<MeshDesc>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub material: Option<MaterialDesc>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub camera: Option<CameraDesc>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub directional_light: Option<LightDesc>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub rigid_body: Option<RigidBodyDesc>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub collider: Option<ColliderDesc>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub character_controller: Option<CharacterControllerDesc>,
     /// Gameplay (script) components.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub components: Vec<ComponentDesc>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TransformDesc {
+    #[serde(skip_serializing_if = "is_zero")]
     pub translation: [f32; 3],
     /// Euler angles in degrees, applied Y (yaw), then X (pitch), then Z (roll).
+    #[serde(skip_serializing_if = "is_zero")]
     pub rotation: [f32; 3],
+    #[serde(skip_serializing_if = "is_one")]
     pub scale: [f32; 3],
     /// If set, overrides `rotation` so the entity's forward (-Z) faces this point.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub look_at: Option<[f32; 3]>,
+}
+
+fn is_zero(v: &[f32; 3]) -> bool {
+    *v == [0.0; 3]
+}
+
+fn is_one(v: &[f32; 3]) -> bool {
+    *v == [1.0; 3]
 }
 
 impl Default for TransformDesc {
@@ -275,6 +328,7 @@ pub struct ComponentDesc {
     /// `Type` (resolved against loaded modules) or `module.Type`.
     #[serde(rename = "type")]
     pub type_name: String,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub properties: BTreeMap<String, PropertyLiteral>,
 }
 
@@ -407,8 +461,17 @@ impl SceneFile {
             .collect::<Result<_, _>>()?;
         Ok(Self {
             entities,
-            globals: self.globals.clone(),
+            ..self.clone_settings()
         })
+    }
+
+    /// The scene without entities: environment and globals.
+    pub fn clone_settings(&self) -> Self {
+        Self {
+            environment: self.environment,
+            globals: self.globals.clone(),
+            entities: Vec::new(),
+        }
     }
 }
 
@@ -534,6 +597,41 @@ mod tests {
         let scene = SceneFile::parse(SCENE, Path::new("level.ron")).unwrap();
         let reparsed = SceneFile::parse(&scene.to_ron(), Path::new("again.ron")).unwrap();
         assert_eq!(scene, reparsed);
+    }
+
+    #[test]
+    fn serialization_omits_defaults() {
+        let scene = SceneFile {
+            entities: vec![EntityDesc {
+                name: Some("Box".into()),
+                mesh: Some(MeshDesc::Cube),
+                transform: TransformDesc {
+                    translation: [1.0, 0.0, 0.0],
+                    ..Default::default()
+                },
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let text = scene.to_ron();
+        for absent in [
+            "prefab",
+            "camera",
+            "rotation",
+            "scale",
+            "components",
+            "environment",
+            "globals",
+        ] {
+            assert!(!text.contains(absent), "`{absent}` in {text}");
+        }
+        assert_eq!(SceneFile::parse(&text, Path::new("x.ron")).unwrap(), scene);
+
+        let mut tuned = scene.clone();
+        tuned.environment.exposure = 1.5;
+        let text = tuned.to_ron();
+        assert!(text.contains("exposure: 1.5"), "{text}");
+        assert_eq!(SceneFile::parse(&text, Path::new("x.ron")).unwrap(), tuned);
     }
 
     #[test]

@@ -1,0 +1,319 @@
+//! `ackee.toml` project files, shared by the `ackee` command-line tool and the editor.
+//!
+//! ```toml
+//! [project]
+//! name = "demo_rust"
+//! language = "rust"
+//!
+//! [game]
+//! scene = "../demo_assets/level.ron"
+//! input = "../demo_assets/input.ron"
+//!
+//! [window]
+//! title = "Ackee Demo"
+//! width = 1280
+//! height = 720
+//! vsync = true
+//! ```
+
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Language {
+    Cpp,
+    Rust,
+}
+
+impl Language {
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::Cpp => "C++",
+            Self::Rust => "Rust",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Manifest {
+    pub project: ProjectSection,
+    #[serde(default)]
+    pub demo: DemoSection,
+    /// A scene-based game: `ackee run` loads this scene instead of the demo cube.
+    pub game: Option<GameSection>,
+    #[serde(default)]
+    pub window: WindowSection,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct ProjectSection {
+    /// Module name; component types are addressed as `name.Type`.
+    pub name: String,
+    pub language: Language,
+}
+
+/// Phase 2 stand-in for scenes: components the player attaches to its demo cube.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub struct DemoSection {
+    #[serde(default)]
+    pub components: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub struct GameSection {
+    /// Startup scene, relative to the project directory.
+    pub scene: String,
+    /// Input map, relative to the project directory.
+    pub input: Option<String>,
+}
+
+/// The game window.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct WindowSection {
+    /// Defaults to the project name.
+    pub title: Option<String>,
+    pub width: u32,
+    pub height: u32,
+    pub vsync: bool,
+}
+
+impl Default for WindowSection {
+    fn default() -> Self {
+        Self {
+            title: None,
+            width: 1280,
+            height: 720,
+            vsync: true,
+        }
+    }
+}
+
+/// A loaded project: its (normalized) directory and manifest.
+#[derive(Debug, Clone)]
+pub struct Project {
+    pub dir: PathBuf,
+    pub manifest: Manifest,
+}
+
+impl Project {
+    pub fn load(dir: &Path) -> Result<Self, String> {
+        let dir =
+            normalize(dir).map_err(|e| format!("project directory `{}`: {e}", dir.display()))?;
+        let path = dir.join(MANIFEST_FILE);
+        let text = std::fs::read_to_string(&path).map_err(|e| {
+            format!(
+                "cannot read `{}`: {e} (is this an Ackee project?)",
+                path.display()
+            )
+        })?;
+        let manifest =
+            Manifest::parse(&text).map_err(|e| format!("invalid `{}`: {e}", path.display()))?;
+        Ok(Self { dir, manifest })
+    }
+
+    pub fn manifest_path(&self) -> PathBuf {
+        self.dir.join(MANIFEST_FILE)
+    }
+
+    /// The startup scene, if this is a scene-based game.
+    pub fn scene_path(&self) -> Option<PathBuf> {
+        self.manifest
+            .game
+            .as_ref()
+            .map(|game| self.dir.join(&game.scene))
+    }
+
+    pub fn input_path(&self) -> Option<PathBuf> {
+        self.manifest
+            .game
+            .as_ref()
+            .and_then(|game| game.input.as_ref())
+            .map(|input| self.dir.join(input))
+    }
+
+    pub fn window_title(&self) -> String {
+        self.manifest
+            .window
+            .title
+            .clone()
+            .unwrap_or_else(|| self.manifest.project.name.clone())
+    }
+
+    /// Writes the editable settings (`[game]` and `[window]`) back to `ackee.toml`,
+    /// keeping the file's comments, key order and other sections.
+    pub fn save_settings(&self) -> Result<(), String> {
+        let path = self.manifest_path();
+        let text = std::fs::read_to_string(&path)
+            .map_err(|e| format!("cannot read `{}`: {e}", path.display()))?;
+        let updated = update_settings(&text, &self.manifest)
+            .map_err(|e| format!("cannot update `{}`: {e}", path.display()))?;
+        std::fs::write(&path, updated)
+            .map_err(|e| format!("cannot write `{}`: {e}", path.display()))
+    }
+}
+
+pub const MANIFEST_FILE: &str = "ackee.toml";
+
+impl Manifest {
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let manifest: Self = toml::from_str(text).map_err(|e| e.to_string())?;
+        if !is_identifier(&manifest.project.name) {
+            return Err(format!(
+                "project name `{}` may only use letters, digits and `_`",
+                manifest.project.name
+            ));
+        }
+        if manifest.window.width == 0 || manifest.window.height == 0 {
+            return Err("window width and height must be positive".into());
+        }
+        Ok(manifest)
+    }
+}
+
+/// Rewrites the `[game]` and `[window]` sections of a manifest's text.
+pub fn update_settings(text: &str, manifest: &Manifest) -> Result<String, String> {
+    use toml_edit::{DocumentMut, Item, Table, value};
+
+    let mut document: DocumentMut = text
+        .parse()
+        .map_err(|e: toml_edit::TomlError| e.to_string())?;
+    match &manifest.game {
+        Some(game) => {
+            let table = section(&mut document, "game");
+            table["scene"] = value(game.scene.as_str());
+            match &game.input {
+                Some(input) => table["input"] = value(input.as_str()),
+                None => {
+                    table.remove("input");
+                }
+            }
+        }
+        None => {
+            document.remove("game");
+        }
+    }
+
+    let window = &manifest.window;
+    let defaults = WindowSection::default();
+    if *window == defaults && !document.contains_key("window") {
+        return Ok(document.to_string());
+    }
+    let table = section(&mut document, "window");
+    match &window.title {
+        Some(title) => table["title"] = value(title.as_str()),
+        None => {
+            table.remove("title");
+        }
+    }
+    table["width"] = value(i64::from(window.width));
+    table["height"] = value(i64::from(window.height));
+    table["vsync"] = value(window.vsync);
+
+    fn section<'a>(document: &'a mut DocumentMut, name: &str) -> &'a mut Table {
+        if !document.get(name).is_some_and(Item::is_table) {
+            document[name] = Item::Table(Table::new());
+        }
+        document[name].as_table_mut().expect("just ensured")
+    }
+    Ok(document.to_string())
+}
+
+pub fn is_identifier(name: &str) -> bool {
+    let mut chars = name.chars();
+    matches!(chars.next(), Some(c) if c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// Canonicalizes a path without Windows' `\\?\` prefix (which MSBuild and cmd.exe reject).
+pub fn normalize(path: &Path) -> std::io::Result<PathBuf> {
+    let canonical = path.canonicalize()?;
+    Ok(
+        match canonical.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
+            Some(stripped) => PathBuf::from(stripped),
+            None => canonical,
+        },
+    )
+}
+
+/// `path` relative to `base` with forward slashes, when it lies inside `base`.
+pub fn relative_to(path: &Path, base: &Path) -> Option<String> {
+    let relative = path.strip_prefix(base).ok()?;
+    Some(relative.to_string_lossy().replace('\\', "/"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_manifest() {
+        let manifest = Manifest::parse(
+            "[project]\nname = \"spinner_cpp\"\nlanguage = \"cpp\"\n[demo]\ncomponents = [\"Spinner\"]\n",
+        )
+        .unwrap();
+        assert_eq!(manifest.project.language, Language::Cpp);
+        assert_eq!(manifest.demo.components, ["Spinner"]);
+        assert_eq!(manifest.window, WindowSection::default());
+
+        let minimal = Manifest::parse("[project]\nname = \"x\"\nlanguage = \"rust\"\n").unwrap();
+        assert!(minimal.demo.components.is_empty());
+        assert!(minimal.game.is_none());
+
+        let game = Manifest::parse(
+            "[project]\nname = \"g\"\nlanguage = \"rust\"\n[game]\nscene = \"assets/level.ron\"\n[window]\nwidth = 800\n",
+        )
+        .unwrap();
+        assert_eq!(game.game.unwrap().scene, "assets/level.ron");
+        assert_eq!(game.window.width, 800);
+        assert_eq!(game.window.height, 720, "unset keys use defaults");
+
+        assert!(Manifest::parse("[project]\nname = \"bad-name\"\nlanguage = \"rust\"\n").is_err());
+        assert!(
+            Manifest::parse("[project]\nname = \"x\"\nlanguage = \"rust\"\n[window]\nwidth = 0\n")
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn saving_settings_keeps_comments_and_other_sections() {
+        let text = "# My game\n[project]\nname = \"g\" # module name\nlanguage = \"cpp\"\n\n[game]\n# where to start\nscene = \"a.ron\"\ninput = \"input.ron\"\n";
+        let mut manifest = Manifest::parse(text).unwrap();
+        let game = manifest.game.as_mut().unwrap();
+        game.scene = "levels/b.ron".into();
+        game.input = None;
+        manifest.window.title = Some("Great Game".into());
+        manifest.window.vsync = false;
+
+        let updated = update_settings(text, &manifest).unwrap();
+        assert!(updated.contains("# My game"), "{updated}");
+        assert!(updated.contains("# module name"), "{updated}");
+        assert!(updated.contains("# where to start"), "{updated}");
+        let reparsed = Manifest::parse(&updated).unwrap();
+        assert_eq!(reparsed, manifest);
+
+        // Default window settings don't add a section that wasn't there.
+        let plain = Manifest::parse(text).unwrap();
+        assert!(!update_settings(text, &plain).unwrap().contains("[window]"));
+    }
+
+    #[test]
+    fn identifiers() {
+        assert!(is_identifier("my_game2"));
+        assert!(!is_identifier("2game"));
+        assert!(!is_identifier("my-game"));
+        assert!(!is_identifier(""));
+    }
+
+    #[test]
+    fn relative_paths_use_forward_slashes() {
+        let base = Path::new("/game");
+        assert_eq!(
+            relative_to(&base.join("textures").join("grid.png"), base).as_deref(),
+            Some("textures/grid.png")
+        );
+        assert_eq!(relative_to(Path::new("/elsewhere/x.png"), base), None);
+    }
+}

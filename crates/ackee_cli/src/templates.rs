@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::paths::{forward_slashes, normalize};
-use crate::project::{Language, is_identifier};
+use ackee_project::{Language, is_identifier};
 
 /// Creates `<parent>/<name>` from the template for `language`.
 pub fn create(

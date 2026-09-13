@@ -1,0 +1,224 @@
+//! The editor window: winit events, the wgpu surface, and one editor frame per redraw.
+
+use std::sync::Arc;
+use std::time::Instant;
+
+use ackee_editor_core::{Editor, EditorOptions};
+use ackee_engine::core::log::LogBuffer;
+use ackee_engine::ecs::World;
+use ackee_engine::platform::Input;
+use ackee_engine::render::{Renderer, wgpu};
+use winit::application::ApplicationHandler;
+use winit::dpi::LogicalSize;
+use winit::event::WindowEvent;
+use winit::event_loop::{ActiveEventLoop, EventLoop};
+use winit::window::{Window, WindowId};
+
+use crate::app::{EditorApp, PendingAction};
+use crate::gpu::UiPainter;
+
+struct Running {
+    window: Arc<Window>,
+    surface: wgpu::Surface<'static>,
+    config: wgpu::SurfaceConfiguration,
+    egui: egui_winit::State,
+    painter: UiPainter,
+    app: EditorApp,
+    last_frame: Instant,
+    title: String,
+}
+
+struct Shell {
+    options: Option<EditorOptions>,
+    frame_limit: Option<u64>,
+    frames: u64,
+    log: LogBuffer,
+    running: Option<Running>,
+    error: Option<String>,
+}
+
+/// Opens the editor window and runs until it is closed (or for `frame_limit` frames).
+pub fn run(options: EditorOptions, log: LogBuffer, frame_limit: Option<u64>) -> Result<(), String> {
+    let event_loop = EventLoop::new().map_err(|e| e.to_string())?;
+    let mut shell = Shell {
+        options: Some(options),
+        frame_limit,
+        frames: 0,
+        log,
+        running: None,
+        error: None,
+    };
+    event_loop.run_app(&mut shell).map_err(|e| e.to_string())?;
+    shell.error.map_or(Ok(()), Err)
+}
+
+impl Shell {
+    fn start(&mut self, event_loop: &ActiveEventLoop) -> Result<Running, String> {
+        let attributes = Window::default_attributes()
+            .with_title("Ackee Editor")
+            .with_inner_size(LogicalSize::new(1600, 960));
+        let window = Arc::new(
+            event_loop
+                .create_window(attributes)
+                .map_err(|e| e.to_string())?,
+        );
+        let instance = Renderer::create_instance();
+        let surface = instance
+            .create_surface(window.clone())
+            .map_err(|e| e.to_string())?;
+        let renderer =
+            pollster::block_on(Renderer::offscreen(&instance, Some(&surface), 1280, 720))
+                .map_err(|e| e.to_string())?;
+
+        let size = window.inner_size();
+        let capabilities = surface.get_capabilities(renderer.adapter());
+        let format = capabilities
+            .formats
+            .iter()
+            .copied()
+            // egui blends in gamma space and prefers a non-sRGB target.
+            .find(|format| !format.is_srgb())
+            .or(capabilities.formats.first().copied())
+            .ok_or("the GPU cannot present to this window")?;
+        let mut config = surface
+            .get_default_config(renderer.adapter(), size.width.max(1), size.height.max(1))
+            .ok_or("the GPU cannot present to this window")?;
+        config.format = format;
+        config.present_mode = wgpu::PresentMode::AutoVsync;
+        surface.configure(renderer.device(), &config);
+
+        let painter = UiPainter::new(&renderer, format);
+        let max_texture_side = renderer.device().limits().max_texture_dimension_2d as usize;
+        let mut world = World::new();
+        world.insert_resource(renderer);
+        let options = self.options.take().expect("started once");
+        let editor = Editor::new(world, options)?;
+
+        let context = egui::Context::default();
+        crate::style(&context);
+        let egui = egui_winit::State::new(
+            context,
+            egui::ViewportId::ROOT,
+            &window,
+            Some(window.scale_factor() as f32),
+            window.theme(),
+            Some(max_texture_side),
+        );
+        Ok(Running {
+            window,
+            surface,
+            config,
+            egui,
+            painter,
+            app: EditorApp::new(editor, self.log.clone()),
+            last_frame: Instant::now(),
+            title: String::new(),
+        })
+    }
+}
+
+impl ApplicationHandler for Shell {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if self.running.is_some() || self.options.is_none() {
+            return;
+        }
+        match self.start(event_loop) {
+            Ok(running) => self.running = Some(running),
+            Err(error) => {
+                self.error = Some(error);
+                event_loop.exit();
+            }
+        }
+    }
+
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        let Some(running) = &mut self.running else {
+            return;
+        };
+        let response = running.egui.on_window_event(&running.window, &event);
+        if running.app.game_wants_input()
+            && let Some(input) = running.app.editor.world_mut().resource_mut::<Input>()
+        {
+            input.handle_window_event(&event);
+        }
+        match event {
+            WindowEvent::CloseRequested => running.app.guarded(PendingAction::Exit),
+            WindowEvent::Resized(size) => {
+                running.config.width = size.width.max(1);
+                running.config.height = size.height.max(1);
+                running
+                    .surface
+                    .configure(running.painter.device(), &running.config);
+            }
+            WindowEvent::RedrawRequested => {
+                running.frame();
+                self.frames += 1;
+                if self.frame_limit.is_some_and(|limit| self.frames >= limit) {
+                    event_loop.exit();
+                }
+            }
+            _ => {}
+        }
+        if response.repaint {
+            running.window.request_redraw();
+        }
+        if running.app.ui.exit {
+            event_loop.exit();
+        }
+    }
+
+    fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
+        if let Some(running) = &self.running {
+            running.window.request_redraw();
+        }
+    }
+}
+
+impl Running {
+    fn frame(&mut self) {
+        let now = Instant::now();
+        let delta = now - self.last_frame;
+        self.last_frame = now;
+
+        self.app.update(delta);
+        let texture = self.app.sync_viewport_texture(&mut self.painter);
+        let input = self.egui.take_egui_input(&self.window);
+        let context = self.egui.egui_ctx().clone();
+        let mut output = context.run_ui(input, |ui| self.app.ui(ui, texture));
+        self.egui
+            .handle_platform_output(&self.window, std::mem::take(&mut output.platform_output));
+        self.app.render_scene();
+        self.app.sync_viewport_texture(&mut self.painter);
+
+        let title = self.app.title();
+        if title != self.title {
+            self.window.set_title(&title);
+            self.title = title;
+        }
+
+        let frame = match self.surface.get_current_texture() {
+            wgpu::CurrentSurfaceTexture::Success(frame) => frame,
+            wgpu::CurrentSurfaceTexture::Suboptimal(frame) => {
+                self.surface.configure(self.painter.device(), &self.config);
+                frame
+            }
+            wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
+                self.surface.configure(self.painter.device(), &self.config);
+                return;
+            }
+            _ => return,
+        };
+        let view = frame.texture.create_view(&wgpu::TextureViewDescriptor {
+            format: Some(self.config.format),
+            ..Default::default()
+        });
+        self.painter.paint(
+            &context,
+            output,
+            &view,
+            [self.config.width, self.config.height],
+        );
+        self.painter.queue().present(frame);
+        self.app.editor.end_frame();
+    }
+}

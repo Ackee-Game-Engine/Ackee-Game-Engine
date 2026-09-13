@@ -19,30 +19,21 @@ pub fn engine_root() -> Result<PathBuf, String> {
     Ok(root)
 }
 
-/// `ackee_player` next to this executable.
-pub fn player_executable() -> Result<PathBuf, String> {
+/// An Ackee executable (`ackee_player`, `ackee_editor`) next to this one.
+pub fn sibling_executable(name: &str) -> Result<PathBuf, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let player = exe.with_file_name(format!("ackee_player{}", std::env::consts::EXE_SUFFIX));
-    if player.is_file() {
-        Ok(player)
+    let sibling = exe.with_file_name(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+    if sibling.is_file() {
+        Ok(sibling)
     } else {
         Err(format!(
-            "`{}` not found; build it with `cargo build -p ackee_player`",
-            player.display()
+            "`{}` not found; build it with `cargo build -p {name}`",
+            sibling.display()
         ))
     }
 }
 
-/// Canonicalizes a path without Windows' `\\?\` prefix (which MSBuild and cmd.exe reject).
-pub fn normalize(path: &Path) -> std::io::Result<PathBuf> {
-    let canonical = path.canonicalize()?;
-    Ok(
-        match canonical.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
-            Some(stripped) => PathBuf::from(stripped),
-            None => canonical,
-        },
-    )
-}
+pub use ackee_project::normalize;
 
 /// Path with forward slashes, for embedding in TOML and CMake files.
 pub fn forward_slashes(path: &Path) -> String {

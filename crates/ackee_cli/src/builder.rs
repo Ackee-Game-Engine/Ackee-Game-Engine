@@ -6,8 +6,7 @@ use std::process::{Command, Stdio};
 
 use serde::Deserialize;
 
-use crate::paths::normalize;
-use crate::project::{Language, Project};
+use ackee_project::{Language, Project, normalize};
 
 /// Minimum Rust edition for gameplay modules.
 const MIN_EDITION: u32 = 2024;

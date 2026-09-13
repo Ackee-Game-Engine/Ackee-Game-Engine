@@ -16,11 +16,13 @@ jobs:
       fail-fast: false
       matrix:
         os: [windows-latest, ubuntu-24.04]
-        # 1.89 is the minimum supported Rust (edition 2024).
+        # 1.89 is the minimum supported Rust (edition 2024) for the runtime and SDKs.
         toolchain: ["1.89", stable]
     env:
       # Overrides rust-toolchain.toml so the MSRV job really uses 1.89.
       RUSTUP_TOOLCHAIN: ${{ matrix.toolchain }}
+      # The editor needs Rust 1.96 (see the editor-msrv job), so the 1.89 job skips it.
+      WORKSPACE: ${{ matrix.toolchain == '1.89' && '--workspace --exclude ackee_editor' || '--workspace' }}
       # GPU tests must run, not skip: software adapters are provided below
       # (lavapipe on Linux, WARP via DX12 on Windows).
       ACKEE_REQUIRE_GPU: "1"
@@ -40,9 +42,13 @@ jobs:
         if: matrix.toolchain == 'stable'
         run: cargo fmt --all --check
       - name: clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy $WORKSPACE --all-targets -- -D warnings
+        shell: bash
       - name: test
-        run: cargo test --workspace --no-fail-fast
+        run: cargo test $WORKSPACE --no-fail-fast
+        shell: bash
+        env:
+          ACKEE_TEST_OUTPUT: ${{ github.workspace }}
       - name: Spinning cube smoke test (headless)
         run: cargo run -p ackee_player --example spinning_cube -- --frames 30 --screenshot spinning_cube.png
       - name: Spinner in C++ and Rust render identically (headless, via the ackee CLI)
@@ -61,6 +67,13 @@ jobs:
           done
           cmp demo_cpp.json demo_rust.json
           cmp demo_cpp.png demo_rust.png
+      - name: Editor opens the C++ and Rust demos (headless screenshots)
+        if: matrix.toolchain == 'stable'
+        shell: bash
+        run: |
+          cargo build -p ackee_editor
+          target/debug/ackee edit samples/demo_rust --screenshot editor_rust.png --select Player
+          target/debug/ackee edit samples/demo_cpp --screenshot editor_cpp.png --select GameManager
       - uses: actions/upload-artifact@v4
         if: matrix.toolchain == 'stable'
         with:
@@ -73,6 +86,22 @@ jobs:
             demo_rust.png
             demo_cpp.json
             demo_rust.json
+            editor.png
+            editor_playing.png
+            editor_rust.png
+            editor_cpp.png
+
+  editor-msrv:
+    name: Editor on Rust 1.96 (its minimum)
+    runs-on: ubuntu-24.04
+    env:
+      RUSTUP_TOOLCHAIN: "1.96"
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install 1.96 --profile minimal --component clippy
+      - run: sudo apt-get update && sudo apt-get install -y libasound2-dev
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo clippy -p ackee_editor --all-targets -- -D warnings
 
   miri:
     name: Miri (unsafe code in ackee_core / ackee_ecs / ackee_reflect)

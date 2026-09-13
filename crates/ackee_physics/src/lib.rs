@@ -118,6 +118,10 @@ impl Physics {
         self.world.gravity
     }
 
+    pub fn set_gravity(&mut self, gravity: Vec3) {
+        self.world.gravity = gravity;
+    }
+
     pub fn body_count(&self) -> usize {
         self.records.len()
     }

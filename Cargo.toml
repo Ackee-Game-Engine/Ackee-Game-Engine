@@ -13,6 +13,8 @@ members = [
     "crates/ackee_script_api",
     "crates/ackee_script_host",
     "crates/ackee_engine",
+    "crates/ackee_project",
+    "crates/ackee_editor_core",
     "crates/ackee_editor",
     "crates/ackee_cli",
     "sdk/rust/ackee",
@@ -44,6 +46,8 @@ ackee_audio = { path = "crates/ackee_audio" }
 ackee_script_api = { path = "crates/ackee_script_api" }
 ackee_script_host = { path = "crates/ackee_script_host" }
 ackee_engine = { path = "crates/ackee_engine" }
+ackee_project = { path = "crates/ackee_project" }
+ackee_editor_core = { path = "crates/ackee_editor_core" }
 ackee = { path = "sdk/rust/ackee" }
 ackee_macros = { path = "sdk/rust/ackee_macros" }
 
@@ -58,6 +62,7 @@ pollster = "1.0"
 rapier3d = "0.35"
 ron = "0.12"
 serde = { version = "1.0", features = ["derive"] }
+toml = "1.1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["fmt"] }
 wgpu = "30.0"

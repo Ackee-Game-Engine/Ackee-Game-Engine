@@ -32,6 +32,7 @@ pub use ackee_core as core;
 pub use ackee_ecs as ecs;
 pub use ackee_physics as physics;
 pub use ackee_platform as platform;
+pub use ackee_reflect as reflect;
 pub use ackee_render as render;
 pub use ackee_scene as scene;
 pub use ackee_script_host as script_host;

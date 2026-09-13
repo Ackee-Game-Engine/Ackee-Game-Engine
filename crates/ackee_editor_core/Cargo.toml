@@ -1,0 +1,17 @@
+[package]
+name = "ackee_editor_core"
+description = "Editor logic without UI: scene documents, undo/redo, picking, play-in-editor sessions."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish = false
+
+[dependencies]
+ackee_engine.workspace = true
+ackee_project.workspace = true
+ron.workspace = true
+
+[lints]
+workspace = true

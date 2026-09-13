@@ -229,6 +229,284 @@ fn edits_undo_redo_and_save() {
     assert!(editor.scene_title().starts_with("copy.ron"));
 }
 
+fn close(a: Vec3, b: Vec3) -> bool {
+    a.abs_diff_eq(b, 1e-3)
+}
+
+fn row_of(editor: &Editor, entity: Entity) -> ackee_editor_core::HierarchyRow {
+    editor
+        .hierarchy()
+        .into_iter()
+        .find(|r| r.entity == entity)
+        .expect("a hierarchy row")
+}
+
+#[test]
+fn hierarchy_reparents_with_multi_selection_and_undo() {
+    use ackee_editor_core::DropTarget;
+    use ackee_engine::scene::format::{EntityDesc, TransformDesc};
+
+    let assets = demo_copy("hierarchy");
+    let mut editor = open(&assets, Vec::new());
+    let original = editor.document().clone();
+    let cube_at = |x: f32, y: f32| EntityDesc {
+        transform: TransformDesc {
+            translation: [x, y, 0.0],
+            ..Default::default()
+        },
+        ..Preset::Cube.entity()
+    };
+
+    let parent = editor
+        .create(
+            EntityDesc {
+                transform: TransformDesc {
+                    translation: [2.0, 0.0, 0.0],
+                    scale: [2.0; 3],
+                    ..Default::default()
+                },
+                ..Preset::Empty.entity()
+            },
+            "Create parent",
+        )
+        .unwrap();
+    let a = editor.create(cube_at(4.0, 1.0), "Create a").unwrap();
+    let b = editor.create(cube_at(-2.0, 3.0), "Create b").unwrap();
+    let before_reparent = editor.document().clone();
+    let steps = editor.history().undo_labels().count();
+
+    // Select both (Ctrl+click style) and drop them onto the parent.
+    editor.select(Some(a));
+    editor.toggle_selected(b);
+    assert_eq!(editor.selected(), [a, b]);
+    assert_eq!(editor.selection(), Some(b), "the last selected is primary");
+    editor
+        .reparent(&editor.selected(), DropTarget::Into(Some(parent)))
+        .unwrap();
+    assert_eq!(
+        editor.history().undo_labels().count(),
+        steps + 1,
+        "one undo step"
+    );
+    assert_eq!(editor.history().undo_label(), Some("Reparent"));
+
+    let parent_path = editor.path_of(parent).unwrap();
+    assert_eq!(
+        editor.path_of(a).unwrap(),
+        [parent_path.clone(), vec![0]].concat()
+    );
+    assert_eq!(
+        editor.path_of(b).unwrap(),
+        [parent_path.clone(), vec![1]].concat()
+    );
+    assert_eq!(editor.children_of(parent), [a, b], "order is kept");
+    assert_eq!(editor.parent_of(a), Some(parent));
+    assert!(
+        editor.index_of(a).is_none(),
+        "children have no top-level index"
+    );
+    assert_eq!(editor.selected(), [a, b], "moved entities stay selected");
+    assert!(
+        close(
+            editor.world_transform(a).unwrap().translation,
+            Vec3::new(4.0, 1.0, 0.0)
+        ),
+        "reparenting keeps the world position"
+    );
+    let stored =
+        ackee_editor_core::history::entity_at(editor.document(), &editor.path_of(a).unwrap())
+            .unwrap();
+    assert_eq!(stored.transform.translation, [1.0, 0.5, 0.0]);
+    assert_eq!(stored.transform.scale, [0.5; 3]);
+    let parent_row = row_of(&editor, parent);
+    assert!(parent_row.has_children && parent_row.depth == 0);
+    assert_eq!(row_of(&editor, b).depth, 1);
+
+    // Moving the parent moves its children in the world.
+    editor
+        .set_transform(
+            parent,
+            ackee_engine::scene::Transform::from_xyz(2.0, 5.0, 0.0).with_scale(Vec3::splat(2.0)),
+            None,
+        )
+        .unwrap();
+    assert!(close(
+        editor.world_transform(a).unwrap().translation,
+        Vec3::new(4.0, 6.0, 0.0)
+    ));
+    editor.undo().unwrap();
+
+    // The gizmo moves children in world space.
+    let moved = ackee_engine::scene::Transform::from_xyz(0.0, 1.0, 0.0);
+    editor
+        .set_world_transform(a, moved, Some("gizmo".into()))
+        .unwrap();
+    editor.end_interaction();
+    assert!(close(
+        editor.world_transform(a).unwrap().translation,
+        Vec3::new(0.0, 1.0, 0.0)
+    ));
+    assert!(close(
+        editor.transform(a).unwrap().translation,
+        Vec3::new(-1.0, 0.5, 0.0)
+    ));
+    editor.undo().unwrap();
+
+    // Reorder among siblings: b before a.
+    editor.reparent(&[b], DropTarget::Before(a)).unwrap();
+    assert_eq!(editor.children_of(parent), [b, a]);
+    assert!(
+        editor
+            .reparent(&[parent], DropTarget::Into(Some(a)))
+            .is_err(),
+        "no cycles"
+    );
+    editor.undo().unwrap();
+    assert_eq!(editor.children_of(parent), [a, b]);
+
+    // Duplicate and delete the selection, each as one step.
+    let copies = editor.duplicate_selection().unwrap();
+    assert_eq!(copies.len(), 2);
+    assert_eq!(editor.children_of(parent).len(), 4);
+    assert_eq!(
+        editor.children_of(parent)[1],
+        copies[0],
+        "copies go right after"
+    );
+    assert_eq!(editor.selected(), copies);
+    editor.delete_selection().unwrap();
+    assert_eq!(editor.children_of(parent), [a, b]);
+    assert!(editor.selected().is_empty());
+    editor.undo().unwrap();
+    editor.undo().unwrap();
+    assert_eq!(editor.children_of(parent), [a, b]);
+
+    // Deleting the parent takes its children along; undo brings the whole tree back.
+    editor.delete(parent).unwrap();
+    assert!(!editor.world().is_alive(a) && !editor.world().is_alive(b));
+    editor.undo().unwrap();
+    let parent = find(&editor, "Entity");
+    assert_eq!(editor.children_of(parent).len(), 2);
+    let restored_a = editor.children_of(parent)[0];
+    assert!(close(
+        editor.world_transform(restored_a).unwrap().translation,
+        Vec3::new(4.0, 1.0, 0.0)
+    ));
+
+    // Shift+click style range selection over the hierarchy rows.
+    let first = editor.children_of(parent)[0];
+    editor.select(Some(parent));
+    editor.select_range(editor.children_of(parent)[1]);
+    assert_eq!(editor.selected().len(), 3);
+    assert!(editor.is_selected(first));
+
+    // Nested scenes save and load.
+    let saved = editor.save().unwrap();
+    let reloaded = SceneFile::load(&saved).unwrap();
+    assert_eq!(&reloaded, editor.document());
+    let text = std::fs::read_to_string(&saved).unwrap();
+    assert!(text.contains("children"), "{text}");
+
+    // Selection follows into play mode and back.
+    editor.select(Some(first));
+    editor.play();
+    let live = editor.selection().expect("selected while playing");
+    assert_eq!(
+        editor
+            .world()
+            .get::<ackee_engine::scene::Name>(live)
+            .unwrap()
+            .0,
+        "Cube"
+    );
+    assert_eq!(row_of(&editor, live).depth, 1);
+    editor.stop();
+    assert_eq!(
+        editor.parent_of(editor.selection().unwrap()),
+        Some(find(&editor, "Entity"))
+    );
+
+    // Unparent everything: back to the flat document we had before reparenting.
+    let parent = find(&editor, "Entity");
+    let children = editor.children_of(parent);
+    editor
+        .reparent(&children, DropTarget::After(parent))
+        .unwrap();
+    assert!(editor.children_of(parent).is_empty());
+    assert_eq!(editor.document(), &before_reparent);
+
+    while editor.history().undo_label().is_some() {
+        editor.undo().unwrap();
+    }
+    assert_eq!(editor.document(), &original);
+}
+
+#[test]
+fn prefab_children_are_shown_but_belong_to_the_instance() {
+    use ackee_editor_core::DropTarget;
+    use ackee_engine::scene::format::EntityDesc;
+
+    let assets = demo_copy("prefab_children");
+    std::fs::write(
+        assets.join("prefabs/lamp.ron"),
+        r#"(
+            name: Some("Lamp"),
+            mesh: Some(Cube),
+            children: [
+                (name: Some("Bulb"), transform: (translation: (0.0, 1.0, 0.0)), mesh: Some(Sphere)),
+            ],
+        )"#,
+    )
+    .unwrap();
+    let mut editor = open(&assets, Vec::new());
+    let lamp = editor
+        .instantiate(&assets.join("prefabs/lamp.ron"), Vec3::new(3.0, 0.0, 0.0))
+        .unwrap();
+    let bulb = editor.children_of(lamp)[0];
+    let bulb_row = row_of(&editor, bulb);
+    assert_eq!(bulb_row.label, "Bulb");
+    assert_eq!(bulb_row.path, None, "defined by the prefab");
+    assert!(close(
+        editor.world_transform(bulb).unwrap().translation,
+        Vec3::new(3.0, 1.0, 0.0)
+    ));
+    assert!(editor.rename(bulb, "Nope").is_err());
+    assert!(editor.delete(bulb).is_err());
+
+    // Children added to the instance come after the prefab's and are saved on the instance.
+    let switch = editor
+        .create_in(Some(lamp), Preset::Empty.entity(), "Create child")
+        .unwrap();
+    assert_eq!(editor.children_of(lamp), [bulb, switch]);
+    let lamp_path = editor.path_of(lamp).unwrap();
+    assert_eq!(
+        editor.path_of(switch).unwrap(),
+        [lamp_path.clone(), vec![0]].concat()
+    );
+    let instance = ackee_editor_core::history::entity_at(editor.document(), &lamp_path).unwrap();
+    assert_eq!(instance.children.len(), 1);
+    assert_eq!(instance.prefab.as_deref(), Some("prefabs/lamp.ron"));
+
+    // Editing the instance keeps both kinds of children.
+    editor.rename(lamp, "Desk Lamp").unwrap();
+    let lamp = find(&editor, "Desk Lamp");
+    assert_eq!(editor.children_of(lamp).len(), 2);
+    assert_eq!(
+        editor
+            .description(editor.children_of(lamp)[1])
+            .unwrap()
+            .name
+            .as_deref(),
+        Some("Entity")
+    );
+    assert!(
+        editor
+            .reparent(&[lamp], DropTarget::Into(Some(editor.children_of(lamp)[0])))
+            .is_err()
+    );
+    let _: Option<EntityDesc> = editor.prefab_template(lamp);
+}
+
 #[test]
 fn picking_selects_what_is_under_the_cursor() {
     let assets = demo_copy("pick");

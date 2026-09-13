@@ -238,6 +238,27 @@ pub fn set_parent(
     Ok(())
 }
 
+/// Like [`set_parent`], but places the child at `index` among the parent's children
+/// (clamped to the end) instead of appending it. Also reorders a child that already has
+/// this parent.
+pub fn set_parent_at(
+    world: &mut World,
+    child: Entity,
+    new_parent: Option<Entity>,
+    index: usize,
+    keep_world_transform: bool,
+) -> Result<(), HierarchyError> {
+    set_parent(world, child, new_parent, keep_world_transform)?;
+    if let Some(p) = new_parent
+        && let Some(children) = world.get_mut::<Children>(p)
+    {
+        children.0.retain(|&c| c != child);
+        let index = index.min(children.0.len());
+        children.0.insert(index, child);
+    }
+    Ok(())
+}
+
 /// Removes `GlobalTransform` from an entity that no longer has a parent or children.
 fn leave_hierarchy_if_alone(world: &mut World, entity: Entity) {
     if !world.has::<Parent>(entity) && !world.has::<Children>(entity) {
@@ -433,6 +454,23 @@ mod tests {
         assert!(!world.has::<Parent>(child));
         assert!(!world.has::<Children>(a));
         assert!(!world.has::<GlobalTransform>(a) && !world.has::<GlobalTransform>(child));
+    }
+
+    #[test]
+    fn set_parent_at_places_children_in_order() {
+        let mut world = World::new();
+        let p = world.spawn_bundle(Transform::IDENTITY);
+        let [a, b, c] = [(); 3].map(|_| world.spawn_bundle(Transform::IDENTITY));
+        set_parent(&mut world, a, Some(p), false).unwrap();
+        set_parent(&mut world, b, Some(p), false).unwrap();
+        set_parent_at(&mut world, c, Some(p), 0, false).unwrap();
+        assert_eq!(children(&world, p), &[c, a, b]);
+        set_parent_at(&mut world, c, Some(p), 99, false).unwrap();
+        assert_eq!(
+            children(&world, p),
+            &[a, b, c],
+            "reorders within the parent"
+        );
     }
 
     #[test]

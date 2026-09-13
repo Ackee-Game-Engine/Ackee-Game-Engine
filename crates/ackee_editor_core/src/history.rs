@@ -1,9 +1,15 @@
 //! Undo and redo. Every change to a scene document is an [`Edit`] that knows how to
 //! reverse itself (the command pattern, with before/after values).
+//!
+//! Entities are addressed by [`EntityPath`]: the index among the scene's top-level
+//! entities, then the index among each parent's `children`.
 
 use std::collections::BTreeMap;
 
 use ackee_engine::scene::format::{EntityDesc, EnvironmentDesc, SceneFile};
+
+/// Where an entity is in a scene document: `[top-level index, child index, ...]`.
+pub type EntityPath = Vec<usize>;
 
 /// One reversible change to a scene.
 // Edits are made at interaction speed and kept in a bounded history, so their size doesn't
@@ -11,18 +17,25 @@ use ackee_engine::scene::format::{EntityDesc, EnvironmentDesc, SceneFile};
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq)]
 pub enum Edit {
-    /// Replaces the entity at `index`.
+    /// Replaces the entity at `path` (with its children).
     Entity {
-        index: usize,
+        path: EntityPath,
         before: EntityDesc,
         after: EntityDesc,
     },
-    /// Inserts an entity at `index`.
-    Insert { index: usize, entity: EntityDesc },
-    /// Removes the entity at `index` (which was `entity`).
-    Remove { index: usize, entity: EntityDesc },
-    /// Moves an entity from one position in the list to another.
-    Move { from: usize, to: usize },
+    /// Inserts an entity (with its children) so that it ends up at `path`.
+    Insert {
+        path: EntityPath,
+        entity: EntityDesc,
+    },
+    /// Removes the entity at `path` (which was `entity`, with its children).
+    Remove {
+        path: EntityPath,
+        entity: EntityDesc,
+    },
+    /// Removes the entity at `from`, then inserts it at `to`. `to` is a path in the scene
+    /// as it is after the removal.
+    Move { from: EntityPath, to: EntityPath },
     Environment {
         before: EnvironmentDesc,
         after: EnvironmentDesc,
@@ -31,22 +44,68 @@ pub enum Edit {
         before: BTreeMap<String, f64>,
         after: BTreeMap<String, f64>,
     },
+    /// Several edits applied in order, undone as one step.
+    Batch(Vec<Edit>),
+}
+
+/// The list that holds the entity at `path`, and its index there.
+fn slot<'a>(
+    scene: &'a mut SceneFile,
+    path: &[usize],
+) -> Result<(&'a mut Vec<EntityDesc>, usize), String> {
+    let (&last, parents) = path.split_last().ok_or("empty entity path")?;
+    let mut list = &mut scene.entities;
+    for (depth, &index) in parents.iter().enumerate() {
+        list = &mut list
+            .get_mut(index)
+            .ok_or_else(|| out_of_range(&path[..=depth]))?
+            .children;
+    }
+    Ok((list, last))
+}
+
+fn out_of_range(path: &[usize]) -> String {
+    format!("no entity at {path:?}")
+}
+
+/// The entity at `path`.
+pub fn entity_at<'a>(scene: &'a SceneFile, path: &[usize]) -> Option<&'a EntityDesc> {
+    let (&first, rest) = path.split_first()?;
+    let mut entity = scene.entities.get(first)?;
+    for &index in rest {
+        entity = entity.children.get(index)?;
+    }
+    Some(entity)
+}
+
+/// Where `path` is after the entity at `removed` (and its children) is taken out: `None` if
+/// `path` was inside it.
+pub fn path_after_removal(path: &[usize], removed: &[usize]) -> Option<EntityPath> {
+    if path.starts_with(removed) {
+        return None;
+    }
+    let mut path = path.to_vec();
+    let depth = removed.len() - 1;
+    if path.len() > depth && path[..depth] == removed[..depth] && path[depth] > removed[depth] {
+        path[depth] -= 1;
+    }
+    Some(path)
 }
 
 impl Edit {
     pub fn inverse(&self) -> Self {
         match self.clone() {
             Self::Entity {
-                index,
+                path,
                 before,
                 after,
             } => Self::Entity {
-                index,
+                path,
                 before: after,
                 after: before,
             },
-            Self::Insert { index, entity } => Self::Remove { index, entity },
-            Self::Remove { index, entity } => Self::Insert { index, entity },
+            Self::Insert { path, entity } => Self::Remove { path, entity },
+            Self::Remove { path, entity } => Self::Insert { path, entity },
             Self::Move { from, to } => Self::Move { from: to, to: from },
             Self::Environment { before, after } => Self::Environment {
                 before: after,
@@ -56,43 +115,66 @@ impl Edit {
                 before: after,
                 after: before,
             },
+            Self::Batch(edits) => Self::Batch(edits.iter().rev().map(Self::inverse).collect()),
         }
     }
 
     /// Applies the edit to a scene. Fails (changing nothing) if the scene doesn't match the
-    /// edit's expectations, such as an index out of range.
+    /// edit's expectations, such as a path that doesn't exist.
     pub fn apply(&self, scene: &mut SceneFile) -> Result<(), String> {
-        let count = scene.entities.len();
-        let out_of_range =
-            |index: usize| format!("entity index {index} is out of range ({count} entities)");
         match self {
-            Self::Entity { index, after, .. } => {
-                *scene
-                    .entities
-                    .get_mut(*index)
-                    .ok_or_else(|| out_of_range(*index))? = after.clone();
+            Self::Entity { path, after, .. } => {
+                let (list, index) = slot(scene, path)?;
+                *list.get_mut(index).ok_or_else(|| out_of_range(path))? = after.clone();
             }
-            Self::Insert { index, entity } => {
-                if *index > count {
-                    return Err(out_of_range(*index));
+            Self::Insert { path, entity } => {
+                let (list, index) = slot(scene, path)?;
+                if index > list.len() {
+                    return Err(out_of_range(path));
                 }
-                scene.entities.insert(*index, entity.clone());
+                list.insert(index, entity.clone());
             }
-            Self::Remove { index, .. } => {
-                if *index >= count {
-                    return Err(out_of_range(*index));
+            Self::Remove { path, .. } => {
+                let (list, index) = slot(scene, path)?;
+                if index >= list.len() {
+                    return Err(out_of_range(path));
                 }
-                scene.entities.remove(*index);
+                list.remove(index);
             }
             Self::Move { from, to } => {
-                if *from >= count || *to >= count {
-                    return Err(out_of_range((*from).max(*to)));
+                let (list, index) = slot(scene, from)?;
+                if index >= list.len() {
+                    return Err(out_of_range(from));
                 }
-                let entity = scene.entities.remove(*from);
-                scene.entities.insert(*to, entity);
+                let entity = list.remove(index);
+                let inserted = slot(scene, to).and_then(|(list, index)| {
+                    if index > list.len() {
+                        return Err(out_of_range(to));
+                    }
+                    list.insert(index, entity.clone());
+                    Ok(())
+                });
+                if let Err(error) = inserted {
+                    let (list, index) = slot(scene, from).expect("the path existed");
+                    list.insert(index, entity);
+                    return Err(error);
+                }
             }
             Self::Environment { after, .. } => scene.environment = *after,
             Self::Globals { after, .. } => scene.globals.clone_from(after),
+            Self::Batch(edits) => {
+                for (done, edit) in edits.iter().enumerate() {
+                    if let Err(error) = edit.apply(scene) {
+                        for applied in edits[..done].iter().rev() {
+                            applied
+                                .inverse()
+                                .apply(scene)
+                                .expect("undoing an edit that was just applied");
+                        }
+                        return Err(error);
+                    }
+                }
+            }
         }
         Ok(())
     }
@@ -105,6 +187,7 @@ impl Edit {
             Self::Environment { before, after } => before == after,
             Self::Globals { before, after } => before == after,
             Self::Insert { .. } | Self::Remove { .. } => false,
+            Self::Batch(edits) => edits.iter().all(Self::is_noop),
         }
     }
 }
@@ -153,13 +236,13 @@ impl History {
             && top.merge_key.as_ref() == Some(key)
             && let (
                 Edit::Entity {
-                    index: top_index,
+                    path: top_path,
                     after: top_after,
                     ..
                 },
-                Edit::Entity { index, after, .. },
+                Edit::Entity { path, after, .. },
             ) = (&mut top.edit, &edit)
-            && top_index == index
+            && top_path == path
         {
             *top_after = after.clone();
             top.id = id;
@@ -237,12 +320,37 @@ mod tests {
         }
     }
 
+    fn parent(name: &str, children: Vec<EntityDesc>) -> EntityDesc {
+        EntityDesc {
+            children,
+            ..named(name)
+        }
+    }
+
     fn names(scene: &SceneFile) -> Vec<&str> {
         scene
             .entities
             .iter()
             .map(|e| e.name.as_deref().unwrap_or("?"))
             .collect()
+    }
+
+    /// The scene as `name(child child)` text, for compact assertions.
+    fn outline(scene: &SceneFile) -> String {
+        fn write(entities: &[EntityDesc], out: &mut Vec<String>) {
+            for e in entities {
+                let mut text = e.name.clone().unwrap_or_default();
+                if !e.children.is_empty() {
+                    let mut inner = Vec::new();
+                    write(&e.children, &mut inner);
+                    text = format!("{text}({})", inner.join(" "));
+                }
+                out.push(text);
+            }
+        }
+        let mut out = Vec::new();
+        write(&scene.entities, &mut out);
+        out.join(" ")
     }
 
     /// Applies and records an edit, like the editor does.
@@ -260,19 +368,22 @@ mod tests {
         let original = scene.clone();
         let edits = [
             Edit::Entity {
-                index: 1,
+                path: vec![1],
                 before: named("b"),
                 after: named("B"),
             },
             Edit::Insert {
-                index: 3,
+                path: vec![3],
                 entity: named("d"),
             },
             Edit::Remove {
-                index: 0,
+                path: vec![0],
                 entity: named("a"),
             },
-            Edit::Move { from: 0, to: 2 },
+            Edit::Move {
+                from: vec![0],
+                to: vec![2],
+            },
             Edit::Environment {
                 before: Default::default(),
                 after: EnvironmentDesc {
@@ -295,11 +406,92 @@ mod tests {
         assert_eq!(scene, original);
 
         let bad = Edit::Remove {
-            index: 9,
+            path: vec![9],
             entity: named("x"),
         };
         assert!(bad.apply(&mut scene).is_err());
         assert_eq!(scene, original, "failed edits change nothing");
+    }
+
+    #[test]
+    fn nested_edits_moves_and_batches() {
+        let mut scene = SceneFile {
+            entities: vec![
+                parent("a", vec![named("a1"), named("a2")]),
+                named("b"),
+                parent("c", vec![parent("c1", vec![named("c11")])]),
+            ],
+            ..Default::default()
+        };
+        let original = scene.clone();
+        assert_eq!(outline(&scene), "a(a1 a2) b c(c1(c11))");
+        assert_eq!(
+            entity_at(&scene, &[2, 0, 0]).unwrap().name.as_deref(),
+            Some("c11")
+        );
+
+        // Reparent `b` under `a2`: after removing b, a2 is still at [0, 1].
+        let into_a2 = Edit::Move {
+            from: vec![1],
+            to: vec![0, 1, 0],
+        };
+        into_a2.apply(&mut scene).unwrap();
+        assert_eq!(outline(&scene), "a(a1 a2(b)) c(c1(c11))");
+        // Move `a` (which is before `c`) to the end of c1's children.
+        let from = vec![0];
+        let target = path_after_removal(&[1, 0], &from).unwrap();
+        assert_eq!(target, [0, 0]);
+        let a_into_c1 = Edit::Move {
+            from,
+            to: [target, vec![1]].concat(),
+        };
+        a_into_c1.apply(&mut scene).unwrap();
+        assert_eq!(outline(&scene), "c(c1(c11 a(a1 a2(b))))");
+
+        a_into_c1.inverse().apply(&mut scene).unwrap();
+        into_a2.inverse().apply(&mut scene).unwrap();
+        assert_eq!(scene, original);
+
+        assert!(
+            Edit::Move {
+                from: vec![0],
+                to: vec![0, 1]
+            }
+            .apply(&mut scene)
+            .is_err(),
+            "b has no children to insert between"
+        );
+        assert_eq!(scene, original, "a failed move puts the entity back");
+        assert!(path_after_removal(&[0, 1], &[0]).is_none());
+
+        // A failing batch rolls back what it already applied.
+        let batch = Edit::Batch(vec![
+            Edit::Remove {
+                path: vec![1],
+                entity: named("b"),
+            },
+            Edit::Remove {
+                path: vec![7],
+                entity: named("x"),
+            },
+        ]);
+        assert!(batch.apply(&mut scene).is_err());
+        assert_eq!(scene, original);
+
+        let batch = Edit::Batch(vec![
+            Edit::Remove {
+                path: vec![0, 1],
+                entity: named("a2"),
+            },
+            Edit::Insert {
+                path: vec![1, 0],
+                entity: named("b0"),
+            },
+        ]);
+        batch.apply(&mut scene).unwrap();
+        assert_eq!(outline(&scene), "a(a1) b(b0) c(c1(c11))");
+        batch.inverse().apply(&mut scene).unwrap();
+        assert_eq!(scene, original);
     }
 
     #[test]
@@ -318,7 +510,7 @@ mod tests {
                 &mut scene,
                 &mut history,
                 Edit::Entity {
-                    index: 0,
+                    path: vec![0],
                     before,
                     after: named(name),
                 },
@@ -334,7 +526,7 @@ mod tests {
             &mut scene,
             &mut history,
             Edit::Entity {
-                index: 0,
+                path: vec![0],
                 before,
                 after: named("b"),
             },
@@ -359,7 +551,7 @@ mod tests {
             &mut scene,
             &mut history,
             Edit::Insert {
-                index: 1,
+                path: vec![1],
                 entity: named("c"),
             },
             None,
@@ -373,12 +565,25 @@ mod tests {
     fn history_is_bounded() {
         let mut history = History::with_limit(3);
         for i in 0..10 {
-            history.push(Edit::Move { from: i, to: i + 1 }, format!("move {i}"), None);
+            history.push(
+                Edit::Move {
+                    from: vec![i],
+                    to: vec![i + 1],
+                },
+                format!("move {i}"),
+                None,
+            );
         }
         assert_eq!(
             history.undo_labels().collect::<Vec<_>>(),
             ["move 7", "move 8", "move 9"]
         );
-        assert!(Edit::Move { from: 1, to: 1 }.is_noop());
+        assert!(
+            Edit::Move {
+                from: vec![1],
+                to: vec![1]
+            }
+            .is_noop()
+        );
     }
 }

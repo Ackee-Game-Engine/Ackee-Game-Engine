@@ -163,5 +163,10 @@ cmake --build build/sdk
 ctest --test-dir build/sdk --output-on-failure
 ```
 
+Run the checks from the CI workflow locally (formatting, clippy on stable, 1.89 and 1.96, all tests with GPU and C++ tests required, C++/Rust replay parity, Miri, the book, and the C++ SDK); logs go to `target/ci-local/`. Pass step names to run only some of them:
+```bash
+scripts/ci-local.sh
+```
+
 ## License
 Dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option.

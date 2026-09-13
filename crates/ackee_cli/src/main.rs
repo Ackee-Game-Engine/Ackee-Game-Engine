@@ -4,17 +4,17 @@
 //! ackee new <name> [--lang cpp|rust] [--dir <parent>]
 //! ackee build [project-dir]
 //! ackee run [project-dir] [--frames N] [--screenshot out.png] [--no-hot-reload]
+//! ackee edit [project-dir] [--scene level.ron] [--screenshot out.png] [--select Name]
 //! ```
 
 mod builder;
 mod paths;
-mod project;
 mod templates;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use project::Language;
+use ackee_project::{Language, Project};
 
 const USAGE: &str = "\
 ackee — Ackee Engine command-line tool
@@ -28,6 +28,10 @@ USAGE:
               [--replay input.ron] [--record input.ron] [--report report.json]
         Build, then run the project's scene (or demo cube) in the player. While it
         runs, `ackee build` in another terminal hot-reloads the change.
+    ackee edit [project-dir] [--scene level.ron] [--mute]
+               [--screenshot out.png [--size WxH] [--select Name] [--play frames]]
+        Build, then open the project in the Ackee Editor. The editor's Build button
+        rebuilds and hot-reloads the gameplay module.
     ackee --version";
 
 fn main() -> ExitCode {
@@ -50,6 +54,7 @@ fn run(args: &[String]) -> Result<(), String> {
         "new" => cmd_new(rest),
         "build" => cmd_build(rest),
         "run" => cmd_run(rest),
+        "edit" => cmd_edit(rest),
         "--version" | "-V" => {
             println!("ackee {}", env!("CARGO_PKG_VERSION"));
             Ok(())
@@ -141,7 +146,7 @@ fn cmd_new(args: &[String]) -> Result<(), String> {
 
 fn cmd_build(args: &[String]) -> Result<(), String> {
     let parsed = parse(args, &[], &[])?;
-    let project = project::Project::load(&parsed.project_dir()?)?;
+    let project = Project::load(&parsed.project_dir()?)?;
     let module = builder::build(&project)?;
     println!("built {}", module.display());
     Ok(())
@@ -159,13 +164,21 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
             "--report",
         ],
     )?;
-    let project = project::Project::load(&parsed.project_dir()?)?;
+    let project = Project::load(&parsed.project_dir()?)?;
     let module = builder::build(&project)?;
     println!("built {}", module.display());
 
-    let player = paths::player_executable()?;
+    let player = paths::sibling_executable("ackee_player")?;
     let mut command = std::process::Command::new(&player);
     command.arg("--module").arg(&module);
+    let window = &project.manifest.window;
+    command.args(["--title", &project.window_title()]).args([
+        "--window-size",
+        &format!("{}x{}", window.width, window.height),
+    ]);
+    if !window.vsync {
+        command.arg("--no-vsync");
+    }
     if let Some(game) = &project.manifest.game {
         command.arg("--scene").arg(project.dir.join(&game.scene));
         if let Some(input) = &game.input {
@@ -213,5 +226,54 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
         Ok(())
     } else {
         Err(format!("player exited with {status}"))
+    }
+}
+
+fn cmd_edit(args: &[String]) -> Result<(), String> {
+    let parsed = parse(
+        args,
+        &["--mute"],
+        &[
+            "--scene",
+            "--screenshot",
+            "--size",
+            "--select",
+            "--play",
+            "--frames",
+        ],
+    )?;
+    let project = Project::load(&parsed.project_dir()?)?;
+    let module = builder::build(&project)?;
+    println!("built {}", module.display());
+
+    let editor = paths::sibling_executable("ackee_editor")?;
+    let mut command = std::process::Command::new(&editor);
+    command
+        .arg("--project")
+        .arg(&project.dir)
+        .arg("--module")
+        .arg(&module);
+    for option in [
+        "--scene",
+        "--screenshot",
+        "--size",
+        "--select",
+        "--play",
+        "--frames",
+    ] {
+        if let Some(value) = parsed.value(option) {
+            command.args([option, value]);
+        }
+    }
+    if parsed.has("--mute") {
+        command.arg("--mute");
+    }
+    let status = command
+        .status()
+        .map_err(|e| format!("failed to start {}: {e}", editor.display()))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("editor exited with {status}"))
     }
 }

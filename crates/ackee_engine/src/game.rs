@@ -14,7 +14,9 @@ use ackee_platform::{Input, InputMap, InputRecording};
 use ackee_render::{
     Camera, DirectionalLight, GpuMesh, GpuTexture, MaterialDesc, MeshRenderer, Renderer,
 };
-use ackee_scene::format::{EntityDesc, MeshDesc, PropertyLiteral, SceneFile, TransformDesc};
+use ackee_scene::format::{
+    EntityDesc, EnvironmentDesc, MeshDesc, PropertyLiteral, SceneFile, TransformDesc,
+};
 use ackee_scene::{EngineRequests, Globals, Name, SceneEntity, Transform};
 use ackee_script_host::ScriptHost;
 
@@ -70,7 +72,31 @@ pub struct GamePlugin {
 
 impl Plugin for GamePlugin {
     fn build(&self, app: &mut App) {
-        let world = app.world_mut();
+        self.insert_resources(app.world_mut());
+        let scene_path = self.assets.scene.clone();
+        app.add_startup_system(move |world| {
+            if let Err(error) = load_scene_file(world, &scene_path) {
+                ackee_core::log::error!(%error, "failed to load the startup scene");
+            }
+        });
+        let hot_reload = self.hot_reload;
+        app.add_system(move |world| {
+            game_frame(world, hot_reload);
+            if hot_reload {
+                reload_changed_scene(world);
+            }
+        });
+    }
+}
+
+/// The scene's environment settings, as last applied.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct SceneEnvironment(pub EnvironmentDesc);
+
+impl GamePlugin {
+    /// Adds the resources gameplay needs: physics, audio, globals, requests, status text,
+    /// asset locations, the input map and a script host (unless one exists).
+    pub fn insert_resources(&self, world: &mut World) {
         world.insert_resource(Physics::default());
         world.insert_resource(if self.audio_output {
             Audio::new()
@@ -80,6 +106,7 @@ impl Plugin for GamePlugin {
         world.insert_resource(Globals::default());
         world.insert_resource(EngineRequests::default());
         world.insert_resource(StatusText::default());
+        world.insert_resource(SceneEnvironment::default());
         world.insert_resource(self.assets.clone());
         let map = match &self.input_map {
             Some(path) => InputMap::load(path).unwrap_or_else(|e| {
@@ -92,44 +119,40 @@ impl Plugin for GamePlugin {
         if world.resource::<ScriptHost>().is_none() {
             world.insert_resource(ScriptHost::new());
         }
+    }
+}
 
-        let scene_path = self.assets.scene.clone();
-        app.add_startup_system(move |world| {
-            if let Err(error) = load_scene_file(world, &scene_path) {
-                ackee_core::log::error!(%error, "failed to load the startup scene");
-            }
-        });
-
-        app.add_system(|world| {
-            let frame = world
-                .resource::<Time>()
-                .map_or(0, Time::frame)
-                .saturating_sub(1);
-            if let Some(replay) = world.remove_resource::<InputReplay>() {
-                if let Some(input) = world.resource_mut::<Input>() {
-                    replay.0.apply(frame, input);
-                }
-                world.insert_resource(replay);
-            }
-        });
-        app.add_system(|world| {
-            let dt = world.resource::<Time>().map_or(Duration::ZERO, Time::delta);
-            world.resource_scope::<Physics, _>(|world, physics| physics.step(world, dt));
-        });
-        let hot_reload = self.hot_reload;
-        app.add_system(move |world| {
-            let dt = world.resource::<Time>().map_or(0.0, Time::delta_secs);
-            world.resource_scope::<ScriptHost, _>(|world, host| {
-                if hot_reload {
-                    host.poll_hot_reload(world);
-                }
-                host.update(world, dt);
-            });
-        });
-        app.add_system(process_requests);
-        if self.hot_reload {
-            app.add_system(hot_reload_assets);
+/// One frame of gameplay, in order: input replay, physics step, gameplay scripts
+/// (reloading changed modules when `hot_reload` is on), engine requests, and changed
+/// textures and models (when `hot_reload` is on). Time must already be advanced.
+pub fn game_frame(world: &mut World, hot_reload: bool) {
+    let frame = world
+        .resource::<Time>()
+        .map_or(0, Time::frame)
+        .saturating_sub(1);
+    if let Some(replay) = world.remove_resource::<InputReplay>() {
+        if let Some(input) = world.resource_mut::<Input>() {
+            replay.0.apply(frame, input);
         }
+        world.insert_resource(replay);
+    }
+
+    let dt = world.resource::<Time>().map_or(Duration::ZERO, Time::delta);
+    if world.resource::<Physics>().is_some() {
+        world.resource_scope::<Physics, _>(|world, physics| physics.step(world, dt));
+    }
+
+    if world.resource::<ScriptHost>().is_some() {
+        world.resource_scope::<ScriptHost, _>(|world, host| {
+            if hot_reload {
+                host.poll_hot_reload(world);
+            }
+            host.update(world, dt.as_secs_f32());
+        });
+    }
+    process_requests(world);
+    if hot_reload {
+        reload_changed_render_assets(world);
     }
 }
 
@@ -219,6 +242,7 @@ pub fn spawn_scene(
         .expect("inserted above")
         .0
         .extend(scene.globals.clone());
+    apply_environment(world, scene.environment);
     Ok(scene
         .entities
         .iter()
@@ -230,6 +254,24 @@ pub fn spawn_scene(
         .collect())
 }
 
+/// Applies post-processing and gravity settings, and remembers them for saves.
+pub fn apply_environment(world: &mut World, environment: EnvironmentDesc) {
+    if let Some(renderer) = world.resource_mut::<Renderer>() {
+        let settings = ackee_render::PostSettings {
+            exposure: environment.exposure,
+            bloom_threshold: environment.bloom_threshold,
+            bloom_intensity: environment.bloom_intensity,
+        };
+        if renderer.post_settings() != settings {
+            renderer.set_post_settings(settings);
+        }
+    }
+    if let Some(physics) = world.resource_mut::<Physics>() {
+        physics.set_gravity(Vec3::from(environment.gravity));
+    }
+    world.insert_resource(SceneEnvironment(environment));
+}
+
 /// Despawns every scene entity (without running `on_end_play`).
 pub fn clear_scene(world: &mut World) {
     let entities: Vec<Entity> = world
@@ -237,7 +279,7 @@ pub fn clear_scene(world: &mut World) {
         .map(|(e, _)| e)
         .collect();
     for entity in entities {
-        world.despawn(entity);
+        despawn_entity(world, entity);
     }
     if let Some(physics) = world.resource_mut::<Physics>() {
         physics.clear();
@@ -245,6 +287,16 @@ pub fn clear_scene(world: &mut World) {
     if let Some(globals) = world.resource_mut::<Globals>() {
         globals.0.clear();
     }
+}
+
+/// Despawns an entity (without running `on_end_play`) and frees its GPU material.
+pub fn despawn_entity(world: &mut World, entity: Entity) -> bool {
+    if let Some(material) = world.get::<MeshRenderer>(entity).map(|r| r.material)
+        && let Some(renderer) = world.resource_mut::<Renderer>()
+    {
+        renderer.remove_material(material);
+    }
+    world.despawn(entity)
 }
 
 /// Adds the components described by a (prefab-resolved) entity description.
@@ -354,48 +406,65 @@ fn modified(path: &Path) -> Option<SystemTime> {
     std::fs::metadata(path).and_then(|m| m.modified()).ok()
 }
 
-/// State of the asset watcher (see [`hot_reload_assets`]).
+/// State of the asset watchers (see [`reload_changed_scene`] and
+/// [`reload_changed_render_assets`]).
 #[derive(Debug, Default)]
 struct AssetWatch {
-    next_check: f32,
+    next_scene_check: f32,
+    next_asset_check: f32,
     scene_modified: Option<SystemTime>,
 }
 
-/// Reloads textures, glTF meshes and the startup scene when their files change on disk.
-/// Checks twice per second.
-pub fn hot_reload_assets(world: &mut World) {
+fn asset_watch(world: &mut World) -> (&mut AssetWatch, f32) {
     let now = world.resource::<Time>().map_or(0.0, Time::elapsed_secs);
     if world.resource::<AssetWatch>().is_none() {
         let scene_modified = world
             .resource::<GameAssets>()
             .and_then(|a| modified(&a.scene));
         world.insert_resource(AssetWatch {
-            next_check: 0.0,
             scene_modified,
+            ..Default::default()
         });
     }
-    let watch = world.resource_mut::<AssetWatch>().expect("inserted above");
-    if now < watch.next_check {
+    (
+        world.resource_mut::<AssetWatch>().expect("inserted above"),
+        now,
+    )
+}
+
+/// Reloads the level (a fresh start) when the startup scene file changes on disk.
+/// Checks twice per second; returns whether the scene was reloaded.
+pub fn reload_changed_scene(world: &mut World) -> bool {
+    let (watch, now) = asset_watch(world);
+    if now < watch.next_scene_check {
+        return false;
+    }
+    watch.next_scene_check = now + 0.5;
+    let Some(assets) = world.resource::<GameAssets>().cloned() else {
+        return false;
+    };
+    let current = modified(&assets.scene);
+    let watch = world.resource_mut::<AssetWatch>().expect("exists");
+    if current.is_none() || current == watch.scene_modified {
+        return false;
+    }
+    watch.scene_modified = current;
+    clear_scene(world);
+    match load_scene_file(world, &assets.scene) {
+        Ok(_) => ackee_core::log::info!(scene = %assets.scene.display(), "hot reloaded scene"),
+        Err(error) => ackee_core::log::error!(%error, "scene reload failed"),
+    }
+    true
+}
+
+/// Reloads textures and glTF models used by spawned entities when their files change on
+/// disk. Checks twice per second.
+pub fn reload_changed_render_assets(world: &mut World) {
+    let (watch, now) = asset_watch(world);
+    if now < watch.next_asset_check {
         return;
     }
-    watch.next_check = now + 0.5;
-
-    // The scene itself: reload the level (a fresh start) when it is edited.
-    if let Some(assets) = world.resource::<GameAssets>().cloned() {
-        let current = modified(&assets.scene);
-        let watch = world.resource_mut::<AssetWatch>().expect("inserted above");
-        if current.is_some() && current != watch.scene_modified {
-            watch.scene_modified = current;
-            clear_scene(world);
-            match load_scene_file(world, &assets.scene) {
-                Ok(_) => {
-                    ackee_core::log::info!(scene = %assets.scene.display(), "hot reloaded scene")
-                }
-                Err(error) => ackee_core::log::error!(%error, "scene reload failed"),
-            }
-            return;
-        }
-    }
+    watch.next_asset_check = now + 0.5;
 
     let (Some(mut cache), true) = (
         world.remove_resource::<RenderAssetCache>(),
@@ -591,11 +660,15 @@ pub fn capture_scene(world: &World) -> SceneFile {
         .collect();
     entities.sort_by_key(|(entity, _)| entity.index());
     SceneFile {
-        entities: entities.into_iter().map(|(_, desc)| desc).collect(),
+        environment: world
+            .resource::<SceneEnvironment>()
+            .map(|e| e.0)
+            .unwrap_or_default(),
         globals: world
             .resource::<Globals>()
             .map(|g| g.0.clone())
             .unwrap_or_default(),
+        entities: entities.into_iter().map(|(_, desc)| desc).collect(),
     }
 }
 

@@ -1,9 +1,122 @@
 //! Logging. Engine code uses the re-exported `tracing` macros.
 
+use std::collections::VecDeque;
+use std::io::Write;
+use std::sync::{Arc, Mutex};
+
 pub use tracing::{debug, error, info, trace, warn};
 
 /// Installs the default console logger. Safe to call more than once; later
 /// calls (or an already-installed subscriber) are ignored.
 pub fn init() {
     let _ = tracing_subscriber::fmt().with_target(true).try_init();
+}
+
+/// Installs a logger that prints to the console and also keeps the most recent lines in
+/// memory (for an in-app console such as the editor's). Returns `None` if a logger was
+/// already installed.
+pub fn init_with_capture(capacity: usize) -> Option<LogBuffer> {
+    let buffer = LogBuffer::new(capacity);
+    let writer = buffer.clone();
+    tracing_subscriber::fmt()
+        .with_target(true)
+        .with_ansi(false)
+        .with_writer(move || TeeWriter {
+            buffer: writer.clone(),
+            line: Vec::new(),
+        })
+        .try_init()
+        .ok()
+        .map(|()| buffer)
+}
+
+/// The most recent log lines, shared between the logger and readers.
+#[derive(Debug, Clone)]
+pub struct LogBuffer {
+    lines: Arc<Mutex<VecDeque<String>>>,
+    capacity: usize,
+}
+
+impl LogBuffer {
+    pub fn new(capacity: usize) -> Self {
+        Self {
+            lines: Arc::new(Mutex::new(VecDeque::with_capacity(capacity.min(4096)))),
+            capacity: capacity.max(1),
+        }
+    }
+
+    pub fn push(&self, line: impl Into<String>) {
+        let mut lines = self.lines.lock().unwrap_or_else(|e| e.into_inner());
+        if lines.len() == self.capacity {
+            lines.pop_front();
+        }
+        lines.push_back(line.into());
+    }
+
+    /// A copy of the buffered lines, oldest first.
+    pub fn lines(&self) -> Vec<String> {
+        let lines = self.lines.lock().unwrap_or_else(|e| e.into_inner());
+        lines.iter().cloned().collect()
+    }
+
+    pub fn clear(&self) {
+        self.lines.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
+}
+
+/// Writes one formatted event to stdout and, when dropped, to the buffer.
+struct TeeWriter {
+    buffer: LogBuffer,
+    line: Vec<u8>,
+}
+
+impl Write for TeeWriter {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.line.extend_from_slice(bytes);
+        std::io::stdout().write(bytes)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        std::io::stdout().flush()
+    }
+}
+
+impl Drop for TeeWriter {
+    fn drop(&mut self) {
+        let text = String::from_utf8_lossy(&self.line);
+        let text = text.trim_end();
+        if !text.is_empty() {
+            self.buffer.push(text);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn buffer_keeps_the_most_recent_lines() {
+        let buffer = LogBuffer::new(2);
+        buffer.push("a");
+        buffer.push("b");
+        buffer.push("c");
+        assert_eq!(buffer.lines(), ["b", "c"]);
+        buffer.clear();
+        assert!(buffer.lines().is_empty());
+    }
+
+    #[test]
+    fn tee_writer_captures_whole_events() {
+        let buffer = LogBuffer::new(8);
+        {
+            let mut writer = TeeWriter {
+                buffer: buffer.clone(),
+                line: Vec::new(),
+            };
+            writer.write_all(b"INFO first part").unwrap();
+            writer.write_all(b", second part\n").unwrap();
+        }
+        assert_eq!(buffer.lines(), ["INFO first part, second part"]);
+    }
 }

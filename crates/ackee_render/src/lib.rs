@@ -13,7 +13,9 @@ mod renderer;
 pub use components::{Camera, DirectionalLight, MeshRenderer};
 pub use error::RenderError;
 pub use post::PostSettings;
-pub use renderer::{GpuMesh, GpuTexture, Material, MaterialDesc, Renderer, RendererInfo};
+pub use renderer::{
+    GpuMesh, GpuTexture, Material, MaterialDesc, Renderer, RendererInfo, read_texture,
+};
 
 /// Re-exported so applications can pass wgpu surface targets without a direct dependency.
 pub use wgpu;

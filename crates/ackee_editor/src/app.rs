@@ -1,0 +1,899 @@
+//! The editor window's contents: menus, toolbar, docked panels, dialogs and shortcuts.
+
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use ackee_editor_core::assets::AssetEntry;
+use ackee_editor_core::build::{BuildEvent, BuildJob};
+use ackee_editor_core::{Editor, PlayState};
+use ackee_engine::core::log::LogBuffer;
+use ackee_engine::ecs::Entity;
+use ackee_engine::render::Renderer;
+use egui::{Key, KeyboardShortcut, Modifiers, RichText};
+use egui_dock::{DockArea, DockState, NodeIndex, TabViewer};
+
+use crate::gpu::UiPainter;
+
+/// The docked panels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Tab {
+    Viewport,
+    Hierarchy,
+    Inspector,
+    Content,
+    Console,
+    Scene,
+}
+
+impl Tab {
+    pub const ALL: [Self; 6] = [
+        Self::Viewport,
+        Self::Hierarchy,
+        Self::Inspector,
+        Self::Content,
+        Self::Console,
+        Self::Scene,
+    ];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Viewport => "Viewport",
+            Self::Hierarchy => "Hierarchy",
+            Self::Inspector => "Inspector",
+            Self::Content => "Content Browser",
+            Self::Console => "Console",
+            Self::Scene => "Scene Settings",
+        }
+    }
+}
+
+/// The default layout: hierarchy left, viewport center, inspector right, content and
+/// console below.
+pub fn default_layout() -> DockState<Tab> {
+    let mut dock = DockState::new(vec![Tab::Viewport]);
+    let surface = dock.main_surface_mut();
+    let [center, _left] = surface.split_left(NodeIndex::root(), 0.18, vec![Tab::Hierarchy]);
+    let [center, _right] = surface.split_right(center, 0.74, vec![Tab::Inspector, Tab::Scene]);
+    let [_viewport, _bottom] = surface.split_below(center, 0.7, vec![Tab::Content, Tab::Console]);
+    dock
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GizmoKind {
+    Translate,
+    Rotate,
+    Scale,
+}
+
+/// Which camera the viewport shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ViewCamera {
+    /// The editor's free camera.
+    Scene,
+    /// The scene's first active camera, as the player would see it.
+    Game,
+}
+
+/// Something to do once the user has agreed to discard unsaved changes.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PendingAction {
+    NewScene,
+    OpenScene(PathBuf),
+    Exit,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Dialog {
+    SaveAs(String),
+    ConfirmDiscard(PendingAction),
+    ProjectSettings,
+    About,
+}
+
+/// UI state that isn't part of the editor model.
+pub struct UiState {
+    pub gizmo: transform_gizmo_egui::Gizmo,
+    pub gizmo_kind: GizmoKind,
+    pub gizmo_local: bool,
+    pub snapping: bool,
+    pub view: ViewCamera,
+    /// The viewport's size in physical pixels, measured while drawing the UI.
+    pub viewport_pixels: Option<[u32; 2]>,
+    pub viewport_texture: Option<egui::TextureId>,
+    /// Keyboard input goes to the game (play mode, after clicking the viewport).
+    pub game_has_focus: bool,
+    pub navigation: Option<crate::viewport::Navigation>,
+    pub content_dir: Option<PathBuf>,
+    pub content_listing: Option<(PathBuf, Instant, Vec<AssetEntry>)>,
+    pub hierarchy_filter: String,
+    pub renaming: Option<(Entity, String)>,
+    /// The inspector's name field while it is being edited.
+    pub name_buffer: Option<(Entity, String)>,
+    /// An action requested by a panel, run after the frame's UI.
+    pub pending: Option<PendingAction>,
+    pub console_filter: String,
+    pub log: LogBuffer,
+    pub build: Option<BuildJob>,
+    pub dialog: Option<Dialog>,
+    pub notice: Option<(String, bool, Instant)>,
+    pub frame_time: Duration,
+    pub exit: bool,
+}
+
+impl std::fmt::Debug for UiState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UiState")
+            .field("gizmo_kind", &self.gizmo_kind)
+            .field("view", &self.view)
+            .field("dialog", &self.dialog)
+            .finish_non_exhaustive()
+    }
+}
+
+impl UiState {
+    pub fn notify(&mut self, message: impl Into<String>) {
+        self.notice = Some((message.into(), false, Instant::now()));
+    }
+
+    pub fn error(&mut self, message: impl Into<String>) {
+        let message = message.into();
+        ackee_engine::core::log::error!("{message}");
+        self.notice = Some((message, true, Instant::now()));
+    }
+
+    /// Reports the error of a fallible editor action, if any.
+    pub fn report<T>(&mut self, result: Result<T, String>) -> Option<T> {
+        match result {
+            Ok(value) => Some(value),
+            Err(message) => {
+                self.error(message);
+                None
+            }
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct EditorApp {
+    pub editor: Editor,
+    pub dock: DockState<Tab>,
+    pub ui: UiState,
+}
+
+impl EditorApp {
+    pub fn new(editor: Editor, log: LogBuffer) -> Self {
+        Self {
+            editor,
+            dock: default_layout(),
+            ui: UiState {
+                gizmo: transform_gizmo_egui::Gizmo::default(),
+                gizmo_kind: GizmoKind::Translate,
+                gizmo_local: false,
+                snapping: false,
+                view: ViewCamera::Scene,
+                viewport_pixels: None,
+                viewport_texture: None,
+                game_has_focus: false,
+                navigation: None,
+                content_dir: None,
+                content_listing: None,
+                hierarchy_filter: String::new(),
+                renaming: None,
+                name_buffer: None,
+                pending: None,
+                console_filter: String::new(),
+                log,
+                build: None,
+                dialog: None,
+                notice: None,
+                frame_time: Duration::ZERO,
+                exit: false,
+            },
+        }
+    }
+
+    /// The window title for the current scene.
+    pub fn title(&self) -> String {
+        let project = self
+            .editor
+            .project()
+            .map(|p| format!(" - {}", p.manifest.project.name))
+            .unwrap_or_default();
+        let state = match self.editor.state() {
+            PlayState::Editing => "",
+            PlayState::Playing => " [playing]",
+            PlayState::Paused => " [paused]",
+        };
+        format!(
+            "Ackee Editor - {}{project}{state}",
+            self.editor.scene_title()
+        )
+    }
+
+    /// Whether keyboard and mouse events should reach the game.
+    pub fn game_wants_input(&self) -> bool {
+        self.ui.game_has_focus && self.editor.state() == PlayState::Playing
+    }
+
+    /// Advances the editor (gameplay while playing) and collects build output.
+    pub fn update(&mut self, delta: Duration) {
+        self.ui.frame_time = delta;
+        self.editor.update(delta.min(Duration::from_millis(100)));
+        if let Some(job) = &mut self.ui.build {
+            for event in job.poll() {
+                match event {
+                    BuildEvent::Line(line) => self.ui.log.push(format!("[build] {line}")),
+                    BuildEvent::Finished(true) => {
+                        self.ui.notice = Some((
+                            "Build succeeded; the module reloads automatically".into(),
+                            false,
+                            Instant::now(),
+                        ));
+                    }
+                    BuildEvent::Finished(false) => {
+                        self.ui.notice =
+                            Some(("Build failed; see the console".into(), true, Instant::now()));
+                    }
+                }
+            }
+        }
+    }
+
+    /// Draws the whole editor UI.
+    pub fn ui(&mut self, ui: &mut egui::Ui, painter_texture: Option<egui::TextureId>) {
+        self.ui.viewport_texture = painter_texture;
+        self.shortcuts(ui.ctx());
+
+        egui::Panel::top("ackee_menu").show(ui, |ui| {
+            egui::MenuBar::new().ui(ui, |ui| self.menu_bar(ui));
+        });
+        egui::Panel::top("ackee_toolbar").show(ui, |ui| self.toolbar(ui));
+        egui::Panel::bottom("ackee_status").show(ui, |ui| self.status_bar(ui));
+
+        egui::CentralPanel::default()
+            .frame(egui::Frame::NONE)
+            .show(ui, |ui| {
+                let mut viewer = Panels {
+                    editor: &mut self.editor,
+                    ui: &mut self.ui,
+                };
+                DockArea::new(&mut self.dock)
+                    .show_close_buttons(false)
+                    .show_leaf_close_all_buttons(false)
+                    .show_inside(ui, &mut viewer);
+            });
+
+        if let Some(action) = self.ui.pending.take() {
+            self.guarded(action);
+        }
+        self.dialogs(ui.ctx());
+
+        if !ui.ctx().input(|i| i.pointer.any_down()) {
+            self.editor.end_interaction();
+        }
+    }
+
+    /// Renders the scene into the renderer's target at the viewport's size.
+    pub fn render_scene(&mut self) {
+        let camera = match (self.ui.view, self.editor.game_camera()) {
+            (ViewCamera::Game, Some(camera)) => Some(camera),
+            _ => Some((self.editor.camera.transform(), self.editor.camera.camera())),
+        };
+        let world = self.editor.world_mut();
+        if world.resource::<Renderer>().is_none() {
+            return;
+        }
+        let pixels = self.ui.viewport_pixels;
+        let result = world.resource_scope::<Renderer, _>(|world, renderer| {
+            if let Some([width, height]) = pixels {
+                renderer.resize(width, height);
+            }
+            renderer.render_world_with_camera(world, camera)
+        });
+        if let Err(error) = result {
+            self.ui.error(format!("rendering failed: {error}"));
+        }
+    }
+
+    /// Refreshes the egui texture for the scene view after rendering.
+    pub fn sync_viewport_texture(&mut self, painter: &mut UiPainter) -> Option<egui::TextureId> {
+        let renderer = self.editor.world().resource::<Renderer>()?;
+        painter.viewport_texture(renderer)
+    }
+
+    // ----- Actions shared by menus, toolbar and shortcuts ---------------------------------
+
+    pub fn save(&mut self) {
+        if self.editor.scene_path().is_none() {
+            self.ui.dialog = Some(Dialog::SaveAs("level.ron".into()));
+            return;
+        }
+        if let Some(path) = self.ui.report(self.editor.save()) {
+            self.ui.notify(format!("Saved {}", path.display()));
+        }
+    }
+
+    /// Runs `action`, first asking about unsaved changes.
+    pub fn guarded(&mut self, action: PendingAction) {
+        if self.editor.is_dirty() {
+            self.ui.dialog = Some(Dialog::ConfirmDiscard(action));
+        } else {
+            self.run_pending(action);
+        }
+    }
+
+    fn run_pending(&mut self, action: PendingAction) {
+        match action {
+            PendingAction::NewScene => {
+                self.editor.new_scene();
+                self.ui.content_dir = None;
+            }
+            PendingAction::OpenScene(path) => {
+                let result = self.editor.open_scene(&path);
+                if self.ui.report(result).is_some() {
+                    self.ui.content_dir = None;
+                    self.ui.notify(format!("Opened {}", path.display()));
+                }
+            }
+            PendingAction::Exit => self.ui.exit = true,
+        }
+    }
+
+    pub fn toggle_play(&mut self) {
+        match self.editor.state() {
+            PlayState::Editing => {
+                self.editor.play();
+                self.ui.view = ViewCamera::Game;
+                self.ui.game_has_focus = true;
+            }
+            _ => {
+                self.editor.stop();
+                self.ui.view = ViewCamera::Scene;
+                self.ui.game_has_focus = false;
+            }
+        }
+    }
+
+    pub fn build_module(&mut self) {
+        let Some(project) = self.editor.project() else {
+            self.ui
+                .error("open a project (--project) to build its module");
+            return;
+        };
+        let Some(ackee) = ackee_editor_core::build::ackee_executable() else {
+            self.ui.error("the `ackee` tool was not found next to the editor; build it with `cargo build -p ackee_cli`");
+            return;
+        };
+        let dir = project.dir.clone();
+        match BuildJob::build_project(&ackee, &dir) {
+            Ok(job) => {
+                self.ui
+                    .log
+                    .push(format!("[build] ackee build {}", dir.display()));
+                self.ui.build = Some(job);
+                self.ui.notify("Building...");
+            }
+            Err(error) => self.ui.error(format!("cannot start the build: {error}")),
+        }
+    }
+
+    fn shortcuts(&mut self, ctx: &egui::Context) {
+        let command = |key| KeyboardShortcut::new(Modifiers::COMMAND, key);
+        let command_shift = |key| KeyboardShortcut::new(Modifiers::COMMAND | Modifiers::SHIFT, key);
+        let pressed = |shortcut: KeyboardShortcut| ctx.input_mut(|i| i.consume_shortcut(&shortcut));
+
+        if pressed(command_shift(Key::S)) {
+            self.ui.dialog = Some(Dialog::SaveAs(self.default_save_name()));
+        }
+        if pressed(command(Key::S)) {
+            self.save();
+        }
+        if pressed(command_shift(Key::Z)) || pressed(command(Key::Y)) {
+            let result = self.editor.redo();
+            self.ui.report(result);
+        }
+        if pressed(command(Key::Z)) {
+            let result = self.editor.undo();
+            self.ui.report(result);
+        }
+        if pressed(command(Key::P)) {
+            self.toggle_play();
+        }
+        if pressed(command(Key::N)) {
+            self.guarded(PendingAction::NewScene);
+        }
+
+        if ctx.input(|i| i.key_pressed(Key::Escape)) {
+            self.ui.game_has_focus = false;
+        }
+        if ctx.egui_wants_keyboard_input()
+            || self.game_wants_input()
+            || ctx.input(|i| i.pointer.secondary_down())
+        {
+            return;
+        }
+        if pressed(command(Key::D))
+            && let Some(entity) = self.editor.selection()
+        {
+            let result = self.editor.duplicate(entity);
+            self.ui.report(result);
+        }
+        let key = |k| ctx.input(|i| i.key_pressed(k) && i.modifiers.is_none());
+        if key(Key::Delete)
+            && let Some(entity) = self.editor.selection()
+        {
+            let result = self.editor.delete(entity);
+            self.ui.report(result);
+        }
+        if key(Key::F) {
+            self.editor.frame_selection();
+        }
+        if key(Key::W) {
+            self.ui.gizmo_kind = GizmoKind::Translate;
+        }
+        if key(Key::E) {
+            self.ui.gizmo_kind = GizmoKind::Rotate;
+        }
+        if key(Key::R) {
+            self.ui.gizmo_kind = GizmoKind::Scale;
+        }
+    }
+
+    fn default_save_name(&self) -> String {
+        self.editor
+            .scene_path()
+            .and_then(|p| p.file_name())
+            .map_or_else(|| "level.ron".into(), |n| n.to_string_lossy().into_owned())
+    }
+
+    // ----- Chrome ------------------------------------------------------------------------
+
+    fn menu_bar(&mut self, ui: &mut egui::Ui) {
+        let editing = self.editor.is_editing();
+        ui.menu_button("File", |ui| {
+            if ui.button("New Scene").clicked() {
+                self.guarded(PendingAction::NewScene);
+            }
+            ui.menu_button("Open Scene", |ui| {
+                let scenes = scene_files(self.editor.asset_root());
+                if scenes.is_empty() {
+                    ui.label("No scenes in the asset directory");
+                }
+                for scene in scenes {
+                    let name = scene
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    if ui.button(name).clicked() {
+                        self.guarded(PendingAction::OpenScene(scene));
+                    }
+                }
+            });
+            ui.separator();
+            if ui
+                .add_enabled(editing, egui::Button::new("Save").shortcut_text("Ctrl+S"))
+                .clicked()
+            {
+                self.save();
+            }
+            if ui
+                .add_enabled(
+                    editing,
+                    egui::Button::new("Save As...").shortcut_text("Ctrl+Shift+S"),
+                )
+                .clicked()
+            {
+                self.ui.dialog = Some(Dialog::SaveAs(self.default_save_name()));
+            }
+            ui.separator();
+            if ui.button("Exit").clicked() {
+                self.guarded(PendingAction::Exit);
+            }
+        });
+        ui.menu_button("Edit", |ui| {
+            let undo = self
+                .editor
+                .history()
+                .undo_label()
+                .map(|l| format!("Undo {l}"));
+            if ui
+                .add_enabled(
+                    editing && undo.is_some(),
+                    egui::Button::new(undo.unwrap_or_else(|| "Undo".into()))
+                        .shortcut_text("Ctrl+Z"),
+                )
+                .clicked()
+            {
+                let result = self.editor.undo();
+                self.ui.report(result);
+            }
+            let redo = self
+                .editor
+                .history()
+                .redo_label()
+                .map(|l| format!("Redo {l}"));
+            if ui
+                .add_enabled(
+                    editing && redo.is_some(),
+                    egui::Button::new(redo.unwrap_or_else(|| "Redo".into()))
+                        .shortcut_text("Ctrl+Y"),
+                )
+                .clicked()
+            {
+                let result = self.editor.redo();
+                self.ui.report(result);
+            }
+            ui.separator();
+            let selection = self.editor.selection();
+            if ui
+                .add_enabled(
+                    editing && selection.is_some(),
+                    egui::Button::new("Duplicate").shortcut_text("Ctrl+D"),
+                )
+                .clicked()
+                && let Some(entity) = selection
+            {
+                let result = self.editor.duplicate(entity);
+                self.ui.report(result);
+            }
+            if ui
+                .add_enabled(
+                    editing && selection.is_some(),
+                    egui::Button::new("Delete").shortcut_text("Del"),
+                )
+                .clicked()
+                && let Some(entity) = selection
+            {
+                let result = self.editor.delete(entity);
+                self.ui.report(result);
+            }
+            if ui
+                .add_enabled(
+                    selection.is_some(),
+                    egui::Button::new("Frame Selection").shortcut_text("F"),
+                )
+                .clicked()
+            {
+                self.editor.frame_selection();
+            }
+        });
+        ui.menu_button("Create", |ui| {
+            for preset in ackee_editor_core::Preset::ALL {
+                if ui
+                    .add_enabled(editing, egui::Button::new(preset.label()))
+                    .clicked()
+                {
+                    let mut desc = preset.entity();
+                    if !matches!(
+                        preset,
+                        ackee_editor_core::Preset::DirectionalLight
+                            | ackee_editor_core::Preset::Camera
+                    ) {
+                        desc.transform.translation = self.editor.placement_point().to_array();
+                    }
+                    let result = self
+                        .editor
+                        .create(desc, &format!("Create {}", preset.label()));
+                    self.ui.report(result);
+                }
+            }
+        });
+        ui.menu_button("Project", |ui| {
+            let has_project = self.editor.project().is_some();
+            let building = self.ui.build.as_ref().is_some_and(|b| b.result().is_none());
+            if ui
+                .add_enabled(
+                    has_project && !building,
+                    egui::Button::new("Build Gameplay Module"),
+                )
+                .clicked()
+            {
+                self.build_module();
+            }
+            if ui
+                .add_enabled(has_project, egui::Button::new("Project Settings..."))
+                .clicked()
+            {
+                self.ui.dialog = Some(Dialog::ProjectSettings);
+            }
+        });
+        ui.menu_button("Window", |ui| {
+            for tab in Tab::ALL {
+                let open = self.dock.find_tab(&tab).is_some();
+                if ui
+                    .add_enabled(!open, egui::Button::new(tab.title()))
+                    .clicked()
+                {
+                    self.dock.push_to_focused_leaf(tab);
+                }
+            }
+            ui.separator();
+            if ui.button("Reset Layout").clicked() {
+                self.dock = default_layout();
+            }
+        });
+        ui.menu_button("Help", |ui| {
+            if ui.button("About Ackee Editor").clicked() {
+                self.ui.dialog = Some(Dialog::About);
+            }
+        });
+    }
+
+    fn toolbar(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            let state = self.editor.state();
+            let play_label = if state == PlayState::Editing {
+                "Play"
+            } else {
+                "Stop"
+            };
+            let play_color = if state == PlayState::Editing {
+                egui::Color32::from_rgb(90, 190, 110)
+            } else {
+                egui::Color32::from_rgb(230, 90, 80)
+            };
+            if ui
+                .button(
+                    RichText::new(format!(
+                        "{} {play_label}",
+                        if state == PlayState::Editing {
+                            "\u{25B6}"
+                        } else {
+                            "\u{25A0}"
+                        }
+                    ))
+                    .color(play_color),
+                )
+                .on_hover_text("Play the scene in the editor (Ctrl+P)")
+                .clicked()
+            {
+                self.toggle_play();
+            }
+            let paused = state == PlayState::Paused;
+            if ui
+                .add_enabled(
+                    state != PlayState::Editing,
+                    egui::Button::new(if paused { "Resume" } else { "Pause" }).selected(paused),
+                )
+                .clicked()
+            {
+                if paused {
+                    self.editor.play();
+                } else {
+                    self.editor.pause();
+                }
+            }
+            if ui
+                .add_enabled(paused, egui::Button::new("Step"))
+                .on_hover_text("Advance one frame")
+                .clicked()
+            {
+                self.editor.step();
+            }
+
+            ui.separator();
+            for (kind, label, key) in [
+                (GizmoKind::Translate, "Move", "W"),
+                (GizmoKind::Rotate, "Rotate", "E"),
+                (GizmoKind::Scale, "Scale", "R"),
+            ] {
+                if ui
+                    .selectable_label(self.ui.gizmo_kind == kind, label)
+                    .on_hover_text(format!("{label} tool ({key})"))
+                    .clicked()
+                {
+                    self.ui.gizmo_kind = kind;
+                }
+            }
+            ui.toggle_value(&mut self.ui.gizmo_local, "Local")
+                .on_hover_text("Use the entity's axes instead of the world's");
+            ui.toggle_value(&mut self.ui.snapping, "Snap")
+                .on_hover_text("Snap to 0.5 m, 15 degrees and 0.1 scale steps (or hold Ctrl)");
+
+            ui.separator();
+            ui.label("View:");
+            ui.selectable_value(&mut self.ui.view, ViewCamera::Scene, "Scene");
+            ui.selectable_value(&mut self.ui.view, ViewCamera::Game, "Game");
+
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let building = self.ui.build.as_ref().is_some_and(|b| b.result().is_none());
+                if self.editor.project().is_some() {
+                    let label = if building { "Building..." } else { "Build" };
+                    if ui
+                        .add_enabled(!building, egui::Button::new(label))
+                        .on_hover_text("Build the gameplay module; the editor hot-reloads it")
+                        .clicked()
+                    {
+                        self.build_module();
+                    }
+                    if building {
+                        ui.spinner();
+                    }
+                }
+            });
+        });
+    }
+
+    fn status_bar(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.label(self.editor.scene_title());
+            ui.separator();
+            let selection = self
+                .editor
+                .selection()
+                .and_then(|e| self.editor.hierarchy().into_iter().find(|r| r.entity == e))
+                .map_or_else(|| "Nothing selected".to_owned(), |r| r.label);
+            ui.label(selection);
+            if let Some((message, error, since)) = &self.ui.notice
+                && since.elapsed() < Duration::from_secs(6)
+            {
+                ui.separator();
+                let color = if *error {
+                    egui::Color32::from_rgb(240, 110, 100)
+                } else {
+                    ui.visuals().text_color()
+                };
+                ui.label(RichText::new(message).color(color));
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let ms = self.ui.frame_time.as_secs_f32() * 1000.0;
+                ui.label(format!("{ms:.1} ms"));
+                if self.game_wants_input() {
+                    ui.label(
+                        RichText::new("Game has keyboard focus (Esc to release)")
+                            .color(egui::Color32::from_rgb(120, 200, 255)),
+                    );
+                }
+            });
+        });
+    }
+
+    fn dialogs(&mut self, ctx: &egui::Context) {
+        let Some(dialog) = self.ui.dialog.clone() else {
+            return;
+        };
+        let mut close = false;
+        let kind = std::mem::discriminant(&dialog);
+        match dialog {
+            Dialog::SaveAs(mut name) => {
+                egui::Modal::new(egui::Id::new("ackee_save_as")).show(ctx, |ui| {
+                    ui.heading("Save Scene As");
+                    ui.label(format!(
+                        "File name in {}",
+                        self.editor.asset_root().display()
+                    ));
+                    let response = ui.text_edit_singleline(&mut name);
+                    response.request_focus();
+                    ui.horizontal(|ui| {
+                        let enter =
+                            response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                        if (ui.button("Save").clicked() || enter)
+                            && let Some(path) = self.ui.report(self.editor.save_as(&name))
+                        {
+                            self.ui.notify(format!("Saved {}", path.display()));
+                            close = true;
+                        }
+                        if ui.button("Cancel").clicked() {
+                            close = true;
+                        }
+                    });
+                });
+                if !close {
+                    self.ui.dialog = Some(Dialog::SaveAs(name));
+                }
+            }
+            Dialog::ConfirmDiscard(action) => {
+                egui::Modal::new(egui::Id::new("ackee_discard")).show(ctx, |ui| {
+                    ui.heading("Unsaved changes");
+                    ui.label(format!(
+                        "Save changes to {} first?",
+                        self.editor.scene_title()
+                    ));
+                    ui.horizontal(|ui| {
+                        if ui.button("Save").clicked() {
+                            self.save();
+                            if !self.editor.is_dirty() {
+                                close = true;
+                                self.run_pending(action.clone());
+                            }
+                        }
+                        if ui.button("Don't Save").clicked() {
+                            close = true;
+                            self.run_pending(action.clone());
+                        }
+                        if ui.button("Cancel").clicked() {
+                            close = true;
+                        }
+                    });
+                });
+            }
+            Dialog::ProjectSettings => {
+                let mut open = true;
+                egui::Window::new("Project Settings")
+                    .open(&mut open)
+                    .collapsible(false)
+                    .resizable(false)
+                    .show(ctx, |ui| {
+                        crate::settings::project_settings(ui, &mut self.editor, &mut self.ui)
+                    });
+                close = !open;
+            }
+            Dialog::About => {
+                egui::Modal::new(egui::Id::new("ackee_about")).show(ctx, |ui| {
+                    ui.heading("Ackee Editor");
+                    ui.label(format!("Version {}", env!("CARGO_PKG_VERSION")));
+                    ui.label("Scenes are RON files; gameplay components come from C++20 or Rust 2024 modules.");
+                    if ui.button("Close").clicked() {
+                        close = true;
+                    }
+                });
+            }
+        }
+        if close
+            && self
+                .ui
+                .dialog
+                .as_ref()
+                .is_some_and(|d| std::mem::discriminant(d) == kind)
+        {
+            self.ui.dialog = None;
+        }
+    }
+}
+
+/// Scene files directly in the asset directory.
+pub fn scene_files(dir: &std::path::Path) -> Vec<PathBuf> {
+    ackee_editor_core::assets::list_directory(dir)
+        .map(|entries| {
+            entries
+                .into_iter()
+                .filter(|e| e.kind == ackee_editor_core::assets::AssetKind::Scene)
+                .map(|e| e.path)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Dispatches docked tabs to their panels.
+struct Panels<'a> {
+    editor: &'a mut Editor,
+    ui: &'a mut UiState,
+}
+
+impl TabViewer for Panels<'_> {
+    type Tab = Tab;
+
+    fn id(&mut self, tab: &mut Tab) -> egui::Id {
+        egui::Id::new(*tab)
+    }
+
+    fn title(&mut self, tab: &mut Tab) -> egui::WidgetText {
+        tab.title().into()
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, tab: &mut Tab) {
+        match tab {
+            Tab::Viewport => crate::viewport::show(ui, self.editor, self.ui),
+            Tab::Hierarchy => crate::hierarchy::show(ui, self.editor, self.ui),
+            Tab::Inspector => crate::inspector::show(ui, self.editor, self.ui),
+            Tab::Content => crate::content::show(ui, self.editor, self.ui),
+            Tab::Console => crate::console::show(ui, self.ui),
+            Tab::Scene => crate::settings::scene_settings(ui, self.editor, self.ui),
+        }
+    }
+
+    fn is_closeable(&self, _tab: &Tab) -> bool {
+        false
+    }
+
+    fn clear_background(&self, tab: &Tab) -> bool {
+        *tab != Tab::Viewport
+    }
+
+    fn scroll_bars(&self, tab: &Tab) -> [bool; 2] {
+        match tab {
+            Tab::Viewport => [false, false],
+            _ => [true, true],
+        }
+    }
+}

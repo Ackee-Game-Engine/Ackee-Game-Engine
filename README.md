@@ -31,6 +31,25 @@ Watch a recorded run instead of playing:
 target/debug/ackee run samples/demo_rust --replay samples/demo_assets/replays/collect.ron
 ```
 
+## Open the editor
+
+![The Ackee Editor with the demo level](docs/images/editor.png)
+
+```bash
+cargo build -p ackee_cli -p ackee_player -p ackee_editor
+```
+```bash
+target/debug/ackee edit samples/demo_rust
+```
+
+`ackee edit` builds the project's gameplay module and opens its startup scene. Works the same for `samples/demo_cpp`.
+
+- **Viewport:** right-drag to look (with WASD/QE to fly), middle-drag to pan, Alt+left-drag to orbit, wheel to zoom, **F** to frame the selection. Click to select; **W/E/R** switch between move, rotate and scale gizmos. Drag prefabs and models from the content browser into the view.
+- **Inspector:** edits every component, including gameplay properties reflected from C++ or Rust.
+- **Undo/redo:** Ctrl+Z / Ctrl+Y. **Save:** Ctrl+S.
+- **Play:** Ctrl+P or the Play button runs the scene in the editor with the game camera and keyboard. Stop restores the scene as it was.
+- **Build:** rebuilds the gameplay module; the editor hot-reloads it.
+
 ## Writing gameplay code
 
 C++ (C++20 or newer), from [samples/spinner_cpp](samples/spinner_cpp/src/spinner.cpp):
@@ -101,7 +120,7 @@ The running game swaps in the new code. Properties you changed at runtime keep t
 ## Building
 
 Requirements:
-- Rust 1.89 or newer (installed with [rustup](https://rustup.rs)). On Windows, use the MSVC toolchain.
+- Rust 1.89 or newer (installed with [rustup](https://rustup.rs)) for the engine, player and SDK. The editor needs Rust 1.96 or newer. On Windows, use the MSVC toolchain.
 - C++ modules and the C++ SDK: CMake 3.28+ and one of MSVC 19.38+ (VS 2022 17.8), Clang 17+, or GCC 13+. `import ackee;` additionally needs Ninja (or VS 17.8+) and GCC 14+ on Linux.
 
 ```bash

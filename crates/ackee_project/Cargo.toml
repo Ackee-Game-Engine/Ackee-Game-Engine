@@ -1,0 +1,17 @@
+[package]
+name = "ackee_project"
+description = "Ackee project files (ackee.toml), shared by the command-line tool and the editor."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish = false
+
+[dependencies]
+serde.workspace = true
+toml.workspace = true
+toml_edit = "0.25"
+
+[lints]
+workspace = true

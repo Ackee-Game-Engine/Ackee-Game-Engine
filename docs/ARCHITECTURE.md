@@ -37,8 +37,10 @@ Ackee is a modular 3D game engine written in Rust. Gameplay code lives in *modul
 | `ackee_script_api` | The `extern "C"` API; cbindgen generates `ackee_api.h` from it |
 | `ackee_script_host` | Module loading, validation, hot reload, state migration |
 | `ackee_engine` | App, plugins, main loop |
-| `ackee_editor` | Editor (Phase 4) |
-| `ackee_cli` | `ackee new / build / run / cook / package` |
+| `ackee_project` | `ackee.toml` project files, shared by the CLI and the editor |
+| `ackee_editor_core` | Editor logic without UI: scene documents, undo/redo, world sync, picking, play-in-editor |
+| `ackee_editor` | The egui editor application (`ackee_editor`, started by `ackee edit`) |
+| `ackee_cli` | `ackee new / build / run / edit` (later `cook / package`) |
 | `sdk/rust/ackee`, `ackee_macros` | Rust SDK |
 | `sdk/cpp` | C++ SDK |
 | `runtime/ackee_player` | Standalone player |
@@ -92,12 +94,13 @@ When a module file changes (debounced, so the linker can finish writing):
 4. Construct new objects and restore properties by name and type. Properties that still held the old default take the new default instead, so editing a default in source updates the running game, while values changed at runtime are kept.
 
 ### 7. Frame loop
-`GamePlugin` runs these systems in order every frame: input replay (if any) → physics step (fixed 60 Hz sub-steps) → gameplay scripts → engine requests made by scripts (sounds, prefab spawns, status text, save/load) → asset hot reload → render.
+`game::game_frame` runs gameplay in this order every frame: input replay (if any) → physics step (fixed 60 Hz sub-steps) → gameplay scripts → engine requests made by scripts (sounds, prefab spawns, status text, save/load) → texture and model hot reload. `GamePlugin` adds it (plus scene-file reload) to an `App`, and the editor calls it directly in play mode. Rendering follows.
 
 ### 8. Scenes, prefabs and saves
 - Scenes are RON files: a flat list of entity descriptions (mesh, material, camera, light, rigid body, collider, character controller, gameplay components with property overrides) plus named globals. Prefabs are single entity descriptions that instances override.
 - Every asset path (prefabs, meshes, textures, sounds) is relative to the game's asset directory, the startup scene's directory.
 - Components are named without a module (`"Pickup"`), resolved against the loaded modules, so one scene serves a C++ and a Rust implementation.
+- Scenes also carry environment settings (exposure, bloom, gravity). Serialization omits default values so saved files stay readable.
 - A save is a scene: each scene entity's description, with its current transform, velocity and every reflected script property, plus the globals. Loading clears the scene and spawns the save.
 
 ### 9. Physics, input and audio
@@ -114,5 +117,13 @@ When a module file changes (debounced, so the linker can finish writing):
 ### 11. Determinism and language parity
 Gameplay code in either language calls the same C ABI, and the engine runs physics and scripts at a fixed step during replays. The C++ SDK's math is written to match glam's floating-point operations (for example, normalizing by multiplying with the reciprocal length), so the same recorded input produces the same world. `crates/ackee_engine/tests/demo.rs` checks this for the demo, and CI additionally compares rendered frames.
 
+### 12. Editor ([ADR 0005](adr/0005-editor-architecture.md))
+- **Documents and undo:** the editor edits the scene document. Each change is an `Edit` with before and after values, recorded in a `History`; a gizmo drag or slider drag merges into one undo step. The world mirrors the document entity by entity: transforms and gameplay properties update in place, other changes respawn the entity.
+- **Prefab instances:** the inspector edits the resolved entity, and the editor stores only the differences from the prefab as overrides.
+- **Play-in-editor:** Play spawns a copy of the document and runs `game_frame` on it; Stop discards it and respawns the document. The selection follows between the two.
+- **Inspector reflection:** gameplay components list their properties through the script host, so C++ and Rust components look and edit the same; each shows its module's language.
+- **Rendering:** the renderer draws into an offscreen texture on the same GPU device as the editor window, from the editor camera (not an entity) or the game camera, and egui shows that texture. Overlays (grid, selection bounds, markers) and the gizmo are drawn by egui.
+- **Crates and toolchains:** `ackee_editor_core` has no UI dependency, builds with Rust 1.89, and is tested headless against the demo. `ackee_editor` (egui 0.36, egui_dock, transform-gizmo-egui) needs Rust 1.96. `ackee edit` builds the project's module and starts the editor; the editor's Build button runs `ackee build`, and the module hot-reloads.
+
 ## Main third-party crates
-In use: glam, winit, wgpu, naga, gltf, image, rapier3d, kira, serde, ron, libloading, cbindgen, tracing, bytemuck, syn/quote (SDK macros). Planned: gilrs (gamepads), rayon, egui / egui_dock / transform-gizmo-egui (editor), puffin or tracy (profiling).
+In use: glam, winit, wgpu, naga, gltf, image, rapier3d, kira, serde, ron, toml / toml_edit, libloading, cbindgen, tracing, bytemuck, syn/quote (SDK macros), egui / egui-wgpu / egui-winit / egui_dock / transform-gizmo-egui (editor). Planned: gilrs (gamepads), rayon, puffin or tracy (profiling).

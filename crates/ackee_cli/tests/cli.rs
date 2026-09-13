@@ -163,24 +163,9 @@ fn cook_packs_a_games_assets() {
 fn package_assembles_a_runnable_game() {
     let dir = scratch("package");
     let out_dir = dir.join("blaster");
-    // Packaging refuses to overwrite a directory that isn't a previous package.
-    std::fs::create_dir_all(&out_dir).unwrap();
-    std::fs::write(out_dir.join("important.txt"), "keep me").unwrap();
-    let args = [
-        "package",
-        "samples/blaster_rust",
-        "--out",
-        out_dir.to_str().unwrap(),
-    ];
-    let out = ackee(&args, &repo());
-    assert!(
-        !out.status.success() && text(&out).contains("not empty"),
-        "{}",
-        text(&out)
-    );
-    std::fs::remove_file(out_dir.join("important.txt")).unwrap();
 
-    // `cargo test -p ackee_cli` doesn't build the player; stand in for it when it's missing.
+    // Cargo only builds the player for `cargo test` when something else needs it; stand in for
+    // it with the `ackee` binary when it's missing (the packaged run below is then skipped).
     let bin_dir = Path::new(env!("CARGO_BIN_EXE_ackee"))
         .parent()
         .unwrap()
@@ -191,16 +176,39 @@ fn package_assembles_a_runnable_game() {
     } else {
         PathBuf::from(env!("CARGO_BIN_EXE_ackee"))
     };
-    let out = Command::new(env!("CARGO_BIN_EXE_ackee"))
-        .args(args)
-        .current_dir(repo())
-        .env(
-            "CARGO_TARGET_DIR",
-            repo().join("target/ackee-test-modules/cli"),
-        )
-        .env("ACKEE_PLAYER", &player)
-        .output()
-        .unwrap();
+    let package = || {
+        Command::new(env!("CARGO_BIN_EXE_ackee"))
+            .args([
+                "package",
+                "samples/blaster_rust",
+                "--out",
+                out_dir.to_str().unwrap(),
+            ])
+            .current_dir(repo())
+            .env(
+                "CARGO_TARGET_DIR",
+                repo().join("target/ackee-test-modules/cli"),
+            )
+            .env("ACKEE_PLAYER", &player)
+            .output()
+            .unwrap()
+    };
+
+    // Packaging refuses to overwrite a directory that isn't a previous package.
+    std::fs::create_dir_all(&out_dir).unwrap();
+    std::fs::write(out_dir.join("important.txt"), "keep me").unwrap();
+    let out = package();
+    assert!(
+        !out.status.success() && text(&out).contains("not empty"),
+        "{}",
+        text(&out)
+    );
+    std::fs::remove_file(out_dir.join("important.txt")).unwrap();
+
+    let out = package();
+    assert!(out.status.success(), "{}", text(&out));
+    // Packaging again replaces the previous package.
+    let out = package();
     assert!(out.status.success(), "{}", text(&out));
 
     let exe = out_dir.join(format!("blaster_rust{}", std::env::consts::EXE_SUFFIX));

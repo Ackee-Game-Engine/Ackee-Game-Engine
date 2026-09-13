@@ -26,4 +26,4 @@ Use option 3.
 - **Good:** models load without glTF, base64 or PNG work.
 - **Cost:** any new loader must use `ackee_vfs::read` rather than `std::fs`, and any new expensive asset type needs its cooked form versioned alongside the pack.
 - **Cost:** the mount table is process-global. That suits a player running one game; tests mount packs at unique directories.
-- **Not done:** Rust static linking for shipping builds stays deferred. Packaged games load their module through the C ABI like development builds, which also keeps C++ and Rust games packaged the same way.
+- **Not done (later done in Phase 6):** Rust static linking for shipping builds stays deferred; `ackee package --static` now links Rust or C++ modules into a generated player. Packaged games load their module through the C ABI like development builds, which also keeps C++ and Rust games packaged the same way.

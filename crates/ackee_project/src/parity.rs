@@ -8,6 +8,7 @@
 //! replay = "blaster_assets/replays/play.ron"   # recorded input, relative to samples/
 //! simulate_frames = 900     # headless simulation in the engine's tests (needs a replay)
 //! package = true            # also package both and compare the packaged runs
+//! static = true             # also package both with the module linked in, and compare
 //! ```
 //!
 //! `ackee parity` (and `scripts/ci-local.sh parity`) runs each sample in the player for both
@@ -42,6 +43,10 @@ pub struct ParitySample {
     /// Also package both languages and compare packaged runs with the dynamic ones.
     #[serde(default)]
     pub package: bool,
+    /// Also package both languages with the module linked into the player
+    /// (`ackee package --static`) and compare those runs too.
+    #[serde(default, rename = "static")]
+    pub static_link: bool,
 }
 
 impl ParityTable {

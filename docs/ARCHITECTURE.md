@@ -42,7 +42,7 @@ Ackee is a modular 3D and 2D game engine written in Rust. Gameplay code lives in
 | `ackee_project` | `ackee.toml` project files and `game.toml` launcher files, shared by the CLI, player and editor |
 | `ackee_editor_core` | Editor logic without UI: scene documents, undo/redo, world sync, picking, play-in-editor |
 | `ackee_editor` | The egui editor application (`ackee_editor`, started by `ackee edit`) |
-| `ackee_cli` | `ackee new / build / run / edit / cook / package` |
+| `ackee_cli` | `ackee new / build / run / edit / cook / package / parity` |
 | `sdk/rust/ackee`, `ackee_macros` | Rust SDK |
 | `sdk/cpp` | C++ SDK |
 | `runtime/ackee_player` | Standalone player; also the executable of packaged games |
@@ -69,6 +69,8 @@ C++ component types aren't known when the engine is compiled. The ECS therefore 
 - Component types are addressed as `module.Type` (e.g. `spinner_cpp.Spinner`).
 - Lifecycle: `on_begin_play` runs on the first update, then `on_tick(dt)` every frame and `on_fixed_tick(step)` every fixed simulation step, then `on_end_play` when the entity (or an ancestor) is despawned through the host. Despawns requested by scripts are deferred to the end of the update.
 - ABI data a module hands back grows through sized extension tables since 1.3; the 1.2 structs are frozen ([ADR 0011](adr/0011-abi-extension-tables.md)).
+- A module's component types register, and run each frame, in name order, whatever order the module declares them in.
+- **Static modules ([ADR 0016](adr/0016-static-module-linking.md)):** `ScriptHost::register_static` takes an entry point linked into the executable instead of a library. `ackee package --static` generates a player that links the module in (Rust through the SDK's `static-link` feature, C++ as a whole-archive static library with `ackee_module_init_<name>`); linked modules never hot reload.
 - **Reflection v2 (ABI 1.4, [ADR 0012](adr/0012-reflection-v2.md)).**
   - Properties can be strings, arrays, enums, structs, entities, asset paths and matrices, with flags and editor metadata.
   - String and array buffers come from the engine's allocator, so the engine can write them into module objects and the module frees them.

@@ -31,6 +31,38 @@ target/release/ackee package my_game
 C++ modules built with MSVC need the Microsoft Visual C++ Redistributable on players' machines,
 as with any MSVC program.
 
+## Linking the module into the executable
+
+```bash
+target/debug/ackee package samples/blaster_cpp --static
+```
+
+With `--static` there is no module library: the gameplay code is linked into an executable
+built for the game. The web player needs this (browsers can't load libraries), and it's the
+simpler choice for signed macOS builds. Hot reload is off for linked modules.
+
+```text
+samples/blaster_cpp/dist/blaster_cpp/
+  blaster_cpp.exe         the player with the module linked in
+  blaster_cpp.ackpak      the cooked assets
+  game.toml               lists the module under `linked`
+```
+
+The CLI generates a small Cargo package in `<project>/build-static/player/` that depends on the
+player and builds it in release mode. The first static package compiles the engine once into
+`<engine>/target/ackee-static`, which takes a few minutes; later ones reuse it.
+
+- **Rust modules** need `crate-type = ["cdylib", "rlib"]` under `[lib]` (new projects have it).
+  The player enables the SDK's `static-link` feature, which makes `ackee_module_init` a plain
+  function instead of an exported symbol.
+- **C++ modules** are built with `-DACKEE_STATIC_MODULES=ON` (or `ackee_add_module(... STATIC)`)
+  as a static library whose entry point is `ackee_module_init_<name>`. It's linked whole, since
+  components register themselves from static initializers. One C++ module per executable: two
+  would share the SDK's registration tables.
+
+A statically linked game plays exactly like the same game with a module library. `ackee parity`
+checks this for samples marked `static = true`.
+
 ## Cooking
 
 `ackee package` cooks the assets first. You can also cook on its own:

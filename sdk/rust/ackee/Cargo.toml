@@ -13,5 +13,11 @@ ackee_macros.workspace = true
 ackee_script_api.workspace = true
 glam.workspace = true
 
+[features]
+# Build modules to be linked into a player executable (`ackee package --static`) instead of
+# loaded as libraries: `ackee_module_init` is a plain public function, not an exported symbol,
+# so several modules can link into one program.
+static-link = []
+
 [lints]
 workspace = true

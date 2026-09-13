@@ -39,6 +39,7 @@ use ackee_reflect::{
 };
 use ackee_script_api::{ACKEE_OK, AckeeEntity, AckeeInvokeFn, AckeeValue};
 
+pub use ackee_script_api as ffi;
 pub use error::ScriptError;
 pub use module::{Language, ModuleInfo};
 
@@ -87,6 +88,8 @@ struct Module {
     source_path: PathBuf,
     library: LoadedLibrary,
     modified: Option<SystemTime>,
+    /// Linked into the executable: no file to watch or reload.
+    linked: bool,
     /// Indices into `ScriptHost::types`.
     types: Vec<usize>,
     pending_change: Option<(SystemTime, Instant)>,
@@ -211,6 +214,57 @@ impl ScriptHost {
         }
         let modified = file_modified(&source_path);
         let (library, def) = module::load(&source_path, &api::HOST_API)?;
+        self.add_module(world, source_path, modified, library, def, false)
+    }
+
+    /// Registers a module linked into the executable, given its entry point. Static modules
+    /// behave like loaded ones, except that they never hot reload.
+    ///
+    /// `name` must be the name the module reports.
+    ///
+    /// # Safety
+    /// `init` must be the module's `ackee_module_init` (for C++ modules built with
+    /// `ackee_add_module(... STATIC)`, `ackee_module_init_<name>`), linked into this program.
+    pub unsafe fn register_static(
+        &mut self,
+        world: &mut World,
+        name: &str,
+        init: ackee_script_api::AckeeModuleInitFn,
+    ) -> Result<ModuleId, ScriptError> {
+        let label = PathBuf::from(format!("<static>/{name}"));
+        if self.modules.iter().any(|m| m.source_path == label) {
+            return Err(ScriptError::AlreadyLoaded {
+                path: label,
+                module: name.to_owned(),
+            });
+        }
+        // SAFETY: a linked entry point stays loaded for the life of the process.
+        let def = unsafe { module::init_module(&label, init, &api::HOST_API) }?;
+        if def.info.name != name {
+            return Err(ScriptError::InvalidModule {
+                path: label,
+                reason: format!("the module calls itself `{}`", def.info.name),
+            });
+        }
+        self.add_module(
+            world,
+            label,
+            None,
+            module::LoadedLibrary::linked(),
+            def,
+            true,
+        )
+    }
+
+    fn add_module(
+        &mut self,
+        world: &mut World,
+        source_path: PathBuf,
+        modified: Option<SystemTime>,
+        library: module::LoadedLibrary,
+        def: module::ModuleDef,
+        linked: bool,
+    ) -> Result<ModuleId, ScriptError> {
         if let Some(other) = self.modules.iter().find(|m| m.info.name == def.info.name) {
             return Err(ScriptError::DuplicateModuleName {
                 name: def.info.name.clone(),
@@ -250,6 +304,7 @@ impl ScriptHost {
             source_path,
             library,
             modified,
+            linked,
             types: type_indices,
             pending_change: None,
         });
@@ -827,6 +882,9 @@ impl ScriptHost {
         let now = Instant::now();
         let mut ready = Vec::new();
         for (index, module) in self.modules.iter_mut().enumerate() {
+            if module.linked {
+                continue;
+            }
             let Some(modified) = file_modified(&module.source_path) else {
                 continue;
             };
@@ -868,6 +926,11 @@ impl ScriptHost {
         id: ModuleId,
     ) -> Result<ReloadReport, ScriptError> {
         let module_index = id.0;
+        if self.modules[module_index].linked {
+            return Err(ScriptError::StaticModule(
+                self.modules[module_index].info.name.clone(),
+            ));
+        }
         let source_path = self.modules[module_index].source_path.clone();
         let modified = file_modified(&source_path);
         // Mark the change as seen even if loading fails, so a broken build isn't retried every frame.

@@ -35,7 +35,12 @@ pub struct LauncherConfig {
 pub struct LauncherGame {
     /// Also names the save-game directory.
     pub name: String,
+    /// Module libraries, relative to the file.
+    #[serde(default)]
     pub modules: Vec<String>,
+    /// Names of modules linked into the player executable (`ackee package --static`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub linked: Vec<String>,
     /// Content pack; without one, `scene` and `input` are files relative to `game.toml`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pack: Option<String>,
@@ -67,7 +72,7 @@ impl Default for LauncherWindow {
 impl LauncherConfig {
     pub fn parse(text: &str) -> Result<Self, String> {
         let config: Self = toml::from_str(text).map_err(|e| e.to_string())?;
-        if config.game.modules.is_empty() {
+        if config.game.modules.is_empty() && config.game.linked.is_empty() {
             return Err("`game.modules` lists no gameplay modules".into());
         }
         if config.window.width == 0 || config.window.height == 0 {
@@ -125,6 +130,7 @@ mod tests {
             game: LauncherGame {
                 name: "blaster".into(),
                 modules: vec!["blaster.dll".into()],
+                linked: Vec::new(),
                 pack: Some("blaster.ackpak".into()),
                 scene: "level.ron".into(),
                 input: None,

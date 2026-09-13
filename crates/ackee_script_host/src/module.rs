@@ -77,13 +77,21 @@ pub(crate) struct ModuleDef {
     pub(crate) components: Vec<ComponentDef>,
 }
 
-/// A loaded shadow copy of a module library.
+/// A loaded shadow copy of a module library, or nothing for a statically linked module.
 pub(crate) struct LoadedLibrary {
     library: Option<Library>,
     shadow_path: PathBuf,
 }
 
 impl LoadedLibrary {
+    /// The "library" of a module linked into the executable.
+    pub(crate) fn linked() -> Self {
+        Self {
+            library: None,
+            shadow_path: PathBuf::new(),
+        }
+    }
+
     /// Unloads the library and deletes its shadow copy.
     pub(crate) fn unload(mut self) {
         self.close();
@@ -145,19 +153,34 @@ pub(crate) fn load(
             }
         }
     };
+    // SAFETY: the entry point comes from the library, which stays loaded as `loaded`.
+    let def = unsafe { init_module(path, init, api) }?;
+    Ok((loaded, def))
+}
+
+/// Calls a module's entry point and validates what it returns. `label` names the module in
+/// errors (its file, or `<static>/name`).
+///
+/// # Safety
+/// `init` must be an `ackee_module_init` function whose code and data stay loaded for as
+/// long as the returned definition is used.
+pub(crate) unsafe fn init_module(
+    label: &Path,
+    init: AckeeModuleInitFn,
+    api: &'static AckeeApi,
+) -> Result<ModuleDef, ScriptError> {
     // SAFETY: calling the module's documented entry point with a valid, 'static API table.
     let desc = unsafe { init(api) };
     if desc.is_null() {
         return Err(ScriptError::InitFailed {
-            path: path.to_owned(),
+            path: label.to_owned(),
         });
     }
-    // SAFETY: a non-null description stays valid while the library is loaded, and is at
-    // least as large as the layout of its ABI version.
+    // SAFETY: a non-null description stays valid while the module is loaded (caller
+    // contract), and is at least as large as the layout of its ABI version.
     let desc = unsafe { read_desc(desc) };
     // SAFETY: as above.
-    let def = unsafe { parse_desc(path, &desc) }?;
-    Ok((loaded, def))
+    unsafe { parse_desc(label, &desc) }
 }
 
 /// Copies a module description, reading the `ext` field only from modules new enough to
@@ -353,6 +376,10 @@ unsafe fn parse_desc(path: &Path, desc: &AckeeModuleDesc) -> Result<ModuleDef, S
         }
         components.push(component);
     }
+    // Components run in registration order. Declaration order isn't stable across builds
+    // (C++ components register from static initializers, which run in link order, and a
+    // statically linked module links in another order), so register them by name.
+    components.sort_by(|a, b| a.name.cmp(&b.name));
 
     Ok(ModuleDef {
         info: ModuleInfo {

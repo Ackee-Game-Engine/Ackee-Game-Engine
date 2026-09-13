@@ -4,6 +4,8 @@ use std::path::PathBuf;
 #[derive(Debug)]
 pub enum ScriptError {
     ModuleNotFound(PathBuf),
+    /// Statically linked modules can't be reloaded or unloaded.
+    StaticModule(String),
     Io {
         path: PathBuf,
         source: std::io::Error,
@@ -94,6 +96,10 @@ impl fmt::Display for ScriptError {
                     path.display()
                 )
             }
+            Self::StaticModule(name) => write!(
+                f,
+                "`{name}` is linked into the executable and can't be reloaded"
+            ),
             Self::InitFailed { path } => {
                 write!(f, "`ackee_module_init` in `{}` failed", path.display())
             }

@@ -9,6 +9,9 @@
 //!   blaster_rust.ackpak    the cooked assets
 //!   game.toml              how the player starts the game
 //! ```
+//!
+//! With `--static` the module is linked into the executable instead (see
+//! [`crate::static_player`]), and there is no module library.
 
 use std::path::{Path, PathBuf};
 
@@ -74,7 +77,16 @@ pub struct Packaged {
 }
 
 /// Builds, cooks and assembles the game in `out`, which must be empty or a previous package.
-pub fn package(project: &Project, player: &Path, out: &Path) -> Result<Packaged, String> {
+/// Where the packaged executable comes from.
+#[derive(Debug, Clone)]
+pub enum Player {
+    /// The stock player, which loads the module library next to it.
+    Stock(PathBuf),
+    /// A player built with the module linked in.
+    Static,
+}
+
+pub fn package(project: &Project, player: &Player, out: &Path) -> Result<Packaged, String> {
     let files = game_files(project)?;
     let name = &project.manifest.project.name;
     let scene_name = relative_to(&files.scene, &files.root).expect("the scene is in its directory");
@@ -104,21 +116,31 @@ pub fn package(project: &Project, player: &Path, out: &Path) -> Result<Packaged,
         &pack,
     )?;
 
-    let module = builder::build_profile(project, Profile::Release)?;
-    let module_file = module
-        .file_name()
-        .ok_or("the module path has no file name")?
-        .to_string_lossy()
-        .into_owned();
-    copy(&module, &out.join(&module_file))?;
     let executable = out.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
-    copy(player, &executable)?;
+    let (modules, linked) = match player {
+        Player::Stock(player) => {
+            let module = builder::build_profile(project, Profile::Release)?;
+            let module_file = module
+                .file_name()
+                .ok_or("the module path has no file name")?
+                .to_string_lossy()
+                .into_owned();
+            copy(&module, &out.join(&module_file))?;
+            copy(player, &executable)?;
+            (vec![module_file], Vec::new())
+        }
+        Player::Static => {
+            copy(&crate::static_player::build(project)?, &executable)?;
+            (Vec::new(), vec![name.clone()])
+        }
+    };
 
     let window = &project.manifest.window;
     let config = LauncherConfig {
         game: LauncherGame {
             name: name.clone(),
-            modules: vec![module_file],
+            modules,
+            linked,
             pack: Some(pack_file_name(project)),
             scene: scene_name,
             input: input_name,

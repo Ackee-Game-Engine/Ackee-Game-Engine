@@ -1,6 +1,6 @@
 # ADR 0003: wgpu as the rendering backend
 
-- **Status:** Accepted
+- **Status:** Accepted (the render graph described below was built later; see [ADR 0015](0015-render-graph-and-tiers.md))
 - **Date:** 2026-09-12
 
 ## Context

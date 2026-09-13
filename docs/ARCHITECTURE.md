@@ -139,8 +139,11 @@ A `Schedule` runs four stages every frame. `FixedUpdate` runs once per whole ste
 - **Input:** an `InputMap` (RON) maps action and axis names to keys and mouse buttons. `InputRecording` stores frame-indexed key events; replays run at a fixed 60 Hz step, so a recording plays out identically in a window or headless.
 - **Audio:** kira runs on its own thread behind a channel, so the `Audio` resource is `Send + Sync`. Without a device, or in headless runs, sounds are recorded but not played; tests and reports use that record.
 
-### 10. Renderer ([ADR 0003](adr/0003-wgpu-renderer.md))
+### 10. Renderer ([ADR 0003](adr/0003-wgpu-renderer.md), [ADR 0015](adr/0015-render-graph-and-tiers.md))
 - Built on wgpu 30 with WGSL shaders.
+- **Frame graph:** each frame is a `RenderGraph` of passes (`shadow pass`, `forward pass`, `post-processing`, `ui`) that declare the textures they read and write. The graph validates the data flow, culls passes without visible results, and takes transient textures (the depth buffer) from a pool that reuses them across frames.
+- **Tiers:** `RenderCaps` puts the GPU in `Tier::Full` (compute and storage buffers) or `Tier::Downlevel` (WebGL2-class); `ACKEE_RENDER_TIER=downlevel` forces Downlevel. Features state their behaviour per tier, and shaders see `TIER_FULL` or `TIER_DOWNLEVEL`.
+- **Shaders:** a preprocessor handles `#include` and `#ifdef`. In development the renderer builds shaders from `crates/ackee_render/src/shaders` (or `ACKEE_SHADER_DIR`) and rebuilds pipelines when a file changes, keeping the old ones if the new code doesn't validate.
 - **Forward pass:** metallic-roughness PBR (GGX), a directional light with a 2048² PCF shadow map that follows the camera and snaps to texels, a hemisphere ambient term and emissive, written to an `Rgba16Float` HDR target.
 - **Skinned meshes:** a second vertex buffer holds joint indices and weights; each skinned mesh's joint palette (up to 64 matrices) sits in a shared uniform buffer addressed by dynamic offset. Skinned meshes have their own forward and shadow pipelines.
 - **2D:** `Camera2d` is an orthographic camera looking down -Z; the renderer uses it when no 3D `Camera` is active. Sprites are quads sorted by layer, then back to front, drawn with alpha blending into the same HDR target, so they bloom like everything else. Sprite sheets select a UV rectangle per frame.

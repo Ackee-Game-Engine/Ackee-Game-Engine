@@ -4,16 +4,25 @@
 //! shadows, and HDR post-processing (bloom, ACES tonemapping). It renders to a window
 //! surface or to an offscreen texture (for tests and screenshots), and supports
 //! replacing meshes and textures in place for asset hot reload.
+//!
+//! Each frame is a [`graph::RenderGraph`] of passes (shadow, forward, post-processing, UI).
+//! Features are written against two capability tiers ([`RenderCaps`]), and shaders go
+//! through a small preprocessor ([`shader`]) that also reloads them from disk in
+//! development.
 
 pub mod animation;
+mod caps;
 mod components;
 mod error;
+pub mod graph;
 mod overlay;
 pub mod particles;
 mod post;
 mod renderer;
+pub mod shader;
 pub mod ui;
 
+pub use caps::{RenderCaps, Tier};
 pub use components::{
     Camera, Camera2d, DirectionalLight, MAX_JOINTS, MeshRenderer, SkinnedMeshRenderer, Sprite,
 };

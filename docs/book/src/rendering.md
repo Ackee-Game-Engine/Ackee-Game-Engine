@@ -55,3 +55,37 @@ The light shines along the entity's forward direction (-Z), so rotate the entity
 Set in the scene's `environment` ([Scenes](scenes.md#environment)): `exposure`,
 `bloom_threshold`, `bloom_intensity` and `tonemapping`. Emissive materials, additive particles
 and bright sprites above the threshold glow.
+
+## GPU tiers
+
+The renderer sorts GPUs into two tiers:
+- **Full:** compute shaders and storage buffers. Desktop Vulkan, Metal and D3D12, and WebGPU.
+- **Downlevel:** WebGL2-class devices.
+
+Today both tiers draw the same image; later features (clustered lights, GPU particles) say what
+they do on each. The player logs the tier at startup. To see what a Downlevel device renders on
+a desktop GPU:
+
+```sh
+ACKEE_RENDER_TIER=downlevel ackee run my_game
+```
+
+## Editing engine shaders
+
+When you run a debug build from an Ackee source checkout with hot reload on (`ackee run`, the
+editor), the renderer loads its WGSL from `crates/ackee_render/src/shaders` and rebuilds when a
+file changes. Point `ACKEE_SHADER_DIR` at another directory with the same layout to use that
+instead. If an edit doesn't compile, the log shows the error and the previous shaders keep
+running.
+
+Shaders can share code and branch per tier:
+
+```wgsl
+#include "common/object.wgsl"
+
+#ifdef TIER_FULL
+// storage-buffer path
+#else
+// uniform-buffer path
+#endif
+```

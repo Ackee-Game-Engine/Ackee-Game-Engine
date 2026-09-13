@@ -2,6 +2,8 @@
 // light with a PCF-filtered shadow map, a hemisphere ambient term and emissive.
 // Writes linear HDR color; post.wgsl adds bloom and tonemaps.
 
+#include "common/object.wgsl"
+
 struct Frame {
     view_proj: mat4x4<f32>,
     camera_position: vec4<f32>,
@@ -13,12 +15,6 @@ struct Frame {
     light_view_proj: mat4x4<f32>,
     // x: shadows enabled (0/1), y: depth bias, z: 1 / shadow map size
     shadow_params: vec4<f32>,
-};
-
-struct Object {
-    model: mat4x4<f32>,
-    // Inverse-transpose of the model matrix (upper 3x3 used).
-    normal_matrix: mat4x4<f32>,
 };
 
 struct Material {
@@ -38,10 +34,6 @@ struct Material {
 
 @group(2) @binding(0) var<uniform> object: Object;
 
-// Skinned meshes only: model-space joint matrices.
-struct Skin {
-    joints: array<mat4x4<f32>, 64>,
-};
 @group(3) @binding(0) var<uniform> skin: Skin;
 
 struct VertexIn {
@@ -76,8 +68,7 @@ fn vs_skinned(
     @location(3) joints: vec4<u32>,
     @location(4) weights: vec4<f32>,
 ) -> VertexOut {
-    let deform = skin.joints[joints.x] * weights.x + skin.joints[joints.y] * weights.y
-        + skin.joints[joints.z] * weights.z + skin.joints[joints.w] * weights.w;
+    let deform = skin_deform(joints, weights);
     let local = deform * vec4<f32>(in.position, 1.0);
     let world = object.model * local;
     var out: VertexOut;

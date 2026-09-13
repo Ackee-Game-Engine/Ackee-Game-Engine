@@ -24,6 +24,7 @@ use ackee_scene::{
 };
 
 use ackee_render::animation::{Animator, SpriteAnimator};
+use ackee_render::shader::ShaderSources;
 use ackee_script_host::ScriptHost;
 
 use crate::app::{App, Plugin};
@@ -845,6 +846,8 @@ struct AssetWatch {
     next_scene_check: f32,
     next_asset_check: f32,
     scene_modified: Option<SystemTime>,
+    /// Whether the renderer was pointed at the development shader directory.
+    shaders_watched: bool,
 }
 
 fn asset_watch(world: &mut World) -> (&mut AssetWatch, f32) {
@@ -862,6 +865,29 @@ fn asset_watch(world: &mut World) -> (&mut AssetWatch, f32) {
         world.resource_mut::<AssetWatch>().expect("inserted above"),
         now,
     )
+}
+
+/// Points the renderer at the development shader directory the first time, then rebuilds
+/// pipelines when a file there changes. Errors are logged and the previous shaders stay.
+fn reload_changed_shaders(world: &mut World) {
+    let first = world
+        .resource_mut::<AssetWatch>()
+        .is_some_and(|watch| !std::mem::replace(&mut watch.shaders_watched, true));
+    let Some(renderer) = world.resource_mut::<Renderer>() else {
+        return;
+    };
+    if first {
+        if let Some(dir) = ShaderSources::development_dir()
+            && matches!(renderer.shader_sources(), ShaderSources::Builtin)
+        {
+            match renderer.set_shader_sources(ShaderSources::Directory(dir.clone())) {
+                Ok(()) => ackee_core::log::info!(dir = %dir.display(), "watching shaders"),
+                Err(error) => ackee_core::log::error!(%error, "cannot load shaders from disk"),
+            }
+        }
+        return;
+    }
+    renderer.poll_shader_changes();
 }
 
 /// Reloads the level (a fresh start) when the startup scene file changes on disk.
@@ -890,13 +916,15 @@ pub fn reload_changed_scene(world: &mut World) -> bool {
 }
 
 /// Reloads textures and glTF models used by spawned entities when their files change on
-/// disk. Checks twice per second.
+/// disk, and (in development) shaders from the engine's shader directory. Checks twice per
+/// second.
 pub fn reload_changed_render_assets(world: &mut World) {
     let (watch, now) = asset_watch(world);
     if now < watch.next_asset_check {
         return;
     }
     watch.next_asset_check = now + 0.5;
+    reload_changed_shaders(world);
 
     let (Some(mut cache), true) = (
         world.remove_resource::<RenderAssetCache>(),

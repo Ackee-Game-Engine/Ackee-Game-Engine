@@ -213,12 +213,12 @@ Internal work that networking, graphs, ragdolls, terrain and web would otherwise
   - [x] `Physics::snapshot()` and `restore()`, covering rapier state, the Ackee entity maps, the fixed-step accumulator and simulated transforms; `Physics::world_hash()`.
   - [x] A `deterministic` cargo feature (physics, engine, player) that enables `rapier3d/enhanced-determinism`. `[physics] deterministic` in `ackee.toml` makes `ackee run` and `ackee package` require a player built with it.
   - [ ] `ackee_physics` builds for wasm32.
-- [ ] **Render graph and tiers** (`crates/ackee_render/src/graph/`)
-  - Passes declare the textures and buffers they read and write. A transient texture pool and topologically ordered execution.
-  - The existing shadow, forward, bloom and tonemap passes become graph nodes.
-  - `RenderCaps` selects `Tier::Full` or `Tier::Downlevel`; `ACKEE_RENDER_TIER=downlevel` forces Downlevel on desktop for testing.
-  - A WGSL preprocessor (`#include`, `#ifdef TIER_FULL`) and shader hot reload from disk in dev builds.
-  - Update `docs/ARCHITECTURE.md` §10 and ADR 0003, which describe a render graph that doesn't exist yet.
+- [x] **Render graph and tiers** (`crates/ackee_render/src/graph.rs`, [ADR 0015](adr/0015-render-graph-and-tiers.md))
+  - Passes declare the textures they read and write; the graph validates the data flow against insertion order, culls passes without visible results, and pools transient textures across frames. (Buffers aren't graph resources yet.)
+  - The existing shadow, forward, post-processing (bloom and tonemap) and UI passes are graph passes; output is byte-identical to before the port.
+  - `RenderCaps` selects `Tier::Full` or `Tier::Downlevel`; `ACKEE_RENDER_TIER=downlevel` or `Renderer::set_tier` forces Downlevel on desktop for testing.
+  - A WGSL preprocessor (`#include`, `#define`, `#ifdef TIER_FULL`) and shader hot reload from disk in dev builds, keeping the old pipelines when an edit fails to validate.
+  - `docs/ARCHITECTURE.md` §10 and ADR 0003 updated.
 - [ ] **Platform readiness**
   - `ackee_core::time` uses `web-time` instead of `std::time::Instant`.
   - The winit runner creates the renderer asynchronously; `pollster` stays only in headless, test and CLI code.
@@ -229,7 +229,7 @@ Internal work that networking, graphs, ragdolls, terrain and web would otherwise
   - A cross-platform determinism job comparing world-hash artifacts from Windows, Linux and macOS.
 
 **Done when:**
-- [ ] Demo and spinner parity (reports and screenshots) is unchanged after the render graph port, the new schedule and the scene format change.
+- [x] Demo and spinner parity (reports and screenshots) is unchanged after the render graph port, the new schedule and the scene format change. (All parity, editor and headless screenshots were byte-identical before and after the port.)
 - [x] The frozen ABI 1.1 probe module still loads under host 1.4 (`test_modules/probe_abi_1_1`). New C++ and Rust probe modules use every v2 property type and give identical results through save/load, hot reload and inspector listing (`crates/ackee_script_host/tests/reflect_v2.rs`).
 - [x] A function declared with `ACKEE_FUNCTION` and one declared with `#[function]` give identical results when the host calls them by name, and events emitted from either language reach host subscribers.
 - [ ] Physics: snapshot at tick 300, restore, simulate to 600, and the world hash equals an uninterrupted run (done: `crates/ackee_physics/tests/determinism.rs`). With `deterministic` on, the hash after 3600 ticks matches on Windows, Linux and macOS (the reference hash is from Windows; Linux and macOS not yet run).
@@ -558,7 +558,7 @@ Each is written as an ADR in `docs/adr/` when its phase starts. Phase 5 used 000
 | 6 | Reflected engine components and stable identities (ADR 0013) | `Reflect` derive for engine types and an `EngineComponents` registry; typed scene sections stay. `SceneId` at authoring (runtime ids above 2^40), `NetId` at runtime (derived from `SceneId` for level entities); binary value encoding with a schema hash. |
 | 6 | Schedule, fixed update and interpolation (ADR 0008) | Named stages, `FixedUpdate`, `on_fixed_tick`, interpolation by `alpha()`; still single-threaded. |
 | 6 | ECS additions (ADR 0010) | Filters, change ticks, command buffers, `NonSend` resources (instead of wgpu's `fragile-send-sync-non-atomic-wasm`). |
-| 6 | Render graph and capability tiers | Passes declare resources; Full (WebGPU baseline) and Downlevel (WebGL2); every feature states its behaviour per tier. Supersedes the render-graph wording in ADR 0003. |
+| 6 | Render graph and capability tiers (ADR 0015) | Passes declare textures and run in validated insertion order with culling and a transient pool; Full (WebGPU baseline) and Downlevel (WebGL2); every feature states its behaviour per tier; preprocessed, hot-reloadable WGSL. Supersedes the render-graph wording in ADR 0003. |
 | 6 | Physics determinism and snapshots (ADR 0014) | Opt-in `enhanced-determinism` as a player build feature required by `[physics] deterministic`; full snapshot/restore for rewind; FNV world hash compared against a reference. |
 | 7 | Clustered forward shading | 16×9×24 exponential froxels; compute culling on Full, CPU binning on Downlevel, tested to match exactly. |
 | 7 | Baked GI and IBL | Cooked IBL plus L1 SH probe volumes from a deterministic CPU path tracer, which also serves as the reference for DDGI. |

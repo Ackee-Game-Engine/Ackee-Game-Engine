@@ -90,7 +90,12 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
     );
     assert_eq!(
         host.type_names(),
-        ["probe_cpp20.CppProbe", "probe_cpp23.CppProbe"]
+        [
+            "probe_cpp20.CppProbe",
+            "probe_cpp20.CppRig",
+            "probe_cpp23.CppProbe",
+            "probe_cpp23.CppRig"
+        ]
     );
 
     let e20 = world.spawn_bundle(Transform::default());
@@ -134,6 +139,19 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
             .any(|t| t.translation.x == 777.0 && t.translation.y == 4.0)
     );
     host.unload_all(&mut world);
+}
+
+#[test]
+fn cpp_fixed_ticks_and_hierarchy() {
+    let Some(bin) = probe_cpp_bin() else { return };
+    for target in ["probe_cpp20", "probe_cpp23"] {
+        let mut world = World::new();
+        let mut host = ScriptHost::new();
+        host.load_module(&mut world, module_path(&bin, target))
+            .unwrap();
+        common::check_rig(&mut host, &mut world, &format!("{target}.CppRig"));
+        host.unload_all(&mut world);
+    }
 }
 
 #[test]

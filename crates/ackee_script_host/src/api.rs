@@ -10,7 +10,7 @@ use ackee_platform::{Input, KeyCode};
 use ackee_scene::Transform;
 use ackee_script_api::*;
 
-use crate::{api_gameplay, api_media};
+use crate::{api_gameplay, api_hierarchy, api_media};
 use crate::{from_abi_entity, to_abi_entity};
 
 pub(crate) static HOST_API: AckeeApi = AckeeApi {
@@ -63,6 +63,14 @@ pub(crate) static HOST_API: AckeeApi = AckeeApi {
     sprite_set_flip: api_media::sprite_set_flip,
     profile_begin: api_media::profile_begin,
     profile_end: api_media::profile_end,
+    fixed_tick: api_hierarchy::fixed_tick,
+    fixed_step_seconds: api_hierarchy::fixed_step_seconds,
+    get_local_transform: api_hierarchy::get_local_transform,
+    set_local_transform: api_hierarchy::set_local_transform,
+    get_parent: api_hierarchy::get_parent,
+    set_parent: api_hierarchy::set_parent,
+    child_count: api_hierarchy::child_count,
+    child_at: api_hierarchy::child_at,
 };
 
 /// State behind the opaque `host` pointer during script callbacks.
@@ -196,10 +204,10 @@ unsafe extern "C" fn host_get_transform(
         return ACKEE_ERROR;
     }
     with_host(host, ACKEE_ERROR, |_, world| {
-        match world.get::<Transform>(from_abi_entity(entity)) {
+        match ackee_scene::hierarchy::world_transform(world, from_abi_entity(entity)) {
             Some(t) => {
                 // SAFETY: `out` is non-null and the module guarantees it is writable.
-                unsafe { out.write(to_abi_transform(t)) };
+                unsafe { out.write(to_abi_transform(&t)) };
                 ACKEE_OK
             }
             None => ACKEE_ERROR,
@@ -220,6 +228,10 @@ unsafe extern "C" fn host_set_transform(
     with_host(host, ACKEE_ERROR, |_, world| {
         let entity = from_abi_entity(entity);
         let transform = from_abi_transform(&value);
+        if world.has::<ackee_scene::Parent>(entity) {
+            ackee_scene::hierarchy::set_world_transform(world, entity, transform);
+            return ACKEE_OK;
+        }
         if let Some(existing) = world.get_mut::<Transform>(entity) {
             *existing = transform;
             return ACKEE_OK;

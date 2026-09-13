@@ -108,6 +108,19 @@ pub struct EntityDesc {
     /// Gameplay (script) components.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub components: Vec<ComponentDesc>,
+    /// Child entities. Their transforms are relative to this entity.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub children: Vec<EntityDesc>,
+}
+
+impl EntityDesc {
+    /// This entity without its children.
+    pub fn without_children(&self) -> Self {
+        Self {
+            children: Vec::new(),
+            ..self.clone()
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -668,25 +681,33 @@ fn resolve_entity(
     base_dir: &Path,
     stack: &mut Vec<PathBuf>,
 ) -> Result<EntityDesc, SceneError> {
-    let Some(prefab) = &entity.prefab else {
-        return Ok(entity.clone());
+    let mut resolved = match &entity.prefab {
+        None => entity.clone(),
+        Some(prefab) => {
+            let path = base_dir.join(prefab);
+            if stack.contains(&path) {
+                return Err(SceneError::PrefabCycle(path));
+            }
+            let text = ackee_vfs::read_to_string(&path).map_err(|source| SceneError::Io {
+                path: path.clone(),
+                source,
+            })?;
+            let template: EntityDesc = ron::from_str(&text).map_err(|e| SceneError::Parse {
+                path: path.clone(),
+                message: e.to_string(),
+            })?;
+            stack.push(path.clone());
+            let template = resolve_entity(&template, base_dir, stack)?;
+            stack.pop();
+            merge_prefab(template, entity)
+        }
     };
-    let path = base_dir.join(prefab);
-    if stack.contains(&path) {
-        return Err(SceneError::PrefabCycle(path));
-    }
-    let text = ackee_vfs::read_to_string(&path).map_err(|source| SceneError::Io {
-        path: path.clone(),
-        source,
-    })?;
-    let template: EntityDesc = ron::from_str(&text).map_err(|e| SceneError::Parse {
-        path: path.clone(),
-        message: e.to_string(),
-    })?;
-    stack.push(path.clone());
-    let template = resolve_entity(&template, base_dir, stack)?;
-    stack.pop();
-    Ok(merge_prefab(template, entity))
+    resolved.children = resolved
+        .children
+        .iter()
+        .map(|child| resolve_entity(child, base_dir, stack))
+        .collect::<Result<_, _>>()?;
+    Ok(resolved)
 }
 
 /// Applies an instance on top of a prefab template.
@@ -695,6 +716,7 @@ fn resolve_entity(
 /// - Transform: the instance's placement, with scales multiplied.
 /// - Components: the template's, with the instance's property overrides merged by type;
 ///   component types only on the instance are appended.
+/// - Children: the template's, followed by the instance's.
 pub fn merge_prefab(template: EntityDesc, instance: &EntityDesc) -> EntityDesc {
     let mut merged = template;
     merged.prefab = None;
@@ -730,6 +752,7 @@ pub fn merge_prefab(template: EntityDesc, instance: &EntityDesc) -> EntityDesc {
             None => merged.components.push(component.clone()),
         }
     }
+    merged.children.extend(instance.children.iter().cloned());
     merged
 }
 
@@ -782,6 +805,54 @@ mod tests {
             (t.forward() - Vec3::new(-1.0, 0.0, -1.0).normalize()).length() < 1e-5,
             "yaw 45 degrees"
         );
+    }
+
+    #[test]
+    fn nested_children_parse_round_trip_and_merge_from_prefabs() {
+        let text = r#"(entities: [(
+            name: Some("Cart"),
+            transform: (translation: (5.0, 0.0, 0.0)),
+            children: [
+                (name: Some("Wheel"), transform: (translation: (1.0, 0.0, 0.0)),
+                 children: [(name: Some("Hubcap"))]),
+            ],
+        )])"#;
+        let scene = SceneFile::parse(text, Path::new("cart.ron")).unwrap();
+        let cart = &scene.entities[0];
+        assert_eq!(cart.children.len(), 1);
+        assert_eq!(cart.children[0].children[0].name.as_deref(), Some("Hubcap"));
+        assert!(cart.without_children().children.is_empty());
+        let reparsed = SceneFile::parse(&scene.to_ron(), Path::new("again.ron")).unwrap();
+        assert_eq!(scene, reparsed);
+        assert!(
+            !SceneFile::parse(SCENE, Path::new("level.ron"))
+                .unwrap()
+                .to_ron()
+                .contains("children"),
+            "flat scenes don't mention children"
+        );
+
+        let template = EntityDesc {
+            children: vec![EntityDesc {
+                name: Some("FromPrefab".into()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let instance = EntityDesc {
+            children: vec![EntityDesc {
+                name: Some("FromInstance".into()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let merged = merge_prefab(template, &instance);
+        let names: Vec<_> = merged
+            .children
+            .iter()
+            .map(|c| c.name.clone().unwrap())
+            .collect();
+        assert_eq!(names, ["FromPrefab", "FromInstance"]);
     }
 
     #[test]

@@ -1,15 +1,20 @@
-//! Transform hierarchy, the Actor facade, and scene/prefab serialization.
+//! Transforms and the transform hierarchy, and scene/prefab serialization.
 //!
-//! Provides [`Transform`], [`Name`], and the scene/prefab file format ([`format`]).
-//! Spawning scenes into a world lives in `ackee_engine`, which knows every subsystem.
+//! Provides [`Transform`], parenting ([`hierarchy`]), [`Name`], and the scene/prefab
+//! file format ([`format`]). Spawning scenes into a world lives in `ackee_engine`, which
+//! knows every subsystem.
 
 pub mod format;
+pub mod hierarchy;
 pub mod ui;
 
 use ackee_core::math::{Mat4, Quat, Vec3};
 use ackee_ecs::Component;
 
-/// Position, rotation and scale of an entity in world space.
+pub use hierarchy::{Children, GlobalTransform, Interpolated, Parent};
+
+/// Position, rotation and scale of an entity, relative to its [`Parent`] (or to the
+/// world when it has none).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Transform {
     pub translation: Vec3,

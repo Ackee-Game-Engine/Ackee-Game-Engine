@@ -277,6 +277,9 @@ public:
     virtual void on_begin_play() {}
     /// Called every frame.
     virtual void on_tick([[maybe_unused]] float delta_seconds) {}
+    /// Called once per fixed simulation step (60 per second by default), before physics,
+    /// with the step length in seconds. Starts after on_begin_play.
+    virtual void on_fixed_tick([[maybe_unused]] float step_seconds) {}
     /// Called when the entity is despawned (if play had begun).
     virtual void on_end_play() {}
 
@@ -285,6 +288,8 @@ protected:
     /// Seconds since the game started.
     [[nodiscard]] double elapsed() const { return api().time_elapsed(context().host); }
 
+    /// This entity's transform in world space. See get_local_transform() for the transform
+    /// relative to its parent.
     [[nodiscard]] Transform get_transform() const { return get_transform(entity()).value_or(Transform{}); }
     [[nodiscard]] std::optional<Transform> get_transform(Entity e) const {
         AckeeTransform out{};
@@ -510,6 +515,55 @@ protected:
         return ProfileScope{api(), context().host};
     }
 
+    // ----- ABI 1.3: fixed steps and the transform hierarchy --------------------------------
+
+    /// Number of fixed simulation steps so far; inside on_fixed_tick, the current step (from 1).
+    [[nodiscard]] std::uint64_t fixed_tick() const { return api().fixed_tick(context().host); }
+    /// Length of a fixed simulation step in seconds.
+    [[nodiscard]] float fixed_step() const { return api().fixed_step_seconds(context().host); }
+
+    /// This entity's transform relative to its parent (its world transform without a parent).
+    [[nodiscard]] Transform get_local_transform() const {
+        return get_local_transform(entity()).value_or(Transform{});
+    }
+    [[nodiscard]] std::optional<Transform> get_local_transform(Entity e) const {
+        AckeeTransform out{};
+        if (api().get_local_transform(context().host, e.raw(), &out) != ACKEE_OK) {
+            return std::nullopt;
+        }
+        return Transform::from_abi(out);
+    }
+    bool set_local_transform(const Transform& transform) { return set_local_transform(entity(), transform); }
+    bool set_local_transform(Entity e, const Transform& transform) {
+        const AckeeTransform raw = transform.to_abi();
+        return api().set_local_transform(context().host, e.raw(), &raw) == ACKEE_OK;
+    }
+    /// The entity's parent, if it has one.
+    [[nodiscard]] std::optional<Entity> parent_of(Entity e) const {
+        const AckeeEntity raw = api().get_parent(context().host, e.raw());
+        return raw.generation != 0 ? std::optional<Entity>(Entity{raw}) : std::nullopt;
+    }
+    /// Makes parent the entity's parent (or detaches it with std::nullopt). With
+    /// keep_world_transform the entity stays where it is; otherwise it keeps its local
+    /// transform and moves with the parent. Fails on cycles or dead entities.
+    bool set_parent(Entity e, std::optional<Entity> parent, bool keep_world_transform = true) {
+        const AckeeEntity raw = parent ? parent->raw() : AckeeEntity{};
+        return api().set_parent(context().host, e.raw(), raw, keep_world_transform) == ACKEE_OK;
+    }
+    /// The entity's children, in order.
+    [[nodiscard]] std::vector<Entity> children_of(Entity e) const {
+        const std::uint32_t count = api().child_count(context().host, e.raw());
+        std::vector<Entity> children;
+        children.reserve(count);
+        for (std::uint32_t i = 0; i < count; ++i) {
+            const AckeeEntity raw = api().child_at(context().host, e.raw(), i);
+            if (raw.generation != 0) {
+                children.emplace_back(raw);
+            }
+        }
+        return children;
+    }
+
     // ----- ABI 1.1: sound, status, prefabs, saves --------------------------------------------
 
     /// Plays a sound file relative to the game's asset directory. `volume` is linear.
@@ -594,6 +648,7 @@ struct ComponentEntry {
     AckeeStatus (*on_begin_play)(void*, const AckeeContext*);
     AckeeStatus (*on_tick)(void*, const AckeeContext*, float);
     AckeeStatus (*on_end_play)(void*, const AckeeContext*);
+    AckeeStatus (*on_fixed_tick)(void*, const AckeeContext*, float);
 };
 
 inline std::vector<ComponentEntry>& registry() {
@@ -640,6 +695,10 @@ struct Trampolines {
 
     static AckeeStatus on_end_play(void* object, const AckeeContext* ctx) noexcept {
         return call(object, ctx, "on_end_play", [](Component& c, float) { c.on_end_play(); }, 0.0f);
+    }
+
+    static AckeeStatus on_fixed_tick(void* object, const AckeeContext* ctx, float step) noexcept {
+        return call(object, ctx, "on_fixed_tick", [](Component& c, float s) { c.on_fixed_tick(s); }, step);
     }
 
     /// Builds a prototype object and records where its properties live.
@@ -689,6 +748,7 @@ struct Registrar {
             &Trampolines<T>::on_begin_play,
             &Trampolines<T>::on_tick,
             &Trampolines<T>::on_end_play,
+            &Trampolines<T>::on_fixed_tick,
         });
     }
 };
@@ -711,12 +771,15 @@ struct Registrar {
     api_storage() = api;
     static std::vector<std::vector<AckeeFieldInfo>> fields;
     static std::vector<AckeeComponentInfo> components;
+    static std::vector<AckeeComponentExt> component_exts;
+    static AckeeModuleExt ext{};
     static AckeeModuleDesc desc{};
     static bool built = false;
     if (!built) {
         const std::vector<ComponentEntry>& entries = registry();
         fields.resize(entries.size());
         components.reserve(entries.size());
+        component_exts.reserve(entries.size());
         for (std::size_t i = 0; i < entries.size(); ++i) {
             const ComponentEntry& e = entries[i];
             try {
@@ -738,7 +801,13 @@ struct Registrar {
                 e.on_tick,
                 e.on_end_play,
             });
+            component_exts.push_back(AckeeComponentExt{e.on_fixed_tick});
         }
+        ext = AckeeModuleExt{
+            static_cast<std::uint32_t>(sizeof(AckeeModuleExt)),
+            static_cast<std::uint32_t>(sizeof(AckeeComponentExt)),
+            component_exts.data(),
+        };
         desc = AckeeModuleDesc{
             ACKEE_API_VERSION_MAJOR,
             ACKEE_API_VERSION_MINOR,
@@ -748,6 +817,7 @@ struct Registrar {
             toolchain_name(),
             components.data(),
             static_cast<std::uint32_t>(components.size()),
+            &ext,
         };
         built = true;
     }

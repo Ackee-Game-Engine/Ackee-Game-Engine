@@ -17,6 +17,7 @@
 
 mod api;
 mod api_gameplay;
+mod api_hierarchy;
 mod api_media;
 mod error;
 mod module;
@@ -454,12 +455,40 @@ impl ScriptHost {
     /// `World::resource_scope`).
     pub fn update(&mut self, world: &mut World, delta_seconds: f32) {
         self.elapsed += f64::from(delta_seconds);
+        self.dispatch(world, delta_seconds, true, "on_tick", |vtable| {
+            vtable.on_tick
+        });
+    }
+
+    /// Runs `on_fixed_tick` for every script instance that has begun play, then applies
+    /// deferred commands. Call it once per fixed simulation step, before physics.
+    ///
+    /// `on_begin_play` always comes with an instance's first [`ScriptHost::update`], so an
+    /// instance added this frame gets its first fixed tick in the next frame's steps.
+    pub fn fixed_update(&mut self, world: &mut World, step_seconds: f32) {
+        self.dispatch(world, step_seconds, false, "on_fixed_tick", |vtable| {
+            vtable.on_fixed_tick
+        });
+    }
+
+    fn dispatch(
+        &mut self,
+        world: &mut World,
+        seconds: f32,
+        begin_play: bool,
+        callback_name: &str,
+        callback: impl Fn(&slot::ScriptVTable) -> Option<ackee_script_api::AckeeTickFn>,
+    ) {
         let mut state = HostState::new(self.elapsed);
 
         for &ty_ptr in &self.types {
             // SAFETY: type records are never freed and not mutated during update.
             let ty = unsafe { ty_ptr.as_ref() };
             let Some(vtable) = ty.vtable else { continue };
+            let tick = callback(&vtable);
+            if tick.is_none() && !begin_play {
+                continue;
+            }
             let _scope = ackee_core::profile::is_enabled()
                 .then(|| ackee_core::profile::scope(ty.qualified_name.clone()));
             for entity in world.entities_with(ty.component_id) {
@@ -470,7 +499,7 @@ impl ScriptHost {
                 // SAFETY: the component is a live `ScriptSlot`. Values are copied out
                 // before any callback runs, because callbacks may move the slot.
                 let (object, begun) = unsafe { ((*slot_ptr).object, (*slot_ptr).begun) };
-                if object.is_null() {
+                if object.is_null() || (!begun && !begin_play) {
                     continue;
                 }
                 if !begun {
@@ -484,12 +513,12 @@ impl ScriptHost {
                         report_failure(status, "on_begin_play", ty, entity);
                     }
                 }
-                if let Some(tick) = vtable.on_tick {
+                if let Some(tick) = tick {
                     let status = state.call(world, entity, |ctx| {
                         // SAFETY: as above.
-                        unsafe { tick(object.cast(), ctx, delta_seconds) }
+                        unsafe { tick(object.cast(), ctx, seconds) }
                     });
-                    report_failure(status, "on_tick", ty, entity);
+                    report_failure(status, callback_name, ty, entity);
                 }
             }
         }
@@ -499,8 +528,21 @@ impl ScriptHost {
         }
     }
 
-    /// Calls `on_end_play` for the entity's scripts (if they began play) and despawns it.
+    /// Calls `on_end_play` for the scripts of the entity and its descendants (if they
+    /// began play) and despawns them, children first.
     pub fn despawn(&mut self, world: &mut World, entity: Entity) -> bool {
+        if !world.is_alive(entity) {
+            return false;
+        }
+        let family = ackee_scene::hierarchy::with_descendants(world, entity);
+        for &descendant in family.iter().skip(1).rev() {
+            self.despawn_one(world, descendant);
+        }
+        ackee_scene::hierarchy::detach(world, entity);
+        self.despawn_one(world, entity)
+    }
+
+    fn despawn_one(&mut self, world: &mut World, entity: Entity) -> bool {
         if !world.is_alive(entity) {
             return false;
         }

@@ -15,6 +15,7 @@ pub(crate) struct ScriptVTable {
     pub(crate) on_begin_play: Option<AckeeCallbackFn>,
     pub(crate) on_tick: Option<AckeeTickFn>,
     pub(crate) on_end_play: Option<AckeeCallbackFn>,
+    pub(crate) on_fixed_tick: Option<AckeeTickFn>,
 }
 
 /// Host-owned record for one script component type. Never freed or moved.

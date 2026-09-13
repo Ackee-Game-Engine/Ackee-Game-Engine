@@ -21,10 +21,12 @@ pub mod cook;
 mod error;
 pub mod game;
 mod runner;
+pub mod schedule;
 mod scripting;
 
 pub use app::{App, AppExit, Plugin};
 pub use error::EngineError;
+pub use schedule::{Schedule, Stage, SystemSpec, system};
 pub use scripting::{ModuleId, ReloadReport, ScriptError, ScriptHost, ScriptPlugin};
 
 pub use ackee_asset as asset;
@@ -43,12 +45,12 @@ pub use ackee_vfs as vfs;
 /// The types most games need.
 pub mod prelude {
     pub use crate::game::{GameAssets, GamePlugin, GameReport, InputReplay, StatusText};
-    pub use crate::{App, AppExit, EngineError, Plugin, ScriptHost, ScriptPlugin};
+    pub use crate::{App, AppExit, EngineError, Plugin, ScriptHost, ScriptPlugin, Stage, system};
     pub use ackee_asset::{ImageData, MeshData, ModelData, load_gltf};
     pub use ackee_core::math::{Mat4, Quat, Vec2, Vec3, Vec4};
-    pub use ackee_core::{Handle, Time};
-    pub use ackee_ecs::{Component, Entity, World};
+    pub use ackee_core::{FixedTime, Handle, Time};
+    pub use ackee_ecs::{Added, Changed, CommandQueue, Component, Entity, With, Without, World};
     pub use ackee_platform::{Input, KeyCode, MouseButton, WindowConfig};
     pub use ackee_render::{Camera, DirectionalLight, MaterialDesc, MeshRenderer, Renderer};
-    pub use ackee_scene::Transform;
+    pub use ackee_scene::{Children, GlobalTransform, Interpolated, Parent, Transform};
 }

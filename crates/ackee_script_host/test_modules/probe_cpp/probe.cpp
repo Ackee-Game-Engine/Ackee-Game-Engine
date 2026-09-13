@@ -47,3 +47,47 @@ public:
     }
 };
 ACKEE_REGISTER(CppProbe);
+
+// Exercises ABI 1.3: fixed ticks and the transform hierarchy. Must behave exactly like
+// `Rig` in probe_rust.
+class CppRig : public ackee::Component {
+    ACKEE_COMPONENT(CppRig)
+public:
+    ACKEE_PROPERTY(std::int32_t, fixed_ticks) = 0;
+    ACKEE_PROPERTY(std::uint64_t, last_fixed_tick) = 0;
+    ACKEE_PROPERTY(float, fixed_step) = 0.0f;
+    ACKEE_PROPERTY(bool, parented) = false;
+    ACKEE_PROPERTY(std::uint32_t, child_count) = 0;
+    ACKEE_PROPERTY(float, child_world_y) = 0.0f;
+    ACKEE_PROPERTY(float, child_local_y) = 0.0f;
+    ACKEE_PROPERTY(bool, parent_matches) = false;
+
+    void on_begin_play() override {
+        const ackee::Entity me = entity();
+        const ackee::Entity child = spawn();
+        set_transform(child, ackee::Transform{});
+        parented = set_parent(child, me, false);
+        set_local_transform(child, ackee::Transform{{0.0f, 1.0f, 0.0f}, {}, {1.0f, 1.0f, 1.0f}});
+    }
+
+    void on_fixed_tick(float step) override {
+        fixed_ticks += 1;
+        last_fixed_tick = fixed_tick();
+        fixed_step = step;
+    }
+
+    void on_tick(float) override {
+        const ackee::Entity me = entity();
+        const std::vector<ackee::Entity> children = children_of(me);
+        child_count = static_cast<std::uint32_t>(children.size());
+        if (!children.empty()) {
+            const ackee::Entity child = children.front();
+            const auto world = get_transform(child);
+            const auto local = get_local_transform(child);
+            child_world_y = world ? world->translation.y : -1.0f;
+            child_local_y = local ? local->translation.y : -1.0f;
+            parent_matches = parent_of(child) == std::optional<ackee::Entity>(me);
+        }
+    }
+};
+ACKEE_REGISTER(CppRig);

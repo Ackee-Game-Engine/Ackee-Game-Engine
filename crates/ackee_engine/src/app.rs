@@ -9,6 +9,7 @@ use ackee_platform::{Input, WindowConfig};
 use ackee_render::Renderer;
 
 use crate::error::EngineError;
+use crate::schedule::{IntoSystemSpec, Schedule, Stage};
 
 /// Extends an [`App`] with systems, resources and startup logic.
 pub trait Plugin {
@@ -20,14 +21,13 @@ pub trait Plugin {
 pub struct AppExit;
 
 type StartupSystem = Box<dyn FnOnce(&mut World)>;
-type System = Box<dyn FnMut(&mut World)>;
 type ShutdownSystem = Box<dyn FnOnce(&mut World)>;
 
 /// An Ackee application: a world, the systems that update it, and how to run it.
 pub struct App {
     pub(crate) world: World,
     pub(crate) startup: Vec<StartupSystem>,
-    pub(crate) systems: Vec<System>,
+    pub(crate) schedule: Schedule,
     pub(crate) shutdown: Vec<ShutdownSystem>,
     pub(crate) window: WindowConfig,
     pub(crate) frame_limit: Option<u64>,
@@ -39,7 +39,7 @@ impl std::fmt::Debug for App {
         f.debug_struct("App")
             .field("world", &self.world)
             .field("startup_systems", &self.startup.len())
-            .field("systems", &self.systems.len())
+            .field("schedule", &self.schedule)
             .field("window", &self.window)
             .finish()
     }
@@ -52,16 +52,17 @@ impl Default for App {
 }
 
 impl App {
-    /// Creates an app with the `Time` and `Input` resources.
+    /// Creates an app with the `Time`, `FixedTime` (60 Hz) and `Input` resources.
     pub fn new() -> Self {
         ackee_core::log::init();
         let mut world = World::new();
         world.insert_resource(Time::default());
+        world.insert_resource(ackee_core::FixedTime::default());
         world.insert_resource(Input::default());
         Self {
             world,
             startup: Vec::new(),
-            systems: Vec::new(),
+            schedule: Schedule::new(),
             shutdown: Vec::new(),
             window: WindowConfig::default(),
             frame_limit: None,
@@ -93,10 +94,25 @@ impl App {
         self
     }
 
-    /// Runs every frame, in the order added.
+    /// Runs every frame in [`Stage::Update`], in the order added.
     pub fn add_system(&mut self, system: impl FnMut(&mut World) + 'static) -> &mut Self {
-        self.systems.push(Box::new(system));
+        self.schedule.add_system(Stage::Update, system);
         self
+    }
+
+    /// Adds a system to a stage: a closure, or a [`system`](crate::schedule::system) with
+    /// a label and ordering constraints.
+    pub fn add_system_to(&mut self, stage: Stage, system: impl IntoSystemSpec) -> &mut Self {
+        self.schedule.add_system(stage, system);
+        self
+    }
+
+    pub fn schedule(&self) -> &Schedule {
+        &self.schedule
+    }
+
+    pub fn schedule_mut(&mut self) -> &mut Schedule {
+        &mut self.schedule
     }
 
     /// Runs once when the app stops (window closed, `AppExit`, frame limit, or end of a
@@ -180,7 +196,7 @@ impl App {
         }
     }
 
-    /// One frame: advance time, run systems, render, clear per-frame input.
+    /// One frame: advance time, run the schedule, render, clear per-frame input.
     pub(crate) fn frame(&mut self) -> Result<(), EngineError> {
         let fixed_delta = self.fixed_delta;
         let time = self
@@ -194,11 +210,7 @@ impl App {
         ackee_core::profile::begin_frame(time.frame());
         let frame_scope = ackee_core::profile::scope("frame");
 
-        for (index, system) in self.systems.iter_mut().enumerate() {
-            let _scope = ackee_core::profile::is_enabled()
-                .then(|| ackee_core::profile::scope(format!("system {index}")));
-            system(&mut self.world);
-        }
+        self.schedule.run(&mut self.world);
 
         if self.world.resource::<Renderer>().is_some() {
             ackee_core::profile_scope!("render");

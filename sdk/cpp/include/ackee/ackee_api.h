@@ -16,7 +16,10 @@
 #define ACKEE_API_VERSION_MAJOR 1
 
 // Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-#define ACKEE_API_VERSION_MINOR 2
+#define ACKEE_API_VERSION_MINOR 3
+
+// First minor version whose [`AckeeModuleDesc`] has the `ext` field.
+#define ACKEE_MODULE_EXT_MINOR 3
 
 #define ACKEE_LANGUAGE_CPP 1
 
@@ -167,6 +170,9 @@
 
 #define ACKEE_ALIGN_RIGHT 2
 
+// Size of an [`AckeeModuleDesc`] built against ABI 1.0–1.2 (everything before `ext`).
+#define ACKEE_MODULE_DESC_V1_SIZE 48
+
 typedef int32_t AckeeStatus;
 
 typedef struct {
@@ -254,10 +260,12 @@ typedef struct {
     bool (*entity_is_alive)(void *host, AckeeEntity entity);
     // Spawns an empty entity immediately.
     AckeeEntity (*spawn)(void *host);
-    // Despawns an entity at the end of the current script update.
+    // Despawns an entity (and its children) at the end of the current script update.
     AckeeStatus (*despawn)(void *host, AckeeEntity entity);
+    // The entity's transform in world space (composed through its parents).
     AckeeStatus (*get_transform)(void *host, AckeeEntity entity, AckeeTransform *out);
-    // Sets (adding if missing) the entity's transform.
+    // Places the entity at a world-space transform (adding a transform if missing); for a
+    // child, its local transform is set to whatever achieves that.
     AckeeStatus (*set_transform)(void *host, AckeeEntity entity, const AckeeTransform *value);
     // Is the key (an `ACKEE_KEY_*` constant) held?
     bool (*key_down)(void *host, uint32_t key);
@@ -362,6 +370,27 @@ typedef struct {
     // Starts a named profiler scope; close it with `profile_end` in the same callback.
     void (*profile_begin)(void *host, const char *name, size_t length);
     void (*profile_end)(void *host);
+    // Number of fixed simulation steps so far; inside `on_fixed_tick`, the current step
+    // (starting at 1).
+    uint64_t (*fixed_tick)(void *host);
+    // Length of a fixed simulation step in seconds.
+    float (*fixed_step_seconds)(void *host);
+    // The entity's transform relative to its parent (the world transform if it has none).
+    AckeeStatus (*get_local_transform)(void *host, AckeeEntity entity, AckeeTransform *out);
+    // Sets the entity's transform relative to its parent (adding a transform if missing).
+    AckeeStatus (*set_local_transform)(void *host, AckeeEntity entity, const AckeeTransform *value);
+    // The entity's parent, or an entity with generation 0 if it has none.
+    AckeeEntity (*get_parent)(void *host, AckeeEntity entity);
+    // Makes `parent` the entity's parent (appending it to the parent's children), or
+    // detaches it when `parent` has generation 0. With `keep_world_transform` the entity
+    // stays where it is; otherwise it keeps its local transform. Fails on cycles.
+    AckeeStatus (*set_parent)(void *host,
+                              AckeeEntity entity,
+                              AckeeEntity parent,
+                              bool keep_world_transform);
+    uint32_t (*child_count)(void *host, AckeeEntity entity);
+    // The child at `index`, or an entity with generation 0 if out of range.
+    AckeeEntity (*child_at)(void *host, AckeeEntity entity, uint32_t index);
 } AckeeApi;
 
 // Per-call context handed to component callbacks.
@@ -390,6 +419,26 @@ typedef struct {
     AckeeStatus (*on_end_play)(void *object, const AckeeContext *context);
 } AckeeComponentInfo;
 
+// Component callbacks and data added after 1.2.
+typedef struct {
+    // Called once per fixed simulation step (before physics) with the fixed step length,
+    // for objects that have begun play (`on_begin_play` comes with the first frame
+    // update, so an object added during a frame gets fixed ticks from the next frame).
+    AckeeStatus (*on_fixed_tick)(void *object, const AckeeContext *context, float step_seconds);
+} AckeeComponentExt;
+
+// Module data added after 1.2. Append-only: the host reads only the fields that fit in
+// `struct_size`, and each table entry only up to the table's entry size.
+typedef struct {
+    // `sizeof(AckeeModuleExt)` as built by the module.
+    uint32_t struct_size;
+    // `sizeof(AckeeComponentExt)` as built by the module.
+    uint32_t component_ext_size;
+    // One entry per component, in the order of [`AckeeModuleDesc::components`], each
+    // `component_ext_size` bytes; or null.
+    const AckeeComponentExt *component_ext;
+} AckeeModuleExt;
+
 // What `ackee_module_init` returns.
 typedef struct {
     uint32_t abi_major;
@@ -404,6 +453,8 @@ typedef struct {
     const char *toolchain;
     const AckeeComponentInfo *components;
     uint32_t component_count;
+    // Extension data, or null. Only present (and read) when `abi_minor >= 3`.
+    const AckeeModuleExt *ext;
 } AckeeModuleDesc;
 
 // Signature of the exported `ackee_module_init` function.

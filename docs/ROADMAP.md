@@ -79,7 +79,7 @@ The demo is a small third-person physics game: move and jump, push crates, colle
 - [x] The demo level can be edited, undone, played and saved in the editor for both the C++ and Rust projects (verified by `crates/ackee_editor_core/tests/editor.rs` and interactively on Windows).
 - [x] The inspector shows identical reflected properties for the C++ and Rust implementations of the demo components.
 
-## Phase 5: Production readiness. Milestone: "Ship a game" ← *current*
+## Phase 5: Production readiness. Milestone: "Ship a game"
 - [x] Skeletal animation: glTF skins and clips, GPU skinning (forward and shadow passes), `Animator` with cross-fades; the demo's player is an animated robot (Idle, Walk, Wave)
 - [x] 2D: orthographic `Camera2d`, sprites with layers, tint, flipping, sprite sheets and frame animations
 - [x] Particles: CPU-simulated, seeded emitters with bursts, cones, areas, gravity, drag, size and color over life, additive or alpha, one-shot prefabs that despawn themselves
@@ -126,11 +126,12 @@ Phases that run in parallel take the next free minor when they merge, so the num
 | Minor | Phase | Adds |
 |---|---|---|
 | 1.2 | 5 (done) | Mouse, seeded random numbers, UI, particles, sprite and skeletal animation, profiling scopes |
-| 1.3 | 6 | Extension tables, reflection v2 values (strings, arrays, enums), function and event registry (`call_function`, `event_emit`), generic reflected field access, `on_fixed_tick`, `tick()` |
-| 1.4 | 8 | Forces, torques, impulses at a point, angular velocity, shape casts, layer-masked queries, joint motors, ragdoll control |
-| 1.5 | 9 | Network roles and authority, RPC calls, `net_spawn`, per-connection input, `on_rep_notify` |
-| 1.6 | 10–11 | `ACKEE_LANGUAGE_GRAPH`, platform queries, save-store access |
-| 1.7 | 12 | Terrain height, normal and layer queries |
+| 1.3 | 6 (done) | Module extension tables (ADR 0011), `on_fixed_tick`, fixed tick and step length, local transforms and parenting |
+| 1.4 | 6 | Reflection v2 values (strings, arrays, enums), field and component extension data, function and event registry (`call_function`, `event_emit`), generic reflected field access |
+| 1.5 | 8 | Forces, torques, impulses at a point, angular velocity, shape casts, layer-masked queries, joint motors, ragdoll control |
+| 1.6 | 9 | Network roles and authority, RPC calls, `net_spawn`, per-connection input, `on_rep_notify` |
+| 1.7 | 10–11 | `ACKEE_LANGUAGE_GRAPH`, platform queries, save-store access |
+| 1.8 | 12 | Terrain height, normal and layer queries |
 
 ### Dependencies
 ```mermaid
@@ -154,19 +155,19 @@ graph TD
 ```
 After Phase 6 there are three parallel tracks: rendering (7), physics then networking (8 → 9), and visual scripting (10). Dashed edges are soft: the phase can start first and adds the linked items when the other phase lands. Web (11) comes after all three so it can check each of them on both tiers. Terrain and dynamic GI come last, and their **Done when** criteria include the web tiers.
 
-## Phase 6: Engine foundations v2. Milestone: "Solid Ground"
+## Phase 6: Engine foundations v2. Milestone: "Solid Ground" ← *current*
 Internal work that networking, graphs, ragdolls, terrain and web would otherwise each redo on their own.
 
 **Builds on Phase 5:** `ackee_vfs` packs and cooking, `ackee package` / `game.toml`, `Animator`, the profiler, and the test support in `crates/ackee_engine/tests/support/`.
 
 - [ ] **Foundations Phase 5 did not cover**
   - [ ] **Parity harness as a sample list:** extend `crates/ackee_engine/tests/support/mod.rs` so that adding a sample to a table covers build, replay, report and screenshot comparison, for dynamic and packaged builds alike. CI loops over the same table.
-  - [ ] **Transform hierarchy** (`crates/ackee_scene/src/hierarchy.rs`)
-    - `Parent` and `Children` components. `Transform` becomes local, and `propagate_transforms` computes `GlobalTransform`.
-    - Physics reads `GlobalTransform` and writes local transforms back.
-    - Nested `children` in the scene format; flat files migrate on load.
-    - ABI V1.1 transform calls keep world-space meaning; new local-transform and parent calls are added.
-    - Editor multi-selection and drag reparenting that keeps world transforms, with undo. This closes the open Phase 4 item.
+  - [ ] **Transform hierarchy** (`crates/ackee_scene/src/hierarchy.rs`, [ADR 0009](adr/0009-transform-hierarchy.md))
+    - [x] `Parent` and `Children` components. `Transform` becomes local, and `propagate_transforms` computes `GlobalTransform` for entities in hierarchies only, so flat scenes keep their components and archetype order.
+    - [x] Physics simulates in world space and writes local transforms back; the renderer draws world transforms.
+    - [x] Nested `children` in the scene format, saves and prefabs; flat files are unchanged.
+    - [x] ABI transform calls keep world-space meaning; local-transform, parent and child calls are added (ABI 1.3, both SDKs). Despawning an entity despawns its children.
+    - [ ] Editor tree view, multi-selection and drag reparenting that keeps world transforms, with undo. This closes the open Phase 4 item.
   - [ ] **Asynchronous sources for `ackee_vfs`**
     - Today `ackee_vfs::read` is synchronous and falls back to `std::fs`, and `mount` is process-global.
     - Add a `Source` trait behind the mount table: the existing pack and directory sources, and `Http` in Phase 11.
@@ -182,11 +183,9 @@ Internal work that networking, graphs, ragdolls, terrain and web would otherwise
   - New types: `String`, `Entity` reference, `Enum`, `Vec2`, `Vec4`, `Color`, `Mat4`, `Asset` reference, fixed and dynamic `Array`, nested `Struct`.
   - Flags: `REPLICATED`, `REP_NOTIFY`, `SAVE_GAME`, `TRANSIENT`, `EDIT_READ_ONLY`, `HIDDEN`. Metadata: range, step, tooltip, category, quantization (min, max, bits).
   - `AckeeString` and `AckeeArray` are allocated through the host API, so the host can write values during restore and replication. SDK wrappers: C++ `ackee::String` / `ackee::Array<T>`, Rust `ackee::AString` / `ackee::AArray<T>`.
-- [ ] **ABI 1.3 extension tables:** `AckeeModuleDesc` gains trailing `ext_size` and `ext` fields, read only when `abi_minor >= 3`.
-  - `AckeeModuleExt`: enums and structs.
-  - `AckeeComponentExt`: parallel to `components[]`; holds field extensions, functions, events, `on_fixed_tick` and `on_rep_notify`.
-  - `AckeeFieldExt`: parallel to `fields[]`; holds flags, type detail and metadata.
-  - The SDK macros generate the V1 and extension arrays together so they can't drift apart.
+- [ ] **ABI extension tables** ([ADR 0011](adr/0011-abi-extension-tables.md))
+  - [x] ABI 1.3: `AckeeModuleDesc` gains a trailing `ext` pointer, read only when `abi_minor >= 3`. `AckeeModuleExt` and the per-component `AckeeComponentExt` table carry their own sizes, and the host reads only what fits. The first entry is `on_fixed_tick`. Both SDKs build the tables from the same registration as the V1 arrays.
+  - [ ] ABI 1.4: `AckeeModuleExt` gains enums and structs; `AckeeComponentExt` gains field extensions, functions, events and `on_rep_notify`; a new `AckeeFieldExt` table, parallel to `fields[]`, holds flags, type detail and metadata.
 - [ ] **Function and event registry**
   - `AckeeFunctionInfo { name, flags, params, return_type, invoke }`. Flags: `PURE`, `GRAPH_CALLABLE`, `RPC_SERVER`, `RPC_CLIENT`, `RPC_MULTICAST`, `RELIABLE`.
   - `AckeeEventInfo`; `AckeeValue` (a tagged union) for arguments.
@@ -199,16 +198,16 @@ Internal work that networking, graphs, ragdolls, terrain and web would otherwise
   - `component_get_field` / `component_set_field` in the ABI, so later phases need fewer bespoke functions.
   - Scene format stores engine components by type name in `components`, like gameplay components. Earlier files migrate on load.
 - [ ] **Stable identity:** `SceneId(u64)` assigned at authoring and saved in scenes (prefab instances use `hash(instance id, prefab-local id)`), plus an `EntityMap` resource. Entity references serialize as `SceneId`.
-- [ ] **ECS** (`crates/ackee_ecs`)
+- [x] **ECS** (`crates/ackee_ecs`, [ADR 0010](adr/0010-ecs-filters-change-ticks-commands.md))
   - `With<T>` and `Without<T>` query filters.
   - Per-column change ticks with `Changed<T>` and `Added<T>`.
-  - A `Commands` buffer applied at stage boundaries.
-  - `NonSend<T>` resources, needed for wgpu and audio on wasm.
+  - A `CommandQueue`, and a world queue applied at stage boundaries.
+  - Non-Send resources, needed for wgpu and audio on wasm.
   - Miri still passes.
-- [ ] **Schedule** (`crates/ackee_engine/src/schedule.rs`)
-  - Stages: `PreUpdate`, `FixedUpdate` (0–8 runs per frame from `FixedTimestep`), `Update`, `PostUpdate`, `Render`. Labelled systems with before/after ordering. Still single-threaded.
-  - A `Tick(u64)` resource. Physics, animation sampling and the new script `on_fixed_tick` run in `FixedUpdate`; `on_tick` stays variable-rate.
-  - Render interpolation: `PreviousGlobalTransform` is captured before each fixed step, and rendering blends by `FixedTimestep::alpha()` (currently unused).
+- [x] **Schedule** (`crates/ackee_engine/src/schedule.rs`, [ADR 0008](adr/0008-schedule-and-fixed-update.md))
+  - Stages: `PreUpdate`, `FixedUpdate` (0–8 runs per frame from the `FixedTime` resource), `Update`, `PostUpdate`; rendering follows. Labelled systems with before/after ordering. Still single-threaded.
+  - `FixedTime` counts ticks. Physics and the new script `on_fixed_tick` run in `FixedUpdate`; `on_tick` stays variable-rate. Animation sampling moves to `FixedUpdate` with ragdolls in Phase 8.
+  - Render interpolation: opt-in `Interpolated` entities record their transform before each fixed step, and rendering blends by `FixedTime::alpha()`.
 - [ ] **Binary serialization** (`crates/ackee_reflect/src/binary.rs`): `BitWriter` / `BitReader`, ranged-float and smallest-three quaternion quantizers, varints, and reflected value encoding with a schema hash.
 - [ ] **Physics foundations**
   - `Physics::snapshot()` and `restore()`, covering rapier state plus the Ackee entity maps.
@@ -234,7 +233,7 @@ Internal work that networking, graphs, ragdolls, terrain and web would otherwise
 - [ ] The frozen ABI 1.1 probe module still loads under host 1.3. New C++ and Rust probe modules use every v2 property type and give identical results through save/load, hot reload and inspector listing (`crates/ackee_script_host/tests/reflect_v2.rs`).
 - [ ] A function declared with `ACKEE_FUNCTION` and one declared with `#[function]` give identical results when the host calls them by name, and events emitted from either language reach host subscribers.
 - [ ] Physics: snapshot at tick 300, restore, simulate to 600, and the world hash equals an uninterrupted run. With `deterministic` on, the hash after 3600 ticks matches on Windows, Linux and macOS.
-- [ ] At 144 Hz rendering and 60 Hz simulation, rendered transforms equal the blend of the previous and current fixed states.
+- [x] Rendered transforms of interpolated entities equal the blend of the previous and current fixed states (`crates/ackee_render/tests/headless.rs`).
 - [ ] The `wasm-check` and macOS jobs are green.
 
 **Risks:** string and array ownership across compilers; the parallel extension arrays falling out of sync; the render graph port changing byte-identical screenshots (keep golden images from before the port); rapier snapshot size (fine for rewinding small worlds; networking uses its own compact snapshots).

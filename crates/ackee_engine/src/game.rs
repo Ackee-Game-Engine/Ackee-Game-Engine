@@ -2,12 +2,12 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
 use ackee_asset::{MeshData, ModelData};
 use ackee_audio::Audio;
 use ackee_core::math::Vec3;
-use ackee_core::{Handle, Time};
+use ackee_core::{FixedTime, Handle, Time};
 use ackee_ecs::{Entity, World};
 use ackee_physics::{CharacterController, Collider, Physics, RigidBody};
 use ackee_platform::{Input, InputMap, InputRecording};
@@ -25,6 +25,7 @@ use ackee_render::animation::{Animator, SpriteAnimator};
 use ackee_script_host::ScriptHost;
 
 use crate::app::{App, Plugin};
+use crate::schedule::{Schedule, Stage, system};
 
 /// Where the current game's files live.
 #[derive(Debug, Clone)]
@@ -63,8 +64,8 @@ pub struct InputReplay(pub InputRecording);
 
 /// Scene gameplay: physics, audio, input actions, save games and the startup scene.
 ///
-/// Systems added, in order: input replay → physics step → gameplay scripts (if a
-/// [`ScriptHost`] is present) → engine requests (sounds, prefabs, status, save/load).
+/// Adds the systems of [`add_game_systems`], plus scene-file reload when `hot_reload`
+/// is on.
 #[derive(Debug, Clone)]
 pub struct GamePlugin {
     pub assets: GameAssets,
@@ -83,14 +84,156 @@ impl Plugin for GamePlugin {
                 ackee_core::log::error!(%error, "failed to load the startup scene");
             }
         });
-        let hot_reload = self.hot_reload;
-        app.add_system(move |world| {
-            game_frame(world, hot_reload);
-            if hot_reload {
-                reload_changed_scene(world);
-            }
-        });
+        add_game_systems(app.schedule_mut(), self.hot_reload);
+        if self.hot_reload {
+            app.add_system_to(
+                Stage::Update,
+                system(|world: &mut World| {
+                    reload_changed_scene(world);
+                })
+                .label(labels::SCENE_RELOAD)
+                .after(labels::RENDER_ASSET_RELOAD),
+            );
+        }
     }
+}
+
+/// Labels of the gameplay systems, for ordering game code around them.
+pub mod labels {
+    /// Pre-update: applies recorded input.
+    pub const INPUT_REPLAY: &str = "input replay";
+    /// Pre-update: starts the physics frame (clears contact events).
+    pub const PHYSICS_FRAME: &str = "physics frame";
+    /// Fixed update: records transforms of `Interpolated` entities.
+    pub const INTERPOLATION: &str = "interpolation";
+    /// Fixed update: gameplay `on_fixed_tick` callbacks.
+    pub const SCRIPTS_FIXED: &str = "scripts fixed";
+    /// Fixed update: one physics step.
+    pub const PHYSICS: &str = "physics";
+    /// Update: gameplay `on_begin_play` / `on_tick` callbacks (and module hot reload).
+    pub const SCRIPTS: &str = "scripts";
+    /// Update: sounds, prefab spawns, particle bursts, status text, save and load.
+    pub const ENGINE_REQUESTS: &str = "engine requests";
+    /// Update: skeletal animation, sprite animation and particles.
+    pub const ANIMATION: &str = "animation and particles";
+    /// Update: loads textures for this frame's UI images.
+    pub const UI_IMAGES: &str = "ui images";
+    /// Update: reloads changed textures and models (hot reload only).
+    pub const RENDER_ASSET_RELOAD: &str = "asset hot reload";
+    /// Update: reloads the scene file when it changes (hot reload only, player only).
+    pub const SCENE_RELOAD: &str = "scene hot reload";
+    /// Post-update: recomputes `GlobalTransform` of entities in hierarchies.
+    pub const TRANSFORMS: &str = "transforms";
+}
+
+/// Adds the gameplay systems to a schedule. A frame then runs:
+///
+/// - **pre-update:** input replay, physics frame start;
+/// - **fixed update** (per fixed step): interpolation snapshot, scripts' `on_fixed_tick`,
+///   physics step;
+/// - **update:** scripts' `on_begin_play` / `on_tick` (reloading changed modules when
+///   `hot_reload` is on), engine requests, animation and particles, UI images, changed
+///   textures and models (when `hot_reload` is on);
+/// - **post-update:** transform propagation.
+///
+/// With a frame time equal to the fixed step (as in replays and headless runs), this is
+/// exactly one physics step followed by the scripts, as in earlier versions.
+pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
+    use labels::*;
+    schedule
+        .add_system(
+            Stage::PreUpdate,
+            system(apply_input_replay).label(INPUT_REPLAY),
+        )
+        .add_system(
+            Stage::PreUpdate,
+            system(|world: &mut World| {
+                if let Some(physics) = world.resource_mut::<Physics>() {
+                    physics.begin_frame();
+                }
+            })
+            .label(PHYSICS_FRAME),
+        )
+        .add_system(
+            Stage::FixedUpdate,
+            system(ackee_scene::hierarchy::capture_interpolation).label(INTERPOLATION),
+        )
+        .add_system(
+            Stage::FixedUpdate,
+            system(|world: &mut World| {
+                if world.resource::<ScriptHost>().is_some() {
+                    ackee_core::profile_scope!("scripts fixed");
+                    let step = world
+                        .resource::<FixedTime>()
+                        .map_or(0.0, FixedTime::step_secs);
+                    world.resource_scope::<ScriptHost, _>(|world, host| {
+                        host.fixed_update(world, step);
+                    });
+                }
+            })
+            .label(SCRIPTS_FIXED),
+        )
+        .add_system(
+            Stage::FixedUpdate,
+            system(|world: &mut World| {
+                if world.resource::<Physics>().is_some() {
+                    ackee_core::profile_scope!("physics");
+                    world.resource_scope::<Physics, _>(|world, physics| {
+                        physics.step_fixed(world);
+                    });
+                }
+            })
+            .label(PHYSICS),
+        )
+        .add_system(
+            Stage::Update,
+            system(move |world: &mut World| {
+                if world.resource::<ScriptHost>().is_some() {
+                    ackee_core::profile_scope!("scripts");
+                    let dt = world.resource::<Time>().map_or(0.0, Time::delta_secs);
+                    world.resource_scope::<ScriptHost, _>(|world, host| {
+                        if hot_reload {
+                            host.poll_hot_reload(world);
+                        }
+                        host.update(world, dt);
+                    });
+                }
+            })
+            .label(SCRIPTS),
+        )
+        .add_system(
+            Stage::Update,
+            system(process_requests).label(ENGINE_REQUESTS),
+        )
+        .add_system(
+            Stage::Update,
+            system(|world: &mut World| {
+                let seconds = world.resource::<Time>().map_or(0.0, Time::delta_secs);
+                crate::animation::update_animations(world, seconds);
+                crate::animation::update_sprite_animations(world, seconds);
+                update_particles(world, seconds);
+            })
+            .label(ANIMATION),
+        )
+        .add_system(Stage::Update, system(prepare_ui_images).label(UI_IMAGES));
+    if hot_reload {
+        schedule.add_system(
+            Stage::Update,
+            system(reload_changed_render_assets).label(RENDER_ASSET_RELOAD),
+        );
+    }
+    schedule.add_system(
+        Stage::PostUpdate,
+        system(ackee_scene::hierarchy::propagate_transforms).label(TRANSFORMS),
+    );
+}
+
+/// A schedule with just the gameplay systems (for hosts that drive frames themselves,
+/// such as the editor's play mode).
+pub fn game_schedule(hot_reload: bool) -> Schedule {
+    let mut schedule = Schedule::new();
+    add_game_systems(&mut schedule, hot_reload);
+    schedule
 }
 
 /// The scene's environment settings, as last applied.
@@ -129,10 +272,8 @@ impl GamePlugin {
     }
 }
 
-/// One frame of gameplay, in order: input replay, physics step, gameplay scripts
-/// (reloading changed modules when `hot_reload` is on), engine requests, and changed
-/// textures and models (when `hot_reload` is on). Time must already be advanced.
-pub fn game_frame(world: &mut World, hot_reload: bool) {
+/// Applies recorded input for the current frame, if an [`InputReplay`] is present.
+pub fn apply_input_replay(world: &mut World) {
     let frame = world
         .resource::<Time>()
         .map_or(0, Time::frame)
@@ -143,46 +284,22 @@ pub fn game_frame(world: &mut World, hot_reload: bool) {
         }
         world.insert_resource(replay);
     }
-
-    let dt = world.resource::<Time>().map_or(Duration::ZERO, Time::delta);
-    if world.resource::<Physics>().is_some() {
-        ackee_core::profile_scope!("physics");
-        world.resource_scope::<Physics, _>(|world, physics| physics.step(world, dt));
-    }
-
-    if world.resource::<ScriptHost>().is_some() {
-        ackee_core::profile_scope!("scripts");
-        world.resource_scope::<ScriptHost, _>(|world, host| {
-            if hot_reload {
-                host.poll_hot_reload(world);
-            }
-            host.update(world, dt.as_secs_f32());
-        });
-    }
-    {
-        ackee_core::profile_scope!("engine requests");
-        process_requests(world);
-    }
-    {
-        ackee_core::profile_scope!("animation and particles");
-        let seconds = dt.as_secs_f32();
-        crate::animation::update_animations(world, seconds);
-        crate::animation::update_sprite_animations(world, seconds);
-        update_particles(world, seconds);
-    }
-    prepare_ui_images(world);
-    if hot_reload {
-        ackee_core::profile_scope!("asset hot reload");
-        reload_changed_render_assets(world);
-    }
 }
 
 /// Advances particle emitters and removes finished ones marked `despawn_when_done`.
 pub fn update_particles(world: &mut World, delta: f32) {
     let mut finished = Vec::new();
+    // Emitters in hierarchies emit from their world transform.
+    let parented: HashMap<Entity, Transform> = world
+        .query_ref_filtered::<Entity, (
+            ackee_ecs::With<ParticleEmitter>,
+            ackee_ecs::With<ackee_scene::Parent>,
+        )>()
+        .filter_map(|e| Some((e, ackee_scene::hierarchy::world_transform(world, e)?)))
+        .collect();
     for (entity, transform, emitter) in world.query::<(Entity, &Transform, &mut ParticleEmitter)>()
     {
-        emitter.update(delta, transform);
+        emitter.update(delta, parented.get(&entity).unwrap_or(transform));
         if emitter.desc.despawn_when_done && emitter.is_finished() {
             finished.push(entity);
         }
@@ -280,7 +397,7 @@ pub fn process_requests(world: &mut World) {
         match single.resolve_prefabs(&assets.root) {
             Ok(resolved) => {
                 if world.is_alive(prefab.entity) {
-                    attach_entity(world, prefab.entity, &resolved.entities[0], &assets.root);
+                    attach_entity_tree(world, prefab.entity, &resolved.entities[0], &assets.root);
                 }
             }
             Err(error) => ackee_core::log::error!(%error, "cannot spawn prefab"),
@@ -345,10 +462,23 @@ pub fn spawn_scene(
         .iter()
         .map(|desc| {
             let entity = world.spawn();
-            attach_entity(world, entity, desc, asset_root);
+            attach_entity_tree(world, entity, desc, asset_root);
             entity
         })
         .collect())
+}
+
+/// Like [`attach_entity`], then spawns the description's children (recursively) and
+/// parents them to `entity`, keeping their transforms local.
+pub fn attach_entity_tree(world: &mut World, entity: Entity, desc: &EntityDesc, asset_root: &Path) {
+    attach_entity(world, entity, desc, asset_root);
+    for child_desc in &desc.children {
+        let child = world.spawn();
+        attach_entity_tree(world, child, child_desc, asset_root);
+        if let Err(error) = ackee_scene::hierarchy::set_parent(world, child, Some(entity), false) {
+            ackee_core::log::error!(%error, "cannot parent a scene child");
+        }
+    }
 }
 
 /// Applies post-processing and gravity settings, and remembers them for saves.
@@ -388,28 +518,38 @@ pub fn clear_scene(world: &mut World) {
     }
 }
 
-/// Despawns an entity (without running `on_end_play`) and frees its GPU material.
+/// Despawns an entity and its descendants (without running `on_end_play`) and frees their
+/// GPU materials.
 pub fn despawn_entity(world: &mut World, entity: Entity) -> bool {
-    let material = world
-        .get::<MeshRenderer>(entity)
-        .map(|r| r.material)
-        .or_else(|| world.get::<SkinnedMeshRenderer>(entity).map(|r| r.material));
-    if let Some(material) = material
-        && let Some(renderer) = world.resource_mut::<Renderer>()
-    {
-        renderer.remove_material(material);
+    if !world.is_alive(entity) {
+        return false;
     }
-    world.despawn(entity)
+    let family = ackee_scene::hierarchy::with_descendants(world, entity);
+    ackee_scene::hierarchy::detach(world, entity);
+    for &member in family.iter().rev() {
+        let material = world
+            .get::<MeshRenderer>(member)
+            .map(|r| r.material)
+            .or_else(|| world.get::<SkinnedMeshRenderer>(member).map(|r| r.material));
+        if let Some(material) = material
+            && let Some(renderer) = world.resource_mut::<Renderer>()
+        {
+            renderer.remove_material(material);
+        }
+        world.despawn(member);
+    }
+    true
 }
 
-/// Adds the components described by a (prefab-resolved) entity description.
+/// Adds the components described by a (prefab-resolved) entity description. Children in
+/// the description are not spawned; see [`attach_entity_tree`].
 pub fn attach_entity(world: &mut World, entity: Entity, desc: &EntityDesc, asset_root: &Path) {
     let transform = desc.transform.to_transform();
     let _ = world.insert(entity, transform);
     let _ = world.insert(
         entity,
         SceneEntity {
-            source: desc.clone(),
+            source: desc.without_children(),
         },
     );
     if let Some(name) = &desc.name {
@@ -902,6 +1042,35 @@ pub fn capture_scene(world: &World) -> SceneFile {
         })
         .collect();
     entities.sort_by_key(|(entity, _)| entity.index());
+
+    // Nest children under their scene parents, in child order.
+    let mut by_entity: HashMap<Entity, EntityDesc> = entities.iter().cloned().collect();
+    fn nest(
+        world: &World,
+        entity: Entity,
+        by_entity: &mut HashMap<Entity, EntityDesc>,
+    ) -> Option<EntityDesc> {
+        let mut desc = by_entity.remove(&entity)?;
+        for &child in ackee_scene::hierarchy::children(world, entity) {
+            if let Some(child_desc) = nest(world, child, by_entity) {
+                desc.children.push(child_desc);
+            }
+        }
+        Some(desc)
+    }
+    let roots: Vec<Entity> = entities
+        .iter()
+        .map(|(entity, _)| *entity)
+        .filter(|&entity| {
+            ackee_scene::hierarchy::parent(world, entity)
+                .is_none_or(|parent| world.get::<SceneEntity>(parent).is_none())
+        })
+        .collect();
+    let entities: Vec<EntityDesc> = roots
+        .into_iter()
+        .filter_map(|root| nest(world, root, &mut by_entity))
+        .collect();
+
     SceneFile {
         environment: world
             .resource::<SceneEnvironment>()
@@ -911,7 +1080,7 @@ pub fn capture_scene(world: &World) -> SceneFile {
             .resource::<Globals>()
             .map(|g| g.0.clone())
             .unwrap_or_default(),
-        entities: entities.into_iter().map(|(_, desc)| desc).collect(),
+        entities,
     }
 }
 

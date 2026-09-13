@@ -31,6 +31,7 @@
 //! engine log; they never unwind into the engine.
 
 mod context;
+mod hierarchy;
 mod key;
 mod media;
 mod transform;
@@ -71,6 +72,9 @@ pub trait Behaviour: Component {
     fn on_begin_play(&mut self, _ctx: &mut Context<'_>) {}
     /// Called every frame with the frame time in seconds.
     fn on_tick(&mut self, _ctx: &mut Context<'_>, _delta_seconds: f32) {}
+    /// Called once per fixed simulation step (60 per second by default), before physics,
+    /// with the step length in seconds. Starts after `on_begin_play`.
+    fn on_fixed_tick(&mut self, _ctx: &mut Context<'_>, _step_seconds: f32) {}
     /// Called when the entity is despawned (if play had begun).
     fn on_end_play(&mut self, _ctx: &mut Context<'_>) {}
 }
@@ -135,7 +139,7 @@ macro_rules! module {
                     $crate::__private::ModuleDesc::new(
                         ::core::concat!($name, "\0"),
                         $crate::__private::module_edition!(),
-                        ::std::vec![$($crate::__private::component_info::<$component>()),*],
+                        ::std::vec![$($crate::__private::component_entry::<$component>()),*],
                     )
                 })
             })
@@ -174,21 +178,37 @@ pub mod __private {
     pub struct ModuleDesc {
         desc: AckeeModuleDesc,
         _components: Vec<AckeeComponentInfo>,
+        _component_exts: Vec<AckeeComponentExt>,
+        _ext: Box<AckeeModuleExt>,
     }
 
     // SAFETY: the description only points at `'static` data and this struct's own
-    // heap buffer, and is never mutated after construction.
+    // heap buffers, and is never mutated after construction.
     unsafe impl Send for ModuleDesc {}
     // SAFETY: as above.
     unsafe impl Sync for ModuleDesc {}
+
+    /// One component's entries in the module description.
+    #[derive(Debug, Clone, Copy)]
+    pub struct ComponentEntry {
+        pub info: AckeeComponentInfo,
+        pub ext: AckeeComponentExt,
+    }
 
     impl ModuleDesc {
         pub fn new(
             name_with_nul: &'static str,
             edition: u32,
-            components: Vec<AckeeComponentInfo>,
+            entries: Vec<ComponentEntry>,
         ) -> Self {
             let toolchain = concat!(env!("ACKEE_RUSTC_VERSION"), "\0");
+            let components: Vec<AckeeComponentInfo> = entries.iter().map(|e| e.info).collect();
+            let component_exts: Vec<AckeeComponentExt> = entries.iter().map(|e| e.ext).collect();
+            let ext = Box::new(AckeeModuleExt {
+                struct_size: size_of::<AckeeModuleExt>() as u32,
+                component_ext_size: size_of::<AckeeComponentExt>() as u32,
+                component_ext: component_exts.as_ptr(),
+            });
             let desc = AckeeModuleDesc {
                 abi_major: ACKEE_API_VERSION_MAJOR,
                 abi_minor: ACKEE_API_VERSION_MINOR,
@@ -198,10 +218,13 @@ pub mod __private {
                 toolchain: toolchain.as_ptr().cast(),
                 components: components.as_ptr(),
                 component_count: u32::try_from(components.len()).expect("too many components"),
+                ext: &*ext,
             };
             Self {
                 desc,
                 _components: components,
+                _component_exts: component_exts,
+                _ext: ext,
             }
         }
     }
@@ -227,6 +250,28 @@ pub mod __private {
             on_begin_play: Some(on_begin_play::<T>),
             on_tick: Some(on_tick::<T>),
             on_end_play: Some(on_end_play::<T>),
+        }
+    }
+
+    pub const fn component_entry<T: Behaviour>() -> ComponentEntry {
+        ComponentEntry {
+            info: component_info::<T>(),
+            ext: AckeeComponentExt {
+                on_fixed_tick: Some(on_fixed_tick::<T>),
+            },
+        }
+    }
+
+    unsafe extern "C" fn on_fixed_tick<T: Behaviour>(
+        object: *mut c_void,
+        ctx: *const AckeeContext,
+        step: f32,
+    ) -> AckeeStatus {
+        // SAFETY: forwarded engine contract.
+        unsafe {
+            with_object::<T>(object, ctx, "on_fixed_tick", |this, ctx| {
+                this.on_fixed_tick(ctx, step)
+            })
         }
     }
 

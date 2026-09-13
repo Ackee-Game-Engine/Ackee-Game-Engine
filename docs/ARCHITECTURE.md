@@ -32,7 +32,7 @@ Ackee is a modular 3D and 2D game engine written in Rust. Gameplay code lives in
 | `ackee_platform` | Window, input devices, input action maps |
 | `ackee_render` | wgpu renderer: PBR, shadows, skinned meshes, sprites, particles, post-processing, in-game UI |
 | `ackee_asset` | glTF (meshes, materials, skins, animation clips) and image import, cooked models |
-| `ackee_vfs` | Virtual file system: `.ackpak` content packs mounted over the disk |
+| `ackee_vfs` | Virtual file system: mounted sources (`.ackpak` packs, directories) over the disk, blocking and asynchronous reads, a small I/O worker pool |
 | `ackee_scene` | Transforms, scene/prefab serialization, stable scene ids, the reflected engine component registry, UI draw commands, seeded random numbers |
 | `ackee_physics` | rapier3d integration |
 | `ackee_audio` | kira integration |
@@ -173,6 +173,8 @@ Gameplay code in either language calls the same C ABI, and the engine runs physi
 
 ### 15. Cooking and packaging ([ADR 0006](adr/0006-content-packs.md))
 - **VFS:** `ackee_vfs` mounts `.ackpak` packs at directories. Every engine load (scenes, prefabs, input maps and recordings, textures, models, sounds) reads through `ackee_vfs::read`, which looks in mounted packs and falls back to the disk. Gameplay paths stay the same in development and in shipped games; save files still go to the disk.
+  - Mounts hold any `Source` (packs, `DirectorySource`, HTTP in Phase 11). `read_async` returns a `Pending` result that can be polled each frame, awaited, or waited for; blocking sources run on a few I/O worker threads (inline on wasm32). The `disk` feature controls the disk fallback, so the web player sees only mounted sources.
+  - `ackee_asset::AssetLoader<T>` loads by path in the background: it reads asynchronously, decodes images, models or text on the workers, and is polled once per frame. The game plugin still loads synchronously while spawning, so replays and screenshots stay frame-exact; the web player and streaming (Phase 12) are the intended users.
 - **Packs:** an index of entries (name, offset, sizes, LZ4 flag, FNV-1a hash) followed by the data. Writing is deterministic; reads verify the hash.
 - **Cooking** (`ackee_engine::cook`) walks the asset directory: glTF models become cooked models (`ackee_asset::cooked`, a bit-exact binary form of the imported `ModelData`), the startup scene, its prefabs and the input map are parsed and their asset references checked, and textures, sounds and data are stored as they are.
 - **Packaging** (`ackee package`) cooks, builds the module in release mode, and copies the player (renamed after the project) next to the module, the pack and `game.toml`. Started without arguments, the player reads `game.toml`, mounts the pack and runs the scene, with saves in the per-user data directory.

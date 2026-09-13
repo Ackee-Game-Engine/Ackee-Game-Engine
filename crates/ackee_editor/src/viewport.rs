@@ -33,6 +33,12 @@ pub fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
         (rect.width() * pixels_per_point).round().max(1.0) as u32,
         (rect.height() * pixels_per_point).round().max(1.0) as u32,
     ]);
+    state.viewport_rect = Some([
+        rect.left() * pixels_per_point,
+        rect.top() * pixels_per_point,
+        rect.width() * pixels_per_point,
+        rect.height() * pixels_per_point,
+    ]);
     let painter = ui.painter_at(rect);
     match state.viewport_texture {
         Some(texture) => {
@@ -53,10 +59,10 @@ pub fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
     let aspect = rect.width() / rect.height().max(1.0);
 
     if game_view {
-        let text = match editor.game_camera() {
-            Some(_) if editor.state() == PlayState::Editing => "Game view (press Play to run)",
-            Some(_) => "",
-            None => "The scene has no active camera",
+        let text = match (editor.has_game_camera(), editor.state()) {
+            (true, PlayState::Editing) => "Game view (press Play to run)",
+            (true, _) => "",
+            (false, _) => "The scene has no active camera",
         };
         overlay_text(&painter, rect, text);
         if editor.state() == PlayState::Playing
@@ -326,11 +332,16 @@ fn draw_markers(painter: &egui::Painter, editor: &Editor, rect: Rect) {
         let selected = editor.selection() == Some(entity);
         let color = match kind {
             EntityKind::Light => Color32::from_rgb(255, 214, 90),
+            EntityKind::Particles => Color32::from_rgb(255, 150, 60),
             _ => Color32::from_rgb(150, 200, 255),
         };
         let color = if selected { Color32::WHITE } else { color };
         painter.circle_stroke(pos, 9.0, Stroke::new(2.0, color));
-        let label = if kind == EntityKind::Light { "L" } else { "C" };
+        let label = match kind {
+            EntityKind::Light => "L",
+            EntityKind::Particles => "*",
+            _ => "C",
+        };
         painter.text(
             pos,
             egui::Align2::CENTER_CENTER,

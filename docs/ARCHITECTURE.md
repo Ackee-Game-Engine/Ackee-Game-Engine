@@ -1,7 +1,7 @@
 # Ackee Engine Architecture
 
 ## Overview
-Ackee is a modular 3D game engine written in Rust. Gameplay code lives in *modules*, written in C++20+ or Rust (edition 2024+). Modules talk to the engine only through a versioned, stable C ABI. That lets the engine and game code be built separately, with different compilers, and swapped at runtime (hot reload).
+Ackee is a modular 3D and 2D game engine written in Rust. Gameplay code lives in *modules*, written in C++20+ or Rust (edition 2024+). Modules talk to the engine only through a versioned, stable C ABI. That lets the engine and game code be built separately, with different compilers, and swapped at runtime (hot reload).
 
 ```
  Game code (C++ DLL  |  Rust crate or dylib)
@@ -25,25 +25,26 @@ Ackee is a modular 3D game engine written in Rust. Gameplay code lives in *modul
 ## Crates
 | Crate | Responsibility |
 |---|---|
-| `ackee_core` | Math (glam), logging (tracing), time, generational handles, errors |
+| `ackee_core` | Math (glam), logging (tracing), time, generational handles, errors, the frame profiler |
 | `ackee_ecs` | Archetype ECS with runtime-registered component types |
 | `ackee_reflect` | Type descriptors (fields, offsets, property types) shared by both languages |
 | `ackee_platform` | Window, input devices, input action maps |
-| `ackee_render` | wgpu renderer, render graph, PBR, shadows, post-processing |
-| `ackee_asset` | Asset server, async loading, hot reload, glTF/image/audio import |
-| `ackee_scene` | Transform hierarchy, `Actor` facade, scene/prefab serialization |
+| `ackee_render` | wgpu renderer: PBR, shadows, skinned meshes, sprites, particles, post-processing, in-game UI |
+| `ackee_asset` | glTF (meshes, materials, skins, animation clips) and image import, cooked models |
+| `ackee_vfs` | Virtual file system: `.ackpak` content packs mounted over the disk |
+| `ackee_scene` | Transforms, scene/prefab serialization, UI draw commands, seeded random numbers |
 | `ackee_physics` | rapier3d integration |
 | `ackee_audio` | kira integration |
 | `ackee_script_api` | The `extern "C"` API; cbindgen generates `ackee_api.h` from it |
 | `ackee_script_host` | Module loading, validation, hot reload, state migration |
-| `ackee_engine` | App, plugins, main loop |
-| `ackee_project` | `ackee.toml` project files, shared by the CLI and the editor |
+| `ackee_engine` | App, plugins, main loop, the game plugin, asset cooking |
+| `ackee_project` | `ackee.toml` project files and `game.toml` launcher files, shared by the CLI, player and editor |
 | `ackee_editor_core` | Editor logic without UI: scene documents, undo/redo, world sync, picking, play-in-editor |
 | `ackee_editor` | The egui editor application (`ackee_editor`, started by `ackee edit`) |
-| `ackee_cli` | `ackee new / build / run / edit` (later `cook / package`) |
+| `ackee_cli` | `ackee new / build / run / edit / cook / package` |
 | `sdk/rust/ackee`, `ackee_macros` | Rust SDK |
 | `sdk/cpp` | C++ SDK |
-| `runtime/ackee_player` | Standalone player |
+| `runtime/ackee_player` | Standalone player; also the executable of packaged games |
 
 ## Key decisions
 Each decision has a matching record in [adr/](adr/).
@@ -77,7 +78,7 @@ C++ component types aren't known when the engine is compiled. The ECS therefore 
 ### 5. Rust SDK (edition 2024 minimum)
 - A module is a `cdylib` crate. `#[derive(Component)]` reflects fields marked `#[property]`, the `Behaviour` trait provides the lifecycle callbacks, and `ackee::module!("name", [Types…])` exports the entry point.
 - Panics are caught at the boundary and logged.
-- **Static mode** (linking gameplay into the player with no FFI cost for shipping builds) is planned for Phase 5; Phase 2 modules always load through the C ABI.
+- **Static mode** (linking gameplay into the player with no FFI cost for shipping builds) is deferred: packaged games load their release-built module through the C ABI, whose per-call cost has not shown up in profiles.
 - The workspace sets `edition = "2024"` and `rust-version = "1.89"` (edition 2024 needs 1.85; wgpu 30 needs 1.87; rapier 0.35 needs 1.89 through its math dependencies), and every crate inherits them.
 - FFI code uses the 2024 forms (`unsafe extern`, `#[unsafe(no_mangle)]`), and `unsafe_op_in_unsafe_fn` is set to deny.
 - **Edition 2024 is enforced in four places:**
@@ -94,13 +95,13 @@ When a module file changes (debounced, so the linker can finish writing):
 4. Construct new objects and restore properties by name and type. Properties that still held the old default take the new default instead, so editing a default in source updates the running game, while values changed at runtime are kept.
 
 ### 7. Frame loop
-`game::game_frame` runs gameplay in this order every frame: input replay (if any) → physics step (fixed 60 Hz sub-steps) → gameplay scripts → engine requests made by scripts (sounds, prefab spawns, status text, save/load) → texture and model hot reload. `GamePlugin` adds it (plus scene-file reload) to an `App`, and the editor calls it directly in play mode. Rendering follows.
+`game::game_frame` runs gameplay in this order every frame: input replay (if any) → physics step (fixed 60 Hz sub-steps) → gameplay scripts → engine requests made by scripts (sounds, prefab spawns, particle bursts, status text, save/load) → skeletal animation, sprite animation and particle simulation → UI images → texture and model hot reload. `GamePlugin` adds it (plus scene-file reload) to an `App`, and the editor calls it directly in play mode. Rendering follows.
 
 ### 8. Scenes, prefabs and saves
-- Scenes are RON files: a flat list of entity descriptions (mesh, material, camera, light, rigid body, collider, character controller, gameplay components with property overrides) plus named globals. Prefabs are single entity descriptions that instances override.
+- Scenes are RON files: a flat list of entity descriptions (mesh, material, camera, light, 2D camera, sprite, particle emitter, animator, rigid body, collider, character controller, gameplay components with property overrides) plus named globals. Prefabs are single entity descriptions that instances override.
 - Every asset path (prefabs, meshes, textures, sounds) is relative to the game's asset directory, the startup scene's directory.
 - Components are named without a module (`"Pickup"`), resolved against the loaded modules, so one scene serves a C++ and a Rust implementation.
-- Scenes also carry environment settings (exposure, bloom, gravity). Serialization omits default values so saved files stay readable.
+- Scenes also carry environment settings (exposure, bloom, tonemapping, gravity, and the seed of the gameplay random generator). Serialization omits default values so saved files stay readable.
 - A save is a scene: each scene entity's description, with its current transform, velocity and every reflected script property, plus the globals. Loading clears the scene and spawns the save.
 
 ### 9. Physics, input and audio
@@ -111,7 +112,11 @@ When a module file changes (debounced, so the linker can finish writing):
 ### 10. Renderer ([ADR 0003](adr/0003-wgpu-renderer.md))
 - Built on wgpu 30 with WGSL shaders.
 - **Forward pass:** metallic-roughness PBR (GGX), a directional light with a 2048² PCF shadow map that follows the camera and snaps to texels, a hemisphere ambient term and emissive, written to an `Rgba16Float` HDR target.
-- **Post-processing:** bloom (13-tap bright-pass downsample chain, tent upsample), exposure and ACES tonemapping into the sRGB window or offscreen target.
+- **Skinned meshes:** a second vertex buffer holds joint indices and weights; each skinned mesh's joint palette (up to 64 matrices) sits in a shared uniform buffer addressed by dynamic offset. Skinned meshes have their own forward and shadow pipelines.
+- **2D:** `Camera2d` is an orthographic camera looking down -Z; the renderer uses it when no 3D `Camera` is active. Sprites are quads sorted by layer, then back to front, drawn with alpha blending into the same HDR target, so they bloom like everything else. Sprite sheets select a UV rectangle per frame.
+- **Particles:** emitters simulate on the CPU in world space with a per-entity seeded generator, and draw as camera-facing billboards in alpha or additive batches after the opaque geometry.
+- **Post-processing:** bloom (13-tap bright-pass downsample chain, tent upsample), exposure and ACES tonemapping (or a plain clamp when the scene turns tonemapping off) into the sRGB window or offscreen target.
+- **In-game UI ([ADR 0007](adr/0007-immediate-mode-ui.md)):** gameplay code submits rectangles, text and images each frame to a `UiCanvas` in UI units (720 units tall, origin top left). A final pass draws them over the tonemapped image; text uses a glyph atlas rasterized with fontdue from the embedded Hack font.
 - **Hot reload:** meshes and textures can be replaced in place, so existing handles and materials pick up the new data.
 
 ### 11. Determinism and language parity
@@ -125,5 +130,20 @@ Gameplay code in either language calls the same C ABI, and the engine runs physi
 - **Rendering:** the renderer draws into an offscreen texture on the same GPU device as the editor window, from the editor camera (not an entity) or the game camera, and egui shows that texture. Overlays (grid, selection bounds, markers) and the gizmo are drawn by egui.
 - **Crates and toolchains:** `ackee_editor_core` has no UI dependency, builds with Rust 1.89, and is tested headless against the demo. `ackee_editor` (egui 0.36, egui_dock, transform-gizmo-egui) needs Rust 1.96. `ackee edit` builds the project's module and starts the editor; the editor's Build button runs `ackee build`, and the module hot-reloads.
 
+### 13. Animation
+- glTF import converts the first skin into a `Skeleton` (joints in skin order, rest poses, inverse bind matrices) and its animations into `AnimationClip`s of translation, rotation and scale channels.
+- An `Animator` per skinned entity samples the current clip, cross-fades from the previous pose over the blend time, and writes the joint palette the renderer uploads. Skeletons and clips are shared between entities using the same model.
+- Sprite animations are named frame ranges advanced by a `SpriteAnimator`.
+
+### 14. Profiling
+`ackee_core::profile` records nested, named scopes per frame into a ring buffer (global, with a thread-local depth) and does almost nothing while recording is off. The app loop, every system, each gameplay component type and the render passes are scopes; gameplay code adds its own through the ABI, wrapped as RAII scopes in both SDKs. The editor's Profiler tab shows the frames, and the player writes Chrome trace JSON (`--profile`).
+
+### 15. Cooking and packaging ([ADR 0006](adr/0006-content-packs.md))
+- **VFS:** `ackee_vfs` mounts `.ackpak` packs at directories. Every engine load (scenes, prefabs, input maps and recordings, textures, models, sounds) reads through `ackee_vfs::read`, which looks in mounted packs and falls back to the disk. Gameplay paths stay the same in development and in shipped games; save files still go to the disk.
+- **Packs:** an index of entries (name, offset, sizes, LZ4 flag, FNV-1a hash) followed by the data. Writing is deterministic; reads verify the hash.
+- **Cooking** (`ackee_engine::cook`) walks the asset directory: glTF models become cooked models (`ackee_asset::cooked`, a bit-exact binary form of the imported `ModelData`), the startup scene, its prefabs and the input map are parsed and their asset references checked, and textures, sounds and data are stored as they are.
+- **Packaging** (`ackee package`) cooks, builds the module in release mode, and copies the player (renamed after the project) next to the module, the pack and `game.toml`. Started without arguments, the player reads `game.toml`, mounts the pack and runs the scene, with saves in the per-user data directory.
+- Tests cook both samples and check that packed runs produce the same reports and frames as loose files; CI also runs a packaged release build against the loose debug build.
+
 ## Main third-party crates
-In use: glam, winit, wgpu, naga, gltf, image, rapier3d, kira, serde, ron, toml / toml_edit, libloading, cbindgen, tracing, bytemuck, syn/quote (SDK macros), egui / egui-wgpu / egui-winit / egui_dock / transform-gizmo-egui (editor). Planned: gilrs (gamepads), rayon, puffin or tracy (profiling).
+In use: glam, winit, wgpu, naga, gltf, image, rapier3d, kira, serde, ron, toml / toml_edit, libloading, cbindgen, tracing, bytemuck, fontdue (UI text), lz4_flex (content packs), syn/quote (SDK macros), egui / egui-wgpu / egui-winit / egui_dock / transform-gizmo-egui (editor). Planned: gilrs (gamepads), rayon.

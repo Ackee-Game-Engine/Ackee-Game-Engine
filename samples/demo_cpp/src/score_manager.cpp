@@ -3,6 +3,7 @@
 #include <ackee/ackee.hpp>
 
 #include <format>
+#include <string>
 
 class ScoreManager : public ackee::Component {
     ACKEE_COMPONENT(ScoreManager)
@@ -24,6 +25,19 @@ public:
             set_status(won ? std::format("You collected all {}!  (F9: load quicksave)", total.get())
                            : std::format("Score: {} / {}   (F5 save, F9 load)", score, total.get()));
         }
+
+        // Heads-up display.
+        const ackee::Vec2 screen = ui_screen_size();
+        ui_rect({20.0f, 20.0f, 370.0f, 64.0f}, ackee::Color::rgba(0.0f, 0.0f, 0.0f, 0.45f));
+        const std::string counter =
+            std::format("PICKUPS {} / {}", static_cast<int>(score), static_cast<int>(total.get()));
+        ui_text({40.0f, 32.0f}, 40.0f, counter, ackee::Color::rgb(1.0f, 0.85f, 0.3f), ackee::Align::Left);
+        if (won) {
+            ui_text({screen.x * 0.5f, 120.0f}, 80.0f, "YOU WIN!", ackee::Color::white(), ackee::Align::Center);
+        }
+        ui_text({screen.x - 24.0f, screen.y - 44.0f}, 22.0f, "WASD move   Space jump   Q/E camera   F5/F9 save/load",
+                ackee::Color::rgba(1.0f, 1.0f, 1.0f, 0.75f), ackee::Align::Right);
+
         if (action_pressed("Save")) {
             save_game("quicksave");
         }

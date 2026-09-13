@@ -129,6 +129,15 @@ impl MeshBounds {
         {
             shapes.push((bounds, transform.matrix()));
         }
+        if let Some(sprite) = &desc.sprite {
+            let [w, h] = sprite.size;
+            let [ax, ay] = sprite.anchor;
+            let bounds = Aabb {
+                min: Vec3::new(-ax * w, -ay * h, -0.01),
+                max: Vec3::new((1.0 - ax) * w, (1.0 - ay) * h, 0.01),
+            };
+            shapes.push((bounds, transform.matrix()));
+        }
         if let Some(collider) = &desc.collider {
             let half = match collider.shape {
                 ShapeDesc::Cuboid { half_extents } => Vec3::from(half_extents),

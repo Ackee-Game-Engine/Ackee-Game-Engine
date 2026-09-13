@@ -90,6 +90,11 @@ pub fn classify_ron(text: &str) -> AssetKind {
         "directional_light",
         "material",
         "transform",
+        "character_controller",
+        "sprite",
+        "camera_2d",
+        "particles",
+        "animator",
     ]
     .iter()
     .any(|key| has(key))
@@ -143,6 +148,14 @@ mod tests {
         );
         assert_eq!(classify_ron("(actions: {}, axes: {})"), AssetKind::InputMap);
         assert_eq!(classify_ron("(events: [])"), AssetKind::InputRecording);
+        assert_eq!(
+            classify_ron("(particles: Some((burst: 10)))"),
+            AssetKind::Prefab
+        );
+        assert_eq!(
+            classify_ron("(sprite: Some((size: (1.0, 1.0))))"),
+            AssetKind::Prefab
+        );
         assert_eq!(classify_ron("(unrelated: 1)"), AssetKind::Other);
         assert_eq!(classify_ron("not ron"), AssetKind::Other);
     }
@@ -154,8 +167,9 @@ mod tests {
         let summary: Vec<(&str, AssetKind)> =
             entries.iter().map(|e| (e.name.as_str(), e.kind)).collect();
         assert_eq!(
-            summary[..4],
+            summary[..5],
             [
+                ("models", AssetKind::Folder),
                 ("prefabs", AssetKind::Folder),
                 ("replays", AssetKind::Folder),
                 ("sounds", AssetKind::Folder),

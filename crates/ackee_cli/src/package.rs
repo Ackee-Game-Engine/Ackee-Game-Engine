@@ -1,0 +1,193 @@
+//! `ackee cook` and `ackee package`: shipping a scene-based game.
+//!
+//! A packaged game is a directory:
+//!
+//! ```text
+//! dist/blaster_rust/
+//!   blaster_rust(.exe)     the player, renamed after the project
+//!   blaster_rust.dll       the gameplay module, built in release mode
+//!   blaster_rust.ackpak    the cooked assets
+//!   game.toml              how the player starts the game
+//! ```
+
+use std::path::{Path, PathBuf};
+
+use ackee_engine::cook::{CookKind, CookOptions, CookReport, cook_to_file};
+use ackee_project::launcher::{LAUNCHER_FILE, LauncherConfig, LauncherGame, LauncherWindow};
+use ackee_project::{Project, normalize, relative_to};
+
+use crate::builder::{self, Profile};
+
+pub fn default_dist(project: &Project) -> PathBuf {
+    project.dir.join("dist")
+}
+
+pub fn pack_file_name(project: &Project) -> String {
+    format!("{}.ackpak", project.manifest.project.name)
+}
+
+/// The asset directory (the startup scene's directory), the scene and the input map.
+struct GameFiles {
+    root: PathBuf,
+    scene: PathBuf,
+    input: Option<PathBuf>,
+}
+
+fn game_files(project: &Project) -> Result<GameFiles, String> {
+    let scene = project.scene_path().ok_or_else(|| {
+        format!(
+            "`{}` has no [game] scene; only scene-based games can be cooked and packaged",
+            project.manifest_path().display()
+        )
+    })?;
+    let scene = normalize(&scene).map_err(|e| format!("scene `{}`: {e}", scene.display()))?;
+    let root = scene
+        .parent()
+        .ok_or("the scene has no parent directory")?
+        .to_owned();
+    let input = project
+        .input_path()
+        .map(|input| normalize(&input).map_err(|e| format!("input map `{}`: {e}", input.display())))
+        .transpose()?;
+    Ok(GameFiles { root, scene, input })
+}
+
+/// Cooks the project's assets into `out`.
+pub fn cook(project: &Project, out: &Path) -> Result<CookReport, String> {
+    let files = game_files(project)?;
+    cook_to_file(
+        &CookOptions {
+            root: files.root,
+            scene: Some(files.scene),
+            input: files.input,
+        },
+        out,
+    )
+}
+
+#[derive(Debug)]
+pub struct Packaged {
+    pub dir: PathBuf,
+    pub executable: PathBuf,
+    pub pack: PathBuf,
+    pub report: CookReport,
+}
+
+/// Builds, cooks and assembles the game in `out`, which must be empty or a previous package.
+pub fn package(project: &Project, player: &Path, out: &Path) -> Result<Packaged, String> {
+    let files = game_files(project)?;
+    let name = &project.manifest.project.name;
+    let scene_name = relative_to(&files.scene, &files.root).expect("the scene is in its directory");
+    let input_name = files
+        .input
+        .as_deref()
+        .map(|input| {
+            relative_to(input, &files.root).ok_or_else(|| {
+                format!(
+                    "the input map `{}` must be in the scene's directory `{}` to be packaged",
+                    input.display(),
+                    files.root.display()
+                )
+            })
+        })
+        .transpose()?;
+
+    prepare_output(out)?;
+    // Cook first: broken assets fail in seconds, before the release build.
+    let pack = out.join(pack_file_name(project));
+    let report = cook_to_file(
+        &CookOptions {
+            root: files.root.clone(),
+            scene: Some(files.scene.clone()),
+            input: files.input.clone(),
+        },
+        &pack,
+    )?;
+
+    let module = builder::build_profile(project, Profile::Release)?;
+    let module_file = module
+        .file_name()
+        .ok_or("the module path has no file name")?
+        .to_string_lossy()
+        .into_owned();
+    copy(&module, &out.join(&module_file))?;
+    let executable = out.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+    copy(player, &executable)?;
+
+    let window = &project.manifest.window;
+    let config = LauncherConfig {
+        game: LauncherGame {
+            name: name.clone(),
+            modules: vec![module_file],
+            pack: Some(pack_file_name(project)),
+            scene: scene_name,
+            input: input_name,
+        },
+        window: LauncherWindow {
+            title: project.window_title(),
+            width: window.width,
+            height: window.height,
+            vsync: window.vsync,
+        },
+    };
+    let config_path = out.join(LAUNCHER_FILE);
+    std::fs::write(&config_path, config.to_toml())
+        .map_err(|e| format!("cannot write `{}`: {e}", config_path.display()))?;
+
+    Ok(Packaged {
+        dir: out.to_owned(),
+        executable,
+        pack,
+        report,
+    })
+}
+
+/// Creates `out`, clearing it if it holds a previous package. Refuses other non-empty directories.
+fn prepare_output(out: &Path) -> Result<(), String> {
+    if out.is_dir() {
+        let mut entries = std::fs::read_dir(out).map_err(|e| e.to_string())?;
+        if out.join(LAUNCHER_FILE).is_file() {
+            std::fs::remove_dir_all(out)
+                .map_err(|e| format!("cannot clear `{}`: {e}", out.display()))?;
+        } else if entries.next().is_some() {
+            return Err(format!(
+                "`{}` is not empty and holds no packaged game; choose another --out",
+                out.display()
+            ));
+        }
+    }
+    std::fs::create_dir_all(out).map_err(|e| format!("cannot create `{}`: {e}", out.display()))
+}
+
+fn copy(from: &Path, to: &Path) -> Result<(), String> {
+    std::fs::copy(from, to).map(|_| ()).map_err(|e| {
+        format!(
+            "cannot copy `{}` to `{}`: {e}",
+            from.display(),
+            to.display()
+        )
+    })
+}
+
+/// "24 files (1 model, 5 textures, 4 sounds): 1.2 MB -> 0.9 MB in <pack>"
+pub fn summary(report: &CookReport, pack: &Path) -> String {
+    let packed = std::fs::metadata(pack).map_or(0, |m| m.len());
+    let count = |kind, singular: &str| {
+        let n = report.count(kind);
+        format!("{n} {singular}{}", if n == 1 { "" } else { "s" })
+    };
+    format!(
+        "{} files ({}, {}, {}): {} -> {} in {}",
+        report.files.len(),
+        count(CookKind::Model, "model"),
+        count(CookKind::Texture, "texture"),
+        count(CookKind::Sound, "sound"),
+        megabytes(report.source_bytes()),
+        megabytes(packed),
+        pack.display()
+    )
+}
+
+fn megabytes(bytes: u64) -> String {
+    format!("{:.2} MB", bytes as f64 / (1024.0 * 1024.0))
+}

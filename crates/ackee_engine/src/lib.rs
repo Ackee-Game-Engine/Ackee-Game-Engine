@@ -17,6 +17,7 @@
 //! ```
 
 mod app;
+pub mod cook;
 mod error;
 pub mod game;
 mod runner;
@@ -34,8 +35,10 @@ pub use ackee_physics as physics;
 pub use ackee_platform as platform;
 pub use ackee_reflect as reflect;
 pub use ackee_render as render;
+pub use ackee_render::animation;
 pub use ackee_scene as scene;
 pub use ackee_script_host as script_host;
+pub use ackee_vfs as vfs;
 
 /// The types most games need.
 pub mod prelude {

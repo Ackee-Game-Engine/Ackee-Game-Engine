@@ -1,0 +1,82 @@
+# The gameplay API
+
+Both SDKs expose the same engine functions. In Rust they are methods of `Context` (the `ctx`
+argument of every callback). In C++ they are member functions of `ackee::Component`. Functions
+that take an entity work on any entity; the ones without one work on the component's own entity.
+
+Functions that can fail return `bool` (Rust and C++) or an `Option` / `std::optional`: `false`
+or empty means the entity is gone or lacks the needed component.
+
+## Entities and transforms
+
+| Rust | C++ | |
+|---|---|---|
+| `ctx.entity()` | `entity()` | This component's entity |
+| `ctx.transform()` / `ctx.set_transform(&t)` | `get_transform()` / `set_transform(t)` | Own transform |
+| `ctx.transform_mut().rotate_y(a)` | `transform().rotate_y(a)` | Edit own transform in place |
+| `ctx.transform_of(e)` / `ctx.set_transform_of(e, &t)` | `get_transform(e)` / `set_transform(e, t)` | Another entity's |
+| `ctx.find_entity("Name")` | `find_entity("Name")` | First entity with that name |
+| `ctx.entity_name(e)` | `entity_name(e)` | |
+| `ctx.spawn()` / `ctx.despawn(e)` / `ctx.is_alive(e)` | `spawn()` / `despawn(e)` / `is_alive(e)` | |
+| `ctx.spawn_prefab(path, &t)` | `spawn_prefab(path, t)` | Instantiate a prefab file |
+
+`Transform` has `translation`, `rotation` (a quaternion) and `scale`, plus helpers:
+`from_xyz`, `looking_at`, `looking_to`, `rotate_x/y/z` and `forward`.
+
+## Game state
+
+| Rust | C++ | |
+|---|---|---|
+| `ctx.global(name)` / `ctx.set_global(name, v)` | `global(name)` / `set_global(name, v)` | Shared numbers, saved with the game |
+| `ctx.save_game(slot)` / `ctx.load_game(slot)` | `save_game(slot)` / `load_game(slot)` | Applied at the end of the frame |
+| `ctx.set_status(text)` | `set_status(text)` | Status line (shown in the window title) |
+| `ctx.elapsed()` | `elapsed()` | Seconds since the game started |
+| `ctx.random()` / `ctx.random_range(min, max)` | `random()` / `random_range(min, max)` | Seeded by the scene's `environment.seed` |
+
+Use the engine's random generator instead of your language's. It is seeded from the scene, so a
+recorded input plays out the same way every time, in both languages.
+
+## Input
+
+| Rust | C++ |
+|---|---|
+| `ctx.action_down("Jump")` / `ctx.action_pressed("Jump")` | `action_down("Jump")` / `action_pressed("Jump")` |
+| `ctx.axis("MoveRight")` | `axis("MoveRight")` |
+| `ctx.key_down(Key::Space)` / `ctx.key_pressed(Key::Space)` | `key_down(ackee::Key::Space)` / `key_pressed(...)` |
+| `ctx.mouse_position()` | `mouse_position()` |
+| `ctx.mouse_down(MouseButton::Left)` / `ctx.mouse_pressed(...)` | `mouse_down(ackee::MouseButton::Left)` / `mouse_pressed(...)` |
+
+See [Input](input.md).
+
+## Physics
+
+| Rust | C++ |
+|---|---|
+| `ctx.velocity(e)` / `ctx.set_velocity(e, v)` | `velocity(e)` / `set_velocity(e, v)` |
+| `ctx.apply_impulse(e, impulse)` | `apply_impulse(e, impulse)` |
+| `ctx.move_character(desired, dt)` | `move_character(desired, dt)` |
+| `ctx.raycast(origin, dir, max, exclude)` | `raycast(origin, dir, max, exclude)` |
+| `ctx.overlaps()` | `overlaps()` |
+
+See [Physics](physics.md).
+
+## Sound, sprites, particles, animation and UI
+
+| Rust | C++ |
+|---|---|
+| `ctx.play_sound("sounds/jump.wav", volume)` | `play_sound("sounds/jump.wav", volume)` |
+| `ctx.play_sprite(e, "Run")`, `set_sprite_frame`, `set_sprite_color`, `set_sprite_flip` | same names |
+| `ctx.burst_particles(e, count)`, `set_particles_emitting(e, on)` | same names |
+| `ctx.play_animation(e, "Walk", blend_seconds, looping)`, `set_animation_speed`, `animation_time` | same names |
+| `ctx.ui_text(...)`, `ui_rect(...)`, `ui_image(...)`, `ui_screen_size()` | same names |
+| `let _scope = ctx.profile("name");` | `const auto scope = profile("name");` |
+
+See [Audio](audio.md), [2D games and sprites](sprites.md), [Particles](particles.md),
+[Skeletal animation](animation.md), [In-game UI](ui.md) and [Profiling](profiling.md).
+
+## Logging
+
+Rust: `ctx.info(...)`, `ctx.warn(...)`, `ctx.log(level, ...)`.
+C++: `ackee::log_info("{}", value)` and friends, with `std::format` syntax.
+
+Log output goes to the terminal and to the editor's console.

@@ -23,16 +23,18 @@ pub enum Tab {
     Content,
     Console,
     Scene,
+    Profiler,
 }
 
 impl Tab {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Viewport,
         Self::Hierarchy,
         Self::Inspector,
         Self::Content,
         Self::Console,
         Self::Scene,
+        Self::Profiler,
     ];
 
     pub fn title(self) -> &'static str {
@@ -43,6 +45,7 @@ impl Tab {
             Self::Content => "Content Browser",
             Self::Console => "Console",
             Self::Scene => "Scene Settings",
+            Self::Profiler => "Profiler",
         }
     }
 }
@@ -54,7 +57,8 @@ pub fn default_layout() -> DockState<Tab> {
     let surface = dock.main_surface_mut();
     let [center, _left] = surface.split_left(NodeIndex::root(), 0.18, vec![Tab::Hierarchy]);
     let [center, _right] = surface.split_right(center, 0.74, vec![Tab::Inspector, Tab::Scene]);
-    let [_viewport, _bottom] = surface.split_below(center, 0.7, vec![Tab::Content, Tab::Console]);
+    let [_viewport, _bottom] =
+        surface.split_below(center, 0.7, vec![Tab::Content, Tab::Console, Tab::Profiler]);
     dock
 }
 
@@ -99,6 +103,8 @@ pub struct UiState {
     pub view: ViewCamera,
     /// The viewport's size in physical pixels, measured while drawing the UI.
     pub viewport_pixels: Option<[u32; 2]>,
+    /// The viewport's rectangle in window pixels: left, top, width, height.
+    pub viewport_rect: Option<[f32; 4]>,
     pub viewport_texture: Option<egui::TextureId>,
     /// Keyboard input goes to the game (play mode, after clicking the viewport).
     pub game_has_focus: bool,
@@ -114,6 +120,8 @@ pub struct UiState {
     pub console_filter: String,
     pub log: LogBuffer,
     pub build: Option<BuildJob>,
+    /// The running (or last) job is `ackee package` rather than `ackee build`.
+    pub packaging: bool,
     pub dialog: Option<Dialog>,
     pub notice: Option<(String, bool, Instant)>,
     pub frame_time: Duration,
@@ -172,6 +180,7 @@ impl EditorApp {
                 snapping: false,
                 view: ViewCamera::Scene,
                 viewport_pixels: None,
+                viewport_rect: None,
                 viewport_texture: None,
                 game_has_focus: false,
                 navigation: None,
@@ -184,6 +193,7 @@ impl EditorApp {
                 console_filter: String::new(),
                 log,
                 build: None,
+                packaging: false,
                 dialog: None,
                 notice: None,
                 frame_time: Duration::ZERO,
@@ -224,15 +234,20 @@ impl EditorApp {
                 match event {
                     BuildEvent::Line(line) => self.ui.log.push(format!("[build] {line}")),
                     BuildEvent::Finished(true) => {
-                        self.ui.notice = Some((
-                            "Build succeeded; the module reloads automatically".into(),
-                            false,
-                            Instant::now(),
-                        ));
+                        let message = if self.ui.packaging {
+                            "Packaged the game; see the console for its location"
+                        } else {
+                            "Build succeeded; the module reloads automatically"
+                        };
+                        self.ui.notice = Some((message.into(), false, Instant::now()));
                     }
                     BuildEvent::Finished(false) => {
-                        self.ui.notice =
-                            Some(("Build failed; see the console".into(), true, Instant::now()));
+                        let message = if self.ui.packaging {
+                            "Packaging failed; see the console"
+                        } else {
+                            "Build failed; see the console"
+                        };
+                        self.ui.notice = Some((message.into(), true, Instant::now()));
                     }
                 }
             }
@@ -275,10 +290,9 @@ impl EditorApp {
 
     /// Renders the scene into the renderer's target at the viewport's size.
     pub fn render_scene(&mut self) {
-        let camera = match (self.ui.view, self.editor.game_camera()) {
-            (ViewCamera::Game, Some(camera)) => Some(camera),
-            _ => Some((self.editor.camera.transform(), self.editor.camera.camera())),
-        };
+        let _scope = ackee_engine::core::profile::scope("render scene");
+        let game_view = self.ui.view == ViewCamera::Game && self.editor.has_game_camera();
+        let scene_camera = (self.editor.camera.transform(), self.editor.camera.camera());
         let world = self.editor.world_mut();
         if world.resource::<Renderer>().is_none() {
             return;
@@ -288,7 +302,11 @@ impl EditorApp {
             if let Some([width, height]) = pixels {
                 renderer.resize(width, height);
             }
-            renderer.render_world_with_camera(world, camera)
+            if game_view {
+                renderer.render_world(world)
+            } else {
+                renderer.render_world_with_camera(world, Some(scene_camera))
+            }
         });
         if let Err(error) = result {
             self.ui.error(format!("rendering failed: {error}"));
@@ -355,6 +373,15 @@ impl EditorApp {
     }
 
     pub fn build_module(&mut self) {
+        self.start_job(false);
+    }
+
+    /// Packages the game (`ackee package`) in the background.
+    pub fn package_game(&mut self) {
+        self.start_job(true);
+    }
+
+    fn start_job(&mut self, package: bool) {
         let Some(project) = self.editor.project() else {
             self.ui
                 .error("open a project (--project) to build its module");
@@ -365,15 +392,27 @@ impl EditorApp {
             return;
         };
         let dir = project.dir.clone();
-        match BuildJob::build_project(&ackee, &dir) {
+        let (job, command) = if package {
+            (BuildJob::package_project(&ackee, &dir), "package")
+        } else {
+            (BuildJob::build_project(&ackee, &dir), "build")
+        };
+        match job {
             Ok(job) => {
                 self.ui
                     .log
-                    .push(format!("[build] ackee build {}", dir.display()));
+                    .push(format!("[build] ackee {command} {}", dir.display()));
                 self.ui.build = Some(job);
-                self.ui.notify("Building...");
+                self.ui.packaging = package;
+                self.ui.notify(if package {
+                    "Packaging..."
+                } else {
+                    "Building..."
+                });
             }
-            Err(error) => self.ui.error(format!("cannot start the build: {error}")),
+            Err(error) => self
+                .ui
+                .error(format!("cannot start `ackee {command}`: {error}")),
         }
     }
 
@@ -589,6 +628,19 @@ impl EditorApp {
                 .clicked()
             {
                 self.build_module();
+            }
+            let scene_game = self
+                .editor
+                .project()
+                .is_some_and(|project| project.manifest.game.is_some());
+            if ui
+                .add_enabled(scene_game && !building, egui::Button::new("Package Game"))
+                .on_hover_text(
+                    "Release build, cooked assets and the player in <project>/dist/<name>/",
+                )
+                .clicked()
+            {
+                self.package_game();
             }
             if ui
                 .add_enabled(has_project, egui::Button::new("Project Settings..."))
@@ -879,6 +931,7 @@ impl TabViewer for Panels<'_> {
             Tab::Content => crate::content::show(ui, self.editor, self.ui),
             Tab::Console => crate::console::show(ui, self.ui),
             Tab::Scene => crate::settings::scene_settings(ui, self.editor, self.ui),
+            Tab::Profiler => crate::profiler::show(ui, self.ui),
         }
     }
 

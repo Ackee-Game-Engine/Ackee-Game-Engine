@@ -1,0 +1,93 @@
+# Scenes and prefabs
+
+Scenes and prefabs are [RON](https://github.com/ron-rs/ron) files. They are easy to read, diff
+and merge, and the editor writes them in the same format.
+
+## A scene
+
+```ron
+(
+    environment: (exposure: 1.0, gravity: (0.0, -9.81, 0.0), seed: 7),
+    globals: { "score": 0.0 },
+    entities: [
+        (
+            name: Some("Player"),
+            transform: (translation: (0.0, 1.0, 8.0)),
+            mesh: Some(Gltf("models/robot.gltf")),
+            animator: Some((clip: Some("Idle"))),
+            collider: Some((shape: Capsule(half_height: 0.5, radius: 0.4))),
+            character_controller: Some(()),
+            components: [(type: "PlayerController", properties: { "speed": 5.0 })],
+        ),
+        (prefab: Some("prefabs/pickup.ron"), transform: (translation: (0.0, 0.8, 3.0))),
+    ],
+)
+```
+
+**Asset paths** (models, textures, prefabs, sounds) are relative to the scene's directory, the
+game's *asset directory*. Keep everything the game loads inside it: that directory is what
+[cooking](packaging.md) turns into a content pack.
+
+## Environment
+
+| Field | Default | Meaning |
+|---|---|---|
+| `exposure` | `1.0` | Brightness multiplier before tonemapping |
+| `bloom_threshold` | `1.0` | HDR brightness where bloom starts |
+| `bloom_intensity` | `0.35` | Strength of the bloom |
+| `tonemapping` | `true` | ACES tonemapping; `false` keeps exact colors (useful for 2D) |
+| `gravity` | `(0.0, -9.81, 0.0)` | Physics gravity |
+| `seed` | `1` | Seed of the gameplay random generator |
+
+## Globals
+
+`globals` is a map of named numbers any component can read and write (`global("score")`,
+`set_global("score", 10.0)`). Save games keep them.
+
+## Entity fields
+
+Every field is optional.
+
+| Field | Chapter |
+|---|---|
+| `name` | Lets components find the entity (`find_entity("Player")`) |
+| `prefab` | Instantiates a prefab; the other fields override it |
+| `transform` | `translation`, `rotation` (Euler degrees: pitch, yaw, roll), `scale`, `look_at` |
+| `mesh`, `material` | [3D rendering](rendering.md) |
+| `camera`, `directional_light` | [3D rendering](rendering.md) |
+| `camera_2d`, `sprite` | [2D games and sprites](sprites.md) |
+| `particles` | [Particles](particles.md) |
+| `animator` | [Skeletal animation](animation.md) |
+| `rigid_body`, `collider`, `character_controller` | [Physics](physics.md) |
+| `components` | Gameplay components: `(type: "Name", properties: { "field": value })` |
+
+Property values are numbers, booleans or lists of numbers (for `Vec3` and `Quat`).
+
+## Prefabs
+
+A prefab is a single entity in its own file:
+
+```ron
+// prefabs/pickup.ron
+(
+    name: Some("Pickup"),
+    mesh: Some(Sphere),
+    material: Some((base_color: (1.0, 0.72, 0.18, 1.0), metallic: 1.0, roughness: 0.25, emissive: (2.6, 1.2, 0.12))),
+    transform: (scale: (0.6, 0.6, 0.6)),
+    rigid_body: Some((kind: Kinematic)),
+    collider: Some((shape: Ball(radius: 0.45), sensor: true)),
+    components: [(type: "Pickup")],
+)
+```
+
+An instance's fields win over the prefab's. Its transform places the prefab (scales multiply),
+and component properties are merged by component type. Prefabs can include other prefabs.
+
+Spawn prefabs at runtime with `spawn_prefab("prefabs/pickup.ron", transform)`.
+
+## Saving and loading
+
+`save_game("slot")` and `load_game("slot")` snapshot the whole scene: every entity, component
+properties, velocities and globals. Save files are scenes too, written to the game's save
+directory (`saves/` next to the scene during development; a per-user directory for a
+[packaged game](packaging.md)).

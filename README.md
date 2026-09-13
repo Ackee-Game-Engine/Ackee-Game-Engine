@@ -1,30 +1,39 @@
 # Ackee Engine
 
-A 3D game engine written in Rust, inspired by Unity and Unreal. Write gameplay code in **C++** or **Rust**, whichever you prefer.
+A 3D and 2D game engine written in Rust, inspired by Unity and Unreal. Write gameplay code in **C++** or **Rust**, whichever you prefer.
 
-> **Status:** Phase 3 (gameplay systems). A playable physics demo runs with identical gameplay written in C++ and in Rust. See [docs/ROADMAP.md](docs/ROADMAP.md).
+> **Status:** Phase 5 (production readiness). Two sample games, a 3D demo and a 2D arcade game, run with identical gameplay in C++ and Rust, edit in the Ackee Editor, and package into standalone game folders. See [docs/ROADMAP.md](docs/ROADMAP.md).
+
+**Documentation:** [the Ackee book](docs/book/src/SUMMARY.md) (build it with `mdbook build docs/book`, or run the *Publish the book* workflow to put it on GitHub Pages).
 
 ## Goals
 - **Two gameplay languages.** C++ developers write normal modern C++ against the Ackee C++ SDK and never need to touch Rust. Rust developers use the Rust SDK. Both languages talk to the engine through the same stable C ABI, and both hot-reload.
 - **Familiar concepts.** Actors and components, lifecycle callbacks (`on_begin_play`, `on_tick`, `on_end_play`), reflected properties that show up in the editor, prefabs, and a visual editor.
+- **Batteries included.** PBR rendering with shadows and bloom, skinned glTF animation, sprites, particles, in-game UI, physics (rapier), audio (kira), input maps with record/replay, a frame profiler, and `ackee package` for shipping.
 - **Modern baselines only.** C++20 or newer and Rust edition 2024 or newer.
 - **Platforms:** Windows and Linux first, using wgpu (DX12/Vulkan).
 
-## Play the demo
+## Play the samples
 
-The Phase 3 demo is the same game written twice: [samples/demo_cpp](samples/demo_cpp/src) (C++20) and [samples/demo_rust](samples/demo_rust/src/lib.rs) (Rust). Both load the shared level in [samples/demo_assets](samples/demo_assets/level.ron).
+Each sample is the same game written twice, and CI checks that both versions play and render identically.
+
+![Ackee Blaster running in the editor](docs/book/src/images/blaster.png)
+
+**Ackee Blaster** (2D): [samples/blaster_cpp](samples/blaster_cpp/src) (C++20) and [samples/blaster_rust](samples/blaster_rust/src/lib.rs) (Rust), sharing [samples/blaster_assets](samples/blaster_assets/level.ron). Sprites, particles, UI text, prefabs and seeded randomness.
+
+**The demo** (3D): [samples/demo_cpp](samples/demo_cpp/src) and [samples/demo_rust](samples/demo_rust/src/lib.rs), sharing [samples/demo_assets](samples/demo_assets/level.ron). A character controller, physics, pickups, save/load and an animated robot.
 
 ```bash
 cargo build -p ackee_cli -p ackee_player
 ```
 ```bash
-target/debug/ackee run samples/demo_cpp
+target/debug/ackee run samples/blaster_cpp
 ```
 ```bash
 target/debug/ackee run samples/demo_rust
 ```
 
-Controls: **WASD** or arrows to move, **Space** to jump, **Q/E** to orbit the camera, **F5** quick save, **F9** quick load, **Esc** to quit. Collect all six pickups; walk into crates to push them.
+Blaster: **arrows/WASD** to fly, **Space** to fire, **R** to restart. Demo: **WASD** or arrows to move, **Space** to jump, **Q/E** to orbit the camera, **F5** quick save, **F9** quick load. **Esc** quits either one.
 
 Watch a recorded run instead of playing:
 ```bash
@@ -33,7 +42,7 @@ target/debug/ackee run samples/demo_rust --replay samples/demo_assets/replays/co
 
 ## Open the editor
 
-![The Ackee Editor with the demo level](docs/images/editor.png)
+![The Ackee Editor with the demo level](docs/book/src/images/editor.png)
 
 ```bash
 cargo build -p ackee_cli -p ackee_player -p ackee_editor
@@ -49,6 +58,15 @@ target/debug/ackee edit samples/demo_rust
 - **Undo/redo:** Ctrl+Z / Ctrl+Y. **Save:** Ctrl+S.
 - **Play:** Ctrl+P or the Play button runs the scene in the editor with the game camera and keyboard. Stop restores the scene as it was.
 - **Build:** rebuilds the gameplay module; the editor hot-reloads it.
+- **Profiler:** the Profiler tab records frame times and breaks each frame down by system, component type and render pass.
+
+## Ship a game
+
+```bash
+target/debug/ackee package samples/blaster_rust
+```
+
+This builds the gameplay module in release mode, cooks the assets into one content pack (glTF models are pre-imported, and scenes, prefabs and input maps are validated), and assembles `samples/blaster_rust/dist/blaster_rust/`: the game's executable, its module, the `.ackpak` pack and `game.toml`. Zip the folder and share it; the executable starts the game with no arguments. For shipping builds, build the tools with `--release` first. See [Cooking and packaging](docs/book/src/packaging.md).
 
 ## Writing gameplay code
 
@@ -115,7 +133,7 @@ The running game swaps in the new code. Properties you changed at runtime keep t
 | `sdk/cpp/` | C++20+ SDK (headers, optional `import ackee;` module, CMake package) |
 | `runtime/ackee_player/` | Standalone game player |
 | `samples/` | Samples and demos, each in both Rust and C++ |
-| `docs/` | Architecture, roadmap, and decision records |
+| `docs/` | The Ackee book (`docs/book`), architecture, roadmap, and decision records |
 
 ## Building
 

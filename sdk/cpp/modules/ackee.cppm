@@ -17,10 +17,14 @@ using ackee::api_version;
 using ackee::ApiVersion;
 using ackee::sdk_version;
 
+using ackee::Color;
 using ackee::Quat;
+using ackee::Rect;
 using ackee::Transform;
+using ackee::Vec2;
 using ackee::Vec3;
 
+using ackee::Align;
 using ackee::Component;
 using ackee::ComponentType;
 using ackee::Entity;
@@ -30,6 +34,9 @@ using ackee::log_error;
 using ackee::log_info;
 using ackee::log_warn;
 using ackee::LogLevel;
+using ackee::MouseButton;
+using ackee::ProfileScope;
+using ackee::text_width;
 using ackee::Property;
 using ackee::PropertyValue;
 using ackee::TransformRef;

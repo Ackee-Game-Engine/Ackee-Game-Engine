@@ -5,20 +5,27 @@
 //!              [--input input.ron] [--replay replay.ron] [--record replay.ron]
 //!              [--report report.json] [--save-dir dir]
 //!              [--frames N] [--screenshot out.png | --simulate] [--no-hot-reload] [--mute]
-//!              [--title T] [--window-size WxH] [--no-vsync]
+//!              [--title T] [--window-size WxH] [--no-vsync] [--profile trace.json]
+//!              [--pack game.ackpak]    (scene and input are names inside the pack)
 //!
 //! ackee_player --module spinner_cpp.dll --component Spinner      (no scene: demo cube)
+//!
+//! ackee_player [--game game.toml] [options]    (a packaged game; with no arguments the player
+//!                                               reads `game.toml` next to its executable)
 //! ```
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use ackee_engine::prelude::*;
+use ackee_engine::vfs;
+use ackee_project::launcher::{LAUNCHER_FILE, LauncherConfig, user_save_dir};
 
-const USAGE: &str = "usage: ackee_player --module <path>... [--scene level.ron [--input input.ron]] \
+const USAGE: &str = "usage: ackee_player --module <path>... [--scene level.ron [--input input.ron]] [--pack game.ackpak] \
                      [--component <Type|module.Type>]... [--replay r.ron] [--record r.ron] [--report r.json] \
                      [--save-dir dir] [--frames N] [--screenshot out.png | --simulate] [--no-hot-reload] [--mute] \
-                     [--title T] [--window-size WxH] [--no-vsync]";
+                     [--title T] [--window-size WxH] [--no-vsync] [--profile trace.json]
+       ackee_player [--game game.toml] [options]   (packaged game; default: game.toml next to the player)";
 
 #[derive(Debug, Default)]
 struct Args {
@@ -38,6 +45,9 @@ struct Args {
     title: Option<String>,
     window_size: Option<(u32, u32)>,
     vsync: bool,
+    profile: Option<PathBuf>,
+    pack: Option<PathBuf>,
+    game: Option<PathBuf>,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -81,11 +91,73 @@ fn parse_args() -> Result<Args, String> {
                 }
             }
             "--no-vsync" => args.vsync = false,
+            "--profile" => args.profile = Some(value("--profile")?.into()),
+            "--pack" => args.pack = Some(value("--pack")?.into()),
+            "--game" => args.game = Some(value("--game")?.into()),
             "--help" | "-h" => return Err(USAGE.into()),
             other => return Err(format!("unknown argument `{other}`\n{USAGE}")),
         }
     }
     Ok(args)
+}
+
+/// The launcher file to use: `--game`, or `game.toml` beside the player when no modules are given.
+fn launcher_path(args: &Args) -> Option<PathBuf> {
+    if let Some(path) = &args.game {
+        return Some(path.clone());
+    }
+    if !args.modules.is_empty() {
+        return None;
+    }
+    let beside = std::env::current_exe().ok()?.with_file_name(LAUNCHER_FILE);
+    beside.is_file().then_some(beside)
+}
+
+/// Fills in everything the command line didn't set from a packaged game's `game.toml`.
+fn apply_launcher(args: &mut Args, path: &Path) -> Result<(), String> {
+    let config = LauncherConfig::load(path)?;
+    let base = path.parent().unwrap_or(Path::new("."));
+    if args.modules.is_empty() {
+        args.modules = config.game.modules.iter().map(|m| base.join(m)).collect();
+    }
+    if args.pack.is_none() {
+        args.pack = config.game.pack.as_ref().map(|pack| base.join(pack));
+    }
+    // Inside a pack, scene and input are pack names; otherwise files beside `game.toml`.
+    let resolve = |name: &str| match args.pack {
+        Some(_) => PathBuf::from(name),
+        None => base.join(name),
+    };
+    if args.scene.is_none() {
+        args.scene = Some(resolve(&config.game.scene));
+        if args.input.is_none() {
+            args.input = config.game.input.as_deref().map(resolve);
+        }
+    }
+    args.title.get_or_insert_with(|| config.title().to_owned());
+    args.window_size
+        .get_or_insert((config.window.width, config.window.height));
+    args.vsync &= config.window.vsync;
+    if args.save_dir.is_none() {
+        args.save_dir =
+            Some(user_save_dir(&config.game.name).unwrap_or_else(|| base.join("saves")));
+    }
+    // Shipped games don't watch their files.
+    args.hot_reload = false;
+    Ok(())
+}
+
+/// Mounts a content pack at a directory named after it (which need not exist) and returns
+/// that directory.
+fn mount_pack(path: &Path) -> Result<PathBuf, String> {
+    let path = normalize(path)?;
+    let pack = vfs::Pack::open(&path)
+        .map_err(|e| format!("cannot open pack `{}`: {e}", path.display()))?;
+    let files = pack.entries().count();
+    let root = path.with_extension("");
+    vfs::mount(&root, pack);
+    println!("mounted {} ({files} files)", path.display());
+    Ok(root)
 }
 
 fn assets_dir() -> PathBuf {
@@ -189,7 +261,10 @@ fn close_on_escape(world: &mut World) {
 }
 
 fn run() -> Result<(), String> {
-    let args = parse_args()?;
+    let mut args = parse_args()?;
+    if let Some(path) = launcher_path(&args) {
+        apply_launcher(&mut args, &path)?;
+    }
     if args.modules.is_empty() {
         return Err(format!("no gameplay modules given\n{USAGE}"));
     }
@@ -217,12 +292,24 @@ fn run() -> Result<(), String> {
         .collect::<Result<Vec<_>, _>>()?;
 
     let headless = args.screenshot.is_some() || args.simulate;
+    let content = args.pack.as_deref().map(mount_pack).transpose()?;
     match &args.scene {
         Some(scene) => {
             use ackee_engine::game::{GameAssets, GamePlugin, GameReport, InputReplay};
             use ackee_engine::platform::InputRecording;
 
-            let scene = normalize(scene)?;
+            let in_content = |root: &Path, path: &Path| vfs::lexical_normalize(&root.join(path));
+            let scene = match &content {
+                Some(root) => in_content(root, scene),
+                None => normalize(scene)?,
+            };
+            if !vfs::is_file(&scene) {
+                return Err(format!("scene `{}` not found", scene.display()));
+            }
+            let input_map = args.input.as_deref().map(|input| match &content {
+                Some(root) => in_content(root, input),
+                None => input.to_owned(),
+            });
             let root = scene.parent().map(PathBuf::from).unwrap_or_default();
             let save_dir = args.save_dir.clone().unwrap_or_else(|| root.join("saves"));
             let name = scene
@@ -237,9 +324,9 @@ fn run() -> Result<(), String> {
                         scene: scene.clone(),
                         save_dir,
                     },
-                    input_map: args.input.clone(),
+                    input_map,
                     audio_output: !args.mute && !headless,
-                    hot_reload: args.hot_reload && !headless,
+                    hot_reload: args.hot_reload && !headless && content.is_none(),
                 });
             if let Some(path) = &args.replay {
                 let recording = InputRecording::load(path)?;
@@ -302,6 +389,17 @@ fn run() -> Result<(), String> {
         }
     }
     app.add_system(close_on_escape);
+    if let Some(path) = args.profile.clone() {
+        // Keep up to ten minutes of frames at 60 Hz for the trace.
+        ackee_engine::core::profile::set_capacity(36_000);
+        ackee_engine::core::profile::set_enabled(true);
+        app.add_shutdown_system(move |_| {
+            match ackee_engine::core::profile::write_chrome_trace(&path) {
+                Ok(()) => println!("wrote profile {}", path.display()),
+                Err(e) => eprintln!("error: cannot write {}: {e}", path.display()),
+            }
+        });
+    }
 
     if args.simulate {
         let frames = args.frames.unwrap_or(600);

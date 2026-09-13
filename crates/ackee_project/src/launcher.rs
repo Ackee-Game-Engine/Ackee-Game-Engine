@@ -1,0 +1,163 @@
+//! `game.toml`: how a packaged game starts. `ackee package` writes it next to the player,
+//! and the player reads it when started without arguments.
+//!
+//! ```toml
+//! [game]
+//! name = "blaster_rust"
+//! modules = ["blaster_rust.dll"]
+//! pack = "blaster_rust.ackpak"
+//! scene = "level.ron"
+//! input = "input.ron"
+//!
+//! [window]
+//! title = "Ackee Blaster"
+//! width = 1280
+//! height = 720
+//! vsync = true
+//! ```
+//!
+//! `modules` and `pack` are relative to the file; `scene` and `input` are names inside the pack.
+
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+pub const LAUNCHER_FILE: &str = "game.toml";
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LauncherConfig {
+    pub game: LauncherGame,
+    #[serde(default)]
+    pub window: LauncherWindow,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LauncherGame {
+    /// Also names the save-game directory.
+    pub name: String,
+    pub modules: Vec<String>,
+    /// Content pack; without one, `scene` and `input` are files relative to `game.toml`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pack: Option<String>,
+    pub scene: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LauncherWindow {
+    pub title: String,
+    pub width: u32,
+    pub height: u32,
+    pub vsync: bool,
+}
+
+impl Default for LauncherWindow {
+    fn default() -> Self {
+        Self {
+            title: String::new(),
+            width: 1280,
+            height: 720,
+            vsync: true,
+        }
+    }
+}
+
+impl LauncherConfig {
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let config: Self = toml::from_str(text).map_err(|e| e.to_string())?;
+        if config.game.modules.is_empty() {
+            return Err("`game.modules` lists no gameplay modules".into());
+        }
+        if config.window.width == 0 || config.window.height == 0 {
+            return Err("window width and height must be positive".into());
+        }
+        Ok(config)
+    }
+
+    pub fn load(path: &Path) -> Result<Self, String> {
+        let text = std::fs::read_to_string(path)
+            .map_err(|e| format!("cannot read `{}`: {e}", path.display()))?;
+        Self::parse(&text).map_err(|e| format!("invalid `{}`: {e}", path.display()))
+    }
+
+    pub fn to_toml(&self) -> String {
+        format!(
+            "# Written by `ackee package`: how this game starts.\n{}",
+            toml::to_string_pretty(self).expect("launcher config serializes")
+        )
+    }
+
+    /// The window title, defaulting to the game name.
+    pub fn title(&self) -> &str {
+        if self.window.title.is_empty() {
+            &self.game.name
+        } else {
+            &self.window.title
+        }
+    }
+}
+
+/// Where a game keeps its save files: `%APPDATA%\<name>\saves` on Windows,
+/// `$XDG_DATA_HOME/<name>/saves` (or `~/.local/share/<name>/saves`) elsewhere.
+pub fn user_save_dir(name: &str) -> Option<PathBuf> {
+    let base = if cfg!(windows) {
+        std::env::var_os("APPDATA").map(PathBuf::from)
+    } else {
+        std::env::var_os("XDG_DATA_HOME")
+            .filter(|dir| !dir.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| {
+                std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share"))
+            })
+    }?;
+    Some(base.join(name).join("saves"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn round_trips_and_validates() {
+        let config = LauncherConfig {
+            game: LauncherGame {
+                name: "blaster".into(),
+                modules: vec!["blaster.dll".into()],
+                pack: Some("blaster.ackpak".into()),
+                scene: "level.ron".into(),
+                input: None,
+            },
+            window: LauncherWindow {
+                title: "Ackee \"Blaster\"".into(),
+                ..Default::default()
+            },
+        };
+        let text = config.to_toml();
+        assert!(text.starts_with("# Written by"));
+        assert_eq!(LauncherConfig::parse(&text).unwrap(), config);
+        assert_eq!(config.title(), "Ackee \"Blaster\"");
+
+        let minimal = LauncherConfig::parse(
+            "[game]\nname = \"g\"\nmodules = [\"g.so\"]\nscene = \"level.ron\"\n",
+        )
+        .unwrap();
+        assert_eq!(minimal.window, LauncherWindow::default());
+        assert_eq!(minimal.title(), "g");
+        assert!(minimal.game.pack.is_none());
+
+        assert!(
+            LauncherConfig::parse("[game]\nname = \"g\"\nmodules = []\nscene = \"a.ron\"\n")
+                .is_err()
+        );
+        assert!(LauncherConfig::parse("[game]\nname = \"g\"\n").is_err());
+    }
+
+    #[test]
+    fn save_dirs_are_per_game() {
+        if let Some(dir) = user_save_dir("my_game") {
+            assert!(dir.ends_with(Path::new("my_game").join("saves")));
+        }
+    }
+}

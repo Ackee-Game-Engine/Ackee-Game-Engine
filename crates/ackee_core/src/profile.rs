@@ -1,0 +1,407 @@
+//! A lightweight frame profiler.
+//!
+//! Code marks timed regions with [`scope`] (or the [`profile_scope!`](crate::profile_scope)
+//! macro); the app brackets each frame with [`begin_frame`] and [`end_frame`]. When profiling
+//! is off (the default) a scope costs one atomic load. Recorded frames are kept in a ring
+//! buffer for in-app display (the editor's profiler panel) and can be written as a Chrome
+//! trace (`chrome://tracing`, <https://ui.perfetto.dev>).
+//!
+//! ```
+//! use ackee_core::profile;
+//!
+//! profile::set_enabled(true);
+//! profile::begin_frame(1);
+//! {
+//!     let _physics = profile::scope("physics");
+//! }
+//! profile::end_frame();
+//! assert_eq!(profile::last_frame().unwrap().scopes[0].name, "physics");
+//! # profile::set_enabled(false);
+//! ```
+
+use std::borrow::Cow;
+use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
+use std::fmt::Write as _;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::time::{Duration, Instant};
+
+/// Times the rest of the enclosing block.
+///
+/// ```
+/// fn step() {
+///     ackee_core::profile_scope!("step");
+///     // ...
+/// }
+/// ```
+#[macro_export]
+macro_rules! profile_scope {
+    ($name:expr) => {
+        let _profile_scope = $crate::profile::scope($name);
+    };
+}
+
+/// One timed region.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScopeRecord {
+    pub name: Cow<'static, str>,
+    /// Small id of the thread that ran it (the main thread is usually 1).
+    pub thread: u64,
+    /// Start, relative to the profiler's epoch.
+    pub start: Duration,
+    pub duration: Duration,
+    /// Nesting depth on its thread (0 = outermost).
+    pub depth: u32,
+}
+
+/// Everything recorded between [`begin_frame`] and [`end_frame`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FrameRecord {
+    pub index: u64,
+    pub start: Duration,
+    pub duration: Duration,
+    /// In the order they finished.
+    pub scopes: Vec<ScopeRecord>,
+}
+
+impl FrameRecord {
+    /// Total time per scope name, largest first.
+    pub fn totals(&self) -> Vec<(Cow<'static, str>, Duration, u32)> {
+        let mut totals: Vec<(Cow<'static, str>, Duration, u32)> = Vec::new();
+        for scope in &self.scopes {
+            match totals.iter_mut().find(|(name, _, _)| *name == scope.name) {
+                Some((_, total, count)) => {
+                    *total += scope.duration;
+                    *count += 1;
+                }
+                None => totals.push((scope.name.clone(), scope.duration, 1)),
+            }
+        }
+        totals.sort_by_key(|total| std::cmp::Reverse(total.1));
+        totals
+    }
+}
+
+struct InProgress {
+    index: u64,
+    start: Instant,
+    scopes: Vec<ScopeRecord>,
+}
+
+struct State {
+    frames: VecDeque<FrameRecord>,
+    capacity: usize,
+    current: Option<InProgress>,
+}
+
+static ENABLED: AtomicBool = AtomicBool::new(false);
+static NEXT_THREAD: AtomicU64 = AtomicU64::new(1);
+
+thread_local! {
+    static THREAD_ID: u64 = NEXT_THREAD.fetch_add(1, Ordering::Relaxed);
+    static DEPTH: Cell<u32> = const { Cell::new(0) };
+    /// Scopes opened with [`begin`] and not yet closed with [`end`].
+    static MANUAL: RefCell<Vec<Scope>> = const { RefCell::new(Vec::new()) };
+}
+
+fn epoch() -> Instant {
+    static EPOCH: OnceLock<Instant> = OnceLock::new();
+    *EPOCH.get_or_init(Instant::now)
+}
+
+fn state() -> MutexGuard<'static, State> {
+    static STATE: OnceLock<Mutex<State>> = OnceLock::new();
+    STATE
+        .get_or_init(|| {
+            Mutex::new(State {
+                frames: VecDeque::new(),
+                capacity: 300,
+                current: None,
+            })
+        })
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+}
+
+/// Turns recording on or off. Turning it off discards the frame in progress.
+pub fn set_enabled(enabled: bool) {
+    epoch();
+    ENABLED.store(enabled, Ordering::Relaxed);
+    if !enabled {
+        state().current = None;
+    }
+}
+
+pub fn is_enabled() -> bool {
+    ENABLED.load(Ordering::Relaxed)
+}
+
+/// How many recent frames to keep (default 300).
+pub fn set_capacity(frames: usize) {
+    let mut state = state();
+    state.capacity = frames.max(1);
+    while state.frames.len() > state.capacity {
+        state.frames.pop_front();
+    }
+}
+
+/// Starts recording a frame. Ends the previous one if it was not ended.
+pub fn begin_frame(index: u64) {
+    if !is_enabled() {
+        return;
+    }
+    let mut state = state();
+    if let Some(unfinished) = state.current.take() {
+        finish(&mut state, unfinished);
+    }
+    state.current = Some(InProgress {
+        index,
+        start: Instant::now(),
+        scopes: Vec::new(),
+    });
+}
+
+/// Finishes the current frame and stores it.
+pub fn end_frame() {
+    if !is_enabled() {
+        return;
+    }
+    let mut state = state();
+    if let Some(frame) = state.current.take() {
+        finish(&mut state, frame);
+    }
+}
+
+fn finish(state: &mut State, frame: InProgress) {
+    let record = FrameRecord {
+        index: frame.index,
+        start: frame.start.duration_since(epoch()),
+        duration: frame.start.elapsed(),
+        scopes: frame.scopes,
+    };
+    if state.frames.len() == state.capacity {
+        state.frames.pop_front();
+    }
+    state.frames.push_back(record);
+}
+
+/// A copy of the stored frames, oldest first.
+pub fn frames() -> Vec<FrameRecord> {
+    state().frames.iter().cloned().collect()
+}
+
+pub fn last_frame() -> Option<FrameRecord> {
+    state().frames.back().cloned()
+}
+
+/// Forgets stored frames.
+pub fn clear() {
+    state().frames.clear();
+}
+
+/// Times a region until the returned guard is dropped.
+#[must_use = "the scope ends when this guard is dropped"]
+pub fn scope(name: impl Into<Cow<'static, str>>) -> Scope {
+    if !is_enabled() {
+        return Scope { active: None };
+    }
+    let depth = DEPTH.with(|d| {
+        let depth = d.get();
+        d.set(depth + 1);
+        depth
+    });
+    Scope {
+        active: Some((name.into(), Instant::now(), depth)),
+    }
+}
+
+/// Opens a scope that [`end`] closes (for code that can't hold a guard, like C callers).
+pub fn begin(name: impl Into<Cow<'static, str>>) {
+    let scope = scope(name);
+    MANUAL.with(|stack| stack.borrow_mut().push(scope));
+}
+
+/// Closes the innermost scope opened with [`begin`] on this thread.
+pub fn end() {
+    let scope = MANUAL.with(|stack| stack.borrow_mut().pop());
+    drop(scope);
+}
+
+/// Guard returned by [`scope`].
+#[derive(Debug)]
+pub struct Scope {
+    active: Option<(Cow<'static, str>, Instant, u32)>,
+}
+
+impl Drop for Scope {
+    fn drop(&mut self) {
+        let Some((name, start, depth)) = self.active.take() else {
+            return;
+        };
+        DEPTH.with(|d| d.set(depth));
+        let duration = start.elapsed();
+        let mut state = state();
+        if let Some(frame) = &mut state.current {
+            frame.scopes.push(ScopeRecord {
+                name,
+                thread: THREAD_ID.with(|id| *id),
+                start: start.duration_since(epoch()),
+                duration,
+                depth,
+            });
+        }
+    }
+}
+
+/// Frames as Chrome trace JSON: one "Frame N" event per frame plus its scopes.
+pub fn chrome_trace_json(frames: &[FrameRecord]) -> String {
+    let mut out = String::from("{\"traceEvents\":[\n");
+    let mut first = true;
+    let mut event = |out: &mut String,
+                     name: &str,
+                     thread: u64,
+                     start: Duration,
+                     duration: Duration| {
+        if !first {
+            out.push_str(",\n");
+        }
+        first = false;
+        let _ = write!(
+            out,
+            "{{\"name\":\"{}\",\"cat\":\"ackee\",\"ph\":\"X\",\"pid\":1,\"tid\":{thread},\"ts\":{},\"dur\":{}}}",
+            escape(name),
+            start.as_micros(),
+            duration.as_micros().max(1)
+        );
+    };
+    for frame in frames {
+        event(
+            &mut out,
+            &format!("Frame {}", frame.index),
+            0,
+            frame.start,
+            frame.duration,
+        );
+        for scope in &frame.scopes {
+            event(
+                &mut out,
+                &scope.name,
+                scope.thread,
+                scope.start,
+                scope.duration,
+            );
+        }
+    }
+    out.push_str("\n]}\n");
+    out
+}
+
+/// Writes the stored frames as a Chrome trace.
+pub fn write_chrome_trace(path: &Path) -> std::io::Result<()> {
+    std::fs::write(path, chrome_trace_json(&frames()))
+}
+
+fn escape(text: &str) -> String {
+    let mut escaped = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '"' => escaped.push_str("\\\""),
+            '\\' => escaped.push_str("\\\\"),
+            c if (c as u32) < 0x20 => {
+                let _ = write!(escaped, "\\u{:04x}", c as u32);
+            }
+            c => escaped.push(c),
+        }
+    }
+    escaped
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The profiler is global; tests that record must not run at the same time.
+    fn exclusive() -> MutexGuard<'static, ()> {
+        static LOCK: Mutex<()> = Mutex::new(());
+        LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    #[test]
+    fn records_nested_scopes_per_frame() {
+        let _lock = exclusive();
+        set_enabled(true);
+        clear();
+        begin_frame(7);
+        {
+            let _outer = scope("update");
+            {
+                let _inner = scope(String::from("physics"));
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            begin("scripts");
+            end();
+        }
+        end_frame();
+        let frame = last_frame().unwrap();
+        set_enabled(false);
+
+        assert_eq!(frame.index, 7);
+        let names: Vec<&str> = frame.scopes.iter().map(|s| s.name.as_ref()).collect();
+        assert_eq!(
+            names,
+            ["physics", "scripts", "update"],
+            "in finishing order"
+        );
+        assert_eq!(frame.scopes[0].depth, 1);
+        assert_eq!(frame.scopes[2].depth, 0);
+        assert!(frame.scopes[0].duration >= Duration::from_millis(2));
+        assert!(frame.duration >= frame.scopes[2].duration);
+        assert_eq!(frame.totals()[0].0, "update");
+    }
+
+    #[test]
+    fn disabled_profiler_records_nothing_and_capacity_bounds_history() {
+        let _lock = exclusive();
+        set_enabled(false);
+        clear();
+        begin_frame(1);
+        drop(scope("ignored"));
+        end_frame();
+        assert!(frames().is_empty());
+
+        set_enabled(true);
+        set_capacity(3);
+        for index in 0..5 {
+            begin_frame(index);
+            end_frame();
+        }
+        let kept: Vec<u64> = frames().iter().map(|f| f.index).collect();
+        set_capacity(300);
+        set_enabled(false);
+        assert_eq!(kept, [2, 3, 4]);
+    }
+
+    #[test]
+    fn chrome_trace_is_valid_json_shape() {
+        let frames = [FrameRecord {
+            index: 3,
+            start: Duration::from_micros(1000),
+            duration: Duration::from_micros(500),
+            scopes: vec![ScopeRecord {
+                name: "say \"hi\"".into(),
+                thread: 1,
+                start: Duration::from_micros(1100),
+                duration: Duration::from_micros(200),
+                depth: 0,
+            }],
+        }];
+        let json = chrome_trace_json(&frames);
+        assert!(json.starts_with("{\"traceEvents\":["));
+        assert!(json.contains("\"name\":\"Frame 3\""));
+        assert!(json.contains("\"name\":\"say \\\"hi\\\"\""));
+        assert!(json.contains("\"ts\":1100,\"dur\":200"));
+        assert_eq!(json.matches("\"ph\":\"X\"").count(), 2);
+    }
+}

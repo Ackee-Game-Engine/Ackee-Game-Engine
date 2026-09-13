@@ -16,6 +16,8 @@
 //! vsync = true
 //! ```
 
+pub mod launcher;
+
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};

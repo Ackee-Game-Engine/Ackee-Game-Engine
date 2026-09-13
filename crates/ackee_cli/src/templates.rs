@@ -60,7 +60,8 @@ pub fn create(
 fn manifest(name: &str, language: &str) -> String {
     format!(
         "[project]\nname = \"{name}\"\nlanguage = \"{language}\"\n\n\
-         # Components `ackee run` attaches to the demo cube (until scenes arrive in Phase 3).\n\
+         # Components `ackee run` attaches to a demo cube. Add a [game] section naming a scene\n\
+         # to make a scene-based game (see \"Your first component\" in the Ackee book).\n\
          [demo]\ncomponents = [\"Rotator\"]\n"
     )
 }

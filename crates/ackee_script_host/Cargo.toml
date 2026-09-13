@@ -14,6 +14,7 @@ ackee_ecs.workspace = true
 ackee_physics.workspace = true
 ackee_platform.workspace = true
 ackee_reflect.workspace = true
+ackee_render.workspace = true
 ackee_scene.workspace = true
 ackee_script_api.workspace = true
 libloading.workspace = true

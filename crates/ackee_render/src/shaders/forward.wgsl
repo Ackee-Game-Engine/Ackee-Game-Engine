@@ -38,6 +38,12 @@ struct Material {
 
 @group(2) @binding(0) var<uniform> object: Object;
 
+// Skinned meshes only: model-space joint matrices.
+struct Skin {
+    joints: array<mat4x4<f32>, 64>,
+};
+@group(3) @binding(0) var<uniform> skin: Skin;
+
 struct VertexIn {
     @location(0) position: vec3<f32>,
     @location(1) normal: vec3<f32>,
@@ -60,6 +66,24 @@ fn vs_main(in: VertexIn) -> VertexOut {
     out.clip_position = frame.view_proj * world;
     out.world_position = world.xyz;
     out.world_normal = (object.normal_matrix * vec4<f32>(in.normal, 0.0)).xyz;
+    out.uv = in.uv;
+    return out;
+}
+
+@vertex
+fn vs_skinned(
+    in: VertexIn,
+    @location(3) joints: vec4<u32>,
+    @location(4) weights: vec4<f32>,
+) -> VertexOut {
+    let deform = skin.joints[joints.x] * weights.x + skin.joints[joints.y] * weights.y
+        + skin.joints[joints.z] * weights.z + skin.joints[joints.w] * weights.w;
+    let local = deform * vec4<f32>(in.position, 1.0);
+    let world = object.model * local;
+    var out: VertexOut;
+    out.clip_position = frame.view_proj * world;
+    out.world_position = world.xyz;
+    out.world_normal = (object.normal_matrix * (deform * vec4<f32>(in.normal, 0.0))).xyz;
     out.uv = in.uv;
     return out;
 }

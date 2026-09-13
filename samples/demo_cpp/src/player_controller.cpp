@@ -51,6 +51,15 @@ public:
             transform()->rotation = ackee::Quat::from_rotation_y(facing);
         }
 
+        // Animation: wave after winning, walk while moving on the ground, otherwise idle.
+        if (global("won") > 0.5) {
+            play_animation(entity(), "Wave", 0.3f, true);
+        } else if (grounded && direction.length() > 0.1f) {
+            play_animation(entity(), "Walk", 0.15f, true);
+        } else {
+            play_animation(entity(), "Idle", 0.25f, true);
+        }
+
         if (get_transform().translation.y < -10.0f) {
             ackee::Transform respawn = get_transform();
             respawn.translation = spawn_point.get();

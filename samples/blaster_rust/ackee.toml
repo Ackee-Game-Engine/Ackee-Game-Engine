@@ -1,0 +1,10 @@
+[project]
+name = "blaster_rust"
+language = "rust"
+
+[game]
+scene = "../blaster_assets/level.ron"
+input = "../blaster_assets/input.ron"
+
+[window]
+title = "Ackee Blaster (Rust)"

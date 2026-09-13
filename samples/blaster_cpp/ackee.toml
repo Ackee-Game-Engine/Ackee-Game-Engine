@@ -1,0 +1,10 @@
+[project]
+name = "blaster_cpp"
+language = "cpp"
+
+[game]
+scene = "../blaster_assets/level.ron"
+input = "../blaster_assets/input.ron"
+
+[window]
+title = "Ackee Blaster (C++)"

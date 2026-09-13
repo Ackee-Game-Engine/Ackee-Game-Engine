@@ -1,0 +1,121 @@
+//! Shared helpers for tests that build and run the sample gameplay modules.
+//!
+//! C++ modules are skipped when CMake is unavailable, unless `ACKEE_REQUIRE_CPP=1`.
+
+#![allow(dead_code)]
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::{Mutex, OnceLock};
+
+use ackee_engine::game::{GameAssets, GamePlugin, GameReport, InputReplay};
+use ackee_engine::platform::InputRecording;
+use ackee_engine::prelude::*;
+
+pub fn root() -> PathBuf {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .unwrap();
+    match path.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
+        Some(stripped) => PathBuf::from(stripped),
+        None => path,
+    }
+}
+
+/// Builds a Rust sample module (a workspace package) once per test process.
+pub fn rust_module(package: &str) -> PathBuf {
+    static BUILT: OnceLock<Mutex<HashMap<String, PathBuf>>> = OnceLock::new();
+    let mut built = BUILT.get_or_init(Default::default).lock().unwrap();
+    built
+        .entry(package.to_owned())
+        .or_insert_with(|| {
+            let target = root().join("target/ackee-test-modules").join(package);
+            let status = Command::new(env!("CARGO"))
+                .args(["build", "-p", package, "--target-dir"])
+                .arg(&target)
+                .current_dir(root())
+                .status()
+                .unwrap();
+            assert!(status.success(), "building {package} failed");
+            target.join("debug").join(format!(
+                "{}{package}{}",
+                std::env::consts::DLL_PREFIX,
+                std::env::consts::DLL_SUFFIX
+            ))
+        })
+        .clone()
+}
+
+/// Builds a C++ sample module from `samples/<name>` once per test process.
+pub fn cpp_module(name: &str) -> Option<PathBuf> {
+    static BUILT: OnceLock<Mutex<HashMap<String, Option<PathBuf>>>> = OnceLock::new();
+    let mut built = BUILT.get_or_init(Default::default).lock().unwrap();
+    built
+        .entry(name.to_owned())
+        .or_insert_with(|| {
+            let required = std::env::var_os("ACKEE_REQUIRE_CPP").is_some();
+            if Command::new("cmake").arg("--version").output().is_err() {
+                assert!(!required, "cmake is required for the C++ samples");
+                eprintln!("skipping C++ sample {name}: cmake not found");
+                return None;
+            }
+            let build = root().join("target/ackee-test-modules").join(name);
+            let ok = |cmd: &mut Command| cmd.status().is_ok_and(|s| s.success());
+            let configured = ok(Command::new("cmake")
+                .arg("-S")
+                .arg(root().join("samples").join(name))
+                .arg("-B")
+                .arg(&build));
+            let built = configured
+                && ok(Command::new("cmake").arg("--build").arg(&build).args([
+                    "--config",
+                    "Debug",
+                    "--parallel",
+                ]));
+            assert!(built || !required, "building {name} failed");
+            built.then(|| {
+                build
+                    .join("bin")
+                    .join(format!("{name}{}", std::env::consts::DLL_SUFFIX))
+            })
+        })
+        .clone()
+}
+
+/// A fresh directory under `target/ackee-test-scratch`.
+pub fn scratch(group: &str, name: &str) -> PathBuf {
+    let dir = root()
+        .join("target/ackee-test-scratch")
+        .join(group)
+        .join(name);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// Runs a sample scene headless (no GPU) with recorded input and reports the outcome.
+pub fn simulate(
+    module: &Path,
+    assets: &Path,
+    recording: InputRecording,
+    frames: u64,
+    save_dir: &Path,
+) -> GameReport {
+    let mut app = App::new();
+    app.load_module(module).unwrap_or_else(|e| panic!("{e}"));
+    app.add_plugin(GamePlugin {
+        assets: GameAssets {
+            root: assets.to_owned(),
+            scene: assets.join("level.ron"),
+            save_dir: save_dir.to_owned(),
+        },
+        input_map: Some(assets.join("input.ron")),
+        audio_output: false,
+        hot_reload: false,
+    });
+    app.world_mut().insert_resource(InputReplay(recording));
+    let world = app.run_simulation(frames).unwrap();
+    GameReport::capture(&world)
+}

@@ -8,11 +8,19 @@ pub struct MeshData {
     pub uvs: Vec<[f32; 2]>,
     /// Triangle list, counter-clockwise front faces.
     pub indices: Vec<u32>,
+    /// Skinned meshes only: up to four joint indices per vertex (into the skeleton)...
+    pub joints: Vec<[u16; 4]>,
+    /// ...and their weights, summing to 1.
+    pub weights: Vec<[f32; 4]>,
 }
 
 impl MeshData {
     pub fn vertex_count(&self) -> usize {
         self.positions.len()
+    }
+
+    pub fn is_skinned(&self) -> bool {
+        !self.joints.is_empty() && self.joints.len() == self.positions.len()
     }
 
     /// An axis-aligned cube centered at the origin with side length `size`.
@@ -57,6 +65,7 @@ impl MeshData {
             normals: vec![[0.0, 1.0, 0.0]; 4],
             uvs: vec![[0.0, 0.0], [0.0, r], [r, r], [r, 0.0]],
             indices: vec![0, 1, 2, 0, 2, 3],
+            ..Default::default()
         }
     }
 
@@ -176,7 +185,8 @@ pub struct Primitive {
     pub mesh: MeshData,
     /// Index into [`ModelData::materials`], or `None` for the default material.
     pub material: Option<usize>,
-    /// Node transform (column-major 4x4) accumulated from the scene graph.
+    /// Node transform (column-major 4x4) accumulated from the scene graph. Identity for
+    /// skinned primitives, whose vertices are placed by the skeleton.
     pub transform: [[f32; 4]; 4],
 }
 
@@ -186,6 +196,9 @@ pub struct ModelData {
     pub primitives: Vec<Primitive>,
     pub materials: Vec<MaterialData>,
     pub images: Vec<ImageData>,
+    /// The first skin in the file, if any (skinned primitives refer to its joints).
+    pub skeleton: Option<crate::animation::Skeleton>,
+    pub animations: Vec<crate::animation::AnimationClip>,
 }
 
 #[cfg(test)]

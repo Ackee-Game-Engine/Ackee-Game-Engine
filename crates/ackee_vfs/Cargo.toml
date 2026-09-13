@@ -1,0 +1,15 @@
+[package]
+name = "ackee_vfs"
+description = "Virtual file system: `.ackpak` content packs mounted over the disk."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish = false
+
+[dependencies]
+lz4_flex = { version = "0.14", default-features = false, features = ["std"] }
+
+[lints]
+workspace = true

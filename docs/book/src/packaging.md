@@ -1,0 +1,89 @@
+# Cooking and packaging
+
+During development, the engine reads your assets straight from the asset directory. To ship,
+`ackee package` turns a project into a self-contained game folder.
+
+```bash
+target/debug/ackee package samples/blaster_rust
+```
+
+```text
+samples/blaster_rust/dist/blaster_rust/
+  blaster_rust.exe        the player, renamed after the project
+  blaster_rust.dll        the gameplay module, built in release mode
+  blaster_rust.ackpak     the cooked assets
+  game.toml               how the player starts the game
+```
+
+Double-click the executable (or run it from a terminal) and the game starts: with no arguments,
+the player reads `game.toml` next to itself. Zip the folder and share it.
+
+For shipping, use release builds of the tools, so the player itself is optimized:
+
+```bash
+cargo build --release -p ackee_cli -p ackee_player
+```
+
+```bash
+target/release/ackee package my_game
+```
+
+C++ modules built with MSVC need the Microsoft Visual C++ Redistributable on players' machines,
+as with any MSVC program.
+
+## Cooking
+
+`ackee package` cooks the assets first. You can also cook on its own:
+
+```bash
+target/debug/ackee cook samples/demo_rust --out demo.ackpak
+```
+
+Cooking reads everything in the asset directory (the startup scene's directory) and writes one
+**content pack**:
+
+- **glTF models** are imported and stored as *cooked models*, ready to upload: no glTF
+  parsing, base64 decoding or PNG decompression when the game loads.
+- **The startup scene, its prefabs and the input map** are parsed. The models and textures they
+  use must exist inside the asset directory, so a broken or missing file fails the cook, not
+  the shipped game.
+- **Textures** are checked and stored as they are. **Sounds**, fonts and other data files are
+  copied. Text and uncompressed data is compressed with LZ4.
+- **`saves/`**, hidden files and unknown file types are left out; the cook output lists them.
+
+Cooking is deterministic: the same assets always produce the same pack.
+
+## How a packaged game loads
+
+The player mounts the pack at a directory named after it (`blaster_rust/` next to
+`blaster_rust.ackpak`; it doesn't need to exist). Every load, whether a scene, prefab, input
+map, texture, model or sound, goes through Ackee's virtual file system. It looks in mounted
+packs first and falls back to the disk, so gameplay code uses the same relative paths
+(`"prefabs/laser.ron"`) in development and in the shipped game.
+
+Save games are written to a per-user directory: `%APPDATA%\<name>\saves` on Windows and
+`$XDG_DATA_HOME/<name>/saves` (usually `~/.local/share/<name>/saves`) on Linux.
+
+You can run any pack directly with the player:
+
+```bash
+target/debug/ackee_player --module blaster_rust.dll --pack blaster_rust.ackpak --scene level.ron --input input.ron
+```
+
+Command-line options still work on a packaged game, for example
+`blaster_rust.exe --replay run.ron --report report.json --simulate`. The engine's tests use
+this to check that a packaged game plays and renders exactly like the loose files.
+
+## The pack format
+
+An `.ackpak` file is a header, an index, and the file contents:
+
+```text
+header   "ACKPAK\r\n", u32 version, u32 entry count, u64 index size
+index    per entry: name (UTF-8, '/'-separated), data offset, stored size, size,
+         flags (bit 0: LZ4), FNV-1a hash of the contents
+data     file contents
+```
+
+Every read checks the hash, so a damaged pack is reported instead of loading garbage. The
+format is implemented in the `ackee_vfs` crate.

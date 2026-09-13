@@ -10,6 +10,7 @@ publish = false
 
 [dependencies]
 ackee_engine.workspace = true
+ackee_project.workspace = true
 
 [lints]
 workspace = true

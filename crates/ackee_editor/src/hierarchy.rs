@@ -72,6 +72,8 @@ pub fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
                     EntityKind::Camera => ("C", Color32::from_rgb(150, 200, 255)),
                     EntityKind::Light => ("L", Color32::from_rgb(255, 214, 90)),
                     EntityKind::Mesh => ("M", Color32::from_rgb(180, 180, 190)),
+                    EntityKind::Sprite => ("I", Color32::from_rgb(240, 170, 120)),
+                    EntityKind::Particles => ("*", Color32::from_rgb(255, 150, 60)),
                     EntityKind::Physics => ("P", Color32::from_rgb(140, 220, 150)),
                     EntityKind::Script => ("S", Color32::from_rgb(220, 150, 240)),
                     EntityKind::Empty => ("-", Color32::GRAY),

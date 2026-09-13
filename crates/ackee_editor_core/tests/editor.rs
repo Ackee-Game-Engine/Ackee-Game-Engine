@@ -20,7 +20,7 @@ fn root() -> PathBuf {
     ackee_project::normalize(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")).unwrap()
 }
 
-/// A private copy of the demo assets (and the shared sample assets they reference).
+/// A private copy of the demo assets.
 fn demo_copy(name: &str) -> PathBuf {
     let dir = root().join("target/ackee-test-scratch/editor").join(name);
     let _ = std::fs::remove_dir_all(&dir);
@@ -28,7 +28,6 @@ fn demo_copy(name: &str) -> PathBuf {
         &root().join("samples/demo_assets"),
         &dir.join("demo_assets"),
     );
-    copy_dir(&root().join("samples/assets"), &dir.join("assets"));
     dir.join("demo_assets")
 }
 

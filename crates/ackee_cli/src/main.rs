@@ -5,9 +5,12 @@
 //! ackee build [project-dir]
 //! ackee run [project-dir] [--frames N] [--screenshot out.png] [--no-hot-reload]
 //! ackee edit [project-dir] [--scene level.ron] [--screenshot out.png] [--select Name]
+//! ackee cook [project-dir] [--out game.ackpak]
+//! ackee package [project-dir] [--out dir]
 //! ```
 
 mod builder;
+mod package;
 mod paths;
 mod templates;
 
@@ -26,12 +29,20 @@ USAGE:
         Build the project's module. Rust projects must use edition 2024 or newer.
     ackee run [project-dir] [--frames N] [--screenshot out.png] [--no-hot-reload] [--mute]
               [--replay input.ron] [--record input.ron] [--report report.json]
+              [--profile trace.json]
         Build, then run the project's scene (or demo cube) in the player. While it
         runs, `ackee build` in another terminal hot-reloads the change.
     ackee edit [project-dir] [--scene level.ron] [--mute]
                [--screenshot out.png [--size WxH] [--select Name] [--play frames]]
         Build, then open the project in the Ackee Editor. The editor's Build button
         rebuilds and hot-reloads the gameplay module.
+    ackee cook [project-dir] [--out game.ackpak]
+        Cook the game's assets (everything in the startup scene's directory) into a
+        content pack. Default output: <project>/dist/<name>.ackpak
+    ackee package [project-dir] [--out dir]
+        Build the module in release mode, cook the assets and assemble a runnable game:
+        the player (renamed after the project), the module, the pack and game.toml.
+        Default output: <project>/dist/<name>/
     ackee --version";
 
 fn main() -> ExitCode {
@@ -55,6 +66,8 @@ fn run(args: &[String]) -> Result<(), String> {
         "build" => cmd_build(rest),
         "run" => cmd_run(rest),
         "edit" => cmd_edit(rest),
+        "cook" => cmd_cook(rest),
+        "package" => cmd_package(rest),
         "--version" | "-V" => {
             println!("ackee {}", env!("CARGO_PKG_VERSION"));
             Ok(())
@@ -162,13 +175,14 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
             "--replay",
             "--record",
             "--report",
+            "--profile",
         ],
     )?;
     let project = Project::load(&parsed.project_dir()?)?;
     let module = builder::build(&project)?;
     println!("built {}", module.display());
 
-    let player = paths::sibling_executable("ackee_player")?;
+    let player = paths::player_executable()?;
     let mut command = std::process::Command::new(&player);
     command.arg("--module").arg(&module);
     let window = &project.manifest.window;
@@ -203,7 +217,7 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
     if let Some(screenshot) = parsed.value("--screenshot") {
         command.args(["--screenshot", screenshot]);
     }
-    for option in ["--replay", "--record", "--report"] {
+    for option in ["--replay", "--record", "--report", "--profile"] {
         if let Some(value) = parsed.value(option) {
             command.args([option, value]);
         }
@@ -227,6 +241,39 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
     } else {
         Err(format!("player exited with {status}"))
     }
+}
+
+fn cmd_cook(args: &[String]) -> Result<(), String> {
+    let parsed = parse(args, &[], &["--out"])?;
+    let project = Project::load(&parsed.project_dir()?)?;
+    let out = match parsed.value("--out") {
+        Some(out) => PathBuf::from(out),
+        None => package::default_dist(&project).join(package::pack_file_name(&project)),
+    };
+    let report = package::cook(&project, &out)?;
+    println!("cooked {}", package::summary(&report, &out));
+    Ok(())
+}
+
+fn cmd_package(args: &[String]) -> Result<(), String> {
+    let parsed = parse(args, &[], &["--out"])?;
+    let project = Project::load(&parsed.project_dir()?)?;
+    let out = match parsed.value("--out") {
+        Some(out) => PathBuf::from(out),
+        None => package::default_dist(&project).join(&project.manifest.project.name),
+    };
+    let player = paths::player_executable()?;
+    let packaged = package::package(&project, &player, &out)?;
+    println!("packaged {}", packaged.dir.display());
+    println!("  {}", package::summary(&packaged.report, &packaged.pack));
+    println!("run it:  {}", packaged.executable.display());
+    if cfg!(debug_assertions) {
+        println!(
+            "note: this is a debug build of the player; for shipping, build it with \
+             `cargo build --release -p ackee_cli -p ackee_player` and package with that `ackee`"
+        );
+    }
+    Ok(())
 }
 
 fn cmd_edit(args: &[String]) -> Result<(), String> {

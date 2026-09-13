@@ -10,7 +10,7 @@ use ackee_platform::{Input, KeyCode};
 use ackee_scene::Transform;
 use ackee_script_api::*;
 
-use crate::api_gameplay;
+use crate::{api_gameplay, api_media};
 use crate::{from_abi_entity, to_abi_entity};
 
 pub(crate) static HOST_API: AckeeApi = AckeeApi {
@@ -44,6 +44,25 @@ pub(crate) static HOST_API: AckeeApi = AckeeApi {
     spawn_prefab: api_gameplay::spawn_prefab,
     request_save: api_gameplay::request_save,
     request_load: api_gameplay::request_load,
+    mouse_position: api_media::mouse_position,
+    mouse_down: api_media::mouse_down,
+    mouse_pressed: api_media::mouse_pressed,
+    random: api_media::random,
+    ui_screen_size: api_media::ui_screen_size,
+    ui_rect: api_media::ui_rect,
+    ui_text: api_media::ui_text,
+    ui_image: api_media::ui_image,
+    particles_burst: api_media::particles_burst,
+    particles_set_emitting: api_media::particles_set_emitting,
+    animation_play: api_media::animation_play,
+    animation_set_speed: api_media::animation_set_speed,
+    animation_time: api_media::animation_time,
+    sprite_play: api_media::sprite_play,
+    sprite_set_frame: api_media::sprite_set_frame,
+    sprite_set_color: api_media::sprite_set_color,
+    sprite_set_flip: api_media::sprite_set_flip,
+    profile_begin: api_media::profile_begin,
+    profile_end: api_media::profile_end,
 };
 
 /// State behind the opaque `host` pointer during script callbacks.

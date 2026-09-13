@@ -62,6 +62,8 @@ pub enum EntityKind {
     Camera,
     Light,
     Mesh,
+    Sprite,
+    Particles,
     Physics,
     Script,
     Empty,
@@ -112,10 +114,13 @@ pub enum Preset {
     PhysicsCube,
     DirectionalLight,
     Camera,
+    Sprite,
+    Camera2d,
+    Particles,
 }
 
 impl Preset {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 11] = [
         Self::Empty,
         Self::Cube,
         Self::Sphere,
@@ -124,6 +129,9 @@ impl Preset {
         Self::PhysicsCube,
         Self::DirectionalLight,
         Self::Camera,
+        Self::Sprite,
+        Self::Camera2d,
+        Self::Particles,
     ];
 
     pub fn label(self) -> &'static str {
@@ -136,6 +144,9 @@ impl Preset {
             Self::PhysicsCube => "Physics Cube",
             Self::DirectionalLight => "Directional Light",
             Self::Camera => "Camera",
+            Self::Sprite => "Sprite",
+            Self::Camera2d => "2D Camera",
+            Self::Particles => "Particle Emitter",
         }
     }
 
@@ -202,6 +213,22 @@ impl Preset {
                 },
                 camera: Some(CameraDesc::default()),
                 ..named("Camera")
+            },
+            Self::Sprite => EntityDesc {
+                sprite: Some(ackee_engine::scene::format::SpriteDesc::default()),
+                ..named("Sprite")
+            },
+            Self::Camera2d => EntityDesc {
+                transform: TransformDesc {
+                    translation: [0.0, 0.0, 10.0],
+                    ..Default::default()
+                },
+                camera_2d: Some(ackee_engine::scene::format::Camera2dDesc::default()),
+                ..named("Camera 2D")
+            },
+            Self::Particles => EntityDesc {
+                particles: Some(ackee_engine::scene::format::ParticlesDesc::default()),
+                ..named("Particles")
             },
         }
     }
@@ -1260,6 +1287,15 @@ impl Editor {
             .map(|(t, c)| (*t, *c))
     }
 
+    /// Whether the scene has an active 3D or 2D camera to show in the game view.
+    pub fn has_game_camera(&self) -> bool {
+        self.game_camera().is_some()
+            || self
+                .world
+                .query_ref::<&ackee_engine::render::Camera2d>()
+                .any(|camera| camera.active)
+    }
+
     /// Entities with cameras or lights, for drawing their markers in the scene view.
     pub fn markers(&self) -> Vec<(Entity, Transform, EntityKind)> {
         let mut markers: Vec<_> = self
@@ -1271,6 +1307,16 @@ impl Editor {
             self.world
                 .query_ref::<(Entity, &Transform, &DirectionalLight)>()
                 .map(|(e, t, _)| (e, *t, EntityKind::Light)),
+        );
+        markers.extend(
+            self.world
+                .query_ref::<(Entity, &Transform, &ackee_engine::render::Camera2d)>()
+                .map(|(e, t, _)| (e, *t, EntityKind::Camera)),
+        );
+        markers.extend(
+            self.world
+                .query_ref::<(Entity, &Transform, &ackee_engine::render::ParticleEmitter)>()
+                .map(|(e, t, _)| (e, *t, EntityKind::Particles)),
         );
         markers
     }
@@ -1379,6 +1425,7 @@ impl Editor {
         if let Some(input) = self.world.resource_mut::<Input>() {
             input.end_frame();
         }
+        ackee_engine::game::end_ui_frame(&mut self.world);
     }
 
     /// Live globals (play mode) or the document's (edit mode).
@@ -1406,12 +1453,16 @@ fn row(
     desc: &EntityDesc,
     prefab: Option<String>,
 ) -> HierarchyRow {
-    let kind = if desc.camera.is_some() {
+    let kind = if desc.camera.is_some() || desc.camera_2d.is_some() {
         EntityKind::Camera
     } else if desc.directional_light.is_some() {
         EntityKind::Light
     } else if desc.mesh.is_some() {
         EntityKind::Mesh
+    } else if desc.sprite.is_some() {
+        EntityKind::Sprite
+    } else if desc.particles.is_some() {
+        EntityKind::Particles
     } else if desc.collider.is_some() || desc.rigid_body.is_some() {
         EntityKind::Physics
     } else if !desc.components.is_empty() {

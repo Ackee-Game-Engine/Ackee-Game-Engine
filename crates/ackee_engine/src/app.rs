@@ -191,15 +191,23 @@ impl App {
             Some(delta) => time.update_with_delta(delta),
             None => time.update(),
         }
+        ackee_core::profile::begin_frame(time.frame());
+        let frame_scope = ackee_core::profile::scope("frame");
 
-        for system in &mut self.systems {
+        for (index, system) in self.systems.iter_mut().enumerate() {
+            let _scope = ackee_core::profile::is_enabled()
+                .then(|| ackee_core::profile::scope(format!("system {index}")));
             system(&mut self.world);
         }
 
         if self.world.resource::<Renderer>().is_some() {
+            ackee_core::profile_scope!("render");
             self.world
                 .resource_scope::<Renderer, _>(|world, renderer| renderer.render_world(world))?;
         }
+        drop(frame_scope);
+        ackee_core::profile::end_frame();
+        crate::game::end_ui_frame(&mut self.world);
 
         if let Some(input) = self.world.resource_mut::<Input>() {
             input.end_frame();

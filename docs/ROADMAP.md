@@ -34,7 +34,7 @@ Language baselines apply to every phase: **C++20 or newer** and **Rust edition 2
 - [x] `ackee_cli`: `ackee new` (C++ or Rust), `ackee build`, `ackee run`
 - [x] `ackee_player --module ... --component ...`; `ScriptPlugin` for apps
 - [x] `samples/spinner_cpp` and `samples/spinner_rust`
-- [ ] Rust static-link mode for shipping builds (planned with `ackee package`, Phase 5)
+- [ ] Rust static-link mode for shipping builds (deferred; see Phase 5 and [ADR 0006](adr/0006-content-packs.md))
 - [ ] Verified on Linux and with GCC/Clang (CI)
 
 **Done when:**
@@ -61,7 +61,7 @@ The demo is a small third-person physics game: move and jump, push crates, colle
 - [x] Both demos are playable and hot-reload.
 - [x] With the same recorded input, both reach the same score and positions: the parity test compares simulation reports, and CI also compares rendered screenshots (byte-identical on Windows).
 
-## Phase 4: Editor. Milestone: "Ackee Editor" ← *current*
+## Phase 4: Editor. Milestone: "Ackee Editor"
 - [x] `ackee_editor_core` (no UI, Rust 1.89): scene documents, undo/redo with merged drags, entity-by-entity world sync, prefab overrides, picking, scene camera, asset classification, background builds, play-in-editor
 - [x] `ackee_editor` (egui 0.36, Rust 1.96): docked layout (egui_dock), menus, toolbar, shortcuts, dialogs
 - [x] Viewport: scene and game cameras, fly/orbit/pan/zoom, click to select, translate/rotate/scale gizmo (transform-gizmo-egui) with local/world and snapping, grid, selection bounds, camera and light markers, drag-and-drop placement of prefabs and models
@@ -79,8 +79,25 @@ The demo is a small third-person physics game: move and jump, push crates, colle
 - [x] The demo level can be edited, undone, played and saved in the editor for both the C++ and Rust projects (verified by `crates/ackee_editor_core/tests/editor.rs` and interactively on Windows).
 - [x] The inspector shows identical reflected properties for the C++ and Rust implementations of the demo components.
 
-## Phase 5: Production readiness
-Asset cooking and `ackee package`, skeletal animation, particles, in-game UI, 2D sprite renderer, profiler integration, documentation site, more samples.
+## Phase 5: Production readiness. Milestone: "Ship a game" ← *current*
+- [x] Skeletal animation: glTF skins and clips, GPU skinning (forward and shadow passes), `Animator` with cross-fades; the demo's player is an animated robot (Idle, Walk, Wave)
+- [x] 2D: orthographic `Camera2d`, sprites with layers, tint, flipping, sprite sheets and frame animations
+- [x] Particles: CPU-simulated, seeded emitters with bursts, cones, areas, gravity, drag, size and color over life, additive or alpha, one-shot prefabs that despawn themselves
+- [x] In-game UI: immediate-mode rectangles, text (fontdue, bundled Hack font) and images in resolution-independent UI units ([ADR 0007](adr/0007-immediate-mode-ui.md))
+- [x] Scripting API 1.2 (additions only): mouse, seeded random numbers, UI, particles, sprite and skeletal animation, profiling scopes; both SDKs
+- [x] Profiler: per-frame scopes for systems, component types and render passes; the editor's Profiler tab; Chrome traces from the player (`--profile`)
+- [x] Editor: sprites, 2D cameras, particles and animators in the inspector, hierarchy presets and viewport picking; viewport-relative mouse input while playing; Project > Package Game
+- [x] Asset cooking and packaging: `ackee_vfs` content packs, cooked glTF models, scene/prefab/input validation, `ackee cook`, `ackee package`, `game.toml` launcher, per-user save directories ([ADR 0006](adr/0006-content-packs.md))
+- [x] Sample: Ackee Blaster, a 2D arcade game in `samples/blaster_rust` and `samples/blaster_cpp`
+- [x] Documentation site: the Ackee book (mdBook, `docs/book`), built in CI, published to GitHub Pages on demand
+- [ ] Rust static-link mode for shipping builds (deferred: packaged games load release modules through the C ABI)
+- [ ] Gamepads (gilrs), retained-mode UI widgets, GPU particles
+- [ ] Verified on Linux (CI)
+
+**Done when:**
+- [x] A game can be packaged into a folder that runs with a double-click: `ackee package` output starts from `game.toml` and plays the recorded Blaster session with the same report and frame as the loose files (tests and CI).
+- [x] The 2D sample exists in C++ and Rust, and both play and render identically from the same replay.
+- [x] The book covers getting started, every engine feature in both languages, the tools and the file formats.
 
 ## Future and stretch
 Networking and replication, visual scripting, macOS and Web, terrain, clustered lighting and GI. Optionally, a restricted C++→Rust conversion tool for porting math and utility code.

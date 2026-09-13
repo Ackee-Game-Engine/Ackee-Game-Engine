@@ -4,6 +4,7 @@
 //! Spawning scenes into a world lives in `ackee_engine`, which knows every subsystem.
 
 pub mod format;
+pub mod ui;
 
 use ackee_core::math::{Mat4, Quat, Vec3};
 use ackee_ecs::Component;
@@ -47,6 +48,43 @@ pub struct EngineRequests {
     pub prefabs: Vec<PrefabRequest>,
     pub save: Option<String>,
     pub load: Option<String>,
+    /// Particle bursts: entity and particle count.
+    pub particle_bursts: Vec<(ackee_ecs::Entity, u32)>,
+}
+
+/// The seeded random number generator gameplay code draws from (so replays repeat).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GameRandom(pub Rng);
+
+/// A small, fast, deterministic random number generator (xorshift64*).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rng(u64);
+
+impl Rng {
+    pub fn new(seed: u64) -> Self {
+        // Mix the seed so nearby seeds give unrelated sequences; zero is not a valid state.
+        let mut state = seed.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        state = (state ^ (state >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        state = (state ^ (state >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        Self((state ^ (state >> 31)).max(1))
+    }
+
+    pub fn next_u64(&mut self) -> u64 {
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        self.0.wrapping_mul(0x2545_F491_4F6C_DD1D)
+    }
+
+    /// Uniform in [0, 1).
+    pub fn next_f64(&mut self) -> f64 {
+        (self.next_u64() >> 11) as f64 / (1u64 << 53) as f64
+    }
+
+    /// Uniform in [min, max).
+    pub fn range(&mut self, min: f32, max: f32) -> f32 {
+        min + (max - min) * self.next_f64() as f32
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -140,6 +178,22 @@ impl Transform {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rng_is_deterministic_and_uniform_enough() {
+        let mut a = Rng::new(42);
+        let mut b = Rng::new(42);
+        let first: Vec<u64> = (0..5).map(|_| a.next_u64()).collect();
+        assert_eq!(first, (0..5).map(|_| b.next_u64()).collect::<Vec<_>>());
+        assert_ne!(Rng::new(1).next_u64(), Rng::new(2).next_u64());
+        let mut rng = Rng::new(7);
+        let samples: Vec<f64> = (0..10_000).map(|_| rng.next_f64()).collect();
+        assert!(samples.iter().all(|x| (0.0..1.0).contains(x)));
+        let mean = samples.iter().sum::<f64>() / samples.len() as f64;
+        assert!((mean - 0.5).abs() < 0.02, "mean {mean}");
+        let value = rng.range(-3.0, -1.0);
+        assert!((-3.0..-1.0).contains(&value));
+    }
 
     fn approx(a: Vec3, b: Vec3) -> bool {
         a.abs_diff_eq(b, 1e-5)

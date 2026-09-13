@@ -12,12 +12,16 @@ use ackee_ecs::{Entity, World};
 use ackee_physics::{CharacterController, Collider, Physics, RigidBody};
 use ackee_platform::{Input, InputMap, InputRecording};
 use ackee_render::{
-    Camera, DirectionalLight, GpuMesh, GpuTexture, MaterialDesc, MeshRenderer, Renderer,
+    Camera, Camera2d, DirectionalLight, GpuMesh, GpuTexture, MaterialDesc, MeshRenderer,
+    ParticleEmitter, Renderer, SkinnedMeshRenderer, Sprite,
 };
 use ackee_scene::format::{
     EntityDesc, EnvironmentDesc, MeshDesc, PropertyLiteral, SceneFile, TransformDesc,
 };
-use ackee_scene::{EngineRequests, Globals, Name, SceneEntity, Transform};
+use ackee_scene::ui::{UiCanvas, UiCommand};
+use ackee_scene::{EngineRequests, GameRandom, Globals, Name, Rng, SceneEntity, Transform};
+
+use ackee_render::animation::{Animator, SpriteAnimator};
 use ackee_script_host::ScriptHost;
 
 use crate::app::{App, Plugin};
@@ -107,6 +111,9 @@ impl GamePlugin {
         world.insert_resource(EngineRequests::default());
         world.insert_resource(StatusText::default());
         world.insert_resource(SceneEnvironment::default());
+        world.insert_resource(GameRandom(Rng::new(1)));
+        world.insert_resource(UiCanvas::default());
+        world.insert_resource(ackee_render::ui::UiTextures::default());
         world.insert_resource(self.assets.clone());
         let map = match &self.input_map {
             Some(path) => InputMap::load(path).unwrap_or_else(|e| {
@@ -139,10 +146,12 @@ pub fn game_frame(world: &mut World, hot_reload: bool) {
 
     let dt = world.resource::<Time>().map_or(Duration::ZERO, Time::delta);
     if world.resource::<Physics>().is_some() {
+        ackee_core::profile_scope!("physics");
         world.resource_scope::<Physics, _>(|world, physics| physics.step(world, dt));
     }
 
     if world.resource::<ScriptHost>().is_some() {
+        ackee_core::profile_scope!("scripts");
         world.resource_scope::<ScriptHost, _>(|world, host| {
             if hot_reload {
                 host.poll_hot_reload(world);
@@ -150,9 +159,92 @@ pub fn game_frame(world: &mut World, hot_reload: bool) {
             host.update(world, dt.as_secs_f32());
         });
     }
-    process_requests(world);
+    {
+        ackee_core::profile_scope!("engine requests");
+        process_requests(world);
+    }
+    {
+        ackee_core::profile_scope!("animation and particles");
+        let seconds = dt.as_secs_f32();
+        crate::animation::update_animations(world, seconds);
+        crate::animation::update_sprite_animations(world, seconds);
+        update_particles(world, seconds);
+    }
+    prepare_ui_images(world);
     if hot_reload {
+        ackee_core::profile_scope!("asset hot reload");
         reload_changed_render_assets(world);
+    }
+}
+
+/// Advances particle emitters and removes finished ones marked `despawn_when_done`.
+pub fn update_particles(world: &mut World, delta: f32) {
+    let mut finished = Vec::new();
+    for (entity, transform, emitter) in world.query::<(Entity, &Transform, &mut ParticleEmitter)>()
+    {
+        emitter.update(delta, transform);
+        if emitter.desc.despawn_when_done && emitter.is_finished() {
+            finished.push(entity);
+        }
+    }
+    for entity in finished {
+        if world.resource::<ScriptHost>().is_some() {
+            world.resource_scope::<ScriptHost, _>(|world, host| host.despawn(world, entity));
+        } else {
+            despawn_entity(world, entity);
+        }
+    }
+}
+
+/// Loads the textures that this frame's UI images use.
+pub fn prepare_ui_images(world: &mut World) {
+    let Some(canvas) = world.resource::<UiCanvas>() else {
+        return;
+    };
+    let paths: Vec<String> = canvas
+        .commands
+        .iter()
+        .filter_map(|command| match command {
+            UiCommand::Image { path, .. } => Some(path.clone()),
+            _ => None,
+        })
+        .collect();
+    if paths.is_empty() || world.resource::<Renderer>().is_none() {
+        return;
+    }
+    let root = world
+        .resource::<GameAssets>()
+        .map(|a| a.root.clone())
+        .unwrap_or_default();
+    for path in paths {
+        let known = world
+            .resource::<ackee_render::ui::UiTextures>()
+            .is_some_and(|t| t.0.contains_key(&path));
+        if !known && let Some(handle) = load_texture(world, &root.join(&path)) {
+            if world.resource::<ackee_render::ui::UiTextures>().is_none() {
+                world.insert_resource(ackee_render::ui::UiTextures::default());
+            }
+            world
+                .resource_mut::<ackee_render::ui::UiTextures>()
+                .expect("inserted above")
+                .0
+                .insert(path, handle);
+        }
+    }
+}
+
+/// Clears the UI commands drawn this frame and records the screen size in UI units.
+pub fn end_ui_frame(world: &mut World) {
+    let size = world.resource::<Renderer>().map(Renderer::size);
+    if let Some(canvas) = world.resource_mut::<UiCanvas>() {
+        canvas.commands.clear();
+        if let Some((width, height)) = size {
+            let height_units = ackee_scene::ui::UI_HEIGHT;
+            canvas.size = [
+                height_units * width as f32 / height.max(1) as f32,
+                height_units,
+            ];
+        }
     }
 }
 
@@ -165,6 +257,11 @@ pub fn process_requests(world: &mut World) {
         return;
     };
 
+    for (entity, count) in requests.particle_bursts {
+        if let Some(emitter) = world.get_mut::<ParticleEmitter>(entity) {
+            emitter.burst(count);
+        }
+    }
     for (path, volume) in requests.sounds {
         if let Some(audio) = world.resource_mut::<Audio>() {
             audio.play(assets.root.join(path), volume);
@@ -261,6 +358,7 @@ pub fn apply_environment(world: &mut World, environment: EnvironmentDesc) {
             exposure: environment.exposure,
             bloom_threshold: environment.bloom_threshold,
             bloom_intensity: environment.bloom_intensity,
+            tonemapping: environment.tonemapping,
         };
         if renderer.post_settings() != settings {
             renderer.set_post_settings(settings);
@@ -269,6 +367,7 @@ pub fn apply_environment(world: &mut World, environment: EnvironmentDesc) {
     if let Some(physics) = world.resource_mut::<Physics>() {
         physics.set_gravity(Vec3::from(environment.gravity));
     }
+    world.insert_resource(GameRandom(Rng::new(u64::from(environment.seed))));
     world.insert_resource(SceneEnvironment(environment));
 }
 
@@ -291,7 +390,11 @@ pub fn clear_scene(world: &mut World) {
 
 /// Despawns an entity (without running `on_end_play`) and frees its GPU material.
 pub fn despawn_entity(world: &mut World, entity: Entity) -> bool {
-    if let Some(material) = world.get::<MeshRenderer>(entity).map(|r| r.material)
+    let material = world
+        .get::<MeshRenderer>(entity)
+        .map(|r| r.material)
+        .or_else(|| world.get::<SkinnedMeshRenderer>(entity).map(|r| r.material));
+    if let Some(material) = material
         && let Some(renderer) = world.resource_mut::<Renderer>()
     {
         renderer.remove_material(material);
@@ -353,6 +456,55 @@ pub fn attach_entity(world: &mut World, entity: Entity, desc: &EntityDesc, asset
     if let Some(mesh) = &desc.mesh {
         attach_mesh(world, entity, mesh, desc, asset_root);
     }
+    if let Some(camera) = desc.camera_2d {
+        let _ = world.insert(
+            entity,
+            Camera2d {
+                height: camera.height,
+                clear_color: camera.clear_color.map(f64::from),
+                active: true,
+            },
+        );
+    }
+    if let Some(sprite) = &desc.sprite {
+        let texture = sprite
+            .texture
+            .as_ref()
+            .and_then(|file| load_texture(world, &asset_root.join(file)));
+        let mut animator =
+            SpriteAnimator::new(sprite.sheet, sprite.frame, sprite.animations.clone());
+        if let Some(name) = &sprite.play
+            && !animator.play(name)
+        {
+            ackee_core::log::warn!(animation = %name, entity = ?desc.name, "unknown sprite animation");
+        }
+        let _ = world.insert(
+            entity,
+            Sprite {
+                texture,
+                color: sprite.color,
+                size: sprite.size,
+                anchor: sprite.anchor,
+                layer: sprite.layer,
+                flip_x: sprite.flip_x,
+                flip_y: sprite.flip_y,
+                uv_rect: animator.uv_rect(),
+            },
+        );
+        let _ = world.insert(entity, animator);
+    }
+    if let Some(particles) = &desc.particles {
+        let texture = particles
+            .texture
+            .as_ref()
+            .and_then(|file| load_texture(world, &asset_root.join(file)));
+        let seed = world.resource::<SceneEnvironment>().map_or(1, |e| e.0.seed);
+        let seed = (u64::from(seed) << 32) | u64::from(entity.index());
+        let _ = world.insert(
+            entity,
+            ParticleEmitter::new(particles.clone(), texture, seed),
+        );
+    }
     if !desc.components.is_empty() && world.resource::<ScriptHost>().is_some() {
         world.resource_scope::<ScriptHost, _>(|world, host| {
             for component in &desc.components {
@@ -379,6 +531,11 @@ pub fn attach_entity(world: &mut World, entity: Entity, desc: &EntityDesc, asset
     }
 }
 
+type SharedAnimation = (
+    std::sync::Arc<ackee_asset::animation::Skeleton>,
+    std::sync::Arc<Vec<ackee_asset::animation::AnimationClip>>,
+);
+
 /// Uploaded meshes and textures, shared by entities that use the same asset.
 #[derive(Debug, Default)]
 struct RenderAssetCache {
@@ -390,6 +547,8 @@ struct RenderAssetCache {
     /// Meshes loaded from glTF files.
     model_meshes: HashMap<PathBuf, Handle<GpuMesh>>,
     models: HashMap<PathBuf, ModelData>,
+    /// Skeletons and clips of skinned glTF models, shared by their animators.
+    skinned: HashMap<PathBuf, SharedAnimation>,
     /// Modification times of loaded files, for hot reload.
     watched: HashMap<PathBuf, Option<SystemTime>>,
 }
@@ -523,13 +682,53 @@ pub fn reload_changed_render_assets(world: &mut World) {
     world.insert_resource(cache);
 }
 
+fn mesh_desc_path(mesh: &MeshDesc) -> Option<&str> {
+    match mesh {
+        MeshDesc::Gltf(path) => Some(path),
+        _ => None,
+    }
+}
+
+/// Loads (once) and uploads an image file. `None` without a renderer or if loading fails.
+fn load_texture(world: &mut World, path: &Path) -> Option<Handle<GpuTexture>> {
+    world.resource::<Renderer>()?;
+    if world.resource::<RenderAssetCache>().is_none() {
+        world.insert_resource(RenderAssetCache::default());
+    }
+    if let Some(handle) = world
+        .resource::<RenderAssetCache>()
+        .and_then(|cache| cache.textures.get(path))
+    {
+        return Some(*handle);
+    }
+    match ackee_asset::load_image(path) {
+        Ok(image) => {
+            let handle = world
+                .resource_mut::<Renderer>()
+                .expect("checked above")
+                .upload_texture(&image);
+            let cache = world
+                .resource_mut::<RenderAssetCache>()
+                .expect("inserted above");
+            cache.watch(path);
+            cache.textures.insert(path.to_owned(), handle);
+            Some(handle)
+        }
+        Err(error) => {
+            ackee_core::log::error!(%error, "cannot load texture");
+            None
+        }
+    }
+}
+
 fn attach_mesh(
     world: &mut World,
     entity: Entity,
-    mesh: &MeshDesc,
+    mesh_desc: &MeshDesc,
     desc: &EntityDesc,
     asset_root: &Path,
 ) {
+    let mesh = mesh_desc;
     if world.resource::<Renderer>().is_none() {
         return; // headless simulation
     }
@@ -610,7 +809,40 @@ fn attach_mesh(
             roughness: material_desc.roughness,
             emissive: material_desc.emissive,
         });
-        let _ = world.insert(entity, MeshRenderer { mesh, material });
+        let skinned = match mesh_desc_path(mesh_desc) {
+            Some(path) => cache.skinned.get(&asset_root.join(path)).cloned(),
+            None => None,
+        };
+        match skinned {
+            Some((skeleton, clips)) => {
+                let mut animator = Animator::new(skeleton.clone(), clips);
+                let settings = desc.animator.clone().unwrap_or_default();
+                let clip = settings
+                    .clip
+                    .clone()
+                    .or_else(|| animator.clip_names().next().map(str::to_owned));
+                if let Some(clip) = clip
+                    && !animator.play(&clip, 0.0, settings.looping)
+                {
+                    ackee_core::log::warn!(%clip, entity = ?desc.name, "unknown animation clip");
+                }
+                animator.speed = settings.speed;
+                animator.playing = settings.playing;
+                let joints = animator.update(0.0);
+                let _ = world.insert(
+                    entity,
+                    SkinnedMeshRenderer {
+                        mesh,
+                        material,
+                        joints,
+                    },
+                );
+                let _ = world.insert(entity, animator);
+            }
+            None => {
+                let _ = world.insert(entity, MeshRenderer { mesh, material });
+            }
+        }
     }
     world.insert_resource(cache);
 }
@@ -620,6 +852,17 @@ fn load_model<'a>(cache: &'a mut RenderAssetCache, path: &Path) -> Option<&'a Mo
         match ackee_asset::load_gltf(path) {
             Ok(model) if !model.primitives.is_empty() => {
                 cache.watch(path);
+                if let (Some(skeleton), true) =
+                    (&model.skeleton, model.primitives[0].mesh.is_skinned())
+                {
+                    cache.skinned.insert(
+                        path.to_owned(),
+                        (
+                            std::sync::Arc::new(skeleton.clone()),
+                            std::sync::Arc::new(model.animations.clone()),
+                        ),
+                    );
+                }
                 cache.models.insert(path.to_owned(), model);
             }
             Ok(_) => ackee_core::log::error!(path = %path.display(), "glTF has no meshes"),

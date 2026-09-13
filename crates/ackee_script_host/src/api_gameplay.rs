@@ -14,7 +14,7 @@ use crate::{from_abi_entity, to_abi_entity};
 
 /// # Safety
 /// `ptr` must be valid for `length` bytes (or null with length 0).
-unsafe fn text<'a>(ptr: *const c_char, length: usize) -> Option<&'a str> {
+pub(crate) unsafe fn text<'a>(ptr: *const c_char, length: usize) -> Option<&'a str> {
     if ptr.is_null() {
         return (length == 0).then_some("");
     }

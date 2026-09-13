@@ -25,6 +25,7 @@ struct Running {
     painter: UiPainter,
     app: EditorApp,
     last_frame: Instant,
+    frame_index: u64,
     title: String,
 }
 
@@ -112,6 +113,7 @@ impl Shell {
             painter,
             app: EditorApp::new(editor, self.log.clone()),
             last_frame: Instant::now(),
+            frame_index: 0,
             title: String::new(),
         })
     }
@@ -136,10 +138,23 @@ impl ApplicationHandler for Shell {
             return;
         };
         let response = running.egui.on_window_event(&running.window, &event);
+        let viewport = running.app.ui.viewport_rect;
         if running.app.game_wants_input()
             && let Some(input) = running.app.editor.world_mut().resource_mut::<Input>()
         {
-            input.handle_window_event(&event);
+            match (&event, viewport) {
+                // The game sees the cursor relative to the viewport it is drawn in.
+                (WindowEvent::CursorMoved { position, .. }, Some([left, top, width, height])) => {
+                    let local = ackee_engine::core::math::Vec2::new(
+                        position.x as f32 - left,
+                        position.y as f32 - top,
+                    );
+                    input.set_window_size(ackee_engine::core::math::Vec2::new(width, height));
+                    input.set_cursor_position(Some(local));
+                }
+                (WindowEvent::Resized(_), Some(_)) => {}
+                _ => input.handle_window_event(&event),
+            }
         }
         match event {
             WindowEvent::CloseRequested => running.app.guarded(PendingAction::Exit),
@@ -179,12 +194,21 @@ impl Running {
         let now = Instant::now();
         let delta = now - self.last_frame;
         self.last_frame = now;
+        self.frame_index += 1;
+        ackee_engine::core::profile::begin_frame(self.frame_index);
+        let frame_scope = ackee_engine::core::profile::scope("editor frame");
 
-        self.app.update(delta);
+        {
+            let _scope = ackee_engine::core::profile::scope("editor update");
+            self.app.update(delta);
+        }
         let texture = self.app.sync_viewport_texture(&mut self.painter);
         let input = self.egui.take_egui_input(&self.window);
         let context = self.egui.egui_ctx().clone();
-        let mut output = context.run_ui(input, |ui| self.app.ui(ui, texture));
+        let mut output = {
+            let _scope = ackee_engine::core::profile::scope("editor ui");
+            context.run_ui(input, |ui| self.app.ui(ui, texture))
+        };
         self.egui
             .handle_platform_output(&self.window, std::mem::take(&mut output.platform_output));
         self.app.render_scene();
@@ -212,13 +236,18 @@ impl Running {
             format: Some(self.config.format),
             ..Default::default()
         });
-        self.painter.paint(
-            &context,
-            output,
-            &view,
-            [self.config.width, self.config.height],
-        );
-        self.painter.queue().present(frame);
+        {
+            let _scope = ackee_engine::core::profile::scope("editor paint");
+            self.painter.paint(
+                &context,
+                output,
+                &view,
+                [self.config.width, self.config.height],
+            );
+            self.painter.queue().present(frame);
+        }
         self.app.editor.end_frame();
+        drop(frame_scope);
+        ackee_engine::core::profile::end_frame();
     }
 }

@@ -32,14 +32,16 @@
 
 mod context;
 mod key;
+mod media;
 mod transform;
 
 use std::ffi::CStr;
 
 pub use ackee_macros::Component;
 pub use context::{CharacterMove, Context, Entity, LogLevel, RayHit, TransformMut, log};
-pub use glam::{Quat, Vec3};
+pub use glam::{Quat, Vec2, Vec3};
 pub use key::Key;
+pub use media::{Align, Color, MouseButton, ProfileScope, Rect, text_width};
 pub use transform::Transform;
 
 /// Raw C ABI types, for advanced use.
@@ -50,8 +52,8 @@ pub mod ffi {
 /// The types most modules need.
 pub mod prelude {
     pub use crate::{
-        Behaviour, CharacterMove, Component, Context, Entity, Key, LogLevel, Quat, RayHit,
-        Transform, Vec3,
+        Align, Behaviour, CharacterMove, Color, Component, Context, Entity, Key, LogLevel,
+        MouseButton, Quat, RayHit, Rect, Transform, Vec2, Vec3,
     };
 }
 

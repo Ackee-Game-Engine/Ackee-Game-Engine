@@ -67,7 +67,28 @@ public:
              move->translation.x == 1.0f && touching.size() == 1 && touching[0] == *player &&
              spawn_prefab("prefabs/crate.ron", ackee::Transform{}).index() == 12;
         save_game("slot");
+
+        // ABI 1.2
+        bool media = false;
+        {
+            const auto scope = profile("media");
+            const auto mouse = mouse_position();
+            ui_rect({10.0f, 20.0f, 30.0f, 40.0f}, ackee::Color::rgb(1.0f, 0.5f, 0.0f));
+            ui_text({0.0f, 0.0f}, 24.0f, "Score", ackee::Color::white(), ackee::Align::Right);
+            media = mouse && mouse->x == 640.0f && mouse_down(ackee::MouseButton::Left) &&
+                    !mouse_pressed(ackee::MouseButton::Right) && random() == 0.25 &&
+                    random_range(2.0f, 4.0f) == 2.5f && ui_screen_size() == ackee::Vec2{1280.0f, 720.0f} &&
+                    ui_image({0, 0, 1, 1}, "textures/a.png") && burst_particles(entity(), 12) &&
+                    set_particles_emitting(entity(), false) && play_animation(entity(), "Walk") &&
+                    set_animation_speed(entity(), 2.0f) && animation_time(entity()) == 0.5f &&
+                    !animation_time(ackee::Entity{AckeeEntity{8, 1}}) && play_sprite(entity(), "Run") &&
+                    set_sprite_frame(entity(), 3) && set_sprite_color(entity(), ackee::Color::black()) &&
+                    !set_sprite_flip(entity(), true, false) && ackee::text_width("héllo", 10.0f) > 30.1f &&
+                    ackee::text_width("héllo", 10.0f) < 30.11f;
+        }
+        media_ok = media;
     }
+    bool media_ok = false;
 };
 ACKEE_REGISTER(Gameplay);
 
@@ -166,6 +187,52 @@ void fake_status(void*, const char* text, std::size_t length) { g_status.assign(
 AckeeEntity fake_spawn_prefab(void*, const char*, std::size_t, const AckeeTransform*) { return AckeeEntity{12, 1}; }
 AckeeStatus fake_slot(void*, const char*, std::size_t) { return ACKEE_OK; }
 
+// ABI 1.2
+struct FakeMedia {
+    std::string text;
+    AckeeRect rect{};
+    AckeeColor color{};
+    std::uint32_t align = 99;
+    int profile_depth = 0;
+    std::string animation;
+    std::uint32_t burst = 0;
+};
+FakeMedia g_media;
+bool fake_mouse_position(void*, AckeeVec2* out) {
+    *out = AckeeVec2{640.0f, 360.0f};
+    return true;
+}
+bool fake_mouse_button(void*, std::uint32_t button) { return button == ACKEE_MOUSE_LEFT; }
+double fake_random(void*) { return 0.25; }
+void fake_screen_size(void*, AckeeVec2* out) { *out = AckeeVec2{1280.0f, 720.0f}; }
+void fake_ui_rect(void*, const AckeeRect* rect, const AckeeColor* color) {
+    g_media.rect = *rect;
+    g_media.color = *color;
+}
+void fake_ui_text(void*, float, float, float, const AckeeColor*, std::uint32_t align, const char* text,
+                  std::size_t length) {
+    g_media.text.assign(text, length);
+    g_media.align = align;
+}
+AckeeStatus fake_ui_image(void*, const AckeeRect*, const AckeeColor*, const char*, std::size_t) { return ACKEE_OK; }
+AckeeStatus fake_burst(void*, AckeeEntity, std::uint32_t count) {
+    g_media.burst = count;
+    return ACKEE_OK;
+}
+AckeeStatus fake_entity_flag(void*, AckeeEntity, bool) { return ACKEE_OK; }
+AckeeStatus fake_animation_play(void*, AckeeEntity, const char* name, std::size_t length, float, bool) {
+    g_media.animation.assign(name, length);
+    return ACKEE_OK;
+}
+AckeeStatus fake_entity_float(void*, AckeeEntity, float) { return ACKEE_OK; }
+float fake_animation_time(void*, AckeeEntity e) { return e.index == 7 ? 0.5f : -1.0f; }
+AckeeStatus fake_sprite_play(void*, AckeeEntity, const char*, std::size_t) { return ACKEE_OK; }
+AckeeStatus fake_sprite_frame(void*, AckeeEntity, std::uint32_t) { return ACKEE_OK; }
+AckeeStatus fake_sprite_color(void*, AckeeEntity, const AckeeColor*) { return ACKEE_OK; }
+AckeeStatus fake_sprite_flip(void*, AckeeEntity, bool, bool) { return ACKEE_ERROR; }
+void fake_profile_begin(void*, const char*, std::size_t) { ++g_media.profile_depth; }
+void fake_profile_end(void*) { --g_media.profile_depth; }
+
 const AckeeApi g_api{
     ACKEE_API_VERSION_MAJOR,
     ACKEE_API_VERSION_MINOR,
@@ -197,6 +264,25 @@ const AckeeApi g_api{
     fake_spawn_prefab,
     fake_slot,
     fake_slot,
+    fake_mouse_position,
+    fake_mouse_button,
+    fake_mouse_button,
+    fake_random,
+    fake_screen_size,
+    fake_ui_rect,
+    fake_ui_text,
+    fake_ui_image,
+    fake_burst,
+    fake_entity_flag,
+    fake_animation_play,
+    fake_entity_float,
+    fake_animation_time,
+    fake_sprite_play,
+    fake_sprite_frame,
+    fake_sprite_color,
+    fake_sprite_flip,
+    fake_profile_begin,
+    fake_profile_end,
 };
 
 const AckeeComponentInfo* find(const AckeeModuleDesc& desc, std::string_view name) {
@@ -307,6 +393,11 @@ int main() {
     check(gameplay->on_tick(gameplay_memory.get(), &ctx, 0.016f) == ACKEE_OK, "gameplay tick");
     check(static_cast<Gameplay*>(gameplay_memory.get())->ok.get(), "all ABI 1.1 wrappers returned the expected values");
     check(g_score == 1.0 && g_status == "status line", "globals and status text");
+    check(static_cast<Gameplay*>(gameplay_memory.get())->media_ok, "all ABI 1.2 wrappers returned the expected values");
+    check(g_media.text == "Score" && g_media.align == ACKEE_ALIGN_RIGHT, "ui text and alignment");
+    check(g_media.rect.height == 40.0f && g_media.color.g == 0.5f, "ui rect and color");
+    check(g_media.burst == 12 && g_media.animation == "Walk", "particles and animation");
+    check(g_media.profile_depth == 0, "profile scope closed");
     gameplay->destruct(gameplay_memory.get());
 
     ackee::log_info("{} + {} = {}", 1, 2, 3);

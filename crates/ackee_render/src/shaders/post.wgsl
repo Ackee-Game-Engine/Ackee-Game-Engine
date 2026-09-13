@@ -10,7 +10,8 @@ struct Params {
     intensity: f32,
     // Composite: exposure multiplier.
     exposure: f32,
-    _pad0: f32,
+    // Composite: 1 = ACES tonemapping, 0 = clamp (exact colors, for 2D).
+    tonemap: f32,
     _pad1: f32,
     _pad2: f32,
 };
@@ -108,5 +109,8 @@ fn fs_composite(in: VertexOut) -> @location(0) vec4<f32> {
     let scene = textureSample(source, linear_sampler, in.uv).rgb;
     let glow = textureSample(bloom, linear_sampler, in.uv).rgb;
     let color = (scene + glow * params.intensity) * params.exposure;
-    return vec4<f32>(tonemap_aces(color), 1.0);
+    if params.tonemap > 0.5 {
+        return vec4<f32>(tonemap_aces(color), 1.0);
+    }
+    return vec4<f32>(clamp(color, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
 }

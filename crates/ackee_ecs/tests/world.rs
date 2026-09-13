@@ -1,0 +1,351 @@
+use std::alloc::Layout;
+use std::ptr::NonNull;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use ackee_ecs::{Component, ComponentDescriptor, EcsError, Entity, World};
+
+#[derive(Debug, PartialEq, Clone, Copy)]
+struct Position(f32, f32);
+impl Component for Position {}
+
+#[derive(Debug, PartialEq, Clone, Copy)]
+struct Velocity(f32, f32);
+impl Component for Velocity {}
+
+#[derive(Debug, PartialEq, Clone)]
+struct Name(String);
+impl Component for Name {}
+
+#[derive(Debug, PartialEq)]
+struct Marker;
+impl Component for Marker {}
+
+/// Counts how many times values have been dropped.
+struct DropCounter(Arc<AtomicUsize>);
+impl Component for DropCounter {}
+impl Drop for DropCounter {
+    fn drop(&mut self) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+#[repr(align(64))]
+#[derive(Debug, PartialEq)]
+struct Aligned(u8);
+impl Component for Aligned {}
+
+#[test]
+fn spawn_insert_get_remove_despawn() {
+    let mut world = World::new();
+    let e = world.spawn();
+    assert!(world.is_alive(e));
+    assert_eq!(world.get::<Position>(e), None);
+
+    world.insert(e, Position(1.0, 2.0)).unwrap();
+    world.insert(e, Name("player".into())).unwrap();
+    assert_eq!(world.get::<Position>(e), Some(&Position(1.0, 2.0)));
+    assert_eq!(world.get::<Name>(e).unwrap().0, "player");
+
+    world.get_mut::<Position>(e).unwrap().0 = 5.0;
+    assert_eq!(world.get::<Position>(e), Some(&Position(5.0, 2.0)));
+
+    assert_eq!(world.remove::<Position>(e), Some(Position(5.0, 2.0)));
+    assert!(!world.has::<Position>(e));
+    assert_eq!(
+        world.get::<Name>(e).unwrap().0,
+        "player",
+        "other components survive the move"
+    );
+    assert_eq!(world.remove::<Position>(e), None);
+
+    assert!(world.despawn(e));
+    assert!(!world.is_alive(e));
+    assert!(!world.despawn(e));
+    assert_eq!(world.entity_count(), 0);
+}
+
+#[test]
+fn insert_replaces_existing_value() {
+    let mut world = World::new();
+    let e = world.spawn_bundle(Position(0.0, 0.0));
+    world.insert(e, Position(3.0, 4.0)).unwrap();
+    assert_eq!(world.get::<Position>(e), Some(&Position(3.0, 4.0)));
+}
+
+#[test]
+fn stale_entity_is_rejected_after_reuse() {
+    let mut world = World::new();
+    let old = world.spawn_bundle(Position(1.0, 1.0));
+    world.despawn(old);
+    let new = world.spawn_bundle(Position(2.0, 2.0));
+    assert_eq!(old.index(), new.index());
+    assert_ne!(old, new);
+    assert_eq!(world.get::<Position>(old), None);
+    assert_eq!(
+        world.insert(old, Velocity(0.0, 0.0)),
+        Err(EcsError::NoSuchEntity(old))
+    );
+    assert!(!world.despawn(old));
+    assert_eq!(world.get::<Position>(new), Some(&Position(2.0, 2.0)));
+    assert_eq!(Entity::from_bits(new.to_bits()), new);
+}
+
+#[test]
+fn swap_remove_keeps_other_entities_intact() {
+    let mut world = World::new();
+    let entities: Vec<Entity> = (0..10)
+        .map(|i| world.spawn_bundle((Position(i as f32, 0.0), Name(format!("e{i}")))))
+        .collect();
+
+    // Remove from the middle, from the end, and move some to another archetype.
+    world.despawn(entities[3]);
+    world.despawn(entities[9]);
+    world.insert(entities[0], Velocity(1.0, 1.0)).unwrap();
+    world.remove::<Name>(entities[5]);
+
+    for (i, &e) in entities.iter().enumerate() {
+        match i {
+            3 | 9 => assert!(!world.is_alive(e)),
+            _ => {
+                assert_eq!(
+                    world.get::<Position>(e),
+                    Some(&Position(i as f32, 0.0)),
+                    "entity {i}"
+                );
+                let expected_name = (i != 5).then(|| Name(format!("e{i}")));
+                assert_eq!(world.get::<Name>(e), expected_name.as_ref(), "entity {i}");
+            }
+        }
+    }
+    assert_eq!(
+        world.get::<Velocity>(entities[0]),
+        Some(&Velocity(1.0, 1.0))
+    );
+    assert_eq!(world.entity_count(), 8);
+}
+
+#[test]
+fn every_value_is_dropped_exactly_once() {
+    let drops = Arc::new(AtomicUsize::new(0));
+    let counter = || DropCounter(drops.clone());
+    let dropped = || drops.load(Ordering::SeqCst);
+
+    let mut world = World::new();
+    let a = world.spawn_bundle((counter(), Position(0.0, 0.0)));
+    let b = world.spawn_bundle(counter());
+    let c = world.spawn_bundle((counter(), Marker));
+    let _d = world.spawn_bundle(counter());
+    assert_eq!(dropped(), 0);
+
+    world.despawn(a);
+    assert_eq!(dropped(), 1, "despawn drops components");
+
+    world.insert(b, counter()).unwrap();
+    assert_eq!(dropped(), 2, "replacing a component drops the old value");
+
+    world.insert(c, Position(1.0, 1.0)).unwrap();
+    assert_eq!(dropped(), 2, "moving between archetypes does not drop");
+
+    let removed = world.remove::<DropCounter>(c).unwrap();
+    assert_eq!(dropped(), 2, "typed remove hands ownership back");
+    drop(removed);
+    assert_eq!(dropped(), 3);
+
+    let id = world.component_id::<DropCounter>().unwrap();
+    assert!(world.remove_by_id(b, id));
+    assert_eq!(dropped(), 4, "remove_by_id drops");
+
+    drop(world);
+    assert_eq!(
+        dropped(),
+        5,
+        "dropping the world drops remaining components"
+    );
+}
+
+#[test]
+fn failed_insert_drops_the_value() {
+    let drops = Arc::new(AtomicUsize::new(0));
+    let mut world = World::new();
+    let e = world.spawn();
+    world.despawn(e);
+    assert!(world.insert(e, DropCounter(drops.clone())).is_err());
+    assert_eq!(drops.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn zero_sized_and_over_aligned_components() {
+    let mut world = World::new();
+    let entities: Vec<_> = (0..20)
+        .map(|i| world.spawn_bundle((Marker, Aligned(i))))
+        .collect();
+    for (i, &e) in entities.iter().enumerate() {
+        assert_eq!(world.get::<Marker>(e), Some(&Marker));
+        let aligned = world.get::<Aligned>(e).unwrap();
+        assert_eq!(aligned.0, i as u8);
+        assert_eq!(
+            (aligned as *const Aligned as usize) % 64,
+            0,
+            "alignment is respected"
+        );
+    }
+    assert_eq!(world.query::<&Marker>().count(), 20);
+}
+
+#[test]
+#[should_panic(expected = "duplicate component types")]
+fn duplicate_bundle_components_panic() {
+    World::new().spawn_bundle((Position(0.0, 0.0), Position(1.0, 1.0)));
+}
+
+// ----- Foreign (runtime-registered) components -----------------------------------------
+
+static FOREIGN_DROPS: AtomicUsize = AtomicUsize::new(0);
+
+unsafe extern "C" fn foreign_drop(_ptr: *mut u8) {
+    FOREIGN_DROPS.fetch_add(1, Ordering::SeqCst);
+}
+
+#[test]
+fn foreign_components_by_id() {
+    let mut world = World::new();
+    let layout = Layout::new::<[u64; 2]>();
+    // SAFETY: values are two plain u64s; the drop function doesn't unwind.
+    let descriptor =
+        unsafe { ComponentDescriptor::new_foreign("cpp::Health", layout, Some(foreign_drop)) };
+    let health = world.register_component_descriptor(descriptor).unwrap();
+    assert_eq!(world.component_id_by_name("cpp::Health"), Some(health));
+    assert_eq!(world.component_descriptor(health).unwrap().type_id(), None);
+
+    let e = world.spawn_bundle(Position(0.0, 0.0));
+    let mut value = [100u64, 7u64];
+    // SAFETY: `value` is a valid [u64; 2]; ownership moves into the world (u64s need no drop).
+    unsafe { world.insert_by_id(e, health, NonNull::from(&mut value).cast()) }.unwrap();
+    assert!(world.has_by_id(e, health));
+
+    let ptr = world.get_mut_by_id(e, health).unwrap().cast::<[u64; 2]>();
+    // SAFETY: the component is a [u64; 2] and no other reference to it exists.
+    unsafe { ptr.as_ptr().as_mut().unwrap()[0] -= 25 };
+    // SAFETY: as above, read-only.
+    let read = unsafe {
+        *world
+            .get_by_id(e, health)
+            .unwrap()
+            .cast::<[u64; 2]>()
+            .as_ptr()
+    };
+    assert_eq!(read, [75, 7]);
+    assert_eq!(world.get::<Position>(e), Some(&Position(0.0, 0.0)));
+
+    let before = FOREIGN_DROPS.load(Ordering::SeqCst);
+    world.despawn(e);
+    assert_eq!(FOREIGN_DROPS.load(Ordering::SeqCst), before + 1);
+}
+
+#[test]
+fn foreign_component_reregistration() {
+    let mut world = World::new();
+    let layout = Layout::new::<u32>();
+    // SAFETY: plain u32 values, no destructor.
+    let make = |layout| unsafe { ComponentDescriptor::new_foreign("cpp::Ammo", layout, None) };
+    let first = world.register_component_descriptor(make(layout)).unwrap();
+    let again = world.register_component_descriptor(make(layout)).unwrap();
+    assert_eq!(
+        first, again,
+        "same name and layout keeps the id (module reload)"
+    );
+    assert_eq!(
+        world.register_component_descriptor(make(Layout::new::<u64>())),
+        Err(EcsError::ComponentLayoutMismatch("cpp::Ammo".into()))
+    );
+}
+
+// ----- Queries ------------------------------------------------------------------------
+
+#[test]
+fn queries_match_archetypes_and_mutate() {
+    let mut world = World::new();
+    let moving = world.spawn_bundle((Position(0.0, 0.0), Velocity(1.0, 2.0)));
+    let still = world.spawn_bundle(Position(10.0, 10.0));
+    let named = world.spawn_bundle((Position(0.0, 0.0), Velocity(-1.0, 0.0), Name("n".into())));
+
+    for (pos, vel) in world.query::<(&mut Position, &Velocity)>() {
+        pos.0 += vel.0;
+        pos.1 += vel.1;
+    }
+    assert_eq!(world.get::<Position>(moving), Some(&Position(1.0, 2.0)));
+    assert_eq!(world.get::<Position>(still), Some(&Position(10.0, 10.0)));
+    assert_eq!(world.get::<Position>(named), Some(&Position(-1.0, 0.0)));
+
+    let mut with_names: Vec<(Entity, Option<String>)> = world
+        .query_ref::<(Entity, &Position, Option<&Name>)>()
+        .map(|(e, _, name)| (e, name.map(|n| n.0.clone())))
+        .collect();
+    with_names.sort_by_key(|(e, _)| e.index());
+    assert_eq!(
+        with_names,
+        vec![(moving, None), (still, None), (named, Some("n".into()))]
+    );
+
+    assert_eq!(world.query_ref::<&Velocity>().count(), 2);
+    assert_eq!(
+        world.query_ref::<&Marker>().count(),
+        0,
+        "unregistered component matches nothing"
+    );
+    assert_eq!(world.query_ref::<Entity>().count(), 3);
+}
+
+#[test]
+#[should_panic(expected = "aliasing")]
+fn query_rejects_mutable_aliasing() {
+    let mut world = World::new();
+    world.spawn_bundle(Position(0.0, 0.0));
+    let _ = world.query::<(&mut Position, &Position)>();
+}
+
+#[test]
+fn many_entities_stress() {
+    let mut world = World::new();
+    let entities: Vec<_> = (0..2000u32)
+        .map(|i| world.spawn_bundle(Position(i as f32, 0.0)))
+        .collect();
+    for (i, &e) in entities.iter().enumerate() {
+        if i % 2 == 0 {
+            world.despawn(e);
+        } else if i % 3 == 0 {
+            world.insert(e, Velocity(i as f32, 0.0)).unwrap();
+        }
+    }
+    let total: f32 = world.query_ref::<&Position>().map(|p| p.0).sum();
+    let expected: f32 = (0..2000).filter(|i| i % 2 == 1).map(|i| i as f32).sum();
+    assert_eq!(total, expected);
+    for (pos, vel) in world.query::<(&Position, &Velocity)>() {
+        assert_eq!(pos.0, vel.0);
+    }
+}
+
+// ----- Resources ----------------------------------------------------------------------
+
+#[derive(Debug, PartialEq)]
+struct Gravity(f32);
+
+#[test]
+fn resources_and_scope() {
+    let mut world = World::new();
+    assert_eq!(world.insert_resource(Gravity(9.8)), None);
+    assert_eq!(world.insert_resource(Gravity(1.6)), Some(Gravity(9.8)));
+    world.resource_mut::<Gravity>().unwrap().0 *= 2.0;
+    assert_eq!(world.resource::<Gravity>(), Some(&Gravity(3.2)));
+
+    let e = world.spawn_bundle(Velocity(0.0, 0.0));
+    world.resource_scope::<Gravity, _>(|world, gravity| {
+        for vel in world.query::<&mut Velocity>() {
+            vel.1 -= gravity.0;
+        }
+    });
+    assert_eq!(world.get::<Velocity>(e), Some(&Velocity(0.0, -3.2)));
+    assert_eq!(world.remove_resource::<Gravity>(), Some(Gravity(3.2)));
+    assert_eq!(world.resource::<Gravity>(), None);
+}

@@ -1,0 +1,202 @@
+//! A type-erased, growable array of equally sized values.
+
+use std::alloc::{self, Layout};
+use std::ptr::{self, NonNull};
+
+/// Destructor for a component value, called with a pointer to the value.
+///
+/// `extern "C"` so C++ gameplay modules can supply destructors directly. It must
+/// not unwind; a panic inside a Rust drop reached through this function aborts.
+pub type DropFn = unsafe extern "C" fn(*mut u8);
+
+pub(crate) struct BlobVec {
+    item_layout: Layout,
+    drop: Option<DropFn>,
+    data: NonNull<u8>,
+    len: usize,
+    capacity: usize,
+}
+
+// SAFETY: a BlobVec only stores component values, which must be Send + Sync:
+// Rust components through the `Component` trait bound, foreign components by
+// the contract of `ComponentDescriptor::new_foreign`.
+unsafe impl Send for BlobVec {}
+// SAFETY: see the `Send` impl above.
+unsafe impl Sync for BlobVec {}
+
+impl BlobVec {
+    pub(crate) fn new(item_layout: Layout, drop: Option<DropFn>) -> Self {
+        let data = NonNull::new(ptr::without_provenance_mut::<u8>(item_layout.align()))
+            .expect("alignment is never zero");
+        // Zero-sized values never need an allocation.
+        let capacity = if item_layout.size() == 0 {
+            usize::MAX
+        } else {
+            0
+        };
+        Self {
+            item_layout,
+            drop,
+            data,
+            len: 0,
+            capacity,
+        }
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.len
+    }
+
+    /// Pointer to the first element; valid for `len` elements.
+    pub(crate) fn data_ptr(&self) -> NonNull<u8> {
+        self.data
+    }
+
+    /// Pointer to the element at `row`.
+    pub(crate) fn get_ptr(&self, row: usize) -> NonNull<u8> {
+        assert!(
+            row < self.len,
+            "BlobVec index {row} out of bounds (len {})",
+            self.len
+        );
+        // SAFETY: row < len <= capacity, so the offset is inside the allocation.
+        unsafe { NonNull::new_unchecked(self.ptr_at(row)) }
+    }
+
+    /// Moves the value at `src` into a new element at the end.
+    ///
+    /// # Safety
+    /// `src` must point to a valid value of this vec's item type. Ownership of that
+    /// value moves into the vec: the caller must not use or drop it afterwards.
+    pub(crate) unsafe fn push(&mut self, src: *const u8) {
+        self.reserve_one();
+        // SAFETY: reserve_one guarantees room for one more element at `len`, and
+        // the caller guarantees `src` is valid for `item_layout.size()` bytes.
+        unsafe { ptr::copy_nonoverlapping(src, self.ptr_at(self.len), self.item_layout.size()) };
+        self.len += 1;
+    }
+
+    /// Drops the value at `row` and replaces it with the value at `src`.
+    ///
+    /// # Safety
+    /// `row < len`, and `src` must satisfy the requirements of [`BlobVec::push`].
+    pub(crate) unsafe fn replace(&mut self, row: usize, src: *const u8) {
+        debug_assert!(row < self.len);
+        // SAFETY: row < len, so the slot holds a valid, initialized value.
+        let slot = unsafe { self.ptr_at(row) };
+        if let Some(drop) = self.drop {
+            // SAFETY: the slot holds a valid value that is dropped exactly once here.
+            unsafe { drop(slot) };
+        }
+        // SAFETY: the slot is now logically uninitialized; `src` is valid (caller contract).
+        unsafe { ptr::copy_nonoverlapping(src, slot, self.item_layout.size()) };
+    }
+
+    /// Moves the value at `row` into `dst` and fills the hole with the last element.
+    ///
+    /// # Safety
+    /// `row < len`, and `dst` must be valid for writes of `item_layout.size()` bytes.
+    /// The caller takes ownership of the value written to `dst`.
+    pub(crate) unsafe fn swap_remove_into_ptr(&mut self, row: usize, dst: *mut u8) {
+        debug_assert!(row < self.len);
+        let last = self.len - 1;
+        let size = self.item_layout.size();
+        // SAFETY: row and last are < len; `dst` is valid (caller contract) and is not
+        // inside this vec's initialized elements.
+        unsafe {
+            ptr::copy_nonoverlapping(self.ptr_at(row), dst, size);
+            if row != last {
+                ptr::copy_nonoverlapping(self.ptr_at(last), self.ptr_at(row), size);
+            }
+        }
+        self.len = last;
+    }
+
+    /// Moves the value at `row` to the end of `other` (which must have the same layout).
+    ///
+    /// # Safety
+    /// `row < len`, and `other` must store the same component type.
+    pub(crate) unsafe fn swap_remove_into(&mut self, row: usize, other: &mut BlobVec) {
+        debug_assert_eq!(self.item_layout, other.item_layout);
+        other.reserve_one();
+        // SAFETY: `other` has room at `other.len`; `self` and `other` are distinct
+        // vecs, so the destination does not overlap our elements.
+        unsafe {
+            let dst = other.ptr_at(other.len);
+            self.swap_remove_into_ptr(row, dst);
+        }
+        other.len += 1;
+    }
+
+    /// Drops the value at `row` and fills the hole with the last element.
+    ///
+    /// # Safety
+    /// `row < len`.
+    pub(crate) unsafe fn swap_remove_and_drop(&mut self, row: usize) {
+        debug_assert!(row < self.len);
+        let last = self.len - 1;
+        self.len = last;
+        // SAFETY: row and last were < the old len, so both slots are initialized.
+        unsafe {
+            let slot = self.ptr_at(row);
+            if let Some(drop) = self.drop {
+                drop(slot);
+            }
+            if row != last {
+                ptr::copy_nonoverlapping(self.ptr_at(last), slot, self.item_layout.size());
+            }
+        }
+    }
+
+    /// # Safety
+    /// `row <= capacity`.
+    unsafe fn ptr_at(&self, row: usize) -> *mut u8 {
+        // SAFETY: row <= capacity, so the offset stays within (or one past) the allocation.
+        unsafe { self.data.as_ptr().add(row * self.item_layout.size()) }
+    }
+
+    fn reserve_one(&mut self) {
+        if self.len < self.capacity {
+            return;
+        }
+        // Only sized items reach this point; zero-sized items have capacity usize::MAX.
+        let new_capacity = (self.capacity * 2).max(4);
+        let new_layout =
+            array_layout(self.item_layout, new_capacity).expect("BlobVec capacity overflow");
+        let new_data = if self.capacity == 0 {
+            // SAFETY: new_layout has a non-zero size because the item size is non-zero.
+            unsafe { alloc::alloc(new_layout) }
+        } else {
+            let old_layout =
+                array_layout(self.item_layout, self.capacity).expect("existing layout is valid");
+            // SAFETY: `data` was allocated with `old_layout`; the new size is non-zero and
+            // was validated by `array_layout`.
+            unsafe { alloc::realloc(self.data.as_ptr(), old_layout, new_layout.size()) }
+        };
+        self.data = NonNull::new(new_data).unwrap_or_else(|| alloc::handle_alloc_error(new_layout));
+        self.capacity = new_capacity;
+    }
+}
+
+impl Drop for BlobVec {
+    fn drop(&mut self) {
+        if let Some(drop) = self.drop {
+            for row in 0..self.len {
+                // SAFETY: every row < len holds a valid value, dropped exactly once.
+                unsafe { drop(self.ptr_at(row)) };
+            }
+        }
+        self.len = 0;
+        if self.item_layout.size() != 0 && self.capacity != 0 {
+            let layout =
+                array_layout(self.item_layout, self.capacity).expect("existing layout is valid");
+            // SAFETY: `data` was allocated with exactly this layout.
+            unsafe { alloc::dealloc(self.data.as_ptr(), layout) };
+        }
+    }
+}
+
+fn array_layout(item: Layout, count: usize) -> Option<Layout> {
+    let size = item.size().checked_mul(count)?;
+    Layout::from_size_align(size, item.align()).ok()
+}

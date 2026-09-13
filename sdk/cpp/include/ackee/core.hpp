@@ -1,0 +1,506 @@
+// Ackee C++ SDK — components, properties, engine access and module registration.
+//
+// Include <ackee/ackee.hpp> (headers) or `import ackee;` plus <ackee/macros.hpp> (modules).
+#pragma once
+
+#include "config.hpp"
+#include "math.hpp"
+#include "version.hpp"
+
+#include <concepts>
+#include <cstddef>
+#include <cstdint>
+#include <exception>
+#include <format>
+#include <new>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <type_traits>
+#include <utility>
+#include <vector>
+
+namespace ackee {
+
+// ----- Entities, keys, logging -------------------------------------------------------------
+
+class Entity {
+public:
+    constexpr Entity() noexcept = default;
+    constexpr explicit Entity(AckeeEntity raw) noexcept : raw_(raw) {}
+
+    [[nodiscard]] constexpr std::uint32_t index() const noexcept { return raw_.index; }
+    [[nodiscard]] constexpr std::uint32_t generation() const noexcept { return raw_.generation; }
+    [[nodiscard]] constexpr AckeeEntity raw() const noexcept { return raw_; }
+
+    friend constexpr bool operator==(const Entity& a, const Entity& b) noexcept {
+        return a.raw_.index == b.raw_.index && a.raw_.generation == b.raw_.generation;
+    }
+
+private:
+    AckeeEntity raw_{};
+};
+
+enum class Key : std::uint32_t {
+    A = ACKEE_KEY_A, B = ACKEE_KEY_B, C = ACKEE_KEY_C, D = ACKEE_KEY_D, E = ACKEE_KEY_E,
+    F = ACKEE_KEY_F, G = ACKEE_KEY_G, H = ACKEE_KEY_H, I = ACKEE_KEY_I, J = ACKEE_KEY_J,
+    K = ACKEE_KEY_K, L = ACKEE_KEY_L, M = ACKEE_KEY_M, N = ACKEE_KEY_N, O = ACKEE_KEY_O,
+    P = ACKEE_KEY_P, Q = ACKEE_KEY_Q, R = ACKEE_KEY_R, S = ACKEE_KEY_S, T = ACKEE_KEY_T,
+    U = ACKEE_KEY_U, V = ACKEE_KEY_V, W = ACKEE_KEY_W, X = ACKEE_KEY_X, Y = ACKEE_KEY_Y,
+    Z = ACKEE_KEY_Z,
+    Digit0 = ACKEE_KEY_DIGIT_0, Digit1 = ACKEE_KEY_DIGIT_1, Digit2 = ACKEE_KEY_DIGIT_2,
+    Digit3 = ACKEE_KEY_DIGIT_3, Digit4 = ACKEE_KEY_DIGIT_4, Digit5 = ACKEE_KEY_DIGIT_5,
+    Digit6 = ACKEE_KEY_DIGIT_6, Digit7 = ACKEE_KEY_DIGIT_7, Digit8 = ACKEE_KEY_DIGIT_8,
+    Digit9 = ACKEE_KEY_DIGIT_9,
+    Space = ACKEE_KEY_SPACE, Enter = ACKEE_KEY_ENTER, Escape = ACKEE_KEY_ESCAPE,
+    Tab = ACKEE_KEY_TAB, Backspace = ACKEE_KEY_BACKSPACE,
+    Left = ACKEE_KEY_LEFT, Right = ACKEE_KEY_RIGHT, Up = ACKEE_KEY_UP, Down = ACKEE_KEY_DOWN,
+    ShiftLeft = ACKEE_KEY_SHIFT_LEFT, ShiftRight = ACKEE_KEY_SHIFT_RIGHT,
+    ControlLeft = ACKEE_KEY_CONTROL_LEFT, ControlRight = ACKEE_KEY_CONTROL_RIGHT,
+    AltLeft = ACKEE_KEY_ALT_LEFT, AltRight = ACKEE_KEY_ALT_RIGHT,
+};
+
+enum class LogLevel : std::uint32_t {
+    Trace = ACKEE_LOG_TRACE,
+    Debug = ACKEE_LOG_DEBUG,
+    Info = ACKEE_LOG_INFO,
+    Warn = ACKEE_LOG_WARN,
+    Error = ACKEE_LOG_ERROR,
+};
+
+namespace detail {
+
+inline const AckeeApi*& api_storage() noexcept {
+    static const AckeeApi* api = nullptr;
+    return api;
+}
+
+} // namespace detail
+
+/// Writes a message to the engine log. Safe to call anywhere once the module is loaded.
+inline void log(LogLevel level, std::string_view message) noexcept {
+    if (const AckeeApi* api = detail::api_storage()) {
+        api->log(nullptr, static_cast<std::uint32_t>(level), message.data(), message.size());
+    }
+}
+
+template <class... Args>
+void log_info(std::format_string<Args...> fmt, Args&&... args) {
+    log(LogLevel::Info, std::format(fmt, std::forward<Args>(args)...));
+}
+
+template <class... Args>
+void log_warn(std::format_string<Args...> fmt, Args&&... args) {
+    log(LogLevel::Warn, std::format(fmt, std::forward<Args>(args)...));
+}
+
+template <class... Args>
+void log_error(std::format_string<Args...> fmt, Args&&... args) {
+    log(LogLevel::Error, std::format(fmt, std::forward<Args>(args)...));
+}
+
+// ----- Properties --------------------------------------------------------------------------
+
+/// Types a reflected property can have.
+template <class T>
+concept PropertyValue =
+    std::same_as<T, bool> || std::same_as<T, std::int32_t> || std::same_as<T, std::int64_t> ||
+    std::same_as<T, std::uint32_t> || std::same_as<T, std::uint64_t> || std::same_as<T, float> ||
+    std::same_as<T, double> || std::same_as<T, Vec3> || std::same_as<T, Quat>;
+
+namespace detail {
+
+template <PropertyValue T>
+[[nodiscard]] constexpr std::uint32_t property_type_id() noexcept {
+    if (std::same_as<T, bool>) return ACKEE_PROPERTY_BOOL;
+    if (std::same_as<T, std::int32_t>) return ACKEE_PROPERTY_I32;
+    if (std::same_as<T, std::int64_t>) return ACKEE_PROPERTY_I64;
+    if (std::same_as<T, std::uint32_t>) return ACKEE_PROPERTY_U32;
+    if (std::same_as<T, std::uint64_t>) return ACKEE_PROPERTY_U64;
+    if (std::same_as<T, float>) return ACKEE_PROPERTY_F32;
+    if (std::same_as<T, double>) return ACKEE_PROPERTY_F64;
+    if (std::same_as<T, Vec3>) return ACKEE_PROPERTY_VEC3;
+    return ACKEE_PROPERTY_QUAT;
+}
+
+/// A string literal usable as a template argument (C++20 class-type NTTP).
+template <std::size_t N>
+struct FixedString {
+    char data[N]{};
+
+    constexpr FixedString(const char (&text)[N]) noexcept {
+        for (std::size_t i = 0; i < N; ++i) {
+            data[i] = text[i];
+        }
+    }
+};
+
+/// Records property addresses while a prototype object is being constructed.
+struct FieldCollector {
+    std::vector<AckeeFieldInfo>* fields = nullptr;
+    std::uintptr_t begin = 0;
+    std::size_t size = 0;
+
+    void add(const char* name, std::uint32_t type, const void* address) {
+        const auto addr = reinterpret_cast<std::uintptr_t>(address);
+        if (addr >= begin && addr < begin + size) {
+            fields->push_back(AckeeFieldInfo{name, type, static_cast<std::uint32_t>(addr - begin)});
+        }
+    }
+};
+
+inline FieldCollector*& active_collector() noexcept {
+    thread_local FieldCollector* collector = nullptr;
+    return collector;
+}
+
+} // namespace detail
+
+/// A reflected member. Declare with `ACKEE_PROPERTY(float, speed) = 1.0f;`.
+///
+/// Behaves like a `T` (implicit conversion, assignment, compound assignment). Reflected
+/// properties show up in the editor and keep their values across hot reloads.
+template <PropertyValue T, detail::FixedString Name>
+class Property {
+public:
+    Property() : value_{} { track(); }
+    Property(const T& value) : value_(value) { track(); } // NOLINT(google-explicit-constructor)
+    Property(const Property& other) : value_(other.value_) { track(); }
+
+    Property& operator=(const Property& other) {
+        value_ = other.value_;
+        return *this;
+    }
+    Property& operator=(const T& value) {
+        value_ = value;
+        return *this;
+    }
+
+    operator T&() noexcept { return value_; } // NOLINT(google-explicit-constructor)
+    operator const T&() const noexcept { return value_; } // NOLINT(google-explicit-constructor)
+
+    [[nodiscard]] T& get() noexcept { return value_; }
+    [[nodiscard]] const T& get() const noexcept { return value_; }
+    T* operator->() noexcept { return &value_; }
+    const T* operator->() const noexcept { return &value_; }
+
+    template <class U>
+        requires requires(T& t, const U& u) { t += u; }
+    Property& operator+=(const U& u) {
+        value_ += u;
+        return *this;
+    }
+    template <class U>
+        requires requires(T& t, const U& u) { t -= u; }
+    Property& operator-=(const U& u) {
+        value_ -= u;
+        return *this;
+    }
+    template <class U>
+        requires requires(T& t, const U& u) { t *= u; }
+    Property& operator*=(const U& u) {
+        value_ *= u;
+        return *this;
+    }
+
+    [[nodiscard]] static constexpr std::string_view name() noexcept { return Name.data; }
+
+private:
+    void track() {
+        if (detail::FieldCollector* collector = detail::active_collector()) {
+            collector->add(Name.data, detail::property_type_id<T>(), &value_);
+        }
+    }
+
+    T value_;
+};
+
+// ----- Components --------------------------------------------------------------------------
+
+class Component;
+class TransformRef;
+
+namespace detail {
+struct ComponentAccess;
+} // namespace detail
+
+/// Base class for gameplay components, in the spirit of Unreal's UActorComponent and
+/// Unity's MonoBehaviour. Engine access (transform, input, spawning, ...) is only
+/// valid inside the callbacks.
+class Component {
+public:
+    Component() = default;
+    Component(const Component&) = delete;
+    Component& operator=(const Component&) = delete;
+    virtual ~Component() = default;
+
+    /// Called once, on the first update after the component is added.
+    virtual void on_begin_play() {}
+    /// Called every frame.
+    virtual void on_tick([[maybe_unused]] float delta_seconds) {}
+    /// Called when the entity is despawned (if play had begun).
+    virtual void on_end_play() {}
+
+protected:
+    [[nodiscard]] Entity entity() const { return Entity{context().entity}; }
+    /// Seconds since the game started.
+    [[nodiscard]] double elapsed() const { return api().time_elapsed(context().host); }
+
+    [[nodiscard]] Transform get_transform() const { return get_transform(entity()).value_or(Transform{}); }
+    [[nodiscard]] std::optional<Transform> get_transform(Entity e) const {
+        AckeeTransform out{};
+        if (api().get_transform(context().host, e.raw(), &out) != ACKEE_OK) {
+            return std::nullopt;
+        }
+        return Transform::from_abi(out);
+    }
+    bool set_transform(const Transform& transform) { return set_transform(entity(), transform); }
+    bool set_transform(Entity e, const Transform& transform) {
+        const AckeeTransform raw = transform.to_abi();
+        return api().set_transform(context().host, e.raw(), &raw) == ACKEE_OK;
+    }
+    /// Edits this entity's transform; the change is written back at the end of the statement:
+    /// `transform().rotate_y(angle);` or `transform()->translation.y += 1.0f;`
+    [[nodiscard]] TransformRef transform();
+
+    [[nodiscard]] bool key_down(Key key) const {
+        return api().key_down(context().host, static_cast<std::uint32_t>(key));
+    }
+    [[nodiscard]] bool key_pressed(Key key) const {
+        return api().key_pressed(context().host, static_cast<std::uint32_t>(key));
+    }
+
+    Entity spawn() { return Entity{api().spawn(context().host)}; }
+    /// Despawns at the end of this frame's script update.
+    bool despawn(Entity e) { return api().despawn(context().host, e.raw()) == ACKEE_OK; }
+    [[nodiscard]] bool is_alive(Entity e) const { return api().entity_is_alive(context().host, e.raw()); }
+
+private:
+    friend struct detail::ComponentAccess;
+    friend class TransformRef;
+
+    [[nodiscard]] const AckeeContext& context() const {
+        if (ctx_ == nullptr) {
+            throw std::logic_error("ackee::Component: engine access is only valid inside component callbacks");
+        }
+        return *ctx_;
+    }
+    [[nodiscard]] const AckeeApi& api() const { return *context().api; }
+
+    const AckeeContext* ctx_ = nullptr;
+};
+
+/// RAII handle returned by `Component::transform()`; writes the transform back when destroyed.
+class TransformRef {
+public:
+    explicit TransformRef(Component& owner) : owner_(&owner), value_(owner.get_transform()) {}
+    TransformRef(const TransformRef&) = delete;
+    TransformRef& operator=(const TransformRef&) = delete;
+    ~TransformRef() {
+        if (owner_->ctx_ != nullptr) {
+            const AckeeTransform raw = value_.to_abi();
+            owner_->ctx_->api->set_transform(owner_->ctx_->host, owner_->ctx_->entity, &raw);
+        }
+    }
+
+    Transform* operator->() noexcept { return &value_; }
+    Transform& operator*() noexcept { return value_; }
+
+    TransformRef& rotate_x(float radians) noexcept { value_.rotate_x(radians); return *this; }
+    TransformRef& rotate_y(float radians) noexcept { value_.rotate_y(radians); return *this; }
+    TransformRef& rotate_z(float radians) noexcept { value_.rotate_z(radians); return *this; }
+
+private:
+    Component* owner_;
+    Transform value_;
+};
+
+inline TransformRef Component::transform() { return TransformRef(*this); }
+
+/// What `ACKEE_COMPONENT` / `ACKEE_REGISTER` require of a component class.
+template <class T>
+concept ComponentType = std::derived_from<T, Component> && std::default_initializable<T> && requires {
+    { T::ackee_type_name } -> std::convertible_to<const char*>;
+};
+
+// ----- Module registration (used by the macros and the generated module entry) -------------
+
+namespace detail {
+
+struct ComponentAccess {
+    static void set_context(Component& component, const AckeeContext* ctx) noexcept { component.ctx_ = ctx; }
+};
+
+struct ComponentEntry {
+    const char* name;
+    std::size_t size;
+    std::size_t align;
+    void (*collect_fields)(std::vector<AckeeFieldInfo>&);
+    AckeeStatus (*construct)(void*);
+    void (*destruct)(void*);
+    AckeeStatus (*on_begin_play)(void*, const AckeeContext*);
+    AckeeStatus (*on_tick)(void*, const AckeeContext*, float);
+    AckeeStatus (*on_end_play)(void*, const AckeeContext*);
+};
+
+inline std::vector<ComponentEntry>& registry() {
+    static std::vector<ComponentEntry> entries;
+    return entries;
+}
+
+/// Logs the exception currently being handled. Call only from a catch block.
+inline AckeeStatus report_current_exception(const char* type_name, const char* callback) noexcept {
+    try {
+        try {
+            throw;
+        } catch (const std::exception& e) {
+            log(LogLevel::Error, std::format("{}::{} threw: {}", type_name, callback, e.what()));
+        } catch (...) {
+            log(LogLevel::Error, std::format("{}::{} threw a non-standard exception", type_name, callback));
+        }
+    } catch (...) {
+        // Formatting failed (out of memory); nothing more we can do.
+    }
+    return ACKEE_ERROR;
+}
+
+template <ComponentType T>
+struct Trampolines {
+    static AckeeStatus construct(void* object) noexcept {
+        try {
+            ::new (object) T();
+            return ACKEE_OK;
+        } catch (...) {
+            return report_current_exception(T::ackee_type_name, "constructor");
+        }
+    }
+
+    static void destruct(void* object) noexcept { static_cast<T*>(object)->~T(); }
+
+    static AckeeStatus on_begin_play(void* object, const AckeeContext* ctx) noexcept {
+        return call(object, ctx, "on_begin_play", [](Component& c, float) { c.on_begin_play(); }, 0.0f);
+    }
+
+    static AckeeStatus on_tick(void* object, const AckeeContext* ctx, float dt) noexcept {
+        return call(object, ctx, "on_tick", [](Component& c, float d) { c.on_tick(d); }, dt);
+    }
+
+    static AckeeStatus on_end_play(void* object, const AckeeContext* ctx) noexcept {
+        return call(object, ctx, "on_end_play", [](Component& c, float) { c.on_end_play(); }, 0.0f);
+    }
+
+    /// Builds a prototype object and records where its properties live.
+    static void collect_fields(std::vector<AckeeFieldInfo>& fields) {
+        const std::align_val_t align{alignof(T)};
+        void* buffer = ::operator new(sizeof(T), align);
+        FieldCollector collector{&fields, reinterpret_cast<std::uintptr_t>(buffer), sizeof(T)};
+        active_collector() = &collector;
+        try {
+            T* prototype = ::new (buffer) T();
+            active_collector() = nullptr;
+            prototype->~T();
+        } catch (...) {
+            active_collector() = nullptr;
+            ::operator delete(buffer, align);
+            throw;
+        }
+        ::operator delete(buffer, align);
+    }
+
+private:
+    template <class F>
+    static AckeeStatus call(void* object, const AckeeContext* ctx, const char* callback, F body, float dt) noexcept {
+        Component& component = *static_cast<T*>(object);
+        ComponentAccess::set_context(component, ctx);
+        AckeeStatus status = ACKEE_OK;
+        try {
+            body(component, dt);
+        } catch (...) {
+            status = report_current_exception(T::ackee_type_name, callback);
+        }
+        ComponentAccess::set_context(component, nullptr);
+        return status;
+    }
+};
+
+template <class T>
+struct Registrar {
+    Registrar() {
+        registry().push_back(ComponentEntry{
+            T::ackee_type_name,
+            sizeof(T),
+            alignof(T),
+            &Trampolines<T>::collect_fields,
+            &Trampolines<T>::construct,
+            &Trampolines<T>::destruct,
+            &Trampolines<T>::on_begin_play,
+            &Trampolines<T>::on_tick,
+            &Trampolines<T>::on_end_play,
+        });
+    }
+};
+
+[[nodiscard]] inline const char* toolchain_name() {
+#if defined(__clang__)
+    return "clang " __clang_version__;
+#elif defined(__GNUC__)
+    return "GCC " __VERSION__;
+#elif defined(_MSC_VER)
+    static const std::string name = "MSVC " + std::to_string(_MSC_FULL_VER);
+    return name.c_str();
+#else
+    return "unknown C++ compiler";
+#endif
+}
+
+/// Builds (once) the description returned by `ackee_module_init`.
+[[nodiscard]] inline const AckeeModuleDesc* build_module_desc(const AckeeApi* api, const char* module_name) {
+    api_storage() = api;
+    static std::vector<std::vector<AckeeFieldInfo>> fields;
+    static std::vector<AckeeComponentInfo> components;
+    static AckeeModuleDesc desc{};
+    static bool built = false;
+    if (!built) {
+        const std::vector<ComponentEntry>& entries = registry();
+        fields.resize(entries.size());
+        components.reserve(entries.size());
+        for (std::size_t i = 0; i < entries.size(); ++i) {
+            const ComponentEntry& e = entries[i];
+            try {
+                e.collect_fields(fields[i]);
+            } catch (...) {
+                // One broken component (e.g. a throwing constructor) must not take the module down.
+                report_current_exception(e.name, "constructor (during registration; component skipped)");
+                continue;
+            }
+            components.push_back(AckeeComponentInfo{
+                e.name,
+                e.size,
+                e.align,
+                fields[i].data(),
+                static_cast<std::uint32_t>(fields[i].size()),
+                e.construct,
+                e.destruct,
+                e.on_begin_play,
+                e.on_tick,
+                e.on_end_play,
+            });
+        }
+        desc = AckeeModuleDesc{
+            ACKEE_API_VERSION_MAJOR,
+            ACKEE_API_VERSION_MINOR,
+            module_name,
+            ACKEE_LANGUAGE_CPP,
+            static_cast<std::uint32_t>(ACKEE_CPLUSPLUS),
+            toolchain_name(),
+            components.data(),
+            static_cast<std::uint32_t>(components.size()),
+        };
+        built = true;
+    }
+    return &desc;
+}
+
+} // namespace detail
+} // namespace ackee

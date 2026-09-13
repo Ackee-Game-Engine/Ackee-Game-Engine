@@ -8,5 +8,15 @@ license.workspace = true
 authors.workspace = true
 publish = false
 
+[dependencies]
+ackee_asset.workspace = true
+ackee_core.workspace = true
+ackee_ecs.workspace = true
+ackee_scene.workspace = true
+bytemuck.workspace = true
+pollster.workspace = true
+tracing.workspace = true
+wgpu.workspace = true
+
 [lints]
 workspace = true

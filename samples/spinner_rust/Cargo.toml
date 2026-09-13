@@ -1,0 +1,17 @@
+[package]
+name = "spinner_rust"
+description = "Phase 2 sample: the Spinner component written in Rust."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+ackee.workspace = true
+
+[lints]
+workspace = true

@@ -1,12 +1,185 @@
 //! The `ackee` command-line tool.
+//!
+//! ```text
+//! ackee new <name> [--lang cpp|rust] [--dir <parent>]
+//! ackee build [project-dir]
+//! ackee run [project-dir] [--frames N] [--screenshot out.png] [--no-hot-reload]
+//! ```
 
-fn main() {
-    let command = std::env::args().nth(1);
-    match command.as_deref() {
-        Some("--version") | Some("-V") => println!("ackee {}", env!("CARGO_PKG_VERSION")),
-        _ => {
-            println!("ackee {}", env!("CARGO_PKG_VERSION"));
-            println!("usage: ackee <new|build|run|cook|package>  (commands arrive in Phase 2)");
+mod builder;
+mod paths;
+mod project;
+mod templates;
+
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use project::Language;
+
+const USAGE: &str = "\
+ackee — Ackee Engine command-line tool
+
+USAGE:
+    ackee new <name> [--lang cpp|rust] [--dir <parent-dir>]
+        Create a gameplay module project (default language: cpp).
+    ackee build [project-dir]
+        Build the project's module. Rust projects must use edition 2024 or newer.
+    ackee run [project-dir] [--frames N] [--screenshot out.png] [--no-hot-reload]
+        Build, then run the module in the player. While it runs, `ackee build`
+        in another terminal hot-reloads the change.
+    ackee --version";
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match run(&args) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(message) => {
+            eprintln!("error: {message}");
+            ExitCode::FAILURE
         }
+    }
+}
+
+fn run(args: &[String]) -> Result<(), String> {
+    let Some((command, rest)) = args.split_first() else {
+        println!("{USAGE}");
+        return Ok(());
+    };
+    match command.as_str() {
+        "new" => cmd_new(rest),
+        "build" => cmd_build(rest),
+        "run" => cmd_run(rest),
+        "--version" | "-V" => {
+            println!("ackee {}", env!("CARGO_PKG_VERSION"));
+            Ok(())
+        }
+        "--help" | "-h" | "help" => {
+            println!("{USAGE}");
+            Ok(())
+        }
+        other => Err(format!("unknown command `{other}`\n\n{USAGE}")),
+    }
+}
+
+/// Splits `args` into positional values and `--flag value` / `--switch` options.
+struct Parsed {
+    positional: Vec<String>,
+    options: Vec<(String, Option<String>)>,
+}
+
+fn parse(args: &[String], switches: &[&str], valued: &[&str]) -> Result<Parsed, String> {
+    let mut parsed = Parsed {
+        positional: Vec::new(),
+        options: Vec::new(),
+    };
+    let mut it = args.iter();
+    while let Some(arg) = it.next() {
+        if switches.contains(&arg.as_str()) {
+            parsed.options.push((arg.clone(), None));
+        } else if valued.contains(&arg.as_str()) {
+            let value = it.next().ok_or_else(|| format!("{arg} needs a value"))?;
+            parsed.options.push((arg.clone(), Some(value.clone())));
+        } else if arg.starts_with("--") {
+            return Err(format!("unknown option `{arg}`\n\n{USAGE}"));
+        } else {
+            parsed.positional.push(arg.clone());
+        }
+    }
+    Ok(parsed)
+}
+
+impl Parsed {
+    fn value(&self, name: &str) -> Option<&str> {
+        self.options
+            .iter()
+            .rev()
+            .find(|(n, _)| n == name)
+            .and_then(|(_, v)| v.as_deref())
+    }
+
+    fn has(&self, name: &str) -> bool {
+        self.options.iter().any(|(n, _)| n == name)
+    }
+
+    fn project_dir(&self) -> Result<PathBuf, String> {
+        match self.positional.as_slice() {
+            [] => std::env::current_dir().map_err(|e| e.to_string()),
+            [dir] => Ok(PathBuf::from(dir)),
+            _ => Err(format!("expected at most one project directory\n\n{USAGE}")),
+        }
+    }
+}
+
+fn cmd_new(args: &[String]) -> Result<(), String> {
+    let parsed = parse(args, &[], &["--lang", "--dir"])?;
+    let [name] = parsed.positional.as_slice() else {
+        return Err(format!("`ackee new` needs a project name\n\n{USAGE}"));
+    };
+    let language = match parsed.value("--lang").unwrap_or("cpp") {
+        "cpp" | "c++" => Language::Cpp,
+        "rust" | "rs" => Language::Rust,
+        other => {
+            return Err(format!(
+                "unknown language `{other}` (expected `cpp` or `rust`)"
+            ));
+        }
+    };
+    let parent = parsed
+        .value("--dir")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."));
+    let dir = templates::create(&parent, name, language, &paths::engine_root()?)?;
+    println!(
+        "created {} project `{name}` in {}",
+        language.display_name(),
+        dir.display()
+    );
+    println!("next:  ackee run {}", dir.display());
+    Ok(())
+}
+
+fn cmd_build(args: &[String]) -> Result<(), String> {
+    let parsed = parse(args, &[], &[])?;
+    let project = project::Project::load(&parsed.project_dir()?)?;
+    let module = builder::build(&project)?;
+    println!("built {}", module.display());
+    Ok(())
+}
+
+fn cmd_run(args: &[String]) -> Result<(), String> {
+    let parsed = parse(args, &["--no-hot-reload"], &["--frames", "--screenshot"])?;
+    let project = project::Project::load(&parsed.project_dir()?)?;
+    let module = builder::build(&project)?;
+    println!("built {}", module.display());
+
+    let player = paths::player_executable()?;
+    let mut command = std::process::Command::new(&player);
+    command.arg("--module").arg(&module);
+    for component in &project.manifest.demo.components {
+        command
+            .arg("--component")
+            .arg(format!("{}.{component}", project.manifest.project.name));
+    }
+    if let Some(frames) = parsed.value("--frames") {
+        command.args(["--frames", frames]);
+    }
+    if let Some(screenshot) = parsed.value("--screenshot") {
+        command.args(["--screenshot", screenshot]);
+    }
+    if parsed.has("--no-hot-reload") {
+        command.arg("--no-hot-reload");
+    } else {
+        println!(
+            "hot reload is on: run `ackee build {}` after editing to update the game",
+            project.dir.display()
+        );
+    }
+    let status = command
+        .status()
+        .map_err(|e| format!("failed to start {}: {e}", player.display()))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("player exited with {status}"))
     }
 }

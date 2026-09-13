@@ -1,0 +1,39 @@
+{
+  "asset": { "version": "2.0", "generator": "ackee_asset make_cube_gltf" },
+  "scene": 0,
+  "scenes": [{ "nodes": [0] }],
+  "nodes": [{ "name": "Cube", "mesh": 0 }],
+  "meshes": [{
+    "name": "Cube",
+    "primitives": [{
+      "attributes": { "POSITION": 0, "NORMAL": 1, "TEXCOORD_0": 2 },
+      "indices": 3,
+      "material": 0
+    }]
+  }],
+  "materials": [{
+    "name": "Checker",
+    "pbrMetallicRoughness": {
+      "baseColorFactor": [1.0, 1.0, 1.0, 1.0],
+      "baseColorTexture": { "index": 0 },
+      "metallicFactor": 0.0,
+      "roughnessFactor": 0.8
+    }
+  }],
+  "textures": [{ "sampler": 0, "source": 0 }],
+  "samplers": [{ "magFilter": 9729, "minFilter": 9987, "wrapS": 10497, "wrapT": 10497 }],
+  "images": [{ "name": "checker", "uri": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAQAAAAEACAYAAABccqhmAAAJ6UlEQVR4Ae3AA6AkWZbG8f937o3IzKdyS2Oubdu2bdu2bdu2bWmMnpZKr54yMyLu+Xa3anqmhztr1a+++mNvMVddddX/R1SAn/rwW/jv8jZffxu/+bs/z3+X133NN+enPvwW/ru8zdffxm/+7s/z3+V1X/PN+akPv4X/Lm/z9bfxm7/78/x3ed3XfHN+6sNv4b/L23z9bfzm7/48/00Irrrqqv+vCK666qr/rwiuuuqq/68Irrrqqv+vCK666qr/rwiuuuqq/68Irrrqqv+vCK666qr/rwiuuuqq/68Irrrqqv+vCK666qr/rwiuuuqq/68Irrrqqv+vCK666qr/rwiuuuqq/68Irrrqqv+vCK666qr/rwiuuuqq/68Irrrqqv+vCK666qr/rwiuuuqq/68Irrrqqv+vCK666qr/rwiuuuqq/68Irrrqqv+vCK666qr/rwiuuuqq/68Irrrqqv+vCK666qr/rwiuuuqq/6/Qqz/2FnPVVVf9f0QF+M3f/Xn+u7zua745P/Xht/Df5W2+/jZ+83d/nv8ur/uab85Pffgt/Hd5m6+/jd/83Z/nv8vrvuab81Mffgv/Xd7m62/jN3/35/nv8rqv+eb81Iffwn8Tgquuuur/K4Krrrrq/yuCq6666v8rgquuuur/K4Krrrrq/yuCq6666v8rgquuuur/K4Krrrrq/yuCq6666v8rgquuuur/K4Krrrrq/yuCq6666v8rgquuuur/K4Krrrrq/yuCq6666v8rgquuuur/K4Krrrrq/yuCq6666v8rgquuuur/K4Krrrrq/yuCq6666v8rgquuuur/K4Krrrrq/yuCq6666v8rgquuuur/K4Krrrrq/yuCq6666v8rgquuuur/K4Krrrrq/yuCq6666v8r9OqPvcVcddVV/x9RAX7qw2/hv8vbfP1t/Obv/jz/XV73Nd+cn/rwW/jv8jZffxu/+bs/z3+X133NN+enPvwW/ru8zdffxm/+7s/z3+V1X/PN+akPv4X/Lm/z9bfxm7/78/w3Ibjqqqv+vyK46qqr/r8iuOqqq/6/Irjqqqv+vyK46qqr/r8iuOqqq/6/Irjqqqv+vyK46qqr/r8iuOqqq/6/Irjqqqv+vyK46qqr/r8iuOqqq/6/Irjqqqv+vyK46qqr/r8iuOqqq/6/Irjqqqv+vyK46qqr/r8iuOqqq/6/Irjqqqv+vyK46qqr/r8iuOqqq/6/Irjqqqv+vyK46qqr/r8iuOqqq/6/Irjqqqv+vyK46qqr/r8iuOqqq/6/Irjqqqv+vyK46qqr/r8iuOqqq/6/Qq/+2FvMVVdd9f8RFeA3f/fn+e/yuq/55vzUh9/Cf5e3+frb+M3f/Xn+u7zua745P/Xht/Df5W2+/jZ+83d/nv8ur/uab85Pffgt/Hd5m6+/jd/83Z/nv8vrvuab81Mffgv/TQiuuuqq/68Irrrqqv+vCK666qr/rwiuuuqq/68Irrrqqv+vCK666qr/rwiuuuqq/68Irrrqqv+vCK666qr/rwiuuuqq/68Irrrqqv+vCK666qr/rwiuuuqq/68Irrrqqv+vCK666qr/rwiuuuqq/68Irrrqqv+vCK666qr/rwiuuuqq/68Irrrqqv+vCK666qr/rwiuuuqq/68Irrrqqv+vCK666qr/rwiuuuqq/68Irrrqqv+vCK666qr/rwiuuuqq/68Irrrqqv+vCK666qr/r9CrP/YWc9VVV/1/RAX4qQ+/hf8ub/P1t/Gbv/vz/Hd53dd8c37qw2/hv8vbfP1t/Obv/jz/XV73Nd+cn/rwW/jv8jZffxu/+bs/z3+X133NN+enPvwW/ru8zdffxm/+7s/z34Tgqquu+v+K4Kqrrvr/iuCqq676/4rgqquu+v+K4Kqrrvr/iuCqq676/4rgqquu+v+K4Kqrrvr/iuCqq676/4rgqquu+v+K4Kqrrvr/iuCqq676/4rgqquu+v+K4Kqrrvr/iuCqq676/4rgqquu+v+K4Kqrrvr/iuCqq676/4rgqquu+v+K4Kqrrvr/iuCqq676/4rgqquu+v+K4Kqrrvr/iuCqq676/4rgqquu+v+K4Kqrrvr/iuCqq676/4rgqquu+v+K4Kqrrvr/iuCqq676/wq9+mNvMVddddX/R1SA3/zdn+e/y+u+5pvzUx9+C/9d3ubrb+M3f/fn+e/yuq/55vzUh9/Cf5e3+frb+M3f/Xn+u7zua745P/Xht/Df5W2+/jZ+83d/nv8ur/uab85Pffgt/DchuOqqq/6/Irjqqqv+vyK46qqr/r8iuOqqq/6/Irjqqqv+vyK46qqr/r8iuOqqq/6/Irjqqqv+vyK46qqr/r8iuOqqq/6/Irjqqqv+vyK46qqr/r8iuOqqq/6/Irjqqqv+vyK46qqr/r8iuOqqq/6/Irjqqqv+vyK46qqr/r8iuOqqq/6/Irjqqqv+vyK46qqr/r8iuOqqq/6/Irjqqqv+vyK46qqr/r8iuOqqq/6/Irjqqqv+vyK46qqr/r8iuOqqq/6/Irjqqqv+vyK46qqr/r9Cr/7YW8xVV131/xEV4Kc+/Bb+u7zN19/Gb/7uz/Pf5XVf8835qQ+/hf8ub/P1t/Gbv/vz/Hd53dd8c37qw2/hv8vbfP1t/Obv/jz/XV73Nd+cn/rwW/jv8jZffxu/+bs/z38Tgquuuur/K4Krrrrq/yuCq6666v8rgquuuur/K4Krrrrq/yuCq6666v8rgquuuur/K4Krrrrq/yuCq6666v8rgquuuur/K4Krrrrq/yuCq6666v8rgquuuur/K4Krrrrq/yuCq6666v8rgquuuur/K4Krrrrq/yuCq6666v8rgquuuur/K4Krrrrq/yuCq6666v8rgquuuur/K4Krrrrq/yuCq6666v8rgquuuur/K4Krrrrq/yuCq6666v8rgquuuur/K4Krrrrq/yuCq6666v8r9OqPvcVcddVV/x9RAX7zd3+e/y6v+5pvzk99+C38d3mbr7+N3/zdn+e/y+u+5pvzUx9+C/9d3ubrb+M3f/fn+e/yuq/55vzUh9/Cf5e3+frb+M3f/Xn+u7zua745P/Xht/DfhOCqq676/4rgqquu+v+K4Kqrrvr/iuCqq676/4rgqquu+v+K4Kqrrvr/iuCqq676/4rgqquu+v+K4Kqrrvr/iuCqq676/4rgqquu+v+K4Kqrrvr/iuCqq676/4rgqquu+v+K4Kqrrvr/iuCqq676/4rgqquu+v+K4Kqrrvr/iuCqq676/4rgqquu+v+K4Kqrrvr/iuCqq676/4rgqquu+v+K4Kqrrvr/iuCqq676/4rgqquu+v+K4Kqrrvr/iuCqq676/4rgqquu+v+K4Kqrrvr/in8E4YjD2EMZqsIAAAAASUVORK5CYII=" }],
+  "buffers": [{ "byteLength": 840, "uri": "data:application/octet-stream;base64,AAAAvwAAAL8AAAA/AAAAPwAAAL8AAAA/AAAAPwAAAD8AAAA/AAAAvwAAAD8AAAA/AAAAPwAAAL8AAAC/AAAAvwAAAL8AAAC/AAAAvwAAAD8AAAC/AAAAPwAAAD8AAAC/AAAAPwAAAL8AAAA/AAAAPwAAAL8AAAC/AAAAPwAAAD8AAAC/AAAAPwAAAD8AAAA/AAAAvwAAAL8AAAC/AAAAvwAAAL8AAAA/AAAAvwAAAD8AAAA/AAAAvwAAAD8AAAC/AAAAvwAAAD8AAAA/AAAAPwAAAD8AAAA/AAAAPwAAAD8AAAC/AAAAvwAAAD8AAAC/AAAAvwAAAL8AAAC/AAAAPwAAAL8AAAC/AAAAPwAAAL8AAAA/AAAAvwAAAL8AAAA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIC/AAAAAAAAAAAAAIC/AAAAAAAAAAAAAIC/AAAAAAAAAAAAAIC/AACAPwAAAAAAAAAAAACAPwAAAAAAAAAAAACAPwAAAAAAAAAAAACAPwAAAAAAAAAAAACAvwAAAAAAAAAAAACAvwAAAAAAAAAAAACAvwAAAAAAAAAAAACAvwAAAAAAAAAAAAAAAAAAgD8AAAAAAAAAAAAAgD8AAAAAAAAAAAAAgD8AAAAAAAAAAAAAgD8AAAAAAAAAAAAAgL8AAAAAAAAAAAAAgL8AAAAAAAAAAAAAgL8AAAAAAAAAAAAAgL8AAAAAAAAAAAAAgD8AAIA/AACAPwAAgD8AAAAAAAAAAAAAAAAAAAAAAACAPwAAgD8AAIA/AACAPwAAAAAAAAAAAAAAAAAAAAAAAIA/AACAPwAAgD8AAIA/AAAAAAAAAAAAAAAAAAAAAAAAgD8AAIA/AACAPwAAgD8AAAAAAAAAAAAAAAAAAAAAAACAPwAAgD8AAIA/AACAPwAAAAAAAAAAAAAAAAAAAAAAAIA/AACAPwAAgD8AAIA/AAAAAAAAAAAAAAAAAAABAAIAAAACAAMABAAFAAYABAAGAAcACAAJAAoACAAKAAsADAANAA4ADAAOAA8AEAARABIAEAASABMAFAAVABYAFAAWABcA" }],
+  "bufferViews": [
+    { "buffer": 0, "byteOffset": 0, "byteLength": 288, "target": 34962 },
+    { "buffer": 0, "byteOffset": 288, "byteLength": 288, "target": 34962 },
+    { "buffer": 0, "byteOffset": 576, "byteLength": 192, "target": 34962 },
+    { "buffer": 0, "byteOffset": 768, "byteLength": 72, "target": 34963 }
+  ],
+  "accessors": [
+    { "bufferView": 0, "componentType": 5126, "count": 24, "type": "VEC3", "min": [-0.5, -0.5, -0.5], "max": [0.5, 0.5, 0.5] },
+    { "bufferView": 1, "componentType": 5126, "count": 24, "type": "VEC3" },
+    { "bufferView": 2, "componentType": 5126, "count": 24, "type": "VEC2" },
+    { "bufferView": 3, "componentType": 5123, "count": 36, "type": "SCALAR" }
+  ]
+}

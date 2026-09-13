@@ -8,5 +8,9 @@ license.workspace = true
 authors.workspace = true
 publish = false
 
+[dependencies]
+gltf.workspace = true
+image.workspace = true
+
 [lints]
 workspace = true

@@ -18,6 +18,21 @@ target_link_libraries(ackee_header_smoke PRIVATE ackee::sdk)
 ackee_set_warnings(ackee_header_smoke)
 add_test(NAME ackee_header_smoke COMMAND ackee_header_smoke)
 
+# SDK behaviour against a fake in-process engine (reflection, lifecycle, exceptions).
+set(behavior_entry "${CMAKE_CURRENT_BINARY_DIR}/sdk_behavior_module_entry.cpp")
+file(GENERATE OUTPUT "${behavior_entry}" CONTENT
+"#define ACKEE_MODULE_NAME \"sdk_behavior\"
+#include \"${ACKEE_SDK_ROOT}/src/module_entry.cpp\"
+")
+add_executable(ackee_sdk_behavior sdk_behavior.cpp "${behavior_entry}")
+target_link_libraries(ackee_sdk_behavior PRIVATE ackee::sdk)
+ackee_set_warnings(ackee_sdk_behavior)
+add_test(NAME ackee_sdk_behavior COMMAND ackee_sdk_behavior)
+
+# ackee_add_module() produces a loadable module in every supported standard.
+ackee_add_module(ackee_example_module SOURCES example_module.cpp)
+ackee_set_warnings(ackee_example_module)
+
 # Modules: `import ackee;` must work when enabled.
 if(ACKEE_USE_MODULES)
     add_executable(ackee_module_smoke module_smoke.cpp)

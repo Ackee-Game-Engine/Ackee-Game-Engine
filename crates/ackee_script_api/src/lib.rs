@@ -1,21 +1,295 @@
-//! The stable C ABI exposed to gameplay modules written in C++ or Rust.
+//! The stable C ABI between the engine and gameplay modules written in C++ or Rust.
 //!
-//! Everything that crosses the module boundary is `#[repr(C)]` and uses
-//! `extern "C"` functions. The API is versioned: a module declares the major
-//! version it was built against and the host refuses incompatible modules.
-//! The C header (`sdk/cpp/include/ackee/ackee_api.h`) will be generated from
-//! this crate with cbindgen in Phase 2.
+//! Everything here is plain data (`#[repr(C)]`) or `extern "C"` function
+//! pointers. The C header `sdk/cpp/include/ackee/ackee_api.h` is generated from
+//! this file with cbindgen; `cargo test -p ackee_script_api` fails if it is out
+//! of date, and `ACKEE_BLESS=1 cargo test -p ackee_script_api` regenerates it.
+//!
+//! # Module protocol
+//! A module is a shared library exporting one function:
+//!
+//! ```c
+//! const AckeeModuleDesc* ackee_module_init(const AckeeApi* api);
+//! ```
+//!
+//! The host calls it once after loading. The returned description (and every
+//! pointer inside it) must stay valid until the module is unloaded. The host
+//! allocates each component object (`size`/`align` bytes) and calls
+//! `construct` to initialize it in place and `destruct` before freeing it.
+//! Callbacks return [`ACKEE_OK`] or [`ACKEE_ERROR`] and must never unwind
+//! (no C++ exceptions or Rust panics may cross the boundary).
+//!
+//! # Versioning
+//! A module is compatible when its `abi_major` equals the host's and its
+//! `abi_minor` is not newer. New functions are only ever appended to
+//! [`AckeeApi`], which bumps the minor version.
+
+#![allow(non_camel_case_types)]
+
+use std::ffi::{c_char, c_void};
 
 /// Major ABI version. Bumped only for breaking changes.
 pub const ACKEE_API_VERSION_MAJOR: u32 = 1;
-/// Minor ABI version. Bumped when functions are appended to the API table.
+/// Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
 pub const ACKEE_API_VERSION_MINOR: u32 = 0;
 
+/// Name of the function every module exports.
+pub const ACKEE_MODULE_INIT_SYMBOL: &str = "ackee_module_init";
+
 /// Returns the ABI version as `major << 16 | minor`.
-#[unsafe(no_mangle)]
-pub extern "C" fn ackee_api_version() -> u32 {
+pub const fn ackee_api_packed_version() -> u32 {
     (ACKEE_API_VERSION_MAJOR << 16) | ACKEE_API_VERSION_MINOR
 }
+
+// ----- Status, languages, log levels -------------------------------------------------------
+
+pub type AckeeStatus = i32;
+pub const ACKEE_OK: AckeeStatus = 0;
+pub const ACKEE_ERROR: AckeeStatus = 1;
+
+pub const ACKEE_LANGUAGE_CPP: u32 = 1;
+pub const ACKEE_LANGUAGE_RUST: u32 = 2;
+
+pub const ACKEE_LOG_TRACE: u32 = 0;
+pub const ACKEE_LOG_DEBUG: u32 = 1;
+pub const ACKEE_LOG_INFO: u32 = 2;
+pub const ACKEE_LOG_WARN: u32 = 3;
+pub const ACKEE_LOG_ERROR: u32 = 4;
+
+/// Property types for [`AckeeFieldInfo::type_`]. Values match `ackee_reflect::PropertyType`.
+pub const ACKEE_PROPERTY_BOOL: u32 = 1;
+pub const ACKEE_PROPERTY_I32: u32 = 2;
+pub const ACKEE_PROPERTY_I64: u32 = 3;
+pub const ACKEE_PROPERTY_U32: u32 = 4;
+pub const ACKEE_PROPERTY_U64: u32 = 5;
+pub const ACKEE_PROPERTY_F32: u32 = 6;
+pub const ACKEE_PROPERTY_F64: u32 = 7;
+pub const ACKEE_PROPERTY_VEC3: u32 = 8;
+pub const ACKEE_PROPERTY_QUAT: u32 = 9;
+
+// ----- Keys --------------------------------------------------------------------------------
+
+pub const ACKEE_KEY_UNKNOWN: u32 = 0;
+pub const ACKEE_KEY_A: u32 = 1;
+pub const ACKEE_KEY_B: u32 = 2;
+pub const ACKEE_KEY_C: u32 = 3;
+pub const ACKEE_KEY_D: u32 = 4;
+pub const ACKEE_KEY_E: u32 = 5;
+pub const ACKEE_KEY_F: u32 = 6;
+pub const ACKEE_KEY_G: u32 = 7;
+pub const ACKEE_KEY_H: u32 = 8;
+pub const ACKEE_KEY_I: u32 = 9;
+pub const ACKEE_KEY_J: u32 = 10;
+pub const ACKEE_KEY_K: u32 = 11;
+pub const ACKEE_KEY_L: u32 = 12;
+pub const ACKEE_KEY_M: u32 = 13;
+pub const ACKEE_KEY_N: u32 = 14;
+pub const ACKEE_KEY_O: u32 = 15;
+pub const ACKEE_KEY_P: u32 = 16;
+pub const ACKEE_KEY_Q: u32 = 17;
+pub const ACKEE_KEY_R: u32 = 18;
+pub const ACKEE_KEY_S: u32 = 19;
+pub const ACKEE_KEY_T: u32 = 20;
+pub const ACKEE_KEY_U: u32 = 21;
+pub const ACKEE_KEY_V: u32 = 22;
+pub const ACKEE_KEY_W: u32 = 23;
+pub const ACKEE_KEY_X: u32 = 24;
+pub const ACKEE_KEY_Y: u32 = 25;
+pub const ACKEE_KEY_Z: u32 = 26;
+pub const ACKEE_KEY_DIGIT_0: u32 = 27;
+pub const ACKEE_KEY_DIGIT_1: u32 = 28;
+pub const ACKEE_KEY_DIGIT_2: u32 = 29;
+pub const ACKEE_KEY_DIGIT_3: u32 = 30;
+pub const ACKEE_KEY_DIGIT_4: u32 = 31;
+pub const ACKEE_KEY_DIGIT_5: u32 = 32;
+pub const ACKEE_KEY_DIGIT_6: u32 = 33;
+pub const ACKEE_KEY_DIGIT_7: u32 = 34;
+pub const ACKEE_KEY_DIGIT_8: u32 = 35;
+pub const ACKEE_KEY_DIGIT_9: u32 = 36;
+pub const ACKEE_KEY_SPACE: u32 = 37;
+pub const ACKEE_KEY_ENTER: u32 = 38;
+pub const ACKEE_KEY_ESCAPE: u32 = 39;
+pub const ACKEE_KEY_TAB: u32 = 40;
+pub const ACKEE_KEY_BACKSPACE: u32 = 41;
+pub const ACKEE_KEY_LEFT: u32 = 42;
+pub const ACKEE_KEY_RIGHT: u32 = 43;
+pub const ACKEE_KEY_UP: u32 = 44;
+pub const ACKEE_KEY_DOWN: u32 = 45;
+pub const ACKEE_KEY_SHIFT_LEFT: u32 = 46;
+pub const ACKEE_KEY_SHIFT_RIGHT: u32 = 47;
+pub const ACKEE_KEY_CONTROL_LEFT: u32 = 48;
+pub const ACKEE_KEY_CONTROL_RIGHT: u32 = 49;
+pub const ACKEE_KEY_ALT_LEFT: u32 = 50;
+pub const ACKEE_KEY_ALT_RIGHT: u32 = 51;
+
+// ----- Plain data --------------------------------------------------------------------------
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct AckeeEntity {
+    pub index: u32,
+    pub generation: u32,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct AckeeVec3 {
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AckeeQuat {
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+    pub w: f32,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AckeeTransform {
+    pub translation: AckeeVec3,
+    pub rotation: AckeeQuat,
+    pub scale: AckeeVec3,
+}
+
+/// One reflected property of a component type.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct AckeeFieldInfo {
+    /// NUL-terminated UTF-8 name.
+    pub name: *const c_char,
+    /// One of the `ACKEE_PROPERTY_*` constants.
+    pub type_: u32,
+    /// Byte offset from the start of the object.
+    pub offset: u32,
+}
+
+/// Per-call context handed to component callbacks.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct AckeeContext {
+    pub api: *const AckeeApi,
+    /// Opaque host state; pass it back to every [`AckeeApi`] function.
+    pub host: *mut c_void,
+    /// The entity that owns the component being called.
+    pub entity: AckeeEntity,
+}
+
+/// Initializes a host-allocated object in place.
+pub type AckeeConstructFn = unsafe extern "C" fn(object: *mut c_void) -> AckeeStatus;
+/// Destroys an object in place; the host frees the memory afterwards.
+pub type AckeeDestructFn = unsafe extern "C" fn(object: *mut c_void);
+pub type AckeeCallbackFn =
+    unsafe extern "C" fn(object: *mut c_void, context: *const AckeeContext) -> AckeeStatus;
+pub type AckeeTickFn = unsafe extern "C" fn(
+    object: *mut c_void,
+    context: *const AckeeContext,
+    delta_seconds: f32,
+) -> AckeeStatus;
+
+/// A component type exported by a module.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct AckeeComponentInfo {
+    /// NUL-terminated UTF-8 type name, unique within the module (e.g. `"Spinner"`).
+    pub name: *const c_char,
+    pub size: u64,
+    pub align: u64,
+    pub fields: *const AckeeFieldInfo,
+    pub field_count: u32,
+    // Function types are spelled out (not the aliases above) so cbindgen emits
+    // nullable function pointers. Signatures must match the aliases.
+    /// Required. See [`AckeeConstructFn`].
+    pub construct: Option<unsafe extern "C" fn(object: *mut c_void) -> AckeeStatus>,
+    /// Required. See [`AckeeDestructFn`].
+    pub destruct: Option<unsafe extern "C" fn(object: *mut c_void)>,
+    pub on_begin_play: Option<
+        unsafe extern "C" fn(object: *mut c_void, context: *const AckeeContext) -> AckeeStatus,
+    >,
+    pub on_tick: Option<
+        unsafe extern "C" fn(
+            object: *mut c_void,
+            context: *const AckeeContext,
+            delta_seconds: f32,
+        ) -> AckeeStatus,
+    >,
+    pub on_end_play: Option<
+        unsafe extern "C" fn(object: *mut c_void, context: *const AckeeContext) -> AckeeStatus,
+    >,
+}
+
+/// What `ackee_module_init` returns.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct AckeeModuleDesc {
+    pub abi_major: u32,
+    pub abi_minor: u32,
+    /// NUL-terminated module name; component types are addressed as `module.Type`.
+    pub name: *const c_char,
+    /// `ACKEE_LANGUAGE_CPP` or `ACKEE_LANGUAGE_RUST`.
+    pub language: u32,
+    /// C++: the `__cplusplus` value (e.g. 202002). Rust: the edition (e.g. 2024).
+    pub language_version: u32,
+    /// NUL-terminated compiler description, e.g. `"rustc 1.98.1"` or `"MSVC 19.44"`.
+    pub toolchain: *const c_char,
+    pub components: *const AckeeComponentInfo,
+    pub component_count: u32,
+}
+
+/// Engine functions available to modules. Append-only; see the crate docs.
+///
+/// Every function takes the `host` pointer from [`AckeeContext`]. Only `log` may be
+/// called with a null `host` (outside of callbacks).
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct AckeeApi {
+    pub abi_major: u32,
+    pub abi_minor: u32,
+    /// `sizeof(AckeeApi)` as built by the host.
+    pub struct_size: u32,
+    /// Writes a UTF-8 message (not necessarily NUL-terminated) to the engine log.
+    pub log:
+        unsafe extern "C" fn(host: *mut c_void, level: u32, message: *const c_char, length: usize),
+    /// Seconds since the game started.
+    pub time_elapsed: unsafe extern "C" fn(host: *mut c_void) -> f64,
+    pub entity_is_alive: unsafe extern "C" fn(host: *mut c_void, entity: AckeeEntity) -> bool,
+    /// Spawns an empty entity immediately.
+    pub spawn: unsafe extern "C" fn(host: *mut c_void) -> AckeeEntity,
+    /// Despawns an entity at the end of the current script update.
+    pub despawn: unsafe extern "C" fn(host: *mut c_void, entity: AckeeEntity) -> AckeeStatus,
+    pub get_transform: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        out: *mut AckeeTransform,
+    ) -> AckeeStatus,
+    /// Sets (adding if missing) the entity's transform.
+    pub set_transform: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        value: *const AckeeTransform,
+    ) -> AckeeStatus,
+    /// Is the key (an `ACKEE_KEY_*` constant) held?
+    pub key_down: unsafe extern "C" fn(host: *mut c_void, key: u32) -> bool,
+    /// Was the key pressed this frame?
+    pub key_pressed: unsafe extern "C" fn(host: *mut c_void, key: u32) -> bool,
+}
+
+/// Signature of the exported `ackee_module_init` function.
+pub type AckeeModuleInitFn = unsafe extern "C" fn(api: *const AckeeApi) -> *const AckeeModuleDesc;
+
+// Layout guarantees shared with the C++ SDK (`sdk/cpp/tests` checks the same values).
+const _: () = {
+    assert!(size_of::<AckeeEntity>() == 8);
+    assert!(size_of::<AckeeVec3>() == 12);
+    assert!(size_of::<AckeeQuat>() == 16);
+    assert!(size_of::<AckeeTransform>() == 40);
+    assert!(std::mem::offset_of!(AckeeTransform, rotation) == 12);
+    assert!(std::mem::offset_of!(AckeeTransform, scale) == 28);
+};
 
 #[cfg(test)]
 mod tests {
@@ -23,8 +297,15 @@ mod tests {
 
     #[test]
     fn packed_version_round_trips() {
-        let v = ackee_api_version();
+        let v = ackee_api_packed_version();
         assert_eq!(v >> 16, ACKEE_API_VERSION_MAJOR);
         assert_eq!(v & 0xFFFF, ACKEE_API_VERSION_MINOR);
+    }
+
+    #[test]
+    fn property_constants_match_reflection() {
+        // Keep in sync with ackee_reflect::PropertyType (checked there via from_raw).
+        assert_eq!(ACKEE_PROPERTY_BOOL, 1);
+        assert_eq!(ACKEE_PROPERTY_QUAT, 9);
     }
 }

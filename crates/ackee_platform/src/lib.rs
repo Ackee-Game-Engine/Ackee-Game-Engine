@@ -1,1 +1,193 @@
-//! Windowing, input devices and input action mapping.
+//! Windowing configuration and input state.
+//!
+//! The window and event loop themselves are driven by `ackee_engine`; this crate
+//! turns platform events into an [`Input`] resource that gameplay code reads.
+
+use std::collections::HashSet;
+
+use ackee_core::math::Vec2;
+pub use winit::event::MouseButton;
+use winit::event::{ElementState, WindowEvent};
+pub use winit::keyboard::KeyCode;
+use winit::keyboard::PhysicalKey;
+
+/// How the main window is created.
+#[derive(Debug, Clone)]
+pub struct WindowConfig {
+    pub title: String,
+    pub width: u32,
+    pub height: u32,
+    /// Wait for the display's refresh when presenting.
+    pub vsync: bool,
+    pub resizable: bool,
+}
+
+impl Default for WindowConfig {
+    fn default() -> Self {
+        Self {
+            title: "Ackee Engine".into(),
+            width: 1280,
+            height: 720,
+            vsync: true,
+            resizable: true,
+        }
+    }
+}
+
+/// Keyboard and mouse state for the current frame.
+#[derive(Debug, Default, Clone)]
+pub struct Input {
+    keys_down: HashSet<KeyCode>,
+    keys_pressed: HashSet<KeyCode>,
+    keys_released: HashSet<KeyCode>,
+    buttons_down: HashSet<MouseButton>,
+    buttons_pressed: HashSet<MouseButton>,
+    buttons_released: HashSet<MouseButton>,
+    cursor_position: Option<Vec2>,
+    cursor_delta: Vec2,
+    scroll_delta: Vec2,
+}
+
+impl Input {
+    /// Is the key currently held?
+    pub fn key_down(&self, key: KeyCode) -> bool {
+        self.keys_down.contains(&key)
+    }
+
+    /// Was the key pressed this frame?
+    pub fn key_pressed(&self, key: KeyCode) -> bool {
+        self.keys_pressed.contains(&key)
+    }
+
+    /// Was the key released this frame?
+    pub fn key_released(&self, key: KeyCode) -> bool {
+        self.keys_released.contains(&key)
+    }
+
+    pub fn mouse_down(&self, button: MouseButton) -> bool {
+        self.buttons_down.contains(&button)
+    }
+
+    pub fn mouse_pressed(&self, button: MouseButton) -> bool {
+        self.buttons_pressed.contains(&button)
+    }
+
+    pub fn mouse_released(&self, button: MouseButton) -> bool {
+        self.buttons_released.contains(&button)
+    }
+
+    /// Cursor position in physical pixels, or `None` if outside the window.
+    pub fn cursor_position(&self) -> Option<Vec2> {
+        self.cursor_position
+    }
+
+    /// Cursor movement since last frame, in physical pixels.
+    pub fn cursor_delta(&self) -> Vec2 {
+        self.cursor_delta
+    }
+
+    /// Scroll since last frame, in lines.
+    pub fn scroll_delta(&self) -> Vec2 {
+        self.scroll_delta
+    }
+
+    /// Records a key press or release (also used by tests and input replays).
+    pub fn set_key(&mut self, key: KeyCode, down: bool) {
+        if down {
+            if self.keys_down.insert(key) {
+                self.keys_pressed.insert(key);
+            }
+        } else if self.keys_down.remove(&key) {
+            self.keys_released.insert(key);
+        }
+    }
+
+    pub fn set_mouse_button(&mut self, button: MouseButton, down: bool) {
+        if down {
+            if self.buttons_down.insert(button) {
+                self.buttons_pressed.insert(button);
+            }
+        } else if self.buttons_down.remove(&button) {
+            self.buttons_released.insert(button);
+        }
+    }
+
+    /// Updates state from a window event.
+    pub fn handle_window_event(&mut self, event: &WindowEvent) {
+        match event {
+            WindowEvent::KeyboardInput { event, .. } => {
+                if let PhysicalKey::Code(code) = event.physical_key {
+                    self.set_key(code, event.state == ElementState::Pressed);
+                }
+            }
+            WindowEvent::MouseInput { state, button, .. } => {
+                self.set_mouse_button(*button, *state == ElementState::Pressed);
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                let position = Vec2::new(position.x as f32, position.y as f32);
+                if let Some(previous) = self.cursor_position {
+                    self.cursor_delta += position - previous;
+                }
+                self.cursor_position = Some(position);
+            }
+            WindowEvent::CursorLeft { .. } => self.cursor_position = None,
+            WindowEvent::MouseWheel { delta, .. } => {
+                self.scroll_delta += match delta {
+                    winit::event::MouseScrollDelta::LineDelta(x, y) => Vec2::new(*x, *y),
+                    winit::event::MouseScrollDelta::PixelDelta(p) => {
+                        Vec2::new(p.x as f32, p.y as f32) / 20.0
+                    }
+                };
+            }
+            WindowEvent::Focused(false) => {
+                // Keys released while unfocused never arrive; release everything.
+                for key in std::mem::take(&mut self.keys_down) {
+                    self.keys_released.insert(key);
+                }
+                for button in std::mem::take(&mut self.buttons_down) {
+                    self.buttons_released.insert(button);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Clears per-frame state. Call once at the end of every frame.
+    pub fn end_frame(&mut self) {
+        self.keys_pressed.clear();
+        self.keys_released.clear();
+        self.buttons_pressed.clear();
+        self.buttons_released.clear();
+        self.cursor_delta = Vec2::ZERO;
+        self.scroll_delta = Vec2::ZERO;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pressed_and_released_last_one_frame() {
+        let mut input = Input::default();
+        input.set_key(KeyCode::Space, true);
+        assert!(input.key_down(KeyCode::Space) && input.key_pressed(KeyCode::Space));
+        input.end_frame();
+        input.set_key(KeyCode::Space, true); // key repeat
+        assert!(input.key_down(KeyCode::Space) && !input.key_pressed(KeyCode::Space));
+        input.set_key(KeyCode::Space, false);
+        assert!(!input.key_down(KeyCode::Space) && input.key_released(KeyCode::Space));
+        input.end_frame();
+        assert!(!input.key_released(KeyCode::Space));
+    }
+
+    #[test]
+    fn losing_focus_releases_everything() {
+        let mut input = Input::default();
+        input.set_key(KeyCode::KeyW, true);
+        input.set_mouse_button(MouseButton::Left, true);
+        input.handle_window_event(&WindowEvent::Focused(false));
+        assert!(!input.key_down(KeyCode::KeyW) && input.key_released(KeyCode::KeyW));
+        assert!(!input.mouse_down(MouseButton::Left) && input.mouse_released(MouseButton::Left));
+    }
+}

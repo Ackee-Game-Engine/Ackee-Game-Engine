@@ -1,0 +1,37 @@
+use std::fmt;
+
+use crate::{ComponentId, Entity};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EcsError {
+    /// The entity was never spawned or has been despawned.
+    NoSuchEntity(Entity),
+    /// No component type is registered under this id.
+    UnknownComponent(ComponentId),
+    /// Another component type is already registered under this name.
+    ComponentNameTaken(String),
+    /// A foreign component was re-registered with a different size or alignment.
+    ComponentLayoutMismatch(String),
+}
+
+impl fmt::Display for EcsError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NoSuchEntity(e) => write!(f, "entity {e:?} does not exist"),
+            Self::UnknownComponent(id) => {
+                write!(f, "component id {} is not registered", id.index())
+            }
+            Self::ComponentNameTaken(name) => {
+                write!(f, "component name `{name}` is already registered")
+            }
+            Self::ComponentLayoutMismatch(name) => {
+                write!(
+                    f,
+                    "component `{name}` was re-registered with a different memory layout"
+                )
+            }
+        }
+    }
+}
+
+impl std::error::Error for EcsError {}

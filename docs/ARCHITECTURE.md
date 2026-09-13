@@ -55,36 +55,46 @@ C++ component types aren't known when the engine is compiled. The ECS therefore 
 - Handles cross the boundary instead of raw pointers. Entities and assets are generational indices, checked on every call.
 - Rust panics are caught with `catch_unwind` at the boundary, and the C++ SDK stops exceptions from crossing it. A bug in gameplay code is logged and doesn't corrupt the engine.
 
-### 3. C++ SDK (C++20 minimum)
-- Thin RAII/OOP wrapper in the style of Unreal's gameplay framework. Macros generate the type descriptors and C trampolines.
+### 3. Script objects and module protocol ([ADR 0004](adr/0004-script-object-model.md))
+- A module exports one function, `ackee_module_init(const AckeeApi*)`, which returns an `AckeeModuleDesc`: its name, language and standard, toolchain, and component types (size, alignment, reflected fields, construct/destruct/lifecycle function pointers).
+- The engine allocates each script object on the heap and the module constructs it in place. The ECS stores only a small slot (object pointer plus a host-owned type record), so objects are never byte-copied. That keeps C++ classes with vtables, `std::string` and similar members safe.
+- Component types are addressed as `module.Type` (e.g. `spinner_cpp.Spinner`).
+- Lifecycle: `on_begin_play` runs on the first update, then `on_tick(dt)` every frame, then `on_end_play` when the entity is despawned through the host. Despawns requested by scripts are deferred to the end of the update.
+- The loader rejects modules that target another ABI major version, C++ older than C++20, or Rust older than edition 2024 / rustc 1.87.
+
+### 4. C++ SDK (C++20 minimum)
+- `ackee::Component` base class with virtual lifecycle callbacks, in the style of Unreal's gameplay framework, plus engine access (`transform()`, `key_down()`, `spawn()`, …) that is only valid inside callbacks.
+- **Properties:** `ACKEE_PROPERTY(float, speed) = 1.0f;` declares an `ackee::Property<float, "speed">`, which uses a C++20 string-literal template argument and behaves like a `float`. The SDK finds property offsets by constructing a prototype object while property constructors record their addresses, so it never needs `offsetof` on polymorphic classes.
+- `ACKEE_REGISTER(Type)` adds the class to the module; `ackee_add_module(<name> SOURCES …)` (from `find_package(ackee)`) builds the shared library and generates the exported entry point.
+- Exceptions are caught at the boundary and logged. A component whose constructor throws during registration is skipped, and the rest of the module still loads.
 - `ackee::sdk` requires `cxx_std_20`. Projects can raise it to C++23 or C++26, and the headers `#error` on older standards.
-- C++20 features used throughout: concepts, `std::span`, `std::source_location`, `<=>`, `constinit`, designated initializers.
-- **Modules:** `import ackee;` is opt-in (`ACKEE_USE_MODULES=ON`, CMake 3.28+).
-- **C++23/26 extras** sit behind feature-test macros, for example `std::expected` and C++26 static reflection for automatic properties. They are never required.
+- **Modules:** `import ackee;` plus `#include <ackee/macros.hpp>` (modules cannot export macros). Opt-in with `ACKEE_USE_MODULES=ON`, CMake 3.28+.
 - **Minimum compilers:** MSVC 19.38, Clang 17, GCC 13 (GCC 14 for modules).
-- The ABI is plain C, so modules built as C++20, 23 or 26 all load into the same engine.
+- The ABI is plain C, so modules built as C++20, 23 or 26 all load into the same engine; the test suite loads C++20 and C++23 modules into one process.
 
-### 4. Rust SDK (edition 2024 minimum)
-- **Static mode** links gameplay into the player with no FFI cost, for shipping builds.
-- **Dylib mode** goes through the C ABI so hot reload works. Rust has no stable ABI of its own.
-- The workspace sets `edition = "2024"` and `rust-version = "1.85"`, and every crate inherits them.
+### 5. Rust SDK (edition 2024 minimum)
+- A module is a `cdylib` crate. `#[derive(Component)]` reflects fields marked `#[property]`, the `Behaviour` trait provides the lifecycle callbacks, and `ackee::module!("name", [Types…])` exports the entry point.
+- Panics are caught at the boundary and logged.
+- **Static mode** (linking gameplay into the player with no FFI cost for shipping builds) is planned for Phase 5; Phase 2 modules always load through the C ABI.
+- The workspace sets `edition = "2024"` and `rust-version = "1.87"` (edition 2024 needs 1.85; wgpu 30 needs 1.87), and every crate inherits them.
 - FFI code uses the 2024 forms (`unsafe extern`, `#[unsafe(no_mangle)]`), and `unsafe_op_in_unsafe_fn` is set to deny.
-- **Enforced in three places:**
-  - the CI edition guard ([scripts/check-rust-editions.sh](../scripts/check-rust-editions.sh))
-  - `ackee build`, which rejects game crates on edition < 2024
-  - the script host, which rejects modules whose embedded build info shows an older edition or rustc
+- **Edition 2024 is enforced in four places:**
+  - the CI edition guard for engine crates ([scripts/check-rust-editions.sh](../scripts/check-rust-editions.sh))
+  - `ackee::module!`, which fails to compile in a crate older than edition 2024
+  - `ackee build`, which rejects the crate (via `cargo metadata`) before compiling
+  - the engine's module loader, which checks the edition and rustc version the module reports
 
-### 5. Hot reload
-When a module file changes:
-1. Serialize the reflected properties of every script component.
-2. Unload the module.
-3. Load a shadow copy of the new module, so the compiler can still write the original file.
-4. Re-register the component types and restore the properties.
+### 6. Hot reload
+When a module file changes (debounced, so the linker can finish writing):
+1. Load a shadow copy of the new library and validate it. If this fails, the old version keeps running.
+2. For each instance, capture reflected properties, then destroy the old object. A prototype of each type records the old default values.
+3. Point the type records at the new code and unload the old library. Types that disappeared are removed from their entities; new types are registered.
+4. Construct new objects and restore properties by name and type. Properties that still held the old default take the new default instead, so editing a default in source updates the running game, while values changed at runtime are kept.
 
-### 6. Frame loop
+### 7. Frame loop
 Input → script tick (main thread) → parallel ECS systems (rayon) → physics step → render extract → render. A dedicated render thread can come later.
 
-### 7. Renderer ([ADR 0003](adr/0003-wgpu-renderer.md))
+### 8. Renderer ([ADR 0003](adr/0003-wgpu-renderer.md))
 Built on wgpu (DX12/Vulkan on the target platforms) with WGSL shaders. It starts as a forward renderer and grows into a render graph with PBR, shadow maps and post-processing.
 
 ## Main third-party crates

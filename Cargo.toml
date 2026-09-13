@@ -18,13 +18,15 @@ members = [
     "sdk/rust/ackee",
     "sdk/rust/ackee_macros",
     "runtime/ackee_player",
+    "samples/spinner_rust",
+    "crates/ackee_script_host/test_modules/probe_rust",
 ]
 
 [workspace.package]
 version = "0.1.0"
 # Ackee supports Rust edition 2024 or newer only. Do not lower this.
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.87"
 license = "MIT OR Apache-2.0"
 authors = ["Ackee Engine contributors"]
 
@@ -43,6 +45,18 @@ ackee_script_host = { path = "crates/ackee_script_host" }
 ackee_engine = { path = "crates/ackee_engine" }
 ackee = { path = "sdk/rust/ackee" }
 ackee_macros = { path = "sdk/rust/ackee_macros" }
+
+# Third-party
+bytemuck = { version = "1.25", features = ["derive"] }
+glam = { version = "0.33", features = ["bytemuck"] }
+gltf = "1.4"
+libloading = "0.8.9"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+pollster = "1.0"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["fmt"] }
+wgpu = "30.0"
+winit = "0.30.13"
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

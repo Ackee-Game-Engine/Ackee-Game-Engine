@@ -6,10 +6,11 @@
 #include <compare>
 #include <cstdint>
 
+#include "ackee_api.h" // C header: plain data types only
+
 namespace ackee {
 
-// Version of the C ABI this SDK targets. Must match
-// ACKEE_API_VERSION_MAJOR / ACKEE_API_VERSION_MINOR in crates/ackee_script_api.
+// Version of the C ABI this SDK targets (from the generated ackee_api.h).
 struct ApiVersion {
     std::uint32_t major;
     std::uint32_t minor;
@@ -36,7 +37,7 @@ struct ApiVersion {
     }
 };
 
-inline constexpr ApiVersion api_version{.major = 1, .minor = 0};
+inline constexpr ApiVersion api_version{.major = ACKEE_API_VERSION_MAJOR, .minor = ACKEE_API_VERSION_MINOR};
 
 inline constexpr const char* sdk_version = "0.1.0";
 

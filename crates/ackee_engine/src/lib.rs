@@ -1,1 +1,46 @@
 //! Application, plugin system and main loop that tie the engine subsystems together.
+//!
+//! ```no_run
+//! use ackee_engine::prelude::*;
+//!
+//! let mut app = App::new();
+//! app.add_startup_system(|world| {
+//!     world.spawn_bundle((Transform::from_xyz(0.0, 1.0, 5.0), Camera::default()));
+//! });
+//! app.add_system(|world| {
+//!     let dt = world.resource::<Time>().unwrap().delta_secs();
+//!     for transform in world.query::<&mut Transform>() {
+//!         transform.rotate_y(dt);
+//!     }
+//! });
+//! app.run().unwrap();
+//! ```
+
+mod app;
+mod error;
+mod runner;
+mod scripting;
+
+pub use app::{App, AppExit, Plugin};
+pub use error::EngineError;
+pub use scripting::{ModuleId, ReloadReport, ScriptError, ScriptHost, ScriptPlugin};
+
+pub use ackee_asset as asset;
+pub use ackee_core as core;
+pub use ackee_ecs as ecs;
+pub use ackee_platform as platform;
+pub use ackee_render as render;
+pub use ackee_scene as scene;
+pub use ackee_script_host as script_host;
+
+/// The types most games need.
+pub mod prelude {
+    pub use crate::{App, AppExit, EngineError, Plugin, ScriptHost, ScriptPlugin};
+    pub use ackee_asset::{ImageData, MeshData, ModelData, load_gltf};
+    pub use ackee_core::math::{Mat4, Quat, Vec2, Vec3, Vec4};
+    pub use ackee_core::{Handle, Time};
+    pub use ackee_ecs::{Component, Entity, World};
+    pub use ackee_platform::{Input, KeyCode, MouseButton, WindowConfig};
+    pub use ackee_render::{Camera, DirectionalLight, MaterialDesc, MeshRenderer, Renderer};
+    pub use ackee_scene::Transform;
+}

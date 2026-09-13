@@ -168,11 +168,10 @@ Internal work that networking, graphs, ragdolls, terrain and web would otherwise
     - [x] Nested `children` in the scene format, saves and prefabs; flat files are unchanged.
     - [x] ABI transform calls keep world-space meaning; local-transform, parent and child calls are added (ABI 1.3, both SDKs). Despawning an entity despawns its children.
     - [x] Editor tree view, multi-selection and drag reparenting that keeps world transforms, with undo. This closes the open Phase 4 item.
-  - [ ] **Asynchronous sources for `ackee_vfs`**
-    - Today `ackee_vfs::read` is synchronous and falls back to `std::fs`, and `mount` is process-global.
-    - Add a `Source` trait behind the mount table: the existing pack and directory sources, and `Http` in Phase 11.
-    - Add `read_async`, and an `AssetServer` that decodes from bytes without blocking the frame.
-    - On wasm, builds without `std::fs` compile with the directory fallback turned off.
+  - [x] **Asynchronous sources for `ackee_vfs`**
+    - A `Source` trait behind the (still process-global) mount table: `Pack` and `DirectorySource` now, `Http` in Phase 11. `mount_source` mounts any source; later mounts win.
+    - `read_async` returns a `Pending` (poll, await or wait) served by a small I/O worker pool, inline on wasm32. `ackee_asset::AssetLoader<T>` reads asynchronously and decodes images, models and text on the workers, polled per frame. The game plugin keeps its synchronous spawn-time loads so replays stay frame-exact.
+    - The disk fallback is the default `disk` feature; builds without it only see mounted sources. (The wasm32 build itself is checked with the `wasm-check` job, not yet run.)
   - [ ] **Static-link module mode** (deferred in Phase 5, ADR 0006)
     - `ScriptHost::register_static(name, init)` next to libloading.
     - Rust: `ackee::module!` also emits a non-exported `ackee_module_desc` under `cfg(ackee_static)`.

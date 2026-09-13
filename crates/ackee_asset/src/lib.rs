@@ -1,13 +1,16 @@
 //! Asset loading: meshes, materials and images on the CPU side.
 //!
 //! Loads go through [`ackee_vfs`], so they read mounted content packs as well as the disk.
+//! [`AssetLoader`] loads and decodes in the background instead of blocking the caller.
 
 pub mod animation;
 pub mod cooked;
 mod gltf_import;
+mod loader;
 mod mesh;
 
 pub use gltf_import::load_gltf;
+pub use loader::{AssetLoader, Decode, LoadState};
 
 /// Loads a PNG or JPEG file as sRGB RGBA8.
 pub fn load_image(path: impl AsRef<std::path::Path>) -> Result<ImageData, AssetError> {
@@ -16,7 +19,12 @@ pub fn load_image(path: impl AsRef<std::path::Path>) -> Result<ImageData, AssetE
         path: path.to_owned(),
         source,
     })?;
-    let image = image::load_from_memory(&bytes)
+    decode_image(path, &bytes)
+}
+
+/// Decodes PNG or JPEG bytes as sRGB RGBA8; `path` names them in errors.
+pub fn decode_image(path: &std::path::Path, bytes: &[u8]) -> Result<ImageData, AssetError> {
+    let image = image::load_from_memory(bytes)
         .map_err(|e| AssetError::Unsupported {
             path: path.to_owned(),
             reason: e.to_string(),

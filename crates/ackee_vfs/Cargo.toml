@@ -11,5 +11,10 @@ publish = false
 [dependencies]
 lz4_flex = { version = "0.14", default-features = false, features = ["std"] }
 
+[features]
+default = ["disk"]
+# Fall back to the disk for files no mounted source has. Off for the web player.
+disk = []
+
 [lints]
 workspace = true

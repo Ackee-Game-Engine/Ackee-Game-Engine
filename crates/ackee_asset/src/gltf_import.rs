@@ -4,16 +4,40 @@ use std::path::Path;
 
 use gltf::image::Format;
 
+use glam::{Mat4, Quat, Vec3};
+
 use crate::AssetError;
+use crate::animation::{AnimationClip, Channel, Joint, JointPose, Keyframes, Skeleton};
 use crate::mesh::{ImageData, MaterialData, MeshData, ModelData, Primitive};
 
 /// Loads every triangle primitive of the default scene, with materials and images.
+///
+/// Files in a mounted pack are usually cooked models (see [`crate::cooked`]); a packed `.glb`
+/// or self-contained `.gltf` also works.
 pub fn load_gltf(path: impl AsRef<Path>) -> Result<ModelData, AssetError> {
     let path = path.as_ref();
-    let (document, buffers, images) = gltf::import(path).map_err(|source| AssetError::Gltf {
+    let gltf_error = |source| AssetError::Gltf {
         path: path.to_owned(),
         source,
-    })?;
+    };
+    let (document, buffers, images) = match ackee_vfs::read_packed(path) {
+        Some(bytes) => {
+            let bytes = bytes.map_err(|source| AssetError::Io {
+                path: path.to_owned(),
+                source,
+            })?;
+            if crate::cooked::is_cooked_model(&bytes) {
+                return crate::cooked::decode_model(&bytes).map_err(|reason| {
+                    AssetError::Unsupported {
+                        path: path.to_owned(),
+                        reason,
+                    }
+                });
+            }
+            gltf::import_slice(&bytes).map_err(gltf_error)?
+        }
+        None => gltf::import(path).map_err(gltf_error)?,
+    };
 
     let mut model = ModelData {
         images: images
@@ -22,7 +46,18 @@ pub fn load_gltf(path: impl AsRef<Path>) -> Result<ModelData, AssetError> {
             .collect::<Result<_, _>>()?,
         materials: document.materials().map(convert_material).collect(),
         primitives: Vec::new(),
+        skeleton: None,
+        animations: Vec::new(),
     };
+    if let Some(skin) = document.skins().next() {
+        let (skeleton, joint_nodes) = convert_skin(&document, &skin, &buffers);
+        model.animations = document
+            .animations()
+            .map(|animation| convert_animation(&animation, &joint_nodes, &buffers))
+            .filter(|clip| !clip.channels.is_empty())
+            .collect();
+        model.skeleton = Some(skeleton);
+    }
 
     let scene = document
         .default_scene()
@@ -50,6 +85,7 @@ fn visit_node(
     model: &mut ModelData,
 ) -> Result<(), AssetError> {
     let transform = mul_mat4(parent, node.transform().matrix());
+    let skinned = node.skin().is_some();
     if let Some(mesh) = node.mesh() {
         for primitive in mesh.primitives() {
             if primitive.mode() != gltf::mesh::Mode::Triangles {
@@ -83,15 +119,26 @@ fn visit_node(
                 Some(uvs) => uvs.into_f32().collect(),
                 None => vec![[0.0, 0.0]; vertex_count],
             };
+            let (joints, weights) = match (skinned, reader.read_joints(0), reader.read_weights(0)) {
+                (true, Some(joints), Some(weights)) => (
+                    joints.into_u16().collect(),
+                    weights.into_f32().map(normalize_weights).collect(),
+                ),
+                _ => (Vec::new(), Vec::new()),
+            };
+            let skinned = !joints.is_empty();
             model.primitives.push(Primitive {
                 mesh: MeshData {
                     positions,
                     normals,
                     uvs,
                     indices,
+                    joints,
+                    weights,
                 },
                 material: primitive.material().index(),
-                transform,
+                // Skinned vertices are positioned by the skeleton, not the node.
+                transform: if skinned { IDENTITY } else { transform },
             });
         }
     }
@@ -99,6 +146,158 @@ fn visit_node(
         visit_node(path, &child, transform, buffers, model)?;
     }
     Ok(())
+}
+
+const IDENTITY: [[f32; 4]; 4] = [
+    [1.0, 0.0, 0.0, 0.0],
+    [0.0, 1.0, 0.0, 0.0],
+    [0.0, 0.0, 1.0, 0.0],
+    [0.0, 0.0, 0.0, 1.0],
+];
+
+fn normalize_weights(weights: [f32; 4]) -> [f32; 4] {
+    let sum: f32 = weights.iter().sum();
+    if sum > 0.0 {
+        weights.map(|w| w / sum)
+    } else {
+        [1.0, 0.0, 0.0, 0.0]
+    }
+}
+
+fn pose(node: &gltf::Node<'_>) -> JointPose {
+    let (translation, rotation, scale) = node.transform().decomposed();
+    JointPose {
+        translation: Vec3::from(translation),
+        rotation: Quat::from_array(rotation),
+        scale: Vec3::from(scale),
+    }
+}
+
+/// The skeleton of a skin, and the node index of each joint.
+fn convert_skin(
+    document: &gltf::Document,
+    skin: &gltf::Skin<'_>,
+    buffers: &[gltf::buffer::Data],
+) -> (Skeleton, Vec<usize>) {
+    let mut parents = vec![None; document.nodes().len()];
+    for node in document.nodes() {
+        for child in node.children() {
+            parents[child.index()] = Some(node.index());
+        }
+    }
+    let nodes: Vec<gltf::Node<'_>> = document.nodes().collect();
+    let joint_nodes: Vec<usize> = skin.joints().map(|n| n.index()).collect();
+    let joint_of = |node: usize| joint_nodes.iter().position(|&j| j == node);
+
+    let mut root = Mat4::IDENTITY;
+    let joints = skin
+        .joints()
+        .map(|node| {
+            // The nearest ancestor that is also a joint.
+            let mut ancestor = parents[node.index()];
+            let mut above = Vec::new();
+            let parent = loop {
+                match ancestor {
+                    Some(index) => match joint_of(index) {
+                        Some(joint) => break Some(joint),
+                        None => {
+                            above.push(index);
+                            ancestor = parents[index];
+                        }
+                    },
+                    None => break None,
+                }
+            };
+            if parent.is_none() {
+                root = above.iter().rev().fold(Mat4::IDENTITY, |m, &i| {
+                    m * Mat4::from_cols_array_2d(&nodes[i].transform().matrix())
+                });
+            }
+            Joint {
+                name: node
+                    .name()
+                    .map_or_else(|| format!("joint{}", node.index()), str::to_owned),
+                parent,
+                rest: pose(&node),
+            }
+        })
+        .collect();
+    let inverse_bind = skin
+        .reader(|buffer| buffers.get(buffer.index()).map(|data| &data.0[..]))
+        .read_inverse_bind_matrices()
+        .map(|matrices| matrices.map(|m| Mat4::from_cols_array_2d(&m)).collect())
+        .unwrap_or_else(|| vec![Mat4::IDENTITY; joint_nodes.len()]);
+    (
+        Skeleton {
+            joints,
+            inverse_bind,
+            root,
+        },
+        joint_nodes,
+    )
+}
+
+/// Cubic spline keys store (in-tangent, value, out-tangent); this keeps the values.
+fn spline_values<T: Copy>(values: Vec<T>, cubic: bool) -> Vec<T> {
+    if cubic {
+        values.chunks(3).filter_map(|c| c.get(1).copied()).collect()
+    } else {
+        values
+    }
+}
+
+fn convert_animation(
+    animation: &gltf::Animation<'_>,
+    joint_nodes: &[usize],
+    buffers: &[gltf::buffer::Data],
+) -> AnimationClip {
+    use gltf::animation::Interpolation;
+    use gltf::animation::util::ReadOutputs;
+
+    let mut channels = Vec::new();
+    let mut duration: f32 = 0.0;
+    for channel in animation.channels() {
+        let Some(joint) = joint_nodes
+            .iter()
+            .position(|&n| n == channel.target().node().index())
+        else {
+            continue;
+        };
+        let reader = channel.reader(|buffer| buffers.get(buffer.index()).map(|data| &data.0[..]));
+        let (Some(inputs), Some(outputs)) = (reader.read_inputs(), reader.read_outputs()) else {
+            continue;
+        };
+        let times: Vec<f32> = inputs.collect();
+        let interpolation = channel.sampler().interpolation();
+        let cubic = interpolation == Interpolation::CubicSpline;
+        let values = match outputs {
+            ReadOutputs::Translations(v) => {
+                Keyframes::Translation(spline_values(v.map(Vec3::from).collect(), cubic))
+            }
+            ReadOutputs::Rotations(v) => Keyframes::Rotation(spline_values(
+                v.into_f32().map(Quat::from_array).collect(),
+                cubic,
+            )),
+            ReadOutputs::Scales(v) => {
+                Keyframes::Scale(spline_values(v.map(Vec3::from).collect(), cubic))
+            }
+            ReadOutputs::MorphTargetWeights(_) => continue,
+        };
+        duration = duration.max(times.last().copied().unwrap_or(0.0));
+        channels.push(Channel {
+            joint,
+            times,
+            values,
+            step: interpolation == Interpolation::Step,
+        });
+    }
+    AnimationClip {
+        name: animation
+            .name()
+            .map_or_else(|| format!("animation{}", animation.index()), str::to_owned),
+        duration,
+        channels,
+    }
 }
 
 fn convert_material(material: gltf::Material<'_>) -> MaterialData {

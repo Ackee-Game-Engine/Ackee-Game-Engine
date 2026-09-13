@@ -8,7 +8,8 @@ use std::path::PathBuf;
 use ackee_asset::load_gltf;
 use ackee_core::math::Vec3;
 use ackee_ecs::World;
-use ackee_render::{Camera, DirectionalLight, MaterialDesc, MeshRenderer, RenderError, Renderer};
+use ackee_render::Camera;
+use ackee_render::{DirectionalLight, MaterialDesc, MeshRenderer, RenderError, Renderer};
 use ackee_scene::Transform;
 
 fn headless_renderer(width: u32, height: u32) -> Option<Renderer> {
@@ -243,5 +244,228 @@ fn replacing_a_texture_updates_materials_that_use_it() {
         shrunk.pixel(4, 4),
         after,
         "the replaced mesh no longer covers the corner"
+    );
+}
+
+#[test]
+fn camera_2d_draws_sprites_in_layer_order_with_exact_colors() {
+    use ackee_render::{Camera2d, PostSettings, Sprite};
+    let Some(mut renderer) = headless_renderer(200, 100) else {
+        return;
+    };
+    renderer.set_post_settings(PostSettings {
+        tonemapping: false,
+        bloom_intensity: 0.0,
+        ..Default::default()
+    });
+    let mut world = World::new();
+    world.spawn_bundle((
+        Transform::from_xyz(0.0, 0.0, 10.0),
+        Camera2d {
+            height: 10.0,
+            clear_color: [0.0, 0.0, 0.0, 1.0],
+            active: true,
+        },
+    ));
+    // Red below, green above (higher layer) overlapping on the right half.
+    world.spawn_bundle((
+        Transform::from_xyz(2.5, 0.0, 0.0),
+        Sprite {
+            color: [1.0, 0.0, 0.0, 1.0],
+            size: [5.0, 5.0],
+            layer: 0,
+            ..Default::default()
+        },
+    ));
+    world.spawn_bundle((
+        Transform::from_xyz(5.0, 0.0, 0.0),
+        Sprite {
+            color: [0.0, 1.0, 0.0, 1.0],
+            size: [5.0, 5.0],
+            layer: 1,
+            ..Default::default()
+        },
+    ));
+    renderer.render_world(&world).unwrap();
+    let image = renderer.read_pixels().unwrap();
+    // 10 units tall over 100 px: 10 px per unit; the view is 20 units wide, x = 0 at px 100.
+    assert_eq!(image.pixel(10, 50)[..3], [0, 0, 0], "background");
+    assert_eq!(image.pixel(115, 50)[..3], [255, 0, 0], "red only");
+    assert_eq!(
+        image.pixel(140, 50)[..3],
+        [0, 255, 0],
+        "green on top of red"
+    );
+    assert_eq!(image.pixel(115, 20)[..3], [0, 0, 0], "above the sprites");
+}
+
+#[test]
+fn particles_glow_where_they_are() {
+    use ackee_render::ParticleEmitter;
+    use ackee_scene::format::ParticlesDesc;
+    let Some(mut renderer) = headless_renderer(160, 120) else {
+        return;
+    };
+    let mut world = World::new();
+    world.spawn_bundle((
+        Transform::from_xyz(0.0, 0.0, 6.0).looking_at(Vec3::ZERO, Vec3::Y),
+        Camera {
+            clear_color: [0.0, 0.0, 0.0, 1.0],
+            ..Default::default()
+        },
+    ));
+    let emitter_at = Transform::from_xyz(-1.5, 0.0, 0.0);
+    let mut emitter = ParticleEmitter::new(
+        ParticlesDesc {
+            rate: 0.0,
+            burst: 40,
+            speed: [0.0, 0.1],
+            size: [1.0, 1.0],
+            color_start: [2.0, 1.0, 0.3, 1.0],
+            color_end: [2.0, 1.0, 0.3, 1.0],
+            ..Default::default()
+        },
+        None,
+        7,
+    );
+    emitter.update(0.0, &emitter_at);
+    world.spawn_bundle((emitter_at, emitter));
+    renderer.render_world(&world).unwrap();
+    let image = renderer.read_pixels().unwrap();
+    let brightness = |x, y| {
+        image.pixel(x, y)[..3]
+            .iter()
+            .map(|&c| u32::from(c))
+            .sum::<u32>()
+    };
+    let left = brightness(80 - 30, 60);
+    let right = brightness(80 + 30, 60);
+    assert!(left > 300, "additive particles light up their spot: {left}");
+    assert!(right < 60, "nothing on the other side: {right}");
+}
+
+#[test]
+fn ui_text_and_rectangles_draw_over_the_scene() {
+    use ackee_scene::ui::{TextAlign, UiCanvas};
+    let Some(mut renderer) = headless_renderer(640, 360) else {
+        return;
+    };
+    let mut world = World::new();
+    let mut canvas = UiCanvas::default();
+    // 360 px tall for 720 UI units: half a pixel per unit.
+    canvas.rect([40.0, 40.0, 200.0, 100.0], [0.0, 0.0, 1.0, 1.0]);
+    canvas.text(
+        [640.0, 300.0],
+        96.0,
+        [1.0, 1.0, 1.0, 1.0],
+        TextAlign::Center,
+        "SCORE 42",
+    );
+    world.insert_resource(canvas);
+    renderer.render_world(&world).unwrap();
+    let image = renderer.read_pixels().unwrap();
+    if let Some(dir) = std::env::var_os("ACKEE_TEST_OUTPUT") {
+        image
+            .save_png(PathBuf::from(dir).join("headless_ui.png"))
+            .unwrap();
+    }
+    assert_eq!(image.pixel(70, 45)[..3], [0, 0, 255], "the rectangle");
+    // Text: white glyph pixels within its line, centered horizontally.
+    let white_columns: Vec<u32> = (0..640)
+        .filter(|&x| (150..200).any(|y| image.pixel(x, y)[0] > 200 && image.pixel(x, y)[2] > 200))
+        .collect();
+    assert!(
+        white_columns.len() > 60,
+        "glyphs drawn ({} columns)",
+        white_columns.len()
+    );
+    let (first, last) = (white_columns[0], *white_columns.last().unwrap());
+    let center = (first + last) as f32 / 2.0;
+    assert!(
+        (center - 320.0).abs() < 12.0,
+        "centered text: {first}..{last}"
+    );
+    let width = (last - first) as f32;
+    let expected = ackee_scene::ui::text_width("SCORE 42", 96.0) * 0.5;
+    assert!(
+        (width - expected).abs() < 20.0,
+        "text width {width} vs estimate {expected}"
+    );
+}
+
+#[test]
+fn skinned_meshes_follow_their_joints() {
+    use ackee_render::SkinnedMeshRenderer;
+    let Some(mut renderer) = headless_renderer(160, 120) else {
+        return;
+    };
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../samples/demo_assets/models/robot.gltf");
+    let model = load_gltf(path).unwrap();
+    let skeleton = model.skeleton.clone().unwrap();
+    let primitive = &model.primitives[0];
+    let mesh = renderer.upload_mesh(&primitive.mesh);
+    let texture = renderer.upload_texture(&model.images[0]);
+    let material = renderer.create_material(MaterialDesc {
+        base_color_texture: Some(texture),
+        ..Default::default()
+    });
+
+    let render = |renderer: &mut Renderer, joints: Vec<ackee_core::math::Mat4>| {
+        let mut world = World::new();
+        world.spawn_bundle((
+            Transform::from_xyz(0.0, 0.3, 3.0).looking_at(Vec3::new(0.0, 0.3, 0.0), Vec3::Y),
+            Camera {
+                clear_color: [0.0, 0.0, 0.0, 1.0],
+                ..Default::default()
+            },
+        ));
+        world.spawn_bundle((
+            Transform::default().looking_to(Vec3::new(-0.3, -1.0, -0.5), Vec3::Y),
+            DirectionalLight::default(),
+        ));
+        world.spawn_bundle((
+            Transform::default(),
+            SkinnedMeshRenderer {
+                mesh,
+                material,
+                joints,
+            },
+        ));
+        renderer.render_world(&world).unwrap();
+        renderer.read_pixels().unwrap()
+    };
+    let rest = render(&mut renderer, skeleton.palette(&skeleton.rest_pose()));
+    let mut pose = skeleton.rest_pose();
+    model
+        .animations
+        .iter()
+        .find(|c| c.name == "Wave")
+        .unwrap()
+        .sample(0.9, &mut pose);
+    let waving = render(&mut renderer, skeleton.palette(&pose));
+    if let Some(dir) = std::env::var_os("ACKEE_TEST_OUTPUT") {
+        waving
+            .save_png(PathBuf::from(dir).join("headless_skinned.png"))
+            .unwrap();
+    }
+    let lit = |image: &ackee_asset::ImageData, x0: u32, x1: u32, y0: u32, y1: u32| {
+        (y0..y1)
+            .flat_map(|y| (x0..x1).map(move |x| (x, y)))
+            .filter(|&(x, y)| image.pixel(x, y)[..3].iter().any(|&c| c > 20))
+            .count()
+    };
+    assert!(lit(&rest, 60, 100, 20, 100) > 400, "the robot is visible");
+    // Raised above the head, the waving hand is the highest point of the robot.
+    let top_row = |image: &ackee_asset::ImageData| {
+        (0..image.height)
+            .find(|&y| (0..image.width).any(|x| image.pixel(x, y)[..3].iter().any(|&c| c > 20)))
+            .unwrap_or(image.height)
+    };
+    assert!(
+        top_row(&waving) + 2 < top_row(&rest),
+        "the waving arm reaches above the head: row {} vs {}",
+        top_row(&waving),
+        top_row(&rest)
     );
 }

@@ -11,6 +11,7 @@ mod content;
 mod gpu;
 mod hierarchy;
 mod inspector;
+mod profiler;
 mod settings;
 mod viewport;
 mod window;

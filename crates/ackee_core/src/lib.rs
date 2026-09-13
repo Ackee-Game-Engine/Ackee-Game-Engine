@@ -1,7 +1,8 @@
-//! Core types for Ackee Engine: math, logging, time and generational handles.
+//! Core types for Ackee Engine: math, logging, profiling, time and generational handles.
 
 pub mod handle;
 pub mod log;
+pub mod profile;
 pub mod time;
 
 /// Math types (vectors, quaternions, matrices). Re-exported from `glam`.

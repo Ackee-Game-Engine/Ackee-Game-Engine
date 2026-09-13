@@ -48,6 +48,10 @@ pub struct EnvironmentDesc {
     pub bloom_intensity: f32,
     /// Meters per second squared.
     pub gravity: [f32; 3],
+    /// ACES tonemapping of the lit scene. 2D games usually turn it off to keep exact colors.
+    pub tonemapping: bool,
+    /// Seed for gameplay random numbers and particles, so runs repeat exactly.
+    pub seed: u32,
 }
 
 impl Default for EnvironmentDesc {
@@ -57,6 +61,8 @@ impl Default for EnvironmentDesc {
             bloom_threshold: 1.0,
             bloom_intensity: 0.35,
             gravity: [0.0, -9.81, 0.0],
+            tonemapping: true,
+            seed: 1,
         }
     }
 }
@@ -90,6 +96,15 @@ pub struct EntityDesc {
     pub collider: Option<ColliderDesc>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub character_controller: Option<CharacterControllerDesc>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sprite: Option<SpriteDesc>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub camera_2d: Option<Camera2dDesc>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub particles: Option<ParticlesDesc>,
+    /// Plays the skeletal animations of a skinned glTF mesh.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub animator: Option<AnimatorDesc>,
     /// Gameplay (script) components.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub components: Vec<ComponentDesc>,
@@ -230,6 +245,179 @@ impl Default for LightDesc {
             intensity: 3.0,
             ambient: [0.08, 0.09, 0.12],
             shadows: true,
+        }
+    }
+}
+
+/// A textured quad in the XY plane, for 2D games (or signs and billboards in 3D).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SpriteDesc {
+    /// Image file relative to the asset directory; unset draws a solid quad.
+    pub texture: Option<String>,
+    /// Linear RGBA tint.
+    pub color: [f32; 4],
+    /// Width and height in world units (multiplied by the transform's scale).
+    pub size: [f32; 2],
+    /// Pivot within the quad: (0, 0) bottom-left, (0.5, 0.5) center.
+    pub anchor: [f32; 2],
+    /// Draw order; higher layers draw on top. Equal layers draw back to front by Z.
+    pub layer: i32,
+    pub flip_x: bool,
+    pub flip_y: bool,
+    /// The texture is a grid of frames: columns and rows.
+    pub sheet: [u32; 2],
+    /// Frame index, left to right then top to bottom.
+    pub frame: u32,
+    pub animations: Vec<SpriteAnimationDesc>,
+    /// Animation to start with.
+    pub play: Option<String>,
+}
+
+impl Default for SpriteDesc {
+    fn default() -> Self {
+        Self {
+            texture: None,
+            color: [1.0; 4],
+            size: [1.0, 1.0],
+            anchor: [0.5, 0.5],
+            layer: 0,
+            flip_x: false,
+            flip_y: false,
+            sheet: [1, 1],
+            frame: 0,
+            animations: Vec::new(),
+            play: None,
+        }
+    }
+}
+
+/// A named run of sprite sheet frames.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SpriteAnimationDesc {
+    pub name: String,
+    pub first: u32,
+    pub last: u32,
+    pub fps: f32,
+    pub looping: bool,
+}
+
+impl Default for SpriteAnimationDesc {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            first: 0,
+            last: 0,
+            fps: 10.0,
+            looping: true,
+        }
+    }
+}
+
+/// An orthographic camera looking down -Z at the XY plane.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Camera2dDesc {
+    /// Visible height in world units; the width follows the window's aspect ratio.
+    pub height: f32,
+    pub clear_color: [f32; 4],
+}
+
+impl Default for Camera2dDesc {
+    fn default() -> Self {
+        Self {
+            height: 10.0,
+            clear_color: [0.05, 0.05, 0.08, 1.0],
+        }
+    }
+}
+
+/// A particle emitter: billboards that move, shrink and fade over their lifetime.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ParticlesDesc {
+    /// Particles per second while emitting.
+    pub rate: f32,
+    /// Particles emitted at once when the emitter starts.
+    pub burst: u32,
+    pub max_particles: u32,
+    /// Minimum and maximum lifetime in seconds.
+    pub lifetime: [f32; 2],
+    /// Minimum and maximum initial speed.
+    pub speed: [f32; 2],
+    /// Emission direction in the entity's local space.
+    pub direction: [f32; 3],
+    /// Particles leave within this angle of `direction` (180 = all directions).
+    pub spread_degrees: f32,
+    /// Keep particles in the local XY plane (for 2D).
+    pub flat: bool,
+    /// Half extents of the local box particles are born in (zero: at the entity's origin).
+    pub area: [f32; 3],
+    /// Acceleration in world units per second squared.
+    pub gravity: [f32; 3],
+    /// Fraction of velocity lost per second.
+    pub drag: f32,
+    /// Size at birth and at death.
+    pub size: [f32; 2],
+    /// Linear RGBA at birth and at death.
+    pub color_start: [f32; 4],
+    pub color_end: [f32; 4],
+    /// Image file; unset uses a soft round dot.
+    pub texture: Option<String>,
+    /// Add light instead of blending (sparks, fire, magic).
+    pub additive: bool,
+    pub emitting: bool,
+    /// Stop emitting after this many seconds.
+    pub duration: Option<f32>,
+    /// Remove the entity once it has stopped emitting and all particles died.
+    pub despawn_when_done: bool,
+}
+
+impl Default for ParticlesDesc {
+    fn default() -> Self {
+        Self {
+            rate: 20.0,
+            burst: 0,
+            max_particles: 256,
+            lifetime: [0.8, 1.2],
+            speed: [1.0, 2.0],
+            direction: [0.0, 1.0, 0.0],
+            spread_degrees: 25.0,
+            flat: false,
+            area: [0.0; 3],
+            gravity: [0.0, 0.0, 0.0],
+            drag: 0.0,
+            size: [0.2, 0.05],
+            color_start: [1.0, 1.0, 1.0, 1.0],
+            color_end: [1.0, 1.0, 1.0, 0.0],
+            texture: None,
+            additive: true,
+            emitting: true,
+            duration: None,
+            despawn_when_done: false,
+        }
+    }
+}
+
+/// Skeletal animation playback for a skinned glTF mesh.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AnimatorDesc {
+    /// Clip to play at start (by name); unset plays the first clip.
+    pub clip: Option<String>,
+    pub speed: f32,
+    pub looping: bool,
+    pub playing: bool,
+}
+
+impl Default for AnimatorDesc {
+    fn default() -> Self {
+        Self {
+            clip: None,
+            speed: 1.0,
+            looping: true,
+            playing: true,
         }
     }
 }
@@ -420,7 +608,7 @@ impl std::error::Error for SceneError {}
 
 impl SceneFile {
     pub fn load(path: &Path) -> Result<Self, SceneError> {
-        let text = std::fs::read_to_string(path).map_err(|source| SceneError::Io {
+        let text = ackee_vfs::read_to_string(path).map_err(|source| SceneError::Io {
             path: path.into(),
             source,
         })?;
@@ -487,7 +675,7 @@ fn resolve_entity(
     if stack.contains(&path) {
         return Err(SceneError::PrefabCycle(path));
     }
-    let text = std::fs::read_to_string(&path).map_err(|source| SceneError::Io {
+    let text = ackee_vfs::read_to_string(&path).map_err(|source| SceneError::Io {
         path: path.clone(),
         source,
     })?;
@@ -526,7 +714,11 @@ pub fn merge_prefab(template: EntityDesc, instance: &EntityDesc) -> EntityDesc {
         directional_light,
         rigid_body,
         collider,
-        character_controller
+        character_controller,
+        sprite,
+        camera_2d,
+        particles,
+        animator
     );
     for component in &instance.components {
         match merged

@@ -49,6 +49,7 @@ pub struct Input {
     cursor_position: Option<Vec2>,
     cursor_delta: Vec2,
     scroll_delta: Vec2,
+    window_size: Option<Vec2>,
 }
 
 impl Input {
@@ -130,6 +131,20 @@ impl Input {
     }
 
     /// Updates state from a window event.
+    /// Size in pixels of the area the cursor position is measured in, if known.
+    pub fn window_size(&self) -> Option<Vec2> {
+        self.window_size
+    }
+
+    pub fn set_window_size(&mut self, size: Vec2) {
+        self.window_size = Some(size);
+    }
+
+    /// Overrides the cursor position (for example relative to an editor viewport).
+    pub fn set_cursor_position(&mut self, position: Option<Vec2>) {
+        self.cursor_position = position;
+    }
+
     pub fn handle_window_event(&mut self, event: &WindowEvent) {
         match event {
             WindowEvent::KeyboardInput { event, .. } => {
@@ -148,6 +163,9 @@ impl Input {
                 self.cursor_position = Some(position);
             }
             WindowEvent::CursorLeft { .. } => self.cursor_position = None,
+            WindowEvent::Resized(size) => {
+                self.window_size = Some(Vec2::new(size.width as f32, size.height as f32));
+            }
             WindowEvent::MouseWheel { delta, .. } => {
                 self.scroll_delta += match delta {
                     winit::event::MouseScrollDelta::LineDelta(x, y) => Vec2::new(*x, *y),

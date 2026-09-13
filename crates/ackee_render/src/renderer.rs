@@ -11,8 +11,12 @@ use ackee_scene::Transform;
 use bytemuck::{Pod, Zeroable};
 use wgpu::util::DeviceExt;
 
-use crate::components::{Camera, DirectionalLight, MeshRenderer};
+use crate::components::{
+    Camera, Camera2d, DirectionalLight, MAX_JOINTS, MeshRenderer, SkinnedMeshRenderer, Sprite,
+};
 use crate::error::RenderError;
+use crate::overlay::{Overlay, OverlayTexture, ViewUniform};
+use crate::particles::ParticleEmitter;
 
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const OFFSCREEN_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
@@ -29,6 +33,8 @@ pub struct GpuMesh {
     vertex_buffer: wgpu::Buffer,
     index_buffer: wgpu::Buffer,
     index_count: u32,
+    /// Joint indices and weights, for skinned meshes.
+    skin_buffer: Option<wgpu::Buffer>,
 }
 
 /// Texture uploaded to the GPU.
@@ -91,6 +97,13 @@ struct Vertex {
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
+struct SkinVertex {
+    joints: [u16; 4],
+    weights: [f32; 4],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
 struct FrameUniform {
     view_proj: [[f32; 4]; 4],
     camera_position: [f32; 4],
@@ -124,7 +137,20 @@ struct FrameCamera {
     view_proj: Mat4,
     position: Vec3,
     forward: Vec3,
+    right: Vec3,
+    up: Vec3,
     clear_color: [f64; 4],
+}
+
+/// Everything drawn in a frame, gathered from the world.
+#[derive(Default)]
+struct FrameContent<'w> {
+    meshes: Vec<(Mat4, MeshRenderer)>,
+    skinned: Vec<(Mat4, &'w SkinnedMeshRenderer)>,
+    sprites: Vec<(Mat4, Sprite)>,
+    particles: Vec<&'w ParticleEmitter>,
+    ui: Option<&'w ackee_scene::ui::UiCanvas>,
+    ui_textures: Option<&'w crate::ui::UiTextures>,
 }
 
 enum Target {
@@ -173,6 +199,18 @@ pub struct Renderer {
     shadow_view: wgpu::TextureView,
     shadow_bind_group: wgpu::BindGroup,
     shadow_light_buffer: wgpu::Buffer,
+
+    skinned_pipeline: wgpu::RenderPipeline,
+    skinned_shadow_pipeline: wgpu::RenderPipeline,
+    skin_layout: wgpu::BindGroupLayout,
+    skin_buffer: wgpu::Buffer,
+    skin_bind_group: wgpu::BindGroup,
+    skin_capacity: usize,
+    skin_stride: u64,
+
+    overlay: Overlay,
+    ui: crate::ui::UiRenderer,
+    soft_dot: Handle<GpuTexture>,
 }
 
 impl std::fmt::Debug for Renderer {
@@ -482,6 +520,118 @@ impl Renderer {
             cache: None,
         });
 
+        // Skinned meshes: the same shaders' skinned entry points, with joint matrices in an
+        // extra bind group and joints/weights in a second vertex buffer.
+        let skin_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("ackee skin layout"),
+            entries: &[uniform_entry(0, wgpu::ShaderStages::VERTEX, true)],
+        });
+        let skin_vertex_layout = wgpu::VertexBufferLayout {
+            array_stride: size_of::<SkinVertex>() as u64,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &wgpu::vertex_attr_array![3 => Uint16x4, 4 => Float32x4],
+        };
+        let skinned_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("ackee skinned layout"),
+            bind_group_layouts: &[
+                Some(&frame_layout),
+                Some(&material_layout),
+                Some(&object_layout),
+                Some(&skin_layout),
+            ],
+            immediate_size: 0,
+        });
+        let skinned_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("ackee skinned pipeline"),
+            layout: Some(&skinned_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_skinned"),
+                compilation_options: Default::default(),
+                buffers: &[
+                    Some(wgpu::VertexBufferLayout {
+                        array_stride: size_of::<Vertex>() as u64,
+                        step_mode: wgpu::VertexStepMode::Vertex,
+                        attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2],
+                    }),
+                    Some(skin_vertex_layout.clone()),
+                ],
+            },
+            primitive: wgpu::PrimitiveState {
+                cull_mode: Some(wgpu::Face::Back),
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH_FORMAT,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::Less),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_main"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: crate::post::HDR_FORMAT,
+                    blend: Some(wgpu::BlendState::REPLACE),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        let skinned_shadow_layout =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("ackee skinned shadow layout"),
+                bind_group_layouts: &[
+                    Some(&shadow_light_layout),
+                    Some(&object_layout),
+                    Some(&skin_layout),
+                ],
+                immediate_size: 0,
+            });
+        let skinned_shadow_pipeline =
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("ackee skinned shadow pipeline"),
+                layout: Some(&skinned_shadow_layout),
+                vertex: wgpu::VertexState {
+                    module: &shadow_shader,
+                    entry_point: Some("vs_shadow_skinned"),
+                    compilation_options: Default::default(),
+                    buffers: &[
+                        Some(wgpu::VertexBufferLayout {
+                            array_stride: size_of::<Vertex>() as u64,
+                            step_mode: wgpu::VertexStepMode::Vertex,
+                            attributes: &wgpu::vertex_attr_array![0 => Float32x3],
+                        }),
+                        Some(skin_vertex_layout),
+                    ],
+                },
+                primitive: wgpu::PrimitiveState {
+                    cull_mode: None,
+                    ..Default::default()
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH_FORMAT,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(wgpu::CompareFunction::Less),
+                    stencil: Default::default(),
+                    bias: wgpu::DepthBiasState {
+                        constant: 2,
+                        slope_scale: 2.0,
+                        clamp: 0.0,
+                    },
+                }),
+                multisample: Default::default(),
+                fragment: None,
+                multiview_mask: None,
+                cache: None,
+            });
+        let overlay = Overlay::new(&device, crate::post::HDR_FORMAT, DEPTH_FORMAT);
+        let ui = crate::ui::UiRenderer::new(&device, color_format);
+
         let frame_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("ackee frame uniforms"),
             size: size_of::<FrameUniform>() as u64,
@@ -512,6 +662,10 @@ impl Renderer {
         let object_capacity = 64;
         let (object_buffer, object_bind_group) =
             create_object_buffer(&device, &object_layout, object_capacity, object_stride);
+        let skin_stride = ((MAX_JOINTS * 64) as u64).div_ceil(alignment) * alignment;
+        let skin_capacity = 4;
+        let (skin_buffer, skin_bind_group) =
+            create_skin_buffer(&device, &skin_layout, skin_capacity, skin_stride);
 
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("ackee linear repeat sampler"),
@@ -555,12 +709,23 @@ impl Renderer {
             textures: Pool::new(),
             materials: Pool::new(),
             white_texture: Handle::from_raw_parts(u32::MAX, 0),
+            skinned_pipeline,
+            skinned_shadow_pipeline,
+            skin_layout,
+            skin_buffer,
+            skin_bind_group,
+            skin_capacity,
+            skin_stride,
+            overlay,
+            ui,
+            soft_dot: Handle::from_raw_parts(u32::MAX, 0),
         };
         renderer.white_texture = renderer.upload_texture(&ImageData {
             width: 1,
             height: 1,
             rgba8: vec![255, 255, 255, 255],
         });
+        renderer.soft_dot = renderer.upload_texture(&crate::overlay::soft_dot_image());
         renderer
     }
 
@@ -654,10 +819,25 @@ impl Renderer {
                 usage: wgpu::BufferUsages::INDEX,
             });
         let index_count = u32::try_from(mesh.indices.len()).expect("mesh has too many indices");
+        let skin_buffer = mesh.is_skinned().then(|| {
+            let skin: Vec<SkinVertex> = mesh
+                .joints
+                .iter()
+                .zip(&mesh.weights)
+                .map(|(&joints, &weights)| SkinVertex { joints, weights })
+                .collect();
+            self.device
+                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("ackee mesh skin"),
+                    contents: bytemuck::cast_slice(&skin),
+                    usage: wgpu::BufferUsages::VERTEX,
+                })
+        });
         self.meshes.insert(GpuMesh {
             vertex_buffer,
             index_buffer,
             index_count,
+            skin_buffer,
         })
     }
 
@@ -793,7 +973,7 @@ impl Renderer {
 
     // ----- Rendering ---------------------------------------------------------------------
 
-    /// Draws every `MeshRenderer` in the world from the first active `Camera`.
+    /// Draws the world from its first active `Camera`, or else its first active `Camera2d`.
     pub fn render_world(&mut self, world: &World) -> Result<(), RenderError> {
         let camera = world
             .query_ref::<(&Transform, &Camera)>()
@@ -802,8 +982,8 @@ impl Renderer {
         self.render_world_with_camera(world, camera)
     }
 
-    /// Draws every `MeshRenderer` in the world from the given viewpoint (for example an
-    /// editor camera that is not an entity). `None` clears the frame.
+    /// Draws the world from the given 3D viewpoint (for example an editor camera that is not
+    /// an entity). `None` uses the world's first active `Camera2d`, or clears the frame.
     pub fn render_world_with_camera(
         &mut self,
         world: &World,
@@ -819,37 +999,99 @@ impl Renderer {
                     DirectionalLight::default(),
                 )
             });
-
-        let Some((camera_transform, camera)) = camera else {
-            let view = FrameCamera {
-                view_proj: Mat4::IDENTITY,
-                position: Vec3::ZERO,
-                forward: Vec3::NEG_Z,
-                clear_color: Camera::default().clear_color,
-            };
-            return self.draw(&view, &light_transform, &light, &[]);
-        };
-
         let aspect = self.width as f32 / self.height as f32;
-        let view = camera_transform.matrix().inverse();
-        // wgpu clip space matches DirectX: depth in [0, 1], Y up.
-        let proj = ackee_core::math::camera::rh::proj::directx::perspective(
-            camera.fov_y_radians,
-            aspect,
-            camera.near,
-            camera.far,
-        );
-        let draws: Vec<(Mat4, MeshRenderer)> = world
-            .query_ref::<(&Transform, &MeshRenderer)>()
-            .map(|(t, r)| (t.matrix(), *r))
-            .collect();
-        let view = FrameCamera {
-            view_proj: proj * view,
-            position: camera_transform.translation,
-            forward: camera_transform.forward(),
-            clear_color: camera.clear_color,
+        let camera_2d = world
+            .query_ref::<(&Transform, &Camera2d)>()
+            .find(|(_, camera)| camera.active)
+            .map(|(t, c)| (*t, *c));
+
+        let view = match (camera, camera_2d) {
+            (Some((transform, camera)), _) => {
+                // wgpu clip space matches DirectX: depth in [0, 1], Y up.
+                let proj = ackee_core::math::camera::rh::proj::directx::perspective(
+                    camera.fov_y_radians,
+                    aspect,
+                    camera.near,
+                    camera.far,
+                );
+                FrameCamera {
+                    view_proj: proj * transform.matrix().inverse(),
+                    position: transform.translation,
+                    forward: transform.forward(),
+                    right: transform.right(),
+                    up: transform.up(),
+                    clear_color: camera.clear_color,
+                }
+            }
+            (None, Some((transform, camera))) => {
+                let half_height = camera.height.max(1e-3) * 0.5;
+                let half_width = half_height * aspect;
+                let proj = ackee_core::math::camera::rh::proj::directx::orthographic(
+                    -half_width,
+                    half_width,
+                    -half_height,
+                    half_height,
+                    -1000.0,
+                    1000.0,
+                );
+                FrameCamera {
+                    view_proj: proj * transform.matrix().inverse(),
+                    position: transform.translation,
+                    forward: transform.forward(),
+                    right: transform.right(),
+                    up: transform.up(),
+                    clear_color: camera.clear_color,
+                }
+            }
+            (None, None) => {
+                let view = FrameCamera {
+                    view_proj: Mat4::IDENTITY,
+                    position: Vec3::ZERO,
+                    forward: Vec3::NEG_Z,
+                    right: Vec3::X,
+                    up: Vec3::Y,
+                    clear_color: Camera::default().clear_color,
+                };
+                let content = FrameContent {
+                    ui: world.resource::<ackee_scene::ui::UiCanvas>(),
+                    ui_textures: world.resource::<crate::ui::UiTextures>(),
+                    ..Default::default()
+                };
+                return self.draw(&view, &light_transform, &light, content);
+            }
         };
-        self.draw(&view, &light_transform, &light, &draws)
+
+        let content = FrameContent {
+            meshes: world
+                .query_ref::<(&Transform, &MeshRenderer)>()
+                .map(|(t, r)| (t.matrix(), *r))
+                .collect(),
+            skinned: world
+                .query_ref::<(&Transform, &SkinnedMeshRenderer)>()
+                .map(|(t, r)| (t.matrix(), r))
+                .collect(),
+            sprites: world
+                .query_ref::<(&Transform, &Sprite)>()
+                .map(|(t, s)| (t.matrix(), *s))
+                .collect(),
+            particles: world.query_ref::<&ParticleEmitter>().collect(),
+            ui: world.resource::<ackee_scene::ui::UiCanvas>(),
+            ui_textures: world.resource::<crate::ui::UiTextures>(),
+        };
+        self.draw(&view, &light_transform, &light, content)
+    }
+
+    fn overlay_texture_view(&self, texture: OverlayTexture) -> &wgpu::TextureView {
+        let handle = match texture {
+            OverlayTexture::Texture(handle) if self.textures.contains(handle) => handle,
+            OverlayTexture::SoftDot => self.soft_dot,
+            _ => self.white_texture,
+        };
+        &self
+            .textures
+            .get(handle)
+            .expect("built-in textures exist")
+            .view
     }
 
     fn draw(
@@ -857,7 +1099,7 @@ impl Renderer {
         camera: &FrameCamera,
         light_transform: &Transform,
         light: &DirectionalLight,
-        draws: &[(Mat4, MeshRenderer)],
+        mut content: FrameContent<'_>,
     ) -> Result<(), RenderError> {
         // Acquire the frame first so a skipped frame does no work.
         let surface_texture = match &mut self.target {
@@ -908,14 +1150,39 @@ impl Renderer {
         };
         self.queue
             .write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&frame));
+        self.queue.write_buffer(
+            &self.overlay.view_buffer,
+            0,
+            bytemuck::bytes_of(&ViewUniform {
+                view_proj: view_proj.to_cols_array_2d(),
+                right: camera.right.extend(0.0).to_array(),
+                up: camera.up.extend(0.0).to_array(),
+            }),
+        );
 
-        // Per-object uniforms, packed at the dynamic-offset stride.
-        let visible: Vec<_> = draws
+        // Per-object uniforms, packed at the dynamic-offset stride: static meshes first, then
+        // skinned ones (which also get a block of joint matrices).
+        let visible: Vec<(Mat4, MeshRenderer)> = content
+            .meshes
             .iter()
             .filter(|(_, r)| self.meshes.contains(r.mesh) && self.materials.contains(r.material))
+            .copied()
             .collect();
-        if visible.len() > self.object_capacity {
-            self.object_capacity = visible.len().next_power_of_two();
+        let skinned: Vec<(Mat4, &SkinnedMeshRenderer)> = content
+            .skinned
+            .iter()
+            .filter(|(_, r)| {
+                self.materials.contains(r.material)
+                    && self
+                        .meshes
+                        .get(r.mesh)
+                        .is_some_and(|m| m.skin_buffer.is_some())
+            })
+            .copied()
+            .collect();
+        let object_count = visible.len() + skinned.len();
+        if object_count > self.object_capacity {
+            self.object_capacity = object_count.next_power_of_two();
             (self.object_buffer, self.object_bind_group) = create_object_buffer(
                 &self.device,
                 &self.object_layout,
@@ -923,9 +1190,13 @@ impl Renderer {
                 self.object_stride,
             );
         }
-        if !visible.is_empty() {
-            let mut bytes = vec![0u8; visible.len() * self.object_stride as usize];
-            for (i, (model, _)) in visible.iter().enumerate() {
+        if object_count > 0 {
+            let mut bytes = vec![0u8; object_count * self.object_stride as usize];
+            let models = visible
+                .iter()
+                .map(|(m, _)| m)
+                .chain(skinned.iter().map(|(m, _)| m));
+            for (i, model) in models.enumerate() {
                 let object = ObjectUniform {
                     model: model.to_cols_array_2d(),
                     normal_matrix: model.inverse().transpose().to_cols_array_2d(),
@@ -935,6 +1206,57 @@ impl Renderer {
                     .copy_from_slice(bytemuck::bytes_of(&object));
             }
             self.queue.write_buffer(&self.object_buffer, 0, &bytes);
+        }
+        if skinned.len() > self.skin_capacity {
+            self.skin_capacity = skinned.len().next_power_of_two();
+            (self.skin_buffer, self.skin_bind_group) = create_skin_buffer(
+                &self.device,
+                &self.skin_layout,
+                self.skin_capacity,
+                self.skin_stride,
+            );
+        }
+        if !skinned.is_empty() {
+            let mut bytes = vec![0u8; skinned.len() * self.skin_stride as usize];
+            for (i, (_, renderer)) in skinned.iter().enumerate() {
+                let offset = i * self.skin_stride as usize;
+                for joint in 0..MAX_JOINTS {
+                    let matrix = renderer
+                        .joints
+                        .get(joint)
+                        .copied()
+                        .unwrap_or(Mat4::IDENTITY);
+                    let at = offset + joint * 64;
+                    bytes[at..at + 64].copy_from_slice(bytemuck::bytes_of(&matrix.to_cols_array()));
+                }
+            }
+            self.queue.write_buffer(&self.skin_buffer, 0, &bytes);
+        }
+
+        let (sprite_vertices, sprite_batches) = crate::overlay::build_sprites(&mut content.sprites);
+        let (particle_instances, particle_batches) =
+            crate::overlay::build_particles(&content.particles, camera.position);
+        self.overlay.upload(
+            &self.device,
+            &self.queue,
+            &sprite_vertices,
+            &particle_instances,
+        );
+        let mut overlay_groups: std::collections::HashMap<OverlayTexture, wgpu::BindGroup> =
+            std::collections::HashMap::new();
+        for texture in sprite_batches
+            .iter()
+            .map(|b| b.texture)
+            .chain(particle_batches.iter().map(|b| b.texture))
+        {
+            overlay_groups.entry(texture).or_insert_with(|| {
+                crate::ui::bind_texture(
+                    &self.device,
+                    &self.overlay.texture_layout,
+                    self.overlay_texture_view(texture),
+                    &self.overlay.sampler,
+                )
+            });
         }
 
         let surface_view = surface_texture
@@ -951,7 +1273,8 @@ impl Renderer {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("ackee frame"),
             });
-        if light.shadows {
+        if light.shadows && object_count > 0 {
+            let _scope = ackee_core::profile::scope("shadow pass");
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("ackee shadow pass"),
                 color_attachments: &[],
@@ -980,8 +1303,30 @@ impl Renderer {
                 pass.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed(0..mesh.index_count, 0, 0..1);
             }
+            if !skinned.is_empty() {
+                pass.set_pipeline(&self.skinned_shadow_pipeline);
+                pass.set_bind_group(0, &self.shadow_bind_group, &[]);
+                for (i, (_, renderer)) in skinned.iter().enumerate() {
+                    let mesh = self.meshes.get(renderer.mesh).expect("filtered above");
+                    let object = (visible.len() + i) as u64 * self.object_stride;
+                    pass.set_bind_group(1, &self.object_bind_group, &[object as u32]);
+                    pass.set_bind_group(
+                        2,
+                        &self.skin_bind_group,
+                        &[(i as u64 * self.skin_stride) as u32],
+                    );
+                    pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
+                    pass.set_vertex_buffer(
+                        1,
+                        mesh.skin_buffer.as_ref().expect("filtered above").slice(..),
+                    );
+                    pass.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.draw_indexed(0..mesh.index_count, 0, 0..1);
+                }
+            }
         }
         {
+            let _scope = ackee_core::profile::scope("forward pass");
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("ackee forward pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -1028,8 +1373,84 @@ impl Renderer {
                 pass.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed(0..mesh.index_count, 0, 0..1);
             }
+            if !skinned.is_empty() {
+                pass.set_pipeline(&self.skinned_pipeline);
+                pass.set_bind_group(0, &self.frame_bind_group, &[]);
+                for (i, (_, renderer)) in skinned.iter().enumerate() {
+                    let mesh = self.meshes.get(renderer.mesh).expect("filtered above");
+                    let material = self
+                        .materials
+                        .get(renderer.material)
+                        .expect("filtered above");
+                    let object = (visible.len() + i) as u64 * self.object_stride;
+                    pass.set_bind_group(1, &material.bind_group, &[]);
+                    pass.set_bind_group(2, &self.object_bind_group, &[object as u32]);
+                    pass.set_bind_group(
+                        3,
+                        &self.skin_bind_group,
+                        &[(i as u64 * self.skin_stride) as u32],
+                    );
+                    pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
+                    pass.set_vertex_buffer(
+                        1,
+                        mesh.skin_buffer.as_ref().expect("filtered above").slice(..),
+                    );
+                    pass.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.draw_indexed(0..mesh.index_count, 0, 0..1);
+                }
+            }
+            if !sprite_batches.is_empty() {
+                pass.set_pipeline(&self.overlay.sprite_pipeline);
+                pass.set_bind_group(0, &self.overlay.view_bind_group, &[]);
+                pass.set_vertex_buffer(0, self.overlay.sprite_buffer.slice(..));
+                for batch in &sprite_batches {
+                    pass.set_bind_group(1, &overlay_groups[&batch.texture], &[]);
+                    pass.draw(batch.vertices.clone(), 0..1);
+                }
+            }
+            if !particle_batches.is_empty() {
+                pass.set_bind_group(0, &self.overlay.view_bind_group, &[]);
+                pass.set_vertex_buffer(0, self.overlay.particle_buffer.slice(..));
+                for batch in &particle_batches {
+                    pass.set_pipeline(if batch.additive {
+                        &self.overlay.particle_additive_pipeline
+                    } else {
+                        &self.overlay.particle_alpha_pipeline
+                    });
+                    pass.set_bind_group(1, &overlay_groups[&batch.texture], &[]);
+                    pass.draw(0..6, batch.instances.clone());
+                }
+            }
         }
-        self.post.run(&mut encoder, color_view);
+        {
+            let _scope = ackee_core::profile::scope("post-processing");
+            self.post.run(&mut encoder, color_view);
+        }
+        if let Some(canvas) = content.ui {
+            let _scope = ackee_core::profile::scope("ui");
+            let images: std::collections::HashMap<String, wgpu::TextureView> = content
+                .ui_textures
+                .map(|textures| {
+                    textures
+                        .0
+                        .iter()
+                        .filter_map(|(path, handle)| {
+                            Some((path.clone(), self.textures.get(*handle)?.view.clone()))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let size = (self.width, self.height);
+            self.ui.draw(
+                &self.device,
+                &self.queue,
+                &mut encoder,
+                color_view,
+                canvas,
+                &images,
+                size,
+            );
+        }
         self.queue.submit([encoder.finish()]);
         if let Some(texture) = surface_texture {
             self.queue.present(texture);
@@ -1192,6 +1613,33 @@ fn create_depth_view(device: &wgpu::Device, width: u32, height: u32) -> wgpu::Te
             view_formats: &[],
         })
         .create_view(&Default::default())
+}
+
+fn create_skin_buffer(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    capacity: usize,
+    stride: u64,
+) -> (wgpu::Buffer, wgpu::BindGroup) {
+    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("ackee skin uniforms"),
+        size: capacity as u64 * stride,
+        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("ackee skin bind group"),
+        layout,
+        entries: &[wgpu::BindGroupEntry {
+            binding: 0,
+            resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                buffer: &buffer,
+                offset: 0,
+                size: wgpu::BufferSize::new((MAX_JOINTS * 64) as u64),
+            }),
+        }],
+    });
+    (buffer, bind_group)
 }
 
 fn create_object_buffer(

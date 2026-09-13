@@ -1,0 +1,427 @@
+//! Cooked models: [`ModelData`] in a compact binary form that loads without glTF parsing,
+//! base64 decoding or PNG decompression.
+//!
+//! `ackee cook` replaces every `.gltf` / `.glb` in a pack with its cooked form under the same
+//! name, and [`load_gltf`](crate::load_gltf) recognizes the magic. Floats are stored bit for
+//! bit, so a cooked model is exactly the model the importer produced.
+
+use glam::{Mat4, Quat, Vec3};
+
+use crate::animation::{AnimationClip, Channel, Joint, JointPose, Keyframes, Skeleton};
+use crate::mesh::{ImageData, MaterialData, MeshData, ModelData, Primitive};
+
+pub const MODEL_MAGIC: &[u8; 8] = b"ACKMODEL";
+pub const MODEL_VERSION: u32 = 1;
+
+pub fn is_cooked_model(bytes: &[u8]) -> bool {
+    bytes.starts_with(MODEL_MAGIC)
+}
+
+/// Serializes a model.
+pub fn encode_model(model: &ModelData) -> Vec<u8> {
+    let mut w = Writer(Vec::new());
+    w.0.extend_from_slice(MODEL_MAGIC);
+    w.u32(MODEL_VERSION);
+
+    w.len(model.images.len());
+    for image in &model.images {
+        w.u32(image.width);
+        w.u32(image.height);
+        w.bytes(&image.rgba8);
+    }
+    w.len(model.materials.len());
+    for material in &model.materials {
+        w.opt_str(material.name.as_deref());
+        w.f32s(&material.base_color_factor);
+        w.opt_index(material.base_color_texture);
+    }
+    w.len(model.primitives.len());
+    for primitive in &model.primitives {
+        let mesh = &primitive.mesh;
+        w.len(mesh.positions.len());
+        mesh.positions.iter().for_each(|v| w.f32s(v));
+        w.len(mesh.normals.len());
+        mesh.normals.iter().for_each(|v| w.f32s(v));
+        w.len(mesh.uvs.len());
+        mesh.uvs.iter().for_each(|v| w.f32s(v));
+        w.len(mesh.indices.len());
+        mesh.indices.iter().for_each(|&i| w.u32(i));
+        w.len(mesh.joints.len());
+        mesh.joints.iter().flatten().for_each(|&j| w.u16(j));
+        w.len(mesh.weights.len());
+        mesh.weights.iter().for_each(|v| w.f32s(v));
+        w.opt_index(primitive.material);
+        primitive.transform.iter().for_each(|column| w.f32s(column));
+    }
+    match &model.skeleton {
+        None => w.u8(0),
+        Some(skeleton) => {
+            w.u8(1);
+            w.len(skeleton.joints.len());
+            for joint in &skeleton.joints {
+                w.str(&joint.name);
+                w.opt_index(joint.parent);
+                w.f32s(&joint.rest.translation.to_array());
+                w.f32s(&joint.rest.rotation.to_array());
+                w.f32s(&joint.rest.scale.to_array());
+            }
+            w.len(skeleton.inverse_bind.len());
+            skeleton
+                .inverse_bind
+                .iter()
+                .for_each(|m| w.f32s(&m.to_cols_array()));
+            w.f32s(&skeleton.root.to_cols_array());
+        }
+    }
+    w.len(model.animations.len());
+    for clip in &model.animations {
+        w.str(&clip.name);
+        w.f32(clip.duration);
+        w.len(clip.channels.len());
+        for channel in &clip.channels {
+            w.len(channel.joint);
+            w.u8(u8::from(channel.step));
+            w.len(channel.times.len());
+            channel.times.iter().for_each(|&t| w.f32(t));
+            match &channel.values {
+                Keyframes::Translation(values) => {
+                    w.u8(0);
+                    w.len(values.len());
+                    values.iter().for_each(|v| w.f32s(&v.to_array()));
+                }
+                Keyframes::Rotation(values) => {
+                    w.u8(1);
+                    w.len(values.len());
+                    values.iter().for_each(|v| w.f32s(&v.to_array()));
+                }
+                Keyframes::Scale(values) => {
+                    w.u8(2);
+                    w.len(values.len());
+                    values.iter().for_each(|v| w.f32s(&v.to_array()));
+                }
+            }
+        }
+    }
+    w.0
+}
+
+/// Deserializes a model written by [`encode_model`].
+pub fn decode_model(bytes: &[u8]) -> Result<ModelData, String> {
+    let mut r = Reader(bytes);
+    if r.take(8)? != MODEL_MAGIC {
+        return Err("not a cooked model".into());
+    }
+    let version = r.u32()?;
+    if version != MODEL_VERSION {
+        return Err(format!(
+            "cooked model version {version} is not supported (expected {MODEL_VERSION}); cook the assets again"
+        ));
+    }
+
+    let mut model = ModelData::default();
+    for _ in 0..r.len()? {
+        let width = r.u32()?;
+        let height = r.u32()?;
+        let rgba8 = r.bytes()?.to_vec();
+        if rgba8.len() as u64 != u64::from(width) * u64::from(height) * 4 {
+            return Err("image size does not match its pixels".into());
+        }
+        model.images.push(ImageData {
+            width,
+            height,
+            rgba8,
+        });
+    }
+    for _ in 0..r.len()? {
+        model.materials.push(MaterialData {
+            name: r.opt_str()?,
+            base_color_factor: r.f32s()?,
+            base_color_texture: r.opt_index()?,
+        });
+    }
+    for _ in 0..r.len()? {
+        let mesh = MeshData {
+            positions: r.vec(|r| r.f32s())?,
+            normals: r.vec(|r| r.f32s())?,
+            uvs: r.vec(|r| r.f32s())?,
+            indices: r.vec(|r| r.u32())?,
+            joints: r.vec(|r| Ok([r.u16()?, r.u16()?, r.u16()?, r.u16()?]))?,
+            weights: r.vec(|r| r.f32s())?,
+        };
+        let material = r.opt_index()?;
+        let transform = [r.f32s()?, r.f32s()?, r.f32s()?, r.f32s()?];
+        model.primitives.push(Primitive {
+            mesh,
+            material,
+            transform,
+        });
+    }
+    if r.u8()? == 1 {
+        let joints = r.vec(|r| {
+            Ok(Joint {
+                name: r.str()?,
+                parent: r.opt_index()?,
+                rest: JointPose {
+                    translation: Vec3::from_array(r.f32s()?),
+                    rotation: Quat::from_array(r.f32s()?),
+                    scale: Vec3::from_array(r.f32s()?),
+                },
+            })
+        })?;
+        let inverse_bind = r.vec(|r| Ok(Mat4::from_cols_array(&r.f32s()?)))?;
+        let root = Mat4::from_cols_array(&r.f32s()?);
+        model.skeleton = Some(Skeleton {
+            joints,
+            inverse_bind,
+            root,
+        });
+    }
+    model.animations = r.vec(|r| {
+        let name = r.str()?;
+        let duration = r.f32()?;
+        let channels = r.vec(|r| {
+            let joint = r.len()?;
+            let step = r.u8()? != 0;
+            let times = r.vec(|r| r.f32())?;
+            let values = match r.u8()? {
+                0 => Keyframes::Translation(r.vec(|r| Ok(Vec3::from_array(r.f32s()?)))?),
+                1 => Keyframes::Rotation(r.vec(|r| Ok(Quat::from_array(r.f32s()?)))?),
+                2 => Keyframes::Scale(r.vec(|r| Ok(Vec3::from_array(r.f32s()?)))?),
+                other => return Err(format!("unknown keyframe kind {other}")),
+            };
+            Ok(Channel {
+                joint,
+                times,
+                values,
+                step,
+            })
+        })?;
+        Ok(AnimationClip {
+            name,
+            duration,
+            channels,
+        })
+    })?;
+    if !r.0.is_empty() {
+        return Err("trailing bytes after the model".into());
+    }
+    Ok(model)
+}
+
+struct Writer(Vec<u8>);
+
+impl Writer {
+    fn u8(&mut self, v: u8) {
+        self.0.push(v);
+    }
+    fn u16(&mut self, v: u16) {
+        self.0.extend_from_slice(&v.to_le_bytes());
+    }
+    fn u32(&mut self, v: u32) {
+        self.0.extend_from_slice(&v.to_le_bytes());
+    }
+    fn len(&mut self, v: usize) {
+        self.u32(u32::try_from(v).expect("fewer than 2^32 items"));
+    }
+    fn f32(&mut self, v: f32) {
+        self.u32(v.to_bits());
+    }
+    fn f32s(&mut self, values: &[f32]) {
+        values.iter().for_each(|&v| self.f32(v));
+    }
+    fn bytes(&mut self, bytes: &[u8]) {
+        self.len(bytes.len());
+        self.0.extend_from_slice(bytes);
+    }
+    fn str(&mut self, s: &str) {
+        self.bytes(s.as_bytes());
+    }
+    fn opt_str(&mut self, s: Option<&str>) {
+        self.u8(u8::from(s.is_some()));
+        if let Some(s) = s {
+            self.str(s);
+        }
+    }
+    /// `None` is stored as `u32::MAX`.
+    fn opt_index(&mut self, index: Option<usize>) {
+        self.u32(index.map_or(u32::MAX, |i| u32::try_from(i).expect("index fits u32")));
+    }
+}
+
+struct Reader<'a>(&'a [u8]);
+
+impl<'a> Reader<'a> {
+    fn take(&mut self, n: usize) -> Result<&'a [u8], String> {
+        if self.0.len() < n {
+            return Err("cooked model is truncated".into());
+        }
+        let (head, tail) = self.0.split_at(n);
+        self.0 = tail;
+        Ok(head)
+    }
+    fn u8(&mut self) -> Result<u8, String> {
+        Ok(self.take(1)?[0])
+    }
+    fn u16(&mut self) -> Result<u16, String> {
+        Ok(u16::from_le_bytes(self.take(2)?.try_into().expect("2")))
+    }
+    fn u32(&mut self) -> Result<u32, String> {
+        Ok(u32::from_le_bytes(self.take(4)?.try_into().expect("4")))
+    }
+    fn len(&mut self) -> Result<usize, String> {
+        Ok(self.u32()? as usize)
+    }
+    fn f32(&mut self) -> Result<f32, String> {
+        Ok(f32::from_bits(self.u32()?))
+    }
+    fn f32s<const N: usize>(&mut self) -> Result<[f32; N], String> {
+        let mut out = [0.0; N];
+        for v in &mut out {
+            *v = self.f32()?;
+        }
+        Ok(out)
+    }
+    fn bytes(&mut self) -> Result<&'a [u8], String> {
+        let len = self.len()?;
+        self.take(len)
+    }
+    fn str(&mut self) -> Result<String, String> {
+        String::from_utf8(self.bytes()?.to_vec()).map_err(|_| "name is not UTF-8".to_string())
+    }
+    fn opt_str(&mut self) -> Result<Option<String>, String> {
+        match self.u8()? {
+            0 => Ok(None),
+            _ => self.str().map(Some),
+        }
+    }
+    fn opt_index(&mut self) -> Result<Option<usize>, String> {
+        Ok(match self.u32()? {
+            u32::MAX => None,
+            i => Some(i as usize),
+        })
+    }
+    /// A length-prefixed list. The length is checked against the remaining bytes (every item
+    /// takes at least one) so a corrupt count can't reserve a huge allocation.
+    fn vec<T>(
+        &mut self,
+        mut item: impl FnMut(&mut Self) -> Result<T, String>,
+    ) -> Result<Vec<T>, String> {
+        let len = self.len()?;
+        if len > self.0.len() {
+            return Err("cooked model is truncated".into());
+        }
+        let mut out = Vec::with_capacity(len);
+        for _ in 0..len {
+            out.push(item(self)?);
+        }
+        Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample() -> ModelData {
+        let mut mesh = MeshData::cube(1.0);
+        mesh.joints = vec![[0, 1, 0, 0]; mesh.positions.len()];
+        mesh.weights = vec![[0.25, 0.75, 0.0, 0.0]; mesh.positions.len()];
+        ModelData {
+            primitives: vec![
+                Primitive {
+                    mesh,
+                    material: Some(0),
+                    transform: Mat4::from_translation(Vec3::new(1.0, 2.0, 3.0)).to_cols_array_2d(),
+                },
+                Primitive {
+                    mesh: MeshData::plane(2.0, 1.0),
+                    material: None,
+                    transform: Mat4::IDENTITY.to_cols_array_2d(),
+                },
+            ],
+            materials: vec![MaterialData {
+                name: Some("Body".into()),
+                base_color_factor: [0.1, 0.2, 0.3, 1.0],
+                base_color_texture: Some(0),
+            }],
+            images: vec![ImageData {
+                width: 2,
+                height: 1,
+                rgba8: vec![1, 2, 3, 4, 5, 6, 7, 8],
+            }],
+            skeleton: Some(Skeleton {
+                joints: vec![
+                    Joint {
+                        name: "Hips".into(),
+                        parent: None,
+                        rest: JointPose::default(),
+                    },
+                    Joint {
+                        name: "Arm".into(),
+                        parent: Some(0),
+                        rest: JointPose {
+                            translation: Vec3::Y,
+                            rotation: Quat::from_rotation_z(0.5),
+                            scale: Vec3::splat(2.0),
+                        },
+                    },
+                ],
+                inverse_bind: vec![Mat4::IDENTITY, Mat4::from_translation(-Vec3::Y)],
+                root: Mat4::from_scale(Vec3::splat(0.5)),
+            }),
+            animations: vec![AnimationClip {
+                name: "Wave".into(),
+                duration: 1.5,
+                channels: vec![
+                    Channel {
+                        joint: 1,
+                        times: vec![0.0, 1.5],
+                        values: Keyframes::Rotation(vec![
+                            Quat::IDENTITY,
+                            Quat::from_rotation_z(1.0),
+                        ]),
+                        step: false,
+                    },
+                    Channel {
+                        joint: 0,
+                        times: vec![0.0],
+                        values: Keyframes::Translation(vec![Vec3::X]),
+                        step: true,
+                    },
+                    Channel {
+                        joint: 0,
+                        times: vec![0.5],
+                        values: Keyframes::Scale(vec![Vec3::ONE]),
+                        step: false,
+                    },
+                ],
+            }],
+        }
+    }
+
+    #[test]
+    fn round_trips_exactly() {
+        let model = sample();
+        let bytes = encode_model(&model);
+        assert!(is_cooked_model(&bytes));
+        assert_eq!(decode_model(&bytes).unwrap(), model);
+        assert_eq!(
+            decode_model(&encode_model(&ModelData::default())).unwrap(),
+            ModelData::default()
+        );
+    }
+
+    #[test]
+    fn rejects_damaged_data() {
+        let bytes = encode_model(&sample());
+        for cut in [0, 7, 12, 40, bytes.len() - 1] {
+            assert!(decode_model(&bytes[..cut]).is_err(), "cut at {cut}");
+        }
+        let mut extra = bytes.clone();
+        extra.push(0);
+        assert!(decode_model(&extra).is_err());
+        let mut version = bytes;
+        version[8] = 9;
+        assert!(decode_model(&version).unwrap_err().contains("version"));
+    }
+}

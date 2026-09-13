@@ -76,8 +76,9 @@
         (
             name: Some("Player"),
             transform: (translation: (0.0, 1.0, 8.0)),
-            mesh: Some(Capsule(radius: 0.4, half_height: 0.5)),
-            material: Some((base_color: (0.2, 0.45, 0.95, 1.0), roughness: 0.4, metallic: 0.1)),
+            // A skinned glTF robot with Idle, Walk and Wave clips (samples/demo_assets/models).
+            mesh: Some(Gltf("models/robot.gltf")),
+            animator: Some((clip: Some("Idle"))),
             collider: Some((shape: Capsule(half_height: 0.5, radius: 0.4))),
             character_controller: Some((step_height: 0.35, max_slope_degrees: 50.0, snap_to_ground: 0.3)),
             components: [(type: "PlayerController")],

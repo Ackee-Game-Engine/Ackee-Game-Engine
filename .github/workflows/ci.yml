@@ -75,6 +75,26 @@ jobs:
           done
           cmp demo_cpp.json demo_rust.json
           cmp demo_cpp.png demo_rust.png
+      - name: Blaster (2D) in C++ and Rust plays and renders identically (replayed input)
+        shell: bash
+        run: |
+          replay=samples/blaster_assets/replays/play.ron
+          for lang in cpp rust; do
+            target/debug/ackee run samples/blaster_$lang --mute --frames 600 --replay $replay --screenshot blaster_$lang.png --report blaster_$lang.json
+          done
+          cmp blaster_cpp.json blaster_rust.json
+          cmp blaster_cpp.png blaster_rust.png
+      - name: Packaged Blaster (release build, cooked pack) matches the loose files
+        if: matrix.toolchain == 'stable'
+        shell: bash
+        run: |
+          target/debug/ackee package samples/blaster_cpp --out dist/blaster_cpp
+          replay=$PWD/samples/blaster_assets/replays/play.ron
+          cd dist/blaster_cpp
+          ./blaster_cpp --mute --frames 600 --replay "$replay" --save-dir saves             --screenshot ../../blaster_packaged.png --report ../../blaster_packaged.json
+          cd ../..
+          cmp blaster_packaged.json blaster_cpp.json
+          cmp blaster_packaged.png blaster_cpp.png
       - name: Editor opens the C++ and Rust demos (headless screenshots)
         if: matrix.toolchain == 'stable'
         shell: bash
@@ -94,6 +114,11 @@ jobs:
             demo_rust.png
             demo_cpp.json
             demo_rust.json
+            blaster_cpp.png
+            blaster_rust.png
+            blaster_packaged.png
+            blaster_cpp.json
+            blaster_packaged.json
             editor.png
             editor_playing.png
             editor_rust.png
@@ -110,6 +135,20 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y libasound2-dev
       - uses: Swatinem/rust-cache@v2
       - run: cargo clippy -p ackee_editor --all-targets -- -D warnings
+
+  docs:
+    name: Documentation book (mdBook)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: mdbook@0.4.52
+      - run: mdbook build docs/book
+      - uses: actions/upload-artifact@v4
+        with:
+          name: book
+          path: target/book
 
   miri:
     name: Miri (unsafe code in ackee_core / ackee_ecs / ackee_reflect)

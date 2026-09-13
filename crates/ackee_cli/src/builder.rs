@@ -11,11 +11,22 @@ use ackee_project::{Language, Project, normalize};
 /// Minimum Rust edition for gameplay modules.
 const MIN_EDITION: u32 = 2024;
 
+/// Debug builds for development (hot reload), release builds for shipping.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Profile {
+    Debug,
+    Release,
+}
+
 /// Builds the project and returns the path of its module library.
 pub fn build(project: &Project) -> Result<PathBuf, String> {
+    build_profile(project, Profile::Debug)
+}
+
+pub fn build_profile(project: &Project, profile: Profile) -> Result<PathBuf, String> {
     match project.manifest.project.language {
-        Language::Rust => build_rust(project),
-        Language::Cpp => build_cpp(project),
+        Language::Rust => build_rust(project, profile),
+        Language::Cpp => build_cpp(project, profile),
     }
 }
 
@@ -90,15 +101,16 @@ struct CargoTarget {
     crate_types: Vec<String>,
 }
 
-fn build_rust(project: &Project) -> Result<PathBuf, String> {
+fn build_rust(project: &Project, profile: Profile) -> Result<PathBuf, String> {
     check_rust_edition(project)?;
     let manifest = project.dir.join("Cargo.toml");
-    let mut child = cargo()
-        .args([
-            "build",
-            "--message-format=json-render-diagnostics",
-            "--manifest-path",
-        ])
+    let mut command = cargo();
+    command.args(["build", "--message-format=json-render-diagnostics"]);
+    if profile == Profile::Release {
+        command.arg("--release");
+    }
+    let mut child = command
+        .arg("--manifest-path")
         .arg(&manifest)
         .stdout(Stdio::piped())
         .spawn()
@@ -142,22 +154,27 @@ fn build_rust(project: &Project) -> Result<PathBuf, String> {
     })
 }
 
-fn build_cpp(project: &Project) -> Result<PathBuf, String> {
-    let build_dir = project.dir.join("build");
+fn build_cpp(project: &Project, profile: Profile) -> Result<PathBuf, String> {
+    // Separate trees, so single-config generators (Makefiles, Ninja) get the right build type.
+    let (build_dir, config) = match profile {
+        Profile::Debug => (project.dir.join("build"), "Debug"),
+        Profile::Release => (project.dir.join("build-release"), "Release"),
+    };
     if !build_dir.join("CMakeCache.txt").is_file() {
         run(
             Command::new("cmake")
                 .arg("-S")
                 .arg(&project.dir)
                 .arg("-B")
-                .arg(&build_dir),
+                .arg(&build_dir)
+                .arg(format!("-DCMAKE_BUILD_TYPE={config}")),
             "cmake configure",
         )?;
     }
     run(
         Command::new("cmake").arg("--build").arg(&build_dir).args([
             "--config",
-            "Debug",
+            config,
             "--parallel",
         ]),
         "cmake build",

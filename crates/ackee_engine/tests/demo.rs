@@ -4,105 +4,33 @@
 //! each without a GPU. The C++ test is skipped when CMake is unavailable, unless
 //! `ACKEE_REQUIRE_CPP=1`.
 
-use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::sync::OnceLock;
+mod support;
 
-use ackee_engine::game::{GameAssets, GamePlugin, GameReport, InputReplay};
+use std::path::{Path, PathBuf};
+
+use ackee_engine::game::GameReport;
 use ackee_engine::platform::{InputRecording, KeyCode, KeyEvent};
-use ackee_engine::prelude::*;
 
 const FRAMES: u64 = 360;
 
-fn root() -> PathBuf {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .canonicalize()
-        .unwrap();
-    match path.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
-        Some(stripped) => PathBuf::from(stripped),
-        None => path,
-    }
-}
-
 fn assets() -> PathBuf {
-    root().join("samples/demo_assets")
+    support::root().join("samples/demo_assets")
 }
 
 fn rust_module() -> PathBuf {
-    static PATH: OnceLock<PathBuf> = OnceLock::new();
-    PATH.get_or_init(|| {
-        let target = root().join("target/ackee-test-modules/demo_rust");
-        let status = Command::new(env!("CARGO"))
-            .args(["build", "-p", "demo_rust", "--target-dir"])
-            .arg(&target)
-            .current_dir(root())
-            .status()
-            .unwrap();
-        assert!(status.success(), "building demo_rust failed");
-        target.join("debug").join(format!(
-            "{}demo_rust{}",
-            std::env::consts::DLL_PREFIX,
-            std::env::consts::DLL_SUFFIX
-        ))
-    })
-    .clone()
+    support::rust_module("demo_rust")
 }
 
 fn cpp_module() -> Option<PathBuf> {
-    static PATH: OnceLock<Option<PathBuf>> = OnceLock::new();
-    PATH.get_or_init(|| {
-        let required = std::env::var_os("ACKEE_REQUIRE_CPP").is_some();
-        if Command::new("cmake").arg("--version").output().is_err() {
-            assert!(!required, "cmake is required for the C++ demo");
-            eprintln!("skipping C++ demo: cmake not found");
-            return None;
-        }
-        let build = root().join("target/ackee-test-modules/demo_cpp");
-        let ok = |cmd: &mut Command| cmd.status().is_ok_and(|s| s.success());
-        let built = ok(Command::new("cmake")
-            .arg("-S")
-            .arg(root().join("samples/demo_cpp"))
-            .arg("-B")
-            .arg(&build))
-            && ok(Command::new("cmake").arg("--build").arg(&build).args([
-                "--config",
-                "Debug",
-                "--parallel",
-            ]));
-        assert!(built || !required, "building demo_cpp failed");
-        built.then(|| {
-            build
-                .join("bin")
-                .join(format!("demo_cpp{}", std::env::consts::DLL_SUFFIX))
-        })
-    })
-    .clone()
+    support::cpp_module("demo_cpp")
 }
 
 fn simulate(module: &Path, recording: InputRecording, frames: u64, save_dir: &Path) -> GameReport {
-    let mut app = App::new();
-    app.load_module(module).unwrap_or_else(|e| panic!("{e}"));
-    app.add_plugin(GamePlugin {
-        assets: GameAssets {
-            root: assets(),
-            scene: assets().join("level.ron"),
-            save_dir: save_dir.to_owned(),
-        },
-        input_map: Some(assets().join("input.ron")),
-        audio_output: false,
-        hot_reload: false,
-    });
-    app.world_mut().insert_resource(InputReplay(recording));
-    let world = app.run_simulation(frames).unwrap();
-    GameReport::capture(&world)
+    support::simulate(module, &assets(), recording, frames, save_dir)
 }
 
 fn scratch(name: &str) -> PathBuf {
-    let dir = root().join("target/ackee-test-scratch/demo").join(name);
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+    support::scratch("demo", name)
 }
 
 fn assert_played_the_level(report: &GameReport, language: &str) {

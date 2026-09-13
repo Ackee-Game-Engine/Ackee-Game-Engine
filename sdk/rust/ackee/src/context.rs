@@ -71,7 +71,7 @@ impl Entity {
 
 /// The engine, as seen from inside a callback.
 pub struct Context<'a> {
-    raw: &'a AckeeContext,
+    pub(crate) raw: &'a AckeeContext,
 }
 
 impl fmt::Debug for Context<'_> {
@@ -90,7 +90,7 @@ impl<'a> Context<'a> {
         Self { raw }
     }
 
-    fn api(&self) -> &AckeeApi {
+    pub(crate) fn api(&self) -> &AckeeApi {
         // SAFETY: the engine's API table is valid for the whole callback.
         unsafe { &*self.raw.api }
     }

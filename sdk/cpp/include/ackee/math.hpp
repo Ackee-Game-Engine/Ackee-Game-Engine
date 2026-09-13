@@ -48,6 +48,44 @@ struct Vec3 {
     friend constexpr Vec3 operator*(float s, Vec3 a) noexcept { return a *= s; }
 };
 
+struct Vec2 {
+    float x = 0.0f;
+    float y = 0.0f;
+
+    friend constexpr bool operator==(Vec2 a, Vec2 b) noexcept { return a.x == b.x && a.y == b.y; }
+    friend constexpr Vec2 operator+(Vec2 a, Vec2 b) noexcept { return {a.x + b.x, a.y + b.y}; }
+    friend constexpr Vec2 operator-(Vec2 a, Vec2 b) noexcept { return {a.x - b.x, a.y - b.y}; }
+    friend constexpr Vec2 operator*(Vec2 a, float s) noexcept { return {a.x * s, a.y * s}; }
+};
+
+/// Linear RGBA.
+struct Color {
+    float r = 1.0f;
+    float g = 1.0f;
+    float b = 1.0f;
+    float a = 1.0f;
+
+    [[nodiscard]] static constexpr Color rgb(float r, float g, float b) noexcept { return {r, g, b, 1.0f}; }
+    [[nodiscard]] static constexpr Color rgba(float r, float g, float b, float a) noexcept { return {r, g, b, a}; }
+    [[nodiscard]] static constexpr Color white() noexcept { return {1.0f, 1.0f, 1.0f, 1.0f}; }
+    [[nodiscard]] static constexpr Color black() noexcept { return {0.0f, 0.0f, 0.0f, 1.0f}; }
+    [[nodiscard]] constexpr AckeeColor to_abi() const noexcept { return AckeeColor{r, g, b, a}; }
+
+    friend constexpr bool operator==(Color x, Color y) noexcept {
+        return x.r == y.r && x.g == y.g && x.b == y.b && x.a == y.a;
+    }
+};
+
+/// A rectangle in UI units: top-left corner and size.
+struct Rect {
+    float x = 0.0f;
+    float y = 0.0f;
+    float width = 0.0f;
+    float height = 0.0f;
+
+    [[nodiscard]] constexpr AckeeRect to_abi() const noexcept { return AckeeRect{x, y, width, height}; }
+};
+
 struct Quat {
     float x = 0.0f;
     float y = 0.0f;
@@ -98,6 +136,13 @@ struct Transform {
     Vec3 translation{};
     Quat rotation{};
     Vec3 scale{1.0f, 1.0f, 1.0f};
+
+    [[nodiscard]] static constexpr Transform from_translation(Vec3 translation) noexcept {
+        return {translation, Quat{}, {1.0f, 1.0f, 1.0f}};
+    }
+    [[nodiscard]] static constexpr Transform from_xyz(float x, float y, float z) noexcept {
+        return from_translation({x, y, z});
+    }
 
     /// Applies a world-space rotation (matches the engine's `Transform::rotate`).
     void rotate(Quat q) noexcept { rotation = (q * rotation).normalized(); }

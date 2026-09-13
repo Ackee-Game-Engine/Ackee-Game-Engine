@@ -15,6 +15,8 @@ pub struct PostSettings {
     pub bloom_threshold: f32,
     pub bloom_intensity: f32,
     pub exposure: f32,
+    /// ACES filmic tonemapping; off clamps instead, keeping exact colors (2D games).
+    pub tonemapping: bool,
 }
 
 impl Default for PostSettings {
@@ -23,6 +25,7 @@ impl Default for PostSettings {
             bloom_threshold: 1.0,
             bloom_intensity: 0.35,
             exposure: 1.0,
+            tonemapping: true,
         }
     }
 }
@@ -34,7 +37,8 @@ struct Params {
     value: f32,
     intensity: f32,
     exposure: f32,
-    _pad: [f32; 3],
+    tonemap: f32,
+    _pad: [f32; 2],
 }
 
 struct Pass {
@@ -256,6 +260,7 @@ impl PostProcess {
                 self.settings.bloom_intensity
             },
             exposure: self.settings.exposure,
+            tonemap: f32::from(u8::from(self.settings.tonemapping)),
             ..Params::zeroed()
         };
         let buffer = uniform(device, params);

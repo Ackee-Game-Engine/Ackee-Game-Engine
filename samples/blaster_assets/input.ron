@@ -1,0 +1,11 @@
+// Input map shared by blaster_rust and blaster_cpp.
+(
+    actions: {
+        "Fire": [Key(Space)],
+        "Restart": [Key(KeyR), Key(Enter)],
+    },
+    axes: {
+        "MoveRight": (negative: [Key(KeyA), Key(ArrowLeft)], positive: [Key(KeyD), Key(ArrowRight)]),
+        "MoveUp": (negative: [Key(KeyS), Key(ArrowDown)], positive: [Key(KeyW), Key(ArrowUp)]),
+    },
+)

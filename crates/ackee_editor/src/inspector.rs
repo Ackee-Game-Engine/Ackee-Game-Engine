@@ -6,8 +6,9 @@ use ackee_editor_core::{ComponentView, Editor};
 use ackee_engine::ecs::Entity;
 use ackee_engine::reflect::PropertyValue;
 use ackee_engine::scene::format::{
-    BodyKind, CameraDesc, CharacterControllerDesc, ColliderDesc, EntityDesc, LightDesc,
-    MaterialDesc, MeshDesc, RigidBodyDesc, ShapeDesc, TransformDesc,
+    AnimatorDesc, BodyKind, Camera2dDesc, CameraDesc, CharacterControllerDesc, ColliderDesc,
+    EntityDesc, LightDesc, MaterialDesc, MeshDesc, ParticlesDesc, RigidBodyDesc, ShapeDesc,
+    SpriteAnimationDesc, SpriteDesc, TransformDesc,
 };
 use egui::{Color32, RichText, Ui};
 
@@ -90,6 +91,34 @@ pub fn show(ui: &mut Ui, editor: &mut Editor, state: &mut UiState) {
                     &mut desc.character_controller,
                     !inherited(|t| t.character_controller.is_some()),
                     controller_ui,
+                );
+                optional(
+                    ui,
+                    "Sprite",
+                    &mut desc.sprite,
+                    !inherited(|t| t.sprite.is_some()),
+                    |ui, sprite| sprite_ui(ui, sprite, editor.asset_root()),
+                );
+                optional(
+                    ui,
+                    "2D Camera",
+                    &mut desc.camera_2d,
+                    !inherited(|t| t.camera_2d.is_some()),
+                    camera_2d_ui,
+                );
+                optional(
+                    ui,
+                    "Particles",
+                    &mut desc.particles,
+                    !inherited(|t| t.particles.is_some()),
+                    |ui, particles| particles_ui(ui, particles, editor.asset_root()),
+                );
+                optional(
+                    ui,
+                    "Animator",
+                    &mut desc.animator,
+                    !inherited(|t| t.animator.is_some()),
+                    animator_ui,
                 );
             });
 
@@ -521,6 +550,257 @@ fn controller_ui(ui: &mut Ui, controller: &mut CharacterControllerDesc) {
     });
 }
 
+fn sprite_ui(ui: &mut Ui, sprite: &mut SpriteDesc, asset_root: &std::path::Path) {
+    grid(ui, "sprite", |ui| {
+        ui.label("Texture");
+        ui.horizontal(|ui| {
+            let mut path = sprite.texture.clone().unwrap_or_default();
+            if asset_field(ui, &mut path, asset_root, AssetKind::Texture) {
+                sprite.texture = Some(path);
+            }
+            if sprite.texture.is_some() && ui.small_button("Clear").clicked() {
+                sprite.texture = None;
+            }
+        });
+        ui.end_row();
+        ui.label("Color");
+        ui.horizontal(|ui| {
+            let mut color = [sprite.color[0], sprite.color[1], sprite.color[2]];
+            if ui.color_edit_button_rgb(&mut color).changed() {
+                sprite.color[..3].copy_from_slice(&color);
+            }
+            for component in &mut sprite.color {
+                ui.add(
+                    egui::DragValue::new(component)
+                        .speed(0.01)
+                        .range(0.0..=100.0)
+                        .max_decimals(2),
+                );
+            }
+        });
+        ui.end_row();
+        ui.label("Size");
+        ui.horizontal(|ui| {
+            for component in &mut sprite.size {
+                ui.add(egui::DragValue::new(component).speed(0.02).max_decimals(3));
+            }
+        });
+        ui.end_row();
+        ui.label("Anchor");
+        ui.horizontal(|ui| {
+            for component in &mut sprite.anchor {
+                ui.add(
+                    egui::DragValue::new(component)
+                        .speed(0.01)
+                        .range(0.0..=1.0)
+                        .max_decimals(2),
+                );
+            }
+        });
+        ui.end_row();
+        ui.label("Layer");
+        ui.add(egui::DragValue::new(&mut sprite.layer));
+        ui.end_row();
+        ui.label("Flip");
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut sprite.flip_x, "X");
+            ui.checkbox(&mut sprite.flip_y, "Y");
+        });
+        ui.end_row();
+        ui.label("Sheet");
+        ui.horizontal(|ui| {
+            ui.add(
+                egui::DragValue::new(&mut sprite.sheet[0])
+                    .range(1..=64)
+                    .prefix("cols "),
+            );
+            ui.add(
+                egui::DragValue::new(&mut sprite.sheet[1])
+                    .range(1..=64)
+                    .prefix("rows "),
+            );
+        });
+        ui.end_row();
+        ui.label("Frame");
+        ui.add(
+            egui::DragValue::new(&mut sprite.frame)
+                .range(0..=sprite.sheet[0] * sprite.sheet[1] - 1),
+        );
+        ui.end_row();
+    });
+    ui.label(RichText::new("Animations").strong());
+    let mut remove = None;
+    for (i, animation) in sprite.animations.iter_mut().enumerate() {
+        ui.horizontal(|ui| {
+            ui.add(egui::TextEdit::singleline(&mut animation.name).desired_width(80.0));
+            ui.add(egui::DragValue::new(&mut animation.first).prefix("from "));
+            ui.add(egui::DragValue::new(&mut animation.last).prefix("to "));
+            ui.add(
+                egui::DragValue::new(&mut animation.fps)
+                    .speed(0.2)
+                    .suffix(" fps"),
+            );
+            ui.checkbox(&mut animation.looping, "loop");
+            if ui.small_button("x").clicked() {
+                remove = Some(i);
+            }
+        });
+    }
+    if let Some(i) = remove {
+        sprite.animations.remove(i);
+    }
+    ui.horizontal(|ui| {
+        if ui.small_button("Add animation").clicked() {
+            sprite.animations.push(SpriteAnimationDesc {
+                name: format!("Animation{}", sprite.animations.len() + 1),
+                ..Default::default()
+            });
+        }
+        let names: Vec<String> = sprite.animations.iter().map(|a| a.name.clone()).collect();
+        egui::ComboBox::from_id_salt("sprite_play")
+            .selected_text(sprite.play.clone().unwrap_or_else(|| "(none)".into()))
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut sprite.play, None, "(none)");
+                for name in names {
+                    ui.selectable_value(&mut sprite.play, Some(name.clone()), name);
+                }
+            });
+        ui.label("plays at start");
+    });
+}
+
+fn camera_2d_ui(ui: &mut Ui, camera: &mut Camera2dDesc) {
+    grid(ui, "camera_2d", |ui| {
+        drag(ui, "Visible height", &mut camera.height, 0.1);
+        let mut clear = [
+            camera.clear_color[0],
+            camera.clear_color[1],
+            camera.clear_color[2],
+        ];
+        rgb(ui, "Clear color", &mut clear);
+        camera.clear_color[..3].copy_from_slice(&clear);
+    });
+}
+
+fn range_pair(ui: &mut Ui, label: &str, value: &mut [f32; 2], speed: f32) {
+    ui.label(label);
+    ui.horizontal(|ui| {
+        ui.add(
+            egui::DragValue::new(&mut value[0])
+                .speed(speed)
+                .max_decimals(3),
+        );
+        ui.label("to");
+        ui.add(
+            egui::DragValue::new(&mut value[1])
+                .speed(speed)
+                .max_decimals(3),
+        );
+    });
+    ui.end_row();
+}
+
+fn rgba(ui: &mut Ui, label: &str, value: &mut [f32; 4]) {
+    ui.label(label);
+    ui.horizontal(|ui| {
+        let mut color = [value[0], value[1], value[2]];
+        if ui.color_edit_button_rgb(&mut color).changed() {
+            value[..3].copy_from_slice(&color);
+        }
+        for component in value.iter_mut() {
+            ui.add(
+                egui::DragValue::new(component)
+                    .speed(0.01)
+                    .range(0.0..=100.0)
+                    .max_decimals(2),
+            );
+        }
+    });
+    ui.end_row();
+}
+
+fn particles_ui(ui: &mut Ui, particles: &mut ParticlesDesc, asset_root: &std::path::Path) {
+    grid(ui, "particles", |ui| {
+        ui.label("Emitting");
+        ui.checkbox(&mut particles.emitting, "");
+        ui.end_row();
+        drag(ui, "Rate", &mut particles.rate, 0.5);
+        ui.label("Burst");
+        ui.add(egui::DragValue::new(&mut particles.burst));
+        ui.end_row();
+        ui.label("Max particles");
+        ui.add(egui::DragValue::new(&mut particles.max_particles).range(1..=100_000));
+        ui.end_row();
+        range_pair(ui, "Lifetime", &mut particles.lifetime, 0.02);
+        range_pair(ui, "Speed", &mut particles.speed, 0.05);
+        vec3(ui, "Direction", &mut particles.direction, 0.02);
+        slider(ui, "Spread", &mut particles.spread_degrees, 0.0..=180.0);
+        ui.label("Flat (2D)");
+        ui.checkbox(&mut particles.flat, "");
+        ui.end_row();
+        vec3(ui, "Area", &mut particles.area, 0.05);
+        vec3(ui, "Gravity", &mut particles.gravity, 0.05);
+        drag(ui, "Drag", &mut particles.drag, 0.02);
+        range_pair(ui, "Size", &mut particles.size, 0.01);
+        rgba(ui, "Start color", &mut particles.color_start);
+        rgba(ui, "End color", &mut particles.color_end);
+        ui.label("Texture");
+        ui.horizontal(|ui| {
+            let mut path = particles.texture.clone().unwrap_or_default();
+            if asset_field(ui, &mut path, asset_root, AssetKind::Texture) {
+                particles.texture = Some(path);
+            }
+            if particles.texture.is_some() && ui.small_button("Clear").clicked() {
+                particles.texture = None;
+            }
+        });
+        ui.end_row();
+        ui.label("Additive");
+        ui.checkbox(&mut particles.additive, "");
+        ui.end_row();
+        ui.label("Duration");
+        ui.horizontal(|ui| {
+            let mut limited = particles.duration.is_some();
+            if ui.checkbox(&mut limited, "").changed() {
+                particles.duration = limited.then_some(1.0);
+            }
+            if let Some(duration) = &mut particles.duration {
+                ui.add(
+                    egui::DragValue::new(duration)
+                        .speed(0.02)
+                        .range(0.0..=f32::MAX)
+                        .suffix(" s"),
+                );
+            }
+        });
+        ui.end_row();
+        ui.label("Despawn when done");
+        ui.checkbox(&mut particles.despawn_when_done, "");
+        ui.end_row();
+    });
+}
+
+fn animator_ui(ui: &mut Ui, animator: &mut AnimatorDesc) {
+    grid(ui, "animator", |ui| {
+        ui.label("Clip");
+        let mut clip = animator.clip.clone().unwrap_or_default();
+        if ui
+            .add(egui::TextEdit::singleline(&mut clip).hint_text("first clip"))
+            .changed()
+        {
+            animator.clip = (!clip.is_empty()).then_some(clip);
+        }
+        ui.end_row();
+        drag(ui, "Speed", &mut animator.speed, 0.02);
+        ui.label("Looping");
+        ui.checkbox(&mut animator.looping, "");
+        ui.end_row();
+        ui.label("Playing");
+        ui.checkbox(&mut animator.playing, "");
+        ui.end_row();
+    });
+}
+
 fn gameplay_component(
     ui: &mut Ui,
     editor: &mut Editor,
@@ -655,7 +935,7 @@ fn add_component_menu(
     ui.menu_button("Add Component", |ui| {
         ui.label(RichText::new("Engine").weak());
         type AddComponent = fn(&mut EntityDesc);
-        let engine: [(&str, bool, AddComponent); 7] = [
+        let engine: [(&str, bool, AddComponent); 11] = [
             ("Mesh", desc.mesh.is_some(), |d| {
                 d.mesh = Some(MeshDesc::Cube)
             }),
@@ -681,6 +961,18 @@ fn add_component_menu(
                     d.character_controller = Some(CharacterControllerDesc::default());
                 },
             ),
+            ("Sprite", desc.sprite.is_some(), |d| {
+                d.sprite = Some(SpriteDesc::default())
+            }),
+            ("2D Camera", desc.camera_2d.is_some(), |d| {
+                d.camera_2d = Some(Camera2dDesc::default())
+            }),
+            ("Particles", desc.particles.is_some(), |d| {
+                d.particles = Some(ParticlesDesc::default())
+            }),
+            ("Animator", desc.animator.is_some(), |d| {
+                d.animator = Some(AnimatorDesc::default())
+            }),
         ];
         for (label, present, add) in engine {
             if ui.add_enabled(!present, egui::Button::new(label)).clicked() {

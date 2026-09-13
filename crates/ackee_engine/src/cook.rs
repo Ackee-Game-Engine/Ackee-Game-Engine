@@ -1,0 +1,316 @@
+//! Cooking: a game's asset directory becomes one `.ackpak` content pack.
+//!
+//! - glTF models are imported and stored as cooked models (no glTF parsing, base64 or PNG
+//!   decoding at load time).
+//! - The startup scene, its prefabs and the input map are parsed, and the models and textures
+//!   they use must be in the asset directory, so broken files fail the cook instead of the
+//!   shipped game.
+//! - Textures are decoded once to check them and stored as they are; sounds, fonts and other
+//!   data files are copied.
+//! - `saves/`, hidden files and unknown file types are left out.
+//!
+//! A packaged player mounts the pack with [`ackee_vfs::mount`] at the directory the scene
+//! paths are relative to, and every load reads from it.
+
+use std::path::{Path, PathBuf};
+
+use ackee_scene::format::{EntityDesc, MeshDesc, SceneFile};
+use ackee_vfs::PackWriter;
+
+/// What to cook.
+#[derive(Debug, Clone)]
+pub struct CookOptions {
+    /// The asset directory; pack names are relative to it.
+    pub root: PathBuf,
+    /// The startup scene, validated with its prefabs.
+    pub scene: Option<PathBuf>,
+    /// The input map, validated.
+    pub input: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum CookKind {
+    Model,
+    Texture,
+    Sound,
+    Scene,
+    Prefab,
+    InputMap,
+    Font,
+    Data,
+}
+
+impl CookKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Model => "model",
+            Self::Texture => "texture",
+            Self::Sound => "sound",
+            Self::Scene => "scene",
+            Self::Prefab => "prefab",
+            Self::InputMap => "input map",
+            Self::Font => "font",
+            Self::Data => "data",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CookedFile {
+    /// Pack name, `/`-separated.
+    pub name: String,
+    pub kind: CookKind,
+    pub source_size: u64,
+    pub cooked_size: u64,
+}
+
+#[derive(Debug, Default)]
+pub struct CookReport {
+    pub files: Vec<CookedFile>,
+    /// Files left out, relative to the root, with the reason.
+    pub skipped: Vec<(String, &'static str)>,
+}
+
+impl CookReport {
+    pub fn source_bytes(&self) -> u64 {
+        self.files.iter().map(|f| f.source_size).sum()
+    }
+
+    pub fn count(&self, kind: CookKind) -> usize {
+        self.files.iter().filter(|f| f.kind == kind).count()
+    }
+}
+
+/// Cooks every asset under `options.root` into a pack.
+pub fn cook(options: &CookOptions) -> Result<(PackWriter, CookReport), String> {
+    let root = &options.root;
+    if !root.is_dir() {
+        return Err(format!(
+            "asset directory `{}` does not exist",
+            root.display()
+        ));
+    }
+    let mut files = Vec::new();
+    let mut report = CookReport::default();
+    collect(root, root, &mut files, &mut report.skipped)
+        .map_err(|e| format!("cannot list `{}`: {e}", root.display()))?;
+    files.sort();
+
+    let scene_name = options
+        .scene
+        .as_deref()
+        .map(|scene| pack_name(root, scene))
+        .transpose()?;
+    let input_name = options
+        .input
+        .as_deref()
+        .map(|input| pack_name(root, input))
+        .transpose()?;
+    for required in [&scene_name, &input_name].into_iter().flatten() {
+        if !files.iter().any(|(name, _)| name == required) {
+            return Err(format!(
+                "`{required}` is not in the asset directory `{}`",
+                root.display()
+            ));
+        }
+    }
+
+    let names: Vec<String> = files.iter().map(|(name, _)| name.clone()).collect();
+    let check_references = |file: &str, entities: &[EntityDesc]| -> Result<(), String> {
+        for reference in entities.iter().flat_map(asset_references) {
+            let inside = pack_name(root, Path::new(reference)).map_err(|_| {
+                format!(
+                    "`{file}` uses `{reference}`, which is outside the asset directory `{}`",
+                    root.display()
+                )
+            })?;
+            if !names.contains(&inside) {
+                return Err(format!("`{file}` uses `{reference}`, which does not exist"));
+            }
+        }
+        Ok(())
+    };
+
+    let mut pack = PackWriter::new();
+    for (name, path) in files {
+        let bytes = std::fs::read(&path).map_err(|e| format!("cannot read `{name}`: {e}"))?;
+        let source_size = bytes.len() as u64;
+        let extension = Path::new(&name)
+            .extension()
+            .map(|e| e.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_default();
+        let (kind, data, compress) = match extension.as_str() {
+            "gltf" | "glb" => {
+                let model = ackee_asset::load_gltf(&path).map_err(|e| e.to_string())?;
+                (
+                    CookKind::Model,
+                    ackee_asset::cooked::encode_model(&model),
+                    true,
+                )
+            }
+            "png" | "jpg" | "jpeg" => {
+                ackee_asset::load_image(&path).map_err(|e| e.to_string())?;
+                // Already compressed.
+                (CookKind::Texture, bytes, false)
+            }
+            "wav" => (CookKind::Sound, bytes, true),
+            "ogg" | "flac" | "mp3" => (CookKind::Sound, bytes, false),
+            "ttf" | "otf" => (CookKind::Font, bytes, true),
+            "ron" if Some(&name) == scene_name.as_ref() => {
+                let text = utf8(&name, &bytes)?;
+                let scene = SceneFile::parse(text, &path)
+                    .and_then(|scene| scene.resolve_prefabs(root))
+                    .map_err(|e| e.to_string())?;
+                check_references(&name, &scene.entities)?;
+                (CookKind::Scene, bytes, true)
+            }
+            "ron" if Some(&name) == input_name.as_ref() => {
+                ackee_platform::InputMap::load(&path)?;
+                (CookKind::InputMap, bytes, true)
+            }
+            "ron" if name.starts_with("prefabs/") => {
+                let probe = SceneFile {
+                    entities: vec![EntityDesc {
+                        prefab: Some(name.clone()),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                };
+                let resolved = probe.resolve_prefabs(root).map_err(|e| e.to_string())?;
+                check_references(&name, &resolved.entities)?;
+                (CookKind::Prefab, bytes, true)
+            }
+            _ => {
+                utf8(&name, &bytes)?;
+                (CookKind::Data, bytes, true)
+            }
+        };
+        report.files.push(CookedFile {
+            name: name.clone(),
+            kind,
+            source_size,
+            cooked_size: data.len() as u64,
+        });
+        pack.add(&name, data, compress)
+            .map_err(|e| format!("cannot add `{name}`: {e}"))?;
+    }
+    Ok((pack, report))
+}
+
+/// Files an entity loads: its glTF mesh and its material, sprite and particle textures.
+fn asset_references(entity: &EntityDesc) -> Vec<&str> {
+    let mesh = entity.mesh.as_ref().and_then(|mesh| match mesh {
+        MeshDesc::Gltf(path) => Some(path.as_str()),
+        _ => None,
+    });
+    let textures = [
+        entity.material.as_ref().and_then(|m| m.texture.as_deref()),
+        entity.sprite.as_ref().and_then(|s| s.texture.as_deref()),
+        entity.particles.as_ref().and_then(|p| p.texture.as_deref()),
+    ];
+    std::iter::once(mesh).chain(textures).flatten().collect()
+}
+
+/// Cooks into a pack file.
+pub fn cook_to_file(options: &CookOptions, out: &Path) -> Result<CookReport, String> {
+    let (pack, report) = cook(options)?;
+    pack.write(out)
+        .map_err(|e| format!("cannot write `{}`: {e}", out.display()))?;
+    Ok(report)
+}
+
+/// File types that go into a pack; anything else is skipped.
+const PACKED_EXTENSIONS: &[&str] = &[
+    "gltf", "glb", "png", "jpg", "jpeg", "wav", "ogg", "flac", "mp3", "ttf", "otf", "ron", "txt",
+    "json", "toml", "csv",
+];
+
+fn collect(
+    root: &Path,
+    dir: &Path,
+    files: &mut Vec<(String, PathBuf)>,
+    skipped: &mut Vec<(String, &'static str)>,
+) -> std::io::Result<()> {
+    let mut entries: Vec<_> = std::fs::read_dir(dir)?.collect::<Result<_, _>>()?;
+    entries.sort_by_key(|e| e.file_name());
+    for entry in entries {
+        let path = entry.path();
+        let file_name = entry.file_name().to_string_lossy().into_owned();
+        let name = relative_name(root, &path);
+        if file_name.starts_with('.') {
+            skipped.push((name, "hidden"));
+        } else if entry.file_type()?.is_dir() {
+            if dir == root && file_name == "saves" {
+                skipped.push((name, "save games stay on disk"));
+            } else {
+                collect(root, &path, files, skipped)?;
+            }
+        } else {
+            let extension = path
+                .extension()
+                .map(|e| e.to_string_lossy().to_ascii_lowercase())
+                .unwrap_or_default();
+            if PACKED_EXTENSIONS.contains(&extension.as_str()) {
+                files.push((name, path));
+            } else if extension == "bin" {
+                skipped.push((name, "glTF buffers are part of the cooked models"));
+            } else {
+                skipped.push((name, "unknown file type"));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn relative_name(root: &Path, path: &Path) -> String {
+    path.strip_prefix(root)
+        .unwrap_or(path)
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy())
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+/// The pack name of a file that must lie inside the asset root.
+fn pack_name(root: &Path, path: &Path) -> Result<String, String> {
+    let path = if path.is_absolute() {
+        ackee_vfs::lexical_normalize(path)
+    } else {
+        ackee_vfs::lexical_normalize(&root.join(path))
+    };
+    let root = ackee_vfs::lexical_normalize(root);
+    match path.strip_prefix(&root) {
+        Ok(relative) if !relative.as_os_str().is_empty() => {
+            Ok(relative_name(Path::new(""), relative))
+        }
+        _ => Err(format!(
+            "`{}` must be inside the asset directory `{}`",
+            path.display(),
+            root.display()
+        )),
+    }
+}
+
+fn utf8<'a>(name: &str, bytes: &'a [u8]) -> Result<&'a str, String> {
+    std::str::from_utf8(bytes).map_err(|_| format!("`{name}` is not UTF-8 text"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pack_names_must_be_inside_the_root() {
+        let root = Path::new("/game/assets");
+        assert_eq!(
+            pack_name(root, &root.join("levels/one.ron")).unwrap(),
+            "levels/one.ron"
+        );
+        assert_eq!(
+            pack_name(root, Path::new("input.ron")).unwrap(),
+            "input.ron"
+        );
+        assert!(pack_name(root, Path::new("/game/other/level.ron")).is_err());
+        assert!(pack_name(root, Path::new("../level.ron")).is_err());
+    }
+}

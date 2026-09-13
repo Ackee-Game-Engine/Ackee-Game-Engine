@@ -1,0 +1,414 @@
+//! The `.ackpak` content pack: one file holding a game's cooked assets.
+//!
+//! ```text
+//! header   magic "ACKPAK\r\n", u32 version, u32 entry count, u64 index size
+//! index    per entry: u32 name length, name (UTF-8, `/`-separated, relative),
+//!          u64 data offset, u64 stored size, u64 size, u32 flags, u64 FNV-1a hash of the data
+//! data     entry bytes, LZ4-compressed when the flags say so
+//! ```
+//!
+//! All integers are little-endian. Offsets count from the start of the file.
+
+use std::collections::BTreeMap;
+use std::fs::File;
+use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::path::Path;
+use std::sync::Mutex;
+
+pub const MAGIC: &[u8; 8] = b"ACKPAK\r\n";
+pub const VERSION: u32 = 1;
+const HEADER_SIZE: u64 = 8 + 4 + 4 + 8;
+const FLAG_LZ4: u32 = 1;
+
+/// Entries smaller than this are stored uncompressed.
+const MIN_COMPRESS_SIZE: usize = 64;
+
+/// One file in a pack.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PackEntry {
+    pub name: String,
+    offset: u64,
+    stored_size: u64,
+    pub size: u64,
+    flags: u32,
+    hash: u64,
+}
+
+impl PackEntry {
+    pub fn is_compressed(&self) -> bool {
+        self.flags & FLAG_LZ4 != 0
+    }
+
+    pub fn stored_size(&self) -> u64 {
+        self.stored_size
+    }
+}
+
+/// Builds a pack in memory.
+#[derive(Debug, Default)]
+pub struct PackWriter {
+    files: BTreeMap<String, (Vec<u8>, bool)>,
+}
+
+impl PackWriter {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Adds (or replaces) a file. `compress` lets the writer LZ4-compress it when that saves space.
+    pub fn add(&mut self, name: &str, data: Vec<u8>, compress: bool) -> io::Result<()> {
+        let name = normalize_name(name).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("`{name}` is not a relative pack path"),
+            )
+        })?;
+        self.files.insert(name, (data, compress));
+        Ok(())
+    }
+
+    pub fn len(&self) -> usize {
+        self.files.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.files.is_empty()
+    }
+
+    pub fn contains(&self, name: &str) -> bool {
+        normalize_name(name).is_some_and(|name| self.files.contains_key(&name))
+    }
+
+    /// Serializes the pack. Entries are sorted by name, so equal inputs give identical bytes.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut blobs = Vec::with_capacity(self.files.len());
+        let mut entries = Vec::with_capacity(self.files.len());
+        let mut offset = 0u64;
+        for (name, (data, compress)) in &self.files {
+            let packed = (*compress && data.len() >= MIN_COMPRESS_SIZE)
+                .then(|| lz4_flex::compress(data))
+                .filter(|packed| packed.len() < data.len());
+            let (stored, flags) = match packed {
+                Some(packed) => (packed, FLAG_LZ4),
+                None => (data.clone(), 0),
+            };
+            entries.push(PackEntry {
+                name: name.clone(),
+                offset,
+                stored_size: stored.len() as u64,
+                size: data.len() as u64,
+                flags,
+                hash: fnv1a(data),
+            });
+            offset += stored.len() as u64;
+            blobs.push(stored);
+        }
+
+        let mut index = Vec::new();
+        for entry in &entries {
+            index.extend_from_slice(&(entry.name.len() as u32).to_le_bytes());
+            index.extend_from_slice(entry.name.as_bytes());
+            index.extend_from_slice(&[0; 8]); // offset, patched below
+            index.extend_from_slice(&entry.stored_size.to_le_bytes());
+            index.extend_from_slice(&entry.size.to_le_bytes());
+            index.extend_from_slice(&entry.flags.to_le_bytes());
+            index.extend_from_slice(&entry.hash.to_le_bytes());
+        }
+        let data_start = HEADER_SIZE + index.len() as u64;
+        let mut cursor = 0;
+        for entry in &entries {
+            cursor += 4 + entry.name.len();
+            index[cursor..cursor + 8].copy_from_slice(&(data_start + entry.offset).to_le_bytes());
+            cursor += 8 + 8 + 8 + 4 + 8;
+        }
+
+        let mut bytes = Vec::with_capacity(data_start as usize + offset as usize);
+        bytes.extend_from_slice(MAGIC);
+        bytes.extend_from_slice(&VERSION.to_le_bytes());
+        bytes.extend_from_slice(&(entries.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(&(index.len() as u64).to_le_bytes());
+        bytes.extend_from_slice(&index);
+        for blob in blobs {
+            bytes.extend_from_slice(&blob);
+        }
+        bytes
+    }
+
+    pub fn write(&self, path: impl AsRef<Path>) -> io::Result<()> {
+        let path = path.as_ref();
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let mut file = File::create(path)?;
+        file.write_all(&self.to_bytes())?;
+        file.sync_all()
+    }
+}
+
+enum Source {
+    File(Mutex<File>),
+    Memory(Vec<u8>),
+}
+
+/// A pack opened for reading. Entry data is read on demand.
+pub struct Pack {
+    entries: BTreeMap<String, PackEntry>,
+    source: Source,
+}
+
+impl std::fmt::Debug for Pack {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Pack")
+            .field("entries", &self.entries.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Pack {
+    pub fn open(path: impl AsRef<Path>) -> io::Result<Self> {
+        let mut file = File::open(path)?;
+        let mut header = [0u8; HEADER_SIZE as usize];
+        file.read_exact(&mut header)
+            .map_err(|_| invalid("truncated pack header"))?;
+        let (count, index_size) = parse_header(&header)?;
+        let file_size = file.metadata()?.len();
+        if HEADER_SIZE + index_size > file_size {
+            return Err(invalid("pack index runs past the end of the file"));
+        }
+        let mut index = vec![0u8; index_size as usize];
+        file.read_exact(&mut index)?;
+        let entries = parse_index(&index, count, file_size)?;
+        Ok(Self {
+            entries,
+            source: Source::File(Mutex::new(file)),
+        })
+    }
+
+    pub fn from_bytes(bytes: Vec<u8>) -> io::Result<Self> {
+        let header = bytes
+            .get(..HEADER_SIZE as usize)
+            .ok_or_else(|| invalid("truncated pack header"))?;
+        let (count, index_size) = parse_header(header)?;
+        let index = usize::try_from(HEADER_SIZE + index_size)
+            .ok()
+            .and_then(|end| bytes.get(HEADER_SIZE as usize..end))
+            .ok_or_else(|| invalid("pack index runs past the end of the data"))?;
+        let entries = parse_index(index, count, bytes.len() as u64)?;
+        Ok(Self {
+            entries,
+            source: Source::Memory(bytes),
+        })
+    }
+
+    pub fn entries(&self) -> impl Iterator<Item = &PackEntry> {
+        self.entries.values()
+    }
+
+    pub fn entry(&self, name: &str) -> Option<&PackEntry> {
+        self.entries.get(&normalize_name(name)?)
+    }
+
+    pub fn contains(&self, name: &str) -> bool {
+        self.entry(name).is_some()
+    }
+
+    /// Reads and verifies a file; `Ok(None)` when the pack has no such file.
+    pub fn read(&self, name: &str) -> io::Result<Option<Vec<u8>>> {
+        let Some(entry) = self.entry(name) else {
+            return Ok(None);
+        };
+        let stored = match &self.source {
+            Source::File(file) => {
+                let mut file = file.lock().unwrap_or_else(|e| e.into_inner());
+                file.seek(SeekFrom::Start(entry.offset))?;
+                let mut stored = vec![0u8; entry.stored_size as usize];
+                file.read_exact(&mut stored)?;
+                stored
+            }
+            Source::Memory(bytes) => {
+                let start = entry.offset as usize;
+                bytes[start..start + entry.stored_size as usize].to_vec()
+            }
+        };
+        let data = if entry.is_compressed() {
+            lz4_flex::decompress(&stored, entry.size as usize)
+                .map_err(|e| invalid(format!("`{}`: {e}", entry.name)))?
+        } else {
+            stored
+        };
+        if data.len() as u64 != entry.size || fnv1a(&data) != entry.hash {
+            return Err(invalid(format!("`{}` is corrupt", entry.name)));
+        }
+        Ok(Some(data))
+    }
+}
+
+fn parse_header(header: &[u8]) -> io::Result<(u32, u64)> {
+    if &header[..8] != MAGIC {
+        return Err(invalid("not an Ackee pack (bad magic)"));
+    }
+    let version = u32::from_le_bytes(header[8..12].try_into().expect("4 bytes"));
+    if version != VERSION {
+        return Err(invalid(format!(
+            "pack version {version} is not supported (expected {VERSION}); cook the assets again"
+        )));
+    }
+    let count = u32::from_le_bytes(header[12..16].try_into().expect("4 bytes"));
+    let index_size = u64::from_le_bytes(header[16..24].try_into().expect("8 bytes"));
+    Ok((count, index_size))
+}
+
+fn parse_index(
+    mut index: &[u8],
+    count: u32,
+    file_size: u64,
+) -> io::Result<BTreeMap<String, PackEntry>> {
+    fn take<'a>(index: &mut &'a [u8], n: usize) -> io::Result<&'a [u8]> {
+        if index.len() < n {
+            return Err(invalid("truncated pack index"));
+        }
+        let (head, tail) = index.split_at(n);
+        *index = tail;
+        Ok(head)
+    }
+    fn u32_at(index: &mut &[u8]) -> io::Result<u32> {
+        Ok(u32::from_le_bytes(take(index, 4)?.try_into().expect("4")))
+    }
+    fn u64_at(index: &mut &[u8]) -> io::Result<u64> {
+        Ok(u64::from_le_bytes(take(index, 8)?.try_into().expect("8")))
+    }
+
+    let mut entries = BTreeMap::new();
+    for _ in 0..count {
+        let name_len = u32_at(&mut index)? as usize;
+        let name = std::str::from_utf8(take(&mut index, name_len)?)
+            .map_err(|_| invalid("pack entry name is not UTF-8"))?
+            .to_owned();
+        let entry = PackEntry {
+            offset: u64_at(&mut index)?,
+            stored_size: u64_at(&mut index)?,
+            size: u64_at(&mut index)?,
+            flags: u32_at(&mut index)?,
+            hash: u64_at(&mut index)?,
+            name: normalize_name(&name)
+                .ok_or_else(|| invalid(format!("bad pack entry name `{name}`")))?,
+        };
+        if entry
+            .offset
+            .checked_add(entry.stored_size)
+            .is_none_or(|end| end > file_size)
+        {
+            return Err(invalid(format!("`{name}` runs past the end of the pack")));
+        }
+        entries.insert(entry.name.clone(), entry);
+    }
+    Ok(entries)
+}
+
+/// `a/./b\c` -> `a/b/c`; `None` for absolute paths or paths leaving the root.
+pub fn normalize_name(name: &str) -> Option<String> {
+    let mut parts: Vec<&str> = Vec::new();
+    if name.starts_with(['/', '\\']) || name.contains(':') {
+        return None;
+    }
+    for part in name.split(['/', '\\']) {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop()?;
+            }
+            part => parts.push(part),
+        }
+    }
+    (!parts.is_empty()).then(|| parts.join("/"))
+}
+
+fn fnv1a(data: &[u8]) -> u64 {
+    data.iter().fold(0xcbf2_9ce4_8422_2325, |hash, &byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
+fn invalid(message: impl Into<String>) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample() -> PackWriter {
+        let mut writer = PackWriter::new();
+        writer
+            .add("textures/grid.png", vec![7; 1000], true)
+            .unwrap();
+        writer
+            .add("level.ron", b"(entities: [])".to_vec(), true)
+            .unwrap();
+        writer
+            .add("sounds\\raw.wav", (0..=255).collect(), false)
+            .unwrap();
+        writer
+    }
+
+    #[test]
+    fn round_trips_in_memory_and_on_disk() {
+        let bytes = sample().to_bytes();
+        assert_eq!(bytes, sample().to_bytes(), "packs are deterministic");
+        let pack = Pack::from_bytes(bytes.clone()).unwrap();
+        let names: Vec<_> = pack.entries().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, ["level.ron", "sounds/raw.wav", "textures/grid.png"]);
+        assert_eq!(
+            pack.read("textures/grid.png").unwrap().unwrap(),
+            vec![7; 1000]
+        );
+        assert!(pack.entry("textures/grid.png").unwrap().is_compressed());
+        assert!(
+            !pack.entry("level.ron").unwrap().is_compressed(),
+            "too small"
+        );
+        assert!(!pack.entry("sounds/raw.wav").unwrap().is_compressed());
+        assert_eq!(
+            pack.read("./sounds/../sounds/raw.wav").unwrap().unwrap(),
+            (0..=255).collect::<Vec<u8>>()
+        );
+        assert_eq!(pack.read("missing.ron").unwrap(), None);
+
+        let path =
+            std::env::temp_dir().join(format!("ackee_vfs_pack_{}.ackpak", std::process::id()));
+        sample().write(&path).unwrap();
+        let pack = Pack::open(&path).unwrap();
+        assert_eq!(pack.read("level.ron").unwrap().unwrap(), b"(entities: [])");
+        assert_eq!(pack.read("textures/grid.png").unwrap().unwrap().len(), 1000);
+        drop(pack);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn rejects_bad_packs() {
+        assert!(Pack::from_bytes(b"not a pack at all, really".to_vec()).is_err());
+        let mut bytes = sample().to_bytes();
+        let last = bytes.len() - 1;
+        bytes[last] ^= 0xff;
+        let pack = Pack::from_bytes(bytes).unwrap();
+        let error = pack.read("textures/grid.png").unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+
+        let bytes = sample().to_bytes();
+        assert!(Pack::from_bytes(bytes[..bytes.len() - 10].to_vec()).is_err());
+        let mut future = sample().to_bytes();
+        future[8] = 99;
+        assert!(Pack::from_bytes(future).is_err());
+    }
+
+    #[test]
+    fn names_stay_inside_the_pack() {
+        assert_eq!(normalize_name("a/./b\\c").as_deref(), Some("a/b/c"));
+        assert_eq!(normalize_name("a/../b").as_deref(), Some("b"));
+        assert_eq!(normalize_name("../escape"), None);
+        assert_eq!(normalize_name("/abs"), None);
+        assert_eq!(normalize_name("C:/abs"), None);
+        assert_eq!(normalize_name(""), None);
+        assert!(PackWriter::new().add("../x", Vec::new(), false).is_err());
+    }
+}

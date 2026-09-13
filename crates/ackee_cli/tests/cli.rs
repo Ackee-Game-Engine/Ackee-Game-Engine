@@ -115,3 +115,140 @@ fn new_cpp_project_builds_a_module() {
     let out = ackee(&["new", "hello_cpp"], &dir);
     assert!(!out.status.success() && text(&out).contains("already exists"));
 }
+
+fn repo() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+#[test]
+fn cook_packs_a_games_assets() {
+    let dir = scratch("cook");
+    let pack_path = dir.join("blaster.ackpak");
+    let out = ackee(
+        &[
+            "cook",
+            "samples/blaster_rust",
+            "--out",
+            pack_path.to_str().unwrap(),
+        ],
+        &repo(),
+    );
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(
+        text(&out).contains("5 textures, 4 sounds"),
+        "{}",
+        text(&out)
+    );
+    let pack = ackee_engine::vfs::Pack::open(&pack_path).unwrap();
+    for name in [
+        "level.ron",
+        "input.ron",
+        "prefabs/laser.ron",
+        "textures/ship.png",
+        "sounds/laser.wav",
+    ] {
+        assert!(pack.contains(name), "missing {name}");
+    }
+    assert!(!pack.entries().any(|e| e.name.starts_with("saves/")));
+
+    // Only scene-based games can be cooked.
+    let out = ackee(&["new", "no_scene", "--lang", "rust"], &dir);
+    assert!(out.status.success(), "{}", text(&out));
+    let out = ackee(&["cook", "no_scene"], &dir);
+    assert!(!out.status.success());
+    assert!(text(&out).contains("no [game] scene"), "{}", text(&out));
+}
+
+#[test]
+fn package_assembles_a_runnable_game() {
+    let dir = scratch("package");
+    let out_dir = dir.join("blaster");
+
+    // Cargo only builds the player for `cargo test` when something else needs it; stand in for
+    // it with the `ackee` binary when it's missing (the packaged run below is then skipped).
+    let bin_dir = Path::new(env!("CARGO_BIN_EXE_ackee"))
+        .parent()
+        .unwrap()
+        .to_owned();
+    let real_player = bin_dir.join(format!("ackee_player{}", std::env::consts::EXE_SUFFIX));
+    let player = if real_player.is_file() {
+        real_player.clone()
+    } else {
+        PathBuf::from(env!("CARGO_BIN_EXE_ackee"))
+    };
+    let package = || {
+        Command::new(env!("CARGO_BIN_EXE_ackee"))
+            .args([
+                "package",
+                "samples/blaster_rust",
+                "--out",
+                out_dir.to_str().unwrap(),
+            ])
+            .current_dir(repo())
+            .env(
+                "CARGO_TARGET_DIR",
+                repo().join("target/ackee-test-modules/cli"),
+            )
+            .env("ACKEE_PLAYER", &player)
+            .output()
+            .unwrap()
+    };
+
+    // Packaging refuses to overwrite a directory that isn't a previous package.
+    std::fs::create_dir_all(&out_dir).unwrap();
+    std::fs::write(out_dir.join("important.txt"), "keep me").unwrap();
+    let out = package();
+    assert!(
+        !out.status.success() && text(&out).contains("not empty"),
+        "{}",
+        text(&out)
+    );
+    std::fs::remove_file(out_dir.join("important.txt")).unwrap();
+
+    let out = package();
+    assert!(out.status.success(), "{}", text(&out));
+    // Packaging again replaces the previous package.
+    let out = package();
+    assert!(out.status.success(), "{}", text(&out));
+
+    let exe = out_dir.join(format!("blaster_rust{}", std::env::consts::EXE_SUFFIX));
+    let module = out_dir.join(format!(
+        "{}blaster_rust{}",
+        std::env::consts::DLL_PREFIX,
+        std::env::consts::DLL_SUFFIX
+    ));
+    for file in [&exe, &module, &out_dir.join("blaster_rust.ackpak")] {
+        assert!(file.is_file(), "missing {}", file.display());
+    }
+    let config = std::fs::read_to_string(out_dir.join("game.toml")).unwrap();
+    assert!(config.contains("scene = \"level.ron\""), "{config}");
+    assert!(
+        config.contains("title = \"Ackee Blaster (Rust)\""),
+        "{config}"
+    );
+
+    if !real_player.is_file() {
+        eprintln!("skipping the packaged run: build ackee_player to include it");
+        return;
+    }
+    // The packaged game starts from game.toml alone and plays the recorded session.
+    let report = dir.join("report.json");
+    let run = Command::new(&exe)
+        .args(["--simulate", "--frames", "900", "--replay"])
+        .arg(repo().join("samples/blaster_assets/replays/play.ron"))
+        .arg("--report")
+        .arg(&report)
+        .arg("--save-dir")
+        .arg(dir.join("saves"))
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(run.status.success(), "{}", text(&run));
+    assert!(
+        text(&run).contains("blaster_rust.ackpak (15 files)"),
+        "{}",
+        text(&run)
+    );
+    let report = std::fs::read_to_string(report).unwrap();
+    assert!(report.contains("\"score\": 110"), "{report}");
+}

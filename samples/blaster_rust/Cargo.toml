@@ -1,0 +1,17 @@
+[package]
+name = "blaster_rust"
+description = "Ackee Blaster, the 2D sample: gameplay written in Rust (same as samples/blaster_cpp)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+ackee.workspace = true
+
+[lints]
+workspace = true

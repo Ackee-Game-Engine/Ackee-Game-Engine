@@ -1,7 +1,7 @@
 // A pushable wooden-looking crate (uses the checker texture from cube.gltf).
 (
     name: Some("Crate"),
-    mesh: Some(Gltf("../assets/cube.gltf")),
+    mesh: Some(Gltf("models/cube.gltf")),
     material: Some((base_color: (0.9, 0.75, 0.55, 1.0), roughness: 0.85)),
     rigid_body: Some((kind: Dynamic, linear_damping: 0.4, angular_damping: 0.8)),
     collider: Some((shape: Cuboid(half_extents: (0.5, 0.5, 0.5)), density: 0.6, friction: 0.8)),

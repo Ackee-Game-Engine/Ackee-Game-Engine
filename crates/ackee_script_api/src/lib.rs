@@ -31,7 +31,7 @@ use std::ffi::{c_char, c_void};
 /// Major ABI version. Bumped only for breaking changes.
 pub const ACKEE_API_VERSION_MAJOR: u32 = 1;
 /// Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-pub const ACKEE_API_VERSION_MINOR: u32 = 1;
+pub const ACKEE_API_VERSION_MINOR: u32 = 2;
 
 /// Name of the function every module exports.
 pub const ACKEE_MODULE_INIT_SYMBOL: &str = "ackee_module_init";
@@ -122,6 +122,14 @@ pub const ACKEE_KEY_CONTROL_RIGHT: u32 = 49;
 pub const ACKEE_KEY_ALT_LEFT: u32 = 50;
 pub const ACKEE_KEY_ALT_RIGHT: u32 = 51;
 
+pub const ACKEE_MOUSE_LEFT: u32 = 1;
+pub const ACKEE_MOUSE_RIGHT: u32 = 2;
+pub const ACKEE_MOUSE_MIDDLE: u32 = 3;
+
+pub const ACKEE_ALIGN_LEFT: u32 = 0;
+pub const ACKEE_ALIGN_CENTER: u32 = 1;
+pub const ACKEE_ALIGN_RIGHT: u32 = 2;
+
 // ----- Plain data --------------------------------------------------------------------------
 
 #[repr(C)]
@@ -137,6 +145,33 @@ pub struct AckeeVec3 {
     pub x: f32,
     pub y: f32,
     pub z: f32,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct AckeeVec2 {
+    pub x: f32,
+    pub y: f32,
+}
+
+/// Linear RGBA.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct AckeeColor {
+    pub r: f32,
+    pub g: f32,
+    pub b: f32,
+    pub a: f32,
+}
+
+/// A rectangle in UI units: top-left corner and size.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct AckeeRect {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
 }
 
 #[repr(C)]
@@ -369,6 +404,85 @@ pub struct AckeeApi {
     /// Loads the game from a named slot at the end of the frame (replacing the scene).
     pub request_load:
         unsafe extern "C" fn(host: *mut c_void, slot: *const c_char, length: usize) -> AckeeStatus,
+
+    // ----- ABI 1.2 --------------------------------------------------------------------------
+    // UI positions and sizes are in UI units: the screen is 720 units tall, (0, 0) top left.
+    /// Mouse cursor position in UI units; false if the cursor is outside the game view.
+    pub mouse_position: unsafe extern "C" fn(host: *mut c_void, out: *mut AckeeVec2) -> bool,
+    /// Is the mouse button (`ACKEE_MOUSE_*`) held?
+    pub mouse_down: unsafe extern "C" fn(host: *mut c_void, button: u32) -> bool,
+    /// Was the mouse button pressed this frame?
+    pub mouse_pressed: unsafe extern "C" fn(host: *mut c_void, button: u32) -> bool,
+    /// A number in [0, 1) from the game's seeded random generator (the same sequence on every
+    /// run of a scene).
+    pub random: unsafe extern "C" fn(host: *mut c_void) -> f64,
+    /// Screen size in UI units (the height is always 720).
+    pub ui_screen_size: unsafe extern "C" fn(host: *mut c_void, out: *mut AckeeVec2),
+    /// Draws a filled rectangle this frame.
+    pub ui_rect:
+        unsafe extern "C" fn(host: *mut c_void, rect: *const AckeeRect, color: *const AckeeColor),
+    /// Draws a line of text this frame. `(x, y)` is the top of the line at its left, center
+    /// or right edge (`ACKEE_ALIGN_*`); `size` is the line height in UI units.
+    pub ui_text: unsafe extern "C" fn(
+        host: *mut c_void,
+        x: f32,
+        y: f32,
+        size: f32,
+        color: *const AckeeColor,
+        align: u32,
+        text: *const c_char,
+        length: usize,
+    ),
+    /// Draws an image file (relative to the asset directory) this frame.
+    pub ui_image: unsafe extern "C" fn(
+        host: *mut c_void,
+        rect: *const AckeeRect,
+        color: *const AckeeColor,
+        path: *const c_char,
+        length: usize,
+    ) -> AckeeStatus,
+    /// Emits particles from the entity's particle emitter at the end of the frame.
+    pub particles_burst:
+        unsafe extern "C" fn(host: *mut c_void, entity: AckeeEntity, count: u32) -> AckeeStatus,
+    pub particles_set_emitting:
+        unsafe extern "C" fn(host: *mut c_void, entity: AckeeEntity, emitting: bool) -> AckeeStatus,
+    /// Plays a skeletal animation clip by name, cross-fading over `blend_seconds`.
+    pub animation_play: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        name: *const c_char,
+        length: usize,
+        blend_seconds: f32,
+        looping: bool,
+    ) -> AckeeStatus,
+    pub animation_set_speed:
+        unsafe extern "C" fn(host: *mut c_void, entity: AckeeEntity, speed: f32) -> AckeeStatus,
+    /// Seconds into the current clip, or a negative number if the entity has no animator.
+    pub animation_time: unsafe extern "C" fn(host: *mut c_void, entity: AckeeEntity) -> f32,
+    /// Plays a named sprite sheet animation.
+    pub sprite_play: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        name: *const c_char,
+        length: usize,
+    ) -> AckeeStatus,
+    /// Shows a sprite sheet frame (stopping any sprite animation).
+    pub sprite_set_frame:
+        unsafe extern "C" fn(host: *mut c_void, entity: AckeeEntity, frame: u32) -> AckeeStatus,
+    pub sprite_set_color: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        color: *const AckeeColor,
+    ) -> AckeeStatus,
+    pub sprite_set_flip: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        flip_x: bool,
+        flip_y: bool,
+    ) -> AckeeStatus,
+    /// Starts a named profiler scope; close it with `profile_end` in the same callback.
+    pub profile_begin: unsafe extern "C" fn(host: *mut c_void, name: *const c_char, length: usize),
+    pub profile_end: unsafe extern "C" fn(host: *mut c_void),
 }
 
 /// Result of [`AckeeApi::move_character`].
@@ -400,6 +514,9 @@ const _: () = {
     assert!(size_of::<AckeeTransform>() == 40);
     assert!(size_of::<AckeeCharacterMove>() == 16);
     assert!(size_of::<AckeeRayHit>() == 36);
+    assert!(size_of::<AckeeVec2>() == 8);
+    assert!(size_of::<AckeeColor>() == 16);
+    assert!(size_of::<AckeeRect>() == 16);
     assert!(std::mem::offset_of!(AckeeTransform, rotation) == 12);
     assert!(std::mem::offset_of!(AckeeTransform, scale) == 28);
 };

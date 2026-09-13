@@ -1,0 +1,26 @@
+// Scripted input for the Ackee Blaster parity test (frames at 60 Hz): fire while
+// sweeping left and right, with a little thrust up and down.
+(
+    events: [
+        (frame: 20, key: Space, down: true),
+        (frame: 30, key: KeyD, down: true),
+        (frame: 120, key: KeyA, down: true),
+        (frame: 120, key: KeyD, down: false),
+        (frame: 200, key: KeyW, down: true),
+        (frame: 240, key: KeyA, down: false),
+        (frame: 240, key: KeyD, down: true),
+        (frame: 260, key: KeyW, down: false),
+        (frame: 330, key: KeyA, down: true),
+        (frame: 330, key: KeyD, down: false),
+        (frame: 400, key: KeyS, down: true),
+        (frame: 440, key: KeyS, down: false),
+        (frame: 450, key: KeyA, down: false),
+        (frame: 450, key: KeyD, down: true),
+        (frame: 540, key: KeyA, down: true),
+        (frame: 540, key: KeyD, down: false),
+        (frame: 660, key: KeyA, down: false),
+        (frame: 660, key: KeyD, down: true),
+        (frame: 780, key: KeyD, down: false),
+        (frame: 820, key: Space, down: false),
+    ],
+)

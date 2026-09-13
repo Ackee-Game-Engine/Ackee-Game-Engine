@@ -1,0 +1,15 @@
+// A tumbling rock. The Asteroid component picks its own speed and drift when it spawns.
+(
+    name: Some("Asteroid"),
+    sprite: Some((
+        texture: Some("textures/asteroid.png"),
+        size: (2.0, 2.0),
+        layer: 2,
+        sheet: (4, 1),
+        animations: [(name: "Spin", first: 0, last: 3, fps: 6.0)],
+        play: Some("Spin"),
+    )),
+    rigid_body: Some((kind: Kinematic)),
+    collider: Some((shape: Ball(radius: 0.8), sensor: true)),
+    components: [(type: "Asteroid")],
+)

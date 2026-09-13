@@ -77,6 +77,16 @@ impl Behaviour for PlayerController {
             ctx.transform_mut().rotation = Quat::from_rotation_y(facing);
         }
 
+        // Animation: wave after winning, walk while moving on the ground, otherwise idle.
+        let me = ctx.entity();
+        if ctx.global("won") > 0.5 {
+            ctx.play_animation(me, "Wave", 0.3, true);
+        } else if self.grounded && direction.length() > 0.1 {
+            ctx.play_animation(me, "Walk", 0.15, true);
+        } else {
+            ctx.play_animation(me, "Idle", 0.25, true);
+        }
+
         if ctx.transform().translation.y < -10.0 {
             let respawn = Transform {
                 translation: self.spawn_point,
@@ -210,6 +220,12 @@ impl Behaviour for Pickup {
             let score = ctx.global("score") + f64::from(self.value);
             ctx.set_global("score", score);
             ctx.play_sound("sounds/pickup.wav", 0.8);
+            let at = ctx.transform().translation;
+            let sparkle = Transform {
+                translation: at,
+                ..Transform::default()
+            };
+            ctx.spawn_prefab("prefabs/sparkle.ron", &sparkle);
             let me = ctx.entity();
             ctx.despawn(me);
         }
@@ -255,6 +271,38 @@ impl Behaviour for ScoreManager {
             };
             ctx.set_status(&status);
         }
+
+        // Heads-up display.
+        let screen = ctx.ui_screen_size();
+        ctx.ui_rect(
+            Rect::new(20.0, 20.0, 370.0, 64.0),
+            Color::rgba(0.0, 0.0, 0.0, 0.45),
+        );
+        let counter = format!("PICKUPS {} / {}", score as i32, self.total as i32);
+        ctx.ui_text(
+            Vec2::new(40.0, 32.0),
+            40.0,
+            &counter,
+            Color::rgb(1.0, 0.85, 0.3),
+            Align::Left,
+        );
+        if self.won {
+            ctx.ui_text(
+                Vec2::new(screen.x * 0.5, 120.0),
+                80.0,
+                "YOU WIN!",
+                Color::WHITE,
+                Align::Center,
+            );
+        }
+        ctx.ui_text(
+            Vec2::new(screen.x - 24.0, screen.y - 44.0),
+            22.0,
+            "WASD move   Space jump   Q/E camera   F5/F9 save/load",
+            Color::rgba(1.0, 1.0, 1.0, 0.75),
+            Align::Right,
+        );
+
         if ctx.action_pressed("Save") {
             ctx.save_game("quicksave");
         }

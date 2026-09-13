@@ -10,6 +10,7 @@ members = [
     "crates/ackee_scene",
     "crates/ackee_physics",
     "crates/ackee_audio",
+    "crates/ackee_vfs",
     "crates/ackee_script_api",
     "crates/ackee_script_host",
     "crates/ackee_engine",
@@ -22,6 +23,7 @@ members = [
     "runtime/ackee_player",
     "samples/spinner_rust",
     "samples/demo_rust",
+    "samples/blaster_rust",
     "crates/ackee_script_host/test_modules/probe_rust",
 ]
 
@@ -43,6 +45,7 @@ ackee_asset = { path = "crates/ackee_asset" }
 ackee_scene = { path = "crates/ackee_scene" }
 ackee_physics = { path = "crates/ackee_physics" }
 ackee_audio = { path = "crates/ackee_audio" }
+ackee_vfs = { path = "crates/ackee_vfs" }
 ackee_script_api = { path = "crates/ackee_script_api" }
 ackee_script_host = { path = "crates/ackee_script_host" }
 ackee_engine = { path = "crates/ackee_engine" }

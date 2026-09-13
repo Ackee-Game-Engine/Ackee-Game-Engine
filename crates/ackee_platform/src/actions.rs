@@ -49,7 +49,7 @@ pub struct InputMap {
 
 impl InputMap {
     pub fn load(path: &Path) -> Result<Self, String> {
-        let text = std::fs::read_to_string(path)
+        let text = ackee_vfs::read_to_string(path)
             .map_err(|e| format!("cannot read `{}`: {e}", path.display()))?;
         ron::from_str(&text).map_err(|e| format!("invalid input map `{}`: {e}", path.display()))
     }
@@ -101,7 +101,7 @@ pub struct InputRecording {
 
 impl InputRecording {
     pub fn load(path: &Path) -> Result<Self, String> {
-        let text = std::fs::read_to_string(path)
+        let text = ackee_vfs::read_to_string(path)
             .map_err(|e| format!("cannot read `{}`: {e}", path.display()))?;
         let mut recording: Self = ron::from_str(&text)
             .map_err(|e| format!("invalid input recording `{}`: {e}", path.display()))?;

@@ -1,0 +1,60 @@
+# The editor
+
+```bash
+target/debug/ackee edit samples/blaster_rust
+```
+
+`ackee edit` builds the project's gameplay module and opens its startup scene in the Ackee
+Editor. It works the same for C++ and Rust projects: the editor sees reflected properties from
+either language.
+
+![The Ackee Editor](images/editor.png)
+
+## Panels
+
+- **Viewport:** the scene camera, or the game camera while playing. Right-drag to look (with
+  WASD/QE to fly), middle-drag to pan, Alt+left-drag to orbit, the wheel to zoom, **F** to
+  frame the selection. Click to select. **W / E / R** switch between the move, rotate and scale
+  gizmos, with local/world space and snapping in the toolbar. Drag prefabs and models from the
+  content browser into the view to place them.
+- **Hierarchy:** every entity, with a filter. Create entities from presets (Cube, Sphere,
+  Plane, Capsule, Physics Cube, Directional Light, Camera, Sprite, 2D Camera, Particle
+  Emitter); rename, reorder, duplicate (Ctrl+D) and delete them.
+- **Inspector:** edits every engine component (transform, mesh, material, camera, light, rigid
+  body, collider, character controller, sprite, 2D camera, particles, animator) and gameplay
+  component properties, with a language badge for each component. Prefab instances show
+  overridden values, which you can reset. **Add Component** adds any of them.
+- **Scene Settings:** the environment (exposure, bloom, tonemapping, gravity, random seed) and
+  globals.
+- **Content Browser:** the asset directory. Open scenes, place prefabs and models, and drag
+  textures onto material or sprite texture fields.
+- **Console:** the engine log and build output.
+- **Profiler:** frame times and a per-scope breakdown ([Profiling](profiling.md)).
+
+## Playing
+
+**Ctrl+P** or **Play** runs the scene inside the editor with the game camera; the game gets the
+keyboard and mouse while the viewport has focus (Esc releases it). **Pause** and **Step**
+freeze and advance single frames. **Stop** restores the scene exactly as it was before you
+pressed Play.
+
+## Undo, saving and building
+
+- **Ctrl+Z / Ctrl+Y** undo and redo every edit; drags merge into a single step.
+- **Ctrl+S** saves the scene; **Ctrl+Shift+S** saves it under a new name.
+- **Build** (toolbar, or Project > Build Gameplay Module) runs `ackee build`, and the editor
+  hot-reloads the module when it finishes.
+- **Project > Package Game** runs `ackee package`
+  ([Cooking and packaging](packaging.md)).
+- **Project > Project Settings** edits `ackee.toml`'s startup scene, input map and window,
+  keeping the file's comments.
+
+## Screenshots without a window
+
+The editor can render itself headless, which the tests and CI use:
+
+```bash
+target/debug/ackee edit samples/demo_cpp --screenshot editor.png --size 1600x900 --select Player
+```
+
+Add `--play 120` to press Play and capture the 120th frame.

@@ -93,6 +93,10 @@ pub fn instance_overrides(template: &EntityDesc, prefab: &str, edited: &EntityDe
         rigid_body: differs(&template.rigid_body, &edited.rigid_body),
         collider: differs(&template.collider, &edited.collider),
         character_controller: differs(&template.character_controller, &edited.character_controller),
+        sprite: differs(&template.sprite, &edited.sprite),
+        camera_2d: differs(&template.camera_2d, &edited.camera_2d),
+        particles: differs(&template.particles, &edited.particles),
+        animator: differs(&template.animator, &edited.animator),
         components,
     }
 }

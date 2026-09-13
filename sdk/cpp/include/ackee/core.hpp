@@ -61,6 +61,44 @@ enum class Key : std::uint32_t {
     AltLeft = ACKEE_KEY_ALT_LEFT, AltRight = ACKEE_KEY_ALT_RIGHT,
 };
 
+enum class MouseButton : std::uint32_t {
+    Left = ACKEE_MOUSE_LEFT,
+    Right = ACKEE_MOUSE_RIGHT,
+    Middle = ACKEE_MOUSE_MIDDLE,
+};
+
+/// Horizontal alignment of UI text relative to its position.
+enum class Align : std::uint32_t {
+    Left = ACKEE_ALIGN_LEFT,
+    Center = ACKEE_ALIGN_CENTER,
+    Right = ACKEE_ALIGN_RIGHT,
+};
+
+/// Width of a line of UI text in UI units (the UI font is monospace).
+[[nodiscard]] constexpr float text_width(std::string_view text, float size) noexcept {
+    std::size_t characters = 0;
+    for (const char c : text) {
+        // Count UTF-8 sequence starts, not continuation bytes.
+        if ((static_cast<unsigned char>(c) & 0xC0) != 0x80) {
+            ++characters;
+        }
+    }
+    return static_cast<float>(characters) * 0.6021f * size;
+}
+
+/// Times a region in the engine's profiler until destroyed. See `Component::profile`.
+class ProfileScope {
+public:
+    ProfileScope(const AckeeApi& api, void* host) noexcept : api_(&api), host_(host) {}
+    ProfileScope(const ProfileScope&) = delete;
+    ProfileScope& operator=(const ProfileScope&) = delete;
+    ~ProfileScope() { api_->profile_end(host_); }
+
+private:
+    const AckeeApi* api_;
+    void* host_;
+};
+
 enum class LogLevel : std::uint32_t {
     Trace = ACKEE_LOG_TRACE,
     Debug = ACKEE_LOG_DEBUG,
@@ -374,6 +412,102 @@ protected:
             entities.emplace_back(raw[i]);
         }
         return entities;
+    }
+
+    // ----- ABI 1.2: mouse, random numbers, UI, particles, animation, profiling ---------------
+
+    /// Mouse cursor position in UI units (720 tall, (0, 0) top left), if over the game view.
+    [[nodiscard]] std::optional<Vec2> mouse_position() const {
+        AckeeVec2 out{};
+        if (!api().mouse_position(context().host, &out)) {
+            return std::nullopt;
+        }
+        return Vec2{out.x, out.y};
+    }
+    [[nodiscard]] bool mouse_down(MouseButton button) const {
+        return api().mouse_down(context().host, static_cast<std::uint32_t>(button));
+    }
+    [[nodiscard]] bool mouse_pressed(MouseButton button) const {
+        return api().mouse_pressed(context().host, static_cast<std::uint32_t>(button));
+    }
+    /// A number in [0, 1) from the game's seeded generator: the same sequence on every run.
+    double random() { return api().random(context().host); }
+    /// A number in [min, max) from the game's seeded generator.
+    float random_range(float min, float max) {
+        return min + (max - min) * static_cast<float>(random());
+    }
+
+    /// Screen size in UI units (the height is always 720).
+    [[nodiscard]] Vec2 ui_screen_size() const {
+        AckeeVec2 out{};
+        api().ui_screen_size(context().host, &out);
+        return Vec2{out.x, out.y};
+    }
+    /// Draws a filled rectangle this frame.
+    void ui_rect(Rect rect, Color color) {
+        const AckeeRect raw_rect = rect.to_abi();
+        const AckeeColor raw_color = color.to_abi();
+        api().ui_rect(context().host, &raw_rect, &raw_color);
+    }
+    /// Draws a line of text this frame; `position` is the top of the line at the aligned edge.
+    void ui_text(Vec2 position, float size, std::string_view text, Color color = Color::white(),
+                 Align align = Align::Left) {
+        const AckeeColor raw = color.to_abi();
+        api().ui_text(context().host, position.x, position.y, size, &raw, static_cast<std::uint32_t>(align),
+                      text.data(), text.size());
+    }
+    /// Draws an image file (relative to the asset directory) this frame.
+    bool ui_image(Rect rect, std::string_view path, Color color = Color::white()) {
+        const AckeeRect raw_rect = rect.to_abi();
+        const AckeeColor raw_color = color.to_abi();
+        return api().ui_image(context().host, &raw_rect, &raw_color, path.data(), path.size()) == ACKEE_OK;
+    }
+
+    /// Emits `count` particles from the entity's emitter at the end of the frame.
+    bool burst_particles(Entity e, std::uint32_t count) {
+        return api().particles_burst(context().host, e.raw(), count) == ACKEE_OK;
+    }
+    bool set_particles_emitting(Entity e, bool emitting) {
+        return api().particles_set_emitting(context().host, e.raw(), emitting) == ACKEE_OK;
+    }
+
+    /// Plays a skeletal animation clip, cross-fading over `blend_seconds`.
+    bool play_animation(Entity e, std::string_view clip, float blend_seconds = 0.2f, bool looping = true) {
+        return api().animation_play(context().host, e.raw(), clip.data(), clip.size(), blend_seconds, looping) ==
+               ACKEE_OK;
+    }
+    bool set_animation_speed(Entity e, float speed) {
+        return api().animation_set_speed(context().host, e.raw(), speed) == ACKEE_OK;
+    }
+    /// Seconds into the entity's current clip, if it has an animator.
+    [[nodiscard]] std::optional<float> animation_time(Entity e) const {
+        const float time = api().animation_time(context().host, e.raw());
+        if (!(time >= 0.0f)) {
+            return std::nullopt;
+        }
+        return time;
+    }
+
+    /// Plays a named sprite sheet animation.
+    bool play_sprite(Entity e, std::string_view animation) {
+        return api().sprite_play(context().host, e.raw(), animation.data(), animation.size()) == ACKEE_OK;
+    }
+    bool set_sprite_frame(Entity e, std::uint32_t frame) {
+        return api().sprite_set_frame(context().host, e.raw(), frame) == ACKEE_OK;
+    }
+    bool set_sprite_color(Entity e, Color color) {
+        const AckeeColor raw = color.to_abi();
+        return api().sprite_set_color(context().host, e.raw(), &raw) == ACKEE_OK;
+    }
+    bool set_sprite_flip(Entity e, bool flip_x, bool flip_y) {
+        return api().sprite_set_flip(context().host, e.raw(), flip_x, flip_y) == ACKEE_OK;
+    }
+
+    /// Times the rest of the enclosing scope in the engine's profiler:
+    /// `const auto scope = profile("pathfinding");`
+    [[nodiscard]] ProfileScope profile(std::string_view name) const {
+        api().profile_begin(context().host, name.data(), name.size());
+        return ProfileScope{api(), context().host};
     }
 
     // ----- ABI 1.1: sound, status, prefabs, saves --------------------------------------------

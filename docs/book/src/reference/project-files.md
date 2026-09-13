@@ -1,0 +1,88 @@
+# Project files
+
+## `ackee.toml`
+
+Every project has one at its root.
+
+```toml
+[project]
+name = "blaster_rust"      # letters, digits and _; component types are addressed as name.Type
+language = "rust"          # or "cpp"
+
+[game]                     # a scene-based game
+scene = "../blaster_assets/level.ron"   # relative to this file
+input = "../blaster_assets/input.ron"
+
+[window]
+title = "Ackee Blaster (Rust)"          # default: the project name
+width = 1280
+height = 720
+vsync = true
+
+[demo]                     # projects without [game]: components for the demo cube
+components = ["Rotator"]
+```
+
+The editor's Project Settings dialog rewrites `[game]` and `[window]` and keeps everything else,
+including comments.
+
+The **asset directory** is the scene's directory. Paths in scenes and prefabs, and the paths
+gameplay code passes to `spawn_prefab`, `play_sound` or `ui_image`, are relative to it. The
+input map must be inside it for the game to be packaged.
+
+## `game.toml`
+
+Written by `ackee package` next to the player. The player reads it when started without
+arguments, or with `--game path/to/game.toml`.
+
+```toml
+[game]
+name = "blaster_rust"                 # names the save directory
+modules = ["blaster_rust.dll"]        # relative to game.toml
+pack = "blaster_rust.ackpak"          # optional; relative to game.toml
+scene = "level.ron"                   # a name in the pack (or a file, without a pack)
+input = "input.ron"
+
+[window]
+title = "Ackee Blaster (Rust)"
+width = 1280
+height = 720
+vsync = true
+```
+
+Command-line options override the file.
+
+## Rust projects
+
+`Cargo.toml` builds a `cdylib` that depends on the `ackee` SDK crate, with `edition = "2024"`
+or newer:
+
+```toml
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+ackee = { path = "<engine>/sdk/rust/ackee" }
+```
+
+## C++ projects
+
+`CMakeLists.txt` finds the SDK and declares the module:
+
+```cmake
+cmake_minimum_required(VERSION 3.28)
+project(my_game LANGUAGES CXX)
+
+if(NOT CMAKE_CXX_STANDARD)
+    set(CMAKE_CXX_STANDARD 20)      # 23 and 26 work too
+endif()
+
+find_package(ackee CONFIG REQUIRED PATHS "<engine>/sdk/cpp" NO_DEFAULT_PATH)
+ackee_add_module(my_game SOURCES src/player.cpp src/enemy.cpp)
+```
+
+The module lands in `build/bin` (debug) or `build-release/bin` (release).
+
+The SDK also provides the C++20 named module `import ackee;` (`sdk/cpp/modules/ackee.cppm`),
+built and tested by the SDK's own CMake project with `-DACKEE_USE_MODULES=ON`. Projects created
+by `ackee new` use the headers.

@@ -1,0 +1,8 @@
+// A laser bolt. Its HDR color (above 1) makes it glow through bloom.
+(
+    name: Some("Laser"),
+    sprite: Some((texture: Some("textures/laser.png"), size: (0.3, 1.2), color: (2.2, 0.6, 2.4, 1.0), layer: 4)),
+    rigid_body: Some((kind: Kinematic)),
+    collider: Some((shape: Ball(radius: 0.35), sensor: true)),
+    components: [(type: "Laser")],
+)

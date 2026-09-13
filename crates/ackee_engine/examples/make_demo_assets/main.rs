@@ -1,6 +1,9 @@
-//! Generates the binary assets of `samples/demo_assets`: a grid texture and three sounds.
+//! Generates the binary assets of `samples/demo_assets`: a grid texture, three sounds and
+//! the animated robot model.
 //!
 //! cargo run -p ackee_engine --example make_demo_assets
+
+mod robot;
 
 use std::f32::consts::TAU;
 use std::path::PathBuf;
@@ -47,6 +50,11 @@ fn main() {
         println!("wrote {}", path.display());
     }
     println!("wrote {}", texture.display());
+
+    let model = root.join("models/robot.gltf");
+    std::fs::create_dir_all(model.parent().unwrap()).unwrap();
+    std::fs::write(&model, robot::gltf()).unwrap();
+    println!("wrote {}", model.display());
 }
 
 /// A sine sweep with a quick attack and exponential decay.

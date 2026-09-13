@@ -17,6 +17,7 @@
 
 mod api;
 mod api_gameplay;
+mod api_media;
 mod error;
 mod module;
 mod slot;
@@ -459,6 +460,8 @@ impl ScriptHost {
             // SAFETY: type records are never freed and not mutated during update.
             let ty = unsafe { ty_ptr.as_ref() };
             let Some(vtable) = ty.vtable else { continue };
+            let _scope = ackee_core::profile::is_enabled()
+                .then(|| ackee_core::profile::scope(ty.qualified_name.clone()));
             for entity in world.entities_with(ty.component_id) {
                 let Some(slot_ptr) = world.get_mut_by_id(entity, ty.component_id) else {
                     continue;

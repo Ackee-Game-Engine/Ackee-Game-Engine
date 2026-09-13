@@ -127,7 +127,7 @@ fn audio_thread(commands: Receiver<Command>, ready: Sender<bool>) {
             Command::Play { path, volume } => {
                 let data = match cache.get(&path) {
                     Some(data) => data.clone(),
-                    None => match StaticSoundData::from_file(&path) {
+                    None => match load_sound(&path) {
                         Ok(data) => {
                             cache.insert(path.clone(), data.clone());
                             data
@@ -145,6 +145,12 @@ fn audio_thread(commands: Receiver<Command>, ready: Sender<bool>) {
             Command::Shutdown => break,
         }
     }
+}
+
+/// Decodes a sound from a mounted pack or the disk.
+fn load_sound(path: &Path) -> Result<StaticSoundData, String> {
+    let bytes = ackee_vfs::read(path).map_err(|e| e.to_string())?;
+    StaticSoundData::from_cursor(std::io::Cursor::new(bytes)).map_err(|e| e.to_string())
 }
 
 fn linear_to_decibels(volume: f32) -> Decibels {

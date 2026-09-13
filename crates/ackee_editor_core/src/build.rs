@@ -67,6 +67,14 @@ impl BuildJob {
         Self::spawn(command)
     }
 
+    /// Runs `ackee package` for a project: a release build, cooked assets and the player,
+    /// assembled in `<project>/dist/<name>/`.
+    pub fn package_project(ackee: &Path, project_dir: &Path) -> std::io::Result<Self> {
+        let mut command = Command::new(ackee);
+        command.arg("package").arg(project_dir);
+        Self::spawn(command)
+    }
+
     /// Events since the last poll.
     pub fn poll(&mut self) -> Vec<BuildEvent> {
         let mut events = Vec::new();

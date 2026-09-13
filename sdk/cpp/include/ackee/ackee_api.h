@@ -16,7 +16,7 @@
 #define ACKEE_API_VERSION_MAJOR 1
 
 // Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-#define ACKEE_API_VERSION_MINOR 1
+#define ACKEE_API_VERSION_MINOR 2
 
 #define ACKEE_LANGUAGE_CPP 1
 
@@ -155,6 +155,18 @@
 
 #define ACKEE_KEY_ALT_RIGHT 51
 
+#define ACKEE_MOUSE_LEFT 1
+
+#define ACKEE_MOUSE_RIGHT 2
+
+#define ACKEE_MOUSE_MIDDLE 3
+
+#define ACKEE_ALIGN_LEFT 0
+
+#define ACKEE_ALIGN_CENTER 1
+
+#define ACKEE_ALIGN_RIGHT 2
+
 typedef int32_t AckeeStatus;
 
 typedef struct {
@@ -204,6 +216,27 @@ typedef struct {
     AckeeVec3 point;
     AckeeVec3 normal;
 } AckeeRayHit;
+
+typedef struct {
+    float x;
+    float y;
+} AckeeVec2;
+
+// A rectangle in UI units: top-left corner and size.
+typedef struct {
+    float x;
+    float y;
+    float width;
+    float height;
+} AckeeRect;
+
+// Linear RGBA.
+typedef struct {
+    float r;
+    float g;
+    float b;
+    float a;
+} AckeeColor;
 
 // Engine functions available to modules. Append-only; see the crate docs.
 //
@@ -278,6 +311,57 @@ typedef struct {
     AckeeStatus (*request_save)(void *host, const char *slot, size_t length);
     // Loads the game from a named slot at the end of the frame (replacing the scene).
     AckeeStatus (*request_load)(void *host, const char *slot, size_t length);
+    // Mouse cursor position in UI units; false if the cursor is outside the game view.
+    bool (*mouse_position)(void *host, AckeeVec2 *out);
+    // Is the mouse button (`ACKEE_MOUSE_*`) held?
+    bool (*mouse_down)(void *host, uint32_t button);
+    // Was the mouse button pressed this frame?
+    bool (*mouse_pressed)(void *host, uint32_t button);
+    // A number in [0, 1) from the game's seeded random generator (the same sequence on every
+    // run of a scene).
+    double (*random)(void *host);
+    // Screen size in UI units (the height is always 720).
+    void (*ui_screen_size)(void *host, AckeeVec2 *out);
+    // Draws a filled rectangle this frame.
+    void (*ui_rect)(void *host, const AckeeRect *rect, const AckeeColor *color);
+    // Draws a line of text this frame. `(x, y)` is the top of the line at its left, center
+    // or right edge (`ACKEE_ALIGN_*`); `size` is the line height in UI units.
+    void (*ui_text)(void *host,
+                    float x,
+                    float y,
+                    float size,
+                    const AckeeColor *color,
+                    uint32_t align,
+                    const char *text,
+                    size_t length);
+    // Draws an image file (relative to the asset directory) this frame.
+    AckeeStatus (*ui_image)(void *host,
+                            const AckeeRect *rect,
+                            const AckeeColor *color,
+                            const char *path,
+                            size_t length);
+    // Emits particles from the entity's particle emitter at the end of the frame.
+    AckeeStatus (*particles_burst)(void *host, AckeeEntity entity, uint32_t count);
+    AckeeStatus (*particles_set_emitting)(void *host, AckeeEntity entity, bool emitting);
+    // Plays a skeletal animation clip by name, cross-fading over `blend_seconds`.
+    AckeeStatus (*animation_play)(void *host,
+                                  AckeeEntity entity,
+                                  const char *name,
+                                  size_t length,
+                                  float blend_seconds,
+                                  bool looping);
+    AckeeStatus (*animation_set_speed)(void *host, AckeeEntity entity, float speed);
+    // Seconds into the current clip, or a negative number if the entity has no animator.
+    float (*animation_time)(void *host, AckeeEntity entity);
+    // Plays a named sprite sheet animation.
+    AckeeStatus (*sprite_play)(void *host, AckeeEntity entity, const char *name, size_t length);
+    // Shows a sprite sheet frame (stopping any sprite animation).
+    AckeeStatus (*sprite_set_frame)(void *host, AckeeEntity entity, uint32_t frame);
+    AckeeStatus (*sprite_set_color)(void *host, AckeeEntity entity, const AckeeColor *color);
+    AckeeStatus (*sprite_set_flip)(void *host, AckeeEntity entity, bool flip_x, bool flip_y);
+    // Starts a named profiler scope; close it with `profile_end` in the same callback.
+    void (*profile_begin)(void *host, const char *name, size_t length);
+    void (*profile_end)(void *host);
 } AckeeApi;
 
 // Per-call context handed to component callbacks.

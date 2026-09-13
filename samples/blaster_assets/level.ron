@@ -1,0 +1,76 @@
+// Ackee Blaster: the 2D sample, shared by samples/blaster_rust and samples/blaster_cpp.
+// A 2D camera shows 18 units of height (32 units of width at 16:9). Asset paths are
+// relative to this directory.
+(
+    environment: (
+        // Sprites keep their exact colors; bright lasers and explosions still bloom.
+        tonemapping: false,
+        bloom_threshold: 0.9,
+        bloom_intensity: 0.6,
+        gravity: (0.0, 0.0, 0.0),
+        seed: 7,
+    ),
+    globals: { "score": 0.0, "lives": 3.0, "game_over": 0.0 },
+    entities: [
+        (
+            name: Some("Camera"),
+            transform: (translation: (0.0, 0.0, 10.0)),
+            camera_2d: Some((height: 18.0, clear_color: (0.01, 0.01, 0.03, 1.0))),
+        ),
+        (
+            name: Some("Background"),
+            transform: (translation: (0.0, 0.0, -5.0)),
+            sprite: Some((texture: Some("textures/nebula.png"), size: (32.0, 18.0), layer: -10)),
+        ),
+        (
+            name: Some("Stars"),
+            transform: (translation: (0.0, 10.0, -1.0)),
+            particles: Some((
+                rate: 30.0,
+                max_particles: 200,
+                lifetime: (2.2, 4.0),
+                speed: (5.0, 10.0),
+                direction: (0.0, -1.0, 0.0),
+                spread_degrees: 0.0,
+                flat: true,
+                area: (16.0, 0.5, 0.0),
+                size: (0.09, 0.09),
+                color_start: (0.8, 0.85, 1.0, 0.8),
+                color_end: (0.8, 0.85, 1.0, 0.8),
+                additive: false,
+            )),
+        ),
+        (
+            name: Some("Ship"),
+            transform: (translation: (0.0, -6.0, 0.0)),
+            sprite: Some((
+                texture: Some("textures/ship.png"),
+                size: (1.6, 1.6),
+                layer: 5,
+                sheet: (2, 1),
+                animations: [(name: "Thrust", first: 0, last: 1, fps: 14.0)],
+            )),
+            rigid_body: Some((kind: Kinematic)),
+            collider: Some((shape: Ball(radius: 0.55), sensor: true)),
+            components: [(type: "Ship")],
+        ),
+        (
+            name: Some("Exhaust"),
+            transform: (translation: (0.0, -6.8, 0.0)),
+            particles: Some((
+                rate: 60.0,
+                max_particles: 80,
+                lifetime: (0.2, 0.35),
+                speed: (3.0, 5.0),
+                direction: (0.0, -1.0, 0.0),
+                spread_degrees: 15.0,
+                flat: true,
+                size: (0.35, 0.05),
+                color_start: (2.0, 0.9, 0.3, 1.0),
+                color_end: (1.0, 0.2, 0.05, 0.0),
+                additive: true,
+            )),
+        ),
+        (name: Some("GameManager"), components: [(type: "Spawner"), (type: "Hud")]),
+    ],
+)

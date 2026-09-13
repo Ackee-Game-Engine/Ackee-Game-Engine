@@ -12,5 +12,9 @@ publish = false
 ackee_engine.workspace = true
 ackee_project.workspace = true
 
+[features]
+# Cross-platform deterministic physics; needed by projects with `[physics] deterministic = true`.
+deterministic = ["ackee_engine/deterministic"]
+
 [lints]
 workspace = true

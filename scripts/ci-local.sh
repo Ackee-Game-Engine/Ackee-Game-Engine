@@ -13,6 +13,8 @@
 #   test-msrv     tests on Rust 1.89, without the editor
 #   parity        spinning cube, spinner, demo and Blaster C++/Rust parity, the packaged
 #                 Blaster, and editor screenshots (like CI's smoke steps)
+#   determinism   physics snapshot/restore and the deterministic world hash (debug and
+#                 release), and the player built with deterministic physics
 #   miri          Miri (strict provenance) on ackee_core, ackee_ecs and ackee_reflect
 #   book          mdBook build
 #   cpp-sdk       the C++ SDK in C++20 and C++23 with modules (MSVC on Windows; the
@@ -36,7 +38,7 @@ export CARGO_PROFILE_DEV_DEBUG=line-tables-only
 export ACKEE_REQUIRE_GPU=1
 export ACKEE_REQUIRE_CPP=1
 
-all_steps=(editions fmt clippy clippy-msrv clippy-editor test test-msrv parity miri book cpp-sdk)
+all_steps=(editions fmt clippy clippy-msrv clippy-editor test test-msrv parity determinism miri book cpp-sdk)
 steps=("$@")
 if [[ ${#steps[@]} -eq 0 ]]; then
     steps=("${all_steps[@]}")
@@ -134,6 +136,15 @@ step_parity() {
 
     "$ackee" edit samples/demo_rust --screenshot "$out/editor_rust.png" --select Player
     "$ackee" edit samples/demo_cpp --screenshot "$out/editor_cpp.png" --select GameManager
+}
+
+# The reference hash in crates/ackee_physics/tests/determinism.rs must match on every
+# platform; the hash this machine computed is written to $out/determinism-hash.txt.
+step_determinism() {
+    set -e
+    cargo clippy -p ackee_player --features deterministic -- -D warnings
+    ACKEE_DETERMINISM_OUT="$out/determinism-hash.txt"         cargo test -p ackee_physics --features deterministic --test determinism
+    cargo test --release -p ackee_physics --features deterministic --test determinism
 }
 
 step_miri() {

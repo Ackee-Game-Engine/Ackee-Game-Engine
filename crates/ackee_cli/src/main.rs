@@ -193,6 +193,9 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
     if !window.vsync {
         command.arg("--no-vsync");
     }
+    if project.manifest.physics.deterministic {
+        command.arg("--require-deterministic");
+    }
     if let Some(game) = &project.manifest.game {
         command.arg("--scene").arg(project.dir.join(&game.scene));
         if let Some(input) = &game.input {
@@ -263,6 +266,9 @@ fn cmd_package(args: &[String]) -> Result<(), String> {
         None => package::default_dist(&project).join(&project.manifest.project.name),
     };
     let player = paths::player_executable()?;
+    if project.manifest.physics.deterministic {
+        require_deterministic_player(&player)?;
+    }
     let packaged = package::package(&project, &player, &out)?;
     println!("packaged {}", packaged.dir.display());
     println!("  {}", package::summary(&packaged.report, &packaged.pack));
@@ -274,6 +280,24 @@ fn cmd_package(args: &[String]) -> Result<(), String> {
         );
     }
     Ok(())
+}
+
+/// Fails unless `player` was built with deterministic physics.
+fn require_deterministic_player(player: &std::path::Path) -> Result<(), String> {
+    let output = std::process::Command::new(player)
+        .arg("--build-features")
+        .output()
+        .map_err(|e| format!("cannot run `{}`: {e}", player.display()))?;
+    let features = String::from_utf8_lossy(&output.stdout);
+    if features.split_whitespace().any(|f| f == "deterministic") {
+        return Ok(());
+    }
+    Err(format!(
+        "this project sets `[physics] deterministic = true`, but `{}` was built without \
+         deterministic physics; build it with `cargo build --release -p ackee_player \
+         --features deterministic`",
+        player.display()
+    ))
 }
 
 fn cmd_edit(args: &[String]) -> Result<(), String> {

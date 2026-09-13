@@ -1,0 +1,7 @@
+[project]
+name = "spinner_rust"
+language = "rust"
+
+# Phase 2 stand-in for scenes: the player spawns a cube and attaches these components.
+[demo]
+components = ["Spinner"]

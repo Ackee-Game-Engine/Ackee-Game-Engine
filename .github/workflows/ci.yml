@@ -24,6 +24,8 @@ jobs:
       # GPU tests must run, not skip: software adapters are provided below
       # (lavapipe on Linux, WARP via DX12 on Windows).
       ACKEE_REQUIRE_GPU: "1"
+      # C++ module tests must run too (CMake and a C++20 compiler are preinstalled on runners).
+      ACKEE_REQUIRE_CPP: "1"
     steps:
       - uses: actions/checkout@v4
       - name: Install Rust ${{ matrix.toolchain }}
@@ -40,17 +42,27 @@ jobs:
       - name: clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: test
-        run: cargo test --workspace
+        run: cargo test --workspace --no-fail-fast
       - name: Spinning cube smoke test (headless)
         run: cargo run -p ackee_player --example spinning_cube -- --frames 30 --screenshot spinning_cube.png
+      - name: Spinner in C++ and Rust render identically (headless, via the ackee CLI)
+        shell: bash
+        run: |
+          cargo build -p ackee_cli -p ackee_player
+          target/debug/ackee run samples/spinner_cpp --frames 45 --screenshot spinner_cpp.png
+          target/debug/ackee run samples/spinner_rust --frames 45 --screenshot spinner_rust.png
+          cmp spinner_cpp.png spinner_rust.png
       - uses: actions/upload-artifact@v4
         if: matrix.toolchain == 'stable'
         with:
-          name: spinning-cube-${{ matrix.os }}
-          path: spinning_cube.png
+          name: screenshots-${{ matrix.os }}
+          path: |
+            spinning_cube.png
+            spinner_cpp.png
+            spinner_rust.png
 
   miri:
-    name: Miri (unsafe code in ackee_core / ackee_ecs)
+    name: Miri (unsafe code in ackee_core / ackee_ecs / ackee_reflect)
     runs-on: ubuntu-24.04
     env:
       RUSTUP_TOOLCHAIN: nightly
@@ -58,7 +70,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install nightly --profile minimal --component miri
-      - run: cargo miri test -p ackee_core -p ackee_ecs
+      - run: cargo miri test -p ackee_core -p ackee_ecs -p ackee_reflect
 
   rust-editions:
     name: Rust edition guard

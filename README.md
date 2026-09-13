@@ -2,7 +2,7 @@
 
 A 3D game engine written in Rust, inspired by Unity and Unreal. Write gameplay code in **C++** or **Rust**, whichever you prefer.
 
-> **Status:** Phase 1 (core runtime). A textured glTF cube renders and spins; scripting arrives in Phase 2. See [docs/ROADMAP.md](docs/ROADMAP.md).
+> **Status:** Phase 2 (scripting). Gameplay components run and hot-reload in C++ and Rust. See [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Goals
 - **Two gameplay languages.** C++ developers write normal modern C++ against the Ackee C++ SDK and never need to touch Rust. Rust developers use the Rust SDK. Both languages talk to the engine through the same stable C ABI, and both hot-reload.
@@ -10,33 +10,62 @@ A 3D game engine written in Rust, inspired by Unity and Unreal. Write gameplay c
 - **Modern baselines only.** C++20 or newer and Rust edition 2024 or newer.
 - **Platforms:** Windows and Linux first, using wgpu (DX12/Vulkan).
 
-## A taste of the API (planned, Phase 2)
+## Writing gameplay code
 
-C++ (C++20 or newer):
+C++ (C++20 or newer), from [samples/spinner_cpp](samples/spinner_cpp/src/spinner.cpp):
 ```cpp
 #include <ackee/ackee.hpp>
 
 class Spinner : public ackee::Component {
     ACKEE_COMPONENT(Spinner)
 public:
-    ACKEE_PROPERTY(float, speed) = 90.0f;
-    void on_tick(float dt) override { transform().rotate_y(speed * dt); }
+    ACKEE_PROPERTY(float, degrees_per_second) = 90.0f;
+
+    void on_tick(float dt) override {
+        transform().rotate_y(degrees_per_second * std::numbers::pi_v<float> / 180.0f * dt);
+    }
 };
 ACKEE_REGISTER(Spinner);
 ```
 
-Rust (edition 2024 or newer):
+Rust (edition 2024 or newer), from [samples/spinner_rust](samples/spinner_rust/src/lib.rs):
 ```rust
 use ackee::prelude::*;
 
-#[derive(Component, Reflect, Default)]
-pub struct Spinner { #[property] speed: f32 }
+#[derive(Component, Debug)]
+pub struct Spinner {
+    #[property]
+    degrees_per_second: f32,
+}
+
+impl Default for Spinner {
+    fn default() -> Self { Self { degrees_per_second: 90.0 } }
+}
 
 impl Behaviour for Spinner {
-    fn on_tick(&mut self, ctx: &mut Ctx, dt: f32) { ctx.transform().rotate_y(self.speed * dt); }
+    fn on_tick(&mut self, ctx: &mut Context<'_>, dt: f32) {
+        ctx.transform_mut().rotate_y(self.degrees_per_second.to_radians() * dt);
+    }
 }
-ackee::register!(Spinner);
+
+ackee::module!("spinner_rust", [Spinner]);
 ```
+
+Create, run and hot-reload a project:
+```bash
+cargo build -p ackee_cli -p ackee_player
+```
+```bash
+target/debug/ackee new my_game --lang cpp
+```
+```bash
+target/debug/ackee run my_game
+```
+Leave it running, edit `my_game/src/rotator.cpp`, then in a second terminal:
+```bash
+target/debug/ackee build my_game
+```
+The running game swaps in the new code. Properties you changed at runtime keep their values; properties still at their default pick up the new default.
 
 ## Repository layout
 | Path | Contents |
@@ -52,7 +81,7 @@ ackee::register!(Spinner);
 
 Requirements:
 - Rust 1.87 or newer (installed with [rustup](https://rustup.rs)). On Windows, use the MSVC toolchain.
-- C++ SDK: CMake 3.28+, Ninja, and one of MSVC 19.38+ (VS 2022 17.8), Clang 17+, or GCC 13+. Modules need GCC 14+.
+- C++ modules and the C++ SDK: CMake 3.28+ and one of MSVC 19.38+ (VS 2022 17.8), Clang 17+, or GCC 13+. `import ackee;` additionally needs Ninja (or VS 17.8+) and GCC 14+ on Linux.
 
 ```bash
 cargo build --workspace
@@ -69,6 +98,7 @@ Or render it without a window and save a screenshot:
 cargo run -p ackee_player --example spinning_cube -- --frames 90 --screenshot cube.png
 ```
 
+Test the C++ SDK on its own:
 ```bash
 cmake -S sdk/cpp -B build/sdk -G Ninja -DCMAKE_CXX_STANDARD=20
 cmake --build build/sdk

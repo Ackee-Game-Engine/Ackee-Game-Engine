@@ -1,9 +1,22 @@
 // Ackee C++ SDK — umbrella header.
 //
-// Gameplay code includes this header (or, with ACKEE_USE_MODULES=ON, uses
-// `import ackee;`). The Component/Actor API arrives in Phase 2; for now the
-// SDK exposes version information so the build matrix can be validated.
+//     #include <ackee/ackee.hpp>
+//
+//     class Spinner : public ackee::Component {
+//         ACKEE_COMPONENT(Spinner)
+//     public:
+//         ACKEE_PROPERTY(float, degrees_per_second) = 90.0f;
+//         void on_tick(float dt) override {
+//             transform().rotate_y(degrees_per_second * dt * 3.14159265f / 180.0f);
+//         }
+//     };
+//     ACKEE_REGISTER(Spinner);
+//
+// Build the module with `ackee_add_module(<name> SOURCES ...)` from the SDK's CMake package.
 #pragma once
 
 #include "config.hpp"
+#include "core.hpp"
+#include "macros.hpp"
+#include "math.hpp"
 #include "version.hpp"

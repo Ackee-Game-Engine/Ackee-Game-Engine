@@ -1,0 +1,17 @@
+[package]
+name = "probe_rust"
+description = "Test module for ackee_script_host (build variants via ACKEE_PROBE_VARIANT)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+ackee.workspace = true
+
+[lints]
+workspace = true

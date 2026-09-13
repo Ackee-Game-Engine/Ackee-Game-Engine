@@ -19,9 +19,11 @@
 mod app;
 mod error;
 mod runner;
+mod scripting;
 
 pub use app::{App, AppExit, Plugin};
 pub use error::EngineError;
+pub use scripting::{ModuleId, ReloadReport, ScriptError, ScriptHost, ScriptPlugin};
 
 pub use ackee_asset as asset;
 pub use ackee_core as core;
@@ -29,10 +31,11 @@ pub use ackee_ecs as ecs;
 pub use ackee_platform as platform;
 pub use ackee_render as render;
 pub use ackee_scene as scene;
+pub use ackee_script_host as script_host;
 
 /// The types most games need.
 pub mod prelude {
-    pub use crate::{App, AppExit, EngineError, Plugin};
+    pub use crate::{App, AppExit, EngineError, Plugin, ScriptHost, ScriptPlugin};
     pub use ackee_asset::{ImageData, MeshData, ModelData, load_gltf};
     pub use ackee_core::math::{Mat4, Quat, Vec2, Vec3, Vec4};
     pub use ackee_core::{Handle, Time};

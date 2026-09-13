@@ -8,5 +8,10 @@ license.workspace = true
 authors.workspace = true
 publish = false
 
+[dependencies]
+ackee_macros.workspace = true
+ackee_script_api.workspace = true
+glam.workspace = true
+
 [lints]
 workspace = true

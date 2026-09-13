@@ -18,6 +18,8 @@ members = [
     "sdk/rust/ackee",
     "sdk/rust/ackee_macros",
     "runtime/ackee_player",
+    "samples/spinner_rust",
+    "crates/ackee_script_host/test_modules/probe_rust",
 ]
 
 [workspace.package]
@@ -48,6 +50,7 @@ ackee_macros = { path = "sdk/rust/ackee_macros" }
 bytemuck = { version = "1.25", features = ["derive"] }
 glam = { version = "0.33", features = ["bytemuck"] }
 gltf = "1.4"
+libloading = "0.8.9"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 pollster = "1.0"
 tracing = "0.1"

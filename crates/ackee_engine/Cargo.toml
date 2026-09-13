@@ -15,6 +15,7 @@ ackee_ecs.workspace = true
 ackee_platform.workspace = true
 ackee_render.workspace = true
 ackee_scene.workspace = true
+ackee_script_host.workspace = true
 pollster.workspace = true
 winit.workspace = true
 

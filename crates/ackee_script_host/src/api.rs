@@ -1,0 +1,313 @@
+//! The engine side of [`AckeeApi`]: functions modules call back into.
+
+use std::ffi::{c_char, c_void};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
+use ackee_core::Time;
+use ackee_core::math::{Quat, Vec3};
+use ackee_ecs::{Entity, World};
+use ackee_platform::{Input, KeyCode};
+use ackee_scene::Transform;
+use ackee_script_api::*;
+
+use crate::{from_abi_entity, to_abi_entity};
+
+pub(crate) static HOST_API: AckeeApi = AckeeApi {
+    abi_major: ACKEE_API_VERSION_MAJOR,
+    abi_minor: ACKEE_API_VERSION_MINOR,
+    struct_size: size_of::<AckeeApi>() as u32,
+    log: host_log,
+    time_elapsed: host_time_elapsed,
+    entity_is_alive: host_entity_is_alive,
+    spawn: host_spawn,
+    despawn: host_despawn,
+    get_transform: host_get_transform,
+    set_transform: host_set_transform,
+    key_down: host_key_down,
+    key_pressed: host_key_pressed,
+};
+
+/// State behind the opaque `host` pointer during script callbacks.
+pub(crate) struct HostState {
+    /// Valid only while a callback runs (set by [`HostState::call`]).
+    world: *mut World,
+    elapsed: f64,
+    despawns: Vec<Entity>,
+}
+
+impl HostState {
+    pub(crate) fn new(elapsed: f64) -> Self {
+        Self {
+            world: std::ptr::null_mut(),
+            elapsed,
+            despawns: Vec::new(),
+        }
+    }
+
+    /// Runs a module callback with a context for `entity`.
+    pub(crate) fn call(
+        &mut self,
+        world: &mut World,
+        entity: Entity,
+        callback: impl FnOnce(*const AckeeContext) -> AckeeStatus,
+    ) -> AckeeStatus {
+        self.world = world;
+        let context = AckeeContext {
+            api: &HOST_API,
+            host: (self as *mut Self).cast::<c_void>(),
+            entity: to_abi_entity(entity),
+        };
+        let status = callback(&context);
+        self.world = std::ptr::null_mut();
+        status
+    }
+
+    pub(crate) fn take_despawns(&mut self) -> Vec<Entity> {
+        std::mem::take(&mut self.despawns)
+    }
+}
+
+/// Runs `f` with the host state and world, catching panics (which must not unwind into C).
+fn with_host<T>(
+    host: *mut c_void,
+    default: T,
+    f: impl FnOnce(&mut HostState, &mut World) -> T,
+) -> T {
+    if host.is_null() {
+        return default;
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: modules only receive `host` pointers from `HostState::call`, which keeps
+        // the state and its world pointer valid for the duration of the callback.
+        let state = unsafe { &mut *host.cast::<HostState>() };
+        if state.world.is_null() {
+            return None;
+        }
+        // SAFETY: as above; the host holds no other references into the world meanwhile.
+        let world = unsafe { &mut *state.world };
+        Some(f(state, world))
+    }))
+    .ok()
+    .flatten()
+    .unwrap_or(default)
+}
+
+unsafe extern "C" fn host_log(
+    _host: *mut c_void,
+    level: u32,
+    message: *const c_char,
+    length: usize,
+) {
+    let _ = catch_unwind(|| {
+        let text = if message.is_null() {
+            String::new()
+        } else {
+            // SAFETY: the module guarantees `message` is valid for `length` bytes.
+            let bytes = unsafe { std::slice::from_raw_parts(message.cast::<u8>(), length) };
+            String::from_utf8_lossy(bytes).into_owned()
+        };
+        match level {
+            ACKEE_LOG_TRACE => ackee_core::log::trace!(target: "script", "{text}"),
+            ACKEE_LOG_DEBUG => ackee_core::log::debug!(target: "script", "{text}"),
+            ACKEE_LOG_INFO => ackee_core::log::info!(target: "script", "{text}"),
+            ACKEE_LOG_WARN => ackee_core::log::warn!(target: "script", "{text}"),
+            _ => ackee_core::log::error!(target: "script", "{text}"),
+        }
+    });
+}
+
+unsafe extern "C" fn host_time_elapsed(host: *mut c_void) -> f64 {
+    with_host(host, 0.0, |state, world| {
+        world
+            .resource::<Time>()
+            .map_or(state.elapsed, |t| f64::from(t.elapsed_secs()))
+    })
+}
+
+unsafe extern "C" fn host_entity_is_alive(host: *mut c_void, entity: AckeeEntity) -> bool {
+    with_host(host, false, |_, world| {
+        world.is_alive(from_abi_entity(entity))
+    })
+}
+
+unsafe extern "C" fn host_spawn(host: *mut c_void) -> AckeeEntity {
+    with_host(host, AckeeEntity::default(), |_, world| {
+        to_abi_entity(world.spawn())
+    })
+}
+
+unsafe extern "C" fn host_despawn(host: *mut c_void, entity: AckeeEntity) -> AckeeStatus {
+    with_host(host, ACKEE_ERROR, |state, world| {
+        let entity = from_abi_entity(entity);
+        if !world.is_alive(entity) {
+            return ACKEE_ERROR;
+        }
+        if !state.despawns.contains(&entity) {
+            state.despawns.push(entity);
+        }
+        ACKEE_OK
+    })
+}
+
+unsafe extern "C" fn host_get_transform(
+    host: *mut c_void,
+    entity: AckeeEntity,
+    out: *mut AckeeTransform,
+) -> AckeeStatus {
+    if out.is_null() {
+        return ACKEE_ERROR;
+    }
+    with_host(host, ACKEE_ERROR, |_, world| {
+        match world.get::<Transform>(from_abi_entity(entity)) {
+            Some(t) => {
+                // SAFETY: `out` is non-null and the module guarantees it is writable.
+                unsafe { out.write(to_abi_transform(t)) };
+                ACKEE_OK
+            }
+            None => ACKEE_ERROR,
+        }
+    })
+}
+
+unsafe extern "C" fn host_set_transform(
+    host: *mut c_void,
+    entity: AckeeEntity,
+    value: *const AckeeTransform,
+) -> AckeeStatus {
+    if value.is_null() {
+        return ACKEE_ERROR;
+    }
+    // SAFETY: `value` is non-null and the module guarantees it is readable.
+    let value = unsafe { value.read() };
+    with_host(host, ACKEE_ERROR, |_, world| {
+        let entity = from_abi_entity(entity);
+        let transform = from_abi_transform(&value);
+        if let Some(existing) = world.get_mut::<Transform>(entity) {
+            *existing = transform;
+            return ACKEE_OK;
+        }
+        match world.insert(entity, transform) {
+            Ok(()) => ACKEE_OK,
+            Err(_) => ACKEE_ERROR,
+        }
+    })
+}
+
+unsafe extern "C" fn host_key_down(host: *mut c_void, key: u32) -> bool {
+    with_host(host, false, |_, world| {
+        key_code(key).is_some_and(|k| {
+            world
+                .resource::<Input>()
+                .is_some_and(|input| input.key_down(k))
+        })
+    })
+}
+
+unsafe extern "C" fn host_key_pressed(host: *mut c_void, key: u32) -> bool {
+    with_host(host, false, |_, world| {
+        key_code(key).is_some_and(|k| {
+            world
+                .resource::<Input>()
+                .is_some_and(|input| input.key_pressed(k))
+        })
+    })
+}
+
+pub(crate) fn to_abi_transform(t: &Transform) -> AckeeTransform {
+    AckeeTransform {
+        translation: AckeeVec3 {
+            x: t.translation.x,
+            y: t.translation.y,
+            z: t.translation.z,
+        },
+        rotation: AckeeQuat {
+            x: t.rotation.x,
+            y: t.rotation.y,
+            z: t.rotation.z,
+            w: t.rotation.w,
+        },
+        scale: AckeeVec3 {
+            x: t.scale.x,
+            y: t.scale.y,
+            z: t.scale.z,
+        },
+    }
+}
+
+pub(crate) fn from_abi_transform(t: &AckeeTransform) -> Transform {
+    Transform {
+        translation: Vec3::new(t.translation.x, t.translation.y, t.translation.z),
+        rotation: Quat::from_xyzw(t.rotation.x, t.rotation.y, t.rotation.z, t.rotation.w),
+        scale: Vec3::new(t.scale.x, t.scale.y, t.scale.z),
+    }
+}
+
+fn key_code(key: u32) -> Option<KeyCode> {
+    use KeyCode::*;
+    const LETTERS: [KeyCode; 26] = [
+        KeyA, KeyB, KeyC, KeyD, KeyE, KeyF, KeyG, KeyH, KeyI, KeyJ, KeyK, KeyL, KeyM, KeyN, KeyO,
+        KeyP, KeyQ, KeyR, KeyS, KeyT, KeyU, KeyV, KeyW, KeyX, KeyY, KeyZ,
+    ];
+    const DIGITS: [KeyCode; 10] = [
+        Digit0, Digit1, Digit2, Digit3, Digit4, Digit5, Digit6, Digit7, Digit8, Digit9,
+    ];
+    Some(match key {
+        ACKEE_KEY_A..=ACKEE_KEY_Z => LETTERS[(key - ACKEE_KEY_A) as usize],
+        ACKEE_KEY_DIGIT_0..=ACKEE_KEY_DIGIT_9 => DIGITS[(key - ACKEE_KEY_DIGIT_0) as usize],
+        ACKEE_KEY_SPACE => Space,
+        ACKEE_KEY_ENTER => Enter,
+        ACKEE_KEY_ESCAPE => Escape,
+        ACKEE_KEY_TAB => Tab,
+        ACKEE_KEY_BACKSPACE => Backspace,
+        ACKEE_KEY_LEFT => ArrowLeft,
+        ACKEE_KEY_RIGHT => ArrowRight,
+        ACKEE_KEY_UP => ArrowUp,
+        ACKEE_KEY_DOWN => ArrowDown,
+        ACKEE_KEY_SHIFT_LEFT => ShiftLeft,
+        ACKEE_KEY_SHIFT_RIGHT => ShiftRight,
+        ACKEE_KEY_CONTROL_LEFT => ControlLeft,
+        ACKEE_KEY_CONTROL_RIGHT => ControlRight,
+        ACKEE_KEY_ALT_LEFT => AltLeft,
+        ACKEE_KEY_ALT_RIGHT => AltRight,
+        _ => return None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn key_mapping_covers_ranges() {
+        assert_eq!(key_code(ACKEE_KEY_A), Some(KeyCode::KeyA));
+        assert_eq!(key_code(ACKEE_KEY_Z), Some(KeyCode::KeyZ));
+        assert_eq!(key_code(ACKEE_KEY_DIGIT_7), Some(KeyCode::Digit7));
+        assert_eq!(key_code(ACKEE_KEY_ALT_RIGHT), Some(KeyCode::AltRight));
+        assert_eq!(key_code(ACKEE_KEY_UNKNOWN), None);
+        assert_eq!(key_code(999), None);
+    }
+
+    #[test]
+    fn transform_round_trips_through_abi() {
+        let t = Transform::from_xyz(1.0, 2.0, 3.0)
+            .looking_at(Vec3::ZERO, Vec3::Y)
+            .with_scale(Vec3::splat(2.0));
+        assert_eq!(from_abi_transform(&to_abi_transform(&t)), t);
+    }
+
+    #[test]
+    fn api_functions_are_safe_with_null_host() {
+        // SAFETY: null host pointers are explicitly handled.
+        unsafe {
+            assert!(!(HOST_API.entity_is_alive)(
+                std::ptr::null_mut(),
+                AckeeEntity::default()
+            ));
+            assert_eq!(
+                (HOST_API.despawn)(std::ptr::null_mut(), AckeeEntity::default()),
+                ACKEE_ERROR
+            );
+            (HOST_API.log)(std::ptr::null_mut(), ACKEE_LOG_INFO, c"hi".as_ptr(), 2);
+        }
+    }
+}

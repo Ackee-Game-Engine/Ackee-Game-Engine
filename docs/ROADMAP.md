@@ -12,7 +12,7 @@ Language baselines apply to every phase: **C++20 or newer** and **Rust edition 2
 
 **Done when:** `cargo build`, `cargo clippy -D warnings` and `cargo test` pass; CI is green; the edition guard rejects an edition 2021 crate; C++17 builds are rejected.
 
-## Phase 1: Core runtime. Milestone: "Spinning Cube" ← *current*
+## Phase 1: Core runtime. Milestone: "Spinning Cube"
 - [x] `ackee_core`: math (glam), logging, time and fixed timestep, generational handles and `Pool`
 - [x] `ackee_ecs`: archetype storage, runtime (foreign) component registration, bundles, typed queries, resources; tests pass under Miri
 - [x] `ackee_platform`: window config and input state
@@ -25,18 +25,23 @@ Language baselines apply to every phase: **C++20 or newer** and **Rust edition 2
 
 **Done when:** a lit, textured glTF cube spins in a window on Windows and Linux (`cargo run -p ackee_player --example spinning_cube`).
 
-## Phase 2: Dual-language scripting. Milestone: "Hello C++ and Rust"
-- `ackee_reflect` and `ackee_script_api` V1: entities, components, transform, input, logging, time
-- cbindgen C header; C++20 SDK headers and `ackee` module; `find_package(ackee)` → `ackee::sdk`
-- Rust SDK and proc macros
-- `ackee_script_host`: module loading and hot reload
-- `ackee_cli`: `ackee new` (C++ or Rust template), `ackee build`, `ackee run`
+## Phase 2: Dual-language scripting. Milestone: "Hello C++ and Rust" ← *current*
+- [x] `ackee_reflect`: property types, field descriptors, capture/restore
+- [x] `ackee_script_api` V1: C ABI for entities, transforms, input, logging, time; cbindgen header checked by a test
+- [x] `ackee_script_host`: module loading and validation, heap-allocated script objects, lifecycle callbacks, deferred despawn, panic/exception containment, hot reload that keeps changed properties and applies new defaults
+- [x] C++20 SDK: `ackee::Component`, `ACKEE_PROPERTY`, `ACKEE_REGISTER`, RAII `transform()`, `std::format` logging, `import ackee;`, `find_package(ackee)` → `ackee::sdk` + `ackee_add_module()`
+- [x] Rust SDK: `#[derive(Component)]` with `#[property]`, `Behaviour`, `Context`, `ackee::module!` (edition 2024 enforced at compile time)
+- [x] `ackee_cli`: `ackee new` (C++ or Rust), `ackee build`, `ackee run`
+- [x] `ackee_player --module ... --component ...`; `ScriptPlugin` for apps
+- [x] `samples/spinner_cpp` and `samples/spinner_rust`
+- [ ] Rust static-link mode for shipping builds (planned with `ackee package`, Phase 5)
+- [ ] Verified on Linux and with GCC/Clang (CI)
 
 **Done when:**
-- The same Spinner component exists in C++ and in Rust, and editing either one and rebuilding updates the running game.
-- The ABI test runs in C++20, 23 and 26.
-- C++20 and C++23 modules load together in one process.
-- `ackee build` rejects an edition 2021 game crate.
+- [x] The same Spinner component exists in C++ and in Rust, and editing either one and rebuilding updates the running game (verified live on Windows with `ackee run` + `ackee build`; the two render byte-identical frames).
+- [x] The SDK behaviour/ABI test builds in C++20, 23 and 26 (C++20/23 verified locally with MSVC; 26 and GCC/Clang in CI).
+- [x] C++20 and C++23 modules load together in one process.
+- [x] `ackee build` rejects an edition 2021 game crate (before compiling; the SDK macro and the engine loader also refuse it).
 
 ## Phase 3: Gameplay systems. Milestone: "Playable Demo" (Rust and C++)
 PBR, shadow maps, tonemapping and bloom, rapier physics, kira audio, input action maps, scene/prefab save and load, and asset hot reload. API V1.x changes are additions only.

@@ -280,6 +280,16 @@ impl World {
         self.get_by_id(entity, id)
     }
 
+    /// All live entities that have the component `id` (for runtime-typed code such as
+    /// script dispatch, which cannot name the component type statically).
+    pub fn entities_with(&self, id: ComponentId) -> Vec<Entity> {
+        self.archetypes
+            .iter()
+            .filter(|archetype| archetype.has(id))
+            .flat_map(|archetype| archetype.entities.iter().copied())
+            .collect()
+    }
+
     // ----- Queries -----------------------------------------------------------------------
 
     /// Iterates over all entities matching `Q`, e.g. `world.query::<(&mut A, &B)>()`.

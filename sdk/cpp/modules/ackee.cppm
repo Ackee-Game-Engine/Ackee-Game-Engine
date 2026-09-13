@@ -1,16 +1,42 @@
 // Ackee C++ SDK — C++20 named module `ackee`.
 //
+//     import ackee;
+//     #include <ackee/macros.hpp>   // modules cannot export macros
+//
 // The SDK headers are included in the global module fragment and their
 // declarations are re-exported, so `#include <ackee/ackee.hpp>` and
 // `import ackee;` expose the same entities and can be mixed in one program.
 module;
 
-#include <ackee/ackee.hpp>
+#include <ackee/core.hpp>
 
 export module ackee;
 
 export namespace ackee {
-using ackee::ApiVersion;
 using ackee::api_version;
+using ackee::ApiVersion;
 using ackee::sdk_version;
+
+using ackee::Quat;
+using ackee::Transform;
+using ackee::Vec3;
+
+using ackee::Component;
+using ackee::ComponentType;
+using ackee::Entity;
+using ackee::Key;
+using ackee::log;
+using ackee::log_error;
+using ackee::log_info;
+using ackee::log_warn;
+using ackee::LogLevel;
+using ackee::Property;
+using ackee::PropertyValue;
+using ackee::TransformRef;
+
+// Used by the macros in <ackee/macros.hpp>.
+namespace detail {
+using ackee::detail::FixedString;
+using ackee::detail::Registrar;
+} // namespace detail
 } // namespace ackee

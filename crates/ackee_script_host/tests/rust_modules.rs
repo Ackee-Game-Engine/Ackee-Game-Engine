@@ -1,0 +1,343 @@
+//! End-to-end tests with a real Rust module (`test_modules/probe_rust`).
+
+mod common;
+
+use std::time::Duration;
+
+use ackee_core::math::Vec3;
+use ackee_ecs::World;
+use ackee_reflect::PropertyValue;
+use ackee_scene::Transform;
+use ackee_script_host::{Language, ScriptError, ScriptHost};
+
+const PROBE: &str = "probe_rust.Probe";
+
+fn translation(world: &World, entity: ackee_ecs::Entity) -> Vec3 {
+    world
+        .get::<Transform>(entity)
+        .expect("entity has a transform")
+        .translation
+}
+
+#[test]
+fn loads_module_and_runs_lifecycle() {
+    let path = common::probe_rust("a");
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    let id = host.load_module(&mut world, &path).unwrap();
+
+    let (_, info) = host.modules().find(|(m, _)| *m == id).unwrap();
+    assert_eq!(info.name, "probe_rust");
+    assert_eq!(info.language, Language::Rust);
+    assert_eq!(info.language_label(), "Rust 2024");
+    assert!(info.toolchain.starts_with("rustc 1."), "{}", info.toolchain);
+    assert_eq!(
+        host.type_names(),
+        ["probe_rust.Despawner", "probe_rust.Probe"]
+    );
+
+    let entity = world.spawn_bundle(Transform::default());
+    host.add_script(&mut world, entity, PROBE).unwrap();
+    assert_eq!(
+        host.get_property(&world, entity, PROBE, "ticks"),
+        Some(PropertyValue::I32(0))
+    );
+    assert_eq!(
+        host.get_property(&world, entity, PROBE, "speed"),
+        Some(PropertyValue::F32(1.0))
+    );
+
+    for _ in 0..3 {
+        host.update(&mut world, 0.5);
+    }
+    assert_eq!(
+        host.get_property(&world, entity, PROBE, "ticks"),
+        Some(PropertyValue::I32(3))
+    );
+    let t = translation(&world, entity);
+    assert_eq!(t.x, 100.0, "on_begin_play runs exactly once");
+    assert!((t.y - 1.5).abs() < 1e-5, "on_tick moved the entity: {t}");
+
+    // Despawning through the host runs on_end_play, which spawns a marker entity.
+    assert!(host.despawn(&mut world, entity));
+    let marker = world
+        .query_ref::<&Transform>()
+        .find(|t| t.translation.x == 777.0)
+        .copied();
+    assert_eq!(
+        marker.map(|t| t.translation.y),
+        Some(3.0),
+        "on_end_play saw ticks = 3"
+    );
+
+    host.unload_all(&mut world);
+}
+
+#[test]
+fn properties_can_be_set_and_are_type_checked() {
+    let path = common::probe_rust("a");
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, &path).unwrap();
+    let entity = world.spawn_bundle(Transform::default());
+    host.add_script(&mut world, entity, PROBE).unwrap();
+
+    host.set_property(&mut world, entity, PROBE, "speed", PropertyValue::F32(4.0))
+        .unwrap();
+    host.set_property(
+        &mut world,
+        entity,
+        PROBE,
+        "offset",
+        PropertyValue::Vec3([1.0, 2.0, 3.0]),
+    )
+    .unwrap();
+    assert_eq!(
+        host.get_property(&world, entity, PROBE, "offset"),
+        Some(PropertyValue::Vec3([1.0, 2.0, 3.0]))
+    );
+    assert!(matches!(
+        host.set_property(&mut world, entity, PROBE, "speed", PropertyValue::I32(4)),
+        Err(ScriptError::PropertyType { .. })
+    ));
+    assert!(matches!(
+        host.set_property(&mut world, entity, PROBE, "nope", PropertyValue::I32(4)),
+        Err(ScriptError::UnknownProperty { .. })
+    ));
+    assert!(matches!(
+        host.add_script(&mut world, entity, "probe_rust.Nope"),
+        Err(ScriptError::UnknownType(_))
+    ));
+
+    host.update(&mut world, 0.25);
+    assert!((translation(&world, entity).y - 1.0).abs() < 1e-5);
+}
+
+#[test]
+fn panics_are_contained_per_instance() {
+    let path = common::probe_rust("a");
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, &path).unwrap();
+
+    let good = world.spawn_bundle(Transform::default());
+    let bad = world.spawn_bundle(Transform::default());
+    host.add_script(&mut world, good, PROBE).unwrap();
+    host.add_script(&mut world, bad, PROBE).unwrap();
+    host.set_property(
+        &mut world,
+        bad,
+        PROBE,
+        "panic_on_tick",
+        PropertyValue::Bool(true),
+    )
+    .unwrap();
+
+    host.update(&mut world, 1.0);
+    host.update(&mut world, 1.0);
+
+    assert_eq!(
+        host.get_property(&world, good, PROBE, "ticks"),
+        Some(PropertyValue::I32(2))
+    );
+    assert_eq!(
+        host.get_property(&world, bad, PROBE, "ticks"),
+        Some(PropertyValue::I32(2)),
+        "still ticked"
+    );
+    assert!((translation(&world, good).y - 2.0).abs() < 1e-5);
+    assert_eq!(
+        translation(&world, bad).y,
+        0.0,
+        "panicking tick did not finish"
+    );
+    host.unload_all(&mut world);
+}
+
+#[test]
+fn despawn_requested_by_script_is_deferred_to_end_of_update() {
+    let path = common::probe_rust("a");
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, &path).unwrap();
+
+    let entity = world.spawn();
+    host.add_script(&mut world, entity, "probe_rust.Despawner")
+        .unwrap();
+    host.update(&mut world, 0.1);
+    assert!(world.is_alive(entity));
+    host.update(&mut world, 0.1);
+    assert!(!world.is_alive(entity), "despawned after the second tick");
+    host.unload_all(&mut world);
+}
+
+#[test]
+fn hot_reload_swaps_code_and_preserves_properties() {
+    let dir = common::scratch_dir("hot_reload");
+    let module = dir.join(common::library_file_name("probe_rust"));
+    common::copy(&common::probe_rust("a"), &module);
+
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    let id = host.load_module(&mut world, &module).unwrap();
+    let probe = world.spawn_bundle(Transform::default());
+    let despawner = world.spawn();
+    host.add_script(&mut world, probe, PROBE).unwrap();
+    host.add_script(&mut world, despawner, "probe_rust.Despawner")
+        .unwrap();
+    host.set_property(
+        &mut world,
+        despawner,
+        "probe_rust.Despawner",
+        "after_ticks",
+        PropertyValue::I32(100),
+    )
+    .unwrap();
+    host.set_property(&mut world, probe, PROBE, "speed", PropertyValue::F32(5.0))
+        .unwrap();
+    // A second probe keeps the default speed (1.0), so it should pick up variant b's new default.
+    let defaulted = world.spawn_bundle(Transform::default());
+    host.add_script(&mut world, defaulted, PROBE).unwrap();
+    host.update(&mut world, 0.1);
+    host.update(&mut world, 0.1);
+    assert_eq!(
+        host.get_property(&world, probe, PROBE, "variant_b"),
+        Some(PropertyValue::Bool(false))
+    );
+
+    // Replace the library on disk, as a rebuild would, while the old copy is loaded.
+    common::copy(&common::probe_rust("b"), &module);
+    let report = host.reload_module(&mut world, id).unwrap();
+
+    assert_eq!(report.module, "probe_rust");
+    assert_eq!(
+        report.instances_migrated, 2,
+        "both probes migrate; the Despawner instance is removed"
+    );
+    assert_eq!(report.types_removed, ["probe_rust.Despawner"]);
+    assert_eq!(report.types_added, ["probe_rust.Added"]);
+    assert_eq!(host.type_names(), ["probe_rust.Added", "probe_rust.Probe"]);
+    assert!(
+        world.is_alive(despawner),
+        "entity survives; only the removed component is gone"
+    );
+
+    // Changed state survived (speed is 5, not variant b's default of 2); ticks carried over.
+    assert_eq!(
+        host.get_property(&world, probe, PROBE, "speed"),
+        Some(PropertyValue::F32(5.0))
+    );
+    // A property still at the old default picks up the new default.
+    assert_eq!(
+        host.get_property(&world, defaulted, PROBE, "speed"),
+        Some(PropertyValue::F32(2.0))
+    );
+    assert_eq!(
+        host.get_property(&world, probe, PROBE, "ticks"),
+        Some(PropertyValue::I32(2))
+    );
+    let x_before = translation(&world, probe).x;
+    let y_before = translation(&world, probe).y;
+
+    host.update(&mut world, 0.1);
+    assert_eq!(
+        host.get_property(&world, probe, PROBE, "variant_b"),
+        Some(PropertyValue::Bool(true)),
+        "new code runs"
+    );
+    assert_eq!(
+        host.get_property(&world, probe, PROBE, "ticks"),
+        Some(PropertyValue::I32(3))
+    );
+    assert_eq!(
+        translation(&world, probe).x,
+        x_before,
+        "on_begin_play is not repeated after reload"
+    );
+    assert!(
+        (translation(&world, probe).y - y_before - 5.0).abs() < 1e-4,
+        "variant b moves 10x faster"
+    );
+
+    host.unload_all(&mut world);
+}
+
+#[test]
+fn poll_detects_changed_files_and_survives_broken_builds() {
+    let dir = common::scratch_dir("poll");
+    let module = dir.join(common::library_file_name("probe_rust"));
+    common::copy(&common::probe_rust("a"), &module);
+
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.reload_settle_time = Duration::ZERO;
+    host.load_module(&mut world, &module).unwrap();
+    let probe = world.spawn_bundle(Transform::default());
+    host.add_script(&mut world, probe, PROBE).unwrap();
+    assert!(
+        host.poll_hot_reload(&mut world).is_empty(),
+        "unchanged file"
+    );
+
+    // A broken "build": garbage bytes. The reload fails and the old code keeps running.
+    std::fs::write(&module, b"not a library").unwrap();
+    let _ = host.poll_hot_reload(&mut world); // first sighting starts the debounce
+    let results = host.poll_hot_reload(&mut world);
+    assert_eq!(results.len(), 1);
+    assert!(results[0].is_err(), "loading garbage fails");
+    host.update(&mut world, 0.1);
+    assert_eq!(
+        host.get_property(&world, probe, PROBE, "ticks"),
+        Some(PropertyValue::I32(1))
+    );
+
+    // A good build is picked up.
+    common::copy(&common::probe_rust("b"), &module);
+    let _ = host.poll_hot_reload(&mut world);
+    let results = host.poll_hot_reload(&mut world);
+    assert!(
+        matches!(results.as_slice(), [Ok(report)] if report.instances_migrated == 1),
+        "{results:?}"
+    );
+    host.update(&mut world, 0.1);
+    assert_eq!(
+        host.get_property(&world, probe, PROBE, "variant_b"),
+        Some(PropertyValue::Bool(true))
+    );
+    host.unload_all(&mut world);
+}
+
+#[test]
+fn loading_errors_are_reported() {
+    let dir = common::scratch_dir("errors");
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+
+    let missing = dir.join("missing.dll");
+    assert!(matches!(
+        host.load_module(&mut world, &missing),
+        Err(ScriptError::ModuleNotFound(_))
+    ));
+
+    let garbage = dir.join(common::library_file_name("garbage"));
+    std::fs::write(&garbage, b"definitely not a shared library").unwrap();
+    assert!(matches!(
+        host.load_module(&mut world, &garbage),
+        Err(ScriptError::LoadFailed { .. })
+    ));
+
+    let path = common::probe_rust("a");
+    host.load_module(&mut world, &path).unwrap();
+    assert!(matches!(
+        host.load_module(&mut world, &path),
+        Err(ScriptError::AlreadyLoaded { .. })
+    ));
+
+    let copy = dir.join(common::library_file_name("probe_copy"));
+    common::copy(&path, &copy);
+    assert!(matches!(
+        host.load_module(&mut world, &copy),
+        Err(ScriptError::DuplicateModuleName { .. })
+    ));
+    host.unload_all(&mut world);
+}

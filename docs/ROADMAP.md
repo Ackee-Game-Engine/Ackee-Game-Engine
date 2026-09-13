@@ -82,5 +82,486 @@ The demo is a small third-person physics game: move and jump, push crates, colle
 ## Phase 5: Production readiness
 Asset cooking and `ackee package`, skeletal animation, particles, in-game UI, 2D sprite renderer, profiler integration, documentation site, more samples.
 
+## Beyond Phase 5: plan overview
+Phases 6–13 turn the former stretch list into scheduled work: networking and replication, visual scripting, macOS and Web, terrain, clustered lighting and GI, plus advanced physics and ragdolls.
+
+They build on what Phase 5 shipped:
+- skeletal animation (`Animator` with cross-fades, GPU skinning up to 64 joints)
+- 2D sprites, CPU particles, and immediate-mode UI (ADR 0007)
+- scripting API 1.2
+- the frame profiler (editor Profiler tab, Chrome traces)
+- `ackee_vfs` content packs, cooked models, `ackee cook` / `ackee package` and `game.toml` (ADR 0006)
+- shared test support in `crates/ackee_engine/tests/support/`
+- the Ackee book
+
+Phase 5 left static linking of gameplay modules unfinished (packaged games still load modules through the C ABI), along with gamepads, retained-mode UI and GPU particles. The web needs static linking, so Phase 6 picks it up.
+
+### Rules for Phase 6 onward
+- **Both languages:** every sample ships as `samples/<name>_rust` and `samples/<name>_cpp` (plus `samples/<name>_assets`), with a parity test built on a shared harness. The test compares simulation reports; CI also compares screenshots, byte-identical on the same machine.
+- **Append-only ABI:** functions are only appended to `AckeeApi`. The V1 descriptor structs (`AckeeModuleDesc`, `AckeeComponentInfo`, `AckeeFieldInfo`) have no size field, so they are frozen. New module data goes into extension tables gated by `abi_minor`. A module built against ABI 1.1 must keep loading (compatibility test).
+- **Render tiers:** every rendering feature states what it does on the **Full** tier (Vulkan / DX12 / Metal / WebGPU: compute and storage buffers) and on the **Downlevel** tier (WebGL2: no compute, no storage buffers). Runtime crates must pass `cargo check --target wasm32-unknown-unknown`.
+- **Determinism:** simulation features keep replays deterministic. With `[physics] deterministic = true` in `ackee.toml`, world hashes match across Windows, Linux, macOS and wasm.
+- **Toolchains:** new runtime crates use edition 2024 and MSRV 1.89. UI crates may require the editor toolchain (1.96).
+
+### Planned ABI minors
+Phases that run in parallel take the next free minor when they merge, so the numbers from 1.3 on are the intended order, not fixed.
+
+| Minor | Phase | Adds |
+|---|---|---|
+| 1.2 | 5 (done) | Mouse, seeded random numbers, UI, particles, sprite and skeletal animation, profiling scopes |
+| 1.3 | 6 | Extension tables, reflection v2 values (strings, arrays, enums), function and event registry (`call_function`, `event_emit`), generic reflected field access, `on_fixed_tick`, `tick()` |
+| 1.4 | 8 | Forces, torques, impulses at a point, angular velocity, shape casts, layer-masked queries, joint motors, ragdoll control |
+| 1.5 | 9 | Network roles and authority, RPC calls, `net_spawn`, per-connection input, `on_rep_notify` |
+| 1.6 | 10–11 | `ACKEE_LANGUAGE_GRAPH`, platform queries, save-store access |
+| 1.7 | 12 | Terrain height, normal and layer queries |
+
+### Dependencies
+```mermaid
+graph TD
+  P5["5 Ship a game (done)<br/>packs, packaging, skeletal animation, particles, UI"] --> P6["6 Solid Ground<br/>hierarchy, reflection v2, schedule, render graph, physics snapshots"]
+  P6 --> P7["7 Lights On<br/>clustered lighting, CSM, IBL, baked GI"]
+  P6 --> P8["8 Ragdoll Playground<br/>joints, layers, CCD, ragdolls"]
+  P5 -->|skeletal animation| P8
+  P6 --> P9["9 Net Arena<br/>replication"]
+  P8 -.->|networked ragdolls, rewind| P9
+  P6 --> P10["10 Graphs<br/>visual scripting"]
+  P9 -.->|RPC nodes, replicated variables| P10
+  P7 --> P11["11 Everywhere<br/>macOS and Web"]
+  P9 --> P11
+  P10 --> P11
+  P7 --> P12["12 Open World<br/>terrain"]
+  P8 -->|heightfields| P12
+  P11 --> P12
+  P7 --> P13["13 Global Illumination<br/>DDGI"]
+  P12 --> P13
+```
+After Phase 6 there are three parallel tracks: rendering (7), physics then networking (8 → 9), and visual scripting (10). Dashed edges are soft: the phase can start first and adds the linked items when the other phase lands. Web (11) comes after all three so it can check each of them on both tiers. Terrain and dynamic GI come last, and their **Done when** criteria include the web tiers.
+
+## Phase 6: Engine foundations v2. Milestone: "Solid Ground"
+Internal work that networking, graphs, ragdolls, terrain and web would otherwise each redo on their own.
+
+**Builds on Phase 5:** `ackee_vfs` packs and cooking, `ackee package` / `game.toml`, `Animator`, the profiler, and the test support in `crates/ackee_engine/tests/support/`.
+
+- [ ] **Foundations Phase 5 did not cover**
+  - [ ] **Parity harness as a sample list:** extend `crates/ackee_engine/tests/support/mod.rs` so that adding a sample to a table covers build, replay, report and screenshot comparison, for dynamic and packaged builds alike. CI loops over the same table.
+  - [ ] **Transform hierarchy** (`crates/ackee_scene/src/hierarchy.rs`)
+    - `Parent` and `Children` components. `Transform` becomes local, and `propagate_transforms` computes `GlobalTransform`.
+    - Physics reads `GlobalTransform` and writes local transforms back.
+    - Nested `children` in the scene format; flat files migrate on load.
+    - ABI V1.1 transform calls keep world-space meaning; new local-transform and parent calls are added.
+    - Editor multi-selection and drag reparenting that keeps world transforms, with undo. This closes the open Phase 4 item.
+  - [ ] **Asynchronous sources for `ackee_vfs`**
+    - Today `ackee_vfs::read` is synchronous and falls back to `std::fs`, and `mount` is process-global.
+    - Add a `Source` trait behind the mount table: the existing pack and directory sources, and `Http` in Phase 11.
+    - Add `read_async`, and an `AssetServer` that decodes from bytes without blocking the frame.
+    - On wasm, builds without `std::fs` compile with the directory fallback turned off.
+  - [ ] **Static-link module mode** (deferred in Phase 5, ADR 0006)
+    - `ScriptHost::register_static(name, init)` next to libloading.
+    - Rust: `ackee::module!` also emits a non-exported `ackee_module_desc` under `cfg(ackee_static)`.
+    - C++: `ackee_add_module(<name> STATIC)` emits `ackee_module_init_<name>`.
+    - `ackee package --static` generates a player crate that links the module in. Hot reload is off for static modules.
+    - Required on the web, and preferred for signed macOS builds.
+- [ ] **Reflection v2** (`crates/ackee_reflect`, new `crates/ackee_reflect_derive`)
+  - New types: `String`, `Entity` reference, `Enum`, `Vec2`, `Vec4`, `Color`, `Mat4`, `Asset` reference, fixed and dynamic `Array`, nested `Struct`.
+  - Flags: `REPLICATED`, `REP_NOTIFY`, `SAVE_GAME`, `TRANSIENT`, `EDIT_READ_ONLY`, `HIDDEN`. Metadata: range, step, tooltip, category, quantization (min, max, bits).
+  - `AckeeString` and `AckeeArray` are allocated through the host API, so the host can write values during restore and replication. SDK wrappers: C++ `ackee::String` / `ackee::Array<T>`, Rust `ackee::AString` / `ackee::AArray<T>`.
+- [ ] **ABI 1.3 extension tables:** `AckeeModuleDesc` gains trailing `ext_size` and `ext` fields, read only when `abi_minor >= 3`.
+  - `AckeeModuleExt`: enums and structs.
+  - `AckeeComponentExt`: parallel to `components[]`; holds field extensions, functions, events, `on_fixed_tick` and `on_rep_notify`.
+  - `AckeeFieldExt`: parallel to `fields[]`; holds flags, type detail and metadata.
+  - The SDK macros generate the V1 and extension arrays together so they can't drift apart.
+- [ ] **Function and event registry**
+  - `AckeeFunctionInfo { name, flags, params, return_type, invoke }`. Flags: `PURE`, `GRAPH_CALLABLE`, `RPC_SERVER`, `RPC_CLIENT`, `RPC_MULTICAST`, `RELIABLE`.
+  - `AckeeEventInfo`; `AckeeValue` (a tagged union) for arguments.
+  - API: `call_function(entity, component, function, args)` and `event_emit(entity, event, args)`.
+  - Host natives (spawn prefab, raycast, sound, and so on) use the same descriptors in `ackee_script_host/src/natives.rs`, so graphs and RPCs see one registry.
+  - Rust SDK: `#[ackee::functions] impl T { #[function(graph)] fn open(&mut self, ctx: &mut Context, speed: f32) -> bool }` and `#[property(replicated, notify = on_health, range(0.0, 100.0))]`.
+  - C++ SDK: `ACKEE_FUNCTION(Open)` with thunks generated from the member-function-pointer type, and `ACKEE_PROPERTY(float, health, ackee::replicated, ackee::notify(&Player::OnHealth), ackee::range(0, 100))`.
+- [ ] **Engine components reflected** (`Transform`, `MeshRenderer`, `SkinnedMeshRenderer`, material, `Camera`, `Camera2d`, lights, `Sprite`, particle emitters, `Animator`, `RigidBody`, `Collider`, `CharacterController`)
+  - The inspector becomes generic; hand-written widgets remain only as optional custom editors.
+  - `component_get_field` / `component_set_field` in the ABI, so later phases need fewer bespoke functions.
+  - Scene format stores engine components by type name in `components`, like gameplay components. Earlier files migrate on load.
+- [ ] **Stable identity:** `SceneId(u64)` assigned at authoring and saved in scenes (prefab instances use `hash(instance id, prefab-local id)`), plus an `EntityMap` resource. Entity references serialize as `SceneId`.
+- [ ] **ECS** (`crates/ackee_ecs`)
+  - `With<T>` and `Without<T>` query filters.
+  - Per-column change ticks with `Changed<T>` and `Added<T>`.
+  - A `Commands` buffer applied at stage boundaries.
+  - `NonSend<T>` resources, needed for wgpu and audio on wasm.
+  - Miri still passes.
+- [ ] **Schedule** (`crates/ackee_engine/src/schedule.rs`)
+  - Stages: `PreUpdate`, `FixedUpdate` (0–8 runs per frame from `FixedTimestep`), `Update`, `PostUpdate`, `Render`. Labelled systems with before/after ordering. Still single-threaded.
+  - A `Tick(u64)` resource. Physics, animation sampling and the new script `on_fixed_tick` run in `FixedUpdate`; `on_tick` stays variable-rate.
+  - Render interpolation: `PreviousGlobalTransform` is captured before each fixed step, and rendering blends by `FixedTimestep::alpha()` (currently unused).
+- [ ] **Binary serialization** (`crates/ackee_reflect/src/binary.rs`): `BitWriter` / `BitReader`, ranged-float and smallest-three quaternion quantizers, varints, and reflected value encoding with a schema hash.
+- [ ] **Physics foundations**
+  - `Physics::snapshot()` and `restore()`, covering rapier state plus the Ackee entity maps.
+  - A `deterministic` cargo feature that enables `rapier3d/enhanced-determinism`, selected by `[physics] deterministic` in `ackee.toml`.
+  - `ackee_physics` builds for wasm32.
+- [ ] **Render graph and tiers** (`crates/ackee_render/src/graph/`)
+  - Passes declare the textures and buffers they read and write. A transient texture pool and topologically ordered execution.
+  - The existing shadow, forward, bloom and tonemap passes become graph nodes.
+  - `RenderCaps` selects `Tier::Full` or `Tier::Downlevel`; `ACKEE_RENDER_TIER=downlevel` forces Downlevel on desktop for testing.
+  - A WGSL preprocessor (`#include`, `#ifdef TIER_FULL`) and shader hot reload from disk in dev builds.
+  - Update `docs/ARCHITECTURE.md` §10 and ADR 0003, which describe a render graph that doesn't exist yet.
+- [ ] **Platform readiness**
+  - `ackee_core::time` uses `web-time` instead of `std::time::Instant`.
+  - The winit runner creates the renderer asynchronously; `pollster` stays only in headless, test and CLI code.
+  - Async texture readback, with a blocking helper for tests.
+- [ ] **CI**
+  - A `macos-14` job: Rust tests, headless Metal rendering, spinner and demo parity with Apple Clang.
+  - A `wasm-check` job: `cargo check --target wasm32-unknown-unknown` for core, ecs, reflect, scene, physics and render.
+  - A cross-platform determinism job comparing world-hash artifacts from Windows, Linux and macOS.
+
+**Done when:**
+- [ ] Demo and spinner parity (reports and screenshots) is unchanged after the render graph port, the new schedule and the scene format change.
+- [ ] The frozen ABI 1.1 probe module still loads under host 1.3. New C++ and Rust probe modules use every v2 property type and give identical results through save/load, hot reload and inspector listing (`crates/ackee_script_host/tests/reflect_v2.rs`).
+- [ ] A function declared with `ACKEE_FUNCTION` and one declared with `#[function]` give identical results when the host calls them by name, and events emitted from either language reach host subscribers.
+- [ ] Physics: snapshot at tick 300, restore, simulate to 600, and the world hash equals an uninterrupted run. With `deterministic` on, the hash after 3600 ticks matches on Windows, Linux and macOS.
+- [ ] At 144 Hz rendering and 60 Hz simulation, rendered transforms equal the blend of the previous and current fixed states.
+- [ ] The `wasm-check` and macOS jobs are green.
+
+**Risks:** string and array ownership across compilers; the parallel extension arrays falling out of sync; the render graph port changing byte-identical screenshots (keep golden images from before the port); rapier snapshot size (fine for rewinding small worlds; networking uses its own compact snapshots).
+
+## Phase 7: Advanced rendering. Milestone: "Lights On"
+- [ ] **Vertex format and textures:** add tangents (vec4) and a second UV set; normal, occlusion/roughness/metallic and emissive maps; mipmaps and anisotropic samplers.
+- [ ] **Cooked textures:** Phase 5 packs store PNGs. Following ADR 0006's rule for expensive assets, `ackee cook` adds a versioned cooked texture form: full mip chain, BC7 for color, BC5 for normals, and an RGBA8 fallback. The cooked model format gains tangents.
+- [ ] **Material assets:** `*.material.ron` files with lit, unlit, masked and transparent templates. One bind group per material asset instead of one per entity.
+- [ ] **GPU scene**
+  - Per-object data in a storage buffer on Full, in 256-entry uniform chunks on Downlevel.
+  - CPU frustum culling against mesh bounds.
+  - Sort by pipeline, material and mesh, then draw instanced; indirect draws on Full.
+  - A sorted transparent pass.
+- [ ] **Lights:** `PointLight` (lumens, range), `SpotLight` (candela, inner and outer cone), several `DirectionalLight`s with one casting shadows.
+- [ ] **Clustered forward shading** (`crates/ackee_render/src/clustered/`)
+  - A 16×9×24 grid of view-frustum cells (froxels) with exponential depth slices.
+  - Buffers: `lights`, `cluster_ranges` (offset and count per cell) and `cluster_indices`.
+  - **Full:** compute passes `cluster_bounds` (rebuilt when the projection changes) and `light_cull`. Budget: 4096 visible lights, 128 per cluster.
+  - **Downlevel:** CPU binning in `clustered/cpu.rs` (light spheres and cones against froxel planes), uploaded as integer data textures read with `textureLoad`. Budget: 256 lights, 32 per cluster.
+- [ ] **Shadows:** cascaded shadow maps (4 cascades on Full, 2 on Downlevel) in a depth array, sphere-fit and texel-snapped, with blending between cascades. Spot and point shadows in a shadow atlas (8 on Full, 2 on Downlevel).
+- [ ] **Image-based lighting:** HDR skybox cooked from equirectangular to cubemap, GGX prefiltered specular (5 mips), a BRDF lookup table, L2 spherical-harmonic irradiance. All of it is cooked, so it works on both tiers.
+- [ ] **Baked GI**
+  - A `LightProbeVolume` component: a probe grid storing L1 spherical harmonics plus mean distance, kept in 3D textures so it works on WebGL2.
+  - `crates/ackee_bake`: a CPU path tracer with a BVH, using rayon and fixed seeds so bakes are deterministic. Run from the editor's Bake button or `ackee bake`.
+  - Shading falls back from the probe volume to IBL to the hemisphere ambient term.
+- [ ] **Screen-space and anti-aliasing:** half-resolution GTAO on Full and a reduced SSAO on Downlevel. TAA with a Halton jitter, motion vectors (from interpolation state and the previous skinning pose) and a YCoCg history clamp. FXAA as an alternative.
+- [ ] **GPU particles** (the Phase 5 open item): the seeded CPU emitters from Phase 5 gain a compute simulation path on Full, with the same scene format. Downlevel keeps CPU simulation and draws with instancing. Particles receive clustered lighting when their material asks for it.
+- [ ] **GPU profiling:** timestamp queries per graph pass, when the adapter supports them. They appear as GPU scopes next to the CPU scopes in the existing editor Profiler tab and the player's `--profile` Chrome traces. wgpu `PipelineCache` on Vulkan.
+- [ ] **Editor:** light range and cone gizmos, probe-volume bounds and a Bake button, and debug views (albedo, normals, cluster heat map, cascades, overdraw).
+- [ ] **Sample:** `samples/lights_rust`, `samples/lights_cpp`, `samples/lights_assets`. A "night market" with 500 point and spot lights driven by a `Flicker` gameplay component, a baked probe volume and IBL.
+
+**Done when:**
+- [ ] The lights sample passes the parity test (report and screenshots) in CI.
+- [ ] `crates/ackee_render/tests/clustered.rs`: CPU-binned and compute-culled cluster lists match exactly for a fixed scene. Full and Downlevel images agree within SSIM 0.98.
+- [ ] The Downlevel tier renders the lights sample in CI through wgpu's GL backend (Mesa llvmpipe on Linux).
+- [ ] 1000 visible lights at 1080p run at 60 fps or better on the reference RTX 4070 (measured by hand and recorded in `docs/perf.md`).
+- [ ] Baking the same scene twice produces the same file hash, and the demo's shadowed test area receives measurable indirect light.
+
+**Risks:** WebGL2 uniform-block size limits and float render targets (`EXT_color_buffer_float`); shader permutations multiplying (keep defines per tier, not per feature); keeping TAA deterministic; slow software GPUs in CI (render tests use 640×360).
+
+## Phase 8: Advanced physics and ragdolls. Milestone: "Ragdoll Playground"
+This phase stays on rapier3d and extends `crates/ackee_physics`, which today has no joints, one collider per body and three shapes.
+
+**Builds on Phase 5:** skeletal animation: `Skeleton`, `JointPose`, `AnimationClip` in `crates/ackee_asset/src/animation.rs`, and `Animator` / `SkinnedMeshRenderer` in `crates/ackee_render`, with at most 64 joints.
+
+- [ ] **Animator extensions needed by ragdolls** (`crates/ackee_render/src/animation.rs`)
+  - Expose the sampled local pose (`&[JointPose]`) before it becomes skinning matrices.
+  - Layered playback with per-joint masks and weights, used for partial ragdolls and upper-body hit reactions.
+  - A pose-override hook: per joint, replace or blend the sampled pose with an external one before the palette is built.
+  - Joint lookup by name (`Skeleton::joint_index` already exists).
+  - Sample animation in `FixedUpdate` when a ragdoll is attached, so poses line up with physics ticks.
+
+### Physics
+- [ ] **Colliders**
+  - Compound bodies built from child entities with `Collider` components (uses the Phase 6 hierarchy), with local offsets.
+  - New shapes: `Cylinder`, `Cone`, `RoundCuboid`, `ConvexHull { mesh }` (hull built at cook time), `TriMesh { mesh }` (static by default), `HeightField` (used by Phase 12).
+  - Physics materials in `*.physmat.ron`: friction, restitution, combine rules, density.
+- [ ] **Collision layers:** 32 named layers and a filter matrix in `ackee.toml` `[physics.layers]`, mapped to rapier `InteractionGroups`. `Collider.layer`, layer masks on every query, and a matrix editor in project settings.
+- [ ] **Joints:** a `Joint` component on body B with `other: Entity`, local anchor frames on both bodies, and `solver: Impulse | Multibody`.
+  - Types: `Fixed`, `Revolute { axis, limits }`, `Prismatic { axis, limits }`, `Distance` / `Rope`, `Spherical { swing1, swing2, twist }` (cone-twist approximated with per-axis limits), and `Generic` with each axis `Locked`, `Limited` or `Free`.
+  - Motors per axis: target position or velocity, stiffness, damping, maximum force, and a force-based or acceleration-based model.
+  - `break_force` emits a `JointBroken` event.
+  - Impulse joints are the default. Multibody (reduced-coordinate) joints are opt-in for stiff chains and must form a tree.
+- [ ] **Dynamics:** continuous collision detection (CCD, including soft CCD), forces and torques, impulses at a point, angular velocity, gravity scale, locked axes, dominance groups, sleep control.
+- [ ] **Queries and events:** shape casts, point projection, contact manifolds, `ContactForceEvent` above a threshold, and collision begin/end events published through the Phase 6 event registry.
+- [ ] **Debug drawing:** rapier's `DebugRenderPipeline` feeds a `DebugLines` render-graph pass, toggled in the editor and the player.
+- [ ] **Editor:** joint anchor and limit gizmos (arcs and cones), collider shape handles, "simulate selection".
+- [ ] **ABI 1.4:** `physics_add_force`, `physics_add_torque`, `physics_apply_impulse_at_point`, `get/set_angular_velocity`, `shape_cast`, `joint_set_motor_target`, `joint_get_position`, and layer-mask versions of raycast and overlap.
+
+### Ragdolls (`crates/ackee_ragdoll`)
+- [ ] **Ragdoll asset** `*.ragdoll.ron`. For each bone: collision shape (capsule, box or sphere), offset, share of total mass, the joint to its parent bone with swing and twist limits, and drive strength.
+- [ ] **Auto-generation:** capsules sized from bone lengths and skin-weight bounds, plus humanoid joint-limit presets matched by bone name (Mixamo, Unreal and VRM naming).
+- [ ] **Runtime component** `Ragdoll { asset, mode, blend, strength, bone_mask }`.
+  - Ragdoll bodies are internal to the component, not entities.
+  - Each collider's `user_data` encodes the entity and bone, so raycasts and contacts report which bone was hit.
+- [ ] **Modes**
+  - `Kinematic`: each fixed tick the animation pose becomes kinematic body targets, so bodies carry the right velocity for later hand-off.
+  - `Dynamic`: a full ragdoll that starts from those velocities, used for deaths and knockdowns.
+  - `Powered` (active ragdoll): joint motors act as PD controllers that track the animation's local bone rotations, scaled by `strength`, with an optional balance spring on the root.
+  - `Partial { root_bone }`: powered or dynamic only below a bone, for upper-body hit reactions while the legs keep animating.
+- [ ] **Getting up:** choose the face-down or face-up clip from the pelvis orientation, move the entity root to the pelvis's ground position, then blend the local pose from the ragdoll to the animation over a set time.
+- [ ] **Frame order:** in `FixedUpdate`, sample animation → drive the ragdoll → step physics → read ragdoll bodies back into the local pose. In `PostUpdate`, blend poses → build skinning matrices.
+- [ ] **ABI (part of 1.4):** `ragdoll_set_mode(entity, mode, blend_seconds)`, `ragdoll_apply_impulse(entity, bone, impulse, point)`, `ragdoll_set_strength`, `ragdoll_get_bone_transform`, with wrappers in both SDKs.
+- [ ] **Editor:** a ragdoll panel with a skeleton view, a Generate button, shape and limit gizmos, and a sandbox simulation preview, all with undo.
+- [ ] **Networking** (wired up in Phase 9)
+  - Cosmetic by default: a multicast RPC carries the trigger (bone and impulse), clients simulate locally, and the root converges to the server's root.
+  - Ragdolls that matter to gameplay replicate the root plus a compressed pose (smallest-three per bone at 10 Hz).
+- [ ] **Sample:** `samples/ragdoll_playground_rust`, `samples/ragdoll_playground_cpp`, `samples/ragdoll_playground_assets`. Shoot spheres at powered ragdolls (partial hit reactions), knockdown and get-up, a rope bridge made of revolute joints, a motorised prismatic elevator, and a CCD bullet gallery.
+
+**Done when:**
+- [ ] `crates/ackee_physics/tests/joints.rs`: every joint type stays within its limits (1° / 1 mm) after 600 ticks, motors reach their targets and break events fire.
+- [ ] `crates/ackee_physics/tests/layers_ccd.rs`: the filter matrix is respected, and with CCD on a 5 cm ball at 200 m/s does not pass through a 5 cm wall.
+- [ ] `crates/ackee_ragdoll/tests/`:
+  - An auto-generated ragdoll lies at rest for 600 ticks with no NaNs and joint error under the threshold.
+  - Switching from kinematic to dynamic preserves linear momentum within 5%.
+  - Powered mode tracks the animation pose with mean error under 5°.
+  - Get-up ends exactly on the animation pose.
+  - Snapshot and restore mid-fall re-simulates identically in deterministic mode.
+- [ ] ragdoll_playground passes the parity test (report with a bone-pose hash, plus screenshots) in CI on Windows and Linux, and report parity on macOS.
+- [ ] Ragdoll authoring (generate, edit, undo, save) is covered by `crates/ackee_editor_core/tests/ragdoll.rs`.
+
+**Risks:** rapier has no native cone-twist limit (approximated per axis); tuning motors and solver iterations for stable powered ragdolls; the performance budget (16 ragdolls × 16 bodies at 60 Hz); multibody joints can't form loops.
+
+## Phase 9: Networking and replication. Milestone: "Net Arena"
+Server-authoritative client/server, with snapshot deltas, prediction for the local player and interpolation for everything else.
+
+- [ ] **Transport** (`crates/ackee_net/src/transport/`)
+  - A narrow `Transport` trait with `Unreliable`, `UnreliableSequenced`, `ReliableOrdered` and `ReliableUnordered` channels.
+  - Native: UDP with connect tokens and encryption, in the style of netcode.io. The first implementation wraps renet2 (evaluated in a spike first; a custom implementation is the fallback). 1200-byte MTU with fragmentation.
+  - A `loopback` transport for tests and play-in-editor, and `ConditionedTransport { latency, jitter, loss, duplicate, reorder }`.
+  - Browser transports (WebTransport, WebSocket) come in Phase 11.
+- [ ] **Simulation model:** 60 Hz server ticks, 30 Hz snapshots (configurable in `ackee.toml` `[net]`). Roles: `Standalone`, `DedicatedServer`, `ListenServer`, `Client`. The protocol version and replication-schema hash are checked on connect.
+- [ ] **Identity:** the server allocates `NetId(u32)`. Level entities derive their `NetId` from `SceneId`, so they need no spawn message. A `NetEntityMap` resource; entity references travel as `NetId`.
+- [ ] **`Replicated` component:** `owner` (`Server` or `Client(id)`), `relevancy` (`Always`, `Distance(r)`, `OwnerOnly`), `priority`, `interpolate`, `predict` (`None` or `Owner`).
+- [ ] **Replication registry** (`crates/ackee_net/src/registry.rs`)
+  - Generated from reflection v2 fields flagged `REPLICATED`, using their quantization metadata. Field indices are stable (sorted by name).
+  - Engine encoders: `Transform` (1 mm positions, smallest-three rotations), velocities, `CharacterController` state, `Animator` state (clip, time, cross-fade), ragdoll mode.
+- [ ] **Snapshots** (`crates/ackee_net/src/snapshot.rs`)
+  - Relevancy per client from a spatial grid (32 m cells with hysteresis), then a priority accumulator that fills a per-packet byte budget.
+  - Delta encoding against the last snapshot the client acknowledged: a 32-snapshot ring per client, per-field dirty bits, and one bit per unchanged entity.
+  - Spawns and despawns go on the reliable channel, stamped with their tick.
+- [ ] **Input**
+  - An `InputCommand` per tick, built from `InputMap` actions and axes marked `network = true` plus view yaw and pitch.
+  - Clients send their last 8 commands in every packet. The server keeps a 1–2 tick jitter buffer and repeats the last command if one is missing.
+  - On the server, the script input API reads commands from the connection that owns the entity.
+- [ ] **Client prediction and reconciliation**
+  - Predicted entities (the locally controlled `CharacterController`, and components whose `on_fixed_tick` is marked predicted) keep a per-tick history of replicated fields and body state.
+  - When an authoritative snapshot for tick T arrives, it is compared with the history at T. On a mismatch the client restores T and re-simulates to the present with the stored commands (at most 16 ticks).
+  - Visual correction is smoothed with a decaying offset.
+  - Predicting other rigid bodies uses whole-world physics snapshot/restore and requires the deterministic mode.
+- [ ] **Clock sync:** round-trip time and jitter estimates. The client runs ahead of the server by half the RTT plus the buffer, and speeds up or slows down by up to 5% to keep the server's command buffer on target.
+- [ ] **Interpolation:** remote entities are shown at `server_tick - delay` (2 snapshot intervals by default, adapting to jitter). Per-entity buffers with linear and spherical interpolation, extrapolation capped at 250 ms, and a teleport bit.
+- [ ] **RPCs:** built on the Phase 6 function registry. `RPC_SERVER` (only the owner may call it; validated and rate-limited), `RPC_CLIENT` (to the owning client), `RPC_MULTICAST` (to relevant clients), each reliable or unreliable.
+- [ ] **Lag compensation:** 250 ms of hitbox pose history. Server-side hitscan rewinds to the tick the client was seeing.
+- [ ] **ABI 1.5**
+  - `net_mode`, `net_is_server`, `net_has_authority(entity)`, `net_is_locally_controlled(entity)`, `net_owner(entity)`, `net_spawn(prefab, owner)`, `net_call_rpc(entity, component, function, args)`.
+  - `ClientConnected` and `ClientDisconnected` events, and an `on_rep_notify(object, ctx, field)` callback.
+  - Rust SDK: `#[function(rpc = server, reliable)] fn fire(...)`, called as `self.rpc_fire(ctx, ...)`.
+  - C++ SDK: `ACKEE_RPC(Fire, ackee::server, ackee::reliable)`, called as `rpc(ctx, &Self::Fire, dir)`.
+- [ ] **Networked ragdolls:** the cosmetic and replicated modes described in Phase 8.
+- [ ] **Dedicated server:** `runtime/ackee_server`, a headless real-time loop built on the `App::run_simulation` internals with no renderer or audio. `ackee run --server`, and `ackee package --server`, which writes a server `game.toml` (no window, listen address) next to the pack.
+- [ ] **Editor play-in-editor**
+  - "Listen server + N clients" and "Dedicated server + N clients", running several worlds in one process over the loopback transport with network-condition simulation.
+  - A dockable viewport per client with its own input focus, a network settings panel, and a stats overlay (RTT, loss, kbit/s, snapshot size, mispredictions).
+  - Script host type records are shared across worlds, with instances kept per world.
+- [ ] **Security:** size limits on every message, fuzzing of the snapshot and RPC decoders (`crates/ackee_net/fuzz`), and rejection of `RPC_SERVER` calls on entities the caller doesn't own.
+- [ ] **Sample:** `samples/net_arena_rust`, `samples/net_arena_cpp`, `samples/net_arena_assets`. Up to 16 players with predicted movement, lag-compensated hitscan, pickups using RepNotify, a replicated score, interpolated physics crates, and ragdoll deaths sent by multicast.
+
+**Done when:**
+- [ ] `crates/ackee_net/tests/loopback.rs`: a server and two clients with recorded inputs and zero latency; client state equals server state every tick.
+- [ ] With 150 ms latency, 20 ms jitter and 5% loss, the final server state equals the lossless run, mispredictions stay under a set limit, and interpolated entities never jump more than the teleport threshold.
+- [ ] A C++ server with Rust clients, and a Rust server with C++ clients, produce the same reports as all-Rust and all-C++ runs (net_arena parity test in CI).
+- [ ] net_arena uses 64 kbit/s or less per client with 16 bots (measured and asserted in the test).
+- [ ] Play-in-editor with one server and two clients runs headless in `crates/ackee_editor_core/tests/net_pie.rs`.
+- [ ] The fuzz targets run for 10 minutes in nightly CI without crashing.
+
+**Risks:** script input changes from one global keyboard to per-connection input; the cost of rolling back whole-world physics; renet2 maintenance (keep the `Transport` trait narrow); several worlds sharing one script host; floating-point differences between C++ and Rust breaking reconciliation (the existing math-parity rules apply).
+
+## Phase 10: Visual scripting. Milestone: "Graphs"
+Blueprint-style graphs become a third gameplay language next to C++ and Rust. They sit behind the same component model, so reflection, saves, the inspector, hot reload and replication all work on them unchanged.
+
+- [ ] **Graph assets** (`crates/ackee_graph`: no UI, no `unsafe`, builds for wasm)
+  - `*.graph.ron`: `GraphAsset { version, kind (Component, FunctionLibrary or MacroLibrary), variables, event_graphs, functions, macros }`.
+  - Variables use reflection v2 types and flags (replicated, editable, saved).
+  - Each node has a stable `id`, a string `key` (for example `flow.Branch`, `engine.Transform.SetLocalLocation`, `Pickup.Collect`), a position and default pin values. Files are written sorted by id so diffs stay small, and unknown keys become warnings instead of lost data.
+- [ ] **Node registry** (`crates/ackee_graph/src/registry.rs`)
+  - Flow: Branch, Sequence, ForLoop, ForEach, While (with an iteration cap), Gate, DoOnce, FlipFlop, Select, Switch on int, enum or string.
+  - Generated math and logic nodes for every v2 type.
+  - Latent nodes: Delay, NextTick, Tween.
+  - Host natives, get/set for any reflected component field, functions and events exposed by C++ and Rust modules (ABI 1.3 registry), and other graphs' functions and variables.
+  - Events: BeginPlay, Tick, FixedTick, EndPlay, CollisionBegin/End, TriggerEnter/Exit, input action pressed/released, custom events (including RPC-flagged ones), RepNotify.
+  - Networking nodes: a HasAuthority switch and IsLocallyControlled.
+- [ ] **Compiler** (`crates/ackee_graph/src/compile/`): graph → typed intermediate representation → register bytecode. Implicit conversion table, wildcard pin resolution, pure nodes evaluated once per execution step, and errors that point at node and pin ids.
+- [ ] **VM** (`crates/ackee_graph/src/vm/`)
+  - A register interpreter over a `Value` enum.
+  - Each instance's variables are laid out by host reflection.
+  - Latent actions become suspended frames with resume conditions.
+  - A budget of 1,000,000 instructions per event, after which it raises a runtime error.
+  - Floating-point operation order matches glam and the C++ SDK math.
+  - No JIT.
+- [ ] **Third module language**
+  - `ACKEE_LANGUAGE_GRAPH` and `ModuleSource::{Dynamic, Static, Graph}` in `ackee_script_host`.
+  - Graph components use `ScriptSlot` with host-provided lifecycle callbacks.
+  - A changed graph recompiles and reloads through the existing hot-reload path, restoring properties by name.
+  - C++ and Rust code call graph functions through `call_function`.
+- [ ] **Debugger** (`crates/ackee_editor_core/src/graph_debug.rs`)
+  - Breakpoints are stored in the editor's user file, not the asset. Hitting one pauses the play-in-editor world.
+  - Step over, into and out; call stack; last value on each pin; highlighting of the execution path over recent frames; filtering by instance.
+- [ ] **Graph editor** (`crates/ackee_editor/src/graph/`, a custom egui widget unless `egui-snarl` supports egui 0.36 and the debug overlays)
+  - Pan and zoom, fuzzy node search filtered by pin type, dragging a wire from a pin to create a node.
+  - Reroute nodes, comment boxes, collapsing a selection into a function, copy and paste as RON.
+  - A variables and functions panel, compile with an error list, find references.
+  - Undo through `Edit::Graph` in `History`.
+- [ ] **Stretch:** `ackee graph export --lang rust|cpp` generates SDK source code from a graph.
+- [ ] **Samples**
+  - `samples/demo_graph`: the Phase 3 demo components (`PlayerController`, `CameraFollow`, `Pickup`, `ScoreManager`) as graphs, using `samples/demo_assets`.
+  - `samples/graph_interop_rust`, `samples/graph_interop_cpp`, `samples/graph_interop_assets`: a native `Keypad` component exposes `CheckCode` and `CodeAccepted`, and door graphs call and handle them.
+
+**Done when:**
+- [ ] demo_graph, demo_rust and demo_cpp produce identical reports and byte-identical screenshots (three-way parity).
+- [ ] graph_interop passes parity with the Rust and the C++ host module running the same graphs.
+- [ ] `crates/ackee_script_host/tests/graph_modules.rs`: graph hot reload keeps changed variables and applies new defaults.
+- [ ] Functions exposed from C++ and from Rust produce identical node signatures (registry snapshot test).
+- [ ] A headless debugger test hits a breakpoint, steps, reads a value and resumes.
+- [ ] Compiler tests cover type mismatches, missing execution links and pure-node cycles, and the loader and compiler survive a 10-minute fuzz run.
+- [ ] `crates/ackee_graph/benches/dispatch.rs`: event dispatch costs no more than 10× the equivalent native Rust component.
+
+**Risks:** scope creep (ship a limited first node set); node-editor widget effort; pausing the single-threaded editor at a breakpoint; float parity in the VM; merge conflicts in graph files.
+
+## Phase 11: macOS and Web. Milestone: "Everywhere"
+The Web target has two tiers: **WebGPU** runs the Full feature set, and **WebGL2** runs Downlevel (CPU-binned clustered lights, baked GI, no compute).
+
+- [ ] **macOS runtime**
+  - Shadow-copied `.dylib`s are re-signed ad hoc (`codesign -s - -f`) so hot reload works on Apple Silicon.
+  - Retina scale factor, Cmd shortcuts in the editor, a native app menu.
+- [ ] **macOS packaging:** `ackee package --target macos`
+  - The Phase 5 package layout (player, module, `<project>.ackpak`, `game.toml`) wrapped in a `.app` bundle: Info.plist, `.icns`, pack and `game.toml` under `Contents/Resources`. Optional universal2 build via `lipo`.
+  - Saves go to `~/Library/Application Support/<game>`, next to the existing `%APPDATA%` and `$XDG_DATA_HOME` locations.
+  - Shipped builds link modules statically (Phase 6), so the hardened runtime needs no library-validation exceptions.
+  - `--sign <identity> --entitlements <file>`; notarization with `notarytool` is documented, with the user supplying credentials.
+- [ ] **macOS CI:** editor screenshot test, C++ SDK builds with Apple Clang (C++20/23, modules off) and Homebrew LLVM 18 (modules on), and a `.app` smoke run.
+- [ ] **Web player** (`runtime/ackee_player/src/web.rs`)
+  - `wasm32-unknown-unknown` with wasm-bindgen, started through winit's `spawn_app`.
+  - Canvas sizing and DPI, pointer lock, fullscreen, pausing when the tab is hidden.
+  - Single-threaded (no SharedArrayBuffer). wgpu objects live in `NonSend` resources.
+  - Tier detection: a WebGPU adapter means Full, otherwise WebGL2 means Downlevel. `?tier=webgl2` forces Downlevel.
+- [ ] **Web assets and saves**
+  - An `Http` source for `ackee_vfs` streams the `.ackpak` with progress reporting and mounts it like a local pack, so gameplay paths are unchanged.
+  - Cooked textures (Phase 7) use BC7 when the browser supports `texture-compression-bc`, and RGBA8 mips otherwise.
+  - A `SaveStore` trait: the per-user save directory on native, IndexedDB on the web.
+  - `game.toml` is read from the page's URL.
+- [ ] **Web audio:** an `ackee_audio` backend that runs kira on the main thread with cpal's WebAudio host, unlocked on the first user gesture.
+- [ ] **Web scripting:** static linking only.
+  - Rust game code links into the generated web player crate.
+  - C++ game code is compiled with wasi-sdk clang (C++20+, libc++) into wasm32 object files and linked into the same wasm binary, with a small shim for the libc/WASI imports it needs (console output, clock, allocator).
+  - C++ exceptions use `-fwasm-exceptions` where the toolchain supports it; otherwise the SDK's exception containment logs and aborts.
+  - Graph modules run unchanged.
+- [ ] **Web networking:** an `ackee_net` WebTransport client with a WebSocket fallback. `ackee_server` accepts UDP, WebTransport and WebSocket connections at once.
+- [ ] **CLI:** `ackee package --target web` produces index.html, the JS glue, the wasm (optimised with `wasm-opt`) and the pak. `ackee serve` serves it with correct MIME types and rebuilds on change. The editor is not planned for the web.
+- [ ] **Web CI**
+  - Pinned wasm-bindgen-cli and wasi-sdk versions.
+  - `wasm-bindgen-test --headless --chrome` for ecs, reflect, the graph VM and the physics determinism hash.
+  - Playwright tests in `tests/web/` load builds with `?replay=<file>&frames=360&report=1` in headless Chrome on both tiers and collect the report JSON and a canvas PNG.
+
+**Done when:**
+- [ ] The macOS job is green: Rust tests, Metal rendering, spinner and demo parity (C++ vs Rust), editor screenshots, and the `.app` smoke run.
+- [ ] Web builds of spinner, demo and demo_graph (both Rust and C++) pass Playwright parity on the WebGPU and WebGL2 tiers, and in deterministic mode the web demo report equals the native one.
+- [ ] The lights sample renders on both web tiers within their light budgets.
+- [ ] A browser net_arena client (Rust and C++ builds) plays a scripted match against a native `ackee_server` in CI.
+- [ ] The demo wasm is at most 15 MB raw and 5 MB brotli-compressed (checked in CI).
+
+**Risks:** the C++-to-wasm toolchain (libc++, exceptions); WebGPU availability and flakiness in headless CI (fallback: a self-hosted GPU runner); float render targets on WebGL2; Safari's WebGPU and WebTransport gaps (WebSocket fallback); single-threaded physics performance in the browser.
+
+## Phase 12: Terrain. Milestone: "Open World"
+- [ ] **Terrain data** (`crates/ackee_terrain`)
+  - A `Terrain { asset, world_size, height_scale }` component.
+  - A `*.terrain.ron` manifest plus per-tile binaries: 257×257 16-bit heights, two RGBA8 splat maps (up to 8 layers), a hole mask and a foliage density map.
+  - Tiles are cooked into the pak with content hashes.
+- [ ] **Rendering:** a CDLOD quadtree with geomorphing (continuous level of detail with smooth transitions)
+  - One shared 32×32 grid mesh, instanced per quadtree node (offset, scale, LOD level, morph range).
+  - The vertex shader reads heights with `textureLoad` and filters them manually, which also works on WebGL2.
+  - Skirts along tile edges hide gaps between streamed LODs.
+  - Terrain renders into the cascaded shadow maps at a coarser LOD.
+- [ ] **Terrain materials:** splat blending with height-based transitions using albedo, normal and ORM texture arrays, triplanar mapping on steep slopes, and macro variation. Downlevel uses 4 layers, with triplanar only at the nearest LOD.
+- [ ] **Physics:** a rapier `HeightField` for each tile around every `StreamingSource` (cameras and players; on the server, every connected player). Holes remove heightfield cells.
+- [ ] **Streaming:** `TerrainStreamer` loads tiles in priority rings through the async VFS, uploads at most 2 tiles to the GPU per frame, and evicts least-recently-used tiles. Servers run physics-only streaming.
+- [ ] **Foliage**
+  - `FoliageLayer` assets: mesh LODs, density, scale and rotation ranges, slope and height rules, cull distance, wind.
+  - Grass is generated deterministically per cell from a hash seed and the density map, so it isn't stored.
+  - Painted trees are stored per tile with capsule colliders.
+  - Compute culling with indirect draws on Full, CPU culling on Downlevel.
+- [ ] **ABI 1.7:** `terrain_height_at`, `terrain_normal_at` and `terrain_layer_at` (for example, to choose footstep sounds).
+- [ ] **Editor tools** (`crates/ackee_editor/src/terrain/`, operations in `crates/ackee_editor_core/src/terrain.rs`)
+  - Create terrains; import and export 16-bit PNG or RAW heightmaps.
+  - Sculpt brushes (raise/lower, smooth, flatten, noise, ramp), layer painting, holes, foliage painting and erasing. Brush falloff and strength with a preview decal.
+  - Edits happen on the CPU and re-upload only the dirty region.
+  - Undo through `Edit::TerrainPatch { tile, rect, before, after }` (zstd-compressed), merged per brush stroke. Only changed tiles are saved.
+- [ ] **Networking:** the terrain asset hash is part of the connect check.
+- [ ] **Sample:** `samples/terrain_rust`, `samples/terrain_cpp`, `samples/terrain_assets`. A 2×2 km island (8×8 tiles) with a character walking on the heightfield, rolling physics balls, footstep sounds chosen by layer, grass and trees.
+
+**Done when:**
+- [ ] The terrain sample passes parity (report and screenshots) in CI, and Playwright parity on the WebGPU and WebGL2 tiers.
+- [ ] Crack test: a flat terrain over a red clear colour, rendered from 50 camera positions across LOD and tile boundaries, shows no red below the horizon.
+- [ ] `terrain_height_at` agrees with a physics raycast within 1 cm at 10,000 random points.
+- [ ] A 4 km fly-through stays within the tile memory budget and the character never lacks a collider underneath.
+- [ ] Sculpt, paint and undo pass `ackee_editor_core` tests, and saving then reloading gives byte-identical files.
+- [ ] The sample renders in 16.6 ms or less per frame at 1080p with foliage on the RTX 4070 (recorded in `docs/perf.md`).
+
+**Risks:** height precision and texture-format limits on WebGL2; hitches while streaming; foliage draw counts on Downlevel; the amount of editor tool work.
+
+## Phase 13: Dynamic global illumination. Milestone: "Global Illumination"
+Builds on Phase 7's baked GI. On the Full tier, lighting updates live as lights, doors and time of day change.
+
+- [ ] **DDGI probe volumes** (dynamic diffuse global illumination)
+  - Cascades around the camera.
+  - Each probe stores octahedral irradiance (8×8) and distance moments (16×16) in atlases, with Chebyshev visibility tests to reduce light leaking.
+  - Probes are classified and relocated out of geometry. An eighth of the probes update each frame with 64–144 rays each, with the ray rotation seeded by frame index so results are deterministic.
+- [ ] **Scene representation for rays:** a voxel clipmap (3 cascades × 64³ holding albedo, emissive and normal) voxelized in compute. Direct light from the clustered lights is injected into it, and terrain is added as a heightfield. Rays are marched through it in compute.
+- [ ] **Optional hardware ray tracing:** DDGI rays use wgpu ray queries on adapters that support them (Vulkan, DX12, Metal).
+- [ ] **Integration:** shading falls back from DDGI to the baked probe volume to IBL and spherical harmonics. WebGPU uses reduced settings, and WebGL2 stays on baked GI.
+- [ ] **Reflections:** screen-space reflections on Full, falling back to reflection probes, with specular occlusion from GTAO.
+- [ ] **Editor:** probe and voxel debug views, GI settings, and "Bake from DDGI" to produce a baked volume for the Downlevel tier and the web.
+- [ ] **Sample:** `samples/gi_rust`, `samples/gi_cpp`, `samples/gi_assets`. A Cornell-box-style room with a day/night cycle and a gameplay-controlled door that changes the indirect light.
+
+**Done when:**
+- [ ] The gi sample passes parity (report and screenshots on the same GPU) in CI.
+- [ ] Convergence test: after N frames, indirect brightness in the test regions is within 10% of the `ackee_bake` CPU path-traced reference, and the light-leak test room stays under its threshold.
+- [ ] GI costs at most 3 ms at 1080p on the RTX 4070 and 6 ms on Apple M-series (recorded in `docs/perf.md`), and the reduced settings render in the WebGPU Playwright job.
+
+**Risks:** compute performance on the web and on Metal; voxel light leaking and temporal stability; tuning effort.
+
+## Planned design records
+Each is written as an ADR in `docs/adr/` when its phase starts. Phase 5 used 0006 (content packs) and 0007 (immediate-mode UI), so these continue from 0008, numbered in the order they are written.
+
+| Phase | Decision record | Summary |
+|---|---|---|
+| 6 | Transform hierarchy | Local `Transform` plus computed `GlobalTransform`; V1.1 transform ABI keeps world-space meaning; nested scene children. |
+| 6 | Static-link module mode | Completes what ADR 0006 deferred: modules registered with `ScriptHost::register_static`, a generated player per game, no hot reload; required on the web. |
+| 6 | Asynchronous VFS sources | A `Source` trait behind `ackee_vfs` mounts (pack, directory, HTTP), `read_async`, and no `std::fs` fallback on wasm. |
+| 6 | Reflection v2 and ABI extension tables | Freeze V1 descriptor structs; trailing `ext` pointer gated by `abi_minor >= 3`; host-allocated strings and arrays. |
+| 6 | Function and event registry | `AckeeFunctionInfo` / `AckeeEventInfo` with `AckeeValue` arguments; one registry for natives, graphs, RPCs and `call_function`. |
+| 6 | Stable identities | `SceneId` at authoring, `NetId` at runtime (derived from `SceneId` for level entities). |
+| 6 | Schedule, fixed update and interpolation | Named stages, `FixedUpdate`, `on_fixed_tick`, interpolation by `alpha()`; still single-threaded. |
+| 6 | ECS additions | Filters, change ticks, command buffers, `NonSend` resources (instead of wgpu's `fragile-send-sync-non-atomic-wasm`). |
+| 6 | Render graph and capability tiers | Passes declare resources; Full (WebGPU baseline) and Downlevel (WebGL2); every feature states its behaviour per tier. Supersedes the render-graph wording in ADR 0003. |
+| 6 | Physics determinism and snapshots | Opt-in `enhanced-determinism`; snapshot/restore for rewind; cross-platform hash in CI. |
+| 7 | Clustered forward shading | 16×9×24 exponential froxels; compute culling on Full, CPU binning on Downlevel, tested to match exactly. |
+| 7 | Baked GI and IBL | Cooked IBL plus L1 SH probe volumes from a deterministic CPU path tracer, which also serves as the reference for DDGI. |
+| 8 | Joints as components | `Joint` on body B referencing A; impulse joints by default, multibody opt-in; per-axis limits; PD motors. |
+| 8 | Collision layers | 32 named layers and a filter matrix in `ackee.toml`, mapped to rapier `InteractionGroups`. |
+| 8 | Animation layers and pose overrides | `Animator` exposes local poses, masked layers and a per-joint override hook that ragdolls and future IK write into. |
+| 8 | Ragdoll architecture | Internal bodies with bone ids in `user_data`; kinematic, dynamic, powered and partial modes; get-up blending; fixed-update ordering. |
+| 9 | Networking model | Server-authoritative ticks, acked-baseline deltas, owner prediction with re-simulation, interpolation, lag compensation. |
+| 9 | Transport | renet2 behind a narrow `Transport` trait (custom fallback); WebTransport and WebSocket for browsers; loopback plus condition simulator. |
+| 9 | Replication schema and RPCs | Schema from reflection flags and quantization, hash checked on connect; RPC kinds, ownership checks, rate limits. |
+| 10 | Visual scripting execution | Bytecode VM in the host as the third module language; no JIT; instruction budgets; native export later. |
+| 10 | Graph asset format | RON with stable node ids and string keys; sorted output; unknown keys become warnings. |
+| 10 | Graph editor widget | Custom egui widget (or `egui-snarl`); debugger state kept out of assets. |
+| 11 | Web platform | wasm-bindgen, single-threaded, async init, IndexedDB saves, WebGPU→WebGL2 tier selection. |
+| 11 | C++ modules on the web | wasi-sdk objects statically linked into the Rust wasm. Rejected: Emscripten (toolchain friction with wgpu) and side modules (separate memory breaks the pointer-based ABI). |
+| 11 | macOS packaging and signing | `.app` bundles, ad-hoc signing for dev hot reload, Developer ID plus notarization for shipping. |
+| 12 | Terrain | CDLOD with geomorphing, WebGL2-safe vertex texture fetch, 257² tiles, per-tile heightfields, ring streaming, procedural grass. |
+| 13 | Dynamic GI | DDGI probes traced through a compute voxel clipmap; hardware RT optional; Downlevel uses baked GI. |
+| all | Parity and golden-image policy | Byte-identical C++ vs Rust (and graphs) on the same machine; SSIM tolerance across platforms and tiers; performance budgets measured by hand. |
+
 ## Future and stretch
-Networking and replication, visual scripting, macOS and Web, terrain, clustered lighting and GI. Optionally, a restricted C++→Rust conversion tool for porting math and utility code.
+Multi-threaded system scheduler, hardware ray-traced reflections, mesh shaders and virtual geometry, mobile targets, exporting graphs to native code, and a restricted C++→Rust conversion tool for porting math and utility code.

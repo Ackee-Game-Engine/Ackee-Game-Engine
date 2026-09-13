@@ -209,10 +209,10 @@ Internal work that networking, graphs, ragdolls, terrain and web would otherwise
   - `FixedTime` counts ticks. Physics and the new script `on_fixed_tick` run in `FixedUpdate`; `on_tick` stays variable-rate. Animation sampling moves to `FixedUpdate` with ragdolls in Phase 8.
   - Render interpolation: opt-in `Interpolated` entities record their transform before each fixed step, and rendering blends by `FixedTime::alpha()`.
 - [x] **Binary serialization** (`crates/ackee_reflect/src/binary.rs`): `BitWriter` / `BitReader`, ranged-float and smallest-three quaternion quantizers, varints, and reflected value encoding with a schema hash.
-- [ ] **Physics foundations**
-  - `Physics::snapshot()` and `restore()`, covering rapier state plus the Ackee entity maps.
-  - A `deterministic` cargo feature that enables `rapier3d/enhanced-determinism`, selected by `[physics] deterministic` in `ackee.toml`.
-  - `ackee_physics` builds for wasm32.
+- [ ] **Physics foundations** ([ADR 0014](adr/0014-physics-snapshots-and-determinism.md))
+  - [x] `Physics::snapshot()` and `restore()`, covering rapier state, the Ackee entity maps, the fixed-step accumulator and simulated transforms; `Physics::world_hash()`.
+  - [x] A `deterministic` cargo feature (physics, engine, player) that enables `rapier3d/enhanced-determinism`. `[physics] deterministic` in `ackee.toml` makes `ackee run` and `ackee package` require a player built with it.
+  - [ ] `ackee_physics` builds for wasm32.
 - [ ] **Render graph and tiers** (`crates/ackee_render/src/graph/`)
   - Passes declare the textures and buffers they read and write. A transient texture pool and topologically ordered execution.
   - The existing shadow, forward, bloom and tonemap passes become graph nodes.
@@ -232,7 +232,7 @@ Internal work that networking, graphs, ragdolls, terrain and web would otherwise
 - [ ] Demo and spinner parity (reports and screenshots) is unchanged after the render graph port, the new schedule and the scene format change.
 - [x] The frozen ABI 1.1 probe module still loads under host 1.4 (`test_modules/probe_abi_1_1`). New C++ and Rust probe modules use every v2 property type and give identical results through save/load, hot reload and inspector listing (`crates/ackee_script_host/tests/reflect_v2.rs`).
 - [x] A function declared with `ACKEE_FUNCTION` and one declared with `#[function]` give identical results when the host calls them by name, and events emitted from either language reach host subscribers.
-- [ ] Physics: snapshot at tick 300, restore, simulate to 600, and the world hash equals an uninterrupted run. With `deterministic` on, the hash after 3600 ticks matches on Windows, Linux and macOS.
+- [ ] Physics: snapshot at tick 300, restore, simulate to 600, and the world hash equals an uninterrupted run (done: `crates/ackee_physics/tests/determinism.rs`). With `deterministic` on, the hash after 3600 ticks matches on Windows, Linux and macOS (the reference hash is from Windows; Linux and macOS not yet run).
 - [x] Rendered transforms of interpolated entities equal the blend of the previous and current fixed states (`crates/ackee_render/tests/headless.rs`).
 - [ ] The `wasm-check` and macOS jobs are green.
 
@@ -559,7 +559,7 @@ Each is written as an ADR in `docs/adr/` when its phase starts. Phase 5 used 000
 | 6 | Schedule, fixed update and interpolation (ADR 0008) | Named stages, `FixedUpdate`, `on_fixed_tick`, interpolation by `alpha()`; still single-threaded. |
 | 6 | ECS additions (ADR 0010) | Filters, change ticks, command buffers, `NonSend` resources (instead of wgpu's `fragile-send-sync-non-atomic-wasm`). |
 | 6 | Render graph and capability tiers | Passes declare resources; Full (WebGPU baseline) and Downlevel (WebGL2); every feature states its behaviour per tier. Supersedes the render-graph wording in ADR 0003. |
-| 6 | Physics determinism and snapshots | Opt-in `enhanced-determinism`; snapshot/restore for rewind; cross-platform hash in CI. |
+| 6 | Physics determinism and snapshots (ADR 0014) | Opt-in `enhanced-determinism` as a player build feature required by `[physics] deterministic`; full snapshot/restore for rewind; FNV world hash compared against a reference. |
 | 7 | Clustered forward shading | 16×9×24 exponential froxels; compute culling on Full, CPU binning on Downlevel, tested to match exactly. |
 | 7 | Baked GI and IBL | Cooked IBL plus L1 SH probe volumes from a deterministic CPU path tracer, which also serves as the reference for DDGI. |
 | 8 | Joints as components | `Joint` on body B referencing A; impulse joints by default, multibody opt-in; per-axis limits; PD motors. |

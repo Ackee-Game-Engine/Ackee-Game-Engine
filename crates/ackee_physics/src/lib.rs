@@ -8,6 +8,11 @@
 //!
 //! Bodies simulate in world space. An entity with a parent is placed from its world
 //! transform and written back as the local transform that puts it at the simulated pose.
+//!
+//! [`Physics::snapshot`] and [`Physics::restore`] rewind the simulation, and
+//! [`Physics::world_hash`] fingerprints it. Re-simulating from a snapshot gives bit-identical
+//! results on the same build. With the `deterministic` feature (rapier's
+//! `enhanced-determinism`), results are meant to match across platforms too.
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -22,6 +27,10 @@ pub use ackee_scene::format::{
 use ackee_scene::hierarchy::{Parent, set_world_transform, world_transform};
 use rapier3d::control::{CharacterAutostep, CharacterLength, KinematicCharacterController};
 use rapier3d::prelude::*;
+
+/// Whether this build uses cross-platform deterministic floating point (the `deterministic`
+/// cargo feature).
+pub const DETERMINISTIC: bool = cfg!(feature = "deterministic");
 
 /// A rigid body. `kind` decides whether it is simulated, static or moved by code.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -70,6 +79,7 @@ pub struct ContactEvent {
     pub sensor: bool,
 }
 
+#[derive(Debug, Clone)]
 struct BodyRecord {
     body: RigidBodyHandle,
     collider: Option<ColliderHandle>,
@@ -101,6 +111,37 @@ impl Default for Physics {
             Vec3::new(0.0, -9.81, 0.0),
             Duration::from_secs_f64(1.0 / 60.0),
         )
+    }
+}
+
+/// A copy of the simulation state, for rewinding with [`Physics::restore`].
+///
+/// It holds the rapier sets (bodies, colliders, joints, broad and narrow phase, islands),
+/// the entity mapping, the fixed-step accumulator and the transforms of simulated
+/// entities. Snapshots are full copies: fine for rewinding small worlds, not meant for the
+/// network.
+#[derive(Clone)]
+pub struct PhysicsSnapshot {
+    gravity: Vector,
+    integration_parameters: IntegrationParameters,
+    islands: IslandManager,
+    broad_phase: BroadPhaseBvh,
+    narrow_phase: NarrowPhase,
+    bodies: RigidBodySet,
+    colliders: ColliderSet,
+    impulse_joints: ImpulseJointSet,
+    multibody_joints: MultibodyJointSet,
+    records: HashMap<Entity, BodyRecord>,
+    entity_by_collider: HashMap<ColliderHandle, Entity>,
+    fixed: FixedTimestep,
+    transforms: Vec<(Entity, Transform)>,
+}
+
+impl std::fmt::Debug for PhysicsSnapshot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PhysicsSnapshot")
+            .field("bodies", &self.records.len())
+            .finish_non_exhaustive()
     }
 }
 
@@ -342,6 +383,86 @@ impl Physics {
         }
     }
 
+    /// Copies the simulation state and the transforms of simulated entities.
+    pub fn snapshot(&self, world: &World) -> PhysicsSnapshot {
+        let mut transforms: Vec<(Entity, Transform)> = self
+            .records
+            .keys()
+            .filter_map(|&e| Some((e, *world.get::<Transform>(e)?)))
+            .collect();
+        transforms.sort_by_key(|(e, _)| e.to_bits());
+        let w = &self.world;
+        PhysicsSnapshot {
+            gravity: w.gravity,
+            integration_parameters: w.integration_parameters,
+            islands: w.islands.clone(),
+            broad_phase: w.broad_phase.clone(),
+            narrow_phase: w.narrow_phase.clone(),
+            bodies: w.bodies.clone(),
+            colliders: w.colliders.clone(),
+            impulse_joints: w.impulse_joints.clone(),
+            multibody_joints: w.multibody_joints.clone(),
+            records: self.records.clone(),
+            entity_by_collider: self.entity_by_collider.clone(),
+            fixed: self.fixed.clone(),
+            transforms,
+        }
+    }
+
+    /// Rewinds to a snapshot and puts the simulated entities' transforms back.
+    ///
+    /// Entities despawned since the snapshot are dropped at the next sync; physics
+    /// entities spawned since then are added again at their current transforms.
+    pub fn restore(&mut self, world: &mut World, snapshot: &PhysicsSnapshot) {
+        let s = snapshot.clone();
+        self.world.gravity = s.gravity;
+        self.world.integration_parameters = s.integration_parameters;
+        self.world.islands = s.islands;
+        self.world.broad_phase = s.broad_phase;
+        self.world.narrow_phase = s.narrow_phase;
+        self.world.bodies = s.bodies;
+        self.world.colliders = s.colliders;
+        self.world.impulse_joints = s.impulse_joints;
+        self.world.multibody_joints = s.multibody_joints;
+        // Workspaces only; fresh ones behave the same.
+        self.world.physics_pipeline = PhysicsPipeline::new();
+        self.world.ccd_solver = CCDSolver::new();
+        self.records = s.records;
+        self.entity_by_collider = s.entity_by_collider;
+        self.fixed = s.fixed;
+        self.events.clear();
+        for (entity, transform) in s.transforms {
+            if let Some(t) = world.get_mut::<Transform>(entity) {
+                *t = transform;
+            }
+        }
+    }
+
+    /// A fingerprint of every simulated body: entity, position, rotation and velocities,
+    /// by their exact bits, in entity order. Equal hashes mean identical simulations.
+    pub fn world_hash(&self) -> u64 {
+        let mut entities: Vec<(&Entity, &BodyRecord)> = self.records.iter().collect();
+        entities.sort_by_key(|(e, _)| e.to_bits());
+        let mut hash = Fnv::default();
+        for (entity, record) in entities {
+            let Some(body) = self.world.bodies.get(record.body) else {
+                continue;
+            };
+            hash.write_u64(entity.to_bits());
+            let pose = body.position();
+            for v in [pose.translation, body.linvel(), body.angvel()] {
+                v.to_array()
+                    .iter()
+                    .for_each(|x| hash.write_u32(x.to_bits()));
+            }
+            pose.rotation
+                .to_array()
+                .iter()
+                .for_each(|x| hash.write_u32(x.to_bits()));
+        }
+        hash.0
+    }
+
     /// Removes every body (e.g. before loading another scene).
     pub fn clear(&mut self) {
         let entities: Vec<Entity> = self.records.keys().copied().collect();
@@ -532,6 +653,32 @@ impl Physics {
                 self.entity_by_collider.get(&other).copied()
             })
             .collect()
+    }
+}
+
+/// FNV-1a, 64 bits: stable across platforms and Rust versions, unlike `DefaultHasher`.
+struct Fnv(u64);
+
+impl Default for Fnv {
+    fn default() -> Self {
+        Self(0xcbf2_9ce4_8422_2325)
+    }
+}
+
+impl Fnv {
+    fn write_bytes(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 ^= u64::from(b);
+            self.0 = self.0.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+
+    fn write_u32(&mut self, v: u32) {
+        self.write_bytes(&v.to_le_bytes());
+    }
+
+    fn write_u64(&mut self, v: u64) {
+        self.write_bytes(&v.to_le_bytes());
     }
 }
 

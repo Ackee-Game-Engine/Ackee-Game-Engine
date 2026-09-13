@@ -252,3 +252,56 @@ fn package_assembles_a_runnable_game() {
     let report = std::fs::read_to_string(report).unwrap();
     assert!(report.contains("\"score\": 110"), "{report}");
 }
+
+#[test]
+fn deterministic_projects_need_a_deterministic_player() {
+    let player = Path::new(env!("CARGO_BIN_EXE_ackee"))
+        .with_file_name(format!("ackee_player{}", std::env::consts::EXE_SUFFIX));
+    if !player.is_file() {
+        eprintln!("skipping: build ackee_player first");
+        return;
+    }
+    let features = Command::new(&player)
+        .arg("--build-features")
+        .output()
+        .unwrap();
+    assert!(features.status.success(), "{}", text(&features));
+    if String::from_utf8_lossy(&features.stdout).contains("deterministic") {
+        eprintln!("skipping: this player is deterministic");
+        return;
+    }
+
+    let dir = scratch("deterministic");
+    let out = ackee(&["new", "lockstep", "--lang", "rust"], &dir);
+    assert!(out.status.success(), "{}", text(&out));
+    let manifest = dir.join("lockstep/ackee.toml");
+    let text_before = std::fs::read_to_string(&manifest).unwrap();
+    std::fs::write(
+        &manifest,
+        format!("{text_before}\n[physics]\ndeterministic = true\n"),
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_ackee"))
+        .args(["package", "lockstep"])
+        .current_dir(&dir)
+        .env("ACKEE_PLAYER", &player)
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(
+        text(&out).contains("--features deterministic"),
+        "{}",
+        text(&out)
+    );
+
+    let out = Command::new(&player)
+        .args(["--require-deterministic", "--module", "missing.dll"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(
+        text(&out).contains("deterministic physics"),
+        "{}",
+        text(&out)
+    );
+}

@@ -77,3 +77,32 @@ if (const auto result = move_character(desired_offset, dt)) {
   distance, point), ignoring sensors and the excluded entity.
 - `overlaps()` lists the entities touching this entity's sensor collider. Pickups and the
   Blaster ship use it.
+
+## Rewinding and determinism
+
+Engine code can copy the simulation and go back to it:
+
+```rust
+let snapshot = physics.snapshot(&world); // bodies, contacts, and simulated transforms
+// ... simulate ...
+physics.restore(&mut world, &snapshot); // re-simulating from here gives identical results
+let hash = physics.world_hash();         // fingerprint of every body's pose and velocity
+```
+
+Re-simulating from a snapshot is bit-exact on the same build. For results that match across
+Windows, Linux and macOS (lockstep games, and predicted networking later), ask for
+deterministic physics in `ackee.toml`:
+
+```toml
+[physics]
+deterministic = true
+```
+
+Deterministic math is slower, so it is a separate player build:
+
+```sh
+cargo build --release -p ackee_player --features deterministic
+```
+
+`ackee run` and `ackee package` refuse to use a player built without it for such a project.
+`ackee_player --build-features` shows what a player was built with.

@@ -135,6 +135,7 @@ A `Schedule` runs four stages every frame. `FixedUpdate` runs once per whole ste
 
 ### 9. Physics, input and audio
 - **Physics:** rapier3d 0.35, which uses glam directly. Entities with a `Collider` (and optionally `RigidBody`) get rapier bodies on the next step. Bodies simulate in world space. Dynamic bodies write back to `Transform` (as a local transform when parented), one step per fixed update. Transforms changed by gameplay code teleport their bodies. `CharacterController` entities are moved with a kinematic controller that climbs steps, snaps to the ground and pushes dynamic bodies. Collider sizes are absolute.
+  - `Physics::snapshot` / `restore` rewind the simulation bit-exactly, and `world_hash` fingerprints it. The `deterministic` feature switches rapier to cross-platform deterministic math; projects that need it set `[physics] deterministic` and use a player built with it ([ADR 0014](adr/0014-physics-snapshots-and-determinism.md)).
 - **Input:** an `InputMap` (RON) maps action and axis names to keys and mouse buttons. `InputRecording` stores frame-indexed key events; replays run at a fixed 60 Hz step, so a recording plays out identically in a window or headless.
 - **Audio:** kira runs on its own thread behind a channel, so the `Audio` resource is `Send + Sync`. Without a device, or in headless runs, sounds are recorded but not played; tests and reports use that record.
 

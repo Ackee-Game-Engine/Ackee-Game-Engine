@@ -14,5 +14,10 @@ ackee_ecs.workspace = true
 ackee_scene.workspace = true
 rapier3d.workspace = true
 
+[features]
+# Cross-platform deterministic floating point in rapier (slower). Needed for lockstep and
+# predicted networking; see ADR 0014.
+deterministic = ["rapier3d/enhanced-determinism"]
+
 [lints]
 workspace = true

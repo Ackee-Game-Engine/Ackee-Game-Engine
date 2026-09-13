@@ -12,7 +12,12 @@
 //!
 //! ackee_player [--game game.toml] [options]    (a packaged game; with no arguments the player
 //!                                               reads `game.toml` next to its executable)
+//!
+//! ackee_player --build-features                 (prints the cargo features it was built with)
 //! ```
+//!
+//! `--require-deterministic` refuses to run unless the player was built with deterministic
+//! physics; `ackee run` passes it for projects that ask for determinism.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -48,6 +53,8 @@ struct Args {
     profile: Option<PathBuf>,
     pack: Option<PathBuf>,
     game: Option<PathBuf>,
+    require_deterministic: bool,
+    build_features: bool,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -94,11 +101,22 @@ fn parse_args() -> Result<Args, String> {
             "--profile" => args.profile = Some(value("--profile")?.into()),
             "--pack" => args.pack = Some(value("--pack")?.into()),
             "--game" => args.game = Some(value("--game")?.into()),
+            "--require-deterministic" => args.require_deterministic = true,
+            "--build-features" => args.build_features = true,
             "--help" | "-h" => return Err(USAGE.into()),
             other => return Err(format!("unknown argument `{other}`\n{USAGE}")),
         }
     }
     Ok(args)
+}
+
+/// The cargo features that change how games run.
+fn build_features() -> Vec<&'static str> {
+    let mut features = Vec::new();
+    if ackee_engine::physics::DETERMINISTIC {
+        features.push("deterministic");
+    }
+    features
 }
 
 /// The launcher file to use: `--game`, or `game.toml` beside the player when no modules are given.
@@ -262,6 +280,14 @@ fn close_on_escape(world: &mut World) {
 
 fn run() -> Result<(), String> {
     let mut args = parse_args()?;
+    if args.build_features {
+        println!("{}", build_features().join(" "));
+        return Ok(());
+    }
+    if args.require_deterministic && !ackee_engine::physics::DETERMINISTIC {
+        return Err("this game needs deterministic physics, but this player was built without                     it (build with `--features deterministic`)"
+            .into());
+    }
     if let Some(path) = launcher_path(&args) {
         apply_launcher(&mut args, &path)?;
     }

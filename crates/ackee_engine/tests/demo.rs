@@ -1,8 +1,7 @@
-//! The Phase 3 demo in both languages: same scene, same input, same outcome.
+//! The Phase 3 demo's gameplay: the recorded route, saving and loading.
 //!
-//! Builds `samples/demo_rust` (Cargo) and `samples/demo_cpp` (CMake), then simulates
-//! each without a GPU. The C++ test is skipped when CMake is unavailable, unless
-//! `ACKEE_REQUIRE_CPP=1`.
+//! Builds `samples/demo_rust` and simulates it without a GPU. That the C++ version behaves
+//! identically is checked for every sample in `samples/parity.toml` (`tests/parity.rs`).
 
 mod support;
 
@@ -19,10 +18,6 @@ fn assets() -> PathBuf {
 
 fn rust_module() -> PathBuf {
     support::rust_module("demo_rust")
-}
-
-fn cpp_module() -> Option<PathBuf> {
-    support::cpp_module("demo_cpp")
 }
 
 fn simulate(module: &Path, recording: InputRecording, frames: u64, save_dir: &Path) -> GameReport {
@@ -84,44 +79,6 @@ fn rust_demo_plays_the_recorded_route() {
     let recording = InputRecording::load(&assets().join("replays/collect.ron")).unwrap();
     let report = simulate(&rust_module(), recording, FRAMES, &scratch("rust"));
     assert_played_the_level(&report, "Rust");
-}
-
-#[test]
-fn cpp_and_rust_demos_behave_identically() {
-    let Some(cpp) = cpp_module() else { return };
-    let recording = InputRecording::load(&assets().join("replays/collect.ron")).unwrap();
-    let rust_dir = scratch("parity_rust");
-    let cpp_dir = scratch("parity_cpp");
-    let rust_report = simulate(&rust_module(), recording.clone(), FRAMES, &rust_dir);
-    let cpp_report = simulate(&cpp, recording, FRAMES, &cpp_dir);
-    std::fs::write(rust_dir.join("report.json"), rust_report.to_json()).unwrap();
-    std::fs::write(cpp_dir.join("report.json"), cpp_report.to_json()).unwrap();
-    assert_played_the_level(&cpp_report, "C++");
-
-    assert_eq!(
-        cpp_report.globals.keys().collect::<Vec<_>>(),
-        rust_report.globals.keys().collect::<Vec<_>>()
-    );
-    for (name, value) in &rust_report.globals {
-        assert!(
-            (cpp_report.globals[name] - value).abs() < 1e-4,
-            "global {name}: C++ {} vs Rust {value}",
-            cpp_report.globals[name]
-        );
-    }
-    assert_eq!(
-        cpp_report.positions.keys().collect::<Vec<_>>(),
-        rust_report.positions.keys().collect::<Vec<_>>()
-    );
-    for (name, position) in &rust_report.positions {
-        let difference = (cpp_report.positions[name] - *position).length();
-        assert!(
-            difference < 1e-3,
-            "{name}: C++ {} vs Rust {position} (difference {difference})",
-            cpp_report.positions[name]
-        );
-    }
-    assert_eq!(cpp_report.sounds, rust_report.sounds);
 }
 
 #[test]

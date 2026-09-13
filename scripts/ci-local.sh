@@ -11,8 +11,8 @@
 #   clippy-editor clippy on Rust 1.96 (the editor's minimum)
 #   test          tests on stable, with GPU and C++ tests required
 #   test-msrv     tests on Rust 1.89, without the editor
-#   parity        spinning cube, spinner, demo and Blaster C++/Rust parity, the packaged
-#                 Blaster, and editor screenshots (like CI's smoke steps)
+#   parity        the spinning cube, `ackee parity` (every sample in samples/parity.toml
+#                 in C++ and Rust, dynamic and packaged), and editor screenshots
 #   determinism   physics snapshot/restore and the deterministic world hash (debug and
 #                 release), and the player built with deterministic physics
 #   miri          Miri (strict provenance) on ackee_core, ackee_ecs and ackee_reflect
@@ -104,35 +104,8 @@ step_parity() {
     cargo run -p ackee_player --example spinning_cube -- --frames 30 --screenshot "$out/spinning_cube.png"
     cargo build -p ackee_cli -p ackee_player -p ackee_editor
 
-    "$ackee" run samples/spinner_cpp --frames 45 --screenshot "$out/spinner_cpp.png"
-    "$ackee" run samples/spinner_rust --frames 45 --screenshot "$out/spinner_rust.png"
-    cmp "$out/spinner_cpp.png" "$out/spinner_rust.png"
-
-    for lang in cpp rust; do
-        "$ackee" run samples/demo_$lang --mute --frames 240 \
-            --replay samples/demo_assets/replays/collect.ron \
-            --screenshot "$out/demo_$lang.png" --report "$out/demo_$lang.json"
-    done
-    cmp "$out/demo_cpp.json" "$out/demo_rust.json"
-    cmp "$out/demo_cpp.png" "$out/demo_rust.png"
-
-    for lang in cpp rust; do
-        "$ackee" run samples/blaster_$lang --mute --frames 600 \
-            --replay samples/blaster_assets/replays/play.ron \
-            --screenshot "$out/blaster_$lang.png" --report "$out/blaster_$lang.json"
-    done
-    cmp "$out/blaster_cpp.json" "$out/blaster_rust.json"
-    cmp "$out/blaster_cpp.png" "$out/blaster_rust.png"
-
-    rm -rf "$out/dist"
-    "$ackee" package samples/blaster_cpp --out "$out/dist/blaster_cpp"
-    (
-        cd "$out/dist/blaster_cpp"
-        "./$(exe blaster_cpp)" --mute --frames 600 --replay "$root/samples/blaster_assets/replays/play.ron" \
-            --save-dir saves --screenshot "$out/blaster_packaged.png" --report "$out/blaster_packaged.json"
-    )
-    cmp "$out/blaster_packaged.json" "$out/blaster_cpp.json"
-    cmp "$out/blaster_packaged.png" "$out/blaster_cpp.png"
+    # Every sample in samples/parity.toml, in C++ and Rust, dynamic and packaged.
+    "$ackee" parity --out "$out"
 
     "$ackee" edit samples/demo_rust --screenshot "$out/editor_rust.png" --select Player
     "$ackee" edit samples/demo_cpp --screenshot "$out/editor_cpp.png" --select GameManager

@@ -114,6 +114,7 @@ dependencies = [
  "ackee_ecs",
  "ackee_physics",
  "ackee_platform",
+ "ackee_project",
  "ackee_reflect",
  "ackee_render",
  "ackee_scene",

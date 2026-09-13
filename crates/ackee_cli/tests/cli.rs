@@ -305,3 +305,32 @@ fn deterministic_projects_need_a_deterministic_player() {
         text(&out)
     );
 }
+
+#[test]
+fn parity_rejects_unknown_samples_and_bad_tables() {
+    let out = ackee(
+        &[
+            "parity",
+            "no_such_sample",
+            "--out",
+            "target/parity-cli-test",
+        ],
+        &repo(),
+    );
+    assert!(!out.status.success());
+    assert!(
+        text(&out).contains("no parity sample named"),
+        "{}",
+        text(&out)
+    );
+
+    let dir = scratch("parity_table");
+    std::fs::write(
+        dir.join("parity.toml"),
+        "[[sample]]\nname = \"x\"\nframes = 1\nsimulate_frames = 5\n",
+    )
+    .unwrap();
+    let out = ackee(&["parity", "--samples", dir.to_str().unwrap()], &dir);
+    assert!(!out.status.success());
+    assert!(text(&out).contains("needs a replay"), "{}", text(&out));
+}

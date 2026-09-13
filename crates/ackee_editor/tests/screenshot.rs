@@ -52,13 +52,20 @@ fn save(image: &ImageData, name: &str) {
 fn editor_renders_panels_and_the_scene() {
     let Some(image) = render(
         |app| {
-            let crate3 = app
-                .editor
-                .hierarchy()
-                .into_iter()
-                .find(|row| row.label == "Crate3")
-                .map(|row| row.entity);
-            app.editor.select(crate3);
+            let find = |app: &EditorApp, name: &str| {
+                app.editor
+                    .hierarchy()
+                    .into_iter()
+                    .find(|row| row.label == name)
+                    .map(|row| row.entity)
+                    .unwrap()
+            };
+            // Show a small tree in the hierarchy.
+            let (crate2, crate3) = (find(app, "Crate2"), find(app, "Crate3"));
+            app.editor
+                .reparent(&[crate3], ackee_editor_core::DropTarget::Into(Some(crate2)))
+                .unwrap();
+            app.editor.select(Some(crate3));
         },
         4,
     ) else {

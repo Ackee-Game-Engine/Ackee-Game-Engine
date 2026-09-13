@@ -72,7 +72,7 @@ The demo is a small third-person physics game: move and jump, push crates, colle
 - [x] Scene settings (exposure, bloom, gravity, globals, saved in the scene) and project settings (`ackee.toml` `[game]` and `[window]`, comments preserved)
 - [x] Console with engine log and build output; Build button runs `ackee build` and the module hot-reloads
 - [x] `ackee edit <project>`; headless editor screenshots (`--screenshot`) used by tests and CI
-- [ ] Multi-selection and parenting (needs a transform hierarchy in the scene format)
+- [x] Multi-selection and parenting (done in Phase 6, with the transform hierarchy)
 - [ ] Verified on Linux (CI)
 
 **Done when:**
@@ -162,12 +162,12 @@ Internal work that networking, graphs, ragdolls, terrain and web would otherwise
 
 - [ ] **Foundations Phase 5 did not cover**
   - [ ] **Parity harness as a sample list:** extend `crates/ackee_engine/tests/support/mod.rs` so that adding a sample to a table covers build, replay, report and screenshot comparison, for dynamic and packaged builds alike. CI loops over the same table.
-  - [ ] **Transform hierarchy** (`crates/ackee_scene/src/hierarchy.rs`, [ADR 0009](adr/0009-transform-hierarchy.md))
+  - [x] **Transform hierarchy** (`crates/ackee_scene/src/hierarchy.rs`, [ADR 0009](adr/0009-transform-hierarchy.md))
     - [x] `Parent` and `Children` components. `Transform` becomes local, and `propagate_transforms` computes `GlobalTransform` for entities in hierarchies only, so flat scenes keep their components and archetype order.
     - [x] Physics simulates in world space and writes local transforms back; the renderer draws world transforms.
     - [x] Nested `children` in the scene format, saves and prefabs; flat files are unchanged.
     - [x] ABI transform calls keep world-space meaning; local-transform, parent and child calls are added (ABI 1.3, both SDKs). Despawning an entity despawns its children.
-    - [ ] Editor tree view, multi-selection and drag reparenting that keeps world transforms, with undo. This closes the open Phase 4 item.
+    - [x] Editor tree view, multi-selection and drag reparenting that keeps world transforms, with undo. This closes the open Phase 4 item.
   - [ ] **Asynchronous sources for `ackee_vfs`**
     - Today `ackee_vfs::read` is synchronous and falls back to `std::fs`, and `mount` is process-global.
     - Add a `Source` trait behind the mount table: the existing pack and directory sources, and `Http` in Phase 11.

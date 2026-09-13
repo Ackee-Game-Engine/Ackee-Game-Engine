@@ -14,12 +14,21 @@ either language.
 
 - **Viewport:** the scene camera, or the game camera while playing. Right-drag to look (with
   WASD/QE to fly), middle-drag to pan, Alt+left-drag to orbit, the wheel to zoom, **F** to
-  frame the selection. Click to select. **W / E / R** switch between the move, rotate and scale
-  gizmos, with local/world space and snapping in the toolbar. Drag prefabs and models from the
+  frame the selection. Click to select, Ctrl+click to add to the selection. **W / E / R**
+  switch between the move, rotate and scale gizmos, with local/world space and snapping in the
+  toolbar; the gizmo works in world space, also on children. Drag prefabs and models from the
   content browser into the view to place them.
-- **Hierarchy:** every entity, with a filter. Create entities from presets (Cube, Sphere,
+- **Hierarchy:** the scene as a tree, with a filter. Create entities from presets (Cube, Sphere,
   Plane, Capsule, Physics Cube, Directional Light, Camera, Sprite, 2D Camera, Particle
-  Emitter); rename, reorder, duplicate (Ctrl+D) and delete them.
+  Emitter), at the top level or as children (right-click > Create Child); rename, duplicate
+  (Ctrl+D) and delete them. Ctrl+click adds to the selection and Shift+click selects a range;
+  duplicate, delete and dragging act on the whole selection as one undo step.
+  - Drag entities onto another entity to make them its children, or onto the top or bottom
+    edge of a row to place them before or after it. Dropping below the last row moves them to
+    the top level (so does right-click > Unparent). Entities keep their place in the world.
+  - Children that a prefab defines are shown greyed out under the instance. They belong to the
+    prefab, so they can't be edited, moved or deleted on their own; children you add to an
+    instance are saved on the instance.
 - **Inspector:** edits every engine component (transform, mesh, material, camera, light, rigid
   body, collider, character controller, sprite, 2D camera, particles, animator) and gameplay
   component properties, with a language badge for each component. Prefab instances show

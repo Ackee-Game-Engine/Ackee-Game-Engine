@@ -6,8 +6,12 @@
 //! scene view and inspector always show exactly what will be saved. Play mode spawns a
 //! fresh copy of the document and runs gameplay on it; stopping throws that copy away and
 //! respawns the document, so nothing done while playing leaks into the scene.
+//!
+//! Scenes are trees: entities have `children`. In edit mode the editor keeps a tree of
+//! [`Node`]s that mirrors the resolved document, including the children that prefab
+//! instances inherit from their prefab (shown, but not editable on their own).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -25,12 +29,13 @@ use ackee_engine::scene::format::{
     CameraDesc, ComponentDesc, EntityDesc, EnvironmentDesc, LightDesc, MaterialDesc, MeshDesc,
     PropertyLiteral, SceneFile, TransformDesc,
 };
+use ackee_engine::scene::hierarchy;
 use ackee_engine::scene::{Globals, Name, SceneEntity, Transform};
 use ackee_engine::script_host::ScriptHost;
 use ackee_project::Project;
 
 use crate::camera::EditorCamera;
-use crate::history::{Edit, History};
+use crate::history::{self, Edit, EntityPath, History};
 use crate::picking::{Aabb, MeshBounds, Ray};
 use crate::prefab;
 
@@ -69,14 +74,30 @@ pub enum EntityKind {
     Empty,
 }
 
+/// One entity in the hierarchy, listed parents before their children.
 #[derive(Debug, Clone, PartialEq)]
 pub struct HierarchyRow {
     pub entity: Entity,
-    /// Position in the document (edit mode only).
-    pub index: Option<usize>,
+    /// Where the entity is in the document (edit mode, and only for entities the scene
+    /// authors: children inherited from a prefab have none).
+    pub path: Option<EntityPath>,
+    /// 0 for top-level entities.
+    pub depth: usize,
+    pub has_children: bool,
     pub label: String,
     pub prefab: Option<String>,
     pub kind: EntityKind,
+}
+
+/// Where entities go when they are moved in the hierarchy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DropTarget {
+    /// The last children of an entity, or the last top-level entities with `None`.
+    Into(Option<Entity>),
+    /// Siblings just before an entity.
+    Before(Entity),
+    /// Siblings just after an entity.
+    After(Entity),
 }
 
 /// A reflected property of a gameplay component, as shown in the inspector.
@@ -234,6 +255,86 @@ impl Preset {
     }
 }
 
+/// Edit mode: an entity of the resolved document and the world entity showing it.
+#[derive(Debug, Clone)]
+struct Node {
+    entity: Entity,
+    /// The prefab-resolved description, without children.
+    resolved: EntityDesc,
+    /// How many of the first children come from this entity's prefab rather than the
+    /// document. All children of an inherited child are inherited too.
+    inherited_children: usize,
+    children: Vec<Node>,
+}
+
+impl Node {
+    /// Builds the node of an entity spawned from `resolved`; `authored` is the document's
+    /// description of it (`None` when it comes from a prefab).
+    fn build(
+        world: &World,
+        entity: Entity,
+        resolved: &EntityDesc,
+        authored: Option<&EntityDesc>,
+    ) -> Self {
+        let inherited_children = match authored {
+            Some(doc) if doc.prefab.is_some() => {
+                resolved.children.len().saturating_sub(doc.children.len())
+            }
+            Some(_) => 0,
+            None => resolved.children.len(),
+        };
+        let spawned = hierarchy::children(world, entity);
+        let children = resolved
+            .children
+            .iter()
+            .zip(spawned)
+            .enumerate()
+            .map(|(i, (child, &child_entity))| {
+                let child_doc = authored
+                    .filter(|_| i >= inherited_children)
+                    .and_then(|doc| doc.children.get(i - inherited_children));
+                Self::build(world, child_entity, child, child_doc)
+            })
+            .collect();
+        Self {
+            entity,
+            resolved: resolved.without_children(),
+            inherited_children,
+            children,
+        }
+    }
+
+    /// The resolved description with its children.
+    fn to_desc(&self) -> EntityDesc {
+        EntityDesc {
+            children: self.children.iter().map(Self::to_desc).collect(),
+            ..self.resolved.clone()
+        }
+    }
+
+    fn visit<'a>(&'a self, path: &mut Vec<usize>, f: &mut impl FnMut(&[usize], &'a Node)) {
+        f(path, self);
+        for (i, child) in self.children.iter().enumerate() {
+            path.push(i);
+            child.visit(path, f);
+            path.pop();
+        }
+    }
+}
+
+/// Replaces the entities of `old`'s subtree in `selection` with those at the same place in
+/// `new`.
+fn remap_selection(old: &Node, new: &Node, selection: &mut [Entity]) {
+    for selected in selection.iter_mut() {
+        if *selected == old.entity {
+            *selected = new.entity;
+        }
+    }
+    for (a, b) in old.children.iter().zip(&new.children) {
+        remap_selection(a, b, selection);
+    }
+}
+
 /// The editor's state. The UI reads it and calls its methods; it has no UI of its own.
 pub struct Editor {
     world: World,
@@ -243,12 +344,14 @@ pub struct Editor {
     asset_root: PathBuf,
     history: History,
     saved_state: u64,
-    /// Edit mode: the world entity of each document entity, and its resolved description.
-    entities: Vec<Entity>,
-    resolved: Vec<EntityDesc>,
-    /// Play mode: the entities spawned for the document when play started.
+    /// Edit mode: the resolved document's entities.
+    nodes: Vec<Node>,
+    /// Edit mode: where each entity is in `nodes`.
+    locations: HashMap<Entity, Vec<usize>>,
+    /// Play mode: the top-level entities spawned for the document when play started.
     play_entities: Vec<Entity>,
-    selection: Option<Entity>,
+    /// Selected entities, in the order they were selected; the last is the primary one.
+    selection: Vec<Entity>,
     state: PlayState,
     bounds: MeshBounds,
     audio: bool,
@@ -317,10 +420,10 @@ impl Editor {
             asset_root: fallback_root,
             history: History::default(),
             saved_state: 0,
-            entities: Vec::new(),
-            resolved: Vec::new(),
+            nodes: Vec::new(),
+            locations: HashMap::new(),
             play_entities: Vec::new(),
-            selection: None,
+            selection: Vec::new(),
             state: PlayState::Editing,
             bounds: MeshBounds::default(),
             audio: options.audio,
@@ -403,36 +506,152 @@ impl Editor {
         self.state == PlayState::Editing
     }
 
+    // ----- Selection ---------------------------------------------------------------------
+
+    /// The primary selected entity: the one selected last.
     pub fn selection(&self) -> Option<Entity> {
-        self.selection.filter(|&e| self.world.is_alive(e))
+        self.selection
+            .iter()
+            .rev()
+            .copied()
+            .find(|&e| self.world.is_alive(e))
     }
 
+    /// Every selected entity, in the order they were selected.
+    pub fn selected(&self) -> Vec<Entity> {
+        self.selection
+            .iter()
+            .copied()
+            .filter(|&e| self.world.is_alive(e))
+            .collect()
+    }
+
+    pub fn is_selected(&self, entity: Entity) -> bool {
+        self.world.is_alive(entity) && self.selection.contains(&entity)
+    }
+
+    /// Selects just `entity`, or nothing.
     pub fn select(&mut self, entity: Option<Entity>) {
-        self.selection = entity;
+        self.selection = entity.into_iter().collect();
     }
 
-    /// The document index of an entity (edit mode).
+    /// Selects `entities`; the last becomes the primary selection.
+    pub fn set_selection(&mut self, entities: Vec<Entity>) {
+        let mut unique = Vec::with_capacity(entities.len());
+        for entity in entities {
+            if !unique.contains(&entity) {
+                unique.push(entity);
+            }
+        }
+        self.selection = unique;
+    }
+
+    /// Adds `entity` to the selection (as the primary one), or removes it if it was
+    /// selected.
+    pub fn toggle_selected(&mut self, entity: Entity) {
+        if let Some(position) = self.selection.iter().position(|&e| e == entity) {
+            self.selection.remove(position);
+        } else {
+            self.selection.push(entity);
+        }
+    }
+
+    /// Selects the hierarchy rows from the primary selection to `entity` (inclusive), with
+    /// `entity` as the new primary selection.
+    pub fn select_range(&mut self, entity: Entity) {
+        let rows: Vec<Entity> = self.hierarchy().into_iter().map(|r| r.entity).collect();
+        let (Some(anchor), Some(end)) = (
+            self.selection()
+                .and_then(|a| rows.iter().position(|&e| e == a)),
+            rows.iter().position(|&e| e == entity),
+        ) else {
+            self.select(Some(entity));
+            return;
+        };
+        let mut range: Vec<Entity> = if anchor <= end {
+            rows[anchor..=end].to_vec()
+        } else {
+            rows[end..=anchor].iter().rev().copied().collect()
+        };
+        // Keep `entity` last, so it is the primary selection.
+        range.retain(|&e| e != entity);
+        range.push(entity);
+        self.selection = range;
+    }
+
+    // ----- Entities ----------------------------------------------------------------------
+
+    /// The top-level document index of an entity (edit mode; `None` for children).
     pub fn index_of(&self, entity: Entity) -> Option<usize> {
-        match self.state {
-            PlayState::Editing => self.entities.iter().position(|&e| e == entity),
+        match self.locations.get(&entity)?.as_slice() {
+            [index] if self.is_editing() => Some(*index),
             _ => None,
         }
     }
 
-    /// The edit-mode entity of a document index.
+    /// Where an entity is in the document (edit mode). `None` for entities that aren't in
+    /// the scene and for children inherited from a prefab.
+    pub fn path_of(&self, entity: Entity) -> Option<EntityPath> {
+        if !self.is_editing() {
+            return None;
+        }
+        self.tree_to_doc(self.locations.get(&entity)?)
+    }
+
+    /// The edit-mode entity of a top-level document index.
     pub fn entity_at(&self, index: usize) -> Option<Entity> {
+        self.entity_at_path(&[index])
+    }
+
+    /// The edit-mode entity at a document path.
+    pub fn entity_at_path(&self, path: &[usize]) -> Option<Entity> {
+        if !self.is_editing() {
+            return None;
+        }
+        self.doc_to_tree(path)
+            .and_then(|tree| self.node(&tree))
+            .map(|n| n.entity)
+    }
+
+    /// The entity's parent.
+    pub fn parent_of(&self, entity: Entity) -> Option<Entity> {
         match self.state {
-            PlayState::Editing => self.entities.get(index).copied(),
-            _ => None,
+            PlayState::Editing => {
+                let location = self.locations.get(&entity)?;
+                let (_, parent) = location.split_last()?;
+                if parent.is_empty() {
+                    None
+                } else {
+                    self.node(parent).map(|n| n.entity)
+                }
+            }
+            _ => hierarchy::parent(&self.world, entity),
         }
     }
 
-    /// The prefab-resolved description of an entity: in edit mode what the document says,
-    /// in play mode what the entity was spawned from.
+    /// The entity's children, in order.
+    pub fn children_of(&self, entity: Entity) -> Vec<Entity> {
+        match self.state {
+            PlayState::Editing => self
+                .locations
+                .get(&entity)
+                .and_then(|location| self.node(location))
+                .map(|n| n.children.iter().map(|c| c.entity).collect())
+                .unwrap_or_default(),
+            _ => hierarchy::children(&self.world, entity).to_vec(),
+        }
+    }
+
+    /// The prefab-resolved description of an entity, without its children: in edit mode
+    /// what the document says, in play mode what the entity was spawned from.
     pub fn description(&self, entity: Entity) -> Option<EntityDesc> {
-        match self.index_of(entity) {
-            Some(index) => Some(self.resolved[index].clone()),
-            None => self
+        match self.state {
+            PlayState::Editing => self
+                .locations
+                .get(&entity)
+                .and_then(|location| self.node(location))
+                .map(|n| n.resolved.clone()),
+            _ => self
                 .world
                 .get::<SceneEntity>(entity)
                 .map(|s| s.source.clone()),
@@ -441,7 +660,7 @@ impl Editor {
 
     /// The document's (unresolved) description of an entity, with prefab overrides only.
     pub fn instance(&self, entity: Entity) -> Option<&EntityDesc> {
-        self.index_of(entity).map(|i| &self.document.entities[i])
+        history::entity_at(&self.document, &self.path_of(entity)?)
     }
 
     /// The resolved prefab of an entity that is a prefab instance (edit mode): what it
@@ -451,8 +670,93 @@ impl Editor {
         prefab::template(instance, &self.asset_root).ok().flatten()
     }
 
+    /// The entity's transform, relative to its parent.
     pub fn transform(&self, entity: Entity) -> Option<Transform> {
         self.world.get::<Transform>(entity).copied()
+    }
+
+    /// The entity's transform in world space.
+    pub fn world_transform(&self, entity: Entity) -> Option<Transform> {
+        hierarchy::world_transform(&self.world, entity)
+    }
+
+    fn node(&self, tree_path: &[usize]) -> Option<&Node> {
+        let (&first, rest) = tree_path.split_first()?;
+        let mut node = self.nodes.get(first)?;
+        for &index in rest {
+            node = node.children.get(index)?;
+        }
+        Some(node)
+    }
+
+    /// The children list holding the node at `tree_path`, and its index there.
+    fn node_slot(&mut self, tree_path: &[usize]) -> Option<(&mut Vec<Node>, usize)> {
+        let (&last, parents) = tree_path.split_last()?;
+        let mut list = &mut self.nodes;
+        for &index in parents {
+            list = &mut list.get_mut(index)?.children;
+        }
+        Some((list, last))
+    }
+
+    /// The path in `nodes` of a document path.
+    fn doc_to_tree(&self, path: &[usize]) -> Option<Vec<usize>> {
+        let (&first, rest) = path.split_first()?;
+        let mut tree = vec![first];
+        let mut node = self.nodes.get(first);
+        for &index in rest {
+            let parent = node?;
+            let tree_index = parent.inherited_children + index;
+            tree.push(tree_index);
+            node = parent.children.get(tree_index);
+        }
+        Some(tree)
+    }
+
+    /// The document path of a path in `nodes`: `None` inside inherited prefab children.
+    fn tree_to_doc(&self, tree_path: &[usize]) -> Option<EntityPath> {
+        let (&first, rest) = tree_path.split_first()?;
+        let mut path = vec![first];
+        let mut node = self.nodes.get(first)?;
+        for &index in rest {
+            path.push(index.checked_sub(node.inherited_children)?);
+            node = node.children.get(index)?;
+        }
+        Some(path)
+    }
+
+    fn reindex(&mut self) {
+        let mut locations = HashMap::new();
+        for (i, node) in self.nodes.iter().enumerate() {
+            node.visit(&mut vec![i], &mut |path, node| {
+                locations.insert(node.entity, path.to_vec());
+            });
+        }
+        self.locations = locations;
+    }
+
+    /// The document paths of `entities`, sorted, leaving out entities whose ancestor is
+    /// among them (moving or deleting the ancestor takes them along).
+    fn topmost_paths(&self, entities: &[Entity]) -> Result<Vec<EntityPath>, String> {
+        let mut paths = entities
+            .iter()
+            .map(|&e| self.authored_path(e))
+            .collect::<Result<Vec<_>, _>>()?;
+        paths.sort();
+        paths.dedup();
+        let all = paths.clone();
+        paths.retain(|p| !all.iter().any(|q| q.len() < p.len() && p.starts_with(q)));
+        Ok(paths)
+    }
+
+    fn authored_path(&self, entity: Entity) -> Result<EntityPath, String> {
+        self.require_editing()?;
+        match self.locations.get(&entity) {
+            None => Err("the entity is not part of the scene".into()),
+            Some(location) => self.tree_to_doc(location).ok_or_else(|| {
+                "the entity comes from its parent's prefab and can't be changed on its own".into()
+            }),
+        }
     }
 
     // ----- Scene files -------------------------------------------------------------------
@@ -492,7 +796,7 @@ impl Editor {
     fn after_document_replaced(&mut self) {
         self.history.clear();
         self.saved_state = self.history.state_id();
-        self.selection = None;
+        self.selection.clear();
         self.bounds.clear();
         self.install_game_resources();
         self.rebuild();
@@ -563,14 +867,27 @@ impl Editor {
         })
     }
 
-    fn spawn(&mut self, resolved: &EntityDesc) -> Entity {
+    /// Spawns a resolved entity tree, as child `index` of `parent` when given.
+    fn spawn_resolved(
+        &mut self,
+        resolved: &EntityDesc,
+        authored: &EntityDesc,
+        parent: Option<(Entity, usize)>,
+    ) -> Node {
         let entity = self.world.spawn();
         attach_entity_tree(&mut self.world, entity, resolved, &self.asset_root);
-        entity
+        if let Some((parent, index)) = parent
+            && let Err(error) =
+                hierarchy::set_parent_at(&mut self.world, entity, Some(parent), index, false)
+        {
+            ackee_engine::core::log::error!(%error, "cannot parent a scene entity");
+        }
+        Node::build(&self.world, entity, resolved, Some(authored))
     }
 
-    /// Despawns whatever is in the world and spawns the document.
-    fn spawn_document(&mut self) -> (Vec<Entity>, Vec<EntityDesc>) {
+    /// Despawns whatever is in the world and spawns the document, returning its top-level
+    /// entities and their resolved descriptions.
+    fn spawn_document(&mut self) -> Vec<(Entity, EntityDesc)> {
         clear_scene(&mut self.world);
         apply_environment(&mut self.world, self.document.environment);
         if let Some(globals) = self.world.resource_mut::<Globals>() {
@@ -581,42 +898,88 @@ impl Editor {
             .iter()
             .map(|desc| {
                 let resolved = self.resolve(desc);
-                (self.spawn(&resolved), resolved)
+                let entity = self.world.spawn();
+                attach_entity_tree(&mut self.world, entity, &resolved, &self.asset_root);
+                (entity, resolved)
             })
-            .unzip()
+            .collect()
     }
 
     /// Respawns the edit-mode world from the document, keeping the selection.
     fn rebuild(&mut self) {
-        let selected = self
+        let selected: Vec<Vec<usize>> = self
             .selection
-            .and_then(|e| self.entities.iter().position(|&x| x == e));
-        (self.entities, self.resolved) = self.spawn_document();
-        self.selection = selected.and_then(|i| self.entities.get(i).copied());
+            .iter()
+            .filter_map(|e| self.locations.get(e).cloned())
+            .collect();
+        let spawned = self.spawn_document();
+        self.nodes = spawned
+            .iter()
+            .zip(&self.document.entities)
+            .map(|((entity, resolved), doc)| Node::build(&self.world, *entity, resolved, Some(doc)))
+            .collect();
+        self.reindex();
+        self.selection = selected
+            .iter()
+            .filter_map(|path| self.node(path).map(|n| n.entity))
+            .collect();
+    }
+
+    /// Applies an edit to the document and the world. Batches apply edit by edit, and a
+    /// failure undoes what the batch already applied.
+    fn apply_edit(&mut self, edit: &Edit) -> Result<(), String> {
+        if let Edit::Batch(edits) = edit {
+            for (done, part) in edits.iter().enumerate() {
+                if let Err(error) = self.apply_edit(part) {
+                    for applied in edits[..done].iter().rev() {
+                        self.apply_edit(&applied.inverse())
+                            .expect("undoing an edit that was just applied");
+                    }
+                    return Err(error);
+                }
+            }
+            return Ok(());
+        }
+        edit.apply(&mut self.document)?;
+        self.apply_to_world(edit);
+        self.reindex();
+        Ok(())
     }
 
     fn apply_to_world(&mut self, edit: &Edit) {
         match edit {
-            Edit::Entity { index, .. } => self.sync_entity(*index),
-            Edit::Insert { index, entity } => {
+            Edit::Entity { path, .. } => self.sync_entity(path),
+            Edit::Insert { path, entity } => {
                 let resolved = self.resolve(entity);
-                let spawned = self.spawn(&resolved);
-                self.entities.insert(*index, spawned);
-                self.resolved.insert(*index, resolved);
+                let (parent, index) = self.parent_slot(path);
+                let node = self.spawn_resolved(&resolved, entity, parent);
+                let tree_parent = self
+                    .doc_to_tree(&path[..path.len() - 1])
+                    .unwrap_or_default();
+                self.children_list(&tree_parent).insert(index, node);
             }
-            Edit::Remove { index, .. } => {
-                let entity = self.entities.remove(*index);
-                self.resolved.remove(*index);
-                despawn_entity(&mut self.world, entity);
-                if self.selection == Some(entity) {
-                    self.selection = None;
-                }
+            Edit::Remove { path, .. } => {
+                let tree = self.doc_to_tree(path).expect("the document had the entity");
+                let (list, index) = self.node_slot(&tree).expect("a node for every entity");
+                let node = list.remove(index);
+                despawn_entity(&mut self.world, node.entity);
             }
             Edit::Move { from, to } => {
-                let entity = self.entities.remove(*from);
-                let resolved = self.resolved.remove(*from);
-                self.entities.insert(*to, entity);
-                self.resolved.insert(*to, resolved);
+                let tree = self.doc_to_tree(from).expect("the document had the entity");
+                let (list, index) = self.node_slot(&tree).expect("a node for every entity");
+                let node = list.remove(index);
+                let (parent, index) = self.parent_slot(to);
+                if let Err(error) = hierarchy::set_parent_at(
+                    &mut self.world,
+                    node.entity,
+                    parent.map(|(p, _)| p),
+                    index,
+                    false,
+                ) {
+                    ackee_engine::core::log::error!(%error, "cannot move a scene entity");
+                }
+                let tree_parent = self.doc_to_tree(&to[..to.len() - 1]).unwrap_or_default();
+                self.children_list(&tree_parent).insert(index, node);
             }
             Edit::Environment { after, .. } => apply_environment(&mut self.world, *after),
             Edit::Globals { after, .. } => {
@@ -624,16 +987,45 @@ impl Editor {
                     globals.0.clone_from(after);
                 }
             }
+            Edit::Batch(_) => unreachable!("batches are applied edit by edit"),
         }
     }
 
+    /// For a document path: the parent entity and the index among its world children (or
+    /// no parent and the top-level index).
+    fn parent_slot(&self, path: &[usize]) -> (Option<(Entity, usize)>, usize) {
+        let (&last, parent_path) = path.split_last().expect("paths are not empty");
+        if parent_path.is_empty() {
+            return (None, last);
+        }
+        let parent = self
+            .doc_to_tree(parent_path)
+            .and_then(|tree| self.node(&tree))
+            .expect("the parent exists");
+        let index = parent.inherited_children + last;
+        (Some((parent.entity, index)), index)
+    }
+
+    /// The node list of the children at `tree_path` (the top level for an empty path).
+    fn children_list(&mut self, tree_path: &[usize]) -> &mut Vec<Node> {
+        let mut list = &mut self.nodes;
+        for &index in tree_path {
+            list = &mut list[index].children;
+        }
+        list
+    }
+
     /// Updates one entity in the world after its description changed: transforms and script
-    /// properties in place, anything else by respawning it.
-    fn sync_entity(&mut self, index: usize) {
-        let desc = self.document.entities[index].clone();
-        let new = self.resolve(&desc);
-        let old = &self.resolved[index];
-        let entity = self.entities[index];
+    /// properties in place, anything else by respawning it with its children.
+    fn sync_entity(&mut self, path: &[usize]) {
+        let tree = self.doc_to_tree(path).expect("the document has the entity");
+        let authored = history::entity_at(&self.document, path)
+            .expect("the document has the entity")
+            .clone();
+        let new = self.resolve(&authored);
+        let old_node = self.node(&tree).expect("a node for every entity").clone();
+        let old = old_node.to_desc();
+        let entity = old_node.entity;
 
         let mut transform_only = old.clone();
         transform_only.transform = new.transform;
@@ -642,27 +1034,28 @@ impl Editor {
             if let Some(scene_entity) = self.world.get_mut::<SceneEntity>(entity) {
                 scene_entity.source.transform = new.transform;
             }
-            self.resolved[index] = new;
+            let (list, index) = self.node_slot(&tree).expect("a node for every entity");
+            list[index].resolved.transform = new.transform;
             return;
         }
 
-        if let Some(changes) = property_changes(old, &new)
+        if let Some(changes) = property_changes(&old, &new)
             && self.set_live_properties(entity, &changes)
         {
             if let Some(scene_entity) = self.world.get_mut::<SceneEntity>(entity) {
                 scene_entity.source.components.clone_from(&new.components);
             }
-            self.resolved[index] = new;
+            let (list, index) = self.node_slot(&tree).expect("a node for every entity");
+            list[index].resolved = new.without_children();
             return;
         }
 
+        let (parent, index) = self.parent_slot(path);
         despawn_entity(&mut self.world, entity);
-        let spawned = self.spawn(&new);
-        self.entities[index] = spawned;
-        if self.selection == Some(entity) {
-            self.selection = Some(spawned);
-        }
-        self.resolved[index] = new;
+        let node = self.spawn_resolved(&new, &authored, parent);
+        remap_selection(&old_node, &node, &mut self.selection);
+        let (list, _) = self.node_slot(&tree).expect("a node for every entity");
+        list[index] = node;
     }
 
     /// Writes changed script properties into live objects. Returns false if any could not
@@ -715,10 +1108,36 @@ impl Editor {
         if edit.is_noop() {
             return Ok(());
         }
-        edit.apply(&mut self.document)?;
-        self.apply_to_world(&edit);
+        self.apply_edit(&edit)?;
         self.history.push(edit, label, merge_key);
         Ok(())
+    }
+
+    /// Applies `edit` as one step of a larger change. On failure, undoes the steps so far.
+    fn apply_step(&mut self, steps: &mut Vec<Edit>, edit: Edit) -> Result<(), String> {
+        if edit.is_noop() {
+            return Ok(());
+        }
+        if let Err(error) = self.apply_edit(&edit) {
+            for applied in steps.drain(..).rev() {
+                self.apply_edit(&applied.inverse())
+                    .expect("undoing an edit that was just applied");
+            }
+            return Err(error);
+        }
+        steps.push(edit);
+        Ok(())
+    }
+
+    /// Records steps applied with [`Self::apply_step`] as one undo step.
+    fn commit(&mut self, mut steps: Vec<Edit>, label: &str) {
+        match steps.len() {
+            0 => {}
+            1 => self
+                .history
+                .push(steps.pop().expect("one step"), label, None),
+            _ => self.history.push(Edit::Batch(steps), label, None),
+        }
     }
 
     /// Ends the current interaction (such as a drag): later edits start a new undo step.
@@ -729,8 +1148,7 @@ impl Editor {
     pub fn undo(&mut self) -> Result<(), String> {
         self.require_editing()?;
         if let Some(edit) = self.history.undo() {
-            edit.apply(&mut self.document)?;
-            self.apply_to_world(&edit);
+            self.apply_edit(&edit)?;
         }
         Ok(())
     }
@@ -738,14 +1156,58 @@ impl Editor {
     pub fn redo(&mut self) -> Result<(), String> {
         self.require_editing()?;
         if let Some(edit) = self.history.redo() {
-            edit.apply(&mut self.document)?;
-            self.apply_to_world(&edit);
+            self.apply_edit(&edit)?;
         }
         Ok(())
     }
 
-    /// Changes an entity through its resolved description. For prefab instances the change
-    /// is stored as overrides on the instance.
+    /// The edit that changes an entity through its resolved description (without children).
+    /// For prefab instances the change is stored as overrides on the instance.
+    fn entity_edit(
+        &self,
+        entity: Entity,
+        change: impl FnOnce(&mut EntityDesc),
+    ) -> Result<Edit, String> {
+        let path = self.authored_path(entity)?;
+        let tree = &self.locations[&entity];
+        let current = &self.node(tree).expect("a node for every entity").resolved;
+        let mut edited = current.clone();
+        change(&mut edited);
+        edited.children.clear();
+        let before = history::entity_at(&self.document, &path)
+            .expect("the document has the entity")
+            .clone();
+        if edited == *current {
+            return Ok(Edit::Entity {
+                path,
+                after: before.clone(),
+                before,
+            });
+        }
+        let after = match &before.prefab {
+            Some(prefab_path) => {
+                let template = prefab::template(&before, &self.asset_root)
+                    .map_err(|e| e.to_string())?
+                    .expect("instance has a prefab");
+                EntityDesc {
+                    children: before.children.clone(),
+                    ..prefab::instance_overrides(&template.without_children(), prefab_path, &edited)
+                }
+            }
+            None => EntityDesc {
+                children: before.children.clone(),
+                ..edited
+            },
+        };
+        Ok(Edit::Entity {
+            path,
+            before,
+            after,
+        })
+    }
+
+    /// Changes an entity through its resolved description (without its children). For
+    /// prefab instances the change is stored as overrides on the instance.
     pub fn modify(
         &mut self,
         entity: Entity,
@@ -753,37 +1215,12 @@ impl Editor {
         merge_key: Option<String>,
         change: impl FnOnce(&mut EntityDesc),
     ) -> Result<(), String> {
-        self.require_editing()?;
-        let index = self
-            .index_of(entity)
-            .ok_or("the entity is not part of the scene")?;
-        let mut edited = self.resolved[index].clone();
-        change(&mut edited);
-        if edited == self.resolved[index] {
-            return Ok(());
-        }
-        let before = self.document.entities[index].clone();
-        let after = match &before.prefab {
-            Some(path) => {
-                let template = prefab::template(&before, &self.asset_root)
-                    .map_err(|e| e.to_string())?
-                    .expect("instance has a prefab");
-                prefab::instance_overrides(&template, path, &edited)
-            }
-            None => edited,
-        };
-        self.perform(
-            Edit::Entity {
-                index,
-                before,
-                after,
-            },
-            label,
-            merge_key,
-        )
+        let edit = self.entity_edit(entity, change)?;
+        self.perform(edit, label, merge_key)
     }
 
-    /// Moves an entity. In play mode this changes only the running game.
+    /// Moves an entity relative to its parent. In play mode this changes only the running
+    /// game.
     pub fn set_transform(
         &mut self,
         entity: Entity,
@@ -803,22 +1240,62 @@ impl Editor {
         })
     }
 
+    /// Moves an entity to a transform in world space (as the scene view's gizmo does).
+    pub fn set_world_transform(
+        &mut self,
+        entity: Entity,
+        transform: Transform,
+        merge_key: Option<String>,
+    ) -> Result<(), String> {
+        let local = match self
+            .parent_of(entity)
+            .and_then(|parent| self.world_transform(parent))
+        {
+            Some(parent) => parent.relative(&transform),
+            None => transform,
+        };
+        self.set_transform(entity, local, merge_key)
+    }
+
+    /// Adds an entity at the end of the scene and selects it.
     pub fn create(&mut self, desc: EntityDesc, label: &str) -> Result<Entity, String> {
-        let index = self.document.entities.len();
+        self.create_in(None, desc, label)
+    }
+
+    /// Adds an entity as the last child of `parent` (or at the end of the scene) and
+    /// selects it. Its transform is relative to the parent.
+    pub fn create_in(
+        &mut self,
+        parent: Option<Entity>,
+        desc: EntityDesc,
+        label: &str,
+    ) -> Result<Entity, String> {
+        self.require_editing()?;
+        let path = match parent {
+            None => vec![self.document.entities.len()],
+            Some(parent) => {
+                let parent_path = self.authored_path(parent)?;
+                let count = history::entity_at(&self.document, &parent_path)
+                    .expect("the document has the entity")
+                    .children
+                    .len();
+                [parent_path, vec![count]].concat()
+            }
+        };
         let desc = EntityDesc {
             name: desc.name.as_deref().map(|n| self.unique_name(n)),
             ..desc
         };
         self.perform(
             Edit::Insert {
-                index,
+                path: path.clone(),
                 entity: desc,
             },
             label,
             None,
         )?;
-        let entity = self.entities[index];
-        self.selection = Some(entity);
+        let entity = self.entity_at_path(&path).expect("just inserted");
+        self.select(Some(entity));
         Ok(entity)
     }
 
@@ -865,44 +1342,76 @@ impl Editor {
         self.create(desc, "Place asset")
     }
 
+    /// Duplicates an entity (with its children) next to itself and selects the copy.
     pub fn duplicate(&mut self, entity: Entity) -> Result<Entity, String> {
-        self.require_editing()?;
-        let index = self
-            .index_of(entity)
-            .ok_or("the entity is not part of the scene")?;
-        let mut copy = self.document.entities[index].clone();
-        let base = self.resolved[index]
-            .name
-            .clone()
-            .unwrap_or_else(|| "Entity".into());
-        copy.name = Some(self.unique_name(&base));
-        self.perform(
-            Edit::Insert {
-                index: index + 1,
-                entity: copy,
-            },
-            "Duplicate",
-            None,
-        )?;
-        let copy = self.entities[index + 1];
-        self.selection = Some(copy);
-        Ok(copy)
+        let copies = self.duplicate_all(&[entity])?;
+        Ok(copies[0])
     }
 
+    /// Duplicates the selected entities as one undo step and selects the copies.
+    pub fn duplicate_selection(&mut self) -> Result<Vec<Entity>, String> {
+        let selected = self.selected();
+        self.duplicate_all(&selected)
+    }
+
+    fn duplicate_all(&mut self, entities: &[Entity]) -> Result<Vec<Entity>, String> {
+        let paths = self.topmost_paths(entities)?;
+        if paths.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut steps = Vec::new();
+        let mut copies = Vec::new();
+        // Last first, so inserting a copy doesn't move the entities still to copy.
+        for path in paths.iter().rev() {
+            let mut copy = history::entity_at(&self.document, path)
+                .expect("the document has the entity")
+                .clone();
+            let base = self
+                .entity_at_path(path)
+                .and_then(|e| self.description(e))
+                .and_then(|d| d.name)
+                .unwrap_or_else(|| "Entity".into());
+            copy.name = Some(self.unique_name(&base));
+            let mut copy_path = path.clone();
+            *copy_path.last_mut().expect("paths are not empty") += 1;
+            self.apply_step(
+                &mut steps,
+                Edit::Insert {
+                    path: copy_path.clone(),
+                    entity: copy,
+                },
+            )?;
+            copies.push(self.entity_at_path(&copy_path).expect("just inserted"));
+        }
+        self.commit(steps, "Duplicate");
+        copies.reverse();
+        self.set_selection(copies.clone());
+        Ok(copies)
+    }
+
+    /// Deletes an entity with its children.
     pub fn delete(&mut self, entity: Entity) -> Result<(), String> {
-        self.require_editing()?;
-        let index = self
-            .index_of(entity)
-            .ok_or("the entity is not part of the scene")?;
-        let desc = self.document.entities[index].clone();
-        self.perform(
-            Edit::Remove {
-                index,
-                entity: desc,
-            },
-            "Delete",
-            None,
-        )
+        self.delete_all(&[entity])
+    }
+
+    /// Deletes the selected entities (with their children) as one undo step.
+    pub fn delete_selection(&mut self) -> Result<(), String> {
+        let selected = self.selected();
+        self.delete_all(&selected)
+    }
+
+    fn delete_all(&mut self, entities: &[Entity]) -> Result<(), String> {
+        let paths = self.topmost_paths(entities)?;
+        let mut steps = Vec::new();
+        for path in paths.into_iter().rev() {
+            let entity = history::entity_at(&self.document, &path)
+                .expect("the document has the entity")
+                .clone();
+            self.apply_step(&mut steps, Edit::Remove { path, entity })?;
+        }
+        self.commit(steps, "Delete");
+        self.selection.retain(|e| self.world.is_alive(*e));
+        Ok(())
     }
 
     pub fn rename(&mut self, entity: Entity, name: &str) -> Result<(), String> {
@@ -912,13 +1421,118 @@ impl Editor {
         })
     }
 
-    /// Moves an entity within the document's list (the hierarchy order).
+    /// Moves a top-level entity within the document's list (the hierarchy order).
     pub fn reorder(&mut self, from: usize, to: usize) -> Result<(), String> {
         let count = self.document.entities.len();
         if from >= count || to >= count {
             return Err("index out of range".into());
         }
-        self.perform(Edit::Move { from, to }, "Reorder", None)
+        self.perform(
+            Edit::Move {
+                from: vec![from],
+                to: vec![to],
+            },
+            "Reorder",
+            None,
+        )
+    }
+
+    /// Moves entities (with their children) to `target` as one undo step, keeping their
+    /// world transforms and their order.
+    pub fn reparent(&mut self, entities: &[Entity], target: DropTarget) -> Result<(), String> {
+        let moving: Vec<Entity> = self
+            .topmost_paths(entities)?
+            .iter()
+            .map(|p| self.entity_at_path(p).expect("the entity exists"))
+            .collect();
+        let anchor = match target {
+            DropTarget::Into(Some(e)) | DropTarget::Before(e) | DropTarget::After(e) => Some(e),
+            DropTarget::Into(None) => None,
+        };
+        if let Some(anchor) = anchor {
+            let anchor_path = self.authored_path(anchor)?;
+            let inside_moving = moving.iter().any(|&m| {
+                self.path_of(m)
+                    .is_some_and(|p| anchor_path.starts_with(&p) && anchor_path != p)
+            });
+            if moving.contains(&anchor) {
+                if matches!(target, DropTarget::Into(_)) {
+                    return Err("an entity cannot become its own child".into());
+                }
+                return Ok(());
+            }
+            if inside_moving {
+                return Err("an entity cannot move into its own children".into());
+            }
+        }
+
+        let worlds: Vec<Transform> = moving
+            .iter()
+            .map(|&e| self.world_transform(e).unwrap_or_default())
+            .collect();
+        let mut steps = Vec::new();
+        let mut target = target;
+        for (&entity, world) in moving.iter().zip(worlds) {
+            let from = self.authored_path(entity)?;
+            let (parent_path, mut index) = match target {
+                DropTarget::Into(None) => (Vec::new(), self.document.entities.len()),
+                DropTarget::Into(Some(parent)) => {
+                    let parent_path = self.authored_path(parent)?;
+                    let count = history::entity_at(&self.document, &parent_path)
+                        .expect("the document has the entity")
+                        .children
+                        .len();
+                    (parent_path, count)
+                }
+                DropTarget::Before(sibling) | DropTarget::After(sibling) => {
+                    let mut path = self.authored_path(sibling)?;
+                    let last = path.pop().expect("paths are not empty");
+                    let after = usize::from(matches!(target, DropTarget::After(_)));
+                    (path, last + after)
+                }
+            };
+            // `to` is a path in the scene without the moved entity.
+            let parent_after = if parent_path.is_empty() {
+                Vec::new()
+            } else {
+                history::path_after_removal(&parent_path, &from)
+                    .ok_or("an entity cannot move into its own children")?
+            };
+            if from[..from.len() - 1] == parent_path[..] && from[from.len() - 1] < index {
+                index -= 1;
+            }
+            let to = [parent_after, vec![index]].concat();
+            self.apply_step(&mut steps, Edit::Move { from, to })?;
+
+            let parent_world = self
+                .parent_of(entity)
+                .and_then(|parent| self.world_transform(parent));
+            let local = match parent_world {
+                Some(parent) => parent.relative(&world),
+                None => world,
+            };
+            let local = Transform {
+                rotation: crate::picking::sanitize_rotation(local.rotation),
+                ..local
+            };
+            let keep_place = self.entity_edit(entity, |desc| {
+                desc.transform = transform_desc(&desc.transform, &local);
+            });
+            match keep_place {
+                Ok(edit) => self.apply_step(&mut steps, edit)?,
+                Err(error) => {
+                    for applied in steps.drain(..).rev() {
+                        self.apply_edit(&applied.inverse())
+                            .expect("undoing an edit that was just applied");
+                    }
+                    return Err(error);
+                }
+            }
+            // The next entity goes right after this one, keeping their order.
+            target = DropTarget::After(entity);
+        }
+        self.commit(steps, "Reparent");
+        Ok(())
     }
 
     /// Uses a texture file (inside the asset directory) as the entity's base color.
@@ -962,13 +1576,24 @@ impl Editor {
 
     /// `base`, or `base (2)`, `base (3)`, ... whichever no entity uses yet.
     pub fn unique_name(&self, base: &str) -> String {
-        let taken = |name: &str| {
-            self.resolved
-                .iter()
-                .chain(self.document.entities.iter())
-                .any(|d| d.name.as_deref() == Some(name))
-        };
-        if !taken(base) {
+        let mut names = std::collections::HashSet::new();
+        fn collect<'a>(entities: &'a [EntityDesc], names: &mut std::collections::HashSet<&'a str>) {
+            for entity in entities {
+                if let Some(name) = &entity.name {
+                    names.insert(name.as_str());
+                }
+                collect(&entity.children, names);
+            }
+        }
+        collect(&self.document.entities, &mut names);
+        for (i, node) in self.nodes.iter().enumerate() {
+            node.visit(&mut vec![i], &mut |_, node| {
+                if let Some(name) = &node.resolved.name {
+                    names.insert(name.as_str());
+                }
+            });
+        }
+        if !names.contains(base) {
             return base.to_owned();
         }
         let stem = match base.rsplit_once(" (") {
@@ -977,7 +1602,7 @@ impl Editor {
         };
         (2..)
             .map(|n| format!("{stem} ({n})"))
-            .find(|name| !taken(name))
+            .find(|name| !names.contains(name.as_str()))
             .expect("some number is free")
     }
 
@@ -1034,14 +1659,10 @@ impl Editor {
                 .collect()
         };
 
-        match self.index_of(entity) {
-            Some(index) => {
-                let template = self.document.entities[index].prefab.as_ref().and_then(|_| {
-                    prefab::template(&self.document.entities[index], &self.asset_root)
-                        .ok()
-                        .flatten()
-                });
-                self.resolved[index]
+        match (self.is_editing(), self.description(entity)) {
+            (true, Some(resolved)) => {
+                let template = self.prefab_template(entity);
+                resolved
                     .components
                     .iter()
                     .map(|component| {
@@ -1063,7 +1684,8 @@ impl Editor {
                     })
                     .collect()
             }
-            None => host
+            (true, None) => Vec::new(),
+            (false, _) => host
                 .scripts_on(&self.world, entity)
                 .into_iter()
                 .map(|qualified| ComponentView {
@@ -1123,10 +1745,10 @@ impl Editor {
         component: &str,
         property: &str,
     ) -> Result<(), String> {
-        let index = self
-            .index_of(entity)
-            .ok_or("the entity is not part of the scene")?;
-        let before = self.document.entities[index].clone();
+        let path = self.authored_path(entity)?;
+        let before = history::entity_at(&self.document, &path)
+            .expect("the document has the entity")
+            .clone();
         let mut after = before.clone();
         let mut changed = false;
         if let Some(c) = after
@@ -1145,7 +1767,7 @@ impl Editor {
         }
         self.perform(
             Edit::Entity {
-                index,
+                path,
                 before,
                 after,
             },
@@ -1189,47 +1811,69 @@ impl Editor {
 
     // ----- Hierarchy, picking and framing ------------------------------------------------
 
+    /// Every entity of the scene, parents before their children.
     pub fn hierarchy(&self) -> Vec<HierarchyRow> {
+        let mut rows = Vec::new();
         match self.state {
-            PlayState::Editing => self
-                .entities
-                .iter()
-                .enumerate()
-                .map(|(index, &entity)| {
-                    let instance = &self.document.entities[index];
-                    row(
-                        entity,
-                        Some(index),
-                        &self.resolved[index],
-                        instance.prefab.clone(),
-                    )
-                })
-                .collect(),
+            PlayState::Editing => {
+                for (i, node) in self.nodes.iter().enumerate() {
+                    node.visit(&mut vec![i], &mut |tree_path, node| {
+                        let path = self.tree_to_doc(tree_path);
+                        let prefab = path
+                            .as_ref()
+                            .and_then(|p| history::entity_at(&self.document, p))
+                            .and_then(|d| d.prefab.clone());
+                        let fallback = match tree_path {
+                            [index] => *index as u32,
+                            _ => node.entity.index(),
+                        };
+                        rows.push(HierarchyRow {
+                            depth: tree_path.len() - 1,
+                            has_children: !node.children.is_empty(),
+                            ..row(node.entity, path, fallback, &node.resolved, prefab)
+                        });
+                    });
+                }
+            }
             _ => {
-                let mut rows: Vec<HierarchyRow> = self
+                let mut roots: Vec<Entity> = self
                     .world
                     .query_ref::<(Entity, &SceneEntity)>()
-                    .map(|(entity, scene)| {
-                        let mut row = row(entity, None, &scene.source, None);
-                        if let Some(name) = self.world.get::<Name>(entity) {
-                            row.label.clone_from(&name.0);
-                        }
-                        row
-                    })
+                    .map(|(entity, _)| entity)
+                    .filter(|&e| hierarchy::parent(&self.world, e).is_none())
                     .collect();
                 // Scene order first, then entities spawned while playing.
-                rows.sort_by_key(|r| {
-                    let position = self.play_entities.iter().position(|&e| e == r.entity);
-                    (position.unwrap_or(usize::MAX), r.entity.index())
+                roots.sort_by_key(|&e| {
+                    let position = self.play_entities.iter().position(|&p| p == e);
+                    (position.unwrap_or(usize::MAX), e.index())
                 });
-                rows
+                let mut stack: Vec<(Entity, usize)> =
+                    roots.into_iter().rev().map(|e| (e, 0)).collect();
+                while let Some((entity, depth)) = stack.pop() {
+                    let Some(scene) = self.world.get::<SceneEntity>(entity) else {
+                        continue;
+                    };
+                    let children = hierarchy::children(&self.world, entity);
+                    let mut row = row(entity, None, entity.index(), &scene.source, None);
+                    if let Some(name) = self.world.get::<Name>(entity) {
+                        row.label.clone_from(&name.0);
+                    }
+                    rows.push(HierarchyRow {
+                        depth,
+                        has_children: !children.is_empty(),
+                        ..row
+                    });
+                    stack.extend(children.iter().rev().map(|&c| (c, depth + 1)));
+                }
             }
         }
+        rows
     }
 
     /// Clickable boxes of an entity, in world space (via each box's matrix).
     pub fn shapes(&mut self, entity: Entity) -> Vec<(Aabb, ackee_engine::core::math::Mat4)> {
-        let (Some(desc), Some(transform)) = (self.description(entity), self.transform(entity))
+        let (Some(desc), Some(transform)) =
+            (self.description(entity), self.world_transform(entity))
         else {
             return Vec::new();
         };
@@ -1248,11 +1892,12 @@ impl Editor {
 
     /// Points the scene camera at the selection.
     pub fn frame_selection(&mut self) {
-        if let Some(entity) = self.selection() {
-            let shapes = self.shapes(entity);
-            if let Some((center, radius)) = crate::picking::bounding_sphere(&shapes) {
-                self.camera.frame(center, radius);
-            }
+        let mut shapes = Vec::new();
+        for entity in self.selected() {
+            shapes.extend(self.shapes(entity));
+        }
+        if let Some((center, radius)) = crate::picking::bounding_sphere(&shapes) {
+            self.camera.frame(center, radius);
         }
     }
 
@@ -1282,12 +1927,12 @@ impl Editor {
             .unwrap_or(self.camera.focus)
     }
 
-    /// The first active game camera, for the game view.
+    /// The first active game camera, for the game view, with its world transform.
     pub fn game_camera(&self) -> Option<(Transform, Camera)> {
         self.world
-            .query_ref::<(&Transform, &Camera)>()
+            .query_ref::<(Entity, &Camera)>()
             .find(|(_, camera)| camera.active)
-            .map(|(t, c)| (*t, *c))
+            .and_then(|(e, c)| Some((self.world_transform(e)?, *c)))
     }
 
     /// Whether the scene has an active 3D or 2D camera to show in the game view.
@@ -1299,32 +1944,62 @@ impl Editor {
                 .any(|camera| camera.active)
     }
 
-    /// Entities with cameras or lights, for drawing their markers in the scene view.
+    /// Entities with cameras or lights, with their world transforms, for drawing their
+    /// markers in the scene view.
     pub fn markers(&self) -> Vec<(Entity, Transform, EntityKind)> {
-        let mut markers: Vec<_> = self
+        let mut markers: Vec<(Entity, EntityKind)> = self
             .world
-            .query_ref::<(Entity, &Transform, &Camera)>()
-            .map(|(e, t, _)| (e, *t, EntityKind::Camera))
+            .query_ref::<(Entity, &Camera)>()
+            .map(|(e, _)| (e, EntityKind::Camera))
             .collect();
         markers.extend(
             self.world
-                .query_ref::<(Entity, &Transform, &DirectionalLight)>()
-                .map(|(e, t, _)| (e, *t, EntityKind::Light)),
+                .query_ref::<(Entity, &DirectionalLight)>()
+                .map(|(e, _)| (e, EntityKind::Light)),
         );
         markers.extend(
             self.world
-                .query_ref::<(Entity, &Transform, &ackee_engine::render::Camera2d)>()
-                .map(|(e, t, _)| (e, *t, EntityKind::Camera)),
+                .query_ref::<(Entity, &ackee_engine::render::Camera2d)>()
+                .map(|(e, _)| (e, EntityKind::Camera)),
         );
         markers.extend(
             self.world
-                .query_ref::<(Entity, &Transform, &ackee_engine::render::ParticleEmitter)>()
-                .map(|(e, t, _)| (e, *t, EntityKind::Particles)),
+                .query_ref::<(Entity, &ackee_engine::render::ParticleEmitter)>()
+                .map(|(e, _)| (e, EntityKind::Particles)),
         );
         markers
+            .into_iter()
+            .filter_map(|(e, kind)| Some((e, self.world_transform(e)?, kind)))
+            .collect()
     }
 
     // ----- Play mode ---------------------------------------------------------------------
+
+    /// Where `entity` is in the play world, as child indices from a top-level entity.
+    fn play_path(&self, entity: Entity) -> Option<Vec<usize>> {
+        let mut path = Vec::new();
+        let mut current = entity;
+        while let Some(parent) = hierarchy::parent(&self.world, current) {
+            path.push(
+                hierarchy::children(&self.world, parent)
+                    .iter()
+                    .position(|&c| c == current)?,
+            );
+            current = parent;
+        }
+        path.push(self.play_entities.iter().position(|&e| e == current)?);
+        path.reverse();
+        Some(path)
+    }
+
+    fn play_entity(&self, path: &[usize]) -> Option<Entity> {
+        let (&first, rest) = path.split_first()?;
+        let mut entity = *self.play_entities.get(first)?;
+        for &index in rest {
+            entity = *hierarchy::children(&self.world, entity).get(index)?;
+        }
+        Some(entity)
+    }
 
     /// Starts playing a copy of the scene, or resumes from pause.
     pub fn play(&mut self) {
@@ -1333,9 +2008,11 @@ impl Editor {
             PlayState::Playing => {}
             PlayState::Editing => {
                 self.history.seal();
-                let selected = self
+                let selected: Vec<Vec<usize>> = self
                     .selection
-                    .and_then(|e| self.entities.iter().position(|&x| x == e));
+                    .iter()
+                    .filter_map(|e| self.locations.get(e).cloned())
+                    .collect();
                 self.world.insert_resource(Time::default());
                 self.world
                     .insert_resource(ackee_engine::core::FixedTime::default());
@@ -1344,12 +2021,14 @@ impl Editor {
                     .remove_resource::<ackee_engine::physics::Physics>();
                 self.play_schedule = game_schedule(true);
                 self.install_game_resources();
-                let (entities, _) = self.spawn_document();
-                self.play_entities = entities;
-                self.entities.clear();
-                self.resolved.clear();
-                self.selection = selected.and_then(|i| self.play_entities.get(i).copied());
+                self.play_entities = self.spawn_document().into_iter().map(|(e, _)| e).collect();
+                self.nodes.clear();
+                self.locations.clear();
                 self.state = PlayState::Playing;
+                self.selection = selected
+                    .iter()
+                    .filter_map(|path| self.play_entity(path))
+                    .collect();
                 ackee_engine::core::log::info!("play");
             }
         }
@@ -1366,15 +2045,20 @@ impl Editor {
         if self.state == PlayState::Editing {
             return;
         }
-        let selected = self
+        let selected: Vec<Vec<usize>> = self
             .selection
-            .and_then(|e| self.play_entities.iter().position(|&x| x == e));
+            .iter()
+            .filter_map(|&e| self.play_path(e))
+            .collect();
         self.play_entities.clear();
         self.state = PlayState::Editing;
         self.world.insert_resource(Input::default());
-        self.entities.clear();
+        self.selection.clear();
         self.rebuild();
-        self.selection = selected.and_then(|i| self.entities.get(i).copied());
+        self.selection = selected
+            .iter()
+            .filter_map(|path| self.node(path).map(|n| n.entity))
+            .collect();
         ackee_engine::core::log::info!("stopped; scene restored");
     }
 
@@ -1422,7 +2106,7 @@ impl Editor {
                     self.rebuild();
                 }
                 reload_changed_render_assets(&mut self.world);
-                ackee_engine::scene::hierarchy::propagate_transforms(&mut self.world);
+                hierarchy::propagate_transforms(&mut self.world);
             }
         }
     }
@@ -1456,7 +2140,8 @@ impl Editor {
 
 fn row(
     entity: Entity,
-    index: Option<usize>,
+    path: Option<EntityPath>,
+    fallback_number: u32,
     desc: &EntityDesc,
     prefab: Option<String>,
 ) -> HierarchyRow {
@@ -1482,11 +2167,13 @@ fn row(
             .as_deref()
             .and_then(|p| Path::new(p).file_stem())
             .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_else(|| format!("Entity {}", index.map_or(entity.index(), |i| i as u32)))
+            .unwrap_or_else(|| format!("Entity {fallback_number}"))
     });
     HierarchyRow {
         entity,
-        index,
+        path,
+        depth: 0,
+        has_children: false,
         label,
         prefab,
         kind,

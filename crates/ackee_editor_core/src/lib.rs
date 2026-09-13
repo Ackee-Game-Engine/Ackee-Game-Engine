@@ -15,7 +15,7 @@ pub mod prefab;
 
 pub use camera::EditorCamera;
 pub use editor::{
-    ComponentView, Editor, EditorOptions, EntityKind, HierarchyRow, PlayState, Preset, PropertyRow,
-    transform_desc,
+    ComponentView, DropTarget, Editor, EditorOptions, EntityKind, HierarchyRow, PlayState, Preset,
+    PropertyRow, transform_desc,
 };
-pub use history::{Edit, History};
+pub use history::{Edit, EntityPath, History};

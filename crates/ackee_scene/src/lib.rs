@@ -6,12 +6,16 @@
 
 pub mod format;
 pub mod hierarchy;
+pub mod ids;
+pub mod reflected;
 pub mod ui;
 
 use ackee_core::math::{Mat4, Quat, Vec3};
 use ackee_ecs::Component;
 
 pub use hierarchy::{Children, GlobalTransform, Interpolated, Parent};
+pub use ids::{EntityMap, SceneId};
+pub use reflected::{EngineComponent, EngineComponents};
 
 /// Position, rotation and scale of an entity, relative to its [`Parent`] (or to the
 /// world when it has none).

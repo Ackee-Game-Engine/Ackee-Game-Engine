@@ -4,6 +4,7 @@ members = [
     "crates/ackee_core",
     "crates/ackee_ecs",
     "crates/ackee_reflect",
+    "crates/ackee_reflect_derive",
     "crates/ackee_platform",
     "crates/ackee_render",
     "crates/ackee_asset",
@@ -40,6 +41,7 @@ authors = ["Ackee Engine contributors"]
 ackee_core = { path = "crates/ackee_core" }
 ackee_ecs = { path = "crates/ackee_ecs" }
 ackee_reflect = { path = "crates/ackee_reflect" }
+ackee_reflect_derive = { path = "crates/ackee_reflect_derive" }
 ackee_platform = { path = "crates/ackee_platform" }
 ackee_render = { path = "crates/ackee_render" }
 ackee_asset = { path = "crates/ackee_asset" }

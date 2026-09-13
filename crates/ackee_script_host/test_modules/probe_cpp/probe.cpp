@@ -182,6 +182,24 @@ public:
         return set_field(other, component, "gold", gold.get());
     }
 
+    // Moves another entity up through its engine `Transform` and returns the length of its
+    // engine `Name`, or -1 if something unexpected happened.
+    std::int32_t lift(ackee::Entity other, float height) {
+        const auto value = get_field(other, "Transform", "translation");
+        const auto position = value ? value->as<ackee::Vec3>() : std::nullopt;
+        if (!position) {
+            return -1;
+        }
+        const ackee::Vec3 raised{position->x, position->y + height, position->z};
+        if (!set_field(other, "Transform", "translation", raised) ||
+            set_field(other, "Transform", "translation", height) || set_field(other, "Transform", "nope", height)) {
+            return -1;
+        }
+        const auto name = get_field(other, "Name", "name");
+        const auto text = name ? name->as<std::string>() : std::nullopt;
+        return text ? static_cast<std::int32_t>(text->size()) : -1;
+    }
+
     ACKEE_FUNCTIONS(
         ACKEE_FUNCTION(add_item, ackee::graph, ackee::params("name", "count")),
         ACKEE_FUNCTION(total, ackee::pure, ackee::graph),
@@ -189,7 +207,8 @@ public:
         ACKEE_FUNCTION(on_mood),
         ACKEE_FUNCTION(aim, ackee::server, ackee::reliable, ackee::params("target", "scale", "direction")),
         ACKEE_FUNCTION(total_of, ackee::params("other", "component")),
-        ACKEE_FUNCTION(copy_owner_from, ackee::params("other", "component")))
+        ACKEE_FUNCTION(copy_owner_from, ackee::params("other", "component")),
+        ACKEE_FUNCTION(lift, ackee::params("other", "height")))
 
     ACKEE_EVENTS(
         ACKEE_EVENT(item_added, ackee::param<std::string_view>("name"), ackee::param<std::int32_t>("count")),

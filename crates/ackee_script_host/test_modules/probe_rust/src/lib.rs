@@ -300,6 +300,28 @@ impl Inventory {
             _ => false,
         }
     }
+
+    /// Moves another entity up through its engine `Transform` and returns the length of its
+    /// engine `Name`, or -1 if something unexpected happened.
+    #[function]
+    fn lift(&mut self, ctx: &mut Context<'_>, other: Entity, height: f32) -> i32 {
+        let Some(ackee::OwnedValue::Value(Value::Vec3(position))) =
+            ctx.field(other, "Transform", "translation")
+        else {
+            return -1;
+        };
+        let raised = Vec3::new(position.x, position.y + height, position.z);
+        if !ctx.set_field(other, "Transform", "translation", Value::Vec3(raised))
+            || ctx.set_field(other, "Transform", "translation", Value::F32(height))
+            || ctx.set_field(other, "Transform", "nope", Value::F32(height))
+        {
+            return -1;
+        }
+        match ctx.field(other, "Name", "name") {
+            Some(ackee::OwnedValue::String(name)) => name.len() as i32,
+            _ => -1,
+        }
+    }
 }
 
 impl Behaviour for Inventory {}

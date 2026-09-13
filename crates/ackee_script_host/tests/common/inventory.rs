@@ -4,8 +4,8 @@
 
 use ackee_ecs::{Entity, World};
 use ackee_reflect::{FieldFlags, PropertyValue, TypeDesc};
-use ackee_scene::Transform;
 use ackee_scene::format::PropertyLiteral;
+use ackee_scene::{EngineComponents, Name, Transform};
 use ackee_script_host::ScriptHost;
 
 fn s(text: &str) -> PropertyValue {
@@ -240,6 +240,37 @@ pub fn inventory_transcript(
         host.get_property(world, entity, type_name, "owner"),
         host.get_property(world, copy, type_name, "gold")
     ));
+
+    // Engine components through the same calls: `Transform` and `Name` from the registry.
+    if world.resource::<EngineComponents>().is_none() {
+        world.insert_resource(EngineComponents::with_scene_components());
+    }
+    world.insert(copy, Name("Crate".into())).unwrap();
+    world.get_mut::<Transform>(copy).unwrap().translation.y = 1.0;
+    out.push(call(
+        host,
+        world,
+        "lift",
+        &[
+            PropertyValue::Entity(copy.to_bits()),
+            PropertyValue::F32(2.5),
+        ],
+    ));
+    out.push(format!(
+        "lifted to {:?}",
+        world.get::<Transform>(copy).unwrap().translation
+    ));
+    let bare = world.spawn();
+    out.push(call(
+        host,
+        world,
+        "lift",
+        &[
+            PropertyValue::Entity(bare.to_bits()),
+            PropertyValue::F32(1.0),
+        ],
+    ));
+
     host.despawn(world, entity);
     host.despawn(world, copy);
     // Type names differ between the languages; everything else must not.

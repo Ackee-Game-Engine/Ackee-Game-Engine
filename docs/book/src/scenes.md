@@ -50,6 +50,7 @@ Every field is optional.
 
 | Field | Chapter |
 |---|---|
+| `id` | Stable id that entity properties refer to; unique in the scene (the editor assigns them) |
 | `name` | Lets components find the entity (`find_entity("Player")`) |
 | `prefab` | Instantiates a prefab; the other fields override it |
 | `transform` | `translation`, `rotation` (Euler degrees: pitch, yaw, roll), `scale`, `look_at` |
@@ -62,7 +63,8 @@ Every field is optional.
 | `components` | Gameplay components: `(type: "Name", properties: { "field": value })` |
 | `children` | Child entities, whose transforms are relative to this one |
 
-Property values are numbers, booleans or lists of numbers (for `Vec3` and `Quat`).
+Property values are numbers, booleans, text, lists and maps; entity references are the target's
+`id`. See [Properties, functions and events](reflection.md#scenes).
 
 ## Children
 
@@ -102,13 +104,14 @@ A prefab is a single entity in its own file:
 
 An instance's fields win over the prefab's. Its transform places the prefab (scales multiply),
 component properties are merged by component type, and its children are added after the prefab's.
-Prefabs can include other prefabs.
+Prefabs can include other prefabs. The instance's `id` is its own; entities the prefab defines get
+ids when spawned, so scene properties can't refer to them.
 
 Spawn prefabs at runtime with `spawn_prefab("prefabs/pickup.ron", transform)`.
 
 ## Saving and loading
 
-`save_game("slot")` and `load_game("slot")` snapshot the whole scene: every entity, component
-properties, velocities and globals. Save files are scenes too, written to the game's save
+`save_game("slot")` and `load_game("slot")` snapshot the whole scene: every entity with its id,
+component properties (including entity references), velocities and globals. Save files are scenes too, written to the game's save
 directory (`saves/` next to the scene during development; a per-user directory for a
 [packaged game](packaging.md)).

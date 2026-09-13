@@ -26,7 +26,8 @@ or a save) and your component frees them, or the other way round. Arrays can hol
 type except arrays. Elements the engine creates start as zero bytes, which every property type
 handles.
 
-Entity references aren't stored in scenes or saves yet; that needs stable scene ids.
+Entity references are stored in scenes and saves by the target's scene id (see
+[Scenes](#scenes)).
 
 ```rust
 use ackee::prelude::*;
@@ -171,6 +172,32 @@ subscribe with `ScriptHost::subscribe` or collect them with `ScriptHost::take_ev
 The component may be written in either language. A component can't call itself (or read its own
 fields) this way while one of its callbacks is running; call the method directly instead.
 
+`field` and `set_field` also reach the engine's own components:
+
+| Component | Fields |
+|---|---|
+| `Transform` | `translation`, `rotation` (quaternion), `scale` |
+| `Name` | `name` |
+| `Camera` | `fov_degrees`, `near`, `far`, `clear_color`, `active` |
+| `Camera2d` | `height`, `clear_color`, `active` |
+| `DirectionalLight` | `color`, `intensity`, `ambient`, `shadows` |
+| `Sprite` | `color`, `size`, `anchor`, `layer`, `flip_x`, `flip_y` |
+| `ParticleEmitter` | `emitting`, `rate`, `lifetime`, `speed`, `direction`, `spread_degrees`, `gravity`, `drag`, `size`, `color_start`, `color_end` |
+| `Animator` | `speed`, `playing` |
+| `RigidBody`, `Collider`, `CharacterController` | Their scene settings; read-only |
+
+```rust
+if let Some(OwnedValue::Value(Value::Vec3(p))) = ctx.field(door, "Transform", "translation") {
+    ctx.set_field(door, "Transform", "translation", Value::Vec3(p + Vec3::Y));
+}
+```
+
+```cpp
+if (const auto p = get_field(door, "Transform", "translation"); p && p->as<ackee::Vec3>()) {
+    set_field(door, "Transform", "translation", *p->as<ackee::Vec3>() + ackee::Vec3{0, 1, 0});
+}
+```
+
 ## Scenes
 
 Scenes write text, asset paths and enum values as strings (`"Angry"`), arrays as lists and
@@ -182,5 +209,10 @@ components: [(type: "Inventory", properties: {
     "items": ["sword", "shield"],
     "mood": "Angry",
     "stats": { "health": 80.0, "title": "Hero" },
+    "target": 12,
 })],
 ```
+
+An entity reference is the target's `id` (0 for none); the editor assigns ids and writes them for
+you. The target may come later in the file. A reference to an id that doesn't exist is dropped
+with a warning, and saves leave out references to entities that were despawned.

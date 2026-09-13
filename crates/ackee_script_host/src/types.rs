@@ -404,5 +404,7 @@ fn field_meta(ext: &AckeeFieldExt) -> FieldMeta {
         tooltip: text(ext.tooltip),
         category: text(ext.category),
         notify: text(ext.notify),
+        label: None,
+        hint: None,
     }
 }

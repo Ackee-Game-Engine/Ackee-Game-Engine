@@ -78,8 +78,8 @@ Two problems stand out.
     - `ACKEE_EVENTS(ACKEE_EVENT(name, ackee::param<T>("p")))`
   - C++ can't see parameter names, so `ackee::params` supplies them.
 - **Scenes.** `PropertyLiteral` adds text, lists and maps. Enums are stored by value name, and
-  struct fields that no longer exist are skipped. Entity references aren't stored until stable
-  scene ids exist.
+  struct fields that no longer exist are skipped. Entity references are stored by scene id
+  since ADR 0013.
 - **Hot reload.** Values restore by name when their type still fits. Structs whose fields
   changed keep the fields that still fit, and `transient` properties aren't kept.
 
@@ -97,5 +97,5 @@ Two problems stand out.
   - C++ types with commas need an alias inside `ACKEE_PROPERTY`.
 - **Cost:** the parallel tables must stay in step. Both SDKs build them from the same
   registration, and the host checks table sizes and argument types before calling module code.
-- **Not yet:** text results, struct and array arguments, and entity references in scenes
-  (stable ids come next).
+- **Not yet:** text results, and struct and array arguments. (Entity references in scenes came
+  with ADR 0013.)

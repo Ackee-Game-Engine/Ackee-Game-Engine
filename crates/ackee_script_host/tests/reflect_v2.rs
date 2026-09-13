@@ -67,6 +67,10 @@ fn rust_inventory_reflects_every_value_kind() {
     has("aim stored the target: true");
     has("call copy_owner_from -> Some(Bool(true))");
     has(r#"copied: owner=Some(String("Mirror")) copy gold=Some(I64(250))"#);
+    has("function lift(other: entity, height: f32) -> i32 flags=0x0");
+    has("call lift -> Some(I32(5))");
+    has("lifted to Vec3(0.0, 3.5, 0.0)");
+    has("call lift -> Some(I32(-1))");
     assert!(
         !transcript
             .iter()

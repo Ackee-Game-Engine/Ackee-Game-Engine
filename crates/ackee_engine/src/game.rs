@@ -19,7 +19,9 @@ use ackee_scene::format::{
     EntityDesc, EnvironmentDesc, MeshDesc, PropertyLiteral, SceneFile, TransformDesc,
 };
 use ackee_scene::ui::{UiCanvas, UiCommand};
-use ackee_scene::{EngineRequests, GameRandom, Globals, Name, Rng, SceneEntity, Transform};
+use ackee_scene::{
+    EngineRequests, EntityMap, GameRandom, Globals, Name, Rng, SceneEntity, SceneId, Transform,
+};
 
 use ackee_render::animation::{Animator, SpriteAnimator};
 use ackee_script_host::ScriptHost;
@@ -258,6 +260,7 @@ impl GamePlugin {
         world.insert_resource(UiCanvas::default());
         world.insert_resource(ackee_render::ui::UiTextures::default());
         world.insert_resource(self.assets.clone());
+        world.insert_resource(crate::engine_components::engine_components());
         let map = match &self.input_map {
             Some(path) => InputMap::load(path).unwrap_or_else(|e| {
                 ackee_core::log::error!(%e, "using an empty input map");
@@ -403,6 +406,7 @@ pub fn process_requests(world: &mut World) {
             Err(error) => ackee_core::log::error!(%error, "cannot spawn prefab"),
         }
     }
+    finish_entity_refs(world);
     if let Some(text) = requests.status_text
         && world.resource::<StatusText>().is_none_or(|s| s.0 != text)
     {
@@ -457,7 +461,20 @@ pub fn spawn_scene(
         .0
         .extend(scene.globals.clone());
     apply_environment(world, scene.environment);
-    Ok(scene
+    // Reserve the scene's runtime ids first, so entities spawned before the ones that
+    // carry them don't take them.
+    if world.resource::<EntityMap>().is_none() {
+        world.insert_resource(EntityMap::default());
+    }
+    let map = world.resource_mut::<EntityMap>().expect("inserted above");
+    for desc in &scene.entities {
+        desc.visit(&mut |e| {
+            if let Some(id) = e.id {
+                map.reserve(id);
+            }
+        });
+    }
+    let entities = scene
         .entities
         .iter()
         .map(|desc| {
@@ -465,7 +482,88 @@ pub fn spawn_scene(
             attach_entity_tree(world, entity, desc, asset_root);
             entity
         })
-        .collect())
+        .collect();
+    finish_entity_refs(world);
+    Ok(entities)
+}
+
+/// Entity references in scene properties whose target wasn't spawned yet when the
+/// property was set. [`resolve_entity_refs`] sets them once it is.
+#[derive(Debug, Clone, Default)]
+pub struct PendingEntityRefs(pub Vec<PendingEntityRef>);
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct PendingEntityRef {
+    pub entity: Entity,
+    /// Qualified component type.
+    pub component: String,
+    pub property: String,
+    pub literal: PropertyLiteral,
+}
+
+/// Sets the pending entity references whose targets now exist. Returns how many remain.
+pub fn resolve_entity_refs(world: &mut World) -> usize {
+    let Some(pending) = world
+        .resource_mut::<PendingEntityRefs>()
+        .map(std::mem::take)
+    else {
+        return 0;
+    };
+    if pending.0.is_empty() || world.resource::<ScriptHost>().is_none() {
+        let remaining = pending.0.len();
+        world.insert_resource(pending);
+        return remaining;
+    }
+    let remaining = world.resource_scope::<ScriptHost, _>(|world, host| {
+        pending
+            .0
+            .into_iter()
+            .filter(|p| {
+                if !world.is_alive(p.entity) {
+                    return false;
+                }
+                let Some((_, ty)) = host
+                    .property_types(&p.component)
+                    .into_iter()
+                    .find(|(n, _)| *n == p.property)
+                else {
+                    return false;
+                };
+                let Some(value) = p.literal.to_value_resolving(&ty, &|id| {
+                    ackee_scene::ids::entity_for_id(world, id).map(Entity::to_bits)
+                }) else {
+                    return true;
+                };
+                if let Err(error) = host.set_property(world, p.entity, &p.component, &p.property, value) {
+                    ackee_core::log::error!(%error, property = %p.property, "cannot set an entity reference");
+                }
+                false
+            })
+            .collect::<Vec<_>>()
+    });
+    let count = remaining.len();
+    world.insert_resource(PendingEntityRefs(remaining));
+    count
+}
+
+/// Resolves pending entity references and drops (with a warning) those pointing at
+/// entities that don't exist.
+pub fn finish_entity_refs(world: &mut World) {
+    if resolve_entity_refs(world) == 0 {
+        return;
+    }
+    if let Some(pending) = world
+        .resource_mut::<PendingEntityRefs>()
+        .map(std::mem::take)
+    {
+        for p in pending.0 {
+            ackee_core::log::warn!(
+                component = %p.component,
+                property = %p.property,
+                "entity reference to an entity that isn't in the scene"
+            );
+        }
+    }
 }
 
 /// Like [`attach_entity`], then spawns the description's children (recursively) and
@@ -510,6 +608,12 @@ pub fn clear_scene(world: &mut World) {
     for entity in entities {
         despawn_entity(world, entity);
     }
+    if let Some(map) = world.resource_mut::<EntityMap>() {
+        map.clear();
+    }
+    if let Some(pending) = world.resource_mut::<PendingEntityRefs>() {
+        pending.0.clear();
+    }
     if let Some(physics) = world.resource_mut::<Physics>() {
         physics.clear();
     }
@@ -536,6 +640,11 @@ pub fn despawn_entity(world: &mut World, entity: Entity) -> bool {
         {
             renderer.remove_material(material);
         }
+        if let Some(SceneId(id)) = world.get::<SceneId>(member).copied()
+            && let Some(map) = world.resource_mut::<EntityMap>()
+        {
+            map.remove(id);
+        }
         world.despawn(member);
     }
     true
@@ -552,6 +661,7 @@ pub fn attach_entity(world: &mut World, entity: Entity, desc: &EntityDesc, asset
             source: desc.without_children(),
         },
     );
+    ackee_scene::ids::assign_scene_id(world, entity, desc.id);
     if let Some(name) = &desc.name {
         let _ = world.insert(entity, Name(name.clone()));
     }
@@ -646,6 +756,7 @@ pub fn attach_entity(world: &mut World, entity: Entity, desc: &EntityDesc, asset
         );
     }
     if !desc.components.is_empty() && world.resource::<ScriptHost>().is_some() {
+        let mut pending = Vec::new();
         world.resource_scope::<ScriptHost, _>(|world, host| {
             for component in &desc.components {
                 let result = host.resolve_type(&component.type_name).and_then(|name| {
@@ -656,8 +767,20 @@ pub fn attach_entity(world: &mut World, entity: Entity, desc: &EntityDesc, asset
                             ackee_core::log::warn!(component = %name, property, "unknown property in scene");
                             continue;
                         };
-                        match literal.to_value(ty) {
+                        let resolved = literal.to_value_resolving(ty, &|id| {
+                            ackee_scene::ids::entity_for_id(world, id).map(Entity::to_bits)
+                        });
+                        match resolved {
                             Some(value) => host.set_property(world, entity, &name, property, value)?,
+                            // The target may come later in the scene.
+                            None if ty.contains_entities() && literal.to_value(&strip_entities(ty)).is_some() => {
+                                pending.push(PendingEntityRef {
+                                    entity,
+                                    component: name.clone(),
+                                    property: property.clone(),
+                                    literal: literal.clone(),
+                                });
+                            }
                             None => ackee_core::log::warn!(component = %name, property, "property has the wrong type"),
                         }
                     }
@@ -668,6 +791,16 @@ pub fn attach_entity(world: &mut World, entity: Entity, desc: &EntityDesc, asset
                 }
             }
         });
+        if !pending.is_empty() {
+            if world.resource::<PendingEntityRefs>().is_none() {
+                world.insert_resource(PendingEntityRefs::default());
+            }
+            world
+                .resource_mut::<PendingEntityRefs>()
+                .expect("inserted above")
+                .0
+                .extend(pending);
+        }
     }
 }
 
@@ -1020,6 +1153,7 @@ pub fn capture_scene(world: &World) -> SceneFile {
         .query_ref::<(Entity, &SceneEntity, &Transform)>()
         .map(|(entity, scene, transform)| {
             let mut desc = scene.source.clone();
+            desc.id = world.get::<SceneId>(entity).map(|id| id.0);
             desc.transform = TransformDesc::from_transform(transform);
             if let (Some(body), Some(physics)) = (&mut desc.rigid_body, physics)
                 && let Some(velocity) = physics.linear_velocity(entity)
@@ -1043,8 +1177,23 @@ pub fn capture_scene(world: &World) -> SceneFile {
                         {
                             continue;
                         }
-                        if let Some(literal) = PropertyLiteral::from_value(&value, &field.ty) {
-                            component.properties.insert(property, literal);
+                        let literal =
+                            PropertyLiteral::from_value_resolving(&value, &field.ty, &|bits| {
+                                let target = Entity::from_bits(bits);
+                                world
+                                    .is_alive(target)
+                                    .then(|| world.get::<SceneId>(target).map(|id| id.0))
+                                    .flatten()
+                            });
+                        match literal {
+                            Some(literal) => {
+                                component.properties.insert(property, literal);
+                            }
+                            // A reference to an entity that is gone, say: not the stale
+                            // value the entity was spawned with.
+                            None => {
+                                component.properties.remove(&property);
+                            }
                         }
                     }
                 }
@@ -1158,5 +1307,24 @@ impl GameReport {
             positions.join(",\n"),
             sounds.join(", ")
         )
+    }
+}
+
+/// `ty` with entity references replaced by 64-bit integers, to tell a literal that only
+/// needs its targets from one of the wrong shape.
+fn strip_entities(ty: &ackee_reflect::TypeDesc) -> ackee_reflect::TypeDesc {
+    use ackee_reflect::TypeDesc as T;
+    match ty {
+        T::Entity => T::U64,
+        T::Array(element) => T::Array(Box::new(strip_entities(element))),
+        T::FixedArray(element, count) => T::FixedArray(Box::new(strip_entities(element)), *count),
+        T::Struct(desc) => {
+            let mut desc = (**desc).clone();
+            for field in &mut desc.fields {
+                field.ty = strip_entities(&field.ty);
+            }
+            T::Struct(std::sync::Arc::new(desc))
+        }
+        other => other.clone(),
     }
 }

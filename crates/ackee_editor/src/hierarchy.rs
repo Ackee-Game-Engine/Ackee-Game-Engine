@@ -8,9 +8,9 @@ use egui::{Color32, RichText, Stroke};
 
 use crate::app::UiState;
 
-/// A hierarchy row being dragged.
+/// A hierarchy row being dragged (onto other rows, or onto entity fields in the inspector).
 #[derive(Debug, Clone, Copy)]
-struct RowPayload(Entity);
+pub struct RowPayload(pub Entity);
 
 /// Pixels of indentation per level.
 const INDENT: f32 = 14.0;

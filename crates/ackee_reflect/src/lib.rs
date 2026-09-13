@@ -12,7 +12,12 @@
 use std::fmt;
 use std::sync::Arc;
 
+// The derive macro names this crate `::ackee_reflect`, also from inside it.
+extern crate self as ackee_reflect;
+
+pub mod binary;
 pub mod raw;
+pub mod reflect;
 
 mod access;
 mod function;
@@ -21,7 +26,9 @@ pub use access::{
     PropertySnapshot, RestoreReport, WriteError, capture, read, release, restore, validate_fields,
     write,
 };
+pub use ackee_reflect_derive::Reflect;
 pub use function::{EventDesc, FunctionDesc, FunctionFlags, ParamDesc};
+pub use reflect::Reflect;
 
 /// Kinds of reflected values. The numeric values are part of the C ABI
 /// (`ACKEE_PROPERTY_*`).
@@ -190,6 +197,16 @@ pub enum TypeDesc {
 }
 
 impl TypeDesc {
+    /// Whether values of this type hold entity references (directly or in arrays and structs).
+    pub fn contains_entities(&self) -> bool {
+        match self {
+            Self::Entity => true,
+            Self::Array(element) | Self::FixedArray(element, _) => element.contains_entities(),
+            Self::Struct(desc) => desc.fields.iter().any(|f| f.ty.contains_entities()),
+            _ => false,
+        }
+    }
+
     pub const fn kind(&self) -> PropertyType {
         match self {
             Self::Bool => PropertyType::Bool,
@@ -346,6 +363,11 @@ pub struct FieldMeta {
     pub category: Option<String>,
     /// The component function called when the replicated value changes.
     pub notify: Option<String>,
+    /// A display name for the inspector (engine types; gameplay properties show their name).
+    pub label: Option<String>,
+    /// How the inspector shows the value: `"color"` for an RGB vector, `"optional"` for a
+    /// zero-or-one element array (engine types).
+    pub hint: Option<String>,
 }
 
 /// One reflected property of a component or struct type.

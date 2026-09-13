@@ -22,6 +22,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+use ackee_reflect::Reflect;
 use serde::{Deserialize, Serialize};
 
 use crate::Transform;
@@ -74,6 +75,10 @@ fn is_default<T: Default + PartialEq>(value: &T) -> bool {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct EntityDesc {
+    /// Stable id that entity references in properties point at (see [`crate::ids`]). Unique
+    /// within the scene; the editor assigns one to every entity it creates.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     /// Prefab file. Like every asset path in scenes and prefabs, relative to the game's
@@ -119,6 +124,22 @@ impl EntityDesc {
         Self {
             children: Vec::new(),
             ..self.clone()
+        }
+    }
+
+    /// This entity and its descendants, parents first.
+    pub fn visit_mut(&mut self, f: &mut impl FnMut(&mut EntityDesc)) {
+        f(self);
+        for child in &mut self.children {
+            child.visit_mut(f);
+        }
+    }
+
+    /// This entity and its descendants, parents first.
+    pub fn visit(&self, f: &mut impl FnMut(&EntityDesc)) {
+        f(self);
+        for child in &self.children {
+            child.visit(f);
         }
     }
 }
@@ -197,16 +218,21 @@ pub enum MeshDesc {
     Gltf(String),
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Reflect)]
 #[serde(default)]
 pub struct MaterialDesc {
     /// Linear RGBA.
+    #[reflect(color, label = "Base color")]
     pub base_color: [f32; 4],
     /// sRGB image file, relative to the scene's directory. Unset uses the glTF texture (if any).
+    #[reflect(asset)]
     pub texture: Option<String>,
+    #[reflect(range(0.0, 1.0))]
     pub metallic: f32,
+    #[reflect(range(0.0, 1.0))]
     pub roughness: f32,
     /// Linear RGB, added on top of lighting.
+    #[reflect(color)]
     pub emissive: [f32; 3],
 }
 
@@ -222,12 +248,16 @@ impl Default for MaterialDesc {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Reflect)]
 #[serde(default)]
 pub struct CameraDesc {
+    #[reflect(label = "Field of view", range(10.0, 120.0))]
     pub fov_degrees: f32,
+    #[reflect(step = 0.01)]
     pub near: f32,
+    #[reflect(step = 1.0)]
     pub far: f32,
+    #[reflect(color, label = "Clear color")]
     pub clear_color: [f32; 4],
 }
 
@@ -242,11 +272,14 @@ impl Default for CameraDesc {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Reflect)]
 #[serde(default)]
 pub struct LightDesc {
+    #[reflect(color)]
     pub color: [f32; 3],
+    #[reflect(step = 0.02)]
     pub intensity: f32,
+    #[reflect(color)]
     pub ambient: [f32; 3],
     pub shadows: bool,
 }
@@ -263,16 +296,19 @@ impl Default for LightDesc {
 }
 
 /// A textured quad in the XY plane, for 2D games (or signs and billboards in 3D).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Reflect)]
 #[serde(default)]
 pub struct SpriteDesc {
     /// Image file relative to the asset directory; unset draws a solid quad.
+    #[reflect(asset)]
     pub texture: Option<String>,
     /// Linear RGBA tint.
+    #[reflect(color)]
     pub color: [f32; 4],
     /// Width and height in world units (multiplied by the transform's scale).
     pub size: [f32; 2],
     /// Pivot within the quad: (0, 0) bottom-left, (0.5, 0.5) center.
+    #[reflect(range(0.0, 1.0))]
     pub anchor: [f32; 2],
     /// Draw order; higher layers draw on top. Equal layers draw back to front by Z.
     pub layer: i32,
@@ -284,6 +320,7 @@ pub struct SpriteDesc {
     pub frame: u32,
     pub animations: Vec<SpriteAnimationDesc>,
     /// Animation to start with.
+    #[reflect(label = "Plays at start")]
     pub play: Option<String>,
 }
 
@@ -306,7 +343,7 @@ impl Default for SpriteDesc {
 }
 
 /// A named run of sprite sheet frames.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Reflect)]
 #[serde(default)]
 pub struct SpriteAnimationDesc {
     pub name: String,
@@ -329,11 +366,13 @@ impl Default for SpriteAnimationDesc {
 }
 
 /// An orthographic camera looking down -Z at the XY plane.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Reflect)]
 #[serde(default)]
 pub struct Camera2dDesc {
     /// Visible height in world units; the width follows the window's aspect ratio.
+    #[reflect(label = "Visible height", step = 0.1)]
     pub height: f32,
+    #[reflect(color, label = "Clear color")]
     pub clear_color: [f32; 4],
 }
 
@@ -347,7 +386,7 @@ impl Default for Camera2dDesc {
 }
 
 /// A particle emitter: billboards that move, shrink and fade over their lifetime.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Reflect)]
 #[serde(default)]
 pub struct ParticlesDesc {
     /// Particles per second while emitting.
@@ -362,6 +401,7 @@ pub struct ParticlesDesc {
     /// Emission direction in the entity's local space.
     pub direction: [f32; 3],
     /// Particles leave within this angle of `direction` (180 = all directions).
+    #[reflect(label = "Spread", range(0.0, 180.0))]
     pub spread_degrees: f32,
     /// Keep particles in the local XY plane (for 2D).
     pub flat: bool,
@@ -374,9 +414,12 @@ pub struct ParticlesDesc {
     /// Size at birth and at death.
     pub size: [f32; 2],
     /// Linear RGBA at birth and at death.
+    #[reflect(color)]
     pub color_start: [f32; 4],
+    #[reflect(color)]
     pub color_end: [f32; 4],
     /// Image file; unset uses a soft round dot.
+    #[reflect(asset)]
     pub texture: Option<String>,
     /// Add light instead of blending (sparks, fire, magic).
     pub additive: bool,
@@ -414,7 +457,7 @@ impl Default for ParticlesDesc {
 }
 
 /// Skeletal animation playback for a skinned glTF mesh.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Reflect)]
 #[serde(default)]
 pub struct AnimatorDesc {
     /// Clip to play at start (by name); unset plays the first clip.
@@ -435,22 +478,25 @@ impl Default for AnimatorDesc {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, Reflect)]
 pub enum BodyKind {
+    #[default]
     Dynamic,
     Fixed,
     Kinematic,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Reflect)]
 #[serde(default)]
 pub struct RigidBodyDesc {
+    #[reflect(label = "Type")]
     pub kind: BodyKind,
     /// Overrides the mass computed from collider density.
     pub mass: Option<f32>,
     pub linear_damping: f32,
     pub angular_damping: f32,
     pub lock_rotations: bool,
+    #[reflect(label = "Initial velocity")]
     pub linear_velocity: [f32; 3],
     pub angular_velocity: [f32; 3],
 }
@@ -501,9 +547,10 @@ impl Default for ColliderDesc {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Reflect)]
 #[serde(default)]
 pub struct CharacterControllerDesc {
+    #[reflect(label = "Max slope", range(0.0, 89.0))]
     pub max_slope_degrees: f32,
     pub step_height: f32,
     pub snap_to_ground: f32,
@@ -538,8 +585,7 @@ pub struct ComponentDesc {
 /// - Numbers, `true`/`false`, and lists of numbers for vectors, colors and matrices.
 /// - Strings for text, asset paths and enum values (by name).
 /// - Lists for arrays, and maps of field names for structs.
-///
-/// Entity references aren't stored yet (they need stable scene ids).
+/// - The [`SceneId`](crate::SceneId) number for entity references (0 for none).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum PropertyLiteral {
@@ -552,8 +598,19 @@ pub enum PropertyLiteral {
 }
 
 impl PropertyLiteral {
-    /// Converts to a reflected value of the given type.
+    /// Converts to a reflected value of the given type. Entity references other than "none"
+    /// can't be resolved this way; see [`PropertyLiteral::to_value_resolving`].
     pub fn to_value(&self, ty: &ackee_reflect::TypeDesc) -> Option<ackee_reflect::PropertyValue> {
+        self.to_value_resolving(ty, &|_| None)
+    }
+
+    /// Converts to a reflected value, turning scene ids into entity bits with `entity_of`.
+    /// `None` if the literal doesn't fit the type or a referenced entity doesn't exist.
+    pub fn to_value_resolving(
+        &self,
+        ty: &ackee_reflect::TypeDesc,
+        entity_of: &dyn Fn(u64) -> Option<u64>,
+    ) -> Option<ackee_reflect::PropertyValue> {
         use ackee_reflect::{PropertyValue as V, TypeDesc as T};
         let floats = |n: usize| -> Option<Vec<f32>> {
             match self {
@@ -585,6 +642,10 @@ impl PropertyLiteral {
             (T::String, Self::Text(s)) => V::String(s.clone()),
             (T::Asset, Self::Text(s)) => V::Asset(s.clone()),
             (T::Enum(desc), Self::Text(name)) => V::Enum(desc.value_of(name)?),
+            (T::Entity, Self::Number(n)) if *n == 0.0 => V::Entity(0),
+            (T::Entity, Self::Number(n)) if *n > 0.0 && n.fract() == 0.0 => {
+                V::Entity(entity_of(*n as u64)?)
+            }
             (T::Enum(desc), Self::Number(n)) => {
                 let value = *n as i32;
                 desc.name_of(value)?;
@@ -593,7 +654,7 @@ impl PropertyLiteral {
             (T::Array(element), _) => V::Array(
                 items()?
                     .iter()
-                    .map(|item| item.to_value(element))
+                    .map(|item| item.to_value_resolving(element, entity_of))
                     .collect::<Option<_>>()?,
             ),
             (T::FixedArray(element, count), _) => {
@@ -604,7 +665,7 @@ impl PropertyLiteral {
                 V::Array(
                     items
                         .iter()
-                        .map(|item| item.to_value(element))
+                        .map(|item| item.to_value_resolving(element, entity_of))
                         .collect::<Option<_>>()?,
                 )
             }
@@ -614,7 +675,11 @@ impl PropertyLiteral {
                     .iter()
                     .filter_map(|field| {
                         let literal = entries.get(&field.name)?;
-                        Some(literal.to_value(&field.ty).map(|v| (field.name.clone(), v)))
+                        Some(
+                            literal
+                                .to_value_resolving(&field.ty, entity_of)
+                                .map(|v| (field.name.clone(), v)),
+                        )
                     })
                     .collect::<Option<_>>()?,
             ),
@@ -622,11 +687,21 @@ impl PropertyLiteral {
         })
     }
 
-    /// The scene form of a value of type `ty`, or `None` for values scenes can't store
-    /// (entity references).
+    /// The scene form of a value of type `ty`, or `None` for values scenes can't store.
+    /// Entity references other than "none" need [`PropertyLiteral::from_value_resolving`].
     pub fn from_value(
         value: &ackee_reflect::PropertyValue,
         ty: &ackee_reflect::TypeDesc,
+    ) -> Option<Self> {
+        Self::from_value_resolving(value, ty, &|_| None)
+    }
+
+    /// The scene form of a value, turning entity bits into scene ids with `id_of`. `None`
+    /// if the value can't be stored, including references to entities without an id.
+    pub fn from_value_resolving(
+        value: &ackee_reflect::PropertyValue,
+        ty: &ackee_reflect::TypeDesc,
+        id_of: &dyn Fn(u64) -> Option<u64>,
     ) -> Option<Self> {
         use ackee_reflect::{PropertyValue as V, TypeDesc as T};
         let floats = |v: &[f32]| Self::Vector(v.iter().map(|x| f64::from(*x)).collect());
@@ -645,11 +720,12 @@ impl PropertyLiteral {
             (V::String(s) | V::Asset(s), _) => Self::Text(s.clone()),
             (V::Enum(v), T::Enum(desc)) => Self::Text(desc.name_of(*v)?.to_owned()),
             (V::Enum(v), _) => Self::Number(f64::from(*v)),
-            (V::Entity(_), _) => return None,
+            (V::Entity(0), _) => Self::Number(0.0),
+            (V::Entity(bits), _) => Self::Number(id_of(*bits)? as f64),
             (V::Array(items), T::Array(element) | T::FixedArray(element, _)) => {
                 let literals = items
                     .iter()
-                    .map(|item| Self::from_value(item, element))
+                    .map(|item| Self::from_value_resolving(item, element, id_of))
                     .collect::<Option<Vec<_>>>()?;
                 if literals.iter().all(|l| matches!(l, Self::Number(_))) && !literals.is_empty() {
                     Self::Vector(
@@ -670,12 +746,50 @@ impl PropertyLiteral {
                     .iter()
                     .filter_map(|(name, v)| {
                         let field = desc.fields.iter().find(|f| &f.name == name)?;
-                        Some((name.clone(), Self::from_value(v, &field.ty)?))
+                        Some((
+                            name.clone(),
+                            Self::from_value_resolving(v, &field.ty, id_of)?,
+                        ))
                     })
                     .collect(),
             ),
             (V::Array(_) | V::Struct(_), _) => return None,
         })
+    }
+
+    /// Rewrites the scene ids of entity references in a literal of type `ty` (for copies of
+    /// entities that refer to each other). "None" (0) stays.
+    pub fn map_entity_ids(&mut self, ty: &ackee_reflect::TypeDesc, f: &mut dyn FnMut(u64) -> u64) {
+        use ackee_reflect::TypeDesc as T;
+        match (ty, self) {
+            (T::Entity, Self::Number(n)) => map_id(n, f),
+            (T::Array(element) | T::FixedArray(element, _), Self::Vector(items))
+                if matches!(**element, T::Entity) =>
+            {
+                for n in items {
+                    map_id(n, f);
+                }
+            }
+            (T::Array(element) | T::FixedArray(element, _), Self::List(items)) => {
+                for item in items {
+                    item.map_entity_ids(element, f);
+                }
+            }
+            (T::Struct(desc), Self::Map(entries)) => {
+                for field in &desc.fields {
+                    if let Some(entry) = entries.get_mut(&field.name) {
+                        entry.map_entity_ids(&field.ty, f);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn map_id(n: &mut f64, f: &mut dyn FnMut(u64) -> u64) {
+    if *n > 0.0 && n.fract() == 0.0 {
+        *n = f(*n as u64) as f64;
     }
 }
 
@@ -760,6 +874,38 @@ impl SceneFile {
         })
     }
 
+    /// One more than the largest authored id in the scene (1 for a scene without ids).
+    pub fn next_authored_id(&self) -> u64 {
+        let mut next = 1;
+        for entity in &self.entities {
+            entity.visit(&mut |e| {
+                if let Some(id) = e.id.filter(|&id| id < crate::ids::RUNTIME_IDS_START) {
+                    next = next.max(id + 1);
+                }
+            });
+        }
+        next
+    }
+
+    /// Gives every entity without an id (or with a duplicate one) a fresh authored id.
+    /// Returns whether anything changed.
+    pub fn assign_missing_ids(&mut self) -> bool {
+        let mut next = self.next_authored_id();
+        let mut seen = std::collections::HashSet::new();
+        let mut changed = false;
+        for entity in &mut self.entities {
+            entity.visit_mut(&mut |e| {
+                if e.id.is_none_or(|id| id == 0 || !seen.insert(id)) {
+                    e.id = Some(next);
+                    seen.insert(next);
+                    next += 1;
+                    changed = true;
+                }
+            });
+        }
+        changed
+    }
+
     /// The scene without entities: environment and globals.
     pub fn clone_settings(&self) -> Self {
         Self {
@@ -811,8 +957,13 @@ fn resolve_entity(
 /// - Components: the template's, with the instance's property overrides merged by type;
 ///   component types only on the instance are appended.
 /// - Children: the template's, followed by the instance's.
+///
+/// Ids come from the instance only: a template's ids would repeat in every instance, so
+/// template entities get runtime ids when spawned.
 pub fn merge_prefab(template: EntityDesc, instance: &EntityDesc) -> EntityDesc {
     let mut merged = template;
+    merged.visit_mut(&mut |e| e.id = None);
+    merged.id = instance.id;
     merged.prefab = None;
     if instance.name.is_some() {
         merged.name.clone_from(&instance.name);
@@ -1107,6 +1258,102 @@ mod tests {
             old.to_value(&stats),
             Some(V::Struct(vec![("title".into(), V::String("Old".into()))]))
         );
+    }
+
+    #[test]
+    fn entity_references_are_stored_as_scene_ids() {
+        use std::sync::Arc;
+
+        use ackee_reflect::{FieldDesc, PropertyValue as V, StructDesc, TypeDesc as T};
+        // Scene id 3 is entity bits 0x1_0000_0009, 4 is 0x2_0000_000A.
+        let entity_of = |id: u64| match id {
+            3 => Some(0x1_0000_0009),
+            4 => Some(0x2_0000_000A),
+            _ => None,
+        };
+        let id_of = |bits: u64| match bits {
+            0x1_0000_0009 => Some(3),
+            0x2_0000_000A => Some(4),
+            _ => None,
+        };
+        let pair = T::Struct(Arc::new(StructDesc {
+            name: "Pair".into(),
+            size: 16,
+            align: 8,
+            fields: vec![
+                FieldDesc::new("a", T::Entity, 0),
+                FieldDesc::new("b", T::Entity, 8),
+            ],
+        }));
+        let entities = T::Array(Box::new(T::Entity));
+        let cases = [
+            (T::Entity, V::Entity(0x1_0000_0009)),
+            (T::Entity, V::Entity(0)),
+            (
+                entities.clone(),
+                V::Array(vec![
+                    V::Entity(0x2_0000_000A),
+                    V::Entity(0),
+                    V::Entity(0x1_0000_0009),
+                ]),
+            ),
+            (
+                pair.clone(),
+                V::Struct(vec![
+                    ("a".into(), V::Entity(0x2_0000_000A)),
+                    ("b".into(), V::Entity(0)),
+                ]),
+            ),
+        ];
+        for (ty, value) in cases {
+            let mut literal = PropertyLiteral::from_value_resolving(&value, &ty, &id_of).unwrap();
+            let text = ron::to_string(&literal).unwrap();
+            let parsed: PropertyLiteral = ron::from_str(&text).unwrap();
+            assert_eq!(
+                parsed.to_value_resolving(&ty, &entity_of),
+                Some(value.clone()),
+                "{ty}: {text}"
+            );
+            // Copies of entities that refer to each other get their references moved along.
+            literal.map_entity_ids(&ty, &mut |id| id + 10);
+            let moved = |id: u64| entity_of(id - 10);
+            assert_eq!(
+                literal.to_value_resolving(&ty, &moved),
+                Some(value),
+                "{ty}: {text}"
+            );
+        }
+        assert!(
+            pair.contains_entities() && entities.contains_entities() && !T::F32.contains_entities()
+        );
+        // Unknown ids and entities without ids don't resolve.
+        assert_eq!(
+            PropertyLiteral::Number(5.0).to_value_resolving(&T::Entity, &entity_of),
+            None
+        );
+        assert_eq!(
+            PropertyLiteral::from_value_resolving(&V::Entity(77), &T::Entity, &id_of),
+            None
+        );
+        assert_eq!(PropertyLiteral::Number(3.0).to_value(&T::Entity), None);
+        assert_eq!(
+            PropertyLiteral::Number(0.0).to_value(&T::Entity),
+            Some(V::Entity(0))
+        );
+
+        // Ids: missing and duplicate ones are filled in after the largest authored id.
+        let mut scene: SceneFile = ron::from_str(
+            "(entities: [(id: Some(4), children: [(), (id: Some(4))]), (id: Some(1099511627777))])",
+        )
+        .unwrap();
+        assert_eq!(scene.next_authored_id(), 5);
+        assert!(scene.assign_missing_ids());
+        let mut ids = Vec::new();
+        for entity in &scene.entities {
+            entity.visit(&mut |e| ids.push(e.id.unwrap()));
+        }
+        assert_eq!(ids, [4, 5, 6, 1099511627777]);
+        assert!(!scene.assign_missing_ids());
     }
 
     #[test]

@@ -27,12 +27,13 @@ Ackee is a modular 3D and 2D game engine written in Rust. Gameplay code lives in
 |---|---|
 | `ackee_core` | Math (glam), logging (tracing), time, generational handles, errors, the frame profiler |
 | `ackee_ecs` | Archetype ECS with runtime-registered component types |
-| `ackee_reflect` | Type descriptors (fields, offsets, types and metadata), values, engine-allocated strings and arrays, and function and event descriptions shared by both languages |
+| `ackee_reflect` | Type descriptors (fields, offsets, types and metadata), values, engine-allocated strings and arrays, function and event descriptions shared by both languages, `Reflect` for engine types, and the binary value encoding |
+| `ackee_reflect_derive` | `#[derive(Reflect)]` for engine types |
 | `ackee_platform` | Window, input devices, input action maps |
 | `ackee_render` | wgpu renderer: PBR, shadows, skinned meshes, sprites, particles, post-processing, in-game UI |
 | `ackee_asset` | glTF (meshes, materials, skins, animation clips) and image import, cooked models |
 | `ackee_vfs` | Virtual file system: `.ackpak` content packs mounted over the disk |
-| `ackee_scene` | Transforms, scene/prefab serialization, UI draw commands, seeded random numbers |
+| `ackee_scene` | Transforms, scene/prefab serialization, stable scene ids, the reflected engine component registry, UI draw commands, seeded random numbers |
 | `ackee_physics` | rapier3d integration |
 | `ackee_audio` | kira integration |
 | `ackee_script_api` | The `extern "C"` API; cbindgen generates `ackee_api.h` from it |
@@ -73,6 +74,11 @@ C++ component types aren't known when the engine is compiled. The ECS therefore 
   - String and array buffers come from the engine's allocator, so the engine can write them into module objects and the module frees them.
   - Components expose functions and events. `call_function` reaches a function of any component in either language, and the engine's own functions (`natives.rs`) share the same descriptions.
   - A component can't be called through the engine while its own callback runs.
+- **Engine reflection and scene ids ([ADR 0013](adr/0013-engine-reflection-and-scene-ids.md)).**
+  - Engine types derive `ackee_reflect::Reflect`; the inspector draws them from their descriptions.
+  - The `EngineComponents` resource lists engine components (`Transform`, `Camera`, `Sprite`, ...) that `component_get_field` / `component_set_field` reach by name.
+  - Scene entities carry a `SceneId`, found through the `EntityMap` resource; entity properties are stored in scenes and saves as scene ids.
+  - `ackee_reflect::binary` encodes reflected values compactly and deterministically.
 - The loader rejects modules that target another ABI major version, C++ older than C++20, or Rust older than edition 2024 / rustc 1.89.
 
 ### 4. C++ SDK (C++20 minimum)

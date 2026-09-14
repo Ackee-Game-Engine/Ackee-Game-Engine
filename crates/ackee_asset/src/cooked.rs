@@ -8,10 +8,11 @@
 use glam::{Mat4, Quat, Vec3};
 
 use crate::animation::{AnimationClip, Channel, Joint, JointPose, Keyframes, Skeleton};
-use crate::mesh::{ImageData, MaterialData, MeshData, ModelData, Primitive};
+use crate::mesh::{ImageData, MaterialData, MeshData, ModelData, Primitive, TextureRef};
 
 pub const MODEL_MAGIC: &[u8; 8] = b"ACKMODEL";
-pub const MODEL_VERSION: u32 = 1;
+/// Version 2 added tangents, the second UV set and the material maps.
+pub const MODEL_VERSION: u32 = 2;
 
 pub fn is_cooked_model(bytes: &[u8]) -> bool {
     bytes.starts_with(MODEL_MAGIC)
@@ -33,7 +34,16 @@ pub fn encode_model(model: &ModelData) -> Vec<u8> {
     for material in &model.materials {
         w.opt_str(material.name.as_deref());
         w.f32s(&material.base_color_factor);
-        w.opt_index(material.base_color_texture);
+        w.opt_texture(material.base_color_texture);
+        w.f32(material.metallic_factor);
+        w.f32(material.roughness_factor);
+        w.opt_texture(material.metallic_roughness_texture);
+        w.opt_texture(material.normal_texture);
+        w.f32(material.normal_scale);
+        w.opt_texture(material.occlusion_texture);
+        w.f32(material.occlusion_strength);
+        w.f32s(&material.emissive_factor);
+        w.opt_texture(material.emissive_texture);
     }
     w.len(model.primitives.len());
     for primitive in &model.primitives {
@@ -42,8 +52,12 @@ pub fn encode_model(model: &ModelData) -> Vec<u8> {
         mesh.positions.iter().for_each(|v| w.f32s(v));
         w.len(mesh.normals.len());
         mesh.normals.iter().for_each(|v| w.f32s(v));
+        w.len(mesh.tangents.len());
+        mesh.tangents.iter().for_each(|v| w.f32s(v));
         w.len(mesh.uvs.len());
         mesh.uvs.iter().for_each(|v| w.f32s(v));
+        w.len(mesh.uvs1.len());
+        mesh.uvs1.iter().for_each(|v| w.f32s(v));
         w.len(mesh.indices.len());
         mesh.indices.iter().for_each(|&i| w.u32(i));
         w.len(mesh.joints.len());
@@ -136,14 +150,25 @@ pub fn decode_model(bytes: &[u8]) -> Result<ModelData, String> {
         model.materials.push(MaterialData {
             name: r.opt_str()?,
             base_color_factor: r.f32s()?,
-            base_color_texture: r.opt_index()?,
+            base_color_texture: r.opt_texture()?,
+            metallic_factor: r.f32()?,
+            roughness_factor: r.f32()?,
+            metallic_roughness_texture: r.opt_texture()?,
+            normal_texture: r.opt_texture()?,
+            normal_scale: r.f32()?,
+            occlusion_texture: r.opt_texture()?,
+            occlusion_strength: r.f32()?,
+            emissive_factor: r.f32s()?,
+            emissive_texture: r.opt_texture()?,
         });
     }
     for _ in 0..r.len()? {
         let mesh = MeshData {
             positions: r.vec(|r| r.f32s())?,
             normals: r.vec(|r| r.f32s())?,
+            tangents: r.vec(|r| r.f32s())?,
             uvs: r.vec(|r| r.f32s())?,
+            uvs1: r.vec(|r| r.f32s())?,
             indices: r.vec(|r| r.u32())?,
             joints: r.vec(|r| Ok([r.u16()?, r.u16()?, r.u16()?, r.u16()?]))?,
             weights: r.vec(|r| r.f32s())?,
@@ -246,6 +271,11 @@ impl Writer {
     fn opt_index(&mut self, index: Option<usize>) {
         self.u32(index.map_or(u32::MAX, |i| u32::try_from(i).expect("index fits u32")));
     }
+    /// An image index (`u32::MAX` for none) and its UV set.
+    fn opt_texture(&mut self, texture: Option<TextureRef>) {
+        self.opt_index(texture.map(|t| t.image));
+        self.u32(texture.map_or(0, |t| t.uv_set));
+    }
 }
 
 struct Reader<'a>(&'a [u8]);
@@ -300,6 +330,11 @@ impl<'a> Reader<'a> {
             i => Some(i as usize),
         })
     }
+    fn opt_texture(&mut self) -> Result<Option<TextureRef>, String> {
+        let image = self.opt_index()?;
+        let uv_set = self.u32()?;
+        Ok(image.map(|image| TextureRef { image, uv_set }))
+    }
     /// A length-prefixed list. The length is checked against the remaining bytes (every item
     /// takes at least one) so a corrupt count can't reserve a huge allocation.
     fn vec<T>(
@@ -324,6 +359,7 @@ mod tests {
 
     fn sample() -> ModelData {
         let mut mesh = MeshData::cube(1.0);
+        mesh.uvs1 = mesh.uvs.iter().map(|[u, v]| [v * 0.5, u * 0.5]).collect();
         mesh.joints = vec![[0, 1, 0, 0]; mesh.positions.len()];
         mesh.weights = vec![[0.25, 0.75, 0.0, 0.0]; mesh.positions.len()];
         ModelData {
@@ -342,7 +378,19 @@ mod tests {
             materials: vec![MaterialData {
                 name: Some("Body".into()),
                 base_color_factor: [0.1, 0.2, 0.3, 1.0],
-                base_color_texture: Some(0),
+                base_color_texture: Some(TextureRef::new(0)),
+                metallic_factor: 0.25,
+                roughness_factor: 0.75,
+                metallic_roughness_texture: Some(TextureRef::new(1)),
+                normal_texture: Some(TextureRef {
+                    image: 1,
+                    uv_set: 1,
+                }),
+                normal_scale: 0.5,
+                occlusion_texture: None,
+                occlusion_strength: 0.8,
+                emissive_factor: [1.0, 0.5, 0.0],
+                emissive_texture: Some(TextureRef::new(0)),
             }],
             images: vec![ImageData {
                 width: 2,

@@ -234,6 +234,23 @@ pub struct MaterialDesc {
     /// Linear RGB, added on top of lighting.
     #[reflect(color)]
     pub emissive: [f32; 3],
+    /// Tangent-space normal map (linear). Unset uses the glTF normal map (if any).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[reflect(asset, label = "Normal map")]
+    pub normal_map: Option<String>,
+    /// Roughness in G and metallic in B (linear); multiplies `metallic` and `roughness`.
+    /// Unset uses the glTF map (if any).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[reflect(asset, label = "Metallic-roughness map")]
+    pub metallic_roughness_map: Option<String>,
+    /// Ambient occlusion in R (linear). Unset uses the glTF map (if any).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[reflect(asset, label = "Occlusion map")]
+    pub occlusion_map: Option<String>,
+    /// sRGB; multiplies `emissive`. Unset uses the glTF map (if any).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[reflect(asset, label = "Emissive map")]
+    pub emissive_map: Option<String>,
 }
 
 impl Default for MaterialDesc {
@@ -244,6 +261,10 @@ impl Default for MaterialDesc {
             metallic: 0.0,
             roughness: 0.6,
             emissive: [0.0; 3],
+            normal_map: None,
+            metallic_roughness_map: None,
+            occlusion_map: None,
+            emissive_map: None,
         }
     }
 }

@@ -8,9 +8,13 @@ pub mod cooked;
 mod gltf_import;
 mod loader;
 mod mesh;
+mod tangents;
+mod texture;
 
 pub use gltf_import::load_gltf;
 pub use loader::{AssetLoader, Decode, LoadState};
+pub use tangents::generate_tangents;
+pub use texture::{ColorSpace, mip_level_count};
 
 /// Loads a PNG or JPEG file as sRGB RGBA8.
 pub fn load_image(path: impl AsRef<std::path::Path>) -> Result<ImageData, AssetError> {
@@ -36,7 +40,7 @@ pub fn decode_image(path: &std::path::Path, bytes: &[u8]) -> Result<ImageData, A
         rgba8: image.into_raw(),
     })
 }
-pub use mesh::{ImageData, MaterialData, MeshData, ModelData, Primitive};
+pub use mesh::{ImageData, MaterialData, MeshData, ModelData, Primitive, TextureRef};
 
 use std::fmt;
 use std::path::PathBuf;

@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use ackee_asset::{MeshData, ModelData};
+use ackee_asset::{ColorSpace, MaterialData, MeshData, ModelData, TextureRef};
 use ackee_audio::Audio;
 use ackee_core::math::Vec3;
 use ackee_core::{FixedTime, Handle, Time};
@@ -12,8 +12,8 @@ use ackee_ecs::{Entity, World};
 use ackee_physics::{CharacterController, Collider, Physics, RigidBody};
 use ackee_platform::{Input, InputMap, InputRecording};
 use ackee_render::{
-    Camera, Camera2d, DirectionalLight, GpuMesh, GpuTexture, MaterialDesc, MeshRenderer,
-    ParticleEmitter, Renderer, SkinnedMeshRenderer, Sprite,
+    Camera, Camera2d, DirectionalLight, GpuMesh, GpuTexture, MaterialDesc, MaterialTexture,
+    MeshRenderer, ParticleEmitter, Renderer, SkinnedMeshRenderer, Sprite, TextureOptions,
 };
 use ackee_scene::format::{
     EntityDesc, EnvironmentDesc, MeshDesc, PropertyLiteral, SceneFile, TransformDesc,
@@ -814,10 +814,12 @@ type SharedAnimation = (
 #[derive(Debug, Default)]
 struct RenderAssetCache {
     meshes: HashMap<String, Handle<GpuMesh>>,
-    /// Image files.
+    /// Image files used by sprites and the UI (one level).
     textures: HashMap<PathBuf, Handle<GpuTexture>>,
-    /// Base color textures embedded in glTF files.
-    model_textures: HashMap<PathBuf, Handle<GpuTexture>>,
+    /// Image files used by materials (mipmapped), by color space.
+    material_textures: HashMap<(PathBuf, ColorSpace), Handle<GpuTexture>>,
+    /// Images embedded in glTF files that materials use: file, image index, color space.
+    model_textures: HashMap<(PathBuf, usize, ColorSpace), Handle<GpuTexture>>,
     /// Meshes loaded from glTF files.
     model_meshes: HashMap<PathBuf, Handle<GpuMesh>>,
     models: HashMap<PathBuf, ModelData>,
@@ -943,10 +945,25 @@ pub fn reload_changed_render_assets(world: &mut World) {
         .collect();
     let renderer = world.resource_mut::<Renderer>().expect("checked above");
     for path in changed {
-        if let Some(&handle) = cache.textures.get(&path) {
+        let handles: Vec<Handle<GpuTexture>> = cache
+            .textures
+            .get(&path)
+            .into_iter()
+            .chain(
+                cache
+                    .material_textures
+                    .iter()
+                    .filter(|((file, _), _)| *file == path)
+                    .map(|(_, handle)| handle),
+            )
+            .copied()
+            .collect();
+        if !handles.is_empty() {
             match ackee_asset::load_image(&path) {
                 Ok(image) => {
-                    renderer.replace_texture(handle, &image);
+                    for handle in handles {
+                        renderer.replace_texture(handle, &image);
+                    }
                     ackee_core::log::info!(path = %path.display(), "hot reloaded texture");
                 }
                 Err(error) => {
@@ -961,13 +978,14 @@ pub fn reload_changed_render_assets(world: &mut World) {
                     if let Some(&mesh) = cache.model_meshes.get(&path) {
                         renderer.replace_mesh(mesh, &model.primitives[0].mesh);
                     }
-                    let image = model.primitives[0]
-                        .material
-                        .and_then(|i| model.materials[i].base_color_texture)
-                        .map(|i| &model.images[i]);
-                    if let (Some(image), Some(&texture)) = (image, cache.model_textures.get(&path))
+                    for ((_, image, _), &texture) in cache
+                        .model_textures
+                        .iter()
+                        .filter(|((file, ..), _)| *file == path)
                     {
-                        renderer.replace_texture(texture, image);
+                        if let Some(image) = model.images.get(*image) {
+                            renderer.replace_texture(texture, image);
+                        }
                     }
                     cache.models.insert(path.clone(), model);
                     ackee_core::log::info!(path = %path.display(), "hot reloaded model");
@@ -1042,7 +1060,6 @@ fn attach_mesh(
     let renderer = world.resource_mut::<Renderer>().expect("checked above");
     let material_desc = desc.material.clone().unwrap_or_default();
 
-    let mut model_texture = None;
     let key = format!("{mesh:?}");
     let mesh_handle = match cache.meshes.get(&key) {
         Some(handle) => Some(*handle),
@@ -1068,47 +1085,45 @@ fn attach_mesh(
             })
         }
     };
-    if let MeshDesc::Gltf(path) = mesh {
-        let path = asset_root.join(path);
-        if let Some(image) = load_model(&mut cache, &path).and_then(|model| {
-            let material = model.primitives[0].material.map(|i| &model.materials[i])?;
-            material.base_color_texture.map(|i| model.images[i].clone())
-        }) {
-            let handle = *cache
-                .model_textures
-                .entry(path)
-                .or_insert_with(|| renderer.upload_texture(&image));
-            model_texture = Some(handle);
-        }
-    }
-    let texture = match &material_desc.texture {
-        Some(file) => {
-            let path = asset_root.join(file);
-            match cache.textures.get(&path) {
-                Some(handle) => Some(*handle),
-                None => match ackee_asset::load_image(&path) {
-                    Ok(image) => {
-                        let handle = renderer.upload_texture(&image);
-                        cache.watch(&path);
-                        cache.textures.insert(path, handle);
-                        Some(handle)
-                    }
-                    Err(error) => {
-                        ackee_core::log::error!(%error, "cannot load texture");
-                        None
-                    }
-                },
+    let model_path = mesh_desc_path(mesh).map(|path| asset_root.join(path));
+    let model_material = model_path.as_ref().and_then(|path| {
+        let model = load_model(&mut cache, path)?;
+        model.primitives[0]
+            .material
+            .and_then(|i| model.materials.get(i))
+            .cloned()
+    });
+    // Maps the scene names come from image files; the others from the glTF material.
+    let [base_color, normal, metallic_roughness, occlusion, emissive] =
+        MaterialMap::ALL.map(|map| match map.scene_file(&material_desc) {
+            Some(file) => material_file_texture(
+                &mut cache,
+                renderer,
+                &asset_root.join(file),
+                map.color_space(),
+            ),
+            None => {
+                let (path, reference) = model_path
+                    .as_ref()
+                    .zip(model_material.as_ref().and_then(|m| map.model_texture(m)))?;
+                model_texture(&mut cache, renderer, path, reference, map.color_space())
             }
-        }
-        None => model_texture,
-    };
+        });
     if let Some(mesh) = mesh_handle {
         let material = renderer.create_material(MaterialDesc {
             base_color: material_desc.base_color,
-            base_color_texture: texture,
+            base_color_texture: base_color,
             metallic: material_desc.metallic,
             roughness: material_desc.roughness,
+            metallic_roughness_texture: metallic_roughness,
+            normal_texture: normal,
+            normal_scale: model_material.as_ref().map_or(1.0, |m| m.normal_scale),
+            occlusion_texture: occlusion,
+            occlusion_strength: model_material
+                .as_ref()
+                .map_or(1.0, |m| m.occlusion_strength),
             emissive: material_desc.emissive,
+            emissive_texture: emissive,
         });
         let skinned = match mesh_desc_path(mesh_desc) {
             Some(path) => cache.skinned.get(&asset_root.join(path)).cloned(),
@@ -1146,6 +1161,110 @@ fn attach_mesh(
         }
     }
     world.insert_resource(cache);
+}
+
+/// The texture maps a material has, in [`MaterialDesc`] terms.
+#[derive(Debug, Clone, Copy)]
+enum MaterialMap {
+    BaseColor,
+    Normal,
+    MetallicRoughness,
+    Occlusion,
+    Emissive,
+}
+
+impl MaterialMap {
+    const ALL: [Self; 5] = [
+        Self::BaseColor,
+        Self::Normal,
+        Self::MetallicRoughness,
+        Self::Occlusion,
+        Self::Emissive,
+    ];
+
+    fn color_space(self) -> ColorSpace {
+        match self {
+            Self::BaseColor | Self::Emissive => ColorSpace::Srgb,
+            Self::Normal | Self::MetallicRoughness | Self::Occlusion => ColorSpace::Linear,
+        }
+    }
+
+    fn scene_file(self, desc: &ackee_scene::format::MaterialDesc) -> Option<&str> {
+        match self {
+            Self::BaseColor => desc.texture.as_deref(),
+            Self::Normal => desc.normal_map.as_deref(),
+            Self::MetallicRoughness => desc.metallic_roughness_map.as_deref(),
+            Self::Occlusion => desc.occlusion_map.as_deref(),
+            Self::Emissive => desc.emissive_map.as_deref(),
+        }
+    }
+
+    fn model_texture(self, material: &MaterialData) -> Option<TextureRef> {
+        match self {
+            Self::BaseColor => material.base_color_texture,
+            Self::Normal => material.normal_texture,
+            Self::MetallicRoughness => material.metallic_roughness_texture,
+            Self::Occlusion => material.occlusion_texture,
+            Self::Emissive => material.emissive_texture,
+        }
+    }
+}
+
+/// Loads (once per color space) and uploads a mipmapped material texture from an image file.
+fn material_file_texture(
+    cache: &mut RenderAssetCache,
+    renderer: &mut Renderer,
+    path: &Path,
+    color_space: ColorSpace,
+) -> Option<MaterialTexture> {
+    let key = (path.to_owned(), color_space);
+    if let Some(&handle) = cache.material_textures.get(&key) {
+        return Some(handle.into());
+    }
+    match ackee_asset::load_image(path) {
+        Ok(image) => {
+            let options = TextureOptions {
+                color_space,
+                mipmaps: true,
+            };
+            let handle = renderer.upload_texture_with(&image, options);
+            cache.watch(path);
+            cache.material_textures.insert(key, handle);
+            Some(handle.into())
+        }
+        Err(error) => {
+            ackee_core::log::error!(%error, "cannot load texture");
+            None
+        }
+    }
+}
+
+/// Uploads (once per color space) an image embedded in a loaded glTF file.
+fn model_texture(
+    cache: &mut RenderAssetCache,
+    renderer: &mut Renderer,
+    path: &Path,
+    reference: TextureRef,
+    color_space: ColorSpace,
+) -> Option<MaterialTexture> {
+    let key = (path.to_owned(), reference.image, color_space);
+    let handle = match cache.model_textures.get(&key) {
+        Some(&handle) => handle,
+        None => {
+            let image = cache.models.get(path)?.images.get(reference.image)?;
+            let options = TextureOptions {
+                color_space,
+                mipmaps: true,
+            };
+            let handle = renderer.upload_texture_with(image, options);
+            cache.model_textures.insert(key, handle);
+            handle
+        }
+    };
+    Some(MaterialTexture {
+        texture: handle,
+        uv_set: reference.uv_set,
+    })
 }
 
 fn load_model<'a>(cache: &'a mut RenderAssetCache, path: &Path) -> Option<&'a ModelData> {

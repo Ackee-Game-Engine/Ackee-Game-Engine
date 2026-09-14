@@ -155,7 +155,7 @@ graph TD
 ```
 After Phase 6 there are three parallel tracks: rendering (7), physics then networking (8 → 9), and visual scripting (10). Dashed edges are soft: the phase can start first and adds the linked items when the other phase lands. Web (11) comes after all three so it can check each of them on both tiers. Terrain and dynamic GI come last, and their **Done when** criteria include the web tiers.
 
-## Phase 6: Engine foundations v2. Milestone: "Solid Ground" ← *current*
+## Phase 6: Engine foundations v2. Milestone: "Solid Ground"
 Internal work that networking, graphs, ragdolls, terrain and web would otherwise each redo on their own.
 
 **Builds on Phase 5:** `ackee_vfs` packs and cooking, `ackee package` / `game.toml`, `Animator`, the profiler, and the test support in `crates/ackee_engine/tests/support/`.
@@ -238,8 +238,13 @@ Internal work that networking, graphs, ragdolls, terrain and web would otherwise
 
 **Risks:** string and array ownership across compilers; the parallel extension arrays falling out of sync; the render graph port changing byte-identical screenshots (keep golden images from before the port); rapier snapshot size (fine for rewinding small worlds; networking uses its own compact snapshots).
 
-## Phase 7: Advanced rendering. Milestone: "Lights On"
-- [ ] **Vertex format and textures:** add tangents (vec4) and a second UV set; normal, occlusion/roughness/metallic and emissive maps; mipmaps and anisotropic samplers.
+## Phase 7: Advanced rendering. Milestone: "Lights On" ← *current*
+- [x] **Vertex format and textures:** add tangents (vec4) and a second UV set; normal, occlusion/roughness/metallic and emissive maps; mipmaps and anisotropic samplers.
+  - `MeshData` gains `tangents` and `uvs1`. Tangents come from MikkTSpace (`bevy_mikktspace`): generated at glTF import when the file has none, for the procedural shapes, and at upload for hand-built meshes. `MaterialData` imports every glTF map with its UV set, and the metallic, roughness, emissive, normal-scale and occlusion-strength factors. Cooked models are now version 2 (tangents, second UV set, maps).
+  - `MaterialDesc` binds five maps as `MaterialTexture { texture, uv_set }`. Missing maps bind white or flat-normal 1×1 textures, and a uniform flag skips normal mapping, so untextured surfaces render byte-identically to before (checked against the headless images from before the change; only the new anisotropic filtering changes textured surfaces). Occlusion darkens only ambient light.
+  - `Renderer::upload_texture_with(image, TextureOptions)` chooses sRGB or linear storage and a CPU-built mip chain (`ImageData::mip_chain`: an integer 2×2 box filter that averages sRGB in linear light, identical on every platform and tier). `upload_texture` stays single-level for sprites and UI. The material sampler is trilinear with 16× anisotropy, which wgpu clamps where unsupported. Both tiers render the same.
+  - Scenes name maps with `normal_map`, `metallic_roughness_map`, `occlusion_map` and `emissive_map`; the glTF file's maps fill in the rest. The game plugin caches and hot-reloads material textures per color space.
+  - Tests: `crates/ackee_asset` (mip chains, tangents, glTF maps and UV sets, cooked round trip), `crates/ackee_render/tests/headless.rs` (normal, occlusion and emissive maps, the second UV set, mipmapped minification) and `crates/ackee_engine/tests/materials.rs` (scene maps).
 - [ ] **Cooked textures:** Phase 5 packs store PNGs. Following ADR 0006's rule for expensive assets, `ackee cook` adds a versioned cooked texture form: full mip chain, BC7 for color, BC5 for normals, and an RGBA8 fallback. The cooked model format gains tangents.
 - [ ] **Material assets:** `*.material.ron` files with lit, unlit, masked and transparent templates. One bind group per material asset instead of one per entity.
 - [ ] **GPU scene**

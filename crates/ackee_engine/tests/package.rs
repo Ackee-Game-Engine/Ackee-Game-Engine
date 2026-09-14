@@ -188,6 +188,16 @@ fn cooking_rejects_broken_scenes() {
         error.contains("`rock.png`, which does not exist"),
         "{error}"
     );
+    std::fs::write(
+        assets.join("prefabs/rock.ron"),
+        "(mesh: Some(Cube), material: Some((normal_map: Some(\"rock_normal.png\"))))",
+    )
+    .unwrap();
+    let error = cook_to_file(&options, &scratch.join("out.ackpak")).unwrap_err();
+    assert!(
+        error.contains("`rock_normal.png`, which does not exist"),
+        "material maps are checked too: {error}"
+    );
     std::fs::remove_file(assets.join("prefabs/rock.ron")).unwrap();
 
     std::fs::write(

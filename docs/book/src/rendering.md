@@ -14,7 +14,9 @@ mesh: Some(Capsule(radius: 0.4, half_height: 0.5)),
 mesh: Some(Gltf("models/robot.gltf")),          // .gltf or .glb
 ```
 
-glTF files bring their own base color textures and materials. Skinned glTF models animate; see
+glTF files bring their own texture maps (base color, normal, metallic-roughness, occlusion and
+emissive), tangents and a second UV set. When a file has no tangents, the importer generates
+them with MikkTSpace, as the glTF specification asks. Skinned glTF models animate; see
 [Skeletal animation](animation.md).
 
 ## Materials
@@ -30,6 +32,30 @@ material: Some((
     emissive: (2.6, 1.2, 0.12),           // linear RGB added on top; values above 1 bloom
 )),
 ```
+
+Texture maps follow the glTF conventions:
+
+```ron
+material: Some((
+    texture: Some("textures/bricks_color.png"),
+    normal_map: Some("textures/bricks_normal.png"),             // tangent space, +Y = +V
+    metallic_roughness_map: Some("textures/bricks_orm.png"),    // roughness in G, metallic in B
+    occlusion_map: Some("textures/bricks_orm.png"),             // ambient occlusion in R
+    emissive_map: Some("textures/bricks_glow.png"),             // sRGB
+    metallic: 1.0,                         // the maps multiply these factors
+    roughness: 1.0,
+    emissive: (1.0, 1.0, 1.0),
+)),
+```
+
+- A map the scene doesn't name comes from the glTF file, if the mesh has one. The scene's
+  factors (`base_color`, `metallic`, `roughness`, `emissive`) always apply, so set `metallic`,
+  `roughness` and `emissive` to 1 when the maps carry the values.
+- Occlusion darkens only ambient light, not the sun.
+- Color and emissive maps are sRGB; normal, metallic-roughness and occlusion maps are linear.
+- Material textures get a full mip chain when they load (built on the CPU, averaging color in
+  linear light) and are sampled with trilinear, 16× anisotropic filtering where the GPU
+  supports it. Sprite and UI images keep a single level.
 
 ## Cameras
 

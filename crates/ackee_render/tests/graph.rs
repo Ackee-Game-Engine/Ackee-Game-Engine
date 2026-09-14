@@ -178,7 +178,7 @@ fn shaders_reload_from_disk_and_bad_edits_keep_the_old_shaders() {
     let forward = dir.join("forward.wgsl");
     edit(
         &forward,
-        "let color = direct * PI + ambient + material.emissive.rgb;",
+        "let color = direct * PI + ambient + material.emissive.rgb * emissive_map;",
         "let color = vec3<f32>(0.0, 0.5, 0.0);",
         Duration::from_secs(2),
     );

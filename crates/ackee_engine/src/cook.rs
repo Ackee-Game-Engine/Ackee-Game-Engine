@@ -197,18 +197,31 @@ pub fn cook(options: &CookOptions) -> Result<(PackWriter, CookReport), String> {
     Ok((pack, report))
 }
 
-/// Files an entity loads: its glTF mesh and its material, sprite and particle textures.
+/// Files an entity loads: its glTF mesh, its material's texture maps, and its sprite and
+/// particle textures.
 fn asset_references(entity: &EntityDesc) -> Vec<&str> {
     let mesh = entity.mesh.as_ref().and_then(|mesh| match mesh {
         MeshDesc::Gltf(path) => Some(path.as_str()),
         _ => None,
     });
+    let material = entity.material.as_ref().map_or([None; 5], |m| {
+        [
+            m.texture.as_deref(),
+            m.normal_map.as_deref(),
+            m.metallic_roughness_map.as_deref(),
+            m.occlusion_map.as_deref(),
+            m.emissive_map.as_deref(),
+        ]
+    });
     let textures = [
-        entity.material.as_ref().and_then(|m| m.texture.as_deref()),
         entity.sprite.as_ref().and_then(|s| s.texture.as_deref()),
         entity.particles.as_ref().and_then(|p| p.texture.as_deref()),
     ];
-    std::iter::once(mesh).chain(textures).flatten().collect()
+    std::iter::once(mesh)
+        .chain(material)
+        .chain(textures)
+        .flatten()
+        .collect()
 }
 
 /// Cooks into a pack file.

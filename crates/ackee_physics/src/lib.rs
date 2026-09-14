@@ -26,6 +26,8 @@
 //! results on the same build. With the `deterministic` feature (rapier's
 //! `enhanced-determinism`), results are meant to match across platforms too.
 
+mod joints;
+
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
@@ -35,10 +37,12 @@ use ackee_core::math::{Quat, Vec3};
 use ackee_ecs::{Component, Entity, World};
 use ackee_scene::Transform;
 pub use ackee_scene::format::{
-    BodyKind, CharacterControllerDesc, ColliderDesc, CombineRule, DEFAULT_LAYER,
+    AxisMode, BodyKind, CharacterControllerDesc, ColliderDesc, CombineRule, DEFAULT_LAYER,
+    JointAxisDesc, JointDesc, JointKind, JointMotorDesc, JointSolver, MotorModelDesc,
     PhysicsMaterialDesc, RigidBodyDesc, ShapeDesc,
 };
 use ackee_scene::hierarchy::{Parent, set_world_transform, world_transform};
+pub use joints::{Joint, JointBroken};
 use rapier3d::control::{CharacterAutostep, CharacterLength, KinematicCharacterController};
 use rapier3d::prelude::*;
 
@@ -317,6 +321,12 @@ pub struct Physics {
     fixed: FixedTimestep,
     events: Vec<ContactEvent>,
     layers: CollisionLayers,
+    joints: HashMap<Entity, joints::JointRecord>,
+    /// A fixed body for joints to the world, made when the first one is.
+    world_anchor: Option<RigidBodyHandle>,
+    broken_joints: Vec<JointBroken>,
+    /// Entities whose joint can't be made (warned once).
+    invalid_joints: HashSet<Entity>,
 }
 
 impl std::fmt::Debug for Physics {
@@ -357,6 +367,8 @@ pub struct PhysicsSnapshot {
     records: HashMap<Entity, BodyRecord>,
     attached: HashMap<Entity, AttachedRecord>,
     entity_by_collider: HashMap<ColliderHandle, Entity>,
+    joints: HashMap<Entity, joints::JointRecord>,
+    world_anchor: Option<RigidBodyHandle>,
     fixed: FixedTimestep,
     transforms: Vec<(Entity, Transform)>,
 }
@@ -383,6 +395,10 @@ impl Physics {
             fixed: FixedTimestep::new(fixed_step),
             events: Vec::new(),
             layers: CollisionLayers::default(),
+            joints: HashMap::new(),
+            world_anchor: None,
+            broken_joints: Vec::new(),
+            invalid_joints: HashSet::new(),
         }
     }
 
@@ -423,6 +439,16 @@ impl Physics {
         })
     }
 
+    /// Solver iterations per step (rapier's default is 4). More iterations make stiff joint
+    /// chains and stacks hold together more tightly, at a proportional cost.
+    pub fn solver_iterations(&self) -> usize {
+        self.world.integration_parameters.num_solver_iterations
+    }
+
+    pub fn set_solver_iterations(&mut self, iterations: usize) {
+        self.world.integration_parameters.num_solver_iterations = iterations.max(1);
+    }
+
     pub fn gravity(&self) -> Vec3 {
         self.world.gravity
     }
@@ -455,6 +481,7 @@ impl Physics {
     pub fn step(&mut self, world: &mut World, delta: Duration) -> u32 {
         self.sync(world);
         self.events.clear();
+        self.broken_joints.clear();
         let steps = self.fixed.advance(delta);
         for _ in 0..steps {
             self.simulate();
@@ -466,6 +493,7 @@ impl Physics {
     /// Starts a frame: forgets the previous frame's contact events.
     pub fn begin_frame(&mut self) {
         self.events.clear();
+        self.broken_joints.clear();
     }
 
     /// Runs exactly one simulation step: syncs ECS changes, steps, and writes poses back.
@@ -502,6 +530,7 @@ impl Physics {
                 });
             }
         }
+        self.break_joints();
     }
 
     /// Creates rapier objects for new physics entities, removes those of despawned
@@ -555,6 +584,8 @@ impl Physics {
         for (entity, owner) in children {
             self.attach(world, entity, owner);
         }
+
+        self.sync_joints(world);
 
         // Teleports: a world transform that differs from what physics last wrote.
         for (entity, record) in &mut self.records {
@@ -820,6 +851,8 @@ impl Physics {
             records: self.records.clone(),
             attached: self.attached.clone(),
             entity_by_collider: self.entity_by_collider.clone(),
+            joints: self.joints.clone(),
+            world_anchor: self.world_anchor,
             fixed: self.fixed.clone(),
             transforms,
         }
@@ -846,6 +879,9 @@ impl Physics {
         self.records = s.records;
         self.attached = s.attached;
         self.entity_by_collider = s.entity_by_collider;
+        self.joints = s.joints;
+        self.world_anchor = s.world_anchor;
+        self.broken_joints.clear();
         self.fixed = s.fixed;
         self.events.clear();
         for (entity, transform) in s.transforms {
@@ -883,14 +919,39 @@ impl Physics {
     /// Removes every body (e.g. before loading another scene).
     pub fn clear(&mut self) {
         let entities: Vec<Entity> = self.records.keys().copied().collect();
+        let joints: Vec<Entity> = self.joints.keys().copied().collect();
+        for entity in joints {
+            self.remove_joint(entity);
+        }
         for entity in entities {
             self.remove(entity);
         }
         self.events.clear();
+        self.broken_joints.clear();
     }
 
     fn write_back(&mut self, world: &mut World) {
-        for (entity, record) in &mut self.records {
+        // Parents before children: a child body's local transform is taken relative to its
+        // parent's pose, so the parent must already be in place.
+        let mut order: Vec<(usize, Entity)> = self
+            .records
+            .keys()
+            .map(|&entity| {
+                let mut depth = 0;
+                let mut current = entity;
+                while let Some(parent) = world.get::<Parent>(current) {
+                    depth += 1;
+                    current = parent.0;
+                }
+                (depth, entity)
+            })
+            .collect();
+        order.sort_by_key(|&(depth, entity)| (depth, entity.to_bits()));
+        for (_, entity) in order {
+            let Some(record) = self.records.get_mut(&entity) else {
+                continue;
+            };
+            let entity = &entity;
             let Some(body) = self.world.bodies.get(record.body) else {
                 continue;
             };
@@ -957,6 +1018,12 @@ impl Physics {
         } else {
             self.attached.get(&entity).map(|a| a.owner)
         }
+    }
+
+    /// Where the simulation has the entity's body: its position and rotation in world space.
+    pub fn body_pose(&self, entity: Entity) -> Option<(Vec3, Quat)> {
+        let pose = self.body(entity)?.position();
+        Some((pose.translation, pose.rotation))
     }
 
     /// The body's mass in kilograms, from its colliders' shapes and densities (or `mass`).

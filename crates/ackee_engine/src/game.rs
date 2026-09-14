@@ -10,7 +10,7 @@ use ackee_core::math::Vec3;
 use ackee_core::{FixedTime, Handle, Time};
 use ackee_ecs::{Entity, World};
 use ackee_physics::{
-    CharacterController, Collider, ColliderMesh, MeshGeometry, Physics, PhysicsMaterialDesc,
+    CharacterController, Collider, ColliderMesh, Joint, MeshGeometry, Physics, PhysicsMaterialDesc,
     RigidBody, ShapeDesc,
 };
 use ackee_platform::{Input, InputMap, InputRecording};
@@ -889,6 +889,10 @@ pub fn attach_entity(world: &mut World, entity: Entity, desc: &EntityDesc, asset
             }
         }
         let _ = world.insert(entity, Collider(collider));
+    }
+    if let Some(joint) = &desc.joint {
+        // `joint.other` is a scene id; physics finds the entity once it exists.
+        let _ = world.insert(entity, Joint::new(joint.clone()));
     }
     if let Some(controller) = desc.character_controller {
         let _ = world.insert(

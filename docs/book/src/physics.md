@@ -99,6 +99,65 @@ default), `Min`, `Multiply` or `Max`. If the two colliders ask for different rul
 in that list wins, so an icy `Min` floor stays slippery under any shoe and a `Max` ball bounces
 off anything.
 
+## Joints
+
+A `joint` connects an entity's body to another entity's body, named by its scene `id`, or to
+the world when `other` is left out:
+
+```ron
+(id: Some(3), name: Some("Door frame"), collider: Some((shape: Cuboid(half_extents: (0.1, 1.0, 0.1))))),
+(
+    name: Some("Door"),
+    transform: (translation: (0.5, 1.0, 0.0)),
+    rigid_body: Some(()),
+    collider: Some((shape: Cuboid(half_extents: (0.5, 1.0, 0.05)))),
+    joint: Some((
+        other: Some(3),
+        kind: Revolute(limits: Some((0.0, 110.0))),
+        anchor: (-0.5, 0.0, 0.0),   // the hinge, in the door's space
+        axis: (0.0, 1.0, 0.0),      // turning about Y
+        motors: [(axis: AngularX, target_position: 0.0, stiffness: 20.0, damping: 4.0)],
+    )),
+),
+```
+
+The joint's frame sits at `anchor` with its X axis along `axis`, and is fixed to both bodies
+where they are when the joint is made, so a joint starts at position 0. `other_anchor` puts the
+other side's anchor somewhere else (in the other entity's space, or the world's), for example
+to pull a rope taut.
+
+| `kind` | Allows |
+|---|---|
+| `Fixed` | Nothing: the bodies move as one |
+| `Revolute(limits: Some((min, max)))` | Turning about `axis`, within the limits in degrees (`None` for free) |
+| `Prismatic(limits: ...)` | Sliding along `axis`, within the limits in meters |
+| `Distance(min: a, max: b)` | Anchors between `a` and `b` meters apart |
+| `Rope(max: b)` | Anchors at most `b` meters apart |
+| `Spherical(swing1: ..., swing2: ..., twist: ...)` | A ball joint: swinging up to `swing1` and `swing2` degrees about the frame's Y and Z, and twisting within `twist` about `axis` |
+| `Generic(axes: (...))` | Each of linear X, Y, Z and angular X, Y, Z `Locked`, `Free` or `Limited((min, max))` |
+
+Other fields:
+
+- `motors`: drive an axis (`LinearX` ... `AngularZ`, where X is `axis`) toward
+  `target_position` and `target_velocity` with `stiffness` and `damping`, up to `max_force`.
+  `model: Acceleration` (the default) scales them by the bodies' masses, so the same values
+  work for a crate and a car; `Force` uses them as they are.
+- `break_force`: the joint breaks when its force passes this many newtons.
+- `solver: Multibody`: solve the joint in reduced coordinates. Chains (ropes, ragdoll limbs)
+  stay exactly together, but multibody joints must form a tree (no loops, one parent per body)
+  and can't break. The default `Impulse` solver can form loops and break, but long stiff
+  chains stretch a little; `Physics::set_solver_iterations` (default 4) tightens them.
+- `collide_connected`: let the two bodies collide with each other (off by default).
+
+An entity has one joint. A body that needs more (the last plank of a bridge, tied to both its
+neighbour and a post) gets a collider-only child for each extra joint: the child is part of
+the body, and its joint acts on it.
+
+Engine code reads joints with `Physics::joint_position(entity, axis)` (meters or radians),
+`joint_anchor_distance` and `joint_swing`, retargets motors with `set_joint_motor_target`, and
+sees broken joints in `Physics::broken_joints()` for the frame. (Gameplay code gets these with
+ABI 1.5.)
+
 ## Collision layers
 
 Layers decide what collides with what. A project lists up to 32 in `ackee.toml`, and the pairs

@@ -8,9 +8,10 @@ use std::path::Path;
 
 use ackee_engine::reflect::{FieldDesc, FieldFlags, FieldMeta, PropertyValue, Reflect, TypeDesc};
 use ackee_engine::scene::format::{
-    AnimatorDesc, Camera2dDesc, CameraDesc, CharacterControllerDesc, ColliderDesc, CombineRule,
-    DEFAULT_LAYER, EntityDesc, LightDesc, LightProbesDesc, MaterialDesc, MeshDesc, ParticlesDesc,
-    PointLightDesc, RigidBodyDesc, ShapeDesc, SpotLightDesc, SpriteDesc, TransformDesc,
+    AnimatorDesc, AxisMode, Camera2dDesc, CameraDesc, CharacterControllerDesc, ColliderDesc,
+    CombineRule, DEFAULT_LAYER, EntityDesc, JointAxisDesc, JointDesc, JointKind, JointMotorDesc,
+    JointSolver, LightDesc, LightProbesDesc, MaterialDesc, MeshDesc, ParticlesDesc, PointLightDesc,
+    RigidBodyDesc, ShapeDesc, SpotLightDesc, SpriteDesc, TransformDesc,
 };
 use egui::{Color32, RichText, Ui};
 
@@ -112,6 +113,13 @@ pub fn show(ui: &mut Ui, editor: &mut Editor, state: &mut UiState) {
                     &mut desc.collider,
                     !inherited(|t| t.collider.is_some()),
                     |ui, collider| collider_ui(ui, collider, editor.asset_root(), &layer_names),
+                );
+                optional(
+                    ui,
+                    "Joint",
+                    &mut desc.joint,
+                    !inherited(|t| t.joint.is_some()),
+                    |ui, joint| joint_ui(ui, joint, editor),
                 );
                 optional(
                     ui,
@@ -576,6 +584,240 @@ fn collider_ui(ui: &mut Ui, collider: &mut ColliderDesc, asset_root: &Path, laye
             })
             .response
             .on_hover_text("Collision layers and what collides with what: Project Settings");
+        ui.end_row();
+    });
+}
+
+fn joint_ui(ui: &mut Ui, joint: &mut JointDesc, editor: &Editor) {
+    grid(ui, "joint", |ui| {
+        ui.label("Connected to");
+        ui.horizontal(|ui| {
+            let target = joint.other.and_then(|id| editor.entity_with_scene_id(id));
+            let label = match (joint.other, target) {
+                (None, _) => "(the world)".to_owned(),
+                (Some(_), Some(entity)) => editor
+                    .description(entity)
+                    .and_then(|d| d.name.clone())
+                    .unwrap_or_else(|| "(unnamed)".into()),
+                (Some(id), None) => format!("(missing: id {id})"),
+            };
+            let response = ui
+                .add(egui::Button::new(label).min_size(egui::vec2(140.0, 0.0)))
+                .on_hover_text(
+                    "Drag an entity from the hierarchy; its body is the joint's other side",
+                );
+            if let Some(payload) = response.dnd_release_payload::<RowPayload>()
+                && let Some(id) = editor.saved_scene_id(payload.0)
+            {
+                joint.other = Some(id);
+            }
+            if joint.other.is_some() && ui.small_button("World").clicked() {
+                joint.other = None;
+            }
+        });
+        ui.end_row();
+
+        let kinds = [
+            "Fixed",
+            "Revolute",
+            "Prismatic",
+            "Distance",
+            "Rope",
+            "Spherical",
+            "Generic",
+        ];
+        let current = match joint.kind {
+            JointKind::Fixed => 0,
+            JointKind::Revolute { .. } => 1,
+            JointKind::Prismatic { .. } => 2,
+            JointKind::Distance { .. } => 3,
+            JointKind::Rope { .. } => 4,
+            JointKind::Spherical { .. } => 5,
+            JointKind::Generic { .. } => 6,
+        };
+        let mut selected = current;
+        ui.label("Kind");
+        egui::ComboBox::from_id_salt("joint_kind")
+            .selected_text(kinds[current])
+            .show_ui(ui, |ui| {
+                for (i, kind) in kinds.iter().enumerate() {
+                    ui.selectable_value(&mut selected, i, *kind);
+                }
+            });
+        ui.end_row();
+        if selected != current {
+            joint.kind = match selected {
+                0 => JointKind::Fixed,
+                1 => JointKind::Revolute { limits: None },
+                2 => JointKind::Prismatic { limits: None },
+                3 => JointKind::Distance { min: 0.5, max: 1.0 },
+                4 => JointKind::Rope { max: 1.0 },
+                5 => JointKind::Spherical {
+                    swing1: None,
+                    swing2: None,
+                    twist: None,
+                },
+                _ => JointKind::Generic {
+                    axes: [AxisMode::Locked; 6],
+                },
+            };
+        }
+        let optional_range =
+            |ui: &mut Ui, label: &str, limits: &mut Option<[f32; 2]>, speed: f32| {
+                ui.label(label);
+                ui.horizontal(|ui| {
+                    let mut on = limits.is_some();
+                    if ui.checkbox(&mut on, "").changed() {
+                        *limits = on.then_some([-45.0, 45.0]);
+                    }
+                    if let Some([min, max]) = limits {
+                        ui.add(egui::DragValue::new(min).speed(speed).prefix("min "));
+                        ui.add(egui::DragValue::new(max).speed(speed).prefix("max "));
+                    }
+                });
+                ui.end_row();
+            };
+        match &mut joint.kind {
+            JointKind::Fixed => {}
+            JointKind::Revolute { limits } => optional_range(ui, "Limits (°)", limits, 0.5),
+            JointKind::Prismatic { limits } => optional_range(ui, "Limits (m)", limits, 0.01),
+            JointKind::Distance { min, max } => {
+                drag(ui, "Min distance", min, 0.01);
+                drag(ui, "Max distance", max, 0.01);
+            }
+            JointKind::Rope { max } => drag(ui, "Length", max, 0.01),
+            JointKind::Spherical {
+                swing1,
+                swing2,
+                twist,
+            } => {
+                for (label, swing) in [("Swing Y (°)", swing1), ("Swing Z (°)", swing2)] {
+                    ui.label(label);
+                    ui.horizontal(|ui| {
+                        let mut on = swing.is_some();
+                        if ui.checkbox(&mut on, "").changed() {
+                            *swing = on.then_some(45.0);
+                        }
+                        if let Some(value) = swing {
+                            ui.add(egui::DragValue::new(value).speed(0.5).range(0.0..=180.0));
+                        }
+                    });
+                    ui.end_row();
+                }
+                optional_range(ui, "Twist (°)", twist, 0.5);
+            }
+            JointKind::Generic { axes } => {
+                for (mode, name) in axes.iter_mut().zip([
+                    "Linear X",
+                    "Linear Y",
+                    "Linear Z",
+                    "Angular X",
+                    "Angular Y",
+                    "Angular Z",
+                ]) {
+                    ui.label(name);
+                    ui.horizontal(|ui| {
+                        let mut index = match mode {
+                            AxisMode::Locked => 0,
+                            AxisMode::Free => 1,
+                            AxisMode::Limited(_) => 2,
+                        };
+                        egui::ComboBox::from_id_salt(("joint_axis", name))
+                            .selected_text(["Locked", "Free", "Limited"][index])
+                            .show_ui(ui, |ui| {
+                                for (i, label) in ["Locked", "Free", "Limited"].iter().enumerate() {
+                                    ui.selectable_value(&mut index, i, *label);
+                                }
+                            });
+                        *mode = match (index, *mode) {
+                            (0, _) => AxisMode::Locked,
+                            (1, _) => AxisMode::Free,
+                            (_, AxisMode::Limited(limits)) => AxisMode::Limited(limits),
+                            _ => AxisMode::Limited([-1.0, 1.0]),
+                        };
+                        if let AxisMode::Limited([min, max]) = mode {
+                            ui.add(egui::DragValue::new(min).speed(0.01));
+                            ui.add(egui::DragValue::new(max).speed(0.01));
+                        }
+                    });
+                    ui.end_row();
+                }
+            }
+        }
+        vec3(ui, "Anchor", &mut joint.anchor, 0.01);
+        vec3(ui, "Axis", &mut joint.axis, 0.01);
+        ui.label("Other anchor");
+        ui.horizontal(|ui| {
+            let mut set = joint.other_anchor.is_some();
+            if ui
+                .checkbox(&mut set, "")
+                .on_hover_text("Off: wherever the anchor is when the joint is made")
+                .changed()
+            {
+                joint.other_anchor = set.then_some([0.0; 3]);
+            }
+            if let Some(anchor) = &mut joint.other_anchor {
+                for component in anchor.iter_mut() {
+                    ui.add(egui::DragValue::new(component).speed(0.01));
+                }
+            }
+        });
+        ui.end_row();
+        ui.label("Break force (N)");
+        ui.horizontal(|ui| {
+            let mut breaks = joint.break_force.is_some();
+            if ui.checkbox(&mut breaks, "").changed() {
+                joint.break_force = breaks.then_some(1_000.0);
+            }
+            if let Some(force) = &mut joint.break_force {
+                ui.add(
+                    egui::DragValue::new(force)
+                        .speed(10.0)
+                        .range(0.0..=f32::MAX),
+                );
+            }
+        });
+        ui.end_row();
+        ui.label("Solver");
+        egui::ComboBox::from_id_salt("joint_solver")
+            .selected_text(format!("{:?}", joint.solver))
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut joint.solver, JointSolver::Impulse, "Impulse");
+                ui.selectable_value(&mut joint.solver, JointSolver::Multibody, "Multibody");
+            });
+        ui.end_row();
+        ui.label("Collide connected");
+        ui.checkbox(&mut joint.collide_connected, "");
+        ui.end_row();
+
+        let mut remove = None;
+        for (index, motor) in joint.motors.iter_mut().enumerate() {
+            ui.label(format!("Motor {}", index + 1));
+            ui.horizontal(|ui| {
+                egui::ComboBox::from_id_salt(("joint_motor_axis", index))
+                    .selected_text(format!("{:?}", motor.axis))
+                    .show_ui(ui, |ui| {
+                        for axis in JointAxisDesc::ALL {
+                            ui.selectable_value(&mut motor.axis, axis, format!("{axis:?}"));
+                        }
+                    });
+                if ui.small_button("x").clicked() {
+                    remove = Some(index);
+                }
+            });
+            ui.end_row();
+            drag(ui, "  Target position", &mut motor.target_position, 0.1);
+            drag(ui, "  Target velocity", &mut motor.target_velocity, 0.1);
+            drag(ui, "  Stiffness", &mut motor.stiffness, 0.5);
+            drag(ui, "  Damping", &mut motor.damping, 0.1);
+        }
+        if let Some(index) = remove {
+            joint.motors.remove(index);
+        }
+        ui.label("");
+        if ui.button("Add motor").clicked() {
+            joint.motors.push(JointMotorDesc::default());
+        }
         ui.end_row();
     });
 }

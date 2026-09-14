@@ -104,6 +104,8 @@ pub struct UiState {
     pub view: ViewCamera,
     /// What the view shows: the lit scene or a renderer debug view.
     pub debug_view: ackee_engine::render::DebugView,
+    /// Draw collider shapes, joints and contacts over the view.
+    pub physics_debug: bool,
     /// The viewport's size in physical pixels, measured while drawing the UI.
     pub viewport_pixels: Option<[u32; 2]>,
     /// The viewport's rectangle in window pixels: left, top, width, height.
@@ -187,6 +189,7 @@ impl EditorApp {
                 snapping: false,
                 view: ViewCamera::Scene,
                 debug_view: ackee_engine::render::DebugView::None,
+                physics_debug: false,
                 viewport_pixels: None,
                 viewport_rect: None,
                 viewport_texture: None,
@@ -330,9 +333,29 @@ impl EditorApp {
         let _scope = ackee_engine::core::profile::scope("render scene");
         let game_view = self.ui.view == ViewCamera::Game && self.editor.has_game_camera();
         let scene_camera = (self.editor.camera.transform(), self.editor.camera.camera());
+        let editing = self.editor.is_editing();
+        let physics_debug = self.ui.physics_debug;
         let world = self.editor.world_mut();
         if world.resource::<Renderer>().is_none() {
             return;
+        }
+        world.insert_resource(ackee_engine::game::PhysicsDebugDraw {
+            enabled: physics_debug,
+            mode: ackee_engine::physics::PhysicsDebugMode {
+                contacts: true,
+                ..Default::default()
+            },
+            on_top: false,
+        });
+        // Play mode's schedule draws them; while editing, bring physics up to date with the
+        // scene (without simulating) and draw them here.
+        if physics_debug && editing {
+            if world.resource::<ackee_engine::physics::Physics>().is_some() {
+                world.resource_scope::<ackee_engine::physics::Physics, _>(|world, physics| {
+                    physics.sync(world);
+                });
+            }
+            ackee_engine::game::draw_physics_debug(world);
         }
         let pixels = self.ui.viewport_pixels;
         let debug_view = self.ui.debug_view;
@@ -810,6 +833,8 @@ impl EditorApp {
                 .on_hover_text(
                     "Albedo, normals, how many lights shade each cluster, shadow cascades or overdraw",
                 );
+            ui.toggle_value(&mut self.ui.physics_debug, "Physics")
+                .on_hover_text("Draw collider shapes, joints and contacts");
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let building = self.ui.build.as_ref().is_some_and(|b| b.result().is_none());

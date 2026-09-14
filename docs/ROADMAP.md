@@ -420,7 +420,17 @@ This phase stays on rapier3d and extends `crates/ackee_physics`, which today has
   - **Tests:**
     - `crates/ackee_physics/tests/queries.rs`: a ball cast onto a floor through a sensor at 9.5 m; a shelf in the way unless masked out; a range limit; a rotated plank reaching a wall 1 m early; starting inside; hull shapes refused. Point projection outside, inside (solid and hollow) and masked. A resting cube's four contact points at the floor with separations under 1 cm, impulses adding up to its weight over a step, and the same contact from the floor's side, gone when lifted. Force events for a hard landing (started, over 100 N) but not for resting under the threshold, and for resting above a 5 N one.
     - `crates/ackee_engine/tests/physics_events.rs`: through the game schedule, a crate falling through a trigger zone onto a floor produces exactly one TriggerEnter and TriggerExit each way, one CollisionBegin each way, no CollisionEnd, a ContactForce over 50 N with opposite forces on the two sides, and a lamp's weak joint breaking once.
-- [ ] **Debug drawing:** rapier's `DebugRenderPipeline` feeds a `DebugLines` render-graph pass, toggled in the editor and the player.
+- [x] **Debug drawing:** rapier's `DebugRenderPipeline` feeds a `DebugLines` render-graph pass, toggled in the editor and the player.
+  - **Renderer:** `Renderer::draw_debug_lines(lines)` queues `DebugLine { from, to, color, on_top }` for the next frame. The "debug lines" graph pass runs after post-processing and before the UI, onto the output with the scene depth attached read-only. Two line-list pipelines, depth-tested and always on top, work the same on both tiers. `RenderStats::debug_lines` counts them, and the shader hot-reloads with the others.
+  - **Physics:** `Physics::debug_lines(PhysicsDebugMode)` runs rapier's debug render pipeline (the `debug-render` feature) for colliders, body axes, joints, contacts and bounding boxes. HSLA colors are converted to linear RGBA, and the anchor body for world joints is left out.
+  - **Engine:** the `PhysicsDebugDraw` resource (`enabled`, `mode`, `on_top`) and `draw_physics_debug`, called from a PostUpdate game system.
+  - **Player:** `--physics-debug`, and F3 to toggle.
+  - **Editor:** a Physics toggle in the toolbar that includes contacts. While editing it syncs physics with the scene without simulating, so colliders show where the scene puts them.
+  - **Tests:**
+    - `crates/ackee_render/tests/debug_lines.rs`: on both tiers and on Vulkan, D3D12 and GL, an on-top red line shows across a cube, a depth-tested green line behind it is hidden by the cube but visible beside it, the stats count 2, and the next frame is byte-identical to one without lines.
+    - `crates/ackee_physics/tests/debug_draw.rs`: a ball's outline lies on its sphere, a box's on its edges, and fixed and dynamic colors differ. Bounding boxes, axes (three per body, none for the world anchor), rope joint lines reaching the anchor, and resting contacts.
+    - `crates/ackee_engine/tests/physics_debug.rs`: lines reach the renderer only while enabled, for one frame.
+    - A unit test for the color conversion.
 - [ ] **Editor:** joint anchor and limit gizmos (arcs and cones), collider shape handles, "simulate selection".
 - [ ] **ABI 1.5:** `physics_add_force`, `physics_add_torque`, `physics_apply_impulse_at_point`, `get/set_angular_velocity`, `shape_cast`, `joint_set_motor_target`, `joint_get_position`, and layer-mask versions of raycast and overlap.
 

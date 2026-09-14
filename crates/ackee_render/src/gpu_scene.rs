@@ -161,6 +161,8 @@ pub struct RenderStats {
     pub particles: u32,
     /// Whether a compute pass simulated them (Full tier).
     pub gpu_particles: bool,
+    /// Debug line segments drawn.
+    pub debug_lines: u32,
 }
 
 /// Where per-object data lives on the GPU.

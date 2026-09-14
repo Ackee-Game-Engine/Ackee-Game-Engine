@@ -43,6 +43,7 @@ gameplay code moves bodies and asks questions.
 | `friction_combine`, `restitution_combine` | `Average` | See [Physics materials](#physics-materials) |
 | `sensor` | `false` | Detects overlaps without colliding |
 | `layer` | `"default"` | See [Collision layers](#collision-layers) |
+| `force_event_threshold` | none | Newtons; publish `ContactForce` events when pushed harder |
 
 An entity with a collider but no rigid body is fixed.
 
@@ -258,6 +259,34 @@ if (const auto result = move_character(desired_offset, dt)) {
   distance, point), ignoring sensors and the excluded entity.
 - `overlaps()` lists the entities touching this entity's sensor collider. Pickups and the
   Blaster ship use it.
+
+Engine code has more (gameplay code gets them with ABI 1.5), each limited to the layers in a
+mask:
+
+- `Physics::shape_cast(shape, position, rotation, direction, max_distance, exclude, mask)`
+  sweeps a primitive shape (box, ball, capsule, cylinder, cone, rounded box) and returns the
+  first solid collider it touches: the entity, how far it travelled, the point and the surface
+  normal, and whether it started inside.
+- `Physics::project_point(point, max_distance, solid, mask)` finds the closest point on a
+  collider. With `solid`, a point inside a collider is its own projection.
+- `Physics::contacts(entity)` lists what the entity's collider touches: the other entity, the
+  normal toward it, each contact point with its separation and impulse, and the total impulse.
+
+## Physics events
+
+After every fixed step, the engine publishes that step's physics events through the event
+registry, on both entities involved, under the component name `physics`:
+
+| Event | Arguments | When |
+|---|---|---|
+| `CollisionBegin`, `CollisionEnd` | other entity | Two solid colliders start or stop touching |
+| `TriggerEnter`, `TriggerExit` | other entity | A collider enters or leaves a sensor |
+| `ContactForce` | other entity, magnitude (N), force on this entity (N) | A collider with a `force_event_threshold` is pushed harder than it |
+| `JointBroken` | other entity (none for the world) | The entity's joint broke |
+
+Engine code subscribes with `ScriptHost::subscribe("CollisionBegin", |event| ...)`, and reads
+`Physics::events()`, `force_events()` and `broken_joints()` for the frame. Visual scripting
+(Phase 10) builds its collision and trigger nodes on these events.
 
 ## Rewinding and determinism
 

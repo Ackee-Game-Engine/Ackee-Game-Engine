@@ -189,9 +189,16 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
             system(|world: &mut World| {
                 if world.resource::<Physics>().is_some() {
                     ackee_core::profile_scope!("physics");
-                    world.resource_scope::<Physics, _>(|world, physics| {
+                    let events = world.resource_scope::<Physics, _>(|world, physics| {
+                        let before = PhysicsEventCounts::of(physics);
                         physics.step_fixed(world);
+                        physics_events(physics, before)
                     });
+                    if !events.is_empty()
+                        && let Some(host) = world.resource_mut::<ScriptHost>()
+                    {
+                        host.publish(events);
+                    }
                 }
             })
             .label(PHYSICS),
@@ -237,6 +244,81 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
         Stage::PostUpdate,
         system(ackee_scene::hierarchy::propagate_transforms).label(TRANSFORMS),
     );
+}
+
+/// The component name physics events are published under.
+pub const PHYSICS_EVENTS: &str = "physics";
+
+/// How many events physics had collected before a step, so the step's own can be told apart.
+#[derive(Clone, Copy)]
+struct PhysicsEventCounts {
+    contacts: usize,
+    forces: usize,
+    broken: usize,
+}
+
+impl PhysicsEventCounts {
+    fn of(physics: &Physics) -> Self {
+        Self {
+            contacts: physics.events().len(),
+            forces: physics.force_events().len(),
+            broken: physics.broken_joints().len(),
+        }
+    }
+}
+
+/// A step's physics events as registry events, on both entities involved (component
+/// [`PHYSICS_EVENTS`]):
+///
+/// - `CollisionBegin(other)` / `CollisionEnd(other)` for solid contacts;
+/// - `TriggerEnter(other)` / `TriggerExit(other)` when either collider is a sensor;
+/// - `ContactForce(other, magnitude, force)` for colliders with a `force_event_threshold`
+///   (`force` pushes the receiving entity);
+/// - `JointBroken(other)` on the entity whose joint broke (other is 0 for the world).
+fn physics_events(
+    physics: &Physics,
+    before: PhysicsEventCounts,
+) -> Vec<ackee_script_host::ScriptEvent> {
+    use ackee_reflect::PropertyValue;
+    let event =
+        |entity: Entity, name: &str, args: Vec<PropertyValue>| ackee_script_host::ScriptEvent {
+            entity,
+            component: PHYSICS_EVENTS.to_owned(),
+            name: name.to_owned(),
+            args,
+        };
+    let other = |entity: Entity| PropertyValue::Entity(entity.to_bits());
+    let mut events = Vec::new();
+    for contact in &physics.events()[before.contacts..] {
+        let name = match (contact.sensor, contact.started) {
+            (false, true) => "CollisionBegin",
+            (false, false) => "CollisionEnd",
+            (true, true) => "TriggerEnter",
+            (true, false) => "TriggerExit",
+        };
+        events.push(event(contact.a, name, vec![other(contact.b)]));
+        events.push(event(contact.b, name, vec![other(contact.a)]));
+    }
+    for force in &physics.force_events()[before.forces..] {
+        let magnitude = PropertyValue::F32(force.total_force_magnitude);
+        let on_a = force.total_force.to_array();
+        let on_b = (-force.total_force).to_array();
+        events.push(event(
+            force.a,
+            "ContactForce",
+            vec![other(force.b), magnitude.clone(), PropertyValue::Vec3(on_a)],
+        ));
+        events.push(event(
+            force.b,
+            "ContactForce",
+            vec![other(force.a), magnitude, PropertyValue::Vec3(on_b)],
+        ));
+    }
+    for broken in &physics.broken_joints()[before.broken..] {
+        let other = PropertyValue::Entity(broken.other.map_or(0, Entity::to_bits));
+        events.push(event(broken.entity, "JointBroken", vec![other]));
+    }
+    events
 }
 
 /// A schedule with just the gameplay systems (for hosts that drive frames themselves,

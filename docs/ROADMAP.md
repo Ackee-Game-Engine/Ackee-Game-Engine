@@ -402,7 +402,16 @@ This phase stays on rapier3d and extends `crates/ackee_physics`, which today has
     - `crates/ackee_engine/tests/joints.rs`: a four-plank bridge from a scene file, with joints naming entities spawned later and a second joint on a child.
     - `crates/ackee_physics/tests/simulation.rs`: nested bodies written at their simulated poses. This test fails with the old order.
     - Plus scene format round trips.
-- [ ] **Dynamics:** continuous collision detection (CCD, including soft CCD), forces and torques, impulses at a point, angular velocity, gravity scale, locked axes, dominance groups, sleep control.
+- [x] **Dynamics:** continuous collision detection (CCD, including soft CCD), forces and torques, impulses at a point, angular velocity, gravity scale, locked axes, dominance groups, sleep control.
+  - **Scene settings:** `RigidBodyDesc` gains `gravity_scale`, `ccd`, `soft_ccd`, `lock_translation` and `lock_rotation` (`AxisLocks`), `dominance`, `can_sleep` and `start_asleep`. They're left out of saved scenes at their defaults, and the editor shows them through reflection.
+  - **API:** `Physics::add_force`, `add_force_at_point` and `add_torque` act for the next fixed step (reset after every step). Also `apply_impulse_at_point`, `apply_torque_impulse`, `angular_velocity` / `set_angular_velocity`, `gravity_scale` / `set_gravity_scale`, `set_ccd`, `set_locked_axes`, `set_dominance`, `is_sleeping` / `set_sleeping`.
+  - **Fixes for rapier behavior:**
+    - Setters wake the body strongly. rapier's own setters only wake bodies already asleep, so a body about to fall asleep ignored a gravity change.
+    - Velocity along locked axes is dropped when a body is made or relocked. rapier keeps integrating it, so a body with an initial spin still turned about a locked axis.
+  - **Dominance:** rapier pushes the lower body out of the way, like a moving wall, rather than handing it the dominant body's speed. That's documented.
+  - **Tests:**
+    - `crates/ackee_physics/tests/dynamics.rs`: 10 N on 1 kg for a second reaching 10 m/s and 1 N·m spinning a cube at 6 rad/s, both stopping when no longer added; an off-center impulse giving 1 m/s and 3 rad/s; gravity scales of 2, 0 and -1; locked axes holding height and tilt while sliding and spinning, then unlocking; a dominant body keeping its speed; sleeping at rest, `can_sleep: false`, `start_asleep`, waking by impulse and forcing sleep.
+    - `crates/ackee_physics/tests/layers_ccd.rs`: a 5 cm ball at 200 m/s tunnels through a 5 cm wall without CCD, and stops at it with CCD and with soft CCD.
 - [ ] **Queries and events:** shape casts, point projection, contact manifolds, `ContactForceEvent` above a threshold, and collision begin/end events published through the Phase 6 event registry.
 - [ ] **Debug drawing:** rapier's `DebugRenderPipeline` feeds a `DebugLines` render-graph pass, toggled in the editor and the player.
 - [ ] **Editor:** joint anchor and limit gizmos (arcs and cones), collider shape handles, "simulate selection".
@@ -430,7 +439,7 @@ This phase stays on rapier3d and extends `crates/ackee_physics`, which today has
 
 **Done when:**
 - [x] `crates/ackee_physics/tests/joints.rs`: every joint type stays within its limits (1° / 1 mm) after 600 ticks, motors reach their targets and break events fire. (Limits are measured from 2 s on, after each test's initial push; long impulse chains need more solver iterations or the multibody solver to stay within 1 mm.)
-- [ ] `crates/ackee_physics/tests/layers_ccd.rs`: the filter matrix is respected, and with CCD on a 5 cm ball at 200 m/s does not pass through a 5 cm wall.
+- [x] `crates/ackee_physics/tests/layers_ccd.rs`: the filter matrix is respected, and with CCD on a 5 cm ball at 200 m/s does not pass through a 5 cm wall.
 - [ ] `crates/ackee_ragdoll/tests/`:
   - An auto-generated ragdoll lies at rest for 600 ticks with no NaNs and joint error under the threshold.
   - Switching from kinematic to dynamic preserves linear momentum within 5%.

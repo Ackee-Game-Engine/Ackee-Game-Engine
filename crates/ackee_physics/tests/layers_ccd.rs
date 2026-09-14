@@ -1,4 +1,5 @@
-//! Collision layers: the filter matrix, layer masks on queries, and changing layers live.
+//! Collision layers (the filter matrix, layer masks on queries, changing layers live) and
+//! continuous collision detection.
 
 use std::time::Duration;
 
@@ -336,4 +337,51 @@ fn characters_move_through_layers_theirs_ignores() {
         x > 3.0 && x < 3.8,
         "through the pickup wall, stopped by the other: {x}"
     );
+}
+
+/// Fires a 5 cm ball at 200 m/s at a 5 cm wall and returns how far past the wall's near face
+/// the ball ends up (negative: it stopped in front).
+fn bullet_through_wall(ccd: bool, soft_ccd: f32) -> f32 {
+    let mut world = World::new();
+    let mut physics = Physics::default();
+    physics.set_gravity(Vec3::ZERO);
+    world.spawn_bundle((
+        Transform::from_xyz(0.0, 0.0, 0.0),
+        Collider(ColliderDesc {
+            shape: ShapeDesc::Cuboid {
+                half_extents: [0.025, 2.0, 2.0],
+            },
+            ..Default::default()
+        }),
+    ));
+    let bullet = world.spawn_bundle((
+        Transform::from_xyz(-5.0, 0.0, 0.0),
+        RigidBody(RigidBodyDesc {
+            linear_velocity: [200.0, 0.0, 0.0],
+            ccd,
+            soft_ccd,
+            ..Default::default()
+        }),
+        Collider(ColliderDesc {
+            shape: ShapeDesc::Ball { radius: 0.025 },
+            ..Default::default()
+        }),
+    ));
+    for _ in 0..60 {
+        physics.step(&mut world, FRAME);
+    }
+    world.get::<Transform>(bullet).unwrap().translation.x + 0.025
+}
+
+#[test]
+fn ccd_stops_a_fast_small_ball_at_a_thin_wall() {
+    // 200 m/s is 3.3 m per 60 Hz step, far more than the 7.5 cm the ball and wall span.
+    assert!(
+        bullet_through_wall(false, 0.0) > 1.0,
+        "without CCD the ball tunnels through"
+    );
+    let with_ccd = bullet_through_wall(true, 0.0);
+    assert!(with_ccd < 0.0, "stopped at the wall: {with_ccd}");
+    let with_soft = bullet_through_wall(false, 4.0);
+    assert!(with_soft < 0.0, "soft CCD catches it too: {with_soft}");
 }

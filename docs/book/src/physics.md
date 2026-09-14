@@ -21,8 +21,15 @@ gameplay code moves bodies and asks questions.
 | `kind` | `Dynamic` | `Dynamic` (simulated), `Fixed` (never moves) or `Kinematic` (moved by code) |
 | `mass` | from density | `Some(kg)` to override |
 | `linear_damping`, `angular_damping` | `0.0`, `0.05` | |
-| `lock_rotations` | `false` | |
+| `lock_rotations` | `false` | Locks all rotation |
 | `linear_velocity`, `angular_velocity` | zero | Initial velocity |
+| `gravity_scale` | `1.0` | `0` floats, `2` falls twice as hard, negative rises |
+| `ccd` | `false` | Continuous collision detection, for fast small bodies |
+| `soft_ccd` | `0.0` | A cheaper prediction distance in meters that catches most tunnelling |
+| `lock_translation`, `lock_rotation` | none | `(x: true, ...)`: world axes the body can't move along or turn about |
+| `dominance` | `0` | -127 to 127; in contacts the higher body isn't pushed |
+| `can_sleep` | `true` | Whether the body may sleep when it comes to rest |
+| `start_asleep` | `false` | Hang still until something touches or pushes it |
 
 `collider`:
 
@@ -200,6 +207,25 @@ ctx.set_velocity(ctx.entity(), Vec3::new(2.0, 0.0, 0.0));
 ```
 
 For kinematic bodies, set the transform each frame; the engine moves the body to match.
+
+Engine code (and gameplay code from ABI 1.5) has the full set:
+
+- `add_force(entity, force)`, `add_force_at_point` and `add_torque` push during the next fixed
+  step only; call them every fixed tick (`on_fixed_tick`) for a steady push.
+- `apply_impulse`, `apply_impulse_at_point` and `apply_torque_impulse` change the velocity at
+  once.
+- `angular_velocity` / `set_angular_velocity`, `gravity_scale` / `set_gravity_scale`,
+  `set_ccd`, `set_locked_axes`, `set_dominance`, `is_sleeping` / `set_sleeping`.
+
+Changing any of these wakes the body. Velocity along a locked axis is dropped.
+
+**Fast objects.** A body moving further than its own size in one step can pass through thin
+walls. Turn on `ccd` for bullets and other small fast bodies: a 5 cm ball at 200 m/s stops at a
+5 cm wall. `soft_ccd` is cheaper and catches most cases.
+
+**Dominance.** Contacts between bodies of different dominance only move the lower one. The
+higher body keeps its motion, and the lower one is pushed out of its way rather than given the
+higher body's speed, so it can briefly overlap it.
 
 ## Character controllers
 

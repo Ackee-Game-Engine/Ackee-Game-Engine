@@ -93,6 +93,7 @@ pub fn instance_overrides(template: &EntityDesc, prefab: &str, edited: &EntityDe
         directional_light: differs(&template.directional_light, &edited.directional_light),
         point_light: differs(&template.point_light, &edited.point_light),
         spot_light: differs(&template.spot_light, &edited.spot_light),
+        light_probes: differs(&template.light_probes, &edited.light_probes),
         rigid_body: differs(&template.rigid_body, &edited.rigid_body),
         collider: differs(&template.collider, &edited.collider),
         character_controller: differs(&template.character_controller, &edited.character_controller),

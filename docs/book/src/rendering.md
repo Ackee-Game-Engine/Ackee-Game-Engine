@@ -177,6 +177,34 @@ overhead.
 Filtering the image takes a moment, so [cooking](packaging.md) does it ahead of time; loose files
 are filtered when the scene loads. Both GPU tiers draw the sky and its light the same way.
 
+### Baked lighting
+
+Sunlight bouncing off a red wall tints the ground beside it, and a room with one window is dark
+in its corners. To get that, give an entity a **light probe volume** and bake it:
+
+```ron
+(
+    name: Some("Yard probes"),
+    transform: (translation: (0.0, 1.2, 0.0)),
+    light_probes: Some((size: (20.0, 3.0, 20.0), spacing: 1.0, samples: 256, bounces: 2, file: "lighting/yard.probes")),
+),
+```
+
+The volume is a box of `size` meters centered on the entity, with a probe about every `spacing`
+meters (at most 64 along each side). Run `ackee bake` (or **Project > Bake Lighting** in the
+editor): it traces the scene's light at every probe, with `samples` rays and `bounces` bounces,
+and writes `file`. Surfaces inside the box then take their ambient light from the probes instead
+of the sky or the main light's ambient color, both on Full-tier and WebGL2-class GPUs. Moving
+objects are lit by the probes too.
+
+- Baking uses material colors (not textures), emissive surfaces, every light and the sky.
+- Bake again after moving walls or lights; the file doesn't update itself.
+- Probes that end up inside walls or under the floor are detected and ignored. Start the box a
+  little below the floor, so the lowest surfaces have valid probes above them.
+- Only one volume lights the scene at a time.
+- Direct light and shadows still come from the lights at runtime; the probes add the bounced
+  light and the sky's light.
+
 ## Post-processing
 
 Set in the scene's `environment` ([Scenes](scenes.md#environment)): `exposure`,

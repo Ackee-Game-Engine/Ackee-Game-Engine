@@ -9,8 +9,8 @@ use std::path::Path;
 use ackee_engine::reflect::{FieldDesc, FieldFlags, FieldMeta, PropertyValue, Reflect, TypeDesc};
 use ackee_engine::scene::format::{
     AnimatorDesc, Camera2dDesc, CameraDesc, CharacterControllerDesc, ColliderDesc, EntityDesc,
-    LightDesc, MaterialDesc, MeshDesc, ParticlesDesc, PointLightDesc, RigidBodyDesc, ShapeDesc,
-    SpotLightDesc, SpriteDesc, TransformDesc,
+    LightDesc, LightProbesDesc, MaterialDesc, MeshDesc, ParticlesDesc, PointLightDesc,
+    RigidBodyDesc, ShapeDesc, SpotLightDesc, SpriteDesc, TransformDesc,
 };
 use egui::{Color32, RichText, Ui};
 
@@ -87,6 +87,13 @@ pub fn show(ui: &mut Ui, editor: &mut Editor, state: &mut UiState) {
                     &mut desc.spot_light,
                     !inherited(|t| t.spot_light.is_some()),
                     |ui, light| reflected_ui(ui, "spot light", light, editor.asset_root()),
+                );
+                optional(
+                    ui,
+                    "Light Probes",
+                    &mut desc.light_probes,
+                    !inherited(|t| t.light_probes.is_some()),
+                    |ui, probes| reflected_ui(ui, "light probes", probes, editor.asset_root()),
                 );
                 optional(
                     ui,
@@ -883,7 +890,7 @@ fn add_component_menu(
     ui.menu_button("Add Component", |ui| {
         ui.label(RichText::new("Engine").weak());
         type AddComponent = fn(&mut EntityDesc);
-        let engine: [(&str, bool, AddComponent); 13] = [
+        let engine: [(&str, bool, AddComponent); 14] = [
             ("Mesh", desc.mesh.is_some(), |d| {
                 d.mesh = Some(MeshDesc::Cube)
             }),
@@ -901,6 +908,9 @@ fn add_component_menu(
             }),
             ("Spot Light", desc.spot_light.is_some(), |d| {
                 d.spot_light = Some(SpotLightDesc::default());
+            }),
+            ("Light Probes", desc.light_probes.is_some(), |d| {
+                d.light_probes = Some(LightProbesDesc::default());
             }),
             ("Rigid Body", desc.rigid_body.is_some(), |d| {
                 d.rigid_body = Some(RigidBodyDesc::default())

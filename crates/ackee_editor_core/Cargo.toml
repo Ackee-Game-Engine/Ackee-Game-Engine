@@ -9,6 +9,7 @@ authors.workspace = true
 publish = false
 
 [dependencies]
+ackee_bake.workspace = true
 ackee_engine.workspace = true
 ackee_project.workspace = true
 ron.workspace = true

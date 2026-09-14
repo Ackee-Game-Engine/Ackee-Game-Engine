@@ -31,6 +31,7 @@ deterministic = ["ackee_physics/deterministic"]
 workspace = true
 
 [dev-dependencies]
+ackee_bake.workspace = true
 ackee_project.workspace = true
 image.workspace = true
 pollster.workspace = true

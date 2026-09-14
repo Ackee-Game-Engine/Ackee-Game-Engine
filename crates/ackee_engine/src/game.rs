@@ -653,6 +653,62 @@ fn apply_sky(world: &mut World, skybox: Option<&str>, intensity: f32, asset_root
         .set_environment_intensity(intensity);
 }
 
+/// A baked light probe volume on an entity: the file it was loaded from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LightProbes {
+    pub path: PathBuf,
+}
+
+impl ackee_ecs::Component for LightProbes {}
+
+/// The light probe file in the renderer and its modification time, so it loads again only when
+/// another file is named or the file was baked again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoadedLightProbes {
+    pub path: PathBuf,
+    pub modified: Option<SystemTime>,
+}
+
+/// Loads a baked light probe volume into the renderer (one volume at a time: the last one
+/// loaded). `force` loads it even when the same file is already loaded. A missing file leaves
+/// the scene without probes and logs a hint to bake.
+pub fn load_light_probes(world: &mut World, path: &Path, force: bool) {
+    if world.resource::<Renderer>().is_none() {
+        return;
+    }
+    let modified = std::fs::metadata(path).and_then(|m| m.modified()).ok();
+    let loaded = LoadedLightProbes {
+        path: path.to_owned(),
+        modified,
+    };
+    if !force && world.resource::<LoadedLightProbes>() == Some(&loaded) {
+        return;
+    }
+    let volume = match ackee_asset::load_light_probes(path) {
+        Ok(volume) => Some(volume),
+        Err(error) => {
+            ackee_core::log::warn!(%error, "no baked light probes; bake the lighting (`ackee bake`)");
+            None
+        }
+    };
+    world
+        .resource_mut::<Renderer>()
+        .expect("checked above")
+        .set_light_probes(volume.as_ref());
+    world.insert_resource(loaded);
+}
+
+/// Reloads the light probe volumes of the entities that have one (after a bake).
+pub fn reload_light_probes(world: &mut World) {
+    let paths: Vec<PathBuf> = world
+        .query_ref::<&LightProbes>()
+        .map(|p| p.path.clone())
+        .collect();
+    for path in paths {
+        load_light_probes(world, &path, true);
+    }
+}
+
 /// Despawns every scene entity (without running `on_end_play`).
 pub fn clear_scene(world: &mut World) {
     let entities: Vec<Entity> = world
@@ -685,6 +741,12 @@ pub fn despawn_entity(world: &mut World, entity: Entity) -> bool {
     let family = ackee_scene::hierarchy::with_descendants(world, entity);
     ackee_scene::hierarchy::detach(world, entity);
     for &member in family.iter().rev() {
+        if world.get::<LightProbes>(member).is_some() {
+            world.remove_resource::<LoadedLightProbes>();
+            if let Some(renderer) = world.resource_mut::<Renderer>() {
+                renderer.set_light_probes(None);
+            }
+        }
         let material = world
             .get::<MeshRenderer>(member)
             .map(|r| r.material)
@@ -785,6 +847,11 @@ pub fn attach_entity(world: &mut World, entity: Entity, desc: &EntityDesc, asset
                 shadows: light.shadows,
             },
         );
+    }
+    if let Some(probes) = &desc.light_probes {
+        let path = asset_root.join(&probes.file);
+        let _ = world.insert(entity, LightProbes { path: path.clone() });
+        load_light_probes(world, &path, false);
     }
     if let Some(body) = desc.rigid_body {
         let _ = world.insert(entity, RigidBody(body));

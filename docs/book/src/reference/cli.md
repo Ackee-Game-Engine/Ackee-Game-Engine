@@ -52,6 +52,16 @@ ackee edit [project-dir] [--scene level.ron] [--mute]
 Builds, then opens the project in the editor. With `--screenshot`, it renders the editor
 headless and exits.
 
+## `ackee bake`
+
+```text
+ackee bake [project-dir] [--scene level.ron]
+```
+
+Bakes the light probe volumes of the startup scene (or `--scene`, relative to the project
+directory) and writes each volume's `file` ([Baked lighting](../rendering.md#baked-lighting)).
+Bakes are deterministic: the same scene gives the same files.
+
 ## `ackee cook`
 
 ```text

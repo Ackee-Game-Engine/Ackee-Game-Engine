@@ -1,0 +1,18 @@
+[package]
+name = "ackee_bake"
+description = "Light baking: a deterministic CPU path tracer that fills light probe volumes."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish = false
+
+[dependencies]
+ackee_asset.workspace = true
+ackee_scene.workspace = true
+glam.workspace = true
+rayon.workspace = true
+
+[lints]
+workspace = true

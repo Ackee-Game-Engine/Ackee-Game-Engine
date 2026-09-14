@@ -1003,3 +1003,57 @@ fn entity_references_follow_ids_through_duplicates_and_saves() {
         PropertyValue::Entity(switch.to_bits())
     );
 }
+
+#[test]
+fn bakes_lighting_from_the_unsaved_document() {
+    use ackee_engine::scene::format::{EntityDesc, LightProbesDesc};
+
+    let dir = root().join("target/ackee-test-scratch/editor/bake");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("level.ron"),
+        r#"(entities: [
+    (name: Some("Sun"), directional_light: Some(()), transform: (rotation: (-45.0, 0.0, 0.0))),
+    (name: Some("Floor"), mesh: Some(Plane(uv_repeat: 1.0)), transform: (scale: (10.0, 1.0, 10.0))),
+])"#,
+    )
+    .unwrap();
+    let mut editor = Editor::new(
+        World::new(),
+        EditorOptions {
+            scene: Some(dir.join("level.ron")),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let error = editor.bake_lighting().wait().unwrap_err();
+    assert!(error.contains("no light probe volumes"), "{error}");
+
+    editor
+        .create(
+            EntityDesc {
+                name: Some("Probes".into()),
+                light_probes: Some(LightProbesDesc {
+                    size: [4.0, 2.0, 4.0],
+                    spacing: 2.0,
+                    samples: 32,
+                    file: "lighting/level.probes".into(),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            "Create probes",
+        )
+        .unwrap();
+    assert!(editor.is_dirty(), "the volume isn't saved yet");
+    let lines = editor.bake_lighting().wait().unwrap();
+    assert_eq!(lines.len(), 1);
+    assert!(
+        lines[0].starts_with("baked Probes: 3x2x3 probes"),
+        "{lines:?}"
+    );
+    let volume = ackee_engine::asset::load_light_probes(dir.join("lighting/level.probes")).unwrap();
+    assert_eq!(volume.min, [-2.0, -1.0, -2.0]);
+    editor.reload_light_probes();
+}

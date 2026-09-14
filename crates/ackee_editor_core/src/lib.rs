@@ -6,6 +6,7 @@
 //! is tested without a window and builds with the same Rust version as the runtime.
 
 pub mod assets;
+pub mod bake;
 pub mod build;
 pub mod camera;
 mod editor;

@@ -25,7 +25,8 @@ and each major decision has an
 ```
 
 The tools sit on top: `ackee_cli` (`ackee`), `runtime/ackee_player`, `ackee_editor_core` (the
-editor's logic, without UI) and `ackee_editor` (the egui application).
+editor's logic, without UI), `ackee_editor` (the egui application) and `ackee_bake` (the light
+baker both of them use).
 
 ## A frame
 

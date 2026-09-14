@@ -83,7 +83,7 @@ impl TextureUsage {
     /// color and data maps, and RGBA8 for mixed normal and other uses, sprites (which must
     /// stay exact), sizes that aren't multiples of 4, or when compression is off.
     pub fn encoding(self, width: u32, height: u32, compress: bool) -> TextureEncoding {
-        let blocks = width % 4 == 0 && height % 4 == 0;
+        let blocks = width.is_multiple_of(4) && height.is_multiple_of(4);
         if !compress || !blocks || self.sprite || (self.normal && (self.color || self.data)) {
             TextureEncoding::Rgba8
         } else if self.normal {
@@ -181,7 +181,8 @@ impl CookedTexture {
         if self.width == 0 || self.height == 0 {
             return Err("texture has no texels".into());
         }
-        if self.encoding != TextureEncoding::Rgba8 && (self.width % 4 != 0 || self.height % 4 != 0)
+        if self.encoding != TextureEncoding::Rgba8
+            && (!self.width.is_multiple_of(4) || !self.height.is_multiple_of(4))
         {
             return Err("block-compressed texture size is not a multiple of 4".into());
         }

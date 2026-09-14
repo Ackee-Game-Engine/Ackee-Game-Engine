@@ -132,6 +132,7 @@ fn badge(kind: AssetKind) -> (&'static str, Color32) {
         AssetKind::Model => ("[model]", Color32::from_rgb(200, 150, 255)),
         AssetKind::Material => ("[material]", Color32::from_rgb(230, 200, 120)),
         AssetKind::PhysicsMaterial => ("[physmat]", Color32::from_rgb(160, 210, 120)),
+        AssetKind::Ragdoll => ("[ragdoll]", Color32::from_rgb(210, 160, 120)),
         AssetKind::Texture => ("[texture]", Color32::from_rgb(240, 150, 110)),
         AssetKind::Sound => ("[sound]", Color32::from_rgb(110, 210, 220)),
         AssetKind::InputMap | AssetKind::InputRecording => {
@@ -153,6 +154,7 @@ fn hint(kind: AssetKind) -> &'static str {
             "\nDrag onto a material's file field, or double-click to assign to the selection"
         }
         AssetKind::PhysicsMaterial => "\nDrag onto a collider's material field",
+        AssetKind::Ragdoll => "\nName it in an entity's ragdoll field",
         _ => "",
     }
 }

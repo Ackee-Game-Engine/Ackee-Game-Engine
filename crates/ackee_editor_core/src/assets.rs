@@ -10,6 +10,7 @@ pub enum AssetKind {
     Model,
     Material,
     PhysicsMaterial,
+    Ragdoll,
     Texture,
     Sound,
     InputMap,
@@ -26,6 +27,7 @@ impl AssetKind {
             Self::Model => "Model",
             Self::Material => "Material",
             Self::PhysicsMaterial => "Physics material",
+            Self::Ragdoll => "Ragdoll",
             Self::Texture => "Texture",
             Self::Sound => "Sound",
             Self::InputMap => "Input map",
@@ -63,6 +65,7 @@ pub fn classify(path: &Path) -> AssetKind {
         "wav" | "ogg" | "mp3" | "flac" => AssetKind::Sound,
         "ron" if path.to_string_lossy().ends_with(".material.ron") => AssetKind::Material,
         "ron" if path.to_string_lossy().ends_with(".physmat.ron") => AssetKind::PhysicsMaterial,
+        "ron" if path.to_string_lossy().ends_with(".ragdoll.ron") => AssetKind::Ragdoll,
         "ron" => std::fs::read_to_string(path)
             .map(|text| classify_ron(&text))
             .unwrap_or(AssetKind::Other),
@@ -180,6 +183,11 @@ mod tests {
             AssetKind::Material
         );
         assert_eq!(AssetKind::PhysicsMaterial.label(), "Physics material");
+        assert_eq!(
+            classify(Path::new("characters/robot.ragdoll.ron")),
+            AssetKind::Ragdoll
+        );
+        assert!(!AssetKind::Ragdoll.is_placeable());
         assert!(!AssetKind::PhysicsMaterial.is_placeable());
     }
 

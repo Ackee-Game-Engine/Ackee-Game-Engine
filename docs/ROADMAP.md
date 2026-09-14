@@ -445,18 +445,24 @@ This phase stays on rapier3d and extends `crates/ackee_physics`, which today has
     - Unit tests for the shape and axis conversions.
 
 ### Ragdolls (`crates/ackee_ragdoll`)
-- [ ] **Ragdoll asset** `*.ragdoll.ron`. For each bone: collision shape (capsule, box or sphere), offset, share of total mass, the joint to its parent bone with swing and twist limits, and drive strength.
-- [ ] **Auto-generation:** capsules sized from bone lengths and skin-weight bounds, plus humanoid joint-limit presets matched by bone name (Mixamo, Unreal and VRM naming).
-- [ ] **Runtime component** `Ragdoll { asset, mode, blend, strength, bone_mask }`.
+- [x] **Ragdoll asset** `*.ragdoll.ron`. For each bone: collision shape (capsule, box or sphere), offset, share of total mass, the joint to its parent bone with swing and twist limits, and drive strength.
+  - `ackee_ragdoll::RagdollAsset` (`total_mass`, `bones`: `bone`, `shape`, `offset`, `rotation` in degrees, `mass_share`, `joint: Some((swing1, swing2, twist))`, `drive`), parsed, saved, validated against a skeleton (one root, known joints, positive shapes and shares) and cooked (`CookKind::Ragdoll`; scenes' `ragdoll.asset` references are checked). The editor's content browser knows the kind.
+- [x] **Auto-generation:** capsules sized from bone lengths and skin-weight bounds, plus humanoid joint-limit presets matched by bone name (Mixamo, Unreal and VRM naming).
+  - `ackee_ragdoll::generate(skeleton, mesh, options)`: `HumanoidBone::from_name` recognises Mixamo, Unreal, VRM and Blender names (side prefixes and suffixes, `mixamorig:` and `J_Bip_` prefixes); each humanoid bone gets a capsule from its joint to the child continuing its chain (head a sphere, hips/spine/chest boxes), sized from the vertices skinned mostly to it, with role mass shares, limits and drives. Skeletons without humanoid names get a capsule per joint.
+- [x] **Runtime component** `Ragdoll { asset, mode, blend, strength, bone_mask }`.
   - Ragdoll bodies are internal to the component, not entities.
   - Each collider's `user_data` encodes the entity and bone, so raycasts and contacts report which bone was hit.
-- [ ] **Modes**
+  - `Physics` gains bone bodies (`add_bone`, `add_bone_joint`, `remove_bones`, poses, velocities, inertia, kinematic switching, targets, impulses, torques, joint error), a contact filter dropping same-entity pairs, `RayHit::bone` and `ShapeHit::bone`, and bone bodies in snapshots, `clear` and the world hash. Scenes add the component with `ragdoll: Some((asset, mode, strength, balance, total_mass, get_up_*_clip))` next to a skinned mesh; the game plugin loads or generates the asset when the entity spawns.
+- [x] **Modes**
   - `Kinematic`: each fixed tick the animation pose becomes kinematic body targets, so bodies carry the right velocity for later hand-off.
   - `Dynamic`: a full ragdoll that starts from those velocities, used for deaths and knockdowns.
   - `Powered` (active ragdoll): joint motors act as PD controllers that track the animation's local bone rotations, scaled by `strength`, with an optional balance spring on the root.
   - `Partial { root_bone }`: powered or dynamic only below a bone, for upper-body hit reactions while the legs keep animating.
-- [ ] **Getting up:** choose the face-down or face-up clip from the pelvis orientation, move the entity root to the pelvis's ground position, then blend the local pose from the ragdoll to the animation over a set time.
-- [ ] **Frame order:** in `FixedUpdate`, sample animation → drive the ragdoll → step physics → read ragdoll bodies back into the local pose. In `PostUpdate`, blend poses → build skinning matrices.
+  - The motors are explicit PD torques per principal inertia axis (stiffness 400, damping 40 at full drive), on the bone alone: a real motor's reaction torque on the parent made branching chains unstable at 60 Hz. `set_mode(mode, blend_seconds)` blends the visible pose; `apply_impulse(bone, impulse, point)` queues a hit for the next step.
+- [x] **Getting up:** choose the face-down or face-up clip from the pelvis orientation, move the entity root to the pelvis's ground position, then blend the local pose from the ragdoll to the animation over a set time.
+  - `Ragdoll::get_up(seconds)`: at the next read-back the root bone's front picks the clip, the entity moves to the root bone's ground position (the lowest bone point) facing where the head points, the clip starts, and the blend runs to 0 with the bodies kinematic and following the blended pose. The overrides are cleared at the end, so the pose is exactly the animation's.
+- [x] **Frame order:** in `FixedUpdate`, sample animation → drive the ragdoll → step physics → read ragdoll bodies back into the local pose. In `PostUpdate`, blend poses → build skinning matrices.
+  - Game schedule labels `ragdoll drive` (after `animation fixed`, before `physics`) and `ragdoll read-back` (after `physics`); a ragdoll sets its animator's `fixed_step`. The read-back writes overrides top down (each bone relative to its skeleton parent's final pose), so joints without bodies keep animating under their parent bone; the frame update's palette build blends them in.
 - [ ] **ABI (part of 1.4):** `ragdoll_set_mode(entity, mode, blend_seconds)`, `ragdoll_apply_impulse(entity, bone, impulse, point)`, `ragdoll_set_strength`, `ragdoll_get_bone_transform`, with wrappers in both SDKs.
 - [ ] **Editor:** a ragdoll panel with a skeleton view, a Generate button, shape and limit gizmos, and a sandbox simulation preview, all with undo.
 - [ ] **Networking** (wired up in Phase 9)
@@ -467,12 +473,13 @@ This phase stays on rapier3d and extends `crates/ackee_physics`, which today has
 **Done when:**
 - [x] `crates/ackee_physics/tests/joints.rs`: every joint type stays within its limits (1° / 1 mm) after 600 ticks, motors reach their targets and break events fire. (Limits are measured from 2 s on, after each test's initial push; long impulse chains need more solver iterations or the multibody solver to stay within 1 mm.)
 - [x] `crates/ackee_physics/tests/layers_ccd.rs`: the filter matrix is respected, and with CCD on a 5 cm ball at 200 m/s does not pass through a 5 cm wall.
-- [ ] `crates/ackee_ragdoll/tests/`:
+- [x] `crates/ackee_ragdoll/tests/`:
   - An auto-generated ragdoll lies at rest for 600 ticks with no NaNs and joint error under the threshold.
   - Switching from kinematic to dynamic preserves linear momentum within 5%.
   - Powered mode tracks the animation pose with mean error under 5°.
   - Get-up ends exactly on the animation pose.
   - Snapshot and restore mid-fall re-simulates identically in deterministic mode.
+  - `crates/ackee_ragdoll/tests/ragdoll.rs` on a hand-built Blender-named humanoid with generated bodies: resting 600 ticks with joint error under 1 cm, finite poses, no bone through the floor and a ray from the hips naming the entity and bone 0; walking kinematically at 1 m/s then dynamic, momentum within 5% (and equal to mass × 1 m/s); powered from rest toward raised arms and a turned head, mean error under 5° after 3 s; partial from the spine leaves the legs kinematic; a knocked-over ragdoll getting up in 0.5 s moves the entity under the hips onto the ground, plays the clip for its facing, clears every override and ends exactly on the animation with kinematic bodies; a snapshot mid-fall restored and re-simulated gives the same world hash and final pose (the same code path the deterministic feature hardens). `crates/ackee_engine/tests/ragdoll.rs` (GPU): the demo robot's scene entry generates 11 bones and falls when it starts dynamic.
 - [ ] ragdoll_playground passes the parity test (report with a bone-pose hash, plus screenshots) in CI on Windows and Linux, and report parity on macOS.
 - [ ] Ragdoll authoring (generate, edit, undo, save) is covered by `crates/ackee_editor_core/tests/ragdoll.rs`.
 

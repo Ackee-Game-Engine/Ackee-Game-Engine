@@ -338,6 +338,11 @@ Engine code has two more on `Physics`, each limited to the layers in a mask:
 - `contacts(entity)` lists what the entity's collider touches: the other entity, the normal
   toward it, each contact point with its separation and impulse, and the total impulse.
 
+## Ragdolls
+
+A skinned character's bones can have bodies of their own that follow, replace or are motored
+toward its animation, and hits name the bone: see [Ragdolls](ragdolls.md).
+
 ## Physics events
 
 After every fixed step, the engine publishes that step's physics events through the event

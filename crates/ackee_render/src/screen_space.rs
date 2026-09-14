@@ -133,6 +133,7 @@ impl ScreenSpace {
         shaders: &ScreenShaders<'_>,
         material_layout: &wgpu::BindGroupLayout,
         vertex: &MotionVertexLayouts<'_>,
+        cache: Option<&wgpu::PipelineCache>,
     ) -> Self {
         let buffer_entry = |binding, ty, dynamic, visibility| wgpu::BindGroupLayoutEntry {
             binding,
@@ -266,6 +267,7 @@ impl ScreenSpace {
             [&view_layout, material_layout, &object_layout, &skin_layout],
             [&ao_layout, &blur_layout, &taa_layout],
             vertex,
+            cache,
         );
         Self {
             full,
@@ -307,6 +309,7 @@ impl ScreenSpace {
         shaders: &ScreenShaders<'_>,
         material_layout: &wgpu::BindGroupLayout,
         vertex: &MotionVertexLayouts<'_>,
+        cache: Option<&wgpu::PipelineCache>,
     ) {
         let pipelines = Pipelines::new(
             device,
@@ -319,6 +322,7 @@ impl ScreenSpace {
             ],
             [&self.ao_layout, &self.blur_layout, &self.taa_layout],
             vertex,
+            cache,
         );
         self.motion = pipelines.motion;
         self.ao = pipelines.ao;
@@ -788,6 +792,7 @@ impl Pipelines {
         [view, material, object, skin]: [&wgpu::BindGroupLayout; 4],
         [ao_layout, blur_layout, taa_layout]: [&wgpu::BindGroupLayout; 3],
         vertex: &MotionVertexLayouts<'_>,
+        cache: Option<&wgpu::PipelineCache>,
     ) -> Self {
         let module = |label, source: &str| {
             device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -866,7 +871,7 @@ impl Pipelines {
                     ],
                 }),
                 multiview_mask: None,
-                cache: None,
+                cache,
             })
         };
         let fullscreen_pipeline =
@@ -900,7 +905,7 @@ impl Pipelines {
                         })],
                     }),
                     multiview_mask: None,
-                    cache: None,
+                    cache,
                 })
             };
         Self {

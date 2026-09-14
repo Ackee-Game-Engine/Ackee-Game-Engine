@@ -111,6 +111,7 @@ impl PostProcess {
         width: u32,
         height: u32,
         shader_source: &str,
+        cache: Option<&wgpu::PipelineCache>,
     ) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("ackee post shader"),
@@ -176,7 +177,7 @@ impl PostProcess {
                     })],
                 }),
                 multiview_mask: None,
-                cache: None,
+                cache,
             })
         };
         let additive = wgpu::BlendState {

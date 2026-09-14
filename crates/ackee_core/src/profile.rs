@@ -6,6 +6,9 @@
 //! buffer for in-app display (the editor's profiler panel) and can be written as a Chrome
 //! trace (`chrome://tracing`, <https://ui.perfetto.dev>).
 //!
+//! The renderer adds GPU timings to frames once the GPU has reported them (a frame or two
+//! later) with [`record_gpu_scopes`]; they sit on their own [`GPU_THREAD`] track.
+//!
 //! ```
 //! use ackee_core::profile;
 //!
@@ -44,6 +47,9 @@ macro_rules! profile_scope {
         let _profile_scope = $crate::profile::scope($name);
     };
 }
+
+/// The thread id GPU scopes are recorded under, so traces show them as their own track.
+pub const GPU_THREAD: u64 = 1_000_000;
 
 /// One timed region.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -187,6 +193,49 @@ fn finish(state: &mut State, frame: InProgress) {
         state.frames.pop_front();
     }
     state.frames.push_back(record);
+}
+
+/// Time since the profiler's epoch, the clock scope starts are measured on.
+pub fn now() -> Duration {
+    Instant::now().duration_since(epoch())
+}
+
+/// The index of the frame being recorded, if any.
+pub fn current_frame() -> Option<u64> {
+    if !is_enabled() {
+        return None;
+    }
+    state().current.as_ref().map(|frame| frame.index)
+}
+
+/// Adds GPU timings to frame `index` (the frame in progress or a stored one), each as `(name,
+/// start, duration)` with `start` on the profiler's clock. Frames no longer stored are skipped.
+pub fn record_gpu_scopes(
+    index: u64,
+    scopes: impl IntoIterator<Item = (Cow<'static, str>, Duration, Duration)>,
+) {
+    if !is_enabled() {
+        return;
+    }
+    let mut state = state();
+    let frame_scopes = match state.current.as_mut().filter(|f| f.index == index) {
+        Some(frame) => &mut frame.scopes,
+        None => match state.frames.iter_mut().rev().find(|f| f.index == index) {
+            Some(frame) => &mut frame.scopes,
+            None => return,
+        },
+    };
+    frame_scopes.extend(
+        scopes
+            .into_iter()
+            .map(|(name, start, duration)| ScopeRecord {
+                name,
+                thread: GPU_THREAD,
+                start,
+                duration,
+                depth: 0,
+            }),
+    );
 }
 
 /// A copy of the stored frames, oldest first.
@@ -383,6 +432,42 @@ mod tests {
         set_capacity(300);
         set_enabled(false);
         assert_eq!(kept, [2, 3, 4]);
+    }
+
+    #[test]
+    fn gpu_scopes_join_their_frame_late() {
+        let _lock = exclusive();
+        set_enabled(true);
+        clear();
+        begin_frame(10);
+        assert_eq!(current_frame(), Some(10));
+        let submitted = now();
+        end_frame();
+        begin_frame(11);
+        // The GPU reports frame 10 while frame 11 is recording.
+        record_gpu_scopes(
+            10,
+            [(
+                Cow::Borrowed("GPU forward pass"),
+                submitted,
+                Duration::from_micros(700),
+            )],
+        );
+        record_gpu_scopes(3, [(Cow::Borrowed("forgotten"), submitted, Duration::ZERO)]);
+        end_frame();
+        let frames = frames();
+        set_enabled(false);
+        assert_eq!(current_frame(), None);
+        let gpu: Vec<&ScopeRecord> = frames[0]
+            .scopes
+            .iter()
+            .filter(|s| s.thread == GPU_THREAD)
+            .collect();
+        assert_eq!(gpu.len(), 1);
+        assert_eq!(gpu[0].name, "GPU forward pass");
+        assert!(frames[1].scopes.is_empty());
+        let json = chrome_trace_json(&frames);
+        assert!(json.contains(&format!("\"tid\":{GPU_THREAD}")));
     }
 
     #[test]

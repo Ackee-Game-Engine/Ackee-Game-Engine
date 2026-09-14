@@ -507,8 +507,22 @@ pub struct Renderer {
     overlay: Overlay,
     /// The Full tier's particle simulation.
     particle_compute: Option<ParticleCompute>,
+    /// Timestamp queries per graph pass, where the device supports them.
+    gpu_timer: Option<crate::gpu_timing::GpuTimer>,
+    /// Compiled pipelines kept between runs (Vulkan, when a directory is set).
+    pipeline_cache: Option<crate::pipeline_cache::PipelineCacheFile>,
     ui: crate::ui::UiRenderer,
     soft_dot: Handle<GpuTexture>,
+}
+
+impl Drop for Renderer {
+    fn drop(&mut self) {
+        if let Some(file) = &self.pipeline_cache
+            && let Err(error) = file.save()
+        {
+            tracing::warn!(%error, path = %file.path().display(), "cannot save the pipeline cache");
+        }
+    }
 }
 
 impl std::fmt::Debug for Renderer {
@@ -744,6 +758,9 @@ impl Renderer {
             label: Some("ackee skin layout"),
             entries: &[uniform_entry(0, wgpu::ShaderStages::VERTEX, true)],
         });
+        let pipeline_cache =
+            crate::pipeline_cache::PipelineCacheFile::open(&device, &adapter.get_info());
+        let cache = pipeline_cache.as_ref().map(|file| &file.cache);
         let scene = create_scene_pipelines(
             &device,
             &SceneLayouts {
@@ -754,6 +771,7 @@ impl Renderer {
                 skin: &skin_layout,
             },
             &shaders,
+            cache,
         );
         let overlay = Overlay::new(
             &device,
@@ -762,11 +780,13 @@ impl Renderer {
             &shaders.overlay,
             &shaders.lit_particles,
             frame_layout,
+            cache,
         );
-        let ui = crate::ui::UiRenderer::new(&device, color_format, &shaders.ui);
+        let ui = crate::ui::UiRenderer::new(&device, color_format, &shaders.ui, cache);
         let particle_compute = caps
             .compute_shaders
-            .then(|| ParticleCompute::new(&device, &shaders.particles));
+            .then(|| ParticleCompute::new(&device, &shaders.particles, cache));
+        let gpu_timer = crate::gpu_timing::GpuTimer::new(&device, &queue);
 
         let frame_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("ackee frame uniforms"),
@@ -774,8 +794,10 @@ impl Renderer {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let clusters = ClusterData::new(&device, caps.tier == Tier::Full, &shaders.clusters());
-        let environment = crate::environment::EnvironmentGpu::new(&device, &queue, &shaders.sky);
+        let clusters =
+            ClusterData::new(&device, caps.tier == Tier::Full, &shaders.clusters(), cache);
+        let environment =
+            crate::environment::EnvironmentGpu::new(&device, &queue, &shaders.sky, cache);
         let light_probes = crate::probes::LightProbesGpu::new(&device, &queue);
         let screen_space = ScreenSpace::new(
             &device,
@@ -784,6 +806,7 @@ impl Renderer {
             &shaders.screen(),
             &material_layout,
             &motion_vertex_layouts(),
+            cache,
         );
         let frame_ao = (false, 0);
         let frame_bind_group = clusters.frame_bind_group(
@@ -821,8 +844,14 @@ impl Renderer {
             ..Default::default()
         });
 
-        let post =
-            crate::post::PostProcess::new(&device, color_format, width, height, &shaders.post);
+        let post = crate::post::PostProcess::new(
+            &device,
+            color_format,
+            width,
+            height,
+            &shaders.post,
+            cache,
+        );
 
         let mut renderer = Self {
             post,
@@ -878,6 +907,8 @@ impl Renderer {
             skin_stride,
             overlay,
             particle_compute,
+            gpu_timer,
+            pipeline_cache,
             ui,
             soft_dot: Handle::from_raw_parts(u32::MAX, 0),
         };
@@ -985,6 +1016,26 @@ impl Renderer {
         self.environment.intensity = intensity.max(0.0);
     }
 
+    /// Whether frames record GPU timings per graph pass while the profiler runs (the device
+    /// has timestamp queries inside command encoders).
+    pub fn gpu_timing_supported(&self) -> bool {
+        self.gpu_timer.is_some()
+    }
+
+    /// Whether pipelines are built through a pipeline cache (Vulkan, with a directory set by
+    /// [`crate::set_pipeline_cache_directory`]), and whether it started from a saved file.
+    pub fn pipeline_cache_state(&self) -> Option<bool> {
+        self.pipeline_cache.as_ref().map(|file| file.loaded)
+    }
+
+    /// Writes the pipeline cache to its file (also done when the renderer is dropped).
+    pub fn save_pipeline_cache(&self) -> std::io::Result<()> {
+        match &self.pipeline_cache {
+            Some(file) => file.save(),
+            None => Ok(()),
+        }
+    }
+
     /// Whether an environment lights the scene.
     pub fn has_environment(&self) -> bool {
         self.environment.present
@@ -1021,6 +1072,7 @@ impl Renderer {
             BuiltShaders::build(&self.shader_sources, self.caps.tier).map_err(|e| e.to_string())?;
         let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
         let full = self.caps.tier == Tier::Full;
+        let cache = self.pipeline_cache.as_ref().map(|file| &file.cache);
         let frame_layout = match (&self.frame_layout_full, full) {
             (Some(layout), true) => layout,
             _ => &self.frame_layout_downlevel,
@@ -1035,6 +1087,7 @@ impl Renderer {
                 skin: &self.skin_layout,
             },
             &shaders,
+            cache,
         );
         let overlay = Overlay::new(
             &self.device,
@@ -1043,17 +1096,24 @@ impl Renderer {
             &shaders.overlay,
             &shaders.lit_particles,
             frame_layout,
+            cache,
         );
         let particle_compute = match (&mut self.particle_compute, self.caps.compute_shaders) {
             (Some(compute), true) => {
-                compute.rebuild_pipeline(&self.device, &shaders.particles);
+                compute.rebuild_pipeline(&self.device, &shaders.particles, cache);
                 None
             }
-            (None, true) => Some(ParticleCompute::new(&self.device, &shaders.particles)),
+            (None, true) => Some(ParticleCompute::new(
+                &self.device,
+                &shaders.particles,
+                cache,
+            )),
             (_, false) => None,
         };
-        let ui = crate::ui::UiRenderer::new(&self.device, self.color_format, &shaders.ui);
-        let sky_pipeline = self.environment.create_pipeline(&self.device, &shaders.sky);
+        let ui = crate::ui::UiRenderer::new(&self.device, self.color_format, &shaders.ui, cache);
+        let sky_pipeline = self
+            .environment
+            .create_pipeline(&self.device, &shaders.sky, cache);
         let screen_space = if self.clusters.is_full() != full {
             Some(ScreenSpace::new(
                 &self.device,
@@ -1062,6 +1122,7 @@ impl Renderer {
                 &shaders.screen(),
                 &self.material_layout,
                 &motion_vertex_layouts(),
+                cache,
             ))
         } else {
             self.screen_space.rebuild_pipelines(
@@ -1069,6 +1130,7 @@ impl Renderer {
                 &shaders.screen(),
                 &self.material_layout,
                 &motion_vertex_layouts(),
+                cache,
             );
             None
         };
@@ -1078,17 +1140,18 @@ impl Renderer {
             self.width,
             self.height,
             &shaders.post,
+            cache,
         );
         // Lights and cluster lists move between buffers and textures with the tier.
         let mut clusters = None;
         if self.clusters.is_full() != full {
             clusters = Some((
-                ClusterData::new(&self.device, full, &shaders.clusters()),
+                ClusterData::new(&self.device, full, &shaders.clusters(), cache),
                 ShadowMaps::new(&self.device, full),
             ));
         } else if full {
             self.clusters
-                .rebuild_pipelines(&self.device, &shaders.clusters());
+                .rebuild_pipelines(&self.device, &shaders.clusters(), cache);
         }
         if let Some(error) = pollster::block_on(scope.pop()) {
             return Err(error.to_string());
@@ -1826,6 +1889,10 @@ impl Renderer {
         light: &DirectionalLight,
         mut content: FrameContent<'_>,
     ) -> Result<(), RenderError> {
+        // Earlier frames' GPU timings, if the GPU has reported them.
+        if let Some(timer) = self.gpu_timer.as_mut() {
+            timer.collect(&self.device);
+        }
         // Acquire the frame first so a skipped frame does no work.
         let surface_texture = match &mut self.target {
             Target::Surface { surface, config } => match surface.get_current_texture() {
@@ -2447,6 +2514,7 @@ impl Renderer {
             ref skin_bind_group,
             ref overlay,
             ref particle_compute,
+            ref mut gpu_timer,
             ref environment,
             ref screen_space,
             ..
@@ -2730,10 +2798,21 @@ impl Renderer {
                 ui.draw(device, queue, ctx.encoder, target, canvas, &ui_images, size);
             });
         }
+        let timer = gpu_timer
+            .as_mut()
+            .filter(|timer| timer.active())
+            .map(|timer| timer as &mut dyn crate::graph::PassTimer);
         graph
-            .execute(device, &mut encoder, graph_pool)
+            .execute_timed(device, &mut encoder, graph_pool, timer)
             .expect("the frame graph is well formed");
+        let timestamps = self
+            .gpu_timer
+            .as_mut()
+            .and_then(|timer| timer.resolve(&self.device, &mut encoder));
         self.queue.submit([encoder.finish()]);
+        if let (Some(timer), Some(timestamps)) = (self.gpu_timer.as_mut(), timestamps) {
+            timer.submitted(timestamps);
+        }
         if let Some(texture) = surface_texture {
             self.queue.present(texture);
         }
@@ -2941,7 +3020,10 @@ async fn request_device(
             label: Some("ackee device"),
             required_features: adapter.features()
                 & (wgpu::Features::TEXTURE_COMPRESSION_BC
-                    | wgpu::Features::INDIRECT_FIRST_INSTANCE),
+                    | wgpu::Features::INDIRECT_FIRST_INSTANCE
+                    | wgpu::Features::TIMESTAMP_QUERY
+                    | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS
+                    | wgpu::Features::PIPELINE_CACHE),
             required_limits: wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()),
             ..Default::default()
         })
@@ -3117,6 +3199,7 @@ fn create_scene_pipelines(
     device: &wgpu::Device,
     layouts: &SceneLayouts<'_>,
     shaders: &BuiltShaders,
+    cache: Option<&wgpu::PipelineCache>,
 ) -> ScenePipelines {
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("ackee forward shader"),
@@ -3214,7 +3297,7 @@ fn create_scene_pipelines(
                     })],
                 }),
                 multiview_mask: None,
-                cache: None,
+                cache,
             });
             (key, pipeline)
         })
@@ -3286,7 +3369,7 @@ fn create_scene_pipelines(
                 targets: &[],
             }),
             multiview_mask: None,
-            cache: None,
+            cache,
         })
     };
     ScenePipelines {

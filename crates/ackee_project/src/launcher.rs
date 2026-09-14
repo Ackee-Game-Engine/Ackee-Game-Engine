@@ -120,6 +120,20 @@ pub fn user_save_dir(name: &str) -> Option<PathBuf> {
     Some(base.join(name).join("saves"))
 }
 
+/// Where the engine keeps rebuildable caches (compiled pipelines): `%LOCALAPPDATA%\<name>` on
+/// Windows, `$XDG_CACHE_HOME/<name>` (or `~/.cache/<name>`) elsewhere.
+pub fn user_cache_dir(name: &str) -> Option<PathBuf> {
+    let base = if cfg!(windows) {
+        std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
+    } else {
+        std::env::var_os("XDG_CACHE_HOME")
+            .filter(|dir| !dir.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache")))
+    }?;
+    Some(base.join(name))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

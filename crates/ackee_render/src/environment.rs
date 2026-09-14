@@ -127,7 +127,12 @@ pub(crate) struct EnvironmentGpu {
 
 impl EnvironmentGpu {
     /// Black placeholders: no environment.
-    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, sky_shader: &str) -> Self {
+    pub fn new(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        sky_shader: &str,
+        cache: Option<&wgpu::PipelineCache>,
+    ) -> Self {
         let black = CubeMap {
             size: 1,
             texels: vec![[0.0; 3]; 6],
@@ -179,7 +184,7 @@ impl EnvironmentGpu {
                 },
             ],
         });
-        let sky_pipeline = sky_pipeline(device, &sky_layout, sky_shader);
+        let sky_pipeline = sky_pipeline(device, &sky_layout, sky_shader, cache);
         let sky_bind_group = sky_bind_group(device, &sky_layout, &sky_uniform, &skybox, &sampler);
         Self {
             specular,
@@ -235,8 +240,13 @@ impl EnvironmentGpu {
     }
 
     /// A sky pipeline from new shader source (for a shader reload).
-    pub fn create_pipeline(&self, device: &wgpu::Device, sky_shader: &str) -> wgpu::RenderPipeline {
-        sky_pipeline(device, &self.sky_layout, sky_shader)
+    pub fn create_pipeline(
+        &self,
+        device: &wgpu::Device,
+        sky_shader: &str,
+        cache: Option<&wgpu::PipelineCache>,
+    ) -> wgpu::RenderPipeline {
+        sky_pipeline(device, &self.sky_layout, sky_shader, cache)
     }
 
     /// The intensity shaders see: 0 without an environment.
@@ -336,6 +346,7 @@ fn sky_pipeline(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
     source: &str,
+    cache: Option<&wgpu::PipelineCache>,
 ) -> wgpu::RenderPipeline {
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("ackee sky shader"),
@@ -375,7 +386,7 @@ fn sky_pipeline(
             })],
         }),
         multiview_mask: None,
-        cache: None,
+        cache,
     })
 }
 

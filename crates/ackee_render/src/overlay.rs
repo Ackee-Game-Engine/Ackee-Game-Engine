@@ -75,6 +75,7 @@ impl Overlay {
         shader_source: &str,
         lit_source: &str,
         frame_layout: &wgpu::BindGroupLayout,
+        cache: Option<&wgpu::PipelineCache>,
     ) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("ackee overlay shader"),
@@ -163,7 +164,7 @@ impl Overlay {
                     })],
                 }),
                 multiview_mask: None,
-                cache: None,
+                cache,
             })
         };
         let sprite_layout = wgpu::VertexBufferLayout {

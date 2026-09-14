@@ -205,7 +205,12 @@ pub(crate) struct ComputeWork {
 }
 
 impl ClusterData {
-    pub fn new(device: &wgpu::Device, full: bool, shaders: &ClusterShaders<'_>) -> Self {
+    pub fn new(
+        device: &wgpu::Device,
+        full: bool,
+        shaders: &ClusterShaders<'_>,
+        cache: Option<&wgpu::PipelineCache>,
+    ) -> Self {
         let buffer = |label, size: usize, usage| {
             device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some(label),
@@ -258,6 +263,7 @@ impl ClusterData {
                     &ranges,
                     &indices,
                 ],
+                cache,
             );
             Self::Full(Box::new(FullClusters {
                 lights,
@@ -334,7 +340,12 @@ impl ClusterData {
     }
 
     /// Rebuilds the compute pipelines from new shaders (Full tier).
-    pub fn rebuild_pipelines(&mut self, device: &wgpu::Device, shaders: &ClusterShaders<'_>) {
+    pub fn rebuild_pipelines(
+        &mut self,
+        device: &wgpu::Device,
+        shaders: &ClusterShaders<'_>,
+        cache: Option<&wgpu::PipelineCache>,
+    ) {
         if let Self::Full(full) = self {
             full.pipelines = ComputePipelines::new(
                 device,
@@ -347,6 +358,7 @@ impl ClusterData {
                     &full.ranges,
                     &full.indices,
                 ],
+                cache,
             );
         }
     }
@@ -562,6 +574,7 @@ impl ComputePipelines {
         device: &wgpu::Device,
         shaders: &ClusterShaders<'_>,
         buffers: [&wgpu::Buffer; 6],
+        cache: Option<&wgpu::PipelineCache>,
     ) -> Self {
         let pipeline = |label, source: &str, entry| {
             let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -574,7 +587,7 @@ impl ComputePipelines {
                 module: &module,
                 entry_point: Some(entry),
                 compilation_options: Default::default(),
-                cache: None,
+                cache,
             })
         };
         let bounds = pipeline("ackee cluster bounds", shaders.bounds, "cs_bounds");

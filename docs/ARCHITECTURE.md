@@ -181,7 +181,7 @@ Gameplay code in either language calls the same C ABI, and the engine runs physi
 - Sprite animations are named frame ranges advanced by a `SpriteAnimator`.
 
 ### 14. Profiling
-`ackee_core::profile` records nested, named scopes per frame into a ring buffer (global, with a thread-local depth) and does almost nothing while recording is off. The app loop, every system, each gameplay component type and the render passes are scopes; gameplay code adds its own through the ABI, wrapped as RAII scopes in both SDKs. The editor's Profiler tab shows the frames, and the player writes Chrome trace JSON (`--profile`).
+`ackee_core::profile` records nested, named scopes per frame into a ring buffer (global, with a thread-local depth) and does almost nothing while recording is off. The app loop, every system, each gameplay component type and the render passes are scopes; gameplay code adds its own through the ABI, wrapped as RAII scopes in both SDKs. The editor's Profiler tab shows the frames, and the player writes Chrome trace JSON (`--profile`). Where the GPU has timestamp queries inside command encoders, the renderer times every render graph pass on the GPU and adds the results a frame or two later as scopes on a separate GPU track. On Vulkan, compiled pipelines are cached on disk per adapter and driver (wgpu `PipelineCache`).
 
 ### 15. Cooking and packaging ([ADR 0006](adr/0006-content-packs.md))
 - **VFS:** `ackee_vfs` mounts `.ackpak` packs at directories. Every engine load (scenes, prefabs, input maps and recordings, textures, models, sounds) reads through `ackee_vfs::read`, which looks in mounted packs and falls back to the disk. Gameplay paths stay the same in development and in shipped games; save files still go to the disk.

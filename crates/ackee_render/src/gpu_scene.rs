@@ -157,6 +157,10 @@ pub struct RenderStats {
     pub indirect: bool,
     /// Point and spot lights shading the frame (those reaching into the view).
     pub local_lights: u32,
+    /// Live particles drawn.
+    pub particles: u32,
+    /// Whether a compute pass simulated them (Full tier).
+    pub gpu_particles: bool,
 }
 
 /// Where per-object data lives on the GPU.

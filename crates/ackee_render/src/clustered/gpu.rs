@@ -1,0 +1,535 @@
+//! The GPU side of clustered shading: where lights and cluster lists live on each tier, the
+//! frame bind group entries that expose them to the forward shader (bindings 3 to 5), and the
+//! Full tier's compute passes.
+
+use std::borrow::Cow;
+
+use super::cpu::bin_lights;
+use super::{
+    BoundsInputs, CLUSTER_COUNT, ClusterBounds, CullLight, DOWNLEVEL_LIGHTS,
+    DOWNLEVEL_LIGHTS_PER_CLUSTER, FULL_LIGHTS, FULL_LIGHTS_PER_CLUSTER, LightClusters,
+};
+
+/// Bytes per light in the shaders' `LocalLight`.
+pub(crate) const LIGHT_BYTES: usize = 64;
+/// Downlevel: cluster ranges are a texture this wide (one row per depth slice).
+const RANGE_TEXTURE_WIDTH: u32 = 144;
+/// Downlevel: cluster light indices are a texture this wide.
+const INDEX_TEXTURE_WIDTH: u32 = 4096;
+
+/// The frame bind group layout: frame uniform, shadow map and sampler, then the lights and
+/// cluster lists as storage buffers (Full) or a uniform and integer textures (Downlevel).
+pub(crate) fn frame_layout(device: &wgpu::Device, full: bool) -> wgpu::BindGroupLayout {
+    let fragment = wgpu::ShaderStages::FRAGMENT;
+    let buffer = |binding, ty| wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: if binding == 0 {
+            wgpu::ShaderStages::VERTEX_FRAGMENT
+        } else {
+            fragment
+        },
+        ty: wgpu::BindingType::Buffer {
+            ty,
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        },
+        count: None,
+    };
+    let uint_texture = |binding| wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: fragment,
+        ty: wgpu::BindingType::Texture {
+            sample_type: wgpu::TextureSampleType::Uint,
+            view_dimension: wgpu::TextureViewDimension::D2,
+            multisampled: false,
+        },
+        count: None,
+    };
+    let storage = wgpu::BufferBindingType::Storage { read_only: true };
+    let mut entries = vec![
+        buffer(0, wgpu::BufferBindingType::Uniform),
+        wgpu::BindGroupLayoutEntry {
+            binding: 1,
+            visibility: fragment,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Depth,
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        },
+        wgpu::BindGroupLayoutEntry {
+            binding: 2,
+            visibility: fragment,
+            ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
+            count: None,
+        },
+    ];
+    if full {
+        entries.extend([buffer(3, storage), buffer(4, storage), buffer(5, storage)]);
+    } else {
+        entries.extend([
+            buffer(3, wgpu::BufferBindingType::Uniform),
+            uint_texture(4),
+            uint_texture(5),
+        ]);
+    }
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some(if full {
+            "ackee frame layout (full)"
+        } else {
+            "ackee frame layout (downlevel)"
+        }),
+        entries: &entries,
+    })
+}
+
+/// The compute shaders' preprocessed sources.
+pub(crate) struct ClusterShaders<'a> {
+    pub bounds: &'a str,
+    pub cull: &'a str,
+}
+
+/// Lights and cluster lists on the GPU.
+pub(crate) enum ClusterData {
+    Full(Box<FullClusters>),
+    Downlevel(DownlevelClusters),
+}
+
+pub(crate) struct FullClusters {
+    lights: wgpu::Buffer,
+    ranges: wgpu::Buffer,
+    indices: wgpu::Buffer,
+    bounds: wgpu::Buffer,
+    cull_lights: wgpu::Buffer,
+    bounds_inputs: wgpu::Buffer,
+    cull_params: wgpu::Buffer,
+    pipelines: ComputePipelines,
+    /// The inputs the bounds were last built from.
+    built_inputs: Option<BoundsInputs>,
+}
+
+struct ComputePipelines {
+    bounds: wgpu::ComputePipeline,
+    cull: wgpu::ComputePipeline,
+    bounds_group: wgpu::BindGroup,
+    cull_group: wgpu::BindGroup,
+}
+
+pub(crate) struct DownlevelClusters {
+    lights: wgpu::Buffer,
+    ranges: wgpu::Texture,
+    indices: wgpu::Texture,
+    /// CPU cluster boxes and the inputs they were built from.
+    bounds: Option<Box<(BoundsInputs, Vec<ClusterBounds>)>>,
+}
+
+/// What a frame's compute passes have to do (Full tier).
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct ComputeWork {
+    pub bounds: bool,
+    pub cull: bool,
+}
+
+impl ClusterData {
+    pub fn new(device: &wgpu::Device, full: bool, shaders: &ClusterShaders<'_>) -> Self {
+        let buffer = |label, size: usize, usage| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size: size as u64,
+                usage,
+                mapped_at_creation: false,
+            })
+        };
+        use wgpu::BufferUsages as U;
+        if full {
+            let lights = buffer(
+                "ackee lights",
+                FULL_LIGHTS * LIGHT_BYTES,
+                U::STORAGE | U::COPY_DST,
+            );
+            let ranges = buffer(
+                "ackee cluster ranges",
+                CLUSTER_COUNT * 8,
+                U::STORAGE | U::COPY_SRC,
+            );
+            let indices = buffer(
+                "ackee cluster indices",
+                CLUSTER_COUNT * FULL_LIGHTS_PER_CLUSTER * 4,
+                U::STORAGE | U::COPY_SRC,
+            );
+            let bounds = buffer(
+                "ackee cluster bounds",
+                CLUSTER_COUNT * size_of::<ClusterBounds>(),
+                U::STORAGE,
+            );
+            let cull_lights = buffer(
+                "ackee cull lights",
+                FULL_LIGHTS * size_of::<CullLight>(),
+                U::STORAGE | U::COPY_DST,
+            );
+            let bounds_inputs = buffer(
+                "ackee cluster bounds inputs",
+                size_of::<BoundsInputs>(),
+                U::UNIFORM | U::COPY_DST,
+            );
+            let cull_params = buffer("ackee light cull params", 16, U::UNIFORM | U::COPY_DST);
+            let pipelines = ComputePipelines::new(
+                device,
+                shaders,
+                [
+                    &bounds_inputs,
+                    &bounds,
+                    &cull_params,
+                    &cull_lights,
+                    &ranges,
+                    &indices,
+                ],
+            );
+            Self::Full(Box::new(FullClusters {
+                lights,
+                ranges,
+                indices,
+                bounds,
+                cull_lights,
+                bounds_inputs,
+                cull_params,
+                pipelines,
+                built_inputs: None,
+            }))
+        } else {
+            let texture = |label, width, height, format| {
+                device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some(label),
+                    size: wgpu::Extent3d {
+                        width,
+                        height,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format,
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                    view_formats: &[],
+                })
+            };
+            Self::Downlevel(DownlevelClusters {
+                lights: buffer(
+                    "ackee lights",
+                    DOWNLEVEL_LIGHTS * LIGHT_BYTES,
+                    U::UNIFORM | U::COPY_DST,
+                ),
+                ranges: texture(
+                    "ackee cluster ranges",
+                    RANGE_TEXTURE_WIDTH,
+                    (CLUSTER_COUNT as u32).div_ceil(RANGE_TEXTURE_WIDTH),
+                    wgpu::TextureFormat::Rg32Uint,
+                ),
+                indices: texture(
+                    "ackee cluster indices",
+                    INDEX_TEXTURE_WIDTH,
+                    ((CLUSTER_COUNT * DOWNLEVEL_LIGHTS_PER_CLUSTER) as u32)
+                        .div_ceil(INDEX_TEXTURE_WIDTH),
+                    wgpu::TextureFormat::R32Uint,
+                ),
+                bounds: None,
+            })
+        }
+    }
+
+    pub fn is_full(&self) -> bool {
+        matches!(self, Self::Full(_))
+    }
+
+    /// Lights shaded per frame at most.
+    pub fn light_budget(&self) -> usize {
+        if self.is_full() {
+            FULL_LIGHTS
+        } else {
+            DOWNLEVEL_LIGHTS
+        }
+    }
+
+    /// Lights listed per cluster at most.
+    pub fn per_cluster(&self) -> usize {
+        if self.is_full() {
+            FULL_LIGHTS_PER_CLUSTER
+        } else {
+            DOWNLEVEL_LIGHTS_PER_CLUSTER
+        }
+    }
+
+    /// Rebuilds the compute pipelines from new shaders (Full tier).
+    pub fn rebuild_pipelines(&mut self, device: &wgpu::Device, shaders: &ClusterShaders<'_>) {
+        if let Self::Full(full) = self {
+            full.pipelines = ComputePipelines::new(
+                device,
+                shaders,
+                [
+                    &full.bounds_inputs,
+                    &full.bounds,
+                    &full.cull_params,
+                    &full.cull_lights,
+                    &full.ranges,
+                    &full.indices,
+                ],
+            );
+        }
+    }
+
+    pub fn frame_bind_group(
+        &self,
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        frame: &wgpu::Buffer,
+        shadow_view: &wgpu::TextureView,
+        shadow_sampler: &wgpu::Sampler,
+    ) -> wgpu::BindGroup {
+        let views;
+        let cluster_entries: [wgpu::BindingResource<'_>; 3] = match self {
+            Self::Full(full) => [
+                full.lights.as_entire_binding(),
+                full.ranges.as_entire_binding(),
+                full.indices.as_entire_binding(),
+            ],
+            Self::Downlevel(downlevel) => {
+                views = [
+                    downlevel.ranges.create_view(&Default::default()),
+                    downlevel.indices.create_view(&Default::default()),
+                ];
+                [
+                    downlevel.lights.as_entire_binding(),
+                    wgpu::BindingResource::TextureView(&views[0]),
+                    wgpu::BindingResource::TextureView(&views[1]),
+                ]
+            }
+        };
+        let [lights, ranges, indices] = cluster_entries;
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("ackee frame bind group"),
+            layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: frame.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(shadow_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Sampler(shadow_sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: lights,
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: ranges,
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: indices,
+                },
+            ],
+        })
+    }
+
+    /// Uploads a frame's lights (`light_bytes`, [`LIGHT_BYTES`] each) and builds or schedules
+    /// the cluster lists. Returns the compute work for the Full tier.
+    pub fn prepare(
+        &mut self,
+        queue: &wgpu::Queue,
+        light_bytes: &[u8],
+        cull_lights: &[CullLight],
+        inputs: &BoundsInputs,
+    ) -> ComputeWork {
+        match self {
+            Self::Full(full) => {
+                queue.write_buffer(&full.lights, 0, light_bytes);
+                queue.write_buffer(&full.cull_lights, 0, bytemuck::cast_slice(cull_lights));
+                let params = [
+                    cull_lights.len() as u32,
+                    FULL_LIGHTS_PER_CLUSTER as u32,
+                    0,
+                    0,
+                ];
+                queue.write_buffer(&full.cull_params, 0, bytemuck::cast_slice(&params));
+                let bounds = full.built_inputs.as_ref() != Some(inputs);
+                if bounds {
+                    queue.write_buffer(&full.bounds_inputs, 0, bytemuck::bytes_of(inputs));
+                    full.built_inputs = Some(*inputs);
+                }
+                ComputeWork { bounds, cull: true }
+            }
+            Self::Downlevel(downlevel) => {
+                queue.write_buffer(&downlevel.lights, 0, light_bytes);
+                if downlevel
+                    .bounds
+                    .as_deref()
+                    .is_none_or(|(built, _)| built != inputs)
+                {
+                    downlevel.bounds = Some(Box::new((*inputs, inputs.all_bounds())));
+                }
+                let (_, bounds) = downlevel.bounds.as_deref().expect("built above");
+                let clusters = bin_lights(bounds, cull_lights, DOWNLEVEL_LIGHTS_PER_CLUSTER);
+                let ranges: Vec<u32> = clusters
+                    .counts
+                    .iter()
+                    .enumerate()
+                    .flat_map(|(cluster, &count)| {
+                        [(cluster * DOWNLEVEL_LIGHTS_PER_CLUSTER) as u32, count]
+                    })
+                    .collect();
+                write_texels(queue, &downlevel.ranges, &ranges, 2);
+                write_texels(queue, &downlevel.indices, &clusters.indices, 1);
+                ComputeWork::default()
+            }
+        }
+    }
+
+    /// Records the Full tier's compute passes.
+    pub fn run_compute(&self, encoder: &mut wgpu::CommandEncoder, work: ComputeWork) {
+        let Self::Full(full) = self else {
+            return;
+        };
+        let groups = (2, 2, 6);
+        if work.bounds {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("ackee cluster bounds"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&full.pipelines.bounds);
+            pass.set_bind_group(0, &full.pipelines.bounds_group, &[]);
+            pass.dispatch_workgroups(groups.0, groups.1, groups.2);
+        }
+        if work.cull {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("ackee light cull"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&full.pipelines.cull);
+            pass.set_bind_group(0, &full.pipelines.cull_group, &[]);
+            pass.dispatch_workgroups(groups.0, groups.1, groups.2);
+        }
+    }
+
+    /// Reads the last frame's compute-built cluster lists back (Full tier; blocks).
+    pub fn read_lists(&self, device: &wgpu::Device, queue: &wgpu::Queue) -> Option<LightClusters> {
+        let Self::Full(full) = self else {
+            return None;
+        };
+        let read = |buffer: &wgpu::Buffer| -> Vec<u32> {
+            let staging = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("ackee cluster readback"),
+                size: buffer.size(),
+                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            let mut encoder = device.create_command_encoder(&Default::default());
+            encoder.copy_buffer_to_buffer(buffer, 0, &staging, 0, buffer.size());
+            queue.submit([encoder.finish()]);
+            staging.map_async(wgpu::MapMode::Read, .., |_| {});
+            device
+                .poll(wgpu::PollType::wait_indefinitely())
+                .expect("the device polls");
+            let data = staging.get_mapped_range(..).expect("mapped").to_vec();
+            bytemuck::cast_slice(&data).to_vec()
+        };
+        let ranges = read(&full.ranges);
+        Some(LightClusters {
+            per_cluster: FULL_LIGHTS_PER_CLUSTER,
+            counts: ranges.chunks(2).map(|r| r[1]).collect(),
+            indices: read(&full.indices),
+        })
+    }
+}
+
+impl ComputePipelines {
+    /// `buffers`: bounds inputs, bounds, cull params, cull lights, ranges, indices.
+    fn new(
+        device: &wgpu::Device,
+        shaders: &ClusterShaders<'_>,
+        buffers: [&wgpu::Buffer; 6],
+    ) -> Self {
+        let pipeline = |label, source: &str, entry| {
+            let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some(label),
+                source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(source)),
+            });
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some(label),
+                layout: None,
+                module: &module,
+                entry_point: Some(entry),
+                compilation_options: Default::default(),
+                cache: None,
+            })
+        };
+        let bounds = pipeline("ackee cluster bounds", shaders.bounds, "cs_bounds");
+        let cull = pipeline("ackee light cull", shaders.cull, "cs_cull");
+        let group = |pipeline: &wgpu::ComputePipeline, label, buffers: &[&wgpu::Buffer]| {
+            let entries: Vec<wgpu::BindGroupEntry<'_>> = buffers
+                .iter()
+                .enumerate()
+                .map(|(i, buffer)| wgpu::BindGroupEntry {
+                    binding: i as u32,
+                    resource: buffer.as_entire_binding(),
+                })
+                .collect();
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some(label),
+                layout: &pipeline.get_bind_group_layout(0),
+                entries: &entries,
+            })
+        };
+        let [
+            bounds_inputs,
+            bounds_buffer,
+            cull_params,
+            cull_lights,
+            ranges,
+            indices,
+        ] = buffers;
+        Self {
+            bounds_group: group(
+                &bounds,
+                "ackee cluster bounds",
+                &[bounds_inputs, bounds_buffer],
+            ),
+            cull_group: group(
+                &cull,
+                "ackee light cull",
+                &[cull_params, bounds_buffer, cull_lights, ranges, indices],
+            ),
+            bounds,
+            cull,
+        }
+    }
+}
+
+/// Writes `values` (`channels` per texel) into the first rows of an integer texture.
+fn write_texels(queue: &wgpu::Queue, texture: &wgpu::Texture, values: &[u32], channels: usize) {
+    let width = texture.width() as usize;
+    let texels = values.len() / channels;
+    let rows = texels.div_ceil(width);
+    let mut data = vec![0u32; rows * width * channels];
+    data[..values.len()].copy_from_slice(values);
+    queue.write_texture(
+        texture.as_image_copy(),
+        bytemuck::cast_slice(&data),
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some((width * channels * 4) as u32),
+            rows_per_image: None,
+        },
+        wgpu::Extent3d {
+            width: width as u32,
+            height: rows as u32,
+            depth_or_array_layers: 1,
+        },
+    );
+}

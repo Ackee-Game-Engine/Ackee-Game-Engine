@@ -139,8 +139,10 @@ spot_light: Some((intensity: 400.0, range: 15.0, inner_degrees: 20.0, outer_degr
 
 Point and spot lights fall off with the square of the distance, as real lights do, so a light
 1 m away is four times as bright as the same light 2 m away. Lights whose range doesn't reach
-into the view are skipped. Up to 256 point and spot lights shade a frame (the nearest to the
-camera when there are more); they don't cast shadows yet.
+into the view are skipped. Ackee sorts lights into a grid of cells across the view (clustered
+shading), so each pixel only considers the lights near it: Full-tier GPUs shade up to 4096 point
+and spot lights a frame, WebGL2-class GPUs up to 256 (the nearest to the camera when there are
+more). They don't cast shadows yet.
 
 ## Post-processing
 

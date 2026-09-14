@@ -1,6 +1,7 @@
 // Ackee forward shader: metallic-roughness PBR (Cook-Torrance GGX) with glTF texture maps, a
 // main directional light with a PCF-filtered shadow map, up to three more directional lights,
-// point and spot lights, a hemisphere ambient term and emissive. Light values are in kilolux.
+// point and spot lights from the fragment's light cluster, a hemisphere ambient term and
+// emissive. Light values are in kilolux.
 // Writes linear HDR color; post.wgsl adds bloom and tonemaps.
 //
 // Fragment entry points per material template: fs_main (lit and transparent), fs_unlit and
@@ -20,6 +21,10 @@ struct Frame {
     light_view_proj: mat4x4<f32>,
     // x: shadows enabled (0/1), y: depth bias, z: 1 / shadow map size
     shadow_params: vec4<f32>,
+    camera_forward: vec4<f32>,
+    // x: near distance, y: slices per unit of ln(depth / near), z: tiles per pixel across,
+    // w: tiles per pixel down
+    cluster_params: vec4<f32>,
     // x: extra directional lights, y: local lights
     light_counts: vec4<u32>,
     // Directional lights after the main one: direction they travel, and color * intensity.
@@ -39,15 +44,66 @@ struct LocalLight {
     spot: vec4<f32>,
 };
 
-// MAX_LOCAL_LIGHTS in renderer.rs.
+// The light clusters (see clustered/mod.rs): a 16 x 9 x 24 grid; each cluster's range is an
+// offset and a count into the cluster light indices.
+const CLUSTER_TILES_X: u32 = 16u;
+const CLUSTER_TILES_Y: u32 = 9u;
+const CLUSTER_SLICES: u32 = 24u;
+
+#ifdef TIER_FULL
+@group(0) @binding(3) var<storage, read> local_lights: array<LocalLight>;
+@group(0) @binding(4) var<storage, read> cluster_ranges: array<vec2<u32>>;
+@group(0) @binding(5) var<storage, read> cluster_indices: array<u32>;
+
+fn local_light(i: u32) -> LocalLight {
+    return local_lights[i];
+}
+
+fn cluster_range(cluster: u32) -> vec2<u32> {
+    return cluster_ranges[cluster];
+}
+
+fn cluster_light(i: u32) -> u32 {
+    return cluster_indices[i];
+}
+#else
+// DOWNLEVEL_LIGHTS in clustered/mod.rs.
 struct LocalLights {
     lights: array<LocalLight, 256>,
 };
 
+@group(0) @binding(3) var<uniform> local_lights: LocalLights;
+// One texel per cluster (144 per row): offset and count.
+@group(0) @binding(4) var cluster_ranges: texture_2d<u32>;
+// Light indices, 4096 per row.
+@group(0) @binding(5) var cluster_indices: texture_2d<u32>;
+
+fn local_light(i: u32) -> LocalLight {
+    return local_lights.lights[i];
+}
+
+fn cluster_range(cluster: u32) -> vec2<u32> {
+    return textureLoad(cluster_ranges, vec2<i32>(i32(cluster % 144u), i32(cluster / 144u)), 0).rg;
+}
+
+fn cluster_light(i: u32) -> u32 {
+    return textureLoad(cluster_indices, vec2<i32>(i32(i % 4096u), i32(i / 4096u)), 0).r;
+}
+#endif
+
+// The cluster a fragment falls in, from its pixel and its distance along the view direction.
+fn cluster_of(frag_coord: vec4<f32>, world_position: vec3<f32>) -> u32 {
+    let near = frame.cluster_params.x;
+    let depth = max(dot(world_position - frame.camera_position.xyz, frame.camera_forward.xyz), near);
+    let slice = u32(clamp(floor(log(depth / near) * frame.cluster_params.y), 0.0, f32(CLUSTER_SLICES - 1u)));
+    let x = min(u32(frag_coord.x * frame.cluster_params.z), CLUSTER_TILES_X - 1u);
+    let y = min(u32(frag_coord.y * frame.cluster_params.w), CLUSTER_TILES_Y - 1u);
+    return x + y * CLUSTER_TILES_X + slice * CLUSTER_TILES_X * CLUSTER_TILES_Y;
+}
+
 @group(0) @binding(0) var<uniform> frame: Frame;
 @group(0) @binding(1) var shadow_map: texture_depth_2d;
 @group(0) @binding(2) var shadow_sampler: sampler_comparison;
-@group(0) @binding(3) var<uniform> local_lights: LocalLights;
 
 @group(3) @binding(0) var<uniform> skin: Skin;
 
@@ -213,8 +269,12 @@ fn shade_lit(in: VertexOut, front_facing: bool) -> vec4<f32> {
     for (var i = 0u; i < frame.light_counts.x; i++) {
         direct += light_contribution(n, v, normalize(-frame.extra_directions[i].xyz), frame.extra_colors[i].rgb, albedo.rgb, metallic, roughness, f0);
     }
-    for (var i = 0u; i < frame.light_counts.y; i++) {
-        direct += local_light_contribution(local_lights.lights[i], in.world_position, n, v, albedo.rgb, metallic, roughness, f0);
+    if frame.light_counts.y > 0u {
+        let range = cluster_range(cluster_of(in.clip_position, in.world_position));
+        for (var i = 0u; i < range.y; i++) {
+            let light = local_light(cluster_light(range.x + i));
+            direct += local_light_contribution(light, in.world_position, n, v, albedo.rgb, metallic, roughness, f0);
+        }
     }
 
     // Hemisphere ambient: brighter from above, dimmer from below. Occlusion only darkens this.

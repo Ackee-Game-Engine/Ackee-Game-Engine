@@ -13,6 +13,8 @@ use bytemuck::{Pod, Zeroable};
 use wgpu::util::DeviceExt;
 
 use crate::caps::{RenderCaps, Tier};
+use crate::clustered::gpu::{ClusterData, ClusterShaders, frame_layout};
+use crate::clustered::{BoundsInputs, CLUSTER_DIMS, CullLight, LightClusters};
 use crate::components::{
     Camera, Camera2d, DirectionalLight, MAX_DIRECTIONAL_LIGHTS, MAX_JOINTS, MeshRenderer,
     PointLight, SkinnedMeshRenderer, SpotLight, Sprite,
@@ -224,6 +226,11 @@ struct FrameUniform {
     light_view_proj: [[f32; 4]; 4],
     /// x: shadows enabled, y: depth bias, z: 1 / shadow map size
     shadow_params: [f32; 4],
+    /// xyz: the camera's forward direction
+    camera_forward: [f32; 4],
+    /// x: near distance, y: depth slices per unit of ln(depth / near), z: tiles per pixel
+    /// across, w: tiles per pixel down
+    cluster_params: [f32; 4],
     /// x: extra directional lights, y: local (point and spot) lights
     light_counts: [u32; 4],
     /// Directional lights after the main one: direction they travel...
@@ -232,14 +239,10 @@ struct FrameUniform {
     extra_colors: [[f32; 4]; MAX_DIRECTIONAL_LIGHTS - 1],
 }
 
-/// Point and spot lights shading a frame; the ones nearest the camera are kept.
-pub const MAX_LOCAL_LIGHTS: usize = 256;
-
 /// The renderer's light unit is the kilolux; lumens and candela convert with this.
 const LUX_PER_LIGHT_UNIT: f32 = 1000.0;
 
-/// A point or spot light as the shaders see it (16 KiB for all of them, a WebGL2-sized
-/// uniform block).
+/// A point or spot light as the shaders see it.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 struct LocalLightUniform {
@@ -365,6 +368,11 @@ type ShadowBatchKey = (
 /// The camera values a frame is drawn with.
 struct FrameCamera {
     view_proj: Mat4,
+    projection: Mat4,
+    near: f32,
+    far: f32,
+    /// Orthographic (2D) cameras get no point or spot lights.
+    perspective: bool,
     position: Vec3,
     forward: Vec3,
     right: Vec3,
@@ -419,7 +427,14 @@ pub struct Renderer {
     shader_stamp: Option<std::time::SystemTime>,
 
     scene: ScenePipelines,
-    frame_layout: wgpu::BindGroupLayout,
+    /// The frame bind group layout per tier (Full only where the GPU has it).
+    frame_layout_full: Option<wgpu::BindGroupLayout>,
+    frame_layout_downlevel: wgpu::BindGroupLayout,
+    shadow_sampler: wgpu::Sampler,
+    /// Lights and cluster lists for the current tier.
+    clusters: ClusterData,
+    /// The last frame's cluster inputs, for [`Renderer::light_clusters_cpu`].
+    last_cluster_inputs: Option<(BoundsInputs, Vec<CullLight>)>,
     shadow_light_layout: wgpu::BindGroupLayout,
     material_layout: wgpu::BindGroupLayout,
     /// Downlevel: a chunk of objects in a uniform buffer, bound with a dynamic offset.
@@ -432,8 +447,6 @@ pub struct Renderer {
     indirect_capacity: usize,
     stats: RenderStats,
     frame_buffer: wgpu::Buffer,
-    /// [`LocalLightUniform`]s.
-    lights_buffer: wgpu::Buffer,
     frame_bind_group: wgpu::BindGroup,
     /// Trilinear, anisotropic, repeating: material textures.
     sampler: wgpu::Sampler,
@@ -591,29 +604,11 @@ impl Renderer {
             },
             count: None,
         };
-        let frame_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("ackee frame layout"),
-            entries: &[
-                uniform_entry(0, wgpu::ShaderStages::VERTEX_FRAGMENT, false),
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Depth,
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 2,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
-                    count: None,
-                },
-                uniform_entry(3, wgpu::ShaderStages::FRAGMENT, false),
-            ],
-        });
+        let frame_layout_full = (caps.tier == Tier::Full).then(|| frame_layout(&device, true));
+        let frame_layout_downlevel = frame_layout(&device, false);
+        let frame_layout = frame_layout_full
+            .as_ref()
+            .unwrap_or(&frame_layout_downlevel);
         let material_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("ackee material layout"),
             entries: &[
@@ -718,7 +713,7 @@ impl Renderer {
         let scene = create_scene_pipelines(
             &device,
             &SceneLayouts {
-                frame: &frame_layout,
+                frame: frame_layout,
                 material: &material_layout,
                 object: object_layout,
                 shadow_light: &shadow_light_layout,
@@ -740,34 +735,14 @@ impl Renderer {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let lights_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("ackee local lights"),
-            size: (MAX_LOCAL_LIGHTS * size_of::<LocalLightUniform>()) as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let frame_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("ackee frame bind group"),
-            layout: &frame_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: frame_buffer.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: lights_buffer.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&shadow_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::Sampler(&shadow_sampler),
-                },
-            ],
-        });
+        let clusters = ClusterData::new(&device, caps.tier == Tier::Full, &shaders.clusters());
+        let frame_bind_group = clusters.frame_bind_group(
+            &device,
+            frame_layout,
+            &frame_buffer,
+            &shadow_view,
+            &shadow_sampler,
+        );
 
         let alignment = u64::from(device.limits().min_uniform_buffer_offset_alignment);
         let objects = ObjectBuffers::new(&device, object_layout, caps.tier == Tier::Full, 64);
@@ -800,7 +775,11 @@ impl Renderer {
             graph_pool: TexturePool::new(),
             shader_sources,
             shader_stamp: None,
-            frame_layout,
+            frame_layout_full,
+            frame_layout_downlevel,
+            shadow_sampler,
+            clusters,
+            last_cluster_inputs: None,
             shadow_light_layout,
             shadow_view,
             shadow_bind_group,
@@ -823,7 +802,6 @@ impl Renderer {
             indirect_capacity,
             stats: RenderStats::default(),
             frame_buffer,
-            lights_buffer,
             frame_bind_group,
             sampler,
             meshes: Pool::new(),
@@ -926,10 +904,15 @@ impl Renderer {
         let shaders =
             BuiltShaders::build(&self.shader_sources, self.caps.tier).map_err(|e| e.to_string())?;
         let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let full = self.caps.tier == Tier::Full;
+        let frame_layout = match (&self.frame_layout_full, full) {
+            (Some(layout), true) => layout,
+            _ => &self.frame_layout_downlevel,
+        };
         let scene = create_scene_pipelines(
             &self.device,
             &SceneLayouts {
-                frame: &self.frame_layout,
+                frame: frame_layout,
                 material: &self.material_layout,
                 object: self.object_layout(),
                 shadow_light: &self.shadow_light_layout,
@@ -951,8 +934,26 @@ impl Renderer {
             self.height,
             &shaders.post,
         );
+        // Lights and cluster lists move between buffers and textures with the tier.
+        let mut clusters = None;
+        if self.clusters.is_full() != full {
+            clusters = Some(ClusterData::new(&self.device, full, &shaders.clusters()));
+        } else if full {
+            self.clusters
+                .rebuild_pipelines(&self.device, &shaders.clusters());
+        }
         if let Some(error) = pollster::block_on(scope.pop()) {
             return Err(error.to_string());
+        }
+        if let Some(clusters) = clusters {
+            self.frame_bind_group = clusters.frame_bind_group(
+                &self.device,
+                frame_layout,
+                &self.frame_buffer,
+                &self.shadow_view,
+                &self.shadow_sampler,
+            );
+            self.clusters = clusters;
         }
         post.settings = self.post.settings;
         post.resize(&self.device, self.width, self.height);
@@ -991,6 +992,24 @@ impl Renderer {
             (Some(storage), Tier::Full) => storage,
             _ => &self.object_chunk_layout,
         }
+    }
+
+    /// The last frame's cluster light lists as the CPU bins them, with the current tier's
+    /// per-cluster capacity. `None` when the frame had no point or spot lights.
+    pub fn light_clusters_cpu(&self) -> Option<LightClusters> {
+        let (inputs, lights) = self.last_cluster_inputs.as_ref()?;
+        Some(crate::clustered::cpu::bin_lights(
+            &inputs.all_bounds(),
+            lights,
+            self.clusters.per_cluster(),
+        ))
+    }
+
+    /// The last frame's cluster light lists as the compute passes built them (Full tier
+    /// only; blocks until the GPU finishes).
+    pub fn light_clusters_gpu(&self) -> Option<LightClusters> {
+        self.last_cluster_inputs.as_ref()?;
+        self.clusters.read_lists(&self.device, &self.queue)
     }
 
     /// Draw counts from the last rendered frame.
@@ -1519,6 +1538,10 @@ impl Renderer {
                 );
                 FrameCamera {
                     view_proj: proj * transform.matrix().inverse(),
+                    projection: proj,
+                    near: camera.near,
+                    far: camera.far,
+                    perspective: true,
                     position: transform.translation,
                     forward: transform.forward(),
                     right: transform.right(),
@@ -1539,6 +1562,10 @@ impl Renderer {
                 );
                 FrameCamera {
                     view_proj: proj * transform.matrix().inverse(),
+                    projection: proj,
+                    near: 1.0,
+                    far: 1000.0,
+                    perspective: false,
                     position: transform.translation,
                     forward: transform.forward(),
                     right: transform.right(),
@@ -1549,6 +1576,10 @@ impl Renderer {
             (None, None) => {
                 let view = FrameCamera {
                     view_proj: Mat4::IDENTITY,
+                    projection: Mat4::IDENTITY,
+                    near: 1.0,
+                    far: 1000.0,
+                    perspective: false,
                     position: Vec3::ZERO,
                     forward: Vec3::NEG_Z,
                     right: Vec3::X,
@@ -1654,7 +1685,8 @@ impl Renderer {
             0,
             bytemuck::bytes_of(&light_matrix),
         );
-        // Local lights whose range reaches into the view, nearest first when there are too many.
+        // Point and spot lights whose range reaches into the view (perspective cameras only),
+        // nearest first when there are more than the tier's budget, binned into clusters.
         let camera_frustum = Frustum::new(&view_proj);
         let mut local_lights: Vec<&LocalLight> = content
             .local_lights
@@ -1664,22 +1696,47 @@ impl Renderer {
                     min: l.position - Vec3::splat(l.range),
                     max: l.position + Vec3::splat(l.range),
                 };
-                camera_frustum.intersects(&Mat4::IDENTITY, &reach)
+                camera.perspective && camera_frustum.intersects(&Mat4::IDENTITY, &reach)
             })
             .collect();
-        if local_lights.len() > MAX_LOCAL_LIGHTS {
+        let budget = self.clusters.light_budget();
+        if local_lights.len() > budget {
             local_lights.sort_by(|a, b| {
                 let distance = |l: &LocalLight| l.position.distance_squared(camera_position);
                 distance(a).total_cmp(&distance(b))
             });
-            local_lights.truncate(MAX_LOCAL_LIGHTS);
+            local_lights.truncate(budget);
         }
+        let mut compute_work = Default::default();
         if !local_lights.is_empty() {
             let uniforms: Vec<LocalLightUniform> =
                 local_lights.iter().map(|l| l.uniform()).collect();
-            self.queue
-                .write_buffer(&self.lights_buffer, 0, bytemuck::cast_slice(&uniforms));
+            let view = view_proj_view(camera);
+            let cull_lights: Vec<CullLight> = local_lights
+                .iter()
+                .map(|l| {
+                    let spot = l.cone.map(|(_, cos_outer)| (l.direction, cos_outer));
+                    CullLight::new(&view, l.position, l.range, spot)
+                })
+                .collect();
+            let inputs = BoundsInputs::new(&camera.projection, camera.near, camera.far);
+            compute_work = self.clusters.prepare(
+                &self.queue,
+                bytemuck::cast_slice(&uniforms),
+                &cull_lights,
+                &inputs,
+            );
+            self.last_cluster_inputs = Some((inputs, cull_lights));
+        } else {
+            self.last_cluster_inputs = None;
         }
+        let [tiles_x, tiles_y, slices] = CLUSTER_DIMS.map(|d| d as f32);
+        let cluster_params = [
+            camera.near,
+            slices / (camera.far / camera.near).ln(),
+            tiles_x / self.width as f32,
+            tiles_y / self.height as f32,
+        ];
         let mut extra_directions = [[0.0; 4]; MAX_DIRECTIONAL_LIGHTS - 1];
         let mut extra_colors = [[0.0; 4]; MAX_DIRECTIONAL_LIGHTS - 1];
         for (i, (transform, extra)) in content.extra_directional.iter().enumerate() {
@@ -1688,6 +1745,8 @@ impl Renderer {
             extra_colors[i] = [r, g, b, 1.0];
         }
         let frame = FrameUniform {
+            camera_forward: camera.forward.extend(0.0).to_array(),
+            cluster_params,
             light_counts: [
                 content.extra_directional.len() as u32,
                 local_lights.len() as u32,
@@ -1986,6 +2045,7 @@ impl Renderer {
             ref shadow_bind_group,
             ref scene,
             ref frame_bind_group,
+            ref clusters,
             ref objects,
             ref indirect_buffer,
             ref skin_bind_group,
@@ -1998,6 +2058,13 @@ impl Renderer {
         let hdr = graph.import("hdr scene", &post.hdr_view);
         let output = graph.import("output", color_view);
         let depth = graph.create(depth_desc);
+        // The cluster lists compute passes fill (Full tier).
+        let light_clusters = graph.declare("light clusters");
+        if compute_work.cull {
+            graph.add_pass("light cull", &[], &[light_clusters], |ctx| {
+                clusters.run_compute(ctx.encoder, compute_work);
+            });
+        }
         if light.shadows && object_count > 0 {
             graph.add_pass("shadow pass", &[], &[shadow_map], |ctx| {
                 let target = ctx.view(shadow_map);
@@ -2042,85 +2109,90 @@ impl Renderer {
                 }
             });
         }
-        graph.add_pass("forward pass", &[shadow_map], &[hdr, depth], |ctx| {
-            let (color, depth) = (ctx.view(hdr), ctx.view(depth));
-            let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("ackee forward pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: color,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color {
-                            r: clear_color[0],
-                            g: clear_color[1],
-                            b: clear_color[2],
-                            a: clear_color[3],
+        graph.add_pass(
+            "forward pass",
+            &[shadow_map, light_clusters],
+            &[hdr, depth],
+            |ctx| {
+                let (color, depth) = (ctx.view(hdr), ctx.view(depth));
+                let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("ackee forward pass"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: color,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color {
+                                r: clear_color[0],
+                                g: clear_color[1],
+                                b: clear_color[2],
+                                a: clear_color[3],
+                            }),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: depth,
+                        depth_ops: Some(wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(1.0),
+                            store: wgpu::StoreOp::Store,
                         }),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: depth,
-                    depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(1.0),
-                        store: wgpu::StoreOp::Store,
+                        stencil_ops: None,
                     }),
-                    stencil_ops: None,
-                }),
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            let mut current = None;
-            for (i, b) in forward_batches.iter().enumerate() {
-                let (key, material, mesh, skin) = b.key;
-                if current != Some(key) {
-                    pass.set_pipeline(&scene.forward[&key]);
-                    pass.set_bind_group(0, frame_bind_group, &[]);
-                    current = Some(key);
-                }
-                let mesh = meshes.get(mesh).expect("filtered above");
-                let material = materials.get(material).expect("filtered above");
-                pass.set_bind_group(1, &material.bind_group, &[]);
-                let (offset, instance) = objects.locate(b.first);
-                pass.set_bind_group(2, &objects.bind_group, offset.as_slice());
-                pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
-                if let Some(skin) = skin {
-                    pass.set_bind_group(3, skin_bind_group, &[skin]);
-                    let skin_buffer = mesh.skin_buffer.as_ref().expect("filtered above");
-                    pass.set_vertex_buffer(1, skin_buffer.slice(..));
-                }
-                pass.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-                if indirect {
-                    pass.draw_indexed_indirect(indirect_buffer, i as u64 * 20);
-                } else {
-                    pass.draw_indexed(0..mesh.index_count, 0, instance..instance + b.count);
-                }
-            }
-            if !sprite_batches.is_empty() {
-                pass.set_pipeline(&overlay.sprite_pipeline);
-                pass.set_bind_group(0, &overlay.view_bind_group, &[]);
-                pass.set_vertex_buffer(0, overlay.sprite_buffer.slice(..));
-                for batch in &sprite_batches {
-                    pass.set_bind_group(1, &overlay_groups[&batch.texture], &[]);
-                    pass.draw(batch.vertices.clone(), 0..1);
-                }
-            }
-            if !particle_batches.is_empty() {
-                pass.set_bind_group(0, &overlay.view_bind_group, &[]);
-                pass.set_vertex_buffer(0, overlay.particle_buffer.slice(..));
-                for batch in &particle_batches {
-                    pass.set_pipeline(if batch.additive {
-                        &overlay.particle_additive_pipeline
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                let mut current = None;
+                for (i, b) in forward_batches.iter().enumerate() {
+                    let (key, material, mesh, skin) = b.key;
+                    if current != Some(key) {
+                        pass.set_pipeline(&scene.forward[&key]);
+                        pass.set_bind_group(0, frame_bind_group, &[]);
+                        current = Some(key);
+                    }
+                    let mesh = meshes.get(mesh).expect("filtered above");
+                    let material = materials.get(material).expect("filtered above");
+                    pass.set_bind_group(1, &material.bind_group, &[]);
+                    let (offset, instance) = objects.locate(b.first);
+                    pass.set_bind_group(2, &objects.bind_group, offset.as_slice());
+                    pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
+                    if let Some(skin) = skin {
+                        pass.set_bind_group(3, skin_bind_group, &[skin]);
+                        let skin_buffer = mesh.skin_buffer.as_ref().expect("filtered above");
+                        pass.set_vertex_buffer(1, skin_buffer.slice(..));
+                    }
+                    pass.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                    if indirect {
+                        pass.draw_indexed_indirect(indirect_buffer, i as u64 * 20);
                     } else {
-                        &overlay.particle_alpha_pipeline
-                    });
-                    pass.set_bind_group(1, &overlay_groups[&batch.texture], &[]);
-                    pass.draw(0..6, batch.instances.clone());
+                        pass.draw_indexed(0..mesh.index_count, 0, instance..instance + b.count);
+                    }
                 }
-            }
-        });
+                if !sprite_batches.is_empty() {
+                    pass.set_pipeline(&overlay.sprite_pipeline);
+                    pass.set_bind_group(0, &overlay.view_bind_group, &[]);
+                    pass.set_vertex_buffer(0, overlay.sprite_buffer.slice(..));
+                    for batch in &sprite_batches {
+                        pass.set_bind_group(1, &overlay_groups[&batch.texture], &[]);
+                        pass.draw(batch.vertices.clone(), 0..1);
+                    }
+                }
+                if !particle_batches.is_empty() {
+                    pass.set_bind_group(0, &overlay.view_bind_group, &[]);
+                    pass.set_vertex_buffer(0, overlay.particle_buffer.slice(..));
+                    for batch in &particle_batches {
+                        pass.set_pipeline(if batch.additive {
+                            &overlay.particle_additive_pipeline
+                        } else {
+                            &overlay.particle_alpha_pipeline
+                        });
+                        pass.set_bind_group(1, &overlay_groups[&batch.texture], &[]);
+                        pass.draw(0..6, batch.instances.clone());
+                    }
+                }
+            },
+        );
         graph.add_pass("post-processing", &[hdr], &[output], |ctx| {
             let target = ctx.view(output);
             post.run(ctx.encoder, target);
@@ -2430,6 +2502,8 @@ fn shadow_view_proj(focus: Vec3, light_direction: Vec3) -> Mat4 {
 struct BuiltShaders {
     forward: String,
     shadow: String,
+    cluster_bounds: String,
+    cluster_cull: String,
     post: String,
     overlay: String,
     ui: String,
@@ -2441,10 +2515,19 @@ impl BuiltShaders {
         Ok(Self {
             forward: sources.build("forward.wgsl", &defines)?,
             shadow: sources.build("shadow.wgsl", &defines)?,
+            cluster_bounds: sources.build("clustered/bounds.wgsl", &defines)?,
+            cluster_cull: sources.build("clustered/cull.wgsl", &defines)?,
             post: sources.build("post.wgsl", &defines)?,
             overlay: sources.build("overlay.wgsl", &defines)?,
             ui: sources.build("ui.wgsl", &defines)?,
         })
+    }
+
+    fn clusters(&self) -> ClusterShaders<'_> {
+        ClusterShaders {
+            bounds: &self.cluster_bounds,
+            cull: &self.cluster_cull,
+        }
     }
 }
 
@@ -2662,6 +2745,11 @@ fn rgba8_format(color_space: ColorSpace) -> wgpu::TextureFormat {
         ColorSpace::Srgb => wgpu::TextureFormat::Rgba8UnormSrgb,
         ColorSpace::Linear => wgpu::TextureFormat::Rgba8Unorm,
     }
+}
+
+/// The camera's view matrix, recovered from its projection and view-projection.
+fn view_proj_view(camera: &FrameCamera) -> Mat4 {
+    camera.projection.inverse() * camera.view_proj
 }
 
 /// A filterable 2D texture visible to fragment shaders.

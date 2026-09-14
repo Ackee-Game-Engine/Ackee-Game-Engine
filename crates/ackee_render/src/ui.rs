@@ -60,6 +60,7 @@ impl UiRenderer {
         device: &wgpu::Device,
         output_format: wgpu::TextureFormat,
         shader_source: &str,
+        cache: Option<&wgpu::PipelineCache>,
     ) -> Self {
         let font = fontdue::Font::from_bytes(FONT, fontdue::FontSettings::default())
             .expect("the bundled font is valid");
@@ -100,7 +101,7 @@ impl UiRenderer {
                 })],
             }),
             multiview_mask: None,
-            cache: None,
+            cache,
         });
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("ackee ui sampler"),

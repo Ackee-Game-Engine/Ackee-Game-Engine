@@ -247,7 +247,7 @@ pub(crate) struct ParticleCompute {
 }
 
 impl ParticleCompute {
-    pub fn new(device: &wgpu::Device, shader: &str) -> Self {
+    pub fn new(device: &wgpu::Device, shader: &str, cache: Option<&wgpu::PipelineCache>) -> Self {
         let storage = |binding, read_only| wgpu::BindGroupLayoutEntry {
             binding,
             visibility: wgpu::ShaderStages::COMPUTE,
@@ -276,7 +276,7 @@ impl ParticleCompute {
                 },
             ],
         });
-        let pipeline = Self::pipeline(device, &layout, shader);
+        let pipeline = Self::pipeline(device, &layout, shader, cache);
         Self {
             states: storage_buffer(device, "ackee particle states", size_of::<ParticleState>()),
             params: storage_buffer(
@@ -301,6 +301,7 @@ impl ParticleCompute {
         device: &wgpu::Device,
         layout: &wgpu::BindGroupLayout,
         shader: &str,
+        cache: Option<&wgpu::PipelineCache>,
     ) -> wgpu::ComputePipeline {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("ackee particle shader"),
@@ -317,12 +318,17 @@ impl ParticleCompute {
             module: &module,
             entry_point: Some("cs_particles"),
             compilation_options: Default::default(),
-            cache: None,
+            cache,
         })
     }
 
-    pub fn rebuild_pipeline(&mut self, device: &wgpu::Device, shader: &str) {
-        self.pipeline = Self::pipeline(device, &self.layout, shader);
+    pub fn rebuild_pipeline(
+        &mut self,
+        device: &wgpu::Device,
+        shader: &str,
+        cache: Option<&wgpu::PipelineCache>,
+    ) {
+        self.pipeline = Self::pipeline(device, &self.layout, shader, cache);
     }
 
     /// Uploads the frame's particles and emitters, ready for [`ParticleCompute::run`].

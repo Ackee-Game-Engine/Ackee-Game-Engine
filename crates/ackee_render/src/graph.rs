@@ -94,6 +94,12 @@ impl Texture<'_> {
 
 type PassFn<'a> = Box<dyn FnOnce(&mut PassContext<'_>) + 'a>;
 
+/// Brackets each pass the graph runs (GPU timestamps, say).
+pub trait PassTimer {
+    fn begin(&mut self, encoder: &mut wgpu::CommandEncoder, name: &'static str);
+    fn end(&mut self, encoder: &mut wgpu::CommandEncoder);
+}
+
 struct Pass<'a> {
     name: &'static str,
     reads: Vec<TextureId>,
@@ -303,6 +309,17 @@ impl<'a> RenderGraph<'a> {
         encoder: &mut wgpu::CommandEncoder,
         pool: &mut TexturePool,
     ) -> Result<CompiledGraph, GraphError> {
+        self.execute_timed(device, encoder, pool, None)
+    }
+
+    /// [`RenderGraph::execute`], with `timer` bracketing every pass that runs.
+    pub fn execute_timed(
+        self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        pool: &mut TexturePool,
+        mut timer: Option<&mut dyn PassTimer>,
+    ) -> Result<CompiledGraph, GraphError> {
         let compiled = self.compile()?;
         pool.prepare(device, &compiled.slot_descs);
         pool.ensure_placeholder(device);
@@ -326,7 +343,13 @@ impl<'a> RenderGraph<'a> {
         for &index in &compiled.order {
             let pass = passes[index].take().expect("each pass runs once");
             let _scope = ackee_core::profile::scope(pass.name);
+            if let Some(timer) = timer.as_deref_mut() {
+                timer.begin(context.encoder, pass.name);
+            }
             (pass.run)(&mut context);
+            if let Some(timer) = timer.as_deref_mut() {
+                timer.end(context.encoder);
+            }
         }
         Ok(compiled)
     }

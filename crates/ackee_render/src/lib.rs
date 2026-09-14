@@ -18,9 +18,11 @@ mod components;
 mod environment;
 mod error;
 mod gpu_scene;
+mod gpu_timing;
 pub mod graph;
 mod overlay;
 pub mod particles;
+mod pipeline_cache;
 mod post;
 mod probes;
 mod renderer;
@@ -37,6 +39,7 @@ pub use components::{
 pub use error::RenderError;
 pub use gpu_scene::{OBJECT_CHUNK, RenderStats};
 pub use particles::ParticleEmitter;
+pub use pipeline_cache::set_pipeline_cache_directory;
 pub use post::{AmbientOcclusion, AntiAliasing, PostSettings};
 pub use renderer::MaterialTemplate;
 pub use renderer::{

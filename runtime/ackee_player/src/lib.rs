@@ -27,7 +27,7 @@ use std::process::ExitCode;
 
 use ackee_engine::prelude::*;
 use ackee_engine::vfs;
-use ackee_project::launcher::{LAUNCHER_FILE, LauncherConfig, user_save_dir};
+use ackee_project::launcher::{LAUNCHER_FILE, LauncherConfig, user_cache_dir, user_save_dir};
 
 pub use ackee_engine::script_host::ffi;
 
@@ -451,6 +451,17 @@ fn run(static_modules: &[StaticModule]) -> Result<(), String> {
         }
     }
     app.add_system(close_on_escape);
+    // Compiled pipelines (Vulkan) are kept per window title, so games don't share a cache.
+    let cache_name: String = args
+        .title
+        .as_deref()
+        .unwrap_or("player")
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect();
+    ackee_engine::render::set_pipeline_cache_directory(
+        user_cache_dir("ackee").map(|dir| dir.join("pipelines").join(cache_name)),
+    );
     if let Some(path) = args.profile.clone() {
         // Keep up to ten minutes of frames at 60 Hz for the trace.
         ackee_engine::core::profile::set_capacity(36_000);

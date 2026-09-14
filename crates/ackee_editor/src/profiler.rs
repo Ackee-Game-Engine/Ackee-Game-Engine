@@ -100,38 +100,86 @@ pub fn show(ui: &mut egui::Ui, state: &mut UiState) {
     ));
     ui.separator();
 
+    // GPU timings arrive a frame or two after their frame, so they come from the newest frame
+    // that has them.
+    let is_gpu = |scope: &profile::ScopeRecord| scope.thread == profile::GPU_THREAD;
+    let cpu_rows = totals(last.scopes.iter().filter(|s| !is_gpu(s)));
+    let gpu_frame = frames.iter().rev().find(|f| f.scopes.iter().any(is_gpu));
     egui::ScrollArea::vertical()
         .auto_shrink(false)
         .show(ui, |ui| {
-            egui::Grid::new("profile_totals")
-                .num_columns(3)
-                .striped(true)
-                .show(ui, |ui| {
-                    ui.label(RichText::new("Scope").strong());
-                    ui.label(RichText::new("Time").strong());
-                    ui.label(RichText::new("Calls").strong());
-                    ui.end_row();
-                    let frame_ms = last.duration.as_secs_f32().max(1e-6);
-                    for (name, total, calls) in last.totals() {
-                        let share = total.as_secs_f32() / frame_ms;
-                        ui.horizontal(|ui| {
-                            let (bar, _) = ui
-                                .allocate_exact_size(egui::vec2(60.0, 10.0), egui::Sense::hover());
-                            ui.painter().rect_filled(bar, 1.0, Color32::from_gray(40));
-                            ui.painter().rect_filled(
-                                egui::Rect::from_min_size(
-                                    bar.min,
-                                    egui::vec2(60.0 * share.min(1.0), 10.0),
-                                ),
-                                1.0,
-                                Color32::from_rgb(110, 160, 255),
-                            );
-                            ui.label(name.as_ref());
-                        });
-                        ui.label(format!("{:.3} ms", total.as_secs_f64() * 1000.0));
-                        ui.label(calls.to_string());
-                        ui.end_row();
-                    }
+            let frame_time = last.duration;
+            scope_table(ui, "profile_totals", "Scope", &cpu_rows, frame_time, Color32::from_rgb(110, 160, 255));
+            match gpu_frame {
+                Some(frame) => {
+                    ui.add_space(8.0);
+                    let rows = totals(frame.scopes.iter().filter(|s| is_gpu(s)));
+                    let label = format!("GPU pass (frame {})", frame.index);
+                    scope_table(ui, "profile_gpu_totals", &label, &rows, frame.duration, Color32::from_rgb(120, 210, 150));
+                }
+                None => {
+                    ui.add_space(8.0);
+                    ui.label(
+                        RichText::new("No GPU timings: the GPU has no timestamp queries, or none have arrived yet.")
+                            .weak(),
+                    );
+                }
+            }
+        });
+}
+
+/// Total time and count per scope name, largest first.
+fn totals<'a>(
+    scopes: impl Iterator<Item = &'a profile::ScopeRecord>,
+) -> Vec<(std::borrow::Cow<'static, str>, Duration, u32)> {
+    let mut rows: Vec<(std::borrow::Cow<'static, str>, Duration, u32)> = Vec::new();
+    for scope in scopes {
+        match rows.iter_mut().find(|(name, _, _)| *name == scope.name) {
+            Some((_, total, count)) => {
+                *total += scope.duration;
+                *count += 1;
+            }
+            None => rows.push((scope.name.clone(), scope.duration, 1)),
+        }
+    }
+    rows.sort_by_key(|row| std::cmp::Reverse(row.1));
+    rows
+}
+
+/// A table of scopes with a bar for each one's share of `frame_time`.
+fn scope_table(
+    ui: &mut egui::Ui,
+    id: &str,
+    heading: &str,
+    rows: &[(std::borrow::Cow<'static, str>, Duration, u32)],
+    frame_time: Duration,
+    color: Color32,
+) {
+    egui::Grid::new(id)
+        .num_columns(3)
+        .striped(true)
+        .show(ui, |ui| {
+            ui.label(RichText::new(heading).strong());
+            ui.label(RichText::new("Time").strong());
+            ui.label(RichText::new("Calls").strong());
+            ui.end_row();
+            let frame_ms = frame_time.as_secs_f32().max(1e-6);
+            for (name, total, calls) in rows {
+                let share = total.as_secs_f32() / frame_ms;
+                ui.horizontal(|ui| {
+                    let (bar, _) =
+                        ui.allocate_exact_size(egui::vec2(60.0, 10.0), egui::Sense::hover());
+                    ui.painter().rect_filled(bar, 1.0, Color32::from_gray(40));
+                    ui.painter().rect_filled(
+                        egui::Rect::from_min_size(bar.min, egui::vec2(60.0 * share.min(1.0), 10.0)),
+                        1.0,
+                        color,
+                    );
+                    ui.label(name.as_ref());
                 });
+                ui.label(format!("{:.3} ms", total.as_secs_f64() * 1000.0));
+                ui.label(calls.to_string());
+                ui.end_row();
+            }
         });
 }

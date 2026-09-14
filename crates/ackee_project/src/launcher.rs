@@ -29,6 +29,22 @@ pub struct LauncherConfig {
     pub game: LauncherGame,
     #[serde(default)]
     pub window: LauncherWindow,
+    #[serde(default, skip_serializing_if = "LauncherPhysics::is_empty")]
+    pub physics: LauncherPhysics,
+}
+
+/// The project's `[physics]` settings the player needs.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LauncherPhysics {
+    #[serde(skip_serializing_if = "crate::PhysicsLayersSection::is_empty")]
+    pub layers: crate::PhysicsLayersSection,
+}
+
+impl LauncherPhysics {
+    pub fn is_empty(&self) -> bool {
+        self.layers.is_empty()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -153,10 +169,24 @@ mod tests {
                 title: "Ackee \"Blaster\"".into(),
                 ..Default::default()
             },
+            physics: LauncherPhysics::default(),
         };
         let text = config.to_toml();
         assert!(text.starts_with("# Written by"));
+        assert!(
+            !text.contains("physics"),
+            "empty sections are left out: {text}"
+        );
         assert_eq!(LauncherConfig::parse(&text).unwrap(), config);
+
+        let mut layered = config.clone();
+        layered.physics.layers = crate::PhysicsLayersSection {
+            names: vec!["ship".into(), "rock".into()],
+            ignore: vec![["rock".into(), "rock".into()]],
+        };
+        let text = layered.to_toml();
+        assert!(text.contains("[physics.layers]"), "{text}");
+        assert_eq!(LauncherConfig::parse(&text).unwrap(), layered);
         assert_eq!(config.title(), "Ackee \"Blaster\"");
 
         let minimal = LauncherConfig::parse(

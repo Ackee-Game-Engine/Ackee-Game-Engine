@@ -58,6 +58,7 @@ fn game(module: &Path, assets: &Path, save_dir: &Path, replay: InputRecording) -
         input_map: Some(assets.join("input.ron")),
         audio_output: false,
         hot_reload: false,
+        physics_layers: Default::default(),
     });
     app.world_mut().insert_resource(InputReplay(replay));
     app

@@ -82,6 +82,8 @@ pub struct GamePlugin {
     /// Play sounds on the audio device (otherwise sounds are only recorded).
     pub audio_output: bool,
     pub hot_reload: bool,
+    /// The project's collision layers (`[physics.layers]` in `ackee.toml`).
+    pub physics_layers: ackee_physics::CollisionLayers,
 }
 
 impl Plugin for GamePlugin {
@@ -253,7 +255,9 @@ impl GamePlugin {
     /// Adds the resources gameplay needs: physics, audio, globals, requests, status text,
     /// asset locations, the input map and a script host (unless one exists).
     pub fn insert_resources(&self, world: &mut World) {
-        world.insert_resource(Physics::default());
+        let mut physics = Physics::default();
+        physics.set_collision_layers(world, self.physics_layers.clone());
+        world.insert_resource(physics);
         world.insert_resource(if self.audio_output {
             Audio::new()
         } else {

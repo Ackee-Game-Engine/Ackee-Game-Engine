@@ -9,8 +9,8 @@ use std::path::Path;
 use ackee_engine::reflect::{FieldDesc, FieldFlags, FieldMeta, PropertyValue, Reflect, TypeDesc};
 use ackee_engine::scene::format::{
     AnimatorDesc, Camera2dDesc, CameraDesc, CharacterControllerDesc, ColliderDesc, CombineRule,
-    EntityDesc, LightDesc, LightProbesDesc, MaterialDesc, MeshDesc, ParticlesDesc, PointLightDesc,
-    RigidBodyDesc, ShapeDesc, SpotLightDesc, SpriteDesc, TransformDesc,
+    DEFAULT_LAYER, EntityDesc, LightDesc, LightProbesDesc, MaterialDesc, MeshDesc, ParticlesDesc,
+    PointLightDesc, RigidBodyDesc, ShapeDesc, SpotLightDesc, SpriteDesc, TransformDesc,
 };
 use egui::{Color32, RichText, Ui};
 
@@ -34,6 +34,10 @@ pub fn show(ui: &mut Ui, editor: &mut Editor, state: &mut UiState) {
         desc.transform = TransformDesc::from_transform(&live);
     }
     let shown = desc.clone();
+    let layer_names: Vec<String> = editor
+        .collision_layers()
+        .map(|layers| layers.names().to_vec())
+        .unwrap_or_else(|_| vec![DEFAULT_LAYER.to_owned()]);
 
     egui::ScrollArea::vertical()
         .auto_shrink(false)
@@ -107,7 +111,7 @@ pub fn show(ui: &mut Ui, editor: &mut Editor, state: &mut UiState) {
                     "Collider",
                     &mut desc.collider,
                     !inherited(|t| t.collider.is_some()),
-                    |ui, collider| collider_ui(ui, collider, editor.asset_root()),
+                    |ui, collider| collider_ui(ui, collider, editor.asset_root(), &layer_names),
                 );
                 optional(
                     ui,
@@ -404,7 +408,7 @@ fn asset_field_of(
     false
 }
 
-fn collider_ui(ui: &mut Ui, collider: &mut ColliderDesc, asset_root: &Path) {
+fn collider_ui(ui: &mut Ui, collider: &mut ColliderDesc, asset_root: &Path, layers: &[String]) {
     grid(ui, "collider", |ui| {
         let kinds = [
             "Box",
@@ -556,6 +560,22 @@ fn collider_ui(ui: &mut Ui, collider: &mut ColliderDesc, asset_root: &Path) {
         ui.label("Sensor");
         ui.checkbox(&mut collider.sensor, "")
             .on_hover_text("Detects overlaps without colliding");
+        ui.end_row();
+        ui.label("Layer");
+        let known = layers.contains(&collider.layer);
+        egui::ComboBox::from_id_salt("collider_layer")
+            .selected_text(if known {
+                collider.layer.clone()
+            } else {
+                format!("{} (unknown: default)", collider.layer)
+            })
+            .show_ui(ui, |ui| {
+                for layer in layers {
+                    ui.selectable_value(&mut collider.layer, layer.clone(), layer);
+                }
+            })
+            .response
+            .on_hover_text("Collision layers and what collides with what: Project Settings");
         ui.end_row();
     });
 }

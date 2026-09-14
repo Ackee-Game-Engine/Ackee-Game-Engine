@@ -215,12 +215,124 @@ pub fn project_settings(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiSt
     if manifest.game.as_ref().is_some_and(|g| g.scene.is_empty()) {
         manifest.game = None;
     }
+    ui.add_space(10.0);
+    collision_layers(ui, editor, state);
     ui.add_space(6.0);
     if ui.button("Save to ackee.toml").clicked() {
         match editor.save_project_settings() {
             Ok(()) => state.notify("Saved project settings"),
             Err(error) => state.error(error),
         }
+    }
+}
+
+/// The project's collision layers: add, rename and remove layers, and tick which pairs collide.
+/// Changes apply to the open scene right away; "Save to ackee.toml" keeps them.
+fn collision_layers(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
+    use ackee_engine::physics::{CollisionLayers, MAX_LAYERS};
+
+    ui.heading("Collision layers");
+    let layers = match editor.collision_layers() {
+        Ok(layers) => layers,
+        Err(error) => {
+            ui.colored_label(
+                egui::Color32::from_rgb(230, 110, 90),
+                format!("[physics.layers] in ackee.toml is invalid: {error}"),
+            );
+            return;
+        }
+    };
+    let mut names = layers.names().to_vec();
+    let count = names.len();
+    // Rows of names (the first, `default`, can't be renamed or removed).
+    let mut remove = None;
+    egui::Grid::new("collision_layer_names")
+        .num_columns(3)
+        .spacing([8.0, 4.0])
+        .show(ui, |ui| {
+            for (index, name) in names.iter_mut().enumerate() {
+                ui.label(format!("{index}"));
+                if index == 0 {
+                    ui.label(name.as_str());
+                } else {
+                    ui.add(egui::TextEdit::singleline(name).desired_width(120.0));
+                    if ui
+                        .small_button("x")
+                        .on_hover_text("Remove this layer")
+                        .clicked()
+                    {
+                        remove = Some(index);
+                    }
+                }
+                ui.end_row();
+            }
+        });
+    if count < MAX_LAYERS && ui.button("Add layer").clicked() {
+        let mut number = count;
+        while names.contains(&format!("layer{number}")) {
+            number += 1;
+        }
+        names.push(format!("layer{number}"));
+    }
+
+    // The matrix: a cell per pair, upper triangle, ticked when the pair collides.
+    let mut table = layers.clone();
+    ui.add_space(4.0);
+    ui.label("Collides with:");
+    egui::ScrollArea::horizontal()
+        .id_salt("collision_matrix")
+        .show(ui, |ui| {
+            egui::Grid::new("collision_matrix_grid")
+                .spacing([2.0, 2.0])
+                .show(ui, |ui| {
+                    ui.label("");
+                    for column in (0..count).rev() {
+                        ui.label(egui::RichText::new(&layers.names()[column]).small())
+                            .on_hover_text(&layers.names()[column]);
+                    }
+                    ui.end_row();
+                    for row in 0..count {
+                        ui.label(&layers.names()[row]);
+                        for column in (0..count).rev() {
+                            if column < row {
+                                ui.label("");
+                                continue;
+                            }
+                            let mut value = table.collides(row, column);
+                            if ui
+                                .checkbox(&mut value, "")
+                                .on_hover_text(format!(
+                                    "{} and {}",
+                                    layers.names()[row],
+                                    layers.names()[column]
+                                ))
+                                .changed()
+                            {
+                                table.set_collides(row, column, value);
+                            }
+                        }
+                        ui.end_row();
+                    }
+                });
+        });
+
+    // Rebuild from the edited names and ticks, dropping a removed layer.
+    let kept: Vec<usize> = (0..names.len()).filter(|&i| Some(i) != remove).collect();
+    let ignore: Vec<[String; 2]> = kept
+        .iter()
+        .flat_map(|&a| kept.iter().map(move |&b| (a, b)))
+        .filter(|&(a, b)| a <= b && a < count && b < count && !table.collides(a, b))
+        .map(|(a, b)| [names[a].clone(), names[b].clone()])
+        .collect();
+    let listed: Vec<String> = kept.iter().skip(1).map(|&i| names[i].clone()).collect();
+    if listed == layers.names()[1..] && ignore == layers.ignored_pairs() {
+        return;
+    }
+    // Wait for a valid table while a name is being typed (empty or a duplicate).
+    if let Ok(edited) = CollisionLayers::new(&listed, &ignore)
+        && let Err(error) = editor.set_collision_layers(&edited)
+    {
+        state.error(error);
     }
 }
 

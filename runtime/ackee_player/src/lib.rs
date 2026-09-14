@@ -7,6 +7,7 @@
 //!              [--frames N] [--screenshot out.png | --simulate] [--no-hot-reload] [--mute]
 //!              [--title T] [--window-size WxH] [--no-vsync] [--profile trace.json]
 //!              [--pack game.ackpak]    (scene and input are names inside the pack)
+//!              [--project ackee.toml]  (project settings: collision layers)
 //!
 //! ackee_player --module spinner_cpp.dll --component Spinner      (no scene: demo cube)
 //!
@@ -45,7 +46,7 @@ pub struct StaticModule {
 const USAGE: &str = "usage: ackee_player --module <path>... [--scene level.ron [--input input.ron]] [--pack game.ackpak] \
                      [--component <Type|module.Type>]... [--replay r.ron] [--record r.ron] [--report r.json] \
                      [--save-dir dir] [--frames N] [--screenshot out.png | --simulate] [--no-hot-reload] [--mute] \
-                     [--title T] [--window-size WxH] [--no-vsync] [--profile trace.json]
+                     [--title T] [--window-size WxH] [--no-vsync] [--profile trace.json] [--project ackee.toml]
        ackee_player [--game game.toml] [options]   (packaged game; default: game.toml next to the player)";
 
 #[derive(Debug, Default)]
@@ -73,6 +74,8 @@ struct Args {
     build_features: bool,
     /// Modules `game.toml` expects linked into this executable.
     linked: Vec<String>,
+    /// From `--project` or `game.toml`.
+    physics_layers: ackee_project::PhysicsLayersSection,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -119,6 +122,14 @@ fn parse_args() -> Result<Args, String> {
             "--profile" => args.profile = Some(value("--profile")?.into()),
             "--pack" => args.pack = Some(value("--pack")?.into()),
             "--game" => args.game = Some(value("--game")?.into()),
+            "--project" => {
+                let path = value("--project")?;
+                let text = std::fs::read_to_string(&path)
+                    .map_err(|e| format!("cannot read `{path}`: {e}"))?;
+                let manifest = ackee_project::Manifest::parse(&text)
+                    .map_err(|e| format!("invalid `{path}`: {e}"))?;
+                args.physics_layers = manifest.physics.layers;
+            }
             "--require-deterministic" => args.require_deterministic = true,
             "--build-features" => args.build_features = true,
             "--help" | "-h" => return Err(USAGE.into()),
@@ -154,6 +165,9 @@ fn apply_launcher(args: &mut Args, path: &Path) -> Result<(), String> {
     let config = LauncherConfig::load(path)?;
     let base = path.parent().unwrap_or(Path::new("."));
     args.linked.clone_from(&config.game.linked);
+    if args.physics_layers.is_empty() {
+        args.physics_layers = config.physics.layers.clone();
+    }
     if args.modules.is_empty() {
         args.modules = config.game.modules.iter().map(|m| base.join(m)).collect();
     }
@@ -374,6 +388,10 @@ fn run(static_modules: &[StaticModule]) -> Result<(), String> {
             });
             let root = scene.parent().map(PathBuf::from).unwrap_or_default();
             let save_dir = args.save_dir.clone().unwrap_or_else(|| root.join("saves"));
+            let layers = &args.physics_layers;
+            let physics_layers =
+                ackee_engine::physics::CollisionLayers::new(&layers.names, &layers.ignore)
+                    .map_err(|e| format!("invalid [physics.layers]: {e}"))?;
             let name = scene
                 .file_stem()
                 .map(|s| s.to_string_lossy().into_owned())
@@ -389,6 +407,7 @@ fn run(static_modules: &[StaticModule]) -> Result<(), String> {
                     input_map,
                     audio_output: !args.mute && !headless,
                     hot_reload: args.hot_reload && !headless && content.is_none(),
+                    physics_layers,
                 });
             if let Some(path) = &args.replay {
                 let recording = InputRecording::load(path)?;

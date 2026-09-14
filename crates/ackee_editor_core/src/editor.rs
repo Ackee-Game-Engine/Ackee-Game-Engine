@@ -491,7 +491,57 @@ impl Editor {
         self.project.as_mut()
     }
 
-    /// Writes the project's `[game]` and `[window]` settings to `ackee.toml`.
+    /// The project's collision layers, or just `default` without a project. Invalid settings
+    /// (a duplicate name, an unknown layer in `ignore`) are an error.
+    pub fn collision_layers(&self) -> Result<ackee_engine::physics::CollisionLayers, String> {
+        match &self.project {
+            Some(project) => {
+                let layers = &project.manifest.physics.layers;
+                ackee_engine::physics::CollisionLayers::new(&layers.names, &layers.ignore)
+            }
+            None => Ok(Default::default()),
+        }
+    }
+
+    /// Sets the project's collision layers from a table and applies them to the scene's
+    /// physics (and play mode's) right away.
+    pub fn set_collision_layers(
+        &mut self,
+        layers: &ackee_engine::physics::CollisionLayers,
+    ) -> Result<(), String> {
+        let project = self.project.as_mut().ok_or("no project is open")?;
+        project.manifest.physics.layers = ackee_project::PhysicsLayersSection {
+            // `default` is always layer 0; it isn't listed.
+            names: layers.names()[1..].to_vec(),
+            ignore: layers.ignored_pairs(),
+        };
+        self.apply_collision_layers();
+        Ok(())
+    }
+
+    /// Gives the world's physics the project's collision layers.
+    fn apply_collision_layers(&mut self) {
+        let layers = match self.collision_layers() {
+            Ok(layers) => layers,
+            Err(error) => {
+                ackee_engine::core::log::error!(%error, "invalid [physics.layers]; using `default` only");
+                Default::default()
+            }
+        };
+        if self
+            .world
+            .resource::<ackee_engine::physics::Physics>()
+            .is_some()
+        {
+            self.world
+                .resource_scope::<ackee_engine::physics::Physics, _>(|world, physics| {
+                    physics.set_collision_layers(world, layers);
+                });
+        }
+    }
+
+    /// Writes the project's `[game]`, `[physics.layers]` and `[window]` settings to
+    /// `ackee.toml`.
     pub fn save_project_settings(&self) -> Result<(), String> {
         self.project
             .as_ref()
@@ -849,8 +899,10 @@ impl Editor {
             input_map: self.input_map.clone(),
             audio_output: self.audio,
             hot_reload: true,
+            physics_layers: Default::default(),
         }
         .insert_resources(&mut self.world);
+        self.apply_collision_layers();
     }
 
     /// Saves to the current path. Fails for a scene that has never been saved.

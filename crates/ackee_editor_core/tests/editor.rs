@@ -1101,3 +1101,80 @@ fn selected_lights_and_probe_volumes_have_gizmos() {
     assert!(editor.gizmo_lines(find(&editor, "Crate")).is_empty());
     assert!(editor.probe_points(find(&editor, "Crate")).is_empty());
 }
+
+#[test]
+fn collision_layers_apply_live_and_save_to_the_project() {
+    use ackee_engine::physics::CollisionLayers;
+
+    let dir = root().join("target/ackee-test-scratch/editor/layers");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("ackee.toml"),
+        "[project]\nname = \"layered\"\nlanguage = \"rust\"\n\n[game]\nscene = \"level.ron\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("level.ron"),
+        r#"(entities: [
+    (name: Some("Floor"), transform: (translation: (0.0, -0.5, 0.0)), collider: Some((shape: Cuboid(half_extents: (10.0, 0.5, 10.0))))),
+    (name: Some("Ghost"), transform: (translation: (0.0, 2.0, 0.0)), rigid_body: Some(()), collider: Some((layer: "ghost"))),
+])"#,
+    )
+    .unwrap();
+    let open = || {
+        Editor::new(
+            World::new(),
+            EditorOptions {
+                project: Some(dir.clone()),
+                ..Default::default()
+            },
+        )
+        .unwrap_or_else(|e| panic!("{e}"))
+    };
+    let ghost_height_after_play = |editor: &mut Editor| {
+        editor.play();
+        for _ in 0..60 {
+            editor.update(Duration::from_secs_f64(1.0 / 60.0));
+            editor.end_frame();
+        }
+        let ghost = find(editor, "Ghost");
+        let y = editor.transform(ghost).unwrap().translation.y;
+        editor.stop();
+        y
+    };
+
+    let mut editor = open();
+    assert_eq!(
+        editor.collision_layers().unwrap(),
+        CollisionLayers::default()
+    );
+    let y = ghost_height_after_play(&mut editor);
+    assert!(
+        (y - 0.5).abs() < 0.05,
+        "`ghost` is unknown, so default: {y}"
+    );
+
+    let ghost_layer = |ignore: bool| {
+        let pairs = if ignore {
+            vec![["ghost".to_owned(), "default".to_owned()]]
+        } else {
+            Vec::new()
+        };
+        CollisionLayers::new(&["ghost".to_owned()], &pairs).unwrap()
+    };
+    editor.set_collision_layers(&ghost_layer(true)).unwrap();
+    let y = ghost_height_after_play(&mut editor);
+    assert!(y < -2.0, "the ghost falls through the floor: {y}");
+    editor.save_project_settings().unwrap();
+    let saved = std::fs::read_to_string(dir.join("ackee.toml")).unwrap();
+    assert!(saved.contains("[physics.layers]"), "{saved}");
+    assert!(saved.contains("name = \"layered\""), "{saved}");
+
+    // A fresh editor reads them back.
+    let mut reopened = open();
+    assert_eq!(reopened.collision_layers().unwrap(), ghost_layer(true));
+    reopened.set_collision_layers(&ghost_layer(false)).unwrap();
+    let y = ghost_height_after_play(&mut reopened);
+    assert!((y - 0.5).abs() < 0.05, "collides again: {y}");
+}

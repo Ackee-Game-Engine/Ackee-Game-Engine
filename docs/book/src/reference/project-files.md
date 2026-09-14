@@ -19,6 +19,13 @@ width = 1280
 height = 720
 vsync = true
 
+[physics]
+deterministic = false      # cross-platform deterministic physics (needs a matching player)
+
+[physics.layers]           # collision layers; see the physics chapter
+names = ["player", "enemy", "pickup"]
+ignore = [["player", "pickup"], ["enemy", "enemy"]]
+
 [cook]
 compress_textures = true   # BC7/BC5 material textures in packs; false keeps RGBA8 mips
 
@@ -26,8 +33,8 @@ compress_textures = true   # BC7/BC5 material textures in packs; false keeps RGB
 components = ["Rotator"]
 ```
 
-The editor's Project Settings dialog rewrites `[game]` and `[window]` and keeps everything else,
-including comments.
+The editor's Project Settings dialog rewrites `[game]`, `[physics.layers]` and `[window]` and
+keeps everything else, including comments.
 
 The **asset directory** is the scene's directory. Paths in scenes and prefabs, and the paths
 gameplay code passes to `spawn_prefab`, `play_sound` or `ui_image`, are relative to it. The
@@ -51,9 +58,14 @@ title = "Ackee Blaster (Rust)"
 width = 1280
 height = 720
 vsync = true
+
+[physics.layers]                      # copied from ackee.toml, when the project has layers
+names = ["ship", "rock"]
+ignore = [["rock", "rock"]]
 ```
 
-Command-line options override the file.
+Command-line options override the file. `ackee run` passes the project's layers with
+`--project path/to/ackee.toml`.
 
 ## Rust projects
 

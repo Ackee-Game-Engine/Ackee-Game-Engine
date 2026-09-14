@@ -16,7 +16,9 @@
 use std::path::{Path, PathBuf};
 
 use ackee_engine::cook::{CookKind, CookOptions, CookReport, cook_to_file};
-use ackee_project::launcher::{LAUNCHER_FILE, LauncherConfig, LauncherGame, LauncherWindow};
+use ackee_project::launcher::{
+    LAUNCHER_FILE, LauncherConfig, LauncherGame, LauncherPhysics, LauncherWindow,
+};
 use ackee_project::{Project, normalize, relative_to};
 
 use crate::builder::{self, Profile};
@@ -152,6 +154,9 @@ pub fn package(project: &Project, player: &Player, out: &Path) -> Result<Package
             width: window.width,
             height: window.height,
             vsync: window.vsync,
+        },
+        physics: LauncherPhysics {
+            layers: project.manifest.physics.layers.clone(),
         },
     };
     let config_path = out.join(LAUNCHER_FILE);

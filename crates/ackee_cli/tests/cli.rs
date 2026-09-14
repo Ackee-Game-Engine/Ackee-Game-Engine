@@ -378,3 +378,81 @@ fn parity_rejects_unknown_samples_and_bad_tables() {
     assert!(!out.status.success());
     assert!(text(&out).contains("needs a replay"), "{}", text(&out));
 }
+
+#[test]
+fn run_gives_the_player_the_projects_collision_layers() {
+    let player = Path::new(env!("CARGO_BIN_EXE_ackee"))
+        .with_file_name(format!("ackee_player{}", std::env::consts::EXE_SUFFIX));
+    if !player.is_file() {
+        eprintln!("skipping: build ackee_player first");
+        return;
+    }
+    let dir = scratch("layers");
+    let out = ackee(&["new", "layered", "--lang", "rust"], &dir);
+    assert!(out.status.success(), "{}", text(&out));
+    let project = dir.join("layered");
+    let manifest = std::fs::read_to_string(project.join("ackee.toml"))
+        .unwrap()
+        .replace("[demo]\ncomponents = [\"Rotator\"]\n", "");
+    std::fs::write(
+        project.join("level.ron"),
+        r#"(entities: [
+    (name: Some("Floor"), transform: (translation: (0.0, -0.5, 0.0)), collider: Some((shape: Cuboid(half_extents: (10.0, 0.5, 10.0))))),
+    (name: Some("Crate"), transform: (translation: (-2.0, 2.0, 0.0)), rigid_body: Some(()), collider: Some(())),
+    (name: Some("Ghost"), transform: (translation: (2.0, 2.0, 0.0)), rigid_body: Some(()), collider: Some((layer: "ghost"))),
+])"#,
+    )
+    .unwrap();
+    let run = |layers: &str| {
+        std::fs::write(
+            project.join("ackee.toml"),
+            format!("{manifest}\n[game]\nscene = \"level.ron\"\n\n[physics.layers]\n{layers}"),
+        )
+        .unwrap();
+        let report = dir.join("report.json");
+        let _ = std::fs::remove_file(&report);
+        let out = Command::new(env!("CARGO_BIN_EXE_ackee"))
+            .args([
+                "run",
+                "layered",
+                "--mute",
+                "--no-hot-reload",
+                "--frames",
+                "90",
+            ])
+            .args(["--screenshot", "shot.png", "--report"])
+            .arg(&report)
+            .current_dir(&dir)
+            .env(
+                "CARGO_TARGET_DIR",
+                repo().join("target/ackee-test-modules/cli"),
+            )
+            .env("ACKEE_PLAYER", &player)
+            .output()
+            .unwrap();
+        (out, std::fs::read_to_string(report).unwrap_or_default())
+    };
+
+    let (out, report) = run("names = [\"ghost\"]\nignore = [[\"ghost\", \"default\"]]\n");
+    assert!(out.status.success(), "{}", text(&out));
+    let height = |name: &str| -> f32 {
+        let line = report
+            .lines()
+            .find(|l| l.trim_start().starts_with(&format!("\"{name}\"")))
+            .unwrap_or_else(|| panic!("{name} in {report}"));
+        let values: Vec<f32> = line[line.find('[').unwrap() + 1..line.find(']').unwrap()]
+            .split(',')
+            .map(|v| v.trim().parse().unwrap())
+            .collect();
+        values[1]
+    };
+    assert!((height("Crate") - 0.5).abs() < 0.05, "{report}");
+    assert!(
+        height("Ghost") < -2.0,
+        "the ghost falls through the floor: {report}"
+    );
+
+    let (out, _) = run("names = [\"ghost\", \"ghost\"]\n");
+    assert!(!out.status.success());
+    assert!(text(&out).contains("[physics.layers]"), "{}", text(&out));
+}

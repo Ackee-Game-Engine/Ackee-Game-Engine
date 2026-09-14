@@ -11,6 +11,10 @@
 //! Bodies simulate in world space. An entity with a parent is placed from its world
 //! transform and written back as the local transform that puts it at the simulated pose.
 //!
+//! **Collision layers:** every collider is on a named layer ([`ColliderDesc::layer`]).
+//! [`CollisionLayers`] lists up to 32 layers and which pairs don't collide; queries take a
+//! [`LayerMask`] of the layers they hit.
+//!
 //! **Compound bodies:** an entity with a `Collider` but no `RigidBody`, below an entity with a
 //! `RigidBody`, adds its shape to the nearest such ancestor's body at its offset from it. The
 //! body's mass is the sum of its colliders' (unless it sets `mass`, which then applies to its
@@ -31,8 +35,8 @@ use ackee_core::math::{Quat, Vec3};
 use ackee_ecs::{Component, Entity, World};
 use ackee_scene::Transform;
 pub use ackee_scene::format::{
-    BodyKind, CharacterControllerDesc, ColliderDesc, CombineRule, PhysicsMaterialDesc,
-    RigidBodyDesc, ShapeDesc,
+    BodyKind, CharacterControllerDesc, ColliderDesc, CombineRule, DEFAULT_LAYER,
+    PhysicsMaterialDesc, RigidBodyDesc, ShapeDesc,
 };
 use ackee_scene::hierarchy::{Parent, set_world_transform, world_transform};
 use rapier3d::control::{CharacterAutostep, CharacterLength, KinematicCharacterController};
@@ -54,6 +58,145 @@ impl Component for RigidBody {}
 pub struct Collider(pub ColliderDesc);
 
 impl Component for Collider {}
+
+/// The most collision layers a project can have.
+pub const MAX_LAYERS: usize = 32;
+
+/// A set of collision layers, one bit per layer (bit `i` is layer `i` of [`CollisionLayers`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct LayerMask(pub u32);
+
+impl LayerMask {
+    pub const ALL: Self = Self(u32::MAX);
+    pub const NONE: Self = Self(0);
+
+    pub fn contains(self, layer: usize) -> bool {
+        layer < MAX_LAYERS && self.0 & (1 << layer) != 0
+    }
+}
+
+/// A project's collision layers: their names, and for each layer the layers it collides with
+/// (always symmetric). The first layer is `default`, where colliders go when they name no
+/// layer or an unknown one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CollisionLayers {
+    names: Vec<String>,
+    collides: [u32; MAX_LAYERS],
+}
+
+impl Default for CollisionLayers {
+    /// Just `default`, colliding with everything.
+    fn default() -> Self {
+        Self {
+            names: vec![DEFAULT_LAYER.to_owned()],
+            collides: [u32::MAX; MAX_LAYERS],
+        }
+    }
+}
+
+impl CollisionLayers {
+    /// Layers from their names and the pairs of layers that don't collide (a layer paired with
+    /// itself ignores its own kind). `default` comes first even if `names` doesn't list it.
+    pub fn new(names: &[String], ignore: &[[String; 2]]) -> Result<Self, String> {
+        let mut layers = Self::default();
+        for name in names {
+            if name.trim().is_empty() {
+                return Err("collision layer names can't be empty".into());
+            }
+            if name == DEFAULT_LAYER {
+                continue;
+            }
+            if layers.names.contains(name) {
+                return Err(format!("collision layer `{name}` is listed twice"));
+            }
+            layers.names.push(name.clone());
+        }
+        if layers.names.len() > MAX_LAYERS {
+            return Err(format!(
+                "{} collision layers, but at most {MAX_LAYERS} fit",
+                layers.names.len()
+            ));
+        }
+        for [a, b] in ignore {
+            let index = |name: &str| {
+                layers.index(name).ok_or_else(|| {
+                    format!("`ignore` names `{name}`, which isn't a collision layer")
+                })
+            };
+            let (a, b) = (index(a)?, index(b)?);
+            layers.set_collides(a, b, false);
+        }
+        Ok(layers)
+    }
+
+    /// Layer names, in bit order.
+    pub fn names(&self) -> &[String] {
+        &self.names
+    }
+
+    pub fn index(&self, name: &str) -> Option<usize> {
+        self.names.iter().position(|n| n == name)
+    }
+
+    /// Whether colliders on the two layers collide.
+    pub fn collides(&self, a: usize, b: usize) -> bool {
+        a < MAX_LAYERS && b < MAX_LAYERS && self.collides[a] & (1 << b) != 0
+    }
+
+    pub fn set_collides(&mut self, a: usize, b: usize, collide: bool) {
+        if a >= MAX_LAYERS || b >= MAX_LAYERS {
+            return;
+        }
+        for (row, column) in [(a, b), (b, a)] {
+            if collide {
+                self.collides[row] |= 1 << column;
+            } else {
+                self.collides[row] &= !(1 << column);
+            }
+        }
+    }
+
+    /// The pairs of named layers that don't collide, each once (`[a, b]` with `a <= b`).
+    pub fn ignored_pairs(&self) -> Vec<[String; 2]> {
+        let mut pairs = Vec::new();
+        for a in 0..self.names.len() {
+            for b in a..self.names.len() {
+                if !self.collides(a, b) {
+                    pairs.push([self.names[a].clone(), self.names[b].clone()]);
+                }
+            }
+        }
+        pairs
+    }
+
+    /// The layers named, skipping unknown names.
+    pub fn mask(&self, names: &[&str]) -> LayerMask {
+        LayerMask(
+            names
+                .iter()
+                .filter_map(|n| self.index(n))
+                .fold(0, |mask, i| mask | (1 << i)),
+        )
+    }
+
+    /// The named layers a layer collides with.
+    pub fn collision_mask(&self, layer: usize) -> LayerMask {
+        let named = if self.names.len() >= MAX_LAYERS {
+            u32::MAX
+        } else {
+            (1 << self.names.len()) - 1
+        };
+        LayerMask(self.collides.get(layer).copied().unwrap_or(0) & named)
+    }
+
+    fn groups(&self, layer: usize) -> InteractionGroups {
+        InteractionGroups::new(
+            Group::from_bits_retain(1 << layer),
+            Group::from_bits_retain(self.collides[layer]),
+            InteractionTestMode::And,
+        )
+    }
+}
 
 /// The geometry of a mesh collider shape, in the mesh's own units. The game loads it from the
 /// shape's glTF file; physics waits for it before creating the collider.
@@ -173,6 +316,7 @@ pub struct Physics {
     invalid: HashSet<Entity>,
     fixed: FixedTimestep,
     events: Vec<ContactEvent>,
+    layers: CollisionLayers,
 }
 
 impl std::fmt::Debug for Physics {
@@ -238,7 +382,45 @@ impl Physics {
             invalid: HashSet::new(),
             fixed: FixedTimestep::new(fixed_step),
             events: Vec::new(),
+            layers: CollisionLayers::default(),
         }
+    }
+
+    pub fn collision_layers(&self) -> &CollisionLayers {
+        &self.layers
+    }
+
+    /// Changes the collision layers, regrouping existing colliders by their layer names.
+    pub fn set_collision_layers(&mut self, world: &World, layers: CollisionLayers) {
+        self.layers = layers;
+        let colliders: Vec<(ColliderHandle, Entity)> = self
+            .entity_by_collider
+            .iter()
+            .map(|(handle, entity)| (*handle, *entity))
+            .collect();
+        for (handle, entity) in colliders {
+            let Some(collider) = world.get::<Collider>(entity) else {
+                continue;
+            };
+            let groups = self
+                .layers
+                .groups(self.layer_index(entity, &collider.0.layer));
+            if let Some(collider) = self.world.colliders.get_mut(handle) {
+                collider.set_collision_groups(groups);
+            }
+        }
+    }
+
+    /// A collider's layer index; unknown names go on `default` with a warning.
+    fn layer_index(&self, entity: Entity, name: &str) -> usize {
+        self.layers.index(name).unwrap_or_else(|| {
+            tracing::warn!(
+                ?entity,
+                layer = name,
+                "unknown collision layer; using `default`"
+            );
+            0
+        })
     }
 
     pub fn gravity(&self) -> Vec3 {
@@ -577,7 +759,9 @@ impl Physics {
                 return None;
             }
         };
+        let groups = self.layers.groups(self.layer_index(entity, &c.layer));
         let mut builder = shape
+            .collision_groups(groups)
             .friction(c.friction)
             .restitution(c.restitution)
             .friction_combine_rule(combine_rule(c.friction_combine))
@@ -820,9 +1004,16 @@ impl Physics {
             ..Default::default()
         };
         let pose = Pose::from_parts(transform.translation, transform.rotation);
+        // The character hits what its layer collides with.
+        let groups = self
+            .world
+            .colliders
+            .get(collider_handle)?
+            .collision_groups();
         let filter = QueryFilter::default()
             .exclude_rigid_body(body_handle)
-            .exclude_sensors();
+            .exclude_sensors()
+            .groups(groups);
         let mut collisions = Vec::new();
         let movement = {
             let queries = self.world.query_pipeline_with_filter(filter);
@@ -874,7 +1065,7 @@ impl Physics {
         })
     }
 
-    /// Casts a ray and returns the closest hit (sensors are ignored).
+    /// Casts a ray and returns the closest hit on any layer (sensors are ignored).
     ///
     /// Bodies added since the last [`Physics::step`] are not hit until the next step.
     pub fn raycast(
@@ -884,9 +1075,24 @@ impl Physics {
         max_distance: f32,
         exclude: Option<Entity>,
     ) -> Option<RayHit> {
+        self.raycast_layers(origin, direction, max_distance, exclude, LayerMask::ALL)
+    }
+
+    /// [`Physics::raycast`] that only hits colliders on the layers in `mask`.
+    pub fn raycast_layers(
+        &self,
+        origin: Vec3,
+        direction: Vec3,
+        max_distance: f32,
+        exclude: Option<Entity>,
+        mask: LayerMask,
+    ) -> Option<RayHit> {
         let direction = direction.try_normalize()?;
         let ray = Ray::new(origin, direction);
-        let mut filter = QueryFilter::default().exclude_sensors();
+        let on_layers = on_layers(mask);
+        let mut filter = QueryFilter::default()
+            .exclude_sensors()
+            .predicate(&on_layers);
         if let Some(body) = exclude.and_then(|e| self.body_handle(e)) {
             filter = filter.exclude_rigid_body(body);
         }
@@ -904,6 +1110,11 @@ impl Physics {
     /// Entities whose colliders currently overlap this entity's sensor (or that this
     /// entity's collider overlaps as a sensor).
     pub fn overlapping(&self, entity: Entity) -> Vec<Entity> {
+        self.overlapping_layers(entity, LayerMask::ALL)
+    }
+
+    /// [`Physics::overlapping`], keeping colliders on the layers in `mask`.
+    pub fn overlapping_layers(&self, entity: Entity, mask: LayerMask) -> Vec<Entity> {
         let collider = match self.records.get(&entity) {
             Some(record) => record.collider,
             None => self.attached.get(&entity).map(|a| a.collider),
@@ -916,10 +1127,24 @@ impl Physics {
             .filter(|(.., intersecting)| *intersecting)
             .filter_map(|(h1, _, h2, _, _)| {
                 let other = if h1 == collider { h2 } else { h1 };
-                self.entity_by_collider.get(&other).copied()
+                let layers = self
+                    .world
+                    .colliders
+                    .get(other)?
+                    .collision_groups()
+                    .memberships;
+                (layers.bits() & mask.0 != 0)
+                    .then(|| self.entity_by_collider.get(&other).copied())
+                    .flatten()
             })
             .collect()
     }
+}
+
+/// A query predicate passing colliders on the layers in `mask`, whatever those layers collide
+/// with (rapier's group test would also require the collider to collide with the query).
+fn on_layers(mask: LayerMask) -> impl Fn(ColliderHandle, &rapier3d::geometry::Collider) -> bool {
+    move |_, collider| collider.collision_groups().memberships.bits() & mask.0 != 0
 }
 
 /// The nearest ancestor of `entity` with a `RigidBody`.

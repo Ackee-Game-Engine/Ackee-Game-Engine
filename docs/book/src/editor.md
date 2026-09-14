@@ -69,8 +69,9 @@ pressed Play.
   or not, and shows the result right away ([Baked lighting](rendering.md#baked-lighting)).
 - **Project > Package Game** runs `ackee package`
   ([Cooking and packaging](packaging.md)).
-- **Project > Project Settings** edits `ackee.toml`'s startup scene, input map and window,
-  keeping the file's comments.
+- **Project > Project Settings** edits `ackee.toml`'s startup scene, input map, window and
+  collision layers (names and a matrix of which pairs collide), keeping the file's comments.
+  Layer changes apply to the open scene right away.
 
 ## Screenshots without a window
 

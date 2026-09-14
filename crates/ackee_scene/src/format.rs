@@ -793,20 +793,95 @@ impl Default for RigidBodyDesc {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+/// A collision shape, centered on the entity. Primitive sizes are absolute (the transform's
+/// scale doesn't change them); mesh shapes use the mesh scaled by the entity's world scale.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum ShapeDesc {
-    Cuboid { half_extents: [f32; 3] },
-    Ball { radius: f32 },
-    Capsule { half_height: f32, radius: f32 },
+    Cuboid {
+        half_extents: [f32; 3],
+    },
+    Ball {
+        radius: f32,
+    },
+    /// Along Y.
+    Capsule {
+        half_height: f32,
+        radius: f32,
+    },
+    /// Along Y.
+    Cylinder {
+        half_height: f32,
+        radius: f32,
+    },
+    /// Along Y, with its base at `-half_height` and its tip at `half_height`.
+    Cone {
+        half_height: f32,
+        radius: f32,
+    },
+    /// A box with rounded edges: `border_radius` is added around `half_extents`.
+    RoundCuboid {
+        half_extents: [f32; 3],
+        border_radius: f32,
+    },
+    /// The convex hull of a glTF file's first primitive (built when the game is cooked, or at
+    /// load time from loose files).
+    ConvexHull {
+        mesh: String,
+    },
+    /// The triangles of a glTF file's first primitive. Meant for static level geometry: an
+    /// entity without a `rigid_body` is fixed.
+    TriMesh {
+        mesh: String,
+    },
+    /// A grid of heights on the XZ plane, centered on the entity: `rows` samples along Z and
+    /// `columns` along X (at least 2 each), row by row from -Z, each multiplied by `size[1]`.
+    /// `size[0]` and `size[2]` are the grid's extent.
+    HeightField {
+        size: [f32; 3],
+        rows: u32,
+        columns: u32,
+        heights: Vec<f32>,
+    },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+impl ShapeDesc {
+    /// The glTF file a mesh shape is built from.
+    pub fn mesh(&self) -> Option<&str> {
+        match self {
+            Self::ConvexHull { mesh } | Self::TriMesh { mesh } => Some(mesh),
+            _ => None,
+        }
+    }
+}
+
+/// How the friction or restitution of two touching colliders combine. When the two differ,
+/// the one listed later here wins.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CombineRule {
+    #[default]
+    Average,
+    Min,
+    Multiply,
+    Max,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ColliderDesc {
     pub shape: ShapeDesc,
+    /// A physics material file (`*.physmat.ron`, relative to the asset directory) whose
+    /// friction, restitution, density and combine rules replace the fields below.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub material: Option<String>,
     pub friction: f32,
     pub restitution: f32,
+    /// Mass per cubic meter. A body's mass is the sum over its colliders, unless the body sets
+    /// `mass`.
     pub density: f32,
+    #[serde(skip_serializing_if = "is_default")]
+    pub friction_combine: CombineRule,
+    #[serde(skip_serializing_if = "is_default")]
+    pub restitution_combine: CombineRule,
     /// Sensors detect overlaps but don't collide.
     pub sensor: bool,
 }
@@ -817,11 +892,72 @@ impl Default for ColliderDesc {
             shape: ShapeDesc::Cuboid {
                 half_extents: [0.5; 3],
             },
+            material: None,
             friction: 0.7,
             restitution: 0.0,
             density: 1.0,
+            friction_combine: CombineRule::Average,
+            restitution_combine: CombineRule::Average,
             sensor: false,
         }
+    }
+}
+
+impl ColliderDesc {
+    /// Takes friction, restitution, density and combine rules from a physics material.
+    pub fn apply_material(&mut self, material: &PhysicsMaterialDesc) {
+        self.friction = material.friction;
+        self.restitution = material.restitution;
+        self.density = material.density;
+        self.friction_combine = material.friction_combine;
+        self.restitution_combine = material.restitution_combine;
+    }
+}
+
+/// A physics material file (`*.physmat.ron`): how a surface slides, bounces and weighs. Many
+/// colliders can share one by naming it in `material`.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PhysicsMaterialDesc {
+    pub friction: f32,
+    pub restitution: f32,
+    pub density: f32,
+    pub friction_combine: CombineRule,
+    pub restitution_combine: CombineRule,
+}
+
+impl Default for PhysicsMaterialDesc {
+    fn default() -> Self {
+        let collider = ColliderDesc::default();
+        Self {
+            friction: collider.friction,
+            restitution: collider.restitution,
+            density: collider.density,
+            friction_combine: CombineRule::Average,
+            restitution_combine: CombineRule::Average,
+        }
+    }
+}
+
+impl PhysicsMaterialDesc {
+    pub fn load(path: &Path) -> Result<Self, SceneError> {
+        let text = ackee_vfs::read_to_string(path).map_err(|source| SceneError::Io {
+            path: path.into(),
+            source,
+        })?;
+        Self::parse(&text, path)
+    }
+
+    pub fn parse(text: &str, path: &Path) -> Result<Self, SceneError> {
+        ron::from_str(text).map_err(|e| SceneError::Parse {
+            path: path.into(),
+            message: e.to_string(),
+        })
+    }
+
+    pub fn to_ron(&self) -> String {
+        let config = ron::ser::PrettyConfig::new().struct_names(false);
+        ron::ser::to_string_pretty(self, config).expect("physics materials always serialize")
     }
 }
 
@@ -1287,6 +1423,49 @@ mod tests {
     use super::*;
 
     #[test]
+    fn collider_shapes_and_physics_materials_parse() {
+        let entity: EntityDesc = ron::from_str(
+            r#"(children: [
+                (collider: Some((shape: Cylinder(half_height: 1.0, radius: 0.5)))),
+                (collider: Some((shape: Cone(half_height: 0.5, radius: 0.25)))),
+                (collider: Some((shape: RoundCuboid(half_extents: (1.0, 0.5, 1.0), border_radius: 0.1)))),
+                (collider: Some((shape: ConvexHull(mesh: "models/rock.gltf"), material: Some("ice.physmat.ron")))),
+                (collider: Some((shape: TriMesh(mesh: "models/level.gltf"), restitution_combine: Max))),
+                (collider: Some((shape: HeightField(size: (10.0, 2.0, 10.0), rows: 2, columns: 2, heights: [0.0, 1.0, 0.5, 0.0])))),
+            ])"#,
+        )
+        .unwrap();
+        let shapes: Vec<&ShapeDesc> = entity
+            .children
+            .iter()
+            .map(|c| &c.collider.as_ref().unwrap().shape)
+            .collect();
+        assert_eq!(shapes[3].mesh(), Some("models/rock.gltf"));
+        assert_eq!(shapes[4].mesh(), Some("models/level.gltf"));
+        assert_eq!(shapes[0].mesh(), None);
+        let trimesh = entity.children[4].collider.as_ref().unwrap();
+        assert_eq!(trimesh.restitution_combine, CombineRule::Max);
+        assert_eq!(trimesh.friction_combine, CombineRule::Average);
+
+        let path = Path::new("ice.physmat.ron");
+        let ice =
+            PhysicsMaterialDesc::parse("(friction: 0.02, friction_combine: Min)", path).unwrap();
+        assert_eq!(ice.friction, 0.02);
+        assert_eq!(ice.density, 1.0);
+        assert_eq!(
+            PhysicsMaterialDesc::parse(&ice.to_ron(), path).unwrap(),
+            ice
+        );
+        let mut collider = ColliderDesc::default();
+        collider.apply_material(&ice);
+        assert_eq!(
+            (collider.friction, collider.friction_combine),
+            (0.02, CombineRule::Min)
+        );
+        assert!(PhysicsMaterialDesc::parse(r#"(friction: "slippery")"#, path).is_err());
+    }
+
+    #[test]
     fn material_files_parse_and_save_only_what_differs() {
         let path = Path::new("glass.material.ron");
         let glass = MaterialDesc::parse(
@@ -1347,7 +1526,7 @@ mod tests {
         );
         assert_eq!(ground.rigid_body.unwrap().kind, BodyKind::Fixed);
         let pickup = &scene.entities[1];
-        assert!(pickup.collider.unwrap().sensor);
+        assert!(pickup.collider.as_ref().unwrap().sensor);
         let props = &pickup.components[0].properties;
         assert_eq!(props["value"], PropertyLiteral::Number(1.0));
         assert_eq!(props["spin"], PropertyLiteral::Bool(true));

@@ -139,15 +139,41 @@ impl MeshBounds {
             shapes.push((bounds, transform.matrix()));
         }
         if let Some(collider) = &desc.collider {
-            let half = match collider.shape {
-                ShapeDesc::Cuboid { half_extents } => Vec3::from(half_extents),
-                ShapeDesc::Ball { radius } => Vec3::splat(radius),
+            let centered = |half| Some((Aabb::centered(half), unscaled));
+            let shape = match &collider.shape {
+                ShapeDesc::Cuboid { half_extents } => centered(Vec3::from(*half_extents)),
+                ShapeDesc::Ball { radius } => centered(Vec3::splat(*radius)),
                 ShapeDesc::Capsule {
                     half_height,
                     radius,
-                } => Vec3::new(radius, half_height + radius, radius),
+                } => centered(Vec3::new(*radius, half_height + radius, *radius)),
+                ShapeDesc::Cylinder {
+                    half_height,
+                    radius,
+                }
+                | ShapeDesc::Cone {
+                    half_height,
+                    radius,
+                } => centered(Vec3::new(*radius, *half_height, *radius)),
+                ShapeDesc::RoundCuboid {
+                    half_extents,
+                    border_radius,
+                } => centered(Vec3::from(*half_extents) + *border_radius),
+                // Mesh shapes follow the mesh, scaled with the entity.
+                ShapeDesc::ConvexHull { mesh } | ShapeDesc::TriMesh { mesh } => self
+                    .mesh(&MeshDesc::Gltf(mesh.clone()), asset_root)
+                    .map(|bounds| (bounds, transform.matrix())),
+                ShapeDesc::HeightField { size, heights, .. } => {
+                    let low = heights.iter().copied().fold(0.0f32, f32::min);
+                    let high = heights.iter().copied().fold(0.0f32, f32::max);
+                    let bounds = Aabb {
+                        min: Vec3::new(-size[0] / 2.0, low * size[1], -size[2] / 2.0),
+                        max: Vec3::new(size[0] / 2.0, high * size[1], size[2] / 2.0),
+                    };
+                    Some((bounds, unscaled))
+                }
             };
-            shapes.push((Aabb::centered(half), unscaled));
+            shapes.extend(shape);
         }
         if shapes.is_empty() {
             shapes.push((Aabb::centered(Vec3::splat(MARKER_HALF_SIZE)), unscaled));

@@ -24,6 +24,45 @@ pub const TEXTURE_VERSION: u32 = 1;
 pub const LIGHT_PROBES_MAGIC: &[u8; 8] = b"ACKPROBE";
 pub const LIGHT_PROBES_VERSION: u32 = 1;
 
+pub const HULL_MAGIC: &[u8; 8] = b"ACKHULL\0";
+pub const HULL_VERSION: u32 = 1;
+
+/// The pack name of the convex hull cooked for a model: the model's name plus `.hull`.
+pub fn hull_name(model: &std::path::Path) -> std::path::PathBuf {
+    let mut name = model.as_os_str().to_owned();
+    name.push(".hull");
+    name.into()
+}
+
+/// Serializes the corners of a convex hull (for `ConvexHull` colliders).
+pub fn encode_hull(points: &[[f32; 3]]) -> Vec<u8> {
+    let mut w = Writer(Vec::new());
+    w.0.extend_from_slice(HULL_MAGIC);
+    w.u32(HULL_VERSION);
+    w.u32(points.len() as u32);
+    points.iter().for_each(|p| w.f32s(p));
+    w.0
+}
+
+/// Deserializes a hull written by [`encode_hull`].
+pub fn decode_hull(bytes: &[u8]) -> Result<Vec<[f32; 3]>, String> {
+    let mut r = Reader(bytes);
+    if r.take(8)? != HULL_MAGIC {
+        return Err("not a cooked convex hull".into());
+    }
+    let version = r.u32()?;
+    if version != HULL_VERSION {
+        return Err(format!(
+            "convex hull version {version} is not supported (expected {HULL_VERSION}); cook the game again"
+        ));
+    }
+    let count = r.u32()? as usize;
+    if count * 12 != r.0.len() {
+        return Err("convex hull is truncated or has trailing bytes".into());
+    }
+    (0..count).map(|_| r.f32s()).collect()
+}
+
 pub fn is_light_probes(bytes: &[u8]) -> bool {
     bytes.starts_with(LIGHT_PROBES_MAGIC)
 }
@@ -614,6 +653,24 @@ impl<'a> Reader<'a> {
             out.push(item(self)?);
         }
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod hull_tests {
+    use super::*;
+
+    #[test]
+    fn hulls_round_trip_and_reject_bad_bytes() {
+        let points = [[0.0, 1.0, -2.5], [f32::MIN_POSITIVE, 3.0, 4.0]];
+        let bytes = encode_hull(&points);
+        assert_eq!(decode_hull(&bytes).unwrap(), points);
+        assert!(decode_hull(&bytes[..bytes.len() - 1]).is_err());
+        assert!(decode_hull(b"ACKMODEL").is_err());
+        assert_eq!(
+            hull_name(std::path::Path::new("models/rock.gltf")),
+            std::path::PathBuf::from("models/rock.gltf.hull")
+        );
     }
 }
 

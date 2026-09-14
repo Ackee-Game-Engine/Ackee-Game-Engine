@@ -13,6 +13,7 @@ ackee_core.workspace = true
 ackee_ecs.workspace = true
 ackee_scene.workspace = true
 rapier3d.workspace = true
+tracing.workspace = true
 
 [features]
 # Cross-platform deterministic floating point in rapier (slower). Needed for lockstep and

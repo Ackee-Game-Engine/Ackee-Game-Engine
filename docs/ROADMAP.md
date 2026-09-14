@@ -349,10 +349,23 @@ This phase stays on rapier3d and extends `crates/ackee_physics`, which today has
   - Sample animation in `FixedUpdate` when a ragdoll is attached, so poses line up with physics ticks.
 
 ### Physics
-- [ ] **Colliders**
+- [x] **Colliders**
   - Compound bodies built from child entities with `Collider` components (uses the Phase 6 hierarchy), with local offsets.
   - New shapes: `Cylinder`, `Cone`, `RoundCuboid`, `ConvexHull { mesh }` (hull built at cook time), `TriMesh { mesh }` (static by default), `HeightField` (used by Phase 12).
   - Physics materials in `*.physmat.ron`: friction, restitution, combine rules, density.
+  - **Compound bodies:** a `Collider` with no `RigidBody` of its own, below an entity with a `RigidBody`, joins the nearest such ancestor's body at its offset (rotation and translation; sizes stay absolute). Moving the child moves its collider, and despawning it removes its mass. Contacts and ray hits name the child. `Physics::body_entity`, `mass` and `center_of_mass` answer for children too, and snapshots include the attached colliders. A body entity needs no collider of its own.
+  - **Shapes:** `ShapeDesc` gains `Cylinder`, `Cone`, `RoundCuboid`, `ConvexHull { mesh }`, `TriMesh { mesh }` and `HeightField { size, rows, columns, heights }`. Mesh shapes use the model's first primitive (as `MeshDesc::Gltf` does), scaled by the entity's world scale.
+  - **Mesh loading:** the game plugin loads the geometry into a `ColliderMesh` component, cached per file in a `PhysicsAssetCache` that works without a renderer. Physics waits for that component. The cooker computes each `ConvexHull` model's hull once (`ackee_physics::convex_hull`) and stores it as `<model>.hull` (`ACKHULL`); packaged games load it instead of the model. Invalid shapes (out-of-range triangles, wrong height counts, flat hulls) are skipped with one warning instead of panicking in parry.
+  - **Physics materials:** `PhysicsMaterialDesc` files, named by `ColliderDesc::material` and applied when the entity spawns. `CombineRule` (`Average`, `Min`, `Multiply`, `Max`) maps to rapier's rules, and each collider has its own `friction_combine` and `restitution_combine`. The cooker parses the files and checks that the colliders' materials and meshes exist.
+  - **Editor:** the collider inspector edits every shape: a model field for mesh shapes, the size of height fields, a physics material file, and the combine rules. Picking covers the new shapes, and the content browser shows physics materials. Handles and gizmos come with the editor item below.
+  - **Tests:**
+    - `crates/ackee_physics/tests/colliders.rs`:
+      - A compound body's mass, center of mass, landing and contacts; rays through children; moving and removing children.
+      - Primitive shapes resting at their heights; height-field rows and columns under raycasts.
+      - Mesh shapes waiting for geometry, scaled with the entity; broken meshes skipped.
+      - Restitution and friction combine rules.
+    - `crates/ackee_engine/tests/colliders.rs`: a scene with a triangle-mesh floor, a convex-hull rock, a physics material and a compound cart settles the same from loose files and from a cooked pack (with its `.hull`). A missing material fails the cook.
+    - Plus scene format, cooked hull and asset-classification unit tests. Existing samples, parity and the determinism reference hash are unchanged.
 - [ ] **Collision layers:** 32 named layers and a filter matrix in `ackee.toml` `[physics.layers]`, mapped to rapier `InteractionGroups`. `Collider.layer`, layer masks on every query, and a matrix editor in project settings.
 - [ ] **Joints:** a `Joint` component on body B with `other: Entity`, local anchor frames on both bodies, and `solver: Impulse | Multibody`.
   - Types: `Fixed`, `Revolute { axis, limits }`, `Prismatic { axis, limits }`, `Distance` / `Rope`, `Spherical { swing1, swing2, twist }` (cone-twist approximated with per-axis limits), and `Generic` with each axis `Locked`, `Limited` or `Free`.

@@ -4,17 +4,26 @@
 //! Add [`RigidBody`], [`Collider`] and optionally [`CharacterController`] components
 //! to entities with a `Transform`; [`Physics::step`] creates the matching rapier
 //! objects, simulates in fixed steps and writes dynamic bodies back to `Transform`.
-//! Collider sizes are absolute (not scaled by the transform).
+//! Primitive collider sizes are absolute (not scaled by the transform); mesh shapes
+//! ([`ShapeDesc::ConvexHull`], [`ShapeDesc::TriMesh`]) take their triangles from a
+//! [`ColliderMesh`] on the same entity, scaled by its world scale.
 //!
 //! Bodies simulate in world space. An entity with a parent is placed from its world
 //! transform and written back as the local transform that puts it at the simulated pose.
+//!
+//! **Compound bodies:** an entity with a `Collider` but no `RigidBody`, below an entity with a
+//! `RigidBody`, adds its shape to the nearest such ancestor's body at its offset from it. The
+//! body's mass is the sum of its colliders' (unless it sets `mass`, which then applies to its
+//! own collider), contacts and ray hits report the collider's entity, and the child moves with
+//! its parent. A body entity needs no collider of its own.
 //!
 //! [`Physics::snapshot`] and [`Physics::restore`] rewind the simulation, and
 //! [`Physics::world_hash`] fingerprints it. Re-simulating from a snapshot gives bit-identical
 //! results on the same build. With the `deterministic` feature (rapier's
 //! `enhanced-determinism`), results are meant to match across platforms too.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use std::time::Duration;
 
 use ackee_core::FixedTimestep;
@@ -22,7 +31,8 @@ use ackee_core::math::{Quat, Vec3};
 use ackee_ecs::{Component, Entity, World};
 use ackee_scene::Transform;
 pub use ackee_scene::format::{
-    BodyKind, CharacterControllerDesc, ColliderDesc, RigidBodyDesc, ShapeDesc,
+    BodyKind, CharacterControllerDesc, ColliderDesc, CombineRule, PhysicsMaterialDesc,
+    RigidBodyDesc, ShapeDesc,
 };
 use ackee_scene::hierarchy::{Parent, set_world_transform, world_transform};
 use rapier3d::control::{CharacterAutostep, CharacterLength, KinematicCharacterController};
@@ -38,11 +48,68 @@ pub struct RigidBody(pub RigidBodyDesc);
 
 impl Component for RigidBody {}
 
-/// A collision shape. Without a `RigidBody`, the entity becomes a fixed body.
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// A collision shape. Without a `RigidBody` (on the entity or an ancestor), the entity becomes
+/// a fixed body.
+#[derive(Debug, Clone, PartialEq)]
 pub struct Collider(pub ColliderDesc);
 
 impl Component for Collider {}
+
+/// The geometry of a mesh collider shape, in the mesh's own units. The game loads it from the
+/// shape's glTF file; physics waits for it before creating the collider.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct MeshGeometry {
+    pub vertices: Vec<Vec3>,
+    /// Triangles, for [`ShapeDesc::TriMesh`]. Convex hulls only need the points.
+    pub indices: Vec<[u32; 3]>,
+}
+
+/// The geometry for the entity's [`ShapeDesc::ConvexHull`] or [`ShapeDesc::TriMesh`] collider.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ColliderMesh(pub Arc<MeshGeometry>);
+
+impl Component for ColliderMesh {}
+
+/// The corners of the convex hull of `points` (empty when they are all on a plane or fewer
+/// than four), as the cooker stores it for [`ShapeDesc::ConvexHull`] colliders.
+pub fn convex_hull(points: &[Vec3]) -> Vec<Vec3> {
+    if points.len() < 4 {
+        return Vec::new();
+    }
+    let (vertices, _) = rapier3d::parry::transformation::convex_hull(points);
+    if has_volume(&vertices) {
+        vertices
+    } else {
+        Vec::new()
+    }
+}
+
+/// Whether some four of the points span a volume (they aren't all on one plane).
+fn has_volume(points: &[Vec3]) -> bool {
+    let Some(&origin) = points.first() else {
+        return false;
+    };
+    let extent = points
+        .iter()
+        .map(|p| (*p - origin).length())
+        .fold(0.0, f32::max);
+    let epsilon = 1e-4 * extent.max(f32::MIN_POSITIVE);
+    let Some(&a) = points.iter().find(|p| (**p - origin).length() > epsilon) else {
+        return false;
+    };
+    let edge = a - origin;
+    let Some(normal) = points
+        .iter()
+        .map(|p| edge.cross(*p - origin))
+        .find(|n| n.length() > epsilon * extent)
+    else {
+        return false;
+    };
+    let normal = normal.normalize();
+    points
+        .iter()
+        .any(|p| normal.dot(*p - origin).abs() > epsilon)
+}
 
 /// Makes the entity a kinematic character moved with [`Physics::move_character`].
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -87,11 +154,23 @@ struct BodyRecord {
     synced: Transform,
 }
 
+/// A collider on a child entity, part of an ancestor's body.
+#[derive(Debug, Clone)]
+struct AttachedRecord {
+    owner: Entity,
+    collider: ColliderHandle,
+    /// The child's local transform as of the last sync; a change moves the collider.
+    synced: Transform,
+}
+
 /// The physics simulation. Store it as a world resource.
 pub struct Physics {
     world: PhysicsWorld,
     records: HashMap<Entity, BodyRecord>,
+    attached: HashMap<Entity, AttachedRecord>,
     entity_by_collider: HashMap<ColliderHandle, Entity>,
+    /// Entities whose collider can't be built (a bad mesh or height field); warned once.
+    invalid: HashSet<Entity>,
     fixed: FixedTimestep,
     events: Vec<ContactEvent>,
 }
@@ -132,6 +211,7 @@ pub struct PhysicsSnapshot {
     impulse_joints: ImpulseJointSet,
     multibody_joints: MultibodyJointSet,
     records: HashMap<Entity, BodyRecord>,
+    attached: HashMap<Entity, AttachedRecord>,
     entity_by_collider: HashMap<ColliderHandle, Entity>,
     fixed: FixedTimestep,
     transforms: Vec<(Entity, Transform)>,
@@ -153,7 +233,9 @@ impl Physics {
         Self {
             world,
             records: HashMap::new(),
+            attached: HashMap::new(),
             entity_by_collider: HashMap::new(),
+            invalid: HashSet::new(),
             fixed: FixedTimestep::new(fixed_step),
             events: Vec::new(),
         }
@@ -246,40 +328,50 @@ impl Physics {
         let dead: Vec<Entity> = self
             .records
             .keys()
+            .chain(self.attached.keys())
             .copied()
             .filter(|e| !world.is_alive(*e))
             .collect();
         for entity in dead {
             self.remove(entity);
         }
+        self.invalid.retain(|e| world.is_alive(*e));
 
-        type Candidate = (
-            Entity,
-            Transform,
-            Option<RigidBody>,
-            Collider,
-            Option<CharacterController>,
-        );
-        let candidates: Vec<Candidate> = world
-            .query_ref::<(
-                Entity,
-                &Transform,
-                &Collider,
-                Option<&RigidBody>,
-                Option<&CharacterController>,
-            )>()
-            .filter(|(e, ..)| !self.records.contains_key(e))
-            .map(|(e, t, c, rb, cc)| {
-                let t = if world.has::<Parent>(e) {
-                    world_transform(world, e).unwrap_or(*t)
-                } else {
-                    *t
-                };
-                (e, t, rb.copied(), *c, cc.copied())
-            })
-            .collect();
-        for (entity, transform, body, collider, character) in candidates {
-            self.insert(entity, &transform, body, collider, character.is_some());
+        // New colliders: on their own body, or attached to the nearest ancestor with a
+        // `RigidBody`.
+        let mut own: Vec<Entity> = Vec::new();
+        let mut children: Vec<(Entity, Entity)> = Vec::new();
+        for (entity, _, body) in world.query_ref::<(Entity, &Collider, Option<&RigidBody>)>() {
+            if self.records.contains_key(&entity)
+                || self.attached.contains_key(&entity)
+                || self.invalid.contains(&entity)
+            {
+                continue;
+            }
+            match body
+                .is_none()
+                .then(|| body_ancestor(world, entity))
+                .flatten()
+            {
+                Some(owner) => children.push((entity, owner)),
+                None => own.push(entity),
+            }
+        }
+        // Bodies that only have child colliders.
+        let mut owners: Vec<Entity> = Vec::new();
+        for &(_, owner) in &children {
+            if !self.records.contains_key(&owner)
+                && !own.contains(&owner)
+                && !owners.contains(&owner)
+            {
+                owners.push(owner);
+            }
+        }
+        for entity in own.into_iter().chain(owners) {
+            self.insert(world, entity);
+        }
+        for (entity, owner) in children {
+            self.attach(world, entity, owner);
         }
 
         // Teleports: a world transform that differs from what physics last wrote.
@@ -302,20 +394,47 @@ impl Physics {
                 }
             }
         }
+        // Attached colliders whose entity moved relative to its parent.
+        for (entity, record) in &mut self.attached {
+            let Some(&local) = world.get::<Transform>(*entity) else {
+                continue;
+            };
+            if record.synced.translation == local.translation
+                && record.synced.rotation == local.rotation
+            {
+                continue;
+            }
+            record.synced = local;
+            if let (Some(offset), Some(collider)) = (
+                offset_from(world, record.owner, *entity),
+                self.world.colliders.get_mut(record.collider),
+            ) {
+                collider.set_position_wrt_parent(offset);
+            }
+        }
     }
 
-    fn insert(
-        &mut self,
-        entity: Entity,
-        transform: &Transform,
-        body: Option<RigidBody>,
-        collider: Collider,
-        character: bool,
-    ) {
-        let desc = body.map(|b| b.0).unwrap_or(RigidBodyDesc {
-            kind: BodyKind::Fixed,
-            ..Default::default()
-        });
+    /// A body for `entity`, with its own collider if it has one.
+    fn insert(&mut self, world: &World, entity: Entity) {
+        let Some(transform) = world_transform(world, entity) else {
+            return;
+        };
+        let character = world.has::<CharacterController>(entity);
+        let desc = world
+            .get::<RigidBody>(entity)
+            .map(|b| b.0)
+            .unwrap_or(RigidBodyDesc {
+                kind: BodyKind::Fixed,
+                ..Default::default()
+            });
+        let collider = match world.get::<Collider>(entity) {
+            Some(collider) => match self.collider_builder(world, entity, &collider.0) {
+                Some(builder) => Some(builder),
+                // Waiting for its mesh, or invalid.
+                None => return,
+            },
+            None => None,
+        };
         let builder = match (character, desc.kind) {
             (true, _) | (false, BodyKind::Kinematic) => {
                 RigidBodyBuilder::kinematic_position_based()
@@ -335,51 +454,163 @@ impl Physics {
         }
         let body_handle = self.world.insert_body(builder);
 
-        let c = collider.0;
-        let shape = match c.shape {
-            ShapeDesc::Cuboid {
-                half_extents: [x, y, z],
-            } => ColliderBuilder::cuboid(x, y, z),
-            ShapeDesc::Ball { radius } => ColliderBuilder::ball(radius),
-            ShapeDesc::Capsule {
-                half_height,
-                radius,
-            } => ColliderBuilder::capsule_y(half_height, radius),
-        };
-        let mut collider_builder = shape
-            .friction(c.friction)
-            .restitution(c.restitution)
-            .density(c.density)
-            .sensor(c.sensor)
-            .active_events(ActiveEvents::COLLISION_EVENTS)
-            .user_data(u128::from(entity.to_bits()));
-        if c.sensor || character {
-            // Detect overlaps with kinematic characters and fixed geometry too.
-            collider_builder = collider_builder.active_collision_types(ActiveCollisionTypes::all());
-        }
-        if let Some(mass) = desc.mass {
-            collider_builder = collider_builder.mass(mass);
-        }
-        let collider_handle = self
-            .world
-            .insert_collider(collider_builder, Some(body_handle));
-        self.entity_by_collider.insert(collider_handle, entity);
+        let collider_handle = collider.map(|mut collider_builder| {
+            if character {
+                // Detect overlaps with kinematic characters and fixed geometry too.
+                collider_builder =
+                    collider_builder.active_collision_types(ActiveCollisionTypes::all());
+            }
+            if let Some(mass) = desc.mass {
+                collider_builder = collider_builder.mass(mass);
+            }
+            let handle = self
+                .world
+                .insert_collider(collider_builder, Some(body_handle));
+            self.entity_by_collider.insert(handle, entity);
+            handle
+        });
         self.records.insert(
             entity,
             BodyRecord {
                 body: body_handle,
-                collider: Some(collider_handle),
-                synced: *transform,
+                collider: collider_handle,
+                synced: transform,
             },
         );
     }
 
+    /// Adds a child entity's collider to its owner's body.
+    fn attach(&mut self, world: &World, entity: Entity, owner: Entity) {
+        let Some(body) = self.records.get(&owner).map(|r| r.body) else {
+            return;
+        };
+        let (Some(collider), Some(offset), Some(&local)) = (
+            world.get::<Collider>(entity),
+            offset_from(world, owner, entity),
+            world.get::<Transform>(entity),
+        ) else {
+            return;
+        };
+        let Some(builder) = self.collider_builder(world, entity, &collider.0) else {
+            return;
+        };
+        let handle = self
+            .world
+            .insert_collider(builder.position(offset), Some(body));
+        self.entity_by_collider.insert(handle, entity);
+        self.attached.insert(
+            entity,
+            AttachedRecord {
+                owner,
+                collider: handle,
+                synced: local,
+            },
+        );
+    }
+
+    /// The rapier collider for a description, or `None` while a mesh shape's [`ColliderMesh`]
+    /// is missing or when the shape is invalid (warned once; the entity is then skipped).
+    fn collider_builder(
+        &mut self,
+        world: &World,
+        entity: Entity,
+        c: &ColliderDesc,
+    ) -> Option<ColliderBuilder> {
+        let scale = world_transform(world, entity).map_or(Vec3::ONE, |t| t.scale);
+        let mesh = world.get::<ColliderMesh>(entity).map(|m| m.0.clone());
+        let shape = match &c.shape {
+            ShapeDesc::Cuboid {
+                half_extents: [x, y, z],
+            } => Ok(ColliderBuilder::cuboid(*x, *y, *z)),
+            ShapeDesc::Ball { radius } => Ok(ColliderBuilder::ball(*radius)),
+            ShapeDesc::Capsule {
+                half_height,
+                radius,
+            } => Ok(ColliderBuilder::capsule_y(*half_height, *radius)),
+            ShapeDesc::Cylinder {
+                half_height,
+                radius,
+            } => Ok(ColliderBuilder::cylinder(*half_height, *radius)),
+            ShapeDesc::Cone {
+                half_height,
+                radius,
+            } => Ok(ColliderBuilder::cone(*half_height, *radius)),
+            ShapeDesc::RoundCuboid {
+                half_extents: [x, y, z],
+                border_radius,
+            } => Ok(ColliderBuilder::round_cuboid(*x, *y, *z, *border_radius)),
+            ShapeDesc::ConvexHull { mesh: file } => {
+                let mesh = mesh?;
+                let points: Vec<Vec3> = mesh.vertices.iter().map(|v| *v * scale).collect();
+                ColliderBuilder::convex_hull(&points)
+                    .ok_or_else(|| format!("the convex hull of `{file}` is flat or empty"))
+            }
+            ShapeDesc::TriMesh { mesh: file } => {
+                let mesh = mesh?;
+                let count = mesh.vertices.len();
+                if mesh.indices.iter().flatten().any(|&i| i as usize >= count) {
+                    Err(format!("`{file}` has triangles past its {count} vertices"))
+                } else if mesh.vertices.iter().any(|v| !v.is_finite()) {
+                    Err(format!("`{file}` has vertices that aren't finite"))
+                } else {
+                    let vertices = mesh.vertices.iter().map(|v| *v * scale).collect();
+                    ColliderBuilder::trimesh_with_flags(
+                        vertices,
+                        mesh.indices.clone(),
+                        TriMeshFlags::FIX_INTERNAL_EDGES,
+                    )
+                    .map_err(|e| format!("`{file}` is not a valid triangle mesh: {e}"))
+                }
+            }
+            ShapeDesc::HeightField {
+                size,
+                rows,
+                columns,
+                heights,
+            } => height_field(*size, *rows, *columns, heights),
+        };
+        let shape = match shape {
+            Ok(shape) => shape,
+            Err(message) => {
+                tracing::warn!(?entity, "collider skipped: {message}");
+                self.invalid.insert(entity);
+                return None;
+            }
+        };
+        let mut builder = shape
+            .friction(c.friction)
+            .restitution(c.restitution)
+            .friction_combine_rule(combine_rule(c.friction_combine))
+            .restitution_combine_rule(combine_rule(c.restitution_combine))
+            .density(c.density)
+            .sensor(c.sensor)
+            .active_events(ActiveEvents::COLLISION_EVENTS)
+            .user_data(u128::from(entity.to_bits()));
+        if c.sensor {
+            // Detect overlaps with kinematic characters and fixed geometry too.
+            builder = builder.active_collision_types(ActiveCollisionTypes::all());
+        }
+        Some(builder)
+    }
+
     fn remove(&mut self, entity: Entity) {
         if let Some(record) = self.records.remove(&entity) {
-            if let Some(collider) = record.collider {
+            // Removing the body removes its attached colliders too.
+            let colliders: Vec<ColliderHandle> = self
+                .world
+                .bodies
+                .get(record.body)
+                .map(|b| b.colliders().to_vec())
+                .unwrap_or_default();
+            for collider in colliders {
                 self.entity_by_collider.remove(&collider);
             }
+            self.attached.retain(|_, a| a.owner != entity);
             self.world.remove_body(record.body);
+        }
+        if let Some(record) = self.attached.remove(&entity) {
+            self.entity_by_collider.remove(&record.collider);
+            self.world.remove_collider(record.collider);
         }
     }
 
@@ -403,6 +634,7 @@ impl Physics {
             impulse_joints: w.impulse_joints.clone(),
             multibody_joints: w.multibody_joints.clone(),
             records: self.records.clone(),
+            attached: self.attached.clone(),
             entity_by_collider: self.entity_by_collider.clone(),
             fixed: self.fixed.clone(),
             transforms,
@@ -428,6 +660,7 @@ impl Physics {
         self.world.physics_pipeline = PhysicsPipeline::new();
         self.world.ccd_solver = CCDSolver::new();
         self.records = s.records;
+        self.attached = s.attached;
         self.entity_by_collider = s.entity_by_collider;
         self.fixed = s.fixed;
         self.events.clear();
@@ -515,12 +748,41 @@ impl Physics {
             .is_some()
     }
 
+    /// The body an entity simulates as: its own, or its owner's for an attached collider.
+    fn body_handle(&self, entity: Entity) -> Option<RigidBodyHandle> {
+        match self.records.get(&entity) {
+            Some(record) => Some(record.body),
+            None => Some(self.records.get(&self.attached.get(&entity)?.owner)?.body),
+        }
+    }
+
     fn body(&self, entity: Entity) -> Option<&rapier3d::dynamics::RigidBody> {
-        self.world.bodies.get(self.records.get(&entity)?.body)
+        self.world.bodies.get(self.body_handle(entity)?)
     }
 
     fn body_mut(&mut self, entity: Entity) -> Option<&mut rapier3d::dynamics::RigidBody> {
-        self.world.bodies.get_mut(self.records.get(&entity)?.body)
+        let handle = self.body_handle(entity)?;
+        self.world.bodies.get_mut(handle)
+    }
+
+    /// The entity whose body an entity's collider belongs to: itself, or for an attached
+    /// collider, the ancestor it is attached to. `None` if it isn't simulated.
+    pub fn body_entity(&self, entity: Entity) -> Option<Entity> {
+        if self.records.contains_key(&entity) {
+            Some(entity)
+        } else {
+            self.attached.get(&entity).map(|a| a.owner)
+        }
+    }
+
+    /// The body's mass in kilograms, from its colliders' shapes and densities (or `mass`).
+    pub fn mass(&self, entity: Entity) -> Option<f32> {
+        self.body(entity).map(|b| b.mass())
+    }
+
+    /// The body's center of mass in world space.
+    pub fn center_of_mass(&self, entity: Entity) -> Option<Vec3> {
+        self.body(entity).map(|b| b.center_of_mass())
     }
 
     /// Moves a character by `desired` (world units, not per second), sliding along walls,
@@ -625,7 +887,7 @@ impl Physics {
         let direction = direction.try_normalize()?;
         let ray = Ray::new(origin, direction);
         let mut filter = QueryFilter::default().exclude_sensors();
-        if let Some(body) = exclude.and_then(|e| self.records.get(&e)).map(|r| r.body) {
+        if let Some(body) = exclude.and_then(|e| self.body_handle(e)) {
             filter = filter.exclude_rigid_body(body);
         }
         let (handle, hit) = self
@@ -642,7 +904,11 @@ impl Physics {
     /// Entities whose colliders currently overlap this entity's sensor (or that this
     /// entity's collider overlaps as a sensor).
     pub fn overlapping(&self, entity: Entity) -> Vec<Entity> {
-        let Some(collider) = self.records.get(&entity).and_then(|r| r.collider) else {
+        let collider = match self.records.get(&entity) {
+            Some(record) => record.collider,
+            None => self.attached.get(&entity).map(|a| a.collider),
+        };
+        let Some(collider) = collider else {
             return Vec::new();
         };
         self.world
@@ -654,6 +920,73 @@ impl Physics {
             })
             .collect()
     }
+}
+
+/// The nearest ancestor of `entity` with a `RigidBody`.
+fn body_ancestor(world: &World, entity: Entity) -> Option<Entity> {
+    let mut current = world.get::<Parent>(entity)?.0;
+    loop {
+        if world.has::<RigidBody>(current) {
+            return Some(current);
+        }
+        current = world.get::<Parent>(current)?.0;
+    }
+}
+
+/// Where `child` sits relative to `owner`, without scale (collider sizes are absolute).
+fn offset_from(world: &World, owner: Entity, child: Entity) -> Option<Pose> {
+    let owner = world_transform(world, owner)?;
+    let child = world_transform(world, child)?;
+    let inverse = owner.rotation.inverse();
+    Some(Pose::from_parts(
+        inverse * (child.translation - owner.translation),
+        (inverse * child.rotation).normalize(),
+    ))
+}
+
+fn combine_rule(rule: CombineRule) -> CoefficientCombineRule {
+    match rule {
+        CombineRule::Average => CoefficientCombineRule::Average,
+        CombineRule::Min => CoefficientCombineRule::Min,
+        CombineRule::Multiply => CoefficientCombineRule::Multiply,
+        CombineRule::Max => CoefficientCombineRule::Max,
+    }
+}
+
+/// A rapier height field from rows of heights along Z (see [`ShapeDesc::HeightField`]).
+fn height_field(
+    size: [f32; 3],
+    rows: u32,
+    columns: u32,
+    heights: &[f32],
+) -> Result<ColliderBuilder, String> {
+    let (rows, columns) = (rows as usize, columns as usize);
+    if rows < 2 || columns < 2 {
+        return Err(format!(
+            "a height field needs at least 2 rows and columns, not {rows}x{columns}"
+        ));
+    }
+    if heights.len() != rows * columns {
+        return Err(format!(
+            "a {rows}x{columns} height field needs {} heights, not {}",
+            rows * columns,
+            heights.len()
+        ));
+    }
+    if heights.iter().any(|h| !h.is_finite()) {
+        return Err("a height field's heights must be finite".into());
+    }
+    // rapier stores the grid column by column.
+    let mut data = vec![0.0; rows * columns];
+    for row in 0..rows {
+        for column in 0..columns {
+            data[row + column * rows] = heights[row * columns + column];
+        }
+    }
+    Ok(ColliderBuilder::heightfield(
+        rapier3d::parry::utils::Array2::new(rows, columns, data),
+        Vec3::from(size),
+    ))
 }
 
 /// FNV-1a, 64 bits: stable across platforms and Rust versions, unlike `DefaultHasher`.

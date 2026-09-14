@@ -153,6 +153,9 @@ pub struct EntityDesc {
     pub rigid_body: Option<RigidBodyDesc>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub collider: Option<ColliderDesc>,
+    /// Connects this entity's body to another body (or to the world).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub joint: Option<JointDesc>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub character_controller: Option<CharacterControllerDesc>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -762,6 +765,169 @@ pub enum BodyKind {
     Dynamic,
     Fixed,
     Kinematic,
+}
+
+/// A joint on this entity's body, to the body of `other` (by scene id) or to the world.
+///
+/// The joint's frame sits at `anchor` in this entity's space, with its X axis along `axis`:
+/// revolute joints turn about it, prismatic joints slide along it, and spherical joints twist
+/// about it. The other side's frame is where that frame is when the joint is created, unless
+/// `other_anchor` places it, so a joint starts at position 0 on every axis. Angles are in
+/// degrees and distances in meters.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct JointDesc {
+    /// The scene id of the other entity; none joins the body to the world.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub other: Option<u64>,
+    pub kind: JointKind,
+    pub anchor: [f32; 3],
+    /// The anchor in the other entity's space (in world space for world joints).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub other_anchor: Option<[f32; 3]>,
+    pub axis: [f32; 3],
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub motors: Vec<JointMotorDesc>,
+    /// Linear force in newtons above which the joint breaks (impulse joints only).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub break_force: Option<f32>,
+    #[serde(skip_serializing_if = "is_default")]
+    pub solver: JointSolver,
+    /// Whether the two joined bodies still collide with each other.
+    #[serde(skip_serializing_if = "is_default")]
+    pub collide_connected: bool,
+}
+
+impl Default for JointDesc {
+    fn default() -> Self {
+        Self {
+            other: None,
+            kind: JointKind::Fixed,
+            anchor: [0.0; 3],
+            other_anchor: None,
+            axis: [1.0, 0.0, 0.0],
+            motors: Vec::new(),
+            break_force: None,
+            solver: JointSolver::Impulse,
+            collide_connected: false,
+        }
+    }
+}
+
+/// What a joint allows.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub enum JointKind {
+    /// No relative motion.
+    Fixed,
+    /// A hinge about `axis`, optionally limited to `[min, max]` degrees.
+    Revolute { limits: Option<[f32; 2]> },
+    /// A slider along `axis`, optionally limited to `[min, max]` meters.
+    Prismatic { limits: Option<[f32; 2]> },
+    /// The anchors stay between `min` and `max` meters apart; rotation is free.
+    Distance { min: f32, max: f32 },
+    /// The anchors stay at most `max` meters apart, like a rope.
+    Rope { max: f32 },
+    /// A ball joint: swinging up to `swing1` degrees about the frame's Y axis and `swing2` about
+    /// Z, and twisting within `twist` degrees about `axis`. Unset limits leave that axis free.
+    /// (Cone limits are approximated by the two swing limits.)
+    Spherical {
+        swing1: Option<f32>,
+        swing2: Option<f32>,
+        twist: Option<[f32; 2]>,
+    },
+    /// Every axis set on its own: linear X, Y, Z, then angular X, Y, Z of the joint frame.
+    Generic { axes: [AxisMode; 6] },
+}
+
+/// One axis of a generic joint.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub enum AxisMode {
+    Locked,
+    Free,
+    /// `[min, max]`, in meters or degrees.
+    Limited([f32; 2]),
+}
+
+/// An axis of a joint's frame.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum JointAxisDesc {
+    /// Along the joint's `axis`: the axis prismatic joints slide on.
+    #[default]
+    LinearX,
+    LinearY,
+    LinearZ,
+    /// About the joint's `axis`: the axis revolute joints turn about.
+    AngularX,
+    AngularY,
+    AngularZ,
+}
+
+impl JointAxisDesc {
+    pub const ALL: [Self; 6] = [
+        Self::LinearX,
+        Self::LinearY,
+        Self::LinearZ,
+        Self::AngularX,
+        Self::AngularY,
+        Self::AngularZ,
+    ];
+
+    pub fn is_angular(self) -> bool {
+        matches!(self, Self::AngularX | Self::AngularY | Self::AngularZ)
+    }
+}
+
+/// A motor driving one axis toward a position and velocity, like a spring and damper:
+/// `stiffness * (target_position - position) + damping * (target_velocity - velocity)`.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct JointMotorDesc {
+    pub axis: JointAxisDesc,
+    /// Meters or degrees.
+    pub target_position: f32,
+    /// Meters or degrees per second.
+    pub target_velocity: f32,
+    pub stiffness: f32,
+    pub damping: f32,
+    /// Newtons (or newton-meters) the motor may apply; none is unlimited.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_force: Option<f32>,
+    /// `Acceleration` scales stiffness and damping by the bodies' masses, so the same values
+    /// work for light and heavy bodies; `Force` uses them as they are.
+    #[serde(skip_serializing_if = "is_default")]
+    pub model: MotorModelDesc,
+}
+
+impl Default for JointMotorDesc {
+    fn default() -> Self {
+        Self {
+            axis: JointAxisDesc::AngularX,
+            target_position: 0.0,
+            target_velocity: 0.0,
+            stiffness: 0.0,
+            damping: 0.0,
+            max_force: None,
+            model: MotorModelDesc::Acceleration,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MotorModelDesc {
+    #[default]
+    Acceleration,
+    Force,
+}
+
+/// How a joint is solved.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum JointSolver {
+    /// Constraint forces between the two bodies: flexible, can form loops, can break.
+    #[default]
+    Impulse,
+    /// Reduced coordinates: exact and stiff for chains, but joints must form a tree and can't
+    /// break.
+    Multibody,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Reflect)]
@@ -1410,6 +1576,7 @@ pub fn merge_prefab(template: EntityDesc, instance: &EntityDesc) -> EntityDesc {
         light_probes,
         rigid_body,
         collider,
+        joint,
         character_controller,
         sprite,
         camera_2d,
@@ -1433,6 +1600,47 @@ pub fn merge_prefab(template: EntityDesc, instance: &EntityDesc) -> EntityDesc {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn joints_parse_with_defaults() {
+        let entity: EntityDesc = ron::from_str(
+            r#"(children: [
+                (joint: Some((other: Some(7), kind: Revolute(limits: Some((-30.0, 45.0))), axis: (0.0, 0.0, 1.0),
+                    motors: [(axis: AngularX, target_velocity: 90.0, damping: 2.0, max_force: Some(50.0))]))),
+                (joint: Some((kind: Rope(max: 2.0), anchor: (0.0, 0.5, 0.0), other_anchor: Some((0.0, 4.0, 0.0)), break_force: Some(500.0)))),
+                (joint: Some((kind: Spherical(swing1: Some(30.0), swing2: None, twist: Some((-10.0, 10.0))), solver: Multibody))),
+                (joint: Some((kind: Generic(axes: (Locked, Limited((-0.5, 0.5)), Locked, Free, Locked, Locked))))),
+            ])"#,
+        )
+        .unwrap();
+        let joints: Vec<&JointDesc> = entity
+            .children
+            .iter()
+            .map(|c| c.joint.as_ref().unwrap())
+            .collect();
+        assert_eq!(joints[0].other, Some(7));
+        assert_eq!(joints[0].motors[0].target_velocity, 90.0);
+        assert_eq!(joints[0].motors[0].model, MotorModelDesc::Acceleration);
+        assert_eq!(joints[1].other, None);
+        assert_eq!(joints[1].axis, [1.0, 0.0, 0.0]);
+        assert_eq!(joints[2].solver, JointSolver::Multibody);
+        assert_eq!(
+            joints[3].kind,
+            JointKind::Generic {
+                axes: [
+                    AxisMode::Locked,
+                    AxisMode::Limited([-0.5, 0.5]),
+                    AxisMode::Locked,
+                    AxisMode::Free,
+                    AxisMode::Locked,
+                    AxisMode::Locked,
+                ]
+            }
+        );
+        let text = ron::to_string(&entity).unwrap();
+        assert_eq!(ron::from_str::<EntityDesc>(&text).unwrap(), entity);
+        assert!(JointAxisDesc::AngularY.is_angular() && !JointAxisDesc::LinearZ.is_angular());
+    }
 
     #[test]
     fn collider_shapes_and_physics_materials_parse() {

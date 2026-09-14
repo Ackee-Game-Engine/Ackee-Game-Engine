@@ -336,3 +336,32 @@ fn despawned_entities_leave_the_simulation() {
     physics.clear();
     assert_eq!(physics.body_count(), 0);
 }
+
+#[test]
+fn nested_dynamic_bodies_write_back_parents_first() {
+    use ackee_scene::hierarchy::{set_parent, world_transform};
+
+    // Several parent/child pairs of falling bodies, so a write-back in arbitrary order would put
+    // some children back before their parents moved.
+    let mut world = World::new();
+    let mut physics = Physics::default();
+    ground(&mut world);
+    let mut children = Vec::new();
+    for i in 0..8 {
+        let parent = dynamic_box(&mut world, Vec3::new(i as f32 * 3.0, 4.0, 0.0));
+        let child = dynamic_box(&mut world, Vec3::new(i as f32 * 3.0, 6.0, 0.0));
+        set_parent(&mut world, child, Some(parent), true).unwrap();
+        children.push(child);
+    }
+    for _ in 0..60 {
+        physics.step(&mut world, FRAME);
+        for &child in &children {
+            let written = world_transform(&world, child).unwrap().translation;
+            let (simulated, _) = physics.body_pose(child).unwrap();
+            assert!(
+                written.distance(simulated) < 1e-4,
+                "written {written}, simulated {simulated}"
+            );
+        }
+    }
+}

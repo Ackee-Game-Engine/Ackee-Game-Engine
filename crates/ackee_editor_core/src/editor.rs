@@ -491,6 +491,17 @@ impl Editor {
         self.project.as_mut()
     }
 
+    /// The id an entity is saved under in the scene, when it has a lasting one (entities
+    /// inherited from prefabs get runtime ids that don't).
+    pub fn saved_scene_id(&self, entity: Entity) -> Option<u64> {
+        ids::scene_id_of(&self.world, entity).filter(|&id| id < RUNTIME_IDS_START)
+    }
+
+    /// The live entity with a scene id.
+    pub fn entity_with_scene_id(&self, id: u64) -> Option<Entity> {
+        ids::entity_for_id(&self.world, id)
+    }
+
     /// The project's collision layers, or just `default` without a project. Invalid settings
     /// (a duplicate name, an unknown layer in `ignore`) are an error.
     pub fn collision_layers(&self) -> Result<ackee_engine::physics::CollisionLayers, String> {

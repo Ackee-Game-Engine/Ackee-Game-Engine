@@ -383,11 +383,25 @@ This phase stays on rapier3d and extends `crates/ackee_physics`, which today has
     - `crates/ackee_editor_core/tests/editor.rs`: layers applied to play mode, saved to `ackee.toml` and read back.
     - `crates/ackee_cli/tests/cli.rs`: `ackee run` of a new project whose ghost falls through the floor in the player, and an invalid table failing the run.
     - Manifest and launcher round trips.
-- [ ] **Joints:** a `Joint` component on body B with `other: Entity`, local anchor frames on both bodies, and `solver: Impulse | Multibody`.
+- [x] **Joints:** a `Joint` component on body B with `other: Entity`, local anchor frames on both bodies, and `solver: Impulse | Multibody`.
   - Types: `Fixed`, `Revolute { axis, limits }`, `Prismatic { axis, limits }`, `Distance` / `Rope`, `Spherical { swing1, swing2, twist }` (cone-twist approximated with per-axis limits), and `Generic` with each axis `Locked`, `Limited` or `Free`.
   - Motors per axis: target position or velocity, stiffness, damping, maximum force, and a force-based or acceleration-based model.
   - `break_force` emits a `JointBroken` event.
   - Impulse joints are the default. Multibody (reduced-coordinate) joints are opt-in for stiff chains and must form a tree.
+  - **Description and component:** `JointDesc` in scenes (`other` by scene id, `kind`, `anchor`, optional `other_anchor`, `axis`, `motors`, `break_force`, `solver`, `collide_connected`; degrees and meters). `ackee_physics::Joint { desc, other: Option<Entity> }` is the component; the game plugin adds it from scenes, and physics resolves the scene id once the other entity exists.
+  - **Frames:** both frames are fixed from the bodies' current poses, with the frame's X axis along `axis`, so joints start at 0. Joints to the world use a shared fixed anchor body, and a collider-only child's joint acts on its owner's body (a second joint for the same body).
+  - **Solving:** every kind is a rapier `GenericJoint`: distance and rope couple the linear axes, spherical limits swing about Y and Z and twist about X, and motors map to rapier's force- or acceleration-based models. Multibody joints that would close a loop are refused with a warning.
+  - **Breaking:** after each step, an impulse joint whose linear force (last-substep impulse over the substep length) passes `break_force` is removed and reported in `Physics::broken_joints()`. It stays broken while its component exists.
+  - **Queries:** `joint_position(entity, axis)`, `joint_anchor_distance`, `joint_swing`, `has_joint`, `set_joint_motor_target`. Also `set_solver_iterations` and `body_pose`.
+  - **Fixed in passing:** write-back now goes parents first, so a dynamic body parented to another dynamic body is written at its simulated pose. It used to follow hash-map order, which could leave a child offset by its parent's movement.
+  - **Editor:** a Joint section in the inspector: other entity (drag from the hierarchy, or the world), kind and limits, generic axes, anchors and axis, break force, solver, collide connected, motors.
+  - **Tests:**
+    - `crates/ackee_physics/tests/joints.rs` (11 tests): locked axes and limits held for 600 ticks after an initial push (1 mm and 1°) for a fixed weld, a revolute pendulum, a prismatic slider, rope and distance joints, a spherical joint with twist, and a generic joint with free, limited and locked axes.
+    - Also in `joints.rs`: a cantilevered impulse chain within 1 mm at 16 solver iterations; a velocity motor at 90°/s within 2%, a position motor at 60° within 1°, a force-model piston at 0.75 m within 1 mm, and retargeting.
+    - Also in `joints.rs`: a weak joint breaking once while a strong one holds; a 10-link multibody chain staying within 1 mm and refusing a loop; snapshots, despawns and scene-id lookup.
+    - `crates/ackee_engine/tests/joints.rs`: a four-plank bridge from a scene file, with joints naming entities spawned later and a second joint on a child.
+    - `crates/ackee_physics/tests/simulation.rs`: nested bodies written at their simulated poses. This test fails with the old order.
+    - Plus scene format round trips.
 - [ ] **Dynamics:** continuous collision detection (CCD, including soft CCD), forces and torques, impulses at a point, angular velocity, gravity scale, locked axes, dominance groups, sleep control.
 - [ ] **Queries and events:** shape casts, point projection, contact manifolds, `ContactForceEvent` above a threshold, and collision begin/end events published through the Phase 6 event registry.
 - [ ] **Debug drawing:** rapier's `DebugRenderPipeline` feeds a `DebugLines` render-graph pass, toggled in the editor and the player.
@@ -415,7 +429,7 @@ This phase stays on rapier3d and extends `crates/ackee_physics`, which today has
 - [ ] **Sample:** `samples/ragdoll_playground_rust`, `samples/ragdoll_playground_cpp`, `samples/ragdoll_playground_assets`. Shoot spheres at powered ragdolls (partial hit reactions), knockdown and get-up, a rope bridge made of revolute joints, a motorised prismatic elevator, and a CCD bullet gallery.
 
 **Done when:**
-- [ ] `crates/ackee_physics/tests/joints.rs`: every joint type stays within its limits (1° / 1 mm) after 600 ticks, motors reach their targets and break events fire.
+- [x] `crates/ackee_physics/tests/joints.rs`: every joint type stays within its limits (1° / 1 mm) after 600 ticks, motors reach their targets and break events fire. (Limits are measured from 2 s on, after each test's initial push; long impulse chains need more solver iterations or the multibody solver to stay within 1 mm.)
 - [ ] `crates/ackee_physics/tests/layers_ccd.rs`: the filter matrix is respected, and with CCD on a 5 cm ball at 200 m/s does not pass through a 5 cm wall.
 - [ ] `crates/ackee_ragdoll/tests/`:
   - An auto-generated ragdoll lies at rest for 600 ticks with no NaNs and joint error under the threshold.

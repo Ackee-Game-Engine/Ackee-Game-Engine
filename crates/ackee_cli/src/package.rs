@@ -63,6 +63,7 @@ pub fn cook(project: &Project, out: &Path) -> Result<CookReport, String> {
             root: files.root,
             scene: Some(files.scene),
             input: files.input,
+            compress_textures: project.manifest.cook.compress_textures,
         },
         out,
     )
@@ -112,6 +113,7 @@ pub fn package(project: &Project, player: &Player, out: &Path) -> Result<Package
             root: files.root.clone(),
             scene: Some(files.scene.clone()),
             input: files.input.clone(),
+            compress_textures: project.manifest.cook.compress_textures,
         },
         &pack,
     )?;

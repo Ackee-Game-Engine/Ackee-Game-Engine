@@ -3,7 +3,7 @@
 
 use std::borrow::Cow;
 
-use ackee_asset::{ColorSpace, ImageData, MeshData};
+use ackee_asset::{ColorSpace, CookedTexture, ImageData, MeshData, TextureData, TextureEncoding};
 use ackee_core::math::{Mat4, Vec3};
 use ackee_core::{Handle, Pool};
 use ackee_ecs::World;
@@ -949,6 +949,65 @@ impl Renderer {
         self.upload_texture_with(image, TextureOptions::SPRITE)
     }
 
+    /// Uploads a loaded texture: an image with [`Renderer::upload_texture_with`], a cooked
+    /// texture with [`Renderer::upload_cooked_texture`] (whose own mip chain replaces
+    /// `options.mipmaps`).
+    pub fn upload_texture_data(
+        &mut self,
+        texture: &TextureData,
+        options: TextureOptions,
+    ) -> Handle<GpuTexture> {
+        match texture {
+            TextureData::Image(image) => self.upload_texture_with(image, options),
+            TextureData::Cooked(cooked) => self.upload_cooked_texture(cooked, options.color_space),
+        }
+    }
+
+    /// Uploads a cooked texture with its mip chain. Block-compressed levels upload as they
+    /// are when the GPU supports BC textures ([`RenderCaps::compressed_textures`]), and are
+    /// decoded to RGBA8 otherwise.
+    pub fn upload_cooked_texture(
+        &mut self,
+        texture: &CookedTexture,
+        color_space: ColorSpace,
+    ) -> Handle<GpuTexture> {
+        let srgb = color_space == ColorSpace::Srgb;
+        let compressed = self.caps.compressed_textures;
+        let (format, data): (wgpu::TextureFormat, Vec<u8>) = match texture.encoding {
+            TextureEncoding::Bc7 if compressed => (
+                if srgb {
+                    wgpu::TextureFormat::Bc7RgbaUnormSrgb
+                } else {
+                    wgpu::TextureFormat::Bc7RgbaUnorm
+                },
+                texture.levels.concat(),
+            ),
+            TextureEncoding::Bc5 if compressed => {
+                (wgpu::TextureFormat::Bc5RgUnorm, texture.levels.concat())
+            }
+            TextureEncoding::Rgba8 => (rgba8_format(color_space), texture.levels.concat()),
+            TextureEncoding::Bc7 | TextureEncoding::Bc5 => (
+                rgba8_format(color_space),
+                (0..texture.levels.len())
+                    .flat_map(|level| texture.decode_level(level).rgba8)
+                    .collect(),
+            ),
+        };
+        let handle = self.create_texture(
+            texture.width,
+            texture.height,
+            texture.levels.len() as u32,
+            format,
+            &data,
+        );
+        let gpu = self.textures.get_mut(handle).expect("just created");
+        gpu.options = TextureOptions {
+            color_space,
+            mipmaps: true,
+        };
+        handle
+    }
+
     /// Uploads a texture in the given color space, with a mip chain if asked.
     pub fn upload_texture_with(
         &mut self,
@@ -969,34 +1028,62 @@ impl Renderer {
             .iter()
             .flat_map(|l| l.rgba8.iter().copied())
             .collect();
+        let handle = self.create_texture(
+            image.width,
+            image.height,
+            levels.len() as u32,
+            rgba8_format(options.color_space),
+            &data,
+        );
+        self.textures.get_mut(handle).expect("just created").options = options;
+        handle
+    }
+
+    /// Creates a sampled texture from every mip level's bytes, level 0 first.
+    fn create_texture(
+        &mut self,
+        width: u32,
+        height: u32,
+        mip_level_count: u32,
+        format: wgpu::TextureFormat,
+        data: &[u8],
+    ) -> Handle<GpuTexture> {
         let texture = self.device.create_texture_with_data(
             &self.queue,
             &wgpu::TextureDescriptor {
                 label: Some("ackee texture"),
                 size: wgpu::Extent3d {
-                    width: image.width,
-                    height: image.height,
+                    width,
+                    height,
                     depth_or_array_layers: 1,
                 },
-                mip_level_count: levels.len() as u32,
+                mip_level_count,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
-                format: match options.color_space {
-                    ColorSpace::Srgb => wgpu::TextureFormat::Rgba8UnormSrgb,
-                    ColorSpace::Linear => wgpu::TextureFormat::Rgba8Unorm,
-                },
+                format,
                 usage: wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
             },
             wgpu::util::TextureDataOrder::LayerMajor,
-            &data,
+            data,
         );
         let view = texture.create_view(&Default::default());
         self.textures.insert(GpuTexture {
             _texture: texture,
             view,
-            options,
+            options: TextureOptions::SPRITE,
         })
+    }
+
+    /// Whether cooked BC textures upload compressed. They can be turned off (to test what GPUs
+    /// without BC support see), but only turned on where the GPU supports them. Affects
+    /// textures uploaded afterwards.
+    pub fn set_compressed_textures(&mut self, enabled: bool) -> Result<(), String> {
+        if enabled && !self.detected_caps.compressed_textures {
+            return Err("this GPU doesn't support BC textures".into());
+        }
+        self.caps.compressed_textures = enabled;
+        Ok(())
     }
 
     /// Creates a material. Stale texture handles sample as if the map were missing.
@@ -1848,6 +1935,7 @@ async fn request_device(
     adapter
         .request_device(&wgpu::DeviceDescriptor {
             label: Some("ackee device"),
+            required_features: adapter.features() & wgpu::Features::TEXTURE_COMPRESSION_BC,
             required_limits: wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()),
             ..Default::default()
         })
@@ -2212,6 +2300,13 @@ fn create_scene_pipelines(
         skinned: skinned_pipeline,
         shadow: shadow_pipeline,
         skinned_shadow: skinned_shadow_pipeline,
+    }
+}
+
+fn rgba8_format(color_space: ColorSpace) -> wgpu::TextureFormat {
+    match color_space {
+        ColorSpace::Srgb => wgpu::TextureFormat::Rgba8UnormSrgb,
+        ColorSpace::Linear => wgpu::TextureFormat::Rgba8Unorm,
     }
 }
 

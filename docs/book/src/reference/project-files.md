@@ -19,6 +19,9 @@ width = 1280
 height = 720
 vsync = true
 
+[cook]
+compress_textures = true   # BC7/BC5 material textures in packs; false keeps RGBA8 mips
+
 [demo]                     # projects without [game]: components for the demo cube
 components = ["Rotator"]
 ```

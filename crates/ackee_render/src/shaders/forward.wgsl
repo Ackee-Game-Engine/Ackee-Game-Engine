@@ -40,7 +40,8 @@ const MAP_EMISSIVE: u32 = 16u;
 @group(1) @binding(0) var<uniform> material: Material;
 @group(1) @binding(1) var base_color_texture: texture_2d<f32>;
 @group(1) @binding(2) var material_sampler: sampler;
-// Linear: tangent-space normal (glTF: +Y along the bitangent).
+// Linear: tangent-space normal (glTF: +Y along the bitangent). Only X and Y are read, so
+// two-channel (BC5) normal maps work.
 @group(1) @binding(3) var normal_texture: texture_2d<f32>;
 // Linear: roughness in G, metallic in B.
 @group(1) @binding(4) var metallic_roughness_texture: texture_2d<f32>;
@@ -156,7 +157,7 @@ fn map_uv(map: u32, uv: vec2<f32>, uv1: vec2<f32>) -> vec2<f32> {
 fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     // Every map is sampled up front: implicit-derivative sampling can't sit in a branch.
     let albedo = textureSample(base_color_texture, material_sampler, map_uv(MAP_BASE_COLOR, in.uv, in.uv1)) * material.base_color;
-    let tangent_normal = textureSample(normal_texture, material_sampler, map_uv(MAP_NORMAL, in.uv, in.uv1)).xyz * 2.0 - 1.0;
+    let normal_xy = textureSample(normal_texture, material_sampler, map_uv(MAP_NORMAL, in.uv, in.uv1)).xy * 2.0 - 1.0;
     let metallic_roughness = textureSample(metallic_roughness_texture, material_sampler, map_uv(MAP_METALLIC_ROUGHNESS, in.uv, in.uv1));
     let occlusion_map = textureSample(occlusion_texture, material_sampler, map_uv(MAP_OCCLUSION, in.uv, in.uv1)).r;
     let emissive_map = textureSample(emissive_texture, material_sampler, map_uv(MAP_EMISSIVE, in.uv, in.uv1)).rgb;
@@ -171,7 +172,9 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         // Gram-Schmidt the interpolated tangent against the normal, then leave tangent space.
         let t = normalize(in.world_tangent.xyz - n * dot(n, in.world_tangent.xyz));
         let b = cross(n, t) * in.world_tangent.w;
-        let scaled = vec3<f32>(tangent_normal.xy * material.params.z, tangent_normal.z);
+        // Z from the unit length, before scaling (glTF scales X and Y only).
+        let normal_z = sqrt(max(1.0 - dot(normal_xy, normal_xy), 0.0));
+        let scaled = vec3<f32>(normal_xy * material.params.z, normal_z);
         n = normalize(t * scaled.x + b * scaled.y + n * scaled.z);
     }
     let v = normalize(frame.camera_position.xyz - in.world_position);

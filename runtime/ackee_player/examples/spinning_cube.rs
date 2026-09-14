@@ -26,7 +26,7 @@ fn setup(world: &mut World) {
     let textures: Vec<_> = model
         .images
         .iter()
-        .map(|image| renderer.upload_texture_with(image, TextureOptions::COLOR))
+        .map(|image| renderer.upload_texture_data(image, TextureOptions::COLOR))
         .collect();
     let mut drawables = Vec::new();
     for primitive in &model.primitives {

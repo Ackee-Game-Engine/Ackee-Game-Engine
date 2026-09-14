@@ -42,7 +42,7 @@ pub fn load_gltf(path: impl AsRef<Path>) -> Result<ModelData, AssetError> {
     let mut model = ModelData {
         images: images
             .into_iter()
-            .map(|image| convert_image(path, image))
+            .map(|image| convert_image(path, image).map(Into::into))
             .collect::<Result<_, _>>()?,
         materials: document.materials().map(convert_material).collect(),
         primitives: Vec::new(),

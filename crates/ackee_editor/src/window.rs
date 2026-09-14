@@ -131,17 +131,6 @@ fn window_icon() -> Option<Icon> {
     Icon::from_rgba(image.into_raw(), width, height).ok()
 }
 
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn the_window_icon_decodes() {
-        assert!(
-            super::window_icon().is_some(),
-            "icons/window-icon-64.png did not decode"
-        );
-    }
-}
-
 impl ApplicationHandler for Shell {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.running.is_some() || self.options.is_none() {
@@ -272,5 +261,16 @@ impl Running {
         self.app.editor.end_frame();
         drop(frame_scope);
         ackee_engine::core::profile::end_frame();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_window_icon_decodes() {
+        assert!(
+            super::window_icon().is_some(),
+            "icons/window-icon-64.png did not decode"
+        );
     }
 }

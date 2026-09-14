@@ -11,10 +11,24 @@ pub fn scene_settings(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiStat
     ui.add_enabled_ui(editing, |ui| {
         ui.label(RichText::new("Environment").strong());
         let mut environment = editor.environment();
-        let before = environment;
+        let before = environment.clone();
         egui::Grid::new("environment")
             .num_columns(2)
             .show(ui, |ui| {
+                ui.label("Sky").on_hover_text(
+                    "An equirectangular .hdr image in the asset directory: the sky, and the light it gives",
+                );
+                let mut sky = environment.skybox.clone().unwrap_or_default();
+                if ui
+                    .add(egui::TextEdit::singleline(&mut sky).hint_text("sky/day.hdr"))
+                    .lost_focus()
+                {
+                    environment.skybox = (!sky.trim().is_empty()).then(|| sky.trim().to_owned());
+                }
+                ui.end_row();
+                ui.label("Sky intensity");
+                ui.add(egui::Slider::new(&mut environment.sky_intensity, 0.0..=4.0));
+                ui.end_row();
                 ui.label("Exposure");
                 ui.add(egui::Slider::new(&mut environment.exposure, 0.1..=4.0));
                 ui.end_row();

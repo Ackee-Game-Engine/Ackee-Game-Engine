@@ -13,7 +13,7 @@ use bytemuck::{Pod, Zeroable};
 use wgpu::util::DeviceExt;
 
 use crate::caps::{RenderCaps, Tier};
-use crate::clustered::gpu::{ClusterData, ClusterShaders, frame_layout};
+use crate::clustered::gpu::{ClusterData, ClusterShaders, FrameResources, frame_layout};
 use crate::clustered::{BoundsInputs, CLUSTER_DIMS, CullLight, LightClusters};
 use crate::components::{
     Camera, Camera2d, DirectionalLight, MAX_DIRECTIONAL_LIGHTS, MAX_JOINTS, MeshRenderer,
@@ -239,6 +239,10 @@ struct FrameUniform {
     extra_directions: [[f32; 4]; MAX_DIRECTIONAL_LIGHTS - 1],
     /// ...and color times intensity.
     extra_colors: [[f32; 4]; MAX_DIRECTIONAL_LIGHTS - 1],
+    /// The environment's irradiance as L2 spherical harmonics (rgb), divided by π.
+    sh: [[f32; 4]; 9],
+    /// x: sky intensity (0 without an environment), y: the specular cube map's last mip
+    environment: [f32; 4],
 }
 
 /// The renderer's light unit is the kilolux; lumens and candela convert with this.
@@ -473,6 +477,8 @@ pub struct Renderer {
     shadow_view_stride: u64,
     /// The spot and point shadow layers' matrices, for the forward shader.
     local_shadow_matrices: wgpu::Buffer,
+    /// Image-based lighting and the skybox.
+    environment: crate::environment::EnvironmentGpu,
 
     skin_layout: wgpu::BindGroupLayout,
     skin_buffer: wgpu::Buffer,
@@ -744,13 +750,17 @@ impl Renderer {
             mapped_at_creation: false,
         });
         let clusters = ClusterData::new(&device, caps.tier == Tier::Full, &shaders.clusters());
+        let environment = crate::environment::EnvironmentGpu::new(&device, &queue, &shaders.sky);
         let frame_bind_group = clusters.frame_bind_group(
             &device,
             frame_layout,
-            &frame_buffer,
-            &shadow_maps,
-            &shadow_sampler,
-            &local_shadow_matrices,
+            FrameResources {
+                frame: &frame_buffer,
+                shadows: &shadow_maps,
+                shadow_sampler: &shadow_sampler,
+                local_shadow_matrices: &local_shadow_matrices,
+                environment: &environment,
+            },
         );
 
         let alignment = u64::from(device.limits().min_uniform_buffer_offset_alignment);
@@ -795,6 +805,7 @@ impl Renderer {
             shadow_light_buffer,
             shadow_view_stride,
             local_shadow_matrices,
+            environment,
             adapter,
             device,
             queue,
@@ -885,6 +896,39 @@ impl Renderer {
         Ok(())
     }
 
+    /// Lights the scene with an environment (see [`ackee_asset::load_environment`]) and shows
+    /// its sky behind everything, or goes back to the hemisphere ambient light and the clear
+    /// color. Both tiers shade it the same way.
+    pub fn set_environment(&mut self, environment: Option<&ackee_asset::environment::Environment>) {
+        self.environment.set(&self.device, &self.queue, environment);
+        let full = self.caps.tier == Tier::Full;
+        let frame_layout = match (&self.frame_layout_full, full) {
+            (Some(layout), true) => layout,
+            _ => &self.frame_layout_downlevel,
+        };
+        self.frame_bind_group = self.clusters.frame_bind_group(
+            &self.device,
+            frame_layout,
+            FrameResources {
+                frame: &self.frame_buffer,
+                shadows: &self.shadow_maps,
+                shadow_sampler: &self.shadow_sampler,
+                local_shadow_matrices: &self.local_shadow_matrices,
+                environment: &self.environment,
+            },
+        );
+    }
+
+    /// Multiplies the environment's sky and lighting (1 by default).
+    pub fn set_environment_intensity(&mut self, intensity: f32) {
+        self.environment.intensity = intensity.max(0.0);
+    }
+
+    /// Whether an environment lights the scene.
+    pub fn has_environment(&self) -> bool {
+        self.environment.present
+    }
+
     pub fn shader_sources(&self) -> &ShaderSources {
         &self.shader_sources
     }
@@ -938,6 +982,7 @@ impl Renderer {
             &shaders.overlay,
         );
         let ui = crate::ui::UiRenderer::new(&self.device, self.color_format, &shaders.ui);
+        let sky_pipeline = self.environment.create_pipeline(&self.device, &shaders.sky);
         let mut post = crate::post::PostProcess::new(
             &self.device,
             self.color_format,
@@ -963,10 +1008,13 @@ impl Renderer {
             self.frame_bind_group = clusters.frame_bind_group(
                 &self.device,
                 frame_layout,
-                &self.frame_buffer,
-                &shadow_maps,
-                &self.shadow_sampler,
-                &self.local_shadow_matrices,
+                FrameResources {
+                    frame: &self.frame_buffer,
+                    shadows: &shadow_maps,
+                    shadow_sampler: &self.shadow_sampler,
+                    local_shadow_matrices: &self.local_shadow_matrices,
+                    environment: &self.environment,
+                },
             );
             self.clusters = clusters;
             self.shadow_maps = shadow_maps;
@@ -981,6 +1029,7 @@ impl Renderer {
         self.overlay = overlay;
         self.ui = ui;
         self.post = post;
+        self.environment.sky_pipeline = sky_pipeline;
         tracing::info!("shaders reloaded");
         Ok(())
     }
@@ -1868,6 +1917,13 @@ impl Renderer {
                     .get(i)
                     .map_or([0.0; 4], |c| [c.split, c.texel, c.depth_range, 0.0])
             }),
+            sh: self.environment.sh,
+            environment: [
+                self.environment.shading_intensity(),
+                self.environment.max_mip,
+                0.0,
+                0.0,
+            ],
             shadow_params: [
                 f32::from(u8::from(light.shadows)),
                 cascades.len() as f32,
@@ -1877,6 +1933,10 @@ impl Renderer {
         };
         self.queue
             .write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&frame));
+        if self.environment.present {
+            self.environment
+                .prepare_sky(&self.queue, &view_proj, camera_position);
+        }
         self.queue.write_buffer(
             &self.overlay.view_buffer,
             0,
@@ -2173,6 +2233,7 @@ impl Renderer {
             ref indirect_buffer,
             ref skin_bind_group,
             ref overlay,
+            ref environment,
             ..
         } = *self;
 
@@ -2289,8 +2350,16 @@ impl Renderer {
                     multiview_mask: None,
                 });
                 let mut current = None;
+                // The sky goes after opaque geometry (so depth rejects most of it) and before
+                // transparent geometry (which blends over it).
+                let mut sky_drawn = !environment.present;
                 for (i, b) in forward_batches.iter().enumerate() {
                     let (key, material, mesh, skin) = b.key;
+                    if !sky_drawn && key.template == MaterialTemplate::Transparent {
+                        environment.draw_sky(&mut pass);
+                        sky_drawn = true;
+                        current = None;
+                    }
                     if current != Some(key) {
                         pass.set_pipeline(&scene.forward[&key]);
                         pass.set_bind_group(0, frame_bind_group, &[]);
@@ -2313,6 +2382,9 @@ impl Renderer {
                     } else {
                         pass.draw_indexed(0..mesh.index_count, 0, instance..instance + b.count);
                     }
+                }
+                if !sky_drawn {
+                    environment.draw_sky(&mut pass);
                 }
                 if !sprite_batches.is_empty() {
                     pass.set_pipeline(&overlay.sprite_pipeline);
@@ -2627,6 +2699,7 @@ struct BuiltShaders {
     post: String,
     overlay: String,
     ui: String,
+    sky: String,
 }
 
 impl BuiltShaders {
@@ -2640,6 +2713,7 @@ impl BuiltShaders {
             post: sources.build("post.wgsl", &defines)?,
             overlay: sources.build("overlay.wgsl", &defines)?,
             ui: sources.build("ui.wgsl", &defines)?,
+            sky: sources.build("sky.wgsl", &defines)?,
         })
     }
 

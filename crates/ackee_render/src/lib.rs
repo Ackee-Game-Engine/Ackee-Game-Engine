@@ -15,6 +15,7 @@ pub mod animation;
 mod caps;
 pub mod clustered;
 mod components;
+mod environment;
 mod error;
 mod gpu_scene;
 pub mod graph;

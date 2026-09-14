@@ -1,7 +1,8 @@
 // Ackee forward shader: metallic-roughness PBR (Cook-Torrance GGX) with glTF texture maps, a
 // main directional light with a PCF-filtered shadow map, up to three more directional lights,
-// point and spot lights from the fragment's light cluster, a hemisphere ambient term and
-// emissive. Light values are in kilolux.
+// point and spot lights from the fragment's light cluster, image-based lighting from the
+// environment (or a hemisphere ambient term without one) and emissive. Light values are in
+// kilolux.
 // Writes linear HDR color; post.wgsl adds bloom and tonemaps.
 //
 // Fragment entry points per material template: fs_main (lit and transparent), fs_unlit and
@@ -33,6 +34,10 @@ struct Frame {
     // Directional lights after the main one: direction they travel, and color * intensity.
     extra_directions: array<vec4<f32>, 3>,
     extra_colors: array<vec4<f32>, 3>,
+    // The environment's irradiance / PI as L2 spherical harmonics (rgb).
+    sh: array<vec4<f32>, 9>,
+    // x: sky intensity (0 without an environment), y: the specular cube map's last mip
+    environment: vec4<f32>,
 };
 
 // A point or spot light.
@@ -101,6 +106,12 @@ struct LocalShadowMatrices {
 
 @group(0) @binding(6) var<uniform> local_shadow_views: LocalShadowMatrices;
 @group(0) @binding(7) var local_shadow_maps: texture_depth_2d_array;
+
+// Image-based lighting: the sky prefiltered for GGX (roughness 0 to 1 across the mips) and the
+// split-sum BRDF lookup table (x: n.v, y: roughness).
+@group(0) @binding(8) var environment_specular: texture_cube<f32>;
+@group(0) @binding(9) var brdf_lut: texture_2d<f32>;
+@group(0) @binding(10) var environment_sampler: sampler;
 
 // The cluster a fragment falls in, from its pixel and its distance along the view direction.
 fn cluster_of(frag_coord: vec4<f32>, world_position: vec3<f32>) -> u32 {
@@ -306,6 +317,31 @@ fn local_light_contribution(light: LocalLight, position: vec3<f32>, n: vec3<f32>
     return light_contribution(n, v, l, light.color.rgb * attenuation, albedo, metallic, roughness, f0);
 }
 
+// Irradiance / PI from the environment's spherical harmonics (sh_basis in environment.rs).
+fn sh_irradiance(n: vec3<f32>) -> vec3<f32> {
+    let s = frame.sh;
+    return s[0].rgb * 0.282095
+        + s[1].rgb * (0.488603 * n.y)
+        + s[2].rgb * (0.488603 * n.z)
+        + s[3].rgb * (0.488603 * n.x)
+        + s[4].rgb * (1.092548 * n.x * n.y)
+        + s[5].rgb * (1.092548 * n.y * n.z)
+        + s[6].rgb * (0.315392 * (3.0 * n.z * n.z - 1.0))
+        + s[7].rgb * (1.092548 * n.x * n.z)
+        + s[8].rgb * (0.546274 * (n.x * n.x - n.y * n.y));
+}
+
+// Image-based lighting: diffuse from the irradiance, specular from the prefiltered sky with the
+// split-sum approximation.
+fn environment_light(n: vec3<f32>, v: vec3<f32>, albedo: vec3<f32>, metallic: f32, roughness: f32, f0: vec3<f32>) -> vec3<f32> {
+    let n_dot_v = max(dot(n, v), 1e-4);
+    let fresnel = f0 + (max(vec3<f32>(1.0 - roughness), f0) - f0) * pow(1.0 - n_dot_v, 5.0);
+    let diffuse = max(sh_irradiance(n), vec3<f32>(0.0)) * albedo * (vec3<f32>(1.0) - fresnel) * (1.0 - metallic);
+    let prefiltered = textureSampleLevel(environment_specular, environment_sampler, reflect(-v, n), roughness * frame.environment.y).rgb;
+    let brdf = textureSampleLevel(brdf_lut, environment_sampler, vec2<f32>(n_dot_v, roughness), 0.0).rg;
+    return (diffuse + prefiltered * (f0 * brdf.x + brdf.y)) * frame.environment.x;
+}
+
 // Lit shading. Back faces (of double-sided materials) shade with the normal flipped.
 fn shade_lit(in: VertexOut, front_facing: bool) -> vec4<f32> {
     // Every map is sampled up front: implicit-derivative sampling can't sit in a branch.
@@ -349,10 +385,16 @@ fn shade_lit(in: VertexOut, front_facing: bool) -> vec4<f32> {
         }
     }
 
-    // Hemisphere ambient: brighter from above, dimmer from below. Occlusion only darkens this.
-    let sky = 0.6 + 0.4 * n.y;
-    let ambient = (frame.ambient_color.rgb * sky * albedo.rgb * (1.0 - 0.5 * metallic)
-        + frame.ambient_color.rgb * f0 * 0.5) * occlusion;
+    // The environment's light, or without one a hemisphere ambient: brighter from above, dimmer
+    // from below. Occlusion only darkens this.
+    var ambient: vec3<f32>;
+    if frame.environment.x > 0.0 {
+        ambient = environment_light(n, v, albedo.rgb, metallic, roughness, f0) * occlusion;
+    } else {
+        let sky = 0.6 + 0.4 * n.y;
+        ambient = (frame.ambient_color.rgb * sky * albedo.rgb * (1.0 - 0.5 * metallic)
+            + frame.ambient_color.rgb * f0 * 0.5) * occlusion;
+    }
 
     let color = direct * PI + ambient + material.emissive.rgb * emissive_map;
     return vec4<f32>(color, albedo.a);

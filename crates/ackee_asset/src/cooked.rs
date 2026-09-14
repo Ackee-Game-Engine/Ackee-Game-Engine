@@ -21,6 +21,68 @@ pub const MODEL_VERSION: u32 = 4;
 pub const TEXTURE_MAGIC: &[u8; 8] = b"ACKTEXTR";
 pub const TEXTURE_VERSION: u32 = 1;
 
+pub const ENVIRONMENT_MAGIC: &[u8; 8] = b"ACKENVMP";
+pub const ENVIRONMENT_VERSION: u32 = 1;
+
+pub fn is_cooked_environment(bytes: &[u8]) -> bool {
+    bytes.starts_with(ENVIRONMENT_MAGIC)
+}
+
+/// Serializes cooked image-based lighting.
+pub fn encode_environment(environment: &crate::environment::Environment) -> Vec<u8> {
+    let mut w = Writer(Vec::new());
+    w.0.extend_from_slice(ENVIRONMENT_MAGIC);
+    w.u32(ENVIRONMENT_VERSION);
+    let cube = |w: &mut Writer, cube: &crate::environment::CubeMap| {
+        w.u32(cube.size);
+        cube.texels.iter().for_each(|t| w.f32s(t));
+    };
+    cube(&mut w, &environment.skybox);
+    w.len(environment.specular.len());
+    for mip in &environment.specular {
+        cube(&mut w, mip);
+    }
+    environment.irradiance.iter().for_each(|c| w.f32s(c));
+    w.0
+}
+
+/// Deserializes image-based lighting written by [`encode_environment`].
+pub fn decode_environment(bytes: &[u8]) -> Result<crate::environment::Environment, String> {
+    let mut r = Reader(bytes);
+    if r.take(8)? != ENVIRONMENT_MAGIC {
+        return Err("not a cooked environment".into());
+    }
+    let version = r.u32()?;
+    if version != ENVIRONMENT_VERSION {
+        return Err(format!(
+            "cooked environment version {version} is not supported (expected {ENVIRONMENT_VERSION}); cook the assets again"
+        ));
+    }
+    let cube = |r: &mut Reader<'_>| -> Result<crate::environment::CubeMap, String> {
+        let size = r.u32()?;
+        let count = 6 * size as usize * size as usize;
+        if count * 12 > r.0.len() {
+            return Err("cooked environment is truncated".into());
+        }
+        let texels = (0..count).map(|_| r.f32s()).collect::<Result<_, _>>()?;
+        Ok(crate::environment::CubeMap { size, texels })
+    };
+    let skybox = cube(&mut r)?;
+    let specular = r.vec(cube)?;
+    let mut irradiance = [[0.0; 3]; 9];
+    for coefficient in &mut irradiance {
+        *coefficient = r.f32s()?;
+    }
+    if !r.0.is_empty() {
+        return Err("trailing bytes after the environment".into());
+    }
+    Ok(crate::environment::Environment {
+        skybox,
+        specular,
+        irradiance,
+    })
+}
+
 pub fn is_cooked_model(bytes: &[u8]) -> bool {
     bytes.starts_with(MODEL_MAGIC)
 }
@@ -653,6 +715,29 @@ mod tests {
         assert_eq!(encoding(1), Some(TextureEncoding::Bc5));
         assert_eq!(encoding(2), None, "unused images stay as they are");
         assert_eq!(decode_model(&encode_model(&model)).unwrap(), model);
+    }
+
+    #[test]
+    fn environments_round_trip() {
+        use crate::environment::{Environment, EnvironmentSettings, HdrImage};
+        let image = HdrImage {
+            width: 8,
+            height: 4,
+            rgb: (0..32).map(|i| [i as f32 * 0.25, 1.0, 0.5]).collect(),
+        };
+        let settings = EnvironmentSettings {
+            skybox_size: 4,
+            specular_size: 4,
+            specular_mips: 3,
+            samples: 8,
+        };
+        let environment = Environment::from_equirectangular(&image, settings);
+        let bytes = encode_environment(&environment);
+        assert!(is_cooked_environment(&bytes));
+        assert_eq!(decode_environment(&bytes).unwrap(), environment);
+        for cut in [0, 7, 12, 40, bytes.len() - 1] {
+            assert!(decode_environment(&bytes[..cut]).is_err(), "cut at {cut}");
+        }
     }
 
     #[test]

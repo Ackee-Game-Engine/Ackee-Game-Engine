@@ -188,6 +188,28 @@ struct ShapeHit {
     bool started_inside;
 };
 
+/// How a ragdoll relates to its animation (ABI 1.6). See the book's ragdoll chapter.
+enum class RagdollMode : std::uint32_t {
+    /// The bodies follow the animation.
+    Kinematic = ACKEE_RAGDOLL_KINEMATIC,
+    /// The bodies fall freely and the animation follows them.
+    Dynamic = ACKEE_RAGDOLL_DYNAMIC,
+    /// Motors track the animation.
+    Powered = ACKEE_RAGDOLL_POWERED,
+    /// Powered (or loose with strength 0) from a root bone down, kinematic above.
+    Partial = ACKEE_RAGDOLL_PARTIAL,
+};
+
+/// Result of `Component::ragdoll_state`.
+struct RagdollState {
+    RagdollMode mode;
+    /// Bones are numbered as in the ragdoll asset, from 0 to bone_count - 1.
+    std::uint32_t bone_count;
+    /// How much of the visible pose comes from the bodies: 0 animation, 1 ragdoll.
+    float blend;
+    bool getting_up;
+};
+
 /// An axis of a joint's frame. X is along the joint's axis: prismatic joints slide on
 /// LinearX and revolute joints turn about AngularX.
 enum class JointAxis : std::uint32_t {
@@ -458,6 +480,81 @@ protected:
     bool set_joint_motor_target(Entity e, JointAxis axis, float target_position, float target_velocity) {
         return api().joint_set_motor_target(context().host, e.raw(), static_cast<std::uint32_t>(axis), target_position,
                                             target_velocity) == ACKEE_OK;
+    }
+
+    // ----- ABI 1.6: ragdolls ---------------------------------------------------------------
+
+    /// A ray hit and the ragdoll bone it landed on, if any.
+    struct BoneHit {
+        RayHit hit;
+        std::optional<std::uint32_t> bone;
+    };
+
+    /// Switches an entity's ragdoll to `mode`, blending the visible pose over `blend_seconds`
+    /// (0 switches at once); `root_bone` is the partial mode's root. False without a ragdoll
+    /// or for an unknown root bone.
+    bool ragdoll_set_mode(Entity e, RagdollMode mode, float blend_seconds = 0.2f, std::string_view root_bone = {}) {
+        return api().ragdoll_set_mode(context().host, e.raw(), static_cast<std::uint32_t>(mode), root_bone.data(),
+                                      root_bone.size(), blend_seconds) == ACKEE_OK;
+    }
+    /// The ragdoll's mode, blend and bone count, if the entity has one.
+    [[nodiscard]] std::optional<RagdollState> ragdoll_state(Entity e) const {
+        AckeeRagdollState out{};
+        if (api().ragdoll_get_state(context().host, e.raw(), &out) != ACKEE_OK) {
+            return std::nullopt;
+        }
+        return RagdollState{static_cast<RagdollMode>(out.mode), out.bone_count, out.blend, out.getting_up};
+    }
+    /// An impulse (N·s) on a ragdoll bone at a world-space point, at the next fixed step.
+    bool ragdoll_apply_impulse(Entity e, std::uint32_t bone, Vec3 impulse, Vec3 point) {
+        const AckeeVec3 raw_impulse{impulse.x, impulse.y, impulse.z};
+        const AckeeVec3 raw_point{point.x, point.y, point.z};
+        return api().ragdoll_apply_impulse(context().host, e.raw(), bone, &raw_impulse, &raw_point) == ACKEE_OK;
+    }
+    /// Motor strength (0 to 1) for powered and partial modes, and the balance spring on the
+    /// root bone (0 to 1).
+    bool ragdoll_set_strength(Entity e, float strength, float balance = 0.0f) {
+        return api().ragdoll_set_strength(context().host, e.raw(), strength, balance) == ACKEE_OK;
+    }
+    /// A bone body's world pose after the last physics step (unit scale), once the bodies
+    /// exist (the first fixed step after the entity spawned).
+    [[nodiscard]] std::optional<Transform> ragdoll_bone_transform(Entity e, std::uint32_t bone) const {
+        AckeeTransform out{};
+        if (api().ragdoll_get_bone_transform(context().host, e.raw(), bone, &out) != ACKEE_OK) {
+            return std::nullopt;
+        }
+        return Transform::from_abi(out);
+    }
+    /// The number of a ragdoll bone by its joint name.
+    [[nodiscard]] std::optional<std::uint32_t> ragdoll_bone_index(Entity e, std::string_view name) const {
+        const std::int32_t index = api().ragdoll_bone_index(context().host, e.raw(), name.data(), name.size());
+        if (index < 0) {
+            return std::nullopt;
+        }
+        return static_cast<std::uint32_t>(index);
+    }
+    /// Brings a fallen ragdoll back to its animation over `seconds`: plays the get-up clip
+    /// for how it lies, moves the entity under its root bone and blends the pose.
+    bool ragdoll_get_up(Entity e, float seconds) { return api().ragdoll_get_up(context().host, e.raw(), seconds) == ACKEE_OK; }
+    /// `raycast_layers` that also says which ragdoll bone was hit.
+    [[nodiscard]] std::optional<BoneHit> raycast_bone(Vec3 origin, Vec3 direction, float max_distance,
+                                                      std::optional<Entity> exclude = std::nullopt,
+                                                      LayerMask mask = LayerMask::all()) const {
+        const AckeeVec3 o{origin.x, origin.y, origin.z};
+        const AckeeVec3 d{direction.x, direction.y, direction.z};
+        AckeeRayHit out{};
+        std::int32_t bone = -1;
+        const AckeeEntity excluded = exclude ? exclude->raw() : AckeeEntity{};
+        if (!api().raycast_bone(context().host, &o, &d, max_distance, excluded, mask.bits, &out, &bone)) {
+            return std::nullopt;
+        }
+        BoneHit result{RayHit{Entity{out.entity}, out.distance, {out.point.x, out.point.y, out.point.z},
+                              {out.normal.x, out.normal.y, out.normal.z}},
+                       std::nullopt};
+        if (bone >= 0) {
+            result.bone = static_cast<std::uint32_t>(bone);
+        }
+        return result;
     }
 
     // ----- ABI 1.2: mouse, random numbers, UI, particles, animation, profiling ---------------

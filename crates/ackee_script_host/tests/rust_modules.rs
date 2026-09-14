@@ -37,6 +37,7 @@ fn loads_module_and_runs_lifecycle() {
             "probe_rust.Despawner",
             "probe_rust.Inventory",
             "probe_rust.Probe",
+            "probe_rust.Puppet",
             "probe_rust.Rig",
             "probe_rust.Thruster"
         ]
@@ -126,6 +127,16 @@ fn physics_forces_queries_and_joints() {
     let mut host = ScriptHost::new();
     host.load_module(&mut world, &path).unwrap();
     common::check_thruster(&mut host, &mut world, "probe_rust.Thruster");
+    host.unload_all(&mut world);
+}
+
+#[test]
+fn ragdoll_control() {
+    let path = common::probe_rust("a");
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, &path).unwrap();
+    common::check_puppet(&mut host, &mut world, "probe_rust.Puppet");
     host.unload_all(&mut world);
 }
 
@@ -278,6 +289,7 @@ fn hot_reload_swaps_code_and_preserves_properties() {
             "probe_rust.Added",
             "probe_rust.Inventory",
             "probe_rust.Probe",
+            "probe_rust.Puppet",
             "probe_rust.Rig",
             "probe_rust.Thruster"
         ]

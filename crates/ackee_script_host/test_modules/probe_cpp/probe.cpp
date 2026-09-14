@@ -175,6 +175,81 @@ public:
 };
 ACKEE_REGISTER(CppThruster);
 
+// Exercises ABI 1.6: ragdoll control of the `Doll` entity `check_puppet` builds. Must behave
+// exactly like `Puppet` in probe_rust.
+class CppPuppet : public ackee::Component {
+    ACKEE_COMPONENT(CppPuppet)
+public:
+    ACKEE_PROPERTY(std::int32_t, fixed_ticks) = 0;
+    ACKEE_PROPERTY(std::uint32_t, bone_count) = 0;
+    ACKEE_PROPERTY(std::int32_t, head_index) = 0;
+    ACKEE_PROPERTY(std::int32_t, tail_index) = 0;
+    ACKEE_PROPERTY(bool, set_ok) = false;
+    ACKEE_PROPERTY(bool, bad_mode_refused) = false;
+    ACKEE_PROPERTY(float, hips_y_start) = 0.0f;
+    ACKEE_PROPERTY(float, hips_y_end) = 0.0f;
+    ACKEE_PROPERTY(std::uint32_t, hit_entity) = 0;
+    ACKEE_PROPERTY(std::int32_t, hit_bone) = 0;
+    ACKEE_PROPERTY(std::uint32_t, mode_before) = 0;
+    ACKEE_PROPERTY(float, blend_before) = 0.0f;
+    ACKEE_PROPERTY(std::uint32_t, mode_after) = 0;
+    ACKEE_PROPERTY(bool, getting_up) = false;
+
+    void on_fixed_tick(float) override {
+        fixed_ticks += 1;
+        const auto doll = find_entity("Doll");
+        if (!doll) {
+            return;
+        }
+        switch (fixed_ticks.get()) {
+        case 1: {
+            const auto state = ragdoll_state(*doll);
+            bone_count = state ? state->bone_count : 0;
+            const auto head = ragdoll_bone_index(*doll, "head");
+            head_index = head ? static_cast<std::int32_t>(*head) : -1;
+            const auto tail = ragdoll_bone_index(*doll, "tail");
+            tail_index = tail ? static_cast<std::int32_t>(*tail) : -1;
+            set_ok = ragdoll_set_strength(*doll, 0.0f, 0.0f) && ragdoll_set_mode(*doll, ackee::RagdollMode::Dynamic, 0.0f) &&
+                     ragdoll_apply_impulse(*doll, static_cast<std::uint32_t>(std::max(head_index.get(), 0)),
+                                           {40.0f, 0.0f, -20.0f}, {0.0f, 1.5f, 0.0f});
+            bad_mode_refused = !ragdoll_set_mode(*doll, ackee::RagdollMode::Partial, 0.0f, "tail") &&
+                               !ragdoll_apply_impulse(*doll, 99, {1.0f, 0.0f, 0.0f}, {});
+            break;
+        }
+        case 2: {
+            const auto hips = ragdoll_bone_transform(*doll, 0);
+            hips_y_start = hips ? hips->translation.y : -1.0f;
+            break;
+        }
+        case 120: {
+            const auto transform = ragdoll_bone_transform(*doll, 0);
+            const ackee::Vec3 hips = transform ? transform->translation : ackee::Vec3{-1.0f, -1.0f, -1.0f};
+            hips_y_end = hips.y;
+            if (const auto shot = raycast_bone(hips + ackee::Vec3{0.0f, 3.0f, 0.0f}, {0.0f, -1.0f, 0.0f}, 10.0f)) {
+                hit_entity = shot->hit.entity.index();
+                hit_bone = shot->bone ? static_cast<std::int32_t>(*shot->bone) : -1;
+            }
+            if (const auto state = ragdoll_state(*doll)) {
+                mode_before = static_cast<std::uint32_t>(state->mode);
+                blend_before = state->blend;
+            }
+            ragdoll_get_up(*doll, 0.5f);
+            break;
+        }
+        case 121: {
+            if (const auto state = ragdoll_state(*doll)) {
+                mode_after = static_cast<std::uint32_t>(state->mode);
+                getting_up = state->getting_up;
+            }
+            break;
+        }
+        default:
+            break;
+        }
+    }
+};
+ACKEE_REGISTER(CppPuppet);
+
 // Exercises reflection v2 (ABI 1.4). Must match `Inventory` in probe_rust property for
 // property and function for function.
 enum class Mood : std::int32_t { Calm = 0, Angry = 3, Sleepy = 7 };

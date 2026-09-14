@@ -41,6 +41,7 @@ mod hierarchy;
 mod key;
 mod media;
 mod physics;
+mod ragdoll;
 mod reflect;
 mod transform;
 
@@ -53,6 +54,7 @@ pub use glam::{Mat4, Quat, Vec2, Vec3, Vec4};
 pub use key::Key;
 pub use media::{Align, Color, MouseButton, ProfileScope, Rect, text_width};
 pub use physics::{JointAxis, LayerMask, Shape, ShapeHit};
+pub use ragdoll::{BoneHit, RagdollMode, RagdollModeKind, RagdollState};
 pub use reflect::{
     AArray, AString, ArrayElement, AssetPath, FunctionArg, FunctionReturn, Property, Value,
 };
@@ -67,8 +69,8 @@ pub mod ffi {
 pub mod prelude {
     pub use crate::{
         AArray, AString, Align, AssetPath, Behaviour, CharacterMove, Color, Component, Context,
-        Entity, JointAxis, Key, LayerMask, LogLevel, Mat4, MouseButton, Quat, RayHit, Rect, Shape,
-        ShapeHit, Transform, Value, Vec2, Vec3, Vec4,
+        Entity, JointAxis, Key, LayerMask, LogLevel, Mat4, MouseButton, Quat, RagdollMode, RayHit,
+        Rect, Shape, ShapeHit, Transform, Value, Vec2, Vec3, Vec4,
     };
 }
 

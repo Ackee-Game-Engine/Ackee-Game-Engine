@@ -31,6 +31,7 @@ include = [
     "AckeeRayHit",
     "AckeeShape",
     "AckeeShapeHit",
+    "AckeeRagdollState",
     "AckeeApi",
     "AckeeModuleInitFn",
 ]

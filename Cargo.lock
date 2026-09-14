@@ -262,10 +262,12 @@ dependencies = [
 name = "ackee_script_host"
 version = "0.1.0"
 dependencies = [
+ "ackee_asset",
  "ackee_core",
  "ackee_ecs",
  "ackee_physics",
  "ackee_platform",
+ "ackee_ragdoll",
  "ackee_reflect",
  "ackee_render",
  "ackee_scene",

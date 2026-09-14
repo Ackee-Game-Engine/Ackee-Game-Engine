@@ -82,8 +82,12 @@ See [Input](input.md).
 | `ctx.shape_cast(Shape::Ball { radius }, pos, rot, dir, max, exclude, mask)` | `shape_cast(ackee::Shape::ball(radius), pos, rot, dir, max, exclude, mask)` |
 | `ctx.joint_position(e, JointAxis::AngularX)` | `joint_position(e, ackee::JointAxis::AngularX)` |
 | `ctx.set_joint_motor_target(e, axis, position, velocity)` | `set_joint_motor_target(e, axis, position, velocity)` |
+| `ctx.ragdoll_set_mode(e, RagdollMode::Dynamic, blend)` | `ragdoll_set_mode(e, ackee::RagdollMode::Dynamic, blend)` |
+| `ctx.ragdoll_state(e)`, `ragdoll_bone_index(e, "head")`, `ragdoll_bone_transform(e, bone)` | same names |
+| `ctx.ragdoll_apply_impulse(e, bone, impulse, point)`, `ragdoll_set_strength(e, s, balance)`, `ragdoll_get_up(e, seconds)` | same names |
+| `ctx.raycast_bone(origin, dir, max, exclude, mask)` | `raycast_bone(origin, dir, max, exclude, mask)` |
 
-See [Physics](physics.md).
+See [Physics](physics.md) and [Ragdolls](ragdolls.md).
 
 ## Sound, sprites, particles, animation and UI
 

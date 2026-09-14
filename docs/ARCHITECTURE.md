@@ -84,6 +84,7 @@ C++ component types aren't known when the engine is compiled. The ECS therefore 
   - Scene entities carry a `SceneId`, found through the `EntityMap` resource; entity properties are stored in scenes and saves as scene ids.
   - `ackee_reflect::binary` encodes reflected values compactly and deterministically.
 - **Physics (ABI 1.5):** forces, torques and impulses at a point, angular velocity, layer masks by name (`physics_layer_mask`, one bit per project layer) for rays and overlaps, shape casts of primitive shapes (`AckeeShape`), and joint positions and motor targets. The host side is `api_physics.rs`; the 1.1 `raycast` and `overlaps` now share its masked implementations.
+- **Ragdolls (ABI 1.6):** mode switches (with the partial root bone by name), state, impulses on bones, strength and balance, bone transforms and numbers, getting up, and `raycast_bone`, which reports the bone a ray hit. The host side is `api_ragdoll.rs`, reaching the `Ragdoll` component through the world.
 - The loader rejects modules that target another ABI major version, C++ older than C++20, or Rust older than edition 2024 / rustc 1.89.
 
 ### 4. C++ SDK (C++20 minimum)

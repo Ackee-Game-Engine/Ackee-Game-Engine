@@ -355,6 +355,175 @@ pub fn check_thruster(
     assert!(angle > 0.8 && angle < 1.0, "door_angle {angle}");
 }
 
+/// Runs the ABI 1.6 scenario of the `Puppet` / `CppPuppet` probe components against a real
+/// ragdoll (a hand-built humanoid named `Doll` with generated bodies, on a floor) and checks
+/// the results, which must be identical in both languages.
+pub fn check_puppet(
+    host: &mut ackee_script_host::ScriptHost,
+    world: &mut ackee_ecs::World,
+    type_name: &str,
+) {
+    use std::sync::Arc;
+
+    use ackee_asset::animation::{AnimationClip, Joint, JointPose, Skeleton};
+    use ackee_core::FixedTime;
+    use ackee_core::math::{Mat4, Vec3};
+    use ackee_physics::*;
+    use ackee_ragdoll::{GenerateOptions, Ragdoll, drive_ragdolls, generate, read_back_ragdolls};
+    use ackee_reflect::PropertyValue;
+    use ackee_render::animation::{Animator, update_animations_fixed};
+    use ackee_scene::{Name, Transform};
+
+    let get = |host: &ackee_script_host::ScriptHost, world: &ackee_ecs::World, e, name| {
+        host.get_property(world, e, type_name, name)
+            .unwrap_or_else(|| panic!("{type_name}.{name} missing"))
+    };
+    let float = |value: PropertyValue| match value {
+        PropertyValue::F32(x) => x,
+        other => panic!("expected f32, got {other:?}"),
+    };
+
+    world.insert_resource(Physics::default());
+    world.insert_resource(FixedTime::default());
+    world.spawn_bundle((
+        Transform::from_xyz(0.0, -0.5, 0.0),
+        Collider(ColliderDesc {
+            shape: ShapeDesc::Cuboid {
+                half_extents: [20.0, 0.5, 20.0],
+            },
+            ..Default::default()
+        }),
+    ));
+    // The same humanoid the ragdoll crate's tests use: hips 0.9 m up, facing -Z.
+    let joints: [(&str, Option<usize>, [f32; 3]); 11] = [
+        ("hips", None, [0.0, 0.9, 0.0]),
+        ("spine", Some(0), [0.0, 1.05, 0.0]),
+        ("head", Some(1), [0.0, 1.5, 0.0]),
+        ("thigh.L", Some(0), [0.13, 0.85, 0.0]),
+        ("shin.L", Some(3), [0.13, 0.45, 0.0]),
+        ("thigh.R", Some(0), [-0.13, 0.85, 0.0]),
+        ("shin.R", Some(5), [-0.13, 0.45, 0.0]),
+        ("upperarm.L", Some(1), [0.3, 1.4, 0.0]),
+        ("forearm.L", Some(7), [0.3, 1.1, 0.0]),
+        ("upperarm.R", Some(1), [-0.3, 1.4, 0.0]),
+        ("forearm.R", Some(9), [-0.3, 1.1, 0.0]),
+    ];
+    let position = |i: usize| Vec3::from(joints[i].2);
+    let skeleton = Arc::new(Skeleton {
+        joints: joints
+            .iter()
+            .enumerate()
+            .map(|(i, (name, parent, _))| Joint {
+                name: (*name).to_owned(),
+                parent: *parent,
+                rest: JointPose {
+                    translation: position(i) - parent.map_or(Vec3::ZERO, position),
+                    ..Default::default()
+                },
+            })
+            .collect(),
+        inverse_bind: Vec::new(),
+        root: Mat4::IDENTITY,
+    });
+    let still = |name: &str| AnimationClip {
+        name: name.into(),
+        duration: 1.0,
+        channels: Vec::new(),
+    };
+    let asset = generate(&skeleton, None, &GenerateOptions::default()).unwrap();
+    let mut animator = Animator::new(
+        skeleton,
+        Arc::new(vec![still("Idle"), still("GetUpFront"), still("GetUpBack")]),
+    );
+    animator.play("Idle", 0.0, true);
+    animator.update(0.0);
+    let doll = world.spawn_bundle((
+        Name("Doll".into()),
+        Transform::default(),
+        animator,
+        Ragdoll::new(Arc::new(asset)),
+    ));
+    let puppet = world.spawn_bundle(Transform::default());
+    host.add_script(world, puppet, type_name).unwrap();
+
+    let step = 1.0 / 60.0;
+    // Bodies exist before the first callback.
+    drive_ragdolls(world);
+    world.resource_scope::<Physics, _>(|world, physics| physics.step_fixed(world));
+    read_back_ragdolls(world, step);
+    host.update(world, step);
+    for _ in 0..150 {
+        world.resource_mut::<FixedTime>().unwrap().begin_step();
+        host.fixed_update(world, step);
+        update_animations_fixed(world, step);
+        drive_ragdolls(world);
+        world.resource_scope::<Physics, _>(|world, physics| physics.step_fixed(world));
+        read_back_ragdolls(world, step);
+    }
+
+    assert_eq!(
+        get(host, world, puppet, "fixed_ticks"),
+        PropertyValue::I32(150)
+    );
+    assert_eq!(
+        get(host, world, puppet, "bone_count"),
+        PropertyValue::U32(11)
+    );
+    assert_eq!(
+        get(host, world, puppet, "head_index"),
+        PropertyValue::I32(2)
+    );
+    assert_eq!(
+        get(host, world, puppet, "tail_index"),
+        PropertyValue::I32(-1)
+    );
+    assert_eq!(
+        get(host, world, puppet, "set_ok"),
+        PropertyValue::Bool(true)
+    );
+    assert_eq!(
+        get(host, world, puppet, "bad_mode_refused"),
+        PropertyValue::Bool(true)
+    );
+    let start = float(get(host, world, puppet, "hips_y_start"));
+    let end = float(get(host, world, puppet, "hips_y_end"));
+    assert!((start - 0.9).abs() < 0.05, "standing at first: {start}");
+    assert!(end < 0.5 && end > 0.0, "knocked over by tick 120: {end}");
+    assert_eq!(
+        get(host, world, puppet, "hit_entity"),
+        PropertyValue::U32(doll.index()),
+        "the ray hits the doll"
+    );
+    let PropertyValue::I32(bone) = get(host, world, puppet, "hit_bone") else {
+        panic!("hit_bone")
+    };
+    assert!((0..11).contains(&bone), "a bone: {bone}");
+    assert_eq!(
+        get(host, world, puppet, "mode_before"),
+        PropertyValue::U32(1),
+        "dynamic"
+    );
+    assert_eq!(
+        get(host, world, puppet, "blend_before"),
+        PropertyValue::F32(1.0)
+    );
+    assert_eq!(
+        get(host, world, puppet, "mode_after"),
+        PropertyValue::U32(0),
+        "kinematic"
+    );
+    assert_eq!(
+        get(host, world, puppet, "getting_up"),
+        PropertyValue::Bool(true)
+    );
+    // The get-up moved the doll under its hips and finished within the remaining 30 ticks.
+    let ragdoll = world.get::<Ragdoll>(doll).unwrap();
+    assert!(!ragdoll.is_getting_up());
+    assert_eq!(ragdoll.blend(), 0.0);
+    let transform = world.get::<Transform>(doll).unwrap();
+    assert!(transform.translation.y.abs() < 0.15, "{transform:?}");
+}
+
 pub fn copy(from: &Path, to: &Path) {
     std::fs::copy(from, to)
         .unwrap_or_else(|e| panic!("copy {} -> {}: {e}", from.display(), to.display()));

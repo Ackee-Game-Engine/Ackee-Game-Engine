@@ -34,19 +34,35 @@ is generated from the skeleton (see below). The settings:
 | `Powered` | Motored toward the animation's local bone rotations | Hit reactions and stumbles that keep the character's shape |
 | `Partial { root_bone }` | Powered (or loose with `strength` 0) from a bone down; kinematic above | An upper-body reaction while the legs keep walking |
 
-Engine code switches with `Ragdoll::set_mode(mode, blend_seconds)`; the visible pose blends
-between the animation and the bodies over that time (`Ragdoll::blend`). Hits use
-`RayHit::bone` and `Ragdoll::apply_impulse(bone, impulse, point)`:
+Gameplay code switches modes, reads the state, shoots bones and gets characters up. A hit
+reaction from a shot, in both languages:
 
 ```rust
-if let Some(hit) = physics.raycast(origin, direction, 100.0, Some(shooter))
-    && let Some(bone) = hit.bone
-    && let Some(ragdoll) = world.get_mut::<Ragdoll>(hit.entity)
+// Rust
+if let Some(shot) = ctx.raycast_bone(origin, direction, 100.0, Some(me), LayerMask::ALL)
+    && let Some(bone) = shot.bone
 {
-    ragdoll.set_mode(RagdollMode::Partial { root_bone: "spine".into() }, 0.1);
-    ragdoll.apply_impulse(bone as usize, direction * 20.0, hit.point);
+    let target = shot.hit.entity;
+    ctx.ragdoll_set_mode(target, RagdollMode::Partial { root_bone: "spine".into() }, 0.1);
+    ctx.ragdoll_apply_impulse(target, bone, direction * 20.0, shot.hit.point);
 }
 ```
+
+```cpp
+// C++
+if (const auto shot = raycast_bone(origin, direction, 100.0f, entity()); shot && shot->bone) {
+    ragdoll_set_mode(shot->hit.entity, ackee::RagdollMode::Partial, 0.1f, "spine");
+    ragdoll_apply_impulse(shot->hit.entity, *shot->bone, direction * 20.0f, shot->hit.point);
+}
+```
+
+`ragdoll_set_mode(entity, mode, blend_seconds)` blends the visible pose between the animation
+and the bodies over that time; `ragdoll_state(entity)` reports the mode, blend, bone count and
+whether a get-up is running; `ragdoll_set_strength(entity, strength, balance)` tunes the
+motors; `ragdoll_bone_index(entity, name)` and `ragdoll_bone_transform(entity, bone)` find and
+place bones; `ragdoll_get_up(entity, seconds)` starts a get-up. Bones are numbered as in the
+asset. Engine code has the same on the `Ragdoll` component (`set_mode`, `apply_impulse`,
+`get_up`, `bone_transform`) and `RayHit::bone`.
 
 Motors are PD torques on each bone toward the animated rotation relative to its parent,
 scaled by the bone's inertia, its `drive` and the ragdoll's `strength`. They act on the bone

@@ -110,9 +110,24 @@ public:
                      !joint_position(entity(), ackee::JointAxis::LinearX) &&
                      set_joint_motor_target(entity(), ackee::JointAxis::AngularX, 90.0f, 0.0f) &&
                      !set_joint_motor_target(entity(), ackee::JointAxis::AngularY, 90.0f, 0.0f);
+
+        // ABI 1.6
+        const auto state = ragdoll_state(entity());
+        const auto bone = ragdoll_bone_transform(entity(), 2);
+        const auto shot = raycast_bone({0, 0, 0}, {0, 0, -1}, 10.0f);
+        ragdoll_ok = ragdoll_set_mode(entity(), ackee::RagdollMode::Dynamic, 0.5f) &&
+                     ragdoll_set_mode(entity(), ackee::RagdollMode::Partial, 0.1f, "spine") &&
+                     !ragdoll_set_mode(entity(), ackee::RagdollMode::Partial, 0.1f) && state &&
+                     state->mode == ackee::RagdollMode::Powered && state->bone_count == 11 && state->blend == 0.75f &&
+                     state->getting_up && ragdoll_apply_impulse(entity(), 3, {1, 0, 0}, {0, 0.5f, 0}) &&
+                     !ragdoll_apply_impulse(entity(), 99, {1, 0, 0}, {0, 0.5f, 0}) &&
+                     ragdoll_set_strength(entity(), 0.5f, 0.25f) && bone && bone->translation.y == 0.9f &&
+                     ragdoll_bone_index(entity(), "head") == 2u && !ragdoll_bone_index(entity(), "tail") &&
+                     ragdoll_get_up(entity(), 0.5f) && shot && shot->hit.entity.index() == 9 && shot->bone == 4u;
     }
     bool media_ok = false;
     bool physics_ok = false;
+    bool ragdoll_ok = false;
 };
 ACKEE_REGISTER(Gameplay);
 
@@ -447,6 +462,41 @@ AckeeStatus fake_joint_motor(void*, AckeeEntity, std::uint32_t axis, float posit
     return axis == ACKEE_JOINT_AXIS_ANGULAR_X && position == 90.0f && velocity == 0.0f ? ACKEE_OK : ACKEE_ERROR;
 }
 
+// ABI 1.6
+AckeeStatus fake_ragdoll_mode(void*, AckeeEntity, std::uint32_t mode, const char* root, std::size_t length, float) {
+    if (mode == ACKEE_RAGDOLL_PARTIAL) {
+        return std::string_view(root, length) == "spine" ? ACKEE_OK : ACKEE_ERROR;
+    }
+    return ACKEE_OK;
+}
+AckeeStatus fake_ragdoll_state(void*, AckeeEntity, AckeeRagdollState* out) {
+    *out = AckeeRagdollState{ACKEE_RAGDOLL_POWERED, 11, 0.75f, true};
+    return ACKEE_OK;
+}
+AckeeStatus fake_ragdoll_impulse(void*, AckeeEntity, std::uint32_t bone, const AckeeVec3*, const AckeeVec3*) {
+    return bone < 11 ? ACKEE_OK : ACKEE_ERROR;
+}
+AckeeStatus fake_ragdoll_strength(void*, AckeeEntity, float strength, float balance) {
+    return strength == 0.5f && balance == 0.25f ? ACKEE_OK : ACKEE_ERROR;
+}
+AckeeStatus fake_ragdoll_bone(void*, AckeeEntity, std::uint32_t bone, AckeeTransform* out) {
+    if (bone != 2) {
+        return ACKEE_ERROR;
+    }
+    *out = AckeeTransform{{0.0f, 0.9f, 0.0f}, {0.0f, 0.0f, 0.0f, 1.0f}, {1.0f, 1.0f, 1.0f}};
+    return ACKEE_OK;
+}
+std::int32_t fake_ragdoll_bone_index(void*, AckeeEntity, const char* name, std::size_t length) {
+    return std::string_view(name, length) == "head" ? 2 : -1;
+}
+AckeeStatus fake_ragdoll_get_up(void*, AckeeEntity, float seconds) { return seconds > 0.0f ? ACKEE_OK : ACKEE_ERROR; }
+bool fake_raycast_bone(void*, const AckeeVec3*, const AckeeVec3*, float, AckeeEntity, std::uint32_t, AckeeRayHit* out,
+                       std::int32_t* bone) {
+    *out = AckeeRayHit{AckeeEntity{9, 1}, 4.0f, {0.0f, 0.0f, -4.0f}, {0.0f, 0.0f, 1.0f}};
+    *bone = 4;
+    return true;
+}
+
 const AckeeApi g_api{
     ACKEE_API_VERSION_MAJOR,
     ACKEE_API_VERSION_MINOR,
@@ -526,6 +576,14 @@ const AckeeApi g_api{
     fake_shape_cast,
     fake_joint_position,
     fake_joint_motor,
+    fake_ragdoll_mode,
+    fake_ragdoll_state,
+    fake_ragdoll_impulse,
+    fake_ragdoll_strength,
+    fake_ragdoll_bone,
+    fake_ragdoll_bone_index,
+    fake_ragdoll_get_up,
+    fake_raycast_bone,
 };
 
 const AckeeComponentInfo* find(const AckeeModuleDesc& desc, std::string_view name) {
@@ -638,6 +696,7 @@ int main() {
     check(g_score == 1.0 && g_status == "status line", "globals and status text");
     check(static_cast<Gameplay*>(gameplay_memory.get())->media_ok, "all ABI 1.2 wrappers returned the expected values");
     check(static_cast<Gameplay*>(gameplay_memory.get())->physics_ok, "all ABI 1.5 wrappers returned the expected values");
+    check(static_cast<Gameplay*>(gameplay_memory.get())->ragdoll_ok, "all ABI 1.6 wrappers returned the expected values");
     check(g_media.text == "Score" && g_media.align == ACKEE_ALIGN_RIGHT, "ui text and alignment");
     check(g_media.rect.height == 40.0f && g_media.color.g == 0.5f, "ui rect and color");
     check(g_media.burst == 12 && g_media.animation == "Walk", "particles and animation");

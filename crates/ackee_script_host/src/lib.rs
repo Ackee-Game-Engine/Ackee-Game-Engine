@@ -20,6 +20,7 @@ mod api_gameplay;
 mod api_hierarchy;
 mod api_media;
 mod api_physics;
+mod api_ragdoll;
 mod api_reflect;
 mod error;
 mod module;

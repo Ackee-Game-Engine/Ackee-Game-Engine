@@ -1,4 +1,7 @@
-# Ackee Engine
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/branding/ackee-engine-logo-dark.svg">
+  <img src="docs/branding/ackee-engine-logo.svg" alt="Ackee Engine" width="400">
+</picture>
 
 A 3D and 2D game engine written in Rust, inspired by Unity and Unreal. Write gameplay code in **C++** or **Rust**, whichever you prefer.
 

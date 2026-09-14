@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="120" height="120" viewBox="0 0 120 120" role="img" aria-label="Ackee Engine mark">
+  <title>Ackee Engine mark</title>
+  <polygon points="11,108 33,108 58,22 48,12" fill="#CE422B"/>
+  <polygon points="109,108 87,108 62,22 72,12" fill="#00599C"/>
+  <circle cx="60" cy="76" r="15" fill="#F2D48A"/>
+  <circle cx="60" cy="76" r="9.5" fill="#17130F"/>
+  <ellipse cx="56.5" cy="72.5" rx="2.8" ry="1.8" fill="#FFFFFF" opacity="0.85" transform="rotate(-35 56.5 72.5)"/>
+</svg>

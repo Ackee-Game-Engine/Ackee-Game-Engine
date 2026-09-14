@@ -15,6 +15,7 @@ pub mod animation;
 mod caps;
 pub mod clustered;
 mod components;
+pub mod debug_lines;
 mod environment;
 mod error;
 mod gpu_scene;
@@ -36,6 +37,7 @@ pub use components::{
     Camera, Camera2d, DirectionalLight, MAX_DIRECTIONAL_LIGHTS, MAX_JOINTS, MeshRenderer,
     PointLight, SkinnedMeshRenderer, SpotLight, Sprite,
 };
+pub use debug_lines::DebugLine;
 pub use error::RenderError;
 pub use gpu_scene::{OBJECT_CHUNK, RenderStats};
 pub use particles::ParticleEmitter;

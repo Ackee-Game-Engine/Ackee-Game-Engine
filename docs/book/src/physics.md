@@ -288,6 +288,18 @@ Engine code subscribes with `ScriptHost::subscribe("CollisionBegin", |event| ...
 `Physics::events()`, `force_events()` and `broken_joints()` for the frame. Visual scripting
 (Phase 10) builds its collision and trigger nodes on these events.
 
+## Seeing the physics
+
+Press **F3** in a running game (or start the player with `--physics-debug`) to draw every
+collider's outline and every joint over the scene; the editor has the same under its toolbar's
+**Physics** toggle, which also shows contacts. Dynamic, fixed and kinematic bodies get different
+colors, and sleeping bodies are dimmer.
+
+Engine code controls it with the `PhysicsDebugDraw` resource (`enabled`, a `PhysicsDebugMode`
+choosing colliders, body axes, joints, contacts and bounding boxes, and `on_top` to draw over
+geometry instead of behind it). `Physics::debug_lines(mode)` returns the segments, and
+`Renderer::draw_debug_lines` draws any lines for a frame.
+
 ## Rewinding and determinism
 
 Engine code can copy the simulation and go back to it:

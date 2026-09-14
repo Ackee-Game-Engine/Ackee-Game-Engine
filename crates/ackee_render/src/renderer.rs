@@ -561,6 +561,9 @@ pub struct Renderer {
     pipeline_cache: Option<crate::pipeline_cache::PipelineCacheFile>,
     debug_view: DebugView,
     ui: crate::ui::UiRenderer,
+    debug_lines: crate::debug_lines::DebugLinesGpu,
+    /// Lines for the next frame (see [`Renderer::draw_debug_lines`]).
+    queued_debug_lines: Vec<crate::DebugLine>,
     soft_dot: Handle<GpuTexture>,
 }
 
@@ -832,6 +835,13 @@ impl Renderer {
             cache,
         );
         let ui = crate::ui::UiRenderer::new(&device, color_format, &shaders.ui, cache);
+        let debug_lines = crate::debug_lines::DebugLinesGpu::new(
+            &device,
+            color_format,
+            DEPTH_FORMAT,
+            &shaders.debug_lines,
+            cache,
+        );
         let particle_compute = caps
             .compute_shaders
             .then(|| ParticleCompute::new(&device, &shaders.particles, cache));
@@ -960,6 +970,8 @@ impl Renderer {
             pipeline_cache,
             debug_view: DebugView::None,
             ui,
+            debug_lines,
+            queued_debug_lines: Vec::new(),
             soft_dot: Handle::from_raw_parts(u32::MAX, 0),
         };
         renderer.white_texture = renderer.upload_texture(&ImageData {
@@ -1102,6 +1114,12 @@ impl Renderer {
         }
     }
 
+    /// Adds line segments to draw over the next frame, hidden behind scene geometry unless
+    /// `on_top`. The queue is cleared once that frame is rendered.
+    pub fn draw_debug_lines(&mut self, lines: impl IntoIterator<Item = crate::DebugLine>) {
+        self.queued_debug_lines.extend(lines);
+    }
+
     /// Shows a debug view instead of the lit scene (or the scene again with
     /// [`DebugView::None`]). Debug views skip bloom and tonemapping, so their colors are exact.
     pub fn set_debug_view(&mut self, view: DebugView) {
@@ -1192,6 +1210,13 @@ impl Renderer {
             (_, false) => None,
         };
         let ui = crate::ui::UiRenderer::new(&self.device, self.color_format, &shaders.ui, cache);
+        self.debug_lines.rebuild_pipelines(
+            &self.device,
+            self.color_format,
+            DEPTH_FORMAT,
+            &shaders.debug_lines,
+            cache,
+        );
         let sky_pipeline = self
             .environment
             .create_pipeline(&self.device, &shaders.sky, cache);
@@ -2493,6 +2518,7 @@ impl Renderer {
                 .map(|e| e.particles.len() as u32)
                 .sum(),
             gpu_particles: self.particle_compute.is_some(),
+            debug_lines: 0,
         };
 
         let (sprite_vertices, sprite_batches) = crate::overlay::build_sprites(&mut content.sprites);
@@ -2580,6 +2606,13 @@ impl Renderer {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("ackee frame"),
             });
+        self.stats.debug_lines = self.debug_lines.prepare(
+            &self.device,
+            &self.queue,
+            view_proj,
+            &self.queued_debug_lines,
+        ) as u32;
+        self.queued_debug_lines.clear();
         let Self {
             ref device,
             ref queue,
@@ -2602,6 +2635,7 @@ impl Renderer {
             ref mut gpu_timer,
             ref environment,
             ref screen_space,
+            ref debug_lines,
             ..
         } = *self;
 
@@ -2882,6 +2916,12 @@ impl Renderer {
             let target = ctx.view(output);
             post.run(ctx.encoder, target);
         });
+        if debug_lines.has_lines() {
+            graph.add_pass("debug lines", &[depth], &[output], |ctx| {
+                let (target, depth) = (ctx.view(output), ctx.view(depth));
+                debug_lines.draw(ctx.encoder, target, depth);
+            });
+        }
         if let Some(canvas) = content.ui {
             graph.add_pass("ui", &[], &[output], |ctx| {
                 let target = ctx.view(output);
@@ -3267,6 +3307,7 @@ struct BuiltShaders {
     post: String,
     overlay: String,
     ui: String,
+    debug_lines: String,
     sky: String,
     motion: String,
     ao: String,
@@ -3293,6 +3334,7 @@ impl BuiltShaders {
             post: sources.build("post.wgsl", defines)?,
             overlay: sources.build("overlay.wgsl", defines)?,
             ui: sources.build("ui.wgsl", defines)?,
+            debug_lines: sources.build("debug_lines.wgsl", defines)?,
             sky: sources.build("sky.wgsl", defines)?,
             motion: sources.build("motion.wgsl", defines)?,
             ao: sources.build("ao.wgsl", defines)?,

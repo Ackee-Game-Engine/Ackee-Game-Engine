@@ -151,6 +151,12 @@ pub mod labels {
 /// exactly one physics step followed by the scripts, as in earlier versions.
 pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
     use labels::*;
+    schedule.add_system(
+        Stage::PostUpdate,
+        system(|world: &mut World| {
+            draw_physics_debug(world);
+        }),
+    );
     schedule
         .add_system(
             Stage::PreUpdate,
@@ -244,6 +250,45 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
         Stage::PostUpdate,
         system(ackee_scene::hierarchy::propagate_transforms).label(TRANSFORMS),
     );
+}
+
+/// Physics debug drawing: while `enabled`, the physics debug lines for `mode` are drawn every
+/// frame (on top of the scene with `on_top`). The player toggles it with F3.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct PhysicsDebugDraw {
+    pub enabled: bool,
+    pub mode: ackee_physics::PhysicsDebugMode,
+    pub on_top: bool,
+}
+
+/// Queues this frame's physics debug lines with the renderer, when [`PhysicsDebugDraw`] is
+/// enabled. Returns how many.
+pub fn draw_physics_debug(world: &mut World) -> usize {
+    let Some(settings) = world
+        .resource::<PhysicsDebugDraw>()
+        .copied()
+        .filter(|s| s.enabled)
+    else {
+        return 0;
+    };
+    if world.resource::<Renderer>().is_none() {
+        return 0;
+    }
+    let Some(physics) = world.resource_mut::<Physics>() else {
+        return 0;
+    };
+    let lines = physics.debug_lines(settings.mode);
+    let count = lines.len();
+    world
+        .resource_mut::<Renderer>()
+        .expect("checked above")
+        .draw_debug_lines(lines.into_iter().map(|line| ackee_render::DebugLine {
+            from: line.from,
+            to: line.to,
+            color: line.color,
+            on_top: settings.on_top,
+        }));
+    count
 }
 
 /// The component name physics events are published under.

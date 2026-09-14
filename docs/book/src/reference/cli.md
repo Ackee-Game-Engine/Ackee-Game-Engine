@@ -108,8 +108,12 @@ ackee_player --module <path>... [--scene level.ron [--input input.ron]] [--pack 
              [--replay r.ron] [--record r.ron] [--report r.json] [--save-dir dir]
              [--frames N] [--screenshot out.png | --simulate] [--no-hot-reload] [--mute]
              [--title T] [--window-size WxH] [--no-vsync] [--profile trace.json]
+             [--project ackee.toml] [--physics-debug]
 ackee_player [--game game.toml] [options]
 ```
+
+`--physics-debug` starts with collider outlines and joints drawn over the game; **F3** toggles
+them in any running game.
 
 `--simulate` runs without a window or GPU (physics, gameplay and audio bookkeeping only), which
 is how tests compare games quickly. With `--pack`, `--scene` and `--input` are names inside the

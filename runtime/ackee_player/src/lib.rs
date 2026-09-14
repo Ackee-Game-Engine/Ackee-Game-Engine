@@ -8,6 +8,7 @@
 //!              [--title T] [--window-size WxH] [--no-vsync] [--profile trace.json]
 //!              [--pack game.ackpak]    (scene and input are names inside the pack)
 //!              [--project ackee.toml]  (project settings: collision layers)
+//!              [--physics-debug]       (draw collider shapes and joints; F3 toggles)
 //!
 //! ackee_player --module spinner_cpp.dll --component Spinner      (no scene: demo cube)
 //!
@@ -46,7 +47,7 @@ pub struct StaticModule {
 const USAGE: &str = "usage: ackee_player --module <path>... [--scene level.ron [--input input.ron]] [--pack game.ackpak] \
                      [--component <Type|module.Type>]... [--replay r.ron] [--record r.ron] [--report r.json] \
                      [--save-dir dir] [--frames N] [--screenshot out.png | --simulate] [--no-hot-reload] [--mute] \
-                     [--title T] [--window-size WxH] [--no-vsync] [--profile trace.json] [--project ackee.toml]
+                     [--title T] [--window-size WxH] [--no-vsync] [--profile trace.json] [--project ackee.toml] [--physics-debug]
        ackee_player [--game game.toml] [options]   (packaged game; default: game.toml next to the player)";
 
 #[derive(Debug, Default)]
@@ -71,6 +72,8 @@ struct Args {
     pack: Option<PathBuf>,
     game: Option<PathBuf>,
     require_deterministic: bool,
+    /// Start with physics debug drawing on (F3 toggles it either way).
+    physics_debug: bool,
     build_features: bool,
     /// Modules `game.toml` expects linked into this executable.
     linked: Vec<String>,
@@ -119,6 +122,7 @@ fn parse_args() -> Result<Args, String> {
                 }
             }
             "--no-vsync" => args.vsync = false,
+            "--physics-debug" => args.physics_debug = true,
             "--profile" => args.profile = Some(value("--profile")?.into()),
             "--pack" => args.pack = Some(value("--pack")?.into()),
             "--game" => args.game = Some(value("--game")?.into()),
@@ -305,6 +309,17 @@ fn window_config(args: &Args, default_title: String) -> WindowConfig {
     }
 }
 
+/// F3 turns physics debug drawing on and off.
+fn toggle_physics_debug(world: &mut World) {
+    if world
+        .resource::<Input>()
+        .is_some_and(|input| input.key_pressed(KeyCode::F3))
+        && let Some(draw) = world.resource_mut::<ackee_engine::game::PhysicsDebugDraw>()
+    {
+        draw.enabled = !draw.enabled;
+    }
+}
+
 fn close_on_escape(world: &mut World) {
     if world
         .resource::<Input>()
@@ -470,6 +485,12 @@ fn run(static_modules: &[StaticModule]) -> Result<(), String> {
         }
     }
     app.add_system(close_on_escape);
+    app.add_system(toggle_physics_debug);
+    app.world_mut()
+        .insert_resource(ackee_engine::game::PhysicsDebugDraw {
+            enabled: args.physics_debug,
+            ..Default::default()
+        });
     // Compiled pipelines (Vulkan) are kept per window title, so games don't share a cache.
     let cache_name: String = args
         .title

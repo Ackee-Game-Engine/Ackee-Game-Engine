@@ -25,6 +25,8 @@ either language.
     the view: blue for none, green, red at 16, white beyond), **Shadow cascades** (red, green,
     blue and yellow bands for the sun's shadow cascades) and **Overdraw** (brighter where
     surfaces are drawn over each other).
+  - The toolbar's **Physics** toggle outlines every collider, joint and contact, while editing
+    (colliders where the scene puts them) and in play mode (where the simulation has them).
 - **Hierarchy:** the scene as a tree, with a filter. Create entities from presets (Empty, Cube,
   Sphere, Plane, Capsule, Physics Cube, Directional Light, Point Light, Spot Light, Camera,
   Sprite, 2D Camera, Particle Emitter), at the top level or as children (right-click > Create Child); rename, duplicate

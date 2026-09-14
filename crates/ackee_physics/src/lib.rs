@@ -26,6 +26,7 @@
 //! results on the same build. With the `deterministic` feature (rapier's
 //! `enhanced-determinism`), results are meant to match across platforms too.
 
+mod debug_draw;
 mod joints;
 mod queries;
 
@@ -43,6 +44,7 @@ pub use ackee_scene::format::{
     MotorModelDesc, PhysicsMaterialDesc, RigidBodyDesc, ShapeDesc,
 };
 use ackee_scene::hierarchy::{Parent, set_world_transform, world_transform};
+pub use debug_draw::{PhysicsDebugLine, PhysicsDebugMode};
 pub use joints::{Joint, JointBroken};
 pub use queries::{Contact, ContactForceEvent, ContactPoint, PointHit, ShapeHit};
 use rapier3d::control::{CharacterAutostep, CharacterLength, KinematicCharacterController};
@@ -330,6 +332,8 @@ pub struct Physics {
     broken_joints: Vec<JointBroken>,
     /// Entities whose joint can't be made (warned once).
     invalid_joints: HashSet<Entity>,
+    /// Made on the first [`Physics::debug_lines`] call.
+    debug_pipeline: Option<rapier3d::pipeline::DebugRenderPipeline>,
 }
 
 impl std::fmt::Debug for Physics {
@@ -403,6 +407,7 @@ impl Physics {
             world_anchor: None,
             broken_joints: Vec::new(),
             invalid_joints: HashSet::new(),
+            debug_pipeline: None,
         }
     }
 

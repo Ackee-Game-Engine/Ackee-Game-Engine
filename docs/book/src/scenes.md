@@ -38,6 +38,8 @@ game's *asset directory*. Keep everything the game loads inside it: that directo
 | `bloom_threshold` | `1.0` | HDR brightness where bloom starts |
 | `bloom_intensity` | `0.35` | Strength of the bloom |
 | `tonemapping` | `true` | ACES tonemapping; `false` keeps exact colors (useful for 2D) |
+| `ambient_occlusion` | none | `Some((radius: 0.5, intensity: 1.0))` darkens creases and contact areas ([Rendering](rendering.md#ambient-occlusion-and-anti-aliasing)) |
+| `anti_aliasing` | `None` | `Fxaa` or `Taa` smooth jagged edges ([Rendering](rendering.md#ambient-occlusion-and-anti-aliasing)) |
 | `gravity` | `(0.0, -9.81, 0.0)` | Physics gravity |
 | `seed` | `1` | Seed of the gameplay random generator |
 
@@ -97,7 +99,7 @@ A prefab is a single entity in its own file:
 (
     name: Some("Pickup"),
     mesh: Some(Sphere),
-    material: Some((base_color: (1.0, 0.72, 0.18, 1.0), metallic: 1.0, roughness: 0.25, emissive: (2.6, 1.2, 0.12))),
+    material: Some((asset: Some("materials/gold.material.ron"))),
     transform: (scale: (0.6, 0.6, 0.6)),
     rigid_body: Some((kind: Kinematic)),
     collider: Some((shape: Ball(radius: 0.45), sensor: true)),

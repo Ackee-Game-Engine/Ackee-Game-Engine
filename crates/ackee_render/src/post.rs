@@ -1,4 +1,4 @@
-//! HDR scene target, bloom and the tonemapping composite.
+//! HDR scene target, bloom, the tonemapping composite and FXAA.
 
 use std::borrow::Cow;
 
@@ -7,6 +7,36 @@ use wgpu::util::DeviceExt;
 
 pub(crate) const HDR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const MAX_BLOOM_MIPS: usize = 6;
+
+/// How edges are smoothed.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum AntiAliasing {
+    #[default]
+    None,
+    /// Fast approximate anti-aliasing on the final image: cheap, slightly soft.
+    Fxaa,
+    /// Temporal anti-aliasing: a jittered camera blended over frames with motion vectors.
+    /// Smooths edges and shimmering best; fast motion can soften for a few frames.
+    Taa,
+}
+
+/// Screen-space ambient occlusion: darkens ambient light in creases and where objects meet.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AmbientOcclusion {
+    /// How far occluders reach, in meters.
+    pub radius: f32,
+    /// Exponent on the visibility: above 1 darkens.
+    pub intensity: f32,
+}
+
+impl Default for AmbientOcclusion {
+    fn default() -> Self {
+        Self {
+            radius: 0.5,
+            intensity: 1.0,
+        }
+    }
+}
 
 /// Post-processing settings.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -17,6 +47,9 @@ pub struct PostSettings {
     pub exposure: f32,
     /// ACES filmic tonemapping; off clamps instead, keeping exact colors (2D games).
     pub tonemapping: bool,
+    pub anti_aliasing: AntiAliasing,
+    /// Off by default. GTAO at half resolution on the Full tier, a reduced SSAO on Downlevel.
+    pub ambient_occlusion: Option<AmbientOcclusion>,
 }
 
 impl Default for PostSettings {
@@ -26,6 +59,8 @@ impl Default for PostSettings {
             bloom_intensity: 0.35,
             exposure: 1.0,
             tonemapping: true,
+            anti_aliasing: AntiAliasing::None,
+            ambient_occlusion: None,
         }
     }
 }
@@ -56,6 +91,10 @@ pub(crate) struct PostProcess {
     downsample: wgpu::RenderPipeline,
     upsample: wgpu::RenderPipeline,
     composite: wgpu::RenderPipeline,
+    fxaa: wgpu::RenderPipeline,
+    output_format: wgpu::TextureFormat,
+    /// FXAA: the composite goes here, then FXAA writes the output.
+    fxaa_pass: Option<(wgpu::TextureView, Pass)>,
     pub(crate) hdr_view: wgpu::TextureView,
     mips: Vec<wgpu::TextureView>,
     down_passes: Vec<Pass>,
@@ -170,6 +209,7 @@ impl PostProcess {
             output_format,
             None,
         );
+        let fxaa = pipeline("ackee fxaa", &single, "fs_fxaa", output_format, None);
 
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("ackee post sampler"),
@@ -198,6 +238,9 @@ impl PostProcess {
             downsample,
             upsample,
             composite,
+            fxaa,
+            output_format,
+            fxaa_pass: None,
             hdr_view: placeholder,
             mips: Vec::new(),
             down_passes: Vec::new(),
@@ -276,6 +319,32 @@ impl PostProcess {
             }],
         });
         self.composite_pass = (scene_group, bloom_group, buffer);
+
+        self.fxaa_pass = (self.settings.anti_aliasing == AntiAliasing::Fxaa).then(|| {
+            let target = device
+                .create_texture(&wgpu::TextureDescriptor {
+                    label: Some("ackee fxaa source"),
+                    size: wgpu::Extent3d {
+                        width: width.max(1),
+                        height: height.max(1),
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: self.output_format,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                        | wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                })
+                .create_view(&Default::default());
+            let params = Params {
+                texel_size: size_of_view(&target),
+                ..Params::zeroed()
+            };
+            let pass = self.pass(device, &target, 0, params);
+            (target, pass)
+        });
     }
 
     fn pass(
@@ -344,13 +413,23 @@ impl PostProcess {
                 &[&pass.bind_group],
             );
         }
+        let composite_target = self.fxaa_pass.as_ref().map_or(output, |(target, _)| target);
         fullscreen(
             encoder,
-            output,
+            composite_target,
             wgpu::LoadOp::Clear(wgpu::Color::BLACK),
             &self.composite,
             &[&self.composite_pass.0, &self.composite_pass.1],
         );
+        if let Some((_, pass)) = &self.fxaa_pass {
+            fullscreen(
+                encoder,
+                output,
+                wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                &self.fxaa,
+                &[&pass.bind_group],
+            );
+        }
     }
 }
 
@@ -410,7 +489,9 @@ fn create_target(device: &wgpu::Device, width: u32, height: u32, label: &str) ->
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: HDR_FORMAT,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         })
         .create_view(&Default::default())

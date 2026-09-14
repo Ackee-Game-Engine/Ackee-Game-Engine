@@ -44,6 +44,8 @@ struct Frame {
     probe_min: vec4<f32>,
     probe_cell: vec4<f32>,
     probe_counts: vec4<u32>,
+    // x: 1 / width, y: 1 / height, z: 1 when screen-space ambient occlusion is on
+    screen: vec4<f32>,
 };
 
 // A point or spot light.
@@ -122,6 +124,13 @@ struct LocalShadowMatrices {
 // Light probes (probes.rs): four texels per probe along Z. Block 0: constant SH term and mean
 // distance; 1: Y term and validity; 2: Z term; 3: X term.
 @group(0) @binding(11) var light_probes: texture_3d<f32>;
+
+// Screen-space ambient occlusion at half resolution (screen_space.rs); 1x1 white when off.
+@group(0) @binding(12) var ambient_occlusion_texture: texture_2d<f32>;
+
+fn screen_occlusion(frag_coord: vec4<f32>) -> f32 {
+    return textureSampleLevel(ambient_occlusion_texture, environment_sampler, frag_coord.xy * frame.screen.xy, 0.0).r;
+}
 
 // The cluster a fragment falls in, from its pixel and its distance along the view direction.
 fn cluster_of(frag_coord: vec4<f32>, world_position: vec3<f32>) -> u32 {
@@ -428,7 +437,8 @@ fn probe_ambient(position: vec3<f32>, n: vec3<f32>, v: vec3<f32>, albedo: vec3<f
 }
 
 // Lit shading. Back faces (of double-sided materials) shade with the normal flipped.
-fn shade_lit(in: VertexOut, front_facing: bool) -> vec4<f32> {
+// `screen_ao` darkens ambient light (screen-space ambient occlusion; 1 for none).
+fn shade_lit(in: VertexOut, front_facing: bool, screen_ao: f32) -> vec4<f32> {
     // Every map is sampled up front: implicit-derivative sampling can't sit in a branch.
     let albedo = material_albedo(in.uv, in.uv1);
     let normal_xy = textureSample(normal_texture, material_sampler, map_uv(MAP_NORMAL, in.uv, in.uv1)).xy * 2.0 - 1.0;
@@ -439,7 +449,7 @@ fn shade_lit(in: VertexOut, front_facing: bool) -> vec4<f32> {
     let metallic = material.params.x * metallic_roughness.b;
     let roughness = max(material.params.y * metallic_roughness.g, 0.04);
     // Written so a white occlusion map gives exactly 1.
-    let occlusion = 1.0 + (occlusion_map - 1.0) * material.params.w;
+    let occlusion = (1.0 + (occlusion_map - 1.0) * material.params.w) * screen_ao;
 
     var n = normalize(select(-in.world_normal, in.world_normal, front_facing));
     if material.maps.x != 0u {
@@ -489,14 +499,20 @@ fn shade_lit(in: VertexOut, front_facing: bool) -> vec4<f32> {
 
 @fragment
 fn fs_main(in: VertexOut, @builtin(front_facing) front_facing: bool) -> @location(0) vec4<f32> {
-    return shade_lit(in, front_facing);
+    return shade_lit(in, front_facing, screen_occlusion(in.clip_position));
+}
+
+// Transparent surfaces aren't in the depth pre-pass, so screen-space occlusion doesn't apply.
+@fragment
+fn fs_transparent(in: VertexOut, @builtin(front_facing) front_facing: bool) -> @location(0) vec4<f32> {
+    return shade_lit(in, front_facing, 1.0);
 }
 
 // Cuts out texels below the alpha cutoff, after shading (so sampling stays in uniform
 // control flow).
 @fragment
 fn fs_masked(in: VertexOut, @builtin(front_facing) front_facing: bool) -> @location(0) vec4<f32> {
-    let color = shade_lit(in, front_facing);
+    let color = shade_lit(in, front_facing, screen_occlusion(in.clip_position));
     if color.a < material.alpha.x {
         discard;
     }

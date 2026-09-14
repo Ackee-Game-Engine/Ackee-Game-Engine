@@ -939,10 +939,60 @@ pub struct RigidBodyDesc {
     pub mass: Option<f32>,
     pub linear_damping: f32,
     pub angular_damping: f32,
+    /// Locks all three rotations (see `lock_rotation` for single axes).
     pub lock_rotations: bool,
     #[reflect(label = "Initial velocity")]
     pub linear_velocity: [f32; 3],
     pub angular_velocity: [f32; 3],
+    /// Multiplies gravity for this body: 0 floats, 2 falls twice as hard.
+    #[serde(skip_serializing_if = "is_one_f32")]
+    #[reflect(step = 0.05)]
+    pub gravity_scale: f32,
+    /// Continuous collision detection: fast bodies can't tunnel through thin geometry.
+    #[serde(skip_serializing_if = "is_default")]
+    #[reflect(label = "CCD")]
+    pub ccd: bool,
+    /// Soft CCD: a cheaper prediction that catches most tunnelling within this many meters
+    /// of motion per step (0 is off).
+    #[serde(skip_serializing_if = "is_default")]
+    #[reflect(label = "Soft CCD distance", step = 0.01)]
+    pub soft_ccd: f32,
+    /// World-space axes the body can't move along.
+    #[serde(skip_serializing_if = "is_default")]
+    pub lock_translation: AxisLocks,
+    /// World-space axes the body can't rotate about.
+    #[serde(skip_serializing_if = "is_default")]
+    pub lock_rotation: AxisLocks,
+    /// Contacts between bodies of different dominance only push the lower one (-127 to 127).
+    #[serde(skip_serializing_if = "is_default")]
+    #[reflect(range(-127.0, 127.0))]
+    pub dominance: i32,
+    /// Whether the body may fall asleep when it comes to rest.
+    #[serde(skip_serializing_if = "is_true")]
+    pub can_sleep: bool,
+    /// Start asleep until something touches or pushes it.
+    #[serde(skip_serializing_if = "is_default")]
+    #[reflect(label = "Start asleep")]
+    pub start_asleep: bool,
+}
+
+/// One flag per axis.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Reflect)]
+#[serde(default)]
+pub struct AxisLocks {
+    pub x: bool,
+    pub y: bool,
+    pub z: bool,
+}
+
+impl AxisLocks {
+    pub fn any(self) -> bool {
+        self.x || self.y || self.z
+    }
+}
+
+fn is_true(value: &bool) -> bool {
+    *value
 }
 
 impl Default for RigidBodyDesc {
@@ -955,6 +1005,14 @@ impl Default for RigidBodyDesc {
             lock_rotations: false,
             linear_velocity: [0.0; 3],
             angular_velocity: [0.0; 3],
+            gravity_scale: 1.0,
+            ccd: false,
+            soft_ccd: 0.0,
+            lock_translation: AxisLocks::default(),
+            lock_rotation: AxisLocks::default(),
+            dominance: 0,
+            can_sleep: true,
+            start_asleep: false,
         }
     }
 }

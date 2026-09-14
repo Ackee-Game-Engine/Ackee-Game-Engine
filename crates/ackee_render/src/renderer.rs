@@ -2994,6 +2994,20 @@ impl std::future::Future for Readback {
 }
 
 impl Readback {
+    /// The pixels if the copy has finished (or its error), without waiting.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn try_take(&self) -> Option<Result<ImageData, RenderError>> {
+        let state = self
+            .mapped
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()?;
+        Some(match state {
+            Ok(()) => self.copy_out(),
+            Err(e) => Err(RenderError::Readback(e.to_string())),
+        })
+    }
+
     fn copy_out(&self) -> Result<ImageData, RenderError> {
         let unpadded = self.width * 4;
         let mapped = self
@@ -3073,12 +3087,49 @@ pub fn read_texture(
     queue: &wgpu::Queue,
     texture: &wgpu::Texture,
 ) -> Result<ImageData, RenderError> {
-    let readback = read_texture_async(device, queue, texture);
-    device
-        .poll(wgpu::PollType::wait_indefinitely())
-        .map_err(|e| RenderError::Readback(e.to_string()))?;
-    pollster::block_on(readback)
+    #[cfg(target_arch = "wasm32")]
+    {
+        let readback = read_texture_async(device, queue, texture);
+        pollster::block_on(readback)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        // Wait in slices with a deadline instead of indefinitely. Local CI has twice seen a
+        // readback whose map callback never arrived, which used to spin forever; now it is
+        // copied again once, and then reported.
+        for attempt in 0..2 {
+            let readback = read_texture_async(device, queue, texture);
+            let deadline = std::time::Instant::now() + READBACK_TIMEOUT;
+            loop {
+                match device.poll(wgpu::PollType::Wait {
+                    submission_index: None,
+                    timeout: Some(std::time::Duration::from_millis(100)),
+                }) {
+                    Ok(_) | Err(wgpu::PollError::Timeout) => {}
+                    Err(e) => return Err(RenderError::Readback(e.to_string())),
+                }
+                if let Some(result) = readback.try_take() {
+                    return result;
+                }
+                if std::time::Instant::now() >= deadline {
+                    break;
+                }
+            }
+            ackee_core::log::warn!(
+                attempt,
+                "a frame readback didn't finish in time; copying again"
+            );
+        }
+        Err(RenderError::Readback(format!(
+            "the GPU didn't finish reading back the frame within {} s, twice",
+            READBACK_TIMEOUT.as_secs()
+        )))
+    }
 }
+
+/// How long a blocking readback waits for the GPU before giving up on that copy.
+#[cfg(not(target_arch = "wasm32"))]
+const READBACK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 
 async fn request_adapter(
     instance: &wgpu::Instance,

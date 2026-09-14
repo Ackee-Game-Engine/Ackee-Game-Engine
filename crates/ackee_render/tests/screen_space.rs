@@ -14,6 +14,14 @@ use ackee_render::{
 };
 use ackee_scene::Transform;
 
+/// Serializes this file's tests. Local CI hung three times with the TAA tests running at once
+/// (several renderers each, blocked rather than spinning, with no driver reset logged), and never
+/// in 40 isolated runs, so these tests take turns on the GPU.
+fn one_at_a_time() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 fn headless_renderer(width: u32, height: u32) -> Option<Renderer> {
     match pollster::block_on(Renderer::headless(width, height)) {
         Ok(renderer) => Some(renderer),
@@ -111,6 +119,7 @@ fn contact_and_open(image: &ImageData) -> (i32, i32) {
 
 #[test]
 fn ambient_occlusion_darkens_creases_but_not_open_ground_or_direct_light() {
+    let _gpu = one_at_a_time();
     let Some(mut renderer) = headless_renderer(160, 120) else {
         return;
     };
@@ -221,6 +230,7 @@ fn mean_difference(a: &ImageData, b: &ImageData) -> f64 {
 
 #[test]
 fn fxaa_smooths_edges_and_leaves_flat_areas() {
+    let _gpu = one_at_a_time();
     let Some(mut renderer) = headless_renderer(160, 120) else {
         return;
     };
@@ -246,6 +256,7 @@ fn fxaa_smooths_edges_and_leaves_flat_areas() {
 
 #[test]
 fn taa_converges_to_smooth_edges_deterministically() {
+    let _gpu = one_at_a_time();
     let Some(mut renderer) = headless_renderer(160, 120) else {
         return;
     };
@@ -281,6 +292,7 @@ fn taa_converges_to_smooth_edges_deterministically() {
 
 #[test]
 fn taa_follows_moving_objects_without_ghosts() {
+    let _gpu = one_at_a_time();
     let Some(mut renderer) = headless_renderer(160, 120) else {
         return;
     };
@@ -344,6 +356,7 @@ fn taa_follows_moving_objects_without_ghosts() {
 
 #[test]
 fn taa_follows_skinned_animation() {
+    let _gpu = one_at_a_time();
     use ackee_asset::load_gltf;
     use ackee_render::SkinnedMeshRenderer;
 
@@ -416,6 +429,7 @@ fn taa_follows_skinned_animation() {
 
 #[test]
 fn packed_depth_matches_float_depth() {
+    let _gpu = one_at_a_time();
     // GPUs that can't render to 32-bit float textures get the pre-pass depth packed into 8-bit
     // channels; ambient occlusion and TAA must look the same either way.
     let Some(mut renderer) = headless_renderer(160, 120) else {

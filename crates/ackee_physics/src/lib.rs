@@ -37,9 +37,9 @@ use ackee_core::math::{Quat, Vec3};
 use ackee_ecs::{Component, Entity, World};
 use ackee_scene::Transform;
 pub use ackee_scene::format::{
-    AxisMode, BodyKind, CharacterControllerDesc, ColliderDesc, CombineRule, DEFAULT_LAYER,
-    JointAxisDesc, JointDesc, JointKind, JointMotorDesc, JointSolver, MotorModelDesc,
-    PhysicsMaterialDesc, RigidBodyDesc, ShapeDesc,
+    AxisLocks, AxisMode, BodyKind, CharacterControllerDesc, ColliderDesc, CombineRule,
+    DEFAULT_LAYER, JointAxisDesc, JointDesc, JointKind, JointMotorDesc, JointSolver,
+    MotorModelDesc, PhysicsMaterialDesc, RigidBodyDesc, ShapeDesc,
 };
 use ackee_scene::hierarchy::{Parent, set_world_transform, world_transform};
 pub use joints::{Joint, JointBroken};
@@ -531,6 +531,15 @@ impl Physics {
             }
         }
         self.break_joints();
+        // Forces and torques added by gameplay act for one step.
+        for (_, body) in self.world.bodies.iter_mut() {
+            if body.user_force() != Vec3::ZERO {
+                body.reset_forces(false);
+            }
+            if body.user_torque() != Vec3::ZERO {
+                body.reset_torques(false);
+            }
+        }
     }
 
     /// Creates rapier objects for new physics entities, removes those of despawned
@@ -655,16 +664,44 @@ impl Physics {
             (false, BodyKind::Dynamic) => RigidBodyBuilder::dynamic(),
             (false, BodyKind::Fixed) => RigidBodyBuilder::fixed(),
         };
+        // rapier keeps velocity along locked axes (and integrates it), so drop it here.
+        let all_rotations = AxisLocks {
+            x: true,
+            y: true,
+            z: true,
+        };
+        let rotation_locks = if desc.lock_rotations || character {
+            all_rotations
+        } else {
+            desc.lock_rotation
+        };
         let mut builder = builder
             .pose(Pose::from_parts(transform.translation, transform.rotation))
             .linear_damping(desc.linear_damping)
             .angular_damping(desc.angular_damping)
-            .linvel(Vec3::from(desc.linear_velocity))
-            .angvel(Vec3::from(desc.angular_velocity))
+            .linvel(unlocked(
+                Vec3::from(desc.linear_velocity),
+                desc.lock_translation,
+            ))
+            .angvel(unlocked(Vec3::from(desc.angular_velocity), rotation_locks))
             .user_data(u128::from(entity.to_bits()));
+        let rotation = desc.lock_rotation;
         if desc.lock_rotations || character {
             builder = builder.lock_rotations();
+        } else if rotation.any() {
+            builder = builder.enabled_rotations(!rotation.x, !rotation.y, !rotation.z);
         }
+        let translation = desc.lock_translation;
+        if translation.any() {
+            builder = builder.enabled_translations(!translation.x, !translation.y, !translation.z);
+        }
+        builder = builder
+            .gravity_scale(desc.gravity_scale)
+            .ccd_enabled(desc.ccd)
+            .soft_ccd_prediction(desc.soft_ccd.max(0.0))
+            .dominance_group(desc.dominance.clamp(-127, 127) as i8)
+            .can_sleep(desc.can_sleep)
+            .sleeping(desc.start_asleep);
         let body_handle = self.world.insert_body(builder);
 
         let collider_handle = collider.map(|mut collider_builder| {
@@ -993,6 +1030,137 @@ impl Physics {
             .is_some()
     }
 
+    /// An impulse (N·s) at a world-space point: it pushes the body and spins it about its
+    /// center of mass.
+    pub fn apply_impulse_at_point(&mut self, entity: Entity, impulse: Vec3, point: Vec3) -> bool {
+        self.body_mut(entity)
+            .map(|b| b.apply_impulse_at_point(impulse, point, true))
+            .is_some()
+    }
+
+    /// An angular impulse (N·m·s) about the body's center of mass.
+    pub fn apply_torque_impulse(&mut self, entity: Entity, impulse: Vec3) -> bool {
+        self.body_mut(entity)
+            .map(|b| b.apply_torque_impulse(impulse, true))
+            .is_some()
+    }
+
+    /// A force (N) acting through the body's center of mass during the next fixed step. Add
+    /// it every fixed step for a continuous push.
+    pub fn add_force(&mut self, entity: Entity, force: Vec3) -> bool {
+        self.body_mut(entity)
+            .map(|b| {
+                b.add_force(force, true);
+                b.wake_up(true);
+            })
+            .is_some()
+    }
+
+    /// A force (N) at a world-space point during the next fixed step.
+    pub fn add_force_at_point(&mut self, entity: Entity, force: Vec3, point: Vec3) -> bool {
+        self.body_mut(entity)
+            .map(|b| {
+                b.add_force_at_point(force, point, true);
+                b.wake_up(true);
+            })
+            .is_some()
+    }
+
+    /// A torque (N·m) during the next fixed step.
+    pub fn add_torque(&mut self, entity: Entity, torque: Vec3) -> bool {
+        self.body_mut(entity)
+            .map(|b| {
+                b.add_torque(torque, true);
+                b.wake_up(true);
+            })
+            .is_some()
+    }
+
+    /// Radians per second about each world axis.
+    pub fn angular_velocity(&self, entity: Entity) -> Option<Vec3> {
+        self.body(entity).map(|b| b.angvel())
+    }
+
+    pub fn set_angular_velocity(&mut self, entity: Entity, velocity: Vec3) -> bool {
+        self.body_mut(entity)
+            .map(|b| b.set_angvel(velocity, true))
+            .is_some()
+    }
+
+    pub fn gravity_scale(&self, entity: Entity) -> Option<f32> {
+        self.body(entity).map(|b| b.gravity_scale())
+    }
+
+    pub fn set_gravity_scale(&mut self, entity: Entity, scale: f32) -> bool {
+        self.body_mut(entity)
+            .map(|b| {
+                b.set_gravity_scale(scale, true);
+                // rapier only wakes bodies already asleep; one about to doze off would sleep
+                // through the change.
+                b.wake_up(true);
+            })
+            .is_some()
+    }
+
+    /// Turns continuous collision detection on or off, and sets the soft CCD distance (0 off).
+    pub fn set_ccd(&mut self, entity: Entity, enabled: bool, soft_distance: f32) -> bool {
+        self.body_mut(entity)
+            .map(|b| {
+                b.enable_ccd(enabled);
+                b.set_soft_ccd_prediction(soft_distance.max(0.0));
+                b.wake_up(true);
+            })
+            .is_some()
+    }
+
+    /// Locks movement along and rotation about world axes.
+    pub fn set_locked_axes(
+        &mut self,
+        entity: Entity,
+        translation: AxisLocks,
+        rotation: AxisLocks,
+    ) -> bool {
+        self.body_mut(entity)
+            .map(|b| {
+                b.set_enabled_translations(!translation.x, !translation.y, !translation.z, true);
+                b.set_enabled_rotations(!rotation.x, !rotation.y, !rotation.z, true);
+                let (linear, angular) = (b.linvel(), b.angvel());
+                b.set_linvel(unlocked(linear, translation), true);
+                b.set_angvel(unlocked(angular, rotation), true);
+                b.wake_up(true);
+            })
+            .is_some()
+    }
+
+    /// Contacts between bodies of different dominance (-127 to 127) only move the lower one:
+    /// the higher body keeps its motion, and the lower is pushed out of its way.
+    pub fn set_dominance(&mut self, entity: Entity, dominance: i32) -> bool {
+        self.body_mut(entity)
+            .map(|b| {
+                b.set_dominance_group(dominance.clamp(-127, 127) as i8);
+                b.wake_up(true);
+            })
+            .is_some()
+    }
+
+    /// Whether the body is asleep (at rest, not simulated until something disturbs it).
+    pub fn is_sleeping(&self, entity: Entity) -> Option<bool> {
+        self.body(entity).map(|b| b.is_sleeping())
+    }
+
+    /// Puts the body to sleep now, or wakes it up.
+    pub fn set_sleeping(&mut self, entity: Entity, asleep: bool) -> bool {
+        self.body_mut(entity)
+            .map(|b| {
+                if asleep {
+                    b.sleep();
+                } else {
+                    b.wake_up(true);
+                }
+            })
+            .is_some()
+    }
+
     /// The body an entity simulates as: its own, or its owner's for an attached collider.
     fn body_handle(&self, entity: Entity) -> Option<RigidBodyHandle> {
         match self.records.get(&entity) {
@@ -1206,6 +1374,15 @@ impl Physics {
             })
             .collect()
     }
+}
+
+/// `velocity` with the components along locked axes removed.
+fn unlocked(velocity: Vec3, locks: AxisLocks) -> Vec3 {
+    Vec3::new(
+        if locks.x { 0.0 } else { velocity.x },
+        if locks.y { 0.0 } else { velocity.y },
+        if locks.z { 0.0 } else { velocity.z },
+    )
 }
 
 /// A query predicate passing colliders on the layers in `mask`, whatever those layers collide

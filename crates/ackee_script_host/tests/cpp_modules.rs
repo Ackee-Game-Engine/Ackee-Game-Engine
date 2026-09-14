@@ -39,10 +39,12 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
         [
             "probe_cpp20.CppInventory",
             "probe_cpp20.CppProbe",
+            "probe_cpp20.CppPuppet",
             "probe_cpp20.CppRig",
             "probe_cpp20.CppThruster",
             "probe_cpp23.CppInventory",
             "probe_cpp23.CppProbe",
+            "probe_cpp23.CppPuppet",
             "probe_cpp23.CppRig",
             "probe_cpp23.CppThruster"
         ]
@@ -113,6 +115,19 @@ fn cpp_physics_forces_queries_and_joints() {
         host.load_module(&mut world, module_path(&bin, target))
             .unwrap();
         common::check_thruster(&mut host, &mut world, &format!("{target}.CppThruster"));
+        host.unload_all(&mut world);
+    }
+}
+
+#[test]
+fn cpp_ragdoll_control() {
+    let Some(bin) = probe_cpp_bin() else { return };
+    for target in ["probe_cpp20", "probe_cpp23"] {
+        let mut world = World::new();
+        let mut host = ScriptHost::new();
+        host.load_module(&mut world, module_path(&bin, target))
+            .unwrap();
+        common::check_puppet(&mut host, &mut world, &format!("{target}.CppPuppet"));
         host.unload_all(&mut world);
     }
 }

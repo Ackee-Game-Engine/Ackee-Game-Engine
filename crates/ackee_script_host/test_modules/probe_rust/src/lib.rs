@@ -259,6 +259,114 @@ impl Behaviour for Thruster {
     }
 }
 
+/// Exercises ABI 1.6: ragdoll control of the `Doll` entity `check_puppet` builds. Must behave
+/// exactly like `CppPuppet` in `probe_cpp`.
+#[derive(Component, Debug, Default)]
+pub struct Puppet {
+    #[property]
+    fixed_ticks: i32,
+    /// The doll's bones, and the head's number.
+    #[property]
+    bone_count: u32,
+    #[property]
+    head_index: i32,
+    #[property]
+    tail_index: i32,
+    /// Set at tick 1 after the doll was knocked over: mode changes accepted, then refused.
+    #[property]
+    set_ok: bool,
+    #[property]
+    bad_mode_refused: bool,
+    /// The hips' height at tick 2 and at tick 120.
+    #[property]
+    hips_y_start: f32,
+    #[property]
+    hips_y_end: f32,
+    /// A ray down onto the hips at tick 120: the entity index and the bone.
+    #[property]
+    hit_entity: u32,
+    #[property]
+    hit_bone: i32,
+    /// The state at tick 120 (dynamic, blended in) and after the get-up starts.
+    #[property]
+    mode_before: u32,
+    #[property]
+    blend_before: f32,
+    #[property]
+    mode_after: u32,
+    #[property]
+    getting_up: bool,
+}
+
+impl Behaviour for Puppet {
+    fn on_fixed_tick(&mut self, ctx: &mut Context<'_>, _step: f32) {
+        self.fixed_ticks += 1;
+        let Some(doll) = ctx.find_entity("Doll") else {
+            return;
+        };
+        match self.fixed_ticks {
+            1 => {
+                self.bone_count = ctx.ragdoll_state(doll).map_or(0, |s| s.bone_count);
+                self.head_index = ctx
+                    .ragdoll_bone_index(doll, "head")
+                    .map_or(-1, |i| i as i32);
+                self.tail_index = ctx
+                    .ragdoll_bone_index(doll, "tail")
+                    .map_or(-1, |i| i as i32);
+                self.set_ok = ctx.ragdoll_set_strength(doll, 0.0, 0.0)
+                    && ctx.ragdoll_set_mode(doll, RagdollMode::Dynamic, 0.0)
+                    && ctx.ragdoll_apply_impulse(
+                        doll,
+                        self.head_index.max(0) as u32,
+                        Vec3::new(40.0, 0.0, -20.0),
+                        Vec3::new(0.0, 1.5, 0.0),
+                    );
+                self.bad_mode_refused =
+                    !ctx.ragdoll_set_mode(
+                        doll,
+                        RagdollMode::Partial {
+                            root_bone: "tail".into(),
+                        },
+                        0.0,
+                    ) && !ctx.ragdoll_apply_impulse(doll, 99, Vec3::X, Vec3::ZERO);
+            }
+            2 => {
+                self.hips_y_start = ctx
+                    .ragdoll_bone_transform(doll, 0)
+                    .map_or(-1.0, |t| t.translation.y);
+            }
+            120 => {
+                let hips = ctx
+                    .ragdoll_bone_transform(doll, 0)
+                    .map_or(Vec3::NEG_ONE, |t| t.translation);
+                self.hips_y_end = hips.y;
+                if let Some(shot) = ctx.raycast_bone(
+                    hips + Vec3::Y * 3.0,
+                    Vec3::NEG_Y,
+                    10.0,
+                    None,
+                    LayerMask::ALL,
+                ) {
+                    self.hit_entity = shot.hit.entity.index();
+                    self.hit_bone = shot.bone.map_or(-1, |b| b as i32);
+                }
+                if let Some(state) = ctx.ragdoll_state(doll) {
+                    self.mode_before = state.mode as u32;
+                    self.blend_before = state.blend;
+                }
+                ctx.ragdoll_get_up(doll, 0.5);
+            }
+            121 => {
+                if let Some(state) = ctx.ragdoll_state(doll) {
+                    self.mode_after = state.mode as u32;
+                    self.getting_up = state.getting_up;
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 /// Exercises reflection v2 (ABI 1.4). Must match `CppInventory` in `probe_cpp` property for
 /// property and function for function.
 #[derive(ackee::Enum, Debug, Clone, Copy, PartialEq)]
@@ -443,7 +551,13 @@ impl Inventory {
 impl Behaviour for Inventory {}
 
 #[cfg(not(probe_variant_b))]
-ackee::module!("probe_rust", [Probe, Despawner, Rig, Inventory, Thruster]);
+ackee::module!(
+    "probe_rust",
+    [Probe, Despawner, Rig, Inventory, Thruster, Puppet]
+);
 
 #[cfg(probe_variant_b)]
-ackee::module!("probe_rust", [Probe, Added, Rig, Inventory, Thruster]);
+ackee::module!(
+    "probe_rust",
+    [Probe, Added, Rig, Inventory, Thruster, Puppet]
+);

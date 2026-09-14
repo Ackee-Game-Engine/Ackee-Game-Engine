@@ -31,7 +31,7 @@
 //! whose tables record their own sizes; new module data is appended there. Since 1.4 the
 //! extension tables also describe property metadata, enums, structs, functions and events,
 //! and since 1.5 the API has the full physics set: forces, torques, impulses at a point,
-//! angular velocity, layer masks, shape casts and joints.
+//! angular velocity, layer masks, shape casts and joints. 1.6 adds ragdoll control.
 
 #![allow(non_camel_case_types)]
 
@@ -40,7 +40,7 @@ use std::ffi::{c_char, c_void};
 /// Major ABI version. Bumped only for breaking changes.
 pub const ACKEE_API_VERSION_MAJOR: u32 = 1;
 /// Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-pub const ACKEE_API_VERSION_MINOR: u32 = 5;
+pub const ACKEE_API_VERSION_MINOR: u32 = 6;
 
 /// First minor version whose [`AckeeModuleDesc`] has the `ext` field.
 pub const ACKEE_MODULE_EXT_MINOR: u32 = 3;
@@ -211,6 +211,18 @@ pub const ACKEE_JOINT_AXIS_ANGULAR_Z: u32 = 5;
 /// A layer mask naming every collision layer. Bit `i` of a mask is the project's layer `i`;
 /// [`AckeeApi::physics_layer_mask`] gives a named layer's bit.
 pub const ACKEE_LAYERS_ALL: u32 = 0xFFFF_FFFF;
+
+// ----- Ragdolls (ABI 1.6) ------------------------------------------------------------------
+
+/// Ragdoll modes for [`AckeeApi::ragdoll_set_mode`] and [`AckeeRagdollState::mode`].
+/// The bodies follow the animation.
+pub const ACKEE_RAGDOLL_KINEMATIC: u32 = 0;
+/// The bodies fall freely and the animation follows them.
+pub const ACKEE_RAGDOLL_DYNAMIC: u32 = 1;
+/// Motors track the animation.
+pub const ACKEE_RAGDOLL_POWERED: u32 = 2;
+/// Powered (or loose with strength 0) from a named bone down, kinematic above.
+pub const ACKEE_RAGDOLL_PARTIAL: u32 = 3;
 
 // ----- Plain data --------------------------------------------------------------------------
 
@@ -1017,6 +1029,75 @@ pub struct AckeeApi {
         target_position: f32,
         target_velocity: f32,
     ) -> AckeeStatus,
+
+    // ----- ABI 1.6 --------------------------------------------------------------------------
+    // Ragdolls. Every function fails for an entity without a ragdoll. Bones are numbered as
+    // in the ragdoll asset (`ragdoll_bone_index` finds one by name; hits report the same
+    // numbers).
+    /// Switches a ragdoll's mode (`ACKEE_RAGDOLL_*`), blending the visible pose over
+    /// `blend_seconds` (0 switches at once). `root_bone` names the partial mode's root bone
+    /// (UTF-8, pointer and length) and is ignored by the other modes.
+    pub ragdoll_set_mode: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        mode: u32,
+        root_bone: *const c_char,
+        root_bone_length: usize,
+        blend_seconds: f32,
+    ) -> AckeeStatus,
+    /// The ragdoll's mode, blend and bone count.
+    pub ragdoll_get_state: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        out: *mut AckeeRagdollState,
+    ) -> AckeeStatus,
+    /// An impulse (N·s) on a bone at a world-space point, at the next fixed step.
+    pub ragdoll_apply_impulse: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        bone: u32,
+        impulse: *const AckeeVec3,
+        point: *const AckeeVec3,
+    ) -> AckeeStatus,
+    /// Motor strength (0 to 1) for powered and partial modes, and the balance spring on the
+    /// root bone (0 to 1).
+    pub ragdoll_set_strength: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        strength: f32,
+        balance: f32,
+    ) -> AckeeStatus,
+    /// A bone body's world pose after the last physics step (unit scale). Fails before the
+    /// bodies exist (the first fixed step after the entity spawned).
+    pub ragdoll_get_bone_transform: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        bone: u32,
+        out: *mut AckeeTransform,
+    ) -> AckeeStatus,
+    /// The number of a bone by its joint name, or -1.
+    pub ragdoll_bone_index: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        name: *const c_char,
+        length: usize,
+    ) -> i32,
+    /// Brings a fallen ragdoll back to its animation over `seconds`: plays the get-up clip
+    /// for how it lies, moves the entity under its root bone and blends the pose.
+    pub ragdoll_get_up:
+        unsafe extern "C" fn(host: *mut c_void, entity: AckeeEntity, seconds: f32) -> AckeeStatus,
+    /// [`AckeeApi::raycast_layers`] that also reports the ragdoll bone hit: `out_bone` gets
+    /// the bone's number, or -1 when the hit collider isn't a bone.
+    pub raycast_bone: unsafe extern "C" fn(
+        host: *mut c_void,
+        origin: *const AckeeVec3,
+        direction: *const AckeeVec3,
+        max_distance: f32,
+        exclude: AckeeEntity,
+        mask: u32,
+        out: *mut AckeeRayHit,
+        out_bone: *mut i32,
+    ) -> bool,
 }
 
 /// Result of [`AckeeApi::move_character`].
@@ -1065,6 +1146,18 @@ pub struct AckeeShapeHit {
     pub started_inside: bool,
 }
 
+/// Result of [`AckeeApi::ragdoll_get_state`].
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct AckeeRagdollState {
+    /// An `ACKEE_RAGDOLL_*` constant.
+    pub mode: u32,
+    pub bone_count: u32,
+    /// How much of the visible pose comes from the bodies: 0 animation, 1 ragdoll.
+    pub blend: f32,
+    pub getting_up: bool,
+}
+
 /// Signature of the exported `ackee_module_init` function.
 pub type AckeeModuleInitFn = unsafe extern "C" fn(api: *const AckeeApi) -> *const AckeeModuleDesc;
 
@@ -1078,6 +1171,7 @@ const _: () = {
     assert!(size_of::<AckeeRayHit>() == 36);
     assert!(size_of::<AckeeShape>() == 24);
     assert!(size_of::<AckeeShapeHit>() == 40);
+    assert!(size_of::<AckeeRagdollState>() == 16);
     assert!(size_of::<AckeeVec2>() == 8);
     assert!(size_of::<AckeeColor>() == 16);
     assert!(size_of::<AckeeRect>() == 16);

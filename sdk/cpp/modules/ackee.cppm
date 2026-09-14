@@ -43,9 +43,11 @@ using ackee::Property;
 using ackee::PropertyValue;
 using ackee::TransformRef;
 
-// Physics (ABI 1.5).
+// Physics (ABI 1.5) and ragdolls (ABI 1.6).
 using ackee::JointAxis;
 using ackee::LayerMask;
+using ackee::RagdollMode;
+using ackee::RagdollState;
 using ackee::Shape;
 using ackee::ShapeHit;
 

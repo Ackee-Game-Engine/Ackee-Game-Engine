@@ -128,7 +128,8 @@ Phases that run in parallel take the next free minor when they merge, so the num
 | 1.2 | 5 (done) | Mouse, seeded random numbers, UI, particles, sprite and skeletal animation, profiling scopes |
 | 1.3 | 6 (done) | Module extension tables (ADR 0011), `on_fixed_tick`, fixed tick and step length, local transforms and parenting |
 | 1.4 | 6 (done) | Reflection v2 (ADR 0012): string, array, enum, struct, entity, asset and matrix properties with metadata; function and event tables; `call_function`, `event_emit`, `component_get_field` / `component_set_field`; engine-allocated strings and arrays |
-| 1.5 | 8 | Forces, torques, impulses at a point, angular velocity, shape casts, layer-masked queries, joint motors, ragdoll control |
+| 1.5 | 8 | Forces, torques, impulses at a point, angular velocity, shape casts, layer-masked queries, joint motors |
+| 1.6 | 8 | Ragdoll control: modes, state, impulses on bones, strength, bone transforms, getting up, rays naming the bone hit |
 | 1.6 | 9 | Network roles and authority, RPC calls, `net_spawn`, per-connection input, `on_rep_notify` |
 | 1.7 | 10–11 | `ACKEE_LANGUAGE_GRAPH`, platform queries, save-store access |
 | 1.8 | 12 | Terrain height, normal and layer queries |
@@ -463,7 +464,9 @@ This phase stays on rapier3d and extends `crates/ackee_physics`, which today has
   - `Ragdoll::get_up(seconds)`: at the next read-back the root bone's front picks the clip, the entity moves to the root bone's ground position (the lowest bone point) facing where the head points, the clip starts, and the blend runs to 0 with the bodies kinematic and following the blended pose. The overrides are cleared at the end, so the pose is exactly the animation's.
 - [x] **Frame order:** in `FixedUpdate`, sample animation → drive the ragdoll → step physics → read ragdoll bodies back into the local pose. In `PostUpdate`, blend poses → build skinning matrices.
   - Game schedule labels `ragdoll drive` (after `animation fixed`, before `physics`) and `ragdoll read-back` (after `physics`); a ragdoll sets its animator's `fixed_step`. The read-back writes overrides top down (each bone relative to its skeleton parent's final pose), so joints without bodies keep animating under their parent bone; the frame update's palette build blends them in.
-- [ ] **ABI (part of 1.4):** `ragdoll_set_mode(entity, mode, blend_seconds)`, `ragdoll_apply_impulse(entity, bone, impulse, point)`, `ragdoll_set_strength`, `ragdoll_get_bone_transform`, with wrappers in both SDKs.
+- [x] **ABI (part of 1.4):** `ragdoll_set_mode(entity, mode, blend_seconds)`, `ragdoll_apply_impulse(entity, bone, impulse, point)`, `ragdoll_set_strength`, `ragdoll_get_bone_transform`, with wrappers in both SDKs.
+  - Shipped as **ABI 1.6** (1.4 was reflection v2 and 1.5 the physics set): `ragdoll_set_mode` (with the partial root bone by name), `ragdoll_get_state` (`AckeeRagdollState`: mode, bone count, blend, getting up), `ragdoll_apply_impulse`, `ragdoll_set_strength` (strength and balance), `ragdoll_get_bone_transform`, `ragdoll_bone_index`, `ragdoll_get_up` and `raycast_bone` (a masked raycast that also reports the bone hit). Wrapped by `Context` and `Component` with `RagdollMode`, `RagdollState` and `BoneHit` types; the C++ module exports them.
+  - **Tests:** `check_puppet` in the script host's tests, run for `probe_rust.Puppet` and `CppPuppet` in C++20 and C++23 against a real ragdoll: bone count and names, a refused unknown root bone and bone number, knocking the doll over with an impulse on the head, the hips' height before and after, a ray naming the doll and a bone, the dynamic state at full blend, and a get-up that reports kinematic and getting up, then finishes. `sdk/cpp/tests/sdk_behavior.cpp` covers every wrapper against the fake engine.
 - [ ] **Editor:** a ragdoll panel with a skeleton view, a Generate button, shape and limit gizmos, and a sandbox simulation preview, all with undo.
 - [ ] **Networking** (wired up in Phase 9)
   - Cosmetic by default: a multicast RPC carries the trigger (bone and impulse), clients simulate locally, and the root converges to the server's root.

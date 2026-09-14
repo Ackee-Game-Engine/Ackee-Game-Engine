@@ -16,7 +16,7 @@
 #define ACKEE_API_VERSION_MAJOR 1
 
 // Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-#define ACKEE_API_VERSION_MINOR 5
+#define ACKEE_API_VERSION_MINOR 6
 
 // First minor version whose [`AckeeModuleDesc`] has the `ext` field.
 #define ACKEE_MODULE_EXT_MINOR 3
@@ -270,6 +270,19 @@
 // [`AckeeApi::physics_layer_mask`] gives a named layer's bit.
 #define ACKEE_LAYERS_ALL 4294967295
 
+// Ragdoll modes for [`AckeeApi::ragdoll_set_mode`] and [`AckeeRagdollState::mode`].
+// The bodies follow the animation.
+#define ACKEE_RAGDOLL_KINEMATIC 0
+
+// The bodies fall freely and the animation follows them.
+#define ACKEE_RAGDOLL_DYNAMIC 1
+
+// Motors track the animation.
+#define ACKEE_RAGDOLL_POWERED 2
+
+// Powered (or loose with strength 0) from a named bone down, kinematic above.
+#define ACKEE_RAGDOLL_PARTIAL 3
+
 // Size of an [`AckeeModuleDesc`] built against ABI 1.0–1.2 (everything before `ext`).
 #define ACKEE_MODULE_DESC_V1_SIZE 48
 
@@ -418,6 +431,16 @@ typedef struct {
     // then approximate).
     bool started_inside;
 } AckeeShapeHit;
+
+// Result of [`AckeeApi::ragdoll_get_state`].
+typedef struct {
+    // An `ACKEE_RAGDOLL_*` constant.
+    uint32_t mode;
+    uint32_t bone_count;
+    // How much of the visible pose comes from the bodies: 0 animation, 1 ragdoll.
+    float blend;
+    bool getting_up;
+} AckeeRagdollState;
 
 // Engine functions available to modules. Append-only; see the crate docs.
 //
@@ -672,6 +695,50 @@ typedef struct {
                                           uint32_t axis,
                                           float target_position,
                                           float target_velocity);
+    // Switches a ragdoll's mode (`ACKEE_RAGDOLL_*`), blending the visible pose over
+    // `blend_seconds` (0 switches at once). `root_bone` names the partial mode's root bone
+    // (UTF-8, pointer and length) and is ignored by the other modes.
+    AckeeStatus (*ragdoll_set_mode)(void *host,
+                                    AckeeEntity entity,
+                                    uint32_t mode,
+                                    const char *root_bone,
+                                    size_t root_bone_length,
+                                    float blend_seconds);
+    // The ragdoll's mode, blend and bone count.
+    AckeeStatus (*ragdoll_get_state)(void *host, AckeeEntity entity, AckeeRagdollState *out);
+    // An impulse (N·s) on a bone at a world-space point, at the next fixed step.
+    AckeeStatus (*ragdoll_apply_impulse)(void *host,
+                                         AckeeEntity entity,
+                                         uint32_t bone,
+                                         const AckeeVec3 *impulse,
+                                         const AckeeVec3 *point);
+    // Motor strength (0 to 1) for powered and partial modes, and the balance spring on the
+    // root bone (0 to 1).
+    AckeeStatus (*ragdoll_set_strength)(void *host,
+                                        AckeeEntity entity,
+                                        float strength,
+                                        float balance);
+    // A bone body's world pose after the last physics step (unit scale). Fails before the
+    // bodies exist (the first fixed step after the entity spawned).
+    AckeeStatus (*ragdoll_get_bone_transform)(void *host,
+                                              AckeeEntity entity,
+                                              uint32_t bone,
+                                              AckeeTransform *out);
+    // The number of a bone by its joint name, or -1.
+    int32_t (*ragdoll_bone_index)(void *host, AckeeEntity entity, const char *name, size_t length);
+    // Brings a fallen ragdoll back to its animation over `seconds`: plays the get-up clip
+    // for how it lies, moves the entity under its root bone and blends the pose.
+    AckeeStatus (*ragdoll_get_up)(void *host, AckeeEntity entity, float seconds);
+    // [`AckeeApi::raycast_layers`] that also reports the ragdoll bone hit: `out_bone` gets
+    // the bone's number, or -1 when the hit collider isn't a bone.
+    bool (*raycast_bone)(void *host,
+                         const AckeeVec3 *origin,
+                         const AckeeVec3 *direction,
+                         float max_distance,
+                         AckeeEntity exclude,
+                         uint32_t mask,
+                         AckeeRayHit *out,
+                         int32_t *out_bone);
 } AckeeApi;
 
 // Per-call context handed to component callbacks.

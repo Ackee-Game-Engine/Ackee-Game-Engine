@@ -12,6 +12,7 @@ members = [
     "crates/ackee_scene",
     "crates/ackee_physics",
     "crates/ackee_ragdoll",
+    "crates/ackee_net",
     "crates/ackee_audio",
     "crates/ackee_vfs",
     "crates/ackee_script_api",
@@ -53,6 +54,7 @@ ackee_bake = { path = "crates/ackee_bake" }
 ackee_scene = { path = "crates/ackee_scene" }
 ackee_physics = { path = "crates/ackee_physics" }
 ackee_ragdoll = { path = "crates/ackee_ragdoll" }
+ackee_net = { path = "crates/ackee_net" }
 ackee_audio = { path = "crates/ackee_audio" }
 ackee_vfs = { path = "crates/ackee_vfs" }
 ackee_script_api = { path = "crates/ackee_script_api" }
@@ -79,6 +81,9 @@ rayon = "1.11"
 # std::time::Instant on native targets, performance.now() in browsers.
 web-time = "1.1"
 rapier3d = "0.35"
+# Networking channels (reliability, ordering, slicing) and netcode-style UDP connections.
+renet2 = "0.16"
+renet2_netcode = { version = "0.16", default-features = false, features = ["native_transport"] }
 ron = "0.12"
 serde = { version = "1.0", features = ["derive"] }
 toml = "1.1"

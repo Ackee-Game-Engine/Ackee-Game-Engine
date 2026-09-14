@@ -140,6 +140,7 @@ step_wasm_check() {
         -p ackee_render -p ackee_asset -p ackee_ragdoll
     cargo check --target wasm32-unknown-unknown -p ackee_physics --features deterministic
     cargo check --target wasm32-unknown-unknown -p ackee_vfs --no-default-features
+    cargo check --target wasm32-unknown-unknown -p ackee_net --no-default-features
 }
 
 # The Linux C++ compilers from CI (GCC 13, GCC 14 and Clang 18, C++20 to C++26) through

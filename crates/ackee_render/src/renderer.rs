@@ -17,6 +17,9 @@ use crate::components::{
     Camera, Camera2d, DirectionalLight, MAX_JOINTS, MeshRenderer, SkinnedMeshRenderer, Sprite,
 };
 use crate::error::RenderError;
+use crate::gpu_scene::{
+    Aabb, Batch, DrawItem, Frustum, OBJECT_CHUNK, ObjectBuffers, ObjectUniform, RenderStats, batch,
+};
 use crate::graph::{RenderGraph, TextureDesc, TexturePool};
 use crate::overlay::{Overlay, OverlayTexture, ViewUniform};
 use crate::particles::ParticleEmitter;
@@ -40,6 +43,8 @@ pub struct GpuMesh {
     index_count: u32,
     /// Joint indices and weights, for skinned meshes.
     skin_buffer: Option<wgpu::Buffer>,
+    /// Local-space bounds, for frustum culling.
+    bounds: Aabb,
 }
 
 /// Texture uploaded to the GPU.
@@ -222,13 +227,6 @@ struct FrameUniform {
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
-struct ObjectUniform {
-    model: [[f32; 4]; 4],
-    normal_matrix: [[f32; 4]; 4],
-}
-
-#[repr(C)]
-#[derive(Clone, Copy, Pod, Zeroable)]
 struct MaterialUniform {
     base_color: [f32; 4],
     /// x: metallic, y: roughness, z: normal scale, w: occlusion strength
@@ -276,16 +274,27 @@ impl PipelineKey {
     }
 }
 
-/// One mesh to draw: its resources and dynamic offsets.
+/// One mesh to draw: its resources, placement and joint palette.
 #[derive(Debug, Clone, Copy)]
 struct Draw {
     mesh: Handle<GpuMesh>,
     material: Handle<Material>,
     key: PipelineKey,
-    object_offset: u32,
+    model: Mat4,
     /// Skinned meshes: the joint palette's offset.
     skin_offset: Option<u32>,
 }
+
+/// What forward draws must share to be one instanced draw.
+type ForwardBatchKey = (PipelineKey, Handle<Material>, Handle<GpuMesh>, Option<u32>);
+/// What shadow draws must share: masked, skinned, the material (masked only), mesh, palette.
+type ShadowBatchKey = (
+    bool,
+    bool,
+    Option<Handle<Material>>,
+    Handle<GpuMesh>,
+    Option<u32>,
+);
 
 /// The camera values a frame is drawn with.
 struct FrameCamera {
@@ -344,13 +353,17 @@ pub struct Renderer {
     frame_layout: wgpu::BindGroupLayout,
     shadow_light_layout: wgpu::BindGroupLayout,
     material_layout: wgpu::BindGroupLayout,
-    object_layout: wgpu::BindGroupLayout,
+    /// Downlevel: a chunk of objects in a uniform buffer, bound with a dynamic offset.
+    object_chunk_layout: wgpu::BindGroupLayout,
+    /// Full: every object in a storage buffer (only where storage buffers work).
+    object_storage_layout: Option<wgpu::BindGroupLayout>,
+    objects: ObjectBuffers,
+    /// Indirect draw arguments for the forward pass (Full tier).
+    indirect_buffer: wgpu::Buffer,
+    indirect_capacity: usize,
+    stats: RenderStats,
     frame_buffer: wgpu::Buffer,
     frame_bind_group: wgpu::BindGroup,
-    object_buffer: wgpu::Buffer,
-    object_bind_group: wgpu::BindGroup,
-    object_capacity: usize,
-    object_stride: u64,
     /// Trilinear, anisotropic, repeating: material textures.
     sampler: wgpu::Sampler,
 
@@ -555,10 +568,30 @@ impl Renderer {
                 material_texture_entry(6),
             ],
         });
-        let object_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("ackee object layout"),
-            entries: &[uniform_entry(0, wgpu::ShaderStages::VERTEX, true)],
+        let object_chunk_layout =
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("ackee object chunk layout"),
+                entries: &[uniform_entry(0, wgpu::ShaderStages::VERTEX, true)],
+            });
+        let object_storage_layout = caps.storage_buffers.then(|| {
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("ackee object storage layout"),
+                entries: &[wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                }],
+            })
         });
+        let object_layout = match (&object_storage_layout, caps.tier) {
+            (Some(storage), Tier::Full) => storage,
+            _ => &object_chunk_layout,
+        };
 
         // Directional light shadow map.
         let shadow_view = device
@@ -615,7 +648,7 @@ impl Renderer {
             &SceneLayouts {
                 frame: &frame_layout,
                 material: &material_layout,
-                object: &object_layout,
+                object: object_layout,
                 shadow_light: &shadow_light_layout,
                 skin: &skin_layout,
             },
@@ -655,10 +688,9 @@ impl Renderer {
         });
 
         let alignment = u64::from(device.limits().min_uniform_buffer_offset_alignment);
-        let object_stride = (size_of::<ObjectUniform>() as u64).div_ceil(alignment) * alignment;
-        let object_capacity = 64;
-        let (object_buffer, object_bind_group) =
-            create_object_buffer(&device, &object_layout, object_capacity, object_stride);
+        let objects = ObjectBuffers::new(&device, object_layout, caps.tier == Tier::Full, 64);
+        let indirect_capacity = 64;
+        let indirect_buffer = create_indirect_buffer(&device, indirect_capacity);
         let skin_stride = ((MAX_JOINTS * 64) as u64).div_ceil(alignment) * alignment;
         let skin_capacity = 4;
         let (skin_buffer, skin_bind_group) =
@@ -702,13 +734,14 @@ impl Renderer {
             height,
             scene,
             material_layout,
-            object_layout,
+            objects,
+            object_chunk_layout,
+            object_storage_layout,
+            indirect_buffer,
+            indirect_capacity,
+            stats: RenderStats::default(),
             frame_buffer,
             frame_bind_group,
-            object_buffer,
-            object_bind_group,
-            object_capacity,
-            object_stride,
             sampler,
             meshes: Pool::new(),
             textures: Pool::new(),
@@ -815,7 +848,7 @@ impl Renderer {
             &SceneLayouts {
                 frame: &self.frame_layout,
                 material: &self.material_layout,
-                object: &self.object_layout,
+                object: self.object_layout(),
                 shadow_light: &self.shadow_light_layout,
                 skin: &self.skin_layout,
             },
@@ -840,6 +873,10 @@ impl Renderer {
         }
         post.settings = self.post.settings;
         post.resize(&self.device, self.width, self.height);
+        let storage = self.caps.tier == Tier::Full;
+        if self.objects.chunked() == storage {
+            self.objects = ObjectBuffers::new(&self.device, self.object_layout(), storage, 64);
+        }
         self.scene = scene;
         self.overlay = overlay;
         self.ui = ui;
@@ -863,6 +900,19 @@ impl Renderer {
             tracing::error!(%error, "shader reload failed; keeping the previous shaders");
         }
         true
+    }
+
+    /// The object bind group layout the current tier uses.
+    fn object_layout(&self) -> &wgpu::BindGroupLayout {
+        match (&self.object_storage_layout, self.caps.tier) {
+            (Some(storage), Tier::Full) => storage,
+            _ => &self.object_chunk_layout,
+        }
+    }
+
+    /// Draw counts from the last rendered frame.
+    pub fn stats(&self) -> RenderStats {
+        self.stats
     }
 
     pub fn size(&self) -> (u32, u32) {
@@ -988,6 +1038,7 @@ impl Renderer {
             index_buffer,
             index_count,
             skin_buffer,
+            bounds: Aabb::from_points(mesh.positions.iter().copied()),
         })
     }
 
@@ -1523,32 +1574,6 @@ impl Renderer {
             .copied()
             .collect();
         let object_count = visible.len() + skinned.len();
-        if object_count > self.object_capacity {
-            self.object_capacity = object_count.next_power_of_two();
-            (self.object_buffer, self.object_bind_group) = create_object_buffer(
-                &self.device,
-                &self.object_layout,
-                self.object_capacity,
-                self.object_stride,
-            );
-        }
-        if object_count > 0 {
-            let mut bytes = vec![0u8; object_count * self.object_stride as usize];
-            let models = visible
-                .iter()
-                .map(|(m, _)| m)
-                .chain(skinned.iter().map(|(m, _)| m));
-            for (i, model) in models.enumerate() {
-                let object = ObjectUniform {
-                    model: model.to_cols_array_2d(),
-                    normal_matrix: model.inverse().transpose().to_cols_array_2d(),
-                };
-                let offset = i * self.object_stride as usize;
-                bytes[offset..offset + size_of::<ObjectUniform>()]
-                    .copy_from_slice(bytemuck::bytes_of(&object));
-            }
-            self.queue.write_buffer(&self.object_buffer, 0, &bytes);
-        }
         if skinned.len() > self.skin_capacity {
             self.skin_capacity = skinned.len().next_power_of_two();
             (self.skin_buffer, self.skin_bind_group) = create_skin_buffer(
@@ -1575,12 +1600,17 @@ impl Renderer {
             self.queue.write_buffer(&self.skin_buffer, 0, &bytes);
         }
 
-        // Draw lists. Opaque meshes go in pipeline order, stable so meshes sharing a pipeline
-        // keep the world's order; transparent ones follow, back to front. Shadows come from
-        // every opaque mesh, grouped by shadow pipeline.
+        // Draw lists. Meshes outside the camera's frustum are culled (skinned meshes leave their
+        // bind-pose bounds, so they never are). Opaque meshes are sorted by pipeline, material
+        // and mesh, so equal runs become instanced draws; transparent ones follow, back to
+        // front. Shadow casters are the opaque meshes in the light's frustum.
+        let camera_frustum = Frustum::new(&view_proj);
+        let light_frustum = Frustum::new(&light_view_proj);
         let mut opaque = Vec::new();
         let mut transparent = Vec::new();
-        let draws = visible
+        let mut casters = Vec::new();
+        let mut culled = 0;
+        let entries = visible
             .iter()
             .map(|(model, r)| (model, r.mesh, r.material, None))
             .chain(
@@ -1589,8 +1619,9 @@ impl Renderer {
                     .enumerate()
                     .map(|(i, (model, r))| (model, r.mesh, r.material, Some(i))),
             );
-        for (object, (model, mesh, material, skin)) in draws.enumerate() {
+        for (model, mesh, material, skin) in entries {
             let desc = &self.materials.get(material).expect("filtered above").desc;
+            let bounds = self.meshes.get(mesh).expect("filtered above").bounds;
             let draw = Draw {
                 mesh,
                 material,
@@ -1599,26 +1630,118 @@ impl Renderer {
                     skinned: skin.is_some(),
                     double_sided: desc.double_sided,
                 },
-                object_offset: (object as u64 * self.object_stride) as u32,
+                model: *model,
                 skin_offset: skin.map(|i| (i as u64 * self.skin_stride) as u32),
             };
-            if desc.template == MaterialTemplate::Transparent {
-                let distance = model.w_axis.truncate().distance_squared(camera.position);
-                transparent.push((distance, draw));
+            let transparent_template = desc.template == MaterialTemplate::Transparent;
+            if skin.is_some() || camera_frustum.intersects(model, &bounds) {
+                if transparent_template {
+                    let distance = model.w_axis.truncate().distance_squared(camera.position);
+                    transparent.push((distance, draw));
+                } else {
+                    opaque.push(draw);
+                }
             } else {
-                opaque.push(draw);
+                culled += 1;
+            }
+            if light.shadows
+                && !transparent_template
+                && (skin.is_some() || light_frustum.intersects(model, &bounds))
+            {
+                casters.push(draw);
             }
         }
-        opaque.sort_by_key(|draw| draw.key.order());
+        let handle_order = |material: Handle<Material>, mesh: Handle<GpuMesh>| {
+            (material.to_bits(), mesh.to_bits())
+        };
+        opaque.sort_by_key(|d| (d.key.order(), handle_order(d.material, d.mesh)));
         transparent.sort_by(|a, b| b.0.total_cmp(&a.0));
-        let transparent: Vec<Draw> = transparent.into_iter().map(|(_, draw)| draw).collect();
-        let mut shadow_casters = opaque.clone();
-        shadow_casters.sort_by_key(|draw| {
-            (
-                draw.key.template == MaterialTemplate::Masked,
-                draw.key.skinned,
-            )
+        let masked = |d: &Draw| d.key.template == MaterialTemplate::Masked;
+        casters.sort_by_key(|d| {
+            let material = if masked(d) { d.material.to_bits() } else { 0 };
+            (masked(d), d.key.skinned, material, d.mesh.to_bits())
         });
+        let forward: Vec<Draw> = opaque
+            .into_iter()
+            .chain(transparent.into_iter().map(|(_, draw)| draw))
+            .collect();
+
+        // Objects: the forward draws, then the shadow casters.
+        let objects: Vec<ObjectUniform> = forward
+            .iter()
+            .chain(&casters)
+            .map(|d| ObjectUniform::new(&d.model))
+            .collect();
+        let object_layout = match (&self.object_storage_layout, self.caps.tier) {
+            (Some(storage), Tier::Full) => storage,
+            _ => &self.object_chunk_layout,
+        };
+        self.objects
+            .upload(&self.device, &self.queue, object_layout, &objects);
+        let chunk = self.objects.chunked().then_some(OBJECT_CHUNK as u32);
+        let forward_items: Vec<DrawItem<ForwardBatchKey>> = forward
+            .iter()
+            .map(|d| DrawItem {
+                key: (d.key, d.material, d.mesh, d.skin_offset),
+                instanced: d.skin_offset.is_none(),
+            })
+            .collect();
+        let forward_batches: Vec<Batch<ForwardBatchKey>> = batch(&forward_items, 0, chunk);
+        let caster_items: Vec<DrawItem<ShadowBatchKey>> = casters
+            .iter()
+            .map(|d| DrawItem {
+                key: (
+                    masked(d),
+                    d.key.skinned,
+                    masked(d).then_some(d.material),
+                    d.mesh,
+                    d.skin_offset,
+                ),
+                instanced: d.skin_offset.is_none(),
+            })
+            .collect();
+        let shadow_batches = batch(&caster_items, forward.len() as u32, chunk);
+
+        // Indirect draws where the device takes a first instance in them (Full tier).
+        let indirect = self.caps.indirect_draws
+            && !self.objects.chunked()
+            && self
+                .device
+                .features()
+                .contains(wgpu::Features::INDIRECT_FIRST_INSTANCE);
+        if indirect && !forward_batches.is_empty() {
+            if forward_batches.len() > self.indirect_capacity {
+                self.indirect_capacity = forward_batches.len().next_power_of_two();
+                self.indirect_buffer = create_indirect_buffer(&self.device, self.indirect_capacity);
+            }
+            let mut args = Vec::with_capacity(forward_batches.len() * 20);
+            for b in &forward_batches {
+                let mesh = self.meshes.get(b.key.2).expect("filtered above");
+                args.extend_from_slice(
+                    wgpu::util::DrawIndexedIndirectArgs {
+                        index_count: mesh.index_count,
+                        instance_count: b.count,
+                        first_index: 0,
+                        base_vertex: 0,
+                        first_instance: b.first,
+                    }
+                    .as_bytes(),
+                );
+            }
+            self.queue.write_buffer(&self.indirect_buffer, 0, &args);
+        }
+        self.stats = RenderStats {
+            visible: forward.len() as u32,
+            culled,
+            forward_draws: forward_batches.len() as u32,
+            shadow_casters: casters.len() as u32,
+            shadow_draws: if light.shadows && object_count > 0 {
+                shadow_batches.len() as u32
+            } else {
+                0
+            },
+            indirect,
+        };
 
         let (sprite_vertices, sprite_batches) = crate::overlay::build_sprites(&mut content.sprites);
         let (particle_instances, particle_batches) =
@@ -1695,7 +1818,8 @@ impl Renderer {
             ref shadow_bind_group,
             ref scene,
             ref frame_bind_group,
-            ref object_bind_group,
+            ref objects,
+            ref indirect_buffer,
             ref skin_bind_group,
             ref overlay,
             ..
@@ -1725,28 +1849,28 @@ impl Renderer {
                     multiview_mask: None,
                 });
                 let mut current = None;
-                for draw in &shadow_casters {
-                    let masked = draw.key.template == MaterialTemplate::Masked;
-                    let variant = (masked, draw.key.skinned);
-                    if current != Some(variant) {
-                        pass.set_pipeline(scene.shadow(masked, draw.key.skinned));
+                for b in &shadow_batches {
+                    let (masked, skinned, material, mesh, skin) = b.key;
+                    if current != Some((masked, skinned)) {
+                        pass.set_pipeline(scene.shadow(masked, skinned));
                         pass.set_bind_group(0, shadow_bind_group, &[]);
-                        current = Some(variant);
+                        current = Some((masked, skinned));
                     }
-                    let mesh = meshes.get(draw.mesh).expect("filtered above");
-                    if masked {
-                        let material = materials.get(draw.material).expect("filtered above");
+                    let mesh = meshes.get(mesh).expect("filtered above");
+                    if let Some(material) = material {
+                        let material = materials.get(material).expect("filtered above");
                         pass.set_bind_group(1, &material.bind_group, &[]);
                     }
-                    pass.set_bind_group(2, object_bind_group, &[draw.object_offset]);
+                    let (offset, instance) = objects.locate(b.first);
+                    pass.set_bind_group(2, &objects.bind_group, offset.as_slice());
                     pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
-                    if let Some(skin) = draw.skin_offset {
+                    if let Some(skin) = skin {
                         pass.set_bind_group(3, skin_bind_group, &[skin]);
                         let skin_buffer = mesh.skin_buffer.as_ref().expect("filtered above");
                         pass.set_vertex_buffer(1, skin_buffer.slice(..));
                     }
                     pass.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-                    pass.draw_indexed(0..mesh.index_count, 0, 0..1);
+                    pass.draw_indexed(0..mesh.index_count, 0, instance..instance + b.count);
                 }
             });
         }
@@ -1781,24 +1905,30 @@ impl Renderer {
                 multiview_mask: None,
             });
             let mut current = None;
-            for draw in opaque.iter().chain(&transparent) {
-                if current != Some(draw.key) {
-                    pass.set_pipeline(&scene.forward[&draw.key]);
+            for (i, b) in forward_batches.iter().enumerate() {
+                let (key, material, mesh, skin) = b.key;
+                if current != Some(key) {
+                    pass.set_pipeline(&scene.forward[&key]);
                     pass.set_bind_group(0, frame_bind_group, &[]);
-                    current = Some(draw.key);
+                    current = Some(key);
                 }
-                let mesh = meshes.get(draw.mesh).expect("filtered above");
-                let material = materials.get(draw.material).expect("filtered above");
+                let mesh = meshes.get(mesh).expect("filtered above");
+                let material = materials.get(material).expect("filtered above");
                 pass.set_bind_group(1, &material.bind_group, &[]);
-                pass.set_bind_group(2, object_bind_group, &[draw.object_offset]);
+                let (offset, instance) = objects.locate(b.first);
+                pass.set_bind_group(2, &objects.bind_group, offset.as_slice());
                 pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
-                if let Some(skin) = draw.skin_offset {
+                if let Some(skin) = skin {
                     pass.set_bind_group(3, skin_bind_group, &[skin]);
                     let skin_buffer = mesh.skin_buffer.as_ref().expect("filtered above");
                     pass.set_vertex_buffer(1, skin_buffer.slice(..));
                 }
                 pass.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-                pass.draw_indexed(0..mesh.index_count, 0, 0..1);
+                if indirect {
+                    pass.draw_indexed_indirect(indirect_buffer, i as u64 * 20);
+                } else {
+                    pass.draw_indexed(0..mesh.index_count, 0, instance..instance + b.count);
+                }
             }
             if !sprite_batches.is_empty() {
                 pass.set_pipeline(&overlay.sprite_pipeline);
@@ -2025,7 +2155,9 @@ async fn request_device(
     adapter
         .request_device(&wgpu::DeviceDescriptor {
             label: Some("ackee device"),
-            required_features: adapter.features() & wgpu::Features::TEXTURE_COMPRESSION_BC,
+            required_features: adapter.features()
+                & (wgpu::Features::TEXTURE_COMPRESSION_BC
+                    | wgpu::Features::INDIRECT_FIRST_INSTANCE),
             required_limits: wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()),
             ..Default::default()
         })
@@ -2092,31 +2224,13 @@ fn create_skin_buffer(
     (buffer, bind_group)
 }
 
-fn create_object_buffer(
-    device: &wgpu::Device,
-    layout: &wgpu::BindGroupLayout,
-    capacity: usize,
-    stride: u64,
-) -> (wgpu::Buffer, wgpu::BindGroup) {
-    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("ackee object uniforms"),
-        size: capacity as u64 * stride,
-        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+fn create_indirect_buffer(device: &wgpu::Device, batches: usize) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("ackee indirect draws"),
+        size: batches as u64 * 20,
+        usage: wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
-    });
-    let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("ackee object bind group"),
-        layout,
-        entries: &[wgpu::BindGroupEntry {
-            binding: 0,
-            resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                buffer: &buffer,
-                offset: 0,
-                size: wgpu::BufferSize::new(size_of::<ObjectUniform>() as u64),
-            }),
-        }],
-    });
-    (buffer, bind_group)
+    })
 }
 
 /// Orthographic light projection around `focus`, snapped to shadow-map texels so shadows

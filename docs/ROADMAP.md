@@ -256,11 +256,16 @@ Internal work that networking, graphs, ragdolls, terrain and web would otherwise
   - The game plugin shares one GPU material per material file, or per equal inline material, on the same mesh source, counts its users and frees it with the last one, and hot-reloads material files. Without a scene material, glTF meshes use their file's material (factors, alpha mode, double-sidedness); glTF alpha modes are imported (cooked models version 4).
   - `ackee cook` packs material files as `material` entries, checks the files entities name and the textures material files name, and cooks those textures by usage. The editor's content browser shows material files, and double-clicking one assigns it to the selection.
   - Tests: material file parsing and compact saving (`ackee_scene`), alpha modes in glTF import (`ackee_asset`), unlit, masked (with shadows), sorted transparent and double-sided rendering (`headless.rs`), shared materials, freeing, material file hot reload and glTF materials (`crates/ackee_engine/tests/materials.rs`), and cook validation of material files (`package.rs`).
-- [ ] **GPU scene**
+- [x] **GPU scene** (`crates/ackee_render/src/gpu_scene.rs`)
   - Per-object data in a storage buffer on Full, in 256-entry uniform chunks on Downlevel.
+    - Done with 128-entry chunks: an object is two matrices (128 bytes), and 128 of them fill the 16 KiB uniform block WebGL2 guarantees. Vertex shaders read `objects[instance_index]` on both tiers; `set_tier` swaps the object buffers.
   - CPU frustum culling against mesh bounds.
+    - `GpuMesh` keeps local bounds; forward draws are culled against the camera's frustum and shadow casters against the light's. Skinned meshes aren't culled, since they leave their bind-pose bounds.
   - Sort by pipeline, material and mesh, then draw instanced; indirect draws on Full.
+    - Equal runs become one instanced draw; skinned meshes draw one at a time with their joint palette. Downlevel batches split at chunk boundaries. On Full, forward batches use `draw_indexed_indirect` when the device has `INDIRECT_FIRST_INSTANCE` (requested when available). Shadow batches ignore the material except for masked materials.
   - A sorted transparent pass.
+    - Transparent draws follow the opaque ones, back to front (since Phase 7c).
+  - `Renderer::stats()` reports visible, culled and shadow-casting meshes and draw calls. Tests (`crates/ackee_render/tests/gpu_scene.rs`): 300 cubes draw in one instanced call on Full and in three chunked calls on Downlevel with byte-identical frames, culled cubes don't change the frame, alternating materials make two batches and one shadow batch, and casters outside the light's frustum are skipped. The existing headless images are byte-identical.
 - [ ] **Lights:** `PointLight` (lumens, range), `SpotLight` (candela, inner and outer cone), several `DirectionalLight`s with one casting shadows.
 - [ ] **Clustered forward shading** (`crates/ackee_render/src/clustered/`)
   - A 16×9×24 grid of view-frustum cells (froxels) with exponential depth slices.

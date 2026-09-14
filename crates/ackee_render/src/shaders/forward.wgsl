@@ -25,8 +25,6 @@ struct Frame {
 @group(0) @binding(1) var shadow_map: texture_depth_2d;
 @group(0) @binding(2) var shadow_sampler: sampler_comparison;
 
-@group(2) @binding(0) var<uniform> object: Object;
-
 @group(3) @binding(0) var<uniform> skin: Skin;
 
 struct VertexIn {
@@ -36,6 +34,7 @@ struct VertexIn {
     // xyz: tangent, w: bitangent sign
     @location(5) tangent: vec4<f32>,
     @location(6) uv1: vec2<f32>,
+    @builtin(instance_index) instance: u32,
 };
 
 struct VertexOut {
@@ -51,6 +50,7 @@ const PI: f32 = 3.14159265;
 
 @vertex
 fn vs_main(in: VertexIn) -> VertexOut {
+    let object = objects[in.instance];
     let world = object.model * vec4<f32>(in.position, 1.0);
     var out: VertexOut;
     out.clip_position = frame.view_proj * world;
@@ -68,6 +68,7 @@ fn vs_skinned(
     @location(3) joints: vec4<u32>,
     @location(4) weights: vec4<f32>,
 ) -> VertexOut {
+    let object = objects[in.instance];
     let deform = skin_deform(joints, weights);
     let local = deform * vec4<f32>(in.position, 1.0);
     let world = object.model * local;

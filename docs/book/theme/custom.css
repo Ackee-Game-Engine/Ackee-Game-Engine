@@ -1,0 +1,25 @@
+/* The logo on the introduction page: the light lockup on light themes, the
+   seed-black one on the dark themes (coal, navy, ayu). */
+.ackee-logo {
+    display: block;
+    width: 100%;
+    max-width: 420px;
+    margin: 0 0 2rem;
+}
+
+.ackee-logo--dark {
+    display: none;
+    max-width: 300px;
+}
+
+html.coal .ackee-logo--light,
+html.navy .ackee-logo--light,
+html.ayu .ackee-logo--light {
+    display: none;
+}
+
+html.coal .ackee-logo--dark,
+html.navy .ackee-logo--dark,
+html.ayu .ackee-logo--dark {
+    display: block;
+}

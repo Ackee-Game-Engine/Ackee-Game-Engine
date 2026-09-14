@@ -103,6 +103,7 @@ dependencies = [
  "egui-wgpu",
  "egui-winit",
  "egui_dock",
+ "image",
  "pollster",
  "transform-gizmo-egui",
  "wgpu",

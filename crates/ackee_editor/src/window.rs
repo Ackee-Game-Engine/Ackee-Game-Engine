@@ -12,7 +12,7 @@ use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, EventLoop};
-use winit::window::{Window, WindowId};
+use winit::window::{Icon, Window, WindowId};
 
 use crate::app::{EditorApp, PendingAction};
 use crate::gpu::UiPainter;
@@ -57,6 +57,7 @@ impl Shell {
     fn start(&mut self, event_loop: &ActiveEventLoop) -> Result<Running, String> {
         let attributes = Window::default_attributes()
             .with_title("Ackee Editor")
+            .with_window_icon(window_icon())
             .with_inner_size(LogicalSize::new(1600, 960));
         let window = Arc::new(
             event_loop
@@ -117,6 +118,17 @@ impl Shell {
             title: String::new(),
         })
     }
+}
+
+/// The Ackee mark, for the title bar and the taskbar. A window without an icon
+/// still works, so a broken decode is not worth failing the editor over.
+fn window_icon() -> Option<Icon> {
+    let png = include_bytes!("../icons/window-icon-64.png");
+    let image = image::load_from_memory_with_format(png, image::ImageFormat::Png)
+        .ok()?
+        .into_rgba8();
+    let (width, height) = image.dimensions();
+    Icon::from_rgba(image.into_raw(), width, height).ok()
 }
 
 impl ApplicationHandler for Shell {
@@ -249,5 +261,16 @@ impl Running {
         self.app.editor.end_frame();
         drop(frame_scope);
         ackee_engine::core::profile::end_frame();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_window_icon_decodes() {
+        assert!(
+            super::window_icon().is_some(),
+            "icons/window-icon-64.png did not decode"
+        );
     }
 }

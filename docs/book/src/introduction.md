@@ -1,5 +1,8 @@
 # Introduction
 
+<img class="ackee-logo ackee-logo--light" src="images/ackee-engine-logo.svg" alt="Ackee Engine">
+<img class="ackee-logo ackee-logo--dark" src="images/ackee-engine-logo-dark.svg" alt="Ackee Engine">
+
 Ackee is a game engine written in Rust, inspired by Unity and Unreal. You write gameplay in
 **C++20** (or newer) or **Rust** (edition 2024 or newer), whichever you prefer. Both languages
 use the same engine features, both hot-reload, and a scene works with either.

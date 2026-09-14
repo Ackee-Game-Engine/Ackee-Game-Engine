@@ -18,6 +18,7 @@ egui = "0.36"
 egui-wgpu = { version = "0.36", default-features = false, features = ["winit"] }
 egui-winit = { version = "0.36", default-features = false, features = ["clipboard", "links", "wayland", "x11"] }
 egui_dock = "0.21"
+image.workspace = true
 pollster.workspace = true
 transform-gizmo-egui = "0.11"
 wgpu.workspace = true

@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" role="img" aria-label="Ackee Engine">
+  <title>Ackee Engine</title>
+  <rect x="0" y="0" width="1024" height="1024" rx="184.32" fill="#17130F"/>
+  <polygon points="169.131,847.872 323.072,847.872 498.005,246.101 428.032,176.128" fill="#CE422B"/>
+  <polygon points="854.869,847.872 700.928,847.872 525.995,246.101 595.968,176.128" fill="#3C8BD4"/>
+  <circle cx="512" cy="623.957" r="104.96" fill="#F2D48A"/>
+  <circle cx="512" cy="623.957" r="66.475" fill="#17130F"/>
+  <ellipse cx="487.509" cy="599.467" rx="19.593" ry="12.595" fill="#FFFFFF" opacity="0.85" transform="rotate(-35 487.509 599.467)"/>
+</svg>

@@ -1571,7 +1571,10 @@ fn attach_mesh(
 ) {
     let mesh = mesh_desc;
     if world.resource::<Renderer>().is_none() {
-        return; // headless simulation
+        // Headless simulation: nothing to draw, but a skinned model's animator and ragdoll
+        // still run, so replays and parity tests play out as they do on screen.
+        attach_headless_animator(world, entity, mesh, desc, asset_root);
+        return;
     }
     if world.resource::<RenderAssetCache>().is_none() {
         world.insert_resource(RenderAssetCache::default());
@@ -1621,19 +1624,7 @@ fn attach_mesh(
         };
         match skinned {
             Some((skeleton, clips)) => {
-                let mut animator = Animator::new(skeleton.clone(), clips);
-                let settings = desc.animator.clone().unwrap_or_default();
-                let clip = settings
-                    .clip
-                    .clone()
-                    .or_else(|| animator.clip_names().next().map(str::to_owned));
-                if let Some(clip) = clip
-                    && !animator.play(&clip, 0.0, settings.looping)
-                {
-                    ackee_core::log::warn!(%clip, entity = ?desc.name, "unknown animation clip");
-                }
-                animator.speed = settings.speed;
-                animator.playing = settings.playing;
+                let mut animator = new_animator(desc, skeleton, clips);
                 let joints = animator.update(0.0);
                 let _ = world.insert(
                     entity,
@@ -1643,21 +1634,7 @@ fn attach_mesh(
                         joints,
                     },
                 );
-                if let Some(ragdoll) = &desc.ragdoll {
-                    let mesh_data = model_path
-                        .as_deref()
-                        .and_then(|path| cache.models.get(path))
-                        .and_then(|model| model.primitives.first())
-                        .map(|primitive| &primitive.mesh);
-                    match ragdoll_component(asset_root, ragdoll, animator.skeleton(), mesh_data) {
-                        Ok(ragdoll) => {
-                            let _ = world.insert(entity, ragdoll);
-                        }
-                        Err(error) => {
-                            ackee_core::log::warn!(entity = ?desc.name, "ragdoll skipped: {error}");
-                        }
-                    }
-                }
+                attach_ragdoll(world, entity, desc, &animator, &cache, asset_root);
                 let _ = world.insert(entity, animator);
             }
             None => {
@@ -1666,6 +1643,109 @@ fn attach_mesh(
         }
     }
     world.insert_resource(cache);
+}
+
+/// A skinned model's animator as the scene asks for it: the starting clip (or the first),
+/// speed, looping and whether it plays.
+fn new_animator(
+    desc: &EntityDesc,
+    skeleton: std::sync::Arc<ackee_asset::animation::Skeleton>,
+    clips: std::sync::Arc<Vec<ackee_asset::animation::AnimationClip>>,
+) -> Animator {
+    let mut animator = Animator::new(skeleton, clips);
+    let settings = desc.animator.clone().unwrap_or_default();
+    let clip = settings
+        .clip
+        .clone()
+        .or_else(|| animator.clip_names().next().map(str::to_owned));
+    if let Some(clip) = clip
+        && !animator.play(&clip, 0.0, settings.looping)
+    {
+        ackee_core::log::warn!(%clip, entity = ?desc.name, "unknown animation clip");
+    }
+    animator.speed = settings.speed;
+    animator.playing = settings.playing;
+    animator
+}
+
+/// Adds the ragdoll a scene entity asks for, built from its file or the animator's skeleton
+/// and the model's skin weights (from the cache).
+fn attach_ragdoll(
+    world: &mut World,
+    entity: Entity,
+    desc: &EntityDesc,
+    animator: &Animator,
+    cache: &RenderAssetCache,
+    asset_root: &Path,
+) {
+    let Some(ragdoll) = &desc.ragdoll else {
+        return;
+    };
+    let model_path = desc
+        .mesh
+        .as_ref()
+        .and_then(mesh_desc_path)
+        .map(|path| asset_root.join(path));
+    let mesh_data = model_path
+        .as_deref()
+        .and_then(|path| cache.models.get(path))
+        .and_then(|model| model.primitives.first())
+        .map(|primitive| &primitive.mesh);
+    match ragdoll_component(asset_root, ragdoll, animator.skeleton(), mesh_data) {
+        Ok(ragdoll) => {
+            let _ = world.insert(entity, ragdoll);
+        }
+        Err(error) => {
+            ackee_core::log::warn!(entity = ?desc.name, "ragdoll skipped: {error}");
+        }
+    }
+}
+
+/// Without a renderer, a skinned glTF model still gets its animator (and ragdoll) so that
+/// gameplay driving them plays out the same headless.
+fn attach_headless_animator(
+    world: &mut World,
+    entity: Entity,
+    mesh: &MeshDesc,
+    desc: &EntityDesc,
+    asset_root: &Path,
+) {
+    let Some(path) = mesh_desc_path(mesh) else {
+        return;
+    };
+    if world.resource::<RenderAssetCache>().is_none() {
+        world.insert_resource(RenderAssetCache::default());
+    }
+    let mut cache = world
+        .remove_resource::<RenderAssetCache>()
+        .expect("inserted above");
+    let path = asset_root.join(path);
+    let _ = load_model(&mut cache, &path);
+    if let Some((skeleton, clips)) = cache.skinned.get(&path).cloned() {
+        let mut animator = new_animator(desc, skeleton, clips);
+        animator.update(0.0);
+        attach_ragdoll(world, entity, desc, &animator, &cache, asset_root);
+        let _ = world.insert(entity, animator);
+    }
+    world.insert_resource(cache);
+}
+
+/// FNV-1a over the bits of every bone's world position and rotation, in bone order.
+fn bone_pose_hash(ragdoll: &Ragdoll) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut write = |x: f32| {
+        for byte in x.to_bits().to_le_bytes() {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(0x0100_0000_01b3);
+        }
+    };
+    for bone in 0..ragdoll.bone_names().count() {
+        if let Some((position, rotation)) = ragdoll.bone_transform(bone) {
+            position.to_array().into_iter().for_each(&mut write);
+            rotation.to_array().into_iter().for_each(&mut write);
+        }
+    }
+    hash
 }
 
 /// The `Ragdoll` component a scene entity asks for: from its file, or generated from the
@@ -2075,6 +2155,9 @@ pub struct GameReport {
     pub globals: std::collections::BTreeMap<String, f64>,
     pub positions: std::collections::BTreeMap<String, Vec3>,
     pub sounds: Vec<String>,
+    /// A hash of every named ragdoll's bone poses (the exact bits, in bone order), so two runs
+    /// with the same ragdoll poses report the same number.
+    pub ragdolls: std::collections::BTreeMap<String, u64>,
 }
 
 impl GameReport {
@@ -2092,6 +2175,10 @@ impl GameReport {
             positions: world
                 .query_ref::<(&Name, &Transform, &SceneEntity)>()
                 .map(|(name, t, _)| (name.0.clone(), t.translation))
+                .collect(),
+            ragdolls: world
+                .query_ref::<(&Name, &Ragdoll)>()
+                .map(|(name, ragdoll)| (name.0.clone(), bone_pose_hash(ragdoll)))
                 .collect(),
             sounds: world
                 .resource::<Audio>()
@@ -2124,12 +2211,24 @@ impl GameReport {
             .map(|(k, v)| format!("    {k:?}: [{}, {}, {}]", v.x, v.y, v.z))
             .collect();
         let sounds: Vec<String> = self.sounds.iter().map(|s| format!("{s:?}")).collect();
+        // Ragdolls only appear when there are any, so older reports read the same.
+        let ragdolls = if self.ragdolls.is_empty() {
+            String::new()
+        } else {
+            let entries: Vec<String> = self
+                .ragdolls
+                .iter()
+                .map(|(k, v)| format!("    {k:?}: {v}"))
+                .collect();
+            format!(",\n  \"ragdolls\": {{\n{}\n  }}", entries.join(",\n"))
+        };
         format!(
-            "{{\n  \"frames\": {},\n  \"globals\": {{\n{}\n  }},\n  \"positions\": {{\n{}\n  }},\n  \"sounds\": [{}]\n}}\n",
+            "{{\n  \"frames\": {},\n  \"globals\": {{\n{}\n  }},\n  \"positions\": {{\n{}\n  }},\n  \"sounds\": [{}]{}\n}}\n",
             self.frames,
             globals.join(",\n"),
             positions.join(",\n"),
-            sounds.join(", ")
+            sounds.join(", "),
+            ragdolls
         )
     }
 }

@@ -1,0 +1,145 @@
+// The ragdoll playground, shared by samples/ragdoll_playground_rust and
+// samples/ragdoll_playground_cpp. Asset paths are relative to this directory.
+//
+// Three powered ragdoll dummies to shoot at (partial hit reactions, knockdowns and get-ups), a
+// rope bridge of revolute joints, a motorised prismatic elevator, and a bullet gallery firing
+// small fast balls at a thin screen with continuous collision detection.
+(
+    globals: { "hits": 0.0, "shots": 0.0, "knockdowns": 0.0, "got_up": 0.0, "bullets": 0.0, "tunneled": 0.0 },
+    environment: (seed: 3),
+    entities: [
+        // ----- Environment -----------------------------------------------------------------
+        (
+            name: Some("Sun"),
+            transform: (rotation: (-55.0, 30.0, 0.0)),
+            directional_light: Some((color: (1.0, 0.96, 0.9), intensity: 1.2, ambient: (0.2, 0.22, 0.27), shadows: true)),
+        ),
+        (
+            name: Some("Camera"),
+            transform: (translation: (0.0, 6.0, 18.0), look_at: Some((0.0, 1.5, 0.0))),
+            camera: Some((fov_degrees: 55.0, clear_color: (0.45, 0.6, 0.78, 1.0))),
+            components: [(type: "Shooter")],
+        ),
+        (
+            name: Some("Floor"),
+            mesh: Some(Plane(uv_repeat: 15.0)),
+            material: Some((base_color: (0.42, 0.48, 0.4, 1.0), roughness: 0.95)),
+            transform: (scale: (60.0, 1.0, 60.0)),
+        ),
+        (
+            name: Some("Ground"),
+            transform: (translation: (0.0, -0.5, 0.0)),
+            rigid_body: Some((kind: Fixed)),
+            collider: Some((shape: Cuboid(half_extents: (30.0, 0.5, 30.0)))),
+        ),
+
+        // ----- Dummies: powered ragdolls that react to hits, fall and get up ---------------
+        (
+            name: Some("Dummy1"),
+            transform: (translation: (-4.0, 0.9, -2.0)),
+            mesh: Some(Gltf("models/robot.gltf")),
+            animator: Some((clip: Some("Idle"))),
+            ragdoll: Some((mode: Powered, strength: 0.6, balance: 0.5)),
+            components: [(type: "Dummy")],
+        ),
+        (
+            name: Some("Dummy2"),
+            transform: (translation: (0.0, 0.9, -2.0)),
+            mesh: Some(Gltf("models/robot.gltf")),
+            animator: Some((clip: Some("Idle"))),
+            ragdoll: Some((mode: Powered, strength: 0.6, balance: 0.5)),
+            components: [(type: "Dummy")],
+        ),
+        (
+            name: Some("Dummy3"),
+            transform: (translation: (4.0, 0.9, -2.0)),
+            mesh: Some(Gltf("models/robot.gltf")),
+            animator: Some((clip: Some("Idle"))),
+            ragdoll: Some((mode: Powered, strength: 0.6, balance: 0.5)),
+            components: [(type: "Dummy")],
+        ),
+
+        // ----- Rope bridge: six planks on revolute joints between two posts ----------------
+        (
+            id: Some(100), name: Some("PostLeft"),
+            transform: (translation: (-12.0, 1.5, 8.0)),
+            mesh: Some(Cube), material: Some((base_color: (0.35, 0.25, 0.18, 1.0), roughness: 0.9)),
+            rigid_body: Some((kind: Fixed)),
+            collider: Some((shape: Cuboid(half_extents: (0.5, 0.5, 0.5)))),
+        ),
+        (
+            id: Some(101), name: Some("PostRight"),
+            transform: (translation: (-2.4, 1.5, 8.0)),
+            mesh: Some(Cube), material: Some((base_color: (0.35, 0.25, 0.18, 1.0), roughness: 0.9)),
+            rigid_body: Some((kind: Fixed)),
+            collider: Some((shape: Cuboid(half_extents: (0.5, 0.5, 0.5)))),
+        ),
+        (id: Some(110), name: Some("Plank1"), prefab: Some("prefabs/plank.ron"), transform: (translation: (-10.8, 1.5, 8.0), scale: (1.4, 0.1, 1.0)),
+         joint: Some((other: Some(100), kind: Revolute(limits: Some((-35.0, 35.0))), anchor: (-0.7, 0.0, 0.0), axis: (0.0, 0.0, 1.0)))),
+        (id: Some(111), name: Some("Plank2"), prefab: Some("prefabs/plank.ron"), transform: (translation: (-9.4, 1.5, 8.0), scale: (1.4, 0.1, 1.0)),
+         joint: Some((other: Some(110), kind: Revolute(limits: Some((-35.0, 35.0))), anchor: (-0.7, 0.0, 0.0), axis: (0.0, 0.0, 1.0)))),
+        (id: Some(112), name: Some("Plank3"), prefab: Some("prefabs/plank.ron"), transform: (translation: (-8.0, 1.5, 8.0), scale: (1.4, 0.1, 1.0)),
+         joint: Some((other: Some(111), kind: Revolute(limits: Some((-35.0, 35.0))), anchor: (-0.7, 0.0, 0.0), axis: (0.0, 0.0, 1.0)))),
+        (id: Some(113), name: Some("Plank4"), prefab: Some("prefabs/plank.ron"), transform: (translation: (-6.6, 1.5, 8.0), scale: (1.4, 0.1, 1.0)),
+         joint: Some((other: Some(112), kind: Revolute(limits: Some((-35.0, 35.0))), anchor: (-0.7, 0.0, 0.0), axis: (0.0, 0.0, 1.0)))),
+        (id: Some(114), name: Some("Plank5"), prefab: Some("prefabs/plank.ron"), transform: (translation: (-5.2, 1.5, 8.0), scale: (1.4, 0.1, 1.0)),
+         joint: Some((other: Some(113), kind: Revolute(limits: Some((-35.0, 35.0))), anchor: (-0.7, 0.0, 0.0), axis: (0.0, 0.0, 1.0)))),
+        (
+            id: Some(115), name: Some("Plank6"), prefab: Some("prefabs/plank.ron"), transform: (translation: (-3.8, 1.5, 8.0), scale: (1.4, 0.1, 1.0)),
+            joint: Some((other: Some(114), kind: Revolute(limits: Some((-35.0, 35.0))), anchor: (-0.7, 0.0, 0.0), axis: (0.0, 0.0, 1.0))),
+            // The last plank hangs from both sides: a collider-only child carries its second joint.
+            children: [
+                (name: Some("Plank6End"), transform: (translation: (0.7, 0.0, 0.0)),
+                 collider: Some((shape: Ball(radius: 0.04))),
+                 joint: Some((other: Some(101), kind: Revolute(limits: Some((-35.0, 35.0))), axis: (0.0, 0.0, 1.0)))),
+            ],
+        ),
+        (
+            name: Some("BridgeCrate"),
+            transform: (translation: (-8.0, 2.4, 8.0)),
+            mesh: Some(Cube), material: Some((base_color: (0.8, 0.55, 0.3, 1.0))),
+            rigid_body: Some((mass: Some(15.0))),
+            collider: Some((shape: Cuboid(half_extents: (0.35, 0.35, 0.35)))),
+        ),
+
+        // ----- Elevator: a platform on a prismatic joint with a position motor --------------
+        (
+            name: Some("ElevatorPost"),
+            transform: (translation: (9.6, 2.5, 9.6), scale: (0.3, 5.0, 0.3)),
+            mesh: Some(Cube), material: Some((base_color: (0.3, 0.32, 0.38, 1.0))),
+        ),
+        (
+            name: Some("Elevator"),
+            transform: (translation: (8.0, 0.4, 8.0)),
+            mesh: Some(Cube), material: Some((base_color: (0.85, 0.8, 0.2, 1.0), roughness: 0.6)),
+            rigid_body: Some((mass: Some(40.0), lock_rotations: true)),
+            collider: Some((shape: Cuboid(half_extents: (1.2, 0.1, 1.2)))),
+            joint: Some((kind: Prismatic(limits: Some((0.0, 4.0))), axis: (0.0, 1.0, 0.0),
+                         motors: [(axis: LinearX, target_position: 0.0, stiffness: 40.0, damping: 12.0, max_force: Some(4000.0))])),
+            components: [(type: "Elevator", properties: { "travel": 4.0, "period": 4.0 })],
+        ),
+        (
+            name: Some("ElevatorCrate"),
+            transform: (translation: (8.0, 1.0, 8.0)),
+            mesh: Some(Cube), material: Some((base_color: (0.3, 0.7, 0.35, 1.0))),
+            rigid_body: Some(()),
+            collider: Some((shape: Cuboid(half_extents: (0.4, 0.4, 0.4)))),
+        ),
+
+        // ----- Bullet gallery: fast small balls with CCD against a thin screen -------------
+        (
+            name: Some("Screen"),
+            transform: (translation: (12.0, 1.5, -6.0), scale: (3.0, 3.0, 0.04)),
+            mesh: Some(Cube), material: Some((base_color: (0.9, 0.9, 0.95, 1.0), roughness: 0.5)),
+            rigid_body: Some((kind: Fixed)),
+            collider: Some((shape: Cuboid(half_extents: (1.5, 1.5, 0.02)))),
+        ),
+        (
+            name: Some("Cannon"),
+            transform: (translation: (12.0, 1.5, 4.0)),
+            mesh: Some(Capsule(radius: 0.15, half_height: 0.3)),
+            material: Some((base_color: (0.2, 0.2, 0.22, 1.0), metallic: 0.8, roughness: 0.4)),
+            components: [(type: "Cannon", properties: { "speed": 200.0, "interval": 0.75, "screen_z": -6.0 })],
+        ),
+    ],
+)

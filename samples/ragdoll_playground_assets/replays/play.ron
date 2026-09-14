@@ -1,0 +1,22 @@
+// Scripted input for the ragdoll playground parity test (frames at 60 Hz): shoot the middle
+// dummy, aim left and shoot, aim right and shoot, knock every dummy down, and let them get up.
+(
+    events: [
+        (frame: 10, key: Space, down: true),
+        (frame: 12, key: Space, down: false),
+        (frame: 40, key: KeyA, down: true),
+        (frame: 55, key: KeyA, down: false),
+        (frame: 80, key: Space, down: true),
+        (frame: 82, key: Space, down: false),
+        (frame: 100, key: KeyD, down: true),
+        (frame: 130, key: KeyD, down: false),
+        (frame: 140, key: Space, down: true),
+        (frame: 142, key: Space, down: false),
+        (frame: 200, key: KeyK, down: true),
+        (frame: 202, key: KeyK, down: false),
+        (frame: 260, key: KeyW, down: true),
+        (frame: 275, key: KeyW, down: false),
+        (frame: 290, key: Space, down: true),
+        (frame: 292, key: Space, down: false),
+    ],
+)

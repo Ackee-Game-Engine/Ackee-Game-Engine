@@ -1,0 +1,12 @@
+// Input map shared by ragdoll_playground_rust and ragdoll_playground_cpp.
+(
+    actions: {
+        "Fire": [Key(Space)],
+        "Knock": [Key(KeyK)],
+        "GetUp": [Key(KeyG)],
+    },
+    axes: {
+        "AimX": (negative: [Key(KeyA), Key(ArrowLeft)], positive: [Key(KeyD), Key(ArrowRight)]),
+        "AimY": (negative: [Key(KeyS), Key(ArrowDown)], positive: [Key(KeyW), Key(ArrowUp)]),
+    },
+)

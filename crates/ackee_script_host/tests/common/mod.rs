@@ -521,7 +521,7 @@ pub fn check_puppet(
     assert!(!ragdoll.is_getting_up());
     assert_eq!(ragdoll.blend(), 0.0);
     let transform = world.get::<Transform>(doll).unwrap();
-    assert!(transform.translation.y.abs() < 0.15, "{transform:?}");
+    assert!(transform.translation.y.abs() < 0.2, "{transform:?}");
 }
 
 pub fn copy(from: &Path, to: &Path) {

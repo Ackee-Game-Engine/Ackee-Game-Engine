@@ -357,8 +357,9 @@ fn get_up_ends_on_the_animation_pose() {
             && (transform.translation.z - hips_before.z).abs() < 0.3,
         "moved under the hips: {transform:?} vs {hips_before}"
     );
+    // The origin goes as far below the ground as it sits below the rest pose's lowest bone.
     assert!(
-        transform.translation.y.abs() < 0.15,
+        transform.translation.y.abs() < 0.2,
         "on the ground: {}",
         transform.translation.y
     );

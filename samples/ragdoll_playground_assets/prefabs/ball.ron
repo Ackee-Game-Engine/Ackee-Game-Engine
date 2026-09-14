@@ -1,0 +1,8 @@
+// The ball the camera shoots: half a meter across, three kilograms, with continuous collision
+// detection so it never skips a dummy.
+(
+    mesh: Some(Sphere),
+    material: Some((base_color: (0.85, 0.2, 0.15, 1.0), roughness: 0.4)),
+    rigid_body: Some((mass: Some(3.0), ccd: true)),
+    collider: Some((shape: Ball(radius: 0.5), restitution: 0.3, friction: 0.6)),
+)

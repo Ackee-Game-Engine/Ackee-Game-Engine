@@ -1,0 +1,10 @@
+[project]
+name = "ragdoll_playground_cpp"
+language = "cpp"
+
+[game]
+scene = "../ragdoll_playground_assets/level.ron"
+input = "../ragdoll_playground_assets/input.ron"
+
+[window]
+title = "Ackee Ragdoll Playground (C++)"

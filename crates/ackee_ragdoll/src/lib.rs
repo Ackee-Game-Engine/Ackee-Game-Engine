@@ -619,19 +619,43 @@ fn read_back_one(
         let facing = Vec3::new(head.x, 0.0, head.z)
             .try_normalize()
             .unwrap_or(transform.rotation * Vec3::NEG_Z);
-        // The lowest point of any bone's shape is the ground.
+        // The lowest point of any bone's shape is the ground. The entity's origin goes as
+        // far above it as it stands above the rest pose's lowest point, so models with their
+        // origin at the feet stand on the ground and models centered on their hips stand
+        // over it.
+        let lowest = |position: Vec3, rotation: Quat, desc: &RagdollBoneDesc| {
+            let shape_rotation = rotation
+                * Quat::from_euler(
+                    EulerRot::XYZ,
+                    desc.rotation[0].to_radians(),
+                    desc.rotation[1].to_radians(),
+                    desc.rotation[2].to_radians(),
+                );
+            desc.shape.bottom(
+                position + rotation * Vec3::from(desc.offset),
+                shape_rotation,
+            )
+        };
         let ground = ragdoll
             .bones
             .iter()
             .zip(&ragdoll.asset.bones)
-            .map(|(bone, desc)| {
-                (bone.position + bone.rotation * Vec3::from(desc.offset)).y - desc.shape.extent()
+            .map(|(bone, desc)| lowest(bone.position, bone.rotation, desc))
+            .fold(f32::INFINITY, f32::min);
+        let rest_lowest = ragdoll
+            .asset
+            .bones
+            .iter()
+            .filter_map(|desc| {
+                let (_, rotation, position) =
+                    rest_globals[skeleton.joint_index(&desc.bone)?].to_scale_rotation_translation();
+                Some(lowest(position, rotation, desc) * transform.scale.y)
             })
             .fold(f32::INFINITY, f32::min);
         transform.translation = Vec3::new(
             root.position.x,
-            if ground.is_finite() {
-                ground
+            if ground.is_finite() && rest_lowest.is_finite() {
+                ground - rest_lowest
             } else {
                 transform.translation.y
             },

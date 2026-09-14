@@ -117,6 +117,17 @@ every bone's shape and limits in the file with undo, and previews the ragdoll fa
 copy of the scene; the scene view outlines the bones and their limits. See
 [The editor](editor.md).
 
+## Networking (wired up in Phase 9)
+
+Ragdolls are cosmetic by default: the server sends one multicast RPC with the trigger (the
+mode, the bone and the impulse), every client simulates its own ragdoll from it, and the root
+follows the server's root so the bodies end up in the same place even when the poses differ
+a little. A ragdoll that matters to gameplay (a body that blocks a door, a corpse to loot)
+replicates its root plus a compressed pose: each bone's rotation as a smallest-three
+quaternion at 10 Hz, interpolated on clients. Both need Phase 9's RPCs and replication; the
+`Ragdoll` API already exposes what they send (`set_mode`, `apply_impulse`, `bone_transform`)
+and what they apply (`override_joint` on the animator).
+
 ## In the frame
 
 Each fixed step: the animator samples (ragdolls sample on fixed steps), the ragdoll drives its

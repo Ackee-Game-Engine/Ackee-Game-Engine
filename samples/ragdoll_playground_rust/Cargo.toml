@@ -1,0 +1,18 @@
+[package]
+name = "ragdoll_playground_rust"
+description = "The ragdoll playground sample: gameplay written in Rust (same as samples/ragdoll_playground_cpp)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+# rlib too, so `ackee package --static` can link the module into a player.
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+ackee.workspace = true
+
+[lints]
+workspace = true

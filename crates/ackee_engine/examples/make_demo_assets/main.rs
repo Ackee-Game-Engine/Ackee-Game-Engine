@@ -1,5 +1,5 @@
 //! Generates the binary assets of `samples/demo_assets`: a grid texture, three sounds and
-//! the animated robot model.
+//! the animated robot model (also copied to `samples/ragdoll_playground_assets`).
 //!
 //! cargo run -p ackee_engine --example make_demo_assets
 
@@ -51,10 +51,13 @@ fn main() {
     }
     println!("wrote {}", texture.display());
 
-    let model = root.join("models/robot.gltf");
-    std::fs::create_dir_all(model.parent().unwrap()).unwrap();
-    std::fs::write(&model, robot::gltf()).unwrap();
-    println!("wrote {}", model.display());
+    let gltf = robot::gltf();
+    for assets in ["demo_assets", "ragdoll_playground_assets"] {
+        let model = root.join("..").join(assets).join("models/robot.gltf");
+        std::fs::create_dir_all(model.parent().unwrap()).unwrap();
+        std::fs::write(&model, &gltf).unwrap();
+        println!("wrote {}", model.display());
+    }
 }
 
 /// A sine sweep with a quick attack and exponential decay.

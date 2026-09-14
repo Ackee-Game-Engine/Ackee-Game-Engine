@@ -1,0 +1,8 @@
+// A bullet for the gallery: a 6 cm ball fired at 200 m/s. Continuous collision detection keeps
+// it from passing through the 4 cm screen.
+(
+    mesh: Some(Capsule(radius: 0.06, half_height: 0.0)),
+    material: Some((base_color: (0.9, 0.75, 0.2, 1.0), metallic: 0.9, roughness: 0.3)),
+    rigid_body: Some((mass: Some(0.2), ccd: true, linear_damping: 0.0)),
+    collider: Some((shape: Ball(radius: 0.06), restitution: 0.4)),
+)

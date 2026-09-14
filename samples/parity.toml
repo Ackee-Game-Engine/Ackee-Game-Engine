@@ -30,3 +30,10 @@ static = true
 name = "lights"
 frames = 180
 package = true
+
+[[sample]]
+name = "ragdoll_playground"
+frames = 300
+replay = "ragdoll_playground_assets/replays/play.ron"
+simulate_frames = 480
+package = true

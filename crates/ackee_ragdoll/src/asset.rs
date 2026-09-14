@@ -88,6 +88,29 @@ impl RagdollShape {
         }
     }
 
+    /// The lowest point (world Y) of the shape centered at `center` with world rotation
+    /// `rotation`.
+    pub fn bottom(self, center: ackee_core::math::Vec3, rotation: ackee_core::math::Quat) -> f32 {
+        use ackee_core::math::Vec3;
+        match self {
+            Self::Capsule {
+                half_height,
+                radius,
+            } => {
+                let axis = rotation * Vec3::Y;
+                center.y - axis.y.abs() * half_height - radius
+            }
+            Self::Box { half_extents } => {
+                let reach = |axis: Vec3, half: f32| (rotation * axis).y.abs() * half;
+                center.y
+                    - reach(Vec3::X, half_extents[0])
+                    - reach(Vec3::Y, half_extents[1])
+                    - reach(Vec3::Z, half_extents[2])
+            }
+            Self::Sphere { radius } => center.y - radius,
+        }
+    }
+
     /// How far the shape reaches from its center along any axis, at most.
     pub fn extent(self) -> f32 {
         match self {

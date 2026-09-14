@@ -1,5 +1,5 @@
-//! A small skinned robot with Idle, Walk and Wave animations, written as a self-contained
-//! glTF 2.0 file (buffers and the palette texture embedded as data URIs).
+//! A small skinned robot with Idle, Walk, Wave, GetUpFront and GetUpBack animations, written
+//! as a self-contained glTF 2.0 file (buffers and the palette texture embedded as data URIs).
 //!
 //! The robot stands 1.8 units tall centered on its origin (feet at y = -0.9), faces -Z,
 //! and is built from boxes, each bound rigidly to one joint.
@@ -291,7 +291,31 @@ fn clips() -> Vec<(&'static str, Vec<Track>)> {
         Rotate(2, Z, vec![(0.0, 0.0), (0.6, 8.0), (1.2, 8.0), (1.8, 0.0)]),
         Rotate(7, Z, vec![(0.0, 4.0), (1.8, 4.0)]),
     ];
-    vec![("Idle", idle), ("Walk", walk), ("Wave", wave)]
+    // Getting up, for ragdolls: the hips start turned flat (face down: front to the ground;
+    // face up: on the back) and low, and come upright over 1.2 s while the arms push.
+    let get_up = |sign: f32| {
+        vec![
+            Rotate(
+                0,
+                X,
+                vec![(0.0, -90.0 * sign), (0.6, -60.0 * sign), (1.2, 0.0)],
+            ),
+            Bob(0, vec![(0.0, -0.72), (0.6, -0.4), (1.2, 0.0)]),
+            Rotate(7, Z, vec![(0.0, 70.0), (0.6, 40.0), (1.2, 4.0)]),
+            Rotate(9, Z, vec![(0.0, -70.0), (0.6, -40.0), (1.2, -4.0)]),
+            Rotate(3, X, vec![(0.0, 40.0), (0.6, 60.0), (1.2, 0.0)]),
+            Rotate(5, X, vec![(0.0, 40.0), (0.6, 60.0), (1.2, 0.0)]),
+            Rotate(4, X, vec![(0.0, -40.0), (0.6, -80.0), (1.2, 0.0)]),
+            Rotate(6, X, vec![(0.0, -40.0), (0.6, -80.0), (1.2, 0.0)]),
+        ]
+    };
+    vec![
+        ("Idle", idle),
+        ("Walk", walk),
+        ("Wave", wave),
+        ("GetUpFront", get_up(1.0)),
+        ("GetUpBack", get_up(-1.0)),
+    ]
 }
 
 /// Appends little-endian data to the buffer, padded to 4 bytes, and returns (offset, length).

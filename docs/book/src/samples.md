@@ -9,6 +9,7 @@ checks that they play and render identically.
 | Demo (3D) | `samples/demo_rust` | `samples/demo_cpp` | Character controller, physics, pickups, save/load, a skinned animated robot, particles, a HUD |
 | Blaster (2D) | `samples/blaster_rust` | `samples/blaster_cpp` | Sprites and sprite animation, a 2D camera, particles, UI text and images, prefabs, seeded randomness, profiling scopes |
 | Night market (lights) | `samples/lights_rust` | `samples/lights_cpp` | 500 point and spot lights driven by gameplay code, clustered shading, spot shadows, image-based lighting from an HDR sky, baked light probes, ambient occlusion, TAA |
+| Ragdoll playground | `samples/ragdoll_playground_rust` | `samples/ragdoll_playground_cpp` | Powered ragdolls with hit reactions, knockdowns and get-ups, a rope bridge of revolute joints, a motorised prismatic elevator, a CCD bullet gallery, layer-masked bone raycasts |
 
 ## Demo
 
@@ -58,6 +59,30 @@ changing the scene, bake the probes again with `target/debug/ackee bake samples/
 
 On the Downlevel tier (WebGL2-class GPUs) the renderer shades the 256 lights nearest the camera.
 Frame times for 1000 visible lights are in `docs/perf.md`.
+
+## Ragdoll playground
+
+```bash
+target/debug/ackee run samples/ragdoll_playground_rust
+```
+
+A/D and W/S (or the arrows) aim, Space shoots a ball, K knocks every dummy down and G gets
+them up. The three dummies are the demo's robot with a generated ragdoll in powered mode
+(`ragdoll: Some((mode: Powered, strength: 0.6, balance: 0.5))` in the scene): a shot finds the
+bone it will hit with `raycast_bone`, puts the body above the spine into ragdoll for a moment
+and gives the bone an impulse, so the dummy flinches and recovers; a knockdown drops the whole
+body, and after a couple of seconds the dummy gets up with the clip that matches how it lies
+(the robot has `GetUpFront` and `GetUpBack` clips) and goes back to powered. A rope bridge of
+six planks on revolute joints carries a crate (the last plank hangs from both posts through a
+collider-only child with the second joint), a prismatic elevator rides up and down on a
+position motor retargeted by `set_joint_motor_target`, and a cannon fires 6 cm balls at 200
+m/s into a 4 cm screen with continuous collision detection; the `tunneled` global stays 0.
+
+Components: `Shooter`, `Dummy`, `Elevator`, `Cannon`. Assets: `samples/ragdoll_playground_assets`
+(the robot comes from `cargo run -p ackee_engine --example make_demo_assets`, which writes it
+for both the demo and the playground). The aim uses sines and cosines rather than quaternion
+rotation so both languages compute the same bits, and the parity report carries a hash of every
+dummy's bone poses.
 
 ## Watching a recorded run
 

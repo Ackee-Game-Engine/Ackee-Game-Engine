@@ -5,7 +5,7 @@
 
 A 3D and 2D game engine written in Rust, inspired by Unity and Unreal. Write gameplay code in **C++** or **Rust**, whichever you prefer.
 
-> **Status:** Phase 7 (advanced rendering) is done; Phase 8 (advanced physics) is next. Two sample games (a 3D demo and a 2D arcade game) and a night market lighting showcase run with identical gameplay in C++ and Rust, edit in the Ackee Editor, and package into standalone game folders. See [docs/ROADMAP.md](docs/ROADMAP.md).
+> **Status:** Phase 8 (advanced physics and ragdolls) is done; Phase 9 (networking) is next. Two sample games (a 3D demo and a 2D arcade game), a night market lighting showcase and a ragdoll playground run with identical gameplay in C++ and Rust, edit in the Ackee Editor, and package into standalone game folders. See [docs/ROADMAP.md](docs/ROADMAP.md).
 
 **Documentation:** [the Ackee book](docs/book/src/SUMMARY.md) (build it with `mdbook build docs/book`, or run the *Publish the book* workflow to put it on GitHub Pages).
 
@@ -27,6 +27,8 @@ Each sample is the same game written twice, and CI checks that both versions pla
 **The demo** (3D): [samples/demo_cpp](samples/demo_cpp/src) and [samples/demo_rust](samples/demo_rust/src/lib.rs), sharing [samples/demo_assets](samples/demo_assets/level.ron). A character controller, physics, pickups, save/load and an animated robot.
 
 **The night market** (lights): [samples/lights_cpp](samples/lights_cpp/src) and [samples/lights_rust](samples/lights_rust/src/lib.rs), sharing [samples/lights_assets](samples/lights_assets/level.ron). 480 flickering lanterns and 20 shadowed stall lamps, a night sky lighting the scene, baked light probes, ambient occlusion and TAA.
+
+**The ragdoll playground** (physics): [samples/ragdoll_playground_cpp](samples/ragdoll_playground_cpp/src) and [samples/ragdoll_playground_rust](samples/ragdoll_playground_rust/src/lib.rs), sharing [samples/ragdoll_playground_assets](samples/ragdoll_playground_assets/level.ron). Powered ragdolls that flinch, fall and get up, a rope bridge, a motorised elevator and a bullet gallery with continuous collision detection.
 
 ![The night market sample](docs/book/src/images/night_market.png)
 

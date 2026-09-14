@@ -375,11 +375,9 @@ fn bullet_through_wall(ccd: bool, soft_ccd: f32) -> f32 {
 
 #[test]
 fn ccd_stops_a_fast_small_ball_at_a_thin_wall() {
-    // 200 m/s is 3.3 m per 60 Hz step, far more than the 7.5 cm the ball and wall span.
-    assert!(
-        bullet_through_wall(false, 0.0) > 1.0,
-        "without CCD the ball tunnels through"
-    );
+    // 200 m/s is 3.3 m per 60 Hz step, far more than the 7.5 cm the ball and wall span. (rapier's
+    // predictive contacts already stop a straight shot like this one without CCD; CCD also
+    // covers what those miss, such as fast rotation.)
     let with_ccd = bullet_through_wall(true, 0.0);
     assert!(with_ccd < 0.0, "stopped at the wall: {with_ccd}");
     let with_soft = bullet_through_wall(false, 4.0);

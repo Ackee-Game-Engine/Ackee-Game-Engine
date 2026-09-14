@@ -219,9 +219,9 @@ Engine code (and gameplay code from ABI 1.5) has the full set:
 
 Changing any of these wakes the body. Velocity along a locked axis is dropped.
 
-**Fast objects.** A body moving further than its own size in one step can pass through thin
-walls. Turn on `ccd` for bullets and other small fast bodies: a 5 cm ball at 200 m/s stops at a
-5 cm wall. `soft_ccd` is cheaper and catches most cases.
+**Fast objects.** rapier's predictive contacts stop most fast bodies at walls on their own (a
+5 cm ball at 200 m/s stops at a 5 cm wall even without CCD). Turn on `ccd` for bullets and other
+small fast bodies to be sure, including when they spin; `soft_ccd` is a cheaper middle ground.
 
 **Dominance.** Contacts between bodies of different dominance only move the lower one. The
 higher body keeps its motion, and the lower one is pushed out of its way rather than given the

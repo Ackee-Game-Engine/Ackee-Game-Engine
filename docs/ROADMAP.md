@@ -411,7 +411,7 @@ This phase stays on rapier3d and extends `crates/ackee_physics`, which today has
   - **Dominance:** rapier pushes the lower body out of the way, like a moving wall, rather than handing it the dominant body's speed. That's documented.
   - **Tests:**
     - `crates/ackee_physics/tests/dynamics.rs`: 10 N on 1 kg for a second reaching 10 m/s and 1 N·m spinning a cube at 6 rad/s, both stopping when no longer added; an off-center impulse giving 1 m/s and 3 rad/s; gravity scales of 2, 0 and -1; locked axes holding height and tilt while sliding and spinning, then unlocking; a dominant body keeping its speed; sleeping at rest, `can_sleep: false`, `start_asleep`, waking by impulse and forcing sleep.
-    - `crates/ackee_physics/tests/layers_ccd.rs`: a 5 cm ball at 200 m/s tunnels through a 5 cm wall without CCD, and stops at it with CCD and with soft CCD.
+    - `crates/ackee_physics/tests/layers_ccd.rs`: a 5 cm ball at 200 m/s stops at a 5 cm wall with CCD and with soft CCD. rapier's predictive contacts already stop this straight shot without CCD too, so the book no longer claims such a shot tunnels.
 - [ ] **Queries and events:** shape casts, point projection, contact manifolds, `ContactForceEvent` above a threshold, and collision begin/end events published through the Phase 6 event registry.
 - [ ] **Debug drawing:** rapier's `DebugRenderPipeline` feeds a `DebugLines` render-graph pass, toggled in the editor and the player.
 - [ ] **Editor:** joint anchor and limit gizmos (arcs and cones), collider shape handles, "simulate selection".

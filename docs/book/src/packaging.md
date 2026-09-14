@@ -81,6 +81,8 @@ Cooking reads everything in the asset directory (the startup scene's directory) 
   BC7 (color, metallic-roughness and occlusion maps) or BC5 (normal maps). Textures that are
   also sprites, that mix normal and other uses, or whose size isn't a multiple of 4 keep their
   mips as uncompressed RGBA8. GPUs without BC support decode them when they load.
+- **HDR skies** (`.hdr`) become *cooked environments*: the skybox, the sky blurred for each
+  roughness and its diffuse light, so the game doesn't filter them when it loads.
 - **The startup scene, its prefabs and the input map** are parsed. The models and textures they
   use must exist inside the asset directory, so a broken or missing file fails the cook, not
   the shipped game.

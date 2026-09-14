@@ -9,6 +9,9 @@
 //!   BC7, BC5 or RGBA8; see [`ackee_asset::CookedTexture`]) under the same name. Other
 //!   textures are decoded once to check them and stored as they are; sounds, fonts and other
 //!   data files are copied.
+//! - Equirectangular sky images (`.hdr`) become cooked environments: the skybox cube map, the
+//!   prefiltered specular mips and the irradiance, so a packaged game doesn't filter them at
+//!   load time (see [`ackee_asset::environment`]).
 //! - `saves/`, hidden files and unknown file types are left out.
 //!
 //! A packaged player mounts the pack with [`ackee_vfs::mount`] at the directory the scene
@@ -39,6 +42,7 @@ pub struct CookOptions {
 pub enum CookKind {
     Model,
     Texture,
+    Environment,
     Sound,
     Scene,
     Prefab,
@@ -53,6 +57,7 @@ impl CookKind {
         match self {
             Self::Model => "model",
             Self::Texture => "texture",
+            Self::Environment => "environment",
             Self::Sound => "sound",
             Self::Scene => "scene",
             Self::Prefab => "prefab",
@@ -175,6 +180,19 @@ pub fn cook(options: &CookOptions) -> Result<(PackWriter, CookReport), String> {
                     None => (CookKind::Texture, bytes, false),
                 }
             }
+            "hdr" => {
+                let image = ackee_asset::environment::HdrImage::decode(&bytes)
+                    .map_err(|e| format!("cannot decode `{name}`: {e}"))?;
+                let environment = ackee_asset::environment::Environment::from_equirectangular(
+                    &image,
+                    Default::default(),
+                );
+                (
+                    CookKind::Environment,
+                    ackee_asset::cooked::encode_environment(&environment),
+                    true,
+                )
+            }
             "wav" => (CookKind::Sound, bytes, true),
             "ogg" | "flac" | "mp3" => (CookKind::Sound, bytes, false),
             "ttf" | "otf" => (CookKind::Font, bytes, true),
@@ -185,7 +203,12 @@ pub fn cook(options: &CookOptions) -> Result<(PackWriter, CookReport), String> {
                     .map_err(|e| e.to_string())?;
                 check_references(
                     &name,
-                    scene.entities.iter().flat_map(asset_references).collect(),
+                    scene
+                        .entities
+                        .iter()
+                        .flat_map(asset_references)
+                        .chain(scene.environment.skybox.as_deref())
+                        .collect(),
                 )?;
                 (CookKind::Scene, bytes, true)
             }
@@ -351,8 +374,8 @@ pub fn cook_to_file(options: &CookOptions, out: &Path) -> Result<CookReport, Str
 
 /// File types that go into a pack; anything else is skipped.
 const PACKED_EXTENSIONS: &[&str] = &[
-    "gltf", "glb", "png", "jpg", "jpeg", "wav", "ogg", "flac", "mp3", "ttf", "otf", "ron", "txt",
-    "json", "toml", "csv",
+    "gltf", "glb", "png", "jpg", "jpeg", "hdr", "wav", "ogg", "flac", "mp3", "ttf", "otf", "ron",
+    "txt", "json", "toml", "csv",
 ];
 
 fn collect(

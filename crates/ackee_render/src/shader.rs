@@ -38,6 +38,7 @@ pub const BUILTIN_SHADERS: &[(&str, &str)] = &[
     ("post.wgsl", include_str!("shaders/post.wgsl")),
     ("overlay.wgsl", include_str!("shaders/overlay.wgsl")),
     ("ui.wgsl", include_str!("shaders/ui.wgsl")),
+    ("sky.wgsl", include_str!("shaders/sky.wgsl")),
 ];
 
 /// A preprocessing error, with the file and line it happened at.

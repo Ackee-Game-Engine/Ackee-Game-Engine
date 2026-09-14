@@ -160,7 +160,7 @@ impl Edit {
                     return Err(error);
                 }
             }
-            Self::Environment { after, .. } => scene.environment = *after,
+            Self::Environment { after, .. } => scene.environment = after.clone(),
             Self::Globals { after, .. } => scene.globals.clone_from(after),
             Self::Batch(edits) => {
                 for (done, edit) in edits.iter().enumerate() {

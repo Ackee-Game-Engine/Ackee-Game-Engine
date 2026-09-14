@@ -201,6 +201,78 @@ fn packaged_demo_uses_cooked_models_and_textures() {
     }
 }
 
+/// Writes a 32x16 equirectangular sky: bright above the horizon, dark below.
+fn write_sky(path: &Path) {
+    let (width, height) = (32, 16);
+    let pixels: Vec<image::Rgb<f32>> = (0..width * height)
+        .map(|i| {
+            if i / width < height / 2 {
+                image::Rgb([2.0, 1.5, 1.0])
+            } else {
+                image::Rgb([0.05, 0.05, 0.05])
+            }
+        })
+        .collect();
+    let file = std::io::BufWriter::new(std::fs::File::create(path).unwrap());
+    image::codecs::hdr::HdrEncoder::new(file)
+        .encode(&pixels, width as usize, height as usize)
+        .unwrap();
+}
+
+#[test]
+fn skies_are_cooked_into_environments() {
+    use ackee_engine::asset::cooked;
+    use ackee_engine::asset::environment::{Environment, HdrImage};
+
+    let scratch = support::scratch("package", "sky");
+    let assets = scratch.join("assets");
+    std::fs::create_dir_all(assets.join("skies")).unwrap();
+    std::fs::write(
+        assets.join("level.ron"),
+        "(environment: (skybox: Some(\"skies/missing.hdr\")), entities: [(name: Some(\"A\"))])",
+    )
+    .unwrap();
+    let options = CookOptions {
+        root: assets.clone(),
+        scene: Some(assets.join("level.ron")),
+        input: None,
+        compress_textures: true,
+    };
+    let error = cook_to_file(&options, &scratch.join("out.ackpak")).unwrap_err();
+    assert!(
+        error.contains("`skies/missing.hdr`, which does not exist"),
+        "the scene's sky is checked: {error}"
+    );
+
+    write_sky(&assets.join("skies/day.hdr"));
+    std::fs::write(
+        assets.join("level.ron"),
+        "(environment: (skybox: Some(\"skies/day.hdr\")), entities: [(name: Some(\"A\"))])",
+    )
+    .unwrap();
+    let pack_path = scratch.join("sky.ackpak");
+    let report = cook_to_file(&options, &pack_path).unwrap();
+    assert_eq!(report.count(CookKind::Environment), 1);
+
+    let mount_root = scratch.join("sky_content");
+    vfs::mount(&mount_root, vfs::Pack::open(&pack_path).unwrap());
+    let packed = vfs::read_packed(mount_root.join("skies/day.hdr"))
+        .unwrap()
+        .unwrap();
+    assert!(cooked::is_cooked_environment(&packed));
+    let source = HdrImage::decode(&std::fs::read(assets.join("skies/day.hdr")).unwrap()).unwrap();
+    let expected = Environment::from_equirectangular(&source, Default::default());
+    assert_eq!(
+        ackee_engine::asset::load_environment(mount_root.join("skies/day.hdr")).unwrap(),
+        expected,
+        "the packed environment is the one the loose sky gives"
+    );
+    assert_eq!(
+        ackee_engine::asset::load_environment(assets.join("skies/day.hdr")).unwrap(),
+        expected
+    );
+}
+
 #[test]
 fn cooking_rejects_broken_scenes() {
     let scratch = support::scratch("package", "broken");

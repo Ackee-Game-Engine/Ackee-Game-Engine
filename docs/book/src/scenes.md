@@ -32,6 +32,8 @@ game's *asset directory*. Keep everything the game loads inside it: that directo
 
 | Field | Default | Meaning |
 |---|---|---|
+| `skybox` | none | An equirectangular `.hdr` image: the sky, and the light it gives ([Rendering](rendering.md#sky-and-image-based-lighting)) |
+| `sky_intensity` | `1.0` | Brightness multiplier for the sky and its light |
 | `exposure` | `1.0` | Brightness multiplier before tonemapping |
 | `bloom_threshold` | `1.0` | HDR brightness where bloom starts |
 | `bloom_intensity` | `0.35` | Strength of the bloom |

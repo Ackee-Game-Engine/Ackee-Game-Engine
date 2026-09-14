@@ -6,6 +6,7 @@
 pub mod animation;
 pub mod cooked;
 mod cooked_texture;
+pub mod environment;
 mod gltf_import;
 mod loader;
 mod mesh;
@@ -26,6 +27,30 @@ pub fn load_image(path: impl AsRef<std::path::Path>) -> Result<ImageData, AssetE
         source,
     })?;
     decode_image(path, &bytes)
+}
+
+/// Loads image-based lighting: a cooked environment from a pack as it is, or an HDR image
+/// cooked now with the default [`environment::EnvironmentSettings`].
+pub fn load_environment(
+    path: impl AsRef<std::path::Path>,
+) -> Result<environment::Environment, AssetError> {
+    let path = path.as_ref();
+    let bytes = ackee_vfs::read(path).map_err(|source| AssetError::Io {
+        path: path.to_owned(),
+        source,
+    })?;
+    let unsupported = |reason| AssetError::Unsupported {
+        path: path.to_owned(),
+        reason,
+    };
+    if cooked::is_cooked_environment(&bytes) {
+        return cooked::decode_environment(&bytes).map_err(unsupported);
+    }
+    let image = environment::HdrImage::decode(&bytes).map_err(unsupported)?;
+    Ok(environment::Environment::from_equirectangular(
+        &image,
+        Default::default(),
+    ))
 }
 
 /// Loads a texture: a cooked texture from a pack as it is, or a PNG or JPEG file decoded.

@@ -158,6 +158,25 @@ spot_light: Some((intensity: 600.0, range: 12.0, outer_degrees: 35.0, shadows: t
 The eight shadowed point and spot lights nearest the camera get shadows (two on WebGL2-class
 GPUs); the rest light without them. Masked materials cut their holes into shadows too.
 
+### Sky and image-based lighting
+
+Name an equirectangular HDR image (`.hdr`, the usual "lat-long" panorama) in the scene's
+`environment` to put a sky behind everything and light the scene with it:
+
+```ron
+environment: (skybox: Some("skies/dusk.hdr"), sky_intensity: 1.0),
+```
+
+The sky replaces the main light's hemisphere ambient term: surfaces facing a bright part of the
+sky are lit by it, and shiny surfaces reflect it (rougher ones reflect a blurrier sky). Occlusion
+maps darken it. Directional, point and spot lights add their direct light as before, so a sun in
+the image still needs a directional light to cast shadows. The image's values are radiance in
+the renderer's units: a uniform sky of 1.0 lights a white floor as brightly as a 1 kilolux sun
+overhead.
+
+Filtering the image takes a moment, so [cooking](packaging.md) does it ahead of time; loose files
+are filtered when the scene loads. Both GPU tiers draw the sky and its light the same way.
+
 ## Post-processing
 
 Set in the scene's `environment` ([Scenes](scenes.md#environment)): `exposure`,

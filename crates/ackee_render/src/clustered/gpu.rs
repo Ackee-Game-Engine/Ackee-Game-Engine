@@ -19,7 +19,8 @@ const INDEX_TEXTURE_WIDTH: u32 = 4096;
 
 /// The frame bind group layout: frame uniform, cascade shadow maps and their sampler, the
 /// lights and cluster lists as storage buffers (Full) or a uniform and integer textures
-/// (Downlevel), and the spot and point shadow matrices and maps.
+/// (Downlevel), the spot and point shadow matrices and maps, and image-based lighting (the
+/// prefiltered specular cube map, the BRDF lookup table and their sampler).
 pub(crate) fn frame_layout(device: &wgpu::Device, full: bool) -> wgpu::BindGroupLayout {
     let fragment = wgpu::ShaderStages::FRAGMENT;
     let buffer = |binding, ty| wgpu::BindGroupLayoutEntry {
@@ -87,6 +88,32 @@ pub(crate) fn frame_layout(device: &wgpu::Device, full: bool) -> wgpu::BindGroup
             },
             count: None,
         },
+        wgpu::BindGroupLayoutEntry {
+            binding: 8,
+            visibility: fragment,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::Cube,
+                multisampled: false,
+            },
+            count: None,
+        },
+        wgpu::BindGroupLayoutEntry {
+            binding: 9,
+            visibility: fragment,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        },
+        wgpu::BindGroupLayoutEntry {
+            binding: 10,
+            visibility: fragment,
+            ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+            count: None,
+        },
     ]);
     device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some(if full {
@@ -96,6 +123,15 @@ pub(crate) fn frame_layout(device: &wgpu::Device, full: bool) -> wgpu::BindGroup
         }),
         entries: &entries,
     })
+}
+
+/// The frame bind group's resources besides the lights and cluster lists.
+pub(crate) struct FrameResources<'a> {
+    pub frame: &'a wgpu::Buffer,
+    pub shadows: &'a crate::shadows::ShadowMaps,
+    pub shadow_sampler: &'a wgpu::Sampler,
+    pub local_shadow_matrices: &'a wgpu::Buffer,
+    pub environment: &'a crate::environment::EnvironmentGpu,
 }
 
 /// The compute shaders' preprocessed sources.
@@ -296,11 +332,15 @@ impl ClusterData {
         &self,
         device: &wgpu::Device,
         layout: &wgpu::BindGroupLayout,
-        frame: &wgpu::Buffer,
-        shadows: &crate::shadows::ShadowMaps,
-        shadow_sampler: &wgpu::Sampler,
-        local_shadow_matrices: &wgpu::Buffer,
+        resources: FrameResources<'_>,
     ) -> wgpu::BindGroup {
+        let FrameResources {
+            frame,
+            shadows,
+            shadow_sampler,
+            local_shadow_matrices,
+            environment,
+        } = resources;
         let views;
         let cluster_entries: [wgpu::BindingResource<'_>; 3] = match self {
             Self::Full(full) => [
@@ -356,6 +396,18 @@ impl ClusterData {
                 wgpu::BindGroupEntry {
                     binding: 7,
                     resource: wgpu::BindingResource::TextureView(&shadows.local_array),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 8,
+                    resource: wgpu::BindingResource::TextureView(&environment.specular),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 9,
+                    resource: wgpu::BindingResource::TextureView(&environment.brdf_lut),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 10,
+                    resource: wgpu::BindingResource::Sampler(&environment.sampler),
                 },
             ],
         })

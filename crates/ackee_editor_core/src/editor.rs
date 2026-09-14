@@ -921,7 +921,7 @@ impl Editor {
     /// entities and their resolved descriptions.
     fn spawn_document(&mut self) -> Vec<(Entity, EntityDesc)> {
         clear_scene(&mut self.world);
-        apply_environment(&mut self.world, self.document.environment);
+        apply_environment(&mut self.world, self.document.environment.clone());
         if let Some(globals) = self.world.resource_mut::<Globals>() {
             globals.0.clone_from(&self.document.globals);
         }
@@ -1015,7 +1015,7 @@ impl Editor {
                 let tree_parent = self.doc_to_tree(&to[..to.len() - 1]).unwrap_or_default();
                 self.children_list(&tree_parent).insert(index, node);
             }
-            Edit::Environment { after, .. } => apply_environment(&mut self.world, *after),
+            Edit::Environment { after, .. } => apply_environment(&mut self.world, after.clone()),
             Edit::Globals { after, .. } => {
                 if let Some(globals) = self.world.resource_mut::<Globals>() {
                     globals.0.clone_from(after);
@@ -1634,7 +1634,7 @@ impl Editor {
         environment: EnvironmentDesc,
         merge_key: Option<String>,
     ) -> Result<(), String> {
-        let before = self.document.environment;
+        let before = self.document.environment.clone();
         self.perform(
             Edit::Environment {
                 before,
@@ -2255,7 +2255,7 @@ impl Editor {
     pub fn environment(&self) -> EnvironmentDesc {
         self.world
             .resource::<SceneEnvironment>()
-            .map_or(self.document.environment, |e| e.0)
+            .map_or_else(|| self.document.environment.clone(), |e| e.0.clone())
     }
 }
 

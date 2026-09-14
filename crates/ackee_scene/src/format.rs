@@ -39,10 +39,17 @@ pub struct SceneFile {
     pub entities: Vec<EntityDesc>,
 }
 
-/// Scene-wide settings: post-processing and physics.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+/// Scene-wide settings: sky, post-processing and physics.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct EnvironmentDesc {
+    /// An equirectangular HDR image (`.hdr`, relative to the asset directory) shown as the sky
+    /// and lighting the scene (image-based lighting).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skybox: Option<String>,
+    /// Multiplies the sky image, for the skybox and its lighting.
+    #[serde(skip_serializing_if = "is_one_f32")]
+    pub sky_intensity: f32,
     pub exposure: f32,
     /// HDR luminance above which pixels bloom.
     pub bloom_threshold: f32,
@@ -58,6 +65,8 @@ pub struct EnvironmentDesc {
 impl Default for EnvironmentDesc {
     fn default() -> Self {
         Self {
+            skybox: None,
+            sky_intensity: 1.0,
             exposure: 1.0,
             bloom_threshold: 1.0,
             bloom_intensity: 0.35,
@@ -1097,7 +1106,7 @@ impl SceneFile {
     /// The scene without entities: environment and globals.
     pub fn clone_settings(&self) -> Self {
         Self {
-            environment: self.environment,
+            environment: self.environment.clone(),
             globals: self.globals.clone(),
             entities: Vec::new(),
         }

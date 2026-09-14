@@ -242,7 +242,7 @@ pub fn game_schedule(hot_reload: bool) -> Schedule {
 }
 
 /// The scene's environment settings, as last applied.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct SceneEnvironment(pub EnvironmentDesc);
 
 impl GamePlugin {
@@ -463,7 +463,7 @@ pub fn spawn_scene(
         .expect("inserted above")
         .0
         .extend(scene.globals.clone());
-    apply_environment(world, scene.environment);
+    apply_environment_in(world, scene.environment, asset_root);
     // Reserve the scene's runtime ids first, so entities spawned before the ones that
     // carry them don't take them.
     if world.resource::<EntityMap>().is_none() {
@@ -582,8 +582,24 @@ pub fn attach_entity_tree(world: &mut World, entity: Entity, desc: &EntityDesc, 
     }
 }
 
-/// Applies post-processing and gravity settings, and remembers them for saves.
+/// Applies the sky (its path relative to [`GameAssets::root`]), post-processing and gravity
+/// settings, and remembers them for saves.
 pub fn apply_environment(world: &mut World, environment: EnvironmentDesc) {
+    let root = world
+        .resource::<GameAssets>()
+        .map(|a| a.root.clone())
+        .unwrap_or_default();
+    apply_environment_in(world, environment, &root);
+}
+
+/// [`apply_environment`] with the sky path relative to `asset_root`.
+fn apply_environment_in(world: &mut World, environment: EnvironmentDesc, asset_root: &Path) {
+    apply_sky(
+        world,
+        environment.skybox.as_deref(),
+        environment.sky_intensity,
+        asset_root,
+    );
     if let Some(renderer) = world.resource_mut::<Renderer>() {
         let settings = ackee_render::PostSettings {
             exposure: environment.exposure,
@@ -600,6 +616,41 @@ pub fn apply_environment(world: &mut World, environment: EnvironmentDesc) {
     }
     world.insert_resource(GameRandom(Rng::new(u64::from(environment.seed))));
     world.insert_resource(SceneEnvironment(environment));
+}
+
+/// The sky image the renderer's environment came from (relative to the asset root), so it only
+/// loads again when the scene names another.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LoadedSky(pub Option<String>);
+
+/// Loads the scene's sky into the renderer for the skybox and image-based lighting, or
+/// removes it.
+fn apply_sky(world: &mut World, skybox: Option<&str>, intensity: f32, asset_root: &Path) {
+    if world.resource::<Renderer>().is_none() {
+        return;
+    }
+    let loaded = world.resource::<LoadedSky>().and_then(|l| l.0.as_deref());
+    if loaded != skybox {
+        let environment =
+            skybox.and_then(
+                |path| match ackee_asset::load_environment(asset_root.join(path)) {
+                    Ok(environment) => Some(environment),
+                    Err(error) => {
+                        ackee_core::log::error!(%error, "cannot load the sky");
+                        None
+                    }
+                },
+            );
+        world
+            .resource_mut::<Renderer>()
+            .expect("checked above")
+            .set_environment(environment.as_ref());
+        world.insert_resource(LoadedSky(skybox.map(str::to_owned)));
+    }
+    world
+        .resource_mut::<Renderer>()
+        .expect("checked above")
+        .set_environment_intensity(intensity);
 }
 
 /// Despawns every scene entity (without running `on_end_play`).
@@ -1581,7 +1632,7 @@ pub fn capture_scene(world: &World) -> SceneFile {
     SceneFile {
         environment: world
             .resource::<SceneEnvironment>()
-            .map(|e| e.0)
+            .map(|e| e.0.clone())
             .unwrap_or_default(),
         globals: world
             .resource::<Globals>()

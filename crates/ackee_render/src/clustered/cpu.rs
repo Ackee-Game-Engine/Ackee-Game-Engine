@@ -4,6 +4,8 @@
 use super::{CLUSTER_COUNT, ClusterBounds, CullLight, LightClusters};
 
 /// Whether a sphere touches a box: the squared distance from the center to the box.
+// Indexed loops, to match the WGSL step for step.
+#[allow(clippy::needless_range_loop)]
 fn sphere_hits_box(center: [f32; 4], bounds: &ClusterBounds) -> bool {
     let mut distance_squared = 0.0;
     for axis in 0..3 {
@@ -20,6 +22,7 @@ fn sphere_hits_box(center: [f32; 4], bounds: &ClusterBounds) -> bool {
 }
 
 /// Whether a spot light's cone can reach a box's bounding sphere (Bart Wronski's test).
+#[allow(clippy::needless_range_loop)]
 fn cone_hits_box(light: &CullLight, bounds: &ClusterBounds) -> bool {
     let mut sphere = [0.0f32; 3];
     let mut radius_squared = 0.0;
@@ -141,13 +144,10 @@ mod tests {
         );
         let total = |c: &LightClusters| c.counts.iter().sum::<u32>();
         assert!(total(&spots) > 0 && total(&spots) < total(&points));
-        for cluster in 0..CLUSTER_COUNT {
+        for (cluster, bounds) in bounds.iter().enumerate() {
             if spots.counts[cluster] > 0 {
                 assert!(points.counts[cluster] > 0, "the cone is inside the sphere");
-                assert!(
-                    bounds[cluster].min[2] <= -9.0,
-                    "nothing in front of the apex"
-                );
+                assert!(bounds.min[2] <= -9.0, "nothing in front of the apex");
             }
         }
     }

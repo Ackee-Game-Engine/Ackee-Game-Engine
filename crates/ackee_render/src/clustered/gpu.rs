@@ -121,7 +121,7 @@ pub(crate) struct DownlevelClusters {
     ranges: wgpu::Texture,
     indices: wgpu::Texture,
     /// CPU cluster boxes and the inputs they were built from.
-    bounds: Option<(BoundsInputs, Vec<ClusterBounds>)>,
+    bounds: Option<Box<(BoundsInputs, Vec<ClusterBounds>)>>,
 }
 
 /// What a frame's compute passes have to do (Full tier).
@@ -369,12 +369,12 @@ impl ClusterData {
                 queue.write_buffer(&downlevel.lights, 0, light_bytes);
                 if downlevel
                     .bounds
-                    .as_ref()
+                    .as_deref()
                     .is_none_or(|(built, _)| built != inputs)
                 {
-                    downlevel.bounds = Some((*inputs, inputs.all_bounds()));
+                    downlevel.bounds = Some(Box::new((*inputs, inputs.all_bounds())));
                 }
-                let (_, bounds) = downlevel.bounds.as_ref().expect("built above");
+                let (_, bounds) = downlevel.bounds.as_deref().expect("built above");
                 let clusters = bin_lights(bounds, cull_lights, DOWNLEVEL_LIGHTS_PER_CLUSTER);
                 let ranges: Vec<u32> = clusters
                     .counts

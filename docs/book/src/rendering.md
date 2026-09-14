@@ -131,7 +131,9 @@ The renderer sorts GPUs into two tiers:
 - **Downlevel:** WebGL2-class devices.
 
 Today both tiers draw the same image; later features (clustered lights, GPU particles) say what
-they do on each. The player logs the tier at startup. To see what a Downlevel device renders on
+they do on each. Both cull meshes outside the camera's view and draw many copies of the same mesh
+and material in one instanced draw. Full keeps per-object data in one storage buffer and uses
+indirect draws; Downlevel uploads it in chunks of 128 objects. The player logs the tier at startup. To see what a Downlevel device renders on
 a desktop GPU:
 
 ```sh

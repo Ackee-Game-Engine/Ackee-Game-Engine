@@ -15,6 +15,7 @@ pub mod animation;
 mod caps;
 mod components;
 mod error;
+mod gpu_scene;
 pub mod graph;
 mod overlay;
 pub mod particles;
@@ -28,6 +29,7 @@ pub use components::{
     Camera, Camera2d, DirectionalLight, MAX_JOINTS, MeshRenderer, SkinnedMeshRenderer, Sprite,
 };
 pub use error::RenderError;
+pub use gpu_scene::{OBJECT_CHUNK, RenderStats};
 pub use particles::ParticleEmitter;
 pub use post::PostSettings;
 pub use renderer::MaterialTemplate;

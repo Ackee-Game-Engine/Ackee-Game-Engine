@@ -18,8 +18,11 @@ struct Frame {
     // rgb: color * intensity
     light_color: vec4<f32>,
     ambient_color: vec4<f32>,
-    light_view_proj: mat4x4<f32>,
-    // x: shadows enabled (0/1), y: depth bias, z: 1 / shadow map size
+    // The main light's shadow cascades (SHADOW_CASCADES in shadows.rs).
+    cascade_view_proj: array<mat4x4<f32>, 4>,
+    // Per cascade: x where it ends (view depth), y world-space texel size, z depth range
+    cascade_params: array<vec4<f32>, 4>,
+    // x: shadows on (0/1), y: cascades, z: 1 / cascade map size, w: 1 / spot and point map size
     shadow_params: vec4<f32>,
     camera_forward: vec4<f32>,
     // x: near distance, y: slices per unit of ln(depth / near), z: tiles per pixel across,
@@ -91,6 +94,14 @@ fn cluster_light(i: u32) -> u32 {
 }
 #endif
 
+// Spot and point light shadows: FULL_LOCAL_SHADOWS x 6 layers at most.
+struct LocalShadowMatrices {
+    matrices: array<mat4x4<f32>, 48>,
+};
+
+@group(0) @binding(6) var<uniform> local_shadow_views: LocalShadowMatrices;
+@group(0) @binding(7) var local_shadow_maps: texture_depth_2d_array;
+
 // The cluster a fragment falls in, from its pixel and its distance along the view direction.
 fn cluster_of(frag_coord: vec4<f32>, world_position: vec3<f32>) -> u32 {
     let near = frame.cluster_params.x;
@@ -102,7 +113,7 @@ fn cluster_of(frag_coord: vec4<f32>, world_position: vec3<f32>) -> u32 {
 }
 
 @group(0) @binding(0) var<uniform> frame: Frame;
-@group(0) @binding(1) var shadow_map: texture_depth_2d;
+@group(0) @binding(1) var shadow_map: texture_depth_2d_array;
 @group(0) @binding(2) var shadow_sampler: sampler_comparison;
 
 @group(3) @binding(0) var<uniform> skin: Skin;
@@ -181,28 +192,88 @@ fn fresnel_schlick(cos_theta: f32, f0: vec3<f32>) -> vec3<f32> {
     return f0 + (vec3<f32>(1.0) - f0) * pow(clamp(1.0 - cos_theta, 0.0, 1.0), 5.0);
 }
 
-// 0 = fully shadowed, 1 = lit. 3x3 PCF on the directional light's shadow map.
-fn shadow_factor(world_position: vec3<f32>, n_dot_l: f32) -> f32 {
-    if frame.shadow_params.x < 0.5 {
-        return 1.0;
-    }
-    let clip = frame.light_view_proj * vec4<f32>(world_position, 1.0);
+// 3x3 PCF on one layer of a shadow map array; 1 outside the map.
+fn pcf(maps: texture_depth_2d_array, layer: u32, clip: vec4<f32>, bias: f32, texel: f32) -> f32 {
     let ndc = clip.xyz / clip.w;
     let uv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
-    if uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0 || ndc.z > 1.0 {
+    if uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0 || ndc.z > 1.0 || ndc.z < 0.0 {
         return 1.0;
     }
-    // Slope-scaled bias: surfaces nearly parallel to the light need more.
-    let bias = frame.shadow_params.y * (1.0 + 2.0 * (1.0 - n_dot_l));
     let depth = ndc.z - bias;
-    let texel = frame.shadow_params.z;
     var lit = 0.0;
     for (var y = -1; y <= 1; y++) {
         for (var x = -1; x <= 1; x++) {
-            lit += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>(f32(x), f32(y)) * texel, depth);
+            lit += textureSampleCompareLevel(maps, shadow_sampler, uv + vec2<f32>(f32(x), f32(y)) * texel, i32(layer), depth);
         }
     }
     return lit / 9.0;
+}
+
+// 0 = fully shadowed, 1 = lit, in one cascade of the main light's shadow. The sample point moves
+// out along the normal by a texel or so, and slope-scaled depth bias covers the rest.
+fn cascade_shadow(cascade: u32, world_position: vec3<f32>, normal: vec3<f32>, n_dot_l: f32) -> f32 {
+    let params = frame.cascade_params[cascade];
+    let clip = frame.cascade_view_proj[cascade] * vec4<f32>(world_position + normal * params.y * 1.5, 1.0);
+    let bias = params.y * (1.0 + 2.0 * (1.0 - n_dot_l)) / params.z;
+    return pcf(shadow_map, cascade, clip, bias, frame.shadow_params.z);
+}
+
+// The main light's shadow at `depth` along the view: the cascade that depth falls in, blended
+// into the next over the last tenth of it, fading out past the last one.
+fn shadow_factor(world_position: vec3<f32>, normal: vec3<f32>, n_dot_l: f32, depth: f32) -> f32 {
+    let count = u32(frame.shadow_params.y);
+    if frame.shadow_params.x < 0.5 || count == 0u {
+        return 1.0;
+    }
+    var cascade = count;
+    for (var i = 0u; i < count; i++) {
+        if depth < frame.cascade_params[i].x {
+            cascade = i;
+            break;
+        }
+    }
+    if cascade == count {
+        return 1.0;
+    }
+    var shadow = cascade_shadow(cascade, world_position, normal, n_dot_l);
+    let end = frame.cascade_params[cascade].x;
+    var start = 0.0;
+    if cascade > 0u {
+        start = frame.cascade_params[cascade - 1u].x;
+    }
+    let band = (end - start) * 0.1;
+    let t = clamp((depth - (end - band)) / band, 0.0, 1.0);
+    if t > 0.0 {
+        var next = 1.0;
+        if cascade + 1u < count {
+            next = cascade_shadow(cascade + 1u, world_position, normal, n_dot_l);
+        }
+        shadow = mix(shadow, next, t);
+    }
+    return shadow;
+}
+
+// A spot or point light's shadow: its layer (a point light picks the face its direction to the
+// surface falls in: +X, -X, +Y, -Y, +Z, -Z), PCF, and a normal offset that grows with distance.
+fn local_shadow(light: LocalLight, world_position: vec3<f32>, normal: vec3<f32>) -> f32 {
+    if light.spot.z < 0.5 {
+        return 1.0;
+    }
+    var layer = u32(light.spot.z) - 1u;
+    let to_surface = world_position - light.position_range.xyz;
+    if light.color.w < 0.5 {
+        let a = abs(to_surface);
+        if a.x >= a.y && a.x >= a.z {
+            layer += select(1u, 0u, to_surface.x > 0.0);
+        } else if a.y >= a.z {
+            layer += select(3u, 2u, to_surface.y > 0.0);
+        } else {
+            layer += select(5u, 4u, to_surface.z > 0.0);
+        }
+    }
+    let offset = normal * length(to_surface) * light.spot.w * 1.5;
+    let clip = local_shadow_views.matrices[layer] * vec4<f32>(world_position + offset, 1.0);
+    return pcf(local_shadow_maps, layer, clip, 0.0001, frame.shadow_params.w);
 }
 
 // Cook-Torrance GGX for one light: radiance arriving from direction `l`, times n.l.
@@ -227,7 +298,7 @@ fn local_light_contribution(light: LocalLight, position: vec3<f32>, n: vec3<f32>
     let range = light.position_range.w;
     let ratio = distance_squared / (range * range);
     let window = clamp(1.0 - ratio * ratio, 0.0, 1.0);
-    var attenuation = window * window / distance_squared;
+    var attenuation = window * window / distance_squared * local_shadow(light, position, n);
     if light.color.w > 0.5 {
         let cone = clamp(dot(-l, light.direction.xyz) * light.spot.x + light.spot.y, 0.0, 1.0);
         attenuation *= cone * cone;
@@ -262,10 +333,11 @@ fn shade_lit(in: VertexOut, front_facing: bool) -> vec4<f32> {
     let v = normalize(frame.camera_position.xyz - in.world_position);
     let l = normalize(-frame.light_direction.xyz);
     let n_dot_l = max(dot(n, l), 0.0);
+    let view_depth = dot(in.world_position - frame.camera_position.xyz, frame.camera_forward.xyz);
 
     let f0 = mix(vec3<f32>(0.04), albedo.rgb, metallic);
     var direct = light_contribution(n, v, l, frame.light_color.rgb, albedo.rgb, metallic, roughness, f0)
-        * shadow_factor(in.world_position, n_dot_l);
+        * shadow_factor(in.world_position, normalize(in.world_normal), n_dot_l, view_depth);
     for (var i = 0u; i < frame.light_counts.x; i++) {
         direct += light_contribution(n, v, normalize(-frame.extra_directions[i].xyz), frame.extra_colors[i].rgb, albedo.rgb, metallic, roughness, f0);
     }

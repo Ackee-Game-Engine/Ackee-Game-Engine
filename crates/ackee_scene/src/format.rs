@@ -431,6 +431,9 @@ pub struct PointLightDesc {
     /// Distance in meters at which the light has faded to nothing.
     #[reflect(step = 0.1)]
     pub range: f32,
+    /// Cast shadows (the nearest few shadowed lights get them).
+    #[serde(skip_serializing_if = "is_default")]
+    pub shadows: bool,
 }
 
 impl Default for PointLightDesc {
@@ -439,6 +442,7 @@ impl Default for PointLightDesc {
             color: [1.0, 0.9, 0.75],
             intensity: 800.0,
             range: 10.0,
+            shadows: false,
         }
     }
 }
@@ -461,6 +465,9 @@ pub struct SpotLightDesc {
     /// Half-angle in degrees at which the light has faded to nothing.
     #[reflect(label = "Outer angle", range(0.0, 90.0))]
     pub outer_degrees: f32,
+    /// Cast shadows (the nearest few shadowed lights get them).
+    #[serde(skip_serializing_if = "is_default")]
+    pub shadows: bool,
 }
 
 impl Default for SpotLightDesc {
@@ -471,6 +478,7 @@ impl Default for SpotLightDesc {
             range: 15.0,
             inner_degrees: 20.0,
             outer_degrees: 30.0,
+            shadows: false,
         }
     }
 }

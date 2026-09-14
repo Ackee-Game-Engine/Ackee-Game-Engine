@@ -718,6 +718,7 @@ pub fn attach_entity(world: &mut World, entity: Entity, desc: &EntityDesc, asset
                 color: light.color,
                 intensity: light.intensity,
                 range: light.range,
+                shadows: light.shadows,
             },
         );
     }
@@ -730,6 +731,7 @@ pub fn attach_entity(world: &mut World, entity: Entity, desc: &EntityDesc, asset
                 range: light.range,
                 inner_angle: light.inner_degrees.to_radians(),
                 outer_angle: light.outer_degrees.to_radians(),
+                shadows: light.shadows,
             },
         );
     }

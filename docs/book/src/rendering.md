@@ -142,7 +142,21 @@ Point and spot lights fall off with the square of the distance, as real lights d
 into the view are skipped. Ackee sorts lights into a grid of cells across the view (clustered
 shading), so each pixel only considers the lights near it: Full-tier GPUs shade up to 4096 point
 and spot lights a frame, WebGL2-class GPUs up to 256 (the nearest to the camera when there are
-more). They don't cast shadows yet.
+more).
+
+### Shadows
+
+The main directional light casts shadows up to 80 m from the camera, in cascades: nearby
+shadows are sharp and distant ones cover more ground (four cascades on Full-tier GPUs, two on
+WebGL2-class ones). Point and spot lights cast shadows when you ask:
+
+```ron
+point_light: Some((intensity: 1200.0, range: 8.0, shadows: true)),
+spot_light: Some((intensity: 600.0, range: 12.0, outer_degrees: 35.0, shadows: true)),
+```
+
+The eight shadowed point and spot lights nearest the camera get shadows (two on WebGL2-class
+GPUs); the rest light without them. Masked materials cut their holes into shadows too.
 
 ## Post-processing
 

@@ -1,0 +1,23 @@
+[package]
+name = "ackee_net"
+description = "Networking: transports (loopback, conditioned, UDP), and later replication, prediction and RPCs."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish = false
+
+[dependencies]
+renet2.workspace = true
+renet2_netcode = { workspace = true, optional = true }
+tracing.workspace = true
+
+[features]
+default = ["udp"]
+# The native UDP transport: connect tokens and encryption through renet2's netcode
+# implementation. Off for the web player, which gets WebTransport and WebSocket in Phase 11.
+udp = ["dep:renet2_netcode"]
+
+[lints]
+workspace = true

@@ -37,6 +37,7 @@ Ackee is a modular 3D and 2D game engine written in Rust. Gameplay code lives in
 | `ackee_scene` | Transforms, scene/prefab serialization, stable scene ids, the reflected engine component registry, UI draw commands, seeded random numbers |
 | `ackee_physics` | rapier3d integration |
 | `ackee_ragdoll` | Ragdolls: bone bodies driven by and driving skeletal animation; generation from a skeleton |
+| `ackee_net` | Networking: the `Transport` trait over renet2, with an in-process loopback under simulated conditions and UDP with connect tokens and encryption (replication, prediction and RPCs follow in Phase 9) |
 | `ackee_audio` | kira integration |
 | `ackee_script_api` | The `extern "C"` API; cbindgen generates `ackee_api.h` from it |
 | `ackee_script_host` | Module loading, validation, hot reload, state migration |
@@ -208,5 +209,9 @@ Gameplay code in either language calls the same C ABI, and the engine runs physi
 - **Packaging** (`ackee package`) cooks, builds the module in release mode, and copies the player (renamed after the project) next to the module, the pack and `game.toml`. Started without arguments, the player reads `game.toml`, mounts the pack and runs the scene, with saves in the per-user data directory.
 - Tests cook both samples and check that packed runs produce the same reports and frames as loose files; CI also runs a packaged release build against the loose debug build.
 
+### 16. Networking ([ADR 0019](adr/0019-transport.md))
+Phase 9 builds server-authoritative play in `crates/ackee_net`, milestone by milestone. So far:
+- **Transport:** one object-safe `Transport` trait (`update`, `flush`, `poll_event`, `send(peer, channel, bytes)`, `receive`, `disconnect`, `stats`) with four channels: `Unreliable`, `UnreliableSequenced` (older than the newest received is dropped), `ReliableUnordered` and `ReliableOrdered`. renet2 provides the channel layer (slicing into 1200-byte packets, acknowledgements, resends, ordering) behind a private module, so the rest of the engine never sees it; messages are capped at 64 KiB. `LoopbackHub` connects a server and any number of clients in one process for tests and play-in-editor, each link under `NetworkConditions` (latency, jitter, loss, duplicates, reordering) from a seeded generator on the receiver's clock, so runs are repeatable. `transport::udp` (feature `udp`, off for the web) connects over UDP through renet2's netcode implementation: a `PrivateKey` signs `ConnectToken`s for one client id and a limited time, packets after the handshake are encrypted and authenticated, and `ConditionedSocket` puts real sockets under the same conditions.
+
 ## Main third-party crates
-In use: glam, winit, wgpu, naga, gltf, image, rapier3d, kira, serde, ron, toml / toml_edit, libloading, cbindgen, tracing, bytemuck, fontdue (UI text), lz4_flex (content packs), syn/quote (SDK macros), egui / egui-wgpu / egui-winit / egui_dock / transform-gizmo-egui (editor), bevy_mikktspace (tangents), block_compression (BC5/BC7 textures), rayon (light baking), web-time, pollster. Planned: gilrs (gamepads).
+In use: glam, winit, wgpu, naga, gltf, image, rapier3d, kira, serde, ron, toml / toml_edit, libloading, cbindgen, tracing, bytemuck, fontdue (UI text), lz4_flex (content packs), syn/quote (SDK macros), egui / egui-wgpu / egui-winit / egui_dock / transform-gizmo-egui (editor), bevy_mikktspace (tangents), block_compression (BC5/BC7 textures), rayon (light baking), web-time, pollster, renet2 / renet2_netcode (network channels, connect tokens and encryption). Planned: gilrs (gamepads).

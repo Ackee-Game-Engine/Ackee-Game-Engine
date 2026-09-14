@@ -21,6 +21,7 @@
 - [Particles](particles.md)
 - [Skeletal animation](animation.md)
 - [Ragdolls](ragdolls.md)
+- [Networking](networking.md)
 - [In-game UI](ui.md)
 
 # Tools

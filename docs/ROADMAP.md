@@ -497,14 +497,16 @@ This phase stays on rapier3d and extends `crates/ackee_physics`, which today has
 
 **Risks:** rapier has no native cone-twist limit (approximated per axis); tuning motors and solver iterations for stable powered ragdolls; the performance budget (16 ragdolls × 16 bodies at 60 Hz); multibody joints can't form loops.
 
-## Phase 9: Networking and replication. Milestone: "Net Arena"
+## Phase 9: Networking and replication. Milestone: "Net Arena" ← *current*
 Server-authoritative client/server, with snapshot deltas, prediction for the local player and interpolation for everything else.
 
-- [ ] **Transport** (`crates/ackee_net/src/transport/`)
+- [x] **Transport** (`crates/ackee_net/src/transport/`)
   - A narrow `Transport` trait with `Unreliable`, `UnreliableSequenced`, `ReliableOrdered` and `ReliableUnordered` channels.
   - Native: UDP with connect tokens and encryption, in the style of netcode.io. The first implementation wraps renet2 (evaluated in a spike first; a custom implementation is the fallback). 1200-byte MTU with fragmentation.
   - A `loopback` transport for tests and play-in-editor, and `ConditionedTransport { latency, jitter, loss, duplicate, reorder }`.
   - Browser transports (WebTransport, WebSocket) come in Phase 11.
+  - **Shipped** (ADR 0019): `Transport` is one object-safe trait (`update(delta)`, `flush`, `poll_event`, `state`, `peers`, `send(peer, channel, bytes)`, `receive`, `disconnect`, `stats`) with `PeerId` (clients from 1; `PeerId::SERVER` is 0) and `Channel`; messages are capped at 64 KiB (`MAX_MESSAGE_BYTES`) and packets at 1200 bytes of payload, 1400 on the wire. renet2 0.16 (spike: builds on Rust 1.89; its core builds on wasm32) provides the channels behind a private module; the sequenced channel is a 4-byte sequence over its unreliable one. `LoopbackHub` gives one server and any number of clients per process, each link with `NetworkConditions { latency, jitter, loss, duplicate, reorder }` applied by a seeded, deterministic `Conditioner` on the receiver's clock (a reordered packet is delayed an extra 50 ms). `transport::udp` (feature `udp`, off for the web): `UdpServer` / `UdpClient` over renet2_netcode with `PrivateKey`, `connect_token` / `TokenParams` (client id, addresses, expiry, timeout, 256 bytes of user data) and byte round-trips for tokens, insecure servers for development, and `ConditionedSocket` for real sockets under simulated conditions.
+  - **Tests:** `crates/ackee_net/tests/transport.rs` (loopback): ids and events, every channel both ways, the sequenced channel dropping overtaken messages under reordering while the plain channel keeps them, 500 reliable messages in order under 150 ms / 20 ms / 30% loss plus duplicates and reordering, a 20 KB message sliced and rebuilt under loss, the size cap, latency measured in ticks, conditions changed live, identical runs from one seed, client- and server-side disconnects, a dropped server and a dropped-before-accept client, stats measuring the round trip, and a boxed transport. `tests/udp.rs` (real sockets): two secure clients with tokens (one from the server, one from a matchmaker with user data) exchanging on every channel plus a 30 KB message, disconnects both ways, an insecure server, a wrong protocol id timing out, a token from another key refused, and conditioned sockets keeping 200 reliable messages in order while losing unreliable ones.
 - [ ] **Simulation model:** 60 Hz server ticks, 30 Hz snapshots (configurable in `ackee.toml` `[net]`). Roles: `Standalone`, `DedicatedServer`, `ListenServer`, `Client`. The protocol version and replication-schema hash are checked on connect.
 - [ ] **Identity:** the server allocates `NetId(u32)`. Level entities derive their `NetId` from `SceneId`, so they need no spawn message. A `NetEntityMap` resource; entity references travel as `NetId`.
 - [ ] **`Replicated` component:** `owner` (`Server` or `Client(id)`), `relevancy` (`Always`, `Distance(r)`, `OwnerOnly`), `priority`, `interpolate`, `predict` (`None` or `Owner`).
@@ -727,7 +729,7 @@ Each is written as an ADR in `docs/adr/` when its phase starts. Phase 5 used 000
 | 8 | Animation layers and pose overrides | `Animator` exposes local poses, masked layers and a per-joint override hook that ragdolls and future IK write into. |
 | 8 | Ragdoll architecture | Internal bodies with bone ids in `user_data`; kinematic, dynamic, powered and partial modes; get-up blending; fixed-update ordering. |
 | 9 | Networking model | Server-authoritative ticks, acked-baseline deltas, owner prediction with re-simulation, interpolation, lag compensation. |
-| 9 | Transport | renet2 behind a narrow `Transport` trait (custom fallback); WebTransport and WebSocket for browsers; loopback plus condition simulator. |
+| 9 | Transport (ADR 0019) | renet2 behind a narrow `Transport` trait (custom fallback); WebTransport and WebSocket for browsers; loopback plus condition simulator. |
 | 9 | Replication schema and RPCs | Schema from reflection flags and quantization, hash checked on connect; RPC kinds, ownership checks, rate limits. |
 | 10 | Visual scripting execution | Bytecode VM in the host as the third module language; no JIT; instruction budgets; native export later. |
 | 10 | Graph asset format | RON with stable node ids and string keys; sorted output; unknown keys become warnings. |

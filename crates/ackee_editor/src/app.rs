@@ -102,6 +102,8 @@ pub struct UiState {
     pub gizmo_local: bool,
     pub snapping: bool,
     pub view: ViewCamera,
+    /// What the view shows: the lit scene or a renderer debug view.
+    pub debug_view: ackee_engine::render::DebugView,
     /// The viewport's size in physical pixels, measured while drawing the UI.
     pub viewport_pixels: Option<[u32; 2]>,
     /// The viewport's rectangle in window pixels: left, top, width, height.
@@ -184,6 +186,7 @@ impl EditorApp {
                 gizmo_local: false,
                 snapping: false,
                 view: ViewCamera::Scene,
+                debug_view: ackee_engine::render::DebugView::None,
                 viewport_pixels: None,
                 viewport_rect: None,
                 viewport_texture: None,
@@ -332,10 +335,12 @@ impl EditorApp {
             return;
         }
         let pixels = self.ui.viewport_pixels;
+        let debug_view = self.ui.debug_view;
         let result = world.resource_scope::<Renderer, _>(|world, renderer| {
             if let Some([width, height]) = pixels {
                 renderer.resize(width, height);
             }
+            renderer.set_debug_view(debug_view);
             if game_view {
                 renderer.render_world(world)
             } else {
@@ -794,6 +799,17 @@ impl EditorApp {
             ui.label("View:");
             ui.selectable_value(&mut self.ui.view, ViewCamera::Scene, "Scene");
             ui.selectable_value(&mut self.ui.view, ViewCamera::Game, "Game");
+            egui::ComboBox::from_id_salt("debug_view")
+                .selected_text(self.ui.debug_view.label())
+                .show_ui(ui, |ui| {
+                    for view in ackee_engine::render::DebugView::ALL {
+                        ui.selectable_value(&mut self.ui.debug_view, view, view.label());
+                    }
+                })
+                .response
+                .on_hover_text(
+                    "Albedo, normals, how many lights shade each cluster, shadow cascades or overdraw",
+                );
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let building = self.ui.build.as_ref().is_some_and(|b| b.result().is_none());

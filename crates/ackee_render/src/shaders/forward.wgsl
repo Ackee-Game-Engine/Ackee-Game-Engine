@@ -68,6 +68,46 @@ fn vs_skinned(
     return out;
 }
 
+// Debug views (DebugView in renderer.rs): what a surface is made of or how the renderer handles
+// it, instead of its lit color.
+fn debug_color(in: VertexOut, albedo: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
+    switch frame.debug.x {
+        case 2u: {
+            return n * 0.5 + 0.5;
+        }
+        case 3u: {
+            // Point and spot lights in the fragment's cluster: blue for none, through green, to
+            // red at 16, white beyond.
+            var lights = 0.0;
+            if frame.light_counts.y > 0u {
+                lights = f32(cluster_range(cluster_of(in.clip_position, in.world_position)).y);
+            }
+            let t = lights / 16.0;
+            if t > 1.0 {
+                return vec3<f32>(1.0);
+            }
+            let cold = vec3<f32>(0.0, 0.05, 0.3);
+            let warm = mix(vec3<f32>(0.0, 0.8, 0.1), vec3<f32>(1.0, 0.1, 0.0), max(t * 2.0 - 1.0, 0.0));
+            return mix(cold, warm, min(t * 2.0, 1.0));
+        }
+        case 4u: {
+            // The main light's cascade, over the surface's brightness: red, green, blue, yellow,
+            // grey past the last.
+            let depth = dot(in.world_position - frame.camera_position.xyz, frame.camera_forward.xyz);
+            var tints = array<vec3<f32>, 5>(
+                vec3<f32>(1.0, 0.25, 0.25), vec3<f32>(0.25, 1.0, 0.25), vec3<f32>(0.3, 0.45, 1.0),
+                vec3<f32>(1.0, 0.9, 0.2), vec3<f32>(0.5, 0.5, 0.5),
+            );
+            let cascade = min(cascade_index(depth), 4u);
+            let shade = 0.35 + 0.65 * luminance(albedo);
+            return tints[cascade] * shade;
+        }
+        default: {
+            return albedo;
+        }
+    }
+}
+
 // Lit shading. Back faces (of double-sided materials) shade with the normal flipped.
 // `screen_ao` darkens ambient light (screen-space ambient occlusion; 1 for none).
 fn shade_lit(in: VertexOut, front_facing: bool, screen_ao: f32) -> vec4<f32> {
@@ -92,6 +132,9 @@ fn shade_lit(in: VertexOut, front_facing: bool, screen_ao: f32) -> vec4<f32> {
         let normal_z = sqrt(max(1.0 - dot(normal_xy, normal_xy), 0.0));
         let scaled = vec3<f32>(normal_xy * material.params.z, normal_z);
         n = normalize(t * scaled.x + b * scaled.y + n * scaled.z);
+    }
+    if frame.debug.x != 0u {
+        return vec4<f32>(debug_color(in, albedo.rgb, n), albedo.a);
     }
     let v = normalize(frame.camera_position.xyz - in.world_position);
     let l = normalize(-frame.light_direction.xyz);
@@ -156,5 +199,15 @@ fn fs_masked(in: VertexOut, @builtin(front_facing) front_facing: bool) -> @locat
 fn fs_unlit(in: VertexOut) -> @location(0) vec4<f32> {
     let albedo = material_albedo(in.uv, in.uv1);
     let emissive_map = textureSample(emissive_texture, material_sampler, map_uv(MAP_EMISSIVE, in.uv, in.uv1)).rgb;
+    if frame.debug.x != 0u {
+        return vec4<f32>(debug_color(in, albedo.rgb, normalize(in.world_normal)), albedo.a);
+    }
     return vec4<f32>(albedo.rgb + material.emissive.rgb * emissive_map, albedo.a);
+}
+
+// The overdraw debug view: every fragment of every surface adds the same small amount, with
+// depth testing off, so bright areas are drawn many times over.
+@fragment
+fn fs_overdraw(in: VertexOut) -> @location(0) vec4<f32> {
+    return vec4<f32>(0.1, 0.05, 0.02, 1.0);
 }

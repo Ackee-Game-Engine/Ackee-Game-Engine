@@ -1,8 +1,10 @@
 //! The scene view: the rendered scene, camera navigation, picking, the transform gizmo,
-//! overlays (grid, selection bounds, camera and light markers) and asset drops.
+//! overlays (grid, selection bounds, camera and light markers, light ranges and cones, light
+//! probe volumes) and asset drops.
 
 use std::path::PathBuf;
 
+use ackee_editor_core::gizmos::GizmoShape;
 use ackee_editor_core::picking::Ray;
 use ackee_editor_core::{Editor, EditorCamera, EntityKind, PlayState};
 use ackee_engine::core::math::{Mat4, Vec2, Vec3};
@@ -80,6 +82,7 @@ pub fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
     draw_markers(&painter, editor, rect);
     for entity in editor.selected() {
         draw_selection(&painter, editor, entity, rect);
+        draw_light_gizmos(&painter, editor, entity, rect);
     }
 
     let gizmo_used = gizmo(ui, editor, state, rect);
@@ -360,6 +363,40 @@ fn draw_markers(painter: &egui::Painter, editor: &Editor, rect: Rect) {
             transform.translation + transform.forward() * 1.5,
         ) {
             painter.line_segment([p, q], Stroke::new(1.5, color.gamma_multiply(0.8)));
+        }
+    }
+}
+
+/// A selected light's range (and a spot light's cones), and a probe volume's box and probes.
+fn draw_light_gizmos(
+    painter: &egui::Painter,
+    editor: &Editor,
+    entity: ackee_engine::ecs::Entity,
+    rect: Rect,
+) {
+    for line in editor.gizmo_lines(entity) {
+        let stroke = match line.shape {
+            GizmoShape::LightRange => Stroke::new(1.2, Color32::from_rgb(255, 214, 90)),
+            GizmoShape::InnerCone => {
+                Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 214, 90, 120))
+            }
+            GizmoShape::ProbeVolume => Stroke::new(1.5, Color32::from_rgb(90, 220, 230)),
+        };
+        if let Some((p, q)) = project_segment(&editor.camera, rect, line.from, line.to) {
+            painter.line_segment([p, q], stroke);
+        }
+    }
+    let aspect = rect.width() / rect.height().max(1.0);
+    for point in editor.probe_points(entity) {
+        let Some(uv) = editor.camera.project(point, aspect) else {
+            continue;
+        };
+        let pos = Pos2::new(
+            rect.left() + uv.x * rect.width(),
+            rect.top() + uv.y * rect.height(),
+        );
+        if rect.contains(pos) {
+            painter.circle_filled(pos, 2.0, Color32::from_rgba_unmultiplied(90, 220, 230, 170));
         }
     }
 }

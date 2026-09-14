@@ -10,6 +10,7 @@ pub mod bake;
 pub mod build;
 pub mod camera;
 mod editor;
+pub mod gizmos;
 pub mod history;
 pub mod picking;
 pub mod prefab;

@@ -253,6 +253,54 @@ struct FrameUniform {
     probe_counts: [u32; 4],
     /// x: 1 / width, y: 1 / height, z: 1 when screen-space ambient occlusion is on
     screen: [f32; 4],
+    /// x: the debug view
+    debug: [u32; 4],
+}
+
+/// What the scene view shows instead of the lit scene, to inspect how a frame is built.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum DebugView {
+    /// The lit scene.
+    #[default]
+    None,
+    /// Base color (textures times factors), unlit.
+    Albedo,
+    /// World-space shading normals (after normal maps) as colors.
+    Normals,
+    /// How many point and spot lights shade each pixel's cluster: blue for none, green, then
+    /// red at 16, white beyond.
+    LightClusters,
+    /// Which of the main light's shadow cascades each surface uses: red, green, blue, yellow.
+    Cascades,
+    /// How many times each pixel is drawn, brighter for more.
+    Overdraw,
+}
+
+impl DebugView {
+    pub const ALL: [Self; 6] = [
+        Self::None,
+        Self::Albedo,
+        Self::Normals,
+        Self::LightClusters,
+        Self::Cascades,
+        Self::Overdraw,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::None => "Lit",
+            Self::Albedo => "Albedo",
+            Self::Normals => "Normals",
+            Self::LightClusters => "Light clusters",
+            Self::Cascades => "Shadow cascades",
+            Self::Overdraw => "Overdraw",
+        }
+    }
+
+    /// The shader's code for this view.
+    fn code(self) -> u32 {
+        self as u32
+    }
 }
 
 /// The renderer's light unit is the kilolux; lumens and candela convert with this.
@@ -511,6 +559,7 @@ pub struct Renderer {
     gpu_timer: Option<crate::gpu_timing::GpuTimer>,
     /// Compiled pipelines kept between runs (Vulkan, when a directory is set).
     pipeline_cache: Option<crate::pipeline_cache::PipelineCacheFile>,
+    debug_view: DebugView,
     ui: crate::ui::UiRenderer,
     soft_dot: Handle<GpuTexture>,
 }
@@ -909,6 +958,7 @@ impl Renderer {
             particle_compute,
             gpu_timer,
             pipeline_cache,
+            debug_view: DebugView::None,
             ui,
             soft_dot: Handle::from_raw_parts(u32::MAX, 0),
         };
@@ -1034,6 +1084,21 @@ impl Renderer {
             Some(file) => file.save(),
             None => Ok(()),
         }
+    }
+
+    /// Shows a debug view instead of the lit scene (or the scene again with
+    /// [`DebugView::None`]). Debug views skip bloom and tonemapping, so their colors are exact.
+    pub fn set_debug_view(&mut self, view: DebugView) {
+        if view == self.debug_view {
+            return;
+        }
+        self.debug_view = view;
+        self.post.debug = view != DebugView::None;
+        self.post.resize(&self.device, self.width, self.height);
+    }
+
+    pub fn debug_view(&self) -> DebugView {
+        self.debug_view
     }
 
     /// Whether an environment lights the scene.
@@ -1178,6 +1243,7 @@ impl Renderer {
             self.shadow_maps = shadow_maps;
         }
         post.settings = self.post.settings;
+        post.debug = self.post.debug;
         post.resize(&self.device, self.width, self.height);
         let storage = self.caps.tier == Tier::Full;
         if self.objects.chunked() == storage {
@@ -2116,6 +2182,7 @@ impl Renderer {
             probe_min: self.light_probes.min,
             probe_cell: self.light_probes.cell,
             probe_counts: self.light_probes.counts,
+            debug: [self.debug_view.code(), 0, 0, 0],
             screen: [
                 1.0 / self.width as f32,
                 1.0 / self.height as f32,
@@ -2598,6 +2665,7 @@ impl Renderer {
                 }
             });
         }
+        let overdraw = self.debug_view == DebugView::Overdraw;
         let mut forward_reads = vec![shadow_map, local_shadow_maps, light_clusters];
         if let Some(compute) = particle_compute {
             let particles = graph.declare("particle instances");
@@ -2728,7 +2796,11 @@ impl Renderer {
                     current = None;
                 }
                 if current != Some(key) {
-                    pass.set_pipeline(&scene.forward[&key]);
+                    pass.set_pipeline(if overdraw {
+                        &scene.overdraw[usize::from(key.skinned)]
+                    } else {
+                        &scene.forward[&key]
+                    });
                     pass.set_bind_group(0, frame_bind_group, &[]);
                     current = Some(key);
                 }
@@ -3181,6 +3253,8 @@ struct SceneLayouts<'a> {
 struct ScenePipelines {
     /// Every combination of material template, skinning and double-sidedness.
     forward: std::collections::HashMap<PipelineKey, wgpu::RenderPipeline>,
+    /// The overdraw debug view: `[static, skinned]`, additive with no depth test.
+    overdraw: [wgpu::RenderPipeline; 2],
     /// Shadow pipelines: `[opaque, masked]` × `[static, skinned]`.
     shadows: [[wgpu::RenderPipeline; 2]; 2],
 }
@@ -3372,8 +3446,66 @@ fn create_scene_pipelines(
             cache,
         })
     };
+    let overdraw = |skinned: bool| {
+        let (layout, vertex_entry, buffers): (_, _, &[Option<wgpu::VertexBufferLayout<'_>>]) =
+            if skinned {
+                (
+                    &skinned_layout,
+                    "vs_skinned",
+                    &[
+                        Some(vertex_layout.clone()),
+                        Some(skin_vertex_layout.clone()),
+                    ],
+                )
+            } else {
+                (&static_layout, "vs_main", &[Some(vertex_layout.clone())])
+            };
+        let additive = wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::One,
+            dst_factor: wgpu::BlendFactor::One,
+            operation: wgpu::BlendOperation::Add,
+        };
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("ackee overdraw pipeline"),
+            layout: Some(layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some(vertex_entry),
+                compilation_options: Default::default(),
+                buffers,
+            },
+            primitive: wgpu::PrimitiveState {
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH_FORMAT,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::Always),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_overdraw"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: crate::post::HDR_FORMAT,
+                    blend: Some(wgpu::BlendState {
+                        color: additive,
+                        alpha: additive,
+                    }),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache,
+        })
+    };
     ScenePipelines {
         forward,
+        overdraw: [overdraw(false), overdraw(true)],
         shadows: [
             [shadow(false, false), shadow(false, true)],
             [shadow(true, false), shadow(true, true)],

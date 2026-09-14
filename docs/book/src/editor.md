@@ -18,6 +18,13 @@ either language.
   switch between the move, rotate and scale gizmos, with local/world space and snapping in the
   toolbar; the gizmo works in world space, also on children. Drag prefabs and models from the
   content browser into the view to place them.
+  - A selected point light shows how far it reaches, a spot light its cone (and the brighter
+    inner cone), and a light probe volume its box with a dot for every probe.
+  - The toolbar's view menu shows the scene **Lit** or as a debug view: **Albedo** (material
+    colors), **Normals**, **Light clusters** (how many point and spot lights reach each part of
+    the view: blue for none, green, red at 16, white beyond), **Shadow cascades** (red, green,
+    blue and yellow bands for the sun's shadow cascades) and **Overdraw** (brighter where
+    surfaces are drawn over each other).
 - **Hierarchy:** the scene as a tree, with a filter. Create entities from presets (Empty, Cube,
   Sphere, Plane, Capsule, Physics Cube, Directional Light, Point Light, Spot Light, Camera,
   Sprite, 2D Camera, Particle Emitter), at the top level or as children (right-click > Create Child); rename, duplicate

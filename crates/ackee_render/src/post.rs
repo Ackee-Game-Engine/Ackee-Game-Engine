@@ -96,6 +96,8 @@ pub(crate) struct PostProcess {
     /// FXAA: the composite goes here, then FXAA writes the output.
     fxaa_pass: Option<(wgpu::TextureView, Pass)>,
     pub(crate) hdr_view: wgpu::TextureView,
+    /// A debug view is showing: no bloom, exposure or tonemapping, so its colors are exact.
+    pub(crate) debug: bool,
     mips: Vec<wgpu::TextureView>,
     down_passes: Vec<Pass>,
     up_passes: Vec<Pass>,
@@ -243,6 +245,7 @@ impl PostProcess {
             output_format,
             fxaa_pass: None,
             hdr_view: placeholder,
+            debug: false,
             mips: Vec::new(),
             down_passes: Vec::new(),
             up_passes: Vec::new(),
@@ -299,13 +302,17 @@ impl PostProcess {
 
         let params = Params {
             texel_size: size_of_view(&self.hdr_view),
-            intensity: if self.mips.is_empty() {
+            intensity: if self.mips.is_empty() || self.debug {
                 0.0
             } else {
                 self.settings.bloom_intensity
             },
-            exposure: self.settings.exposure,
-            tonemap: f32::from(u8::from(self.settings.tonemapping)),
+            exposure: if self.debug {
+                1.0
+            } else {
+                self.settings.exposure
+            },
+            tonemap: f32::from(u8::from(self.settings.tonemapping && !self.debug)),
             ..Params::zeroed()
         };
         let buffer = uniform(device, params);

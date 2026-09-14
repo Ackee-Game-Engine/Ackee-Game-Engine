@@ -37,6 +37,8 @@ struct Frame {
     probe_counts: vec4<u32>,
     // x: 1 / width, y: 1 / height, z: 1 when screen-space ambient occlusion is on
     screen: vec4<f32>,
+    // x: the debug view (DebugView in renderer.rs; 0 draws the scene)
+    debug: vec4<u32>,
 };
 
 // A point or spot light.
@@ -183,13 +185,9 @@ fn cascade_shadow(cascade: u32, world_position: vec3<f32>, normal: vec3<f32>, n_
     return pcf(shadow_map, cascade, clip, bias, frame.shadow_params.z);
 }
 
-// The main light's shadow at `depth` along the view: the cascade that depth falls in, blended
-// into the next over the last tenth of it, fading out past the last one.
-fn shadow_factor(world_position: vec3<f32>, normal: vec3<f32>, n_dot_l: f32, depth: f32) -> f32 {
+// The cascade `depth` along the view falls in, or the cascade count past the last one.
+fn cascade_index(depth: f32) -> u32 {
     let count = u32(frame.shadow_params.y);
-    if frame.shadow_params.x < 0.5 || count == 0u {
-        return 1.0;
-    }
     var cascade = count;
     for (var i = 0u; i < count; i++) {
         if depth < frame.cascade_params[i].x {
@@ -197,6 +195,17 @@ fn shadow_factor(world_position: vec3<f32>, normal: vec3<f32>, n_dot_l: f32, dep
             break;
         }
     }
+    return cascade;
+}
+
+// The main light's shadow at `depth` along the view: the cascade that depth falls in, blended
+// into the next over the last tenth of it, fading out past the last one.
+fn shadow_factor(world_position: vec3<f32>, normal: vec3<f32>, n_dot_l: f32, depth: f32) -> f32 {
+    let count = u32(frame.shadow_params.y);
+    if frame.shadow_params.x < 0.5 || count == 0u {
+        return 1.0;
+    }
+    let cascade = cascade_index(depth);
     if cascade == count {
         return 1.0;
     }

@@ -1,11 +1,12 @@
 // Depth and motion pre-pass (screen_space.rs): opaque geometry's depth, for ambient occlusion
 // and temporal anti-aliasing, and each pixel's motion since the last frame in normalized device
 // coordinates (current minus previous, without the jitter). Previous positions come from last
-// frame's model matrices and joint palettes. Depth is also written to a float color target,
-// because WebGL2 can't read depth textures texel by texel.
+// frame's model matrices and joint palettes. Depth is also written to a color target
+// (common/depth.wgsl), because WebGL2 can't read depth textures texel by texel.
 
 #include "common/object.wgsl"
 #include "common/material.wgsl"
+#include "common/depth.wgsl"
 
 struct MotionView {
     // This frame's view-projection with the TAA jitter (what the forward pass draws with).
@@ -98,7 +99,7 @@ fn motion_targets(in: MotionOut) -> MotionTargets {
     var out: MotionTargets;
     let motion = in.current.xy / in.current.w - in.previous.xy / in.previous.w;
     out.velocity = vec4<f32>(motion, 0.0, 1.0);
-    out.depth = vec4<f32>(in.clip_position.z, 0.0, 0.0, 1.0);
+    out.depth = pack_depth(in.clip_position.z);
     return out;
 }
 

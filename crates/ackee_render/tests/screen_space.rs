@@ -413,3 +413,46 @@ fn taa_follows_skinned_animation() {
     }
     assert!(worst < 3.0, "worst mean difference {worst}");
 }
+
+#[test]
+fn packed_depth_matches_float_depth() {
+    // GPUs that can't render to 32-bit float textures get the pre-pass depth packed into 8-bit
+    // channels; ambient occlusion and TAA must look the same either way.
+    let Some(mut renderer) = headless_renderer(160, 120) else {
+        return;
+    };
+    let float_targets = renderer.caps().float_render_targets;
+    let tiers: &[Tier] = if renderer.caps().tier == Tier::Full {
+        &[Tier::Full, Tier::Downlevel]
+    } else {
+        &[Tier::Downlevel]
+    };
+    let converged = |renderer: &mut Renderer| {
+        let world = cube_on_floor(renderer, ambient_only());
+        set(renderer, |s| {
+            s.anti_aliasing = AntiAliasing::Taa;
+            s.ambient_occlusion = Some(AmbientOcclusion {
+                radius: 0.6,
+                intensity: 1.5,
+            });
+        });
+        (0..16).map(|_| render(renderer, &world)).last().unwrap()
+    };
+    for &tier in tiers {
+        renderer.set_tier(tier).unwrap();
+        renderer.set_float_render_targets(false).unwrap();
+        let packed = converged(&mut renderer);
+        save(&packed, &format!("packed_depth_{tier:?}.png"));
+        let (contact, open) = contact_and_open(&packed);
+        assert!(
+            contact + 30 < open,
+            "{tier:?}: the crease still darkens: {contact} vs {open}"
+        );
+        if float_targets {
+            renderer.set_float_render_targets(true).unwrap();
+            let float = converged(&mut renderer);
+            let difference = mean_difference(&packed, &float);
+            assert!(difference < 0.25, "{tier:?}: {difference}");
+        }
+    }
+}

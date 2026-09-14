@@ -1,0 +1,8 @@
+// A lamp under a stall's awning, shining down on the counter. Point the entity down.
+(
+    name: Some("Stall lamp"),
+    mesh: Some(Cube),
+    transform: (scale: (0.3, 0.3, 0.12)),
+    material: Some((template: Unlit, base_color: (0.0, 0.0, 0.0, 1.0), emissive: (5.0, 4.2, 3.0))),
+    spot_light: Some((color: (1.0, 0.85, 0.6), intensity: 900.0, range: 6.0, inner_degrees: 30.0, outer_degrees: 55.0, shadows: true)),
+)

@@ -1,0 +1,213 @@
+//! Frame times with many visible point and spot lights, for `docs/perf.md`.
+//!
+//! Renders a night scene headless (a floor, rows of boxes and `--lights` seeded lights, all in
+//! view) with shadows, ambient occlusion and TAA, waiting for the GPU after every frame, and
+//! prints the frame times.
+//!
+//! ```text
+//! cargo run --release -p ackee_render --example many_lights -- [--lights 1000] [--width 1920]
+//!     [--height 1080] [--frames 600] [--downlevel]
+//! ```
+//!
+//! `--downlevel` renders on the WebGL2-level tier, whose budget is 256 lights. `WGPU_BACKEND`
+//! picks the backend (`vulkan`, `dx12`, `gl`).
+
+use std::time::{Duration, Instant};
+
+use ackee_asset::MeshData;
+use ackee_core::math::{Quat, Vec3};
+use ackee_ecs::World;
+use ackee_render::{
+    AmbientOcclusion, AntiAliasing, Camera, DirectionalLight, MaterialDesc, MeshRenderer,
+    PointLight, PostSettings, Renderer, SpotLight, Tier,
+};
+use ackee_scene::Transform;
+
+struct Options {
+    lights: usize,
+    width: u32,
+    height: u32,
+    frames: usize,
+    downlevel: bool,
+}
+
+fn options() -> Options {
+    let mut options = Options {
+        lights: 1000,
+        width: 1920,
+        height: 1080,
+        frames: 600,
+        downlevel: false,
+    };
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        let mut number = || -> usize {
+            args.next()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or_else(|| panic!("{arg} needs a number"))
+        };
+        match arg.as_str() {
+            "--lights" => options.lights = number(),
+            "--width" => options.width = number() as u32,
+            "--height" => options.height = number() as u32,
+            "--frames" => options.frames = number(),
+            "--downlevel" => options.downlevel = true,
+            other => panic!("unknown argument {other}"),
+        }
+    }
+    options
+}
+
+/// A small deterministic generator (xorshift), so the scene is the same every run.
+struct Random(u64);
+
+impl Random {
+    fn range(&mut self, min: f32, max: f32) -> f32 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        min + (max - min) * ((self.0 >> 40) as f32 / (1u64 << 24) as f32)
+    }
+}
+
+fn scene(renderer: &mut Renderer, count: usize) -> World {
+    let floor = renderer.upload_mesh(&MeshData::plane(80.0, 1.0));
+    let cube = renderer.upload_mesh(&MeshData::cube(1.0));
+    let material = renderer.create_material(MaterialDesc {
+        base_color: [0.6, 0.6, 0.6, 1.0],
+        roughness: 0.7,
+        ..Default::default()
+    });
+    let mut world = World::new();
+    world.spawn_bundle((
+        Transform::from_xyz(0.0, 14.0, 30.0).looking_at(Vec3::new(0.0, 0.0, -6.0), Vec3::Y),
+        Camera {
+            far: 150.0,
+            ..Default::default()
+        },
+    ));
+    world.spawn_bundle((
+        Transform::default().looking_to(Vec3::new(-0.3, -1.0, -0.4), Vec3::Y),
+        DirectionalLight {
+            intensity: 0.03,
+            ambient: [0.01, 0.01, 0.015],
+            ..Default::default()
+        },
+    ));
+    world.spawn_bundle((
+        Transform::default(),
+        MeshRenderer {
+            mesh: floor,
+            material,
+        },
+    ));
+    for row in 0..4 {
+        for i in 0..16 {
+            world.spawn_bundle((
+                Transform::from_xyz(-30.0 + 4.0 * i as f32, 0.75, -24.0 + 10.0 * row as f32)
+                    .with_scale(Vec3::new(1.5, 1.5, 1.5)),
+                MeshRenderer {
+                    mesh: cube,
+                    material,
+                },
+            ));
+        }
+    }
+    let mut random = Random(0x9e37_79b9_7f4a_7c15);
+    for i in 0..count {
+        let position = Vec3::new(
+            random.range(-26.0, 26.0),
+            random.range(0.5, 4.0),
+            random.range(-26.0, 12.0),
+        );
+        let color = [
+            random.range(0.4, 1.0),
+            random.range(0.3, 1.0),
+            random.range(0.2, 1.0),
+        ];
+        let range = random.range(3.0, 7.0);
+        if i % 5 == 0 {
+            let tilt = Quat::from_rotation_x(-random.range(1.2, 1.5));
+            world.spawn_bundle((
+                Transform {
+                    translation: position,
+                    rotation: tilt,
+                    ..Default::default()
+                },
+                SpotLight {
+                    color,
+                    intensity: random.range(200.0, 1200.0),
+                    range,
+                    inner_angle: 0.4,
+                    outer_angle: 0.7,
+                    shadows: false,
+                },
+            ));
+        } else {
+            world.spawn_bundle((
+                Transform::from_translation(position),
+                PointLight {
+                    color,
+                    intensity: random.range(500.0, 3000.0),
+                    range,
+                    shadows: false,
+                },
+            ));
+        }
+    }
+    world
+}
+
+fn main() {
+    let options = options();
+    let mut renderer = pollster::block_on(Renderer::headless(options.width, options.height))
+        .expect("a GPU adapter");
+    if options.downlevel {
+        renderer
+            .set_tier(Tier::Downlevel)
+            .expect("every GPU has the Downlevel tier");
+    }
+    renderer.set_post_settings(PostSettings {
+        exposure: 1.5,
+        anti_aliasing: AntiAliasing::Taa,
+        ambient_occlusion: Some(AmbientOcclusion::default()),
+        ..Default::default()
+    });
+    let world = scene(&mut renderer, options.lights);
+    let frame = |renderer: &mut Renderer| {
+        let start = Instant::now();
+        renderer.render_world(&world).expect("frame renders");
+        renderer
+            .device()
+            .poll(wgpu::PollType::wait_indefinitely())
+            .expect("the GPU finishes the frame");
+        start.elapsed()
+    };
+    for _ in 0..60 {
+        frame(&mut renderer);
+    }
+    let mut times: Vec<Duration> = (0..options.frames).map(|_| frame(&mut renderer)).collect();
+    let stats = renderer.stats();
+    times.sort();
+    let mean = times.iter().sum::<Duration>() / times.len() as u32;
+    let percentile = |p: f64| times[((times.len() - 1) as f64 * p).round() as usize];
+    let ms = |d: Duration| d.as_secs_f64() * 1000.0;
+    let info = renderer.info();
+    println!(
+        "{} ({}), {:?} tier",
+        info.adapter_name, info.backend, info.tier
+    );
+    println!(
+        "{}x{}, {} lights in the scene, {} visible and shaded",
+        options.width, options.height, options.lights, stats.local_lights
+    );
+    println!(
+        "{} frames: mean {:.2} ms ({:.0} fps), median {:.2} ms, 99th percentile {:.2} ms, worst {:.2} ms",
+        times.len(),
+        ms(mean),
+        1000.0 / ms(mean),
+        ms(percentile(0.5)),
+        ms(percentile(0.99)),
+        ms(*times.last().unwrap()),
+    );
+}

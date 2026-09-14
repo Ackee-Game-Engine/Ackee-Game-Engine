@@ -13,11 +13,13 @@ struct AoParams {
 };
 
 @group(0) @binding(0) var<uniform> params: AoParams;
-// The pre-pass depth (R32Float): the depth buffer's value, 1 where nothing was drawn.
+// The pre-pass depth (common/depth.wgsl): the depth buffer's value, 1 where nothing was drawn.
 @group(0) @binding(1) var depth_texture: texture_2d<f32>;
 
+#include "common/depth.wgsl"
+
 fn depth_texel(pixel: vec2<i32>) -> f32 {
-    return textureLoad(depth_texture, pixel, 0).r;
+    return unpack_depth(textureLoad(depth_texture, pixel, 0));
 }
 
 struct VertexOut {

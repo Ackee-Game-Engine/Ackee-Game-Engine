@@ -691,8 +691,8 @@ impl Renderer {
             "renderer initialized"
         );
         let shader_sources = ShaderSources::Builtin;
-        let shaders = BuiltShaders::build(&shader_sources, caps.tier)
-            .expect("the built-in shaders preprocess");
+        let shaders =
+            BuiltShaders::build(&shader_sources, &caps).expect("the built-in shaders preprocess");
 
         let uniform_entry = |binding, visibility, dynamic| wgpu::BindGroupLayoutEntry {
             binding,
@@ -1018,6 +1018,22 @@ impl Renderer {
         Ok(())
     }
 
+    /// Renders as if the GPU had no renderable 32-bit float textures (`false`), packing the
+    /// screen-space passes' depth into 8-bit channels as such GPUs do, or goes back to what the
+    /// GPU supports (`true`). For testing the fallback on any GPU.
+    pub fn set_float_render_targets(&mut self, enabled: bool) -> Result<(), String> {
+        if enabled && !self.detected_caps.float_render_targets {
+            return Err("this GPU can't render to 32-bit float textures".into());
+        }
+        let previous = self.caps;
+        self.caps.float_render_targets = enabled;
+        if let Err(error) = self.reload_shaders() {
+            self.caps = previous;
+            return Err(error);
+        }
+        Ok(())
+    }
+
     /// Lights the scene with an environment (see [`ackee_asset::load_environment`]) and shows
     /// its sky behind everything, or goes back to the hemisphere ambient light and the clear
     /// color. Both tiers shade it the same way.
@@ -1134,7 +1150,7 @@ impl Renderer {
     /// preprocess or compile, the old pipelines stay and the error is returned.
     pub fn reload_shaders(&mut self) -> Result<(), String> {
         let shaders =
-            BuiltShaders::build(&self.shader_sources, self.caps.tier).map_err(|e| e.to_string())?;
+            BuiltShaders::build(&self.shader_sources, &self.caps).map_err(|e| e.to_string())?;
         let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
         let full = self.caps.tier == Tier::Full;
         let cache = self.pipeline_cache.as_ref().map(|file| &file.cache);
@@ -1179,7 +1195,9 @@ impl Renderer {
         let sky_pipeline = self
             .environment
             .create_pipeline(&self.device, &shaders.sky, cache);
-        let screen_space = if self.clusters.is_full() != full {
+        let screen_space = if self.clusters.is_full() != full
+            || self.screen_space.packed_depth() != shaders.packed_depth
+        {
             Some(ScreenSpace::new(
                 &self.device,
                 &self.queue,
@@ -3204,25 +3222,33 @@ struct BuiltShaders {
     taa: String,
     particles: String,
     lit_particles: String,
+    /// Built with `DEPTH_PACKED`: the pre-pass depth goes into 8-bit channels.
+    packed_depth: bool,
 }
 
 impl BuiltShaders {
-    fn build(sources: &ShaderSources, tier: Tier) -> Result<Self, ShaderError> {
-        let defines = [tier.define()];
+    fn build(sources: &ShaderSources, caps: &RenderCaps) -> Result<Self, ShaderError> {
+        let packed_depth = !caps.float_render_targets;
+        let defines: &[&str] = if packed_depth {
+            &[caps.tier.define(), "DEPTH_PACKED"]
+        } else {
+            &[caps.tier.define()]
+        };
         Ok(Self {
-            forward: sources.build("forward.wgsl", &defines)?,
-            shadow: sources.build("shadow.wgsl", &defines)?,
-            cluster_bounds: sources.build("clustered/bounds.wgsl", &defines)?,
-            cluster_cull: sources.build("clustered/cull.wgsl", &defines)?,
-            post: sources.build("post.wgsl", &defines)?,
-            overlay: sources.build("overlay.wgsl", &defines)?,
-            ui: sources.build("ui.wgsl", &defines)?,
-            sky: sources.build("sky.wgsl", &defines)?,
-            motion: sources.build("motion.wgsl", &defines)?,
-            ao: sources.build("ao.wgsl", &defines)?,
-            taa: sources.build("taa.wgsl", &defines)?,
-            particles: sources.build("particles.wgsl", &defines)?,
-            lit_particles: sources.build("lit_particles.wgsl", &defines)?,
+            forward: sources.build("forward.wgsl", defines)?,
+            shadow: sources.build("shadow.wgsl", defines)?,
+            cluster_bounds: sources.build("clustered/bounds.wgsl", defines)?,
+            cluster_cull: sources.build("clustered/cull.wgsl", defines)?,
+            post: sources.build("post.wgsl", defines)?,
+            overlay: sources.build("overlay.wgsl", defines)?,
+            ui: sources.build("ui.wgsl", defines)?,
+            sky: sources.build("sky.wgsl", defines)?,
+            motion: sources.build("motion.wgsl", defines)?,
+            ao: sources.build("ao.wgsl", defines)?,
+            taa: sources.build("taa.wgsl", defines)?,
+            particles: sources.build("particles.wgsl", defines)?,
+            lit_particles: sources.build("lit_particles.wgsl", defines)?,
+            packed_depth,
         })
     }
 
@@ -3231,6 +3257,7 @@ impl BuiltShaders {
             motion: &self.motion,
             ao: &self.ao,
             taa: &self.taa,
+            packed_depth: self.packed_depth,
         }
     }
 

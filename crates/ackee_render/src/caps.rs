@@ -43,6 +43,10 @@ pub struct RenderCaps {
     /// BC1-7 textures upload as they are (`TEXTURE_COMPRESSION_BC`); without it, cooked
     /// textures are decoded to RGBA8 on the CPU. Independent of the tier.
     pub compressed_textures: bool,
+    /// 32-bit float color targets (`R32Float`) can be rendered to. Without them (some WebGL2
+    /// devices, llvmpipe's GLES context), the screen-space passes pack depth into 8-bit
+    /// channels instead. Independent of the tier.
+    pub float_render_targets: bool,
 }
 
 impl RenderCaps {
@@ -52,16 +56,24 @@ impl RenderCaps {
     /// The capabilities of an adapter, honouring `ACKEE_RENDER_TIER`.
     pub fn detect(adapter: &wgpu::Adapter) -> Self {
         let requested = std::env::var("ACKEE_RENDER_TIER").ok();
-        Self::from_parts(
-            &adapter.get_downlevel_capabilities(),
-            &adapter.limits(),
-            adapter.features(),
-            adapter.get_info().backend,
-            requested.as_deref(),
-        )
+        let float_targets = adapter
+            .get_texture_format_features(wgpu::TextureFormat::R32Float)
+            .allowed_usages
+            .contains(wgpu::TextureUsages::RENDER_ATTACHMENT);
+        Self {
+            float_render_targets: float_targets,
+            ..Self::from_parts(
+                &adapter.get_downlevel_capabilities(),
+                &adapter.limits(),
+                adapter.features(),
+                adapter.get_info().backend,
+                requested.as_deref(),
+            )
+        }
     }
 
-    /// The capabilities from their parts; `requested` is the `ACKEE_RENDER_TIER` value.
+    /// The capabilities from their parts; `requested` is the `ACKEE_RENDER_TIER` value. Float
+    /// render targets are assumed.
     pub fn from_parts(
         downlevel: &wgpu::DownlevelCapabilities,
         limits: &wgpu::Limits,
@@ -108,6 +120,7 @@ impl RenderCaps {
             indirect_draws: full && indirect_draws,
             max_texture_size: limits.max_texture_dimension_2d,
             compressed_textures: features.contains(wgpu::Features::TEXTURE_COMPRESSION_BC),
+            float_render_targets: true,
         }
     }
 }

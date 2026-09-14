@@ -100,8 +100,8 @@ fn renders_textured_cube_from_gltf() {
     let model = load_gltf(path).unwrap();
     let primitive = &model.primitives[0];
     let material_data = &model.materials[primitive.material.unwrap()];
-    let texture =
-        renderer.upload_texture(&model.images[material_data.base_color_texture.unwrap().image]);
+    let texture = renderer
+        .upload_texture(&model.images[material_data.base_color_texture.unwrap().image].image());
     let mesh = renderer.upload_mesh(&primitive.mesh);
     let material = renderer.create_material(MaterialDesc {
         base_color_texture: Some(texture.into()),
@@ -473,7 +473,7 @@ fn skinned_meshes_follow_their_joints() {
     let skeleton = model.skeleton.clone().unwrap();
     let primitive = &model.primitives[0];
     let mesh = renderer.upload_mesh(&primitive.mesh);
-    let texture = renderer.upload_texture(&model.images[0]);
+    let texture = renderer.upload_texture(&model.images[0].image());
     let material = renderer.create_material(MaterialDesc {
         base_color_texture: Some(texture.into()),
         ..Default::default()
@@ -768,4 +768,104 @@ fn mipmaps_filter_minified_textures() {
         filtered < 30,
         "with mipmaps it averages to grey: {filtered}"
     );
+}
+
+#[test]
+fn cooked_textures_render_like_their_images_with_or_without_bc_support() {
+    use ackee_asset::{CookedTexture, ImageData, MeshData, TextureUsage};
+    use ackee_render::{ColorSpace, TextureOptions};
+    let Some(mut renderer) = headless_renderer(64, 64) else {
+        return;
+    };
+    // Soft color bands, so block compression can represent them closely.
+    let image = ImageData {
+        width: 32,
+        height: 32,
+        rgba8: (0..32 * 32)
+            .flat_map(|i| [(i % 32 * 8) as u8, (i / 32 * 8) as u8, 96, 255])
+            .collect(),
+    };
+    let color = TextureUsage {
+        color: true,
+        ..Default::default()
+    };
+    let bc7 = CookedTexture::cook(&image, color, true);
+    let plane = MeshData::plane(4.0, 1.0);
+    let render = |renderer: &mut Renderer, texture| {
+        let material = MaterialDesc {
+            base_color_texture: Some(texture),
+            roughness: 1.0,
+            ..Default::default()
+        };
+        render_plane(renderer, &plane, material, Vec3::NEG_Y)
+    };
+    let difference = |a: &ackee_asset::ImageData, b: &ackee_asset::ImageData| {
+        a.rgba8
+            .iter()
+            .zip(&b.rgba8)
+            .map(|(a, b)| a.abs_diff(*b))
+            .max()
+            .unwrap()
+    };
+
+    let source = renderer.upload_texture_with(&image, TextureOptions::COLOR);
+    let reference = render(&mut renderer, source.into());
+    let compressed = renderer.caps().compressed_textures;
+    let uploaded = renderer.upload_cooked_texture(&bc7, ColorSpace::Srgb);
+    let from_bc7 = render(&mut renderer, uploaded.into());
+    assert!(
+        difference(&reference, &from_bc7) <= 16,
+        "BC7 (compressed: {compressed})"
+    );
+
+    renderer.set_compressed_textures(false).unwrap();
+    let decoded = renderer.upload_cooked_texture(&bc7, ColorSpace::Srgb);
+    let from_decoded = render(&mut renderer, decoded.into());
+    if compressed {
+        assert!(renderer.set_compressed_textures(true).is_ok());
+        // Hardware and CPU decoding of the same blocks agree closely.
+        assert!(difference(&from_bc7, &from_decoded) <= 2);
+    } else {
+        assert!(renderer.set_compressed_textures(true).is_err());
+    }
+
+    // An uncompressed cooked texture is exactly the image with its mip chain.
+    let exact = CookedTexture::cook(&image, color, false);
+    let exact = renderer.upload_cooked_texture(&exact, ColorSpace::Srgb);
+    assert!(render(&mut renderer, exact.into()).rgba8 == reference.rgba8);
+}
+
+#[test]
+fn bc5_normal_maps_shade_like_rgb_normal_maps() {
+    use ackee_asset::{CookedTexture, MeshData, TextureUsage};
+    use ackee_render::{ColorSpace, TextureOptions};
+    let Some(mut renderer) = headless_renderer(64, 64) else {
+        return;
+    };
+    let tilted = ackee_asset::ImageData {
+        width: 4,
+        height: 4,
+        rgba8: [51, 128, 230, 255].repeat(16),
+    };
+    let normal = TextureUsage {
+        normal: true,
+        ..Default::default()
+    };
+    let bc5 = CookedTexture::cook(&tilted, normal, true);
+    let plane = MeshData::plane(4.0, 1.0);
+    let light = Vec3::new(1.0, -1.0, 0.0);
+    let shade = |renderer: &mut Renderer, texture: ackee_core::Handle<ackee_render::GpuTexture>| {
+        let material = MaterialDesc {
+            base_color: [0.2, 0.2, 0.2, 1.0],
+            roughness: 1.0,
+            normal_texture: Some(texture.into()),
+            ..Default::default()
+        };
+        brightness(render_plane(renderer, &plane, material, light).pixel(32, 32))
+    };
+    let rgb = renderer.upload_texture_with(&tilted, TextureOptions::DATA);
+    let rgb = shade(&mut renderer, rgb);
+    let bc5 = renderer.upload_cooked_texture(&bc5, ColorSpace::Linear);
+    let bc5 = shade(&mut renderer, bc5);
+    assert!(rgb.abs_diff(bc5) <= 6, "RGB {rgb} vs BC5 {bc5}");
 }

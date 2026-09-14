@@ -76,11 +76,25 @@ Cooking reads everything in the asset directory (the startup scene's directory) 
 
 - **glTF models** are imported and stored as *cooked models*, ready to upload: no glTF
   parsing, base64 decoding or PNG decompression when the game loads.
+- **Material textures** (the maps materials in the startup scene, the prefabs and glTF files
+  use) become *cooked textures* under the same name: the full mip chain, block-compressed as
+  BC7 (color, metallic-roughness and occlusion maps) or BC5 (normal maps). Textures that are
+  also sprites, that mix normal and other uses, or whose size isn't a multiple of 4 keep their
+  mips as uncompressed RGBA8. GPUs without BC support decode them when they load.
 - **The startup scene, its prefabs and the input map** are parsed. The models and textures they
   use must exist inside the asset directory, so a broken or missing file fails the cook, not
   the shipped game.
-- **Textures** are checked and stored as they are. **Sounds**, fonts and other data files are
-  copied. Text and uncompressed data is compressed with LZ4.
+- **Other textures** (sprites, particles, UI images) are checked and stored as they are.
+  **Sounds**, fonts and other data files are copied. Text and uncompressed data is compressed
+  with LZ4.
+
+Block compression is lossy: packaged frames differ slightly from the loose files. To ship
+uncompressed textures, which render exactly like the loose files, set this in `ackee.toml`:
+
+```toml
+[cook]
+compress_textures = false
+```
 - **`saves/`**, hidden files and unknown file types are left out; the cook output lists them.
 
 Cooking is deterministic: the same assets always produce the same pack.

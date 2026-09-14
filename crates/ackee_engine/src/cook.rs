@@ -1,19 +1,23 @@
 //! Cooking: a game's asset directory becomes one `.ackpak` content pack.
 //!
 //! - glTF models are imported and stored as cooked models (no glTF parsing, base64 or PNG
-//!   decoding at load time).
+//!   decoding at load time), with the images their materials use as cooked textures.
 //! - The startup scene, its prefabs and the input map are parsed, and the models and textures
 //!   they use must be in the asset directory, so broken files fail the cook instead of the
 //!   shipped game.
-//! - Textures are decoded once to check them and stored as they are; sounds, fonts and other
+//! - Textures the scene's and prefabs' materials use become cooked textures (a mip chain in
+//!   BC7, BC5 or RGBA8; see [`ackee_asset::CookedTexture`]) under the same name. Other
+//!   textures are decoded once to check them and stored as they are; sounds, fonts and other
 //!   data files are copied.
 //! - `saves/`, hidden files and unknown file types are left out.
 //!
 //! A packaged player mounts the pack with [`ackee_vfs::mount`] at the directory the scene
 //! paths are relative to, and every load reads from it.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use ackee_asset::{CookedTexture, TextureUsage};
 use ackee_scene::format::{EntityDesc, MeshDesc, SceneFile};
 use ackee_vfs::PackWriter;
 
@@ -26,6 +30,9 @@ pub struct CookOptions {
     pub scene: Option<PathBuf>,
     /// The input map, validated.
     pub input: Option<PathBuf>,
+    /// Block-compress material textures (BC7 and BC5). Off stores their mip chains as RGBA8,
+    /// which renders exactly like the loose files.
+    pub compress_textures: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -131,6 +138,8 @@ pub fn cook(options: &CookOptions) -> Result<(PackWriter, CookReport), String> {
         Ok(())
     };
 
+    let usages = texture_usages(options, &names);
+
     let mut pack = PackWriter::new();
     for (name, path) in files {
         let bytes = std::fs::read(&path).map_err(|e| format!("cannot read `{name}`: {e}"))?;
@@ -141,7 +150,8 @@ pub fn cook(options: &CookOptions) -> Result<(PackWriter, CookReport), String> {
             .unwrap_or_default();
         let (kind, data, compress) = match extension.as_str() {
             "gltf" | "glb" => {
-                let model = ackee_asset::load_gltf(&path).map_err(|e| e.to_string())?;
+                let mut model = ackee_asset::load_gltf(&path).map_err(|e| e.to_string())?;
+                ackee_asset::cooked::cook_model_textures(&mut model, options.compress_textures);
                 (
                     CookKind::Model,
                     ackee_asset::cooked::encode_model(&model),
@@ -149,9 +159,19 @@ pub fn cook(options: &CookOptions) -> Result<(PackWriter, CookReport), String> {
                 )
             }
             "png" | "jpg" | "jpeg" => {
-                ackee_asset::load_image(&path).map_err(|e| e.to_string())?;
-                // Already compressed.
-                (CookKind::Texture, bytes, false)
+                let image = ackee_asset::load_image(&path).map_err(|e| e.to_string())?;
+                match usages.get(&name).filter(|usage| usage.is_material()) {
+                    Some(&usage) => {
+                        let texture = CookedTexture::cook(&image, usage, options.compress_textures);
+                        (
+                            CookKind::Texture,
+                            ackee_asset::cooked::encode_texture(&texture),
+                            true,
+                        )
+                    }
+                    // Already compressed.
+                    None => (CookKind::Texture, bytes, false),
+                }
             }
             "wav" => (CookKind::Sound, bytes, true),
             "ogg" | "flac" | "mp3" => (CookKind::Sound, bytes, false),
@@ -195,6 +215,81 @@ pub fn cook(options: &CookOptions) -> Result<(PackWriter, CookReport), String> {
             .map_err(|e| format!("cannot add `{name}`: {e}"))?;
     }
     Ok((pack, report))
+}
+
+/// How the startup scene's and the prefabs' entities use each texture file, by pack name.
+/// Files that don't parse are skipped here; the cook reports them.
+fn texture_usages(options: &CookOptions, names: &[String]) -> HashMap<String, TextureUsage> {
+    let root = &options.root;
+    let mut entities = Vec::new();
+    if let Some(scene) = &options.scene
+        && let Ok(text) = std::fs::read_to_string(scene)
+        && let Ok(scene) = SceneFile::parse(&text, scene).and_then(|s| s.resolve_prefabs(root))
+    {
+        entities.extend(scene.entities);
+    }
+    for prefab in names
+        .iter()
+        .filter(|name| name.starts_with("prefabs/") && name.ends_with(".ron"))
+    {
+        let probe = SceneFile {
+            entities: vec![EntityDesc {
+                prefab: Some(prefab.clone()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        if let Ok(resolved) = probe.resolve_prefabs(root) {
+            entities.extend(resolved.entities);
+        }
+    }
+
+    let mut usages: HashMap<String, TextureUsage> = HashMap::new();
+    let mut add = |file: Option<&str>, usage: TextureUsage| {
+        if let Some(name) = file.and_then(|file| pack_name(root, Path::new(file)).ok()) {
+            let entry = usages.entry(name).or_default();
+            *entry = entry.merge(usage);
+        }
+    };
+    let (color, normal, data, sprite) = (
+        TextureUsage {
+            color: true,
+            ..Default::default()
+        },
+        TextureUsage {
+            normal: true,
+            ..Default::default()
+        },
+        TextureUsage {
+            data: true,
+            ..Default::default()
+        },
+        TextureUsage {
+            sprite: true,
+            ..Default::default()
+        },
+    );
+    let mut visit = |entity: &EntityDesc| {
+        if let Some(m) = &entity.material {
+            add(m.texture.as_deref(), color);
+            add(m.emissive_map.as_deref(), color);
+            add(m.normal_map.as_deref(), normal);
+            add(m.metallic_roughness_map.as_deref(), data);
+            add(m.occlusion_map.as_deref(), data);
+        }
+        add(
+            entity.sprite.as_ref().and_then(|s| s.texture.as_deref()),
+            sprite,
+        );
+        add(
+            entity.particles.as_ref().and_then(|p| p.texture.as_deref()),
+            sprite,
+        );
+    };
+    for entity in &entities {
+        entity.visit(&mut visit);
+    }
+    usages
 }
 
 /// Files an entity loads: its glTF mesh, its material's texture maps, and its sprite and

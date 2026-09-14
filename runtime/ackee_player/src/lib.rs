@@ -239,7 +239,7 @@ fn spawn_demo_scene(world: &mut World, components: &[String]) {
     let textures: Vec<_> = model
         .images
         .iter()
-        .map(|image| renderer.upload_texture_with(image, TextureOptions::COLOR))
+        .map(|image| renderer.upload_texture_data(image, TextureOptions::COLOR))
         .collect();
     let primitive = &model.primitives[0];
     let material_data = primitive.material.map(|i| &model.materials[i]);

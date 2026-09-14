@@ -22,7 +22,7 @@ fn loads_sample_cube_with_texture() {
         .base_color_texture
         .expect("has a base color texture");
     assert_eq!(texture.uv_set, 0);
-    let image = &model.images[texture.image];
+    let image = model.images[texture.image].image();
     assert_eq!((image.width, image.height), (256, 256));
     assert_eq!(image.rgba8.len(), 256 * 256 * 4);
     assert_ne!(
@@ -165,7 +165,7 @@ fn imports_material_maps_uv_sets_and_generated_tangents() {
     assert_eq!(material.occlusion_strength, 0.5);
     assert_eq!(material.emissive_texture, Some(TextureRef::new(0)));
     assert_eq!(material.emissive_factor, [1.0, 0.5, 0.25]);
-    assert_eq!(model.images[1].pixel(1, 1), [128, 128, 255, 255]);
+    assert_eq!(model.images[1].image().pixel(1, 1), [128, 128, 255, 255]);
 
     let cooked = ackee_asset::cooked::encode_model(&model);
     assert_eq!(ackee_asset::cooked::decode_model(&cooked).unwrap(), model);

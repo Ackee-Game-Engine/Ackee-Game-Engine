@@ -246,7 +246,8 @@ pub struct Primitive {
 pub struct ModelData {
     pub primitives: Vec<Primitive>,
     pub materials: Vec<MaterialData>,
-    pub images: Vec<ImageData>,
+    /// Decoded images from the file, or cooked textures in a cooked model.
+    pub images: Vec<crate::TextureData>,
     /// The first skin in the file, if any (skinned primitives refer to its joints).
     pub skeleton: Option<crate::animation::Skeleton>,
     pub animations: Vec<crate::animation::AnimationClip>,

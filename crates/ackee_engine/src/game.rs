@@ -984,7 +984,7 @@ pub fn reload_changed_render_assets(world: &mut World) {
                         .filter(|((file, ..), _)| *file == path)
                     {
                         if let Some(image) = model.images.get(*image) {
-                            renderer.replace_texture(texture, image);
+                            renderer.replace_texture(texture, &image.image());
                         }
                     }
                     cache.models.insert(path.clone(), model);
@@ -1221,13 +1221,13 @@ fn material_file_texture(
     if let Some(&handle) = cache.material_textures.get(&key) {
         return Some(handle.into());
     }
-    match ackee_asset::load_image(path) {
-        Ok(image) => {
+    match ackee_asset::load_texture(path) {
+        Ok(texture) => {
             let options = TextureOptions {
                 color_space,
                 mipmaps: true,
             };
-            let handle = renderer.upload_texture_with(&image, options);
+            let handle = renderer.upload_texture_data(&texture, options);
             cache.watch(path);
             cache.material_textures.insert(key, handle);
             Some(handle.into())
@@ -1256,7 +1256,7 @@ fn model_texture(
                 color_space,
                 mipmaps: true,
             };
-            let handle = renderer.upload_texture_with(image, options);
+            let handle = renderer.upload_texture_data(image, options);
             cache.model_textures.insert(key, handle);
             handle
         }

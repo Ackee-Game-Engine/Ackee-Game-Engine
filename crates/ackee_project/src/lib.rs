@@ -50,6 +50,25 @@ pub struct Manifest {
     pub window: WindowSection,
     #[serde(default)]
     pub physics: PhysicsSection,
+    #[serde(default)]
+    pub cook: CookSection,
+}
+
+/// How `ackee cook` and `ackee package` store assets.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct CookSection {
+    /// Block-compress material textures (BC7 for color and data maps, BC5 for normal maps).
+    /// Off keeps them uncompressed, so packaged games render exactly like the loose files.
+    pub compress_textures: bool,
+}
+
+impl Default for CookSection {
+    fn default() -> Self {
+        Self {
+            compress_textures: true,
+        }
+    }
 }
 
 /// Simulation settings that need a matching player build.

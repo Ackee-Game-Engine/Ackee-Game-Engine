@@ -59,6 +59,8 @@ ackee_macros = { path = "sdk/rust/ackee_macros" }
 
 # Third-party
 bevy_mikktspace = "1.0"
+# CPU BC5 and BC7 encoding (cooking) and decoding (GPUs without BC support).
+block_compression = { version = "0.10", default-features = false, features = ["bc15", "bc7"] }
 bytemuck = { version = "1.25", features = ["derive"] }
 glam = { version = "0.33", features = ["bytemuck"] }
 gltf = "1.4"

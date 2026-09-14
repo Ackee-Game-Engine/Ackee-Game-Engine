@@ -42,6 +42,7 @@ version = "0.1.0"
 dependencies = [
  "ackee_vfs",
  "bevy_mikktspace",
+ "block_compression",
  "glam 0.33.7",
  "gltf",
  "image",
@@ -468,6 +469,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cdeb9d870516001442e364c5220d3574d2da8dc765554b4a617230d33fa58ef5"
 dependencies = [
  "objc2 0.6.4",
+]
+
+[[package]]
+name = "block_compression"
+version = "0.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1de43762f28cd97f3c60766636ac814838fd48390ff2a9162d9c9953b4c20182"
+dependencies = [
+ "bytemuck",
 ]
 
 [[package]]

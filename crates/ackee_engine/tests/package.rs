@@ -1,5 +1,5 @@
-//! Cooked content packs: a game run from its `.ackpak` plays and renders exactly like the same
-//! game run from loose files.
+//! Cooked content packs: a game run from its `.ackpak` plays exactly like the same game run
+//! from loose files, and renders exactly like them unless its textures are block-compressed.
 //!
 //! GPU comparisons are skipped when no adapter is available, unless `ACKEE_REQUIRE_GPU=1`.
 
@@ -16,7 +16,7 @@ use ackee_engine::vfs;
 
 /// Cooks `samples/<assets>` and mounts the pack at a directory that doesn't exist on disk.
 /// Returns the mount root.
-fn cook_and_mount(assets: &str, scratch: &Path) -> PathBuf {
+fn cook_and_mount(assets: &str, scratch: &Path, compress_textures: bool) -> PathBuf {
     let root = support::root().join("samples").join(assets);
     let pack_path = scratch.join(format!("{assets}.ackpak"));
     let report = cook_to_file(
@@ -24,6 +24,7 @@ fn cook_and_mount(assets: &str, scratch: &Path) -> PathBuf {
             root: root.clone(),
             scene: Some(root.join("level.ron")),
             input: Some(root.join("input.ron")),
+            compress_textures,
         },
         &pack_path,
     )
@@ -78,7 +79,7 @@ fn screenshot(app: App, frames: u64) -> Option<ImageData> {
 #[test]
 fn packaged_blaster_matches_loose_files() {
     let scratch = support::scratch("package", "blaster");
-    let packed = cook_and_mount("blaster_assets", &scratch);
+    let packed = cook_and_mount("blaster_assets", &scratch, true);
     let loose = support::root().join("samples/blaster_assets");
     let replay = InputRecording::load(&loose.join("replays/play.ron")).unwrap();
     assert!(
@@ -110,36 +111,89 @@ fn packaged_blaster_matches_loose_files() {
 }
 
 #[test]
-fn packaged_demo_uses_cooked_models() {
-    let scratch = support::scratch("package", "demo");
-    let packed = cook_and_mount("demo_assets", &scratch);
+fn packaged_demo_uses_cooked_models_and_textures() {
+    use ackee_engine::asset::{TextureData, TextureEncoding, cooked};
+
     let loose = support::root().join("samples/demo_assets");
-
-    // The robot comes out of the pack as a cooked model identical to the imported glTF.
-    let robot = packed.join("models/robot.gltf");
-    let cooked = vfs::read_packed(&robot).unwrap().unwrap();
-    assert!(ackee_engine::asset::cooked::is_cooked_model(&cooked));
-    let from_pack = load_gltf(&robot).unwrap();
-    let from_disk = load_gltf(loose.join("models/robot.gltf")).unwrap();
-    assert!(from_pack.skeleton.is_some() && !from_pack.animations.is_empty());
-    assert!(from_pack == from_disk, "cooked model differs from the glTF");
-
     let replay = InputRecording::load(&loose.join("replays/collect.ron")).unwrap();
     let module = support::rust_module("demo_rust");
-    let from_disk = support::simulate(&module, &loose, replay.clone(), 900, &scratch.join("a"));
-    let from_pack = support::simulate(&module, &packed, replay.clone(), 900, &scratch.join("b"));
-    assert_eq!(from_pack.to_json(), from_disk.to_json());
-
+    let scratch = support::scratch("package", "demo");
     let loose_image = screenshot(
-        game(&module, &loose, &scratch.join("c"), replay.clone()),
+        game(&module, &loose, &scratch.join("loose"), replay.clone()),
         180,
     );
-    let packed_image = screenshot(game(&module, &packed, &scratch.join("d"), replay), 180);
-    if let (Some(loose_image), Some(packed_image)) = (loose_image, packed_image) {
+
+    for compress in [false, true] {
+        let scratch = support::scratch("package", &format!("demo_compress_{compress}"));
+        let packed = cook_and_mount("demo_assets", &scratch, compress);
+
+        // Models come out of the pack as cooked models: the imported glTF, with their
+        // textures cooked.
+        let robot = packed.join("models/robot.gltf");
+        assert!(cooked::is_cooked_model(
+            &vfs::read_packed(&robot).unwrap().unwrap()
+        ));
+        let from_pack = load_gltf(&robot).unwrap();
+        let from_disk = load_gltf(loose.join("models/robot.gltf")).unwrap();
+        assert!(from_pack.skeleton.is_some() && !from_pack.animations.is_empty());
+        let encoding = if compress {
+            TextureEncoding::Bc7
+        } else {
+            TextureEncoding::Rgba8
+        };
+        let cooked_encoding = |model: &ModelData| match &model.images[0] {
+            TextureData::Cooked(texture) => texture.encoding,
+            TextureData::Image(_) => panic!("the model's texture is cooked"),
+        };
+        // The robot's 4x1 palette isn't a whole number of blocks, so it stays RGBA8.
+        assert_eq!(cooked_encoding(&from_pack), TextureEncoding::Rgba8);
+        let crate_model = load_gltf(packed.join("models/cube.gltf")).unwrap();
+        assert_eq!(cooked_encoding(&crate_model), encoding);
         assert!(
-            loose_image.rgba8 == packed_image.rgba8,
-            "packed and loose frames differ"
+            from_pack.primitives == from_disk.primitives
+                && from_pack.materials == from_disk.materials
+                && from_pack.skeleton == from_disk.skeleton
+                && from_pack.animations == from_disk.animations,
+            "cooked model differs from the glTF"
         );
+
+        // The floor texture is a cooked texture under its own name.
+        let grid = vfs::read_packed(packed.join("textures/grid.png"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(cooked::decode_texture(&grid).unwrap().encoding, encoding);
+
+        let from_disk = support::simulate(&module, &loose, replay.clone(), 900, &scratch.join("a"));
+        let from_pack =
+            support::simulate(&module, &packed, replay.clone(), 900, &scratch.join("b"));
+        assert_eq!(from_pack.to_json(), from_disk.to_json());
+
+        let packed_image = screenshot(
+            game(&module, &packed, &scratch.join("d"), replay.clone()),
+            180,
+        );
+        if let (Some(loose_image), Some(packed_image)) = (&loose_image, packed_image) {
+            if compress {
+                // Block compression is lossy, but only slightly.
+                let error = loose_image
+                    .rgba8
+                    .iter()
+                    .zip(&packed_image.rgba8)
+                    .map(|(a, b)| u64::from(a.abs_diff(*b)))
+                    .sum::<u64>() as f64
+                    / loose_image.rgba8.len() as f64;
+                assert!(error < 1.5, "mean error {error}");
+                assert!(
+                    loose_image.rgba8 != packed_image.rgba8,
+                    "BC textures were used"
+                );
+            } else {
+                assert!(
+                    loose_image.rgba8 == packed_image.rgba8,
+                    "uncompressed cooked textures render exactly like the loose files"
+                );
+            }
+        }
     }
 }
 
@@ -158,6 +212,7 @@ fn cooking_rejects_broken_scenes() {
         root: assets.clone(),
         scene: Some(assets.join("level.ron")),
         input: None,
+        compress_textures: true,
     };
     let error = cook_to_file(&options, &scratch.join("out.ackpak")).unwrap_err();
     assert!(error.contains("missing.ron"), "{error}");

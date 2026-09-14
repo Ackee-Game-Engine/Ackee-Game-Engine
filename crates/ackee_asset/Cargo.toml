@@ -11,6 +11,7 @@ publish = false
 [dependencies]
 ackee_vfs.workspace = true
 bevy_mikktspace.workspace = true
+block_compression.workspace = true
 glam.workspace = true
 gltf.workspace = true
 image.workspace = true

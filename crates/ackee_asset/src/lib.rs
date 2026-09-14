@@ -5,12 +5,14 @@
 
 pub mod animation;
 pub mod cooked;
+mod cooked_texture;
 mod gltf_import;
 mod loader;
 mod mesh;
 mod tangents;
 mod texture;
 
+pub use cooked_texture::{CookedTexture, TextureData, TextureEncoding, TextureUsage};
 pub use gltf_import::load_gltf;
 pub use loader::{AssetLoader, Decode, LoadState};
 pub use tangents::generate_tangents;
@@ -26,8 +28,35 @@ pub fn load_image(path: impl AsRef<std::path::Path>) -> Result<ImageData, AssetE
     decode_image(path, &bytes)
 }
 
-/// Decodes PNG or JPEG bytes as sRGB RGBA8; `path` names them in errors.
+/// Loads a texture: a cooked texture from a pack as it is, or a PNG or JPEG file decoded.
+pub fn load_texture(path: impl AsRef<std::path::Path>) -> Result<TextureData, AssetError> {
+    let path = path.as_ref();
+    let bytes = ackee_vfs::read(path).map_err(|source| AssetError::Io {
+        path: path.to_owned(),
+        source,
+    })?;
+    decode_texture(path, &bytes)
+}
+
+/// Decodes cooked texture, PNG or JPEG bytes; `path` names them in errors.
+pub fn decode_texture(path: &std::path::Path, bytes: &[u8]) -> Result<TextureData, AssetError> {
+    if cooked::is_cooked_texture(bytes) {
+        return cooked::decode_texture(bytes)
+            .map(TextureData::Cooked)
+            .map_err(|reason| AssetError::Unsupported {
+                path: path.to_owned(),
+                reason,
+            });
+    }
+    decode_image(path, bytes).map(TextureData::Image)
+}
+
+/// Decodes PNG or JPEG bytes as sRGB RGBA8 (or the first level of a cooked texture); `path`
+/// names them in errors.
 pub fn decode_image(path: &std::path::Path, bytes: &[u8]) -> Result<ImageData, AssetError> {
+    if cooked::is_cooked_texture(bytes) {
+        return decode_texture(path, bytes).map(|texture| texture.image().into_owned());
+    }
     let image = image::load_from_memory(bytes)
         .map_err(|e| AssetError::Unsupported {
             path: path.to_owned(),

@@ -40,6 +40,9 @@ pub struct RenderCaps {
     pub storage_buffers: bool,
     pub indirect_draws: bool,
     pub max_texture_size: u32,
+    /// BC1-7 textures upload as they are (`TEXTURE_COMPRESSION_BC`); without it, cooked
+    /// textures are decoded to RGBA8 on the CPU. Independent of the tier.
+    pub compressed_textures: bool,
 }
 
 impl RenderCaps {
@@ -52,6 +55,7 @@ impl RenderCaps {
         Self::from_parts(
             &adapter.get_downlevel_capabilities(),
             &adapter.limits(),
+            adapter.features(),
             adapter.get_info().backend,
             requested.as_deref(),
         )
@@ -61,6 +65,7 @@ impl RenderCaps {
     pub fn from_parts(
         downlevel: &wgpu::DownlevelCapabilities,
         limits: &wgpu::Limits,
+        features: wgpu::Features,
         backend: wgpu::Backend,
         requested: Option<&str>,
     ) -> Self {
@@ -102,6 +107,7 @@ impl RenderCaps {
             storage_buffers: full && storage_buffers,
             indirect_draws: full && indirect_draws,
             max_texture_size: limits.max_texture_dimension_2d,
+            compressed_textures: features.contains(wgpu::Features::TEXTURE_COMPRESSION_BC),
         }
     }
 }
@@ -119,11 +125,20 @@ mod tests {
             ..Default::default()
         };
         let webgl_limits = wgpu::Limits::downlevel_webgl2_defaults();
-        let caps = |d, l, b, r| RenderCaps::from_parts(d, l, b, r);
+        let bc = wgpu::Features::TEXTURE_COMPRESSION_BC;
+        let caps = |d, l, b, r| RenderCaps::from_parts(d, l, bc, b, r);
 
         let vulkan = caps(&full, &limits, wgpu::Backend::Vulkan, None);
         assert_eq!(vulkan.tier, Tier::Full);
-        assert!(vulkan.compute_shaders && vulkan.storage_buffers);
+        assert!(vulkan.compute_shaders && vulkan.storage_buffers && vulkan.compressed_textures);
+        let no_bc = RenderCaps::from_parts(
+            &full,
+            &limits,
+            wgpu::Features::empty(),
+            wgpu::Backend::Vulkan,
+            None,
+        );
+        assert!(!no_bc.compressed_textures);
 
         assert_eq!(
             caps(&webgl, &webgl_limits, wgpu::Backend::Gl, None).tier,

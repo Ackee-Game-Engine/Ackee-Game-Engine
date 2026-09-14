@@ -8,8 +8,8 @@ use std::path::Path;
 
 use ackee_engine::reflect::{FieldDesc, FieldFlags, FieldMeta, PropertyValue, Reflect, TypeDesc};
 use ackee_engine::scene::format::{
-    AnimatorDesc, Camera2dDesc, CameraDesc, CharacterControllerDesc, ColliderDesc, EntityDesc,
-    LightDesc, LightProbesDesc, MaterialDesc, MeshDesc, ParticlesDesc, PointLightDesc,
+    AnimatorDesc, Camera2dDesc, CameraDesc, CharacterControllerDesc, ColliderDesc, CombineRule,
+    EntityDesc, LightDesc, LightProbesDesc, MaterialDesc, MeshDesc, ParticlesDesc, PointLightDesc,
     RigidBodyDesc, ShapeDesc, SpotLightDesc, SpriteDesc, TransformDesc,
 };
 use egui::{Color32, RichText, Ui};
@@ -107,7 +107,7 @@ pub fn show(ui: &mut Ui, editor: &mut Editor, state: &mut UiState) {
                     "Collider",
                     &mut desc.collider,
                     !inherited(|t| t.collider.is_some()),
-                    collider_ui,
+                    |ui, collider| collider_ui(ui, collider, editor.asset_root()),
                 );
                 optional(
                     ui,
@@ -404,13 +404,29 @@ fn asset_field_of(
     false
 }
 
-fn collider_ui(ui: &mut Ui, collider: &mut ColliderDesc) {
+fn collider_ui(ui: &mut Ui, collider: &mut ColliderDesc, asset_root: &Path) {
     grid(ui, "collider", |ui| {
-        let kinds = ["Box", "Ball", "Capsule"];
+        let kinds = [
+            "Box",
+            "Ball",
+            "Capsule",
+            "Cylinder",
+            "Cone",
+            "Rounded box",
+            "Convex hull",
+            "Triangle mesh",
+            "Height field",
+        ];
         let current = match collider.shape {
             ShapeDesc::Cuboid { .. } => 0,
             ShapeDesc::Ball { .. } => 1,
             ShapeDesc::Capsule { .. } => 2,
+            ShapeDesc::Cylinder { .. } => 3,
+            ShapeDesc::Cone { .. } => 4,
+            ShapeDesc::RoundCuboid { .. } => 5,
+            ShapeDesc::ConvexHull { .. } => 6,
+            ShapeDesc::TriMesh { .. } => 7,
+            ShapeDesc::HeightField { .. } => 8,
         };
         let mut selected = current;
         ui.label("Shape");
@@ -423,14 +439,36 @@ fn collider_ui(ui: &mut Ui, collider: &mut ColliderDesc) {
             });
         ui.end_row();
         if selected != current {
+            // Mesh shapes keep the mesh when switching between them.
+            let mesh = collider.shape.mesh().unwrap_or_default().to_owned();
             collider.shape = match selected {
                 0 => ShapeDesc::Cuboid {
                     half_extents: [0.5; 3],
                 },
                 1 => ShapeDesc::Ball { radius: 0.5 },
-                _ => ShapeDesc::Capsule {
+                2 => ShapeDesc::Capsule {
                     half_height: 0.5,
                     radius: 0.5,
+                },
+                3 => ShapeDesc::Cylinder {
+                    half_height: 0.5,
+                    radius: 0.5,
+                },
+                4 => ShapeDesc::Cone {
+                    half_height: 0.5,
+                    radius: 0.5,
+                },
+                5 => ShapeDesc::RoundCuboid {
+                    half_extents: [0.4; 3],
+                    border_radius: 0.1,
+                },
+                6 => ShapeDesc::ConvexHull { mesh },
+                7 => ShapeDesc::TriMesh { mesh },
+                _ => ShapeDesc::HeightField {
+                    size: [10.0, 1.0, 10.0],
+                    rows: 2,
+                    columns: 2,
+                    heights: vec![0.0; 4],
                 },
             };
         }
@@ -440,19 +478,103 @@ fn collider_ui(ui: &mut Ui, collider: &mut ColliderDesc) {
             ShapeDesc::Capsule {
                 half_height,
                 radius,
+            }
+            | ShapeDesc::Cylinder {
+                half_height,
+                radius,
+            }
+            | ShapeDesc::Cone {
+                half_height,
+                radius,
             } => {
                 drag(ui, "Half height", half_height, 0.01);
                 drag(ui, "Radius", radius, 0.01);
             }
+            ShapeDesc::RoundCuboid {
+                half_extents,
+                border_radius,
+            } => {
+                vec3(ui, "Half extents", half_extents, 0.02);
+                drag(ui, "Border radius", border_radius, 0.005);
+            }
+            ShapeDesc::ConvexHull { mesh } | ShapeDesc::TriMesh { mesh } => {
+                ui.label("Mesh");
+                asset_field_of(ui, mesh, asset_root, Some(AssetKind::Model));
+                ui.end_row();
+            }
+            ShapeDesc::HeightField {
+                size,
+                rows,
+                columns,
+                ..
+            } => {
+                vec3(ui, "Size", size, 0.1);
+                ui.label("Samples");
+                ui.label(format!("{rows} x {columns}"));
+                ui.end_row();
+            }
         }
-        slider(ui, "Friction", &mut collider.friction, 0.0..=2.0);
-        slider(ui, "Restitution", &mut collider.restitution, 0.0..=1.0);
-        drag(ui, "Density", &mut collider.density, 0.05);
+        ui.label("Material");
+        let mut file = collider.material.clone().unwrap_or_default();
+        ui.horizontal(|ui| {
+            let changed =
+                asset_field_of(ui, &mut file, asset_root, Some(AssetKind::PhysicsMaterial));
+            if changed {
+                collider.material = Some(file.clone());
+            }
+            if collider.material.is_some()
+                && ui
+                    .small_button("x")
+                    .on_hover_text("Stop using the file")
+                    .clicked()
+            {
+                collider.material = None;
+            }
+        });
+        ui.end_row();
+        if collider.material.is_some() {
+            ui.label("");
+            ui.label("Friction, restitution, density and combine rules come from the file");
+            ui.end_row();
+        } else {
+            slider(ui, "Friction", &mut collider.friction, 0.0..=2.0);
+            slider(ui, "Restitution", &mut collider.restitution, 0.0..=1.0);
+            drag(ui, "Density", &mut collider.density, 0.05);
+            combine_rule_ui(
+                ui,
+                "Friction combine",
+                "friction_combine",
+                &mut collider.friction_combine,
+            );
+            combine_rule_ui(
+                ui,
+                "Restitution combine",
+                "restitution_combine",
+                &mut collider.restitution_combine,
+            );
+        }
         ui.label("Sensor");
         ui.checkbox(&mut collider.sensor, "")
             .on_hover_text("Detects overlaps without colliding");
         ui.end_row();
     });
+}
+
+fn combine_rule_ui(ui: &mut Ui, label: &str, id: &str, rule: &mut CombineRule) {
+    ui.label(label);
+    egui::ComboBox::from_id_salt(id)
+        .selected_text(format!("{rule:?}"))
+        .show_ui(ui, |ui| {
+            for option in [
+                CombineRule::Average,
+                CombineRule::Min,
+                CombineRule::Multiply,
+                CombineRule::Max,
+            ] {
+                ui.selectable_value(rule, option, format!("{option:?}"));
+            }
+        });
+    ui.end_row();
 }
 
 /// An engine component edited through its reflected description. Mesh and collider shapes

@@ -28,14 +28,75 @@ gameplay code moves bodies and asks questions.
 
 | Field | Default | |
 |---|---|---|
-| `shape` | `Cuboid(half_extents: (0.5, 0.5, 0.5))` | `Cuboid(half_extents: ...)`, `Ball(radius: ...)` or `Capsule(half_height: ..., radius: ...)` |
+| `shape` | `Cuboid(half_extents: (0.5, 0.5, 0.5))` | See [Shapes](#shapes) |
+| `material` | none | A physics material file that replaces the next five fields |
 | `friction` | `0.7` | |
 | `restitution` | `0.0` | Bounciness |
-| `density` | `1.0` | |
+| `density` | `1.0` | Kilograms per cubic meter |
+| `friction_combine`, `restitution_combine` | `Average` | See [Physics materials](#physics-materials) |
 | `sensor` | `false` | Detects overlaps without colliding |
 
-Collider sizes are absolute: they don't follow the transform's scale. An entity with a collider
-but no rigid body is fixed.
+An entity with a collider but no rigid body is fixed.
+
+### Shapes
+
+| Shape | |
+|---|---|
+| `Cuboid(half_extents: (x, y, z))` | A box |
+| `Ball(radius: r)` | |
+| `Capsule(half_height: h, radius: r)` | Along Y |
+| `Cylinder(half_height: h, radius: r)` | Along Y |
+| `Cone(half_height: h, radius: r)` | Along Y, base down |
+| `RoundCuboid(half_extents: (x, y, z), border_radius: b)` | A box with rounded edges, `b` larger all round |
+| `ConvexHull(mesh: "models/rock.gltf")` | The convex hull of the model's first mesh, for dynamic props |
+| `TriMesh(mesh: "models/level.gltf")` | The model's first mesh, triangle by triangle, for static level geometry |
+| `HeightField(size: (x, y, z), rows: n, columns: m, heights: [...])` | A grid of `n` rows along Z and `m` columns along X, listed row by row from -Z; each height is multiplied by `y` |
+
+The sizes of the primitive shapes are absolute: they don't follow the transform's scale. Mesh
+shapes are the model scaled by the entity's world scale, so they match what it renders. Cooking
+builds each `ConvexHull` model's hull once and stores it in the pack; loose files build it when
+the scene loads. Triangle meshes are best left without a rigid body (fixed): moving ones collide
+poorly.
+
+### Compound bodies
+
+A body can be built from several shapes: give the parent a `rigid_body` and each child a
+`collider` (and no `rigid_body` of its own). The children's colliders join the parent's body at
+their offsets. The body's mass and center of mass come from all of them, and it moves as one
+piece. Contacts and ray hits name the child whose collider was touched.
+
+```ron
+(
+    name: Some("Cart"),
+    rigid_body: Some(()),
+    children: [
+        (transform: (translation: (0.0, 0.5, 0.0)), collider: Some((shape: Cuboid(half_extents: (1.0, 0.25, 0.5))))),
+        (transform: (translation: (-0.8, 0.0, 0.0), rotation: (90.0, 0.0, 0.0)), collider: Some((shape: Cylinder(half_height: 0.1, radius: 0.3)))),
+        (transform: (translation: (0.8, 0.0, 0.0), rotation: (90.0, 0.0, 0.0)), collider: Some((shape: Cylinder(half_height: 0.1, radius: 0.3)))),
+    ],
+)
+```
+
+A `mass` on the parent's rigid body applies to the parent's own collider, if it has one; the
+children add their density's worth.
+
+### Physics materials
+
+Surfaces that feel the same can share a material file:
+
+```ron
+// ice.physmat.ron
+(friction: 0.02, restitution: 0.1, density: 0.9, friction_combine: Min)
+```
+
+```ron
+collider: Some((shape: Cuboid(half_extents: (5.0, 0.1, 5.0)), material: Some("ice.physmat.ron"))),
+```
+
+When two colliders touch, their friction (and restitution) combine by a rule: `Average` (the
+default), `Min`, `Multiply` or `Max`. If the two colliders ask for different rules, the one later
+in that list wins, so an icy `Min` floor stays slippery under any shoe and a `Max` ball bounces
+off anything.
 
 ## Moving things
 

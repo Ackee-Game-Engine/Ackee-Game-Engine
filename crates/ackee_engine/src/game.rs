@@ -9,7 +9,10 @@ use ackee_audio::Audio;
 use ackee_core::math::Vec3;
 use ackee_core::{FixedTime, Handle, Time};
 use ackee_ecs::{Entity, World};
-use ackee_physics::{CharacterController, Collider, Physics, RigidBody};
+use ackee_physics::{
+    CharacterController, Collider, ColliderMesh, MeshGeometry, Physics, PhysicsMaterialDesc,
+    RigidBody, ShapeDesc,
+};
 use ackee_platform::{Input, InputMap, InputRecording};
 use ackee_render::{
     Camera, Camera2d, DirectionalLight, GpuMesh, GpuTexture, Material, MaterialDesc,
@@ -868,7 +871,19 @@ pub fn attach_entity(world: &mut World, entity: Entity, desc: &EntityDesc, asset
     if let Some(body) = desc.rigid_body {
         let _ = world.insert(entity, RigidBody(body));
     }
-    if let Some(collider) = desc.collider {
+    if let Some(collider) = &desc.collider {
+        let mut collider = collider.clone();
+        if let Some(file) = &collider.material
+            && let Some(material) = physics_material(world, &asset_root.join(file))
+        {
+            collider.apply_material(&material);
+        }
+        if let Some(mesh) = collider.shape.mesh() {
+            let hull = matches!(collider.shape, ShapeDesc::ConvexHull { .. });
+            if let Some(geometry) = collision_geometry(world, &asset_root.join(mesh), hull) {
+                let _ = world.insert(entity, ColliderMesh(geometry));
+            }
+        }
         let _ = world.insert(entity, Collider(collider));
     }
     if let Some(controller) = desc.character_controller {
@@ -979,6 +994,118 @@ pub fn attach_entity(world: &mut World, entity: Entity, desc: &EntityDesc, asset
                 .extend(pending);
         }
     }
+}
+
+/// Physics materials and collision geometry loaded for colliders, shared by the entities
+/// that use them. Unlike [`RenderAssetCache`], it exists without a renderer (headless
+/// simulation).
+#[derive(Debug, Default)]
+struct PhysicsAssetCache {
+    materials: HashMap<PathBuf, PhysicsMaterialDesc>,
+    /// By file, and whether it is the convex hull rather than the triangles.
+    geometry: HashMap<(PathBuf, bool), std::sync::Arc<MeshGeometry>>,
+}
+
+/// A physics material file, loaded once. `None` (logged) when it can't be read.
+fn physics_material(world: &mut World, path: &Path) -> Option<PhysicsMaterialDesc> {
+    if world.resource::<PhysicsAssetCache>().is_none() {
+        world.insert_resource(PhysicsAssetCache::default());
+    }
+    let cache = world
+        .resource_mut::<PhysicsAssetCache>()
+        .expect("inserted above");
+    if let Some(material) = cache.materials.get(path) {
+        return Some(*material);
+    }
+    match PhysicsMaterialDesc::load(path) {
+        Ok(material) => {
+            cache.materials.insert(path.to_owned(), material);
+            Some(material)
+        }
+        Err(error) => {
+            ackee_core::log::error!(%error, "cannot load a physics material");
+            None
+        }
+    }
+}
+
+/// A collider's geometry from a glTF file's first primitive: its triangles, or the corners of
+/// its convex hull (from the hull cooked next to the model when there is one). Loaded once per
+/// file; `None` (logged) when the file can't be read or has no hull.
+fn collision_geometry(
+    world: &mut World,
+    path: &Path,
+    hull: bool,
+) -> Option<std::sync::Arc<MeshGeometry>> {
+    if world.resource::<PhysicsAssetCache>().is_none() {
+        world.insert_resource(PhysicsAssetCache::default());
+    }
+    let cache = world
+        .resource_mut::<PhysicsAssetCache>()
+        .expect("inserted above");
+    let key = (path.to_owned(), hull);
+    if let Some(geometry) = cache.geometry.get(&key) {
+        return Some(geometry.clone());
+    }
+    let cooked = hull
+        .then(|| ackee_vfs::read_packed(ackee_asset::cooked::hull_name(path)))
+        .flatten();
+    let geometry = match cooked {
+        Some(bytes) => bytes
+            .map_err(|e| e.to_string())
+            .and_then(|bytes| ackee_asset::cooked::decode_hull(&bytes))
+            .map(|points| MeshGeometry {
+                vertices: points.into_iter().map(Vec3::from).collect(),
+                indices: Vec::new(),
+            }),
+        None => ackee_asset::load_gltf(path)
+            .map_err(|e| e.to_string())
+            .and_then(|model| collision_mesh(&model, hull)),
+    };
+    match geometry {
+        Ok(geometry) => {
+            let geometry = std::sync::Arc::new(geometry);
+            cache.geometry.insert(key, geometry.clone());
+            Some(geometry)
+        }
+        Err(error) => {
+            ackee_core::log::error!(%error, path = %path.display(), "cannot build a collider's geometry");
+            None
+        }
+    }
+}
+
+/// The triangles of a model's first primitive, or the corners of their convex hull.
+pub fn collision_mesh(model: &ModelData, hull: bool) -> Result<MeshGeometry, String> {
+    let mesh = &model
+        .primitives
+        .first()
+        .ok_or("the model has no meshes")?
+        .mesh;
+    let vertices: Vec<Vec3> = mesh.positions.iter().map(|&p| Vec3::from(p)).collect();
+    if hull {
+        let corners = ackee_physics::convex_hull(&vertices);
+        if corners.is_empty() {
+            return Err("the mesh is flat, so it has no convex hull".into());
+        }
+        return Ok(MeshGeometry {
+            vertices: corners,
+            indices: Vec::new(),
+        });
+    }
+    let indices = if mesh.indices.is_empty() {
+        (0..vertices.len() as u32 / 3)
+            .map(|t| [t * 3, t * 3 + 1, t * 3 + 2])
+            .collect()
+    } else {
+        mesh.indices
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .map(|&[a, b, c]| [a, b, c])
+            .collect()
+    };
+    Ok(MeshGeometry { vertices, indices })
 }
 
 type SharedAnimation = (

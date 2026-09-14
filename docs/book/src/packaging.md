@@ -83,6 +83,9 @@ Cooking reads everything in the asset directory (the startup scene's directory) 
   mips as uncompressed RGBA8. GPUs without BC support decode them when they load.
 - **Baked light probes** (`.probes`) are checked and packed. A scene whose volume hasn't been
   baked fails to cook; run `ackee bake` first.
+- **Convex hull colliders** get their hull computed once, stored next to the model as
+  `<model>.hull`. **Physics materials** (`*.physmat.ron`) are parsed, and the files colliders
+  name must exist.
 - **HDR skies** (`.hdr`) become *cooked environments*: the skybox, the sky blurred for each
   roughness and its diffuse light, so the game doesn't filter them when it loads.
 - **The startup scene, its prefabs and the input map** are parsed. The models and textures they

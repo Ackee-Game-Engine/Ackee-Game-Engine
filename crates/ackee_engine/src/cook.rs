@@ -14,16 +14,20 @@
 //!   load time (see [`ackee_asset::environment`]).
 //! - Baked light probe volumes (`.probes`, from `ackee bake`) are checked and stored; the
 //!   scene's volumes must have been baked.
+//! - Physics material files (`*.physmat.ron`) are parsed. Models that `ConvexHull` colliders
+//!   use get their hull computed once and stored next to them as `<model>.hull`.
 //! - `saves/`, hidden files and unknown file types are left out.
 //!
 //! A packaged player mounts the pack with [`ackee_vfs::mount`] at the directory the scene
 //! paths are relative to, and every load reads from it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use ackee_asset::{CookedTexture, TextureUsage};
-use ackee_scene::format::{EntityDesc, MaterialDesc, MeshDesc, SceneFile};
+use ackee_scene::format::{
+    EntityDesc, MaterialDesc, MeshDesc, PhysicsMaterialDesc, SceneFile, ShapeDesc,
+};
 use ackee_vfs::PackWriter;
 
 /// What to cook.
@@ -43,6 +47,7 @@ pub struct CookOptions {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum CookKind {
     Model,
+    ConvexHull,
     Texture,
     Environment,
     LightProbes,
@@ -50,6 +55,7 @@ pub enum CookKind {
     Scene,
     Prefab,
     Material,
+    PhysicsMaterial,
     InputMap,
     Font,
     Data,
@@ -59,6 +65,7 @@ impl CookKind {
     pub fn label(self) -> &'static str {
         match self {
             Self::Model => "model",
+            Self::ConvexHull => "convex hull",
             Self::Texture => "texture",
             Self::Environment => "environment",
             Self::LightProbes => "light probes",
@@ -66,6 +73,7 @@ impl CookKind {
             Self::Scene => "scene",
             Self::Prefab => "prefab",
             Self::Material => "material",
+            Self::PhysicsMaterial => "physics material",
             Self::InputMap => "input map",
             Self::Font => "font",
             Self::Data => "data",
@@ -149,7 +157,9 @@ pub fn cook(options: &CookOptions) -> Result<(PackWriter, CookReport), String> {
         Ok(())
     };
 
-    let usages = texture_usages(options, &names);
+    let entities = referenced_entities(options, &names);
+    let usages = texture_usages(&entities, &names, root);
+    let hulls = hull_models(&entities, root);
 
     let mut pack = PackWriter::new();
     for (name, path) in files {
@@ -162,6 +172,22 @@ pub fn cook(options: &CookOptions) -> Result<(PackWriter, CookReport), String> {
         let (kind, data, compress) = match extension.as_str() {
             "gltf" | "glb" => {
                 let mut model = ackee_asset::load_gltf(&path).map_err(|e| e.to_string())?;
+                if hulls.contains(&name) {
+                    let hull = crate::game::collision_mesh(&model, true)
+                        .map_err(|e| format!("`{name}`: {e}"))?;
+                    let points: Vec<[f32; 3]> =
+                        hull.vertices.iter().map(|v| v.to_array()).collect();
+                    let hull_name = format!("{name}.hull");
+                    let data = ackee_asset::cooked::encode_hull(&points);
+                    report.files.push(CookedFile {
+                        name: hull_name.clone(),
+                        kind: CookKind::ConvexHull,
+                        source_size: 0,
+                        cooked_size: data.len() as u64,
+                    });
+                    pack.add(&hull_name, data, true)
+                        .map_err(|e| format!("cannot add `{hull_name}`: {e}"))?;
+                }
                 ackee_asset::cooked::cook_model_textures(&mut model, options.compress_textures);
                 (
                     CookKind::Model,
@@ -225,6 +251,11 @@ pub fn cook(options: &CookOptions) -> Result<(PackWriter, CookReport), String> {
                 ackee_platform::InputMap::load(&path)?;
                 (CookKind::InputMap, bytes, true)
             }
+            "ron" if name.ends_with(".physmat.ron") => {
+                let text = utf8(&name, &bytes)?;
+                PhysicsMaterialDesc::parse(text, &path).map_err(|e| e.to_string())?;
+                (CookKind::PhysicsMaterial, bytes, true)
+            }
             "ron" if name.ends_with(".material.ron") => {
                 let text = utf8(&name, &bytes)?;
                 let material = MaterialDesc::parse(text, &path).map_err(|e| e.to_string())?;
@@ -270,9 +301,9 @@ pub fn cook(options: &CookOptions) -> Result<(PackWriter, CookReport), String> {
     Ok((pack, report))
 }
 
-/// How the startup scene's and the prefabs' entities use each texture file, by pack name.
-/// Files that don't parse are skipped here; the cook reports them.
-fn texture_usages(options: &CookOptions, names: &[String]) -> HashMap<String, TextureUsage> {
+/// The startup scene's and the prefabs' entities, with prefabs resolved. Files that don't parse
+/// are skipped here; the cook reports them.
+fn referenced_entities(options: &CookOptions, names: &[String]) -> Vec<EntityDesc> {
     let root = &options.root;
     let mut entities = Vec::new();
     if let Some(scene) = &options.scene
@@ -296,7 +327,30 @@ fn texture_usages(options: &CookOptions, names: &[String]) -> HashMap<String, Te
             entities.extend(resolved.entities);
         }
     }
+    entities
+}
 
+/// The models `ConvexHull` colliders use, by pack name.
+fn hull_models(entities: &[EntityDesc], root: &Path) -> HashSet<String> {
+    let mut models = HashSet::new();
+    for entity in entities {
+        entity.visit(&mut |e| {
+            if let Some(ShapeDesc::ConvexHull { mesh }) = e.collider.as_ref().map(|c| &c.shape)
+                && let Ok(name) = pack_name(root, Path::new(mesh))
+            {
+                models.insert(name);
+            }
+        });
+    }
+    models
+}
+
+/// How the entities use each texture file, by pack name.
+fn texture_usages(
+    entities: &[EntityDesc],
+    names: &[String],
+    root: &Path,
+) -> HashMap<String, TextureUsage> {
     let mut usages: HashMap<String, TextureUsage> = HashMap::new();
     let mut add = |file: Option<&str>, usage: TextureUsage| {
         if let Some(name) = file.and_then(|file| pack_name(root, Path::new(file)).ok()) {
@@ -324,7 +378,7 @@ fn texture_usages(options: &CookOptions, names: &[String]) -> HashMap<String, Te
         .filter_map(|name| MaterialDesc::load(&root.join(name)).ok())
         .collect();
     let mut sprites = Vec::new();
-    for entity in &entities {
+    for entity in entities {
         entity.visit(&mut |e| {
             materials.extend(e.material.clone().filter(|m| m.asset.is_none()));
             sprites.extend(e.sprite.as_ref().and_then(|s| s.texture.clone()));
@@ -352,7 +406,8 @@ fn texture_usages(options: &CookOptions, names: &[String]) -> HashMap<String, Te
 }
 
 /// Files an entity loads: its glTF mesh, its material file or its material's texture maps,
-/// its sprite and particle textures, and its baked light probes.
+/// its sprite and particle textures, its baked light probes, and its collider's physics
+/// material and mesh.
 fn asset_references(entity: &EntityDesc) -> Vec<&str> {
     let mesh = entity.mesh.as_ref().and_then(|mesh| match mesh {
         MeshDesc::Gltf(path) => Some(path.as_str()),
@@ -366,6 +421,8 @@ fn asset_references(entity: &EntityDesc) -> Vec<&str> {
         entity.sprite.as_ref().and_then(|s| s.texture.as_deref()),
         entity.particles.as_ref().and_then(|p| p.texture.as_deref()),
         entity.light_probes.as_ref().map(|p| p.file.as_str()),
+        entity.collider.as_ref().and_then(|c| c.material.as_deref()),
+        entity.collider.as_ref().and_then(|c| c.shape.mesh()),
     ];
     std::iter::once(mesh)
         .chain(material)

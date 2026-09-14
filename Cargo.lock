@@ -160,6 +160,7 @@ dependencies = [
  "ackee_ecs",
  "ackee_scene",
  "rapier3d",
+ "tracing",
 ]
 
 [[package]]

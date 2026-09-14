@@ -9,6 +9,7 @@ pub enum AssetKind {
     Prefab,
     Model,
     Material,
+    PhysicsMaterial,
     Texture,
     Sound,
     InputMap,
@@ -24,6 +25,7 @@ impl AssetKind {
             Self::Prefab => "Prefab",
             Self::Model => "Model",
             Self::Material => "Material",
+            Self::PhysicsMaterial => "Physics material",
             Self::Texture => "Texture",
             Self::Sound => "Sound",
             Self::InputMap => "Input map",
@@ -60,6 +62,7 @@ pub fn classify(path: &Path) -> AssetKind {
         "png" | "jpg" | "jpeg" => AssetKind::Texture,
         "wav" | "ogg" | "mp3" | "flac" => AssetKind::Sound,
         "ron" if path.to_string_lossy().ends_with(".material.ron") => AssetKind::Material,
+        "ron" if path.to_string_lossy().ends_with(".physmat.ron") => AssetKind::PhysicsMaterial,
         "ron" => std::fs::read_to_string(path)
             .map(|text| classify_ron(&text))
             .unwrap_or(AssetKind::Other),
@@ -164,6 +167,20 @@ mod tests {
         );
         assert_eq!(classify_ron("(unrelated: 1)"), AssetKind::Other);
         assert_eq!(classify_ron("not ron"), AssetKind::Other);
+    }
+
+    #[test]
+    fn classifies_material_files_by_name() {
+        assert_eq!(
+            classify(Path::new("surfaces/ice.physmat.ron")),
+            AssetKind::PhysicsMaterial
+        );
+        assert_eq!(
+            classify(Path::new("materials/gold.material.ron")),
+            AssetKind::Material
+        );
+        assert_eq!(AssetKind::PhysicsMaterial.label(), "Physics material");
+        assert!(!AssetKind::PhysicsMaterial.is_placeable());
     }
 
     #[test]

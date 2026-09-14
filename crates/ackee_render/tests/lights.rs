@@ -99,6 +99,7 @@ fn point_lights_follow_the_inverse_square_law_and_end_at_their_range() {
                 color: [1.0; 3],
                 intensity: lumens,
                 range: 100.0,
+                shadows: false,
             },
         ));
         render(renderer, &world)
@@ -123,6 +124,7 @@ fn point_lights_follow_the_inverse_square_law_and_end_at_their_range() {
             color: [1.0; 3],
             intensity: lumens,
             range: 3.0,
+            shadows: false,
         },
     ));
     let ranged = render(&mut renderer, &world);
@@ -149,6 +151,7 @@ fn spot_lights_light_a_cone() {
             range: 20.0,
             inner_angle: 10f32.to_radians(),
             outer_angle: 20f32.to_radians(),
+            shadows: false,
         },
     ));
     let image = render(&mut renderer, &world);
@@ -208,6 +211,7 @@ fn lights_outside_the_view_are_skipped_and_tiers_agree() {
                 color: [1.0, 0.5 + 0.02 * i as f32, 0.3],
                 intensity: 2000.0,
                 range: 4.0,
+                shadows: false,
             },
         ));
     }

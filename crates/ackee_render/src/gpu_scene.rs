@@ -145,10 +145,14 @@ pub struct RenderStats {
     pub culled: u32,
     /// Draw calls in the forward pass.
     pub forward_draws: u32,
-    /// Meshes drawn into the shadow map.
+    /// Mesh draws into shadow maps, summed over the shadow views.
     pub shadow_casters: u32,
-    /// Draw calls in the shadow pass.
+    /// Draw calls in the shadow passes.
     pub shadow_draws: u32,
+    /// Cascades the main light's shadow used.
+    pub shadow_cascades: u32,
+    /// Spot and point lights that cast shadows.
+    pub local_shadows: u32,
     /// Whether the forward pass used indirect draws.
     pub indirect: bool,
     /// Point and spot lights shading the frame (those reaching into the view).

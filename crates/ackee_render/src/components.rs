@@ -73,6 +73,8 @@ pub struct PointLight {
     pub intensity: f32,
     /// Distance at which the light has smoothly faded to nothing.
     pub range: f32,
+    /// Cast shadows (six faces; the nearest few shadowed lights get them).
+    pub shadows: bool,
 }
 
 impl Component for PointLight {}
@@ -83,6 +85,7 @@ impl Default for PointLight {
             color: [1.0, 0.9, 0.75],
             intensity: 800.0,
             range: 10.0,
+            shadows: false,
         }
     }
 }
@@ -100,6 +103,8 @@ pub struct SpotLight {
     pub inner_angle: f32,
     /// Half-angle (radians) at which the light has faded to nothing.
     pub outer_angle: f32,
+    /// Cast shadows (the nearest few shadowed lights get them).
+    pub shadows: bool,
 }
 
 impl Component for SpotLight {}
@@ -112,6 +117,7 @@ impl Default for SpotLight {
             range: 15.0,
             inner_angle: 20f32.to_radians(),
             outer_angle: 30f32.to_radians(),
+            shadows: false,
         }
     }
 }

@@ -23,6 +23,7 @@ pub mod particles;
 mod post;
 mod renderer;
 pub mod shader;
+pub mod shadows;
 pub mod ui;
 
 pub use caps::{RenderCaps, Tier};

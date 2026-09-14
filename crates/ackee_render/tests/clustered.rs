@@ -112,6 +112,7 @@ fn night_market(renderer: &mut Renderer, count: usize, max_range: f32) -> World 
                     range,
                     inner_angle: outer * 0.6,
                     outer_angle: outer,
+                    shadows: false,
                 },
             ));
         } else {
@@ -121,6 +122,7 @@ fn night_market(renderer: &mut Renderer, count: usize, max_range: f32) -> World 
                     color,
                     intensity: random.range(500.0, 5000.0),
                     range,
+                    shadows: false,
                 },
             ));
         }

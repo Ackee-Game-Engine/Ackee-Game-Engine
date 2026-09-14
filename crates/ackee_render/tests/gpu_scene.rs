@@ -23,10 +23,16 @@ fn headless_renderer() -> Option<Renderer> {
     }
 }
 
-/// A camera at (0, 12, 20) looking at the origin, a shadowed sun, `count` small cubes in a
-/// grid on the ground in front of it alternating between `materials`, and `behind` cubes
-/// behind the camera.
-fn grid_world(renderer: &mut Renderer, count: usize, behind: usize, materials: usize) -> World {
+/// A camera at (0, 12, 20) looking at the origin, a sun (with shadows if `shadows`), `count`
+/// small cubes in a grid on the ground in front of it alternating between `materials`, and
+/// `behind` cubes behind the camera.
+fn grid_world(
+    renderer: &mut Renderer,
+    count: usize,
+    behind: usize,
+    materials: usize,
+    shadows: bool,
+) -> World {
     let mesh = renderer.upload_mesh(&MeshData::cube(0.4));
     let palette: Vec<_> = (0..materials)
         .map(|i| {
@@ -43,7 +49,10 @@ fn grid_world(renderer: &mut Renderer, count: usize, behind: usize, materials: u
     ));
     world.spawn_bundle((
         Transform::default().looking_to(Vec3::new(-0.4, -1.0, -0.5), Vec3::Y),
-        DirectionalLight::default(),
+        DirectionalLight {
+            shadows,
+            ..Default::default()
+        },
     ));
     let side = (count as f32).sqrt().ceil() as usize;
     for i in 0..count {
@@ -77,7 +86,8 @@ fn equal_meshes_draw_instanced_and_culled_meshes_are_skipped() {
     let Some(mut renderer) = headless_renderer() else {
         return;
     };
-    let world = grid_world(&mut renderer, 300, 40, 1);
+    // No shadows: the tiers have different cascade counts, and this compares their objects.
+    let world = grid_world(&mut renderer, 300, 40, 1, false);
     renderer.render_world(&world).unwrap();
     let stats = renderer.stats();
     assert_eq!(stats.visible, 300);
@@ -94,7 +104,7 @@ fn equal_meshes_draw_instanced_and_culled_meshes_are_skipped() {
     let image = renderer.read_pixels().unwrap();
 
     // Without the culled cubes the frame is the same.
-    let visible_only = grid_world(&mut renderer, 300, 0, 1);
+    let visible_only = grid_world(&mut renderer, 300, 0, 1, false);
     renderer.render_world(&visible_only).unwrap();
     assert!(renderer.read_pixels().unwrap().rgba8 == image.rgba8);
 
@@ -122,13 +132,15 @@ fn draws_batch_by_material_whatever_the_world_order() {
         return;
     };
     // 20 cubes alternating between two materials in the world.
-    let world = grid_world(&mut renderer, 20, 0, 2);
+    let world = grid_world(&mut renderer, 20, 0, 2, true);
     renderer.render_world(&world).unwrap();
     let stats = renderer.stats();
     assert_eq!(stats.visible, 20);
     assert_eq!(stats.forward_draws, 2, "{stats:?}");
-    assert_eq!(stats.shadow_casters, 20);
-    assert_eq!(stats.shadow_draws, 1, "shadows don't need the material");
+    // Per cascade the cubes cast in, one batch: shadows don't need the material.
+    assert!(stats.shadow_cascades > 0);
+    assert_eq!(stats.shadow_casters % 20, 0, "{stats:?}");
+    assert_eq!(stats.shadow_draws, stats.shadow_casters / 20, "{stats:?}");
 }
 
 #[test]
@@ -136,8 +148,11 @@ fn shadow_casters_are_culled_against_the_light() {
     let Some(mut renderer) = headless_renderer() else {
         return;
     };
-    let mut world = grid_world(&mut renderer, 4, 0, 1);
-    // Far outside the shadowed area around the camera's focus.
+    let world = grid_world(&mut renderer, 4, 0, 1, true);
+    renderer.render_world(&world).unwrap();
+    let casters = renderer.stats().shadow_casters;
+    let mut world = grid_world(&mut renderer, 4, 0, 1, true);
+    // Far outside every cascade.
     let mesh = renderer.upload_mesh(&MeshData::cube(0.4));
     let material = renderer.create_material(MaterialDesc::default());
     world.spawn_bundle((
@@ -147,5 +162,8 @@ fn shadow_casters_are_culled_against_the_light() {
     renderer.render_world(&world).unwrap();
     let stats = renderer.stats();
     assert_eq!((stats.visible, stats.culled), (4, 1));
-    assert_eq!(stats.shadow_casters, 4);
+    assert_eq!(
+        stats.shadow_casters, casters,
+        "the far cube casts into no cascade"
+    );
 }

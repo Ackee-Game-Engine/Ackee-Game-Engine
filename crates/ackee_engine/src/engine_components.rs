@@ -178,6 +178,7 @@ struct PointLightFields {
     color: [f32; 3],
     intensity: f32,
     range: f32,
+    shadows: bool,
 }
 
 impl Mirror<PointLight> for PointLightFields {
@@ -186,6 +187,7 @@ impl Mirror<PointLight> for PointLightFields {
             color: l.color,
             intensity: l.intensity,
             range: l.range,
+            shadows: l.shadows,
         }
     }
 }
@@ -195,6 +197,7 @@ impl WritableMirror<PointLight> for PointLightFields {
         l.color = self.color;
         l.intensity = self.intensity;
         l.range = self.range;
+        l.shadows = self.shadows;
     }
 }
 
@@ -207,6 +210,7 @@ struct SpotLightFields {
     range: f32,
     inner_degrees: f32,
     outer_degrees: f32,
+    shadows: bool,
 }
 
 impl Mirror<SpotLight> for SpotLightFields {
@@ -217,6 +221,7 @@ impl Mirror<SpotLight> for SpotLightFields {
             range: l.range,
             inner_degrees: l.inner_angle.to_degrees(),
             outer_degrees: l.outer_angle.to_degrees(),
+            shadows: l.shadows,
         }
     }
 }
@@ -228,6 +233,7 @@ impl WritableMirror<SpotLight> for SpotLightFields {
         l.range = self.range;
         l.inner_angle = self.inner_degrees.to_radians();
         l.outer_angle = self.outer_degrees.to_radians();
+        l.shadows = self.shadows;
     }
 }
 

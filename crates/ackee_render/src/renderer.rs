@@ -27,15 +27,14 @@ use crate::graph::{RenderGraph, TextureDesc, TexturePool};
 use crate::overlay::{Overlay, OverlayTexture, ViewUniform};
 use crate::particles::ParticleEmitter;
 use crate::shader::{ShaderError, ShaderSources};
+use crate::shadows::{
+    CASCADE_SIZE, LOCAL_SHADOW_LAYERS_PER_LIGHT, LOCAL_SHADOW_SIZE, MAX_SHADOW_VIEWS, ShadowMaps,
+};
 pub use ackee_scene::format::MaterialTemplate;
 
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const OFFSCREEN_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
-const SHADOW_MAP_SIZE: u32 = 2048;
-/// Half the width of the square area around the camera that receives shadows.
-const SHADOW_HALF_EXTENT: f32 = 24.0;
-const SHADOW_DEPTH_RANGE: f32 = 100.0;
-/// The shadowed area is centered this far in front of the camera.
+/// The shadowed area of orthographic cameras is centered this far in front of them.
 const SHADOW_FOCUS_DISTANCE: f32 = 10.0;
 
 /// Mesh uploaded to the GPU.
@@ -223,8 +222,11 @@ struct FrameUniform {
     light_direction: [f32; 4],
     light_color: [f32; 4],
     ambient_color: [f32; 4],
-    light_view_proj: [[f32; 4]; 4],
-    /// x: shadows enabled, y: depth bias, z: 1 / shadow map size
+    /// The main light's shadow cascades (unused ones are zero).
+    cascade_view_proj: [[[f32; 4]; 4]; 4],
+    /// Per cascade: x where it ends (view depth), y world-space texel size, z depth range
+    cascade_params: [[f32; 4]; 4],
+    /// x: shadows on, y: cascades, z: 1 / cascade map size, w: 1 / spot and point map size
     shadow_params: [f32; 4],
     /// xyz: the camera's forward direction
     camera_forward: [f32; 4],
@@ -252,7 +254,8 @@ struct LocalLightUniform {
     color: [f32; 4],
     /// xyz: spot direction (where it points)
     direction: [f32; 4],
-    /// x: angle scale, y: angle offset (spot lights)
+    /// x: angle scale, y: angle offset (spot lights), z: first shadow layer + 1 (0: no
+    /// shadow), w: shadow texel size at 1 m
     spot: [f32; 4],
 }
 
@@ -267,6 +270,9 @@ struct LocalLight {
     range: f32,
     /// Spot lights: cosines of the inner and outer half-angles.
     cone: Option<(f32, f32)>,
+    /// Spot lights: the outer half-angle.
+    outer_angle: f32,
+    shadows: bool,
 }
 
 impl LocalLight {
@@ -459,9 +465,14 @@ pub struct Renderer {
     flat_normal_texture: Handle<GpuTexture>,
 
     post: crate::post::PostProcess,
-    shadow_view: wgpu::TextureView,
+    /// Cascade and spot/point shadow maps for the current tier.
+    shadow_maps: ShadowMaps,
+    /// Every shadow view's matrix, at [`Renderer::shadow_view_stride`] (dynamic offsets).
     shadow_bind_group: wgpu::BindGroup,
     shadow_light_buffer: wgpu::Buffer,
+    shadow_view_stride: u64,
+    /// The spot and point shadow layers' matrices, for the forward shader.
+    local_shadow_matrices: wgpu::Buffer,
 
     skin_layout: wgpu::BindGroupLayout,
     skin_buffer: wgpu::Buffer,
@@ -660,24 +671,7 @@ impl Renderer {
             _ => &object_chunk_layout,
         };
 
-        // Directional light shadow map.
-        let shadow_view = device
-            .create_texture(&wgpu::TextureDescriptor {
-                label: Some("ackee shadow map"),
-                size: wgpu::Extent3d {
-                    width: SHADOW_MAP_SIZE,
-                    height: SHADOW_MAP_SIZE,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: DEPTH_FORMAT,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                    | wgpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
-            })
-            .create_view(&Default::default());
+        let shadow_maps = ShadowMaps::new(&device, caps.tier == Tier::Full);
         let shadow_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("ackee shadow sampler"),
             address_mode_u: wgpu::AddressMode::ClampToEdge,
@@ -690,21 +684,35 @@ impl Renderer {
         let shadow_light_layout =
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("ackee shadow light layout"),
-                entries: &[uniform_entry(0, wgpu::ShaderStages::VERTEX, false)],
+                entries: &[uniform_entry(0, wgpu::ShaderStages::VERTEX, true)],
             });
+        let shadow_view_stride =
+            64u64.div_ceil(u64::from(
+                device.limits().min_uniform_buffer_offset_alignment,
+            )) * u64::from(device.limits().min_uniform_buffer_offset_alignment);
         let shadow_light_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("ackee shadow light"),
-            size: 64,
+            label: Some("ackee shadow views"),
+            size: MAX_SHADOW_VIEWS as u64 * shadow_view_stride,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
         let shadow_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("ackee shadow light bind group"),
+            label: Some("ackee shadow view bind group"),
             layout: &shadow_light_layout,
             entries: &[wgpu::BindGroupEntry {
                 binding: 0,
-                resource: shadow_light_buffer.as_entire_binding(),
+                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                    buffer: &shadow_light_buffer,
+                    offset: 0,
+                    size: wgpu::BufferSize::new(64),
+                }),
             }],
+        });
+        let local_shadow_matrices = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("ackee spot and point shadow matrices"),
+            size: (crate::shadows::FULL_LOCAL_SHADOWS * LOCAL_SHADOW_LAYERS_PER_LIGHT * 64) as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
         });
         let skin_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("ackee skin layout"),
@@ -740,8 +748,9 @@ impl Renderer {
             &device,
             frame_layout,
             &frame_buffer,
-            &shadow_view,
+            &shadow_maps,
             &shadow_sampler,
+            &local_shadow_matrices,
         );
 
         let alignment = u64::from(device.limits().min_uniform_buffer_offset_alignment);
@@ -781,9 +790,11 @@ impl Renderer {
             clusters,
             last_cluster_inputs: None,
             shadow_light_layout,
-            shadow_view,
+            shadow_maps,
             shadow_bind_group,
             shadow_light_buffer,
+            shadow_view_stride,
+            local_shadow_matrices,
             adapter,
             device,
             queue,
@@ -937,7 +948,10 @@ impl Renderer {
         // Lights and cluster lists move between buffers and textures with the tier.
         let mut clusters = None;
         if self.clusters.is_full() != full {
-            clusters = Some(ClusterData::new(&self.device, full, &shaders.clusters()));
+            clusters = Some((
+                ClusterData::new(&self.device, full, &shaders.clusters()),
+                ShadowMaps::new(&self.device, full),
+            ));
         } else if full {
             self.clusters
                 .rebuild_pipelines(&self.device, &shaders.clusters());
@@ -945,15 +959,17 @@ impl Renderer {
         if let Some(error) = pollster::block_on(scope.pop()) {
             return Err(error.to_string());
         }
-        if let Some(clusters) = clusters {
+        if let Some((clusters, shadow_maps)) = clusters {
             self.frame_bind_group = clusters.frame_bind_group(
                 &self.device,
                 frame_layout,
                 &self.frame_buffer,
-                &self.shadow_view,
+                &shadow_maps,
                 &self.shadow_sampler,
+                &self.local_shadow_matrices,
             );
             self.clusters = clusters;
+            self.shadow_maps = shadow_maps;
         }
         post.settings = self.post.settings;
         post.resize(&self.device, self.width, self.height);
@@ -1495,6 +1511,8 @@ impl Renderer {
                 intensity: l.intensity / (4.0 * std::f32::consts::PI),
                 range: l.range,
                 cone: None,
+                outer_angle: 0.0,
+                shadows: l.shadows,
             });
         let spots = world
             .query_ref::<(
@@ -1513,6 +1531,8 @@ impl Renderer {
                     intensity: l.intensity,
                     range: l.range,
                     cone: Some((l.inner_angle.clamp(0.0, outer).cos(), outer.cos())),
+                    outer_angle: outer,
+                    shadows: l.shadows,
                 }
             });
         let local_lights: Vec<LocalLight> = points.chain(spots).collect();
@@ -1677,14 +1697,27 @@ impl Renderer {
         let color = light.color.map(|c| c * light.intensity);
         let (view_proj, camera_position, clear_color) =
             (camera.view_proj, camera.position, camera.clear_color);
-        let focus = camera.position + camera.forward * SHADOW_FOCUS_DISTANCE;
-        let light_view_proj = shadow_view_proj(focus, light_transform.forward());
-        let light_matrix = light_view_proj.to_cols_array_2d();
-        self.queue.write_buffer(
-            &self.shadow_light_buffer,
-            0,
-            bytemuck::bytes_of(&light_matrix),
-        );
+        // The main light's cascades.
+        let cascade_count = if light.shadows {
+            self.shadow_maps.cascades
+        } else {
+            0
+        };
+        let cascades = if !light.shadows {
+            Vec::new()
+        } else if camera.perspective {
+            crate::shadows::cascades(
+                &view_proj_view(camera).inverse(),
+                &camera.projection,
+                camera.near,
+                camera.far,
+                light_transform.forward(),
+                cascade_count,
+            )
+        } else {
+            let focus = camera.position + camera.forward * SHADOW_FOCUS_DISTANCE;
+            crate::shadows::orthographic_cascades(focus, light_transform.forward(), cascade_count)
+        };
         // Point and spot lights whose range reaches into the view (perspective cameras only),
         // nearest first when there are more than the tier's budget, binned into clusters.
         let camera_frustum = Frustum::new(&view_proj);
@@ -1707,10 +1740,75 @@ impl Renderer {
             });
             local_lights.truncate(budget);
         }
+        // The nearest shadowed spot and point lights get shadow layers.
+        let mut shadowed: Vec<usize> = (0..local_lights.len())
+            .filter(|&i| local_lights[i].shadows)
+            .collect();
+        shadowed.sort_by(|&a, &b| {
+            let distance = |i: usize| local_lights[i].position.distance_squared(camera_position);
+            distance(a).total_cmp(&distance(b))
+        });
+        shadowed.truncate(self.shadow_maps.local_lights);
+        let mut uniforms: Vec<LocalLightUniform> =
+            local_lights.iter().map(|l| l.uniform()).collect();
+        // (layer, view-projection) for every spot and point shadow layer.
+        let mut local_views: Vec<(usize, Mat4, f32)> = Vec::new();
+        for (slot, &i) in shadowed.iter().enumerate() {
+            let light = local_lights[i];
+            let first = slot * LOCAL_SHADOW_LAYERS_PER_LIGHT;
+            let texel = match light.cone {
+                Some(_) => {
+                    let (view_proj, texel) = crate::shadows::spot_shadow(
+                        light.position,
+                        light.direction,
+                        light.outer_angle,
+                        light.range,
+                    );
+                    local_views.push((first, view_proj, light.range));
+                    texel
+                }
+                None => {
+                    let (faces, texel) =
+                        crate::shadows::point_shadow_faces(light.position, light.range);
+                    for (face, view_proj) in faces.into_iter().enumerate() {
+                        local_views.push((first + face, view_proj, light.range));
+                    }
+                    texel
+                }
+            };
+            uniforms[i].spot[2] = (first + 1) as f32;
+            uniforms[i].spot[3] = texel;
+        }
+        let mut local_matrices =
+            vec![[[0.0f32; 4]; 4]; self.shadow_maps.local_lights * LOCAL_SHADOW_LAYERS_PER_LIGHT];
+        for &(layer, view_proj, _) in &local_views {
+            local_matrices[layer] = view_proj.to_cols_array_2d();
+        }
+        if !local_views.is_empty() {
+            self.queue.write_buffer(
+                &self.local_shadow_matrices,
+                0,
+                bytemuck::cast_slice(&local_matrices),
+            );
+        }
+        // Every shadow view's matrix at its dynamic offset: cascades, then spot and point layers.
+        let shadow_views: Vec<Mat4> = cascades
+            .iter()
+            .map(|c| c.view_proj)
+            .chain(local_views.iter().map(|&(_, view_proj, _)| view_proj))
+            .collect();
+        if !shadow_views.is_empty() {
+            let stride = self.shadow_view_stride as usize;
+            let mut bytes = vec![0u8; shadow_views.len() * stride];
+            for (i, view_proj) in shadow_views.iter().enumerate() {
+                bytes[i * stride..i * stride + 64]
+                    .copy_from_slice(bytemuck::bytes_of(&view_proj.to_cols_array()));
+            }
+            self.queue
+                .write_buffer(&self.shadow_light_buffer, 0, &bytes);
+        }
         let mut compute_work = Default::default();
         if !local_lights.is_empty() {
-            let uniforms: Vec<LocalLightUniform> =
-                local_lights.iter().map(|l| l.uniform()).collect();
             let view = view_proj_view(camera);
             let cull_lights: Vec<CullLight> = local_lights
                 .iter()
@@ -1760,12 +1858,21 @@ impl Renderer {
             light_direction: light_transform.forward().extend(0.0).to_array(),
             light_color: [color[0], color[1], color[2], 1.0],
             ambient_color: [light.ambient[0], light.ambient[1], light.ambient[2], 1.0],
-            light_view_proj: light_matrix,
+            cascade_view_proj: std::array::from_fn(|i| {
+                cascades
+                    .get(i)
+                    .map_or([[0.0; 4]; 4], |c| c.view_proj.to_cols_array_2d())
+            }),
+            cascade_params: std::array::from_fn(|i| {
+                cascades
+                    .get(i)
+                    .map_or([0.0; 4], |c| [c.split, c.texel, c.depth_range, 0.0])
+            }),
             shadow_params: [
                 f32::from(u8::from(light.shadows)),
-                0.0015,
-                1.0 / SHADOW_MAP_SIZE as f32,
-                0.0,
+                cascades.len() as f32,
+                1.0 / CASCADE_SIZE as f32,
+                1.0 / LOCAL_SHADOW_SIZE as f32,
             ],
         };
         self.queue
@@ -1800,7 +1907,6 @@ impl Renderer {
             })
             .copied()
             .collect();
-        let object_count = visible.len() + skinned.len();
         if skinned.len() > self.skin_capacity {
             self.skin_capacity = skinned.len().next_power_of_two();
             (self.skin_buffer, self.skin_bind_group) = create_skin_buffer(
@@ -1831,10 +1937,10 @@ impl Renderer {
         // bind-pose bounds, so they never are). Opaque meshes are sorted by pipeline, material
         // and mesh, so equal runs become instanced draws; transparent ones follow, back to
         // front. Shadow casters are the opaque meshes in the light's frustum.
-        let light_frustum = Frustum::new(&light_view_proj);
         let mut opaque = Vec::new();
         let mut transparent = Vec::new();
-        let mut casters = Vec::new();
+        // Opaque meshes (with their bounds) that may cast shadows into some shadow view.
+        let mut shadow_candidates: Vec<(Draw, Aabb)> = Vec::new();
         let mut culled = 0;
         let entries = visible
             .iter()
@@ -1870,11 +1976,8 @@ impl Renderer {
             } else {
                 culled += 1;
             }
-            if light.shadows
-                && !transparent_template
-                && (skin.is_some() || light_frustum.intersects(model, &bounds))
-            {
-                casters.push(draw);
+            if !shadow_views.is_empty() && !transparent_template {
+                shadow_candidates.push((draw, bounds));
             }
         }
         let handle_order = |material: Handle<Material>, mesh: Handle<GpuMesh>| {
@@ -1883,19 +1986,32 @@ impl Renderer {
         opaque.sort_by_key(|d| (d.key.order(), handle_order(d.material, d.mesh)));
         transparent.sort_by(|a, b| b.0.total_cmp(&a.0));
         let masked = |d: &Draw| d.key.template == MaterialTemplate::Masked;
-        casters.sort_by_key(|d| {
-            let material = if masked(d) { d.material.to_bits() } else { 0 };
-            (masked(d), d.key.skinned, material, d.mesh.to_bits())
-        });
+        // Each shadow view's casters: candidates in its frustum, sorted for batching.
+        let shadow_casters: Vec<Vec<Draw>> = shadow_views
+            .iter()
+            .map(|view_proj| {
+                let frustum = Frustum::new(view_proj);
+                let mut casters: Vec<Draw> = shadow_candidates
+                    .iter()
+                    .filter(|(d, bounds)| d.key.skinned || frustum.intersects(&d.model, bounds))
+                    .map(|(d, _)| *d)
+                    .collect();
+                casters.sort_by_key(|d| {
+                    let material = if masked(d) { d.material.to_bits() } else { 0 };
+                    (masked(d), d.key.skinned, material, d.mesh.to_bits())
+                });
+                casters
+            })
+            .collect();
         let forward: Vec<Draw> = opaque
             .into_iter()
             .chain(transparent.into_iter().map(|(_, draw)| draw))
             .collect();
 
-        // Objects: the forward draws, then the shadow casters.
+        // Objects: the forward draws, then each shadow view's casters.
         let objects: Vec<ObjectUniform> = forward
             .iter()
-            .chain(&casters)
+            .chain(shadow_casters.iter().flatten())
             .map(|d| ObjectUniform::new(&d.model))
             .collect();
         let object_layout = match (&self.object_storage_layout, self.caps.tier) {
@@ -1913,20 +2029,28 @@ impl Renderer {
             })
             .collect();
         let forward_batches: Vec<Batch<ForwardBatchKey>> = batch(&forward_items, 0, chunk);
-        let caster_items: Vec<DrawItem<ShadowBatchKey>> = casters
+        let mut first_object = forward.len() as u32;
+        let shadow_batches: Vec<Vec<Batch<ShadowBatchKey>>> = shadow_casters
             .iter()
-            .map(|d| DrawItem {
-                key: (
-                    masked(d),
-                    d.key.skinned,
-                    masked(d).then_some(d.material),
-                    d.mesh,
-                    d.skin_offset,
-                ),
-                instanced: d.skin_offset.is_none(),
+            .map(|casters| {
+                let items: Vec<DrawItem<ShadowBatchKey>> = casters
+                    .iter()
+                    .map(|d| DrawItem {
+                        key: (
+                            masked(d),
+                            d.key.skinned,
+                            masked(d).then_some(d.material),
+                            d.mesh,
+                            d.skin_offset,
+                        ),
+                        instanced: d.skin_offset.is_none(),
+                    })
+                    .collect();
+                let batches = batch(&items, first_object, chunk);
+                first_object += casters.len() as u32;
+                batches
             })
             .collect();
-        let shadow_batches = batch(&caster_items, forward.len() as u32, chunk);
 
         // Indirect draws where the device takes a first instance in them (Full tier).
         let indirect = self.caps.indirect_draws
@@ -1960,12 +2084,10 @@ impl Renderer {
             visible: forward.len() as u32,
             culled,
             forward_draws: forward_batches.len() as u32,
-            shadow_casters: casters.len() as u32,
-            shadow_draws: if light.shadows && object_count > 0 {
-                shadow_batches.len() as u32
-            } else {
-                0
-            },
+            shadow_casters: shadow_casters.iter().map(|c| c.len() as u32).sum(),
+            shadow_draws: shadow_batches.iter().map(|b| b.len() as u32).sum(),
+            shadow_cascades: cascades.len() as u32,
+            local_shadows: shadowed.len() as u32,
             indirect,
             local_lights: local_lights.len() as u32,
         };
@@ -2041,8 +2163,9 @@ impl Renderer {
             ref post,
             ref meshes,
             ref materials,
-            ref shadow_view,
+            ref shadow_maps,
             ref shadow_bind_group,
+            shadow_view_stride,
             ref scene,
             ref frame_bind_group,
             ref clusters,
@@ -2054,7 +2177,9 @@ impl Renderer {
         } = *self;
 
         let mut graph = RenderGraph::new();
-        let shadow_map = graph.import("shadow map", shadow_view);
+        let shadow_map = graph.import("cascade shadow maps", &shadow_maps.cascade_array);
+        let local_shadow_maps =
+            graph.import("spot and point shadow maps", &shadow_maps.local_array);
         let hdr = graph.import("hdr scene", &post.hdr_view);
         let output = graph.import("output", color_view);
         let depth = graph.create(depth_desc);
@@ -2065,11 +2190,12 @@ impl Renderer {
                 clusters.run_compute(ctx.encoder, compute_work);
             });
         }
-        if light.shadows && object_count > 0 {
-            graph.add_pass("shadow pass", &[], &[shadow_map], |ctx| {
-                let target = ctx.view(shadow_map);
-                let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("ackee shadow pass"),
+        // One depth pass per shadow view: the cascades into their array, then spot and point
+        // layers into theirs.
+        let record_shadow_view =
+            |encoder: &mut wgpu::CommandEncoder, index: usize, target: &wgpu::TextureView| {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("ackee shadow view"),
                     color_attachments: &[],
                     depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                         view: target,
@@ -2083,12 +2209,13 @@ impl Renderer {
                     occlusion_query_set: None,
                     multiview_mask: None,
                 });
+                let view_offset = (index as u64 * shadow_view_stride) as u32;
                 let mut current = None;
-                for b in &shadow_batches {
+                for b in &shadow_batches[index] {
                     let (masked, skinned, material, mesh, skin) = b.key;
                     if current != Some((masked, skinned)) {
                         pass.set_pipeline(scene.shadow(masked, skinned));
-                        pass.set_bind_group(0, shadow_bind_group, &[]);
+                        pass.set_bind_group(0, shadow_bind_group, &[view_offset]);
                         current = Some((masked, skinned));
                     }
                     let mesh = meshes.get(mesh).expect("filtered above");
@@ -2107,11 +2234,29 @@ impl Renderer {
                     pass.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
                     pass.draw_indexed(0..mesh.index_count, 0, instance..instance + b.count);
                 }
+            };
+        let cascade_passes = cascades.len();
+        if cascade_passes > 0 {
+            graph.add_pass("shadow cascades", &[], &[shadow_map], |ctx| {
+                for cascade in 0..cascade_passes {
+                    record_shadow_view(ctx.encoder, cascade, &shadow_maps.cascade_layers[cascade]);
+                }
+            });
+        }
+        if !local_views.is_empty() {
+            graph.add_pass("spot and point shadows", &[], &[local_shadow_maps], |ctx| {
+                for (i, &(layer, _, _)) in local_views.iter().enumerate() {
+                    record_shadow_view(
+                        ctx.encoder,
+                        cascade_passes + i,
+                        &shadow_maps.local_layers[layer],
+                    );
+                }
             });
         }
         graph.add_pass(
             "forward pass",
-            &[shadow_map, light_clusters],
+            &[shadow_map, local_shadow_maps, light_clusters],
             &[hdr, depth],
             |ctx| {
                 let (color, depth) = (ctx.view(hdr), ctx.view(depth));
@@ -2471,31 +2616,6 @@ fn create_indirect_buffer(device: &wgpu::Device, batches: usize) -> wgpu::Buffer
         usage: wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     })
-}
-
-/// Orthographic light projection around `focus`, snapped to shadow-map texels so shadows
-/// do not shimmer as the camera moves.
-fn shadow_view_proj(focus: Vec3, light_direction: Vec3) -> Mat4 {
-    use ackee_core::math::camera::rh::{proj::directx::orthographic, view::look_to_mat4};
-    let direction = light_direction.normalize_or(Vec3::NEG_Y);
-    let up = if direction.y.abs() > 0.99 {
-        Vec3::Z
-    } else {
-        Vec3::Y
-    };
-    let rotation = look_to_mat4(Vec3::ZERO, direction, up);
-    let texel = 2.0 * SHADOW_HALF_EXTENT / SHADOW_MAP_SIZE as f32;
-    let mut center = rotation.transform_point3(focus);
-    center.x = (center.x / texel).round() * texel;
-    center.y = (center.y / texel).round() * texel;
-    let center = rotation.inverse().transform_point3(center);
-    let view = look_to_mat4(
-        center - direction * (SHADOW_DEPTH_RANGE * 0.5),
-        direction,
-        up,
-    );
-    let e = SHADOW_HALF_EXTENT;
-    orthographic(-e, e, -e, e, 0.0, SHADOW_DEPTH_RANGE) * view
 }
 
 /// Preprocessed WGSL for every pipeline, for one tier.

@@ -25,6 +25,16 @@ const AO_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 /// The pre-pass depth as a color target that both tiers can read texel by texel.
 const DEPTH_COPY_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
+/// The same, packed into 24 bits, on GPUs that can't render to 32-bit float textures.
+const PACKED_DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+
+fn depth_copy_format(packed: bool) -> wgpu::TextureFormat {
+    if packed {
+        PACKED_DEPTH_FORMAT
+    } else {
+        DEPTH_COPY_FORMAT
+    }
+}
 /// How much of the history each TAA frame keeps.
 const TAA_FEEDBACK: f32 = 0.9;
 /// Jitter positions per cycle.
@@ -67,6 +77,8 @@ pub(crate) struct ScreenShaders<'a> {
     pub motion: &'a str,
     pub ao: &'a str,
     pub taa: &'a str,
+    /// The shaders pack depth into 8-bit channels (`DEPTH_PACKED`).
+    pub packed_depth: bool,
 }
 
 /// Vertex layouts the pre-pass reads: the mesh vertex buffer and the skinning buffer.
@@ -96,6 +108,7 @@ struct Targets {
 
 pub(crate) struct ScreenSpace {
     full: bool,
+    packed_depth: bool,
     view_layout: wgpu::BindGroupLayout,
     object_layout: wgpu::BindGroupLayout,
     skin_layout: wgpu::BindGroupLayout,
@@ -271,6 +284,7 @@ impl ScreenSpace {
         );
         Self {
             full,
+            packed_depth: shaders.packed_depth,
             previous_objects: device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("ackee previous objects"),
                 size: 64,
@@ -302,7 +316,12 @@ impl ScreenSpace {
         }
     }
 
-    /// Rebuilds the pipelines from new shaders.
+    /// Whether depth is packed into 8-bit channels (see [`ScreenShaders::packed_depth`]).
+    pub fn packed_depth(&self) -> bool {
+        self.packed_depth
+    }
+
+    /// Rebuilds the pipelines from new shaders with the same depth packing.
     pub fn rebuild_pipelines(
         &mut self,
         device: &wgpu::Device,
@@ -383,7 +402,7 @@ impl ScreenSpace {
             "ackee scene depth",
             width,
             height,
-            DEPTH_COPY_FORMAT,
+            depth_copy_format(self.packed_depth),
             U::RENDER_ATTACHMENT | U::TEXTURE_BINDING,
         );
         let velocity = texture(
@@ -864,7 +883,7 @@ impl Pipelines {
                             write_mask: wgpu::ColorWrites::ALL,
                         }),
                         Some(wgpu::ColorTargetState {
-                            format: DEPTH_COPY_FORMAT,
+                            format: depth_copy_format(shaders.packed_depth),
                             blend: None,
                             write_mask: wgpu::ColorWrites::ALL,
                         }),

@@ -187,6 +187,11 @@ fn bake_fills_light_probe_volumes() {
             .all(|p| p.irradiance([0.0, -1.0, 0.0].into()).x > 0.0),
         "the sunlit floor lights the probes from below"
     );
+    // Baking again writes the same bytes.
+    let first = std::fs::read(dir.join("baked/yard.probes")).unwrap();
+    let out = ackee(&["bake", ".", "--scene", "level.ron"], &dir);
+    assert!(out.status.success(), "{}", text(&out));
+    assert_eq!(std::fs::read(dir.join("baked/yard.probes")).unwrap(), first);
 
     std::fs::write(dir.join("empty.ron"), "(entities: [])").unwrap();
     let out = ackee(&["bake", ".", "--scene", "empty.ron"], &dir);

@@ -16,8 +16,10 @@ struct TaaParams {
 @group(0) @binding(1) var current_texture: texture_2d<f32>;
 @group(0) @binding(2) var history_texture: texture_2d<f32>;
 @group(0) @binding(3) var velocity_texture: texture_2d<f32>;
-// The pre-pass depth (R32Float).
+// The pre-pass depth (common/depth.wgsl).
 @group(0) @binding(4) var depth_texture: texture_2d<f32>;
+
+#include "common/depth.wgsl"
 @group(0) @binding(5) var history_sampler: sampler;
 
 struct VertexOut {
@@ -86,7 +88,7 @@ fn fs_resolve(in: VertexOut) -> @location(0) vec4<f32> {
             let color = to_ycocg(load_color(neighbor, size));
             low = min(low, color);
             high = max(high, color);
-            let depth = textureLoad(depth_texture, neighbor, 0).r;
+            let depth = unpack_depth(textureLoad(depth_texture, neighbor, 0));
             if depth < nearest_depth {
                 nearest_depth = depth;
                 nearest = neighbor;

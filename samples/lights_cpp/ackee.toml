@@ -1,0 +1,9 @@
+[project]
+name = "lights_cpp"
+language = "cpp"
+
+[game]
+scene = "../lights_assets/level.ron"
+
+[window]
+title = "Ackee Night Market (C++)"

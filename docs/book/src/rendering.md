@@ -243,8 +243,10 @@ and techniques: point and spot lights shaded per frame (4096 vs 256), shadow cas
 shadowed spot and point lights (8 vs 2) and ambient occlusion (GTAO vs a cheaper SSAO). Both cull
 meshes outside the camera's view and draw many copies of the same mesh and material in one
 instanced draw (`Renderer::stats()` reports the counts). Full keeps per-object data in one storage buffer and uses
-indirect draws; Downlevel uploads it in chunks of 128 objects. The player logs the tier at startup. To see what a Downlevel device renders on
-a desktop GPU:
+indirect draws; Downlevel uploads it in chunks of 128 objects. GPUs that can't render to 32-bit
+float textures (some WebGL2 devices, Mesa's llvmpipe) get ambient occlusion and TAA too, with the
+pre-pass depth packed into 8-bit channels. The player logs the tier at startup. To see what a
+Downlevel device renders on a desktop GPU:
 
 ```sh
 ACKEE_RENDER_TIER=downlevel ackee run my_game

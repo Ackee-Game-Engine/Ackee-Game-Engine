@@ -40,9 +40,9 @@ jobs:
           df -h /
       - name: Install Rust ${{ matrix.toolchain }}
         run: rustup toolchain install ${{ matrix.toolchain }} --profile minimal --component rustfmt,clippy
-      - name: Install software Vulkan (lavapipe) and ALSA headers (audio)
+      - name: Install software Vulkan (lavapipe), EGL with llvmpipe (GL) and ALSA headers (audio)
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers libasound2-dev
+        run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers libegl-mesa0 libgl1-mesa-dri libasound2-dev
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.toolchain }}
@@ -84,6 +84,17 @@ jobs:
           done
           cmp blaster_cpp.json blaster_rust.json
           cmp blaster_cpp.png blaster_rust.png
+      - name: Night market (lights) in C++ and Rust renders identically
+        shell: bash
+        run: |
+          for lang in cpp rust; do
+            target/debug/ackee run samples/lights_$lang --mute --frames 180 --screenshot lights_$lang.png --report lights_$lang.json
+          done
+          cmp lights_cpp.json lights_rust.json
+          cmp lights_cpp.png lights_rust.png
+      - name: Night market on the Downlevel tier through GL (Mesa llvmpipe)
+        if: runner.os == 'Linux' && matrix.toolchain == 'stable'
+        run: bash scripts/downlevel-gl.sh downlevel-gl
       - name: Packaged Blaster (release build, cooked pack) matches the loose files
         if: matrix.toolchain == 'stable'
         shell: bash
@@ -119,6 +130,9 @@ jobs:
             blaster_packaged.png
             blaster_cpp.json
             blaster_packaged.json
+            lights_cpp.png
+            lights_rust.png
+            downlevel-gl/lights_*.png
             editor.png
             editor_playing.png
             editor_rust.png

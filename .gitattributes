@@ -5,3 +5,7 @@
 *.hpp text eol=lf
 *.cpp text eol=lf
 *.cppm text eol=lf
+*.hdr binary
+*.probes binary
+*.envmap binary
+*.ackpak binary

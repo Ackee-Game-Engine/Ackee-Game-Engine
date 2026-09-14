@@ -5,7 +5,8 @@
 //! - `#include "path.wgsl"`: pastes another file, relative to the shader directory. Each
 //!   file is included once per shader; including a file from itself is an error.
 //! - `#define NAME`, `#ifdef NAME`, `#ifndef NAME`, `#else`, `#endif`: conditional code.
-//!   The renderer defines `TIER_FULL` or `TIER_DOWNLEVEL` (see [`crate::RenderCaps`]).
+//!   The renderer defines `TIER_FULL` or `TIER_DOWNLEVEL`, and `DEPTH_PACKED` on GPUs without
+//!   renderable 32-bit float textures (see [`crate::RenderCaps`]).
 
 use std::collections::HashSet;
 use std::fmt;
@@ -24,6 +25,10 @@ pub const BUILTIN_SHADERS: &[(&str, &str)] = &[
     (
         "common/lighting.wgsl",
         include_str!("shaders/common/lighting.wgsl"),
+    ),
+    (
+        "common/depth.wgsl",
+        include_str!("shaders/common/depth.wgsl"),
     ),
     (
         "clustered/common.wgsl",

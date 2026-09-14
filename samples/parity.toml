@@ -25,3 +25,8 @@ replay = "blaster_assets/replays/play.ron"
 simulate_frames = 900
 package = true
 static = true
+
+[[sample]]
+name = "lights"
+frames = 180
+package = true

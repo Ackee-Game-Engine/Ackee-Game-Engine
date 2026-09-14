@@ -1,0 +1,9 @@
+[project]
+name = "lights_rust"
+language = "rust"
+
+[game]
+scene = "../lights_assets/level.ron"
+
+[window]
+title = "Ackee Night Market (Rust)"

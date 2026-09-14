@@ -319,3 +319,48 @@ fn scene_files_bake_their_volumes() {
     let _ = std::fs::remove_dir_all(&dir);
     assert!(bake_scene_file(Path::new("does/not/exist.ron")).is_err());
 }
+
+#[test]
+fn the_demos_shadowed_area_receives_bounced_light() {
+    let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples/demo_assets");
+    let file = SceneFile::load(&assets.join("level.ron"))
+        .unwrap()
+        .resolve_prefabs(&assets)
+        .unwrap();
+    let (mut scene, _) = gather(&file, &assets).unwrap();
+    // Only the sun lights the scene, so whatever reaches the shade came off a surface.
+    scene.sky = Sky::None;
+    // On the floor behind the platform, in its shadow, and on open sunlit floor.
+    let shaded = Vec3::new(5.0, 0.05, -8.6);
+    let sunlit = Vec3::new(-2.0, 0.05, 6.0);
+    assert_eq!(scene.direct_light(shaded, Vec3::Y), Vec3::ZERO, "in shadow");
+    let sunlight = scene.direct_light(sunlit, Vec3::Y).x;
+    assert!(sunlight > 0.5, "{sunlight}");
+
+    // A probe half a meter above the shaded floor.
+    let settings = BakeSettings {
+        samples: 1024,
+        bounces: 2,
+        ..Default::default()
+    };
+    let probe = bake_probe(&scene, shaded + Vec3::Y * 0.45, 20.0, 0, settings);
+    let directions = [
+        Vec3::Y,
+        Vec3::NEG_Y,
+        Vec3::X,
+        Vec3::NEG_X,
+        Vec3::Z,
+        Vec3::NEG_Z,
+    ];
+    let bounced: Vec<f32> = directions.iter().map(|&n| probe.irradiance(n).x).collect();
+    let mean = bounced.iter().sum::<f32>() / bounced.len() as f32;
+    let brightest = bounced.iter().copied().fold(0.0, f32::max);
+    assert!(
+        mean > 0.08 * sunlight && brightest > 0.15 * sunlight,
+        "bounced light in the shade {bounced:?} against direct sunlight {sunlight}"
+    );
+    // The most comes from the sunlit floor beyond the shadow (-Z), the least from the platform
+    // side, which faces away from the sun.
+    assert_eq!(brightest, probe.irradiance(Vec3::NEG_Z).x);
+    assert!(probe.irradiance(Vec3::Z).x < 0.5 * brightest);
+}

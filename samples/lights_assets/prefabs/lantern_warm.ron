@@ -1,0 +1,10 @@
+// A paper lantern on a string: a glowing ball with a warm point light. `Flicker` gives it a
+// flame's unsteady light; each instance in level.ron sets its own seed.
+(
+    name: Some("Lantern"),
+    mesh: Some(Sphere),
+    transform: (scale: (0.26, 0.3, 0.26)),
+    material: Some((template: Unlit, base_color: (0.0, 0.0, 0.0, 1.0), emissive: (2.4, 1.3, 0.45))),
+    point_light: Some((color: (1.0, 0.62, 0.3), intensity: 2200.0, range: 7.0)),
+    components: [(type: "Flicker")],
+)

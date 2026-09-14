@@ -8,7 +8,8 @@ license.workspace = true
 publish = false
 
 [lib]
-crate-type = ["cdylib"]
+# rlib too, so `ackee package --static` can link the module into a player.
+crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 ackee.workspace = true

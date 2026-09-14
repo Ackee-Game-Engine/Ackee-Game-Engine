@@ -83,6 +83,7 @@ pub fn instance_overrides(template: &EntityDesc, prefab: &str, edited: &EntityDe
         .collect();
 
     EntityDesc {
+        id: edited.id,
         name: differs(&template.name, &edited.name),
         prefab: Some(prefab.to_owned()),
         transform,
@@ -90,6 +91,9 @@ pub fn instance_overrides(template: &EntityDesc, prefab: &str, edited: &EntityDe
         material: differs(&template.material, &edited.material),
         camera: differs(&template.camera, &edited.camera),
         directional_light: differs(&template.directional_light, &edited.directional_light),
+        point_light: differs(&template.point_light, &edited.point_light),
+        spot_light: differs(&template.spot_light, &edited.spot_light),
+        light_probes: differs(&template.light_probes, &edited.light_probes),
         rigid_body: differs(&template.rigid_body, &edited.rigid_body),
         collider: differs(&template.collider, &edited.collider),
         character_controller: differs(&template.character_controller, &edited.character_controller),
@@ -98,6 +102,12 @@ pub fn instance_overrides(template: &EntityDesc, prefab: &str, edited: &EntityDe
         particles: differs(&template.particles, &edited.particles),
         animator: differs(&template.animator, &edited.animator),
         components,
+        // The prefab's children always come first; the instance adds any after them.
+        children: edited
+            .children
+            .strip_prefix(template.children.as_slice())
+            .unwrap_or(&edited.children)
+            .to_vec(),
     }
 }
 

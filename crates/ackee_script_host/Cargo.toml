@@ -19,5 +19,9 @@ ackee_scene.workspace = true
 ackee_script_api.workspace = true
 libloading.workspace = true
 
+[dev-dependencies]
+# Linked into the static-module tests (the other tests load it as a library).
+probe_rust = { path = "test_modules/probe_rust" }
+
 [lints]
 workspace = true

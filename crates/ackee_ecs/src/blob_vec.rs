@@ -1,7 +1,10 @@
 //! A type-erased, growable array of equally sized values.
 
 use std::alloc::{self, Layout};
+use std::cell::UnsafeCell;
 use std::ptr::{self, NonNull};
+
+use crate::change::ComponentTicks;
 
 /// Destructor for a component value, called with a pointer to the value.
 ///
@@ -15,11 +18,15 @@ pub(crate) struct BlobVec {
     data: NonNull<u8>,
     len: usize,
     capacity: usize,
+    /// When each value was added and last changed, parallel to the values. The cells
+    /// let a query mark a row as changed through a shared borrow of the archetype.
+    ticks: Vec<UnsafeCell<ComponentTicks>>,
 }
 
 // SAFETY: a BlobVec only stores component values, which must be Send + Sync:
 // Rust components through the `Component` trait bound, foreign components by
-// the contract of `ComponentDescriptor::new_foreign`.
+// the contract of `ComponentDescriptor::new_foreign`. Tick cells are only written
+// by queries that hold the world exclusively.
 unsafe impl Send for BlobVec {}
 // SAFETY: see the `Send` impl above.
 unsafe impl Sync for BlobVec {}
@@ -40,6 +47,7 @@ impl BlobVec {
             data,
             len: 0,
             capacity,
+            ticks: Vec::new(),
         }
     }
 
@@ -50,6 +58,25 @@ impl BlobVec {
     /// Pointer to the first element; valid for `len` elements.
     pub(crate) fn data_ptr(&self) -> NonNull<u8> {
         self.data
+    }
+
+    /// Pointer to the first tick cell; valid for `len` cells, which may be written
+    /// through (they are `UnsafeCell`s).
+    pub(crate) fn ticks_ptr(&self) -> NonNull<ComponentTicks> {
+        NonNull::from(self.ticks.as_slice())
+            .cast::<UnsafeCell<ComponentTicks>>()
+            .cast()
+    }
+
+    /// The ticks of the element at `row`.
+    pub(crate) fn ticks(&self, row: usize) -> ComponentTicks {
+        // SAFETY: nothing else holds a reference into the cell; values are copied out.
+        unsafe { *self.ticks[row].get() }
+    }
+
+    /// Records that the element at `row` changed at `tick`.
+    pub(crate) fn mark_changed(&mut self, row: usize, tick: u64) {
+        self.ticks[row].get_mut().changed = tick;
     }
 
     /// Pointer to the element at `row`.
@@ -63,24 +90,25 @@ impl BlobVec {
         unsafe { NonNull::new_unchecked(self.ptr_at(row)) }
     }
 
-    /// Moves the value at `src` into a new element at the end.
+    /// Moves the value at `src` into a new element at the end, added at `tick`.
     ///
     /// # Safety
     /// `src` must point to a valid value of this vec's item type. Ownership of that
     /// value moves into the vec: the caller must not use or drop it afterwards.
-    pub(crate) unsafe fn push(&mut self, src: *const u8) {
+    pub(crate) unsafe fn push(&mut self, src: *const u8, tick: u64) {
         self.reserve_one();
         // SAFETY: reserve_one guarantees room for one more element at `len`, and
         // the caller guarantees `src` is valid for `item_layout.size()` bytes.
         unsafe { ptr::copy_nonoverlapping(src, self.ptr_at(self.len), self.item_layout.size()) };
         self.len += 1;
+        self.ticks.push(UnsafeCell::new(ComponentTicks::new(tick)));
     }
 
-    /// Drops the value at `row` and replaces it with the value at `src`.
+    /// Drops the value at `row` and replaces it with the value at `src`, changed at `tick`.
     ///
     /// # Safety
     /// `row < len`, and `src` must satisfy the requirements of [`BlobVec::push`].
-    pub(crate) unsafe fn replace(&mut self, row: usize, src: *const u8) {
+    pub(crate) unsafe fn replace(&mut self, row: usize, src: *const u8, tick: u64) {
         debug_assert!(row < self.len);
         // SAFETY: row < len, so the slot holds a valid, initialized value.
         let slot = unsafe { self.ptr_at(row) };
@@ -90,14 +118,20 @@ impl BlobVec {
         }
         // SAFETY: the slot is now logically uninitialized; `src` is valid (caller contract).
         unsafe { ptr::copy_nonoverlapping(src, slot, self.item_layout.size()) };
+        self.mark_changed(row, tick);
     }
 
-    /// Moves the value at `row` into `dst` and fills the hole with the last element.
+    /// Moves the value at `row` into `dst` and fills the hole with the last element,
+    /// returning the moved value's ticks.
     ///
     /// # Safety
     /// `row < len`, and `dst` must be valid for writes of `item_layout.size()` bytes.
     /// The caller takes ownership of the value written to `dst`.
-    pub(crate) unsafe fn swap_remove_into_ptr(&mut self, row: usize, dst: *mut u8) {
+    pub(crate) unsafe fn swap_remove_into_ptr(
+        &mut self,
+        row: usize,
+        dst: *mut u8,
+    ) -> ComponentTicks {
         debug_assert!(row < self.len);
         let last = self.len - 1;
         let size = self.item_layout.size();
@@ -110,9 +144,11 @@ impl BlobVec {
             }
         }
         self.len = last;
+        self.ticks.swap_remove(row).into_inner()
     }
 
-    /// Moves the value at `row` to the end of `other` (which must have the same layout).
+    /// Moves the value at `row` (and its ticks) to the end of `other`, which must have
+    /// the same layout.
     ///
     /// # Safety
     /// `row < len`, and `other` must store the same component type.
@@ -121,11 +157,12 @@ impl BlobVec {
         other.reserve_one();
         // SAFETY: `other` has room at `other.len`; `self` and `other` are distinct
         // vecs, so the destination does not overlap our elements.
-        unsafe {
+        let ticks = unsafe {
             let dst = other.ptr_at(other.len);
-            self.swap_remove_into_ptr(row, dst);
-        }
+            self.swap_remove_into_ptr(row, dst)
+        };
         other.len += 1;
+        other.ticks.push(UnsafeCell::new(ticks));
     }
 
     /// Drops the value at `row` and fills the hole with the last element.
@@ -146,6 +183,7 @@ impl BlobVec {
                 ptr::copy_nonoverlapping(self.ptr_at(last), slot, self.item_layout.size());
             }
         }
+        self.ticks.swap_remove(row);
     }
 
     /// # Safety

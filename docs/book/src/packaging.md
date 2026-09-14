@@ -31,6 +31,38 @@ target/release/ackee package my_game
 C++ modules built with MSVC need the Microsoft Visual C++ Redistributable on players' machines,
 as with any MSVC program.
 
+## Linking the module into the executable
+
+```bash
+target/debug/ackee package samples/blaster_cpp --static
+```
+
+With `--static` there is no module library: the gameplay code is linked into an executable
+built for the game. The web player needs this (browsers can't load libraries), and it's the
+simpler choice for signed macOS builds. Hot reload is off for linked modules.
+
+```text
+samples/blaster_cpp/dist/blaster_cpp/
+  blaster_cpp.exe         the player with the module linked in
+  blaster_cpp.ackpak      the cooked assets
+  game.toml               lists the module under `linked`
+```
+
+The CLI generates a small Cargo package in `<project>/build-static/player/` that depends on the
+player and builds it in release mode. The first static package compiles the engine once into
+`<engine>/target/ackee-static`, which takes a few minutes; later ones reuse it.
+
+- **Rust modules** need `crate-type = ["cdylib", "rlib"]` under `[lib]` (new projects have it).
+  The player enables the SDK's `static-link` feature, which makes `ackee_module_init` a plain
+  function instead of an exported symbol.
+- **C++ modules** are built with `-DACKEE_STATIC_MODULES=ON` (or `ackee_add_module(... STATIC)`)
+  as a static library whose entry point is `ackee_module_init_<name>`. It's linked whole, since
+  components register themselves from static initializers. One C++ module per executable: two
+  would share the SDK's registration tables.
+
+A statically linked game plays exactly like the same game with a module library. `ackee parity`
+checks this for samples marked `static = true`.
+
 ## Cooking
 
 `ackee package` cooks the assets first. You can also cook on its own:
@@ -44,12 +76,30 @@ Cooking reads everything in the asset directory (the startup scene's directory) 
 
 - **glTF models** are imported and stored as *cooked models*, ready to upload: no glTF
   parsing, base64 decoding or PNG decompression when the game loads.
+- **Material textures** (the maps materials in the startup scene, the prefabs and glTF files
+  use) become *cooked textures* under the same name: the full mip chain, block-compressed as
+  BC7 (color, metallic-roughness and occlusion maps) or BC5 (normal maps). Textures that are
+  also sprites, that mix normal and other uses, or whose size isn't a multiple of 4 keep their
+  mips as uncompressed RGBA8. GPUs without BC support decode them when they load.
+- **Baked light probes** (`.probes`) are checked and packed. A scene whose volume hasn't been
+  baked fails to cook; run `ackee bake` first.
+- **HDR skies** (`.hdr`) become *cooked environments*: the skybox, the sky blurred for each
+  roughness and its diffuse light, so the game doesn't filter them when it loads.
 - **The startup scene, its prefabs and the input map** are parsed. The models and textures they
   use must exist inside the asset directory, so a broken or missing file fails the cook, not
   the shipped game.
-- **Textures** are checked and stored as they are. **Sounds**, fonts and other data files are
-  copied. Text and uncompressed data is compressed with LZ4.
+- **Other textures** (sprites, particles, UI images) are checked and stored as they are.
+  **Sounds**, fonts and other data files are copied. Text and uncompressed data is compressed
+  with LZ4.
 - **`saves/`**, hidden files and unknown file types are left out; the cook output lists them.
+
+Block compression is lossy: packaged frames differ slightly from the loose files. To ship
+uncompressed textures, which render exactly like the loose files, set this in `ackee.toml`:
+
+```toml
+[cook]
+compress_textures = false
+```
 
 Cooking is deterministic: the same assets always produce the same pack.
 

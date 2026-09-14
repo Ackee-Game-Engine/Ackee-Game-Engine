@@ -1,0 +1,208 @@
+//! `ackee parity`: runs every sample in `samples/parity.toml` in both languages and checks
+//! that screenshots and reports are byte-identical, for dynamic and packaged builds.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use ackee_project::Project;
+use ackee_project::parity::{LANGUAGES, ParitySample, ParityTable};
+
+pub struct Options {
+    pub samples: PathBuf,
+    pub out: PathBuf,
+    /// Only these samples (all when empty).
+    pub only: Vec<String>,
+}
+
+/// Runs the table and returns a line per check; fails if any check failed.
+pub fn run(options: &Options) -> Result<Vec<String>, String> {
+    let table = ParityTable::load(&options.samples.join("parity.toml"))?;
+    let unknown: Vec<&String> = options
+        .only
+        .iter()
+        .filter(|name| !table.samples.iter().any(|s| &&s.name == name))
+        .collect();
+    if !unknown.is_empty() {
+        return Err(format!("no parity sample named {unknown:?}"));
+    }
+    std::fs::create_dir_all(&options.out)
+        .map_err(|e| format!("cannot create `{}`: {e}", options.out.display()))?;
+    // Packaged games run from their own directory, so every path they get is absolute.
+    let options = &Options {
+        samples: ackee_project::normalize(&options.samples)
+            .map_err(|e| format!("`{}`: {e}", options.samples.display()))?,
+        out: ackee_project::normalize(&options.out)
+            .map_err(|e| format!("`{}`: {e}", options.out.display()))?,
+        only: options.only.clone(),
+    };
+    let ackee = std::env::current_exe().map_err(|e| e.to_string())?;
+    let mut lines = Vec::new();
+    let mut failed = false;
+    for sample in table
+        .samples
+        .iter()
+        .filter(|s| options.only.is_empty() || options.only.contains(&s.name))
+    {
+        for (check, result) in check_sample(&ackee, options, sample) {
+            failed |= result.is_err();
+            lines.push(match result {
+                Ok(()) => format!("ok    {}: {check}", sample.name),
+                Err(error) => format!("FAIL  {}: {check}: {error}", sample.name),
+            });
+        }
+    }
+    if failed {
+        Err(format!("parity failed:\n{}", lines.join("\n")))
+    } else {
+        Ok(lines)
+    }
+}
+
+type Check = (String, Result<(), String>);
+
+fn check_sample(ackee: &Path, options: &Options, sample: &ParitySample) -> Vec<Check> {
+    let mut checks = Vec::new();
+    let out = &options.out;
+    let file = |language: &str, suffix: &str, extension: &str| {
+        out.join(format!("{}_{language}{suffix}.{extension}", sample.name))
+    };
+    let replay = sample.replay_path(&options.samples);
+
+    // Dynamic runs through `ackee run`.
+    let mut has_report = false;
+    for language in LANGUAGES {
+        let dir = sample.project_dir(&options.samples, language);
+        has_report = Project::load(&dir).is_ok_and(|p| p.manifest.game.is_some());
+        let mut command = Command::new(ackee);
+        command
+            .arg("run")
+            .arg(&dir)
+            .args(["--mute", "--no-hot-reload", "--frames"])
+            .arg(sample.frames.to_string())
+            .arg("--screenshot")
+            .arg(file(language, "", "png"));
+        if let Some(replay) = &replay {
+            command.arg("--replay").arg(replay);
+        }
+        if has_report {
+            command.arg("--report").arg(file(language, "", "json"));
+        }
+        checks.push((format!("run {language}"), status(&mut command)));
+    }
+    let compare = |checks: &mut Vec<Check>, what: &str, a: PathBuf, b: PathBuf| {
+        checks.push((what.to_owned(), identical(&a, &b)));
+    };
+    compare(
+        &mut checks,
+        "screenshots match",
+        file("cpp", "", "png"),
+        file("rust", "", "png"),
+    );
+    if has_report {
+        compare(
+            &mut checks,
+            "reports match",
+            file("cpp", "", "json"),
+            file("rust", "", "json"),
+        );
+    }
+
+    // Packaged runs (the stock player with the module library, or a player with the module
+    // linked in) match the dynamic ones.
+    let kinds = [("", sample.package), ("static", sample.static_link)];
+    for (kind, wanted) in kinds {
+        if !wanted {
+            continue;
+        }
+        let suffix = if kind.is_empty() {
+            "_packaged".to_owned()
+        } else {
+            format!("_{kind}")
+        };
+        let label = if kind.is_empty() { "packaged" } else { kind };
+        for language in LANGUAGES {
+            let dir = sample.project_dir(&options.samples, language);
+            let dist = out.join("dist").join(format!(
+                "{}_{language}{}",
+                sample.name,
+                suffix.replace("_packaged", "")
+            ));
+            let _ = std::fs::remove_dir_all(&dist);
+            let mut package = Command::new(ackee);
+            package.arg("package").arg(&dir).arg("--out").arg(&dist);
+            if !kind.is_empty() {
+                package.arg("--static");
+            }
+            let packaged = status(&mut package);
+            let action = if kind.is_empty() {
+                "package"
+            } else {
+                "package static"
+            };
+            checks.push((format!("{action} {language}"), packaged.clone()));
+            if packaged.is_err() {
+                continue;
+            }
+            let executable = dist.join(format!(
+                "{}_{language}{}",
+                sample.name,
+                std::env::consts::EXE_SUFFIX
+            ));
+            let mut command = Command::new(&executable);
+            command
+                .current_dir(&dist)
+                .args(["--mute", "--frames"])
+                .arg(sample.frames.to_string())
+                .args(["--save-dir", "saves", "--screenshot"])
+                .arg(file(language, &suffix, "png"));
+            if let Some(replay) = &replay {
+                command.arg("--replay").arg(replay);
+            }
+            if has_report {
+                command.arg("--report").arg(file(language, &suffix, "json"));
+            }
+            checks.push((format!("run {label} {language}"), status(&mut command)));
+            compare(
+                &mut checks,
+                &format!("{label} {language} screenshot matches"),
+                file(language, &suffix, "png"),
+                file(language, "", "png"),
+            );
+            if has_report {
+                compare(
+                    &mut checks,
+                    &format!("{label} {language} report matches"),
+                    file(language, &suffix, "json"),
+                    file(language, "", "json"),
+                );
+            }
+        }
+    }
+    checks
+}
+
+fn status(command: &mut Command) -> Result<(), String> {
+    let program = command.get_program().to_string_lossy().into_owned();
+    let output = command
+        .output()
+        .map_err(|e| format!("cannot run `{program}`: {e}"))?;
+    if output.status.success() {
+        return Ok(());
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let tail: Vec<&str> = stderr.lines().rev().take(5).collect();
+    Err(format!(
+        "`{program}` exited with {}: {}",
+        output.status,
+        tail.into_iter().rev().collect::<Vec<_>>().join(" / ")
+    ))
+}
+
+fn identical(a: &Path, b: &Path) -> Result<(), String> {
+    let read = |path: &Path| std::fs::read(path).map_err(|e| format!("`{}`: {e}", path.display()));
+    if read(a)? == read(b)? {
+        Ok(())
+    } else {
+        Err(format!("`{}` and `{}` differ", a.display(), b.display()))
+    }
+}

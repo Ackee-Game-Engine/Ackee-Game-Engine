@@ -33,7 +33,12 @@ fn loads_module_and_runs_lifecycle() {
     assert!(info.toolchain.starts_with("rustc 1."), "{}", info.toolchain);
     assert_eq!(
         host.type_names(),
-        ["probe_rust.Despawner", "probe_rust.Probe"]
+        [
+            "probe_rust.Despawner",
+            "probe_rust.Inventory",
+            "probe_rust.Probe",
+            "probe_rust.Rig"
+        ]
     );
 
     let entity = world.spawn_bundle(Transform::default());
@@ -73,6 +78,46 @@ fn loads_module_and_runs_lifecycle() {
     host.unload_all(&mut world);
 }
 
+/// A module built against ABI 1.1 (no extension tables, old API prefix) still loads and
+/// runs under the current host.
+#[test]
+fn frozen_abi_1_1_module_still_loads() {
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    let id = host
+        .load_module(&mut world, common::probe_abi_1_1())
+        .unwrap();
+    let (_, info) = host.modules().find(|(m, _)| *m == id).unwrap();
+    assert_eq!(info.name, "probe_abi_1_1");
+    let ty = "probe_abi_1_1.Climber";
+    assert!(host.functions(ty).is_empty() && host.events(ty).is_empty());
+    let entity = world.spawn_bundle(Transform::from_xyz(0.0, 2.0, 0.0));
+    host.add_script(&mut world, entity, ty).unwrap();
+    for _ in 0..3 {
+        host.update(&mut world, 0.1);
+    }
+    assert_eq!(
+        host.get_property(&world, entity, ty, "ticks"),
+        Some(PropertyValue::I32(3))
+    );
+    assert_eq!(
+        host.get_property(&world, entity, ty, "height"),
+        Some(PropertyValue::F32(5.0))
+    );
+    assert_eq!(translation(&world, entity).y, 5.0);
+    host.unload_all(&mut world);
+}
+
+#[test]
+fn fixed_ticks_and_hierarchy() {
+    let path = common::probe_rust("a");
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, &path).unwrap();
+    common::check_rig(&mut host, &mut world, "probe_rust.Rig");
+    host.unload_all(&mut world);
+}
+
 #[test]
 fn properties_can_be_set_and_are_type_checked() {
     let path = common::probe_rust("a");
@@ -98,7 +143,7 @@ fn properties_can_be_set_and_are_type_checked() {
     );
     assert!(matches!(
         host.set_property(&mut world, entity, PROBE, "speed", PropertyValue::I32(4)),
-        Err(ScriptError::PropertyType { .. })
+        Err(ScriptError::PropertyValue { .. })
     ));
     assert!(matches!(
         host.set_property(&mut world, entity, PROBE, "nope", PropertyValue::I32(4)),
@@ -216,7 +261,15 @@ fn hot_reload_swaps_code_and_preserves_properties() {
     );
     assert_eq!(report.types_removed, ["probe_rust.Despawner"]);
     assert_eq!(report.types_added, ["probe_rust.Added"]);
-    assert_eq!(host.type_names(), ["probe_rust.Added", "probe_rust.Probe"]);
+    assert_eq!(
+        host.type_names(),
+        [
+            "probe_rust.Added",
+            "probe_rust.Inventory",
+            "probe_rust.Probe",
+            "probe_rust.Rig"
+        ]
+    );
     assert!(
         world.is_alive(despawner),
         "entity survives; only the removed component is gone"

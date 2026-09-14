@@ -17,6 +17,7 @@
 //! ```
 
 pub mod launcher;
+pub mod parity;
 
 use std::path::{Path, PathBuf};
 
@@ -47,6 +48,36 @@ pub struct Manifest {
     pub game: Option<GameSection>,
     #[serde(default)]
     pub window: WindowSection,
+    #[serde(default)]
+    pub physics: PhysicsSection,
+    #[serde(default)]
+    pub cook: CookSection,
+}
+
+/// How `ackee cook` and `ackee package` store assets.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct CookSection {
+    /// Block-compress material textures (BC7 for color and data maps, BC5 for normal maps).
+    /// Off keeps them uncompressed, so packaged games render exactly like the loose files.
+    pub compress_textures: bool,
+}
+
+impl Default for CookSection {
+    fn default() -> Self {
+        Self {
+            compress_textures: true,
+        }
+    }
+}
+
+/// Simulation settings that need a matching player build.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct PhysicsSection {
+    /// Cross-platform deterministic physics. The player must be built with the
+    /// `deterministic` feature; `ackee run` and `ackee package` check it.
+    pub deterministic: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -271,6 +302,12 @@ mod tests {
         assert_eq!(game.game.unwrap().scene, "assets/level.ron");
         assert_eq!(game.window.width, 800);
         assert_eq!(game.window.height, 720, "unset keys use defaults");
+        assert!(!game.physics.deterministic);
+        let deterministic = Manifest::parse(
+            "[project]\nname = \"g\"\nlanguage = \"rust\"\n[physics]\ndeterministic = true\n",
+        )
+        .unwrap();
+        assert!(deterministic.physics.deterministic);
 
         assert!(Manifest::parse("[project]\nname = \"bad-name\"\nlanguage = \"rust\"\n").is_err());
         assert!(

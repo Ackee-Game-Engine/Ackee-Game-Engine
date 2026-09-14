@@ -10,7 +10,7 @@ use ackee_platform::{Input, KeyCode};
 use ackee_scene::Transform;
 use ackee_script_api::*;
 
-use crate::{api_gameplay, api_media};
+use crate::{ScriptEvent, ScriptHost, api_gameplay, api_hierarchy, api_media, api_reflect};
 use crate::{from_abi_entity, to_abi_entity};
 
 pub(crate) static HOST_API: AckeeApi = AckeeApi {
@@ -63,40 +63,72 @@ pub(crate) static HOST_API: AckeeApi = AckeeApi {
     sprite_set_flip: api_media::sprite_set_flip,
     profile_begin: api_media::profile_begin,
     profile_end: api_media::profile_end,
+    fixed_tick: api_hierarchy::fixed_tick,
+    fixed_step_seconds: api_hierarchy::fixed_step_seconds,
+    get_local_transform: api_hierarchy::get_local_transform,
+    set_local_transform: api_hierarchy::set_local_transform,
+    get_parent: api_hierarchy::get_parent,
+    set_parent: api_hierarchy::set_parent,
+    child_count: api_hierarchy::child_count,
+    child_at: api_hierarchy::child_at,
+    string_assign: api_reflect::string_assign,
+    string_release: api_reflect::string_release,
+    array_resize: api_reflect::array_resize,
+    array_release: api_reflect::array_release,
+    call_function: api_reflect::call_function,
+    event_emit: api_reflect::event_emit,
+    component_get_field: api_reflect::component_get_field,
+    component_set_field: api_reflect::component_set_field,
 };
 
 /// State behind the opaque `host` pointer during script callbacks.
 pub(crate) struct HostState {
-    /// Valid only while a callback runs (set by [`HostState::call`]).
+    /// Valid only while a callback runs (set by [`HostState::call_object`]).
     world: *mut World,
     elapsed: f64,
     despawns: Vec<Entity>,
+    /// The host running the callbacks, for type lookups. Only read while callbacks run.
+    pub(crate) script_host: *const ScriptHost,
+    /// Objects whose callback or function is running; they can't be called or have their
+    /// fields accessed through the engine meanwhile.
+    pub(crate) active_objects: Vec<*mut u8>,
+    /// Events emitted during the callbacks, delivered afterwards.
+    pub(crate) events: Vec<ScriptEvent>,
+    /// Text read from engine components, kept alive until the callbacks finish.
+    pub(crate) engine_text: Vec<String>,
 }
 
 impl HostState {
-    pub(crate) fn new(elapsed: f64) -> Self {
+    pub(crate) fn new(host: &ScriptHost) -> Self {
         Self {
             world: std::ptr::null_mut(),
-            elapsed,
+            elapsed: host.elapsed,
             despawns: Vec::new(),
+            script_host: host,
+            active_objects: Vec::new(),
+            events: Vec::new(),
+            engine_text: Vec::new(),
         }
     }
 
-    /// Runs a module callback with a context for `entity`.
-    pub(crate) fn call(
+    /// Runs a module callback on `object` with a context for `entity`.
+    pub(crate) fn call_object(
         &mut self,
         world: &mut World,
         entity: Entity,
+        object: *mut u8,
         callback: impl FnOnce(*const AckeeContext) -> AckeeStatus,
     ) -> AckeeStatus {
-        self.world = world;
+        let previous = std::mem::replace(&mut self.world, world);
+        self.active_objects.push(object);
         let context = AckeeContext {
             api: &HOST_API,
             host: (self as *mut Self).cast::<c_void>(),
             entity: to_abi_entity(entity),
         };
         let status = callback(&context);
-        self.world = std::ptr::null_mut();
+        self.active_objects.pop();
+        self.world = previous;
         status
     }
 
@@ -196,10 +228,10 @@ unsafe extern "C" fn host_get_transform(
         return ACKEE_ERROR;
     }
     with_host(host, ACKEE_ERROR, |_, world| {
-        match world.get::<Transform>(from_abi_entity(entity)) {
+        match ackee_scene::hierarchy::world_transform(world, from_abi_entity(entity)) {
             Some(t) => {
                 // SAFETY: `out` is non-null and the module guarantees it is writable.
-                unsafe { out.write(to_abi_transform(t)) };
+                unsafe { out.write(to_abi_transform(&t)) };
                 ACKEE_OK
             }
             None => ACKEE_ERROR,
@@ -220,6 +252,10 @@ unsafe extern "C" fn host_set_transform(
     with_host(host, ACKEE_ERROR, |_, world| {
         let entity = from_abi_entity(entity);
         let transform = from_abi_transform(&value);
+        if world.has::<ackee_scene::Parent>(entity) {
+            ackee_scene::hierarchy::set_world_transform(world, entity, transform);
+            return ACKEE_OK;
+        }
         if let Some(existing) = world.get_mut::<Transform>(entity) {
             *existing = transform;
             return ACKEE_OK;

@@ -1,13 +1,24 @@
 //! Asset loading: meshes, materials and images on the CPU side.
 //!
 //! Loads go through [`ackee_vfs`], so they read mounted content packs as well as the disk.
+//! [`AssetLoader`] loads and decodes in the background instead of blocking the caller.
 
 pub mod animation;
 pub mod cooked;
+mod cooked_texture;
+pub mod environment;
 mod gltf_import;
+mod loader;
 mod mesh;
+pub mod probes;
+mod tangents;
+mod texture;
 
+pub use cooked_texture::{CookedTexture, TextureData, TextureEncoding, TextureUsage};
 pub use gltf_import::load_gltf;
+pub use loader::{AssetLoader, Decode, LoadState};
+pub use tangents::generate_tangents;
+pub use texture::{ColorSpace, mip_level_count};
 
 /// Loads a PNG or JPEG file as sRGB RGBA8.
 pub fn load_image(path: impl AsRef<std::path::Path>) -> Result<ImageData, AssetError> {
@@ -16,7 +27,78 @@ pub fn load_image(path: impl AsRef<std::path::Path>) -> Result<ImageData, AssetE
         path: path.to_owned(),
         source,
     })?;
-    let image = image::load_from_memory(&bytes)
+    decode_image(path, &bytes)
+}
+
+/// Loads a baked light probe volume (written by `ackee bake`).
+pub fn load_light_probes(
+    path: impl AsRef<std::path::Path>,
+) -> Result<probes::ProbeVolumeData, AssetError> {
+    let path = path.as_ref();
+    let bytes = ackee_vfs::read(path).map_err(|source| AssetError::Io {
+        path: path.to_owned(),
+        source,
+    })?;
+    cooked::decode_light_probes(&bytes).map_err(|reason| AssetError::Unsupported {
+        path: path.to_owned(),
+        reason,
+    })
+}
+
+/// Loads image-based lighting: a cooked environment from a pack as it is, or an HDR image
+/// cooked now with the default [`environment::EnvironmentSettings`].
+pub fn load_environment(
+    path: impl AsRef<std::path::Path>,
+) -> Result<environment::Environment, AssetError> {
+    let path = path.as_ref();
+    let bytes = ackee_vfs::read(path).map_err(|source| AssetError::Io {
+        path: path.to_owned(),
+        source,
+    })?;
+    let unsupported = |reason| AssetError::Unsupported {
+        path: path.to_owned(),
+        reason,
+    };
+    if cooked::is_cooked_environment(&bytes) {
+        return cooked::decode_environment(&bytes).map_err(unsupported);
+    }
+    let image = environment::HdrImage::decode(&bytes).map_err(unsupported)?;
+    Ok(environment::Environment::from_equirectangular(
+        &image,
+        Default::default(),
+    ))
+}
+
+/// Loads a texture: a cooked texture from a pack as it is, or a PNG or JPEG file decoded.
+pub fn load_texture(path: impl AsRef<std::path::Path>) -> Result<TextureData, AssetError> {
+    let path = path.as_ref();
+    let bytes = ackee_vfs::read(path).map_err(|source| AssetError::Io {
+        path: path.to_owned(),
+        source,
+    })?;
+    decode_texture(path, &bytes)
+}
+
+/// Decodes cooked texture, PNG or JPEG bytes; `path` names them in errors.
+pub fn decode_texture(path: &std::path::Path, bytes: &[u8]) -> Result<TextureData, AssetError> {
+    if cooked::is_cooked_texture(bytes) {
+        return cooked::decode_texture(bytes)
+            .map(TextureData::Cooked)
+            .map_err(|reason| AssetError::Unsupported {
+                path: path.to_owned(),
+                reason,
+            });
+    }
+    decode_image(path, bytes).map(TextureData::Image)
+}
+
+/// Decodes PNG or JPEG bytes as sRGB RGBA8 (or the first level of a cooked texture); `path`
+/// names them in errors.
+pub fn decode_image(path: &std::path::Path, bytes: &[u8]) -> Result<ImageData, AssetError> {
+    if cooked::is_cooked_texture(bytes) {
+        return decode_texture(path, bytes).map(|texture| texture.image().into_owned());
+    }
+    let image = image::load_from_memory(bytes)
         .map_err(|e| AssetError::Unsupported {
             path: path.to_owned(),
             reason: e.to_string(),
@@ -28,7 +110,7 @@ pub fn load_image(path: impl AsRef<std::path::Path>) -> Result<ImageData, AssetE
         rgba8: image.into_raw(),
     })
 }
-pub use mesh::{ImageData, MaterialData, MeshData, ModelData, Primitive};
+pub use mesh::{AlphaMode, ImageData, MaterialData, MeshData, ModelData, Primitive, TextureRef};
 
 use std::fmt;
 use std::path::PathBuf;

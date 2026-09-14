@@ -4,6 +4,9 @@
 #include <ackee/ackee.hpp>
 
 #include <algorithm>
+#include <array>
+#include <cstdint>
+#include <optional>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -96,6 +99,69 @@ class Empty : public ackee::Component {
     ACKEE_COMPONENT(Empty)
 };
 ACKEE_REGISTER(Empty);
+
+// Exercises the ABI 1.3 fixed-step and hierarchy wrappers.
+class Rigged : public ackee::Component {
+    ACKEE_COMPONENT(Rigged)
+public:
+    ACKEE_PROPERTY(std::int32_t, fixed_ticks) = 0;
+    bool hierarchy_ok = false;
+
+    void on_fixed_tick(float step) override {
+        fixed_ticks += 1;
+        const ackee::Entity child{AckeeEntity{5, 1}};
+        const auto local = get_local_transform(child);
+        const auto kids = children_of(entity());
+        hierarchy_ok = step == 0.02f && fixed_tick() == 77 && fixed_step() == 0.02f && local &&
+                       local->translation == ackee::Vec3{1.0f, 2.0f, 3.0f} &&
+                       set_local_transform(child, ackee::Transform{}) && parent_of(child) == entity() &&
+                       !parent_of(entity()) && set_parent(child, entity()) && !set_parent(child, std::nullopt, false) &&
+                       kids.size() == 2 && kids[1].index() == 11;
+    }
+};
+ACKEE_REGISTER(Rigged);
+
+// Exercises reflection v2 and the ABI 1.4 function and event registry.
+enum class Level : std::int32_t { Low = 1, High = 5 };
+ACKEE_ENUM(Level, Low, High);
+
+struct Point {
+    ACKEE_STRUCT(Point)
+    ACKEE_PROPERTY(float, x, ackee::range(-1.0, 1.0)) = 0.5f;
+    ACKEE_PROPERTY(ackee::String, label) = "origin";
+};
+
+using Triple = std::array<std::int32_t, 3>;
+
+class Reflected : public ackee::Component {
+    ACKEE_COMPONENT(Reflected)
+public:
+    ACKEE_PROPERTY(ackee::String, title, ackee::tooltip("Shown on top"), ackee::replicated) = "hello";
+    ACKEE_PROPERTY(ackee::Array<ackee::String>, tags) = ackee::Array<ackee::String>{"a", "b"};
+    ACKEE_PROPERTY(Level, level, ackee::notify("on_level")) = Level::High;
+    ACKEE_PROPERTY(Point, point);
+    ACKEE_PROPERTY(ackee::Array<Point>, points);
+    ACKEE_PROPERTY(Triple, triple, ackee::transient) = Triple{1, 2, 3};
+    ACKEE_PROPERTY(ackee::AssetPath, icon, ackee::category("Look")) = "textures/a.png";
+
+    std::int32_t add(std::int32_t a, std::int32_t b) { return a + b; }
+    Level raise(Level current) const { return current == Level::Low ? Level::High : Level::Low; }
+    void greet(std::string_view who) {
+        title = who;
+        emit_event("greeted", who, level.get());
+    }
+    std::optional<std::int32_t> ask_other() {
+        const auto result = call_function(ackee::Entity{AckeeEntity{3, 1}}, "Other", "answer", 1.5f);
+        return result ? result->as<std::int32_t>() : std::nullopt;
+    }
+
+    ACKEE_FUNCTIONS(
+        ACKEE_FUNCTION(add, ackee::pure, ackee::params("a", "b")),
+        ACKEE_FUNCTION(raise, ackee::graph, ackee::params("current")),
+        ACKEE_FUNCTION(greet, ackee::params("who")))
+    ACKEE_EVENTS(ACKEE_EVENT(greeted, ackee::param<std::string_view>("who"), ackee::param<Level>("level")))
+};
+ACKEE_REGISTER(Reflected);
 
 // Accessing the engine outside a callback must throw, not crash.
 class OutsideAccess : public ackee::Component {
@@ -233,6 +299,88 @@ AckeeStatus fake_sprite_flip(void*, AckeeEntity, bool, bool) { return ACKEE_ERRO
 void fake_profile_begin(void*, const char*, std::size_t) { ++g_media.profile_depth; }
 void fake_profile_end(void*) { --g_media.profile_depth; }
 
+// ABI 1.3
+std::uint64_t fake_fixed_tick(void*) { return 77; }
+float fake_fixed_step(void*) { return 0.02f; }
+AckeeStatus fake_get_local(void*, AckeeEntity, AckeeTransform* out) {
+    *out = AckeeTransform{{1.0f, 2.0f, 3.0f}, {0.0f, 0.0f, 0.0f, 1.0f}, {1.0f, 1.0f, 1.0f}};
+    return ACKEE_OK;
+}
+AckeeStatus fake_set_local(void*, AckeeEntity e, const AckeeTransform*) { return e.index == 5 ? ACKEE_OK : ACKEE_ERROR; }
+AckeeEntity fake_get_parent(void*, AckeeEntity e) { return e.index == 5 ? AckeeEntity{7, 3} : AckeeEntity{}; }
+AckeeStatus fake_set_parent(void*, AckeeEntity, AckeeEntity parent, bool keep_world) {
+    return keep_world && parent.generation != 0 ? ACKEE_OK : ACKEE_ERROR;
+}
+std::uint32_t fake_child_count(void*, AckeeEntity) { return 2; }
+AckeeEntity fake_child_at(void*, AckeeEntity, std::uint32_t index) { return AckeeEntity{10 + index, 1}; }
+
+// ABI 1.4: a real allocator for strings and arrays, and recorded calls and events.
+void fake_string_assign(void*, AckeeString* string, const char* data, std::size_t length) {
+    if (length > string->capacity) {
+        std::free(string->data);
+        string->data = static_cast<char*>(std::malloc(length));
+        string->capacity = static_cast<std::uint32_t>(length);
+    }
+    if (length > 0) {
+        std::memmove(string->data, data, length);
+    }
+    string->length = static_cast<std::uint32_t>(length);
+}
+void fake_string_release(void*, AckeeString* string) {
+    std::free(string->data);
+    *string = AckeeString{};
+}
+AckeeStatus fake_array_resize(void*, AckeeArray* array, std::uint32_t size, std::uint32_t, std::uint32_t length) {
+    if (length > array->capacity) {
+        void* data = std::calloc(length, size);
+        if (array->data != nullptr) {
+            std::memcpy(data, array->data, std::size_t{array->length} * size);
+            std::free(array->data);
+        }
+        array->data = data;
+        array->capacity = length;
+    } else if (length > array->length) {
+        std::memset(static_cast<char*>(array->data) + std::size_t{array->length} * size, 0,
+                    std::size_t{length - array->length} * size);
+    }
+    array->length = length;
+    return ACKEE_OK;
+}
+void fake_array_release(void*, AckeeArray* array, std::uint32_t, std::uint32_t) {
+    std::free(array->data);
+    *array = AckeeArray{};
+}
+struct FakeCalls {
+    std::string function;
+    float argument = 0.0f;
+    std::string event;
+    std::string event_text;
+    std::int32_t event_level = 0;
+};
+FakeCalls g_calls;
+AckeeStatus fake_call_function(void*, AckeeEntity, AckeeStr component, AckeeStr function, const AckeeValue* args,
+                               std::uint32_t count, AckeeValue* out) {
+    g_calls.function = std::string(component.data, component.length) + "." + std::string(function.data, function.length);
+    g_calls.argument = count == 1 && args[0].type_ == ACKEE_PROPERTY_F32 ? args[0].data.f32_ : -1.0f;
+    out->type_ = ACKEE_PROPERTY_I32;
+    out->data.i32_ = 42;
+    return ACKEE_OK;
+}
+AckeeStatus fake_event_emit(void*, AckeeEntity, AckeeStr event, const AckeeValue* args, std::uint32_t count) {
+    g_calls.event.assign(event.data, event.length);
+    if (count == 2) {
+        g_calls.event_text.assign(args[0].data.string.data, args[0].data.string.length);
+        g_calls.event_level = args[1].data.i32_;
+    }
+    return ACKEE_OK;
+}
+AckeeStatus fake_get_field(void*, AckeeEntity, AckeeStr, AckeeStr, AckeeValue* out) {
+    out->type_ = ACKEE_PROPERTY_BOOL;
+    out->data.boolean = true;
+    return ACKEE_OK;
+}
+AckeeStatus fake_set_field(void*, AckeeEntity, AckeeStr, AckeeStr, const AckeeValue*) { return ACKEE_ERROR; }
+
 const AckeeApi g_api{
     ACKEE_API_VERSION_MAJOR,
     ACKEE_API_VERSION_MINOR,
@@ -283,6 +431,22 @@ const AckeeApi g_api{
     fake_sprite_flip,
     fake_profile_begin,
     fake_profile_end,
+    fake_fixed_tick,
+    fake_fixed_step,
+    fake_get_local,
+    fake_set_local,
+    fake_get_parent,
+    fake_set_parent,
+    fake_child_count,
+    fake_child_at,
+    fake_string_assign,
+    fake_string_release,
+    fake_array_resize,
+    fake_array_release,
+    fake_call_function,
+    fake_event_emit,
+    fake_get_field,
+    fake_set_field,
 };
 
 const AckeeComponentInfo* find(const AckeeModuleDesc& desc, std::string_view name) {
@@ -327,7 +491,7 @@ int main() {
     check(desc->language == ACKEE_LANGUAGE_CPP, "language");
     check(desc->language_version == static_cast<std::uint32_t>(ACKEE_CPLUSPLUS), "language version");
     check(desc->language_version >= 202002, "C++20 or newer");
-    check(desc->component_count == 3, "Mover, Empty and Gameplay registered; OutsideAccess skipped");
+    check(desc->component_count == 5, "Mover, Gameplay, Empty, Rigged and Reflected registered; OutsideAccess skipped");
     check(find(*desc, "OutsideAccess") == nullptr, "component with a throwing constructor is skipped");
     check(!g_engine.logs.empty() && g_engine.logs.front().find("OutsideAccess") != std::string::npos,
           "skipped component is reported");
@@ -399,6 +563,143 @@ int main() {
     check(g_media.burst == 12 && g_media.animation == "Walk", "particles and animation");
     check(g_media.profile_depth == 0, "profile scope closed");
     gameplay->destruct(gameplay_memory.get());
+
+    // ABI 1.3: the extension table parallels the components and carries on_fixed_tick.
+    check(desc->ext != nullptr && desc->ext->struct_size == sizeof(AckeeModuleExt) &&
+              desc->ext->component_ext_size == sizeof(AckeeComponentExt) && desc->ext->component_ext != nullptr,
+          "module extension table");
+    const AckeeComponentInfo* rigged = find(*desc, "Rigged");
+    check(rigged != nullptr, "Rigged registered");
+    if (rigged != nullptr && desc->ext != nullptr) {
+        const auto index = static_cast<std::size_t>(rigged - desc->components);
+        const AckeeComponentExt& ext = desc->ext->component_ext[index];
+        check(ext.on_fixed_tick != nullptr, "on_fixed_tick exported");
+        auto rigged_memory = allocate(*rigged);
+        check(rigged->construct(rigged_memory.get()) == ACKEE_OK, "construct rigged");
+        check(ext.on_fixed_tick(rigged_memory.get(), &ctx, 0.02f) == ACKEE_OK, "fixed tick");
+        auto* r = static_cast<Rigged*>(rigged_memory.get());
+        check(r->fixed_ticks == 1 && r->hierarchy_ok, "all ABI 1.3 wrappers returned the expected values");
+        rigged->destruct(rigged_memory.get());
+    }
+
+    // ABI 1.4: property metadata, enums, structs, functions and events.
+    const AckeeComponentInfo* reflected = find(*desc, "Reflected");
+    check(reflected != nullptr, "Reflected registered");
+    if (reflected != nullptr && desc->ext != nullptr) {
+        const AckeeModuleExt& module_ext = *desc->ext;
+        check(module_ext.struct_size == sizeof(AckeeModuleExt) && module_ext.enum_count == 1 &&
+                  module_ext.struct_count == 1,
+              "one enum and one struct registered");
+        const AckeeEnumInfo& level_info = module_ext.enums[0];
+        check(std::string_view(level_info.name) == "Level" && level_info.value_count == 2 &&
+                  std::string_view(level_info.values[1].name) == "High" && level_info.values[1].value == 5,
+              "enum names and values");
+        const AckeeStructInfo& point_info = module_ext.structs[0];
+        check(std::string_view(point_info.name) == "Point" && point_info.field_count == 2 &&
+                  point_info.size == sizeof(Point) && std::string_view(point_info.fields[1].name) == "label" &&
+                  point_info.fields[1].type_ == ACKEE_PROPERTY_STRING &&
+                  (point_info.field_ext[0].flags & ACKEE_FIELD_HAS_RANGE) != 0 &&
+                  point_info.field_ext[0].range_min == -1.0,
+              "struct fields and metadata");
+
+        const auto index = static_cast<std::size_t>(reflected - desc->components);
+        const AckeeComponentExt& ext = desc->ext->component_ext[index];
+        check(reflected->field_count == 7 && ext.field_ext != nullptr && ext.field_ext_size == sizeof(AckeeFieldExt),
+              "seven properties with metadata");
+        const auto field_index = [&](std::string_view name) {
+            for (std::uint32_t i = 0; i < reflected->field_count; ++i) {
+                if (name == reflected->fields[i].name) {
+                    return static_cast<std::size_t>(i);
+                }
+            }
+            return std::size_t{0};
+        };
+        const AckeeFieldExt& title_ext = ext.field_ext[field_index("title")];
+        check((title_ext.flags & ACKEE_FIELD_REPLICATED) != 0 && std::string_view(title_ext.tooltip) == "Shown on top",
+              "flags and tooltip");
+        const AckeeFieldExt& level_ext = ext.field_ext[field_index("level")];
+        check(reflected->fields[field_index("level")].type_ == ACKEE_PROPERTY_ENUM &&
+                  std::string_view(level_ext.type_name) == "Level" && (level_ext.flags & ACKEE_FIELD_REP_NOTIFY) != 0 &&
+                  std::string_view(level_ext.notify) == "on_level",
+              "enum property with notify");
+        const AckeeFieldExt& points_ext = ext.field_ext[field_index("points")];
+        check(reflected->fields[field_index("points")].type_ == ACKEE_PROPERTY_ARRAY &&
+                  points_ext.element_type == ACKEE_PROPERTY_STRUCT && std::string_view(points_ext.type_name) == "Point",
+              "array of structs");
+        const AckeeFieldExt& triple_ext = ext.field_ext[field_index("triple")];
+        check(reflected->fields[field_index("triple")].type_ == ACKEE_PROPERTY_FIXED_ARRAY &&
+                  triple_ext.array_length == 3 && triple_ext.element_type == ACKEE_PROPERTY_I32 &&
+                  (triple_ext.flags & ACKEE_FIELD_TRANSIENT) != 0,
+              "fixed array");
+        const AckeeFieldExt& icon_ext = ext.field_ext[field_index("icon")];
+        check(reflected->fields[field_index("icon")].type_ == ACKEE_PROPERTY_ASSET &&
+                  std::string_view(icon_ext.category) == "Look",
+              "asset path with category");
+
+        check(ext.function_count == 3 && ext.event_count == 1, "three functions and one event");
+        const AckeeFunctionInfo& add = ext.functions[0];
+        check(std::string_view(add.name) == "add" && add.flags == ACKEE_FUNCTION_PURE && add.param_count == 2 &&
+                  std::string_view(add.params[1].name) == "b" && add.params[1].type_ == ACKEE_PROPERTY_I32 &&
+                  add.return_type == ACKEE_PROPERTY_I32,
+              "function signature");
+        const AckeeFunctionInfo& raise = ext.functions[1];
+        check(raise.return_type == ACKEE_PROPERTY_ENUM && std::string_view(raise.return_type_name) == "Level" &&
+                  std::string_view(raise.params[0].type_name) == "Level",
+              "enum parameters and results");
+        const AckeeEventInfo& greeted = ext.events[0];
+        check(std::string_view(greeted.name) == "greeted" && greeted.param_count == 2 &&
+                  greeted.params[0].type_ == ACKEE_PROPERTY_STRING && greeted.params[1].type_ == ACKEE_PROPERTY_ENUM,
+              "event signature");
+
+        // Construct with the fake allocator and call functions through the table.
+        auto reflected_memory = allocate(*reflected);
+        check(reflected->construct(reflected_memory.get()) == ACKEE_OK, "construct reflected");
+        auto* r = static_cast<Reflected*>(reflected_memory.get());
+        check(r->title.get() == "hello" && r->tags->size() == 2 && r->tags.get()[1] == "b" &&
+                  r->point->label.get() == "origin" && r->triple.get()[2] == 3,
+              "string, array and struct defaults");
+        r->tags->push_back("c");
+        r->points->push_back(Point{});
+        r->points->emplace_back();
+        r->points.get()[1].label = "second";
+        ackee::Array<ackee::String> copy = r->tags.get();
+        check(copy.size() == 3 && copy[2] == "c" && r->points->size() == 2 && r->points.get()[0].label.get() == "origin" &&
+                  r->points.get()[1].label.get() == "second",
+              "arrays grow, copy and hold structs");
+        r->tags->pop_back();
+        check(r->tags->size() == 2, "pop");
+
+        AckeeValue args[2]{};
+        args[0].type_ = ACKEE_PROPERTY_I32;
+        args[0].data.i32_ = 40;
+        args[1].type_ = ACKEE_PROPERTY_I32;
+        args[1].data.i32_ = 2;
+        AckeeValue out{};
+        check(add.invoke(reflected_memory.get(), &ctx, args, 2, &out) == ACKEE_OK && out.type_ == ACKEE_PROPERTY_I32 &&
+                  out.data.i32_ == 42,
+              "invoke returns the result");
+        check(add.invoke(reflected_memory.get(), &ctx, args, 1, &out) == ACKEE_ERROR, "wrong argument count is refused");
+        AckeeValue level_arg{};
+        level_arg.type_ = ACKEE_PROPERTY_ENUM;
+        level_arg.data.i32_ = 1;
+        check(raise.invoke(reflected_memory.get(), &ctx, &level_arg, 1, &out) == ACKEE_OK && out.data.i32_ == 5, "enum result");
+        level_arg.data.i32_ = 2;
+        check(raise.invoke(reflected_memory.get(), &ctx, &level_arg, 1, &out) == ACKEE_ERROR, "unknown enum value is refused");
+        AckeeValue who{};
+        who.type_ = ACKEE_PROPERTY_STRING;
+        who.data.string = AckeeStr{"Ferris", 6};
+        check(ext.functions[2].invoke(reflected_memory.get(), &ctx, &who, 1, &out) == ACKEE_OK && out.type_ == 0 &&
+                  r->title.get() == "Ferris",
+              "void function with a string argument");
+        check(g_calls.event == "greeted" && g_calls.event_text == "Ferris" && g_calls.event_level == 5,
+              "emit_event passes typed arguments");
+        ackee::detail::ComponentAccess::set_context(*r, &ctx);
+        const auto answer = r->ask_other();
+        ackee::detail::ComponentAccess::set_context(*r, nullptr);
+        check(answer == 42 && g_calls.function == "Other.answer" && g_calls.argument == 1.5f,
+              "call_function passes arguments and reads the result");
+        reflected->destruct(reflected_memory.get());
+    }
 
     ackee::log_info("{} + {} = {}", 1, 2, 3);
     check(g_engine.logs.back() == "2:1 + 2 = 3", "std::format logging");

@@ -12,6 +12,7 @@ publish = false
 glam.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+web-time.workspace = true
 
 [lints]
 workspace = true

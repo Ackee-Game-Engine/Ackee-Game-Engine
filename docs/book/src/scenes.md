@@ -32,10 +32,14 @@ game's *asset directory*. Keep everything the game loads inside it: that directo
 
 | Field | Default | Meaning |
 |---|---|---|
+| `skybox` | none | An equirectangular `.hdr` image: the sky, and the light it gives ([Rendering](rendering.md#sky-and-image-based-lighting)) |
+| `sky_intensity` | `1.0` | Brightness multiplier for the sky and its light |
 | `exposure` | `1.0` | Brightness multiplier before tonemapping |
 | `bloom_threshold` | `1.0` | HDR brightness where bloom starts |
 | `bloom_intensity` | `0.35` | Strength of the bloom |
 | `tonemapping` | `true` | ACES tonemapping; `false` keeps exact colors (useful for 2D) |
+| `ambient_occlusion` | none | `Some((radius: 0.5, intensity: 1.0))` darkens creases and contact areas ([Rendering](rendering.md#ambient-occlusion-and-anti-aliasing)) |
+| `anti_aliasing` | `None` | `Fxaa` or `Taa` smooth jagged edges ([Rendering](rendering.md#ambient-occlusion-and-anti-aliasing)) |
 | `gravity` | `(0.0, -9.81, 0.0)` | Physics gravity |
 | `seed` | `1` | Seed of the gameplay random generator |
 
@@ -50,18 +54,41 @@ Every field is optional.
 
 | Field | Chapter |
 |---|---|
+| `id` | Stable id that entity properties refer to; unique in the scene (the editor assigns them) |
 | `name` | Lets components find the entity (`find_entity("Player")`) |
 | `prefab` | Instantiates a prefab; the other fields override it |
 | `transform` | `translation`, `rotation` (Euler degrees: pitch, yaw, roll), `scale`, `look_at` |
 | `mesh`, `material` | [3D rendering](rendering.md) |
-| `camera`, `directional_light` | [3D rendering](rendering.md) |
+| `camera`, `directional_light`, `point_light`, `spot_light` | [3D rendering](rendering.md) |
+| `light_probes` | [Baked lighting](rendering.md#baked-lighting) |
 | `camera_2d`, `sprite` | [2D games and sprites](sprites.md) |
 | `particles` | [Particles](particles.md) |
 | `animator` | [Skeletal animation](animation.md) |
 | `rigid_body`, `collider`, `character_controller` | [Physics](physics.md) |
 | `components` | Gameplay components: `(type: "Name", properties: { "field": value })` |
+| `children` | Child entities, whose transforms are relative to this one |
 
-Property values are numbers, booleans or lists of numbers (for `Vec3` and `Quat`).
+Property values are numbers, booleans, text, lists and maps; entity references are the target's
+`id`. See [Properties, functions and events](reflection.md#scenes).
+
+## Children
+
+Nest entities to move them together. A child's `transform` is relative to its parent:
+
+```ron
+(
+    name: Some("Cart"),
+    transform: (translation: (10.0, 0.0, 0.0)),
+    children: [
+        (name: Some("Wheel"), mesh: Some(Sphere), transform: (translation: (1.0, -0.5, 0.0))),
+        (name: Some("Seat"), prefab: Some("prefabs/seat.ron"), transform: (translation: (0.0, 1.0, 0.0))),
+    ],
+)
+```
+
+Children can have prefabs and children of their own. A prefab's children come first, followed by
+any the instance adds. Physics bodies on children simulate in world space. Despawning an entity
+despawns its children, and saves keep the hierarchy.
 
 ## Prefabs
 
@@ -72,7 +99,7 @@ A prefab is a single entity in its own file:
 (
     name: Some("Pickup"),
     mesh: Some(Sphere),
-    material: Some((base_color: (1.0, 0.72, 0.18, 1.0), metallic: 1.0, roughness: 0.25, emissive: (2.6, 1.2, 0.12))),
+    material: Some((asset: Some("materials/gold.material.ron"))),
     transform: (scale: (0.6, 0.6, 0.6)),
     rigid_body: Some((kind: Kinematic)),
     collider: Some((shape: Ball(radius: 0.45), sensor: true)),
@@ -81,13 +108,15 @@ A prefab is a single entity in its own file:
 ```
 
 An instance's fields win over the prefab's. Its transform places the prefab (scales multiply),
-and component properties are merged by component type. Prefabs can include other prefabs.
+component properties are merged by component type, and its children are added after the prefab's.
+Prefabs can include other prefabs. The instance's `id` is its own; entities the prefab defines get
+ids when spawned, so scene properties can't refer to them.
 
 Spawn prefabs at runtime with `spawn_prefab("prefabs/pickup.ron", transform)`.
 
 ## Saving and loading
 
-`save_game("slot")` and `load_game("slot")` snapshot the whole scene: every entity, component
-properties, velocities and globals. Save files are scenes too, written to the game's save
+`save_game("slot")` and `load_game("slot")` snapshot the whole scene: every entity with its id,
+component properties (including entity references), velocities and globals. Save files are scenes too, written to the game's save
 directory (`saves/` next to the scene during development; a per-user directory for a
 [packaged game](packaging.md)).

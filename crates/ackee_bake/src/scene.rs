@@ -1,0 +1,332 @@
+//! What the path tracer sees of a scene: triangles with their material colors, the lights in
+//! the renderer's units, the sky, and the probe volumes to fill.
+
+use std::f32::consts::PI;
+use std::path::Path;
+
+use ackee_asset::environment::CubeMap;
+use ackee_asset::{AlphaMode, MeshData};
+use ackee_scene::Transform;
+use ackee_scene::format::{
+    EntityDesc, LightProbesDesc, MaterialDesc, MaterialTemplate, MeshDesc, SceneFile,
+};
+use glam::Vec3;
+
+use crate::bvh::{Bvh, Triangle};
+
+/// How a surface reflects and emits light. Textures are not sampled: surfaces use their
+/// material's base color and emissive factors.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Material {
+    /// Diffuse reflectance (linear RGB).
+    pub albedo: Vec3,
+    /// Emitted radiance.
+    pub emissive: Vec3,
+    /// Back faces reflect too (otherwise they are black and mark probes inside geometry).
+    pub double_sided: bool,
+}
+
+/// A directional light: travels along `direction` with `radiance` (color times kilolux).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DirectionalLight {
+    pub direction: Vec3,
+    pub radiance: Vec3,
+}
+
+/// A point or spot light, as the renderer's forward shader sees it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LocalLight {
+    pub position: Vec3,
+    /// Color times intensity in the renderer's unit (candela / 1000).
+    pub color: Vec3,
+    pub range: f32,
+    /// Spot lights: where they point, and the cone's angle scale and offset.
+    pub cone: Option<(Vec3, f32, f32)>,
+}
+
+/// Light arriving from directions where rays hit nothing.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Sky {
+    /// Black.
+    None,
+    /// The renderer's hemisphere ambient term: `ambient * (0.6 + 0.4 * y)`.
+    Hemisphere(Vec3),
+    /// A blurred environment cube map, times its intensity.
+    Environment(CubeMap, f32),
+}
+
+impl Sky {
+    pub fn radiance(&self, direction: Vec3) -> Vec3 {
+        match self {
+            Self::None => Vec3::ZERO,
+            Self::Hemisphere(ambient) => *ambient * (0.6 + 0.4 * direction.y),
+            Self::Environment(cube, intensity) => cube.sample(direction) * *intensity,
+        }
+    }
+}
+
+/// A light probe volume to bake.
+#[derive(Debug, Clone, PartialEq)]
+pub struct VolumeRequest {
+    /// The entity's name, for messages.
+    pub name: Option<String>,
+    /// World-space center (the entity's position).
+    pub center: Vec3,
+    pub desc: LightProbesDesc,
+}
+
+impl VolumeRequest {
+    pub fn min(&self) -> Vec3 {
+        self.center - Vec3::from(self.desc.size) * 0.5
+    }
+
+    pub fn max(&self) -> Vec3 {
+        self.center + Vec3::from(self.desc.size) * 0.5
+    }
+}
+
+/// A scene ready to trace.
+#[derive(Debug, Clone)]
+pub struct BakeScene {
+    pub bvh: Bvh,
+    pub materials: Vec<Material>,
+    pub directional: Vec<DirectionalLight>,
+    pub local: Vec<LocalLight>,
+    pub sky: Sky,
+}
+
+impl BakeScene {
+    /// Direct light from every light arriving at `position` on a surface facing `normal`, with
+    /// shadow rays, in the renderer's units (multiply by albedo for outgoing radiance).
+    pub fn direct_light(&self, position: Vec3, normal: Vec3) -> Vec3 {
+        let mut light = Vec3::ZERO;
+        for sun in &self.directional {
+            let l = -sun.direction;
+            let n_dot_l = normal.dot(l);
+            if n_dot_l > 0.0 && !self.bvh.occluded(position, l, f32::INFINITY) {
+                light += sun.radiance * n_dot_l;
+            }
+        }
+        for local in &self.local {
+            let to_light = local.position - position;
+            let distance_squared = to_light.length_squared().max(1e-4);
+            let range_squared = local.range * local.range;
+            if distance_squared >= range_squared {
+                continue;
+            }
+            let distance = distance_squared.sqrt();
+            let l = to_light / distance;
+            let n_dot_l = normal.dot(l);
+            if n_dot_l <= 0.0 {
+                continue;
+            }
+            let ratio = distance_squared / range_squared;
+            let window = (1.0 - ratio * ratio).clamp(0.0, 1.0);
+            let mut attenuation = window * window / distance_squared;
+            if let Some((direction, scale, offset)) = local.cone {
+                let cone = ((-l).dot(direction) * scale + offset).clamp(0.0, 1.0);
+                attenuation *= cone * cone;
+            }
+            if attenuation > 0.0 && !self.bvh.occluded(position, l, distance) {
+                light += local.color * attenuation * n_dot_l;
+            }
+        }
+        light
+    }
+}
+
+/// Collects a scene's geometry, lights, sky and light probe volumes. Prefabs must already be
+/// resolved ([`SceneFile::resolve_prefabs`]).
+pub fn gather(
+    scene: &SceneFile,
+    asset_root: &Path,
+) -> Result<(BakeScene, Vec<VolumeRequest>), String> {
+    let mut gathered = Gathered::default();
+    for entity in &scene.entities {
+        gathered.entity(entity, &Transform::default(), asset_root)?;
+    }
+
+    let environment = &scene.environment;
+    let sky = match &environment.skybox {
+        Some(skybox) => {
+            let loaded = ackee_asset::load_environment(asset_root.join(skybox))
+                .map_err(|e| e.to_string())?;
+            // A blurred mip: probes keep only low frequencies, and it needs fewer samples.
+            let mip = loaded.specular.len().saturating_sub(1).min(2);
+            let cube = loaded
+                .specular
+                .into_iter()
+                .nth(mip)
+                .unwrap_or(loaded.skybox);
+            Sky::Environment(cube, environment.sky_intensity)
+        }
+        // The renderer's main light, the first with shadows or else the first, gives the
+        // ambient light.
+        None => gathered
+            .suns
+            .iter()
+            .find(|(_, shadows)| *shadows)
+            .or(gathered.suns.first())
+            .map_or(Sky::None, |(sun, _)| Sky::Hemisphere(sun.1)),
+    };
+    let scene = BakeScene {
+        bvh: Bvh::new(gathered.triangles),
+        materials: gathered.materials,
+        directional: gathered.suns.iter().map(|(sun, _)| sun.0).collect(),
+        local: gathered.local,
+        sky,
+    };
+    Ok((scene, gathered.volumes))
+}
+
+#[derive(Default)]
+struct Gathered {
+    triangles: Vec<Triangle>,
+    materials: Vec<Material>,
+    /// (light, ambient) and whether it has shadows.
+    suns: Vec<((DirectionalLight, Vec3), bool)>,
+    local: Vec<LocalLight>,
+    volumes: Vec<VolumeRequest>,
+}
+
+impl Gathered {
+    fn entity(
+        &mut self,
+        desc: &EntityDesc,
+        parent: &Transform,
+        asset_root: &Path,
+    ) -> Result<(), String> {
+        let transform = parent.mul_transform(&desc.transform.to_transform());
+        if let Some(mesh) = &desc.mesh {
+            self.mesh(mesh, desc.material.as_ref(), &transform, asset_root)?;
+        }
+        if let Some(light) = &desc.directional_light {
+            let sun = DirectionalLight {
+                direction: transform.forward(),
+                radiance: Vec3::from(light.color) * light.intensity,
+            };
+            self.suns
+                .push(((sun, Vec3::from(light.ambient)), light.shadows));
+        }
+        if let Some(light) = &desc.point_light {
+            self.local.push(LocalLight {
+                position: transform.translation,
+                color: Vec3::from(light.color) * (light.intensity / (4.0 * PI) / 1000.0),
+                range: light.range.max(1e-3),
+                cone: None,
+            });
+        }
+        if let Some(light) = &desc.spot_light {
+            let outer = light.outer_degrees.to_radians().clamp(1e-3, PI / 2.0);
+            let inner = light.inner_degrees.to_radians().clamp(0.0, outer);
+            let scale = 1.0 / (inner.cos() - outer.cos()).max(1e-4);
+            self.local.push(LocalLight {
+                position: transform.translation,
+                color: Vec3::from(light.color) * (light.intensity / 1000.0),
+                range: light.range.max(1e-3),
+                cone: Some((transform.forward(), scale, -outer.cos() * scale)),
+            });
+        }
+        if let Some(probes) = &desc.light_probes {
+            self.volumes.push(VolumeRequest {
+                name: desc.name.clone(),
+                center: transform.translation,
+                desc: probes.clone(),
+            });
+        }
+        for child in &desc.children {
+            self.entity(child, &transform, asset_root)?;
+        }
+        Ok(())
+    }
+
+    fn mesh(
+        &mut self,
+        mesh: &MeshDesc,
+        material: Option<&MaterialDesc>,
+        transform: &Transform,
+        asset_root: &Path,
+    ) -> Result<(), String> {
+        // The same mesh and material choice as the game's scene loading.
+        let (data, model_material) = match mesh {
+            MeshDesc::Cube => (MeshData::cube(1.0), None),
+            MeshDesc::Sphere => (MeshData::sphere(0.5, 32, 16), None),
+            MeshDesc::Plane { uv_repeat } => (MeshData::plane(1.0, *uv_repeat), None),
+            MeshDesc::Capsule {
+                radius,
+                half_height,
+            } => (MeshData::capsule(*radius, *half_height, 24, 8), None),
+            MeshDesc::Gltf(path) => {
+                let mut model =
+                    ackee_asset::load_gltf(asset_root.join(path)).map_err(|e| e.to_string())?;
+                if model.primitives.is_empty() {
+                    return Ok(());
+                }
+                let primitive = model.primitives.swap_remove(0);
+                let material = primitive
+                    .material
+                    .and_then(|i| model.materials.get(i).cloned());
+                (primitive.mesh, Some(material.unwrap_or_default()))
+            }
+        };
+        let file = material
+            .and_then(|m| m.asset.as_deref())
+            .map(|file| MaterialDesc::load(&asset_root.join(file)).map_err(|e| e.to_string()))
+            .transpose()?;
+        let surface = match (file.as_ref().or(material), model_material) {
+            (Some(desc), _) => {
+                let [r, g, b, _] = desc.base_color;
+                match desc.template {
+                    MaterialTemplate::Transparent => return Ok(()),
+                    MaterialTemplate::Unlit => Material {
+                        albedo: Vec3::ZERO,
+                        emissive: Vec3::new(r, g, b),
+                        double_sided: desc.double_sided,
+                    },
+                    MaterialTemplate::Lit | MaterialTemplate::Masked => Material {
+                        albedo: Vec3::new(r, g, b),
+                        emissive: Vec3::from(desc.emissive),
+                        double_sided: desc.double_sided,
+                    },
+                }
+            }
+            (None, Some(gltf)) => {
+                if gltf.alpha_mode == AlphaMode::Blend {
+                    return Ok(());
+                }
+                let [r, g, b, _] = gltf.base_color_factor;
+                Material {
+                    albedo: Vec3::new(r, g, b),
+                    emissive: Vec3::from(gltf.emissive_factor),
+                    double_sided: gltf.double_sided,
+                }
+            }
+            (None, None) => {
+                let desc = MaterialDesc::default();
+                let [r, g, b, _] = desc.base_color;
+                Material {
+                    albedo: Vec3::new(r, g, b),
+                    emissive: Vec3::ZERO,
+                    double_sided: false,
+                }
+            }
+        };
+        let material = self.materials.len() as u32;
+        self.materials.push(surface);
+
+        let matrix = transform.matrix();
+        // A mirroring transform turns front faces around.
+        let mirrored = matrix.determinant() < 0.0;
+        let positions: Vec<Vec3> = data
+            .positions
+            .iter()
+            .map(|p| matrix.transform_point3(Vec3::from(*p)))
+            .collect();
+        for triangle in data.indices.as_chunks::<3>().0 {
+            let [a, b, c] = [0, 1, 2].map(|i| positions[triangle[i] as usize]);
+            let (b, c) = if mirrored { (c, b) } else { (b, c) };
+            self.triangles.push(Triangle { a, b, c, material });
+        }
+        Ok(())
+    }
+}

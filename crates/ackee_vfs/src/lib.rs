@@ -1,38 +1,120 @@
-//! Virtual file system: game files come from mounted `.ackpak` packs, or from the disk.
+//! Virtual file system: game files come from mounted sources (`.ackpak` packs, directories,
+//! later HTTP), or from the disk.
 //!
 //! A packaged game mounts its pack at a directory (usually one that doesn't exist on disk,
 //! like `<game>/content`). Every engine load (scenes, prefabs, input maps, textures, models,
-//! sounds) goes through [`read`], so paths under that directory resolve inside the pack and
-//! everything else, such as save files, still comes from the disk.
+//! sounds) goes through [`read`] or [`read_async`], so paths under that directory resolve in
+//! the pack and everything else, such as save files, still comes from the disk.
+//!
+//! The disk fallback is the `disk` feature (on by default). Builds without it, such as the
+//! web player, only see mounted sources.
 
 pub mod pack;
+pub mod task;
 
 use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
 pub use pack::{Pack, PackEntry, PackWriter};
+pub use task::{Pending, spawn_blocking};
+
+/// Where mounted files come from. Names are relative, with `/` separators.
+pub trait Source: Send + Sync + std::fmt::Debug {
+    fn contains(&self, name: &str) -> bool;
+
+    /// Reads a file, blocking.
+    fn read(&self, name: &str) -> io::Result<Vec<u8>>;
+
+    /// Reads a file without blocking the caller. The default runs [`Source::read`] on the I/O
+    /// workers; sources that are asynchronous by nature override it.
+    fn read_async(self: Arc<Self>, name: &str) -> Pending<io::Result<Vec<u8>>>
+    where
+        Self: 'static,
+    {
+        let name = name.to_owned();
+        spawn_blocking(move || self.read(&name))
+    }
+}
+
+impl Source for Pack {
+    fn contains(&self, name: &str) -> bool {
+        Pack::contains(self, name)
+    }
+
+    fn read(&self, name: &str) -> io::Result<Vec<u8>> {
+        Pack::read(self, name)?.ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, name))
+    }
+}
+
+/// The files under a directory, as a mountable source (a development build mounting loose
+/// assets where a pack would go, say).
+#[derive(Debug, Clone)]
+pub struct DirectorySource {
+    root: PathBuf,
+}
+
+impl DirectorySource {
+    pub fn new(root: impl Into<PathBuf>) -> Self {
+        Self { root: root.into() }
+    }
+
+    /// The disk path for `name`, refusing names that leave the directory.
+    fn path(&self, name: &str) -> Option<PathBuf> {
+        let name = pack::normalize_name(name)?;
+        Some(self.root.join(name))
+    }
+}
+
+impl Source for DirectorySource {
+    fn contains(&self, name: &str) -> bool {
+        self.path(name).is_some_and(|p| p.is_file())
+    }
+
+    fn read(&self, name: &str) -> io::Result<Vec<u8>> {
+        let path = self
+            .path(name)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, name))?;
+        std::fs::read(path)
+    }
+}
 
 struct Mount {
     root: PathBuf,
-    pack: Arc<Pack>,
+    source: Arc<dyn SourceObject>,
+}
+
+/// [`Source`] with `read_async` callable through `Arc<dyn _>`.
+trait SourceObject: Source {
+    fn read_async_shared(self: Arc<Self>, name: &str) -> Pending<io::Result<Vec<u8>>>;
+}
+
+impl<S: Source + 'static> SourceObject for S {
+    fn read_async_shared(self: Arc<Self>, name: &str) -> Pending<io::Result<Vec<u8>>> {
+        Source::read_async(self, name)
+    }
 }
 
 static MOUNTS: RwLock<Vec<Mount>> = RwLock::new(Vec::new());
 
 /// Mounts `pack` at `root`. Later mounts take priority over earlier ones.
 pub fn mount(root: impl AsRef<Path>, pack: Pack) {
+    mount_source(root, pack);
+}
+
+/// Mounts any source at `root`. Later mounts take priority over earlier ones.
+pub fn mount_source(root: impl AsRef<Path>, source: impl Source + 'static) {
     let root = lexical_normalize(root.as_ref());
     MOUNTS
         .write()
         .unwrap_or_else(|e| e.into_inner())
         .push(Mount {
             root,
-            pack: Arc::new(pack),
+            source: Arc::new(source),
         });
 }
 
-/// Removes every pack mounted at `root`.
+/// Removes every source mounted at `root`.
 pub fn unmount(root: impl AsRef<Path>) {
     let root = lexical_normalize(root.as_ref());
     MOUNTS
@@ -41,13 +123,13 @@ pub fn unmount(root: impl AsRef<Path>) {
         .retain(|mount| mount.root != root);
 }
 
-/// Whether any pack is mounted.
+/// Whether anything is mounted.
 pub fn has_mounts() -> bool {
     !MOUNTS.read().unwrap_or_else(|e| e.into_inner()).is_empty()
 }
 
-/// The pack and entry name for `path`, if a mounted pack contains it.
-fn find(path: &Path) -> Option<(Arc<Pack>, String)> {
+/// The source and file name for `path`, if a mounted source contains it.
+fn find(path: &Path) -> Option<(Arc<dyn SourceObject>, String)> {
     let mounts = MOUNTS.read().unwrap_or_else(|e| e.into_inner());
     if mounts.is_empty() {
         return None;
@@ -61,28 +143,51 @@ fn find(path: &Path) -> Option<(Arc<Pack>, String)> {
             .collect::<Vec<_>>()
             .join("/");
         mount
-            .pack
+            .source
             .contains(&name)
-            .then(|| (Arc::clone(&mount.pack), name))
+            .then(|| (Arc::clone(&mount.source), name))
     })
 }
 
-/// Reads a file from the mounted packs, `None` when no pack has it.
+/// Reads a file from the mounted sources, `None` when no source has it.
 pub fn read_packed(path: impl AsRef<Path>) -> Option<io::Result<Vec<u8>>> {
-    let (pack, name) = find(path.as_ref())?;
-    Some(
-        pack.read(&name)
-            .and_then(|data| data.ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, name))),
-    )
+    let (source, name) = find(path.as_ref())?;
+    Some(source.read(&name))
 }
 
-/// Reads a file from the mounted packs, falling back to the disk.
+/// Reads a file from the mounted sources, falling back to the disk.
 pub fn read(path: impl AsRef<Path>) -> io::Result<Vec<u8>> {
     let path = path.as_ref();
     match read_packed(path) {
         Some(result) => result,
-        None => std::fs::read(path),
+        None => read_disk(path),
     }
+}
+
+/// Reads a file from the mounted sources or the disk without blocking the caller.
+pub fn read_async(path: impl AsRef<Path>) -> Pending<io::Result<Vec<u8>>> {
+    let path = path.as_ref();
+    match find(path) {
+        Some((source, name)) => source.read_async_shared(&name),
+        None if cfg!(feature = "disk") => {
+            let path = path.to_owned();
+            spawn_blocking(move || read_disk(&path))
+        }
+        None => Pending::ready(read_disk(path)),
+    }
+}
+
+#[cfg(feature = "disk")]
+fn read_disk(path: &Path) -> io::Result<Vec<u8>> {
+    std::fs::read(path)
+}
+
+#[cfg(not(feature = "disk"))]
+fn read_disk(path: &Path) -> io::Result<Vec<u8>> {
+    Err(io::Error::new(
+        io::ErrorKind::NotFound,
+        format!("`{}` isn't in a mounted source", path.display()),
+    ))
 }
 
 /// [`read`] as UTF-8 text.
@@ -94,10 +199,10 @@ pub fn read_to_string(path: impl AsRef<Path>) -> io::Result<String> {
 /// Whether [`read`] would find a file.
 pub fn is_file(path: impl AsRef<Path>) -> bool {
     let path = path.as_ref();
-    find(path).is_some() || path.is_file()
+    find(path).is_some() || (cfg!(feature = "disk") && path.is_file())
 }
 
-/// Whether the file comes from a pack (packed files never change, so they aren't watched).
+/// Whether the file comes from a mounted source (those aren't watched for changes).
 pub fn is_packed(path: impl AsRef<Path>) -> bool {
     find(path.as_ref()).is_some()
 }
@@ -152,8 +257,58 @@ mod tests {
         assert_eq!(read_to_string(dir.join("disk.txt")).unwrap(), "from disk");
         assert!(!is_packed(dir.join("disk.txt")));
 
+        // The same files without blocking.
+        assert_eq!(read_async(&level).wait().unwrap(), b"packed level");
+        assert_eq!(
+            read_async(dir.join("disk.txt")).wait().unwrap(),
+            b"from disk"
+        );
+        assert_eq!(
+            read_async(root.join("missing.ron"))
+                .wait()
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::NotFound
+        );
+
         unmount(&root);
         assert!(read(&level).is_err());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn directories_mount_like_packs_and_later_mounts_win() {
+        let dir = std::env::temp_dir().join(format!("ackee_vfs_dir_{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("loose/textures")).unwrap();
+        std::fs::write(dir.join("loose/textures/a.png"), "loose a").unwrap();
+        std::fs::write(dir.join("loose/b.txt"), "loose b").unwrap();
+
+        let root = dir.join("mounted");
+        let mut writer = PackWriter::new();
+        writer.add("b.txt", b"packed b".to_vec(), false).unwrap();
+        writer.add("c.txt", b"packed c".to_vec(), false).unwrap();
+        mount(&root, Pack::from_bytes(writer.to_bytes()).unwrap());
+        mount_source(&root, DirectorySource::new(dir.join("loose")));
+
+        assert_eq!(read(root.join("textures/a.png")).unwrap(), b"loose a");
+        assert_eq!(
+            read(root.join("b.txt")).unwrap(),
+            b"loose b",
+            "the later mount wins"
+        );
+        assert_eq!(
+            read(root.join("c.txt")).unwrap(),
+            b"packed c",
+            "earlier mounts fill gaps"
+        );
+        assert_eq!(
+            read_async(root.join("textures/a.png")).wait().unwrap(),
+            b"loose a"
+        );
+        // Names can't climb out of a mounted directory.
+        assert!(!DirectorySource::new(dir.join("loose")).contains("../loose/b.txt"));
+
+        unmount(&root);
         let _ = std::fs::remove_dir_all(dir);
     }
 

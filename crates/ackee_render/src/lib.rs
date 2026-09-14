@@ -1,28 +1,49 @@
 //! wgpu-based renderer.
 //!
-//! A forward renderer with metallic-roughness PBR, a directional light with PCF
+//! A forward renderer with metallic-roughness PBR (normal, metallic-roughness, occlusion
+//! and emissive maps; mipmapped, anisotropic sampling), a directional light with PCF
 //! shadows, and HDR post-processing (bloom, ACES tonemapping). It renders to a window
 //! surface or to an offscreen texture (for tests and screenshots), and supports
 //! replacing meshes and textures in place for asset hot reload.
+//!
+//! Each frame is a [`graph::RenderGraph`] of passes (shadow, forward, post-processing, UI).
+//! Features are written against two capability tiers ([`RenderCaps`]), and shaders go
+//! through a small preprocessor ([`shader`]) that also reloads them from disk in
+//! development.
 
 pub mod animation;
+mod caps;
+pub mod clustered;
 mod components;
+mod environment;
 mod error;
+mod gpu_scene;
+pub mod graph;
 mod overlay;
 pub mod particles;
 mod post;
+mod probes;
 mod renderer;
+mod screen_space;
+pub mod shader;
+pub mod shadows;
 pub mod ui;
 
+pub use caps::{RenderCaps, Tier};
 pub use components::{
-    Camera, Camera2d, DirectionalLight, MAX_JOINTS, MeshRenderer, SkinnedMeshRenderer, Sprite,
+    Camera, Camera2d, DirectionalLight, MAX_DIRECTIONAL_LIGHTS, MAX_JOINTS, MeshRenderer,
+    PointLight, SkinnedMeshRenderer, SpotLight, Sprite,
 };
 pub use error::RenderError;
+pub use gpu_scene::{OBJECT_CHUNK, RenderStats};
 pub use particles::ParticleEmitter;
-pub use post::PostSettings;
+pub use post::{AmbientOcclusion, AntiAliasing, PostSettings};
+pub use renderer::MaterialTemplate;
 pub use renderer::{
-    GpuMesh, GpuTexture, Material, MaterialDesc, Renderer, RendererInfo, read_texture,
+    GpuMesh, GpuTexture, Material, MaterialDesc, MaterialTexture, Readback, Renderer, RendererInfo,
+    TextureOptions, read_texture, read_texture_async,
 };
 
 /// Re-exported so applications can pass wgpu surface targets without a direct dependency.
+pub use ackee_asset::ColorSpace;
 pub use wgpu;

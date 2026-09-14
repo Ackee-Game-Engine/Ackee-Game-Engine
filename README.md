@@ -5,14 +5,14 @@
 
 A 3D and 2D game engine written in Rust, inspired by Unity and Unreal. Write gameplay code in **C++** or **Rust**, whichever you prefer.
 
-> **Status:** Phase 5 (production readiness). Two sample games, a 3D demo and a 2D arcade game, run with identical gameplay in C++ and Rust, edit in the Ackee Editor, and package into standalone game folders. See [docs/ROADMAP.md](docs/ROADMAP.md).
+> **Status:** Phase 7 (advanced rendering). Two sample games, a 3D demo and a 2D arcade game, run with identical gameplay in C++ and Rust, edit in the Ackee Editor, and package into standalone game folders. See [docs/ROADMAP.md](docs/ROADMAP.md).
 
 **Documentation:** [the Ackee book](docs/book/src/SUMMARY.md) (build it with `mdbook build docs/book`, or run the *Publish the book* workflow to put it on GitHub Pages).
 
 ## Goals
 - **Two gameplay languages.** C++ developers write normal modern C++ against the Ackee C++ SDK and never need to touch Rust. Rust developers use the Rust SDK. Both languages talk to the engine through the same stable C ABI, and both hot-reload.
 - **Familiar concepts.** Actors and components, lifecycle callbacks (`on_begin_play`, `on_tick`, `on_end_play`), reflected properties that show up in the editor, prefabs, and a visual editor.
-- **Batteries included.** PBR rendering with shadows and bloom, skinned glTF animation, sprites, particles, in-game UI, physics (rapier), audio (kira), input maps with record/replay, a frame profiler, and `ackee package` for shipping.
+- **Batteries included.** PBR rendering with texture maps and material files, clustered point and spot lights, cascaded and local shadows, image-based lighting and baked light probes, ambient occlusion, TAA and FXAA, HDR bloom, skinned glTF animation, sprites, particles, in-game UI, physics (rapier), audio (kira), input maps with record/replay, a frame profiler, and `ackee package` for shipping.
 - **Modern baselines only.** C++20 or newer and Rust edition 2024 or newer.
 - **Platforms:** Windows and Linux first, using wgpu (DX12/Vulkan).
 
@@ -69,7 +69,7 @@ target/debug/ackee edit samples/demo_rust
 target/debug/ackee package samples/blaster_rust
 ```
 
-This builds the gameplay module in release mode, cooks the assets into one content pack (glTF models are pre-imported, and scenes, prefabs and input maps are validated), and assembles `samples/blaster_rust/dist/blaster_rust/`: the game's executable, its module, the `.ackpak` pack and `game.toml`. Zip the folder and share it; the executable starts the game with no arguments. For shipping builds, build the tools with `--release` first. See [Cooking and packaging](docs/book/src/packaging.md).
+This builds the gameplay module in release mode, cooks the assets into one content pack (glTF models are pre-imported, material textures are block-compressed with mips, HDR skies are pre-filtered, and scenes, prefabs, input maps and baked light probes are validated), and assembles `samples/blaster_rust/dist/blaster_rust/`: the game's executable, its module, the `.ackpak` pack and `game.toml`. Zip the folder and share it; the executable starts the game with no arguments. For shipping builds, build the tools with `--release` first. See [Cooking and packaging](docs/book/src/packaging.md).
 
 ## Writing gameplay code
 
@@ -164,6 +164,11 @@ Test the C++ SDK on its own:
 cmake -S sdk/cpp -B build/sdk -G Ninja -DCMAKE_CXX_STANDARD=20
 cmake --build build/sdk
 ctest --test-dir build/sdk --output-on-failure
+```
+
+Run the checks from the CI workflow locally (formatting, clippy on stable, 1.89 and 1.96, all tests with GPU and C++ tests required, C++/Rust replay parity for every sample in `samples/parity.toml`, the physics determinism hash, Miri, the book, the C++ SDK with MSVC and, through WSL, with GCC 13/14 and Clang 18, and a wasm32 check of the runtime crates); logs go to `target/ci-local/`. Pass step names to run only some of them:
+```bash
+scripts/ci-local.sh
 ```
 
 ## License

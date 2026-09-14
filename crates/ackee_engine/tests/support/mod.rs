@@ -95,10 +95,30 @@ pub fn scratch(group: &str, name: &str) -> PathBuf {
     dir
 }
 
-/// Runs a sample scene headless (no GPU) with recorded input and reports the outcome.
+/// Runs a sample scene (`level.ron` and `input.ron` in `assets`) headless (no GPU) with
+/// recorded input and reports the outcome.
 pub fn simulate(
     module: &Path,
     assets: &Path,
+    recording: InputRecording,
+    frames: u64,
+    save_dir: &Path,
+) -> GameReport {
+    simulate_scene(
+        module,
+        &assets.join("level.ron"),
+        Some(&assets.join("input.ron")),
+        recording,
+        frames,
+        save_dir,
+    )
+}
+
+/// Runs a scene headless with recorded input; assets resolve relative to the scene.
+pub fn simulate_scene(
+    module: &Path,
+    scene: &Path,
+    input_map: Option<&Path>,
     recording: InputRecording,
     frames: u64,
     save_dir: &Path,
@@ -107,11 +127,11 @@ pub fn simulate(
     app.load_module(module).unwrap_or_else(|e| panic!("{e}"));
     app.add_plugin(GamePlugin {
         assets: GameAssets {
-            root: assets.to_owned(),
-            scene: assets.join("level.ron"),
+            root: scene.parent().unwrap().to_owned(),
+            scene: scene.to_owned(),
             save_dir: save_dir.to_owned(),
         },
-        input_map: Some(assets.join("input.ron")),
+        input_map: input_map.map(Path::to_owned),
         audio_output: false,
         hot_reload: false,
     });

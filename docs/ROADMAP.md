@@ -34,12 +34,12 @@ Language baselines apply to every phase: **C++20 or newer** and **Rust edition 2
 - [x] `ackee_cli`: `ackee new` (C++ or Rust), `ackee build`, `ackee run`
 - [x] `ackee_player --module ... --component ...`; `ScriptPlugin` for apps
 - [x] `samples/spinner_cpp` and `samples/spinner_rust`
-- [ ] Rust static-link mode for shipping builds (deferred; see Phase 5 and [ADR 0006](adr/0006-content-packs.md))
-- [ ] Verified on Linux and with GCC/Clang (CI)
+- [x] Rust static-link mode for shipping builds (done in Phase 6, [ADR 0016](adr/0016-static-module-linking.md))
+- [x] Verified with GCC/Clang: the C++ SDK builds and passes its tests with GCC 13, GCC 14 and Clang 18 in C++20/23/26 (`scripts/ci-local.sh cpp-sdk-linux`, in WSL), and the C++ samples build as shared and static modules with GCC 14 and Clang 18. (The Rust side on Linux is still unverified.)
 
 **Done when:**
 - [x] The same Spinner component exists in C++ and in Rust, and editing either one and rebuilding updates the running game (verified live on Windows with `ackee run` + `ackee build`; the two render byte-identical frames).
-- [x] The SDK behaviour/ABI test builds in C++20, 23 and 26 (C++20/23 verified locally with MSVC; 26 and GCC/Clang in CI).
+- [x] The SDK behaviour/ABI test builds in C++20, 23 and 26 (C++20/23 with MSVC; C++20/23/26 with GCC 13/14 and Clang 18 in WSL).
 - [x] C++20 and C++23 modules load together in one process.
 - [x] `ackee build` rejects an edition 2021 game crate (before compiling; the SDK macro and the engine loader also refuse it).
 
@@ -72,14 +72,14 @@ The demo is a small third-person physics game: move and jump, push crates, colle
 - [x] Scene settings (exposure, bloom, gravity, globals, saved in the scene) and project settings (`ackee.toml` `[game]` and `[window]`, comments preserved)
 - [x] Console with engine log and build output; Build button runs `ackee build` and the module hot-reloads
 - [x] `ackee edit <project>`; headless editor screenshots (`--screenshot`) used by tests and CI
-- [ ] Multi-selection and parenting (needs a transform hierarchy in the scene format)
+- [x] Multi-selection and parenting (done in Phase 6, with the transform hierarchy)
 - [ ] Verified on Linux (CI)
 
 **Done when:**
 - [x] The demo level can be edited, undone, played and saved in the editor for both the C++ and Rust projects (verified by `crates/ackee_editor_core/tests/editor.rs` and interactively on Windows).
 - [x] The inspector shows identical reflected properties for the C++ and Rust implementations of the demo components.
 
-## Phase 5: Production readiness. Milestone: "Ship a game" ← *current*
+## Phase 5: Production readiness. Milestone: "Ship a game"
 - [x] Skeletal animation: glTF skins and clips, GPU skinning (forward and shadow passes), `Animator` with cross-fades; the demo's player is an animated robot (Idle, Walk, Wave)
 - [x] 2D: orthographic `Camera2d`, sprites with layers, tint, flipping, sprite sheets and frame animations
 - [x] Particles: CPU-simulated, seeded emitters with bursts, cones, areas, gravity, drag, size and color over life, additive or alpha, one-shot prefabs that despawn themselves
@@ -126,11 +126,12 @@ Phases that run in parallel take the next free minor when they merge, so the num
 | Minor | Phase | Adds |
 |---|---|---|
 | 1.2 | 5 (done) | Mouse, seeded random numbers, UI, particles, sprite and skeletal animation, profiling scopes |
-| 1.3 | 6 | Extension tables, reflection v2 values (strings, arrays, enums), function and event registry (`call_function`, `event_emit`), generic reflected field access, `on_fixed_tick`, `tick()` |
-| 1.4 | 8 | Forces, torques, impulses at a point, angular velocity, shape casts, layer-masked queries, joint motors, ragdoll control |
-| 1.5 | 9 | Network roles and authority, RPC calls, `net_spawn`, per-connection input, `on_rep_notify` |
-| 1.6 | 10–11 | `ACKEE_LANGUAGE_GRAPH`, platform queries, save-store access |
-| 1.7 | 12 | Terrain height, normal and layer queries |
+| 1.3 | 6 (done) | Module extension tables (ADR 0011), `on_fixed_tick`, fixed tick and step length, local transforms and parenting |
+| 1.4 | 6 (done) | Reflection v2 (ADR 0012): string, array, enum, struct, entity, asset and matrix properties with metadata; function and event tables; `call_function`, `event_emit`, `component_get_field` / `component_set_field`; engine-allocated strings and arrays |
+| 1.5 | 8 | Forces, torques, impulses at a point, angular velocity, shape casts, layer-masked queries, joint motors, ragdoll control |
+| 1.6 | 9 | Network roles and authority, RPC calls, `net_spawn`, per-connection input, `on_rep_notify` |
+| 1.7 | 10–11 | `ACKEE_LANGUAGE_GRAPH`, platform queries, save-store access |
+| 1.8 | 12 | Terrain height, normal and layer queries |
 
 ### Dependencies
 ```mermaid
@@ -160,107 +161,150 @@ Internal work that networking, graphs, ragdolls, terrain and web would otherwise
 **Builds on Phase 5:** `ackee_vfs` packs and cooking, `ackee package` / `game.toml`, `Animator`, the profiler, and the test support in `crates/ackee_engine/tests/support/`.
 
 - [ ] **Foundations Phase 5 did not cover**
-  - [ ] **Parity harness as a sample list:** extend `crates/ackee_engine/tests/support/mod.rs` so that adding a sample to a table covers build, replay, report and screenshot comparison, for dynamic and packaged builds alike. CI loops over the same table.
-  - [ ] **Transform hierarchy** (`crates/ackee_scene/src/hierarchy.rs`)
-    - `Parent` and `Children` components. `Transform` becomes local, and `propagate_transforms` computes `GlobalTransform`.
-    - Physics reads `GlobalTransform` and writes local transforms back.
-    - Nested `children` in the scene format; flat files migrate on load.
-    - ABI V1.1 transform calls keep world-space meaning; new local-transform and parent calls are added.
-    - Editor multi-selection and drag reparenting that keeps world transforms, with undo. This closes the open Phase 4 item.
-  - [ ] **Asynchronous sources for `ackee_vfs`**
-    - Today `ackee_vfs::read` is synchronous and falls back to `std::fs`, and `mount` is process-global.
-    - Add a `Source` trait behind the mount table: the existing pack and directory sources, and `Http` in Phase 11.
-    - Add `read_async`, and an `AssetServer` that decodes from bytes without blocking the frame.
-    - On wasm, builds without `std::fs` compile with the directory fallback turned off.
-  - [ ] **Static-link module mode** (deferred in Phase 5, ADR 0006)
-    - `ScriptHost::register_static(name, init)` next to libloading.
-    - Rust: `ackee::module!` also emits a non-exported `ackee_module_desc` under `cfg(ackee_static)`.
-    - C++: `ackee_add_module(<name> STATIC)` emits `ackee_module_init_<name>`.
-    - `ackee package --static` generates a player crate that links the module in. Hot reload is off for static modules.
+  - [x] **Parity harness as a sample list:** `samples/parity.toml` (parsed by `ackee_project::parity`). `ackee parity` runs every listed sample in C++ and Rust with the same replay and requires byte-identical screenshots and reports, for dynamic and packaged builds; `crates/ackee_engine/tests/parity.rs` simulates the replayed samples headless from the same table; `scripts/ci-local.sh parity` runs `ackee parity`.
+  - [x] **Transform hierarchy** (`crates/ackee_scene/src/hierarchy.rs`, [ADR 0009](adr/0009-transform-hierarchy.md))
+    - [x] `Parent` and `Children` components. `Transform` becomes local, and `propagate_transforms` computes `GlobalTransform` for entities in hierarchies only, so flat scenes keep their components and archetype order.
+    - [x] Physics simulates in world space and writes local transforms back; the renderer draws world transforms.
+    - [x] Nested `children` in the scene format, saves and prefabs; flat files are unchanged.
+    - [x] ABI transform calls keep world-space meaning; local-transform, parent and child calls are added (ABI 1.3, both SDKs). Despawning an entity despawns its children.
+    - [x] Editor tree view, multi-selection and drag reparenting that keeps world transforms, with undo. This closes the open Phase 4 item.
+  - [x] **Asynchronous sources for `ackee_vfs`**
+    - A `Source` trait behind the (still process-global) mount table: `Pack` and `DirectorySource` now, `Http` in Phase 11. `mount_source` mounts any source; later mounts win.
+    - `read_async` returns a `Pending` (poll, await or wait) served by a small I/O worker pool, inline on wasm32. `ackee_asset::AssetLoader<T>` reads asynchronously and decodes images, models and text on the workers, polled per frame. The game plugin keeps its synchronous spawn-time loads so replays stay frame-exact.
+    - The disk fallback is the default `disk` feature; builds without it only see mounted sources, and that configuration builds for wasm32 (`wasm-check`).
+  - [x] **Static-link module mode** (deferred in Phase 5, ADR 0006)
+    - `ScriptHost::register_static(world, name, init)` (and `App::register_static_module`) next to libloading; static modules never hot reload.
+    - Rust: with the SDK's `static-link` feature, `ackee::module!` emits `ackee_module_init` as a plain public function instead of an exported symbol (a feature instead of `cfg(ackee_static)`, which would warn in every module crate). Module crates add `rlib` to their crate types.
+    - C++: `ackee_add_module(<name> STATIC)` or `-DACKEE_STATIC_MODULES=ON` builds a static library with `ackee_module_init_<name>`, linked whole. One C++ module per executable.
+    - `ackee package --static` generates a player crate (`ackee_player` is now a library too) that links the module in; `game.toml` lists it under `linked`. `ackee parity` compares static packages for samples marked `static = true`.
     - Required on the web, and preferred for signed macOS builds.
-- [ ] **Reflection v2** (`crates/ackee_reflect`, new `crates/ackee_reflect_derive`)
-  - New types: `String`, `Entity` reference, `Enum`, `Vec2`, `Vec4`, `Color`, `Mat4`, `Asset` reference, fixed and dynamic `Array`, nested `Struct`.
-  - Flags: `REPLICATED`, `REP_NOTIFY`, `SAVE_GAME`, `TRANSIENT`, `EDIT_READ_ONLY`, `HIDDEN`. Metadata: range, step, tooltip, category, quantization (min, max, bits).
-  - `AckeeString` and `AckeeArray` are allocated through the host API, so the host can write values during restore and replication. SDK wrappers: C++ `ackee::String` / `ackee::Array<T>`, Rust `ackee::AString` / `ackee::AArray<T>`.
-- [ ] **ABI 1.3 extension tables:** `AckeeModuleDesc` gains trailing `ext_size` and `ext` fields, read only when `abi_minor >= 3`.
-  - `AckeeModuleExt`: enums and structs.
-  - `AckeeComponentExt`: parallel to `components[]`; holds field extensions, functions, events, `on_fixed_tick` and `on_rep_notify`.
-  - `AckeeFieldExt`: parallel to `fields[]`; holds flags, type detail and metadata.
-  - The SDK macros generate the V1 and extension arrays together so they can't drift apart.
-- [ ] **Function and event registry**
+- [x] **Reflection v2** (`crates/ackee_reflect`, [ADR 0012](adr/0012-reflection-v2.md))
+  - New types: `String`, `Entity` reference, `Enum`, `Vec2`, `Vec4`, `Color`, `Mat4`, `Asset` path, fixed and dynamic `Array`, nested `Struct`. `TypeDesc` describes full types on the host; `PropertyValue` holds any value; scenes store text, lists and maps.
+  - Flags: `REPLICATED`, `REP_NOTIFY`, `SAVE_GAME`, `TRANSIENT`, `EDIT_READ_ONLY`, `HIDDEN`. Metadata: range, step, tooltip, category, quantization (min, max, bits), notify function. The inspector uses them.
+  - `AckeeString` and `AckeeArray` buffers come from the engine's allocator (`string_assign`, `array_resize`), so either side writes and the other frees. SDK wrappers: C++ `ackee::String` / `ackee::Array<T>` / `ackee::AssetPath`, Rust `ackee::AString` / `ackee::AArray<T>` / `ackee::AssetPath`. The derives (`Enum`, `Struct`) live in `ackee_macros`.
+- [x] **ABI extension tables** ([ADR 0011](adr/0011-abi-extension-tables.md))
+  - [x] ABI 1.3: `AckeeModuleDesc` gains a trailing `ext` pointer, read only when `abi_minor >= 3`. `AckeeModuleExt` and the per-component `AckeeComponentExt` table carry their own sizes, and the host reads only what fits. The first entry is `on_fixed_tick`. Both SDKs build the tables from the same registration as the V1 arrays.
+  - [x] ABI 1.4: `AckeeModuleExt` gains enum and struct tables; `AckeeComponentExt` gains field extensions, functions and events; `AckeeFieldExt`, parallel to `fields[]`, holds flags, type detail and metadata. Every table records its entry size. (`REP_NOTIFY` names a component function instead of a separate `on_rep_notify` callback.)
+- [x] **Function and event registry**
   - `AckeeFunctionInfo { name, flags, params, return_type, invoke }`. Flags: `PURE`, `GRAPH_CALLABLE`, `RPC_SERVER`, `RPC_CLIENT`, `RPC_MULTICAST`, `RELIABLE`.
-  - `AckeeEventInfo`; `AckeeValue` (a tagged union) for arguments.
-  - API: `call_function(entity, component, function, args)` and `event_emit(entity, event, args)`.
-  - Host natives (spawn prefab, raycast, sound, and so on) use the same descriptors in `ackee_script_host/src/natives.rs`, so graphs and RPCs see one registry.
-  - Rust SDK: `#[ackee::functions] impl T { #[function(graph)] fn open(&mut self, ctx: &mut Context, speed: f32) -> bool }` and `#[property(replicated, notify = on_health, range(0.0, 100.0))]`.
-  - C++ SDK: `ACKEE_FUNCTION(Open)` with thunks generated from the member-function-pointer type, and `ACKEE_PROPERTY(float, health, ackee::replicated, ackee::notify(&Player::OnHealth), ackee::range(0, 100))`.
-- [ ] **Engine components reflected** (`Transform`, `MeshRenderer`, `SkinnedMeshRenderer`, material, `Camera`, `Camera2d`, lights, `Sprite`, particle emitters, `Animator`, `RigidBody`, `Collider`, `CharacterController`)
-  - The inspector becomes generic; hand-written widgets remain only as optional custom editors.
-  - `component_get_field` / `component_set_field` in the ABI, so later phases need fewer bespoke functions.
-  - Scene format stores engine components by type name in `components`, like gameplay components. Earlier files migrate on load.
-- [ ] **Stable identity:** `SceneId(u64)` assigned at authoring and saved in scenes (prefab instances use `hash(instance id, prefab-local id)`), plus an `EntityMap` resource. Entity references serialize as `SceneId`.
-- [ ] **ECS** (`crates/ackee_ecs`)
+  - `AckeeEventInfo`; `AckeeValue` (a tagged union) for arguments and results.
+  - API: `call_function(entity, component, function, args)`, `event_emit(entity, event, args)`, `component_get_field` and `component_set_field`. `ScriptHost::call_function`, `subscribe` and `take_events` on the engine side.
+  - Host natives (find entity, globals, spawn prefab, raycast, sound, status, log) use the same descriptors in `ackee_script_host/src/natives.rs`, so graphs and RPCs see one registry.
+  - Rust SDK: `#[ackee::functions] impl T { #[function(graph)] fn open(&mut self, ctx: &mut Context, speed: f32) -> bool }`, `#[event(opened(speed: f32))]` and `#[property(replicated, notify = on_health, range(0.0, 100.0))]`.
+  - C++ SDK: `ACKEE_FUNCTIONS(ACKEE_FUNCTION(open, ackee::graph, ackee::params("speed")))` with thunks generated from the member-function-pointer type, `ACKEE_EVENTS(ACKEE_EVENT(opened, ackee::param<float>("speed")))`, and `ACKEE_PROPERTY(float, health, ackee::replicated, ackee::notify("on_health"), ackee::range(0, 100))`.
+- [x] **Engine components reflected** ([ADR 0013](adr/0013-engine-reflection-and-scene-ids.md))
+  - `ackee_reflect::Reflect` with `#[derive(Reflect)]`; the scene descriptions derive it, and the inspector draws them generically (mesh and collider shapes keep custom editors).
+  - An `EngineComponents` resource: `Transform`, `Name`, `Camera`, `Camera2d`, `DirectionalLight`, `Sprite`, `ParticleEmitter`, `Animator`, and read-only `RigidBody`, `Collider`, `CharacterController`. `component_get_field` / `component_set_field` reach them from both languages. (`MeshRenderer` and `SkinnedMeshRenderer` hold GPU handles and aren't reflected.)
+  - Decided against storing engine components by type name in scene files: the typed sections stay, and reflection gives tools uniform access (ADR 0013).
+- [x] **Stable identity:** `SceneId(u64)` and an `EntityMap` resource. `EntityDesc::id` is authored (the editor assigns ids on open, create and duplicate); other entities get runtime ids that saves keep. Entity references in scenes and saves serialize as scene ids, including forward references. Prefab-internal entities get runtime ids for now instead of `hash(instance id, prefab-local id)`.
+- [x] **ECS** (`crates/ackee_ecs`, [ADR 0010](adr/0010-ecs-filters-change-ticks-commands.md))
   - `With<T>` and `Without<T>` query filters.
   - Per-column change ticks with `Changed<T>` and `Added<T>`.
-  - A `Commands` buffer applied at stage boundaries.
-  - `NonSend<T>` resources, needed for wgpu and audio on wasm.
+  - A `CommandQueue`, and a world queue applied at stage boundaries.
+  - Non-Send resources, needed for wgpu and audio on wasm.
   - Miri still passes.
-- [ ] **Schedule** (`crates/ackee_engine/src/schedule.rs`)
-  - Stages: `PreUpdate`, `FixedUpdate` (0–8 runs per frame from `FixedTimestep`), `Update`, `PostUpdate`, `Render`. Labelled systems with before/after ordering. Still single-threaded.
-  - A `Tick(u64)` resource. Physics, animation sampling and the new script `on_fixed_tick` run in `FixedUpdate`; `on_tick` stays variable-rate.
-  - Render interpolation: `PreviousGlobalTransform` is captured before each fixed step, and rendering blends by `FixedTimestep::alpha()` (currently unused).
-- [ ] **Binary serialization** (`crates/ackee_reflect/src/binary.rs`): `BitWriter` / `BitReader`, ranged-float and smallest-three quaternion quantizers, varints, and reflected value encoding with a schema hash.
-- [ ] **Physics foundations**
-  - `Physics::snapshot()` and `restore()`, covering rapier state plus the Ackee entity maps.
-  - A `deterministic` cargo feature that enables `rapier3d/enhanced-determinism`, selected by `[physics] deterministic` in `ackee.toml`.
-  - `ackee_physics` builds for wasm32.
-- [ ] **Render graph and tiers** (`crates/ackee_render/src/graph/`)
-  - Passes declare the textures and buffers they read and write. A transient texture pool and topologically ordered execution.
-  - The existing shadow, forward, bloom and tonemap passes become graph nodes.
-  - `RenderCaps` selects `Tier::Full` or `Tier::Downlevel`; `ACKEE_RENDER_TIER=downlevel` forces Downlevel on desktop for testing.
-  - A WGSL preprocessor (`#include`, `#ifdef TIER_FULL`) and shader hot reload from disk in dev builds.
-  - Update `docs/ARCHITECTURE.md` §10 and ADR 0003, which describe a render graph that doesn't exist yet.
-- [ ] **Platform readiness**
-  - `ackee_core::time` uses `web-time` instead of `std::time::Instant`.
-  - The winit runner creates the renderer asynchronously; `pollster` stays only in headless, test and CLI code.
-  - Async texture readback, with a blocking helper for tests.
-- [ ] **CI**
-  - A `macos-14` job: Rust tests, headless Metal rendering, spinner and demo parity with Apple Clang.
-  - A `wasm-check` job: `cargo check --target wasm32-unknown-unknown` for core, ecs, reflect, scene, physics and render.
-  - A cross-platform determinism job comparing world-hash artifacts from Windows, Linux and macOS.
+- [x] **Schedule** (`crates/ackee_engine/src/schedule.rs`, [ADR 0008](adr/0008-schedule-and-fixed-update.md))
+  - Stages: `PreUpdate`, `FixedUpdate` (0–8 runs per frame from the `FixedTime` resource), `Update`, `PostUpdate`; rendering follows. Labelled systems with before/after ordering. Still single-threaded.
+  - `FixedTime` counts ticks. Physics and the new script `on_fixed_tick` run in `FixedUpdate`; `on_tick` stays variable-rate. Animation sampling moves to `FixedUpdate` with ragdolls in Phase 8.
+  - Render interpolation: opt-in `Interpolated` entities record their transform before each fixed step, and rendering blends by `FixedTime::alpha()`.
+- [x] **Binary serialization** (`crates/ackee_reflect/src/binary.rs`): `BitWriter` / `BitReader`, ranged-float and smallest-three quaternion quantizers, varints, and reflected value encoding with a schema hash.
+- [ ] **Physics foundations** ([ADR 0014](adr/0014-physics-snapshots-and-determinism.md))
+  - [x] `Physics::snapshot()` and `restore()`, covering rapier state, the Ackee entity maps, the fixed-step accumulator and simulated transforms; `Physics::world_hash()`.
+  - [x] A `deterministic` cargo feature (physics, engine, player) that enables `rapier3d/enhanced-determinism`. `[physics] deterministic` in `ackee.toml` makes `ackee run` and `ackee package` require a player built with it.
+  - [x] `ackee_physics` builds for wasm32, with and without `deterministic` (`scripts/ci-local.sh wasm-check`).
+- [x] **Render graph and tiers** (`crates/ackee_render/src/graph.rs`, [ADR 0015](adr/0015-render-graph-and-tiers.md))
+  - Passes declare the textures they read and write; the graph validates the data flow against insertion order, culls passes without visible results, and pools transient textures across frames. (Buffers aren't graph resources yet.)
+  - The existing shadow, forward, post-processing (bloom and tonemap) and UI passes are graph passes; output is byte-identical to before the port.
+  - `RenderCaps` selects `Tier::Full` or `Tier::Downlevel`; `ACKEE_RENDER_TIER=downlevel` or `Renderer::set_tier` forces Downlevel on desktop for testing.
+  - A WGSL preprocessor (`#include`, `#define`, `#ifdef TIER_FULL`) and shader hot reload from disk in dev builds, keeping the old pipelines when an edit fails to validate.
+  - `docs/ARCHITECTURE.md` §10 and ADR 0003 updated.
+- [x] **Platform readiness**
+  - `ackee_core::time` and the profiler use `web-time` instead of `std::time::Instant`.
+  - The winit runner creates the renderer asynchronously: it polls the creation future from the event loop (spinning the loop while it's pending) and starts the app when it's ready; `pollster` stays only in headless, editor, test and CLI code.
+  - `read_texture_async` / `Renderer::read_pixels_async` return a `Readback` future that never blocks; `read_texture` is the blocking helper for tests and tools.
+- [ ] **CI** (GitHub Actions is off for this repository; local equivalents in `scripts/ci-local.sh`)
+  - [ ] A `macos-14` job: Rust tests, headless Metal rendering, spinner and demo parity with Apple Clang. (Needs a Mac.)
+  - [x] A `wasm-check` job: `scripts/ci-local.sh wasm-check` runs `cargo check --target wasm32-unknown-unknown` for core, ecs, reflect, scene, physics (also deterministic), render, asset and vfs (without the disk fallback). Passes.
+  - [x] The Linux C++ matrix from the old workflow (GCC 13, GCC 14 and Clang 18 × C++20/23/26, modules where supported): `scripts/ci-local.sh cpp-sdk-linux` through WSL. Passes.
+  - [ ] A cross-platform determinism job comparing world-hash artifacts from Windows, Linux and macOS. `scripts/ci-local.sh determinism` writes `target/ci-local/determinism-hash.txt` for that comparison; only Windows has produced one.
 
 **Done when:**
-- [ ] Demo and spinner parity (reports and screenshots) is unchanged after the render graph port, the new schedule and the scene format change.
-- [ ] The frozen ABI 1.1 probe module still loads under host 1.3. New C++ and Rust probe modules use every v2 property type and give identical results through save/load, hot reload and inspector listing (`crates/ackee_script_host/tests/reflect_v2.rs`).
-- [ ] A function declared with `ACKEE_FUNCTION` and one declared with `#[function]` give identical results when the host calls them by name, and events emitted from either language reach host subscribers.
-- [ ] Physics: snapshot at tick 300, restore, simulate to 600, and the world hash equals an uninterrupted run. With `deterministic` on, the hash after 3600 ticks matches on Windows, Linux and macOS.
-- [ ] At 144 Hz rendering and 60 Hz simulation, rendered transforms equal the blend of the previous and current fixed states.
-- [ ] The `wasm-check` and macOS jobs are green.
+- [x] Demo and spinner parity (reports and screenshots) is unchanged after the render graph port, the new schedule and the scene format change. (All parity, editor and headless screenshots were byte-identical before and after the port.)
+- [x] The frozen ABI 1.1 probe module still loads under host 1.4 (`test_modules/probe_abi_1_1`). New C++ and Rust probe modules use every v2 property type and give identical results through save/load, hot reload and inspector listing (`crates/ackee_script_host/tests/reflect_v2.rs`).
+- [x] A function declared with `ACKEE_FUNCTION` and one declared with `#[function]` give identical results when the host calls them by name, and events emitted from either language reach host subscribers.
+- [ ] Physics: snapshot at tick 300, restore, simulate to 600, and the world hash equals an uninterrupted run (done: `crates/ackee_physics/tests/determinism.rs`). With `deterministic` on, the hash after 3600 ticks matches on Windows, Linux and macOS (the reference hash is from Windows; Linux and macOS not yet run).
+- [x] Rendered transforms of interpolated entities equal the blend of the previous and current fixed states (`crates/ackee_render/tests/headless.rs`).
+- [ ] The `wasm-check` and macOS jobs are green. (`wasm-check` is green; macOS needs a Mac.)
 
 **Risks:** string and array ownership across compilers; the parallel extension arrays falling out of sync; the render graph port changing byte-identical screenshots (keep golden images from before the port); rapier snapshot size (fine for rewinding small worlds; networking uses its own compact snapshots).
 
-## Phase 7: Advanced rendering. Milestone: "Lights On"
-- [ ] **Vertex format and textures:** add tangents (vec4) and a second UV set; normal, occlusion/roughness/metallic and emissive maps; mipmaps and anisotropic samplers.
-- [ ] **Cooked textures:** Phase 5 packs store PNGs. Following ADR 0006's rule for expensive assets, `ackee cook` adds a versioned cooked texture form: full mip chain, BC7 for color, BC5 for normals, and an RGBA8 fallback. The cooked model format gains tangents.
-- [ ] **Material assets:** `*.material.ron` files with lit, unlit, masked and transparent templates. One bind group per material asset instead of one per entity.
-- [ ] **GPU scene**
+## Phase 7: Advanced rendering. Milestone: "Lights On" ← *current*
+- [x] **Vertex format and textures:** add tangents (vec4) and a second UV set; normal, occlusion/roughness/metallic and emissive maps; mipmaps and anisotropic samplers.
+  - `MeshData` gains `tangents` and `uvs1`. Tangents come from MikkTSpace (`bevy_mikktspace`): generated at glTF import when the file has none, for the procedural shapes, and at upload for hand-built meshes. `MaterialData` imports every glTF map with its UV set, and the metallic, roughness, emissive, normal-scale and occlusion-strength factors. Cooked models are now version 2 (tangents, second UV set, maps).
+  - `MaterialDesc` binds five maps as `MaterialTexture { texture, uv_set }`. Missing maps bind white or flat-normal 1×1 textures, and a uniform flag skips normal mapping, so untextured surfaces render byte-identically to before (checked against the headless images from before the change; only the new anisotropic filtering changes textured surfaces). Occlusion darkens only ambient light.
+  - `Renderer::upload_texture_with(image, TextureOptions)` chooses sRGB or linear storage and a CPU-built mip chain (`ImageData::mip_chain`: an integer 2×2 box filter that averages sRGB in linear light, identical on every platform and tier). `upload_texture` stays single-level for sprites and UI. The material sampler is trilinear with 16× anisotropy, which wgpu clamps where unsupported. Both tiers render the same.
+  - Scenes name maps with `normal_map`, `metallic_roughness_map`, `occlusion_map` and `emissive_map`; the glTF file's maps fill in the rest. The game plugin caches and hot-reloads material textures per color space.
+  - Tests: `crates/ackee_asset` (mip chains, tangents, glTF maps and UV sets, cooked round trip), `crates/ackee_render/tests/headless.rs` (normal, occlusion and emissive maps, the second UV set, mipmapped minification) and `crates/ackee_engine/tests/materials.rs` (scene maps).
+- [x] **Cooked textures:** Phase 5 packs store PNGs. Following ADR 0006's rule for expensive assets, `ackee cook` adds a versioned cooked texture form: full mip chain, BC7 for color, BC5 for normals, and an RGBA8 fallback. The cooked model format gains tangents.
+  - `ackee_asset::CookedTexture` (`ACKTEXTR` version 1): the mip chain from Phase 7a, encoded per level with the pure-Rust `block_compression` crate. The usage decides the encoding: BC7 for base color, emissive, metallic-roughness and occlusion maps, BC5 for normal maps, and RGBA8 for textures that are also sprites or mix normal and other uses, sizes that aren't multiples of 4, or `[cook] compress_textures = false` in `ackee.toml`.
+  - `ackee cook` gathers usages from the startup scene, the prefabs and each glTF material. It stores material textures as cooked textures under their original names, and cooked models (version 3) carry cooked images. Sprite-only and UI images stay PNG.
+  - Loading: `load_texture` returns `TextureData::Cooked` for cooked files, and `load_image` decodes their first level. The renderer requests `TEXTURE_COMPRESSION_BC` when the adapter has it (`RenderCaps::compressed_textures`) and uploads BC levels as they are; otherwise it decodes them to RGBA8 on the CPU. `Renderer::set_compressed_textures(false)` tests that path. Normal maps read only X and Y and rebuild Z, so BC5 and RGB normal maps shade alike.
+  - Tests: BC7/BC5 error bounds on every level, determinism, texture and model round trips (`ackee_asset`); compressed, CPU-decoded and uncompressed cooked textures, and BC5 against RGB normal maps (`headless.rs`); the demo cooked both ways, with uncompressed textures rendering byte-identically to the loose files and BC textures within a mean error of 1.5 (`crates/ackee_engine/tests/package.rs`).
+- [x] **Material assets:** `*.material.ron` files with lit, unlit, masked and transparent templates. One bind group per material asset instead of one per entity.
+  - `ackee_scene::format::MaterialDesc` gains `asset` (a material file that replaces the inline fields), `template` (`Lit`, `Unlit`, `Masked`, `Transparent`), `alpha_cutoff`, `double_sided`, `normal_scale` and `occlusion_strength`; `MaterialDesc::load` reads material files (which can't name another file). The demo's pickups share `materials/gold.material.ron`.
+  - Renderer: 16 forward pipelines (template × static/skinned × double-sided) with `fs_main`, `fs_unlit` and `fs_masked` entry points instead of per-feature defines, and four shadow pipelines (opaque and masked × static/skinned), sharing `common/material.wgsl`. Opaque draws are sorted by pipeline (stably, so existing scenes draw in the same order and render byte-identically), transparent ones back to front after them. Masked materials alpha-test in the shadow pass. `Renderer::update_material` rebuilds a material in place.
+  - The game plugin shares one GPU material per material file, or per equal inline material, on the same mesh source, counts its users and frees it with the last one, and hot-reloads material files. Without a scene material, glTF meshes use their file's material (factors, alpha mode, double-sidedness); glTF alpha modes are imported (cooked models version 4).
+  - `ackee cook` packs material files as `material` entries, checks the files entities name and the textures material files name, and cooks those textures by usage. The editor's content browser shows material files, and double-clicking one assigns it to the selection.
+  - Tests: material file parsing and compact saving (`ackee_scene`), alpha modes in glTF import (`ackee_asset`), unlit, masked (with shadows), sorted transparent and double-sided rendering (`headless.rs`), shared materials, freeing, material file hot reload and glTF materials (`crates/ackee_engine/tests/materials.rs`), and cook validation of material files (`package.rs`).
+- [x] **GPU scene** (`crates/ackee_render/src/gpu_scene.rs`)
   - Per-object data in a storage buffer on Full, in 256-entry uniform chunks on Downlevel.
+    - Done with 128-entry chunks: an object is two matrices (128 bytes), and 128 of them fill the 16 KiB uniform block WebGL2 guarantees. Vertex shaders read `objects[instance_index]` on both tiers; `set_tier` swaps the object buffers.
   - CPU frustum culling against mesh bounds.
+    - `GpuMesh` keeps local bounds; forward draws are culled against the camera's frustum and shadow casters against the light's. Skinned meshes aren't culled, since they leave their bind-pose bounds.
   - Sort by pipeline, material and mesh, then draw instanced; indirect draws on Full.
+    - Equal runs become one instanced draw; skinned meshes draw one at a time with their joint palette. Downlevel batches split at chunk boundaries. On Full, forward batches use `draw_indexed_indirect` when the device has `INDIRECT_FIRST_INSTANCE` (requested when available). Shadow batches ignore the material except for masked materials.
   - A sorted transparent pass.
-- [ ] **Lights:** `PointLight` (lumens, range), `SpotLight` (candela, inner and outer cone), several `DirectionalLight`s with one casting shadows.
-- [ ] **Clustered forward shading** (`crates/ackee_render/src/clustered/`)
+    - Transparent draws follow the opaque ones, back to front (since Phase 7c).
+  - `Renderer::stats()` reports visible, culled and shadow-casting meshes and draw calls. Tests (`crates/ackee_render/tests/gpu_scene.rs`): 300 cubes draw in one instanced call on Full and in three chunked calls on Downlevel with byte-identical frames, culled cubes don't change the frame, alternating materials make two batches and one shadow batch, and casters outside the light's frustum are skipped. The existing headless images are byte-identical.
+- [x] **Lights:** `PointLight` (lumens, range), `SpotLight` (candela, inner and outer cone), several `DirectionalLight`s with one casting shadows.
+  - Units: the renderer's light unit is the kilolux (`DirectionalLight::intensity`, so existing scenes keep their look); lumens become candela over 4π, and candela divide by 1000. Point and spot lights use inverse-square falloff with a smooth window to `range`; spot lights use a smooth cone between the inner and outer angles.
+  - Up to four directional lights; the main one (the first with `shadows`, else the first) casts the shadow and gives the ambient light. Point and spot lights are culled by their range against the view frustum and, since clustered shading, shaded from the fragment's cluster. `RenderStats::local_lights` counts them.
+  - Scene format `point_light` and `spot_light` (angles in degrees), reflected engine components `PointLight` and `SpotLight` for gameplay code, editor inspector sections, Add Component entries, Create presets placed above the placement point, and light markers.
+  - Tests: `crates/ackee_render/tests/lights.rs` checks the units on screen (0.4 kilolux on 50% grey reads 0.2, doubling the distance quarters it, nothing past the range, a spot cone's center value and edge), that two directional lights add up, that ambient light comes from the shadowed light, that out-of-view lights are skipped, and that Full and Downlevel render identically; `engine_components.rs` spawns lights from a scene and edits them by reflection. Existing headless images are byte-identical.
+- [x] **Clustered forward shading** (`crates/ackee_render/src/clustered/`, [ADR 0017](adr/0017-clustered-forward-shading.md))
   - A 16×9×24 grid of view-frustum cells (froxels) with exponential depth slices.
   - Buffers: `lights`, `cluster_ranges` (offset and count per cell) and `cluster_indices`.
   - **Full:** compute passes `cluster_bounds` (rebuilt when the projection changes) and `light_cull`. Budget: 4096 visible lights, 128 per cluster.
   - **Downlevel:** CPU binning in `clustered/cpu.rs` (light spheres and cones against froxel planes), uploaded as integer data textures read with `textureLoad`. Budget: 256 lights, 32 per cluster.
-- [ ] **Shadows:** cascaded shadow maps (4 cascades on Full, 2 on Downlevel) in a depth array, sphere-fit and texel-snapped, with blending between cascades. Spot and point shadows in a shadow atlas (8 on Full, 2 on Downlevel).
-- [ ] **Image-based lighting:** HDR skybox cooked from equirectangular to cubemap, GGX prefiltered specular (5 mips), a BRDF lookup table, L2 spherical-harmonic irradiance. All of it is cooked, so it works on both tiers.
-- [ ] **Baked GI**
+  - Both tiers get the same CPU-computed inputs (view-space `CullLight`s, tile corner rays and slice depths), and the compute shaders mirror `cpu.rs` operation for operation. Spot lights add a cone test against each cluster's bounding sphere. Over budget, the lights nearest the camera are kept. The render graph gained declared (non-texture) resources so the compute passes are ordered before the forward pass. `Renderer::light_clusters_cpu` and `light_clusters_gpu` expose the last frame's lists.
+  - Tests: `crates/ackee_render/tests/clustered.rs` (1500 seeded point and spot lights: GPU and CPU lists equal in all 3456 clusters; Full and Downlevel frames at SSIM ≥ 0.98; each tier keeps its budget), unit tests for the grid and binning, and the Phase 7e light tests passing through the clusters on both tiers. Existing headless images are byte-identical.
+- [x] **Shadows:** cascaded shadow maps (4 cascades on Full, 2 on Downlevel) in a depth array, sphere-fit and texel-snapped, with blending between cascades. Spot and point shadows in a shadow atlas (8 on Full, 2 on Downlevel).
+  - `crates/ackee_render/src/shadows.rs`: practical splits up to 80 m (`SHADOW_DISTANCE`), each cascade an orthographic projection around its slice's bounding sphere (radius rounded to 1/16 m, center snapped to 2048² texels, casters reached 60 m towards the light). The shader picks the cascade by view depth, blends into the next over the last tenth, fades out past the last, and offsets samples along the normal by a texel with slope-scaled depth bias.
+  - Spot and point shadows share a 512² depth array with six layers per light (a spot light uses one, a point light one per cube face, picked in the shader by the major axis), so the "atlas" is an array: 48 layers on Full, 12 on Downlevel. `PointLight::shadows` / `SpotLight::shadows` (and `shadows` in the scene format and reflection) opt in; the nearest shadowed lights get the layers.
+  - Every shadow view renders in its own depth pass with its own culled casters (masked materials alpha-tested), matrices at dynamic offsets. `RenderStats` gains `shadow_cascades` and `local_shadows`.
+  - Tests: `crates/ackee_render/tests/shadows.rs` (a cube's shadow shows 8, 40 and 72 m away and not at 120 m, with the tier's cascade count; spot shadows; point shadows behind cubes on three sides; the tier's shadowed-light budget), unit tests for splits, slice coverage, texel snapping and face directions. Existing shadow, masked-shadow and GPU-scene tests pass; demo parity is unchanged between C++ and Rust.
+- [x] **Image-based lighting:** HDR skybox cooked from equirectangular to cubemap, GGX prefiltered specular (5 mips), a BRDF lookup table, L2 spherical-harmonic irradiance. All of it is cooked, so it works on both tiers.
+  - `crates/ackee_asset/src/environment.rs`: an equirectangular `.hdr` becomes a 256² skybox cube, a 128² specular cube prefiltered for GGX (roughness 0 to 1 over 5 mips, importance-sampled with Hammersley points and filtered importance sampling) and L2 spherical-harmonic irradiance (divided by π). The split-sum BRDF lookup table is computed once per process (64², `Rgba16Float`). Everything runs on the CPU with fixed sample sequences, so results are deterministic.
+  - Cooking stores `.hdr` files as cooked environments (`ACKENVMP`), and the startup scene's sky must exist. Loose `.hdr` files are cooked when they load.
+  - Scenes name the sky in `environment` (`skybox`, `sky_intensity`); the editor's Settings have the fields. `Renderer::set_environment` and `set_environment_intensity` set it directly.
+  - The forward shader replaces the hemisphere ambient term with diffuse irradiance and prefiltered specular (with the roughness-aware Fresnel term), times occlusion. The skybox is a fullscreen triangle at the far plane, drawn after opaque and before transparent geometry. Cube maps are `Rgba16Float` on both tiers, so Full and Downlevel frames match.
+  - Tests: `crates/ackee_render/tests/environment.rs` (the sky lights a scene without lights and scales with intensity; the skybox shows the right way up behind geometry; a mirror floor reflects the correct half of the sky; Full and Downlevel frames agree; removing the environment restores the frame byte for byte), `crates/ackee_engine/tests/sky.rs` (scenes load, dim and remove their sky), a cooking test (`package.rs`), and unit tests for sampling, cube faces, SH, the BRDF table and the cooked format. Scenes without a sky are unchanged, and C++ and Rust parity still matches.
+- [x] **Baked GI** ([ADR 0018](adr/0018-baked-gi-and-ibl.md))
   - A `LightProbeVolume` component: a probe grid storing L1 spherical harmonics plus mean distance, kept in 3D textures so it works on WebGL2.
   - `crates/ackee_bake`: a CPU path tracer with a BVH, using rayon and fixed seeds so bakes are deterministic. Run from the editor's Bake button or `ackee bake`.
   - Shading falls back from the probe volume to IBL to the hemisphere ambient term.
-- [ ] **Screen-space and anti-aliasing:** half-resolution GTAO on Full and a reduced SSAO on Downlevel. TAA with a Halton jitter, motion vectors (from interpolation state and the previous skinning pose) and a YCoCg history clamp. FXAA as an alternative.
+  - The component is `light_probes` in the scene format (size, spacing, samples, bounces, file). Each probe stores L1 SH irradiance / π, the mean distance to the surrounding geometry and a validity flag (probes inside geometry are ignored). Files are `ACKPROBE` (`ackee_asset::probes`, `load_light_probes`).
+  - `crates/ackee_bake`: a binned-SAH BVH, `scene::gather` (triangles with material base color and emissive, lights in the renderer's units, the environment or hemisphere sky), and a tracer with next-event estimation and cosine-weighted bounces. It runs in parallel with rayon, and each probe is seeded from its index, so bakes don't depend on the thread count.
+  - `ackee bake [project] [--scene]` writes each volume's file. Project > Bake Lighting in the editor bakes the unsaved document in the background and reloads the probes. Cooking checks and packs `.probes` files; a scene naming an unbaked file fails to cook.
+  - On both tiers the volume is one `Rgba16Float` 3D texture (four texels per probe) read with `textureLoad`. The shader blends the 8 corner probes by trilinear weight, a wrap term toward the normal, the mean distance and validity, and fades to the environment or hemisphere light half a cell outside. Specular comes from the environment or hemisphere, dimmed where the probes see less light than the sky.
+  - Tests: `crates/ackee_bake/tests/bake.rs` (an open sky matches the hemisphere term, a closed room keeps the sky out, probes inside solids are invalid, a red wall bleeds red, glowing surfaces and point lights match the renderer's formulas, bakes are equal on 1 and 4 threads, scene files gather transforms and materials), BVH queries against brute force, `crates/ackee_render/tests/probes.rs` (probes light surfaces inside the volume and fall back outside, invalid probes are ignored, tiers agree, removing the volume restores the frame byte for byte), `crates/ackee_engine/tests/light_probes.rs` (a scene's volume loads after baking and lights the shadow beside a red wall with red bounce light, cooks, and unloads with the scene), an `ackee bake` CLI test and an editor bake test. Scenes without probes are unchanged.
+- [x] **Screen-space and anti-aliasing:** half-resolution GTAO on Full and a reduced SSAO on Downlevel. TAA with a Halton jitter, motion vectors (from interpolation state and the previous skinning pose) and a YCoCg history clamp. FXAA as an alternative.
+  - `crates/ackee_render/src/screen_space.rs`: when ambient occlusion or TAA is on, a depth and motion pre-pass draws opaque and masked geometry into a depth buffer, an `R32Float` copy of its depth (WebGL2 can't read depth textures texel by texel) and `Rg16Float` motion vectors. Previous positions come from last frame's rendered (interpolated) model matrices and joint palettes, kept per entity. Scenes with both off skip all of it and render byte-identically.
+  - Ambient occlusion runs at half resolution with a depth-aware 5×5 blur and darkens only ambient light (probes, IBL or hemisphere), not direct light or transparent surfaces. Full: GTAO with 2 slices × 4 steps per side, horizons projected onto the slice plane and samples snapped to depth texels. Downlevel: a 6-sample SSAO.
+  - TAA jitters the forward pass along an 8-point Halton (2, 3) sequence, reprojects history through the nearest surface's motion vector (camera motion for the sky), clips it to the 3×3 neighborhood in YCoCg and blends 90% history in a luma-tonemapped space. Both tiers resolve the same way.
+  - FXAA (3.11 quality style) runs on the tonemapped image before the UI.
+  - Scenes set `ambient_occlusion: Some((radius, intensity))` and `anti_aliasing: None | Fxaa | Taa` in `environment`; the editor's Settings have the fields. `PostSettings` gains `ambient_occlusion` and `anti_aliasing`.
+  - Tests: `crates/ackee_render/tests/screen_space.rs` (AO darkens the crease under a cube but not open ground, on both tiers, and leaves direct-light-only frames byte-identical; FXAA raises the count of edge pixels and keeps flat areas; TAA converges to smooth edges, repeats exactly on a second renderer, follows a moving cube, a panning camera and a skinned animation without ghosting), a scene-format round trip and an engine test that scenes turn the effects on and off. The new passes run on Vulkan, D3D12 and GL.
 - [ ] **GPU particles** (the Phase 5 open item): the seeded CPU emitters from Phase 5 gain a compute simulation path on Full, with the same scene format. Downlevel keeps CPU simulation and draws with instancing. Particles receive clustered lighting when their material asks for it.
 - [ ] **GPU profiling:** timestamp queries per graph pass, when the adapter supports them. They appear as GPU scopes next to the CPU scopes in the existing editor Profiler tab and the player's `--profile` Chrome traces. wgpu `PipelineCache` on Vulkan.
 - [ ] **Editor:** light range and cone gizmos, probe-volume bounds and a Bake button, and debug views (albedo, normals, cluster heat map, cascades, overdraw).
@@ -302,7 +346,7 @@ This phase stays on rapier3d and extends `crates/ackee_physics`, which today has
 - [ ] **Queries and events:** shape casts, point projection, contact manifolds, `ContactForceEvent` above a threshold, and collision begin/end events published through the Phase 6 event registry.
 - [ ] **Debug drawing:** rapier's `DebugRenderPipeline` feeds a `DebugLines` render-graph pass, toggled in the editor and the player.
 - [ ] **Editor:** joint anchor and limit gizmos (arcs and cones), collider shape handles, "simulate selection".
-- [ ] **ABI 1.4:** `physics_add_force`, `physics_add_torque`, `physics_apply_impulse_at_point`, `get/set_angular_velocity`, `shape_cast`, `joint_set_motor_target`, `joint_get_position`, and layer-mask versions of raycast and overlap.
+- [ ] **ABI 1.5:** `physics_add_force`, `physics_add_torque`, `physics_apply_impulse_at_point`, `get/set_angular_velocity`, `shape_cast`, `joint_set_motor_target`, `joint_get_position`, and layer-mask versions of raycast and overlap.
 
 ### Ragdolls (`crates/ackee_ragdoll`)
 - [ ] **Ragdoll asset** `*.ragdoll.ron`. For each bone: collision shape (capsule, box or sphere), offset, share of total mass, the joint to its parent bone with swing and twist limits, and drive strength.
@@ -369,7 +413,7 @@ Server-authoritative client/server, with snapshot deltas, prediction for the loc
 - [ ] **Interpolation:** remote entities are shown at `server_tick - delay` (2 snapshot intervals by default, adapting to jitter). Per-entity buffers with linear and spherical interpolation, extrapolation capped at 250 ms, and a teleport bit.
 - [ ] **RPCs:** built on the Phase 6 function registry. `RPC_SERVER` (only the owner may call it; validated and rate-limited), `RPC_CLIENT` (to the owning client), `RPC_MULTICAST` (to relevant clients), each reliable or unreliable.
 - [ ] **Lag compensation:** 250 ms of hitbox pose history. Server-side hitscan rewinds to the tick the client was seeing.
-- [ ] **ABI 1.5**
+- [ ] **ABI 1.6**
   - `net_mode`, `net_is_server`, `net_has_authority(entity)`, `net_is_locally_controlled(entity)`, `net_owner(entity)`, `net_spawn(prefab, owner)`, `net_call_rpc(entity, component, function, args)`.
   - `ClientConnected` and `ClientDisconnected` events, and an `on_rep_notify(object, ctx, field)` callback.
   - Rust SDK: `#[function(rpc = server, reliable)] fn fire(...)`, called as `self.rpc_fire(ctx, ...)`.
@@ -404,7 +448,7 @@ Blueprint-style graphs become a third gameplay language next to C++ and Rust. Th
   - Flow: Branch, Sequence, ForLoop, ForEach, While (with an iteration cap), Gate, DoOnce, FlipFlop, Select, Switch on int, enum or string.
   - Generated math and logic nodes for every v2 type.
   - Latent nodes: Delay, NextTick, Tween.
-  - Host natives, get/set for any reflected component field, functions and events exposed by C++ and Rust modules (ABI 1.3 registry), and other graphs' functions and variables.
+  - Host natives, get/set for any reflected component field, functions and events exposed by C++ and Rust modules (ABI 1.4 registry), and other graphs' functions and variables.
   - Events: BeginPlay, Tick, FixedTick, EndPlay, CollisionBegin/End, TriggerEnter/Exit, input action pressed/released, custom events (including RPC-flagged ones), RepNotify.
   - Networking nodes: a HasAuthority switch and IsLocallyControlled.
 - [ ] **Compiler** (`crates/ackee_graph/src/compile/`): graph → typed intermediate representation → register bytecode. Implicit conversion table, wildcard pin resolution, pure nodes evaluated once per execution step, and errors that point at node and pin ids.
@@ -506,7 +550,7 @@ The Web target has two tiers: **WebGPU** runs the Full feature set, and **WebGL2
   - Grass is generated deterministically per cell from a hash seed and the density map, so it isn't stored.
   - Painted trees are stored per tile with capsule colliders.
   - Compute culling with indirect draws on Full, CPU culling on Downlevel.
-- [ ] **ABI 1.7:** `terrain_height_at`, `terrain_normal_at` and `terrain_layer_at` (for example, to choose footstep sounds).
+- [ ] **ABI 1.8:** `terrain_height_at`, `terrain_normal_at` and `terrain_layer_at` (for example, to choose footstep sounds).
 - [ ] **Editor tools** (`crates/ackee_editor/src/terrain/`, operations in `crates/ackee_editor_core/src/terrain.rs`)
   - Create terrains; import and export 16-bit PNG or RAW heightmaps.
   - Sculpt brushes (raise/lower, smooth, flatten, noise, ramp), layer painting, holes, foliage painting and erasing. Brush falloff and strength with a preview decal.
@@ -551,18 +595,18 @@ Each is written as an ADR in `docs/adr/` when its phase starts. Phase 5 used 000
 
 | Phase | Decision record | Summary |
 |---|---|---|
-| 6 | Transform hierarchy | Local `Transform` plus computed `GlobalTransform`; V1.1 transform ABI keeps world-space meaning; nested scene children. |
+| 6 | Transform hierarchy (ADR 0009) | Local `Transform` plus computed `GlobalTransform`; V1.1 transform ABI keeps world-space meaning; nested scene children. |
 | 6 | Static-link module mode | Completes what ADR 0006 deferred: modules registered with `ScriptHost::register_static`, a generated player per game, no hot reload; required on the web. |
 | 6 | Asynchronous VFS sources | A `Source` trait behind `ackee_vfs` mounts (pack, directory, HTTP), `read_async`, and no `std::fs` fallback on wasm. |
-| 6 | Reflection v2 and ABI extension tables | Freeze V1 descriptor structs; trailing `ext` pointer gated by `abi_minor >= 3`; host-allocated strings and arrays. |
-| 6 | Function and event registry | `AckeeFunctionInfo` / `AckeeEventInfo` with `AckeeValue` arguments; one registry for natives, graphs, RPCs and `call_function`. |
-| 6 | Stable identities | `SceneId` at authoring, `NetId` at runtime (derived from `SceneId` for level entities). |
-| 6 | Schedule, fixed update and interpolation | Named stages, `FixedUpdate`, `on_fixed_tick`, interpolation by `alpha()`; still single-threaded. |
-| 6 | ECS additions | Filters, change ticks, command buffers, `NonSend` resources (instead of wgpu's `fragile-send-sync-non-atomic-wasm`). |
-| 6 | Render graph and capability tiers | Passes declare resources; Full (WebGPU baseline) and Downlevel (WebGL2); every feature states its behaviour per tier. Supersedes the render-graph wording in ADR 0003. |
-| 6 | Physics determinism and snapshots | Opt-in `enhanced-determinism`; snapshot/restore for rewind; cross-platform hash in CI. |
-| 7 | Clustered forward shading | 16×9×24 exponential froxels; compute culling on Full, CPU binning on Downlevel, tested to match exactly. |
-| 7 | Baked GI and IBL | Cooked IBL plus L1 SH probe volumes from a deterministic CPU path tracer, which also serves as the reference for DDGI. |
+| 6 | Reflection v2 and ABI extension tables (ADR 0011, ADR 0012) | Freeze V1 descriptor structs; trailing `ext` pointer gated by `abi_minor >= 3`; host-allocated strings and arrays. |
+| 6 | Function and event registry (ADR 0012) | `AckeeFunctionInfo` / `AckeeEventInfo` with `AckeeValue` arguments; one registry for natives, graphs, RPCs and `call_function`. |
+| 6 | Reflected engine components and stable identities (ADR 0013) | `Reflect` derive for engine types and an `EngineComponents` registry; typed scene sections stay. `SceneId` at authoring (runtime ids above 2^40), `NetId` at runtime (derived from `SceneId` for level entities); binary value encoding with a schema hash. |
+| 6 | Schedule, fixed update and interpolation (ADR 0008) | Named stages, `FixedUpdate`, `on_fixed_tick`, interpolation by `alpha()`; still single-threaded. |
+| 6 | ECS additions (ADR 0010) | Filters, change ticks, command buffers, `NonSend` resources (instead of wgpu's `fragile-send-sync-non-atomic-wasm`). |
+| 6 | Render graph and capability tiers (ADR 0015) | Passes declare textures and run in validated insertion order with culling and a transient pool; Full (WebGPU baseline) and Downlevel (WebGL2); every feature states its behaviour per tier; preprocessed, hot-reloadable WGSL. Supersedes the render-graph wording in ADR 0003. |
+| 6 | Physics determinism and snapshots (ADR 0014) | Opt-in `enhanced-determinism` as a player build feature required by `[physics] deterministic`; full snapshot/restore for rewind; FNV world hash compared against a reference. |
+| 7 | Clustered forward shading (ADR 0017) | 16×9×24 exponential froxels; compute culling on Full, CPU binning on Downlevel, tested to match exactly. |
+| 7 | Baked GI and IBL (ADR 0018) | Cooked IBL plus L1 SH probe volumes from a deterministic CPU path tracer, which also serves as the reference for DDGI. |
 | 8 | Joints as components | `Joint` on body B referencing A; impulse joints by default, multibody opt-in; per-axis limits; PD motors. |
 | 8 | Collision layers | 32 named layers and a filter matrix in `ackee.toml`, mapped to rapier `InteractionGroups`. |
 | 8 | Animation layers and pose overrides | `Animator` exposes local poses, masked layers and a per-joint override hook that ragdolls and future IK write into. |

@@ -17,10 +17,15 @@
 
 mod api;
 mod api_gameplay;
+mod api_hierarchy;
 mod api_media;
+mod api_reflect;
 mod error;
 mod module;
+mod natives;
 mod slot;
+mod types;
+mod values;
 
 use std::alloc::Layout;
 use std::collections::HashMap;
@@ -29,15 +34,37 @@ use std::ptr::NonNull;
 use std::time::{Duration, Instant, SystemTime};
 
 use ackee_ecs::{ComponentDescriptor, ComponentId, Entity, World};
-use ackee_reflect::{FieldDesc, PropertySnapshot, PropertyValue};
-use ackee_script_api::{ACKEE_OK, AckeeEntity};
+use ackee_reflect::{
+    EventDesc, FieldDesc, FunctionDesc, PropertySnapshot, PropertyValue, TypeDesc,
+};
+use ackee_script_api::{ACKEE_OK, AckeeEntity, AckeeInvokeFn, AckeeValue};
 
+pub use ackee_script_api as ffi;
 pub use error::ScriptError;
 pub use module::{Language, ModuleInfo};
 
 use api::HostState;
 use module::{ComponentDef, LoadedLibrary};
 use slot::{ScriptSlot, ScriptType};
+
+/// An event emitted by gameplay code (see `AckeeApi::event_emit`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ScriptEvent {
+    pub entity: Entity,
+    /// The qualified type (`module.Type`) of the component that declares the event.
+    pub component: String,
+    pub name: String,
+    pub args: Vec<PropertyValue>,
+}
+
+type EventHandler = Box<dyn FnMut(&ScriptEvent) + Send + Sync>;
+
+/// A component function located on a live object, ready to call.
+pub(crate) struct PreparedCall {
+    pub(crate) object: *mut u8,
+    pub(crate) desc: FunctionDesc,
+    pub(crate) invoke: AckeeInvokeFn,
+}
 
 /// Identifies a loaded module within a [`ScriptHost`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -61,6 +88,8 @@ struct Module {
     source_path: PathBuf,
     library: LoadedLibrary,
     modified: Option<SystemTime>,
+    /// Linked into the executable: no file to watch or reload.
+    linked: bool,
     /// Indices into `ScriptHost::types`.
     types: Vec<usize>,
     pending_change: Option<(SystemTime, Instant)>,
@@ -74,6 +103,9 @@ pub struct ScriptHost {
     types: Vec<NonNull<ScriptType>>,
     type_by_name: HashMap<String, usize>,
     elapsed: f64,
+    /// Events delivered since the start of the last frame update.
+    events: Vec<ScriptEvent>,
+    event_handlers: Vec<(String, EventHandler)>,
     /// Debounce before reloading a changed file, so a linker can finish writing it.
     pub reload_settle_time: Duration,
 }
@@ -125,6 +157,8 @@ impl ScriptHost {
             types: Vec::new(),
             type_by_name: HashMap::new(),
             elapsed: 0.0,
+            events: Vec::new(),
+            event_handlers: Vec::new(),
             reload_settle_time: Duration::from_millis(300),
         }
     }
@@ -180,6 +214,57 @@ impl ScriptHost {
         }
         let modified = file_modified(&source_path);
         let (library, def) = module::load(&source_path, &api::HOST_API)?;
+        self.add_module(world, source_path, modified, library, def, false)
+    }
+
+    /// Registers a module linked into the executable, given its entry point. Static modules
+    /// behave like loaded ones, except that they never hot reload.
+    ///
+    /// `name` must be the name the module reports.
+    ///
+    /// # Safety
+    /// `init` must be the module's `ackee_module_init` (for C++ modules built with
+    /// `ackee_add_module(... STATIC)`, `ackee_module_init_<name>`), linked into this program.
+    pub unsafe fn register_static(
+        &mut self,
+        world: &mut World,
+        name: &str,
+        init: ackee_script_api::AckeeModuleInitFn,
+    ) -> Result<ModuleId, ScriptError> {
+        let label = PathBuf::from(format!("<static>/{name}"));
+        if self.modules.iter().any(|m| m.source_path == label) {
+            return Err(ScriptError::AlreadyLoaded {
+                path: label,
+                module: name.to_owned(),
+            });
+        }
+        // SAFETY: a linked entry point stays loaded for the life of the process.
+        let def = unsafe { module::init_module(&label, init, &api::HOST_API) }?;
+        if def.info.name != name {
+            return Err(ScriptError::InvalidModule {
+                path: label,
+                reason: format!("the module calls itself `{}`", def.info.name),
+            });
+        }
+        self.add_module(
+            world,
+            label,
+            None,
+            module::LoadedLibrary::linked(),
+            def,
+            true,
+        )
+    }
+
+    fn add_module(
+        &mut self,
+        world: &mut World,
+        source_path: PathBuf,
+        modified: Option<SystemTime>,
+        library: module::LoadedLibrary,
+        def: module::ModuleDef,
+        linked: bool,
+    ) -> Result<ModuleId, ScriptError> {
         if let Some(other) = self.modules.iter().find(|m| m.info.name == def.info.name) {
             return Err(ScriptError::DuplicateModuleName {
                 name: def.info.name.clone(),
@@ -219,6 +304,7 @@ impl ScriptHost {
             source_path,
             library,
             modified,
+            linked,
             types: type_indices,
             pending_change: None,
         });
@@ -253,6 +339,8 @@ impl ScriptHost {
             module: module_index,
             layout: component.layout,
             fields: component.fields.clone(),
+            functions: component.functions.clone(),
+            events: component.events.clone(),
             vtable: Some(component.vtable),
         });
         let index = self.types.len();
@@ -374,16 +462,40 @@ impl ScriptHost {
     }
 
     /// The reflected property types of a component type.
-    pub fn property_types(&self, type_name: &str) -> Vec<(String, ackee_reflect::PropertyType)> {
+    pub fn property_types(&self, type_name: &str) -> Vec<(String, TypeDesc)> {
+        self.fields(type_name)
+            .into_iter()
+            .map(|f| (f.name, f.ty))
+            .collect()
+    }
+
+    /// The reflected properties of a component type, with their types and metadata.
+    pub fn fields(&self, type_name: &str) -> Vec<FieldDesc> {
+        self.type_by_name
+            .get(type_name)
+            .map(|&i| self.ty(i).fields.clone())
+            .unwrap_or_default()
+    }
+
+    /// The functions a component type exposes.
+    pub fn functions(&self, type_name: &str) -> Vec<FunctionDesc> {
         self.type_by_name
             .get(type_name)
             .map(|&i| {
                 self.ty(i)
-                    .fields
+                    .functions
                     .iter()
-                    .map(|f| (f.name.clone(), f.ty))
+                    .map(|(f, _)| f.clone())
                     .collect()
             })
+            .unwrap_or_default()
+    }
+
+    /// The events a component type can emit.
+    pub fn events(&self, type_name: &str) -> Vec<EventDesc> {
+        self.type_by_name
+            .get(type_name)
+            .map(|&i| self.ty(i).events.clone())
             .unwrap_or_default()
     }
 
@@ -397,10 +509,11 @@ impl ScriptHost {
     ) -> Option<PropertyValue> {
         let (object, field) = self.find_property(world, entity, type_name, property)?;
         // SAFETY: the object is live and the field lies within it (validated at load).
-        Some(unsafe { PropertyValue::read(field.ty, object.add(field.offset)) })
+        Some(unsafe { ackee_reflect::read(&field.ty, object.add(field.offset)) })
     }
 
-    /// Writes a reflected property. Fails if the property doesn't exist or has another type.
+    /// Writes a reflected property. Fails if the property doesn't exist or the value
+    /// doesn't fit its type.
     pub fn set_property(
         &self,
         world: &mut World,
@@ -415,16 +528,200 @@ impl ScriptHost {
                 type_name: type_name.into(),
                 property: property.into(),
             })?;
-        if field.ty != value.ty() {
-            return Err(ScriptError::PropertyType {
+        // SAFETY: the object is live and the field lies within it; strings and arrays in it
+        // use the engine allocator.
+        unsafe { ackee_reflect::write(&field.ty, object.add(field.offset), &value) }.map_err(
+            |error| ScriptError::PropertyValue {
                 property: property.into(),
-                expected: field.ty,
-                got: value.ty(),
+                message: error.to_string(),
+            },
+        )
+    }
+
+    /// The live object and field description of a property, for engine API access by a
+    /// (possibly short) type name.
+    pub(crate) fn field_location(
+        &self,
+        world: &World,
+        entity: Entity,
+        component: &str,
+        property: &str,
+    ) -> Option<(*mut u8, FieldDesc)> {
+        let qualified = self.resolve_type(component).ok()?;
+        self.find_property(world, entity, &qualified, property)
+            .map(|(object, field)| (object, field.clone()))
+    }
+
+    // ----- Functions and events ----------------------------------------------------------
+
+    pub(crate) fn prepare_call(
+        &self,
+        world: &World,
+        entity: Entity,
+        component: &str,
+        function: &str,
+    ) -> Result<PreparedCall, ScriptError> {
+        let qualified = self.resolve_type(component)?;
+        let index = self.type_by_name[&qualified];
+        let ty = self.ty(index);
+        let (desc, invoke) = ty
+            .functions
+            .iter()
+            .find(|(f, _)| f.name == function)
+            .ok_or_else(|| ScriptError::UnknownFunction {
+                type_name: qualified.clone(),
+                function: function.into(),
+            })?;
+        let object = world
+            .get_by_id(entity, ty.component_id)
+            // SAFETY: the component id belongs to a script type, so the value is a slot.
+            .map(|slot| unsafe { slot.cast::<ScriptSlot>().as_ref().object })
+            .filter(|object| !object.is_null())
+            .ok_or_else(|| ScriptError::MissingComponent {
+                entity,
+                type_name: qualified.clone(),
+            })?;
+        Ok(PreparedCall {
+            object,
+            desc: desc.clone(),
+            invoke: *invoke,
+        })
+    }
+
+    /// Calls a function of a script component on an entity with reflected arguments.
+    /// Returns its result, if it has one.
+    pub fn call_function(
+        &mut self,
+        world: &mut World,
+        entity: Entity,
+        type_name: &str,
+        function: &str,
+        args: &[PropertyValue],
+    ) -> Result<Option<PropertyValue>, ScriptError> {
+        let call = self.prepare_call(world, entity, type_name, function)?;
+        call.desc
+            .check_args(args)
+            .map_err(ScriptError::InvalidArguments)?;
+        let abi_args: Vec<AckeeValue> = args
+            .iter()
+            .map(values::to_abi_value)
+            .collect::<Option<_>>()
+            .ok_or_else(|| {
+                ScriptError::InvalidArguments(format!(
+                    "`{function}` takes values that can't be passed"
+                ))
+            })?;
+        let mut state = HostState::new(self);
+        // SAFETY: a zeroed value is a valid "no result".
+        let mut result: AckeeValue = unsafe { std::mem::zeroed() };
+        let status = state.call_object(world, entity, call.object, |ctx| {
+            // SAFETY: `object` is a live object of the function's type, the arguments match
+            // its parameters, and `result` is writable.
+            unsafe {
+                (call.invoke)(
+                    call.object.cast(),
+                    ctx,
+                    abi_args.as_ptr(),
+                    abi_args.len() as u32,
+                    &mut result,
+                )
+            }
+        });
+        self.finish(world, state);
+        if status != ACKEE_OK {
+            return Err(ScriptError::FunctionFailed {
+                function: function.into(),
             });
         }
-        // SAFETY: the object is live, the field lies within it, and the value has its type.
-        unsafe { value.write(object.add(field.offset)) };
-        Ok(())
+        match &call.desc.returns {
+            None => Ok(None),
+            // SAFETY: results are never strings (checked at load).
+            Some(ty) => unsafe { values::from_abi_value(&result, ty) }
+                .map(Some)
+                .ok_or(ScriptError::FunctionFailed {
+                    function: function.into(),
+                }),
+        }
+    }
+
+    /// Functions the engine itself provides to visual scripts and tools.
+    pub fn native_functions(&self) -> Vec<FunctionDesc> {
+        natives::natives().iter().map(|n| n.desc.clone()).collect()
+    }
+
+    /// Calls an engine-provided function by name.
+    pub fn call_native(
+        &mut self,
+        world: &mut World,
+        name: &str,
+        args: &[PropertyValue],
+    ) -> Result<Option<PropertyValue>, ScriptError> {
+        let native = natives::natives()
+            .iter()
+            .find(|n| n.desc.name == name)
+            .ok_or_else(|| ScriptError::UnknownFunction {
+                type_name: "engine".into(),
+                function: name.into(),
+            })?;
+        native
+            .desc
+            .check_args(args)
+            .map_err(ScriptError::InvalidArguments)?;
+        (native.call)(world, args).map_err(ScriptError::InvalidArguments)
+    }
+
+    /// The event `name` declared by a script component on `entity`, with the component's
+    /// qualified type.
+    pub(crate) fn find_event(
+        &self,
+        world: &World,
+        entity: Entity,
+        name: &str,
+    ) -> Option<(String, EventDesc)> {
+        self.type_by_name.values().find_map(|&index| {
+            let ty = self.ty(index);
+            if ty.vtable.is_none() || !world.has_by_id(entity, ty.component_id) {
+                return None;
+            }
+            ty.events
+                .iter()
+                .find(|e| e.name == name)
+                .map(|e| (ty.qualified_name.clone(), e.clone()))
+        })
+    }
+
+    /// Calls `handler` for every event named `name` as it is delivered.
+    pub fn subscribe(
+        &mut self,
+        name: impl Into<String>,
+        handler: impl FnMut(&ScriptEvent) + Send + Sync + 'static,
+    ) {
+        self.event_handlers.push((name.into(), Box::new(handler)));
+    }
+
+    /// Takes the events delivered since the last frame update began (or since last taken).
+    pub fn take_events(&mut self) -> Vec<ScriptEvent> {
+        std::mem::take(&mut self.events)
+    }
+
+    /// Applies what callbacks requested: despawns, then event delivery.
+    fn finish(&mut self, world: &mut World, mut state: HostState) {
+        let events = std::mem::take(&mut state.events);
+        for entity in state.take_despawns() {
+            self.despawn(world, entity);
+        }
+        self.deliver(events);
+    }
+
+    fn deliver(&mut self, events: Vec<ScriptEvent>) {
+        for event in &events {
+            for (name, handler) in &mut self.event_handlers {
+                if *name == event.name {
+                    handler(event);
+                }
+            }
+        }
+        self.events.extend(events);
     }
 
     fn find_property(
@@ -454,12 +751,41 @@ impl ScriptHost {
     /// `World::resource_scope`).
     pub fn update(&mut self, world: &mut World, delta_seconds: f32) {
         self.elapsed += f64::from(delta_seconds);
-        let mut state = HostState::new(self.elapsed);
+        self.events.clear();
+        self.dispatch(world, delta_seconds, true, "on_tick", |vtable| {
+            vtable.on_tick
+        });
+    }
+
+    /// Runs `on_fixed_tick` for every script instance that has begun play, then applies
+    /// deferred commands. Call it once per fixed simulation step, before physics.
+    ///
+    /// `on_begin_play` always comes with an instance's first [`ScriptHost::update`], so an
+    /// instance added this frame gets its first fixed tick in the next frame's steps.
+    pub fn fixed_update(&mut self, world: &mut World, step_seconds: f32) {
+        self.dispatch(world, step_seconds, false, "on_fixed_tick", |vtable| {
+            vtable.on_fixed_tick
+        });
+    }
+
+    fn dispatch(
+        &mut self,
+        world: &mut World,
+        seconds: f32,
+        begin_play: bool,
+        callback_name: &str,
+        callback: impl Fn(&slot::ScriptVTable) -> Option<ackee_script_api::AckeeTickFn>,
+    ) {
+        let mut state = HostState::new(self);
 
         for &ty_ptr in &self.types {
             // SAFETY: type records are never freed and not mutated during update.
             let ty = unsafe { ty_ptr.as_ref() };
             let Some(vtable) = ty.vtable else { continue };
+            let tick = callback(&vtable);
+            if tick.is_none() && !begin_play {
+                continue;
+            }
             let _scope = ackee_core::profile::is_enabled()
                 .then(|| ackee_core::profile::scope(ty.qualified_name.clone()));
             for entity in world.entities_with(ty.component_id) {
@@ -470,41 +796,52 @@ impl ScriptHost {
                 // SAFETY: the component is a live `ScriptSlot`. Values are copied out
                 // before any callback runs, because callbacks may move the slot.
                 let (object, begun) = unsafe { ((*slot_ptr).object, (*slot_ptr).begun) };
-                if object.is_null() {
+                if object.is_null() || (!begun && !begin_play) {
                     continue;
                 }
                 if !begun {
                     // SAFETY: as above; set before the callback in case it moves the slot.
                     unsafe { (*slot_ptr).begun = true };
                     if let Some(begin) = vtable.on_begin_play {
-                        let status = state.call(world, entity, |ctx| {
+                        let status = state.call_object(world, entity, object, |ctx| {
                             // SAFETY: `object` is a live object of this type and `ctx` is valid for the call.
                             unsafe { begin(object.cast(), ctx) }
                         });
                         report_failure(status, "on_begin_play", ty, entity);
                     }
                 }
-                if let Some(tick) = vtable.on_tick {
-                    let status = state.call(world, entity, |ctx| {
+                if let Some(tick) = tick {
+                    let status = state.call_object(world, entity, object, |ctx| {
                         // SAFETY: as above.
-                        unsafe { tick(object.cast(), ctx, delta_seconds) }
+                        unsafe { tick(object.cast(), ctx, seconds) }
                     });
-                    report_failure(status, "on_tick", ty, entity);
+                    report_failure(status, callback_name, ty, entity);
                 }
             }
         }
 
-        for entity in state.take_despawns() {
-            self.despawn(world, entity);
-        }
+        self.finish(world, state);
     }
 
-    /// Calls `on_end_play` for the entity's scripts (if they began play) and despawns it.
+    /// Calls `on_end_play` for the scripts of the entity and its descendants (if they
+    /// began play) and despawns them, children first.
     pub fn despawn(&mut self, world: &mut World, entity: Entity) -> bool {
         if !world.is_alive(entity) {
             return false;
         }
-        let mut state = HostState::new(self.elapsed);
+        let family = ackee_scene::hierarchy::with_descendants(world, entity);
+        for &descendant in family.iter().skip(1).rev() {
+            self.despawn_one(world, descendant);
+        }
+        ackee_scene::hierarchy::detach(world, entity);
+        self.despawn_one(world, entity)
+    }
+
+    fn despawn_one(&mut self, world: &mut World, entity: Entity) -> bool {
+        if !world.is_alive(entity) {
+            return false;
+        }
+        let mut state = HostState::new(self);
         for &ty_ptr in &self.types {
             // SAFETY: type records are never freed and not mutated here.
             let ty = unsafe { ty_ptr.as_ref() };
@@ -517,7 +854,7 @@ impl ScriptHost {
             if let (Some(end), true, false) =
                 (vtable.on_end_play, slot.begun, slot.object.is_null())
             {
-                let status = state.call(world, entity, |ctx| {
+                let status = state.call_object(world, entity, slot.object, |ctx| {
                     // SAFETY: `object` is a live object of this type.
                     unsafe { end(slot.object.cast(), ctx) }
                 });
@@ -526,6 +863,7 @@ impl ScriptHost {
         }
         // Despawns requested from on_end_play are applied too (without recursion limits
         // they could cascade forever, so only direct requests are honoured).
+        let events = std::mem::take(&mut state.events);
         let extra = state.take_despawns();
         let despawned = world.despawn(entity);
         for other in extra {
@@ -533,6 +871,7 @@ impl ScriptHost {
                 world.despawn(other);
             }
         }
+        self.deliver(events);
         despawned
     }
 
@@ -543,6 +882,9 @@ impl ScriptHost {
         let now = Instant::now();
         let mut ready = Vec::new();
         for (index, module) in self.modules.iter_mut().enumerate() {
+            if module.linked {
+                continue;
+            }
             let Some(modified) = file_modified(&module.source_path) else {
                 continue;
             };
@@ -584,6 +926,11 @@ impl ScriptHost {
         id: ModuleId,
     ) -> Result<ReloadReport, ScriptError> {
         let module_index = id.0;
+        if self.modules[module_index].linked {
+            return Err(ScriptError::StaticModule(
+                self.modules[module_index].info.name.clone(),
+            ));
+        }
         let source_path = self.modules[module_index].source_path.clone();
         let modified = file_modified(&source_path);
         // Mark the change as seen even if loading fails, so a broken build isn't retried every frame.
@@ -672,6 +1019,8 @@ impl ScriptHost {
                     unsafe {
                         (*ty_ptr).layout = component.layout;
                         (*ty_ptr).fields = component.fields.clone();
+                        (*ty_ptr).functions = component.functions.clone();
+                        (*ty_ptr).events = component.events.clone();
                         (*ty_ptr).vtable = Some(component.vtable);
                     }
                     new_types.push(type_index);

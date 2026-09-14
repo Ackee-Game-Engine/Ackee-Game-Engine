@@ -1,0 +1,313 @@
+//! WGSL sources: a small preprocessor, the shaders built into the engine, and loading them
+//! from disk for hot reload.
+//!
+//! Directives sit on their own lines:
+//! - `#include "path.wgsl"`: pastes another file, relative to the shader directory. Each
+//!   file is included once per shader; including a file from itself is an error.
+//! - `#define NAME`, `#ifdef NAME`, `#ifndef NAME`, `#else`, `#endif`: conditional code.
+//!   The renderer defines `TIER_FULL` or `TIER_DOWNLEVEL` (see [`crate::RenderCaps`]).
+
+use std::collections::HashSet;
+use std::fmt;
+use std::path::{Path, PathBuf};
+
+/// The shaders compiled into the engine, by file name.
+pub const BUILTIN_SHADERS: &[(&str, &str)] = &[
+    (
+        "common/object.wgsl",
+        include_str!("shaders/common/object.wgsl"),
+    ),
+    (
+        "common/material.wgsl",
+        include_str!("shaders/common/material.wgsl"),
+    ),
+    (
+        "clustered/common.wgsl",
+        include_str!("shaders/clustered/common.wgsl"),
+    ),
+    (
+        "clustered/bounds.wgsl",
+        include_str!("shaders/clustered/bounds.wgsl"),
+    ),
+    (
+        "clustered/cull.wgsl",
+        include_str!("shaders/clustered/cull.wgsl"),
+    ),
+    ("forward.wgsl", include_str!("shaders/forward.wgsl")),
+    ("shadow.wgsl", include_str!("shaders/shadow.wgsl")),
+    ("post.wgsl", include_str!("shaders/post.wgsl")),
+    ("overlay.wgsl", include_str!("shaders/overlay.wgsl")),
+    ("ui.wgsl", include_str!("shaders/ui.wgsl")),
+    ("sky.wgsl", include_str!("shaders/sky.wgsl")),
+    ("motion.wgsl", include_str!("shaders/motion.wgsl")),
+    ("ao.wgsl", include_str!("shaders/ao.wgsl")),
+    ("taa.wgsl", include_str!("shaders/taa.wgsl")),
+];
+
+/// A preprocessing error, with the file and line it happened at.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShaderError {
+    pub file: String,
+    pub line: usize,
+    pub message: String,
+}
+
+impl fmt::Display for ShaderError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}:{}: {}", self.file, self.line, self.message)
+    }
+}
+
+impl std::error::Error for ShaderError {}
+
+/// Where shader files come from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ShaderSources {
+    /// [`BUILTIN_SHADERS`].
+    Builtin,
+    /// A directory with the same layout (for editing shaders while the game runs). Files it
+    /// lacks fall back to the built-in ones.
+    Directory(PathBuf),
+}
+
+impl ShaderSources {
+    /// The shader directory to hot reload from in development: `ACKEE_SHADER_DIR`, else this
+    /// crate's `src/shaders` when it exists (a source checkout). `None` for release builds
+    /// without the variable.
+    pub fn development_dir() -> Option<PathBuf> {
+        if let Some(dir) = std::env::var_os("ACKEE_SHADER_DIR") {
+            return Some(PathBuf::from(dir));
+        }
+        let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/shaders");
+        (cfg!(debug_assertions) && checkout.is_dir()).then_some(checkout)
+    }
+
+    pub fn load(&self, name: &str) -> Result<String, String> {
+        if let Self::Directory(dir) = self {
+            let path = dir.join(name);
+            if path.is_file() {
+                return std::fs::read_to_string(&path)
+                    .map_err(|e| format!("cannot read `{}`: {e}", path.display()));
+            }
+        }
+        BUILTIN_SHADERS
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map(|(_, text)| (*text).to_owned())
+            .ok_or_else(|| format!("no shader named `{name}`"))
+    }
+
+    /// Preprocesses the shader `name` with `defines`.
+    pub fn build(&self, name: &str, defines: &[&str]) -> Result<String, ShaderError> {
+        preprocess(name, &|file| self.load(file), defines)
+    }
+}
+
+/// Expands includes and conditionals in the shader `name`, loading files with `load`.
+pub fn preprocess(
+    name: &str,
+    load: &dyn Fn(&str) -> Result<String, String>,
+    defines: &[&str],
+) -> Result<String, ShaderError> {
+    let mut state = State {
+        load,
+        defines: defines.iter().map(|d| (*d).to_owned()).collect(),
+        included: HashSet::new(),
+        stack: Vec::new(),
+        out: String::new(),
+    };
+    state.file(name, None)?;
+    Ok(state.out)
+}
+
+struct State<'a> {
+    load: &'a dyn Fn(&str) -> Result<String, String>,
+    defines: HashSet<String>,
+    included: HashSet<String>,
+    stack: Vec<String>,
+    out: String,
+}
+
+/// One open `#ifdef`: whether its current branch is active, and whether `#else` was seen.
+struct Branch {
+    active: bool,
+    parent_active: bool,
+    seen_else: bool,
+    line: usize,
+}
+
+impl State<'_> {
+    fn file(&mut self, name: &str, from: Option<(&str, usize)>) -> Result<(), ShaderError> {
+        let error = |file: &str, line: usize, message: String| ShaderError {
+            file: file.to_owned(),
+            line,
+            message,
+        };
+        if self.stack.iter().any(|f| f == name) {
+            let (file, line) = from.unwrap_or((name, 0));
+            return Err(error(file, line, format!("`{name}` includes itself")));
+        }
+        if !self.included.insert(name.to_owned()) {
+            return Ok(());
+        }
+        let text = (self.load)(name).map_err(|message| {
+            let (file, line) = from.unwrap_or((name, 0));
+            error(file, line, message)
+        })?;
+        self.stack.push(name.to_owned());
+        let mut branches: Vec<Branch> = Vec::new();
+        for (index, line) in text.lines().enumerate() {
+            let number = index + 1;
+            let active = branches.last().is_none_or(|b| b.active);
+            let trimmed = line.trim();
+            let Some(directive) = trimmed.strip_prefix('#') else {
+                if active {
+                    self.out.push_str(line);
+                    self.out.push('\n');
+                }
+                continue;
+            };
+            let (keyword, argument) = match directive.split_once(char::is_whitespace) {
+                Some((k, a)) => (k, a.trim()),
+                None => (directive, ""),
+            };
+            let name_argument = || {
+                if argument.is_empty() || argument.contains(char::is_whitespace) {
+                    Err(error(name, number, format!("`#{keyword}` needs one name")))
+                } else {
+                    Ok(argument.to_owned())
+                }
+            };
+            match keyword {
+                "ifdef" | "ifndef" => {
+                    let defined = self.defines.contains(&name_argument()?);
+                    branches.push(Branch {
+                        active: active && (defined == (keyword == "ifdef")),
+                        parent_active: active,
+                        seen_else: false,
+                        line: number,
+                    });
+                }
+                "else" => {
+                    let branch = branches
+                        .last_mut()
+                        .ok_or_else(|| error(name, number, "`#else` without `#ifdef`".into()))?;
+                    if branch.seen_else {
+                        return Err(error(name, number, "a second `#else`".into()));
+                    }
+                    branch.seen_else = true;
+                    branch.active = branch.parent_active && !branch.active;
+                }
+                "endif" => {
+                    branches
+                        .pop()
+                        .ok_or_else(|| error(name, number, "`#endif` without `#ifdef`".into()))?;
+                }
+                _ if !active => {}
+                "define" => {
+                    self.defines.insert(name_argument()?);
+                }
+                "include" => {
+                    let path = argument
+                        .strip_prefix('"')
+                        .and_then(|a| a.strip_suffix('"'))
+                        .filter(|p| !p.is_empty())
+                        .ok_or_else(|| {
+                            error(name, number, "expected `#include \"file.wgsl\"`".into())
+                        })?;
+                    self.file(path, Some((name, number)))?;
+                }
+                other => {
+                    return Err(error(name, number, format!("unknown directive `#{other}`")));
+                }
+            }
+        }
+        if let Some(open) = branches.last() {
+            return Err(error(name, open.line, "`#ifdef` without `#endif`".into()));
+        }
+        self.stack.pop();
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn files(name: &str) -> Result<String, String> {
+        Ok(match name {
+            "main.wgsl" => "#include \"lib.wgsl\"\n#include \"lib.wgsl\"\nfn main() {}\n#ifdef FAST\nfast\n#else\nslow\n#ifndef QUIET\nloud\n#endif\n#endif\n",
+            "lib.wgsl" => "#define FROM_LIB\nfn lib() {}\n#ifdef FROM_LIB\nlib_defined\n#endif\n",
+            "loop.wgsl" => "#include \"loop2.wgsl\"\n",
+            "loop2.wgsl" => "#include \"loop.wgsl\"\n",
+            "open.wgsl" => "#ifdef A\n",
+            "bad.wgsl" => "x\n#pragma once\n",
+            "missing.wgsl" => "\n#include \"nope.wgsl\"\n",
+            _ => return Err(format!("no shader named `{name}`")),
+        }
+        .to_owned())
+    }
+
+    #[test]
+    fn includes_and_conditionals_expand() {
+        assert_eq!(
+            preprocess("main.wgsl", &files, &[]).unwrap(),
+            "fn lib() {}\nlib_defined\nfn main() {}\nslow\nloud\n"
+        );
+        assert_eq!(
+            preprocess("main.wgsl", &files, &["FAST", "QUIET"]).unwrap(),
+            "fn lib() {}\nlib_defined\nfn main() {}\nfast\n"
+        );
+        assert_eq!(
+            preprocess("main.wgsl", &files, &["QUIET"]).unwrap(),
+            "fn lib() {}\nlib_defined\nfn main() {}\nslow\n"
+        );
+    }
+
+    #[test]
+    fn errors_name_the_file_and_line() {
+        let err = |name| preprocess(name, &files, &[]).unwrap_err().to_string();
+        assert_eq!(
+            err("loop.wgsl"),
+            "loop2.wgsl:1: `loop.wgsl` includes itself"
+        );
+        assert_eq!(err("open.wgsl"), "open.wgsl:1: `#ifdef` without `#endif`");
+        assert_eq!(err("bad.wgsl"), "bad.wgsl:2: unknown directive `#pragma`");
+        assert_eq!(
+            err("missing.wgsl"),
+            "missing.wgsl:2: no shader named `nope.wgsl`"
+        );
+    }
+
+    #[test]
+    fn builtin_shaders_expand_for_both_tiers() {
+        for (name, _) in BUILTIN_SHADERS {
+            if name.starts_with("common/") {
+                continue;
+            }
+            for tier in ["TIER_FULL", "TIER_DOWNLEVEL"] {
+                let text = ShaderSources::Builtin.build(name, &[tier]).unwrap();
+                assert!(!text.contains("#include"), "{name}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_directory_overrides_builtin_files() {
+        let dir = std::env::temp_dir().join(format!("ackee-shaders-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("common")).unwrap();
+        std::fs::write(
+            dir.join("shadow.wgsl"),
+            "#include \"common/object.wgsl\"\nfn edited() {}\n",
+        )
+        .unwrap();
+        let sources = ShaderSources::Directory(dir.clone());
+        let text = sources.build("shadow.wgsl", &[]).unwrap();
+        assert!(text.contains("struct Object") && text.ends_with("fn edited() {}\n"));
+        assert_eq!(
+            sources.load("ui.wgsl").unwrap(),
+            include_str!("shaders/ui.wgsl")
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}

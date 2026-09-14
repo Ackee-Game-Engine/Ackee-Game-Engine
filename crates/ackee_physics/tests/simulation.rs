@@ -87,6 +87,63 @@ fn box_falls_and_rests_on_ground() {
 }
 
 #[test]
+fn step_fixed_matches_step_and_keeps_events_for_the_frame() {
+    let run = |fixed: bool| {
+        let mut world = World::new();
+        let mut physics = Physics::default();
+        ground(&mut world);
+        let crate_ = dynamic_box(&mut world, Vec3::new(0.0, 1.0, 0.0));
+        let mut events = 0;
+        for _ in 0..120 {
+            if fixed {
+                physics.begin_frame();
+                physics.step_fixed(&mut world);
+            } else {
+                physics.step(&mut world, FRAME);
+            }
+            events += physics.events().len();
+        }
+        (*world.get::<Transform>(crate_).unwrap(), events)
+    };
+    assert_eq!(run(true), run(false));
+
+    // Two fixed steps in one frame: events from both remain visible.
+    let mut world = World::new();
+    let mut physics = Physics::default();
+    ground(&mut world);
+    dynamic_box(&mut world, Vec3::new(0.0, 0.52, 0.0));
+    physics.begin_frame();
+    physics.step_fixed(&mut world);
+    physics.step_fixed(&mut world);
+    assert!(physics.events().iter().any(|e| e.started));
+}
+
+#[test]
+fn parented_bodies_simulate_in_world_space() {
+    use ackee_scene::hierarchy::{set_parent, world_transform};
+    let mut world = World::new();
+    let mut physics = Physics::default();
+    ground(&mut world);
+    let holder = world.spawn_bundle(Transform::from_xyz(10.0, 3.0, 0.0));
+    let crate_ = dynamic_box(&mut world, Vec3::new(0.0, 2.0, 0.0));
+    set_parent(&mut world, crate_, Some(holder), false).unwrap();
+    // The crate starts at (10, 5, 0) in world space.
+    for _ in 0..240 {
+        physics.step(&mut world, FRAME);
+    }
+    let world_pose = world_transform(&world, crate_).unwrap().translation;
+    assert!(
+        (world_pose.x - 10.0).abs() < 0.05 && (world_pose.y - 0.5).abs() < 0.02,
+        "fell onto the ground under its parent: {world_pose}"
+    );
+    let local = world.get::<Transform>(crate_).unwrap().translation;
+    assert!(
+        (local.y + 2.5).abs() < 0.02,
+        "local transform is relative to the parent: {local}"
+    );
+}
+
+#[test]
 fn velocity_impulse_and_teleport() {
     let mut world = World::new();
     let mut physics = Physics::new(Vec3::ZERO, FRAME);

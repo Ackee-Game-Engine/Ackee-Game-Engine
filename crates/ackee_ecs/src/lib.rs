@@ -20,10 +20,16 @@
 //! }
 //! assert_eq!(world.get::<Position>(e).unwrap().0, 2.0);
 //! ```
+//!
+//! Queries can be narrowed with filters ([`With`], [`Without`], [`Added`],
+//! [`Changed`]), structural changes can be deferred with a [`CommandQueue`], and
+//! resources that must stay on one thread go in [`World::insert_non_send`].
 
 mod archetype;
 mod blob_vec;
 mod bundle;
+mod change;
+mod commands;
 mod component;
 mod entity;
 mod error;
@@ -33,8 +39,12 @@ mod world;
 pub use archetype::{Archetype, ArchetypeId};
 pub use blob_vec::DropFn;
 pub use bundle::Bundle;
+pub use change::{ComponentTicks, Ticks};
+pub use commands::CommandQueue;
 pub use component::{Component, ComponentDescriptor, ComponentId, Components};
 pub use entity::Entity;
 pub use error::EcsError;
-pub use query::{Access, QueryData, QueryIter, ReadOnlyQueryData};
+pub use query::{
+    Access, Added, Changed, QueryData, QueryFilter, QueryIter, ReadOnlyQueryData, With, Without,
+};
 pub use world::World;

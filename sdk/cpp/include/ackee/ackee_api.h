@@ -16,7 +16,10 @@
 #define ACKEE_API_VERSION_MAJOR 1
 
 // Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-#define ACKEE_API_VERSION_MINOR 2
+#define ACKEE_API_VERSION_MINOR 4
+
+// First minor version whose [`AckeeModuleDesc`] has the `ext` field.
+#define ACKEE_MODULE_EXT_MINOR 3
 
 #define ACKEE_LANGUAGE_CPP 1
 
@@ -50,6 +53,71 @@
 #define ACKEE_PROPERTY_VEC3 8
 
 #define ACKEE_PROPERTY_QUAT 9
+
+// [`AckeeString`] with UTF-8 text.
+#define ACKEE_PROPERTY_STRING 10
+
+// [`AckeeEntity`].
+#define ACKEE_PROPERTY_ENTITY 11
+
+// `int32_t` holding a value of the enum named by [`AckeeFieldExt::type_name`].
+#define ACKEE_PROPERTY_ENUM 12
+
+// Two `f32`s.
+#define ACKEE_PROPERTY_VEC2 13
+
+// Four `f32`s.
+#define ACKEE_PROPERTY_VEC4 14
+
+// [`AckeeColor`]: linear RGBA.
+#define ACKEE_PROPERTY_COLOR 15
+
+// Sixteen `f32`s, column-major.
+#define ACKEE_PROPERTY_MAT4 16
+
+// [`AckeeString`] with a path relative to the asset directory.
+#define ACKEE_PROPERTY_ASSET 17
+
+// [`AckeeArray`] of [`AckeeFieldExt::element_type`] elements.
+#define ACKEE_PROPERTY_ARRAY 18
+
+// The struct named by [`AckeeFieldExt::type_name`], stored in place.
+#define ACKEE_PROPERTY_STRUCT 19
+
+// [`AckeeFieldExt::array_length`] elements of [`AckeeFieldExt::element_type`], in place.
+#define ACKEE_PROPERTY_FIXED_ARRAY 20
+
+// Flags for [`AckeeFieldExt::flags`]. Values match `ackee_reflect::FieldFlags`.
+#define ACKEE_FIELD_REPLICATED (1 << 0)
+
+#define ACKEE_FIELD_REP_NOTIFY (1 << 1)
+
+#define ACKEE_FIELD_SAVE_GAME (1 << 2)
+
+#define ACKEE_FIELD_TRANSIENT (1 << 3)
+
+#define ACKEE_FIELD_EDIT_READ_ONLY (1 << 4)
+
+#define ACKEE_FIELD_HIDDEN (1 << 5)
+
+// `range_min` and `range_max` are set.
+#define ACKEE_FIELD_HAS_RANGE (1 << 16)
+
+// `step` is set.
+#define ACKEE_FIELD_HAS_STEP (1 << 17)
+
+// Flags for [`AckeeFunctionInfo::flags`]. Values match `ackee_reflect::FunctionFlags`.
+#define ACKEE_FUNCTION_PURE (1 << 0)
+
+#define ACKEE_FUNCTION_GRAPH_CALLABLE (1 << 1)
+
+#define ACKEE_FUNCTION_RPC_SERVER (1 << 2)
+
+#define ACKEE_FUNCTION_RPC_CLIENT (1 << 3)
+
+#define ACKEE_FUNCTION_RPC_MULTICAST (1 << 4)
+
+#define ACKEE_FUNCTION_RELIABLE (1 << 5)
 
 #define ACKEE_KEY_UNKNOWN 0
 
@@ -167,6 +235,9 @@
 
 #define ACKEE_ALIGN_RIGHT 2
 
+// Size of an [`AckeeModuleDesc`] built against ABI 1.0–1.2 (everything before `ext`).
+#define ACKEE_MODULE_DESC_V1_SIZE 48
+
 typedef int32_t AckeeStatus;
 
 typedef struct {
@@ -238,6 +309,57 @@ typedef struct {
     float a;
 } AckeeColor;
 
+// A string property. The text lives in a buffer from [`AckeeApi::string_assign`]; all
+// zeros is the empty string. Read it directly, but change it only through the API.
+typedef struct {
+    // UTF-8 bytes (not NUL-terminated), or null when empty.
+    char *data;
+    uint32_t length;
+    uint32_t capacity;
+} AckeeString;
+
+// A dynamic array property. Elements live in a buffer from [`AckeeApi::array_resize`];
+// all zeros is the empty array.
+typedef struct {
+    void *data;
+    uint32_t length;
+    uint32_t capacity;
+} AckeeArray;
+
+// A borrowed UTF-8 string (not NUL-terminated).
+typedef struct {
+    const char *data;
+    size_t length;
+} AckeeStr;
+
+// The payload of an [`AckeeValue`]; `type_` says which member is set.
+typedef union {
+    bool boolean;
+    int32_t i32_;
+    int64_t i64_;
+    uint32_t u32_;
+    uint64_t u64_;
+    float f32_;
+    double f64_;
+    AckeeVec2 vec2;
+    AckeeVec3 vec3;
+    // Vec4, Quat and Color.
+    float vec4[4];
+    AckeeEntity entity;
+    // String and Asset; valid only for the duration of the call.
+    AckeeStr string;
+} AckeeValueData;
+
+// A function argument, return value or event argument.
+//
+// Arrays, structs, fixed arrays and matrices can't be passed as values yet.
+typedef struct {
+    // One of the `ACKEE_PROPERTY_*` constants.
+    uint32_t type_;
+    uint32_t _reserved;
+    AckeeValueData data;
+} AckeeValue;
+
 // Engine functions available to modules. Append-only; see the crate docs.
 //
 // Every function takes the `host` pointer from [`AckeeContext`]. Only `log` may be
@@ -254,10 +376,12 @@ typedef struct {
     bool (*entity_is_alive)(void *host, AckeeEntity entity);
     // Spawns an empty entity immediately.
     AckeeEntity (*spawn)(void *host);
-    // Despawns an entity at the end of the current script update.
+    // Despawns an entity (and its children) at the end of the current script update.
     AckeeStatus (*despawn)(void *host, AckeeEntity entity);
+    // The entity's transform in world space (composed through its parents).
     AckeeStatus (*get_transform)(void *host, AckeeEntity entity, AckeeTransform *out);
-    // Sets (adding if missing) the entity's transform.
+    // Places the entity at a world-space transform (adding a transform if missing); for a
+    // child, its local transform is set to whatever achieves that.
     AckeeStatus (*set_transform)(void *host, AckeeEntity entity, const AckeeTransform *value);
     // Is the key (an `ACKEE_KEY_*` constant) held?
     bool (*key_down)(void *host, uint32_t key);
@@ -362,6 +486,73 @@ typedef struct {
     // Starts a named profiler scope; close it with `profile_end` in the same callback.
     void (*profile_begin)(void *host, const char *name, size_t length);
     void (*profile_end)(void *host);
+    // Number of fixed simulation steps so far; inside `on_fixed_tick`, the current step
+    // (starting at 1).
+    uint64_t (*fixed_tick)(void *host);
+    // Length of a fixed simulation step in seconds.
+    float (*fixed_step_seconds)(void *host);
+    // The entity's transform relative to its parent (the world transform if it has none).
+    AckeeStatus (*get_local_transform)(void *host, AckeeEntity entity, AckeeTransform *out);
+    // Sets the entity's transform relative to its parent (adding a transform if missing).
+    AckeeStatus (*set_local_transform)(void *host, AckeeEntity entity, const AckeeTransform *value);
+    // The entity's parent, or an entity with generation 0 if it has none.
+    AckeeEntity (*get_parent)(void *host, AckeeEntity entity);
+    // Makes `parent` the entity's parent (appending it to the parent's children), or
+    // detaches it when `parent` has generation 0. With `keep_world_transform` the entity
+    // stays where it is; otherwise it keeps its local transform. Fails on cycles.
+    AckeeStatus (*set_parent)(void *host,
+                              AckeeEntity entity,
+                              AckeeEntity parent,
+                              bool keep_world_transform);
+    uint32_t (*child_count)(void *host, AckeeEntity entity);
+    // The child at `index`, or an entity with generation 0 if out of range.
+    AckeeEntity (*child_at)(void *host, AckeeEntity entity, uint32_t index);
+    // Replaces a string's text (reusing its buffer when it fits).
+    void (*string_assign)(void *host, AckeeString *string, const char *data, size_t length);
+    // Frees a string's buffer, leaving it empty.
+    void (*string_release)(void *host, AckeeString *string);
+    // Sets an array's length. New elements are zero bytes; elements past the new length
+    // are dropped without destructors (release what they own first).
+    AckeeStatus (*array_resize)(void *host,
+                                AckeeArray *array,
+                                uint32_t element_size,
+                                uint32_t element_align,
+                                uint32_t length);
+    // Frees an array's buffer (without element destructors), leaving it empty.
+    void (*array_release)(void *host,
+                          AckeeArray *array,
+                          uint32_t element_size,
+                          uint32_t element_align);
+    // Calls a function of a component (`Type` or `module.Type`) on an entity, in any
+    // language. Fails for unknown functions, mismatched arguments, and a component whose
+    // callback is running (a component can't call itself through the engine).
+    AckeeStatus (*call_function)(void *host,
+                                 AckeeEntity entity,
+                                 AckeeStr component,
+                                 AckeeStr function,
+                                 const AckeeValue *args,
+                                 uint32_t arg_count,
+                                 AckeeValue *out);
+    // Emits an event declared by one of the entity's components. The engine delivers it
+    // after the current script update.
+    AckeeStatus (*event_emit)(void *host,
+                              AckeeEntity entity,
+                              AckeeStr event,
+                              const AckeeValue *args,
+                              uint32_t arg_count);
+    // Reads a reflected property of a component on an entity. String values point into
+    // the component and stay valid until it changes.
+    AckeeStatus (*component_get_field)(void *host,
+                                       AckeeEntity entity,
+                                       AckeeStr component,
+                                       AckeeStr field,
+                                       AckeeValue *out);
+    // Writes a reflected property of a component on an entity.
+    AckeeStatus (*component_set_field)(void *host,
+                                       AckeeEntity entity,
+                                       AckeeStr component,
+                                       AckeeStr field,
+                                       const AckeeValue *value);
 } AckeeApi;
 
 // Per-call context handed to component callbacks.
@@ -390,6 +581,144 @@ typedef struct {
     AckeeStatus (*on_end_play)(void *object, const AckeeContext *context);
 } AckeeComponentInfo;
 
+// Property metadata added in 1.4, parallel to [`AckeeComponentInfo::fields`] (or a
+// struct's fields). Append-only; read up to the table's entry size.
+typedef struct {
+    // `ACKEE_FIELD_*` flags.
+    uint32_t flags;
+    // Element type of an `ARRAY` or `FIXED_ARRAY` property, else 0.
+    uint32_t element_type;
+    // The enum or struct named by an `ENUM` or `STRUCT` property or element, else null.
+    const char *type_name;
+    // Element count of a `FIXED_ARRAY`.
+    uint32_t array_length;
+    // Bits per component when replicated (0: full precision).
+    uint32_t quantize_bits;
+    double quantize_min;
+    double quantize_max;
+    double range_min;
+    double range_max;
+    double step;
+    // NUL-terminated inspector tooltip, or null.
+    const char *tooltip;
+    // NUL-terminated inspector group, or null.
+    const char *category;
+    // NUL-terminated name of the component function called for `REP_NOTIFY`, or null.
+    const char *notify;
+} AckeeFieldExt;
+
+// A parameter of a function or event.
+typedef struct {
+    const char *name;
+    // One of the `ACKEE_PROPERTY_*` constants that [`AckeeValue`] can carry.
+    uint32_t type_;
+    uint32_t _reserved;
+    // The enum named by an `ENUM` parameter, else null.
+    const char *type_name;
+} AckeeParamInfo;
+
+// A component function callable by name ([`AckeeApi::call_function`], the engine, graphs
+// and RPCs).
+typedef struct {
+    const char *name;
+    // `ACKEE_FUNCTION_*` flags.
+    uint32_t flags;
+    uint32_t param_count;
+    const AckeeParamInfo *params;
+    // Return type (`ACKEE_PROPERTY_*`, not `STRING` or `ASSET`), or 0 for none.
+    uint32_t return_type;
+    uint32_t _reserved;
+    // The enum named by an `ENUM` return type, else null.
+    const char *return_type_name;
+    // Calls the function on a live object. `args` has `arg_count` values already checked
+    // against the parameters; the function writes its result (if any) to `out`.
+    AckeeStatus (*invoke)(void *object,
+                          const AckeeContext *context,
+                          const AckeeValue *args,
+                          uint32_t arg_count,
+                          AckeeValue *out);
+} AckeeFunctionInfo;
+
+// An event a component can emit with [`AckeeApi::event_emit`].
+typedef struct {
+    const char *name;
+    uint32_t param_count;
+    uint32_t _reserved;
+    const AckeeParamInfo *params;
+} AckeeEventInfo;
+
+// Component callbacks and data added after 1.2.
+typedef struct {
+    // Called once per fixed simulation step (before physics) with the fixed step length,
+    // for objects that have begun play (`on_begin_play` comes with the first frame
+    // update, so an object added during a frame gets fixed ticks from the next frame).
+    AckeeStatus (*on_fixed_tick)(void *object, const AckeeContext *context, float step_seconds);
+    // `sizeof(AckeeFieldExt)` as built by the module.
+    uint32_t field_ext_size;
+    uint32_t function_count;
+    // One entry per [`AckeeComponentInfo::fields`] entry, or null.
+    const AckeeFieldExt *field_ext;
+    // `sizeof(AckeeFunctionInfo)` as built by the module.
+    uint32_t function_size;
+    uint32_t event_count;
+    const AckeeFunctionInfo *functions;
+    // `sizeof(AckeeEventInfo)` as built by the module.
+    uint32_t event_size;
+    uint32_t _reserved;
+    const AckeeEventInfo *events;
+} AckeeComponentExt;
+
+typedef struct {
+    const char *name;
+    int32_t value;
+    uint32_t _reserved;
+} AckeeEnumValue;
+
+// An enum used by properties, elements or parameters.
+typedef struct {
+    // NUL-terminated name, unique within the module.
+    const char *name;
+    const AckeeEnumValue *values;
+    uint32_t value_count;
+    uint32_t _reserved;
+} AckeeEnumInfo;
+
+// A struct used by properties or elements.
+typedef struct {
+    // NUL-terminated name, unique within the module.
+    const char *name;
+    uint64_t size;
+    uint64_t align;
+    const AckeeFieldInfo *fields;
+    uint32_t field_count;
+    // `sizeof(AckeeFieldExt)` as built by the module.
+    uint32_t field_ext_size;
+    // One entry per field, or null.
+    const AckeeFieldExt *field_ext;
+} AckeeStructInfo;
+
+// Module data added after 1.2. Append-only: the host reads only the fields that fit in
+// `struct_size`, and each table entry only up to the table's entry size.
+typedef struct {
+    // `sizeof(AckeeModuleExt)` as built by the module.
+    uint32_t struct_size;
+    // `sizeof(AckeeComponentExt)` as built by the module.
+    uint32_t component_ext_size;
+    // One entry per component, in the order of [`AckeeModuleDesc::components`], each
+    // `component_ext_size` bytes; or null.
+    const AckeeComponentExt *component_ext;
+    uint32_t enum_count;
+    // `sizeof(AckeeEnumInfo)` as built by the module.
+    uint32_t enum_info_size;
+    // Enums used by properties, elements and parameters, or null.
+    const AckeeEnumInfo *enums;
+    uint32_t struct_count;
+    // `sizeof(AckeeStructInfo)` as built by the module.
+    uint32_t struct_info_size;
+    // Structs used by properties and elements, or null.
+    const AckeeStructInfo *structs;
+} AckeeModuleExt;
+
 // What `ackee_module_init` returns.
 typedef struct {
     uint32_t abi_major;
@@ -404,6 +733,8 @@ typedef struct {
     const char *toolchain;
     const AckeeComponentInfo *components;
     uint32_t component_count;
+    // Extension data, or null. Only present (and read) when `abi_minor >= 3`.
+    const AckeeModuleExt *ext;
 } AckeeModuleDesc;
 
 // Signature of the exported `ackee_module_init` function.

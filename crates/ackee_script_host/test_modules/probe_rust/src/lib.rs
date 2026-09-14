@@ -92,8 +92,242 @@ pub struct Added {
 
 impl Behaviour for Added {}
 
+/// Exercises ABI 1.3: fixed ticks and the transform hierarchy. Must behave exactly like
+/// `CppRig` in `probe_cpp`.
+#[derive(Component, Debug, Default)]
+pub struct Rig {
+    #[property]
+    fixed_ticks: i32,
+    #[property]
+    last_fixed_tick: u64,
+    #[property]
+    fixed_step: f32,
+    #[property]
+    parented: bool,
+    #[property]
+    child_count: u32,
+    #[property]
+    child_world_y: f32,
+    #[property]
+    child_local_y: f32,
+    #[property]
+    parent_matches: bool,
+}
+
+impl Behaviour for Rig {
+    fn on_begin_play(&mut self, ctx: &mut Context<'_>) {
+        let me = ctx.entity();
+        let child = ctx.spawn();
+        ctx.set_transform_of(child, &Transform::from_xyz(0.0, 0.0, 0.0));
+        self.parented = ctx.set_parent(child, Some(me), false);
+        ctx.set_local_transform_of(child, &Transform::from_xyz(0.0, 1.0, 0.0));
+    }
+
+    fn on_fixed_tick(&mut self, ctx: &mut Context<'_>, step: f32) {
+        self.fixed_ticks += 1;
+        self.last_fixed_tick = ctx.fixed_tick();
+        self.fixed_step = step;
+    }
+
+    fn on_tick(&mut self, ctx: &mut Context<'_>, _dt: f32) {
+        let me = ctx.entity();
+        let children = ctx.children_of(me);
+        self.child_count = children.len() as u32;
+        if let Some(&child) = children.first() {
+            self.child_world_y = ctx.transform_of(child).map_or(-1.0, |t| t.translation.y);
+            self.child_local_y = ctx
+                .local_transform_of(child)
+                .map_or(-1.0, |t| t.translation.y);
+            self.parent_matches = ctx.parent_of(child) == Some(me);
+        }
+    }
+}
+
+/// Exercises reflection v2 (ABI 1.4). Must match `CppInventory` in `probe_cpp` property for
+/// property and function for function.
+#[derive(ackee::Enum, Debug, Clone, Copy, PartialEq)]
+#[repr(i32)]
+pub enum Mood {
+    Calm = 0,
+    Angry = 3,
+    Sleepy = 7,
+}
+
+#[derive(ackee::Struct, Debug, Clone, PartialEq)]
+pub struct Stats {
+    #[property(range(0.0, 100.0))]
+    health: f32,
+    level: i32,
+    title: AString,
+    mood: Mood,
+}
+
+impl Default for Stats {
+    fn default() -> Self {
+        Self {
+            health: 100.0,
+            level: 1,
+            title: AString::from("Rookie"),
+            mood: Mood::Calm,
+        }
+    }
+}
+
+#[derive(Component, Debug)]
+#[event(item_added(name: &str, count: i32), mood_changed(mood: Mood))]
+pub struct Inventory {
+    #[property(tooltip = "Who owns it", category = "Identity")]
+    owner: AString,
+    #[property(category = "Identity")]
+    icon: AssetPath,
+    #[property]
+    items: AArray<AString>,
+    #[property]
+    counts: AArray<i32>,
+    #[property(replicated, notify = on_mood)]
+    mood: Mood,
+    #[property]
+    target: Entity,
+    #[property]
+    stats: Stats,
+    #[property]
+    history: AArray<Stats>,
+    #[property]
+    slots: [u32; 3],
+    #[property]
+    tint: Color,
+    #[property]
+    offset: Vec2,
+    #[property]
+    plane: Vec4,
+    #[property]
+    basis: Mat4,
+    #[property(transient)]
+    cache: u32,
+    #[property(save_game, read_only)]
+    gold: i64,
+    #[property(hidden, step = 0.5)]
+    secret: f64,
+    #[property(quantize(-10.0, 10.0, 12))]
+    velocity: Vec3,
+    /// Set by `on_mood`.
+    #[property]
+    notified: bool,
+}
+
+impl Default for Inventory {
+    fn default() -> Self {
+        Self {
+            owner: AString::from("Nobody"),
+            icon: AssetPath::new("textures/chest.png"),
+            items: [AString::from("sword")].into_iter().collect(),
+            counts: [1].into_iter().collect(),
+            mood: Mood::Calm,
+            target: Entity::default(),
+            stats: Stats::default(),
+            history: AArray::new(),
+            slots: [1, 2, 3],
+            tint: Color::WHITE,
+            offset: Vec2::new(0.5, -0.5),
+            plane: Vec4::new(0.0, 1.0, 0.0, 2.0),
+            basis: Mat4::IDENTITY,
+            cache: 0,
+            gold: 250,
+            secret: 0.25,
+            velocity: Vec3::ZERO,
+            notified: false,
+        }
+    }
+}
+
+#[ackee::functions]
+impl Inventory {
+    /// Adds an item and returns how many kinds of items there are.
+    #[function(graph)]
+    fn add_item(&mut self, ctx: &mut Context<'_>, name: &str, count: i32) -> i32 {
+        self.items.push(AString::from(name));
+        self.counts.push(count);
+        let mut record = self.stats.clone();
+        record.level = self.items.len() as i32;
+        self.history.push(record);
+        ctx.emit_event("item_added", &[Value::String(name), Value::I32(count)]);
+        self.items.len() as i32
+    }
+
+    #[function(pure, graph)]
+    fn total(&self) -> i32 {
+        self.counts.iter().sum()
+    }
+
+    /// Sets the mood and returns the previous one.
+    #[function]
+    fn set_mood(&mut self, ctx: &mut Context<'_>, mood: Mood) -> Mood {
+        let previous = self.mood;
+        self.mood = mood;
+        self.stats.mood = mood;
+        ctx.emit_event("mood_changed", &[Value::Enum(mood as i32)]);
+        previous
+    }
+
+    #[function]
+    fn on_mood(&mut self) {
+        self.notified = true;
+    }
+
+    #[function(server, reliable)]
+    fn aim(&mut self, target: Entity, scale: f64, direction: Vec3) -> Vec3 {
+        self.target = target;
+        direction * scale as f32
+    }
+
+    /// Calls `total` on another entity's inventory in whichever language it is written.
+    #[function]
+    fn total_of(&mut self, ctx: &mut Context<'_>, other: Entity, component: &str) -> i32 {
+        match ctx.call_function(other, component, "total", &[]) {
+            Some(Some(Value::I32(total))) => total,
+            _ => -1,
+        }
+    }
+
+    /// Reads and writes another entity's reflected field through the engine.
+    #[function]
+    fn copy_owner_from(&mut self, ctx: &mut Context<'_>, other: Entity, component: &str) -> bool {
+        match ctx.field(other, component, "owner") {
+            Some(ackee::OwnedValue::String(owner)) => {
+                self.owner.set(&owner);
+                ctx.set_field(other, component, "gold", Value::I64(self.gold))
+            }
+            _ => false,
+        }
+    }
+
+    /// Moves another entity up through its engine `Transform` and returns the length of its
+    /// engine `Name`, or -1 if something unexpected happened.
+    #[function]
+    fn lift(&mut self, ctx: &mut Context<'_>, other: Entity, height: f32) -> i32 {
+        let Some(ackee::OwnedValue::Value(Value::Vec3(position))) =
+            ctx.field(other, "Transform", "translation")
+        else {
+            return -1;
+        };
+        let raised = Vec3::new(position.x, position.y + height, position.z);
+        if !ctx.set_field(other, "Transform", "translation", Value::Vec3(raised))
+            || ctx.set_field(other, "Transform", "translation", Value::F32(height))
+            || ctx.set_field(other, "Transform", "nope", Value::F32(height))
+        {
+            return -1;
+        }
+        match ctx.field(other, "Name", "name") {
+            Some(ackee::OwnedValue::String(name)) => name.len() as i32,
+            _ => -1,
+        }
+    }
+}
+
+impl Behaviour for Inventory {}
+
 #[cfg(not(probe_variant_b))]
-ackee::module!("probe_rust", [Probe, Despawner]);
+ackee::module!("probe_rust", [Probe, Despawner, Rig, Inventory]);
 
 #[cfg(probe_variant_b)]
-ackee::module!("probe_rust", [Probe, Added]);
+ackee::module!("probe_rust", [Probe, Added, Rig, Inventory]);

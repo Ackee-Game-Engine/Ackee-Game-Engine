@@ -23,8 +23,15 @@ ackee_vfs.workspace = true
 pollster.workspace = true
 winit.workspace = true
 
+[features]
+# Cross-platform deterministic physics (see ackee_physics).
+deterministic = ["ackee_physics/deterministic"]
+
 [lints]
 workspace = true
 
 [dev-dependencies]
+ackee_bake.workspace = true
+ackee_project.workspace = true
 image.workspace = true
+pollster.workspace = true

@@ -56,12 +56,16 @@ pub(crate) struct UiRenderer {
 }
 
 impl UiRenderer {
-    pub(crate) fn new(device: &wgpu::Device, output_format: wgpu::TextureFormat) -> Self {
+    pub(crate) fn new(
+        device: &wgpu::Device,
+        output_format: wgpu::TextureFormat,
+        shader_source: &str,
+    ) -> Self {
         let font = fontdue::Font::from_bytes(FONT, fontdue::FontSettings::default())
             .expect("the bundled font is valid");
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("ackee ui shader"),
-            source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(include_str!("shaders/ui.wgsl"))),
+            source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(shader_source)),
         });
         let layout = texture_layout(device, "ackee ui texture layout");
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {

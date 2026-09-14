@@ -22,6 +22,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+use ackee_reflect::Reflect;
 use serde::{Deserialize, Serialize};
 
 use crate::Transform;
@@ -38,10 +39,17 @@ pub struct SceneFile {
     pub entities: Vec<EntityDesc>,
 }
 
-/// Scene-wide settings: post-processing and physics.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+/// Scene-wide settings: sky, post-processing and physics.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct EnvironmentDesc {
+    /// An equirectangular HDR image (`.hdr`, relative to the asset directory) shown as the sky
+    /// and lighting the scene (image-based lighting).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skybox: Option<String>,
+    /// Multiplies the sky image, for the skybox and its lighting.
+    #[serde(skip_serializing_if = "is_one_f32")]
+    pub sky_intensity: f32,
     pub exposure: f32,
     /// HDR luminance above which pixels bloom.
     pub bloom_threshold: f32,
@@ -50,18 +58,58 @@ pub struct EnvironmentDesc {
     pub gravity: [f32; 3],
     /// ACES tonemapping of the lit scene. 2D games usually turn it off to keep exact colors.
     pub tonemapping: bool,
+    /// Screen-space ambient occlusion: darker creases and contact areas. Off by default.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ambient_occlusion: Option<AmbientOcclusionDesc>,
+    /// How edges are smoothed.
+    #[serde(skip_serializing_if = "is_default")]
+    pub anti_aliasing: AntiAliasingDesc,
     /// Seed for gameplay random numbers and particles, so runs repeat exactly.
     pub seed: u32,
+}
+
+/// Screen-space ambient occlusion settings.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AmbientOcclusionDesc {
+    /// How far occluders reach, in meters.
+    pub radius: f32,
+    /// Above 1 darkens the occlusion, below 1 lightens it.
+    pub intensity: f32,
+}
+
+impl Default for AmbientOcclusionDesc {
+    fn default() -> Self {
+        Self {
+            radius: 0.5,
+            intensity: 1.0,
+        }
+    }
+}
+
+/// Edge smoothing.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AntiAliasingDesc {
+    #[default]
+    None,
+    /// Fast approximate anti-aliasing: cheap, slightly soft.
+    Fxaa,
+    /// Temporal anti-aliasing: smooths edges and shimmer best; fast motion can soften briefly.
+    Taa,
 }
 
 impl Default for EnvironmentDesc {
     fn default() -> Self {
         Self {
+            skybox: None,
+            sky_intensity: 1.0,
             exposure: 1.0,
             bloom_threshold: 1.0,
             bloom_intensity: 0.35,
             gravity: [0.0, -9.81, 0.0],
             tonemapping: true,
+            ambient_occlusion: None,
+            anti_aliasing: AntiAliasingDesc::None,
             seed: 1,
         }
     }
@@ -74,6 +122,10 @@ fn is_default<T: Default + PartialEq>(value: &T) -> bool {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct EntityDesc {
+    /// Stable id that entity references in properties point at (see [`crate::ids`]). Unique
+    /// within the scene; the editor assigns one to every entity it creates.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     /// Prefab file. Like every asset path in scenes and prefabs, relative to the game's
@@ -90,6 +142,13 @@ pub struct EntityDesc {
     pub camera: Option<CameraDesc>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub directional_light: Option<LightDesc>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub point_light: Option<PointLightDesc>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spot_light: Option<SpotLightDesc>,
+    /// Baked indirect light for the area around the entity (see `ackee bake`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub light_probes: Option<LightProbesDesc>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rigid_body: Option<RigidBodyDesc>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -108,6 +167,35 @@ pub struct EntityDesc {
     /// Gameplay (script) components.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub components: Vec<ComponentDesc>,
+    /// Child entities. Their transforms are relative to this entity.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub children: Vec<EntityDesc>,
+}
+
+impl EntityDesc {
+    /// This entity without its children.
+    pub fn without_children(&self) -> Self {
+        Self {
+            children: Vec::new(),
+            ..self.clone()
+        }
+    }
+
+    /// This entity and its descendants, parents first.
+    pub fn visit_mut(&mut self, f: &mut impl FnMut(&mut EntityDesc)) {
+        f(self);
+        for child in &mut self.children {
+            child.visit_mut(f);
+        }
+    }
+
+    /// This entity and its descendants, parents first.
+    pub fn visit(&self, f: &mut impl FnMut(&EntityDesc)) {
+        f(self);
+        for child in &self.children {
+            child.visit(f);
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -184,37 +272,164 @@ pub enum MeshDesc {
     Gltf(String),
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// How a material shades and blends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, Reflect)]
+pub enum MaterialTemplate {
+    /// Opaque, lit by lights and ambient light.
+    #[default]
+    Lit,
+    /// Opaque, base color plus emissive with no lighting.
+    Unlit,
+    /// Lit, with texels whose alpha is below `alpha_cutoff` cut out (also from shadows).
+    Masked,
+    /// Lit and alpha-blended, drawn after opaque surfaces from back to front. Casts no
+    /// shadows.
+    Transparent,
+}
+
+/// A material: inline in a scene or prefab, or a `*.material.ron` file named by `asset`.
+///
+/// Entities whose materials are the same (the same file, or equal inline fields, on the same
+/// mesh source) share one GPU material.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Reflect)]
 #[serde(default)]
 pub struct MaterialDesc {
+    /// A material file (`*.material.ron`, relative to the asset directory) to use instead of
+    /// the fields below.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[reflect(asset, label = "Material file")]
+    pub asset: Option<String>,
+    #[serde(skip_serializing_if = "is_default")]
+    pub template: MaterialTemplate,
     /// Linear RGBA.
+    #[reflect(color, label = "Base color")]
     pub base_color: [f32; 4],
     /// sRGB image file, relative to the scene's directory. Unset uses the glTF texture (if any).
+    #[reflect(asset)]
     pub texture: Option<String>,
+    #[reflect(range(0.0, 1.0))]
     pub metallic: f32,
+    #[reflect(range(0.0, 1.0))]
     pub roughness: f32,
     /// Linear RGB, added on top of lighting.
+    #[reflect(color)]
     pub emissive: [f32; 3],
+    /// Tangent-space normal map (linear). Unset uses the glTF normal map (if any).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[reflect(asset, label = "Normal map")]
+    pub normal_map: Option<String>,
+    /// Roughness in G and metallic in B (linear); multiplies `metallic` and `roughness`.
+    /// Unset uses the glTF map (if any).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[reflect(asset, label = "Metallic-roughness map")]
+    pub metallic_roughness_map: Option<String>,
+    /// Ambient occlusion in R (linear). Unset uses the glTF map (if any).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[reflect(asset, label = "Occlusion map")]
+    pub occlusion_map: Option<String>,
+    /// sRGB; multiplies `emissive`. Unset uses the glTF map (if any).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[reflect(asset, label = "Emissive map")]
+    pub emissive_map: Option<String>,
+    /// Scales the normal map's X and Y.
+    #[serde(skip_serializing_if = "is_one_f32")]
+    #[reflect(range(0.0, 2.0))]
+    pub normal_scale: f32,
+    /// 0 ignores the occlusion map, 1 applies it fully.
+    #[serde(skip_serializing_if = "is_one_f32")]
+    #[reflect(range(0.0, 1.0))]
+    pub occlusion_strength: f32,
+    /// Masked materials cut out texels whose alpha is below this.
+    #[serde(skip_serializing_if = "is_half")]
+    #[reflect(range(0.0, 1.0))]
+    pub alpha_cutoff: f32,
+    /// Draws back faces too (with flipped normals).
+    #[serde(skip_serializing_if = "is_default")]
+    pub double_sided: bool,
+}
+
+fn is_one_f32(value: &f32) -> bool {
+    *value == 1.0
+}
+
+fn is_half(value: &f32) -> bool {
+    *value == 0.5
+}
+
+impl MaterialDesc {
+    /// Loads a material file. Material files can't name another material file.
+    pub fn load(path: &Path) -> Result<Self, SceneError> {
+        let text = ackee_vfs::read_to_string(path).map_err(|source| SceneError::Io {
+            path: path.into(),
+            source,
+        })?;
+        Self::parse(&text, path)
+    }
+
+    pub fn parse(text: &str, path: &Path) -> Result<Self, SceneError> {
+        let material: Self = ron::from_str(text).map_err(|e| SceneError::Parse {
+            path: path.into(),
+            message: e.to_string(),
+        })?;
+        if material.asset.is_some() {
+            return Err(SceneError::Parse {
+                path: path.into(),
+                message: "a material file can't use another material file (`asset`)".into(),
+            });
+        }
+        Ok(material)
+    }
+
+    pub fn to_ron(&self) -> String {
+        let config = ron::ser::PrettyConfig::new().struct_names(false);
+        ron::ser::to_string_pretty(self, config).expect("materials always serialize")
+    }
+
+    /// The texture files the material names: base color, normal, metallic-roughness,
+    /// occlusion and emissive maps.
+    pub fn texture_files(&self) -> [Option<&str>; 5] {
+        [
+            self.texture.as_deref(),
+            self.normal_map.as_deref(),
+            self.metallic_roughness_map.as_deref(),
+            self.occlusion_map.as_deref(),
+            self.emissive_map.as_deref(),
+        ]
+    }
 }
 
 impl Default for MaterialDesc {
     fn default() -> Self {
         Self {
+            asset: None,
+            template: MaterialTemplate::Lit,
             base_color: [1.0; 4],
             texture: None,
             metallic: 0.0,
             roughness: 0.6,
             emissive: [0.0; 3],
+            normal_map: None,
+            metallic_roughness_map: None,
+            occlusion_map: None,
+            emissive_map: None,
+            normal_scale: 1.0,
+            occlusion_strength: 1.0,
+            alpha_cutoff: 0.5,
+            double_sided: false,
         }
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Reflect)]
 #[serde(default)]
 pub struct CameraDesc {
+    #[reflect(label = "Field of view", range(10.0, 120.0))]
     pub fov_degrees: f32,
+    #[reflect(step = 0.01)]
     pub near: f32,
+    #[reflect(step = 1.0)]
     pub far: f32,
+    #[reflect(color, label = "Clear color")]
     pub clear_color: [f32; 4],
 }
 
@@ -229,11 +444,16 @@ impl Default for CameraDesc {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+/// The sun: a light shining along the entity's forward (-Z) direction.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Reflect)]
 #[serde(default)]
 pub struct LightDesc {
+    #[reflect(color)]
     pub color: [f32; 3],
+    /// Illuminance in kilolux (1.0 is an overcast day).
+    #[reflect(step = 0.02)]
     pub intensity: f32,
+    #[reflect(color)]
     pub ambient: [f32; 3],
     pub shadows: bool,
 }
@@ -249,17 +469,119 @@ impl Default for LightDesc {
     }
 }
 
+/// A box of light probes centered on the entity, axis-aligned in world space. `ackee bake` (or
+/// the editor's Bake Lighting) traces the scene's light at each probe and writes `file`; the
+/// renderer lights surfaces inside the box with it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Reflect)]
+#[serde(default)]
+pub struct LightProbesDesc {
+    /// Size of the box in meters.
+    #[reflect(step = 0.5)]
+    pub size: [f32; 3],
+    /// Distance between probes in meters (at most 64 probes along each axis).
+    #[reflect(step = 0.1, range(0.1, 100.0))]
+    pub spacing: f32,
+    /// Rays traced from each probe.
+    #[reflect(range(16.0, 16384.0))]
+    pub samples: u32,
+    /// How many times light bounces between surfaces.
+    #[reflect(range(0.0, 8.0))]
+    pub bounces: u32,
+    /// Where the baked probes are stored, relative to the asset directory.
+    #[reflect(asset)]
+    pub file: String,
+}
+
+impl Default for LightProbesDesc {
+    fn default() -> Self {
+        Self {
+            size: [16.0, 6.0, 16.0],
+            spacing: 2.0,
+            samples: 256,
+            bounces: 2,
+            file: "lighting.probes".into(),
+        }
+    }
+}
+
+/// A light shining in every direction from the entity's position.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Reflect)]
+#[serde(default)]
+pub struct PointLightDesc {
+    #[reflect(color)]
+    pub color: [f32; 3],
+    /// Luminous power in lumens (a 60 W bulb gives about 800).
+    #[reflect(step = 10.0)]
+    pub intensity: f32,
+    /// Distance in meters at which the light has faded to nothing.
+    #[reflect(step = 0.1)]
+    pub range: f32,
+    /// Cast shadows (the nearest few shadowed lights get them).
+    #[serde(skip_serializing_if = "is_default")]
+    pub shadows: bool,
+}
+
+impl Default for PointLightDesc {
+    fn default() -> Self {
+        Self {
+            color: [1.0, 0.9, 0.75],
+            intensity: 800.0,
+            range: 10.0,
+            shadows: false,
+        }
+    }
+}
+
+/// A cone of light along the entity's forward (-Z) direction.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Reflect)]
+#[serde(default)]
+pub struct SpotLightDesc {
+    #[reflect(color)]
+    pub color: [f32; 3],
+    /// Luminous intensity in candela along the axis.
+    #[reflect(step = 10.0)]
+    pub intensity: f32,
+    /// Distance in meters at which the light has faded to nothing.
+    #[reflect(step = 0.1)]
+    pub range: f32,
+    /// Half-angle in degrees inside which the light is at full strength.
+    #[reflect(label = "Inner angle", range(0.0, 90.0))]
+    pub inner_degrees: f32,
+    /// Half-angle in degrees at which the light has faded to nothing.
+    #[reflect(label = "Outer angle", range(0.0, 90.0))]
+    pub outer_degrees: f32,
+    /// Cast shadows (the nearest few shadowed lights get them).
+    #[serde(skip_serializing_if = "is_default")]
+    pub shadows: bool,
+}
+
+impl Default for SpotLightDesc {
+    fn default() -> Self {
+        Self {
+            color: [1.0, 0.95, 0.85],
+            intensity: 400.0,
+            range: 15.0,
+            inner_degrees: 20.0,
+            outer_degrees: 30.0,
+            shadows: false,
+        }
+    }
+}
+
 /// A textured quad in the XY plane, for 2D games (or signs and billboards in 3D).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Reflect)]
 #[serde(default)]
 pub struct SpriteDesc {
     /// Image file relative to the asset directory; unset draws a solid quad.
+    #[reflect(asset)]
     pub texture: Option<String>,
     /// Linear RGBA tint.
+    #[reflect(color)]
     pub color: [f32; 4],
     /// Width and height in world units (multiplied by the transform's scale).
     pub size: [f32; 2],
     /// Pivot within the quad: (0, 0) bottom-left, (0.5, 0.5) center.
+    #[reflect(range(0.0, 1.0))]
     pub anchor: [f32; 2],
     /// Draw order; higher layers draw on top. Equal layers draw back to front by Z.
     pub layer: i32,
@@ -271,6 +593,7 @@ pub struct SpriteDesc {
     pub frame: u32,
     pub animations: Vec<SpriteAnimationDesc>,
     /// Animation to start with.
+    #[reflect(label = "Plays at start")]
     pub play: Option<String>,
 }
 
@@ -293,7 +616,7 @@ impl Default for SpriteDesc {
 }
 
 /// A named run of sprite sheet frames.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Reflect)]
 #[serde(default)]
 pub struct SpriteAnimationDesc {
     pub name: String,
@@ -316,11 +639,13 @@ impl Default for SpriteAnimationDesc {
 }
 
 /// An orthographic camera looking down -Z at the XY plane.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Reflect)]
 #[serde(default)]
 pub struct Camera2dDesc {
     /// Visible height in world units; the width follows the window's aspect ratio.
+    #[reflect(label = "Visible height", step = 0.1)]
     pub height: f32,
+    #[reflect(color, label = "Clear color")]
     pub clear_color: [f32; 4],
 }
 
@@ -334,7 +659,7 @@ impl Default for Camera2dDesc {
 }
 
 /// A particle emitter: billboards that move, shrink and fade over their lifetime.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Reflect)]
 #[serde(default)]
 pub struct ParticlesDesc {
     /// Particles per second while emitting.
@@ -349,6 +674,7 @@ pub struct ParticlesDesc {
     /// Emission direction in the entity's local space.
     pub direction: [f32; 3],
     /// Particles leave within this angle of `direction` (180 = all directions).
+    #[reflect(label = "Spread", range(0.0, 180.0))]
     pub spread_degrees: f32,
     /// Keep particles in the local XY plane (for 2D).
     pub flat: bool,
@@ -361,9 +687,12 @@ pub struct ParticlesDesc {
     /// Size at birth and at death.
     pub size: [f32; 2],
     /// Linear RGBA at birth and at death.
+    #[reflect(color)]
     pub color_start: [f32; 4],
+    #[reflect(color)]
     pub color_end: [f32; 4],
     /// Image file; unset uses a soft round dot.
+    #[reflect(asset)]
     pub texture: Option<String>,
     /// Add light instead of blending (sparks, fire, magic).
     pub additive: bool,
@@ -401,7 +730,7 @@ impl Default for ParticlesDesc {
 }
 
 /// Skeletal animation playback for a skinned glTF mesh.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Reflect)]
 #[serde(default)]
 pub struct AnimatorDesc {
     /// Clip to play at start (by name); unset plays the first clip.
@@ -422,22 +751,25 @@ impl Default for AnimatorDesc {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, Reflect)]
 pub enum BodyKind {
+    #[default]
     Dynamic,
     Fixed,
     Kinematic,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Reflect)]
 #[serde(default)]
 pub struct RigidBodyDesc {
+    #[reflect(label = "Type")]
     pub kind: BodyKind,
     /// Overrides the mass computed from collider density.
     pub mass: Option<f32>,
     pub linear_damping: f32,
     pub angular_damping: f32,
     pub lock_rotations: bool,
+    #[reflect(label = "Initial velocity")]
     pub linear_velocity: [f32; 3],
     pub angular_velocity: [f32; 3],
 }
@@ -488,9 +820,10 @@ impl Default for ColliderDesc {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Reflect)]
 #[serde(default)]
 pub struct CharacterControllerDesc {
+    #[reflect(label = "Max slope", range(0.0, 89.0))]
     pub max_slope_degrees: f32,
     pub step_height: f32,
     pub snap_to_ground: f32,
@@ -521,26 +854,49 @@ pub struct ComponentDesc {
 }
 
 /// A property value as written in a scene; its exact type comes from the component.
+///
+/// - Numbers, `true`/`false`, and lists of numbers for vectors, colors and matrices.
+/// - Strings for text, asset paths and enum values (by name).
+/// - Lists for arrays, and maps of field names for structs.
+/// - The [`SceneId`](crate::SceneId) number for entity references (0 for none).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum PropertyLiteral {
     Bool(bool),
     Number(f64),
+    Text(String),
     Vector(Vec<f64>),
+    List(Vec<PropertyLiteral>),
+    Map(BTreeMap<String, PropertyLiteral>),
 }
 
 impl PropertyLiteral {
-    /// Converts to a reflected value of the given type.
-    pub fn to_value(
+    /// Converts to a reflected value of the given type. Entity references other than "none"
+    /// can't be resolved this way; see [`PropertyLiteral::to_value_resolving`].
+    pub fn to_value(&self, ty: &ackee_reflect::TypeDesc) -> Option<ackee_reflect::PropertyValue> {
+        self.to_value_resolving(ty, &|_| None)
+    }
+
+    /// Converts to a reflected value, turning scene ids into entity bits with `entity_of`.
+    /// `None` if the literal doesn't fit the type or a referenced entity doesn't exist.
+    pub fn to_value_resolving(
         &self,
-        ty: ackee_reflect::PropertyType,
+        ty: &ackee_reflect::TypeDesc,
+        entity_of: &dyn Fn(u64) -> Option<u64>,
     ) -> Option<ackee_reflect::PropertyValue> {
-        use ackee_reflect::{PropertyType as T, PropertyValue as V};
-        let vector = |n: usize| match self {
-            Self::Vector(v) if v.len() == n => {
-                Some(v.iter().map(|x| *x as f32).collect::<Vec<_>>())
+        use ackee_reflect::{PropertyValue as V, TypeDesc as T};
+        let floats = |n: usize| -> Option<Vec<f32>> {
+            match self {
+                Self::Vector(v) if v.len() == n => Some(v.iter().map(|x| *x as f32).collect()),
+                _ => None,
             }
-            _ => None,
+        };
+        let items = || -> Option<Vec<Self>> {
+            match self {
+                Self::Vector(v) => Some(v.iter().map(|x| Self::Number(*x)).collect()),
+                Self::List(items) => Some(items.clone()),
+                _ => None,
+            }
         };
         Some(match (ty, self) {
             (T::Bool, Self::Bool(b)) => V::Bool(*b),
@@ -550,25 +906,163 @@ impl PropertyLiteral {
             (T::U64, Self::Number(n)) if *n >= 0.0 => V::U64(*n as u64),
             (T::F32, Self::Number(n)) => V::F32(*n as f32),
             (T::F64, Self::Number(n)) => V::F64(*n),
-            (T::Vec3, _) => V::Vec3(vector(3)?.try_into().ok()?),
-            (T::Quat, _) => V::Quat(vector(4)?.try_into().ok()?),
+            (T::Vec2, _) => V::Vec2(floats(2)?.try_into().ok()?),
+            (T::Vec3, _) => V::Vec3(floats(3)?.try_into().ok()?),
+            (T::Vec4, _) => V::Vec4(floats(4)?.try_into().ok()?),
+            (T::Quat, _) => V::Quat(floats(4)?.try_into().ok()?),
+            (T::Color, _) => V::Color(floats(4)?.try_into().ok()?),
+            (T::Mat4, _) => V::Mat4(floats(16)?.try_into().ok()?),
+            (T::String, Self::Text(s)) => V::String(s.clone()),
+            (T::Asset, Self::Text(s)) => V::Asset(s.clone()),
+            (T::Enum(desc), Self::Text(name)) => V::Enum(desc.value_of(name)?),
+            (T::Entity, Self::Number(n)) if *n == 0.0 => V::Entity(0),
+            (T::Entity, Self::Number(n)) if *n > 0.0 && n.fract() == 0.0 => {
+                V::Entity(entity_of(*n as u64)?)
+            }
+            (T::Enum(desc), Self::Number(n)) => {
+                let value = *n as i32;
+                desc.name_of(value)?;
+                V::Enum(value)
+            }
+            (T::Array(element), _) => V::Array(
+                items()?
+                    .iter()
+                    .map(|item| item.to_value_resolving(element, entity_of))
+                    .collect::<Option<_>>()?,
+            ),
+            (T::FixedArray(element, count), _) => {
+                let items = items()?;
+                if items.len() != *count {
+                    return None;
+                }
+                V::Array(
+                    items
+                        .iter()
+                        .map(|item| item.to_value_resolving(element, entity_of))
+                        .collect::<Option<_>>()?,
+                )
+            }
+            // Fields the struct no longer has are skipped, so scenes survive field removals.
+            (T::Struct(desc), Self::Map(entries)) => V::Struct(
+                desc.fields
+                    .iter()
+                    .filter_map(|field| {
+                        let literal = entries.get(&field.name)?;
+                        Some(
+                            literal
+                                .to_value_resolving(&field.ty, entity_of)
+                                .map(|v| (field.name.clone(), v)),
+                        )
+                    })
+                    .collect::<Option<_>>()?,
+            ),
             _ => return None,
         })
     }
 
-    pub fn from_value(value: &ackee_reflect::PropertyValue) -> Self {
-        use ackee_reflect::PropertyValue as V;
-        match *value {
-            V::Bool(b) => Self::Bool(b),
-            V::I32(v) => Self::Number(f64::from(v)),
-            V::I64(v) => Self::Number(v as f64),
-            V::U32(v) => Self::Number(f64::from(v)),
-            V::U64(v) => Self::Number(v as f64),
-            V::F32(v) => Self::Number(f64::from(v)),
-            V::F64(v) => Self::Number(v),
-            V::Vec3(v) => Self::Vector(v.iter().map(|x| f64::from(*x)).collect()),
-            V::Quat(v) => Self::Vector(v.iter().map(|x| f64::from(*x)).collect()),
+    /// The scene form of a value of type `ty`, or `None` for values scenes can't store.
+    /// Entity references other than "none" need [`PropertyLiteral::from_value_resolving`].
+    pub fn from_value(
+        value: &ackee_reflect::PropertyValue,
+        ty: &ackee_reflect::TypeDesc,
+    ) -> Option<Self> {
+        Self::from_value_resolving(value, ty, &|_| None)
+    }
+
+    /// The scene form of a value, turning entity bits into scene ids with `id_of`. `None`
+    /// if the value can't be stored, including references to entities without an id.
+    pub fn from_value_resolving(
+        value: &ackee_reflect::PropertyValue,
+        ty: &ackee_reflect::TypeDesc,
+        id_of: &dyn Fn(u64) -> Option<u64>,
+    ) -> Option<Self> {
+        use ackee_reflect::{PropertyValue as V, TypeDesc as T};
+        let floats = |v: &[f32]| Self::Vector(v.iter().map(|x| f64::from(*x)).collect());
+        Some(match (value, ty) {
+            (V::Bool(b), _) => Self::Bool(*b),
+            (V::I32(v), _) => Self::Number(f64::from(*v)),
+            (V::I64(v), _) => Self::Number(*v as f64),
+            (V::U32(v), _) => Self::Number(f64::from(*v)),
+            (V::U64(v), _) => Self::Number(*v as f64),
+            (V::F32(v), _) => Self::Number(f64::from(*v)),
+            (V::F64(v), _) => Self::Number(*v),
+            (V::Vec2(v), _) => floats(v),
+            (V::Vec3(v), _) => floats(v),
+            (V::Vec4(v) | V::Quat(v) | V::Color(v), _) => floats(v),
+            (V::Mat4(v), _) => floats(v),
+            (V::String(s) | V::Asset(s), _) => Self::Text(s.clone()),
+            (V::Enum(v), T::Enum(desc)) => Self::Text(desc.name_of(*v)?.to_owned()),
+            (V::Enum(v), _) => Self::Number(f64::from(*v)),
+            (V::Entity(0), _) => Self::Number(0.0),
+            (V::Entity(bits), _) => Self::Number(id_of(*bits)? as f64),
+            (V::Array(items), T::Array(element) | T::FixedArray(element, _)) => {
+                let literals = items
+                    .iter()
+                    .map(|item| Self::from_value_resolving(item, element, id_of))
+                    .collect::<Option<Vec<_>>>()?;
+                if literals.iter().all(|l| matches!(l, Self::Number(_))) && !literals.is_empty() {
+                    Self::Vector(
+                        literals
+                            .iter()
+                            .map(|l| match l {
+                                Self::Number(n) => *n,
+                                _ => unreachable!("checked above"),
+                            })
+                            .collect(),
+                    )
+                } else {
+                    Self::List(literals)
+                }
+            }
+            (V::Struct(fields), T::Struct(desc)) => Self::Map(
+                fields
+                    .iter()
+                    .filter_map(|(name, v)| {
+                        let field = desc.fields.iter().find(|f| &f.name == name)?;
+                        Some((
+                            name.clone(),
+                            Self::from_value_resolving(v, &field.ty, id_of)?,
+                        ))
+                    })
+                    .collect(),
+            ),
+            (V::Array(_) | V::Struct(_), _) => return None,
+        })
+    }
+
+    /// Rewrites the scene ids of entity references in a literal of type `ty` (for copies of
+    /// entities that refer to each other). "None" (0) stays.
+    pub fn map_entity_ids(&mut self, ty: &ackee_reflect::TypeDesc, f: &mut dyn FnMut(u64) -> u64) {
+        use ackee_reflect::TypeDesc as T;
+        match (ty, self) {
+            (T::Entity, Self::Number(n)) => map_id(n, f),
+            (T::Array(element) | T::FixedArray(element, _), Self::Vector(items))
+                if matches!(**element, T::Entity) =>
+            {
+                for n in items {
+                    map_id(n, f);
+                }
+            }
+            (T::Array(element) | T::FixedArray(element, _), Self::List(items)) => {
+                for item in items {
+                    item.map_entity_ids(element, f);
+                }
+            }
+            (T::Struct(desc), Self::Map(entries)) => {
+                for field in &desc.fields {
+                    if let Some(entry) = entries.get_mut(&field.name) {
+                        entry.map_entity_ids(&field.ty, f);
+                    }
+                }
+            }
+            _ => {}
         }
+    }
+}
+
+fn map_id(n: &mut f64, f: &mut dyn FnMut(u64) -> u64) {
+    if *n > 0.0 && n.fract() == 0.0 {
+        *n = f(*n as u64) as f64;
     }
 }
 
@@ -653,10 +1147,42 @@ impl SceneFile {
         })
     }
 
+    /// One more than the largest authored id in the scene (1 for a scene without ids).
+    pub fn next_authored_id(&self) -> u64 {
+        let mut next = 1;
+        for entity in &self.entities {
+            entity.visit(&mut |e| {
+                if let Some(id) = e.id.filter(|&id| id < crate::ids::RUNTIME_IDS_START) {
+                    next = next.max(id + 1);
+                }
+            });
+        }
+        next
+    }
+
+    /// Gives every entity without an id (or with a duplicate one) a fresh authored id.
+    /// Returns whether anything changed.
+    pub fn assign_missing_ids(&mut self) -> bool {
+        let mut next = self.next_authored_id();
+        let mut seen = std::collections::HashSet::new();
+        let mut changed = false;
+        for entity in &mut self.entities {
+            entity.visit_mut(&mut |e| {
+                if e.id.is_none_or(|id| id == 0 || !seen.insert(id)) {
+                    e.id = Some(next);
+                    seen.insert(next);
+                    next += 1;
+                    changed = true;
+                }
+            });
+        }
+        changed
+    }
+
     /// The scene without entities: environment and globals.
     pub fn clone_settings(&self) -> Self {
         Self {
-            environment: self.environment,
+            environment: self.environment.clone(),
             globals: self.globals.clone(),
             entities: Vec::new(),
         }
@@ -668,25 +1194,33 @@ fn resolve_entity(
     base_dir: &Path,
     stack: &mut Vec<PathBuf>,
 ) -> Result<EntityDesc, SceneError> {
-    let Some(prefab) = &entity.prefab else {
-        return Ok(entity.clone());
+    let mut resolved = match &entity.prefab {
+        None => entity.clone(),
+        Some(prefab) => {
+            let path = base_dir.join(prefab);
+            if stack.contains(&path) {
+                return Err(SceneError::PrefabCycle(path));
+            }
+            let text = ackee_vfs::read_to_string(&path).map_err(|source| SceneError::Io {
+                path: path.clone(),
+                source,
+            })?;
+            let template: EntityDesc = ron::from_str(&text).map_err(|e| SceneError::Parse {
+                path: path.clone(),
+                message: e.to_string(),
+            })?;
+            stack.push(path.clone());
+            let template = resolve_entity(&template, base_dir, stack)?;
+            stack.pop();
+            merge_prefab(template, entity)
+        }
     };
-    let path = base_dir.join(prefab);
-    if stack.contains(&path) {
-        return Err(SceneError::PrefabCycle(path));
-    }
-    let text = ackee_vfs::read_to_string(&path).map_err(|source| SceneError::Io {
-        path: path.clone(),
-        source,
-    })?;
-    let template: EntityDesc = ron::from_str(&text).map_err(|e| SceneError::Parse {
-        path: path.clone(),
-        message: e.to_string(),
-    })?;
-    stack.push(path.clone());
-    let template = resolve_entity(&template, base_dir, stack)?;
-    stack.pop();
-    Ok(merge_prefab(template, entity))
+    resolved.children = resolved
+        .children
+        .iter()
+        .map(|child| resolve_entity(child, base_dir, stack))
+        .collect::<Result<_, _>>()?;
+    Ok(resolved)
 }
 
 /// Applies an instance on top of a prefab template.
@@ -695,8 +1229,14 @@ fn resolve_entity(
 /// - Transform: the instance's placement, with scales multiplied.
 /// - Components: the template's, with the instance's property overrides merged by type;
 ///   component types only on the instance are appended.
+/// - Children: the template's, followed by the instance's.
+///
+/// Ids come from the instance only: a template's ids would repeat in every instance, so
+/// template entities get runtime ids when spawned.
 pub fn merge_prefab(template: EntityDesc, instance: &EntityDesc) -> EntityDesc {
     let mut merged = template;
+    merged.visit_mut(&mut |e| e.id = None);
+    merged.id = instance.id;
     merged.prefab = None;
     if instance.name.is_some() {
         merged.name.clone_from(&instance.name);
@@ -712,6 +1252,9 @@ pub fn merge_prefab(template: EntityDesc, instance: &EntityDesc) -> EntityDesc {
         material,
         camera,
         directional_light,
+        point_light,
+        spot_light,
+        light_probes,
         rigid_body,
         collider,
         character_controller,
@@ -730,12 +1273,40 @@ pub fn merge_prefab(template: EntityDesc, instance: &EntityDesc) -> EntityDesc {
             None => merged.components.push(component.clone()),
         }
     }
+    merged.children.extend(instance.children.iter().cloned());
     merged
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn material_files_parse_and_save_only_what_differs() {
+        let path = Path::new("glass.material.ron");
+        let glass = MaterialDesc::parse(
+            "(template: Transparent, base_color: (0.6, 0.8, 1.0, 0.3), roughness: 0.05, double_sided: true)",
+            path,
+        )
+        .unwrap();
+        assert_eq!(glass.template, MaterialTemplate::Transparent);
+        assert!(glass.double_sided);
+        assert_eq!((glass.alpha_cutoff, glass.normal_scale), (0.5, 1.0));
+        let text = glass.to_ron();
+        assert!(
+            !text.contains("alpha_cutoff") && !text.contains("asset"),
+            "{text}"
+        );
+        assert_eq!(MaterialDesc::parse(&text, path).unwrap(), glass);
+
+        let error = MaterialDesc::parse("(asset: Some(\"other.material.ron\"))", path).unwrap_err();
+        assert!(
+            error.to_string().contains("another material file"),
+            "{error}"
+        );
+        let default = MaterialDesc::default().to_ron();
+        assert!(!default.contains("template"), "{default}");
+    }
 
     const SCENE: &str = r#"(
         globals: { "score": 0.0 },
@@ -785,10 +1356,82 @@ mod tests {
     }
 
     #[test]
+    fn nested_children_parse_round_trip_and_merge_from_prefabs() {
+        let text = r#"(entities: [(
+            name: Some("Cart"),
+            transform: (translation: (5.0, 0.0, 0.0)),
+            children: [
+                (name: Some("Wheel"), transform: (translation: (1.0, 0.0, 0.0)),
+                 children: [(name: Some("Hubcap"))]),
+            ],
+        )])"#;
+        let scene = SceneFile::parse(text, Path::new("cart.ron")).unwrap();
+        let cart = &scene.entities[0];
+        assert_eq!(cart.children.len(), 1);
+        assert_eq!(cart.children[0].children[0].name.as_deref(), Some("Hubcap"));
+        assert!(cart.without_children().children.is_empty());
+        let reparsed = SceneFile::parse(&scene.to_ron(), Path::new("again.ron")).unwrap();
+        assert_eq!(scene, reparsed);
+        assert!(
+            !SceneFile::parse(SCENE, Path::new("level.ron"))
+                .unwrap()
+                .to_ron()
+                .contains("children"),
+            "flat scenes don't mention children"
+        );
+
+        let template = EntityDesc {
+            children: vec![EntityDesc {
+                name: Some("FromPrefab".into()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let instance = EntityDesc {
+            children: vec![EntityDesc {
+                name: Some("FromInstance".into()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let merged = merge_prefab(template, &instance);
+        let names: Vec<_> = merged
+            .children
+            .iter()
+            .map(|c| c.name.clone().unwrap())
+            .collect();
+        assert_eq!(names, ["FromPrefab", "FromInstance"]);
+    }
+
+    #[test]
     fn round_trips_through_ron() {
         let scene = SceneFile::parse(SCENE, Path::new("level.ron")).unwrap();
         let reparsed = SceneFile::parse(&scene.to_ron(), Path::new("again.ron")).unwrap();
         assert_eq!(scene, reparsed);
+    }
+
+    #[test]
+    fn environments_describe_screen_space_effects() {
+        let scene = SceneFile::parse(
+            "(environment: (anti_aliasing: Taa, ambient_occlusion: Some((radius: 1.0))))",
+            Path::new("level.ron"),
+        )
+        .unwrap();
+        assert_eq!(scene.environment.anti_aliasing, AntiAliasingDesc::Taa);
+        assert_eq!(
+            scene.environment.ambient_occlusion,
+            Some(AmbientOcclusionDesc {
+                radius: 1.0,
+                intensity: 1.0
+            })
+        );
+        let text = scene.to_ron();
+        assert_eq!(
+            SceneFile::parse(&text, Path::new("level.ron")).unwrap(),
+            scene
+        );
+        let plain = SceneFile::default().to_ron();
+        assert!(!plain.contains("anti_aliasing") && !plain.contains("ambient_occlusion"));
     }
 
     #[test]
@@ -845,29 +1488,199 @@ mod tests {
 
     #[test]
     fn property_literals_convert_by_type() {
-        use ackee_reflect::{PropertyType as T, PropertyValue as V};
+        use ackee_reflect::{PropertyValue as V, TypeDesc as T};
         assert_eq!(
-            PropertyLiteral::Number(3.0).to_value(T::F32),
+            PropertyLiteral::Number(3.0).to_value(&T::F32),
             Some(V::F32(3.0))
         );
         assert_eq!(
-            PropertyLiteral::Number(3.0).to_value(T::I32),
+            PropertyLiteral::Number(3.0).to_value(&T::I32),
             Some(V::I32(3))
         );
-        assert_eq!(PropertyLiteral::Number(-1.0).to_value(T::U32), None);
-        assert_eq!(PropertyLiteral::Bool(true).to_value(T::F32), None);
+        assert_eq!(PropertyLiteral::Number(-1.0).to_value(&T::U32), None);
+        assert_eq!(PropertyLiteral::Bool(true).to_value(&T::F32), None);
         assert_eq!(
-            PropertyLiteral::Vector(vec![1.0, 2.0, 3.0]).to_value(T::Vec3),
+            PropertyLiteral::Vector(vec![1.0, 2.0, 3.0]).to_value(&T::Vec3),
             Some(V::Vec3([1.0, 2.0, 3.0]))
         );
         assert_eq!(
-            PropertyLiteral::Vector(vec![1.0, 2.0]).to_value(T::Vec3),
+            PropertyLiteral::Vector(vec![1.0, 2.0]).to_value(&T::Vec3),
             None
         );
         assert_eq!(
-            PropertyLiteral::from_value(&V::I32(7)),
-            PropertyLiteral::Number(7.0)
+            PropertyLiteral::from_value(&V::I32(7), &T::I32),
+            Some(PropertyLiteral::Number(7.0))
         );
+    }
+
+    #[test]
+    fn rich_property_literals_round_trip_through_ron() {
+        use std::sync::Arc;
+
+        use ackee_reflect::{EnumDesc, FieldDesc, PropertyValue as V, StructDesc, TypeDesc as T};
+        let mood = T::Enum(Arc::new(EnumDesc {
+            name: "Mood".into(),
+            values: vec![("Calm".into(), 0), ("Angry".into(), 3)],
+        }));
+        let stats = T::Struct(Arc::new(StructDesc {
+            name: "Stats".into(),
+            size: 24,
+            align: 8,
+            fields: vec![
+                FieldDesc::new("title", T::String, 0),
+                FieldDesc::new("health", T::F32, 16),
+                FieldDesc::new("mood", mood.clone(), 20),
+            ],
+        }));
+        let cases = [
+            (T::String, V::String("Ackee \"engine\"".into())),
+            (T::Asset, V::Asset("textures/a.png".into())),
+            (mood.clone(), V::Enum(3)),
+            (T::Color, V::Color([1.0, 0.5, 0.25, 1.0])),
+            (
+                T::Array(Box::new(T::I32)),
+                V::Array(vec![V::I32(1), V::I32(2)]),
+            ),
+            (
+                T::Array(Box::new(T::String)),
+                V::Array(vec![V::String("a".into())]),
+            ),
+            (T::Array(Box::new(T::I32)), V::Array(vec![])),
+            (
+                T::FixedArray(Box::new(mood.clone()), 2),
+                V::Array(vec![V::Enum(0), V::Enum(3)]),
+            ),
+            (
+                stats.clone(),
+                V::Struct(vec![
+                    ("title".into(), V::String("Hero".into())),
+                    ("health".into(), V::F32(80.0)),
+                    ("mood".into(), V::Enum(0)),
+                ]),
+            ),
+            (
+                T::Array(Box::new(stats.clone())),
+                V::Array(vec![V::Struct(vec![
+                    ("title".into(), V::String("A".into())),
+                    ("health".into(), V::F32(1.0)),
+                    ("mood".into(), V::Enum(3)),
+                ])]),
+            ),
+        ];
+        for (ty, value) in cases {
+            let literal = PropertyLiteral::from_value(&value, &ty).unwrap();
+            let text = ron::to_string(&literal).unwrap();
+            let parsed: PropertyLiteral = ron::from_str(&text).unwrap();
+            assert_eq!(parsed.to_value(&ty), Some(value.clone()), "{ty}: {text}");
+        }
+        assert_eq!(
+            PropertyLiteral::Text("Angry".into()).to_value(&mood),
+            Some(V::Enum(3))
+        );
+        assert_eq!(PropertyLiteral::Text("Sad".into()).to_value(&mood), None);
+        assert_eq!(PropertyLiteral::from_value(&V::Entity(5), &T::Entity), None);
+        // Removed struct fields are skipped rather than failing the whole value.
+        let old: PropertyLiteral = ron::from_str(r#"{ "title": "Old", "removed": 1.0 }"#).unwrap();
+        assert_eq!(
+            old.to_value(&stats),
+            Some(V::Struct(vec![("title".into(), V::String("Old".into()))]))
+        );
+    }
+
+    #[test]
+    fn entity_references_are_stored_as_scene_ids() {
+        use std::sync::Arc;
+
+        use ackee_reflect::{FieldDesc, PropertyValue as V, StructDesc, TypeDesc as T};
+        // Scene id 3 is entity bits 0x1_0000_0009, 4 is 0x2_0000_000A.
+        let entity_of = |id: u64| match id {
+            3 => Some(0x1_0000_0009),
+            4 => Some(0x2_0000_000A),
+            _ => None,
+        };
+        let id_of = |bits: u64| match bits {
+            0x1_0000_0009 => Some(3),
+            0x2_0000_000A => Some(4),
+            _ => None,
+        };
+        let pair = T::Struct(Arc::new(StructDesc {
+            name: "Pair".into(),
+            size: 16,
+            align: 8,
+            fields: vec![
+                FieldDesc::new("a", T::Entity, 0),
+                FieldDesc::new("b", T::Entity, 8),
+            ],
+        }));
+        let entities = T::Array(Box::new(T::Entity));
+        let cases = [
+            (T::Entity, V::Entity(0x1_0000_0009)),
+            (T::Entity, V::Entity(0)),
+            (
+                entities.clone(),
+                V::Array(vec![
+                    V::Entity(0x2_0000_000A),
+                    V::Entity(0),
+                    V::Entity(0x1_0000_0009),
+                ]),
+            ),
+            (
+                pair.clone(),
+                V::Struct(vec![
+                    ("a".into(), V::Entity(0x2_0000_000A)),
+                    ("b".into(), V::Entity(0)),
+                ]),
+            ),
+        ];
+        for (ty, value) in cases {
+            let mut literal = PropertyLiteral::from_value_resolving(&value, &ty, &id_of).unwrap();
+            let text = ron::to_string(&literal).unwrap();
+            let parsed: PropertyLiteral = ron::from_str(&text).unwrap();
+            assert_eq!(
+                parsed.to_value_resolving(&ty, &entity_of),
+                Some(value.clone()),
+                "{ty}: {text}"
+            );
+            // Copies of entities that refer to each other get their references moved along.
+            literal.map_entity_ids(&ty, &mut |id| id + 10);
+            let moved = |id: u64| entity_of(id - 10);
+            assert_eq!(
+                literal.to_value_resolving(&ty, &moved),
+                Some(value),
+                "{ty}: {text}"
+            );
+        }
+        assert!(
+            pair.contains_entities() && entities.contains_entities() && !T::F32.contains_entities()
+        );
+        // Unknown ids and entities without ids don't resolve.
+        assert_eq!(
+            PropertyLiteral::Number(5.0).to_value_resolving(&T::Entity, &entity_of),
+            None
+        );
+        assert_eq!(
+            PropertyLiteral::from_value_resolving(&V::Entity(77), &T::Entity, &id_of),
+            None
+        );
+        assert_eq!(PropertyLiteral::Number(3.0).to_value(&T::Entity), None);
+        assert_eq!(
+            PropertyLiteral::Number(0.0).to_value(&T::Entity),
+            Some(V::Entity(0))
+        );
+
+        // Ids: missing and duplicate ones are filled in after the largest authored id.
+        let mut scene: SceneFile = ron::from_str(
+            "(entities: [(id: Some(4), children: [(), (id: Some(4))]), (id: Some(1099511627777))])",
+        )
+        .unwrap();
+        assert_eq!(scene.next_authored_id(), 5);
+        assert!(scene.assign_missing_ids());
+        let mut ids = Vec::new();
+        for entity in &scene.entities {
+            entity.visit(&mut |e| ids.push(e.id.unwrap()));
+        }
+        assert_eq!(ids, [4, 5, 6, 1099511627777]);
+        assert!(!scene.assign_missing_ids());
     }
 
     #[test]

@@ -78,7 +78,7 @@ pub fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
     navigate(ui, editor, state, rect, hovered);
     draw_grid(&painter, &editor.camera, rect);
     draw_markers(&painter, editor, rect);
-    if let Some(entity) = editor.selection() {
+    for entity in editor.selected() {
         draw_selection(&painter, editor, entity, rect);
     }
 
@@ -92,7 +92,10 @@ pub fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
     {
         let ray = viewport_ray(&editor.camera, rect, pos);
         let picked = editor.pick(&ray);
-        editor.select(picked);
+        match picked {
+            Some(entity) if ui.input(|i| i.modifiers.command) => editor.toggle_selected(entity),
+            _ => editor.select(picked),
+        }
         if editor.state() == PlayState::Playing {
             state.game_has_focus = false;
         }
@@ -185,7 +188,7 @@ fn gizmo(ui: &egui::Ui, editor: &mut Editor, state: &mut UiState, rect: Rect) ->
     let (Some(entity), true) = (editor.selection(), state.navigation.is_none()) else {
         return false;
     };
-    let Some(transform) = editor.transform(entity) else {
+    let Some(transform) = editor.world_transform(entity) else {
         return false;
     };
     let camera = editor.camera;
@@ -249,7 +252,7 @@ fn gizmo(ui: &egui::Ui, editor: &mut Editor, state: &mut UiState, rect: Rect) ->
             ),
             scale: Vec3::new(scale.x as f32, scale.y as f32, scale.z as f32),
         };
-        let result = editor.set_transform(entity, moved, Some("gizmo".into()));
+        let result = editor.set_world_transform(entity, moved, Some("gizmo".into()));
         state.report(result);
         return true;
     }
@@ -329,7 +332,7 @@ fn draw_markers(painter: &egui::Painter, editor: &Editor, rect: Rect) {
         if !rect.contains(pos) {
             continue;
         }
-        let selected = editor.selection() == Some(entity);
+        let selected = editor.is_selected(entity);
         let color = match kind {
             EntityKind::Light => Color32::from_rgb(255, 214, 90),
             EntityKind::Particles => Color32::from_rgb(255, 150, 60),

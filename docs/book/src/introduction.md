@@ -41,8 +41,10 @@ impl Behaviour for Spinner {
 - **Components with lifecycle callbacks** (`on_begin_play`, `on_tick`, `on_end_play`) and
   **reflected properties** that show up in the editor and in save games.
 - **Scenes and prefabs** in readable RON files.
-- **3D rendering:** physically based materials, shadows, HDR, bloom, tonemapping and skinned
-  glTF models with animation blending.
+- **3D rendering:** physically based materials with texture maps and material files,
+  directional, point and spot lights, cascaded shadows, sky lighting and baked light probes,
+  ambient occlusion and anti-aliasing, HDR, bloom, tonemapping, and skinned glTF models with
+  animation blending.
 - **2D rendering:** sprites, sprite sheets and animations, and an orthographic camera.
 - **Particles**, **in-game UI** (text, rectangles, images), **physics** (rapier), **audio**
   (kira), **input action maps**, and recording and replaying input.

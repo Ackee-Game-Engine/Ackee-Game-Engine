@@ -1,10 +1,11 @@
-//! Typed queries over archetypes.
+//! Typed queries over archetypes, with optional filters.
 
 use std::fmt;
 use std::marker::PhantomData;
 use std::ptr::NonNull;
 
 use crate::archetype::Archetype;
+use crate::change::{ComponentTicks, Ticks};
 use crate::component::{Component, ComponentId, Components};
 use crate::entity::Entity;
 
@@ -56,7 +57,7 @@ pub unsafe trait QueryData {
 
     /// # Safety
     /// `archetype` must match this query's state.
-    unsafe fn fetch(state: Self::State, archetype: &Archetype) -> Self::Fetch;
+    unsafe fn fetch(state: Self::State, archetype: &Archetype, ticks: Ticks) -> Self::Fetch;
 
     /// # Safety
     /// `row` must be in bounds, and each row may be fetched at most once per iteration.
@@ -66,7 +67,8 @@ pub unsafe trait QueryData {
 /// Marker for queries that only read, which can run on a shared `&World`.
 ///
 /// # Safety
-/// Implementors must not report any writes in `update_access`.
+/// Implementors must not report any writes in `update_access`, and `item` must not
+/// write change ticks.
 pub unsafe trait ReadOnlyQueryData: QueryData {}
 
 // SAFETY: reads component T only.
@@ -84,7 +86,7 @@ unsafe impl<T: Component> QueryData for &T {
     fn matches(state: ComponentId, archetype: &Archetype) -> bool {
         archetype.has(state)
     }
-    unsafe fn fetch(state: ComponentId, archetype: &Archetype) -> NonNull<T> {
+    unsafe fn fetch(state: ComponentId, archetype: &Archetype, _: Ticks) -> NonNull<T> {
         archetype
             .column(state)
             .expect("archetype matches query")
@@ -99,11 +101,33 @@ unsafe impl<T: Component> QueryData for &T {
 // SAFETY: only reads.
 unsafe impl<T: Component> ReadOnlyQueryData for &T {}
 
-// SAFETY: writes component T only.
+/// Fetch state of `&mut T`: the values, their ticks, and the tick to stamp.
+#[doc(hidden)]
+pub struct WriteFetch<T> {
+    values: NonNull<T>,
+    ticks: NonNull<ComponentTicks>,
+    this_run: u64,
+}
+
+impl<T> Clone for WriteFetch<T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<T> Copy for WriteFetch<T> {}
+
+impl<T> fmt::Debug for WriteFetch<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WriteFetch").finish_non_exhaustive()
+    }
+}
+
+// SAFETY: writes component T only (and its change ticks).
 unsafe impl<T: Component> QueryData for &mut T {
     type Item<'w> = &'w mut T;
     type State = ComponentId;
-    type Fetch = NonNull<T>;
+    type Fetch = WriteFetch<T>;
 
     fn init_state(components: &Components) -> Option<ComponentId> {
         components.id_of::<T>()
@@ -114,17 +138,22 @@ unsafe impl<T: Component> QueryData for &mut T {
     fn matches(state: ComponentId, archetype: &Archetype) -> bool {
         archetype.has(state)
     }
-    unsafe fn fetch(state: ComponentId, archetype: &Archetype) -> NonNull<T> {
-        archetype
-            .column(state)
-            .expect("archetype matches query")
-            .data_ptr()
-            .cast()
+    unsafe fn fetch(state: ComponentId, archetype: &Archetype, ticks: Ticks) -> WriteFetch<T> {
+        let column = archetype.column(state).expect("archetype matches query");
+        WriteFetch {
+            values: column.data_ptr().cast(),
+            ticks: column.ticks_ptr(),
+            this_run: ticks.this_run,
+        }
     }
-    unsafe fn item<'w>(fetch: &NonNull<T>, row: usize) -> &'w mut T {
+    unsafe fn item<'w>(fetch: &WriteFetch<T>, row: usize) -> &'w mut T {
         // SAFETY: row is in bounds, each row is yielded once, and access checks
-        // guarantee no other reference to this component exists in the query.
-        unsafe { fetch.add(row).as_mut() }
+        // guarantee no other reference to this component exists in the query. The tick
+        // cells are `UnsafeCell`s, so writing through the shared-derived pointer is sound.
+        unsafe {
+            (*fetch.ticks.add(row).as_ptr()).changed = fetch.this_run;
+            fetch.values.add(row).as_mut()
+        }
     }
 }
 
@@ -145,7 +174,11 @@ unsafe impl<T: Component> QueryData for Option<&T> {
     fn matches(_: Option<ComponentId>, _: &Archetype) -> bool {
         true
     }
-    unsafe fn fetch(state: Option<ComponentId>, archetype: &Archetype) -> Option<NonNull<T>> {
+    unsafe fn fetch(
+        state: Option<ComponentId>,
+        archetype: &Archetype,
+        _: Ticks,
+    ) -> Option<NonNull<T>> {
         state
             .and_then(|id| archetype.column(id))
             .map(|c| c.data_ptr().cast())
@@ -171,7 +204,7 @@ unsafe impl QueryData for Entity {
     fn matches(_: (), _: &Archetype) -> bool {
         true
     }
-    unsafe fn fetch(_: (), archetype: &Archetype) -> NonNull<Entity> {
+    unsafe fn fetch(_: (), archetype: &Archetype, _: Ticks) -> NonNull<Entity> {
         NonNull::from(archetype.entities.as_slice()).cast()
     }
     // `Self::Item<'w>` (not `Entity`) keeps `'w` early-bound, matching the trait.
@@ -204,10 +237,10 @@ macro_rules! impl_query_for_tuple {
                 let ($($name,)*) = state;
                 true $(&& $name::matches($name, archetype))*
             }
-            unsafe fn fetch(state: Self::State, archetype: &Archetype) -> Self::Fetch {
+            unsafe fn fetch(state: Self::State, archetype: &Archetype, ticks: Ticks) -> Self::Fetch {
                 let ($($name,)*) = state;
                 // SAFETY: the tuple matches, so every element matches.
-                ($(unsafe { $name::fetch($name, archetype) },)*)
+                ($(unsafe { $name::fetch($name, archetype, ticks) },)*)
             }
             unsafe fn item<'w>(fetch: &Self::Fetch, row: usize) -> Self::Item<'w> {
                 let ($($name,)*) = fetch;
@@ -229,23 +262,219 @@ impl_query_for_tuple!(A, B, C, D, E, F);
 impl_query_for_tuple!(A, B, C, D, E, F, G);
 impl_query_for_tuple!(A, B, C, D, E, F, G, H);
 
-/// Iterator over all entities matching a query.
-pub struct QueryIter<'w, Q: QueryData> {
+// ----- Filters ---------------------------------------------------------------------------
+
+/// Narrows which entities a query yields without fetching anything: [`With`],
+/// [`Without`], [`Added`], [`Changed`], or a tuple of these (all must match).
+///
+/// # Safety
+/// `filter_row` must only read change ticks, and only for rows in bounds.
+pub unsafe trait QueryFilter {
+    type State: Copy;
+    type Fetch: Copy;
+
+    /// Returns `None` if the filter can never match.
+    fn init_state(components: &Components) -> Option<Self::State>;
+    fn matches(state: Self::State, archetype: &Archetype) -> bool;
+
+    /// # Safety
+    /// `archetype` must match this filter's state.
+    unsafe fn fetch(state: Self::State, archetype: &Archetype, ticks: Ticks) -> Self::Fetch;
+
+    /// # Safety
+    /// `row` must be in bounds of the fetched archetype.
+    unsafe fn filter_row(fetch: &Self::Fetch, row: usize) -> bool;
+}
+
+// SAFETY: matches everything and reads nothing.
+unsafe impl QueryFilter for () {
+    type State = ();
+    type Fetch = ();
+
+    fn init_state(_: &Components) -> Option<()> {
+        Some(())
+    }
+    fn matches(_: (), _: &Archetype) -> bool {
+        true
+    }
+    unsafe fn fetch(_: (), _: &Archetype, _: Ticks) {}
+    unsafe fn filter_row(_: &(), _: usize) -> bool {
+        true
+    }
+}
+
+/// Matches entities that have component `T`, without fetching it.
+pub struct With<T>(PhantomData<T>);
+
+// SAFETY: archetype-level only; reads nothing per row.
+unsafe impl<T: Component> QueryFilter for With<T> {
+    type State = ComponentId;
+    type Fetch = ();
+
+    fn init_state(components: &Components) -> Option<ComponentId> {
+        components.id_of::<T>()
+    }
+    fn matches(state: ComponentId, archetype: &Archetype) -> bool {
+        archetype.has(state)
+    }
+    unsafe fn fetch(_: ComponentId, _: &Archetype, _: Ticks) {}
+    unsafe fn filter_row(_: &(), _: usize) -> bool {
+        true
+    }
+}
+
+/// Matches entities that do not have component `T`.
+pub struct Without<T>(PhantomData<T>);
+
+// SAFETY: archetype-level only; reads nothing per row.
+unsafe impl<T: Component> QueryFilter for Without<T> {
+    type State = Option<ComponentId>;
+    type Fetch = ();
+
+    fn init_state(components: &Components) -> Option<Option<ComponentId>> {
+        Some(components.id_of::<T>())
+    }
+    fn matches(state: Option<ComponentId>, archetype: &Archetype) -> bool {
+        state.is_none_or(|id| !archetype.has(id))
+    }
+    unsafe fn fetch(_: Option<ComponentId>, _: &Archetype, _: Ticks) {}
+    unsafe fn filter_row(_: &(), _: usize) -> bool {
+        true
+    }
+}
+
+/// Fetch state of the tick filters.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug)]
+pub struct TickFetch {
+    ticks: NonNull<ComponentTicks>,
+    last_run: u64,
+}
+
+/// Matches entities whose `T` was added since the system last ran.
+pub struct Added<T>(PhantomData<T>);
+
+// SAFETY: reads the change ticks of T for rows in bounds.
+unsafe impl<T: Component> QueryFilter for Added<T> {
+    type State = ComponentId;
+    type Fetch = TickFetch;
+
+    fn init_state(components: &Components) -> Option<ComponentId> {
+        components.id_of::<T>()
+    }
+    fn matches(state: ComponentId, archetype: &Archetype) -> bool {
+        archetype.has(state)
+    }
+    unsafe fn fetch(state: ComponentId, archetype: &Archetype, ticks: Ticks) -> TickFetch {
+        let column = archetype.column(state).expect("archetype matches filter");
+        TickFetch {
+            ticks: column.ticks_ptr(),
+            last_run: ticks.last_run,
+        }
+    }
+    unsafe fn filter_row(fetch: &TickFetch, row: usize) -> bool {
+        // SAFETY: row is in bounds (caller contract); the cell is copied out.
+        unsafe { (*fetch.ticks.add(row).as_ptr()).is_added(fetch.last_run) }
+    }
+}
+
+/// Matches entities whose `T` was added or mutably accessed since the system last ran.
+pub struct Changed<T>(PhantomData<T>);
+
+// SAFETY: reads the change ticks of T for rows in bounds.
+unsafe impl<T: Component> QueryFilter for Changed<T> {
+    type State = ComponentId;
+    type Fetch = TickFetch;
+
+    fn init_state(components: &Components) -> Option<ComponentId> {
+        components.id_of::<T>()
+    }
+    fn matches(state: ComponentId, archetype: &Archetype) -> bool {
+        archetype.has(state)
+    }
+    unsafe fn fetch(state: ComponentId, archetype: &Archetype, ticks: Ticks) -> TickFetch {
+        let column = archetype.column(state).expect("archetype matches filter");
+        TickFetch {
+            ticks: column.ticks_ptr(),
+            last_run: ticks.last_run,
+        }
+    }
+    unsafe fn filter_row(fetch: &TickFetch, row: usize) -> bool {
+        // SAFETY: row is in bounds (caller contract); the cell is copied out.
+        unsafe { (*fetch.ticks.add(row).as_ptr()).is_changed(fetch.last_run) }
+    }
+}
+
+macro_rules! impl_filter_for_tuple {
+    ($($name:ident),*) => {
+        #[allow(non_snake_case)]
+        // SAFETY: forwards to each element.
+        unsafe impl<$($name: QueryFilter),*> QueryFilter for ($($name,)*) {
+            type State = ($($name::State,)*);
+            type Fetch = ($($name::Fetch,)*);
+
+            fn init_state(components: &Components) -> Option<Self::State> {
+                Some(($($name::init_state(components)?,)*))
+            }
+            fn matches(state: Self::State, archetype: &Archetype) -> bool {
+                let ($($name,)*) = state;
+                true $(&& $name::matches($name, archetype))*
+            }
+            unsafe fn fetch(state: Self::State, archetype: &Archetype, ticks: Ticks) -> Self::Fetch {
+                let ($($name,)*) = state;
+                // SAFETY: the tuple matches, so every element matches.
+                ($(unsafe { $name::fetch($name, archetype, ticks) },)*)
+            }
+            unsafe fn filter_row(fetch: &Self::Fetch, row: usize) -> bool {
+                let ($($name,)*) = fetch;
+                // SAFETY: forwarded caller contract.
+                true $(&& unsafe { $name::filter_row($name, row) })*
+            }
+        }
+    };
+}
+
+impl_filter_for_tuple!(A);
+impl_filter_for_tuple!(A, B);
+impl_filter_for_tuple!(A, B, C);
+impl_filter_for_tuple!(A, B, C, D);
+
+macro_rules! impl_filter_debug {
+    ($($name:ident),*) => {$(
+        impl<T> fmt::Debug for $name<T> {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                write!(f, concat!(stringify!($name), "<{}>"), std::any::type_name::<T>())
+            }
+        }
+    )*};
+}
+
+impl_filter_debug!(With, Without, Added, Changed);
+
+// ----- Iteration -------------------------------------------------------------------------
+
+/// Iterator over all entities matching a query and its filter.
+pub struct QueryIter<'w, Q: QueryData, F: QueryFilter = ()> {
     archetypes: &'w [Archetype],
-    state: Option<Q::State>,
+    state: Option<(Q::State, F::State)>,
+    ticks: Ticks,
     next_archetype: usize,
-    current: Option<(Q::Fetch, usize)>,
+    current: Option<(Q::Fetch, F::Fetch, usize)>,
     row: usize,
     /// Mutable queries hold the world exclusively for `'w`.
     _marker: PhantomData<&'w mut ()>,
 }
 
-impl<'w, Q: QueryData> QueryIter<'w, Q> {
+impl<'w, Q: QueryData, F: QueryFilter> QueryIter<'w, Q, F> {
     /// # Safety
     /// If `Q` writes, the caller must have exclusive access to `archetypes` for `'w`.
-    pub(crate) unsafe fn new(archetypes: &'w [Archetype], components: &Components) -> Self {
-        let state = Q::init_state(components);
-        if let Some(state) = state {
+    pub(crate) unsafe fn new(
+        archetypes: &'w [Archetype],
+        components: &Components,
+        ticks: Ticks,
+    ) -> Self {
+        let state = Q::init_state(components).zip(F::init_state(components));
+        if let Some((state, _)) = state {
             let mut access = Access::default();
             Q::update_access(state, &mut access);
             access.assert_no_conflicts(std::any::type_name::<Q>());
@@ -253,6 +482,7 @@ impl<'w, Q: QueryData> QueryIter<'w, Q> {
         Self {
             archetypes,
             state,
+            ticks,
             next_archetype: 0,
             current: None,
             row: 0,
@@ -261,34 +491,48 @@ impl<'w, Q: QueryData> QueryIter<'w, Q> {
     }
 }
 
-impl<'w, Q: QueryData> Iterator for QueryIter<'w, Q> {
+impl<'w, Q: QueryData, F: QueryFilter> Iterator for QueryIter<'w, Q, F> {
     type Item = Q::Item<'w>;
 
     fn next(&mut self) -> Option<Self::Item> {
         loop {
-            if let Some((fetch, len)) = &self.current
-                && self.row < *len
-            {
-                let row = self.row;
-                self.row += 1;
-                // SAFETY: row < archetype length, and each row is yielded once.
-                return Some(unsafe { Q::item(fetch, row) });
+            if let Some((fetch, filter, len)) = &self.current {
+                while self.row < *len {
+                    let row = self.row;
+                    self.row += 1;
+                    // SAFETY: row < archetype length.
+                    if unsafe { F::filter_row(filter, row) } {
+                        // SAFETY: row < archetype length, and each row is yielded at most once.
+                        return Some(unsafe { Q::item(fetch, row) });
+                    }
+                }
             }
-            let state = self.state?;
+            let (state, filter_state) = self.state?;
             let archetype = self.archetypes.get(self.next_archetype)?;
             self.next_archetype += 1;
             self.row = 0;
-            self.current = (archetype.len() > 0 && Q::matches(state, archetype))
-                // SAFETY: the archetype matches the query.
-                .then(|| (unsafe { Q::fetch(state, archetype) }, archetype.len()));
+            let matches = archetype.len() > 0
+                && Q::matches(state, archetype)
+                && F::matches(filter_state, archetype);
+            self.current = matches.then(|| {
+                // SAFETY: the archetype matches the query and the filter.
+                unsafe {
+                    (
+                        Q::fetch(state, archetype, self.ticks),
+                        F::fetch(filter_state, archetype, self.ticks),
+                        archetype.len(),
+                    )
+                }
+            });
         }
     }
 }
 
-impl<Q: QueryData> fmt::Debug for QueryIter<'_, Q> {
+impl<Q: QueryData, F: QueryFilter> fmt::Debug for QueryIter<'_, Q, F> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("QueryIter")
             .field("query", &std::any::type_name::<Q>())
+            .field("filter", &std::any::type_name::<F>())
             .finish_non_exhaustive()
     }
 }

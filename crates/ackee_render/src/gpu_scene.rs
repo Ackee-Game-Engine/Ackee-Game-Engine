@@ -1,0 +1,408 @@
+//! The GPU scene: per-object data on the GPU, frustum culling and instanced draw batches.
+//!
+//! - **Full tier:** every object of a frame sits in one storage buffer, indexed by instance.
+//!   Batches draw with indirect draws where the device allows a first instance in them.
+//! - **Downlevel tier:** objects go into uniform chunks of [`OBJECT_CHUNK`] entries (16 KiB,
+//!   the WebGL2 minimum uniform block size), each bound with a dynamic offset; batches never
+//!   span two chunks.
+//!
+//! Both tiers cull meshes against the view frustum on the CPU and draw runs of the same
+//! pipeline, material and mesh as one instanced draw.
+
+use ackee_core::math::{Mat4, Vec3, Vec4};
+use bytemuck::{Pod, Zeroable};
+
+/// Objects per uniform chunk on the Downlevel tier. Must match `common/object.wgsl`.
+pub const OBJECT_CHUNK: usize = 128;
+
+/// Per-object data: the model matrix and its inverse-transpose for normals.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+pub(crate) struct ObjectUniform {
+    pub model: [[f32; 4]; 4],
+    pub normal_matrix: [[f32; 4]; 4],
+}
+
+impl ObjectUniform {
+    pub fn new(model: &Mat4) -> Self {
+        Self {
+            model: model.to_cols_array_2d(),
+            normal_matrix: model.inverse().transpose().to_cols_array_2d(),
+        }
+    }
+}
+
+/// An axis-aligned box in a mesh's local space.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Aabb {
+    pub min: Vec3,
+    pub max: Vec3,
+}
+
+impl Aabb {
+    /// The bounds of some points; a point at the origin when there are none.
+    pub fn from_points(points: impl IntoIterator<Item = [f32; 3]>) -> Self {
+        let mut points = points.into_iter().map(Vec3::from);
+        let Some(first) = points.next() else {
+            return Self {
+                min: Vec3::ZERO,
+                max: Vec3::ZERO,
+            };
+        };
+        points.fold(
+            Self {
+                min: first,
+                max: first,
+            },
+            |b, p| Self {
+                min: b.min.min(p),
+                max: b.max.max(p),
+            },
+        )
+    }
+}
+
+/// The six planes of a view-projection's frustum (wgpu clip space: depth 0 to 1), as
+/// `(normal, distance)` with the inside positive.
+#[derive(Debug, Clone, Copy)]
+pub struct Frustum([Vec4; 6]);
+
+impl Frustum {
+    pub fn new(view_proj: &Mat4) -> Self {
+        let [r0, r1, r2, r3] = [0, 1, 2, 3].map(|i| view_proj.row(i));
+        Self([r3 + r0, r3 - r0, r3 + r1, r3 - r1, r2, r3 - r2])
+    }
+
+    /// Whether a box transformed by `model` may be inside. Conservative: boxes crossing a
+    /// plane count as visible.
+    pub fn intersects(&self, model: &Mat4, bounds: &Aabb) -> bool {
+        let center = model.transform_point3((bounds.min + bounds.max) * 0.5);
+        let half = (bounds.max - bounds.min) * 0.5;
+        // The world-space half extents of the transformed box, per axis.
+        let axes = [model.x_axis, model.y_axis, model.z_axis].map(|a| a.truncate().abs());
+        let extents = axes[0] * half.x + axes[1] * half.y + axes[2] * half.z;
+        self.0.iter().all(|plane| {
+            let normal = plane.truncate();
+            normal.dot(center) + plane.w >= -normal.abs().dot(extents)
+        })
+    }
+}
+
+/// One mesh draw before batching: what it draws with and its object data.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct DrawItem<K: Copy + Eq> {
+    /// The pipeline (and anything else, such as a material) that must match to share a batch.
+    pub key: K,
+    /// Skinned meshes can't be instanced; each gets its own batch.
+    pub instanced: bool,
+}
+
+/// A run of objects drawn with one call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Batch<K> {
+    pub key: K,
+    /// The first object's index in the frame's object list.
+    pub first: u32,
+    pub count: u32,
+}
+
+/// Groups consecutive items with the same key into batches, one object per item in order,
+/// starting at object index `start`. With `chunk`, a batch never crosses a multiple of it.
+pub(crate) fn batch<K: Copy + Eq>(
+    items: &[DrawItem<K>],
+    start: u32,
+    chunk: Option<u32>,
+) -> Vec<Batch<K>> {
+    let mut batches: Vec<Batch<K>> = Vec::new();
+    for (i, item) in items.iter().enumerate() {
+        let index = start + i as u32;
+        let chunk_start = chunk.is_some_and(|chunk| index.is_multiple_of(chunk));
+        match batches.last_mut() {
+            Some(last)
+                if item.instanced
+                    && items[i - 1].instanced
+                    && last.key == item.key
+                    && !chunk_start =>
+            {
+                last.count += 1;
+            }
+            _ => batches.push(Batch {
+                key: item.key,
+                first: index,
+                count: 1,
+            }),
+        }
+    }
+    batches
+}
+
+/// Draw counts from the last frame, for tests and profiling.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RenderStats {
+    /// Meshes in the camera's view (drawn in the forward pass).
+    pub visible: u32,
+    /// Meshes outside the camera's view.
+    pub culled: u32,
+    /// Draw calls in the forward pass.
+    pub forward_draws: u32,
+    /// Mesh draws into shadow maps, summed over the shadow views.
+    pub shadow_casters: u32,
+    /// Draw calls in the shadow passes.
+    pub shadow_draws: u32,
+    /// Cascades the main light's shadow used.
+    pub shadow_cascades: u32,
+    /// Spot and point lights that cast shadows.
+    pub local_shadows: u32,
+    /// Whether the forward pass used indirect draws.
+    pub indirect: bool,
+    /// Point and spot lights shading the frame (those reaching into the view).
+    pub local_lights: u32,
+}
+
+/// Where per-object data lives on the GPU.
+pub(crate) struct ObjectBuffers {
+    /// Full tier: one storage buffer. Otherwise uniform chunks with dynamic offsets.
+    storage: bool,
+    buffer: wgpu::Buffer,
+    pub bind_group: wgpu::BindGroup,
+    /// Objects the buffer holds.
+    capacity: usize,
+    /// Downlevel: bytes per chunk, aligned for dynamic offsets.
+    chunk_stride: u64,
+    /// Changes whenever the buffer is replaced (bind groups that use it must follow).
+    generation: u64,
+}
+
+impl ObjectBuffers {
+    pub fn new(
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        storage: bool,
+        capacity: usize,
+    ) -> Self {
+        let alignment = u64::from(device.limits().min_uniform_buffer_offset_alignment);
+        let chunk_bytes = (OBJECT_CHUNK * size_of::<ObjectUniform>()) as u64;
+        let chunk_stride = chunk_bytes.div_ceil(alignment) * alignment;
+        let capacity = capacity.max(1).next_power_of_two();
+        let size = if storage {
+            (capacity * size_of::<ObjectUniform>()) as u64
+        } else {
+            capacity.div_ceil(OBJECT_CHUNK) as u64 * chunk_stride
+        };
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("ackee objects"),
+            size,
+            usage: if storage {
+                wgpu::BufferUsages::STORAGE
+            } else {
+                wgpu::BufferUsages::UNIFORM
+            } | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("ackee objects bind group"),
+            layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                    buffer: &buffer,
+                    offset: 0,
+                    size: (!storage).then(|| wgpu::BufferSize::new(chunk_bytes).expect("non-zero")),
+                }),
+            }],
+        });
+        static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        Self {
+            storage,
+            buffer,
+            bind_group,
+            capacity,
+            chunk_stride,
+            generation: GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+        }
+    }
+
+    pub fn buffer(&self) -> &wgpu::Buffer {
+        &self.buffer
+    }
+
+    pub fn capacity(&self) -> usize {
+        self.capacity
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// Downlevel: the bytes a chunk binding covers.
+    pub fn chunk_bytes(&self) -> u64 {
+        (OBJECT_CHUNK * size_of::<ObjectUniform>()) as u64
+    }
+
+    /// Whether objects are uniform chunks (the Downlevel tier).
+    pub fn chunked(&self) -> bool {
+        !self.storage
+    }
+
+    /// Writes the frame's objects, growing the buffer when needed.
+    pub fn upload(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        layout: &wgpu::BindGroupLayout,
+        objects: &[ObjectUniform],
+    ) {
+        if objects.len() > self.capacity {
+            *self = Self::new(device, layout, self.storage, objects.len());
+        }
+        if objects.is_empty() {
+            return;
+        }
+        if self.storage {
+            queue.write_buffer(&self.buffer, 0, bytemuck::cast_slice(objects));
+        } else {
+            let mut bytes =
+                vec![0u8; objects.len().div_ceil(OBJECT_CHUNK) * self.chunk_stride as usize];
+            for (chunk, objects) in objects.chunks(OBJECT_CHUNK).enumerate() {
+                let at = chunk * self.chunk_stride as usize;
+                let data: &[u8] = bytemuck::cast_slice(objects);
+                bytes[at..at + data.len()].copy_from_slice(data);
+            }
+            queue.write_buffer(&self.buffer, 0, &bytes);
+        }
+    }
+
+    /// The dynamic offsets to bind for an object, and its instance index in that binding.
+    pub fn locate(&self, object: u32) -> (Option<u32>, u32) {
+        if self.storage {
+            (None, object)
+        } else {
+            let chunk = object / OBJECT_CHUNK as u32;
+            (
+                Some((u64::from(chunk) * self.chunk_stride) as u32),
+                object % OBJECT_CHUNK as u32,
+            )
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ackee_core::math::camera::rh::{proj::directx::perspective, view::look_to_mat4};
+
+    #[test]
+    fn frustum_culling_is_conservative() {
+        let view_proj = perspective(60f32.to_radians(), 1.0, 0.1, 100.0)
+            * look_to_mat4(Vec3::ZERO, Vec3::NEG_Z, Vec3::Y);
+        let frustum = Frustum::new(&view_proj);
+        let cube = Aabb {
+            min: Vec3::splat(-0.5),
+            max: Vec3::splat(0.5),
+        };
+        let at = |x, y, z| Mat4::from_translation(Vec3::new(x, y, z));
+        assert!(frustum.intersects(&at(0.0, 0.0, -5.0), &cube));
+        assert!(!frustum.intersects(&at(0.0, 0.0, 5.0), &cube), "behind");
+        assert!(
+            !frustum.intersects(&at(0.0, 0.0, -101.0), &cube),
+            "beyond far"
+        );
+        assert!(
+            !frustum.intersects(&at(20.0, 0.0, -5.0), &cube),
+            "to the right"
+        );
+        // Straddling the left edge: tan 30 * 5 = 2.89.
+        assert!(frustum.intersects(&at(-3.2, 0.0, -5.0), &cube));
+        // A long thin box rotated into view.
+        let rod = Aabb {
+            min: Vec3::new(-10.0, -0.1, -0.1),
+            max: Vec3::new(10.0, 0.1, 0.1),
+        };
+        let rotated = at(12.0, 0.0, -5.0) * Mat4::from_rotation_y(0.3);
+        assert!(frustum.intersects(&rotated, &rod));
+        assert!(!frustum.intersects(
+            &(at(0.0, 0.0, 5.0) * Mat4::from_scale(Vec3::splat(3.0))),
+            &cube
+        ));
+    }
+
+    #[test]
+    fn bounds_cover_points() {
+        let b = Aabb::from_points([[1.0, -2.0, 0.0], [-1.0, 4.0, 0.5]]);
+        assert_eq!(
+            (b.min, b.max),
+            (Vec3::new(-1.0, -2.0, 0.0), Vec3::new(1.0, 4.0, 0.5))
+        );
+    }
+
+    #[test]
+    fn batches_merge_equal_keys_and_respect_chunks() {
+        let item = |key, instanced| DrawItem { key, instanced };
+        let items = [
+            item(1, true),
+            item(1, true),
+            item(2, true),
+            item(2, false),
+            item(2, false),
+            item(1, true),
+        ];
+        assert_eq!(
+            batch(&items, 10, None),
+            [
+                Batch {
+                    key: 1,
+                    first: 10,
+                    count: 2
+                },
+                Batch {
+                    key: 2,
+                    first: 12,
+                    count: 1
+                },
+                Batch {
+                    key: 2,
+                    first: 13,
+                    count: 1
+                },
+                Batch {
+                    key: 2,
+                    first: 14,
+                    count: 1
+                },
+                Batch {
+                    key: 1,
+                    first: 15,
+                    count: 1
+                },
+            ]
+        );
+        let many = vec![item(7, true); 300];
+        let chunked = batch(&many, 100, Some(128));
+        assert_eq!(
+            chunked,
+            [
+                Batch {
+                    key: 7,
+                    first: 100,
+                    count: 28
+                },
+                Batch {
+                    key: 7,
+                    first: 128,
+                    count: 128
+                },
+                Batch {
+                    key: 7,
+                    first: 256,
+                    count: 128
+                },
+                Batch {
+                    key: 7,
+                    first: 384,
+                    count: 16
+                },
+            ]
+        );
+        assert_eq!(batch(&many, 0, None).len(), 1);
+    }
+}

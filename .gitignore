@@ -22,3 +22,4 @@ samples/*/build/
 samples/*/saves/
 samples/*/build-release/
 samples/*/dist/
+samples/*/build-static/

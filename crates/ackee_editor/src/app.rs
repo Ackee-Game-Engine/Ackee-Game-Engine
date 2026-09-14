@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use ackee_editor_core::assets::AssetEntry;
+use ackee_editor_core::bake::BakeJob;
 use ackee_editor_core::build::{BuildEvent, BuildJob};
 use ackee_editor_core::{Editor, PlayState};
 use ackee_engine::core::log::LogBuffer;
@@ -113,6 +114,8 @@ pub struct UiState {
     pub content_listing: Option<(PathBuf, Instant, Vec<AssetEntry>)>,
     pub hierarchy_filter: String,
     pub renaming: Option<(Entity, String)>,
+    /// Hierarchy rows whose children are hidden.
+    pub collapsed: std::collections::HashSet<Entity>,
     /// The inspector's name field while it is being edited.
     pub name_buffer: Option<(Entity, String)>,
     /// An action requested by a panel, run after the frame's UI.
@@ -122,6 +125,8 @@ pub struct UiState {
     pub build: Option<BuildJob>,
     /// The running (or last) job is `ackee package` rather than `ackee build`.
     pub packaging: bool,
+    /// Light baking in progress.
+    pub bake: Option<BakeJob>,
     pub dialog: Option<Dialog>,
     pub notice: Option<(String, bool, Instant)>,
     pub frame_time: Duration,
@@ -188,12 +193,14 @@ impl EditorApp {
                 content_listing: None,
                 hierarchy_filter: String::new(),
                 renaming: None,
+                collapsed: Default::default(),
                 name_buffer: None,
                 pending: None,
                 console_filter: String::new(),
                 log,
                 build: None,
                 packaging: false,
+                bake: None,
                 dialog: None,
                 notice: None,
                 frame_time: Duration::ZERO,
@@ -229,6 +236,7 @@ impl EditorApp {
     pub fn update(&mut self, delta: Duration) {
         self.ui.frame_time = delta;
         self.editor.update(delta.min(Duration::from_millis(100)));
+        self.poll_bake();
         if let Some(job) = &mut self.ui.build {
             for event in job.poll() {
                 match event {
@@ -251,6 +259,32 @@ impl EditorApp {
                     }
                 }
             }
+        }
+    }
+
+    /// Bakes the scene's light probe volumes in the background.
+    pub fn bake_lighting(&mut self) {
+        if self.ui.bake.is_some() {
+            return;
+        }
+        self.ui.bake = Some(self.editor.bake_lighting());
+        self.ui.notify("Baking lighting...");
+    }
+
+    fn poll_bake(&mut self) {
+        let Some(result) = self.ui.bake.as_mut().and_then(|job| job.poll().cloned()) else {
+            return;
+        };
+        self.ui.bake = None;
+        match result {
+            Ok(lines) => {
+                for line in lines {
+                    self.ui.log.push(format!("[bake] {line}"));
+                }
+                self.editor.reload_light_probes();
+                self.ui.notify("Baked lighting");
+            }
+            Err(error) => self.ui.error(format!("baking failed: {error}")),
         }
     }
 
@@ -451,17 +485,13 @@ impl EditorApp {
         {
             return;
         }
-        if pressed(command(Key::D))
-            && let Some(entity) = self.editor.selection()
-        {
-            let result = self.editor.duplicate(entity);
+        if pressed(command(Key::D)) && self.editor.selection().is_some() {
+            let result = self.editor.duplicate_selection();
             self.ui.report(result);
         }
         let key = |k| ctx.input(|i| i.key_pressed(k) && i.modifiers.is_none());
-        if key(Key::Delete)
-            && let Some(entity) = self.editor.selection()
-        {
-            let result = self.editor.delete(entity);
+        if key(Key::Delete) && self.editor.selection().is_some() {
+            let result = self.editor.delete_selection();
             self.ui.report(result);
         }
         if key(Key::F) {
@@ -570,9 +600,8 @@ impl EditorApp {
                     egui::Button::new("Duplicate").shortcut_text("Ctrl+D"),
                 )
                 .clicked()
-                && let Some(entity) = selection
             {
-                let result = self.editor.duplicate(entity);
+                let result = self.editor.duplicate_selection();
                 self.ui.report(result);
             }
             if ui
@@ -581,9 +610,8 @@ impl EditorApp {
                     egui::Button::new("Delete").shortcut_text("Del"),
                 )
                 .clicked()
-                && let Some(entity) = selection
             {
-                let result = self.editor.delete(entity);
+                let result = self.editor.delete_selection();
                 self.ui.report(result);
             }
             if ui
@@ -608,7 +636,10 @@ impl EditorApp {
                         ackee_editor_core::Preset::DirectionalLight
                             | ackee_editor_core::Preset::Camera
                     ) {
-                        desc.transform.translation = self.editor.placement_point().to_array();
+                        // Presets like lights sit above the point they're placed at.
+                        let offset = ackee_engine::prelude::Vec3::from(desc.transform.translation);
+                        desc.transform.translation =
+                            (self.editor.placement_point() + offset).to_array();
                     }
                     let result = self
                         .editor
@@ -641,6 +672,23 @@ impl EditorApp {
                 .clicked()
             {
                 self.package_game();
+            }
+            let baking = self.ui.bake.is_some();
+            if ui
+                .add_enabled(
+                    !baking,
+                    egui::Button::new(if baking {
+                        "Baking Lighting..."
+                    } else {
+                        "Bake Lighting"
+                    }),
+                )
+                .on_hover_text(
+                    "Trace the scene's light into its light probe volumes and save their files",
+                )
+                .clicked()
+            {
+                self.bake_lighting();
             }
             if ui
                 .add_enabled(has_project, egui::Button::new("Project Settings..."))
@@ -770,11 +818,18 @@ impl EditorApp {
         ui.horizontal(|ui| {
             ui.label(self.editor.scene_title());
             ui.separator();
+            let count = self.editor.selected().len();
             let selection = self
                 .editor
                 .selection()
                 .and_then(|e| self.editor.hierarchy().into_iter().find(|r| r.entity == e))
-                .map_or_else(|| "Nothing selected".to_owned(), |r| r.label);
+                .map_or_else(
+                    || "Nothing selected".to_owned(),
+                    |r| match count {
+                        0 | 1 => r.label,
+                        _ => format!("{} and {} more", r.label, count - 1),
+                    },
+                );
             ui.label(selection);
             if let Some((message, error, since)) = &self.ui.notice
                 && since.elapsed() < Duration::from_secs(6)

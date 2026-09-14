@@ -14,18 +14,32 @@ either language.
 
 - **Viewport:** the scene camera, or the game camera while playing. Right-drag to look (with
   WASD/QE to fly), middle-drag to pan, Alt+left-drag to orbit, the wheel to zoom, **F** to
-  frame the selection. Click to select. **W / E / R** switch between the move, rotate and scale
-  gizmos, with local/world space and snapping in the toolbar. Drag prefabs and models from the
+  frame the selection. Click to select, Ctrl+click to add to the selection. **W / E / R**
+  switch between the move, rotate and scale gizmos, with local/world space and snapping in the
+  toolbar; the gizmo works in world space, also on children. Drag prefabs and models from the
   content browser into the view to place them.
-- **Hierarchy:** every entity, with a filter. Create entities from presets (Cube, Sphere,
-  Plane, Capsule, Physics Cube, Directional Light, Camera, Sprite, 2D Camera, Particle
-  Emitter); rename, reorder, duplicate (Ctrl+D) and delete them.
-- **Inspector:** edits every engine component (transform, mesh, material, camera, light, rigid
-  body, collider, character controller, sprite, 2D camera, particles, animator) and gameplay
+- **Hierarchy:** the scene as a tree, with a filter. Create entities from presets (Empty, Cube,
+  Sphere, Plane, Capsule, Physics Cube, Directional Light, Point Light, Spot Light, Camera,
+  Sprite, 2D Camera, Particle Emitter), at the top level or as children (right-click > Create Child); rename, duplicate
+  (Ctrl+D) and delete them. Ctrl+click adds to the selection and Shift+click selects a range;
+  duplicate, delete and dragging act on the whole selection as one undo step.
+  - Drag entities onto another entity to make them its children, or onto the top or bottom
+    edge of a row to place them before or after it. Dropping below the last row moves them to
+    the top level (so does right-click > Unparent). Entities keep their place in the world.
+  - Children that a prefab defines are shown greyed out under the instance. They belong to the
+    prefab, so they can't be edited, moved or deleted on their own; children you add to an
+    instance are saved on the instance.
+- **Inspector:** edits every engine component (transform, mesh, material, camera, directional,
+  point and spot light, light probes, rigid body, collider, character controller, sprite,
+  2D camera, particles, animator) and gameplay
   component properties, with a language badge for each component. Prefab instances show
   overridden values, which you can reset. **Add Component** adds any of them.
-- **Scene Settings:** the environment (exposure, bloom, tonemapping, gravity, random seed) and
-  globals.
+  - Engine components are drawn from their reflected fields (ranges become sliders, colors
+    color pickers, asset paths drop targets).
+  - To set an entity property, drag an entity from the hierarchy onto the field. Copies made with
+    Duplicate point at each other's copies.
+- **Scene Settings:** the environment (sky and sky intensity, exposure, bloom, tonemapping,
+  anti-aliasing, ambient occlusion, gravity, random seed) and globals.
 - **Content Browser:** the asset directory. Open scenes, place prefabs and models, and drag
   textures onto material or sprite texture fields.
 - **Console:** the engine log and build output.
@@ -44,6 +58,8 @@ pressed Play.
 - **Ctrl+S** saves the scene; **Ctrl+Shift+S** saves it under a new name.
 - **Build** (toolbar, or Project > Build Gameplay Module) runs `ackee build`, and the editor
   hot-reloads the module when it finishes.
+- **Project > Bake Lighting** bakes the scene's light probe volumes as the scene is now, saved
+  or not, and shows the result right away ([Baked lighting](rendering.md#baked-lighting)).
 - **Project > Package Game** runs `ackee package`
   ([Cooking and packaging](packaging.md)).
 - **Project > Project Settings** edits `ackee.toml`'s startup scene, input map and window,

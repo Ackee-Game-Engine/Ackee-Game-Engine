@@ -6,6 +6,7 @@
 //! is tested without a window and builds with the same Rust version as the runtime.
 
 pub mod assets;
+pub mod bake;
 pub mod build;
 pub mod camera;
 mod editor;
@@ -15,7 +16,7 @@ pub mod prefab;
 
 pub use camera::EditorCamera;
 pub use editor::{
-    ComponentView, Editor, EditorOptions, EntityKind, HierarchyRow, PlayState, Preset, PropertyRow,
-    transform_desc,
+    ComponentView, DropTarget, Editor, EditorOptions, EntityKind, HierarchyRow, PlayState, Preset,
+    PropertyRow, transform_desc,
 };
-pub use history::{Edit, History};
+pub use history::{Edit, EntityPath, History};

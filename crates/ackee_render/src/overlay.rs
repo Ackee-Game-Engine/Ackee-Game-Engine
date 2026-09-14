@@ -65,10 +65,11 @@ impl Overlay {
         device: &wgpu::Device,
         hdr_format: wgpu::TextureFormat,
         depth_format: wgpu::TextureFormat,
+        shader_source: &str,
     ) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("ackee overlay shader"),
-            source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(include_str!("shaders/overlay.wgsl"))),
+            source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(shader_source)),
         });
         let view_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("ackee overlay view layout"),

@@ -23,6 +23,13 @@
 //! A module is compatible when its `abi_major` equals the host's and its
 //! `abi_minor` is not newer. New functions are only ever appended to
 //! [`AckeeApi`], which bumps the minor version.
+//!
+//! The structs a module hands to the host ([`AckeeModuleDesc`], [`AckeeComponentInfo`],
+//! [`AckeeFieldInfo`]) are frozen as they were in 1.2: modules own those arrays, so
+//! their layout can't grow. Since 1.3, `AckeeModuleDesc` ends with an `ext` pointer
+//! (read only when the module's `abi_minor` is at least 3) to an [`AckeeModuleExt`]
+//! whose tables record their own sizes; new module data is appended there. Since 1.4 the
+//! extension tables also describe property metadata, enums, structs, functions and events.
 
 #![allow(non_camel_case_types)]
 
@@ -31,7 +38,10 @@ use std::ffi::{c_char, c_void};
 /// Major ABI version. Bumped only for breaking changes.
 pub const ACKEE_API_VERSION_MAJOR: u32 = 1;
 /// Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-pub const ACKEE_API_VERSION_MINOR: u32 = 2;
+pub const ACKEE_API_VERSION_MINOR: u32 = 4;
+
+/// First minor version whose [`AckeeModuleDesc`] has the `ext` field.
+pub const ACKEE_MODULE_EXT_MINOR: u32 = 3;
 
 /// Name of the function every module exports.
 pub const ACKEE_MODULE_INIT_SYMBOL: &str = "ackee_module_init";
@@ -66,6 +76,49 @@ pub const ACKEE_PROPERTY_F32: u32 = 6;
 pub const ACKEE_PROPERTY_F64: u32 = 7;
 pub const ACKEE_PROPERTY_VEC3: u32 = 8;
 pub const ACKEE_PROPERTY_QUAT: u32 = 9;
+// ABI 1.4
+/// [`AckeeString`] with UTF-8 text.
+pub const ACKEE_PROPERTY_STRING: u32 = 10;
+/// [`AckeeEntity`].
+pub const ACKEE_PROPERTY_ENTITY: u32 = 11;
+/// `int32_t` holding a value of the enum named by [`AckeeFieldExt::type_name`].
+pub const ACKEE_PROPERTY_ENUM: u32 = 12;
+/// Two `f32`s.
+pub const ACKEE_PROPERTY_VEC2: u32 = 13;
+/// Four `f32`s.
+pub const ACKEE_PROPERTY_VEC4: u32 = 14;
+/// [`AckeeColor`]: linear RGBA.
+pub const ACKEE_PROPERTY_COLOR: u32 = 15;
+/// Sixteen `f32`s, column-major.
+pub const ACKEE_PROPERTY_MAT4: u32 = 16;
+/// [`AckeeString`] with a path relative to the asset directory.
+pub const ACKEE_PROPERTY_ASSET: u32 = 17;
+/// [`AckeeArray`] of [`AckeeFieldExt::element_type`] elements.
+pub const ACKEE_PROPERTY_ARRAY: u32 = 18;
+/// The struct named by [`AckeeFieldExt::type_name`], stored in place.
+pub const ACKEE_PROPERTY_STRUCT: u32 = 19;
+/// [`AckeeFieldExt::array_length`] elements of [`AckeeFieldExt::element_type`], in place.
+pub const ACKEE_PROPERTY_FIXED_ARRAY: u32 = 20;
+
+/// Flags for [`AckeeFieldExt::flags`]. Values match `ackee_reflect::FieldFlags`.
+pub const ACKEE_FIELD_REPLICATED: u32 = 1 << 0;
+pub const ACKEE_FIELD_REP_NOTIFY: u32 = 1 << 1;
+pub const ACKEE_FIELD_SAVE_GAME: u32 = 1 << 2;
+pub const ACKEE_FIELD_TRANSIENT: u32 = 1 << 3;
+pub const ACKEE_FIELD_EDIT_READ_ONLY: u32 = 1 << 4;
+pub const ACKEE_FIELD_HIDDEN: u32 = 1 << 5;
+/// `range_min` and `range_max` are set.
+pub const ACKEE_FIELD_HAS_RANGE: u32 = 1 << 16;
+/// `step` is set.
+pub const ACKEE_FIELD_HAS_STEP: u32 = 1 << 17;
+
+/// Flags for [`AckeeFunctionInfo::flags`]. Values match `ackee_reflect::FunctionFlags`.
+pub const ACKEE_FUNCTION_PURE: u32 = 1 << 0;
+pub const ACKEE_FUNCTION_GRAPH_CALLABLE: u32 = 1 << 1;
+pub const ACKEE_FUNCTION_RPC_SERVER: u32 = 1 << 2;
+pub const ACKEE_FUNCTION_RPC_CLIENT: u32 = 1 << 3;
+pub const ACKEE_FUNCTION_RPC_MULTICAST: u32 = 1 << 4;
+pub const ACKEE_FUNCTION_RELIABLE: u32 = 1 << 5;
 
 // ----- Keys --------------------------------------------------------------------------------
 
@@ -203,6 +256,186 @@ pub struct AckeeFieldInfo {
     pub offset: u32,
 }
 
+/// A string property. The text lives in a buffer from [`AckeeApi::string_assign`]; all
+/// zeros is the empty string. Read it directly, but change it only through the API.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct AckeeString {
+    /// UTF-8 bytes (not NUL-terminated), or null when empty.
+    pub data: *mut c_char,
+    pub length: u32,
+    pub capacity: u32,
+}
+
+/// A dynamic array property. Elements live in a buffer from [`AckeeApi::array_resize`];
+/// all zeros is the empty array.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct AckeeArray {
+    pub data: *mut c_void,
+    pub length: u32,
+    pub capacity: u32,
+}
+
+/// A borrowed UTF-8 string (not NUL-terminated).
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct AckeeStr {
+    pub data: *const c_char,
+    pub length: usize,
+}
+
+/// The payload of an [`AckeeValue`]; `type_` says which member is set.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub union AckeeValueData {
+    pub boolean: bool,
+    pub i32_: i32,
+    pub i64_: i64,
+    pub u32_: u32,
+    pub u64_: u64,
+    pub f32_: f32,
+    pub f64_: f64,
+    pub vec2: AckeeVec2,
+    pub vec3: AckeeVec3,
+    /// Vec4, Quat and Color.
+    pub vec4: [f32; 4],
+    pub entity: AckeeEntity,
+    /// String and Asset; valid only for the duration of the call.
+    pub string: AckeeStr,
+}
+
+impl std::fmt::Debug for AckeeValueData {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("AckeeValueData { .. }")
+    }
+}
+
+/// A function argument, return value or event argument.
+///
+/// Arrays, structs, fixed arrays and matrices can't be passed as values yet.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct AckeeValue {
+    /// One of the `ACKEE_PROPERTY_*` constants.
+    pub type_: u32,
+    pub _reserved: u32,
+    pub data: AckeeValueData,
+}
+
+/// Property metadata added in 1.4, parallel to [`AckeeComponentInfo::fields`] (or a
+/// struct's fields). Append-only; read up to the table's entry size.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct AckeeFieldExt {
+    /// `ACKEE_FIELD_*` flags.
+    pub flags: u32,
+    /// Element type of an `ARRAY` or `FIXED_ARRAY` property, else 0.
+    pub element_type: u32,
+    /// The enum or struct named by an `ENUM` or `STRUCT` property or element, else null.
+    pub type_name: *const c_char,
+    /// Element count of a `FIXED_ARRAY`.
+    pub array_length: u32,
+    /// Bits per component when replicated (0: full precision).
+    pub quantize_bits: u32,
+    pub quantize_min: f64,
+    pub quantize_max: f64,
+    pub range_min: f64,
+    pub range_max: f64,
+    pub step: f64,
+    /// NUL-terminated inspector tooltip, or null.
+    pub tooltip: *const c_char,
+    /// NUL-terminated inspector group, or null.
+    pub category: *const c_char,
+    /// NUL-terminated name of the component function called for `REP_NOTIFY`, or null.
+    pub notify: *const c_char,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct AckeeEnumValue {
+    pub name: *const c_char,
+    pub value: i32,
+    pub _reserved: u32,
+}
+
+/// An enum used by properties, elements or parameters.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct AckeeEnumInfo {
+    /// NUL-terminated name, unique within the module.
+    pub name: *const c_char,
+    pub values: *const AckeeEnumValue,
+    pub value_count: u32,
+    pub _reserved: u32,
+}
+
+/// A struct used by properties or elements.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct AckeeStructInfo {
+    /// NUL-terminated name, unique within the module.
+    pub name: *const c_char,
+    pub size: u64,
+    pub align: u64,
+    pub fields: *const AckeeFieldInfo,
+    pub field_count: u32,
+    /// `sizeof(AckeeFieldExt)` as built by the module.
+    pub field_ext_size: u32,
+    /// One entry per field, or null.
+    pub field_ext: *const AckeeFieldExt,
+}
+
+/// A parameter of a function or event.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct AckeeParamInfo {
+    pub name: *const c_char,
+    /// One of the `ACKEE_PROPERTY_*` constants that [`AckeeValue`] can carry.
+    pub type_: u32,
+    pub _reserved: u32,
+    /// The enum named by an `ENUM` parameter, else null.
+    pub type_name: *const c_char,
+}
+
+/// A component function callable by name ([`AckeeApi::call_function`], the engine, graphs
+/// and RPCs).
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct AckeeFunctionInfo {
+    pub name: *const c_char,
+    /// `ACKEE_FUNCTION_*` flags.
+    pub flags: u32,
+    pub param_count: u32,
+    pub params: *const AckeeParamInfo,
+    /// Return type (`ACKEE_PROPERTY_*`, not `STRING` or `ASSET`), or 0 for none.
+    pub return_type: u32,
+    pub _reserved: u32,
+    /// The enum named by an `ENUM` return type, else null.
+    pub return_type_name: *const c_char,
+    /// Calls the function on a live object. `args` has `arg_count` values already checked
+    /// against the parameters; the function writes its result (if any) to `out`.
+    pub invoke: Option<
+        unsafe extern "C" fn(
+            object: *mut c_void,
+            context: *const AckeeContext,
+            args: *const AckeeValue,
+            arg_count: u32,
+            out: *mut AckeeValue,
+        ) -> AckeeStatus,
+    >,
+}
+
+/// An event a component can emit with [`AckeeApi::event_emit`].
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct AckeeEventInfo {
+    pub name: *const c_char,
+    pub param_count: u32,
+    pub _reserved: u32,
+    pub params: *const AckeeParamInfo,
+}
+
 /// Per-call context handed to component callbacks.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
@@ -224,6 +457,14 @@ pub type AckeeTickFn = unsafe extern "C" fn(
     object: *mut c_void,
     context: *const AckeeContext,
     delta_seconds: f32,
+) -> AckeeStatus;
+/// Calls a component function; see [`AckeeFunctionInfo::invoke`].
+pub type AckeeInvokeFn = unsafe extern "C" fn(
+    object: *mut c_void,
+    context: *const AckeeContext,
+    args: *const AckeeValue,
+    arg_count: u32,
+    out: *mut AckeeValue,
 ) -> AckeeStatus;
 
 /// A component type exported by a module.
@@ -273,6 +514,67 @@ pub struct AckeeModuleDesc {
     pub toolchain: *const c_char,
     pub components: *const AckeeComponentInfo,
     pub component_count: u32,
+
+    // ----- ABI 1.3 --------------------------------------------------------------------------
+    /// Extension data, or null. Only present (and read) when `abi_minor >= 3`.
+    pub ext: *const AckeeModuleExt,
+}
+
+/// Module data added after 1.2. Append-only: the host reads only the fields that fit in
+/// `struct_size`, and each table entry only up to the table's entry size.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct AckeeModuleExt {
+    /// `sizeof(AckeeModuleExt)` as built by the module.
+    pub struct_size: u32,
+    /// `sizeof(AckeeComponentExt)` as built by the module.
+    pub component_ext_size: u32,
+    /// One entry per component, in the order of [`AckeeModuleDesc::components`], each
+    /// `component_ext_size` bytes; or null.
+    pub component_ext: *const AckeeComponentExt,
+
+    // ----- ABI 1.4 --------------------------------------------------------------------------
+    pub enum_count: u32,
+    /// `sizeof(AckeeEnumInfo)` as built by the module.
+    pub enum_info_size: u32,
+    /// Enums used by properties, elements and parameters, or null.
+    pub enums: *const AckeeEnumInfo,
+    pub struct_count: u32,
+    /// `sizeof(AckeeStructInfo)` as built by the module.
+    pub struct_info_size: u32,
+    /// Structs used by properties and elements, or null.
+    pub structs: *const AckeeStructInfo,
+}
+
+/// Component callbacks and data added after 1.2.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct AckeeComponentExt {
+    /// Called once per fixed simulation step (before physics) with the fixed step length,
+    /// for objects that have begun play (`on_begin_play` comes with the first frame
+    /// update, so an object added during a frame gets fixed ticks from the next frame).
+    pub on_fixed_tick: Option<
+        unsafe extern "C" fn(
+            object: *mut c_void,
+            context: *const AckeeContext,
+            step_seconds: f32,
+        ) -> AckeeStatus,
+    >,
+
+    // ----- ABI 1.4 --------------------------------------------------------------------------
+    /// `sizeof(AckeeFieldExt)` as built by the module.
+    pub field_ext_size: u32,
+    pub function_count: u32,
+    /// One entry per [`AckeeComponentInfo::fields`] entry, or null.
+    pub field_ext: *const AckeeFieldExt,
+    /// `sizeof(AckeeFunctionInfo)` as built by the module.
+    pub function_size: u32,
+    pub event_count: u32,
+    pub functions: *const AckeeFunctionInfo,
+    /// `sizeof(AckeeEventInfo)` as built by the module.
+    pub event_size: u32,
+    pub _reserved: u32,
+    pub events: *const AckeeEventInfo,
 }
 
 /// Engine functions available to modules. Append-only; see the crate docs.
@@ -294,14 +596,16 @@ pub struct AckeeApi {
     pub entity_is_alive: unsafe extern "C" fn(host: *mut c_void, entity: AckeeEntity) -> bool,
     /// Spawns an empty entity immediately.
     pub spawn: unsafe extern "C" fn(host: *mut c_void) -> AckeeEntity,
-    /// Despawns an entity at the end of the current script update.
+    /// Despawns an entity (and its children) at the end of the current script update.
     pub despawn: unsafe extern "C" fn(host: *mut c_void, entity: AckeeEntity) -> AckeeStatus,
+    /// The entity's transform in world space (composed through its parents).
     pub get_transform: unsafe extern "C" fn(
         host: *mut c_void,
         entity: AckeeEntity,
         out: *mut AckeeTransform,
     ) -> AckeeStatus,
-    /// Sets (adding if missing) the entity's transform.
+    /// Places the entity at a world-space transform (adding a transform if missing); for a
+    /// child, its local transform is set to whatever achieves that.
     pub set_transform: unsafe extern "C" fn(
         host: *mut c_void,
         entity: AckeeEntity,
@@ -483,6 +787,107 @@ pub struct AckeeApi {
     /// Starts a named profiler scope; close it with `profile_end` in the same callback.
     pub profile_begin: unsafe extern "C" fn(host: *mut c_void, name: *const c_char, length: usize),
     pub profile_end: unsafe extern "C" fn(host: *mut c_void),
+
+    // ----- ABI 1.3 --------------------------------------------------------------------------
+    /// Number of fixed simulation steps so far; inside `on_fixed_tick`, the current step
+    /// (starting at 1).
+    pub fixed_tick: unsafe extern "C" fn(host: *mut c_void) -> u64,
+    /// Length of a fixed simulation step in seconds.
+    pub fixed_step_seconds: unsafe extern "C" fn(host: *mut c_void) -> f32,
+    /// The entity's transform relative to its parent (the world transform if it has none).
+    pub get_local_transform: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        out: *mut AckeeTransform,
+    ) -> AckeeStatus,
+    /// Sets the entity's transform relative to its parent (adding a transform if missing).
+    pub set_local_transform: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        value: *const AckeeTransform,
+    ) -> AckeeStatus,
+    /// The entity's parent, or an entity with generation 0 if it has none.
+    pub get_parent: unsafe extern "C" fn(host: *mut c_void, entity: AckeeEntity) -> AckeeEntity,
+    /// Makes `parent` the entity's parent (appending it to the parent's children), or
+    /// detaches it when `parent` has generation 0. With `keep_world_transform` the entity
+    /// stays where it is; otherwise it keeps its local transform. Fails on cycles.
+    pub set_parent: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        parent: AckeeEntity,
+        keep_world_transform: bool,
+    ) -> AckeeStatus,
+    pub child_count: unsafe extern "C" fn(host: *mut c_void, entity: AckeeEntity) -> u32,
+    /// The child at `index`, or an entity with generation 0 if out of range.
+    pub child_at:
+        unsafe extern "C" fn(host: *mut c_void, entity: AckeeEntity, index: u32) -> AckeeEntity,
+
+    // ----- ABI 1.4 --------------------------------------------------------------------------
+    // These may be called with a null `host`, from anywhere (constructors and destructors
+    // included): they only manage memory.
+    /// Replaces a string's text (reusing its buffer when it fits).
+    pub string_assign: unsafe extern "C" fn(
+        host: *mut c_void,
+        string: *mut AckeeString,
+        data: *const c_char,
+        length: usize,
+    ),
+    /// Frees a string's buffer, leaving it empty.
+    pub string_release: unsafe extern "C" fn(host: *mut c_void, string: *mut AckeeString),
+    /// Sets an array's length. New elements are zero bytes; elements past the new length
+    /// are dropped without destructors (release what they own first).
+    pub array_resize: unsafe extern "C" fn(
+        host: *mut c_void,
+        array: *mut AckeeArray,
+        element_size: u32,
+        element_align: u32,
+        length: u32,
+    ) -> AckeeStatus,
+    /// Frees an array's buffer (without element destructors), leaving it empty.
+    pub array_release: unsafe extern "C" fn(
+        host: *mut c_void,
+        array: *mut AckeeArray,
+        element_size: u32,
+        element_align: u32,
+    ),
+    /// Calls a function of a component (`Type` or `module.Type`) on an entity, in any
+    /// language. Fails for unknown functions, mismatched arguments, and a component whose
+    /// callback is running (a component can't call itself through the engine).
+    pub call_function: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        component: AckeeStr,
+        function: AckeeStr,
+        args: *const AckeeValue,
+        arg_count: u32,
+        out: *mut AckeeValue,
+    ) -> AckeeStatus,
+    /// Emits an event declared by one of the entity's components. The engine delivers it
+    /// after the current script update.
+    pub event_emit: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        event: AckeeStr,
+        args: *const AckeeValue,
+        arg_count: u32,
+    ) -> AckeeStatus,
+    /// Reads a reflected property of a component on an entity. String values point into
+    /// the component and stay valid until it changes.
+    pub component_get_field: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        component: AckeeStr,
+        field: AckeeStr,
+        out: *mut AckeeValue,
+    ) -> AckeeStatus,
+    /// Writes a reflected property of a component on an entity.
+    pub component_set_field: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        component: AckeeStr,
+        field: AckeeStr,
+        value: *const AckeeValue,
+    ) -> AckeeStatus,
 }
 
 /// Result of [`AckeeApi::move_character`].
@@ -519,6 +924,28 @@ const _: () = {
     assert!(size_of::<AckeeRect>() == 16);
     assert!(std::mem::offset_of!(AckeeTransform, rotation) == 12);
     assert!(std::mem::offset_of!(AckeeTransform, scale) == 28);
+};
+
+/// Size of an [`AckeeModuleDesc`] built against ABI 1.0–1.2 (everything before `ext`).
+#[cfg(target_pointer_width = "64")]
+pub const ACKEE_MODULE_DESC_V1_SIZE: usize = 48;
+#[cfg(target_pointer_width = "64")]
+const _: () = {
+    assert!(std::mem::offset_of!(AckeeModuleDesc, ext) == ACKEE_MODULE_DESC_V1_SIZE);
+    assert!(size_of::<AckeeModuleDesc>() == 56);
+    assert!(size_of::<AckeeModuleExt>() == 48);
+    assert!(size_of::<AckeeComponentExt>() == 56);
+    assert!(size_of::<AckeeFieldExt>() == 88);
+    assert!(size_of::<AckeeValue>() == 24);
+    assert!(size_of::<AckeeString>() == 16);
+    assert!(size_of::<AckeeArray>() == 16);
+    assert!(size_of::<AckeeStr>() == 16);
+    assert!(size_of::<AckeeEnumValue>() == 16);
+    assert!(size_of::<AckeeEnumInfo>() == 24);
+    assert!(size_of::<AckeeStructInfo>() == 48);
+    assert!(size_of::<AckeeParamInfo>() == 24);
+    assert!(size_of::<AckeeFunctionInfo>() == 48);
+    assert!(size_of::<AckeeEventInfo>() == 24);
 };
 
 #[cfg(test)]

@@ -16,6 +16,12 @@ pub(crate) fn set_api(api: *const AckeeApi) {
     API.store(api.cast_mut(), Ordering::Relaxed);
 }
 
+/// The engine's API table, once the module has been loaded.
+pub(crate) fn api_table() -> Option<&'static AckeeApi> {
+    // SAFETY: the engine's API table is 'static once set.
+    unsafe { API.load(Ordering::Relaxed).cast_const().as_ref() }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LogLevel {
     Trace,
@@ -56,7 +62,8 @@ pub fn log(level: LogLevel, message: &str) {
 }
 
 /// An entity id.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[repr(transparent)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct Entity(pub(crate) AckeeEntity);
 
 impl Entity {
@@ -106,7 +113,8 @@ impl<'a> Context<'a> {
         unsafe { (self.api().time_elapsed)(self.raw.host) }
     }
 
-    /// This entity's transform (identity if it has none).
+    /// This entity's transform in world space (identity if it has none). See
+    /// [`Context::local_transform`] for the transform relative to its parent.
     pub fn transform(&self) -> Transform {
         self.transform_of(self.entity()).unwrap_or_default()
     }

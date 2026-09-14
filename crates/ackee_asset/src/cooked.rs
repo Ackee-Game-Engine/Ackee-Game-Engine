@@ -1,20 +1,224 @@
-//! Cooked models: [`ModelData`] in a compact binary form that loads without glTF parsing,
-//! base64 decoding or PNG decompression.
+//! Cooked models and textures: compact binary forms that load without glTF parsing, base64
+//! decoding or PNG decompression.
 //!
-//! `ackee cook` replaces every `.gltf` / `.glb` in a pack with its cooked form under the same
+//! `ackee cook` replaces every `.gltf` / `.glb` in a pack with its cooked model under the same
 //! name, and [`load_gltf`](crate::load_gltf) recognizes the magic. Floats are stored bit for
-//! bit, so a cooked model is exactly the model the importer produced.
+//! bit, so apart from the images [`cook_model_textures`] turns into [`CookedTexture`]s, a
+//! cooked model is exactly the model the importer produced. Material textures become cooked
+//! textures under their own names, which [`load_texture`](crate::load_texture) recognizes.
 
 use glam::{Mat4, Quat, Vec3};
 
 use crate::animation::{AnimationClip, Channel, Joint, JointPose, Keyframes, Skeleton};
-use crate::mesh::{ImageData, MaterialData, MeshData, ModelData, Primitive};
+use crate::cooked_texture::{CookedTexture, TextureData, TextureEncoding, TextureUsage};
+use crate::mesh::{AlphaMode, ImageData, MaterialData, MeshData, ModelData, Primitive, TextureRef};
 
 pub const MODEL_MAGIC: &[u8; 8] = b"ACKMODEL";
-pub const MODEL_VERSION: u32 = 1;
+/// Version 2 added tangents, the second UV set and the material maps; version 3 cooked
+/// images; version 4 alpha modes and double-sided materials.
+pub const MODEL_VERSION: u32 = 4;
+
+pub const TEXTURE_MAGIC: &[u8; 8] = b"ACKTEXTR";
+pub const TEXTURE_VERSION: u32 = 1;
+
+pub const LIGHT_PROBES_MAGIC: &[u8; 8] = b"ACKPROBE";
+pub const LIGHT_PROBES_VERSION: u32 = 1;
+
+pub fn is_light_probes(bytes: &[u8]) -> bool {
+    bytes.starts_with(LIGHT_PROBES_MAGIC)
+}
+
+/// Serializes a baked light probe volume.
+pub fn encode_light_probes(volume: &crate::probes::ProbeVolumeData) -> Vec<u8> {
+    let mut w = Writer(Vec::new());
+    w.0.extend_from_slice(LIGHT_PROBES_MAGIC);
+    w.u32(LIGHT_PROBES_VERSION);
+    w.f32s(&volume.min);
+    w.f32s(&volume.max);
+    volume.counts.iter().for_each(|&c| w.u32(c));
+    for probe in &volume.probes {
+        probe.sh.iter().for_each(|c| w.f32s(c));
+        w.f32(probe.distance);
+        w.f32(probe.validity);
+    }
+    w.0
+}
+
+/// Deserializes a light probe volume written by [`encode_light_probes`].
+pub fn decode_light_probes(bytes: &[u8]) -> Result<crate::probes::ProbeVolumeData, String> {
+    use crate::probes::{MAX_PROBES_PER_AXIS, Probe, ProbeVolumeData};
+    let mut r = Reader(bytes);
+    if r.take(8)? != LIGHT_PROBES_MAGIC {
+        return Err("not a light probe volume".into());
+    }
+    let version = r.u32()?;
+    if version != LIGHT_PROBES_VERSION {
+        return Err(format!(
+            "light probe volume version {version} is not supported (expected {LIGHT_PROBES_VERSION}); bake the lighting again"
+        ));
+    }
+    let min = r.f32s()?;
+    let max = r.f32s()?;
+    let counts = [r.u32()?, r.u32()?, r.u32()?];
+    if counts
+        .iter()
+        .any(|&c| !(2..=MAX_PROBES_PER_AXIS).contains(&c))
+    {
+        return Err(format!("light probe counts {counts:?} are out of range"));
+    }
+    let count = ProbeVolumeData::probe_count(counts);
+    if count * 56 != r.0.len() {
+        return Err("light probe volume is truncated or has trailing bytes".into());
+    }
+    let mut probes = Vec::with_capacity(count);
+    for _ in 0..count {
+        let sh = [r.f32s()?, r.f32s()?, r.f32s()?, r.f32s()?];
+        probes.push(Probe {
+            sh,
+            distance: r.f32()?,
+            validity: r.f32()?,
+        });
+    }
+    Ok(ProbeVolumeData {
+        min,
+        max,
+        counts,
+        probes,
+    })
+}
+
+pub const ENVIRONMENT_MAGIC: &[u8; 8] = b"ACKENVMP";
+pub const ENVIRONMENT_VERSION: u32 = 1;
+
+pub fn is_cooked_environment(bytes: &[u8]) -> bool {
+    bytes.starts_with(ENVIRONMENT_MAGIC)
+}
+
+/// Serializes cooked image-based lighting.
+pub fn encode_environment(environment: &crate::environment::Environment) -> Vec<u8> {
+    let mut w = Writer(Vec::new());
+    w.0.extend_from_slice(ENVIRONMENT_MAGIC);
+    w.u32(ENVIRONMENT_VERSION);
+    let cube = |w: &mut Writer, cube: &crate::environment::CubeMap| {
+        w.u32(cube.size);
+        cube.texels.iter().for_each(|t| w.f32s(t));
+    };
+    cube(&mut w, &environment.skybox);
+    w.len(environment.specular.len());
+    for mip in &environment.specular {
+        cube(&mut w, mip);
+    }
+    environment.irradiance.iter().for_each(|c| w.f32s(c));
+    w.0
+}
+
+/// Deserializes image-based lighting written by [`encode_environment`].
+pub fn decode_environment(bytes: &[u8]) -> Result<crate::environment::Environment, String> {
+    let mut r = Reader(bytes);
+    if r.take(8)? != ENVIRONMENT_MAGIC {
+        return Err("not a cooked environment".into());
+    }
+    let version = r.u32()?;
+    if version != ENVIRONMENT_VERSION {
+        return Err(format!(
+            "cooked environment version {version} is not supported (expected {ENVIRONMENT_VERSION}); cook the assets again"
+        ));
+    }
+    let cube = |r: &mut Reader<'_>| -> Result<crate::environment::CubeMap, String> {
+        let size = r.u32()?;
+        let count = 6 * size as usize * size as usize;
+        if count * 12 > r.0.len() {
+            return Err("cooked environment is truncated".into());
+        }
+        let texels = (0..count).map(|_| r.f32s()).collect::<Result<_, _>>()?;
+        Ok(crate::environment::CubeMap { size, texels })
+    };
+    let skybox = cube(&mut r)?;
+    let specular = r.vec(cube)?;
+    let mut irradiance = [[0.0; 3]; 9];
+    for coefficient in &mut irradiance {
+        *coefficient = r.f32s()?;
+    }
+    if !r.0.is_empty() {
+        return Err("trailing bytes after the environment".into());
+    }
+    Ok(crate::environment::Environment {
+        skybox,
+        specular,
+        irradiance,
+    })
+}
 
 pub fn is_cooked_model(bytes: &[u8]) -> bool {
     bytes.starts_with(MODEL_MAGIC)
+}
+
+pub fn is_cooked_texture(bytes: &[u8]) -> bool {
+    bytes.starts_with(TEXTURE_MAGIC)
+}
+
+/// Replaces the images the model's materials use with cooked textures (see
+/// [`CookedTexture::cook`]). Images no material uses stay as they are.
+pub fn cook_model_textures(model: &mut ModelData, compress: bool) {
+    let mut usages = vec![TextureUsage::default(); model.images.len()];
+    for material in &model.materials {
+        let color = TextureUsage {
+            color: true,
+            ..Default::default()
+        };
+        let normal = TextureUsage {
+            normal: true,
+            ..Default::default()
+        };
+        let data = TextureUsage {
+            data: true,
+            ..Default::default()
+        };
+        for (texture, usage) in [
+            (material.base_color_texture, color),
+            (material.emissive_texture, color),
+            (material.normal_texture, normal),
+            (material.metallic_roughness_texture, data),
+            (material.occlusion_texture, data),
+        ] {
+            if let Some(slot) = texture.and_then(|t| usages.get_mut(t.image)) {
+                *slot = slot.merge(usage);
+            }
+        }
+    }
+    for (image, usage) in model.images.iter_mut().zip(usages) {
+        if let (TextureData::Image(source), true) = (&*image, usage.is_material()) {
+            *image = TextureData::Cooked(CookedTexture::cook(source, usage, compress));
+        }
+    }
+}
+
+/// Serializes a cooked texture.
+pub fn encode_texture(texture: &CookedTexture) -> Vec<u8> {
+    let mut w = Writer(Vec::new());
+    w.0.extend_from_slice(TEXTURE_MAGIC);
+    w.u32(TEXTURE_VERSION);
+    w.texture(texture);
+    w.0
+}
+
+/// Deserializes a texture written by [`encode_texture`].
+pub fn decode_texture(bytes: &[u8]) -> Result<CookedTexture, String> {
+    let mut r = Reader(bytes);
+    if r.take(8)? != TEXTURE_MAGIC {
+        return Err("not a cooked texture".into());
+    }
+    let version = r.u32()?;
+    if version != TEXTURE_VERSION {
+        return Err(format!(
+            "cooked texture version {version} is not supported (expected {TEXTURE_VERSION}); cook the assets again"
+        ));
+    }
+    let texture = r.texture()?;
+    if !r.0.is_empty() {
+        return Err("trailing bytes after the texture".into());
+    }
+    Ok(texture)
 }
 
 /// Serializes a model.
@@ -25,15 +229,40 @@ pub fn encode_model(model: &ModelData) -> Vec<u8> {
 
     w.len(model.images.len());
     for image in &model.images {
-        w.u32(image.width);
-        w.u32(image.height);
-        w.bytes(&image.rgba8);
+        match image {
+            TextureData::Image(image) => {
+                w.u8(0);
+                w.u32(image.width);
+                w.u32(image.height);
+                w.bytes(&image.rgba8);
+            }
+            TextureData::Cooked(texture) => {
+                w.u8(1);
+                w.texture(texture);
+            }
+        }
     }
     w.len(model.materials.len());
     for material in &model.materials {
         w.opt_str(material.name.as_deref());
         w.f32s(&material.base_color_factor);
-        w.opt_index(material.base_color_texture);
+        w.opt_texture(material.base_color_texture);
+        w.f32(material.metallic_factor);
+        w.f32(material.roughness_factor);
+        w.opt_texture(material.metallic_roughness_texture);
+        w.opt_texture(material.normal_texture);
+        w.f32(material.normal_scale);
+        w.opt_texture(material.occlusion_texture);
+        w.f32(material.occlusion_strength);
+        w.f32s(&material.emissive_factor);
+        w.opt_texture(material.emissive_texture);
+        w.u8(match material.alpha_mode {
+            AlphaMode::Opaque => 0,
+            AlphaMode::Mask => 1,
+            AlphaMode::Blend => 2,
+        });
+        w.f32(material.alpha_cutoff);
+        w.u8(u8::from(material.double_sided));
     }
     w.len(model.primitives.len());
     for primitive in &model.primitives {
@@ -42,8 +271,12 @@ pub fn encode_model(model: &ModelData) -> Vec<u8> {
         mesh.positions.iter().for_each(|v| w.f32s(v));
         w.len(mesh.normals.len());
         mesh.normals.iter().for_each(|v| w.f32s(v));
+        w.len(mesh.tangents.len());
+        mesh.tangents.iter().for_each(|v| w.f32s(v));
         w.len(mesh.uvs.len());
         mesh.uvs.iter().for_each(|v| w.f32s(v));
+        w.len(mesh.uvs1.len());
+        mesh.uvs1.iter().for_each(|v| w.f32s(v));
         w.len(mesh.indices.len());
         mesh.indices.iter().for_each(|&i| w.u32(i));
         w.len(mesh.joints.len());
@@ -120,30 +353,56 @@ pub fn decode_model(bytes: &[u8]) -> Result<ModelData, String> {
 
     let mut model = ModelData::default();
     for _ in 0..r.len()? {
-        let width = r.u32()?;
-        let height = r.u32()?;
-        let rgba8 = r.bytes()?.to_vec();
-        if rgba8.len() as u64 != u64::from(width) * u64::from(height) * 4 {
-            return Err("image size does not match its pixels".into());
-        }
-        model.images.push(ImageData {
-            width,
-            height,
-            rgba8,
-        });
+        let image = match r.u8()? {
+            0 => {
+                let width = r.u32()?;
+                let height = r.u32()?;
+                let rgba8 = r.bytes()?.to_vec();
+                if rgba8.len() as u64 != u64::from(width) * u64::from(height) * 4 {
+                    return Err("image size does not match its pixels".into());
+                }
+                TextureData::Image(ImageData {
+                    width,
+                    height,
+                    rgba8,
+                })
+            }
+            1 => TextureData::Cooked(r.texture()?),
+            other => return Err(format!("unknown image kind {other}")),
+        };
+        model.images.push(image);
     }
     for _ in 0..r.len()? {
         model.materials.push(MaterialData {
             name: r.opt_str()?,
             base_color_factor: r.f32s()?,
-            base_color_texture: r.opt_index()?,
+            base_color_texture: r.opt_texture()?,
+            metallic_factor: r.f32()?,
+            roughness_factor: r.f32()?,
+            metallic_roughness_texture: r.opt_texture()?,
+            normal_texture: r.opt_texture()?,
+            normal_scale: r.f32()?,
+            occlusion_texture: r.opt_texture()?,
+            occlusion_strength: r.f32()?,
+            emissive_factor: r.f32s()?,
+            emissive_texture: r.opt_texture()?,
+            alpha_mode: match r.u8()? {
+                0 => AlphaMode::Opaque,
+                1 => AlphaMode::Mask,
+                2 => AlphaMode::Blend,
+                other => return Err(format!("unknown alpha mode {other}")),
+            },
+            alpha_cutoff: r.f32()?,
+            double_sided: r.u8()? != 0,
         });
     }
     for _ in 0..r.len()? {
         let mesh = MeshData {
             positions: r.vec(|r| r.f32s())?,
             normals: r.vec(|r| r.f32s())?,
+            tangents: r.vec(|r| r.f32s())?,
             uvs: r.vec(|r| r.f32s())?,
+            uvs1: r.vec(|r| r.f32s())?,
             indices: r.vec(|r| r.u32())?,
             joints: r.vec(|r| Ok([r.u16()?, r.u16()?, r.u16()?, r.u16()?]))?,
             weights: r.vec(|r| r.f32s())?,
@@ -246,6 +505,22 @@ impl Writer {
     fn opt_index(&mut self, index: Option<usize>) {
         self.u32(index.map_or(u32::MAX, |i| u32::try_from(i).expect("index fits u32")));
     }
+    fn texture(&mut self, texture: &CookedTexture) {
+        self.u32(texture.width);
+        self.u32(texture.height);
+        self.u8(match texture.encoding {
+            TextureEncoding::Rgba8 => 0,
+            TextureEncoding::Bc7 => 1,
+            TextureEncoding::Bc5 => 2,
+        });
+        self.len(texture.levels.len());
+        texture.levels.iter().for_each(|level| self.bytes(level));
+    }
+    /// An image index (`u32::MAX` for none) and its UV set.
+    fn opt_texture(&mut self, texture: Option<TextureRef>) {
+        self.opt_index(texture.map(|t| t.image));
+        self.u32(texture.map_or(0, |t| t.uv_set));
+    }
 }
 
 struct Reader<'a>(&'a [u8]);
@@ -300,6 +575,30 @@ impl<'a> Reader<'a> {
             i => Some(i as usize),
         })
     }
+    fn texture(&mut self) -> Result<CookedTexture, String> {
+        let width = self.u32()?;
+        let height = self.u32()?;
+        let encoding = match self.u8()? {
+            0 => TextureEncoding::Rgba8,
+            1 => TextureEncoding::Bc7,
+            2 => TextureEncoding::Bc5,
+            other => return Err(format!("unknown texture encoding {other}")),
+        };
+        let levels = self.vec(|r| r.bytes().map(<[u8]>::to_vec))?;
+        let texture = CookedTexture {
+            width,
+            height,
+            encoding,
+            levels,
+        };
+        texture.validate()?;
+        Ok(texture)
+    }
+    fn opt_texture(&mut self) -> Result<Option<TextureRef>, String> {
+        let image = self.opt_index()?;
+        let uv_set = self.u32()?;
+        Ok(image.map(|image| TextureRef { image, uv_set }))
+    }
     /// A length-prefixed list. The length is checked against the remaining bytes (every item
     /// takes at least one) so a corrupt count can't reserve a huge allocation.
     fn vec<T>(
@@ -324,6 +623,7 @@ mod tests {
 
     fn sample() -> ModelData {
         let mut mesh = MeshData::cube(1.0);
+        mesh.uvs1 = mesh.uvs.iter().map(|[u, v]| [v * 0.5, u * 0.5]).collect();
         mesh.joints = vec![[0, 1, 0, 0]; mesh.positions.len()];
         mesh.weights = vec![[0.25, 0.75, 0.0, 0.0]; mesh.positions.len()];
         ModelData {
@@ -342,13 +642,42 @@ mod tests {
             materials: vec![MaterialData {
                 name: Some("Body".into()),
                 base_color_factor: [0.1, 0.2, 0.3, 1.0],
-                base_color_texture: Some(0),
+                base_color_texture: Some(TextureRef::new(0)),
+                metallic_factor: 0.25,
+                roughness_factor: 0.75,
+                metallic_roughness_texture: Some(TextureRef::new(1)),
+                normal_texture: Some(TextureRef {
+                    image: 1,
+                    uv_set: 1,
+                }),
+                normal_scale: 0.5,
+                occlusion_texture: None,
+                occlusion_strength: 0.8,
+                emissive_factor: [1.0, 0.5, 0.0],
+                emissive_texture: Some(TextureRef::new(0)),
+                alpha_mode: AlphaMode::Mask,
+                alpha_cutoff: 0.25,
+                double_sided: true,
             }],
-            images: vec![ImageData {
-                width: 2,
-                height: 1,
-                rgba8: vec![1, 2, 3, 4, 5, 6, 7, 8],
-            }],
+            images: vec![
+                TextureData::Image(ImageData {
+                    width: 2,
+                    height: 1,
+                    rgba8: vec![1, 2, 3, 4, 5, 6, 7, 8],
+                }),
+                TextureData::Cooked(CookedTexture::cook(
+                    &ImageData {
+                        width: 4,
+                        height: 4,
+                        rgba8: (0..64).collect(),
+                    },
+                    TextureUsage {
+                        normal: true,
+                        ..Default::default()
+                    },
+                    true,
+                )),
+            ],
             skeleton: Some(Skeleton {
                 joints: vec![
                     Joint {
@@ -409,6 +738,101 @@ mod tests {
             decode_model(&encode_model(&ModelData::default())).unwrap(),
             ModelData::default()
         );
+    }
+
+    #[test]
+    fn textures_round_trip_and_models_cook_their_material_images() {
+        let image = ImageData {
+            width: 8,
+            height: 4,
+            rgba8: (0..128).map(|i| (i * 2) as u8).collect(),
+        };
+        let usage = TextureUsage {
+            color: true,
+            ..Default::default()
+        };
+        let texture = CookedTexture::cook(&image, usage, true);
+        let bytes = encode_texture(&texture);
+        assert!(is_cooked_texture(&bytes));
+        assert_eq!(decode_texture(&bytes).unwrap(), texture);
+        for cut in [0, 7, 12, bytes.len() - 1] {
+            assert!(decode_texture(&bytes[..cut]).is_err(), "cut at {cut}");
+        }
+
+        let mut model = ModelData {
+            images: vec![
+                TextureData::Image(image.clone()),
+                TextureData::Image(image.clone()),
+                TextureData::Image(image.clone()),
+            ],
+            materials: vec![MaterialData {
+                base_color_texture: Some(TextureRef::new(0)),
+                normal_texture: Some(TextureRef::new(1)),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        cook_model_textures(&mut model, true);
+        let encoding = |i: usize| match &model.images[i] {
+            TextureData::Cooked(texture) => Some(texture.encoding),
+            TextureData::Image(_) => None,
+        };
+        assert_eq!(encoding(0), Some(TextureEncoding::Bc7));
+        assert_eq!(encoding(1), Some(TextureEncoding::Bc5));
+        assert_eq!(encoding(2), None, "unused images stay as they are");
+        assert_eq!(decode_model(&encode_model(&model)).unwrap(), model);
+    }
+
+    #[test]
+    fn light_probes_round_trip() {
+        use crate::probes::{Probe, ProbeVolumeData};
+        let volume = ProbeVolumeData {
+            min: [-1.0, 0.0, -2.0],
+            max: [1.0, 2.0, 2.0],
+            counts: [2, 3, 2],
+            probes: (0..12)
+                .map(|i| Probe {
+                    sh: [[i as f32, 0.5, -0.25], [0.1; 3], [0.2; 3], [-0.3; 3]],
+                    distance: 1.5 + i as f32,
+                    validity: 1.0,
+                })
+                .collect(),
+        };
+        let bytes = encode_light_probes(&volume);
+        assert!(is_light_probes(&bytes));
+        assert_eq!(decode_light_probes(&bytes).unwrap(), volume);
+        for cut in [0, 7, 12, 30, bytes.len() - 1] {
+            assert!(decode_light_probes(&bytes[..cut]).is_err(), "cut at {cut}");
+        }
+        let mut extra = bytes.clone();
+        extra.push(0);
+        assert!(decode_light_probes(&extra).is_err());
+        let mut wrong_counts = bytes;
+        wrong_counts[36..40].copy_from_slice(&1u32.to_le_bytes());
+        assert!(decode_light_probes(&wrong_counts).is_err());
+    }
+
+    #[test]
+    fn environments_round_trip() {
+        use crate::environment::{Environment, EnvironmentSettings, HdrImage};
+        let image = HdrImage {
+            width: 8,
+            height: 4,
+            rgb: (0..32).map(|i| [i as f32 * 0.25, 1.0, 0.5]).collect(),
+        };
+        let settings = EnvironmentSettings {
+            skybox_size: 4,
+            specular_size: 4,
+            specular_mips: 3,
+            samples: 8,
+        };
+        let environment = Environment::from_equirectangular(&image, settings);
+        let bytes = encode_environment(&environment);
+        assert!(is_cooked_environment(&bytes));
+        assert_eq!(decode_environment(&bytes).unwrap(), environment);
+        for cut in [0, 7, 12, 40, bytes.len() - 1] {
+            assert!(decode_environment(&bytes[..cut]).is_err(), "cut at {cut}");
+        }
     }
 
     #[test]

@@ -8,7 +8,7 @@ use glam::{Mat4, Quat, Vec3};
 
 use crate::AssetError;
 use crate::animation::{AnimationClip, Channel, Joint, JointPose, Keyframes, Skeleton};
-use crate::mesh::{ImageData, MaterialData, MeshData, ModelData, Primitive};
+use crate::mesh::{AlphaMode, ImageData, MaterialData, MeshData, ModelData, Primitive, TextureRef};
 
 /// Loads every triangle primitive of the default scene, with materials and images.
 ///
@@ -42,7 +42,7 @@ pub fn load_gltf(path: impl AsRef<Path>) -> Result<ModelData, AssetError> {
     let mut model = ModelData {
         images: images
             .into_iter()
-            .map(|image| convert_image(path, image))
+            .map(|image| convert_image(path, image).map(Into::into))
             .collect::<Result<_, _>>()?,
         materials: document.materials().map(convert_material).collect(),
         primitives: Vec::new(),
@@ -119,6 +119,27 @@ fn visit_node(
                 Some(uvs) => uvs.into_f32().collect(),
                 None => vec![[0.0, 0.0]; vertex_count],
             };
+            let uvs1: Vec<[f32; 2]> = reader
+                .read_tex_coords(1)
+                .map(|uvs| uvs.into_f32().collect())
+                .unwrap_or_default();
+            let tangents = match reader.read_tangents() {
+                Some(tangents) => tangents.collect(),
+                None => {
+                    // MikkTSpace with the UV set the normal map uses, as the glTF
+                    // specification asks.
+                    let normal_uv1 = primitive
+                        .material()
+                        .normal_texture()
+                        .is_some_and(|t| t.tex_coord() == 1);
+                    let tangent_uvs = if normal_uv1 && uvs1.len() == vertex_count {
+                        &uvs1
+                    } else {
+                        &uvs
+                    };
+                    crate::generate_tangents(&positions, &normals, tangent_uvs, &indices)
+                }
+            };
             let (joints, weights) = match (skinned, reader.read_joints(0), reader.read_weights(0)) {
                 (true, Some(joints), Some(weights)) => (
                     joints.into_u16().collect(),
@@ -131,7 +152,9 @@ fn visit_node(
                 mesh: MeshData {
                     positions,
                     normals,
+                    tangents,
                     uvs,
+                    uvs1,
                     indices,
                     joints,
                     weights,
@@ -302,12 +325,33 @@ fn convert_animation(
 
 fn convert_material(material: gltf::Material<'_>) -> MaterialData {
     let pbr = material.pbr_metallic_roughness();
+    let reference = |texture: gltf::Texture<'_>, uv_set: u32| TextureRef {
+        image: texture.source().index(),
+        uv_set,
+    };
+    let info = |info: gltf::texture::Info<'_>| reference(info.texture(), info.tex_coord());
+    let normal = material.normal_texture();
+    let occlusion = material.occlusion_texture();
     MaterialData {
         name: material.name().map(str::to_owned),
         base_color_factor: pbr.base_color_factor(),
-        base_color_texture: pbr
-            .base_color_texture()
-            .map(|info| info.texture().source().index()),
+        base_color_texture: pbr.base_color_texture().map(info),
+        metallic_factor: pbr.metallic_factor(),
+        roughness_factor: pbr.roughness_factor(),
+        metallic_roughness_texture: pbr.metallic_roughness_texture().map(info),
+        normal_scale: normal.as_ref().map_or(1.0, |n| n.scale()),
+        normal_texture: normal.map(|n| reference(n.texture(), n.tex_coord())),
+        occlusion_strength: occlusion.as_ref().map_or(1.0, |o| o.strength()),
+        occlusion_texture: occlusion.map(|o| reference(o.texture(), o.tex_coord())),
+        emissive_factor: material.emissive_factor(),
+        emissive_texture: material.emissive_texture().map(info),
+        alpha_mode: match material.alpha_mode() {
+            gltf::material::AlphaMode::Opaque => AlphaMode::Opaque,
+            gltf::material::AlphaMode::Mask => AlphaMode::Mask,
+            gltf::material::AlphaMode::Blend => AlphaMode::Blend,
+        },
+        alpha_cutoff: material.alpha_cutoff().unwrap_or(0.5),
+        double_sided: material.double_sided(),
     }
 }
 

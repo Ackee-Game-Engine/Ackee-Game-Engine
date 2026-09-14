@@ -1,6 +1,6 @@
 # Command-line tool
 
-`ackee` builds, runs, edits and packages projects. Every command takes an optional project
+`ackee` builds, runs, edits, bakes, cooks and packages projects. Every command takes an optional project
 directory (default: the current directory).
 
 ## `ackee new`
@@ -52,6 +52,16 @@ ackee edit [project-dir] [--scene level.ron] [--mute]
 Builds, then opens the project in the editor. With `--screenshot`, it renders the editor
 headless and exits.
 
+## `ackee bake`
+
+```text
+ackee bake [project-dir] [--scene level.ron]
+```
+
+Bakes the light probe volumes of the startup scene (or `--scene`, relative to the project
+directory) and writes each volume's `file` ([Baked lighting](../rendering.md#baked-lighting)).
+Bakes are deterministic: the same scene gives the same files.
+
 ## `ackee cook`
 
 ```text
@@ -63,12 +73,23 @@ Cooks the asset directory into a content pack. Default output: `<project>/dist/<
 ## `ackee package`
 
 ```text
-ackee package [project-dir] [--out dir]
+ackee package [project-dir] [--out dir] [--static]
 ```
 
 Cooks the assets, builds the module in release mode, and assembles the player, module, pack
 and `game.toml` in `<project>/dist/<name>/`. The output directory must be empty or hold a
-previous package. See [Cooking and packaging](../packaging.md).
+previous package. With `--static` the module is linked into a player built for the game
+instead of shipped as a library (no hot reload). See [Cooking and packaging](../packaging.md).
+
+## `ackee parity`
+
+```text
+ackee parity [sample...] [--samples samples] [--out target/parity]
+```
+
+Runs every sample in `<samples>/parity.toml` (or the named ones) in C++ and Rust with the same
+input and checks that their screenshots and reports are identical, for dynamic and (where the
+table says so) packaged builds.
 
 ## Environment variables
 

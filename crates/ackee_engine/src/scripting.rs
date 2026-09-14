@@ -2,13 +2,15 @@
 
 use std::path::Path;
 
-use ackee_core::Time;
+use ackee_core::{FixedTime, Time};
+use ackee_ecs::World;
 pub use ackee_script_host::{ModuleId, ReloadReport, ScriptError, ScriptHost};
 
 use crate::app::{App, Plugin};
+use crate::schedule::{Stage, system};
 
-/// Adds a [`ScriptHost`] resource and a system that ticks script components each
-/// frame, reloading modules whose files changed when `hot_reload` is on.
+/// Adds a [`ScriptHost`] resource and systems that call script components' fixed-rate
+/// and per-frame callbacks, reloading modules whose files changed when `hot_reload` is on.
 #[derive(Debug, Clone, Copy)]
 pub struct ScriptPlugin {
     pub hot_reload: bool,
@@ -26,19 +28,54 @@ impl Plugin for ScriptPlugin {
             app.world_mut().insert_resource(ScriptHost::new());
         }
         let hot_reload = self.hot_reload;
-        app.add_system(move |world| {
-            let dt = world.resource::<Time>().map_or(0.0, Time::delta_secs);
-            world.resource_scope::<ScriptHost, _>(|world, host| {
-                if hot_reload {
-                    host.poll_hot_reload(world);
-                }
-                host.update(world, dt);
-            });
-        });
+        app.add_system_to(
+            Stage::FixedUpdate,
+            system(|world: &mut World| {
+                let step = world
+                    .resource::<FixedTime>()
+                    .map_or(0.0, FixedTime::step_secs);
+                world.resource_scope::<ScriptHost, _>(|world, host| host.fixed_update(world, step));
+            })
+            .label(crate::game::labels::SCRIPTS_FIXED),
+        );
+        app.add_system_to(
+            Stage::Update,
+            system(move |world: &mut World| {
+                let dt = world.resource::<Time>().map_or(0.0, Time::delta_secs);
+                world.resource_scope::<ScriptHost, _>(|world, host| {
+                    if hot_reload {
+                        host.poll_hot_reload(world);
+                    }
+                    host.update(world, dt);
+                });
+            })
+            .label(crate::game::labels::SCRIPTS),
+        );
     }
 }
 
 impl App {
+    /// Registers a gameplay module linked into the executable (adding the host if needed).
+    /// It works like a loaded module but never hot reloads.
+    ///
+    /// # Safety
+    /// `init` must be the module's entry point, linked into this program (see
+    /// [`ScriptHost::register_static`]).
+    pub unsafe fn register_static_module(
+        &mut self,
+        name: &str,
+        init: ackee_script_host::ffi::AckeeModuleInitFn,
+    ) -> Result<ModuleId, ScriptError> {
+        if self.world().resource::<ScriptHost>().is_none() {
+            self.world_mut().insert_resource(ScriptHost::new());
+        }
+        self.world_mut()
+            .resource_scope::<ScriptHost, _>(|world, host| {
+                // SAFETY: forwarded caller contract.
+                unsafe { host.register_static(world, name, init) }
+            })
+    }
+
     /// Loads a gameplay module into the app's [`ScriptHost`] (adding the host if needed).
     pub fn load_module(&mut self, path: impl AsRef<Path>) -> Result<ModuleId, ScriptError> {
         if self.world().resource::<ScriptHost>().is_none() {

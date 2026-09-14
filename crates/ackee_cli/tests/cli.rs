@@ -160,6 +160,45 @@ fn cook_packs_a_games_assets() {
 }
 
 #[test]
+fn bake_fills_light_probe_volumes() {
+    let dir = scratch("bake");
+    std::fs::write(
+        dir.join("level.ron"),
+        r#"(entities: [
+    (directional_light: Some((intensity: 2.0)), transform: (rotation: (-50.0, 0.0, 0.0))),
+    (mesh: Some(Plane(uv_repeat: 1.0)), transform: (scale: (20.0, 1.0, 20.0))),
+    (name: Some("Yard"), transform: (translation: (0.0, 1.5, 0.0)), light_probes: Some((size: (8.0, 2.0, 8.0), spacing: 4.0, samples: 32, file: "baked/yard.probes"))),
+])"#,
+    )
+    .unwrap();
+    let out = ackee(&["bake", ".", "--scene", "level.ron"], &dir);
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(
+        text(&out).contains("baked Yard: 3x2x3 probes"),
+        "{}",
+        text(&out)
+    );
+    let volume = ackee_engine::asset::load_light_probes(dir.join("baked/yard.probes")).unwrap();
+    assert_eq!(volume.counts, [3, 2, 3]);
+    assert!(
+        volume
+            .probes
+            .iter()
+            .all(|p| p.irradiance([0.0, -1.0, 0.0].into()).x > 0.0),
+        "the sunlit floor lights the probes from below"
+    );
+
+    std::fs::write(dir.join("empty.ron"), "(entities: [])").unwrap();
+    let out = ackee(&["bake", ".", "--scene", "empty.ron"], &dir);
+    assert!(!out.status.success());
+    assert!(
+        text(&out).contains("no light probe volumes"),
+        "{}",
+        text(&out)
+    );
+}
+
+#[test]
 fn package_assembles_a_runnable_game() {
     let dir = scratch("package");
     let out_dir = dir.join("blaster");
@@ -251,4 +290,86 @@ fn package_assembles_a_runnable_game() {
     );
     let report = std::fs::read_to_string(report).unwrap();
     assert!(report.contains("\"score\": 110"), "{report}");
+}
+
+#[test]
+fn deterministic_projects_need_a_deterministic_player() {
+    let player = Path::new(env!("CARGO_BIN_EXE_ackee"))
+        .with_file_name(format!("ackee_player{}", std::env::consts::EXE_SUFFIX));
+    if !player.is_file() {
+        eprintln!("skipping: build ackee_player first");
+        return;
+    }
+    let features = Command::new(&player)
+        .arg("--build-features")
+        .output()
+        .unwrap();
+    assert!(features.status.success(), "{}", text(&features));
+    if String::from_utf8_lossy(&features.stdout).contains("deterministic") {
+        eprintln!("skipping: this player is deterministic");
+        return;
+    }
+
+    let dir = scratch("deterministic");
+    let out = ackee(&["new", "lockstep", "--lang", "rust"], &dir);
+    assert!(out.status.success(), "{}", text(&out));
+    let manifest = dir.join("lockstep/ackee.toml");
+    let text_before = std::fs::read_to_string(&manifest).unwrap();
+    std::fs::write(
+        &manifest,
+        format!("{text_before}\n[physics]\ndeterministic = true\n"),
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_ackee"))
+        .args(["package", "lockstep"])
+        .current_dir(&dir)
+        .env("ACKEE_PLAYER", &player)
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(
+        text(&out).contains("--features deterministic"),
+        "{}",
+        text(&out)
+    );
+
+    let out = Command::new(&player)
+        .args(["--require-deterministic", "--module", "missing.dll"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(
+        text(&out).contains("deterministic physics"),
+        "{}",
+        text(&out)
+    );
+}
+
+#[test]
+fn parity_rejects_unknown_samples_and_bad_tables() {
+    let out = ackee(
+        &[
+            "parity",
+            "no_such_sample",
+            "--out",
+            "target/parity-cli-test",
+        ],
+        &repo(),
+    );
+    assert!(!out.status.success());
+    assert!(
+        text(&out).contains("no parity sample named"),
+        "{}",
+        text(&out)
+    );
+
+    let dir = scratch("parity_table");
+    std::fs::write(
+        dir.join("parity.toml"),
+        "[[sample]]\nname = \"x\"\nframes = 1\nsimulate_frames = 5\n",
+    )
+    .unwrap();
+    let out = ackee(&["parity", "--samples", dir.to_str().unwrap()], &dir);
+    assert!(!out.status.success());
+    assert!(text(&out).contains("needs a replay"), "{}", text(&out));
 }

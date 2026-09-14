@@ -1,30 +1,42 @@
-//! GPU device, render targets, resources and the forward pass.
+//! GPU device, render targets, resources, and the frame graph of shadow, forward,
+//! post-processing and UI passes.
 
 use std::borrow::Cow;
-use std::sync::mpsc;
 
-use ackee_asset::{ImageData, MeshData};
+use ackee_asset::{ColorSpace, CookedTexture, ImageData, MeshData, TextureData, TextureEncoding};
 use ackee_core::math::{Mat4, Vec3};
 use ackee_core::{Handle, Pool};
-use ackee_ecs::World;
-use ackee_scene::Transform;
+use ackee_ecs::{Entity, World};
+use ackee_scene::hierarchy::render_transform;
+use ackee_scene::{GlobalTransform, Interpolated, Transform};
 use bytemuck::{Pod, Zeroable};
 use wgpu::util::DeviceExt;
 
+use crate::caps::{RenderCaps, Tier};
+use crate::clustered::gpu::{ClusterData, ClusterShaders, FrameResources, frame_layout};
+use crate::clustered::{BoundsInputs, CLUSTER_DIMS, CullLight, LightClusters};
 use crate::components::{
-    Camera, Camera2d, DirectionalLight, MAX_JOINTS, MeshRenderer, SkinnedMeshRenderer, Sprite,
+    Camera, Camera2d, DirectionalLight, MAX_DIRECTIONAL_LIGHTS, MAX_JOINTS, MeshRenderer,
+    PointLight, SkinnedMeshRenderer, SpotLight, Sprite,
 };
 use crate::error::RenderError;
+use crate::gpu_scene::{
+    Aabb, Batch, DrawItem, Frustum, OBJECT_CHUNK, ObjectBuffers, ObjectUniform, RenderStats, batch,
+};
+use crate::graph::{RenderGraph, TextureDesc, TexturePool};
 use crate::overlay::{Overlay, OverlayTexture, ViewUniform};
 use crate::particles::ParticleEmitter;
+use crate::post::AntiAliasing;
+use crate::screen_space::{MotionVertexLayouts, MotionView, ScreenShaders, ScreenSpace};
+use crate::shader::{ShaderError, ShaderSources};
+use crate::shadows::{
+    CASCADE_SIZE, LOCAL_SHADOW_LAYERS_PER_LIGHT, LOCAL_SHADOW_SIZE, MAX_SHADOW_VIEWS, ShadowMaps,
+};
+pub use ackee_scene::format::MaterialTemplate;
 
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const OFFSCREEN_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
-const SHADOW_MAP_SIZE: u32 = 2048;
-/// Half the width of the square area around the camera that receives shadows.
-const SHADOW_HALF_EXTENT: f32 = 24.0;
-const SHADOW_DEPTH_RANGE: f32 = 100.0;
-/// The shadowed area is centered this far in front of the camera.
+/// The shadowed area of orthographic cameras is centered this far in front of them.
 const SHADOW_FOCUS_DISTANCE: f32 = 10.0;
 
 /// Mesh uploaded to the GPU.
@@ -35,6 +47,8 @@ pub struct GpuMesh {
     index_count: u32,
     /// Joint indices and weights, for skinned meshes.
     skin_buffer: Option<wgpu::Buffer>,
+    /// Local-space bounds, for frustum culling.
+    bounds: Aabb,
 }
 
 /// Texture uploaded to the GPU.
@@ -42,6 +56,48 @@ pub struct GpuMesh {
 pub struct GpuTexture {
     _texture: wgpu::Texture,
     view: wgpu::TextureView,
+    options: TextureOptions,
+}
+
+/// How [`Renderer::upload_texture_with`] stores an image.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct TextureOptions {
+    /// sRGB color, or linear data.
+    pub color_space: ColorSpace,
+    /// Upload a full mip chain, built on the CPU (the same on both tiers).
+    pub mipmaps: bool,
+}
+
+impl TextureOptions {
+    /// Base color and emissive maps: sRGB with mipmaps.
+    pub const COLOR: Self = Self {
+        color_space: ColorSpace::Srgb,
+        mipmaps: true,
+    };
+    /// Normal, metallic-roughness and occlusion maps: linear with mipmaps.
+    pub const DATA: Self = Self {
+        color_space: ColorSpace::Linear,
+        mipmaps: true,
+    };
+    /// Sprites and UI images: sRGB, one level (what [`Renderer::upload_texture`] uses).
+    pub const SPRITE: Self = Self {
+        color_space: ColorSpace::Srgb,
+        mipmaps: false,
+    };
+}
+
+/// A texture a material samples, and the UV set it uses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MaterialTexture {
+    pub texture: Handle<GpuTexture>,
+    /// 0 for the mesh's first UV set, 1 for its second.
+    pub uv_set: u32,
+}
+
+impl From<Handle<GpuTexture>> for MaterialTexture {
+    fn from(texture: Handle<GpuTexture>) -> Self {
+        Self { texture, uv_set: 0 }
+    }
 }
 
 /// A material instance ready to bind.
@@ -52,30 +108,80 @@ pub struct Material {
     desc: MaterialDesc,
 }
 
-/// Parameters for [`Renderer::create_material`] (metallic-roughness PBR).
-#[derive(Debug, Clone, Copy)]
+/// Parameters for [`Renderer::create_material`]: metallic-roughness PBR with the glTF
+/// texture maps. Each factor multiplies its map; a missing map counts as white (or flat, for
+/// normals).
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MaterialDesc {
+    /// Lit, unlit, masked (alpha-tested) or transparent (alpha-blended).
+    pub template: MaterialTemplate,
+    /// Masked materials cut out texels whose alpha is below this.
+    pub alpha_cutoff: f32,
+    /// Draws back faces too, shaded with the normal flipped.
+    pub double_sided: bool,
     /// Linear RGBA multiplier for the base color texture.
     pub base_color: [f32; 4],
-    /// `None` uses a white texture.
-    pub base_color_texture: Option<Handle<GpuTexture>>,
+    /// sRGB color.
+    pub base_color_texture: Option<MaterialTexture>,
     /// 0 = dielectric, 1 = metal.
     pub metallic: f32,
     /// 0 = mirror-like, 1 = fully rough.
     pub roughness: f32,
+    /// Linear: roughness in G, metallic in B.
+    pub metallic_roughness_texture: Option<MaterialTexture>,
+    /// Linear tangent-space normals (glTF: +Y along the bitangent). Without one, surfaces
+    /// shade with their vertex normals.
+    pub normal_texture: Option<MaterialTexture>,
+    /// Scales the normal map's X and Y.
+    pub normal_scale: f32,
+    /// Linear: ambient occlusion in R. Darkens ambient light only.
+    pub occlusion_texture: Option<MaterialTexture>,
+    /// 0 ignores the occlusion map, 1 applies it fully.
+    pub occlusion_strength: f32,
     /// Linear RGB light emitted by the surface.
     pub emissive: [f32; 3],
+    /// sRGB; multiplies `emissive`.
+    pub emissive_texture: Option<MaterialTexture>,
 }
 
 impl Default for MaterialDesc {
     fn default() -> Self {
         Self {
+            template: MaterialTemplate::Lit,
+            alpha_cutoff: 0.5,
+            double_sided: false,
             base_color: [1.0; 4],
             base_color_texture: None,
             metallic: 0.0,
             roughness: 0.6,
+            metallic_roughness_texture: None,
+            normal_texture: None,
+            normal_scale: 1.0,
+            occlusion_texture: None,
+            occlusion_strength: 1.0,
             emissive: [0.0; 3],
+            emissive_texture: None,
         }
+    }
+}
+
+impl MaterialDesc {
+    /// The maps in bind order (base color, normal, metallic-roughness, occlusion, emissive).
+    fn maps(&self) -> [Option<MaterialTexture>; 5] {
+        [
+            self.base_color_texture,
+            self.normal_texture,
+            self.metallic_roughness_texture,
+            self.occlusion_texture,
+            self.emissive_texture,
+        ]
+    }
+
+    /// Whether any map samples `texture`.
+    pub fn uses_texture(&self, texture: Handle<GpuTexture>) -> bool {
+        self.maps()
+            .iter()
+            .any(|map| map.is_some_and(|m| m.texture == texture))
     }
 }
 
@@ -85,6 +191,8 @@ pub struct RendererInfo {
     pub adapter_name: String,
     pub backend: String,
     pub device_type: String,
+    /// The capability tier features render for.
+    pub tier: Tier,
 }
 
 #[repr(C)]
@@ -93,7 +201,13 @@ struct Vertex {
     position: [f32; 3],
     normal: [f32; 3],
     uv: [f32; 2],
+    tangent: [f32; 4],
+    uv1: [f32; 2],
 }
+
+const VERTEX_ATTRIBUTES: [wgpu::VertexAttribute; 5] = wgpu::vertex_attr_array![
+    0 => Float32x3, 1 => Float32x3, 2 => Float32x2, 5 => Float32x4, 6 => Float32x2
+];
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -110,31 +224,177 @@ struct FrameUniform {
     light_direction: [f32; 4],
     light_color: [f32; 4],
     ambient_color: [f32; 4],
-    light_view_proj: [[f32; 4]; 4],
-    /// x: shadows enabled, y: depth bias, z: 1 / shadow map size
+    /// The main light's shadow cascades (unused ones are zero).
+    cascade_view_proj: [[[f32; 4]; 4]; 4],
+    /// Per cascade: x where it ends (view depth), y world-space texel size, z depth range
+    cascade_params: [[f32; 4]; 4],
+    /// x: shadows on, y: cascades, z: 1 / cascade map size, w: 1 / spot and point map size
     shadow_params: [f32; 4],
+    /// xyz: the camera's forward direction
+    camera_forward: [f32; 4],
+    /// x: near distance, y: depth slices per unit of ln(depth / near), z: tiles per pixel
+    /// across, w: tiles per pixel down
+    cluster_params: [f32; 4],
+    /// x: extra directional lights, y: local (point and spot) lights
+    light_counts: [u32; 4],
+    /// Directional lights after the main one: direction they travel...
+    extra_directions: [[f32; 4]; MAX_DIRECTIONAL_LIGHTS - 1],
+    /// ...and color times intensity.
+    extra_colors: [[f32; 4]; MAX_DIRECTIONAL_LIGHTS - 1],
+    /// The environment's irradiance as L2 spherical harmonics (rgb), divided by π.
+    sh: [[f32; 4]; 9],
+    /// x: sky intensity (0 without an environment), y: the specular cube map's last mip
+    environment: [f32; 4],
+    /// The light probe volume's first probe (w: 1 when there is a volume)...
+    probe_min: [f32; 4],
+    /// ...the distance between probes...
+    probe_cell: [f32; 4],
+    /// ...and the probes along each axis.
+    probe_counts: [u32; 4],
+    /// x: 1 / width, y: 1 / height, z: 1 when screen-space ambient occlusion is on
+    screen: [f32; 4],
 }
 
+/// The renderer's light unit is the kilolux; lumens and candela convert with this.
+const LUX_PER_LIGHT_UNIT: f32 = 1000.0;
+
+/// A point or spot light as the shaders see it.
 #[repr(C)]
-#[derive(Clone, Copy, Pod, Zeroable)]
-struct ObjectUniform {
-    model: [[f32; 4]; 4],
-    normal_matrix: [[f32; 4]; 4],
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+struct LocalLightUniform {
+    /// xyz: world position, w: range
+    position_range: [f32; 4],
+    /// rgb: color times intensity in candela / 1000, w: 1 for spot lights
+    color: [f32; 4],
+    /// xyz: spot direction (where it points)
+    direction: [f32; 4],
+    /// x: angle scale, y: angle offset (spot lights), z: first shadow layer + 1 (0: no
+    /// shadow), w: shadow texel size at 1 m
+    spot: [f32; 4],
+}
+
+/// A point or spot light gathered from the world.
+#[derive(Debug, Clone, Copy)]
+struct LocalLight {
+    position: Vec3,
+    direction: Vec3,
+    color: [f32; 3],
+    /// Candela.
+    intensity: f32,
+    range: f32,
+    /// Spot lights: cosines of the inner and outer half-angles.
+    cone: Option<(f32, f32)>,
+    /// Spot lights: the outer half-angle.
+    outer_angle: f32,
+    shadows: bool,
+}
+
+impl LocalLight {
+    fn uniform(&self) -> LocalLightUniform {
+        let scale = self.intensity / LUX_PER_LIGHT_UNIT;
+        let (spot, angle_scale, angle_offset) = match self.cone {
+            // Filament's smooth angular falloff.
+            Some((cos_inner, cos_outer)) => {
+                let angle_scale = 1.0 / (cos_inner - cos_outer).max(1e-4);
+                (1.0, angle_scale, -cos_outer * angle_scale)
+            }
+            None => (0.0, 0.0, 0.0),
+        };
+        LocalLightUniform {
+            position_range: self.position.extend(self.range.max(1e-3)).to_array(),
+            color: [
+                self.color[0] * scale,
+                self.color[1] * scale,
+                self.color[2] * scale,
+                spot,
+            ],
+            direction: self.direction.extend(0.0).to_array(),
+            spot: [angle_scale, angle_offset, 0.0, 0.0],
+        }
+    }
 }
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct MaterialUniform {
     base_color: [f32; 4],
-    /// x: metallic, y: roughness
+    /// x: metallic, y: roughness, z: normal scale, w: occlusion strength
     params: [f32; 4],
     /// rgb: emissive
     emissive: [f32; 4],
+    /// x: 1 with a normal map; y: a bit per map (in [`MaterialDesc::maps`] order) that uses
+    /// the second UV set
+    maps: [u32; 4],
+    /// x: alpha cutoff
+    alpha: [f32; 4],
 }
+
+/// Which forward pipeline draws a mesh.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct PipelineKey {
+    template: MaterialTemplate,
+    skinned: bool,
+    double_sided: bool,
+}
+
+impl PipelineKey {
+    fn all() -> impl Iterator<Item = Self> {
+        [
+            MaterialTemplate::Lit,
+            MaterialTemplate::Unlit,
+            MaterialTemplate::Masked,
+            MaterialTemplate::Transparent,
+        ]
+        .into_iter()
+        .flat_map(|template| {
+            [(false, false), (false, true), (true, false), (true, true)].map(
+                |(skinned, double_sided)| Self {
+                    template,
+                    skinned,
+                    double_sided,
+                },
+            )
+        })
+    }
+
+    /// Opaque draws are sorted by this.
+    fn order(self) -> (u8, bool, bool) {
+        (self.template as u8, self.skinned, self.double_sided)
+    }
+}
+
+/// One mesh to draw: its resources, placement and joint palette.
+#[derive(Debug, Clone, Copy)]
+struct Draw {
+    /// For motion vectors: last frame's transform is looked up by entity.
+    entity: Option<Entity>,
+    mesh: Handle<GpuMesh>,
+    material: Handle<Material>,
+    key: PipelineKey,
+    model: Mat4,
+    /// Skinned meshes: the joint palette's offset.
+    skin_offset: Option<u32>,
+}
+
+/// What forward draws must share to be one instanced draw.
+type ForwardBatchKey = (PipelineKey, Handle<Material>, Handle<GpuMesh>, Option<u32>);
+/// What shadow draws must share: masked, skinned, the material (masked only), mesh, palette.
+type ShadowBatchKey = (
+    bool,
+    bool,
+    Option<Handle<Material>>,
+    Handle<GpuMesh>,
+    Option<u32>,
+);
 
 /// The camera values a frame is drawn with.
 struct FrameCamera {
     view_proj: Mat4,
+    projection: Mat4,
+    near: f32,
+    far: f32,
+    /// Orthographic (2D) cameras get no point or spot lights.
+    perspective: bool,
     position: Vec3,
     forward: Vec3,
     right: Vec3,
@@ -145,12 +405,15 @@ struct FrameCamera {
 /// Everything drawn in a frame, gathered from the world.
 #[derive(Default)]
 struct FrameContent<'w> {
-    meshes: Vec<(Mat4, MeshRenderer)>,
-    skinned: Vec<(Mat4, &'w SkinnedMeshRenderer)>,
+    meshes: Vec<(Option<Entity>, Mat4, MeshRenderer)>,
+    skinned: Vec<(Option<Entity>, Mat4, &'w SkinnedMeshRenderer)>,
     sprites: Vec<(Mat4, Sprite)>,
     particles: Vec<&'w ParticleEmitter>,
     ui: Option<&'w ackee_scene::ui::UiCanvas>,
     ui_textures: Option<&'w crate::ui::UiTextures>,
+    /// Directional lights besides the main one.
+    extra_directional: Vec<(Transform, DirectionalLight)>,
+    local_lights: Vec<LocalLight>,
 }
 
 enum Target {
@@ -176,32 +439,65 @@ pub struct Renderer {
     color_format: wgpu::TextureFormat,
     width: u32,
     height: u32,
-    depth_view: wgpu::TextureView,
+    caps: RenderCaps,
+    /// What the adapter supports, before any [`Renderer::set_tier`].
+    detected_caps: RenderCaps,
+    /// Transient textures for the frame graph (the depth buffer).
+    graph_pool: TexturePool,
+    shader_sources: ShaderSources,
+    /// The newest modification time in the shader directory when shaders were last built.
+    shader_stamp: Option<std::time::SystemTime>,
 
-    pipeline: wgpu::RenderPipeline,
+    scene: ScenePipelines,
+    /// The frame bind group layout per tier (Full only where the GPU has it).
+    frame_layout_full: Option<wgpu::BindGroupLayout>,
+    frame_layout_downlevel: wgpu::BindGroupLayout,
+    shadow_sampler: wgpu::Sampler,
+    /// Lights and cluster lists for the current tier.
+    clusters: ClusterData,
+    /// The last frame's cluster inputs, for [`Renderer::light_clusters_cpu`].
+    last_cluster_inputs: Option<(BoundsInputs, Vec<CullLight>)>,
+    shadow_light_layout: wgpu::BindGroupLayout,
     material_layout: wgpu::BindGroupLayout,
-    object_layout: wgpu::BindGroupLayout,
+    /// Downlevel: a chunk of objects in a uniform buffer, bound with a dynamic offset.
+    object_chunk_layout: wgpu::BindGroupLayout,
+    /// Full: every object in a storage buffer (only where storage buffers work).
+    object_storage_layout: Option<wgpu::BindGroupLayout>,
+    objects: ObjectBuffers,
+    /// Indirect draw arguments for the forward pass (Full tier).
+    indirect_buffer: wgpu::Buffer,
+    indirect_capacity: usize,
+    stats: RenderStats,
     frame_buffer: wgpu::Buffer,
     frame_bind_group: wgpu::BindGroup,
-    object_buffer: wgpu::Buffer,
-    object_bind_group: wgpu::BindGroup,
-    object_capacity: usize,
-    object_stride: u64,
+    /// Trilinear, anisotropic, repeating: material textures.
     sampler: wgpu::Sampler,
 
     meshes: Pool<GpuMesh>,
     textures: Pool<GpuTexture>,
     materials: Pool<Material>,
     white_texture: Handle<GpuTexture>,
+    /// A 1x1 linear (0.5, 0.5, 1): the normal map of materials without one.
+    flat_normal_texture: Handle<GpuTexture>,
 
     post: crate::post::PostProcess,
-    shadow_pipeline: wgpu::RenderPipeline,
-    shadow_view: wgpu::TextureView,
+    /// Cascade and spot/point shadow maps for the current tier.
+    shadow_maps: ShadowMaps,
+    /// Every shadow view's matrix, at [`Renderer::shadow_view_stride`] (dynamic offsets).
     shadow_bind_group: wgpu::BindGroup,
     shadow_light_buffer: wgpu::Buffer,
+    shadow_view_stride: u64,
+    /// The spot and point shadow layers' matrices, for the forward shader.
+    local_shadow_matrices: wgpu::Buffer,
+    /// Image-based lighting and the skybox.
+    environment: crate::environment::EnvironmentGpu,
+    /// Baked indirect light.
+    light_probes: crate::probes::LightProbesGpu,
+    /// The depth and motion pre-pass, ambient occlusion and TAA.
+    screen_space: ScreenSpace,
+    /// Whether the frame bind group holds the ambient occlusion target, and its generation.
+    frame_ao: (bool, u64),
 
-    skinned_pipeline: wgpu::RenderPipeline,
-    skinned_shadow_pipeline: wgpu::RenderPipeline,
     skin_layout: wgpu::BindGroupLayout,
     skin_buffer: wgpu::Buffer,
     skin_bind_group: wgpu::BindGroup,
@@ -316,12 +612,22 @@ impl Renderer {
         height: u32,
     ) -> Self {
         let adapter_info = adapter.get_info();
+        let caps = RenderCaps::detect(&adapter);
         let info = RendererInfo {
             adapter_name: adapter_info.name,
             backend: format!("{:?}", adapter_info.backend),
             device_type: format!("{:?}", adapter_info.device_type),
+            tier: caps.tier,
         };
-        tracing::info!(adapter = %info.adapter_name, backend = %info.backend, "renderer initialized");
+        tracing::info!(
+            adapter = %info.adapter_name,
+            backend = %info.backend,
+            tier = caps.tier.name(),
+            "renderer initialized"
+        );
+        let shader_sources = ShaderSources::Builtin;
+        let shaders = BuiltShaders::build(&shader_sources, caps.tier)
+            .expect("the built-in shaders preprocess");
 
         let uniform_entry = |binding, visibility, dynamic| wgpu::BindGroupLayoutEntry {
             binding,
@@ -333,28 +639,11 @@ impl Renderer {
             },
             count: None,
         };
-        let frame_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("ackee frame layout"),
-            entries: &[
-                uniform_entry(0, wgpu::ShaderStages::VERTEX_FRAGMENT, false),
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Depth,
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 2,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
-                    count: None,
-                },
-            ],
-        });
+        let frame_layout_full = (caps.tier == Tier::Full).then(|| frame_layout(&device, true));
+        let frame_layout_downlevel = frame_layout(&device, false);
+        let frame_layout = frame_layout_full
+            .as_ref()
+            .unwrap_or(&frame_layout_downlevel);
         let material_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("ackee material layout"),
             entries: &[
@@ -375,80 +664,38 @@ impl Renderer {
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
+                material_texture_entry(3),
+                material_texture_entry(4),
+                material_texture_entry(5),
+                material_texture_entry(6),
             ],
         });
-        let object_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("ackee object layout"),
-            entries: &[uniform_entry(0, wgpu::ShaderStages::VERTEX, true)],
-        });
-
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("ackee forward shader"),
-            source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(include_str!("shaders/forward.wgsl"))),
-        });
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("ackee forward layout"),
-            bind_group_layouts: &[
-                Some(&frame_layout),
-                Some(&material_layout),
-                Some(&object_layout),
-            ],
-            immediate_size: 0,
-        });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("ackee forward pipeline"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                compilation_options: Default::default(),
-                buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: size_of::<Vertex>() as u64,
-                    step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2],
-                })],
-            },
-            primitive: wgpu::PrimitiveState { cull_mode: Some(wgpu::Face::Back), ..Default::default() },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: DEPTH_FORMAT,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::Less),
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
-            multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_main"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: crate::post::HDR_FORMAT,
-                    blend: Some(wgpu::BlendState::REPLACE),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
-
-        // Directional light shadow map.
-        let shadow_view = device
-            .create_texture(&wgpu::TextureDescriptor {
-                label: Some("ackee shadow map"),
-                size: wgpu::Extent3d {
-                    width: SHADOW_MAP_SIZE,
-                    height: SHADOW_MAP_SIZE,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: DEPTH_FORMAT,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                    | wgpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
+        let object_chunk_layout =
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("ackee object chunk layout"),
+                entries: &[uniform_entry(0, wgpu::ShaderStages::VERTEX, true)],
+            });
+        let object_storage_layout = caps.storage_buffers.then(|| {
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("ackee object storage layout"),
+                entries: &[wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                }],
             })
-            .create_view(&Default::default());
+        });
+        let object_layout = match (&object_storage_layout, caps.tier) {
+            (Some(storage), Tier::Full) => storage,
+            _ => &object_chunk_layout,
+        };
+
+        let shadow_maps = ShadowMaps::new(&device, caps.tier == Tier::Full);
         let shadow_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("ackee shadow sampler"),
             address_mode_u: wgpu::AddressMode::ClampToEdge,
@@ -461,176 +708,58 @@ impl Renderer {
         let shadow_light_layout =
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("ackee shadow light layout"),
-                entries: &[uniform_entry(0, wgpu::ShaderStages::VERTEX, false)],
+                entries: &[uniform_entry(0, wgpu::ShaderStages::VERTEX, true)],
             });
+        let shadow_view_stride =
+            64u64.div_ceil(u64::from(
+                device.limits().min_uniform_buffer_offset_alignment,
+            )) * u64::from(device.limits().min_uniform_buffer_offset_alignment);
         let shadow_light_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("ackee shadow light"),
-            size: 64,
+            label: Some("ackee shadow views"),
+            size: MAX_SHADOW_VIEWS as u64 * shadow_view_stride,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
         let shadow_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("ackee shadow light bind group"),
+            label: Some("ackee shadow view bind group"),
             layout: &shadow_light_layout,
             entries: &[wgpu::BindGroupEntry {
                 binding: 0,
-                resource: shadow_light_buffer.as_entire_binding(),
+                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                    buffer: &shadow_light_buffer,
+                    offset: 0,
+                    size: wgpu::BufferSize::new(64),
+                }),
             }],
         });
-        let shadow_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("ackee shadow shader"),
-            source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(include_str!("shaders/shadow.wgsl"))),
+        let local_shadow_matrices = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("ackee spot and point shadow matrices"),
+            size: (crate::shadows::FULL_LOCAL_SHADOWS * LOCAL_SHADOW_LAYERS_PER_LIGHT * 64) as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
         });
-        let shadow_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("ackee shadow layout"),
-            bind_group_layouts: &[Some(&shadow_light_layout), Some(&object_layout)],
-            immediate_size: 0,
-        });
-        let shadow_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("ackee shadow pipeline"),
-            layout: Some(&shadow_layout),
-            vertex: wgpu::VertexState {
-                module: &shadow_shader,
-                entry_point: Some("vs_shadow"),
-                compilation_options: Default::default(),
-                buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: size_of::<Vertex>() as u64,
-                    step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &wgpu::vertex_attr_array![0 => Float32x3],
-                })],
-            },
-            primitive: wgpu::PrimitiveState {
-                cull_mode: None,
-                ..Default::default()
-            },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: DEPTH_FORMAT,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::Less),
-                stencil: Default::default(),
-                bias: wgpu::DepthBiasState {
-                    constant: 2,
-                    slope_scale: 2.0,
-                    clamp: 0.0,
-                },
-            }),
-            multisample: Default::default(),
-            fragment: None,
-            multiview_mask: None,
-            cache: None,
-        });
-
-        // Skinned meshes: the same shaders' skinned entry points, with joint matrices in an
-        // extra bind group and joints/weights in a second vertex buffer.
         let skin_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("ackee skin layout"),
             entries: &[uniform_entry(0, wgpu::ShaderStages::VERTEX, true)],
         });
-        let skin_vertex_layout = wgpu::VertexBufferLayout {
-            array_stride: size_of::<SkinVertex>() as u64,
-            step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: &wgpu::vertex_attr_array![3 => Uint16x4, 4 => Float32x4],
-        };
-        let skinned_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("ackee skinned layout"),
-            bind_group_layouts: &[
-                Some(&frame_layout),
-                Some(&material_layout),
-                Some(&object_layout),
-                Some(&skin_layout),
-            ],
-            immediate_size: 0,
-        });
-        let skinned_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("ackee skinned pipeline"),
-            layout: Some(&skinned_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_skinned"),
-                compilation_options: Default::default(),
-                buffers: &[
-                    Some(wgpu::VertexBufferLayout {
-                        array_stride: size_of::<Vertex>() as u64,
-                        step_mode: wgpu::VertexStepMode::Vertex,
-                        attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2],
-                    }),
-                    Some(skin_vertex_layout.clone()),
-                ],
+        let scene = create_scene_pipelines(
+            &device,
+            &SceneLayouts {
+                frame: frame_layout,
+                material: &material_layout,
+                object: object_layout,
+                shadow_light: &shadow_light_layout,
+                skin: &skin_layout,
             },
-            primitive: wgpu::PrimitiveState {
-                cull_mode: Some(wgpu::Face::Back),
-                ..Default::default()
-            },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: DEPTH_FORMAT,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::Less),
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
-            multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_main"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: crate::post::HDR_FORMAT,
-                    blend: Some(wgpu::BlendState::REPLACE),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
-        let skinned_shadow_layout =
-            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some("ackee skinned shadow layout"),
-                bind_group_layouts: &[
-                    Some(&shadow_light_layout),
-                    Some(&object_layout),
-                    Some(&skin_layout),
-                ],
-                immediate_size: 0,
-            });
-        let skinned_shadow_pipeline =
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("ackee skinned shadow pipeline"),
-                layout: Some(&skinned_shadow_layout),
-                vertex: wgpu::VertexState {
-                    module: &shadow_shader,
-                    entry_point: Some("vs_shadow_skinned"),
-                    compilation_options: Default::default(),
-                    buffers: &[
-                        Some(wgpu::VertexBufferLayout {
-                            array_stride: size_of::<Vertex>() as u64,
-                            step_mode: wgpu::VertexStepMode::Vertex,
-                            attributes: &wgpu::vertex_attr_array![0 => Float32x3],
-                        }),
-                        Some(skin_vertex_layout),
-                    ],
-                },
-                primitive: wgpu::PrimitiveState {
-                    cull_mode: None,
-                    ..Default::default()
-                },
-                depth_stencil: Some(wgpu::DepthStencilState {
-                    format: DEPTH_FORMAT,
-                    depth_write_enabled: Some(true),
-                    depth_compare: Some(wgpu::CompareFunction::Less),
-                    stencil: Default::default(),
-                    bias: wgpu::DepthBiasState {
-                        constant: 2,
-                        slope_scale: 2.0,
-                        clamp: 0.0,
-                    },
-                }),
-                multisample: Default::default(),
-                fragment: None,
-                multiview_mask: None,
-                cache: None,
-            });
-        let overlay = Overlay::new(&device, crate::post::HDR_FORMAT, DEPTH_FORMAT);
-        let ui = crate::ui::UiRenderer::new(&device, color_format);
+            &shaders,
+        );
+        let overlay = Overlay::new(
+            &device,
+            crate::post::HDR_FORMAT,
+            DEPTH_FORMAT,
+            &shaders.overlay,
+        );
+        let ui = crate::ui::UiRenderer::new(&device, color_format, &shaders.ui);
 
         let frame_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("ackee frame uniforms"),
@@ -638,53 +767,78 @@ impl Renderer {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let frame_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("ackee frame bind group"),
-            layout: &frame_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: frame_buffer.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&shadow_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::Sampler(&shadow_sampler),
-                },
-            ],
-        });
+        let clusters = ClusterData::new(&device, caps.tier == Tier::Full, &shaders.clusters());
+        let environment = crate::environment::EnvironmentGpu::new(&device, &queue, &shaders.sky);
+        let light_probes = crate::probes::LightProbesGpu::new(&device, &queue);
+        let screen_space = ScreenSpace::new(
+            &device,
+            &queue,
+            caps.tier == Tier::Full,
+            &shaders.screen(),
+            &material_layout,
+            &motion_vertex_layouts(),
+        );
+        let frame_ao = (false, 0);
+        let frame_bind_group = clusters.frame_bind_group(
+            &device,
+            frame_layout,
+            FrameResources {
+                frame: &frame_buffer,
+                shadows: &shadow_maps,
+                shadow_sampler: &shadow_sampler,
+                local_shadow_matrices: &local_shadow_matrices,
+                environment: &environment,
+                light_probes: &light_probes.view,
+                ambient_occlusion: screen_space.ao_view(frame_ao.0),
+            },
+        );
 
         let alignment = u64::from(device.limits().min_uniform_buffer_offset_alignment);
-        let object_stride = (size_of::<ObjectUniform>() as u64).div_ceil(alignment) * alignment;
-        let object_capacity = 64;
-        let (object_buffer, object_bind_group) =
-            create_object_buffer(&device, &object_layout, object_capacity, object_stride);
+        let objects = ObjectBuffers::new(&device, object_layout, caps.tier == Tier::Full, 64);
+        let indirect_capacity = 64;
+        let indirect_buffer = create_indirect_buffer(&device, indirect_capacity);
         let skin_stride = ((MAX_JOINTS * 64) as u64).div_ceil(alignment) * alignment;
         let skin_capacity = 4;
         let (skin_buffer, skin_bind_group) =
             create_skin_buffer(&device, &skin_layout, skin_capacity, skin_stride);
 
+        // wgpu lowers the anisotropy to 1 where the GPU doesn't support it.
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("ackee linear repeat sampler"),
+            label: Some("ackee material sampler"),
             address_mode_u: wgpu::AddressMode::Repeat,
             address_mode_v: wgpu::AddressMode::Repeat,
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            anisotropy_clamp: 16,
             ..Default::default()
         });
 
-        let depth_view = create_depth_view(&device, width, height);
-        let post = crate::post::PostProcess::new(&device, color_format, width, height);
+        let post =
+            crate::post::PostProcess::new(&device, color_format, width, height, &shaders.post);
 
         let mut renderer = Self {
             post,
-            shadow_pipeline,
-            shadow_view,
+            caps,
+            detected_caps: caps,
+            graph_pool: TexturePool::new(),
+            shader_sources,
+            shader_stamp: None,
+            frame_layout_full,
+            frame_layout_downlevel,
+            shadow_sampler,
+            clusters,
+            last_cluster_inputs: None,
+            shadow_light_layout,
+            shadow_maps,
             shadow_bind_group,
             shadow_light_buffer,
+            shadow_view_stride,
+            local_shadow_matrices,
+            environment,
+            light_probes,
+            screen_space,
+            frame_ao,
             adapter,
             device,
             queue,
@@ -694,23 +848,22 @@ impl Renderer {
             color_format,
             width,
             height,
-            depth_view,
-            pipeline,
+            scene,
             material_layout,
-            object_layout,
+            objects,
+            object_chunk_layout,
+            object_storage_layout,
+            indirect_buffer,
+            indirect_capacity,
+            stats: RenderStats::default(),
             frame_buffer,
             frame_bind_group,
-            object_buffer,
-            object_bind_group,
-            object_capacity,
-            object_stride,
             sampler,
             meshes: Pool::new(),
             textures: Pool::new(),
             materials: Pool::new(),
             white_texture: Handle::from_raw_parts(u32::MAX, 0),
-            skinned_pipeline,
-            skinned_shadow_pipeline,
+            flat_normal_texture: Handle::from_raw_parts(u32::MAX, 0),
             skin_layout,
             skin_buffer,
             skin_bind_group,
@@ -725,12 +878,285 @@ impl Renderer {
             height: 1,
             rgba8: vec![255, 255, 255, 255],
         });
+        renderer.flat_normal_texture = renderer.upload_texture_with(
+            &ImageData {
+                width: 1,
+                height: 1,
+                rgba8: vec![128, 128, 255, 255],
+            },
+            TextureOptions::DATA,
+        );
         renderer.soft_dot = renderer.upload_texture(&crate::overlay::soft_dot_image());
         renderer
     }
 
     pub fn info(&self) -> &RendererInfo {
         &self.info
+    }
+
+    /// What the GPU can do, as the tier features render for.
+    pub fn caps(&self) -> &RenderCaps {
+        &self.caps
+    }
+
+    /// Transient textures the frame graph holds (for tests and profiling).
+    pub fn pooled_textures(&self) -> usize {
+        self.graph_pool.len()
+    }
+
+    /// Renders for another tier: Downlevel on any GPU (to test what WebGL2-class devices
+    /// see), Full only where the adapter supports it. Rebuilds the shaders.
+    pub fn set_tier(&mut self, tier: Tier) -> Result<(), String> {
+        if tier == Tier::Full && self.detected_caps.tier != Tier::Full {
+            return Err("this GPU only supports the downlevel tier".into());
+        }
+        let previous = self.caps;
+        self.caps = match tier {
+            Tier::Full => self.detected_caps,
+            Tier::Downlevel => RenderCaps {
+                tier,
+                compute_shaders: false,
+                storage_buffers: false,
+                indirect_draws: false,
+                ..self.detected_caps
+            },
+        };
+        if let Err(error) = self.reload_shaders() {
+            self.caps = previous;
+            return Err(error);
+        }
+        self.info.tier = tier;
+        Ok(())
+    }
+
+    /// Lights the scene with an environment (see [`ackee_asset::load_environment`]) and shows
+    /// its sky behind everything, or goes back to the hemisphere ambient light and the clear
+    /// color. Both tiers shade it the same way.
+    pub fn set_environment(&mut self, environment: Option<&ackee_asset::environment::Environment>) {
+        self.environment.set(&self.device, &self.queue, environment);
+        self.rebuild_frame_bind_group();
+    }
+
+    /// Lights surfaces inside a baked light probe volume (see [`ackee_asset::load_light_probes`])
+    /// with its indirect light, or removes it. Outside the volume, and without one, shading
+    /// uses the environment or the hemisphere ambient term. Both tiers read the probes the
+    /// same way.
+    pub fn set_light_probes(&mut self, volume: Option<&ackee_asset::probes::ProbeVolumeData>) {
+        self.light_probes.set(&self.device, &self.queue, volume);
+        self.rebuild_frame_bind_group();
+    }
+
+    /// Whether a light probe volume lights the scene.
+    pub fn has_light_probes(&self) -> bool {
+        self.light_probes.present()
+    }
+
+    fn rebuild_frame_bind_group(&mut self) {
+        let full = self.caps.tier == Tier::Full;
+        let frame_layout = match (&self.frame_layout_full, full) {
+            (Some(layout), true) => layout,
+            _ => &self.frame_layout_downlevel,
+        };
+        self.frame_bind_group = self.clusters.frame_bind_group(
+            &self.device,
+            frame_layout,
+            FrameResources {
+                frame: &self.frame_buffer,
+                shadows: &self.shadow_maps,
+                shadow_sampler: &self.shadow_sampler,
+                local_shadow_matrices: &self.local_shadow_matrices,
+                environment: &self.environment,
+                light_probes: &self.light_probes.view,
+                ambient_occlusion: self.screen_space.ao_view(self.frame_ao.0),
+            },
+        );
+    }
+
+    /// Multiplies the environment's sky and lighting (1 by default).
+    pub fn set_environment_intensity(&mut self, intensity: f32) {
+        self.environment.intensity = intensity.max(0.0);
+    }
+
+    /// Whether an environment lights the scene.
+    pub fn has_environment(&self) -> bool {
+        self.environment.present
+    }
+
+    pub fn shader_sources(&self) -> &ShaderSources {
+        &self.shader_sources
+    }
+
+    /// Where shaders come from. Setting a directory reloads from it right away, and
+    /// [`Renderer::poll_shader_changes`] watches it afterwards; the previous shaders stay if
+    /// the reload fails.
+    pub fn set_shader_sources(&mut self, sources: ShaderSources) -> Result<(), String> {
+        let previous = std::mem::replace(&mut self.shader_sources, sources);
+        match self.reload_shaders() {
+            Ok(()) => {
+                self.shader_stamp = match &self.shader_sources {
+                    ShaderSources::Directory(dir) => newest_modification(dir),
+                    ShaderSources::Builtin => None,
+                };
+                Ok(())
+            }
+            Err(error) => {
+                self.shader_sources = previous;
+                Err(error)
+            }
+        }
+    }
+
+    /// Rebuilds every pipeline from the current shader sources. If a shader doesn't
+    /// preprocess or compile, the old pipelines stay and the error is returned.
+    pub fn reload_shaders(&mut self) -> Result<(), String> {
+        let shaders =
+            BuiltShaders::build(&self.shader_sources, self.caps.tier).map_err(|e| e.to_string())?;
+        let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let full = self.caps.tier == Tier::Full;
+        let frame_layout = match (&self.frame_layout_full, full) {
+            (Some(layout), true) => layout,
+            _ => &self.frame_layout_downlevel,
+        };
+        let scene = create_scene_pipelines(
+            &self.device,
+            &SceneLayouts {
+                frame: frame_layout,
+                material: &self.material_layout,
+                object: self.object_layout(),
+                shadow_light: &self.shadow_light_layout,
+                skin: &self.skin_layout,
+            },
+            &shaders,
+        );
+        let overlay = Overlay::new(
+            &self.device,
+            crate::post::HDR_FORMAT,
+            DEPTH_FORMAT,
+            &shaders.overlay,
+        );
+        let ui = crate::ui::UiRenderer::new(&self.device, self.color_format, &shaders.ui);
+        let sky_pipeline = self.environment.create_pipeline(&self.device, &shaders.sky);
+        let screen_space = if self.clusters.is_full() != full {
+            Some(ScreenSpace::new(
+                &self.device,
+                &self.queue,
+                full,
+                &shaders.screen(),
+                &self.material_layout,
+                &motion_vertex_layouts(),
+            ))
+        } else {
+            self.screen_space.rebuild_pipelines(
+                &self.device,
+                &shaders.screen(),
+                &self.material_layout,
+                &motion_vertex_layouts(),
+            );
+            None
+        };
+        let mut post = crate::post::PostProcess::new(
+            &self.device,
+            self.color_format,
+            self.width,
+            self.height,
+            &shaders.post,
+        );
+        // Lights and cluster lists move between buffers and textures with the tier.
+        let mut clusters = None;
+        if self.clusters.is_full() != full {
+            clusters = Some((
+                ClusterData::new(&self.device, full, &shaders.clusters()),
+                ShadowMaps::new(&self.device, full),
+            ));
+        } else if full {
+            self.clusters
+                .rebuild_pipelines(&self.device, &shaders.clusters());
+        }
+        if let Some(error) = pollster::block_on(scope.pop()) {
+            return Err(error.to_string());
+        }
+        if let Some(screen_space) = screen_space {
+            self.screen_space = screen_space;
+            self.frame_ao = (false, 0);
+        }
+        if let Some((clusters, shadow_maps)) = clusters {
+            self.frame_bind_group = clusters.frame_bind_group(
+                &self.device,
+                frame_layout,
+                FrameResources {
+                    frame: &self.frame_buffer,
+                    shadows: &shadow_maps,
+                    shadow_sampler: &self.shadow_sampler,
+                    local_shadow_matrices: &self.local_shadow_matrices,
+                    environment: &self.environment,
+                    light_probes: &self.light_probes.view,
+                    ambient_occlusion: self.screen_space.ao_view(self.frame_ao.0),
+                },
+            );
+            self.clusters = clusters;
+            self.shadow_maps = shadow_maps;
+        }
+        post.settings = self.post.settings;
+        post.resize(&self.device, self.width, self.height);
+        let storage = self.caps.tier == Tier::Full;
+        if self.objects.chunked() == storage {
+            self.objects = ObjectBuffers::new(&self.device, self.object_layout(), storage, 64);
+        }
+        self.scene = scene;
+        self.overlay = overlay;
+        self.ui = ui;
+        self.post = post;
+        self.environment.sky_pipeline = sky_pipeline;
+        tracing::info!("shaders reloaded");
+        Ok(())
+    }
+
+    /// Reloads shaders when a file in the shader directory changed since the last check.
+    /// Returns whether a reload was attempted; errors are logged and the old shaders stay.
+    pub fn poll_shader_changes(&mut self) -> bool {
+        let ShaderSources::Directory(dir) = &self.shader_sources else {
+            return false;
+        };
+        let stamp = newest_modification(dir);
+        if stamp == self.shader_stamp {
+            return false;
+        }
+        self.shader_stamp = stamp;
+        if let Err(error) = self.reload_shaders() {
+            tracing::error!(%error, "shader reload failed; keeping the previous shaders");
+        }
+        true
+    }
+
+    /// The object bind group layout the current tier uses.
+    fn object_layout(&self) -> &wgpu::BindGroupLayout {
+        match (&self.object_storage_layout, self.caps.tier) {
+            (Some(storage), Tier::Full) => storage,
+            _ => &self.object_chunk_layout,
+        }
+    }
+
+    /// The last frame's cluster light lists as the CPU bins them, with the current tier's
+    /// per-cluster capacity. `None` when the frame had no point or spot lights.
+    pub fn light_clusters_cpu(&self) -> Option<LightClusters> {
+        let (inputs, lights) = self.last_cluster_inputs.as_ref()?;
+        Some(crate::clustered::cpu::bin_lights(
+            &inputs.all_bounds(),
+            lights,
+            self.clusters.per_cluster(),
+        ))
+    }
+
+    /// The last frame's cluster light lists as the compute passes built them (Full tier
+    /// only; blocks until the GPU finishes).
+    pub fn light_clusters_gpu(&self) -> Option<LightClusters> {
+        self.last_cluster_inputs.as_ref()?;
+        self.clusters.read_lists(&self.device, &self.queue)
+    }
+
+    /// Draw counts from the last rendered frame.
+    pub fn stats(&self) -> RenderStats {
+        self.stats
     }
 
     pub fn size(&self) -> (u32, u32) {
@@ -780,7 +1206,6 @@ impl Renderer {
                 self.target_generation += 1;
             }
         }
-        self.depth_view = create_depth_view(&self.device, width, height);
         self.post.resize(&self.device, width, height);
     }
 
@@ -790,18 +1215,40 @@ impl Renderer {
     }
 
     pub fn set_post_settings(&mut self, settings: crate::post::PostSettings) {
+        if settings.anti_aliasing != self.post.settings.anti_aliasing {
+            self.screen_space.reset_history();
+        }
         self.post.settings = settings;
         self.post.resize(&self.device, self.width, self.height);
     }
 
     // ----- Resources ---------------------------------------------------------------------
 
+    /// Uploads a mesh. Tangents are generated if it has none, and a missing second UV set
+    /// repeats the first.
     pub fn upload_mesh(&mut self, mesh: &MeshData) -> Handle<GpuMesh> {
+        let generated;
+        let tangents = if mesh.has_tangents() {
+            &mesh.tangents
+        } else {
+            generated = ackee_asset::generate_tangents(
+                &mesh.positions,
+                &mesh.normals,
+                &mesh.uvs,
+                &mesh.indices,
+            );
+            &generated
+        };
         let vertices: Vec<Vertex> = (0..mesh.vertex_count())
-            .map(|i| Vertex {
-                position: mesh.positions[i],
-                normal: mesh.normals.get(i).copied().unwrap_or([0.0, 1.0, 0.0]),
-                uv: mesh.uvs.get(i).copied().unwrap_or_default(),
+            .map(|i| {
+                let uv = mesh.uvs.get(i).copied().unwrap_or_default();
+                Vertex {
+                    position: mesh.positions[i],
+                    normal: mesh.normals.get(i).copied().unwrap_or([0.0, 1.0, 0.0]),
+                    uv,
+                    tangent: tangents[i],
+                    uv1: mesh.uvs1.get(i).copied().unwrap_or(uv),
+                }
             })
             .collect();
         let vertex_buffer = self
@@ -838,46 +1285,173 @@ impl Renderer {
             index_buffer,
             index_count,
             skin_buffer,
+            bounds: Aabb::from_points(mesh.positions.iter().copied()),
         })
     }
 
-    /// Uploads an sRGB color texture.
+    /// Uploads an sRGB color texture with a single level, for sprites and UI images. Material
+    /// maps use [`Renderer::upload_texture_with`].
     pub fn upload_texture(&mut self, image: &ImageData) -> Handle<GpuTexture> {
+        self.upload_texture_with(image, TextureOptions::SPRITE)
+    }
+
+    /// Uploads a loaded texture: an image with [`Renderer::upload_texture_with`], a cooked
+    /// texture with [`Renderer::upload_cooked_texture`] (whose own mip chain replaces
+    /// `options.mipmaps`).
+    pub fn upload_texture_data(
+        &mut self,
+        texture: &TextureData,
+        options: TextureOptions,
+    ) -> Handle<GpuTexture> {
+        match texture {
+            TextureData::Image(image) => self.upload_texture_with(image, options),
+            TextureData::Cooked(cooked) => self.upload_cooked_texture(cooked, options.color_space),
+        }
+    }
+
+    /// Uploads a cooked texture with its mip chain. Block-compressed levels upload as they
+    /// are when the GPU supports BC textures ([`RenderCaps::compressed_textures`]), and are
+    /// decoded to RGBA8 otherwise.
+    pub fn upload_cooked_texture(
+        &mut self,
+        texture: &CookedTexture,
+        color_space: ColorSpace,
+    ) -> Handle<GpuTexture> {
+        let srgb = color_space == ColorSpace::Srgb;
+        let compressed = self.caps.compressed_textures;
+        let (format, data): (wgpu::TextureFormat, Vec<u8>) = match texture.encoding {
+            TextureEncoding::Bc7 if compressed => (
+                if srgb {
+                    wgpu::TextureFormat::Bc7RgbaUnormSrgb
+                } else {
+                    wgpu::TextureFormat::Bc7RgbaUnorm
+                },
+                texture.levels.concat(),
+            ),
+            TextureEncoding::Bc5 if compressed => {
+                (wgpu::TextureFormat::Bc5RgUnorm, texture.levels.concat())
+            }
+            TextureEncoding::Rgba8 => (rgba8_format(color_space), texture.levels.concat()),
+            TextureEncoding::Bc7 | TextureEncoding::Bc5 => (
+                rgba8_format(color_space),
+                (0..texture.levels.len())
+                    .flat_map(|level| texture.decode_level(level).rgba8)
+                    .collect(),
+            ),
+        };
+        let handle = self.create_texture(
+            texture.width,
+            texture.height,
+            texture.levels.len() as u32,
+            format,
+            &data,
+        );
+        let gpu = self.textures.get_mut(handle).expect("just created");
+        gpu.options = TextureOptions {
+            color_space,
+            mipmaps: true,
+        };
+        handle
+    }
+
+    /// Uploads a texture in the given color space, with a mip chain if asked.
+    pub fn upload_texture_with(
+        &mut self,
+        image: &ImageData,
+        options: TextureOptions,
+    ) -> Handle<GpuTexture> {
         assert_eq!(
             image.rgba8.len(),
             (image.width * image.height * 4) as usize,
             "image data size mismatch"
         );
+        let levels = if options.mipmaps {
+            image.mip_chain(options.color_space)
+        } else {
+            vec![image.clone()]
+        };
+        let data: Vec<u8> = levels
+            .iter()
+            .flat_map(|l| l.rgba8.iter().copied())
+            .collect();
+        let handle = self.create_texture(
+            image.width,
+            image.height,
+            levels.len() as u32,
+            rgba8_format(options.color_space),
+            &data,
+        );
+        self.textures.get_mut(handle).expect("just created").options = options;
+        handle
+    }
+
+    /// Creates a sampled texture from every mip level's bytes, level 0 first.
+    fn create_texture(
+        &mut self,
+        width: u32,
+        height: u32,
+        mip_level_count: u32,
+        format: wgpu::TextureFormat,
+        data: &[u8],
+    ) -> Handle<GpuTexture> {
         let texture = self.device.create_texture_with_data(
             &self.queue,
             &wgpu::TextureDescriptor {
                 label: Some("ackee texture"),
                 size: wgpu::Extent3d {
-                    width: image.width,
-                    height: image.height,
+                    width,
+                    height,
                     depth_or_array_layers: 1,
                 },
-                mip_level_count: 1,
+                mip_level_count,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rgba8UnormSrgb,
+                format,
                 usage: wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
             },
             wgpu::util::TextureDataOrder::LayerMajor,
-            &image.rgba8,
+            data,
         );
         let view = texture.create_view(&Default::default());
         self.textures.insert(GpuTexture {
             _texture: texture,
             view,
+            options: TextureOptions::SPRITE,
         })
     }
 
-    /// Creates a material. Panics if `base_color_texture` is a stale handle.
+    /// Whether cooked BC textures upload compressed. They can be turned off (to test what GPUs
+    /// without BC support see), but only turned on where the GPU supports them. Affects
+    /// textures uploaded afterwards.
+    pub fn set_compressed_textures(&mut self, enabled: bool) -> Result<(), String> {
+        if enabled && !self.detected_caps.compressed_textures {
+            return Err("this GPU doesn't support BC textures".into());
+        }
+        self.caps.compressed_textures = enabled;
+        Ok(())
+    }
+
+    /// Creates a material. Stale texture handles sample as if the map were missing.
     pub fn create_material(&mut self, desc: MaterialDesc) -> Handle<Material> {
         let material = self.build_material(desc);
         self.materials.insert(material)
+    }
+
+    /// Changes a material in place (material file hot reload); entities using the handle draw
+    /// with the new parameters.
+    pub fn update_material(&mut self, handle: Handle<Material>, desc: MaterialDesc) -> bool {
+        if !self.materials.contains(handle) {
+            return false;
+        }
+        let rebuilt = self.build_material(desc);
+        *self.materials.get_mut(handle).expect("checked above") = rebuilt;
+        true
+    }
+
+    /// The parameters a material was created with.
+    pub fn material_desc(&self, handle: Handle<Material>) -> Option<&MaterialDesc> {
+        self.materials.get(handle).map(|m| &m.desc)
     }
 
     /// Frees a material. Entities still referencing it are skipped when drawing.
@@ -890,11 +1464,23 @@ impl Renderer {
     }
 
     fn build_material(&self, desc: MaterialDesc) -> Material {
-        let texture = self
-            .textures
-            .get(desc.base_color_texture.unwrap_or(self.white_texture))
-            .or_else(|| self.textures.get(self.white_texture))
-            .expect("the white texture always exists");
+        let maps = desc
+            .maps()
+            .map(|map| map.filter(|m| self.textures.contains(m.texture)));
+        let views: [&wgpu::TextureView; 5] = std::array::from_fn(|i| {
+            let fallback = if i == 1 {
+                self.flat_normal_texture
+            } else {
+                self.white_texture
+            };
+            let handle = maps[i].map_or(fallback, |m| m.texture);
+            &self.textures.get(handle).expect("checked above").view
+        });
+        let uv1_maps = maps
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| m.is_some_and(|m| m.uv_set == 1))
+            .fold(0, |bits, (i, _)| bits | (1 << i));
         let uniform = self
             .device
             .create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -904,10 +1490,12 @@ impl Renderer {
                     params: [
                         desc.metallic.clamp(0.0, 1.0),
                         desc.roughness.clamp(0.04, 1.0),
-                        0.0,
-                        0.0,
+                        desc.normal_scale,
+                        desc.occlusion_strength.clamp(0.0, 1.0),
                     ],
                     emissive: [desc.emissive[0], desc.emissive[1], desc.emissive[2], 0.0],
+                    maps: [u32::from(maps[1].is_some()), uv1_maps, 0, 0],
+                    alpha: [desc.alpha_cutoff, 0.0, 0.0, 0.0],
                 }),
                 usage: wgpu::BufferUsages::UNIFORM,
             });
@@ -921,11 +1509,27 @@ impl Renderer {
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&texture.view),
+                    resource: wgpu::BindingResource::TextureView(views[0]),
                 },
                 wgpu::BindGroupEntry {
                     binding: 2,
                     resource: wgpu::BindingResource::Sampler(&self.sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(views[1]),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::TextureView(views[2]),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: wgpu::BindingResource::TextureView(views[3]),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 6,
+                    resource: wgpu::BindingResource::TextureView(views[4]),
                 },
             ],
         });
@@ -947,18 +1551,19 @@ impl Renderer {
         true
     }
 
-    /// Replaces a texture's pixels in place (hot reload) and refreshes materials using it.
+    /// Replaces a texture's pixels in place (hot reload), keeping its color space and mipmap
+    /// setting, and refreshes materials using it.
     pub fn replace_texture(&mut self, handle: Handle<GpuTexture>, image: &ImageData) -> bool {
-        if !self.textures.contains(handle) {
+        let Some(options) = self.textures.get(handle).map(|t| t.options) else {
             return false;
-        }
-        let uploaded = self.upload_texture(image);
+        };
+        let uploaded = self.upload_texture_with(image, options);
         let new_texture = self.textures.remove(uploaded).expect("just uploaded");
         *self.textures.get_mut(handle).expect("checked above") = new_texture;
         let affected: Vec<_> = self
             .materials
             .iter()
-            .filter(|(_, m)| m.desc.base_color_texture == Some(handle))
+            .filter(|(_, m)| m.desc.uses_texture(handle))
             .map(|(h, m)| (h, m.desc))
             .collect();
         for (material_handle, desc) in affected {
@@ -974,11 +1579,20 @@ impl Renderer {
     // ----- Rendering ---------------------------------------------------------------------
 
     /// Draws the world from its first active `Camera`, or else its first active `Camera2d`.
+    ///
+    /// Entities are placed with their world transform (`GlobalTransform` in hierarchies),
+    /// blended between fixed steps when they are `Interpolated`.
     pub fn render_world(&mut self, world: &World) -> Result<(), RenderError> {
+        let alpha = interpolation_alpha(world);
         let camera = world
-            .query_ref::<(&Transform, &Camera)>()
-            .find(|(_, camera)| camera.active)
-            .map(|(t, c)| (*t, *c));
+            .query_ref::<(
+                &Transform,
+                Option<&GlobalTransform>,
+                Option<&Interpolated>,
+                &Camera,
+            )>()
+            .find(|(.., camera)| camera.active)
+            .map(|(t, g, i, c)| (render_transform(t, g, i, alpha), *c));
         self.render_world_with_camera(world, camera)
     }
 
@@ -989,21 +1603,78 @@ impl Renderer {
         world: &World,
         camera: Option<(Transform, Camera)>,
     ) -> Result<(), RenderError> {
-        let (light_transform, light) = world
-            .query_ref::<(&Transform, &DirectionalLight)>()
-            .next()
-            .map(|(t, l)| (*t, *l))
-            .unwrap_or_else(|| {
-                (
-                    Transform::default().looking_to(Vec3::new(-0.4, -1.0, -0.6), Vec3::Y),
-                    DirectionalLight::default(),
-                )
+        let alpha = interpolation_alpha(world);
+        // The main light casts the shadows and gives the ambient light: the first with
+        // shadows, or else the first.
+        let mut directional: Vec<(Transform, DirectionalLight)> = world
+            .query_ref::<(
+                &Transform,
+                Option<&GlobalTransform>,
+                Option<&Interpolated>,
+                &DirectionalLight,
+            )>()
+            .map(|(t, g, i, l)| (render_transform(t, g, i, alpha), *l))
+            .collect();
+        let main = directional.iter().position(|(_, l)| l.shadows).unwrap_or(0);
+        let (light_transform, light) = if directional.is_empty() {
+            (
+                Transform::default().looking_to(Vec3::new(-0.4, -1.0, -0.6), Vec3::Y),
+                DirectionalLight::default(),
+            )
+        } else {
+            directional.remove(main)
+        };
+        directional.truncate(MAX_DIRECTIONAL_LIGHTS - 1);
+        let points = world
+            .query_ref::<(
+                &Transform,
+                Option<&GlobalTransform>,
+                Option<&Interpolated>,
+                &PointLight,
+            )>()
+            .map(|(t, g, i, l)| LocalLight {
+                position: render_transform(t, g, i, alpha).translation,
+                direction: Vec3::NEG_Z,
+                color: l.color,
+                // Lumens spread over the whole sphere.
+                intensity: l.intensity / (4.0 * std::f32::consts::PI),
+                range: l.range,
+                cone: None,
+                outer_angle: 0.0,
+                shadows: l.shadows,
             });
+        let spots = world
+            .query_ref::<(
+                &Transform,
+                Option<&GlobalTransform>,
+                Option<&Interpolated>,
+                &SpotLight,
+            )>()
+            .map(|(t, g, i, l)| {
+                let transform = render_transform(t, g, i, alpha);
+                let outer = l.outer_angle.clamp(1e-3, std::f32::consts::FRAC_PI_2);
+                LocalLight {
+                    position: transform.translation,
+                    direction: transform.forward(),
+                    color: l.color,
+                    intensity: l.intensity,
+                    range: l.range,
+                    cone: Some((l.inner_angle.clamp(0.0, outer).cos(), outer.cos())),
+                    outer_angle: outer,
+                    shadows: l.shadows,
+                }
+            });
+        let local_lights: Vec<LocalLight> = points.chain(spots).collect();
         let aspect = self.width as f32 / self.height as f32;
         let camera_2d = world
-            .query_ref::<(&Transform, &Camera2d)>()
-            .find(|(_, camera)| camera.active)
-            .map(|(t, c)| (*t, *c));
+            .query_ref::<(
+                &Transform,
+                Option<&GlobalTransform>,
+                Option<&Interpolated>,
+                &Camera2d,
+            )>()
+            .find(|(.., camera)| camera.active)
+            .map(|(t, g, i, c)| (render_transform(t, g, i, alpha), *c));
 
         let view = match (camera, camera_2d) {
             (Some((transform, camera)), _) => {
@@ -1016,6 +1687,10 @@ impl Renderer {
                 );
                 FrameCamera {
                     view_proj: proj * transform.matrix().inverse(),
+                    projection: proj,
+                    near: camera.near,
+                    far: camera.far,
+                    perspective: true,
                     position: transform.translation,
                     forward: transform.forward(),
                     right: transform.right(),
@@ -1036,6 +1711,10 @@ impl Renderer {
                 );
                 FrameCamera {
                     view_proj: proj * transform.matrix().inverse(),
+                    projection: proj,
+                    near: 1.0,
+                    far: 1000.0,
+                    perspective: false,
                     position: transform.translation,
                     forward: transform.forward(),
                     right: transform.right(),
@@ -1046,6 +1725,10 @@ impl Renderer {
             (None, None) => {
                 let view = FrameCamera {
                     view_proj: Mat4::IDENTITY,
+                    projection: Mat4::IDENTITY,
+                    near: 1.0,
+                    far: 1000.0,
+                    perspective: false,
                     position: Vec3::ZERO,
                     forward: Vec3::NEG_Z,
                     right: Vec3::X,
@@ -1063,20 +1746,39 @@ impl Renderer {
 
         let content = FrameContent {
             meshes: world
-                .query_ref::<(&Transform, &MeshRenderer)>()
-                .map(|(t, r)| (t.matrix(), *r))
+                .query_ref::<(
+                    Entity,
+                    &Transform,
+                    Option<&GlobalTransform>,
+                    Option<&Interpolated>,
+                    &MeshRenderer,
+                )>()
+                .map(|(e, t, g, i, r)| (Some(e), render_transform(t, g, i, alpha).matrix(), *r))
                 .collect(),
             skinned: world
-                .query_ref::<(&Transform, &SkinnedMeshRenderer)>()
-                .map(|(t, r)| (t.matrix(), r))
+                .query_ref::<(
+                    Entity,
+                    &Transform,
+                    Option<&GlobalTransform>,
+                    Option<&Interpolated>,
+                    &SkinnedMeshRenderer,
+                )>()
+                .map(|(e, t, g, i, r)| (Some(e), render_transform(t, g, i, alpha).matrix(), r))
                 .collect(),
             sprites: world
-                .query_ref::<(&Transform, &Sprite)>()
-                .map(|(t, s)| (t.matrix(), *s))
+                .query_ref::<(
+                    &Transform,
+                    Option<&GlobalTransform>,
+                    Option<&Interpolated>,
+                    &Sprite,
+                )>()
+                .map(|(t, g, i, s)| (render_transform(t, g, i, alpha).matrix(), *s))
                 .collect(),
             particles: world.query_ref::<&ParticleEmitter>().collect(),
             ui: world.resource::<ackee_scene::ui::UiCanvas>(),
             ui_textures: world.resource::<crate::ui::UiTextures>(),
+            extra_directional: directional,
+            local_lights,
         };
         self.draw(&view, &light_transform, &light, content)
     }
@@ -1126,35 +1828,235 @@ impl Renderer {
         let color = light.color.map(|c| c * light.intensity);
         let (view_proj, camera_position, clear_color) =
             (camera.view_proj, camera.position, camera.clear_color);
-        let focus = camera.position + camera.forward * SHADOW_FOCUS_DISTANCE;
-        let light_view_proj = shadow_view_proj(focus, light_transform.forward());
-        let light_matrix = light_view_proj.to_cols_array_2d();
-        self.queue.write_buffer(
-            &self.shadow_light_buffer,
-            0,
-            bytemuck::bytes_of(&light_matrix),
-        );
+        // The main light's cascades.
+        let cascade_count = if light.shadows {
+            self.shadow_maps.cascades
+        } else {
+            0
+        };
+        let cascades = if !light.shadows {
+            Vec::new()
+        } else if camera.perspective {
+            crate::shadows::cascades(
+                &view_proj_view(camera).inverse(),
+                &camera.projection,
+                camera.near,
+                camera.far,
+                light_transform.forward(),
+                cascade_count,
+            )
+        } else {
+            let focus = camera.position + camera.forward * SHADOW_FOCUS_DISTANCE;
+            crate::shadows::orthographic_cascades(focus, light_transform.forward(), cascade_count)
+        };
+        // Point and spot lights whose range reaches into the view (perspective cameras only),
+        // nearest first when there are more than the tier's budget, binned into clusters.
+        let camera_frustum = Frustum::new(&view_proj);
+        let mut local_lights: Vec<&LocalLight> = content
+            .local_lights
+            .iter()
+            .filter(|l| {
+                let reach = Aabb {
+                    min: l.position - Vec3::splat(l.range),
+                    max: l.position + Vec3::splat(l.range),
+                };
+                camera.perspective && camera_frustum.intersects(&Mat4::IDENTITY, &reach)
+            })
+            .collect();
+        let budget = self.clusters.light_budget();
+        if local_lights.len() > budget {
+            local_lights.sort_by(|a, b| {
+                let distance = |l: &LocalLight| l.position.distance_squared(camera_position);
+                distance(a).total_cmp(&distance(b))
+            });
+            local_lights.truncate(budget);
+        }
+        // The nearest shadowed spot and point lights get shadow layers.
+        let mut shadowed: Vec<usize> = (0..local_lights.len())
+            .filter(|&i| local_lights[i].shadows)
+            .collect();
+        shadowed.sort_by(|&a, &b| {
+            let distance = |i: usize| local_lights[i].position.distance_squared(camera_position);
+            distance(a).total_cmp(&distance(b))
+        });
+        shadowed.truncate(self.shadow_maps.local_lights);
+        let mut uniforms: Vec<LocalLightUniform> =
+            local_lights.iter().map(|l| l.uniform()).collect();
+        // (layer, view-projection) for every spot and point shadow layer.
+        let mut local_views: Vec<(usize, Mat4, f32)> = Vec::new();
+        for (slot, &i) in shadowed.iter().enumerate() {
+            let light = local_lights[i];
+            let first = slot * LOCAL_SHADOW_LAYERS_PER_LIGHT;
+            let texel = match light.cone {
+                Some(_) => {
+                    let (view_proj, texel) = crate::shadows::spot_shadow(
+                        light.position,
+                        light.direction,
+                        light.outer_angle,
+                        light.range,
+                    );
+                    local_views.push((first, view_proj, light.range));
+                    texel
+                }
+                None => {
+                    let (faces, texel) =
+                        crate::shadows::point_shadow_faces(light.position, light.range);
+                    for (face, view_proj) in faces.into_iter().enumerate() {
+                        local_views.push((first + face, view_proj, light.range));
+                    }
+                    texel
+                }
+            };
+            uniforms[i].spot[2] = (first + 1) as f32;
+            uniforms[i].spot[3] = texel;
+        }
+        let mut local_matrices =
+            vec![[[0.0f32; 4]; 4]; self.shadow_maps.local_lights * LOCAL_SHADOW_LAYERS_PER_LIGHT];
+        for &(layer, view_proj, _) in &local_views {
+            local_matrices[layer] = view_proj.to_cols_array_2d();
+        }
+        if !local_views.is_empty() {
+            self.queue.write_buffer(
+                &self.local_shadow_matrices,
+                0,
+                bytemuck::cast_slice(&local_matrices),
+            );
+        }
+        // Every shadow view's matrix at its dynamic offset: cascades, then spot and point layers.
+        let shadow_views: Vec<Mat4> = cascades
+            .iter()
+            .map(|c| c.view_proj)
+            .chain(local_views.iter().map(|&(_, view_proj, _)| view_proj))
+            .collect();
+        if !shadow_views.is_empty() {
+            let stride = self.shadow_view_stride as usize;
+            let mut bytes = vec![0u8; shadow_views.len() * stride];
+            for (i, view_proj) in shadow_views.iter().enumerate() {
+                bytes[i * stride..i * stride + 64]
+                    .copy_from_slice(bytemuck::bytes_of(&view_proj.to_cols_array()));
+            }
+            self.queue
+                .write_buffer(&self.shadow_light_buffer, 0, &bytes);
+        }
+        let mut compute_work = Default::default();
+        if !local_lights.is_empty() {
+            let view = view_proj_view(camera);
+            let cull_lights: Vec<CullLight> = local_lights
+                .iter()
+                .map(|l| {
+                    let spot = l.cone.map(|(_, cos_outer)| (l.direction, cos_outer));
+                    CullLight::new(&view, l.position, l.range, spot)
+                })
+                .collect();
+            let inputs = BoundsInputs::new(&camera.projection, camera.near, camera.far);
+            compute_work = self.clusters.prepare(
+                &self.queue,
+                bytemuck::cast_slice(&uniforms),
+                &cull_lights,
+                &inputs,
+            );
+            self.last_cluster_inputs = Some((inputs, cull_lights));
+        } else {
+            self.last_cluster_inputs = None;
+        }
+        // Screen-space effects: the depth and motion pre-pass feeds ambient occlusion and TAA,
+        // and TAA jitters what the forward pass draws.
+        let settings = self.post.settings;
+        let taa = settings.anti_aliasing == AntiAliasing::Taa;
+        let ambient_occlusion = settings.ambient_occlusion;
+        let pre_pass = taa || ambient_occlusion.is_some();
+        if pre_pass {
+            self.screen_space
+                .ensure_targets(&self.device, self.width, self.height);
+        }
+        if !taa && self.screen_space.history.view_proj.is_some() {
+            self.screen_space.reset_history();
+        }
+        let frame_ao = (ambient_occlusion.is_some(), self.screen_space.generation);
+        if frame_ao != self.frame_ao {
+            self.frame_ao = frame_ao;
+            self.rebuild_frame_bind_group();
+        }
+        let draw_view_proj = if taa {
+            let jitter = self.screen_space.jitter(self.width, self.height);
+            Mat4::from_translation(jitter.extend(0.0)) * view_proj
+        } else {
+            view_proj
+        };
+        let [tiles_x, tiles_y, slices] = CLUSTER_DIMS.map(|d| d as f32);
+        let cluster_params = [
+            camera.near,
+            slices / (camera.far / camera.near).ln(),
+            tiles_x / self.width as f32,
+            tiles_y / self.height as f32,
+        ];
+        let mut extra_directions = [[0.0; 4]; MAX_DIRECTIONAL_LIGHTS - 1];
+        let mut extra_colors = [[0.0; 4]; MAX_DIRECTIONAL_LIGHTS - 1];
+        for (i, (transform, extra)) in content.extra_directional.iter().enumerate() {
+            extra_directions[i] = transform.forward().extend(0.0).to_array();
+            let [r, g, b] = extra.color.map(|c| c * extra.intensity);
+            extra_colors[i] = [r, g, b, 1.0];
+        }
         let frame = FrameUniform {
-            view_proj: view_proj.to_cols_array_2d(),
+            camera_forward: camera.forward.extend(0.0).to_array(),
+            cluster_params,
+            light_counts: [
+                content.extra_directional.len() as u32,
+                local_lights.len() as u32,
+                0,
+                0,
+            ],
+            extra_directions,
+            extra_colors,
+            view_proj: draw_view_proj.to_cols_array_2d(),
             camera_position: camera_position.extend(1.0).to_array(),
             light_direction: light_transform.forward().extend(0.0).to_array(),
             light_color: [color[0], color[1], color[2], 1.0],
             ambient_color: [light.ambient[0], light.ambient[1], light.ambient[2], 1.0],
-            light_view_proj: light_matrix,
+            cascade_view_proj: std::array::from_fn(|i| {
+                cascades
+                    .get(i)
+                    .map_or([[0.0; 4]; 4], |c| c.view_proj.to_cols_array_2d())
+            }),
+            cascade_params: std::array::from_fn(|i| {
+                cascades
+                    .get(i)
+                    .map_or([0.0; 4], |c| [c.split, c.texel, c.depth_range, 0.0])
+            }),
+            probe_min: self.light_probes.min,
+            probe_cell: self.light_probes.cell,
+            probe_counts: self.light_probes.counts,
+            screen: [
+                1.0 / self.width as f32,
+                1.0 / self.height as f32,
+                f32::from(u8::from(ambient_occlusion.is_some())),
+                0.0,
+            ],
+            sh: self.environment.sh,
+            environment: [
+                self.environment.shading_intensity(),
+                self.environment.max_mip,
+                0.0,
+                0.0,
+            ],
             shadow_params: [
                 f32::from(u8::from(light.shadows)),
-                0.0015,
-                1.0 / SHADOW_MAP_SIZE as f32,
-                0.0,
+                cascades.len() as f32,
+                1.0 / CASCADE_SIZE as f32,
+                1.0 / LOCAL_SHADOW_SIZE as f32,
             ],
         };
         self.queue
             .write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&frame));
+        if self.environment.present {
+            self.environment
+                .prepare_sky(&self.queue, &draw_view_proj, camera_position);
+        }
         self.queue.write_buffer(
             &self.overlay.view_buffer,
             0,
             bytemuck::bytes_of(&ViewUniform {
-                view_proj: view_proj.to_cols_array_2d(),
+                view_proj: draw_view_proj.to_cols_array_2d(),
                 right: camera.right.extend(0.0).to_array(),
                 up: camera.up.extend(0.0).to_array(),
             }),
@@ -1162,16 +2064,16 @@ impl Renderer {
 
         // Per-object uniforms, packed at the dynamic-offset stride: static meshes first, then
         // skinned ones (which also get a block of joint matrices).
-        let visible: Vec<(Mat4, MeshRenderer)> = content
+        let visible: Vec<(Option<Entity>, Mat4, MeshRenderer)> = content
             .meshes
             .iter()
-            .filter(|(_, r)| self.meshes.contains(r.mesh) && self.materials.contains(r.material))
+            .filter(|(_, _, r)| self.meshes.contains(r.mesh) && self.materials.contains(r.material))
             .copied()
             .collect();
-        let skinned: Vec<(Mat4, &SkinnedMeshRenderer)> = content
+        let skinned: Vec<(Option<Entity>, Mat4, &SkinnedMeshRenderer)> = content
             .skinned
             .iter()
-            .filter(|(_, r)| {
+            .filter(|(_, _, r)| {
                 self.materials.contains(r.material)
                     && self
                         .meshes
@@ -1180,33 +2082,6 @@ impl Renderer {
             })
             .copied()
             .collect();
-        let object_count = visible.len() + skinned.len();
-        if object_count > self.object_capacity {
-            self.object_capacity = object_count.next_power_of_two();
-            (self.object_buffer, self.object_bind_group) = create_object_buffer(
-                &self.device,
-                &self.object_layout,
-                self.object_capacity,
-                self.object_stride,
-            );
-        }
-        if object_count > 0 {
-            let mut bytes = vec![0u8; object_count * self.object_stride as usize];
-            let models = visible
-                .iter()
-                .map(|(m, _)| m)
-                .chain(skinned.iter().map(|(m, _)| m));
-            for (i, model) in models.enumerate() {
-                let object = ObjectUniform {
-                    model: model.to_cols_array_2d(),
-                    normal_matrix: model.inverse().transpose().to_cols_array_2d(),
-                };
-                let offset = i * self.object_stride as usize;
-                bytes[offset..offset + size_of::<ObjectUniform>()]
-                    .copy_from_slice(bytemuck::bytes_of(&object));
-            }
-            self.queue.write_buffer(&self.object_buffer, 0, &bytes);
-        }
         if skinned.len() > self.skin_capacity {
             self.skin_capacity = skinned.len().next_power_of_two();
             (self.skin_buffer, self.skin_bind_group) = create_skin_buffer(
@@ -1218,7 +2093,7 @@ impl Renderer {
         }
         if !skinned.is_empty() {
             let mut bytes = vec![0u8; skinned.len() * self.skin_stride as usize];
-            for (i, (_, renderer)) in skinned.iter().enumerate() {
+            for (i, (_, _, renderer)) in skinned.iter().enumerate() {
                 let offset = i * self.skin_stride as usize;
                 for joint in 0..MAX_JOINTS {
                     let matrix = renderer
@@ -1232,6 +2107,212 @@ impl Renderer {
             }
             self.queue.write_buffer(&self.skin_buffer, 0, &bytes);
         }
+
+        // Draw lists. Meshes outside the camera's frustum are culled (skinned meshes leave their
+        // bind-pose bounds, so they never are). Opaque meshes are sorted by pipeline, material
+        // and mesh, so equal runs become instanced draws; transparent ones follow, back to
+        // front. Shadow casters are the opaque meshes in the light's frustum.
+        let mut opaque = Vec::new();
+        let mut transparent = Vec::new();
+        // Opaque meshes (with their bounds) that may cast shadows into some shadow view.
+        let mut shadow_candidates: Vec<(Draw, Aabb)> = Vec::new();
+        let mut culled = 0;
+        let entries = visible
+            .iter()
+            .map(|(entity, model, r)| (*entity, model, r.mesh, r.material, None))
+            .chain(
+                skinned
+                    .iter()
+                    .enumerate()
+                    .map(|(i, (entity, model, r))| (*entity, model, r.mesh, r.material, Some(i))),
+            );
+        for (entity, model, mesh, material, skin) in entries {
+            let desc = &self.materials.get(material).expect("filtered above").desc;
+            let bounds = self.meshes.get(mesh).expect("filtered above").bounds;
+            let draw = Draw {
+                entity,
+                mesh,
+                material,
+                key: PipelineKey {
+                    template: desc.template,
+                    skinned: skin.is_some(),
+                    double_sided: desc.double_sided,
+                },
+                model: *model,
+                skin_offset: skin.map(|i| (i as u64 * self.skin_stride) as u32),
+            };
+            let transparent_template = desc.template == MaterialTemplate::Transparent;
+            if skin.is_some() || camera_frustum.intersects(model, &bounds) {
+                if transparent_template {
+                    let distance = model.w_axis.truncate().distance_squared(camera.position);
+                    transparent.push((distance, draw));
+                } else {
+                    opaque.push(draw);
+                }
+            } else {
+                culled += 1;
+            }
+            if !shadow_views.is_empty() && !transparent_template {
+                shadow_candidates.push((draw, bounds));
+            }
+        }
+        let handle_order = |material: Handle<Material>, mesh: Handle<GpuMesh>| {
+            (material.to_bits(), mesh.to_bits())
+        };
+        opaque.sort_by_key(|d| (d.key.order(), handle_order(d.material, d.mesh)));
+        transparent.sort_by(|a, b| b.0.total_cmp(&a.0));
+        let masked = |d: &Draw| d.key.template == MaterialTemplate::Masked;
+        // Each shadow view's casters: candidates in its frustum, sorted for batching.
+        let shadow_casters: Vec<Vec<Draw>> = shadow_views
+            .iter()
+            .map(|view_proj| {
+                let frustum = Frustum::new(view_proj);
+                let mut casters: Vec<Draw> = shadow_candidates
+                    .iter()
+                    .filter(|(d, bounds)| d.key.skinned || frustum.intersects(&d.model, bounds))
+                    .map(|(d, _)| *d)
+                    .collect();
+                casters.sort_by_key(|d| {
+                    let material = if masked(d) { d.material.to_bits() } else { 0 };
+                    (masked(d), d.key.skinned, material, d.mesh.to_bits())
+                });
+                casters
+            })
+            .collect();
+        let forward: Vec<Draw> = opaque
+            .into_iter()
+            .chain(transparent.into_iter().map(|(_, draw)| draw))
+            .collect();
+
+        // Objects: the forward draws, then each shadow view's casters.
+        let objects: Vec<ObjectUniform> = forward
+            .iter()
+            .chain(shadow_casters.iter().flatten())
+            .map(|d| ObjectUniform::new(&d.model))
+            .collect();
+        let object_layout = match (&self.object_storage_layout, self.caps.tier) {
+            (Some(storage), Tier::Full) => storage,
+            _ => &self.object_chunk_layout,
+        };
+        self.objects
+            .upload(&self.device, &self.queue, object_layout, &objects);
+        if pre_pass {
+            let history = &self.screen_space.history;
+            let previous_view_proj = history.view_proj.unwrap_or(view_proj);
+            // Last frame's model matrices for the forward draws (the pre-pass draws a subset).
+            let previous_models: Vec<Mat4> = forward
+                .iter()
+                .map(|d| {
+                    d.entity
+                        .and_then(|e| history.models.get(&e))
+                        .copied()
+                        .unwrap_or(d.model)
+                })
+                .collect();
+            let mut previous_joints = vec![0u8; skinned.len() * self.skin_stride as usize];
+            for (i, (entity, _, renderer)) in skinned.iter().enumerate() {
+                let joints = entity
+                    .and_then(|e| history.joints.get(&e))
+                    .unwrap_or(&renderer.joints);
+                for joint in 0..MAX_JOINTS {
+                    let matrix = joints.get(joint).copied().unwrap_or(Mat4::IDENTITY);
+                    let at = i * self.skin_stride as usize + joint * 64;
+                    previous_joints[at..at + 64]
+                        .copy_from_slice(bytemuck::bytes_of(&matrix.to_cols_array()));
+                }
+            }
+            self.screen_space.prepare_motion(
+                &self.device,
+                &self.queue,
+                &MotionView {
+                    view_proj: draw_view_proj.to_cols_array_2d(),
+                    current: view_proj.to_cols_array_2d(),
+                    previous: previous_view_proj.to_cols_array_2d(),
+                },
+                &self.objects,
+                &previous_models,
+                (&self.skin_buffer, self.skin_capacity, self.skin_stride),
+                &previous_joints,
+            );
+            if let Some(settings) = ambient_occlusion {
+                self.screen_space
+                    .prepare_ao(&self.queue, &camera.projection, settings);
+            }
+            if taa {
+                self.screen_space.prepare_taa(&self.queue, &view_proj);
+            }
+        }
+        let chunk = self.objects.chunked().then_some(OBJECT_CHUNK as u32);
+        let forward_items: Vec<DrawItem<ForwardBatchKey>> = forward
+            .iter()
+            .map(|d| DrawItem {
+                key: (d.key, d.material, d.mesh, d.skin_offset),
+                instanced: d.skin_offset.is_none(),
+            })
+            .collect();
+        let forward_batches: Vec<Batch<ForwardBatchKey>> = batch(&forward_items, 0, chunk);
+        let mut first_object = forward.len() as u32;
+        let shadow_batches: Vec<Vec<Batch<ShadowBatchKey>>> = shadow_casters
+            .iter()
+            .map(|casters| {
+                let items: Vec<DrawItem<ShadowBatchKey>> = casters
+                    .iter()
+                    .map(|d| DrawItem {
+                        key: (
+                            masked(d),
+                            d.key.skinned,
+                            masked(d).then_some(d.material),
+                            d.mesh,
+                            d.skin_offset,
+                        ),
+                        instanced: d.skin_offset.is_none(),
+                    })
+                    .collect();
+                let batches = batch(&items, first_object, chunk);
+                first_object += casters.len() as u32;
+                batches
+            })
+            .collect();
+
+        // Indirect draws where the device takes a first instance in them (Full tier).
+        let indirect = self.caps.indirect_draws
+            && !self.objects.chunked()
+            && self
+                .device
+                .features()
+                .contains(wgpu::Features::INDIRECT_FIRST_INSTANCE);
+        if indirect && !forward_batches.is_empty() {
+            if forward_batches.len() > self.indirect_capacity {
+                self.indirect_capacity = forward_batches.len().next_power_of_two();
+                self.indirect_buffer = create_indirect_buffer(&self.device, self.indirect_capacity);
+            }
+            let mut args = Vec::with_capacity(forward_batches.len() * 20);
+            for b in &forward_batches {
+                let mesh = self.meshes.get(b.key.2).expect("filtered above");
+                args.extend_from_slice(
+                    wgpu::util::DrawIndexedIndirectArgs {
+                        index_count: mesh.index_count,
+                        instance_count: b.count,
+                        first_index: 0,
+                        base_vertex: 0,
+                        first_instance: b.first,
+                    }
+                    .as_bytes(),
+                );
+            }
+            self.queue.write_buffer(&self.indirect_buffer, 0, &args);
+        }
+        self.stats = RenderStats {
+            visible: forward.len() as u32,
+            culled,
+            forward_draws: forward_batches.len() as u32,
+            shadow_casters: shadow_casters.iter().map(|c| c.len() as u32).sum(),
+            shadow_draws: shadow_batches.iter().map(|b| b.len() as u32).sum(),
+            shadow_cascades: cascades.len() as u32,
+            local_shadows: shadowed.len() as u32,
+            indirect,
+            local_lights: local_lights.len() as u32,
+        };
 
         let (sprite_vertices, sprite_batches) = crate::overlay::build_sprites(&mut content.sprites);
         let (particle_instances, particle_batches) =
@@ -1268,69 +2349,222 @@ impl Renderer {
             (Target::Surface { .. }, None) => unreachable!("surface frames are acquired above"),
         };
 
+        let ui_images: std::collections::HashMap<String, wgpu::TextureView> = match content.ui {
+            Some(_) => content
+                .ui_textures
+                .map(|textures| {
+                    textures
+                        .0
+                        .iter()
+                        .filter_map(|(path, handle)| {
+                            Some((path.clone(), self.textures.get(*handle)?.view.clone()))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
+            None => Default::default(),
+        };
+        let size = (self.width, self.height);
+        let depth_desc = TextureDesc {
+            label: "ackee depth",
+            width: self.width,
+            height: self.height,
+            format: DEPTH_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        };
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("ackee frame"),
             });
-        if light.shadows && object_count > 0 {
-            let _scope = ackee_core::profile::scope("shadow pass");
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("ackee shadow pass"),
-                color_attachments: &[],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &self.shadow_view,
-                    depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(1.0),
-                        store: wgpu::StoreOp::Store,
-                    }),
-                    stencil_ops: None,
-                }),
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
+        let Self {
+            ref device,
+            ref queue,
+            ref mut graph_pool,
+            ref mut ui,
+            ref post,
+            ref meshes,
+            ref materials,
+            ref shadow_maps,
+            ref shadow_bind_group,
+            shadow_view_stride,
+            ref scene,
+            ref frame_bind_group,
+            ref clusters,
+            ref objects,
+            ref indirect_buffer,
+            ref skin_bind_group,
+            ref overlay,
+            ref environment,
+            ref screen_space,
+            ..
+        } = *self;
+
+        let mut graph = RenderGraph::new();
+        let shadow_map = graph.import("cascade shadow maps", &shadow_maps.cascade_array);
+        let local_shadow_maps =
+            graph.import("spot and point shadow maps", &shadow_maps.local_array);
+        let hdr = graph.import("hdr scene", &post.hdr_view);
+        let output = graph.import("output", color_view);
+        let depth = graph.create(depth_desc);
+        // The cluster lists compute passes fill (Full tier).
+        let light_clusters = graph.declare("light clusters");
+        if compute_work.cull {
+            graph.add_pass("light cull", &[], &[light_clusters], |ctx| {
+                clusters.run_compute(ctx.encoder, compute_work);
             });
-            pass.set_pipeline(&self.shadow_pipeline);
-            pass.set_bind_group(0, &self.shadow_bind_group, &[]);
-            for (i, (_, renderer)) in visible.iter().enumerate() {
-                let mesh = self.meshes.get(renderer.mesh).expect("filtered above");
-                pass.set_bind_group(
-                    1,
-                    &self.object_bind_group,
-                    &[(i as u64 * self.object_stride) as u32],
-                );
-                pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
-                pass.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-                pass.draw_indexed(0..mesh.index_count, 0, 0..1);
-            }
-            if !skinned.is_empty() {
-                pass.set_pipeline(&self.skinned_shadow_pipeline);
-                pass.set_bind_group(0, &self.shadow_bind_group, &[]);
-                for (i, (_, renderer)) in skinned.iter().enumerate() {
-                    let mesh = self.meshes.get(renderer.mesh).expect("filtered above");
-                    let object = (visible.len() + i) as u64 * self.object_stride;
-                    pass.set_bind_group(1, &self.object_bind_group, &[object as u32]);
-                    pass.set_bind_group(
-                        2,
-                        &self.skin_bind_group,
-                        &[(i as u64 * self.skin_stride) as u32],
-                    );
+        }
+        // One depth pass per shadow view: the cascades into their array, then spot and point
+        // layers into theirs.
+        let record_shadow_view =
+            |encoder: &mut wgpu::CommandEncoder, index: usize, target: &wgpu::TextureView| {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("ackee shadow view"),
+                    color_attachments: &[],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: target,
+                        depth_ops: Some(wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(1.0),
+                            store: wgpu::StoreOp::Store,
+                        }),
+                        stencil_ops: None,
+                    }),
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                let view_offset = (index as u64 * shadow_view_stride) as u32;
+                let mut current = None;
+                for b in &shadow_batches[index] {
+                    let (masked, skinned, material, mesh, skin) = b.key;
+                    if current != Some((masked, skinned)) {
+                        pass.set_pipeline(scene.shadow(masked, skinned));
+                        pass.set_bind_group(0, shadow_bind_group, &[view_offset]);
+                        current = Some((masked, skinned));
+                    }
+                    let mesh = meshes.get(mesh).expect("filtered above");
+                    if let Some(material) = material {
+                        let material = materials.get(material).expect("filtered above");
+                        pass.set_bind_group(1, &material.bind_group, &[]);
+                    }
+                    let (offset, instance) = objects.locate(b.first);
+                    pass.set_bind_group(2, &objects.bind_group, offset.as_slice());
                     pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
-                    pass.set_vertex_buffer(
-                        1,
-                        mesh.skin_buffer.as_ref().expect("filtered above").slice(..),
-                    );
+                    if let Some(skin) = skin {
+                        pass.set_bind_group(3, skin_bind_group, &[skin]);
+                        let skin_buffer = mesh.skin_buffer.as_ref().expect("filtered above");
+                        pass.set_vertex_buffer(1, skin_buffer.slice(..));
+                    }
                     pass.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-                    pass.draw_indexed(0..mesh.index_count, 0, 0..1);
+                    pass.draw_indexed(0..mesh.index_count, 0, instance..instance + b.count);
                 }
+            };
+        let cascade_passes = cascades.len();
+        if cascade_passes > 0 {
+            graph.add_pass("shadow cascades", &[], &[shadow_map], |ctx| {
+                for cascade in 0..cascade_passes {
+                    record_shadow_view(ctx.encoder, cascade, &shadow_maps.cascade_layers[cascade]);
+                }
+            });
+        }
+        if !local_views.is_empty() {
+            graph.add_pass("spot and point shadows", &[], &[local_shadow_maps], |ctx| {
+                for (i, &(layer, _, _)) in local_views.iter().enumerate() {
+                    record_shadow_view(
+                        ctx.encoder,
+                        cascade_passes + i,
+                        &shadow_maps.local_layers[layer],
+                    );
+                }
+            });
+        }
+        let mut forward_reads = vec![shadow_map, local_shadow_maps, light_clusters];
+        let motion_targets = pre_pass.then(|| {
+            (
+                graph.import("scene depth", screen_space.depth_view()),
+                graph.import("motion vectors", screen_space.velocity_view()),
+            )
+        });
+        if let Some((scene_depth, velocity)) = motion_targets {
+            let motion_batches = &forward_batches;
+            graph.add_pass(
+                "depth and motion",
+                &[],
+                &[scene_depth, velocity],
+                move |ctx| {
+                    let target = |view, clear| {
+                        Some(wgpu::RenderPassColorAttachment {
+                            view,
+                            depth_slice: None,
+                            resolve_target: None,
+                            ops: wgpu::Operations {
+                                load: wgpu::LoadOp::Clear(clear),
+                                store: wgpu::StoreOp::Store,
+                            },
+                        })
+                    };
+                    let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("ackee depth and motion"),
+                        color_attachments: &[
+                            target(ctx.view(velocity), wgpu::Color::TRANSPARENT),
+                            target(ctx.view(scene_depth), wgpu::Color::WHITE),
+                        ],
+                        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                            view: screen_space.depth_buffer_view(),
+                            depth_ops: Some(wgpu::Operations {
+                                load: wgpu::LoadOp::Clear(1.0),
+                                store: wgpu::StoreOp::Store,
+                            }),
+                            stencil_ops: None,
+                        }),
+                        timestamp_writes: None,
+                        occlusion_query_set: None,
+                        multiview_mask: None,
+                    });
+                    for b in motion_batches {
+                        let (key, material, mesh, skin) = b.key;
+                        if key.template == MaterialTemplate::Transparent {
+                            continue;
+                        }
+                        let masked = key.template == MaterialTemplate::Masked;
+                        pass.set_pipeline(screen_space.motion_pipeline(masked, key.skinned));
+                        pass.set_bind_group(0, &screen_space.view_group, &[]);
+                        if masked {
+                            let material = materials.get(material).expect("filtered above");
+                            pass.set_bind_group(1, &material.bind_group, &[]);
+                        }
+                        let (group, offsets, instance) =
+                            screen_space.object_group(objects, b.first);
+                        pass.set_bind_group(2, group, &offsets);
+                        let mesh = meshes.get(mesh).expect("filtered above");
+                        pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
+                        if let Some(skin) = skin {
+                            pass.set_bind_group(3, screen_space.skin_group(), &[skin, skin]);
+                            let skin_buffer = mesh.skin_buffer.as_ref().expect("filtered above");
+                            pass.set_vertex_buffer(1, skin_buffer.slice(..));
+                        }
+                        pass.set_index_buffer(
+                            mesh.index_buffer.slice(..),
+                            wgpu::IndexFormat::Uint32,
+                        );
+                        pass.draw_indexed(0..mesh.index_count, 0, instance..instance + b.count);
+                    }
+                },
+            );
+            if ambient_occlusion.is_some() {
+                let ao = graph.import("ambient occlusion", screen_space.ao_target());
+                graph.add_pass("ambient occlusion", &[scene_depth], &[ao], |ctx| {
+                    screen_space.run_ao(ctx.encoder);
+                });
+                forward_reads.push(ao);
             }
         }
-        {
-            let _scope = ackee_core::profile::scope("forward pass");
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        graph.add_pass("forward pass", &forward_reads, &[hdr, depth], |ctx| {
+            let (color, depth) = (ctx.view(hdr), ctx.view(depth));
+            let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("ackee forward pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &self.post.hdr_view,
+                    view: color,
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
@@ -1344,7 +2578,7 @@ impl Renderer {
                     },
                 })],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &self.depth_view,
+                    view: depth,
                     depth_ops: Some(wgpu::Operations {
                         load: wgpu::LoadOp::Clear(1.0),
                         store: wgpu::StoreOp::Store,
@@ -1355,124 +2589,207 @@ impl Renderer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            pass.set_pipeline(&self.pipeline);
-            pass.set_bind_group(0, &self.frame_bind_group, &[]);
-            for (i, (_, renderer)) in visible.iter().enumerate() {
-                let mesh = self.meshes.get(renderer.mesh).expect("filtered above");
-                let material = self
-                    .materials
-                    .get(renderer.material)
-                    .expect("filtered above");
+            let mut current = None;
+            // The sky goes after opaque geometry (so depth rejects most of it) and before
+            // transparent geometry (which blends over it).
+            let mut sky_drawn = !environment.present;
+            for (i, b) in forward_batches.iter().enumerate() {
+                let (key, material, mesh, skin) = b.key;
+                if !sky_drawn && key.template == MaterialTemplate::Transparent {
+                    environment.draw_sky(&mut pass);
+                    sky_drawn = true;
+                    current = None;
+                }
+                if current != Some(key) {
+                    pass.set_pipeline(&scene.forward[&key]);
+                    pass.set_bind_group(0, frame_bind_group, &[]);
+                    current = Some(key);
+                }
+                let mesh = meshes.get(mesh).expect("filtered above");
+                let material = materials.get(material).expect("filtered above");
                 pass.set_bind_group(1, &material.bind_group, &[]);
-                pass.set_bind_group(
-                    2,
-                    &self.object_bind_group,
-                    &[(i as u64 * self.object_stride) as u32],
-                );
+                let (offset, instance) = objects.locate(b.first);
+                pass.set_bind_group(2, &objects.bind_group, offset.as_slice());
                 pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
+                if let Some(skin) = skin {
+                    pass.set_bind_group(3, skin_bind_group, &[skin]);
+                    let skin_buffer = mesh.skin_buffer.as_ref().expect("filtered above");
+                    pass.set_vertex_buffer(1, skin_buffer.slice(..));
+                }
                 pass.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-                pass.draw_indexed(0..mesh.index_count, 0, 0..1);
-            }
-            if !skinned.is_empty() {
-                pass.set_pipeline(&self.skinned_pipeline);
-                pass.set_bind_group(0, &self.frame_bind_group, &[]);
-                for (i, (_, renderer)) in skinned.iter().enumerate() {
-                    let mesh = self.meshes.get(renderer.mesh).expect("filtered above");
-                    let material = self
-                        .materials
-                        .get(renderer.material)
-                        .expect("filtered above");
-                    let object = (visible.len() + i) as u64 * self.object_stride;
-                    pass.set_bind_group(1, &material.bind_group, &[]);
-                    pass.set_bind_group(2, &self.object_bind_group, &[object as u32]);
-                    pass.set_bind_group(
-                        3,
-                        &self.skin_bind_group,
-                        &[(i as u64 * self.skin_stride) as u32],
-                    );
-                    pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
-                    pass.set_vertex_buffer(
-                        1,
-                        mesh.skin_buffer.as_ref().expect("filtered above").slice(..),
-                    );
-                    pass.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-                    pass.draw_indexed(0..mesh.index_count, 0, 0..1);
+                if indirect {
+                    pass.draw_indexed_indirect(indirect_buffer, i as u64 * 20);
+                } else {
+                    pass.draw_indexed(0..mesh.index_count, 0, instance..instance + b.count);
                 }
             }
+            if !sky_drawn {
+                environment.draw_sky(&mut pass);
+            }
             if !sprite_batches.is_empty() {
-                pass.set_pipeline(&self.overlay.sprite_pipeline);
-                pass.set_bind_group(0, &self.overlay.view_bind_group, &[]);
-                pass.set_vertex_buffer(0, self.overlay.sprite_buffer.slice(..));
+                pass.set_pipeline(&overlay.sprite_pipeline);
+                pass.set_bind_group(0, &overlay.view_bind_group, &[]);
+                pass.set_vertex_buffer(0, overlay.sprite_buffer.slice(..));
                 for batch in &sprite_batches {
                     pass.set_bind_group(1, &overlay_groups[&batch.texture], &[]);
                     pass.draw(batch.vertices.clone(), 0..1);
                 }
             }
             if !particle_batches.is_empty() {
-                pass.set_bind_group(0, &self.overlay.view_bind_group, &[]);
-                pass.set_vertex_buffer(0, self.overlay.particle_buffer.slice(..));
+                pass.set_bind_group(0, &overlay.view_bind_group, &[]);
+                pass.set_vertex_buffer(0, overlay.particle_buffer.slice(..));
                 for batch in &particle_batches {
                     pass.set_pipeline(if batch.additive {
-                        &self.overlay.particle_additive_pipeline
+                        &overlay.particle_additive_pipeline
                     } else {
-                        &self.overlay.particle_alpha_pipeline
+                        &overlay.particle_alpha_pipeline
                     });
                     pass.set_bind_group(1, &overlay_groups[&batch.texture], &[]);
                     pass.draw(0..6, batch.instances.clone());
                 }
             }
-        }
-        {
-            let _scope = ackee_core::profile::scope("post-processing");
-            self.post.run(&mut encoder, color_view);
-        }
-        if let Some(canvas) = content.ui {
-            let _scope = ackee_core::profile::scope("ui");
-            let images: std::collections::HashMap<String, wgpu::TextureView> = content
-                .ui_textures
-                .map(|textures| {
-                    textures
-                        .0
-                        .iter()
-                        .filter_map(|(path, handle)| {
-                            Some((path.clone(), self.textures.get(*handle)?.view.clone()))
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
-            let size = (self.width, self.height);
-            self.ui.draw(
-                &self.device,
-                &self.queue,
-                &mut encoder,
-                color_view,
-                canvas,
-                &images,
-                size,
+        });
+        if let (true, Some((scene_depth, velocity))) = (taa, motion_targets) {
+            graph.add_pass(
+                "temporal anti-aliasing",
+                &[hdr, scene_depth, velocity],
+                &[hdr],
+                |ctx| {
+                    screen_space.run_taa(device, ctx.encoder, &post.hdr_view);
+                },
             );
         }
+        graph.add_pass("post-processing", &[hdr], &[output], |ctx| {
+            let target = ctx.view(output);
+            post.run(ctx.encoder, target);
+        });
+        if let Some(canvas) = content.ui {
+            graph.add_pass("ui", &[], &[output], |ctx| {
+                let target = ctx.view(output);
+                ui.draw(device, queue, ctx.encoder, target, canvas, &ui_images, size);
+            });
+        }
+        graph
+            .execute(device, &mut encoder, graph_pool)
+            .expect("the frame graph is well formed");
         self.queue.submit([encoder.finish()]);
         if let Some(texture) = surface_texture {
             self.queue.present(texture);
         }
+        if taa {
+            let history = &mut self.screen_space.history;
+            history.models.clear();
+            history.joints.clear();
+            for draw in &forward {
+                if let Some(entity) = draw.entity {
+                    history.models.insert(entity, draw.model);
+                }
+            }
+            for (entity, _, renderer) in &skinned {
+                if let Some(entity) = entity {
+                    history.joints.insert(*entity, renderer.joints.clone());
+                }
+            }
+            history.view_proj = Some(view_proj);
+            self.screen_space.finish_taa_frame();
+        }
         Ok(())
     }
 
-    /// Reads the last rendered frame back from an offscreen renderer.
+    /// Reads the last rendered frame back from an offscreen renderer, blocking until the GPU
+    /// finishes.
     pub fn read_pixels(&self) -> Result<ImageData, RenderError> {
         let Target::Offscreen { texture, .. } = &self.target else {
             return Err(RenderError::NotOffscreen);
         };
         read_texture(&self.device, &self.queue, texture)
     }
+
+    /// Like [`Renderer::read_pixels`], without blocking: poll or await the result (from a
+    /// later frame, say). Required in browsers, where the main thread can't wait for the GPU.
+    pub fn read_pixels_async(&self) -> Result<Readback, RenderError> {
+        let Target::Offscreen { texture, .. } = &self.target else {
+            return Err(RenderError::NotOffscreen);
+        };
+        Ok(read_texture_async(&self.device, &self.queue, texture))
+    }
 }
 
-/// Reads an RGBA8 texture (created with `COPY_SRC`) back to the CPU.
-pub fn read_texture(
+/// A texture copy on its way back from the GPU. Resolves to the pixels.
+///
+/// Each poll gives the device a chance to finish the copy without blocking and asks to be
+/// polled again until it has, so it works with any executor, or polled once per frame.
+pub struct Readback {
+    device: wgpu::Device,
+    buffer: wgpu::Buffer,
+    mapped: std::sync::Arc<std::sync::Mutex<Option<Result<(), wgpu::BufferAsyncError>>>>,
+    width: u32,
+    height: u32,
+    padded: u32,
+}
+
+impl std::fmt::Debug for Readback {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Readback")
+            .field("size", &(self.width, self.height))
+            .finish_non_exhaustive()
+    }
+}
+
+impl std::future::Future for Readback {
+    type Output = Result<ImageData, RenderError>;
+
+    fn poll(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Self::Output> {
+        let taken = || self.mapped.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let mut state = taken();
+        if state.is_none() {
+            // Runs the map callback if the copy is done; never blocks.
+            if let Err(e) = self.device.poll(wgpu::PollType::Poll) {
+                return std::task::Poll::Ready(Err(RenderError::Readback(e.to_string())));
+            }
+            state = taken();
+        }
+        match state {
+            None => {
+                cx.waker().wake_by_ref();
+                std::task::Poll::Pending
+            }
+            Some(Err(e)) => std::task::Poll::Ready(Err(RenderError::Readback(e.to_string()))),
+            Some(Ok(())) => std::task::Poll::Ready(self.copy_out()),
+        }
+    }
+}
+
+impl Readback {
+    fn copy_out(&self) -> Result<ImageData, RenderError> {
+        let unpadded = self.width * 4;
+        let mapped = self
+            .buffer
+            .get_mapped_range(..)
+            .map_err(|e| RenderError::Readback(e.to_string()))?;
+        let mut rgba8 = Vec::with_capacity((unpadded * self.height) as usize);
+        for row in mapped.chunks_exact(self.padded as usize) {
+            rgba8.extend_from_slice(&row[..unpadded as usize]);
+        }
+        drop(mapped);
+        self.buffer.unmap();
+        Ok(ImageData {
+            width: self.width,
+            height: self.height,
+            rgba8,
+        })
+    }
+}
+
+/// Starts copying an RGBA8 texture (created with `COPY_SRC`) back to the CPU.
+pub fn read_texture_async(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     texture: &wgpu::Texture,
-) -> Result<ImageData, RenderError> {
+) -> Readback {
     let size = texture.size();
     let (width, height) = (size.width, size.height);
     let unpadded = width * 4;
@@ -1503,37 +2820,34 @@ pub fn read_texture(
             depth_or_array_layers: 1,
         },
     );
-    let submission = queue.submit([encoder.finish()]);
-
-    let (sender, receiver) = mpsc::channel();
+    queue.submit([encoder.finish()]);
+    let mapped = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let slot = std::sync::Arc::clone(&mapped);
     buffer.map_async(wgpu::MapMode::Read, .., move |result| {
-        let _ = sender.send(result);
+        *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(result);
     });
-    device
-        .poll(wgpu::PollType::Wait {
-            submission_index: Some(submission),
-            timeout: None,
-        })
-        .map_err(|e| RenderError::Readback(e.to_string()))?;
-    receiver
-        .recv()
-        .map_err(|e| RenderError::Readback(e.to_string()))?
-        .map_err(|e| RenderError::Readback(e.to_string()))?;
-
-    let mapped = buffer
-        .get_mapped_range(..)
-        .map_err(|e| RenderError::Readback(e.to_string()))?;
-    let mut rgba8 = Vec::with_capacity((unpadded * height) as usize);
-    for row in mapped.chunks_exact(padded as usize) {
-        rgba8.extend_from_slice(&row[..unpadded as usize]);
-    }
-    drop(mapped);
-    buffer.unmap();
-    Ok(ImageData {
+    Readback {
+        device: device.clone(),
+        buffer,
+        mapped,
         width,
         height,
-        rgba8,
-    })
+        padded,
+    }
+}
+
+/// Reads an RGBA8 texture (created with `COPY_SRC`) back to the CPU, blocking until the GPU
+/// finishes (for tests, screenshots and tools; not available in browsers).
+pub fn read_texture(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    texture: &wgpu::Texture,
+) -> Result<ImageData, RenderError> {
+    let readback = read_texture_async(device, queue, texture);
+    device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .map_err(|e| RenderError::Readback(e.to_string()))?;
+    pollster::block_on(readback)
 }
 
 async fn request_adapter(
@@ -1564,11 +2878,21 @@ async fn request_device(
     adapter
         .request_device(&wgpu::DeviceDescriptor {
             label: Some("ackee device"),
+            required_features: adapter.features()
+                & (wgpu::Features::TEXTURE_COMPRESSION_BC
+                    | wgpu::Features::INDIRECT_FIRST_INSTANCE),
             required_limits: wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()),
             ..Default::default()
         })
         .await
         .map_err(RenderError::RequestDevice)
+}
+
+/// How far rendering is between the last two fixed steps (only used for `Interpolated`).
+fn interpolation_alpha(world: &World) -> f32 {
+    world
+        .resource::<ackee_core::FixedTime>()
+        .map_or(1.0, ackee_core::FixedTime::alpha)
 }
 
 fn create_offscreen_target(
@@ -1594,25 +2918,6 @@ fn create_offscreen_target(
     });
     let view = texture.create_view(&Default::default());
     (texture, view)
-}
-
-fn create_depth_view(device: &wgpu::Device, width: u32, height: u32) -> wgpu::TextureView {
-    device
-        .create_texture(&wgpu::TextureDescriptor {
-            label: Some("ackee depth"),
-            size: wgpu::Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: DEPTH_FORMAT,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-            view_formats: &[],
-        })
-        .create_view(&Default::default())
 }
 
 fn create_skin_buffer(
@@ -1642,54 +2947,334 @@ fn create_skin_buffer(
     (buffer, bind_group)
 }
 
-fn create_object_buffer(
-    device: &wgpu::Device,
-    layout: &wgpu::BindGroupLayout,
-    capacity: usize,
-    stride: u64,
-) -> (wgpu::Buffer, wgpu::BindGroup) {
-    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("ackee object uniforms"),
-        size: capacity as u64 * stride,
-        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-        mapped_at_creation: false,
-    });
-    let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("ackee object bind group"),
-        layout,
-        entries: &[wgpu::BindGroupEntry {
-            binding: 0,
-            resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                buffer: &buffer,
-                offset: 0,
-                size: wgpu::BufferSize::new(size_of::<ObjectUniform>() as u64),
-            }),
-        }],
-    });
-    (buffer, bind_group)
+/// What the depth and motion pre-pass reads from mesh vertex buffers.
+fn motion_vertex_layouts() -> MotionVertexLayouts<'static> {
+    MotionVertexLayouts {
+        vertex_stride: size_of::<Vertex>() as u64,
+        position: VERTEX_ATTRIBUTES[0],
+        uv: VERTEX_ATTRIBUTES[2],
+        uv1: VERTEX_ATTRIBUTES[4],
+        skin: wgpu::VertexBufferLayout {
+            array_stride: size_of::<SkinVertex>() as u64,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &SKIN_ATTRIBUTES,
+        },
+    }
 }
 
-/// Orthographic light projection around `focus`, snapped to shadow-map texels so shadows
-/// do not shimmer as the camera moves.
-fn shadow_view_proj(focus: Vec3, light_direction: Vec3) -> Mat4 {
-    use ackee_core::math::camera::rh::{proj::directx::orthographic, view::look_to_mat4};
-    let direction = light_direction.normalize_or(Vec3::NEG_Y);
-    let up = if direction.y.abs() > 0.99 {
-        Vec3::Z
-    } else {
-        Vec3::Y
+const SKIN_ATTRIBUTES: [wgpu::VertexAttribute; 2] =
+    wgpu::vertex_attr_array![3 => Uint16x4, 4 => Float32x4];
+
+fn create_indirect_buffer(device: &wgpu::Device, batches: usize) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("ackee indirect draws"),
+        size: batches as u64 * 20,
+        usage: wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    })
+}
+
+/// Preprocessed WGSL for every pipeline, for one tier.
+struct BuiltShaders {
+    forward: String,
+    shadow: String,
+    cluster_bounds: String,
+    cluster_cull: String,
+    post: String,
+    overlay: String,
+    ui: String,
+    sky: String,
+    motion: String,
+    ao: String,
+    taa: String,
+}
+
+impl BuiltShaders {
+    fn build(sources: &ShaderSources, tier: Tier) -> Result<Self, ShaderError> {
+        let defines = [tier.define()];
+        Ok(Self {
+            forward: sources.build("forward.wgsl", &defines)?,
+            shadow: sources.build("shadow.wgsl", &defines)?,
+            cluster_bounds: sources.build("clustered/bounds.wgsl", &defines)?,
+            cluster_cull: sources.build("clustered/cull.wgsl", &defines)?,
+            post: sources.build("post.wgsl", &defines)?,
+            overlay: sources.build("overlay.wgsl", &defines)?,
+            ui: sources.build("ui.wgsl", &defines)?,
+            sky: sources.build("sky.wgsl", &defines)?,
+            motion: sources.build("motion.wgsl", &defines)?,
+            ao: sources.build("ao.wgsl", &defines)?,
+            taa: sources.build("taa.wgsl", &defines)?,
+        })
+    }
+
+    fn screen(&self) -> ScreenShaders<'_> {
+        ScreenShaders {
+            motion: &self.motion,
+            ao: &self.ao,
+            taa: &self.taa,
+        }
+    }
+
+    fn clusters(&self) -> ClusterShaders<'_> {
+        ClusterShaders {
+            bounds: &self.cluster_bounds,
+            cull: &self.cluster_cull,
+        }
+    }
+}
+
+struct SceneLayouts<'a> {
+    frame: &'a wgpu::BindGroupLayout,
+    material: &'a wgpu::BindGroupLayout,
+    object: &'a wgpu::BindGroupLayout,
+    shadow_light: &'a wgpu::BindGroupLayout,
+    skin: &'a wgpu::BindGroupLayout,
+}
+
+struct ScenePipelines {
+    /// Every combination of material template, skinning and double-sidedness.
+    forward: std::collections::HashMap<PipelineKey, wgpu::RenderPipeline>,
+    /// Shadow pipelines: `[opaque, masked]` × `[static, skinned]`.
+    shadows: [[wgpu::RenderPipeline; 2]; 2],
+}
+
+impl ScenePipelines {
+    fn shadow(&self, masked: bool, skinned: bool) -> &wgpu::RenderPipeline {
+        &self.shadows[usize::from(masked)][usize::from(skinned)]
+    }
+}
+
+/// The forward and shadow pipelines. Skinned meshes use the same shaders' skinned entry
+/// points, with joint matrices in bind group 3 and joints and weights in a second vertex
+/// buffer. Material templates differ in fragment entry point (`fs_main`, `fs_unlit`,
+/// `fs_masked`), blending and depth writes; double-sided materials don't cull.
+fn create_scene_pipelines(
+    device: &wgpu::Device,
+    layouts: &SceneLayouts<'_>,
+    shaders: &BuiltShaders,
+) -> ScenePipelines {
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("ackee forward shader"),
+        source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(&shaders.forward)),
+    });
+    let shadow_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("ackee shadow shader"),
+        source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(&shaders.shadow)),
+    });
+    let static_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("ackee forward layout"),
+        bind_group_layouts: &[
+            Some(layouts.frame),
+            Some(layouts.material),
+            Some(layouts.object),
+        ],
+        immediate_size: 0,
+    });
+    let skinned_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("ackee skinned layout"),
+        bind_group_layouts: &[
+            Some(layouts.frame),
+            Some(layouts.material),
+            Some(layouts.object),
+            Some(layouts.skin),
+        ],
+        immediate_size: 0,
+    });
+    let vertex_layout = wgpu::VertexBufferLayout {
+        array_stride: size_of::<Vertex>() as u64,
+        step_mode: wgpu::VertexStepMode::Vertex,
+        attributes: &VERTEX_ATTRIBUTES,
     };
-    let rotation = look_to_mat4(Vec3::ZERO, direction, up);
-    let texel = 2.0 * SHADOW_HALF_EXTENT / SHADOW_MAP_SIZE as f32;
-    let mut center = rotation.transform_point3(focus);
-    center.x = (center.x / texel).round() * texel;
-    center.y = (center.y / texel).round() * texel;
-    let center = rotation.inverse().transform_point3(center);
-    let view = look_to_mat4(
-        center - direction * (SHADOW_DEPTH_RANGE * 0.5),
-        direction,
-        up,
-    );
-    let e = SHADOW_HALF_EXTENT;
-    orthographic(-e, e, -e, e, 0.0, SHADOW_DEPTH_RANGE) * view
+    let skin_vertex_layout = wgpu::VertexBufferLayout {
+        array_stride: size_of::<SkinVertex>() as u64,
+        step_mode: wgpu::VertexStepMode::Vertex,
+        attributes: &wgpu::vertex_attr_array![3 => Uint16x4, 4 => Float32x4],
+    };
+
+    let forward = PipelineKey::all()
+        .map(|key| {
+            let transparent = key.template == MaterialTemplate::Transparent;
+            let fragment_entry = match key.template {
+                MaterialTemplate::Unlit => "fs_unlit",
+                MaterialTemplate::Masked => "fs_masked",
+                MaterialTemplate::Lit => "fs_main",
+                MaterialTemplate::Transparent => "fs_transparent",
+            };
+            let (layout, vertex_entry, buffers): (_, _, &[Option<wgpu::VertexBufferLayout<'_>>]) =
+                if key.skinned {
+                    (
+                        &skinned_layout,
+                        "vs_skinned",
+                        &[
+                            Some(vertex_layout.clone()),
+                            Some(skin_vertex_layout.clone()),
+                        ],
+                    )
+                } else {
+                    (&static_layout, "vs_main", &[Some(vertex_layout.clone())])
+                };
+            let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("ackee forward pipeline"),
+                layout: Some(layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some(vertex_entry),
+                    compilation_options: Default::default(),
+                    buffers,
+                },
+                primitive: wgpu::PrimitiveState {
+                    cull_mode: (!key.double_sided).then_some(wgpu::Face::Back),
+                    ..Default::default()
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH_FORMAT,
+                    depth_write_enabled: Some(!transparent),
+                    depth_compare: Some(wgpu::CompareFunction::Less),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some(fragment_entry),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: crate::post::HDR_FORMAT,
+                        blend: Some(if transparent {
+                            wgpu::BlendState::ALPHA_BLENDING
+                        } else {
+                            wgpu::BlendState::REPLACE
+                        }),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            });
+            (key, pipeline)
+        })
+        .collect();
+
+    // Opaque shadows only need positions; masked ones also read UVs and the material.
+    let masked_attributes = [
+        VERTEX_ATTRIBUTES[0],
+        VERTEX_ATTRIBUTES[2],
+        VERTEX_ATTRIBUTES[4],
+    ];
+    let shadow = |masked: bool, skinned: bool| {
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("ackee shadow layout"),
+            bind_group_layouts: &[
+                Some(layouts.shadow_light),
+                masked.then_some(layouts.material),
+                Some(layouts.object),
+                skinned.then_some(layouts.skin),
+            ],
+            immediate_size: 0,
+        });
+        let position = wgpu::vertex_attr_array![0 => Float32x3];
+        let vertex = wgpu::VertexBufferLayout {
+            array_stride: size_of::<Vertex>() as u64,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: if masked {
+                &masked_attributes
+            } else {
+                &position
+            },
+        };
+        let buffers = [Some(vertex), Some(skin_vertex_layout.clone())];
+        let entry = match (masked, skinned) {
+            (false, false) => "vs_shadow",
+            (false, true) => "vs_shadow_skinned",
+            (true, false) => "vs_shadow_masked",
+            (true, true) => "vs_shadow_masked_skinned",
+        };
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("ackee shadow pipeline"),
+            layout: Some(&layout),
+            vertex: wgpu::VertexState {
+                module: &shadow_shader,
+                entry_point: Some(entry),
+                compilation_options: Default::default(),
+                buffers: &buffers[..1 + usize::from(skinned)],
+            },
+            primitive: wgpu::PrimitiveState {
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH_FORMAT,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::Less),
+                stencil: Default::default(),
+                bias: wgpu::DepthBiasState {
+                    constant: 2,
+                    slope_scale: 2.0,
+                    clamp: 0.0,
+                },
+            }),
+            multisample: Default::default(),
+            fragment: masked.then(|| wgpu::FragmentState {
+                module: &shadow_shader,
+                entry_point: Some("fs_shadow_masked"),
+                compilation_options: Default::default(),
+                targets: &[],
+            }),
+            multiview_mask: None,
+            cache: None,
+        })
+    };
+    ScenePipelines {
+        forward,
+        shadows: [
+            [shadow(false, false), shadow(false, true)],
+            [shadow(true, false), shadow(true, true)],
+        ],
+    }
+}
+
+fn rgba8_format(color_space: ColorSpace) -> wgpu::TextureFormat {
+    match color_space {
+        ColorSpace::Srgb => wgpu::TextureFormat::Rgba8UnormSrgb,
+        ColorSpace::Linear => wgpu::TextureFormat::Rgba8Unorm,
+    }
+}
+
+/// The camera's view matrix, recovered from its projection and view-projection.
+fn view_proj_view(camera: &FrameCamera) -> Mat4 {
+    camera.projection.inverse() * camera.view_proj
+}
+
+/// A filterable 2D texture visible to fragment shaders.
+fn material_texture_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Texture {
+            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+            view_dimension: wgpu::TextureViewDimension::D2,
+            multisampled: false,
+        },
+        count: None,
+    }
+}
+
+/// The newest modification time of any file under `dir`.
+fn newest_modification(dir: &std::path::Path) -> Option<std::time::SystemTime> {
+    let mut newest = None;
+    let mut pending = vec![dir.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                pending.push(path);
+            } else if let Ok(modified) = entry.metadata().and_then(|m| m.modified()) {
+                newest = newest.max(Some(modified));
+            }
+        }
+    }
+    newest
 }

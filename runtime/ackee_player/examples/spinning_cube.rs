@@ -26,16 +26,19 @@ fn setup(world: &mut World) {
     let textures: Vec<_> = model
         .images
         .iter()
-        .map(|image| renderer.upload_texture(image))
+        .map(|image| renderer.upload_texture_data(image, TextureOptions::COLOR))
         .collect();
     let mut drawables = Vec::new();
     for primitive in &model.primitives {
         let material = primitive.material.map(|i| &model.materials[i]);
         let material = renderer.create_material(MaterialDesc {
             base_color: material.map_or([1.0; 4], |m| m.base_color_factor),
-            base_color_texture: material
-                .and_then(|m| m.base_color_texture)
-                .map(|i| textures[i]),
+            base_color_texture: material.and_then(|m| m.base_color_texture).map(|t| {
+                MaterialTexture {
+                    texture: textures[t.image],
+                    uv_set: t.uv_set,
+                }
+            }),
             ..Default::default()
         });
         drawables.push(MeshRenderer {

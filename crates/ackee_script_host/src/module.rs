@@ -1,17 +1,17 @@
 //! Loading a module library and validating its description.
 
 use std::alloc::Layout;
-use std::ffi::{CStr, c_char};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use ackee_reflect::{FieldDesc, PropertyType};
+use ackee_reflect::{EventDesc, FieldDesc, FunctionDesc};
 use ackee_script_api::*;
 use libloading::Library;
 
 use crate::error::ScriptError;
 use crate::slot::ScriptVTable;
+use crate::types::{ModuleTypes, c_string, read_prefix};
 
 /// Minimum supported language versions (see docs/ARCHITECTURE.md).
 const MIN_CPLUSPLUS: u32 = 202002;
@@ -67,6 +67,8 @@ pub(crate) struct ComponentDef {
     pub(crate) name: String,
     pub(crate) layout: Layout,
     pub(crate) fields: Vec<FieldDesc>,
+    pub(crate) functions: Vec<(FunctionDesc, AckeeInvokeFn)>,
+    pub(crate) events: Vec<EventDesc>,
     pub(crate) vtable: ScriptVTable,
 }
 
@@ -75,13 +77,21 @@ pub(crate) struct ModuleDef {
     pub(crate) components: Vec<ComponentDef>,
 }
 
-/// A loaded shadow copy of a module library.
+/// A loaded shadow copy of a module library, or nothing for a statically linked module.
 pub(crate) struct LoadedLibrary {
     library: Option<Library>,
     shadow_path: PathBuf,
 }
 
 impl LoadedLibrary {
+    /// The "library" of a module linked into the executable.
+    pub(crate) fn linked() -> Self {
+        Self {
+            library: None,
+            shadow_path: PathBuf::new(),
+        }
+    }
+
     /// Unloads the library and deletes its shadow copy.
     pub(crate) fn unload(mut self) {
         self.close();
@@ -143,16 +153,102 @@ pub(crate) fn load(
             }
         }
     };
+    // SAFETY: the entry point comes from the library, which stays loaded as `loaded`.
+    let def = unsafe { init_module(path, init, api) }?;
+    Ok((loaded, def))
+}
+
+/// Calls a module's entry point and validates what it returns. `label` names the module in
+/// errors (its file, or `<static>/name`).
+///
+/// # Safety
+/// `init` must be an `ackee_module_init` function whose code and data stay loaded for as
+/// long as the returned definition is used.
+pub(crate) unsafe fn init_module(
+    label: &Path,
+    init: AckeeModuleInitFn,
+    api: &'static AckeeApi,
+) -> Result<ModuleDef, ScriptError> {
     // SAFETY: calling the module's documented entry point with a valid, 'static API table.
     let desc = unsafe { init(api) };
     if desc.is_null() {
         return Err(ScriptError::InitFailed {
-            path: path.to_owned(),
+            path: label.to_owned(),
         });
     }
-    // SAFETY: a non-null description stays valid while the library is loaded.
-    let def = unsafe { parse_desc(path, &*desc) }?;
-    Ok((loaded, def))
+    // SAFETY: a non-null description stays valid while the module is loaded (caller
+    // contract), and is at least as large as the layout of its ABI version.
+    let desc = unsafe { read_desc(desc) };
+    // SAFETY: as above.
+    unsafe { parse_desc(label, &desc) }
+}
+
+/// Copies a module description, reading the `ext` field only from modules new enough to
+/// have it (older modules' descriptions end before it).
+///
+/// # Safety
+/// `desc` must point to a valid description of the ABI version it reports.
+unsafe fn read_desc(desc: *const AckeeModuleDesc) -> AckeeModuleDesc {
+    // SAFETY: every ABI version starts with `abi_major` and `abi_minor`.
+    let minor = unsafe { std::ptr::addr_of!((*desc).abi_minor).read_unaligned() };
+    if minor >= ACKEE_MODULE_EXT_MINOR {
+        // SAFETY: descriptions of 1.3 and later have the full layout.
+        return unsafe { desc.read_unaligned() };
+    }
+    let mut out = std::mem::MaybeUninit::<AckeeModuleDesc>::zeroed();
+    // SAFETY: older descriptions are `ACKEE_MODULE_DESC_V1_SIZE` bytes, a prefix of the
+    // current layout; the zeroed `ext` means "none".
+    unsafe {
+        std::ptr::copy_nonoverlapping(
+            desc.cast::<u8>(),
+            out.as_mut_ptr().cast::<u8>(),
+            std::mem::offset_of!(AckeeModuleDesc, ext),
+        );
+        out.assume_init()
+    }
+}
+
+/// Reads a module's extension struct (zeros past its `struct_size`), or `None`.
+///
+/// # Safety
+/// `ext` must be null or valid as documented for [`AckeeModuleExt`].
+unsafe fn read_module_ext(ext: *const AckeeModuleExt) -> Option<AckeeModuleExt> {
+    if ext.is_null() {
+        return None;
+    }
+    // SAFETY: caller contract; `struct_size` tells how much of the struct exists.
+    let size = unsafe { std::ptr::addr_of!((*ext).struct_size).read_unaligned() } as usize;
+    // SAFETY: the module's struct is `size` bytes; the rest reads as zero (null, empty).
+    Some(unsafe { read_prefix::<AckeeModuleExt>(ext.cast(), size) })
+}
+
+/// Reads the extension entries of a module, one per component (zeros if absent).
+///
+/// # Safety
+/// The tables in `ext` must be valid as documented for [`AckeeModuleExt`].
+unsafe fn read_component_exts(
+    ext: Option<&AckeeModuleExt>,
+    component_count: usize,
+) -> Result<Vec<AckeeComponentExt>, String> {
+    // SAFETY: all-zero bytes are a valid extension entry (no callbacks, empty tables).
+    let empty: AckeeComponentExt = unsafe { std::mem::zeroed() };
+    let mut out = vec![empty; component_count];
+    let Some(ext) = ext else {
+        return Ok(out);
+    };
+    let (entry_size, table) = (ext.component_ext_size as usize, ext.component_ext);
+    if table.is_null() {
+        return Ok(out);
+    }
+    if entry_size == 0 {
+        return Err("extension table has a zero entry size".into());
+    }
+    for (index, entry) in out.iter_mut().enumerate() {
+        // SAFETY: the table has `component_count` entries of `entry_size` bytes, each read
+        // up to what both sides know.
+        *entry = unsafe { read_prefix(table.cast::<u8>().add(index * entry_size), entry_size) };
+    }
+    Ok(out)
 }
 
 fn shadow_copy(path: &Path) -> Result<PathBuf, ScriptError> {
@@ -253,10 +349,25 @@ unsafe fn parse_desc(path: &Path, desc: &AckeeModuleDesc) -> Result<ModuleDef, S
         unsafe { std::slice::from_raw_parts(desc.components, desc.component_count as usize) }
     };
 
-    let mut components: Vec<ComponentDef> = Vec::with_capacity(raw_components.len());
-    for raw in raw_components {
+    let ext = if desc.abi_minor >= ACKEE_MODULE_EXT_MINOR {
         // SAFETY: forwarded from the caller.
-        let component = unsafe { parse_component(raw) }.map_err(invalid)?;
+        unsafe { read_module_ext(desc.ext) }
+    } else {
+        None
+    };
+    // SAFETY: forwarded from the caller.
+    let exts =
+        unsafe { read_component_exts(ext.as_ref(), raw_components.len()) }.map_err(invalid)?;
+    let mut types = match &ext {
+        // SAFETY: forwarded from the caller.
+        Some(ext) => unsafe { ModuleTypes::read(ext) }.map_err(invalid)?,
+        None => ModuleTypes::empty(),
+    };
+
+    let mut components: Vec<ComponentDef> = Vec::with_capacity(raw_components.len());
+    for (raw, ext) in raw_components.iter().zip(exts) {
+        // SAFETY: forwarded from the caller.
+        let component = unsafe { parse_component(raw, &ext, &mut types) }.map_err(invalid)?;
         if components.iter().any(|c| c.name == component.name) {
             return Err(invalid(format!(
                 "component `{}` is declared twice",
@@ -265,6 +376,10 @@ unsafe fn parse_desc(path: &Path, desc: &AckeeModuleDesc) -> Result<ModuleDef, S
         }
         components.push(component);
     }
+    // Components run in registration order. Declaration order isn't stable across builds
+    // (C++ components register from static initializers, which run in link order, and a
+    // statically linked module links in another order), so register them by name.
+    components.sort_by(|a, b| a.name.cmp(&b.name));
 
     Ok(ModuleDef {
         info: ModuleInfo {
@@ -279,8 +394,12 @@ unsafe fn parse_desc(path: &Path, desc: &AckeeModuleDesc) -> Result<ModuleDef, S
 }
 
 /// # Safety
-/// Pointers in `raw` must be null or valid as documented.
-unsafe fn parse_component(raw: &AckeeComponentInfo) -> Result<ComponentDef, String> {
+/// Pointers in `raw` and `ext` must be null or valid as documented.
+unsafe fn parse_component(
+    raw: &AckeeComponentInfo,
+    ext: &AckeeComponentExt,
+    types: &mut ModuleTypes,
+) -> Result<ComponentDef, String> {
     // SAFETY: forwarded from the caller.
     let name = unsafe { c_string(raw.name) }.ok_or("component name is missing or not UTF-8")?;
     if !is_identifier(&name) {
@@ -299,57 +418,40 @@ unsafe fn parse_component(raw: &AckeeComponentInfo) -> Result<ComponentDef, Stri
         ));
     };
 
-    if raw.field_count > 0 && raw.fields.is_null() {
-        return Err(format!("`{name}` has a null field list"));
+    // SAFETY: forwarded from the caller.
+    let fields = unsafe {
+        types.fields(
+            raw.fields,
+            raw.field_count,
+            ext.field_ext,
+            ext.field_ext_size,
+        )
     }
-    let raw_fields = if raw.field_count == 0 {
-        &[][..]
-    } else {
-        // SAFETY: non-null and valid for `field_count` entries (caller contract).
-        unsafe { std::slice::from_raw_parts(raw.fields, raw.field_count as usize) }
-    };
-    let mut fields = Vec::with_capacity(raw_fields.len());
-    for field in raw_fields {
-        // SAFETY: forwarded from the caller.
-        let field_name = unsafe { c_string(field.name) }
-            .ok_or_else(|| format!("`{name}` has an unnamed property"))?;
-        let ty = PropertyType::from_raw(field.type_).ok_or_else(|| {
-            format!(
-                "property `{name}.{field_name}` has unknown type id {}",
-                field.type_
-            )
-        })?;
-        fields.push(FieldDesc {
-            name: field_name,
-            ty,
-            offset: field.offset as usize,
-        });
-    }
+    .map_err(|e| format!("`{name}`: {e}"))?;
     ackee_reflect::validate_fields(&fields, size).map_err(|e| format!("`{name}`: {e}"))?;
+    // SAFETY: forwarded from the caller.
+    let functions =
+        unsafe { types.functions(ext.functions, ext.function_count, ext.function_size) }
+            .map_err(|e| format!("`{name}`: {e}"))?;
+    // SAFETY: forwarded from the caller.
+    let events = unsafe { types.events(ext.events, ext.event_count, ext.event_size) }
+        .map_err(|e| format!("`{name}`: {e}"))?;
 
     Ok(ComponentDef {
         name,
         layout,
         fields,
+        functions,
+        events,
         vtable: ScriptVTable {
             construct,
             destruct,
             on_begin_play: raw.on_begin_play,
             on_tick: raw.on_tick,
             on_end_play: raw.on_end_play,
+            on_fixed_tick: ext.on_fixed_tick,
         },
     })
-}
-
-/// # Safety
-/// `ptr` must be null or a valid NUL-terminated string.
-unsafe fn c_string(ptr: *const c_char) -> Option<String> {
-    if ptr.is_null() {
-        return None;
-    }
-    // SAFETY: caller contract.
-    let s = unsafe { CStr::from_ptr(ptr) }.to_str().ok()?;
-    (!s.is_empty()).then(|| s.to_owned())
 }
 
 fn is_identifier(s: &str) -> bool {
@@ -369,6 +471,89 @@ fn parse_rustc_version(toolchain: &str) -> Option<(u32, u32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    unsafe extern "C" fn tick(
+        _: *mut std::ffi::c_void,
+        _: *const AckeeContext,
+        _: f32,
+    ) -> AckeeStatus {
+        ACKEE_OK
+    }
+
+    fn desc(minor: u32, ext: *const AckeeModuleExt) -> AckeeModuleDesc {
+        AckeeModuleDesc {
+            abi_major: 1,
+            abi_minor: minor,
+            name: std::ptr::null(),
+            language: 0,
+            language_version: 0,
+            toolchain: std::ptr::null(),
+            components: std::ptr::null(),
+            component_count: 0,
+            ext,
+        }
+    }
+
+    #[test]
+    fn descriptions_before_1_3_have_no_extension() {
+        let bogus = std::ptr::dangling::<AckeeModuleExt>();
+        // SAFETY: the description is a full, valid struct.
+        let old = unsafe { read_desc(&desc(2, bogus)) };
+        assert!(old.ext.is_null(), "ext is not read from a 1.2 description");
+        // SAFETY: as above.
+        let new = unsafe { read_desc(&desc(3, bogus)) };
+        assert_eq!(new.ext, bogus);
+    }
+
+    #[test]
+    fn extension_tables_are_read_by_their_own_sizes() {
+        // SAFETY: zeroed extension structs are valid (no callbacks, empty tables).
+        let (zeroed, zeroed_module): (AckeeComponentExt, AckeeModuleExt) =
+            unsafe { (std::mem::zeroed(), std::mem::zeroed()) };
+        let entries = [
+            AckeeComponentExt {
+                on_fixed_tick: Some(tick),
+                function_count: 7,
+                ..zeroed
+            },
+            zeroed,
+        ];
+        let ext = AckeeModuleExt {
+            struct_size: size_of::<AckeeModuleExt>() as u32,
+            component_ext_size: size_of::<AckeeComponentExt>() as u32,
+            component_ext: entries.as_ptr(),
+            ..zeroed_module
+        };
+        // SAFETY: valid tables for two components.
+        let read = unsafe { read_component_exts(Some(&ext), 2) }.unwrap();
+        assert!(read[0].on_fixed_tick.is_some());
+        assert_eq!(read[0].function_count, 7);
+        assert!(read[1].on_fixed_tick.is_none());
+
+        // A 1.3 module's entries end after `on_fixed_tick`: the 1.4 fields read as zero.
+        let v13 = AckeeModuleExt {
+            component_ext_size: size_of::<usize>() as u32,
+            ..ext
+        };
+        // SAFETY: the entries are larger than the size claimed.
+        let read = unsafe { read_component_exts(Some(&v13), 1) }.unwrap();
+        assert!(read[0].on_fixed_tick.is_some());
+        assert_eq!(read[0].function_count, 0, "not read past the recorded size");
+
+        // An extension struct too small for the table: defaults.
+        let short = AckeeModuleExt {
+            struct_size: 4,
+            ..ext
+        };
+        // SAFETY: `short` is a full struct; only its first 4 bytes are read.
+        let short = unsafe { read_module_ext(&short) }.unwrap();
+        assert!(short.component_ext.is_null());
+        // SAFETY: as above.
+        let read = unsafe { read_component_exts(Some(&short), 2) }.unwrap();
+        assert!(read.iter().all(|e| e.on_fixed_tick.is_none()));
+        // SAFETY: null means no extension.
+        assert!(unsafe { read_module_ext(std::ptr::null()) }.is_none());
+    }
 
     #[test]
     fn rustc_versions() {

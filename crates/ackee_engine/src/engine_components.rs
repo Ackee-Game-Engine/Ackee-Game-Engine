@@ -1,0 +1,505 @@
+//! The reflected engine components gameplay code can reach by name: the scene crate's
+//! (`Transform`, `Name`) plus rendering and physics components.
+//!
+//! Each component is mirrored by a small reflected struct of the fields that make sense to
+//! read and write at runtime. Physics bodies and colliders are read-only here: rapier owns
+//! their state once they exist.
+
+use ackee_ecs::{Component, Entity, World};
+use ackee_physics::{CharacterController, Collider, RigidBody};
+use ackee_reflect::{PropertyValue, Reflect};
+use ackee_render::animation::Animator;
+use ackee_render::{
+    Camera, Camera2d, DirectionalLight, ParticleEmitter, PointLight, SpotLight, Sprite,
+};
+use ackee_scene::format::{CharacterControllerDesc, ParticlesDesc, RigidBodyDesc};
+use ackee_scene::{EngineComponent, EngineComponents};
+
+/// The registry with every reflected engine component.
+pub fn engine_components() -> EngineComponents {
+    let mut registry = EngineComponents::with_scene_components();
+    registry.register(mirrored::<Camera, CameraFields>("Camera"));
+    registry.register(mirrored::<Camera2d, Camera2dFields>("Camera2d"));
+    registry.register(mirrored::<DirectionalLight, LightFields>(
+        "DirectionalLight",
+    ));
+    registry.register(mirrored::<PointLight, PointLightFields>("PointLight"));
+    registry.register(mirrored::<SpotLight, SpotLightFields>("SpotLight"));
+    registry.register(mirrored::<Sprite, SpriteFields>("Sprite"));
+    registry.register(mirrored::<ParticleEmitter, EmitterFields>(
+        "ParticleEmitter",
+    ));
+    registry.register(mirrored::<Animator, AnimatorFields>("Animator"));
+    registry.register(read_only::<RigidBody, RigidBodyDesc>("RigidBody"));
+    registry.register(read_only::<Collider, ColliderFields>("Collider"));
+    registry.register(read_only::<CharacterController, ControllerFields>(
+        "CharacterController",
+    ));
+    registry
+}
+
+/// A reflected struct read from a component.
+trait Mirror<C>: Reflect + Sized {
+    fn read(component: &C) -> Self;
+}
+
+/// A mirror whose fields can be written back into the component.
+trait WritableMirror<C>: Mirror<C> + Clone {
+    fn write(self, component: &mut C);
+}
+
+fn get<C: Component, M: Mirror<C>>(world: &World, entity: Entity) -> Option<PropertyValue> {
+    world.get::<C>(entity).map(|c| M::read(c).to_value())
+}
+
+fn mirrored<C: Component, M: WritableMirror<C>>(name: &'static str) -> EngineComponent {
+    fn set<C: Component, M: WritableMirror<C>>(
+        world: &mut World,
+        entity: Entity,
+        value: &PropertyValue,
+    ) -> Result<(), String> {
+        let component = world
+            .get_mut::<C>(entity)
+            .ok_or("the entity doesn't have the component")?;
+        let mut fields = M::read(component);
+        fields.apply(value).map_err(|e| e.to_string())?;
+        fields.write(component);
+        Ok(())
+    }
+    EngineComponent {
+        name,
+        ty: M::type_desc(),
+        get: get::<C, M>,
+        set: Some(set::<C, M>),
+    }
+}
+
+fn read_only<C: Component, M: Mirror<C>>(name: &'static str) -> EngineComponent {
+    EngineComponent {
+        name,
+        ty: M::type_desc(),
+        get: get::<C, M>,
+        set: None,
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Reflect)]
+struct CameraFields {
+    #[reflect(label = "Field of view", range(10.0, 120.0))]
+    fov_degrees: f32,
+    near: f32,
+    far: f32,
+    #[reflect(color)]
+    clear_color: [f64; 4],
+    active: bool,
+}
+
+impl Mirror<Camera> for CameraFields {
+    fn read(c: &Camera) -> Self {
+        Self {
+            fov_degrees: c.fov_y_radians.to_degrees(),
+            near: c.near,
+            far: c.far,
+            clear_color: c.clear_color,
+            active: c.active,
+        }
+    }
+}
+
+impl WritableMirror<Camera> for CameraFields {
+    fn write(self, c: &mut Camera) {
+        c.fov_y_radians = self.fov_degrees.to_radians();
+        c.near = self.near;
+        c.far = self.far;
+        c.clear_color = self.clear_color;
+        c.active = self.active;
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Reflect)]
+struct Camera2dFields {
+    height: f32,
+    #[reflect(color)]
+    clear_color: [f64; 4],
+    active: bool,
+}
+
+impl Mirror<Camera2d> for Camera2dFields {
+    fn read(c: &Camera2d) -> Self {
+        Self {
+            height: c.height,
+            clear_color: c.clear_color,
+            active: c.active,
+        }
+    }
+}
+
+impl WritableMirror<Camera2d> for Camera2dFields {
+    fn write(self, c: &mut Camera2d) {
+        c.height = self.height;
+        c.clear_color = self.clear_color;
+        c.active = self.active;
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Reflect)]
+struct LightFields {
+    #[reflect(color)]
+    color: [f32; 3],
+    intensity: f32,
+    #[reflect(color)]
+    ambient: [f32; 3],
+    shadows: bool,
+}
+
+impl Mirror<DirectionalLight> for LightFields {
+    fn read(l: &DirectionalLight) -> Self {
+        Self {
+            color: l.color,
+            intensity: l.intensity,
+            ambient: l.ambient,
+            shadows: l.shadows,
+        }
+    }
+}
+
+impl WritableMirror<DirectionalLight> for LightFields {
+    fn write(self, l: &mut DirectionalLight) {
+        l.color = self.color;
+        l.intensity = self.intensity;
+        l.ambient = self.ambient;
+        l.shadows = self.shadows;
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Reflect)]
+struct PointLightFields {
+    #[reflect(color)]
+    color: [f32; 3],
+    intensity: f32,
+    range: f32,
+    shadows: bool,
+}
+
+impl Mirror<PointLight> for PointLightFields {
+    fn read(l: &PointLight) -> Self {
+        Self {
+            color: l.color,
+            intensity: l.intensity,
+            range: l.range,
+            shadows: l.shadows,
+        }
+    }
+}
+
+impl WritableMirror<PointLight> for PointLightFields {
+    fn write(self, l: &mut PointLight) {
+        l.color = self.color;
+        l.intensity = self.intensity;
+        l.range = self.range;
+        l.shadows = self.shadows;
+    }
+}
+
+/// Spot light cone angles in degrees, like the scene format.
+#[derive(Debug, Clone, Default, PartialEq, Reflect)]
+struct SpotLightFields {
+    #[reflect(color)]
+    color: [f32; 3],
+    intensity: f32,
+    range: f32,
+    inner_degrees: f32,
+    outer_degrees: f32,
+    shadows: bool,
+}
+
+impl Mirror<SpotLight> for SpotLightFields {
+    fn read(l: &SpotLight) -> Self {
+        Self {
+            color: l.color,
+            intensity: l.intensity,
+            range: l.range,
+            inner_degrees: l.inner_angle.to_degrees(),
+            outer_degrees: l.outer_angle.to_degrees(),
+            shadows: l.shadows,
+        }
+    }
+}
+
+impl WritableMirror<SpotLight> for SpotLightFields {
+    fn write(self, l: &mut SpotLight) {
+        l.color = self.color;
+        l.intensity = self.intensity;
+        l.range = self.range;
+        l.inner_angle = self.inner_degrees.to_radians();
+        l.outer_angle = self.outer_degrees.to_radians();
+        l.shadows = self.shadows;
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Reflect)]
+struct SpriteFields {
+    #[reflect(color)]
+    color: [f32; 4],
+    size: [f32; 2],
+    anchor: [f32; 2],
+    layer: i32,
+    flip_x: bool,
+    flip_y: bool,
+}
+
+impl Mirror<Sprite> for SpriteFields {
+    fn read(s: &Sprite) -> Self {
+        Self {
+            color: s.color,
+            size: s.size,
+            anchor: s.anchor,
+            layer: s.layer,
+            flip_x: s.flip_x,
+            flip_y: s.flip_y,
+        }
+    }
+}
+
+impl WritableMirror<Sprite> for SpriteFields {
+    fn write(self, s: &mut Sprite) {
+        s.color = self.color;
+        s.size = self.size;
+        s.anchor = self.anchor;
+        s.layer = self.layer;
+        s.flip_x = self.flip_x;
+        s.flip_y = self.flip_y;
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Reflect)]
+struct EmitterFields {
+    emitting: bool,
+    rate: f32,
+    lifetime: [f32; 2],
+    speed: [f32; 2],
+    direction: [f32; 3],
+    spread_degrees: f32,
+    gravity: [f32; 3],
+    drag: f32,
+    size: [f32; 2],
+    #[reflect(color)]
+    color_start: [f32; 4],
+    #[reflect(color)]
+    color_end: [f32; 4],
+}
+
+impl Mirror<ParticleEmitter> for EmitterFields {
+    fn read(e: &ParticleEmitter) -> Self {
+        let d = &e.desc;
+        Self {
+            emitting: e.emitting,
+            rate: d.rate,
+            lifetime: d.lifetime,
+            speed: d.speed,
+            direction: d.direction,
+            spread_degrees: d.spread_degrees,
+            gravity: d.gravity,
+            drag: d.drag,
+            size: d.size,
+            color_start: d.color_start,
+            color_end: d.color_end,
+        }
+    }
+}
+
+impl WritableMirror<ParticleEmitter> for EmitterFields {
+    fn write(self, e: &mut ParticleEmitter) {
+        e.emitting = self.emitting;
+        e.desc = ParticlesDesc {
+            rate: self.rate,
+            lifetime: self.lifetime,
+            speed: self.speed,
+            direction: self.direction,
+            spread_degrees: self.spread_degrees,
+            gravity: self.gravity,
+            drag: self.drag,
+            size: self.size,
+            color_start: self.color_start,
+            color_end: self.color_end,
+            ..e.desc.clone()
+        };
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Reflect)]
+struct AnimatorFields {
+    speed: f32,
+    playing: bool,
+}
+
+impl Mirror<Animator> for AnimatorFields {
+    fn read(a: &Animator) -> Self {
+        Self {
+            speed: a.speed,
+            playing: a.playing,
+        }
+    }
+}
+
+impl WritableMirror<Animator> for AnimatorFields {
+    fn write(self, a: &mut Animator) {
+        a.speed = self.speed;
+        a.playing = self.playing;
+    }
+}
+
+/// A collider without its shape, which isn't a reflected type.
+#[derive(Debug, Clone, Default, PartialEq, Reflect)]
+struct ColliderFields {
+    friction: f32,
+    restitution: f32,
+    density: f32,
+    sensor: bool,
+}
+
+impl Mirror<Collider> for ColliderFields {
+    fn read(c: &Collider) -> Self {
+        Self {
+            friction: c.0.friction,
+            restitution: c.0.restitution,
+            density: c.0.density,
+            sensor: c.0.sensor,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Reflect)]
+struct ControllerFields {
+    desc: CharacterControllerDesc,
+    grounded: bool,
+}
+
+impl Mirror<CharacterController> for ControllerFields {
+    fn read(c: &CharacterController) -> Self {
+        Self {
+            desc: c.desc,
+            grounded: c.grounded,
+        }
+    }
+}
+
+impl Mirror<RigidBody> for RigidBodyDesc {
+    fn read(b: &RigidBody) -> Self {
+        b.0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ackee_scene::Transform;
+
+    #[test]
+    fn rendering_components_are_writable_and_physics_read_only() {
+        let registry = engine_components();
+        let mut world = World::new();
+        let entity = world.spawn_bundle((
+            Transform::default(),
+            Camera::default(),
+            RigidBody(RigidBodyDesc::default()),
+        ));
+        registry
+            .set_field(
+                &mut world,
+                entity,
+                "Camera",
+                "fov_degrees",
+                PropertyValue::F32(90.0),
+            )
+            .unwrap();
+        assert!(
+            (world.get::<Camera>(entity).unwrap().fov_y_radians - 90f32.to_radians()).abs() < 1e-6
+        );
+        assert_eq!(
+            registry.get_field(&world, entity, "Camera", "clear_color"),
+            Some(PropertyValue::Color([0.02, 0.025, 0.04, 1.0]))
+        );
+        assert_eq!(
+            registry.get_field(&world, entity, "RigidBody", "linear_damping"),
+            Some(PropertyValue::F32(0.0))
+        );
+        assert!(
+            registry
+                .set_field(
+                    &mut world,
+                    entity,
+                    "RigidBody",
+                    "linear_damping",
+                    PropertyValue::F32(1.0)
+                )
+                .is_err()
+        );
+        let names: Vec<&str> = registry.iter().map(|c| c.name).collect();
+        for expected in [
+            "Transform",
+            "Name",
+            "Camera",
+            "PointLight",
+            "SpotLight",
+            "Sprite",
+            "RigidBody",
+            "CharacterController",
+        ] {
+            assert!(names.contains(&expected), "{names:?}");
+        }
+    }
+
+    #[test]
+    fn scene_lights_spawn_and_are_reflected() {
+        use ackee_scene::format::SceneFile;
+        let scene = SceneFile::parse(
+            "(entities: [
+                (point_light: Some((intensity: 1200.0, range: 6.0))),
+                (spot_light: Some((intensity: 500.0, inner_degrees: 15.0, outer_degrees: 25.0))),
+            ])",
+            std::path::Path::new("lights.ron"),
+        )
+        .unwrap();
+        let mut world = World::new();
+        crate::game::spawn_scene(&mut world, &scene, std::path::Path::new(".")).unwrap();
+        let (point, light) = world
+            .query_ref::<(Entity, &PointLight)>()
+            .map(|(e, l)| (e, *l))
+            .next()
+            .unwrap();
+        assert_eq!((light.intensity, light.range), (1200.0, 6.0));
+        let (spot, light) = world
+            .query_ref::<(Entity, &SpotLight)>()
+            .map(|(e, l)| (e, *l))
+            .next()
+            .unwrap();
+        assert!((light.outer_angle - 25f32.to_radians()).abs() < 1e-6);
+
+        let registry = engine_components();
+        registry
+            .set_field(
+                &mut world,
+                point,
+                "PointLight",
+                "range",
+                PropertyValue::F32(9.0),
+            )
+            .unwrap();
+        assert_eq!(world.get::<PointLight>(point).unwrap().range, 9.0);
+        registry
+            .set_field(
+                &mut world,
+                spot,
+                "SpotLight",
+                "inner_degrees",
+                PropertyValue::F32(5.0),
+            )
+            .unwrap();
+        let inner = registry.get_field(&world, spot, "SpotLight", "inner_degrees");
+        let Some(PropertyValue::F32(inner)) = inner else {
+            panic!("{inner:?}");
+        };
+        assert!((inner - 5.0).abs() < 1e-4);
+    }
+}

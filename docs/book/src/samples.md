@@ -45,3 +45,27 @@ target/debug/ackee run samples/blaster_rust --replay samples/blaster_assets/repl
 
 Record your own with `--record my_run.ron`. Recordings are frame-indexed and replay at a fixed
 60 Hz step, so a replay plays out the same way every time.
+
+## Checking that C++ and Rust agree
+
+Every sample exists in both languages and must behave identically. `samples/parity.toml` lists
+them:
+
+```toml
+[[sample]]
+name = "blaster"                            # samples/blaster_cpp and samples/blaster_rust
+frames = 600                                # frames before the screenshot and report
+replay = "blaster_assets/replays/play.ron"  # recorded input
+simulate_frames = 900                       # headless simulation in the engine's tests
+package = true                              # also compare packaged builds
+```
+
+```bash
+target/debug/ackee parity          # every sample; or name some: ackee parity demo
+```
+
+runs each sample in the player for both languages with the same input and requires
+byte-identical screenshots and reports. With `package = true` it also packages both and
+compares the packaged runs with the dynamic ones. `cargo test -p ackee_engine --test parity`
+simulates the samples that have a replay without a GPU. To add a sample, create
+`samples/<name>_cpp` and `samples/<name>_rust` and add it to the table; both checks pick it up.

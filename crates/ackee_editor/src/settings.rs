@@ -2,6 +2,7 @@
 //! (saved in `ackee.toml`).
 
 use ackee_editor_core::Editor;
+use ackee_engine::scene::format::{AmbientOcclusionDesc, AntiAliasingDesc};
 use egui::RichText;
 
 use crate::app::{UiState, scene_files};
@@ -11,10 +12,24 @@ pub fn scene_settings(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiStat
     ui.add_enabled_ui(editing, |ui| {
         ui.label(RichText::new("Environment").strong());
         let mut environment = editor.environment();
-        let before = environment;
+        let before = environment.clone();
         egui::Grid::new("environment")
             .num_columns(2)
             .show(ui, |ui| {
+                ui.label("Sky").on_hover_text(
+                    "An equirectangular .hdr image in the asset directory: the sky, and the light it gives",
+                );
+                let mut sky = environment.skybox.clone().unwrap_or_default();
+                if ui
+                    .add(egui::TextEdit::singleline(&mut sky).hint_text("sky/day.hdr"))
+                    .lost_focus()
+                {
+                    environment.skybox = (!sky.trim().is_empty()).then(|| sky.trim().to_owned());
+                }
+                ui.end_row();
+                ui.label("Sky intensity");
+                ui.add(egui::Slider::new(&mut environment.sky_intensity, 0.0..=4.0));
+                ui.end_row();
                 ui.label("Exposure");
                 ui.add(egui::Slider::new(&mut environment.exposure, 0.1..=4.0));
                 ui.end_row();
@@ -30,6 +45,42 @@ pub fn scene_settings(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiStat
                     0.0..=2.0,
                 ));
                 ui.end_row();
+                ui.label("Anti-aliasing").on_hover_text(
+                    "FXAA is cheap and slightly soft; TAA smooths edges and shimmer best",
+                );
+                egui::ComboBox::from_id_salt("anti_aliasing")
+                    .selected_text(format!("{:?}", environment.anti_aliasing))
+                    .show_ui(ui, |ui| {
+                        for mode in [
+                            AntiAliasingDesc::None,
+                            AntiAliasingDesc::Fxaa,
+                            AntiAliasingDesc::Taa,
+                        ] {
+                            ui.selectable_value(
+                                &mut environment.anti_aliasing,
+                                mode,
+                                format!("{mode:?}"),
+                            );
+                        }
+                    });
+                ui.end_row();
+                ui.label("Ambient occlusion").on_hover_text(
+                    "Screen-space ambient occlusion: darker creases and contact areas",
+                );
+                let mut occlusion = environment.ambient_occlusion.is_some();
+                if ui.checkbox(&mut occlusion, "").changed() {
+                    environment.ambient_occlusion =
+                        occlusion.then(AmbientOcclusionDesc::default);
+                }
+                ui.end_row();
+                if let Some(settings) = &mut environment.ambient_occlusion {
+                    ui.label("Occlusion radius");
+                    ui.add(egui::Slider::new(&mut settings.radius, 0.05..=4.0).suffix(" m"));
+                    ui.end_row();
+                    ui.label("Occlusion intensity");
+                    ui.add(egui::Slider::new(&mut settings.intensity, 0.0..=4.0));
+                    ui.end_row();
+                }
                 ui.label("Gravity");
                 ui.horizontal(|ui| {
                     for component in &mut environment.gravity {

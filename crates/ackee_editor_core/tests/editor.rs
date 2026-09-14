@@ -1057,3 +1057,47 @@ fn bakes_lighting_from_the_unsaved_document() {
     assert_eq!(volume.min, [-2.0, -1.0, -2.0]);
     editor.reload_light_probes();
 }
+
+#[test]
+fn selected_lights_and_probe_volumes_have_gizmos() {
+    use ackee_editor_core::gizmos::GizmoShape;
+
+    let dir = root().join("target/ackee-test-scratch/editor/gizmos");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("level.ron"),
+        r#"(entities: [
+    (name: Some("Lamp"), transform: (translation: (2.0, 3.0, 0.0)), point_light: Some((range: 5.0))),
+    (name: Some("Spot"), spot_light: Some((range: 8.0, inner_degrees: 15.0, outer_degrees: 25.0))),
+    (name: Some("Probes"), transform: (translation: (0.0, 1.5, 0.0)), light_probes: Some((size: (6.0, 3.0, 6.0), spacing: 3.0))),
+    (name: Some("Crate"), mesh: Some(Cube)),
+])"#,
+    )
+    .unwrap();
+    let editor = Editor::new(
+        World::new(),
+        EditorOptions {
+            scene: Some(dir.join("level.ron")),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    let lamp = editor.gizmo_lines(find(&editor, "Lamp"));
+    assert!(!lamp.is_empty() && lamp.iter().all(|l| l.shape == GizmoShape::LightRange));
+    assert!(
+        lamp.iter()
+            .all(|l| (l.from.distance(Vec3::new(2.0, 3.0, 0.0)) - 5.0).abs() < 1e-3)
+    );
+    let spot = editor.gizmo_lines(find(&editor, "Spot"));
+    assert!(spot.iter().any(|l| l.shape == GizmoShape::InnerCone));
+    let probes = editor.gizmo_lines(find(&editor, "Probes"));
+    assert_eq!(probes.len(), 12);
+    assert_eq!(
+        editor.probe_points(find(&editor, "Probes")).len(),
+        3 * 2 * 3
+    );
+    assert!(editor.gizmo_lines(find(&editor, "Crate")).is_empty());
+    assert!(editor.probe_points(find(&editor, "Crate")).is_empty());
+}

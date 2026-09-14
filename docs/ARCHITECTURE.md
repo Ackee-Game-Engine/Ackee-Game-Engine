@@ -172,7 +172,7 @@ Gameplay code in either language calls the same C ABI, and the engine runs physi
 - **Prefab instances:** the inspector edits the resolved entity, and the editor stores only the differences from the prefab as overrides.
 - **Play-in-editor:** Play spawns a copy of the document and runs the gameplay schedule on it; Stop discards it and respawns the document. The selection follows between the two.
 - **Inspector reflection:** gameplay components list their properties through the script host, so C++ and Rust components look and edit the same; each shows its module's language.
-- **Rendering:** the renderer draws into an offscreen texture on the same GPU device as the editor window, from the editor camera (not an entity) or the game camera, and egui shows that texture. Overlays (grid, selection bounds, markers) and the gizmo are drawn by egui.
+- **Rendering:** the renderer draws into an offscreen texture on the same GPU device as the editor window, from the editor camera (not an entity) or the game camera, and egui shows that texture. Overlays (grid, selection bounds, markers, light ranges and cones, light probe volumes and their probes) and the gizmo are drawn by egui. The toolbar switches the view to a renderer debug view (albedo, normals, light clusters, shadow cascades, overdraw).
 - **Crates and toolchains:** `ackee_editor_core` has no UI dependency, builds with Rust 1.89, and is tested headless against the demo. `ackee_editor` (egui 0.36, egui_dock, transform-gizmo-egui) needs Rust 1.96. `ackee edit` builds the project's module and starts the editor; the editor's Build button runs `ackee build`, and the module hot-reloads.
 
 ### 13. Animation

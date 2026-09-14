@@ -41,7 +41,7 @@ pub use gpu_scene::{OBJECT_CHUNK, RenderStats};
 pub use particles::ParticleEmitter;
 pub use pipeline_cache::set_pipeline_cache_directory;
 pub use post::{AmbientOcclusion, AntiAliasing, PostSettings};
-pub use renderer::MaterialTemplate;
+pub use renderer::{DebugView, MaterialTemplate};
 pub use renderer::{
     GpuMesh, GpuTexture, Material, MaterialDesc, MaterialTexture, Readback, Renderer, RendererInfo,
     TextureOptions, read_texture, read_texture_async,

@@ -110,6 +110,13 @@ the head, a box for the hips, spine and chest), sized from the vertices skinned 
 with humanoid mass shares, joint limits and drives. Fingers, toes and twist bones get no body.
 A skeleton with no recognised names gets a capsule per joint with generic limits.
 
+## In the editor
+
+The inspector's Ragdoll section generates the asset, shows the skeleton with its bones, edits
+every bone's shape and limits in the file with undo, and previews the ragdoll falling in a
+copy of the scene; the scene view outlines the bones and their limits. See
+[The editor](editor.md).
+
 ## In the frame
 
 Each fixed step: the animator samples (ragdolls sample on fixed steps), the ragdoll drives its

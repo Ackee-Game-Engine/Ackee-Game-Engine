@@ -5,6 +5,7 @@
 //! entities, then the index among each parent's `children`.
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 
 use ackee_engine::scene::format::{EntityDesc, EnvironmentDesc, SceneFile};
 
@@ -43,6 +44,13 @@ pub enum Edit {
     Globals {
         before: BTreeMap<String, f64>,
         after: BTreeMap<String, f64>,
+    },
+    /// Writes (`after`) or removes (`None`) a file under the asset directory: an asset edited
+    /// alongside the scene, such as a ragdoll. The scene itself doesn't change.
+    File {
+        path: PathBuf,
+        before: Option<String>,
+        after: Option<String>,
     },
     /// Several edits applied in order, undone as one step.
     Batch(Vec<Edit>),
@@ -115,6 +123,15 @@ impl Edit {
                 before: after,
                 after: before,
             },
+            Self::File {
+                path,
+                before,
+                after,
+            } => Self::File {
+                path,
+                before: after,
+                after: before,
+            },
             Self::Batch(edits) => Self::Batch(edits.iter().rev().map(Self::inverse).collect()),
         }
     }
@@ -162,6 +179,8 @@ impl Edit {
             }
             Self::Environment { after, .. } => scene.environment = after.clone(),
             Self::Globals { after, .. } => scene.globals.clone_from(after),
+            // Files are written by the editor, which knows the asset directory.
+            Self::File { .. } => {}
             Self::Batch(edits) => {
                 for (done, edit) in edits.iter().enumerate() {
                     if let Err(error) = edit.apply(scene) {
@@ -186,6 +205,7 @@ impl Edit {
             Self::Move { from, to } => from == to,
             Self::Environment { before, after } => before == after,
             Self::Globals { before, after } => before == after,
+            Self::File { before, after, .. } => before == after,
             Self::Insert { .. } | Self::Remove { .. } => false,
             Self::Batch(edits) => edits.iter().all(Self::is_noop),
         }

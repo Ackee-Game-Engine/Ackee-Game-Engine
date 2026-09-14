@@ -84,6 +84,14 @@ pub fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
         draw_selection(&painter, editor, entity, rect);
         draw_light_gizmos(&painter, editor, entity, rect);
     }
+    if let Some(preview) = &state.ragdoll_preview {
+        let stroke = Stroke::new(1.5, Color32::from_rgb(90, 230, 255));
+        for line in &preview.lines {
+            if let Some((p, q)) = project_segment(&editor.camera, rect, line.from, line.to) {
+                painter.line_segment([p, q], stroke);
+            }
+        }
+    }
 
     let gizmo_used = gizmo(ui, editor, state, rect);
 
@@ -235,10 +243,31 @@ fn gizmo(ui: &egui::Ui, editor: &mut Editor, state: &mut UiState, rect: Rect) ->
         DQuat::from_array(transform.rotation.to_array().map(f64::from)),
         DVec3::from_array(transform.translation.to_array().map(f64::from)),
     );
+    // With collider handles on, the scale tool resizes the collider's shape instead.
+    let collider_handles = state.collider_handles
+        && state.gizmo_kind == GizmoKind::Scale
+        && editor.is_editing()
+        && editor
+            .description(entity)
+            .is_some_and(|d| d.collider.is_some());
     if let Some((_, updated)) = state.gizmo.interact(ui, &[target])
         && let Some(updated) = updated.first()
     {
         let scale = DVec3::from(updated.scale);
+        if collider_handles {
+            let ratio = Vec3::new(
+                (scale.x / f64::from(transform.scale.x.max(1e-6))) as f32,
+                (scale.y / f64::from(transform.scale.y.max(1e-6))) as f32,
+                (scale.z / f64::from(transform.scale.z.max(1e-6))) as f32,
+            );
+            let result = editor.modify(entity, "Collider handles", Some("collider".into()), |d| {
+                if let Some(collider) = &mut d.collider {
+                    ackee_editor_core::gizmos::scale_shape(&mut collider.shape, ratio);
+                }
+            });
+            state.report(result);
+            return true;
+        }
         let rotation = DQuat::from(updated.rotation);
         let translation = DVec3::from(updated.translation);
         let moved = Transform {
@@ -367,23 +396,39 @@ fn draw_markers(painter: &egui::Painter, editor: &Editor, rect: Rect) {
     }
 }
 
-/// A selected light's range (and a spot light's cones), and a probe volume's box and probes.
+/// The stroke for a gizmo line.
+fn gizmo_stroke(shape: GizmoShape) -> Stroke {
+    match shape {
+        GizmoShape::LightRange => Stroke::new(1.2, Color32::from_rgb(255, 214, 90)),
+        GizmoShape::InnerCone => {
+            Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 214, 90, 120))
+        }
+        GizmoShape::ProbeVolume => Stroke::new(1.5, Color32::from_rgb(90, 220, 230)),
+        GizmoShape::Collider => Stroke::new(1.2, Color32::from_rgb(120, 230, 120)),
+        GizmoShape::JointAnchor => Stroke::new(1.8, Color32::from_rgb(255, 150, 60)),
+        GizmoShape::JointLimit => {
+            Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 150, 60, 170))
+        }
+        GizmoShape::RagdollBone => Stroke::new(1.2, Color32::from_rgb(230, 120, 230)),
+        GizmoShape::RagdollLimit => {
+            Stroke::new(1.0, Color32::from_rgba_unmultiplied(230, 120, 230, 150))
+        }
+    }
+}
+
+/// A selected light's range (and a spot light's cones), a probe volume's box and probes, a
+/// collider's shape, a joint's anchor and limits, and a ragdoll's bones and limits.
 fn draw_light_gizmos(
     painter: &egui::Painter,
-    editor: &Editor,
+    editor: &mut Editor,
     entity: ackee_engine::ecs::Entity,
     rect: Rect,
 ) {
-    for line in editor.gizmo_lines(entity) {
-        let stroke = match line.shape {
-            GizmoShape::LightRange => Stroke::new(1.2, Color32::from_rgb(255, 214, 90)),
-            GizmoShape::InnerCone => {
-                Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 214, 90, 120))
-            }
-            GizmoShape::ProbeVolume => Stroke::new(1.5, Color32::from_rgb(90, 220, 230)),
-        };
+    let mut lines = editor.gizmo_lines(entity);
+    lines.extend(editor.ragdoll_lines(entity));
+    for line in lines {
         if let Some((p, q)) = project_segment(&editor.camera, rect, line.from, line.to) {
-            painter.line_segment([p, q], stroke);
+            painter.line_segment([p, q], gizmo_stroke(line.shape));
         }
     }
     let aspect = rect.width() / rect.height().max(1.0);

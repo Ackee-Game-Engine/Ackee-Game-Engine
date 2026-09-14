@@ -386,6 +386,8 @@ pub struct Editor {
     /// Play mode: the gameplay systems (rebuilt when play starts).
     play_schedule: ackee_engine::Schedule,
     pub camera: EditorCamera,
+    /// Models loaded for their skeletons (ragdoll tools), by path; `None` for failures.
+    pub(crate) models: HashMap<PathBuf, Option<std::sync::Arc<ackee_engine::asset::ModelData>>>,
 }
 
 impl std::fmt::Debug for Editor {
@@ -456,6 +458,7 @@ impl Editor {
             audio: options.audio,
             input_map,
             play_schedule: ackee_engine::Schedule::new(),
+            models: HashMap::new(),
             camera: EditorCamera::default(),
         };
         match scene_path {
@@ -1002,6 +1005,20 @@ impl Editor {
         spawned
     }
 
+    /// The resolved top-level entities with their children (edit mode), or the play world's
+    /// sources.
+    pub(crate) fn resolved_entities(&self) -> Vec<EntityDesc> {
+        match self.state {
+            PlayState::Editing => self.nodes.iter().map(Node::to_desc).collect(),
+            _ => self
+                .document
+                .entities
+                .iter()
+                .map(|d| self.resolve(d))
+                .collect(),
+        }
+    }
+
     /// Respawns the edit-mode world from the document, keeping the selection.
     fn rebuild(&mut self) {
         let selected: Vec<Vec<usize>> = self
@@ -1033,6 +1050,26 @@ impl Editor {
                             .expect("undoing an edit that was just applied");
                     }
                     return Err(error);
+                }
+            }
+            return Ok(());
+        }
+        if let Edit::File { path, after, .. } = edit {
+            let full = self.asset_root.join(path);
+            match after {
+                Some(text) => {
+                    if let Some(parent) = full.parent() {
+                        std::fs::create_dir_all(parent)
+                            .map_err(|e| format!("cannot create `{}`: {e}", parent.display()))?;
+                    }
+                    std::fs::write(&full, text)
+                        .map_err(|e| format!("cannot write `{}`: {e}", full.display()))?;
+                }
+                None => {
+                    if full.exists() {
+                        std::fs::remove_file(&full)
+                            .map_err(|e| format!("cannot remove `{}`: {e}", full.display()))?;
+                    }
                 }
             }
             return Ok(());
@@ -1085,6 +1122,7 @@ impl Editor {
                 }
             }
             Edit::Batch(_) => unreachable!("batches are applied edit by edit"),
+            Edit::File { .. } => unreachable!("file edits are applied before the world"),
         }
     }
 
@@ -1191,7 +1229,7 @@ impl Editor {
 
     // ----- Editing -----------------------------------------------------------------------
 
-    fn require_editing(&self) -> Result<(), String> {
+    pub(crate) fn require_editing(&self) -> Result<(), String> {
         match self.state {
             PlayState::Editing => Ok(()),
             _ => Err("stop play mode to change the scene".into()),
@@ -1264,7 +1302,7 @@ impl Editor {
 
     /// The edit that changes an entity through its resolved description (without children).
     /// For prefab instances the change is stored as overrides on the instance.
-    fn entity_edit(
+    pub(crate) fn entity_edit(
         &self,
         entity: Entity,
         change: impl FnOnce(&mut EntityDesc),

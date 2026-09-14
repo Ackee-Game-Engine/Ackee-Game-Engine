@@ -1,8 +1,9 @@
 # 3D rendering
 
-The renderer uses [wgpu](https://wgpu.rs), running on DirectX 12 or Vulkan. Each frame renders
-a shadow map, then the scene into an HDR target, then bloom and tonemapping, and finally the
-[UI](ui.md).
+The renderer uses [wgpu](https://wgpu.rs), running on DirectX 12 or Vulkan. Each frame culls
+the scene, sorts point and spot lights into clusters, renders shadow maps, optionally a depth
+and motion pre-pass with ambient occlusion, then the scene into an HDR target, then TAA, bloom,
+tonemapping and FXAA, and finally the [UI](ui.md).
 
 ## Meshes
 
@@ -64,7 +65,7 @@ material: Some((
 
 | Template | Draws |
 |---|---|
-| `Lit` (default) | Opaque, lit by the sun and ambient light |
+| `Lit` (default) | Opaque, lit by directional, point and spot lights and ambient light |
 | `Unlit` | Opaque, base color plus emissive, ignoring lights |
 | `Masked` | Lit, with texels whose alpha is below `alpha_cutoff` (default 0.5) cut out, in its shadow too |
 | `Transparent` | Lit and alpha-blended by base color alpha, after opaque surfaces, back to front; casts no shadow |
@@ -119,8 +120,9 @@ entity to aim them. `intensity` is illuminance in kilolux: 1 is an overcast day.
 directional_light: Some((color: (1.0, 0.95, 0.85), intensity: 1.1, ambient: (0.16, 0.19, 0.25), shadows: true)),
 ```
 
-Up to four light a scene. The main one, the first with `shadows` (or else the first), casts PCF
-shadows and gives the ambient light; the others only add direct light.
+Up to four light a scene. The main one, the first with `shadows` (or else the first), casts
+cascaded [shadows](#shadows) and gives the ambient light (unless a [sky](#sky-and-image-based-lighting)
+or [light probes](#baked-lighting) light the scene); the others only add direct light.
 
 **Point lights** shine in every direction from the entity. `intensity` is luminous power in
 lumens (a 60 W bulb gives about 800), and the light fades smoothly to nothing at `range` meters:
@@ -205,6 +207,25 @@ objects are lit by the probes too.
 - Direct light and shadows still come from the lights at runtime; the probes add the bounced
   light and the sky's light.
 
+## Ambient occlusion and anti-aliasing
+
+Both are off by default and set in the scene's `environment`:
+
+```ron
+environment: (ambient_occlusion: Some((radius: 0.5, intensity: 1.0)), anti_aliasing: Taa),
+```
+
+**Ambient occlusion** darkens the ambient light (from the sky, the light probes or the main
+light's ambient color) where surfaces meet and in creases, within `radius` meters. Direct light
+from lights and shadows isn't affected, and neither are transparent surfaces. Full-tier GPUs use
+GTAO, WebGL2-class GPUs a cheaper SSAO; both run at half resolution.
+
+**Anti-aliasing** smooths jagged edges:
+- `Fxaa` blurs edges in the final image. It is cheap and a little soft.
+- `Taa` moves the camera by a fraction of a pixel every frame and blends each frame with the
+  previous ones, following moving objects, animated characters and the camera. It smooths edges
+  and shimmering best; very fast motion can look soft for a few frames.
+
 ## Post-processing
 
 Set in the scene's `environment` ([Scenes](scenes.md#environment)): `exposure`,
@@ -217,9 +238,11 @@ The renderer sorts GPUs into two tiers:
 - **Full:** compute shaders and storage buffers. Desktop Vulkan, Metal and D3D12, and WebGPU.
 - **Downlevel:** WebGL2-class devices.
 
-Today both tiers draw the same image; later features (clustered lights, GPU particles) say what
-they do on each. Both cull meshes outside the camera's view and draw many copies of the same mesh
-and material in one instanced draw. Full keeps per-object data in one storage buffer and uses
+Both tiers share materials, the sky, baked light probes and anti-aliasing, and differ in limits
+and techniques: point and spot lights shaded per frame (4096 vs 256), shadow cascades (4 vs 2),
+shadowed spot and point lights (8 vs 2) and ambient occlusion (GTAO vs a cheaper SSAO). Both cull
+meshes outside the camera's view and draw many copies of the same mesh and material in one
+instanced draw (`Renderer::stats()` reports the counts). Full keeps per-object data in one storage buffer and uses
 indirect draws; Downlevel uploads it in chunks of 128 objects. The player logs the tier at startup. To see what a Downlevel device renders on
 a desktop GPU:
 

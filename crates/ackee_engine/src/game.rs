@@ -18,7 +18,8 @@ use ackee_render::{
 };
 use ackee_scene::format::MaterialDesc as SceneMaterial;
 use ackee_scene::format::{
-    EntityDesc, EnvironmentDesc, MeshDesc, PropertyLiteral, SceneFile, TransformDesc,
+    AntiAliasingDesc, EntityDesc, EnvironmentDesc, MeshDesc, PropertyLiteral, SceneFile,
+    TransformDesc,
 };
 use ackee_scene::ui::{UiCanvas, UiCommand};
 use ackee_scene::{
@@ -606,6 +607,17 @@ fn apply_environment_in(world: &mut World, environment: EnvironmentDesc, asset_r
             bloom_threshold: environment.bloom_threshold,
             bloom_intensity: environment.bloom_intensity,
             tonemapping: environment.tonemapping,
+            anti_aliasing: match environment.anti_aliasing {
+                AntiAliasingDesc::None => ackee_render::AntiAliasing::None,
+                AntiAliasingDesc::Fxaa => ackee_render::AntiAliasing::Fxaa,
+                AntiAliasingDesc::Taa => ackee_render::AntiAliasing::Taa,
+            },
+            ambient_occlusion: environment.ambient_occlusion.map(|ao| {
+                ackee_render::AmbientOcclusion {
+                    radius: ao.radius,
+                    intensity: ao.intensity,
+                }
+            }),
         };
         if renderer.post_settings() != settings {
             renderer.set_post_settings(settings);

@@ -110,3 +110,35 @@ fn scenes_show_and_light_with_their_sky() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn scene_environments_turn_on_screen_space_effects() {
+    use ackee_engine::render::{AmbientOcclusion, AntiAliasing};
+
+    let Some(renderer) = headless_renderer() else {
+        return;
+    };
+    let dir = std::env::temp_dir().join(format!("ackee-screen-space-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut world = World::new();
+    world.insert_resource(renderer);
+    render(
+        &mut world,
+        &dir,
+        "anti_aliasing: Taa, ambient_occlusion: Some((radius: 1.5))",
+    );
+    let settings = world.resource::<Renderer>().unwrap().post_settings();
+    assert_eq!(settings.anti_aliasing, AntiAliasing::Taa);
+    assert_eq!(
+        settings.ambient_occlusion,
+        Some(AmbientOcclusion {
+            radius: 1.5,
+            intensity: 1.0
+        })
+    );
+    render(&mut world, &dir, "anti_aliasing: Fxaa");
+    let settings = world.resource::<Renderer>().unwrap().post_settings();
+    assert_eq!(settings.anti_aliasing, AntiAliasing::Fxaa);
+    assert_eq!(settings.ambient_occlusion, None);
+    let _ = std::fs::remove_dir_all(&dir);
+}

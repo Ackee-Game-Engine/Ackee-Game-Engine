@@ -91,6 +91,7 @@ Cooking reads everything in the asset directory (the startup scene's directory) 
 - **Other textures** (sprites, particles, UI images) are checked and stored as they are.
   **Sounds**, fonts and other data files are copied. Text and uncompressed data is compressed
   with LZ4.
+- **`saves/`**, hidden files and unknown file types are left out; the cook output lists them.
 
 Block compression is lossy: packaged frames differ slightly from the loose files. To ship
 uncompressed textures, which render exactly like the loose files, set this in `ackee.toml`:
@@ -99,7 +100,6 @@ uncompressed textures, which render exactly like the loose files, set this in `a
 [cook]
 compress_textures = false
 ```
-- **`saves/`**, hidden files and unknown file types are left out; the cook output lists them.
 
 Cooking is deterministic: the same assets always produce the same pack.
 

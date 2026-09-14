@@ -24,6 +24,7 @@ pub mod particles;
 mod post;
 mod probes;
 mod renderer;
+mod screen_space;
 pub mod shader;
 pub mod shadows;
 pub mod ui;
@@ -36,7 +37,7 @@ pub use components::{
 pub use error::RenderError;
 pub use gpu_scene::{OBJECT_CHUNK, RenderStats};
 pub use particles::ParticleEmitter;
-pub use post::PostSettings;
+pub use post::{AmbientOcclusion, AntiAliasing, PostSettings};
 pub use renderer::MaterialTemplate;
 pub use renderer::{
     GpuMesh, GpuTexture, Material, MaterialDesc, MaterialTexture, Readback, Renderer, RendererInfo,

@@ -58,8 +58,44 @@ pub struct EnvironmentDesc {
     pub gravity: [f32; 3],
     /// ACES tonemapping of the lit scene. 2D games usually turn it off to keep exact colors.
     pub tonemapping: bool,
+    /// Screen-space ambient occlusion: darker creases and contact areas. Off by default.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ambient_occlusion: Option<AmbientOcclusionDesc>,
+    /// How edges are smoothed.
+    #[serde(skip_serializing_if = "is_default")]
+    pub anti_aliasing: AntiAliasingDesc,
     /// Seed for gameplay random numbers and particles, so runs repeat exactly.
     pub seed: u32,
+}
+
+/// Screen-space ambient occlusion settings.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AmbientOcclusionDesc {
+    /// How far occluders reach, in meters.
+    pub radius: f32,
+    /// Above 1 darkens the occlusion, below 1 lightens it.
+    pub intensity: f32,
+}
+
+impl Default for AmbientOcclusionDesc {
+    fn default() -> Self {
+        Self {
+            radius: 0.5,
+            intensity: 1.0,
+        }
+    }
+}
+
+/// Edge smoothing.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AntiAliasingDesc {
+    #[default]
+    None,
+    /// Fast approximate anti-aliasing: cheap, slightly soft.
+    Fxaa,
+    /// Temporal anti-aliasing: smooths edges and shimmer best; fast motion can soften briefly.
+    Taa,
 }
 
 impl Default for EnvironmentDesc {
@@ -72,6 +108,8 @@ impl Default for EnvironmentDesc {
             bloom_intensity: 0.35,
             gravity: [0.0, -9.81, 0.0],
             tonemapping: true,
+            ambient_occlusion: None,
+            anti_aliasing: AntiAliasingDesc::None,
             seed: 1,
         }
     }
@@ -1370,6 +1408,30 @@ mod tests {
         let scene = SceneFile::parse(SCENE, Path::new("level.ron")).unwrap();
         let reparsed = SceneFile::parse(&scene.to_ron(), Path::new("again.ron")).unwrap();
         assert_eq!(scene, reparsed);
+    }
+
+    #[test]
+    fn environments_describe_screen_space_effects() {
+        let scene = SceneFile::parse(
+            "(environment: (anti_aliasing: Taa, ambient_occlusion: Some((radius: 1.0))))",
+            Path::new("level.ron"),
+        )
+        .unwrap();
+        assert_eq!(scene.environment.anti_aliasing, AntiAliasingDesc::Taa);
+        assert_eq!(
+            scene.environment.ambient_occlusion,
+            Some(AmbientOcclusionDesc {
+                radius: 1.0,
+                intensity: 1.0
+            })
+        );
+        let text = scene.to_ron();
+        assert_eq!(
+            SceneFile::parse(&text, Path::new("level.ron")).unwrap(),
+            scene
+        );
+        let plain = SceneFile::default().to_ron();
+        assert!(!plain.contains("anti_aliasing") && !plain.contains("ambient_occlusion"));
     }
 
     #[test]

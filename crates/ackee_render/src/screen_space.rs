@@ -1,0 +1,988 @@
+//! Screen-space passes that need the scene's depth: a depth and motion pre-pass, ambient
+//! occlusion and temporal anti-aliasing.
+//!
+//! - **Depth and motion** (`motion.wgsl`): opaque and masked geometry into a sampleable depth
+//!   texture and an `Rg16Float` motion-vector texture. Previous positions use last frame's model
+//!   matrices and joint palettes, kept per entity in [`MotionHistory`].
+//! - **Ambient occlusion** (`ao.wgsl`): half resolution, then a depth-aware blur. Full tier:
+//!   GTAO with 2 slices of 4 steps each side. Downlevel tier: a 6-sample SSAO. The forward pass
+//!   multiplies its ambient light by the result.
+//! - **TAA** (`taa.wgsl`): the camera is jittered along an 8-point Halton (2, 3) sequence, and
+//!   each frame is blended into its reprojected, YCoCg-clipped history. Both tiers resolve the
+//!   same way.
+
+use std::borrow::Cow;
+use std::collections::HashMap;
+
+use ackee_core::math::{Mat4, Vec2};
+use ackee_ecs::Entity;
+use bytemuck::{Pod, Zeroable};
+
+use crate::gpu_scene::{OBJECT_CHUNK, ObjectBuffers};
+
+pub(crate) const VELOCITY_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg16Float;
+const AO_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
+const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+/// The pre-pass depth as a color target that both tiers can read texel by texel.
+const DEPTH_COPY_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
+/// How much of the history each TAA frame keeps.
+const TAA_FEEDBACK: f32 = 0.9;
+/// Jitter positions per cycle.
+const JITTER_PHASES: u32 = 8;
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+pub(crate) struct MotionView {
+    pub view_proj: [[f32; 4]; 4],
+    pub current: [[f32; 4]; 4],
+    pub previous: [[f32; 4]; 4],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct AoParams {
+    inverse_projection: [[f32; 4]; 4],
+    settings: [f32; 4],
+    texel: [f32; 4],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct TaaParams {
+    reprojection: [[f32; 4]; 4],
+    settings: [f32; 4],
+}
+
+/// Last frame's transforms, for motion vectors.
+#[derive(Debug, Default)]
+pub(crate) struct MotionHistory {
+    pub models: HashMap<Entity, Mat4>,
+    pub joints: HashMap<Entity, Vec<Mat4>>,
+    /// The unjittered view-projection.
+    pub view_proj: Option<Mat4>,
+}
+
+/// The preprocessed shader sources.
+pub(crate) struct ScreenShaders<'a> {
+    pub motion: &'a str,
+    pub ao: &'a str,
+    pub taa: &'a str,
+}
+
+/// Vertex layouts the pre-pass reads: the mesh vertex buffer and the skinning buffer.
+pub(crate) struct MotionVertexLayouts<'a> {
+    pub vertex_stride: u64,
+    pub position: wgpu::VertexAttribute,
+    pub uv: wgpu::VertexAttribute,
+    pub uv1: wgpu::VertexAttribute,
+    pub skin: wgpu::VertexBufferLayout<'a>,
+}
+
+struct Targets {
+    width: u32,
+    height: u32,
+    depth_buffer: wgpu::TextureView,
+    depth: wgpu::TextureView,
+    velocity: wgpu::TextureView,
+    ao_raw: wgpu::TextureView,
+    ao: wgpu::TextureView,
+    output: wgpu::TextureView,
+    history: wgpu::TextureView,
+    ao_params: wgpu::Buffer,
+    taa_params: wgpu::Buffer,
+    ao_group: wgpu::BindGroup,
+    blur_group: wgpu::BindGroup,
+}
+
+pub(crate) struct ScreenSpace {
+    full: bool,
+    view_layout: wgpu::BindGroupLayout,
+    object_layout: wgpu::BindGroupLayout,
+    skin_layout: wgpu::BindGroupLayout,
+    ao_layout: wgpu::BindGroupLayout,
+    blur_layout: wgpu::BindGroupLayout,
+    taa_layout: wgpu::BindGroupLayout,
+    /// `[opaque, masked]` × `[static, skinned]`.
+    motion: [[wgpu::RenderPipeline; 2]; 2],
+    ao: wgpu::RenderPipeline,
+    blur: wgpu::RenderPipeline,
+    taa: wgpu::RenderPipeline,
+    sampler: wgpu::Sampler,
+    view_buffer: wgpu::Buffer,
+    pub view_group: wgpu::BindGroup,
+    previous_objects: wgpu::Buffer,
+    previous_stride: u64,
+    /// The pre-pass object bind group, and the object buffer generation it was made for.
+    object_group: Option<(u64, wgpu::BindGroup)>,
+    previous_skins: Option<(usize, wgpu::Buffer, wgpu::BindGroup)>,
+    targets: Option<Targets>,
+    /// 1x1 white: the ambient occlusion forward shading sees when it is off.
+    white: wgpu::TextureView,
+    /// Bumped when the targets are recreated (the frame bind group holds the AO view).
+    pub generation: u64,
+    pub history: MotionHistory,
+    history_valid: bool,
+    frame: u32,
+}
+
+impl ScreenSpace {
+    pub fn new(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        full: bool,
+        shaders: &ScreenShaders<'_>,
+        material_layout: &wgpu::BindGroupLayout,
+        vertex: &MotionVertexLayouts<'_>,
+    ) -> Self {
+        let buffer_entry = |binding, ty, dynamic, visibility| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility,
+            ty: wgpu::BindingType::Buffer {
+                ty,
+                has_dynamic_offset: dynamic,
+                min_binding_size: None,
+            },
+            count: None,
+        };
+        let uniform = wgpu::BufferBindingType::Uniform;
+        let object_type = if full {
+            wgpu::BufferBindingType::Storage { read_only: true }
+        } else {
+            uniform
+        };
+        let vertex_stage = wgpu::ShaderStages::VERTEX;
+        let fragment = wgpu::ShaderStages::FRAGMENT;
+        let view_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("ackee motion view layout"),
+            entries: &[buffer_entry(0, uniform, false, vertex_stage)],
+        });
+        let object_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("ackee motion object layout"),
+            entries: &[
+                buffer_entry(0, object_type, !full, vertex_stage),
+                buffer_entry(1, object_type, !full, vertex_stage),
+            ],
+        });
+        let skin_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("ackee motion skin layout"),
+            entries: &[
+                buffer_entry(0, uniform, true, vertex_stage),
+                buffer_entry(1, uniform, true, vertex_stage),
+            ],
+        });
+        let texture = |binding, sample_type| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: fragment,
+            ty: wgpu::BindingType::Texture {
+                sample_type,
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        };
+        let float = wgpu::TextureSampleType::Float { filterable: true };
+        let depth = wgpu::TextureSampleType::Float { filterable: false };
+        let ao_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("ackee ao layout"),
+            entries: &[buffer_entry(0, uniform, false, fragment), texture(1, depth)],
+        });
+        let blur_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("ackee ao blur layout"),
+            entries: &[
+                buffer_entry(0, uniform, false, fragment),
+                texture(1, depth),
+                texture(2, float),
+            ],
+        });
+        let taa_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("ackee taa layout"),
+            entries: &[
+                buffer_entry(0, uniform, false, fragment),
+                texture(1, float),
+                texture(2, float),
+                texture(3, float),
+                texture(4, depth),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 5,
+                    visibility: fragment,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+        let view_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("ackee motion view"),
+            size: size_of::<MotionView>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let view_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("ackee motion view"),
+            layout: &view_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: view_buffer.as_entire_binding(),
+            }],
+        });
+        let alignment = u64::from(device.limits().min_uniform_buffer_offset_alignment);
+        let previous_stride = ((OBJECT_CHUNK * 64) as u64).div_ceil(alignment) * alignment;
+        let white = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("ackee no ambient occlusion"),
+            size: wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: AO_FORMAT,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        queue.write_texture(
+            white.as_image_copy(),
+            &[255],
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(1),
+                rows_per_image: None,
+            },
+            wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+        );
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("ackee history sampler"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let pipelines = Pipelines::new(
+            device,
+            shaders,
+            [&view_layout, material_layout, &object_layout, &skin_layout],
+            [&ao_layout, &blur_layout, &taa_layout],
+            vertex,
+        );
+        Self {
+            full,
+            previous_objects: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("ackee previous objects"),
+                size: 64,
+                usage: wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+            previous_stride,
+            view_layout,
+            object_layout,
+            skin_layout,
+            ao_layout,
+            blur_layout,
+            taa_layout,
+            motion: pipelines.motion,
+            ao: pipelines.ao,
+            blur: pipelines.blur,
+            taa: pipelines.taa,
+            sampler,
+            view_buffer,
+            view_group,
+            object_group: None,
+            previous_skins: None,
+            targets: None,
+            white: white.create_view(&Default::default()),
+            generation: 0,
+            history: MotionHistory::default(),
+            history_valid: false,
+            frame: 0,
+        }
+    }
+
+    /// Rebuilds the pipelines from new shaders.
+    pub fn rebuild_pipelines(
+        &mut self,
+        device: &wgpu::Device,
+        shaders: &ScreenShaders<'_>,
+        material_layout: &wgpu::BindGroupLayout,
+        vertex: &MotionVertexLayouts<'_>,
+    ) {
+        let pipelines = Pipelines::new(
+            device,
+            shaders,
+            [
+                &self.view_layout,
+                material_layout,
+                &self.object_layout,
+                &self.skin_layout,
+            ],
+            [&self.ao_layout, &self.blur_layout, &self.taa_layout],
+            vertex,
+        );
+        self.motion = pipelines.motion;
+        self.ao = pipelines.ao;
+        self.blur = pipelines.blur;
+        self.taa = pipelines.taa;
+    }
+
+    /// The clip-space offset for this frame's jitter: a Halton (2, 3) point within the pixel.
+    pub fn jitter(&self, width: u32, height: u32) -> Vec2 {
+        let index = self.frame % JITTER_PHASES + 1;
+        let offset = Vec2::new(halton(index, 2), halton(index, 3)) - Vec2::splat(0.5);
+        offset * Vec2::new(2.0 / width as f32, 2.0 / height as f32)
+    }
+
+    /// Forgets the history (after a cut, a tier change or turning TAA on).
+    pub fn reset_history(&mut self) {
+        self.history = MotionHistory::default();
+        self.history_valid = false;
+    }
+
+    /// Creates the size-dependent textures. Returns whether they changed.
+    pub fn ensure_targets(&mut self, device: &wgpu::Device, width: u32, height: u32) -> bool {
+        if self
+            .targets
+            .as_ref()
+            .is_some_and(|t| (t.width, t.height) == (width, height))
+        {
+            return false;
+        }
+        let texture = |label, width: u32, height: u32, format, usage| {
+            device
+                .create_texture(&wgpu::TextureDescriptor {
+                    label: Some(label),
+                    size: wgpu::Extent3d {
+                        width: width.max(1),
+                        height: height.max(1),
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format,
+                    usage,
+                    view_formats: &[],
+                })
+                .create_view(&Default::default())
+        };
+        use wgpu::TextureUsages as U;
+        let (half_width, half_height) = (width.div_ceil(2), height.div_ceil(2));
+        let depth_buffer = texture(
+            "ackee pre-pass depth buffer",
+            width,
+            height,
+            DEPTH_FORMAT,
+            U::RENDER_ATTACHMENT,
+        );
+        let depth = texture(
+            "ackee scene depth",
+            width,
+            height,
+            DEPTH_COPY_FORMAT,
+            U::RENDER_ATTACHMENT | U::TEXTURE_BINDING,
+        );
+        let velocity = texture(
+            "ackee motion vectors",
+            width,
+            height,
+            VELOCITY_FORMAT,
+            U::RENDER_ATTACHMENT | U::TEXTURE_BINDING,
+        );
+        let ao_raw = texture(
+            "ackee ambient occlusion (noisy)",
+            half_width,
+            half_height,
+            AO_FORMAT,
+            U::RENDER_ATTACHMENT | U::TEXTURE_BINDING,
+        );
+        let ao = texture(
+            "ackee ambient occlusion",
+            half_width,
+            half_height,
+            AO_FORMAT,
+            U::RENDER_ATTACHMENT | U::TEXTURE_BINDING,
+        );
+        let output = texture(
+            "ackee taa output",
+            width,
+            height,
+            crate::post::HDR_FORMAT,
+            U::RENDER_ATTACHMENT | U::COPY_SRC,
+        );
+        let history = texture(
+            "ackee taa history",
+            width,
+            height,
+            crate::post::HDR_FORMAT,
+            U::TEXTURE_BINDING | U::COPY_DST,
+        );
+        let uniform = |label, size| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        };
+        let ao_params = uniform("ackee ao params", size_of::<AoParams>() as u64);
+        let taa_params = uniform("ackee taa params", size_of::<TaaParams>() as u64);
+        let ao_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("ackee ao"),
+            layout: &self.ao_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: ao_params.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&depth),
+                },
+            ],
+        });
+        let blur_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("ackee ao blur"),
+            layout: &self.blur_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: ao_params.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&depth),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(&ao_raw),
+                },
+            ],
+        });
+        self.targets = Some(Targets {
+            width,
+            height,
+            depth_buffer,
+            depth,
+            velocity,
+            ao_raw,
+            ao,
+            output,
+            history,
+            ao_params,
+            taa_params,
+            ao_group,
+            blur_group,
+        });
+        self.history_valid = false;
+        self.generation += 1;
+        true
+    }
+
+    /// The ambient occlusion the forward pass multiplies ambient light by.
+    pub fn ao_view(&self, enabled: bool) -> &wgpu::TextureView {
+        match (&self.targets, enabled) {
+            (Some(targets), true) => &targets.ao,
+            _ => &self.white,
+        }
+    }
+
+    /// The pre-pass depth as a readable float texture.
+    pub fn depth_view(&self) -> &wgpu::TextureView {
+        &self
+            .targets
+            .as_ref()
+            .expect("targets are created first")
+            .depth
+    }
+
+    pub fn depth_buffer_view(&self) -> &wgpu::TextureView {
+        &self
+            .targets
+            .as_ref()
+            .expect("targets are created first")
+            .depth_buffer
+    }
+
+    pub fn velocity_view(&self) -> &wgpu::TextureView {
+        &self
+            .targets
+            .as_ref()
+            .expect("targets are created first")
+            .velocity
+    }
+
+    pub fn ao_target(&self) -> &wgpu::TextureView {
+        &self.targets.as_ref().expect("targets are created first").ao
+    }
+
+    pub fn motion_pipeline(&self, masked: bool, skinned: bool) -> &wgpu::RenderPipeline {
+        &self.motion[usize::from(masked)][usize::from(skinned)]
+    }
+
+    /// Uploads the frame's pre-pass data: the view, last frame's model matrices (indexed like
+    /// the objects) and joint palettes (at the skin stride).
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the pre-pass shares the renderer's buffers"
+    )]
+    pub fn prepare_motion(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        view: &MotionView,
+        objects: &ObjectBuffers,
+        previous_models: &[Mat4],
+        skin: (&wgpu::Buffer, usize, u64),
+        previous_joints: &[u8],
+    ) {
+        queue.write_buffer(&self.view_buffer, 0, bytemuck::bytes_of(view));
+
+        // Last frame's model matrices, laid out like the objects: one array (Full) or chunks.
+        let size = if self.full {
+            (objects.capacity() * 64) as u64
+        } else {
+            objects.capacity().div_ceil(OBJECT_CHUNK) as u64 * self.previous_stride
+        };
+        let stale = self
+            .object_group
+            .as_ref()
+            .is_none_or(|(generation, _)| *generation != objects.generation());
+        if stale || self.previous_objects.size() < size {
+            use wgpu::BufferUsages as U;
+            self.previous_objects = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("ackee previous objects"),
+                size: size.max(64),
+                usage: if self.full { U::STORAGE } else { U::UNIFORM } | U::COPY_DST,
+                mapped_at_creation: false,
+            });
+            let chunk =
+                |bytes: u64| (!self.full).then(|| wgpu::BufferSize::new(bytes).expect("non-zero"));
+            let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("ackee motion objects"),
+                layout: &self.object_layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                            buffer: objects.buffer(),
+                            offset: 0,
+                            size: chunk(objects.chunk_bytes()),
+                        }),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                            buffer: &self.previous_objects,
+                            offset: 0,
+                            size: chunk((OBJECT_CHUNK * 64) as u64),
+                        }),
+                    },
+                ],
+            });
+            self.object_group = Some((objects.generation(), group));
+        }
+        if !previous_models.is_empty() {
+            let mut bytes = if self.full {
+                vec![0u8; previous_models.len() * 64]
+            } else {
+                vec![
+                    0u8;
+                    previous_models.len().div_ceil(OBJECT_CHUNK) * self.previous_stride as usize
+                ]
+            };
+            for (i, model) in previous_models.iter().enumerate() {
+                let at = if self.full {
+                    i * 64
+                } else {
+                    i / OBJECT_CHUNK * self.previous_stride as usize + i % OBJECT_CHUNK * 64
+                };
+                bytes[at..at + 64].copy_from_slice(bytemuck::bytes_of(&model.to_cols_array()));
+            }
+            queue.write_buffer(&self.previous_objects, 0, &bytes);
+        }
+
+        let (skin_buffer, skin_capacity, skin_stride) = skin;
+        if self
+            .previous_skins
+            .as_ref()
+            .is_none_or(|(capacity, ..)| *capacity != skin_capacity)
+        {
+            let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("ackee previous skins"),
+                size: skin_capacity as u64 * skin_stride,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            let palette = wgpu::BufferSize::new((crate::components::MAX_JOINTS * 64) as u64);
+            let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("ackee motion skins"),
+                layout: &self.skin_layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                            buffer: skin_buffer,
+                            offset: 0,
+                            size: palette,
+                        }),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                            buffer: &buffer,
+                            offset: 0,
+                            size: palette,
+                        }),
+                    },
+                ],
+            });
+            self.previous_skins = Some((skin_capacity, buffer, group));
+        }
+        if !previous_joints.is_empty() {
+            let (_, buffer, _) = self.previous_skins.as_ref().expect("created above");
+            queue.write_buffer(buffer, 0, previous_joints);
+        }
+    }
+
+    /// The pre-pass object bind group and the dynamic offsets for an object's chunk.
+    pub fn object_group(
+        &self,
+        objects: &ObjectBuffers,
+        object: u32,
+    ) -> (&wgpu::BindGroup, Vec<u32>, u32) {
+        let (offset, instance) = objects.locate(object);
+        let offsets = match offset {
+            Some(offset) => {
+                let chunk = u64::from(object) / OBJECT_CHUNK as u64;
+                vec![offset, (chunk * self.previous_stride) as u32]
+            }
+            None => Vec::new(),
+        };
+        let (_, group) = self.object_group.as_ref().expect("prepared first");
+        (group, offsets, instance)
+    }
+
+    pub fn skin_group(&self) -> &wgpu::BindGroup {
+        &self.previous_skins.as_ref().expect("prepared first").2
+    }
+
+    /// Writes the ambient occlusion parameters for this frame's projection.
+    pub fn prepare_ao(
+        &self,
+        queue: &wgpu::Queue,
+        projection: &Mat4,
+        settings: crate::post::AmbientOcclusion,
+    ) {
+        let targets = self.targets.as_ref().expect("targets are created first");
+        let half_height = targets.height.div_ceil(2) as f32;
+        let params = AoParams {
+            inverse_projection: projection.inverse().to_cols_array_2d(),
+            settings: [
+                // Pixels per unit at 1 m: the projection scale times half the target height.
+                projection.y_axis.y * half_height * 0.5,
+                settings.radius.max(0.01),
+                settings.intensity.max(0.0),
+                0.0,
+            ],
+            texel: [
+                1.0 / targets.width.div_ceil(2) as f32,
+                1.0 / half_height,
+                targets.width as f32,
+                targets.height as f32,
+            ],
+        };
+        queue.write_buffer(&targets.ao_params, 0, bytemuck::bytes_of(&params));
+    }
+
+    /// Ambient occlusion from the depth pre-pass, then the blur.
+    pub fn run_ao(&self, encoder: &mut wgpu::CommandEncoder) {
+        let targets = self.targets.as_ref().expect("targets are created first");
+        fullscreen(encoder, &targets.ao_raw, &self.ao, &targets.ao_group);
+        fullscreen(encoder, &targets.ao, &self.blur, &targets.blur_group);
+    }
+
+    /// Writes the TAA parameters: the camera's reprojection and whether history exists.
+    pub fn prepare_taa(&self, queue: &wgpu::Queue, current: &Mat4) {
+        let targets = self.targets.as_ref().expect("targets are created first");
+        let previous = self.history.view_proj.unwrap_or(*current);
+        let params = TaaParams {
+            reprojection: (previous * current.inverse()).to_cols_array_2d(),
+            settings: [
+                f32::from(u8::from(self.history_valid)),
+                TAA_FEEDBACK,
+                0.0,
+                0.0,
+            ],
+        };
+        queue.write_buffer(&targets.taa_params, 0, bytemuck::bytes_of(&params));
+    }
+
+    /// Resolves `hdr` against the history and writes the result back into `hdr` and the history.
+    pub fn run_taa(
+        &self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        hdr: &wgpu::TextureView,
+    ) {
+        let targets = self.targets.as_ref().expect("targets are created first");
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("ackee taa"),
+            layout: &self.taa_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: targets.taa_params.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(hdr),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(&targets.history),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(&targets.velocity),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::TextureView(&targets.depth),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                },
+            ],
+        });
+        fullscreen(encoder, &targets.output, &self.taa, &group);
+        let size = wgpu::Extent3d {
+            width: targets.width,
+            height: targets.height,
+            depth_or_array_layers: 1,
+        };
+        let source = targets.output.texture().as_image_copy();
+        encoder.copy_texture_to_texture(source, hdr.texture().as_image_copy(), size);
+        encoder.copy_texture_to_texture(source, targets.history.texture().as_image_copy(), size);
+    }
+
+    /// After a TAA frame: the history is valid and the jitter advances.
+    pub fn finish_taa_frame(&mut self) {
+        self.history_valid = true;
+        self.frame = self.frame.wrapping_add(1);
+    }
+}
+
+struct Pipelines {
+    motion: [[wgpu::RenderPipeline; 2]; 2],
+    ao: wgpu::RenderPipeline,
+    blur: wgpu::RenderPipeline,
+    taa: wgpu::RenderPipeline,
+}
+
+impl Pipelines {
+    fn new(
+        device: &wgpu::Device,
+        shaders: &ScreenShaders<'_>,
+        [view, material, object, skin]: [&wgpu::BindGroupLayout; 4],
+        [ao_layout, blur_layout, taa_layout]: [&wgpu::BindGroupLayout; 3],
+        vertex: &MotionVertexLayouts<'_>,
+    ) -> Self {
+        let module = |label, source: &str| {
+            device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some(label),
+                source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(source)),
+            })
+        };
+        let motion_shader = module("ackee motion shader", shaders.motion);
+        let ao_shader = module("ackee ao shader", shaders.ao);
+        let taa_shader = module("ackee taa shader", shaders.taa);
+        let attributes = [vertex.position, vertex.uv, vertex.uv1];
+        let motion_pipeline = |masked: bool, skinned: bool| {
+            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("ackee motion layout"),
+                bind_group_layouts: &[
+                    Some(view),
+                    masked.then_some(material),
+                    Some(object),
+                    skinned.then_some(skin),
+                ],
+                immediate_size: 0,
+            });
+            let buffers = [
+                Some(wgpu::VertexBufferLayout {
+                    array_stride: vertex.vertex_stride,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &attributes,
+                }),
+                Some(vertex.skin.clone()),
+            ];
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("ackee motion pipeline"),
+                layout: Some(&layout),
+                vertex: wgpu::VertexState {
+                    module: &motion_shader,
+                    entry_point: Some(if skinned {
+                        "vs_motion_skinned"
+                    } else {
+                        "vs_motion"
+                    }),
+                    compilation_options: Default::default(),
+                    buffers: &buffers[..1 + usize::from(skinned)],
+                },
+                // Double-sided surfaces must reach the depth buffer from both sides.
+                primitive: wgpu::PrimitiveState {
+                    cull_mode: None,
+                    ..Default::default()
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH_FORMAT,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(wgpu::CompareFunction::Less),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &motion_shader,
+                    entry_point: Some(if masked {
+                        "fs_motion_masked"
+                    } else {
+                        "fs_motion"
+                    }),
+                    compilation_options: Default::default(),
+                    targets: &[
+                        Some(wgpu::ColorTargetState {
+                            format: VELOCITY_FORMAT,
+                            blend: None,
+                            write_mask: wgpu::ColorWrites::ALL,
+                        }),
+                        Some(wgpu::ColorTargetState {
+                            format: DEPTH_COPY_FORMAT,
+                            blend: None,
+                            write_mask: wgpu::ColorWrites::ALL,
+                        }),
+                    ],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let fullscreen_pipeline =
+            |label, shader: &wgpu::ShaderModule, layout: &wgpu::BindGroupLayout, entry, format| {
+                let pipeline_layout =
+                    device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                        label: Some(label),
+                        bind_group_layouts: &[Some(layout)],
+                        immediate_size: 0,
+                    });
+                device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some(label),
+                    layout: Some(&pipeline_layout),
+                    vertex: wgpu::VertexState {
+                        module: shader,
+                        entry_point: Some("vs_fullscreen"),
+                        compilation_options: Default::default(),
+                        buffers: &[],
+                    },
+                    primitive: Default::default(),
+                    depth_stencil: None,
+                    multisample: Default::default(),
+                    fragment: Some(wgpu::FragmentState {
+                        module: shader,
+                        entry_point: Some(entry),
+                        compilation_options: Default::default(),
+                        targets: &[Some(wgpu::ColorTargetState {
+                            format,
+                            blend: None,
+                            write_mask: wgpu::ColorWrites::ALL,
+                        })],
+                    }),
+                    multiview_mask: None,
+                    cache: None,
+                })
+            };
+        Self {
+            motion: [
+                [motion_pipeline(false, false), motion_pipeline(false, true)],
+                [motion_pipeline(true, false), motion_pipeline(true, true)],
+            ],
+            ao: fullscreen_pipeline("ackee ao", &ao_shader, ao_layout, "fs_ao", AO_FORMAT),
+            blur: fullscreen_pipeline(
+                "ackee ao blur",
+                &ao_shader,
+                blur_layout,
+                "fs_blur",
+                AO_FORMAT,
+            ),
+            taa: fullscreen_pipeline(
+                "ackee taa",
+                &taa_shader,
+                taa_layout,
+                "fs_resolve",
+                crate::post::HDR_FORMAT,
+            ),
+        }
+    }
+}
+
+fn fullscreen(
+    encoder: &mut wgpu::CommandEncoder,
+    target: &wgpu::TextureView,
+    pipeline: &wgpu::RenderPipeline,
+    group: &wgpu::BindGroup,
+) {
+    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("ackee screen-space pass"),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: target,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Clear(wgpu::Color::WHITE),
+                store: wgpu::StoreOp::Store,
+            },
+        })],
+        depth_stencil_attachment: None,
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    });
+    pass.set_pipeline(pipeline);
+    pass.set_bind_group(0, group, &[]);
+    pass.draw(0..3, 0..1);
+}
+
+/// The Halton sequence's `index`-th value in `base`.
+fn halton(mut index: u32, base: u32) -> f32 {
+    let mut result = 0.0;
+    let mut fraction = 1.0 / base as f32;
+    while index > 0 {
+        result += fraction * (index % base) as f32;
+        index /= base;
+        fraction /= base as f32;
+    }
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn halton_points_cover_the_pixel() {
+        assert_eq!(halton(1, 2), 0.5);
+        assert_eq!(halton(2, 2), 0.25);
+        assert_eq!(halton(3, 3), 1.0 / 9.0);
+        let points: Vec<(f32, f32)> = (1..=JITTER_PHASES)
+            .map(|i| (halton(i, 2), halton(i, 3)))
+            .collect();
+        for (x, y) in &points {
+            assert!((0.0..1.0).contains(x) && (0.0..1.0).contains(y));
+        }
+        let mean_x = points.iter().map(|p| p.0).sum::<f32>() / JITTER_PHASES as f32;
+        let mean_y = points.iter().map(|p| p.1).sum::<f32>() / JITTER_PHASES as f32;
+        assert!((mean_x - 0.5).abs() < 0.1 && (mean_y - 0.5).abs() < 0.1);
+    }
+}

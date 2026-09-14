@@ -114,3 +114,91 @@ fn fs_composite(in: VertexOut) -> @location(0) vec4<f32> {
     }
     return vec4<f32>(clamp(color, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
 }
+
+// FXAA (after Timothy Lottes' FXAA 3.11, quality variant) on the tonemapped image. Luma is
+// taken in a perceptual space (the square root of linear luminance).
+fn fxaa_luma(uv: vec2<f32>) -> f32 {
+    return sqrt(luminance(textureSampleLevel(source, linear_sampler, uv, 0.0).rgb));
+}
+
+const FXAA_STEPS: array<f32, 8> = array<f32, 8>(1.0, 1.0, 1.0, 1.5, 2.0, 2.0, 4.0, 8.0);
+
+@fragment
+fn fs_fxaa(in: VertexOut) -> @location(0) vec4<f32> {
+    let t = params.texel_size;
+    let uv = in.uv;
+    let center = textureSampleLevel(source, linear_sampler, uv, 0.0).rgb;
+    let m = sqrt(luminance(center));
+    let n = fxaa_luma(uv + vec2<f32>(0.0, -t.y));
+    let s = fxaa_luma(uv + vec2<f32>(0.0, t.y));
+    let e = fxaa_luma(uv + vec2<f32>(t.x, 0.0));
+    let w = fxaa_luma(uv + vec2<f32>(-t.x, 0.0));
+    let highest = max(m, max(max(n, s), max(e, w)));
+    let lowest = min(m, min(min(n, s), min(e, w)));
+    let range = highest - lowest;
+    if range < max(0.0312, highest * 0.125) {
+        return vec4<f32>(center, 1.0);
+    }
+    let nw = fxaa_luma(uv + vec2<f32>(-t.x, -t.y));
+    let ne = fxaa_luma(uv + vec2<f32>(t.x, -t.y));
+    let sw = fxaa_luma(uv + vec2<f32>(-t.x, t.y));
+    let se = fxaa_luma(uv + vec2<f32>(t.x, t.y));
+
+    // Is the edge horizontal (luma changes vertically) or vertical?
+    let horizontal_change = abs(n + s - 2.0 * m) * 2.0 + abs(ne + se - 2.0 * e) + abs(nw + sw - 2.0 * w);
+    let vertical_change = abs(e + w - 2.0 * m) * 2.0 + abs(ne + nw - 2.0 * n) + abs(se + sw - 2.0 * s);
+    let horizontal = horizontal_change >= vertical_change;
+    let positive = select(e, s, horizontal);
+    let negative = select(w, n, horizontal);
+    let gradient_positive = abs(positive - m);
+    let gradient_negative = abs(negative - m);
+    // Step across the edge toward the side with the larger change.
+    var step = select(t.x, t.y, horizontal);
+    var edge_luma = 0.5 * (positive + m);
+    var gradient = gradient_positive;
+    if gradient_negative > gradient_positive {
+        step = -step;
+        edge_luma = 0.5 * (negative + m);
+        gradient = gradient_negative;
+    }
+    let across = select(vec2<f32>(step, 0.0), vec2<f32>(0.0, step), horizontal);
+    let along = select(vec2<f32>(0.0, t.y), vec2<f32>(t.x, 0.0), horizontal);
+    let edge_uv = uv + across * 0.5;
+
+    // Walk along the edge both ways until the luma leaves it.
+    let threshold = gradient * 0.25;
+    var uv_positive = edge_uv + along;
+    var uv_negative = edge_uv - along;
+    var delta_positive = fxaa_luma(uv_positive) - edge_luma;
+    var delta_negative = fxaa_luma(uv_negative) - edge_luma;
+    var done_positive = abs(delta_positive) >= threshold;
+    var done_negative = abs(delta_negative) >= threshold;
+    for (var i = 0; i < 8; i++) {
+        if !done_positive {
+            uv_positive += along * FXAA_STEPS[i];
+            delta_positive = fxaa_luma(uv_positive) - edge_luma;
+            done_positive = abs(delta_positive) >= threshold;
+        }
+        if !done_negative {
+            uv_negative -= along * FXAA_STEPS[i];
+            delta_negative = fxaa_luma(uv_negative) - edge_luma;
+            done_negative = abs(delta_negative) >= threshold;
+        }
+    }
+    let distance_positive = select(uv_positive.y - uv.y, uv_positive.x - uv.x, horizontal);
+    let distance_negative = select(uv.y - uv_negative.y, uv.x - uv_negative.x, horizontal);
+    let nearer_positive = distance_positive < distance_negative;
+    let nearest = min(distance_positive, distance_negative);
+    let edge_length = distance_positive + distance_negative;
+    // Only move toward the edge end whose luma is on the other side of the edge from the pixel.
+    let end_delta = select(delta_negative, delta_positive, nearer_positive);
+    let edge_offset = select(0.0, 0.5 - nearest / edge_length, (end_delta < 0.0) != (m < edge_luma));
+
+    // Sub-pixel aliasing: thin features blend with their surroundings.
+    let average = (2.0 * (n + s + e + w) + nw + ne + sw + se) / 12.0;
+    let subpixel = clamp(abs(average - m) / range, 0.0, 1.0);
+    let smooth_subpixel = (-2.0 * subpixel + 3.0) * subpixel * subpixel;
+    let offset = max(edge_offset, smooth_subpixel * smooth_subpixel * 0.75);
+    let final_uv = uv + across * offset;
+    return vec4<f32>(textureSampleLevel(source, linear_sampler, final_uv, 0.0).rgb, 1.0);
+}

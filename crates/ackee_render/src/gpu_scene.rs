@@ -169,6 +169,8 @@ pub(crate) struct ObjectBuffers {
     capacity: usize,
     /// Downlevel: bytes per chunk, aligned for dynamic offsets.
     chunk_stride: u64,
+    /// Changes whenever the buffer is replaced (bind groups that use it must follow).
+    generation: u64,
 }
 
 impl ObjectBuffers {
@@ -209,13 +211,32 @@ impl ObjectBuffers {
                 }),
             }],
         });
+        static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         Self {
             storage,
             buffer,
             bind_group,
             capacity,
             chunk_stride,
+            generation: GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
         }
+    }
+
+    pub fn buffer(&self) -> &wgpu::Buffer {
+        &self.buffer
+    }
+
+    pub fn capacity(&self) -> usize {
+        self.capacity
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// Downlevel: the bytes a chunk binding covers.
+    pub fn chunk_bytes(&self) -> u64 {
+        (OBJECT_CHUNK * size_of::<ObjectUniform>()) as u64
     }
 
     /// Whether objects are uniform chunks (the Downlevel tier).

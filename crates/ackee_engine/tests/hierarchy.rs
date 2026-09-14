@@ -96,6 +96,7 @@ fn the_game_schedule_propagates_transforms_and_steps_fixed_time() {
         input_map: None,
         audio_output: false,
         hot_reload: false,
+        physics_layers: Default::default(),
     });
     app.add_system(|world| {
         let cart = find(world, "Cart");

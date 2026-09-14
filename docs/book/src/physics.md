@@ -35,6 +35,7 @@ gameplay code moves bodies and asks questions.
 | `density` | `1.0` | Kilograms per cubic meter |
 | `friction_combine`, `restitution_combine` | `Average` | See [Physics materials](#physics-materials) |
 | `sensor` | `false` | Detects overlaps without colliding |
+| `layer` | `"default"` | See [Collision layers](#collision-layers) |
 
 An entity with a collider but no rigid body is fixed.
 
@@ -97,6 +98,40 @@ When two colliders touch, their friction (and restitution) combine by a rule: `A
 default), `Min`, `Multiply` or `Max`. If the two colliders ask for different rules, the one later
 in that list wins, so an icy `Min` floor stays slippery under any shoe and a `Max` ball bounces
 off anything.
+
+## Collision layers
+
+Layers decide what collides with what. A project lists up to 32 in `ackee.toml`, and the pairs
+that don't collide:
+
+```toml
+[physics.layers]
+names = ["player", "enemy", "pickup", "debris"]
+ignore = [["player", "pickup"], ["debris", "debris"]]
+```
+
+Layer `default` always exists and is where colliders go unless they name one. Every pair of
+layers collides except the pairs in `ignore`; a layer paired with itself ignores its own kind.
+
+```ron
+collider: Some((shape: Ball(radius: 0.3), layer: "debris")),
+```
+
+Ignored pairs don't touch, push each other, or report contacts, and a sensor doesn't notice a
+layer its own layer ignores. A collider naming an unknown layer is on `default` (with a warning).
+In the editor, **Project > Project Settings** has the layer list and a matrix of checkboxes,
+applied to the open scene as you click; the collider inspector picks a collider's layer.
+
+Queries can be limited to some layers (engine code, and gameplay code from ABI 1.5):
+
+```rust
+let layers = physics.collision_layers();
+let hit = physics.raycast_layers(origin, direction, 50.0, None, layers.mask(&["enemy", "default"]));
+let pickups = physics.overlapping_layers(sensor, layers.mask(&["pickup"]));
+```
+
+A query's mask only picks which layers it hits, whatever those layers collide with. Character
+controllers stop at what their own layer collides with.
 
 ## Moving things
 

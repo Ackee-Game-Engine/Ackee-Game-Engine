@@ -211,6 +211,9 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
     if project.manifest.physics.deterministic {
         command.arg("--require-deterministic");
     }
+    if !project.manifest.physics.layers.is_empty() {
+        command.arg("--project").arg(project.manifest_path());
+    }
     if let Some(game) = &project.manifest.game {
         command.arg("--scene").arg(project.dir.join(&game.scene));
         if let Some(input) = &game.input {

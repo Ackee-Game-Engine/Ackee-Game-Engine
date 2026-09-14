@@ -366,7 +366,23 @@ This phase stays on rapier3d and extends `crates/ackee_physics`, which today has
       - Restitution and friction combine rules.
     - `crates/ackee_engine/tests/colliders.rs`: a scene with a triangle-mesh floor, a convex-hull rock, a physics material and a compound cart settles the same from loose files and from a cooked pack (with its `.hull`). A missing material fails the cook.
     - Plus scene format, cooked hull and asset-classification unit tests. Existing samples, parity and the determinism reference hash are unchanged.
-- [ ] **Collision layers:** 32 named layers and a filter matrix in `ackee.toml` `[physics.layers]`, mapped to rapier `InteractionGroups`. `Collider.layer`, layer masks on every query, and a matrix editor in project settings.
+- [x] **Collision layers:** 32 named layers and a filter matrix in `ackee.toml` `[physics.layers]`, mapped to rapier `InteractionGroups`. `Collider.layer`, layer masks on every query, and a matrix editor in project settings.
+  - **Table:** `ackee_physics::CollisionLayers` holds the names (`default` first) and a symmetric collides-with table, built from `names` and `ignore` pairs. It rejects duplicates, empty names, unknown layers in `ignore` and more than 32 layers, and gives back `ignored_pairs`, `mask(&[names])` and `collision_mask(layer)`.
+  - **Colliders:** `ColliderDesc::layer` (default `default`) sets rapier collision groups: membership is the layer bit, the filter is the layer's row. Unknown names fall back to `default` with a warning. `Physics::set_collision_layers` regroups existing colliders.
+  - **Queries:** `raycast_layers` and `overlapping_layers` take a `LayerMask`. The mask is checked against collider membership only, so even a layer that collides with nothing can be hit. `raycast` and `overlapping` are the all-layer versions, and character controllers use their own collider's groups.
+  - **Project and runtime:**
+    - `[physics.layers]` in `ackee.toml` (`PhysicsLayersSection`) is saved by `update_settings`.
+    - `ackee run` passes `--project ackee.toml` to the player, and `ackee package` copies the layers into `game.toml` (`LauncherPhysics`).
+    - `GamePlugin::physics_layers` installs them; the player rejects an invalid table.
+  - **Editor:**
+    - Project Settings has a layer list (add, rename, remove) and a collides-with matrix, applied live through `Editor::set_collision_layers` and saved with the other settings.
+    - The collider inspector has a layer menu.
+    - Play mode uses the project's layers.
+  - **Tests:**
+    - `crates/ackee_physics/tests/layers_ccd.rs`: table validation and round trips (32 layers included); debris through debris, players through pickups, ghosts through the floor, and unknown layers on `default`, with no contact events for ignored pairs; ray and sensor masks; regrouping live; a character walking through an ignored wall but not another.
+    - `crates/ackee_editor_core/tests/editor.rs`: layers applied to play mode, saved to `ackee.toml` and read back.
+    - `crates/ackee_cli/tests/cli.rs`: `ackee run` of a new project whose ghost falls through the floor in the player, and an invalid table failing the run.
+    - Manifest and launcher round trips.
 - [ ] **Joints:** a `Joint` component on body B with `other: Entity`, local anchor frames on both bodies, and `solver: Impulse | Multibody`.
   - Types: `Fixed`, `Revolute { axis, limits }`, `Prismatic { axis, limits }`, `Distance` / `Rope`, `Spherical { swing1, swing2, twist }` (cone-twist approximated with per-axis limits), and `Generic` with each axis `Locked`, `Limited` or `Free`.
   - Motors per axis: target position or velocity, stiffness, damping, maximum force, and a force-based or acceleration-based model.

@@ -884,6 +884,17 @@ pub struct ColliderDesc {
     pub restitution_combine: CombineRule,
     /// Sensors detect overlaps but don't collide.
     pub sensor: bool,
+    /// The collision layer, by name (see `[physics.layers]` in `ackee.toml`). Which layers
+    /// collide with each other, and which layers queries hit, is set per project.
+    #[serde(skip_serializing_if = "is_default_layer")]
+    pub layer: String,
+}
+
+/// The layer every collider is on unless it names another.
+pub const DEFAULT_LAYER: &str = "default";
+
+fn is_default_layer(layer: &str) -> bool {
+    layer == DEFAULT_LAYER
 }
 
 impl Default for ColliderDesc {
@@ -899,6 +910,7 @@ impl Default for ColliderDesc {
             friction_combine: CombineRule::Average,
             restitution_combine: CombineRule::Average,
             sensor: false,
+            layer: DEFAULT_LAYER.to_owned(),
         }
     }
 }

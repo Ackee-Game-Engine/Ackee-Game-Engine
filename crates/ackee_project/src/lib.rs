@@ -71,13 +71,39 @@ impl Default for CookSection {
     }
 }
 
-/// Simulation settings that need a matching player build.
+/// Simulation settings.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct PhysicsSection {
     /// Cross-platform deterministic physics. The player must be built with the
     /// `deterministic` feature; `ackee run` and `ackee package` check it.
     pub deterministic: bool,
+    pub layers: PhysicsLayersSection,
+}
+
+/// `[physics.layers]`: the project's collision layers.
+///
+/// ```toml
+/// [physics.layers]
+/// names = ["player", "enemy", "pickup", "debris"]
+/// ignore = [["player", "pickup"], ["debris", "debris"]]
+/// ```
+///
+/// Layer `default` always exists (listed first unless `names` puts it elsewhere; it is still
+/// layer 0). Every pair of layers collides except the pairs in `ignore`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PhysicsLayersSection {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub names: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub ignore: Vec<[String; 2]>,
+}
+
+impl PhysicsLayersSection {
+    pub fn is_empty(&self) -> bool {
+        self.names.is_empty() && self.ignore.is_empty()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -206,7 +232,7 @@ impl Manifest {
     }
 }
 
-/// Rewrites the `[game]` and `[window]` sections of a manifest's text.
+/// Rewrites the `[game]`, `[physics.layers]` and `[window]` sections of a manifest's text.
 pub fn update_settings(text: &str, manifest: &Manifest) -> Result<String, String> {
     use toml_edit::{DocumentMut, Item, Table, value};
 
@@ -227,6 +253,29 @@ pub fn update_settings(text: &str, manifest: &Manifest) -> Result<String, String
         None => {
             document.remove("game");
         }
+    }
+
+    let layers = &manifest.physics.layers;
+    if layers.is_empty() {
+        if let Some(physics) = document.get_mut("physics").and_then(Item::as_table_mut) {
+            physics.remove("layers");
+            if physics.is_empty() {
+                document.remove("physics");
+            }
+        }
+    } else {
+        let physics = section(&mut document, "physics");
+        if !physics.get("layers").is_some_and(Item::is_table) {
+            physics["layers"] = Item::Table(Table::new());
+        }
+        let table = physics["layers"].as_table_mut().expect("just ensured");
+        let names: toml_edit::Array = layers.names.iter().map(String::as_str).collect();
+        table["names"] = value(names);
+        let mut ignore = toml_edit::Array::new();
+        for [a, b] in &layers.ignore {
+            ignore.push(toml_edit::Array::from_iter([a.as_str(), b.as_str()]));
+        }
+        table["ignore"] = value(ignore);
     }
 
     let window = &manifest.window;
@@ -313,6 +362,40 @@ mod tests {
         assert!(
             Manifest::parse("[project]\nname = \"x\"\nlanguage = \"rust\"\n[window]\nwidth = 0\n")
                 .is_err()
+        );
+    }
+
+    #[test]
+    fn physics_layers_parse_and_save() {
+        let text = "[project]\nname = \"g\"\nlanguage = \"rust\"\n\n[physics]\ndeterministic = true\n\n[physics.layers]\nnames = [\"player\", \"pickup\"]\nignore = [[\"player\", \"pickup\"]]\n";
+        let mut manifest = Manifest::parse(text).unwrap();
+        assert!(manifest.physics.deterministic);
+        assert_eq!(manifest.physics.layers.names, ["player", "pickup"]);
+        assert_eq!(
+            manifest.physics.layers.ignore,
+            [["player".to_owned(), "pickup".to_owned()]]
+        );
+
+        manifest.physics.layers.names.push("debris".into());
+        manifest
+            .physics
+            .layers
+            .ignore
+            .push(["debris".into(), "debris".into()]);
+        let saved = update_settings(text, &manifest).unwrap();
+        assert_eq!(Manifest::parse(&saved).unwrap(), manifest);
+        assert!(saved.contains("deterministic = true"), "{saved}");
+
+        manifest.physics.layers = PhysicsLayersSection::default();
+        let cleared = update_settings(&saved, &manifest).unwrap();
+        assert!(!cleared.contains("layers"), "{cleared}");
+        assert!(cleared.contains("deterministic = true"), "{cleared}");
+        manifest.physics.deterministic = false;
+        let plain = "[project]\nname = \"g\"\nlanguage = \"rust\"\n";
+        assert!(
+            !update_settings(plain, &manifest)
+                .unwrap()
+                .contains("physics")
         );
     }
 

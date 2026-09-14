@@ -696,6 +696,10 @@ pub struct ParticlesDesc {
     pub texture: Option<String>,
     /// Add light instead of blending (sparks, fire, magic).
     pub additive: bool,
+    /// Shade the particles with the scene's lights instead of drawing their color as it is
+    /// (smoke and dust, rather than sparks).
+    #[serde(skip_serializing_if = "is_default")]
+    pub lit: bool,
     pub emitting: bool,
     /// Stop emitting after this many seconds.
     pub duration: Option<f32>,
@@ -722,6 +726,7 @@ impl Default for ParticlesDesc {
             color_end: [1.0, 1.0, 1.0, 0.0],
             texture: None,
             additive: true,
+            lit: false,
             emitting: true,
             duration: None,
             despawn_when_done: false,

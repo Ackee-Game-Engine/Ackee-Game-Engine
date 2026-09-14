@@ -25,7 +25,7 @@ use crate::gpu_scene::{
 };
 use crate::graph::{RenderGraph, TextureDesc, TexturePool};
 use crate::overlay::{Overlay, OverlayTexture, ViewUniform};
-use crate::particles::ParticleEmitter;
+use crate::particles::{ParticleCompute, ParticleEmitter};
 use crate::post::AntiAliasing;
 use crate::screen_space::{MotionVertexLayouts, MotionView, ScreenShaders, ScreenSpace};
 use crate::shader::{ShaderError, ShaderSources};
@@ -505,6 +505,8 @@ pub struct Renderer {
     skin_stride: u64,
 
     overlay: Overlay,
+    /// The Full tier's particle simulation.
+    particle_compute: Option<ParticleCompute>,
     ui: crate::ui::UiRenderer,
     soft_dot: Handle<GpuTexture>,
 }
@@ -758,8 +760,13 @@ impl Renderer {
             crate::post::HDR_FORMAT,
             DEPTH_FORMAT,
             &shaders.overlay,
+            &shaders.lit_particles,
+            frame_layout,
         );
         let ui = crate::ui::UiRenderer::new(&device, color_format, &shaders.ui);
+        let particle_compute = caps
+            .compute_shaders
+            .then(|| ParticleCompute::new(&device, &shaders.particles));
 
         let frame_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("ackee frame uniforms"),
@@ -870,6 +877,7 @@ impl Renderer {
             skin_capacity,
             skin_stride,
             overlay,
+            particle_compute,
             ui,
             soft_dot: Handle::from_raw_parts(u32::MAX, 0),
         };
@@ -1033,7 +1041,17 @@ impl Renderer {
             crate::post::HDR_FORMAT,
             DEPTH_FORMAT,
             &shaders.overlay,
+            &shaders.lit_particles,
+            frame_layout,
         );
+        let particle_compute = match (&mut self.particle_compute, self.caps.compute_shaders) {
+            (Some(compute), true) => {
+                compute.rebuild_pipeline(&self.device, &shaders.particles);
+                None
+            }
+            (None, true) => Some(ParticleCompute::new(&self.device, &shaders.particles)),
+            (_, false) => None,
+        };
         let ui = crate::ui::UiRenderer::new(&self.device, self.color_format, &shaders.ui);
         let sky_pipeline = self.environment.create_pipeline(&self.device, &shaders.sky);
         let screen_space = if self.clusters.is_full() != full {
@@ -1107,6 +1125,11 @@ impl Renderer {
         self.ui = ui;
         self.post = post;
         self.environment.sky_pipeline = sky_pipeline;
+        if particle_compute.is_some() {
+            self.particle_compute = particle_compute;
+        } else if !self.caps.compute_shaders {
+            self.particle_compute = None;
+        }
         tracing::info!("shaders reloaded");
         Ok(())
     }
@@ -2312,17 +2335,45 @@ impl Renderer {
             local_shadows: shadowed.len() as u32,
             indirect,
             local_lights: local_lights.len() as u32,
+            particles: content
+                .particles
+                .iter()
+                .map(|e| e.particles.len() as u32)
+                .sum(),
+            gpu_particles: self.particle_compute.is_some(),
         };
 
         let (sprite_vertices, sprite_batches) = crate::overlay::build_sprites(&mut content.sprites);
-        let (particle_instances, particle_batches) =
-            crate::overlay::build_particles(&content.particles, camera.position);
-        self.overlay.upload(
-            &self.device,
-            &self.queue,
-            &sprite_vertices,
-            &particle_instances,
-        );
+        // Full tier: a compute pass places, sizes and fades the particles; Downlevel builds the
+        // instances on the CPU.
+        let simulate_particles = self.particle_compute.is_some();
+        let particle_batches = if simulate_particles {
+            let (states, params, batches) =
+                crate::overlay::build_particle_states(&content.particles, camera.position);
+            self.overlay
+                .upload(&self.device, &self.queue, &sprite_vertices, &[]);
+            self.overlay
+                .reserve_particles(&self.device, states.len().max(1));
+            let generation = self.overlay.particle_generation;
+            self.particle_compute
+                .as_mut()
+                .expect("checked above")
+                .prepare(
+                    &self.device,
+                    &self.queue,
+                    &self.overlay.particle_buffer,
+                    generation,
+                    &states,
+                    &params,
+                );
+            batches
+        } else {
+            let (instances, batches) =
+                crate::overlay::build_particles(&content.particles, camera.position);
+            self.overlay
+                .upload(&self.device, &self.queue, &sprite_vertices, &instances);
+            batches
+        };
         let mut overlay_groups: std::collections::HashMap<OverlayTexture, wgpu::BindGroup> =
             std::collections::HashMap::new();
         for texture in sprite_batches
@@ -2395,6 +2446,7 @@ impl Renderer {
             ref indirect_buffer,
             ref skin_bind_group,
             ref overlay,
+            ref particle_compute,
             ref environment,
             ref screen_space,
             ..
@@ -2479,6 +2531,13 @@ impl Renderer {
             });
         }
         let mut forward_reads = vec![shadow_map, local_shadow_maps, light_clusters];
+        if let Some(compute) = particle_compute {
+            let particles = graph.declare("particle instances");
+            graph.add_pass("particle simulation", &[], &[particles], |ctx| {
+                compute.run(ctx.encoder);
+            });
+            forward_reads.push(particles);
+        }
         let motion_targets = pre_pass.then(|| {
             (
                 graph.import("scene depth", screen_space.depth_view()),
@@ -2636,14 +2695,16 @@ impl Renderer {
                 }
             }
             if !particle_batches.is_empty() {
-                pass.set_bind_group(0, &overlay.view_bind_group, &[]);
                 pass.set_vertex_buffer(0, overlay.particle_buffer.slice(..));
                 for batch in &particle_batches {
-                    pass.set_pipeline(if batch.additive {
-                        &overlay.particle_additive_pipeline
+                    pass.set_pipeline(overlay.particle_pipeline(batch.lit, batch.additive));
+                    // Lit particles shade from the frame, unlit ones only need the view.
+                    if batch.lit {
+                        pass.set_bind_group(0, frame_bind_group, &[]);
+                        pass.set_bind_group(2, &overlay.view_bind_group, &[]);
                     } else {
-                        &overlay.particle_alpha_pipeline
-                    });
+                        pass.set_bind_group(0, &overlay.view_bind_group, &[]);
+                    }
                     pass.set_bind_group(1, &overlay_groups[&batch.texture], &[]);
                     pass.draw(0..6, batch.instances.clone());
                 }
@@ -2987,6 +3048,8 @@ struct BuiltShaders {
     motion: String,
     ao: String,
     taa: String,
+    particles: String,
+    lit_particles: String,
 }
 
 impl BuiltShaders {
@@ -3004,6 +3067,8 @@ impl BuiltShaders {
             motion: sources.build("motion.wgsl", &defines)?,
             ao: sources.build("ao.wgsl", &defines)?,
             taa: sources.build("taa.wgsl", &defines)?,
+            particles: sources.build("particles.wgsl", &defines)?,
+            lit_particles: sources.build("lit_particles.wgsl", &defines)?,
         })
     }
 

@@ -22,6 +22,10 @@ pub const BUILTIN_SHADERS: &[(&str, &str)] = &[
         include_str!("shaders/common/material.wgsl"),
     ),
     (
+        "common/lighting.wgsl",
+        include_str!("shaders/common/lighting.wgsl"),
+    ),
+    (
         "clustered/common.wgsl",
         include_str!("shaders/clustered/common.wgsl"),
     ),
@@ -39,6 +43,11 @@ pub const BUILTIN_SHADERS: &[(&str, &str)] = &[
     ("overlay.wgsl", include_str!("shaders/overlay.wgsl")),
     ("ui.wgsl", include_str!("shaders/ui.wgsl")),
     ("sky.wgsl", include_str!("shaders/sky.wgsl")),
+    ("particles.wgsl", include_str!("shaders/particles.wgsl")),
+    (
+        "lit_particles.wgsl",
+        include_str!("shaders/lit_particles.wgsl"),
+    ),
     ("motion.wgsl", include_str!("shaders/motion.wgsl")),
     ("ao.wgsl", include_str!("shaders/ao.wgsl")),
     ("taa.wgsl", include_str!("shaders/taa.wgsl")),

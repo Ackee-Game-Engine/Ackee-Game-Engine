@@ -34,16 +34,31 @@ exhaust, sparks, dust, magic, explosions and star fields, in 2D and 3D alike.
 | `flat` | `false` | Keep particles in the local XY plane (2D) |
 | `area` | zero | Half extents of the box particles are born in |
 | `gravity` | zero | Acceleration, world units/s² |
-| `drag` | `0.0` | Fraction of velocity lost per second |
+| `drag` | `0.0` | How fast particles slow down: speed falls off exponentially at this rate per second (with gravity, they settle at `gravity / drag`) |
 | `size` | `(0.2, 0.05)` | At birth and at death |
 | `color_start`, `color_end` | white to transparent white | Linear RGBA; values above 1 bloom |
 | `texture` | soft round dot | Image file |
 | `additive` | `true` | Add light (fire, sparks) instead of blending (smoke, dust) |
+| `lit` | `false` | Shade particles with the scene's lights (smoke, dust, snow) instead of drawing their color as it is |
 | `emitting` | `true` | |
 | `duration` | none | Stop emitting after this many seconds |
 | `despawn_when_done` | `false` | Remove the entity once emission stopped and every particle died |
 
 Particles live in world space: moving the emitter leaves a trail.
+
+On Full-tier GPUs a compute shader places, sizes and fades the particles, so emitters with tens of
+thousands of particles stay cheap for the CPU; WebGL2-class GPUs do the same work on the CPU. Both
+draw the same image.
+
+## Lit particles
+
+With `lit: true`, each particle is shaded like a small sphere by the main light (and its
+shadow), the other lights near it and the ambient light, so smoke glows red next to a red lamp
+and darkens in shadow:
+
+```ron
+particles: Some((rate: 30.0, speed: (0.2, 0.6), size: (0.6, 1.4), color_start: (0.6, 0.6, 0.6, 0.6), color_end: (0.6, 0.6, 0.6, 0.0), additive: false, lit: true)),
+```
 
 ## One-shot effects
 

@@ -8,7 +8,7 @@ use ackee_core::math::{Mat4, Vec3};
 use bytemuck::{Pod, Zeroable};
 
 use crate::components::Sprite;
-use crate::particles::{ParticleEmitter, ParticleInstance};
+use crate::particles::{EmitterParams, ParticleEmitter, ParticleInstance, ParticleState};
 use crate::renderer::GpuTexture;
 
 #[repr(C)]
@@ -43,6 +43,8 @@ pub(crate) struct SpriteBatch {
 pub(crate) struct ParticleBatch {
     pub(crate) texture: OverlayTexture,
     pub(crate) additive: bool,
+    /// Shaded by the scene's lights.
+    pub(crate) lit: bool,
     pub(crate) instances: Range<u32>,
 }
 
@@ -50,6 +52,9 @@ pub(crate) struct Overlay {
     pub(crate) sprite_pipeline: wgpu::RenderPipeline,
     pub(crate) particle_alpha_pipeline: wgpu::RenderPipeline,
     pub(crate) particle_additive_pipeline: wgpu::RenderPipeline,
+    /// Particles shaded by the scene's lights (bind group 0 is the frame).
+    pub(crate) particle_lit_alpha_pipeline: wgpu::RenderPipeline,
+    pub(crate) particle_lit_additive_pipeline: wgpu::RenderPipeline,
     pub(crate) texture_layout: wgpu::BindGroupLayout,
     pub(crate) sampler: wgpu::Sampler,
     pub(crate) view_buffer: wgpu::Buffer,
@@ -58,6 +63,8 @@ pub(crate) struct Overlay {
     sprite_capacity: usize,
     pub(crate) particle_buffer: wgpu::Buffer,
     particle_capacity: usize,
+    /// Bumped when the particle buffer is replaced (the compute pass writes into it).
+    pub(crate) particle_generation: u64,
 }
 
 impl Overlay {
@@ -66,16 +73,23 @@ impl Overlay {
         hdr_format: wgpu::TextureFormat,
         depth_format: wgpu::TextureFormat,
         shader_source: &str,
+        lit_source: &str,
+        frame_layout: &wgpu::BindGroupLayout,
     ) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("ackee overlay shader"),
             source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(shader_source)),
         });
+        let lit_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("ackee lit particle shader"),
+            source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(lit_source)),
+        });
         let view_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("ackee overlay view layout"),
             entries: &[wgpu::BindGroupLayoutEntry {
                 binding: 0,
-                visibility: wgpu::ShaderStages::VERTEX,
+                // Lit particles read the camera's axes in the fragment shader too.
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                 ty: wgpu::BindingType::Buffer {
                     ty: wgpu::BufferBindingType::Uniform,
                     has_dynamic_offset: false,
@@ -102,15 +116,26 @@ impl Overlay {
                 operation: wgpu::BlendOperation::Add,
             },
         };
+        // Lit particles shade like the forward pass, so the frame is their first bind group.
+        let lit_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("ackee lit particle layout"),
+            bind_group_layouts: &[
+                Some(frame_layout),
+                Some(&texture_layout),
+                Some(&view_layout),
+            ],
+            immediate_size: 0,
+        });
         let pipeline = |label: &str,
                         entry: &str,
                         buffer: wgpu::VertexBufferLayout<'_>,
                         blend: wgpu::BlendState| {
+            let lit = entry == "vs_lit_particle";
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
-                layout: Some(&layout),
+                layout: Some(if lit { &lit_layout } else { &layout }),
                 vertex: wgpu::VertexState {
-                    module: &shader,
+                    module: if lit { &lit_shader } else { &shader },
                     entry_point: Some(entry),
                     compilation_options: Default::default(),
                     buffers: &[Some(buffer)],
@@ -128,8 +153,8 @@ impl Overlay {
                 }),
                 multisample: Default::default(),
                 fragment: Some(wgpu::FragmentState {
-                    module: &shader,
-                    entry_point: Some("fs_main"),
+                    module: if lit { &lit_shader } else { &shader },
+                    entry_point: Some(if lit { "fs_lit_particle" } else { "fs_main" }),
                     compilation_options: Default::default(),
                     targets: &[Some(wgpu::ColorTargetState {
                         format: hdr_format,
@@ -165,6 +190,18 @@ impl Overlay {
             particle_layout(),
             wgpu::BlendState::ALPHA_BLENDING,
         );
+        let particle_lit_alpha_pipeline = pipeline(
+            "ackee lit particle pipeline",
+            "vs_lit_particle",
+            particle_layout(),
+            wgpu::BlendState::ALPHA_BLENDING,
+        );
+        let particle_lit_additive_pipeline = pipeline(
+            "ackee lit additive particle pipeline",
+            "vs_lit_particle",
+            particle_layout(),
+            additive,
+        );
         let particle_additive_pipeline = pipeline(
             "ackee additive particle pipeline",
             "vs_particle",
@@ -196,6 +233,8 @@ impl Overlay {
             sprite_pipeline,
             particle_alpha_pipeline,
             particle_additive_pipeline,
+            particle_lit_alpha_pipeline,
+            particle_lit_additive_pipeline,
             texture_layout,
             sampler,
             view_buffer,
@@ -212,6 +251,31 @@ impl Overlay {
                 256 * size_of::<ParticleInstance>(),
             ),
             particle_capacity: 256,
+            particle_generation: 0,
+        }
+    }
+
+    /// Makes room for `count` particle instances without uploading any: the compute pass
+    /// fills them (Full tier).
+    /// The pipeline for a particle batch.
+    pub(crate) fn particle_pipeline(&self, lit: bool, additive: bool) -> &wgpu::RenderPipeline {
+        match (lit, additive) {
+            (false, false) => &self.particle_alpha_pipeline,
+            (false, true) => &self.particle_additive_pipeline,
+            (true, false) => &self.particle_lit_alpha_pipeline,
+            (true, true) => &self.particle_lit_additive_pipeline,
+        }
+    }
+
+    pub(crate) fn reserve_particles(&mut self, device: &wgpu::Device, count: usize) {
+        if count > self.particle_capacity {
+            self.particle_capacity = count.next_power_of_two();
+            self.particle_buffer = buffer(
+                device,
+                "ackee particle instances",
+                self.particle_capacity * size_of::<ParticleInstance>(),
+            );
+            self.particle_generation += 1;
         }
     }
 
@@ -231,14 +295,7 @@ impl Overlay {
                 self.sprite_capacity * size_of::<SpriteVertex>(),
             );
         }
-        if particles.len() > self.particle_capacity {
-            self.particle_capacity = particles.len().next_power_of_two();
-            self.particle_buffer = buffer(
-                device,
-                "ackee particle instances",
-                self.particle_capacity * size_of::<ParticleInstance>(),
-            );
-        }
+        self.reserve_particles(device, particles.len());
         if !sprites.is_empty() {
             queue.write_buffer(&self.sprite_buffer, 0, bytemuck::cast_slice(sprites));
         }
@@ -252,7 +309,9 @@ fn buffer(device: &wgpu::Device, label: &str, size: usize) -> wgpu::Buffer {
     device.create_buffer(&wgpu::BufferDescriptor {
         label: Some(label),
         size: size.max(1) as u64,
-        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+        usage: wgpu::BufferUsages::VERTEX
+            | wgpu::BufferUsages::STORAGE
+            | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     })
 }
@@ -311,11 +370,9 @@ pub(crate) fn build_sprites(
     (vertices, batches)
 }
 
-/// Particle instances: blended emitters back to front from the camera, then additive ones.
-pub(crate) fn build_particles(
-    emitters: &[&ParticleEmitter],
-    camera: Vec3,
-) -> (Vec<ParticleInstance>, Vec<ParticleBatch>) {
+/// The emitters that have particles, blended ones back to front from the camera, then additive
+/// ones (the order both particle paths draw in).
+fn particle_order<'a>(emitters: &[&'a ParticleEmitter], camera: Vec3) -> Vec<&'a ParticleEmitter> {
     let mut order: Vec<&ParticleEmitter> = emitters
         .iter()
         .copied()
@@ -324,7 +381,7 @@ pub(crate) fn build_particles(
     let distance = |e: &ParticleEmitter| {
         e.particles
             .first()
-            .map_or(0.0, |p| p.position.distance_squared(camera))
+            .map_or(0.0, |p| e.position_of(p).distance_squared(camera))
     };
     order.sort_by(|a, b| {
         a.desc
@@ -332,27 +389,62 @@ pub(crate) fn build_particles(
             .cmp(&b.desc.additive)
             .then(distance(b).total_cmp(&distance(a)))
     });
-    let mut instances = Vec::new();
+    order
+}
+
+/// The draw batches of the emitters in `order`: runs that share a texture and blending.
+fn particle_batches(order: &[&ParticleEmitter]) -> Vec<ParticleBatch> {
     let mut batches: Vec<ParticleBatch> = Vec::new();
+    let mut first = 0;
     for emitter in order {
-        let start = instances.len() as u32;
-        instances.extend(emitter.instances());
+        let range = first..first + emitter.particles.len() as u32;
+        first = range.end;
         let texture = emitter
             .texture
             .map_or(OverlayTexture::SoftDot, OverlayTexture::Texture);
-        let range = start..instances.len() as u32;
         match batches.last_mut() {
-            Some(batch) if batch.texture == texture && batch.additive == emitter.desc.additive => {
+            Some(batch)
+                if batch.texture == texture
+                    && batch.additive == emitter.desc.additive
+                    && batch.lit == emitter.desc.lit =>
+            {
                 batch.instances.end = range.end
             }
             _ => batches.push(ParticleBatch {
                 texture,
                 additive: emitter.desc.additive,
+                lit: emitter.desc.lit,
                 instances: range,
             }),
         }
     }
-    (instances, batches)
+    batches
+}
+
+/// Particle instances built on the CPU (Downlevel tier).
+pub(crate) fn build_particles(
+    emitters: &[&ParticleEmitter],
+    camera: Vec3,
+) -> (Vec<ParticleInstance>, Vec<ParticleBatch>) {
+    let order = particle_order(emitters, camera);
+    let instances: Vec<ParticleInstance> = order.iter().flat_map(|e| e.instances()).collect();
+    (instances, particle_batches(&order))
+}
+
+/// What the compute pass needs to build the same instances (Full tier): every live particle's
+/// birth state in draw order, and each emitter's parameters.
+pub(crate) fn build_particle_states(
+    emitters: &[&ParticleEmitter],
+    camera: Vec3,
+) -> (Vec<ParticleState>, Vec<EmitterParams>, Vec<ParticleBatch>) {
+    let order = particle_order(emitters, camera);
+    let states = order
+        .iter()
+        .enumerate()
+        .flat_map(|(i, e)| e.states(i as u32))
+        .collect();
+    let params = order.iter().map(|e| e.params()).collect();
+    (states, params, particle_batches(&order))
 }
 
 /// A soft round dot (white, alpha falling off to the edge) for untextured particles.

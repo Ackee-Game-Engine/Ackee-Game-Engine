@@ -1,0 +1,233 @@
+//! Particles: the Full tier's compute simulation draws what the CPU path draws, handles large
+//! counts, and lit emitters take the scene's light.
+//!
+//! Skips (passes with a message) when no GPU adapter is available, unless
+//! `ACKEE_REQUIRE_GPU=1` is set.
+
+use std::path::PathBuf;
+
+use ackee_asset::ImageData;
+use ackee_core::math::Vec3;
+use ackee_ecs::{Entity, World};
+use ackee_render::{
+    Camera, DirectionalLight, ParticleEmitter, PointLight, PostSettings, RenderError, Renderer,
+    Tier,
+};
+use ackee_scene::Transform;
+use ackee_scene::format::ParticlesDesc;
+
+fn headless_renderer(width: u32, height: u32) -> Option<Renderer> {
+    match pollster::block_on(Renderer::headless(width, height)) {
+        Ok(renderer) => Some(renderer),
+        Err(RenderError::NoAdapter(e)) if std::env::var_os("ACKEE_REQUIRE_GPU").is_none() => {
+            eprintln!("skipping GPU test: no adapter available ({e})");
+            None
+        }
+        Err(e) => panic!("failed to create headless renderer: {e}"),
+    }
+}
+
+fn save(image: &ImageData, name: &str) {
+    if let Some(dir) = std::env::var_os("ACKEE_TEST_OUTPUT") {
+        image.save_png(PathBuf::from(dir).join(name)).unwrap();
+    }
+}
+
+fn render(renderer: &mut Renderer, world: &World) -> ImageData {
+    renderer.render_world(world).unwrap();
+    renderer.read_pixels().unwrap()
+}
+
+/// A camera 6 m from the origin, a dim sun, and an emitter at the origin updated for
+/// `seconds` in steps of 1/60 s.
+fn scene(desc: ParticlesDesc, seconds: f32) -> (World, Entity) {
+    let mut world = World::new();
+    world.spawn_bundle((
+        Transform::from_xyz(0.0, 1.0, 6.0).looking_at(Vec3::new(0.0, 1.0, 0.0), Vec3::Y),
+        Camera {
+            clear_color: [0.0, 0.0, 0.0, 1.0],
+            ..Default::default()
+        },
+    ));
+    world.spawn_bundle((
+        Transform::default().looking_to(Vec3::new(-0.3, -1.0, -0.5), Vec3::Y),
+        DirectionalLight {
+            intensity: 0.0,
+            ambient: [0.0; 3],
+            shadows: false,
+            ..Default::default()
+        },
+    ));
+    let transform = Transform::default();
+    let mut emitter = ParticleEmitter::new(desc, None, 42);
+    for _ in 0..(seconds * 60.0).round() as u32 {
+        emitter.update(1.0 / 60.0, &transform);
+    }
+    let entity = world.spawn_bundle((transform, emitter));
+    (world, entity)
+}
+
+fn fountain() -> ParticlesDesc {
+    ParticlesDesc {
+        rate: 300.0,
+        burst: 200,
+        max_particles: 2000,
+        lifetime: [1.5, 2.5],
+        speed: [2.0, 4.0],
+        spread_degrees: 35.0,
+        gravity: [0.0, -4.0, 0.0],
+        drag: 0.8,
+        size: [0.12, 0.04],
+        color_start: [1.0, 0.8, 0.3, 1.0],
+        color_end: [0.8, 0.2, 0.1, 0.0],
+        additive: false,
+        ..Default::default()
+    }
+}
+
+fn quiet(renderer: &mut Renderer) {
+    renderer.set_post_settings(PostSettings {
+        bloom_intensity: 0.0,
+        ..Default::default()
+    });
+}
+
+#[test]
+fn the_compute_simulation_draws_what_the_cpu_draws() {
+    let Some(mut renderer) = headless_renderer(160, 120) else {
+        return;
+    };
+    if renderer.caps().tier != Tier::Full {
+        eprintln!("skipping: no Full tier to compare");
+        return;
+    }
+    quiet(&mut renderer);
+    let (world, _) = scene(fountain(), 1.2);
+    let gpu = render(&mut renderer, &world);
+    let stats = renderer.stats();
+    assert!(stats.gpu_particles);
+    assert!(stats.particles > 300, "{}", stats.particles);
+    renderer.set_tier(Tier::Downlevel).unwrap();
+    quiet(&mut renderer);
+    let cpu = render(&mut renderer, &world);
+    assert!(!renderer.stats().gpu_particles);
+    save(&gpu, "particles_gpu.png");
+    save(&cpu, "particles_cpu.png");
+    let differing = gpu
+        .rgba8
+        .iter()
+        .zip(&cpu.rgba8)
+        .filter(|(a, b)| a.abs_diff(**b) > 2)
+        .count();
+    let lit = gpu.rgba8.iter().filter(|&&c| c > 30).count();
+    assert!(lit > 500, "the fountain is visible: {lit}");
+    assert_eq!(differing, 0, "compute and CPU particles differ");
+}
+
+#[test]
+fn the_compute_simulation_handles_many_particles() {
+    let Some(mut renderer) = headless_renderer(160, 120) else {
+        return;
+    };
+    if renderer.caps().tier != Tier::Full {
+        eprintln!("skipping: no Full tier");
+        return;
+    }
+    quiet(&mut renderer);
+    let (world, _) = scene(
+        ParticlesDesc {
+            rate: 0.0,
+            burst: 100_000,
+            max_particles: 100_000,
+            lifetime: [5.0, 5.0],
+            speed: [0.5, 3.0],
+            spread_degrees: 180.0,
+            size: [0.02, 0.02],
+            ..fountain()
+        },
+        0.5,
+    );
+    let image = render(&mut renderer, &world);
+    assert_eq!(renderer.stats().particles, 100_000);
+    assert!(image.rgba8.iter().filter(|&&c| c > 30).count() > 2000);
+    // The next frame reuses the buffers.
+    assert_eq!(render(&mut renderer, &world).rgba8, image.rgba8);
+}
+
+#[test]
+fn lit_particles_take_the_scene_light() {
+    let Some(mut renderer) = headless_renderer(160, 120) else {
+        return;
+    };
+    let tiers: &[Tier] = if renderer.caps().tier == Tier::Full {
+        &[Tier::Full, Tier::Downlevel]
+    } else {
+        &[Tier::Downlevel]
+    };
+    // Grey smoke hanging still, with a red lamp beside it.
+    let smoke = |lit| ParticlesDesc {
+        rate: 0.0,
+        burst: 300,
+        max_particles: 300,
+        lifetime: [10.0, 10.0],
+        speed: [0.0, 0.0],
+        area: [1.0, 1.0, 0.2],
+        size: [0.4, 0.4],
+        color_start: [0.8, 0.8, 0.8, 1.0],
+        color_end: [0.8, 0.8, 0.8, 1.0],
+        additive: false,
+        lit,
+        ..Default::default()
+    };
+    for &tier in tiers {
+        renderer.set_tier(tier).unwrap();
+        quiet(&mut renderer);
+        let mean = |image: &ImageData| {
+            let mut sum = [0u64; 3];
+            let mut count = 0;
+            for p in image.rgba8.as_chunks::<4>().0 {
+                if p[..3].iter().any(|&c| c > 10) {
+                    for c in 0..3 {
+                        sum[c] += u64::from(p[c]);
+                    }
+                    count += 1;
+                }
+            }
+            sum.map(|s| s / count.max(1))
+        };
+        let (mut world, _) = scene(smoke(false), 0.1);
+        world.spawn_bundle((
+            Transform::from_xyz(1.5, 1.0, 1.0),
+            PointLight {
+                color: [1.0, 0.1, 0.05],
+                intensity: 40_000.0,
+                range: 8.0,
+                ..Default::default()
+            },
+        ));
+        let unlit = render(&mut renderer, &world);
+        let [r, g, b] = mean(&unlit);
+        assert!(
+            r.abs_diff(g) < 8 && g.abs_diff(b) < 8,
+            "{tier:?}: unlit smoke keeps its grey: {r} {g} {b}"
+        );
+
+        let (mut world, _) = scene(smoke(true), 0.1);
+        world.spawn_bundle((
+            Transform::from_xyz(1.5, 1.0, 1.0),
+            PointLight {
+                color: [1.0, 0.1, 0.05],
+                intensity: 40_000.0,
+                range: 8.0,
+                ..Default::default()
+            },
+        ));
+        let lit = render(&mut renderer, &world);
+        save(&lit, &format!("particles_lit_{tier:?}.png"));
+        let [r, g, b] = mean(&lit);
+        assert!(
+            r > g + 30 && r > b + 30,
+            "{tier:?}: the red lamp lights the smoke: {r} {g} {b}"
+        );
+    }
+}

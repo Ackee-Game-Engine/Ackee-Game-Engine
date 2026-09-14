@@ -20,6 +20,7 @@
 - [2D games and sprites](sprites.md)
 - [Particles](particles.md)
 - [Skeletal animation](animation.md)
+- [Ragdolls](ragdolls.md)
 - [In-game UI](ui.md)
 
 # Tools

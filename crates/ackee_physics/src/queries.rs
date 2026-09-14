@@ -17,6 +17,8 @@ pub struct ShapeHit {
     /// The shape already overlapped the collider where it started (`point` and `normal` are
     /// then approximate).
     pub started_inside: bool,
+    /// The ragdoll bone that was hit, when the collider is a bone body's.
+    pub bone: Option<u16>,
 }
 
 /// The closest point on a collider to a query point.
@@ -145,6 +147,7 @@ impl Physics {
             point: hit.witness1,
             normal: hit.normal1,
             started_inside: hit.status == ShapeCastStatus::PenetratingOrWithinTargetDist,
+            bone: self.bone_of_collider(handle),
         })
     }
 

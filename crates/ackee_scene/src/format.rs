@@ -167,6 +167,9 @@ pub struct EntityDesc {
     /// Plays the skeletal animations of a skinned glTF mesh.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub animator: Option<AnimatorDesc>,
+    /// Physics bodies for the skinned mesh's bones.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ragdoll: Option<RagdollDesc>,
     /// Gameplay (script) components.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub components: Vec<ComponentDesc>,
@@ -735,6 +738,56 @@ impl Default for ParticlesDesc {
             despawn_when_done: false,
         }
     }
+}
+
+/// A ragdoll for a skinned glTF mesh: physics bodies for its bones, from a `*.ragdoll.ron`
+/// file or generated from the skeleton. Needs an `animator` (every skinned mesh has one).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RagdollDesc {
+    /// A ragdoll file relative to the asset directory; unset generates one from the skeleton
+    /// and the mesh's skin weights.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub asset: Option<String>,
+    pub mode: RagdollModeDesc,
+    /// Motor strength in powered and partial modes, 0 to 1.
+    pub strength: f32,
+    /// A spring holding the root bone to its animated orientation in powered mode, 0 to 1.
+    pub balance: f32,
+    /// Kilograms for a generated ragdoll (a file has its own).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total_mass: Option<f32>,
+    /// The clips a get-up plays when the character lies face down or face up.
+    pub get_up_face_down_clip: String,
+    pub get_up_face_up_clip: String,
+}
+
+impl Default for RagdollDesc {
+    fn default() -> Self {
+        Self {
+            asset: None,
+            mode: RagdollModeDesc::Kinematic,
+            strength: 1.0,
+            balance: 0.0,
+            total_mass: None,
+            get_up_face_down_clip: "GetUpFront".into(),
+            get_up_face_up_clip: "GetUpBack".into(),
+        }
+    }
+}
+
+/// How a ragdoll starts.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub enum RagdollModeDesc {
+    /// The bodies follow the animation (and can be handed over later).
+    #[default]
+    Kinematic,
+    /// A loose ragdoll.
+    Dynamic,
+    /// Motors track the animation.
+    Powered,
+    /// Powered (or loose with strength 0) from `root_bone` down.
+    Partial { root_bone: String },
 }
 
 /// Skeletal animation playback for a skinned glTF mesh.

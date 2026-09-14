@@ -132,6 +132,7 @@ dependencies = [
  "ackee_physics",
  "ackee_platform",
  "ackee_project",
+ "ackee_ragdoll",
  "ackee_reflect",
  "ackee_render",
  "ackee_scene",
@@ -189,6 +190,22 @@ dependencies = [
  "serde",
  "toml 1.1.6+spec-1.1.0",
  "toml_edit",
+]
+
+[[package]]
+name = "ackee_ragdoll"
+version = "0.1.0"
+dependencies = [
+ "ackee_asset",
+ "ackee_core",
+ "ackee_ecs",
+ "ackee_physics",
+ "ackee_render",
+ "ackee_scene",
+ "ackee_vfs",
+ "ron",
+ "serde",
+ "tracing",
 ]
 
 [[package]]

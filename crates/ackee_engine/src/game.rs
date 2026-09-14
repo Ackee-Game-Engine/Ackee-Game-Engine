@@ -14,6 +14,7 @@ use ackee_physics::{
     RigidBody, ShapeDesc,
 };
 use ackee_platform::{Input, InputMap, InputRecording};
+use ackee_ragdoll::Ragdoll;
 use ackee_render::{
     Camera, Camera2d, DirectionalLight, GpuMesh, GpuTexture, Material, MaterialDesc,
     MaterialTemplate, MaterialTexture, MeshRenderer, ParticleEmitter, PointLight, Renderer,
@@ -21,8 +22,8 @@ use ackee_render::{
 };
 use ackee_scene::format::MaterialDesc as SceneMaterial;
 use ackee_scene::format::{
-    AntiAliasingDesc, EntityDesc, EnvironmentDesc, MeshDesc, PropertyLiteral, SceneFile,
-    TransformDesc,
+    AntiAliasingDesc, EntityDesc, EnvironmentDesc, MeshDesc, PropertyLiteral, RagdollDesc,
+    RagdollModeDesc, SceneFile, TransformDesc,
 };
 use ackee_scene::ui::{UiCanvas, UiCommand};
 use ackee_scene::{
@@ -121,8 +122,12 @@ pub mod labels {
     pub const SCRIPTS_FIXED: &str = "scripts fixed";
     /// Fixed update: samples animators with `fixed_step` set (before physics).
     pub const ANIMATION_FIXED: &str = "animation fixed";
+    /// Fixed update: builds ragdolls and drives their bodies from the animation.
+    pub const RAGDOLL_DRIVE: &str = "ragdoll drive";
     /// Fixed update: one physics step.
     pub const PHYSICS: &str = "physics";
+    /// Fixed update: reads ragdoll bodies back into their animators.
+    pub const RAGDOLL_READBACK: &str = "ragdoll read-back";
     /// Update: gameplay `on_begin_play` / `on_tick` callbacks (and module hot reload).
     pub const SCRIPTS: &str = "scripts";
     /// Update: sounds, prefab spawns, particle bursts, status text, save and load.
@@ -143,7 +148,7 @@ pub mod labels {
 ///
 /// - **pre-update:** input replay, physics frame start;
 /// - **fixed update** (per fixed step): interpolation snapshot, scripts' `on_fixed_tick`,
-///   fixed-step animation sampling, physics step;
+///   fixed-step animation sampling, ragdoll drive, physics step, ragdoll read-back;
 /// - **update:** scripts' `on_begin_play` / `on_tick` (reloading changed modules when
 ///   `hot_reload` is on), engine requests, animation and particles, UI images, changed
 ///   textures and models (when `hot_reload` is on);
@@ -204,6 +209,10 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
         )
         .add_system(
             Stage::FixedUpdate,
+            system(ackee_ragdoll::drive_ragdolls).label(RAGDOLL_DRIVE),
+        )
+        .add_system(
+            Stage::FixedUpdate,
             system(|world: &mut World| {
                 if world.resource::<Physics>().is_some() {
                     ackee_core::profile_scope!("physics");
@@ -220,6 +229,16 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
                 }
             })
             .label(PHYSICS),
+        )
+        .add_system(
+            Stage::FixedUpdate,
+            system(|world: &mut World| {
+                let step = world
+                    .resource::<FixedTime>()
+                    .map_or(0.0, FixedTime::step_secs);
+                ackee_ragdoll::read_back_ragdolls(world, step);
+            })
+            .label(RAGDOLL_READBACK),
         )
         .add_system(
             Stage::Update,
@@ -1624,6 +1643,21 @@ fn attach_mesh(
                         joints,
                     },
                 );
+                if let Some(ragdoll) = &desc.ragdoll {
+                    let mesh_data = model_path
+                        .as_deref()
+                        .and_then(|path| cache.models.get(path))
+                        .and_then(|model| model.primitives.first())
+                        .map(|primitive| &primitive.mesh);
+                    match ragdoll_component(asset_root, ragdoll, animator.skeleton(), mesh_data) {
+                        Ok(ragdoll) => {
+                            let _ = world.insert(entity, ragdoll);
+                        }
+                        Err(error) => {
+                            ackee_core::log::warn!(entity = ?desc.name, "ragdoll skipped: {error}");
+                        }
+                    }
+                }
                 let _ = world.insert(entity, animator);
             }
             None => {
@@ -1632,6 +1666,45 @@ fn attach_mesh(
         }
     }
     world.insert_resource(cache);
+}
+
+/// The `Ragdoll` component a scene entity asks for: from its file, or generated from the
+/// skeleton (and the mesh's skin weights).
+fn ragdoll_component(
+    asset_root: &Path,
+    desc: &RagdollDesc,
+    skeleton: &std::sync::Arc<ackee_asset::animation::Skeleton>,
+    mesh: Option<&MeshData>,
+) -> Result<Ragdoll, String> {
+    use ackee_ragdoll::{GenerateOptions, RagdollAsset, RagdollMode, generate};
+    let asset = match &desc.asset {
+        Some(path) => RagdollAsset::load(&asset_root.join(path)).map_err(|e| e.to_string())?,
+        None => generate(
+            skeleton,
+            mesh,
+            &GenerateOptions {
+                total_mass: desc.total_mass.unwrap_or(70.0),
+                ..Default::default()
+            },
+        )
+        .ok_or_else(|| "no joint of the skeleton gets a body".to_owned())?,
+    };
+    asset.validate(skeleton)?;
+    let mut ragdoll = Ragdoll::new(std::sync::Arc::new(asset));
+    ragdoll.strength = desc.strength;
+    ragdoll.balance = desc.balance;
+    ragdoll.get_up_face_down_clip = desc.get_up_face_down_clip.clone();
+    ragdoll.get_up_face_up_clip = desc.get_up_face_up_clip.clone();
+    let mode = match &desc.mode {
+        RagdollModeDesc::Kinematic => RagdollMode::Kinematic,
+        RagdollModeDesc::Dynamic => RagdollMode::Dynamic,
+        RagdollModeDesc::Powered => RagdollMode::Powered,
+        RagdollModeDesc::Partial { root_bone } => RagdollMode::Partial {
+            root_bone: root_bone.clone(),
+        },
+    };
+    ragdoll.set_mode(mode, 0.0);
+    Ok(ragdoll)
 }
 
 /// The GPU material for an entity: an existing one with the same source, or a new one.

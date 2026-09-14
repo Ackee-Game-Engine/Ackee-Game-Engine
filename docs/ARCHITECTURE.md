@@ -36,6 +36,7 @@ Ackee is a modular 3D and 2D game engine written in Rust. Gameplay code lives in
 | `ackee_vfs` | Virtual file system: mounted sources (`.ackpak` packs, directories) over the disk, blocking and asynchronous reads, a small I/O worker pool |
 | `ackee_scene` | Transforms, scene/prefab serialization, stable scene ids, the reflected engine component registry, UI draw commands, seeded random numbers |
 | `ackee_physics` | rapier3d integration |
+| `ackee_ragdoll` | Ragdolls: bone bodies driven by and driving skeletal animation; generation from a skeleton |
 | `ackee_audio` | kira integration |
 | `ackee_script_api` | The `extern "C"` API; cbindgen generates `ackee_api.h` from it |
 | `ackee_script_host` | Module loading, validation, hot reload, state migration |
@@ -123,7 +124,7 @@ A `Schedule` runs four stages every frame. `FixedUpdate` runs once per whole ste
 
 `game::add_game_systems` registers gameplay (labels in `game::labels`):
 - **PreUpdate:** input replay, then the physics frame start.
-- **FixedUpdate:** interpolation snapshot, then scripts' `on_fixed_tick`, then fixed-step animation sampling, then one physics step.
+- **FixedUpdate:** interpolation snapshot, then scripts' `on_fixed_tick`, then fixed-step animation sampling, then the ragdoll drive, then one physics step, then the ragdoll read-back.
 - **Update:** scripts' `on_begin_play` and `on_tick`, then engine requests made by scripts (sounds, prefab spawns, particle bursts, status text, save/load), then skeletal animation, sprite animation and particles, then UI images, then texture and model hot reload.
 - **PostUpdate:** transform propagation.
 
@@ -190,6 +191,7 @@ Gameplay code in either language calls the same C ABI, and the engine runs physi
 - An `Animator` per skinned entity samples the current clip, cross-fades from the previous pose over the blend time, and writes the joint palette the renderer uploads. Skeletons and clips are shared between entities using the same model.
 - **Layers, overrides and poses (Phase 8):** playback is a stack of layers, each with a clip (and one fading out), a weight and an optional `JointMask` (per-joint weights, e.g. `JointMask::subtree` for an upper body); the sampled local pose (`Animator::pose`) is kept before per-joint overrides (`override_joint`, replace or blend) are applied and the palette is built. An animator with `fixed_step` is advanced and sampled in the fixed update (label `animation fixed`, after scripts and before physics) instead of the frame update, so ragdolls read the pose of the tick physics is about to run; the frame update still builds every animator's palette.
 - Sprite animations are named frame ranges advanced by a `SpriteAnimator`.
+- **Ragdolls (`crates/ackee_ragdoll`, Phase 8).** A `Ragdoll` component next to an `Animator` owns bone bodies inside the physics world (`Physics::add_bone`, `add_bone_joint`: kinematic or dynamic bodies with primitive colliders whose user data names the entity and bone, joined by ball joints with swing and twist limits; same-entity contact pairs are filtered out, and `RayHit::bone` / `ShapeHit::bone` report hits). Each fixed step `drive_ragdolls` sets kinematic targets or PD motor torques from the animator's pose by mode (kinematic, dynamic, powered, partial from a bone down), and after physics `read_back_ragdolls` writes each bone's pose, relative to its skeleton parent's final pose, into the animator as an override blended by the ragdoll's `blend`. Getting up moves the entity under the root bone, plays the face-up or face-down clip and blends the overrides out. `RagdollAsset` (`*.ragdoll.ron`) lists shapes, offsets, mass shares, joint limits and drives; `generate` builds one from a skeleton (humanoid roles from Mixamo, Unreal, VRM and Blender names, capsules sized from skin weights). Bone bodies are part of snapshots and the world hash.
 
 ### 14. Profiling
 `ackee_core::profile` records nested, named scopes per frame into a ring buffer (global, with a thread-local depth) and does almost nothing while recording is off. The app loop, every system, each gameplay component type and the render passes are scopes; gameplay code adds its own through the ABI, wrapped as RAII scopes in both SDKs. The editor's Profiler tab shows the frames, and the player writes Chrome trace JSON (`--profile`). Where the GPU has timestamp queries inside command encoders, the renderer times every render graph pass on the GPU and adds the results a frame or two later as scopes on a separate GPU track. On Vulkan, compiled pipelines are cached on disk per adapter and driver (wgpu `PipelineCache`).

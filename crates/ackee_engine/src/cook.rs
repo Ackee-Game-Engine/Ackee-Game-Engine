@@ -56,6 +56,7 @@ pub enum CookKind {
     Prefab,
     Material,
     PhysicsMaterial,
+    Ragdoll,
     InputMap,
     Font,
     Data,
@@ -74,6 +75,7 @@ impl CookKind {
             Self::Prefab => "prefab",
             Self::Material => "material",
             Self::PhysicsMaterial => "physics material",
+            Self::Ragdoll => "ragdoll",
             Self::InputMap => "input map",
             Self::Font => "font",
             Self::Data => "data",
@@ -256,6 +258,11 @@ pub fn cook(options: &CookOptions) -> Result<(PackWriter, CookReport), String> {
                 PhysicsMaterialDesc::parse(text, &path).map_err(|e| e.to_string())?;
                 (CookKind::PhysicsMaterial, bytes, true)
             }
+            "ron" if name.ends_with(".ragdoll.ron") => {
+                let text = utf8(&name, &bytes)?;
+                ackee_ragdoll::RagdollAsset::parse(text, &path).map_err(|e| e.to_string())?;
+                (CookKind::Ragdoll, bytes, true)
+            }
             "ron" if name.ends_with(".material.ron") => {
                 let text = utf8(&name, &bytes)?;
                 let material = MaterialDesc::parse(text, &path).map_err(|e| e.to_string())?;
@@ -423,6 +430,7 @@ fn asset_references(entity: &EntityDesc) -> Vec<&str> {
         entity.light_probes.as_ref().map(|p| p.file.as_str()),
         entity.collider.as_ref().and_then(|c| c.material.as_deref()),
         entity.collider.as_ref().and_then(|c| c.shape.mesh()),
+        entity.ragdoll.as_ref().and_then(|r| r.asset.as_deref()),
     ];
     std::iter::once(mesh)
         .chain(material)

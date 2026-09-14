@@ -26,6 +26,7 @@
 //! results on the same build. With the `deterministic` feature (rapier's
 //! `enhanced-determinism`), results are meant to match across platforms too.
 
+mod bones;
 mod debug_draw;
 mod joints;
 mod queries;
@@ -44,6 +45,7 @@ pub use ackee_scene::format::{
     MotorModelDesc, PhysicsMaterialDesc, RigidBodyDesc, ShapeDesc,
 };
 use ackee_scene::hierarchy::{Parent, set_world_transform, world_transform};
+pub use bones::{BoneBodyDesc, BoneId, BoneJointDesc, BoneJointId};
 pub use debug_draw::{PhysicsDebugLine, PhysicsDebugMode};
 pub use joints::{Joint, JointBroken};
 pub use queries::{Contact, ContactForceEvent, ContactPoint, PointHit, ShapeHit};
@@ -286,6 +288,8 @@ pub struct RayHit {
     pub distance: f32,
     pub point: Vec3,
     pub normal: Vec3,
+    /// The ragdoll bone that was hit, when the collider is a bone body's.
+    pub bone: Option<u16>,
 }
 
 /// A contact or sensor overlap that started or stopped during the last step.
@@ -334,6 +338,10 @@ pub struct Physics {
     invalid_joints: HashSet<Entity>,
     /// Made on the first [`Physics::debug_lines`] call.
     debug_pipeline: Option<rapier3d::pipeline::DebugRenderPipeline>,
+    /// Ragdoll bone bodies by their entity.
+    bones: HashMap<Entity, Vec<bones::BoneRecord>>,
+    bone_joints: HashMap<Entity, Vec<ImpulseJointHandle>>,
+    bone_by_collider: HashMap<ColliderHandle, u16>,
 }
 
 impl std::fmt::Debug for Physics {
@@ -378,6 +386,9 @@ pub struct PhysicsSnapshot {
     world_anchor: Option<RigidBodyHandle>,
     fixed: FixedTimestep,
     transforms: Vec<(Entity, Transform)>,
+    bones: HashMap<Entity, Vec<bones::BoneRecord>>,
+    bone_joints: HashMap<Entity, Vec<ImpulseJointHandle>>,
+    bone_by_collider: HashMap<ColliderHandle, u16>,
 }
 
 impl std::fmt::Debug for PhysicsSnapshot {
@@ -408,6 +419,9 @@ impl Physics {
             broken_joints: Vec::new(),
             invalid_joints: HashSet::new(),
             debug_pipeline: None,
+            bones: HashMap::new(),
+            bone_joints: HashMap::new(),
+            bone_by_collider: HashMap::new(),
         }
     }
 
@@ -519,7 +533,8 @@ impl Physics {
         let (collision_send, collision_recv) = std::sync::mpsc::channel();
         let (force_send, force_recv) = std::sync::mpsc::channel();
         let collector = ChannelEventCollector::new(collision_send, force_send);
-        self.world.step_with_events(&(), &collector);
+        self.world
+            .step_with_events(&bones::SameEntityFilter, &collector);
         while let Ok(event) = collision_recv.try_recv() {
             let (h1, h2, started, sensor) = match event {
                 CollisionEvent::Started(a, b, flags) => {
@@ -923,6 +938,9 @@ impl Physics {
             world_anchor: self.world_anchor,
             fixed: self.fixed.clone(),
             transforms,
+            bones: self.bones.clone(),
+            bone_joints: self.bone_joints.clone(),
+            bone_by_collider: self.bone_by_collider.clone(),
         }
     }
 
@@ -949,6 +967,9 @@ impl Physics {
         self.entity_by_collider = s.entity_by_collider;
         self.joints = s.joints;
         self.world_anchor = s.world_anchor;
+        self.bones = s.bones;
+        self.bone_joints = s.bone_joints;
+        self.bone_by_collider = s.bone_by_collider;
         self.broken_joints.clear();
         self.fixed = s.fixed;
         self.events.clear();
@@ -962,14 +983,27 @@ impl Physics {
     /// A fingerprint of every simulated body: entity, position, rotation and velocities,
     /// by their exact bits, in entity order. Equal hashes mean identical simulations.
     pub fn world_hash(&self) -> u64 {
-        let mut entities: Vec<(&Entity, &BodyRecord)> = self.records.iter().collect();
-        entities.sort_by_key(|(e, _)| e.to_bits());
+        let mut bodies: Vec<(u64, u32, RigidBodyHandle)> = self
+            .records
+            .iter()
+            .map(|(e, r)| (e.to_bits(), 0, r.body))
+            .collect();
+        // Bone bodies after their entity's own body, in bone order.
+        for (entity, bones) in &self.bones {
+            for bone in bones {
+                bodies.push((entity.to_bits(), u32::from(bone.bone) + 1, bone.body));
+            }
+        }
+        bodies.sort_by_key(|&(entity, bone, _)| (entity, bone));
         let mut hash = Fnv::default();
-        for (entity, record) in entities {
-            let Some(body) = self.world.bodies.get(record.body) else {
+        for (entity, bone, handle) in bodies {
+            let Some(body) = self.world.bodies.get(handle) else {
                 continue;
             };
-            hash.write_u64(entity.to_bits());
+            hash.write_u64(entity);
+            if bone != 0 {
+                hash.write_u32(bone);
+            }
             let pose = body.position();
             for v in [pose.translation, body.linvel(), body.angvel()] {
                 v.to_array()
@@ -993,6 +1027,9 @@ impl Physics {
         }
         for entity in entities {
             self.remove(entity);
+        }
+        for entity in self.bone_entities() {
+            self.remove_bones(entity);
         }
         self.events.clear();
         self.force_events.clear();
@@ -1371,6 +1408,7 @@ impl Physics {
             distance: hit.time_of_impact,
             point: ray.point_at(hit.time_of_impact),
             normal: hit.normal,
+            bone: self.bone_of_collider(handle),
         })
     }
 

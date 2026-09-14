@@ -60,9 +60,9 @@ impl Skeleton {
         self.joints.iter().map(|j| j.rest).collect()
     }
 
-    /// Skinning matrices (model space) for local joint poses: the global joint transform
-    /// times the inverse bind matrix.
-    pub fn palette(&self, poses: &[JointPose]) -> Vec<Mat4> {
+    /// Each joint's model-space transform for local joint poses: the parents' transforms
+    /// (and [`Skeleton::root`]) composed with the joint's own.
+    pub fn global_poses(&self, poses: &[JointPose]) -> Vec<Mat4> {
         let count = self.joints.len();
         let mut globals: Vec<Option<Mat4>> = vec![None; count];
         fn global(
@@ -91,15 +91,44 @@ impl Skeleton {
             matrix
         }
         (0..count)
-            .map(|joint| {
+            .map(|joint| global(self, poses, &mut globals, joint, 0))
+            .collect()
+    }
+
+    /// Skinning matrices (model space) for local joint poses: the global joint transform
+    /// times the inverse bind matrix.
+    pub fn palette(&self, poses: &[JointPose]) -> Vec<Mat4> {
+        self.global_poses(poses)
+            .into_iter()
+            .enumerate()
+            .map(|(joint, global)| {
                 let inverse_bind = self
                     .inverse_bind
                     .get(joint)
                     .copied()
                     .unwrap_or(Mat4::IDENTITY);
-                global(self, poses, &mut globals, joint, 0) * inverse_bind
+                global * inverse_bind
             })
             .collect()
+    }
+
+    /// Joints ordered parents first (roots, then their children, and so on).
+    pub fn depth_order(&self) -> Vec<usize> {
+        let depth = |mut joint: usize| {
+            let mut depth = 0;
+            while let Some(parent) = self.joints.get(joint).and_then(|j| j.parent) {
+                depth += 1;
+                joint = parent;
+                if depth > self.joints.len() {
+                    break;
+                }
+            }
+            depth
+        };
+        let mut order: Vec<(usize, usize)> =
+            (0..self.joints.len()).map(|j| (depth(j), j)).collect();
+        order.sort();
+        order.into_iter().map(|(_, joint)| joint).collect()
     }
 
     pub fn joint_index(&self, name: &str) -> Option<usize> {

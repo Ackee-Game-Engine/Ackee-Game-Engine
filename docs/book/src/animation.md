@@ -62,6 +62,8 @@ API exposes:
   simulation step, in the fixed update before physics (instead of once per frame), so a
   ragdoll driven from `pose()` sees the pose of the physics tick it is about to run.
 
+[Ragdolls](ragdolls.md) are built on these.
+
 ## What is supported
 
 - One skin per glTF file, up to 64 joints, 4 weights per vertex.

@@ -13,6 +13,7 @@
 
 pub mod animation;
 mod caps;
+pub mod clustered;
 mod components;
 mod error;
 mod gpu_scene;
@@ -35,8 +36,8 @@ pub use particles::ParticleEmitter;
 pub use post::PostSettings;
 pub use renderer::MaterialTemplate;
 pub use renderer::{
-    GpuMesh, GpuTexture, MAX_LOCAL_LIGHTS, Material, MaterialDesc, MaterialTexture, Readback,
-    Renderer, RendererInfo, TextureOptions, read_texture, read_texture_async,
+    GpuMesh, GpuTexture, Material, MaterialDesc, MaterialTexture, Readback, Renderer, RendererInfo,
+    TextureOptions, read_texture, read_texture_async,
 };
 
 /// Re-exported so applications can pass wgpu surface targets without a direct dependency.

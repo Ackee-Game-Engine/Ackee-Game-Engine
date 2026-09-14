@@ -21,6 +21,18 @@ pub const BUILTIN_SHADERS: &[(&str, &str)] = &[
         "common/material.wgsl",
         include_str!("shaders/common/material.wgsl"),
     ),
+    (
+        "clustered/common.wgsl",
+        include_str!("shaders/clustered/common.wgsl"),
+    ),
+    (
+        "clustered/bounds.wgsl",
+        include_str!("shaders/clustered/bounds.wgsl"),
+    ),
+    (
+        "clustered/cull.wgsl",
+        include_str!("shaders/clustered/cull.wgsl"),
+    ),
     ("forward.wgsl", include_str!("shaders/forward.wgsl")),
     ("shadow.wgsl", include_str!("shaders/shadow.wgsl")),
     ("post.wgsl", include_str!("shaders/post.wgsl")),

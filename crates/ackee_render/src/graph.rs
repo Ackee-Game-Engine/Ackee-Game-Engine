@@ -11,6 +11,10 @@
 //! imported. [`RenderGraph::compile`] checks this and culls passes whose results nobody
 //! uses. A pass is used when it writes an imported texture, or writes a texture a kept pass
 //! reads.
+//!
+//! Data that isn't a texture (the light clusters compute passes fill, say) can take part as a
+//! declared resource ([`RenderGraph::declare`]): passes read and write it for ordering, and a
+//! pass writing it is kept only when a kept pass reads it.
 
 use std::fmt;
 
@@ -73,12 +77,16 @@ enum Texture<'a> {
         view: Option<&'a wgpu::TextureView>,
     },
     Transient(TextureDesc),
+    /// Not a texture: a buffer or other data that passes share.
+    Declared {
+        name: &'static str,
+    },
 }
 
 impl Texture<'_> {
     fn name(&self) -> &'static str {
         match self {
-            Self::Imported { name, .. } => name,
+            Self::Imported { name, .. } | Self::Declared { name } => name,
             Self::Transient(desc) => desc.label,
         }
     }
@@ -165,6 +173,13 @@ impl<'a> RenderGraph<'a> {
         TextureId(self.textures.len() - 1)
     }
 
+    /// Adds a resource that isn't a texture (a buffer that compute passes fill, say), so
+    /// passes can declare they read or write it. Its view in a pass is a placeholder.
+    pub fn declare(&mut self, name: &'static str) -> TextureId {
+        self.textures.push(Texture::Declared { name });
+        TextureId(self.textures.len() - 1)
+    }
+
     /// Adds a texture the graph allocates from its pool for the frame.
     pub fn create(&mut self, desc: TextureDesc) -> TextureId {
         self.textures.push(Texture::Transient(desc));
@@ -190,6 +205,7 @@ impl<'a> RenderGraph<'a> {
     pub fn compile(&self) -> Result<CompiledGraph, GraphError> {
         let count = self.textures.len();
         let imported = |t: TextureId| matches!(self.textures[t.0], Texture::Imported { .. });
+        let declared = |t: TextureId| matches!(self.textures[t.0], Texture::Declared { .. });
         // Who wrote each texture last, and which earlier passes each pass depends on.
         let mut last_writer: Vec<Option<usize>> = vec![None; count];
         let mut deps: Vec<Vec<usize>> = Vec::with_capacity(self.passes.len());
@@ -203,7 +219,7 @@ impl<'a> RenderGraph<'a> {
             for &texture in &pass.reads {
                 match last_writer[texture.0] {
                     Some(writer) => pass_deps.push(writer),
-                    None if imported(texture) => {}
+                    None if imported(texture) || declared(texture) => {}
                     None => {
                         return Err(GraphError::ReadBeforeWrite {
                             pass: pass.name,
@@ -253,7 +269,9 @@ impl<'a> RenderGraph<'a> {
         let mut slot_descs: Vec<TextureDesc> = Vec::new();
         let mut slot_free_after: Vec<usize> = Vec::new();
         let mut by_start: Vec<usize> = (0..count)
-            .filter(|&t| first[t] != usize::MAX && !imported(TextureId(t)))
+            .filter(|&t| {
+                first[t] != usize::MAX && !imported(TextureId(t)) && !declared(TextureId(t))
+            })
             .collect();
         by_start.sort_by_key(|&t| (first[t], t));
         for texture in by_start {
@@ -297,7 +315,7 @@ impl<'a> RenderGraph<'a> {
             .map(|(texture, slot)| match (texture, slot) {
                 (Texture::Imported { view, .. }, _) => view.expect("imports have views"),
                 (Texture::Transient(_), Some(slot)) => pool.view(*slot),
-                (Texture::Transient(_), None) => placeholder,
+                (Texture::Transient(_) | Texture::Declared { .. }, _) => placeholder,
             })
             .collect();
         let mut passes: Vec<Option<Pass<'a>>> = self.passes.into_iter().map(Some).collect();
@@ -462,6 +480,21 @@ mod tests {
             compiled.slots[hdr.0], compiled.slots[depth.0],
             "used at the same time"
         );
+    }
+
+    #[test]
+    fn declared_resources_order_passes_without_keeping_them() {
+        let mut graph = RenderGraph::new();
+        let out = graph.import_unbound("output");
+        let clusters = graph.declare("light clusters");
+        let unused = graph.declare("unused data");
+        graph.add_pass("cull lights", &[], &[clusters], |_| {});
+        graph.add_pass("fill unused", &[], &[unused], |_| {});
+        graph.add_pass("forward", &[clusters], &[out], |_| {});
+        let compiled = graph.compile().unwrap();
+        assert_eq!(compiled.order, [0, 2]);
+        assert_eq!(compiled.culled, ["fill unused"]);
+        assert_eq!(compiled.slots[clusters.0], None, "no texture is allocated");
     }
 
     #[test]

@@ -3,44 +3,40 @@
 
 use super::{CLUSTER_COUNT, ClusterBounds, CullLight, LightClusters};
 
-/// Whether a sphere touches a box: the squared distance from the center to the box.
-// Indexed loops, to match the WGSL step for step.
-#[allow(clippy::needless_range_loop)]
-fn sphere_hits_box(center: [f32; 4], bounds: &ClusterBounds) -> bool {
-    let mut distance_squared = 0.0;
-    for axis in 0..3 {
-        let v = center[axis];
-        if v < bounds.min[axis] {
-            let d = bounds.min[axis] - v;
-            distance_squared += d * d;
-        } else if v > bounds.max[axis] {
-            let d = v - bounds.max[axis];
-            distance_squared += d * d;
-        }
+/// Squared distance from a coordinate to an interval (0 inside it).
+fn axis_distance_squared(v: f32, lo: f32, hi: f32) -> f32 {
+    if v < lo {
+        let d = lo - v;
+        d * d
+    } else if v > hi {
+        let d = v - hi;
+        d * d
+    } else {
+        0.0
     }
+}
+
+/// Whether a sphere touches a box: the squared distance from the center to the box.
+fn sphere_hits_box(center: [f32; 4], bounds: &ClusterBounds) -> bool {
+    let distance_squared = axis_distance_squared(center[0], bounds.min[0], bounds.max[0])
+        + axis_distance_squared(center[1], bounds.min[1], bounds.max[1])
+        + axis_distance_squared(center[2], bounds.min[2], bounds.max[2]);
     distance_squared <= center[3] * center[3]
 }
 
 /// Whether a spot light's cone can reach a box's bounding sphere (Bart Wronski's test).
-#[allow(clippy::needless_range_loop)]
 fn cone_hits_box(light: &CullLight, bounds: &ClusterBounds) -> bool {
-    let mut sphere = [0.0f32; 3];
-    let mut radius_squared = 0.0;
-    for axis in 0..3 {
-        sphere[axis] = (bounds.min[axis] + bounds.max[axis]) * 0.5;
-        let half = (bounds.max[axis] - bounds.min[axis]) * 0.5;
-        radius_squared += half * half;
-    }
-    let radius = radius_squared.sqrt();
-    let mut v = [0.0f32; 3];
-    let mut length_squared = 0.0;
-    let mut along = 0.0;
-    for axis in 0..3 {
-        v[axis] = sphere[axis] - light.center_radius[axis];
-        length_squared += v[axis] * v[axis];
-        along += v[axis] * light.direction_cos[axis];
-    }
-    let (cos, sin) = (light.direction_cos[3], light.sin[0]);
+    let axis = |i: usize| {
+        let sphere = (bounds.min[i] + bounds.max[i]) * 0.5;
+        let half = (bounds.max[i] - bounds.min[i]) * 0.5;
+        (half, sphere - light.center_radius[i])
+    };
+    let [(hx, vx), (hy, vy), (hz, vz)] = [axis(0), axis(1), axis(2)];
+    let radius = (hx * hx + hy * hy + hz * hz).sqrt();
+    let length_squared = vx * vx + vy * vy + vz * vz;
+    let direction = light.direction_cos;
+    let along = vx * direction[0] + vy * direction[1] + vz * direction[2];
+    let (cos, sin) = (direction[3], light.sin[0]);
     let closest = cos * (length_squared - along * along).max(0.0).sqrt() - along * sin;
     let angle_cull = closest > radius;
     let front_cull = along > radius + light.center_radius[3];

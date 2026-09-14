@@ -27,37 +27,34 @@ struct CullLight {
 @group(0) @binding(3) var<storage, read_write> cluster_ranges: array<vec2<u32>>;
 @group(0) @binding(4) var<storage, read_write> cluster_indices: array<u32>;
 
-fn sphere_hits_box(center: vec4<f32>, box: ClusterBounds) -> bool {
-    var distance_squared = 0.0;
-    for (var axis = 0; axis < 3; axis++) {
-        let v = center[axis];
-        if v < box.min[axis] {
-            let d = box.min[axis] - v;
-            distance_squared += d * d;
-        } else if v > box.max[axis] {
-            let d = v - box.max[axis];
-            distance_squared += d * d;
-        }
+// Squared distance from a coordinate to an interval (0 inside it).
+fn axis_distance_squared(v: f32, lo: f32, hi: f32) -> f32 {
+    if v < lo {
+        let d = lo - v;
+        return d * d;
+    } else if v > hi {
+        let d = v - hi;
+        return d * d;
     }
+    return 0.0;
+}
+
+// Written out per axis (no loops over vector components), which FXC on D3D12 needs; the sums
+// run in the same order as cpu.rs.
+fn sphere_hits_box(center: vec4<f32>, box: ClusterBounds) -> bool {
+    let distance_squared = axis_distance_squared(center.x, box.min.x, box.max.x)
+        + axis_distance_squared(center.y, box.min.y, box.max.y)
+        + axis_distance_squared(center.z, box.min.z, box.max.z);
     return distance_squared <= center.w * center.w;
 }
 
 fn cone_hits_box(light: CullLight, box: ClusterBounds) -> bool {
-    var sphere = vec3<f32>(0.0);
-    var radius_squared = 0.0;
-    for (var axis = 0; axis < 3; axis++) {
-        sphere[axis] = (box.min[axis] + box.max[axis]) * 0.5;
-        let half = (box.max[axis] - box.min[axis]) * 0.5;
-        radius_squared += half * half;
-    }
-    let radius = sqrt(radius_squared);
-    var length_squared = 0.0;
-    var along = 0.0;
-    for (var axis = 0; axis < 3; axis++) {
-        let v = sphere[axis] - light.center_radius[axis];
-        length_squared += v * v;
-        along += v * light.direction_cos[axis];
-    }
+    let sphere = (box.min.xyz + box.max.xyz) * 0.5;
+    let half = (box.max.xyz - box.min.xyz) * 0.5;
+    let radius = sqrt(half.x * half.x + half.y * half.y + half.z * half.z);
+    let v = sphere - light.center_radius.xyz;
+    let length_squared = v.x * v.x + v.y * v.y + v.z * v.z;
+    let along = v.x * light.direction_cos.x + v.y * light.direction_cos.y + v.z * light.direction_cos.z;
     let cos_outer = light.direction_cos.w;
     let sin_outer = light.sin.x;
     let closest = cos_outer * sqrt(max(length_squared - along * along, 0.0)) - along * sin_outer;

@@ -85,7 +85,39 @@ pub enum PendingAction {
     NewScene,
     OpenScene(PathBuf),
     Exit,
+    /// Generate the entity's ragdoll file from its skeleton.
+    GenerateRagdoll(Entity),
+    /// Write an edited ragdoll asset for the entity (one undo step per `merge_key` run).
+    EditRagdoll {
+        entity: Entity,
+        asset: ackee_engine::ragdoll::RagdollAsset,
+        label: String,
+        merge_key: Option<String>,
+    },
+    /// Start (or stop) the sandbox preview of the entity's ragdoll.
+    PreviewRagdoll(Entity),
+    /// Drop the selected bodies into place with two seconds of physics.
+    SimulateSelection,
 }
+
+impl PendingAction {
+    /// Whether the action throws away the document, so unsaved changes are asked about.
+    fn discards_document(&self) -> bool {
+        matches!(self, Self::NewScene | Self::OpenScene(_) | Self::Exit)
+    }
+}
+
+/// A running ragdoll preview: the bone outlines of the entity's ragdoll after the time since
+/// it started, re-simulated every frame for up to `PREVIEW_SECONDS`.
+#[derive(Debug)]
+pub struct RagdollPreview {
+    pub entity: Entity,
+    pub started: Instant,
+    pub lines: Vec<ackee_editor_core::gizmos::GizmoLine>,
+}
+
+/// How long a ragdoll preview runs.
+pub const PREVIEW_SECONDS: f32 = 3.0;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Dialog {
@@ -106,6 +138,11 @@ pub struct UiState {
     pub debug_view: ackee_engine::render::DebugView,
     /// Draw collider shapes, joints and contacts over the view.
     pub physics_debug: bool,
+    /// The scale tool resizes the selection's collider shape instead of the entity.
+    pub collider_handles: bool,
+    pub ragdoll_preview: Option<RagdollPreview>,
+    /// The ragdoll panel's copy of the selection's asset file: entity, file, asset.
+    pub ragdoll_panel: Option<(Entity, PathBuf, ackee_engine::ragdoll::RagdollAsset)>,
     /// The viewport's size in physical pixels, measured while drawing the UI.
     pub viewport_pixels: Option<[u32; 2]>,
     /// The viewport's rectangle in window pixels: left, top, width, height.
@@ -190,6 +227,9 @@ impl EditorApp {
                 view: ViewCamera::Scene,
                 debug_view: ackee_engine::render::DebugView::None,
                 physics_debug: false,
+                collider_handles: false,
+                ragdoll_preview: None,
+                ragdoll_panel: None,
                 viewport_pixels: None,
                 viewport_rect: None,
                 viewport_texture: None,
@@ -319,8 +359,13 @@ impl EditorApp {
             });
 
         if let Some(action) = self.ui.pending.take() {
-            self.guarded(action);
+            if action.discards_document() {
+                self.guarded(action);
+            } else {
+                self.run_pending(action);
+            }
         }
+        self.advance_ragdoll_preview();
         self.dialogs(ui.ctx());
 
         if !ui.ctx().input(|i| i.pointer.any_down()) {
@@ -416,6 +461,73 @@ impl EditorApp {
                 }
             }
             PendingAction::Exit => self.ui.exit = true,
+            PendingAction::GenerateRagdoll(entity) => {
+                self.ui.ragdoll_panel = None;
+                if let Some(path) = self.ui.report(self.editor.generate_ragdoll(entity)) {
+                    self.ui.notify(format!("Generated {}", path.display()));
+                }
+            }
+            PendingAction::EditRagdoll {
+                entity,
+                asset,
+                label,
+                merge_key,
+            } => {
+                self.ui.ragdoll_panel = None;
+                let result = self
+                    .editor
+                    .edit_ragdoll_merged(entity, &label, merge_key, |target| *target = asset);
+                self.ui.report(result);
+            }
+            PendingAction::PreviewRagdoll(entity) => {
+                if self
+                    .ui
+                    .ragdoll_preview
+                    .as_ref()
+                    .is_some_and(|p| p.entity == entity)
+                {
+                    self.ui.ragdoll_preview = None;
+                } else {
+                    self.ui.ragdoll_preview = Some(RagdollPreview {
+                        entity,
+                        started: Instant::now(),
+                        lines: Vec::new(),
+                    });
+                }
+            }
+            PendingAction::SimulateSelection => {
+                if let Some(moved) = self.ui.report(self.editor.simulate_selection(2.0)) {
+                    self.ui.notify(format!("Simulated 2 s: {moved} moved"));
+                }
+            }
+        }
+    }
+
+    /// Re-simulates the running ragdoll preview for the time since it started, and ends it
+    /// after [`PREVIEW_SECONDS`] or when the entity is no longer selected.
+    fn advance_ragdoll_preview(&mut self) {
+        let Some(preview) = &self.ui.ragdoll_preview else {
+            return;
+        };
+        let elapsed = preview.started.elapsed().as_secs_f32();
+        let entity = preview.entity;
+        if elapsed > PREVIEW_SECONDS
+            || !self.editor.is_selected(entity)
+            || !self.editor.is_editing()
+        {
+            self.ui.ragdoll_preview = None;
+            return;
+        }
+        match self.editor.ragdoll_preview_lines(entity, elapsed) {
+            Ok(lines) => {
+                if let Some(preview) = &mut self.ui.ragdoll_preview {
+                    preview.lines = lines;
+                }
+            }
+            Err(error) => {
+                self.ui.ragdoll_preview = None;
+                self.ui.error(error);
+            }
         }
     }
 
@@ -835,6 +947,16 @@ impl EditorApp {
                 );
             ui.toggle_value(&mut self.ui.physics_debug, "Physics")
                 .on_hover_text("Draw collider shapes, joints and contacts");
+            ui.toggle_value(&mut self.ui.collider_handles, "Collider")
+                .on_hover_text("The scale tool resizes the selection's collider shape instead of the entity");
+            let can_simulate = self.editor.is_editing() && self.editor.selection().is_some();
+            if ui
+                .add_enabled(can_simulate, egui::Button::new("Simulate"))
+                .on_hover_text("Run two seconds of physics on the selected bodies (everything else stays put) and keep where they land; undo restores them")
+                .clicked()
+            {
+                self.ui.pending = Some(PendingAction::SimulateSelection);
+            }
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let building = self.ui.build.as_ref().is_some_and(|b| b.result().is_none());

@@ -11,11 +11,12 @@ use ackee_engine::scene::format::{
     AnimatorDesc, AxisMode, Camera2dDesc, CameraDesc, CharacterControllerDesc, ColliderDesc,
     CombineRule, DEFAULT_LAYER, EntityDesc, JointAxisDesc, JointDesc, JointKind, JointMotorDesc,
     JointSolver, LightDesc, LightProbesDesc, MaterialDesc, MeshDesc, ParticlesDesc, PointLightDesc,
-    RigidBodyDesc, ShapeDesc, SpotLightDesc, SpriteDesc, TransformDesc,
+    RagdollDesc, RagdollModeDesc, RigidBodyDesc, ShapeDesc, SpotLightDesc, SpriteDesc,
+    TransformDesc,
 };
 use egui::{Color32, RichText, Ui};
 
-use crate::app::UiState;
+use crate::app::{PendingAction, UiState};
 use crate::hierarchy::RowPayload;
 use crate::viewport::AssetPayload;
 
@@ -157,6 +158,13 @@ pub fn show(ui: &mut Ui, editor: &mut Editor, state: &mut UiState) {
                     &mut desc.animator,
                     !inherited(|t| t.animator.is_some()),
                     |ui, animator| reflected_ui(ui, "animator", animator, editor.asset_root()),
+                );
+                optional(
+                    ui,
+                    "Ragdoll",
+                    &mut desc.ragdoll,
+                    !inherited(|t| t.ragdoll.is_some()),
+                    |ui, ragdoll| ragdoll_ui(ui, ragdoll, editor, state, entity),
                 );
             });
 
@@ -605,6 +613,318 @@ fn collider_ui(ui: &mut Ui, collider: &mut ColliderDesc, asset_root: &Path, laye
         });
         ui.end_row();
     });
+}
+
+/// The ragdoll section: the component's settings, then the skeleton with its bones, the
+/// Generate and Preview buttons, and the bones of the entity's ragdoll file, edited with undo.
+fn ragdoll_ui(
+    ui: &mut Ui,
+    ragdoll: &mut RagdollDesc,
+    editor: &mut Editor,
+    state: &mut UiState,
+    entity: Entity,
+) {
+    use ackee_engine::ragdoll::RagdollShape;
+
+    let editing = editor.is_editing();
+    grid(ui, "ragdoll", |ui| {
+        ui.label("Asset");
+        let mut path = ragdoll.asset.clone().unwrap_or_default();
+        if asset_field_of(ui, &mut path, editor.asset_root(), Some(AssetKind::Ragdoll)) {
+            ragdoll.asset = (!path.is_empty()).then_some(path);
+        }
+        ui.end_row();
+
+        ui.label("Mode");
+        let modes = ["Kinematic", "Dynamic", "Powered", "Partial"];
+        let current = match ragdoll.mode {
+            RagdollModeDesc::Kinematic => 0,
+            RagdollModeDesc::Dynamic => 1,
+            RagdollModeDesc::Powered => 2,
+            RagdollModeDesc::Partial { .. } => 3,
+        };
+        let mut selected = current;
+        egui::ComboBox::from_id_salt("ragdoll_mode")
+            .selected_text(modes[current])
+            .show_ui(ui, |ui| {
+                for (i, mode) in modes.iter().enumerate() {
+                    ui.selectable_value(&mut selected, i, *mode);
+                }
+            });
+        ui.end_row();
+        if selected != current {
+            ragdoll.mode = match selected {
+                0 => RagdollModeDesc::Kinematic,
+                1 => RagdollModeDesc::Dynamic,
+                2 => RagdollModeDesc::Powered,
+                _ => RagdollModeDesc::Partial {
+                    root_bone: "spine".into(),
+                },
+            };
+        }
+        if let RagdollModeDesc::Partial { root_bone } = &mut ragdoll.mode {
+            ui.label("Root bone");
+            ui.text_edit_singleline(root_bone);
+            ui.end_row();
+        }
+        ui.label("Strength");
+        ui.add(egui::Slider::new(&mut ragdoll.strength, 0.0..=1.0));
+        ui.end_row();
+        ui.label("Balance");
+        ui.add(egui::Slider::new(&mut ragdoll.balance, 0.0..=1.0));
+        ui.end_row();
+        ui.label("Total mass");
+        let mut mass = ragdoll.total_mass.unwrap_or(70.0);
+        if ui
+            .add(
+                egui::DragValue::new(&mut mass)
+                    .speed(0.5)
+                    .range(1.0..=1000.0)
+                    .suffix(" kg"),
+            )
+            .changed()
+        {
+            ragdoll.total_mass = Some(mass);
+        }
+        ui.end_row();
+        ui.label("Get up (face down)");
+        ui.text_edit_singleline(&mut ragdoll.get_up_face_down_clip);
+        ui.end_row();
+        ui.label("Get up (face up)");
+        ui.text_edit_singleline(&mut ragdoll.get_up_face_up_clip);
+        ui.end_row();
+    });
+
+    ui.horizontal(|ui| {
+        if ui
+            .add_enabled(editing, egui::Button::new("Generate"))
+            .on_hover_text("Build a ragdoll from the skeleton and skin weights, save it next to the model and use it here (undoable)")
+            .clicked()
+        {
+            state.pending = Some(PendingAction::GenerateRagdoll(entity));
+        }
+        let previewing = state
+            .ragdoll_preview
+            .as_ref()
+            .is_some_and(|p| p.entity == entity);
+        let label = if previewing { "Stop preview" } else { "Preview" };
+        if ui
+            .add_enabled(editing, egui::Button::new(label))
+            .on_hover_text("Simulate the ragdoll loose in a copy of the scene for three seconds and draw where its bones go")
+            .clicked()
+        {
+            state.pending = Some(PendingAction::PreviewRagdoll(entity));
+        }
+    });
+
+    // The skeleton, parents first, marking joints that have bodies.
+    let joints = editor.skeleton_view(entity);
+    if joints.is_empty() {
+        ui.label(RichText::new("No skeleton: the mesh isn't a skinned glTF").weak());
+        return;
+    }
+    egui::CollapsingHeader::new("Skeleton")
+        .id_salt("ragdoll_skeleton")
+        .show(ui, |ui| {
+            for joint in &joints {
+                let marker = if joint.bone.is_some() { "●" } else { "○" };
+                ui.label(format!(
+                    "{}{marker} {}",
+                    "    ".repeat(joint.depth),
+                    joint.name
+                ));
+            }
+        });
+
+    // The file's bones, edited in place; every change is written through the editor with
+    // undo (frames of one drag merge into one step).
+    let Some(path) = editor.ragdoll_asset_path(entity) else {
+        ui.label(RichText::new("Generate or name a ragdoll file to edit its bones").weak());
+        return;
+    };
+    let cached = match &state.ragdoll_panel {
+        Some((e, p, asset)) if *e == entity && *p == path => Some(asset.clone()),
+        _ => None,
+    };
+    let asset = match cached {
+        Some(asset) => asset,
+        None => match editor.ragdoll_asset(entity) {
+            Ok(asset) => {
+                state.ragdoll_panel = Some((entity, path.clone(), asset.clone()));
+                asset
+            }
+            Err(error) => {
+                ui.label(RichText::new(error).color(Color32::from_rgb(255, 120, 120)));
+                return;
+            }
+        },
+    };
+    let mut edited = asset.clone();
+    egui::CollapsingHeader::new(format!("Bones ({})", edited.bones.len()))
+        .id_salt("ragdoll_bones")
+        .show(ui, |ui| {
+            ui.add_enabled_ui(editing, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Total mass");
+                    ui.add(
+                        egui::DragValue::new(&mut edited.total_mass)
+                            .speed(0.5)
+                            .range(1.0..=1000.0)
+                            .suffix(" kg"),
+                    );
+                });
+                for (index, bone) in edited.bones.iter_mut().enumerate() {
+                    egui::CollapsingHeader::new(format!("{index}: {}", bone.bone))
+                        .id_salt(("ragdoll_bone", index))
+                        .show(ui, |ui| {
+                            grid(ui, &format!("ragdoll_bone_{index}"), |ui| {
+                                ui.label("Shape");
+                                let kinds = ["Capsule", "Box", "Sphere"];
+                                let current = match bone.shape {
+                                    RagdollShape::Capsule { .. } => 0,
+                                    RagdollShape::Box { .. } => 1,
+                                    RagdollShape::Sphere { .. } => 2,
+                                };
+                                let mut selected = current;
+                                egui::ComboBox::from_id_salt(("ragdoll_shape", index))
+                                    .selected_text(kinds[current])
+                                    .show_ui(ui, |ui| {
+                                        for (i, kind) in kinds.iter().enumerate() {
+                                            ui.selectable_value(&mut selected, i, *kind);
+                                        }
+                                    });
+                                ui.end_row();
+                                if selected != current {
+                                    let extent = bone.shape.extent().max(0.05);
+                                    bone.shape = match selected {
+                                        0 => RagdollShape::Capsule {
+                                            half_height: extent * 0.5,
+                                            radius: extent * 0.5,
+                                        },
+                                        1 => RagdollShape::Box {
+                                            half_extents: [extent * 0.5; 3],
+                                        },
+                                        _ => RagdollShape::Sphere { radius: extent },
+                                    };
+                                }
+                                match &mut bone.shape {
+                                    RagdollShape::Capsule {
+                                        half_height,
+                                        radius,
+                                    } => {
+                                        ui.label("Half height");
+                                        ui.add(
+                                            egui::DragValue::new(half_height)
+                                                .speed(0.005)
+                                                .range(0.0..=10.0),
+                                        );
+                                        ui.end_row();
+                                        ui.label("Radius");
+                                        ui.add(
+                                            egui::DragValue::new(radius)
+                                                .speed(0.005)
+                                                .range(0.001..=10.0),
+                                        );
+                                        ui.end_row();
+                                    }
+                                    RagdollShape::Box { half_extents } => {
+                                        ui.label("Half extents");
+                                        ui.horizontal(|ui| {
+                                            for value in half_extents.iter_mut() {
+                                                ui.add(
+                                                    egui::DragValue::new(value)
+                                                        .speed(0.005)
+                                                        .range(0.001..=10.0),
+                                                );
+                                            }
+                                        });
+                                        ui.end_row();
+                                    }
+                                    RagdollShape::Sphere { radius } => {
+                                        ui.label("Radius");
+                                        ui.add(
+                                            egui::DragValue::new(radius)
+                                                .speed(0.005)
+                                                .range(0.001..=10.0),
+                                        );
+                                        ui.end_row();
+                                    }
+                                }
+                                ui.label("Offset");
+                                ui.horizontal(|ui| {
+                                    for value in bone.offset.iter_mut() {
+                                        ui.add(egui::DragValue::new(value).speed(0.005));
+                                    }
+                                });
+                                ui.end_row();
+                                ui.label("Rotation");
+                                ui.horizontal(|ui| {
+                                    for value in bone.rotation.iter_mut() {
+                                        ui.add(egui::DragValue::new(value).speed(0.5).suffix("°"));
+                                    }
+                                });
+                                ui.end_row();
+                                ui.label("Mass share");
+                                ui.add(
+                                    egui::DragValue::new(&mut bone.mass_share)
+                                        .speed(0.005)
+                                        .range(0.0001..=1.0),
+                                );
+                                ui.end_row();
+                                ui.label("Drive");
+                                ui.add(egui::Slider::new(&mut bone.drive, 0.0..=2.0));
+                                ui.end_row();
+                                if let Some(joint) = &mut bone.joint {
+                                    ui.label("Swing 1");
+                                    ui.add(
+                                        egui::DragValue::new(&mut joint.swing1)
+                                            .speed(0.5)
+                                            .range(0.0..=180.0)
+                                            .suffix("°"),
+                                    );
+                                    ui.end_row();
+                                    ui.label("Swing 2");
+                                    ui.add(
+                                        egui::DragValue::new(&mut joint.swing2)
+                                            .speed(0.5)
+                                            .range(0.0..=180.0)
+                                            .suffix("°"),
+                                    );
+                                    ui.end_row();
+                                    ui.label("Twist");
+                                    ui.horizontal(|ui| {
+                                        ui.add(
+                                            egui::DragValue::new(&mut joint.twist[0])
+                                                .speed(0.5)
+                                                .range(-180.0..=0.0)
+                                                .suffix("°"),
+                                        );
+                                        ui.add(
+                                            egui::DragValue::new(&mut joint.twist[1])
+                                                .speed(0.5)
+                                                .range(0.0..=180.0)
+                                                .suffix("°"),
+                                        );
+                                    });
+                                    ui.end_row();
+                                } else {
+                                    ui.label("Joint");
+                                    ui.label(RichText::new("root bone").weak());
+                                    ui.end_row();
+                                }
+                            });
+                        });
+                }
+            });
+        });
+    if editing && edited != asset {
+        state.pending = Some(PendingAction::EditRagdoll {
+            entity,
+            asset: edited,
+            label: "Edit ragdoll".into(),
+            merge_key: Some("ragdoll".into()),
+        });
+    }
 }
 
 fn joint_ui(ui: &mut Ui, joint: &mut JointDesc, editor: &Editor) {
@@ -1293,7 +1613,7 @@ fn add_component_menu(
     ui.menu_button("Add Component", |ui| {
         ui.label(RichText::new("Engine").weak());
         type AddComponent = fn(&mut EntityDesc);
-        let engine: [(&str, bool, AddComponent); 14] = [
+        let engine: [(&str, bool, AddComponent); 15] = [
             ("Mesh", desc.mesh.is_some(), |d| {
                 d.mesh = Some(MeshDesc::Cube)
             }),
@@ -1339,6 +1659,9 @@ fn add_component_menu(
             }),
             ("Animator", desc.animator.is_some(), |d| {
                 d.animator = Some(AnimatorDesc::default())
+            }),
+            ("Ragdoll", desc.ragdoll.is_some(), |d| {
+                d.ragdoll = Some(RagdollDesc::default())
             }),
         ];
         for (label, present, add) in engine {

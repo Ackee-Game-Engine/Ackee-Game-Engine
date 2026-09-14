@@ -27,6 +27,24 @@ either language.
     surfaces are drawn over each other).
   - The toolbar's **Physics** toggle outlines every collider, joint and contact, while editing
     (colliders where the scene puts them) and in play mode (where the simulation has them).
+  - The selection's own collider is outlined in green and its joint drawn in orange: the
+    anchor cross and axis, a hinge's arc between its limits, a slider's travel, a rope's
+    reach, a ball joint's swing cone and twist range. With the toolbar's **Collider** toggle
+    on, the scale tool (R) resizes the collider's shape instead of the entity: boxes by axis,
+    balls by the largest change, capsules and cylinders along and across their axis.
+  - **Simulate** in the toolbar runs two seconds of physics on the selected bodies while
+    everything else stays put, and keeps where they land (one undo step). Use it to drop props
+    onto the floor or settle a pile of crates. Only primitive colliders take part.
+  - **Ragdolls:** a skinned entity's inspector has a Ragdoll section (add it from the
+    component menu): the asset file, the starting mode, motor strength and balance, the mass
+    for a generated ragdoll and the get-up clips. **Generate** builds a ragdoll from the
+    skeleton and skin weights, saves it next to the model as `<model>.ragdoll.ron` and names
+    it in the entity, all as one undo step; the skeleton view lists every joint with a mark
+    on the ones that have bodies; the bones list edits each bone's shape, offset, rotation,
+    mass share, drive and joint limits in the file, with undo. The selection's bones are
+    outlined in the scene view (magenta) with their swing cones and twist ranges, and
+    **Preview** simulates the ragdoll loose in a copy of the scene for three seconds and draws
+    where its bones go (cyan) without changing anything.
 - **Hierarchy:** the scene as a tree, with a filter. Create entities from presets (Empty, Cube,
   Sphere, Plane, Capsule, Physics Cube, Directional Light, Point Light, Spot Light, Camera,
   Sprite, 2D Camera, Particle Emitter), at the top level or as children (right-click > Create Child); rename, duplicate

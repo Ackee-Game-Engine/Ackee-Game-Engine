@@ -25,7 +25,7 @@ use ackee_engine::game::{
 };
 use ackee_engine::platform::Input;
 use ackee_engine::reflect::{FieldMeta, PropertyValue, TypeDesc};
-use ackee_engine::render::{Camera, DirectionalLight};
+use ackee_engine::render::{Camera, DirectionalLight, PointLight, SpotLight};
 use ackee_engine::scene::format::{
     CameraDesc, ComponentDesc, EntityDesc, EnvironmentDesc, LightDesc, MaterialDesc, MeshDesc,
     PropertyLiteral, SceneFile, TransformDesc,
@@ -138,6 +138,8 @@ pub enum Preset {
     Capsule,
     PhysicsCube,
     DirectionalLight,
+    PointLight,
+    SpotLight,
     Camera,
     Sprite,
     Camera2d,
@@ -145,7 +147,7 @@ pub enum Preset {
 }
 
 impl Preset {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 13] = [
         Self::Empty,
         Self::Cube,
         Self::Sphere,
@@ -153,6 +155,8 @@ impl Preset {
         Self::Capsule,
         Self::PhysicsCube,
         Self::DirectionalLight,
+        Self::PointLight,
+        Self::SpotLight,
         Self::Camera,
         Self::Sprite,
         Self::Camera2d,
@@ -168,6 +172,8 @@ impl Preset {
             Self::Capsule => "Capsule",
             Self::PhysicsCube => "Physics Cube",
             Self::DirectionalLight => "Directional Light",
+            Self::PointLight => "Point Light",
+            Self::SpotLight => "Spot Light",
             Self::Camera => "Camera",
             Self::Sprite => "Sprite",
             Self::Camera2d => "2D Camera",
@@ -229,6 +235,23 @@ impl Preset {
                     ..Default::default()
                 }),
                 ..named("Sun")
+            },
+            Self::PointLight => EntityDesc {
+                transform: TransformDesc {
+                    translation: [0.0, 2.0, 0.0],
+                    ..Default::default()
+                },
+                point_light: Some(ackee_engine::scene::format::PointLightDesc::default()),
+                ..named("Point Light")
+            },
+            Self::SpotLight => EntityDesc {
+                transform: TransformDesc {
+                    translation: [0.0, 4.0, 0.0],
+                    rotation: [-90.0, 0.0, 0.0],
+                    ..Default::default()
+                },
+                spot_light: Some(ackee_engine::scene::format::SpotLightDesc::default()),
+                ..named("Spot Light")
             },
             Self::Camera => EntityDesc {
                 transform: TransformDesc {
@@ -2047,6 +2070,16 @@ impl Editor {
         );
         markers.extend(
             self.world
+                .query_ref::<(Entity, &PointLight)>()
+                .map(|(e, _)| (e, EntityKind::Light)),
+        );
+        markers.extend(
+            self.world
+                .query_ref::<(Entity, &SpotLight)>()
+                .map(|(e, _)| (e, EntityKind::Light)),
+        );
+        markers.extend(
+            self.world
                 .query_ref::<(Entity, &ackee_engine::render::Camera2d)>()
                 .map(|(e, _)| (e, EntityKind::Camera)),
         );
@@ -2235,7 +2268,10 @@ fn row(
 ) -> HierarchyRow {
     let kind = if desc.camera.is_some() || desc.camera_2d.is_some() {
         EntityKind::Camera
-    } else if desc.directional_light.is_some() {
+    } else if desc.directional_light.is_some()
+        || desc.point_light.is_some()
+        || desc.spot_light.is_some()
+    {
         EntityKind::Light
     } else if desc.mesh.is_some() {
         EntityKind::Mesh

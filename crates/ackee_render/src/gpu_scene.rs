@@ -151,6 +151,8 @@ pub struct RenderStats {
     pub shadow_draws: u32,
     /// Whether the forward pass used indirect draws.
     pub indirect: bool,
+    /// Point and spot lights shading the frame (those reaching into the view).
+    pub local_lights: u32,
 }
 
 /// Where per-object data lives on the GPU.

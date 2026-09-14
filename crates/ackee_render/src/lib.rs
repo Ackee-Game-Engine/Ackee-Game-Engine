@@ -26,7 +26,8 @@ pub mod ui;
 
 pub use caps::{RenderCaps, Tier};
 pub use components::{
-    Camera, Camera2d, DirectionalLight, MAX_JOINTS, MeshRenderer, SkinnedMeshRenderer, Sprite,
+    Camera, Camera2d, DirectionalLight, MAX_DIRECTIONAL_LIGHTS, MAX_JOINTS, MeshRenderer,
+    PointLight, SkinnedMeshRenderer, SpotLight, Sprite,
 };
 pub use error::RenderError;
 pub use gpu_scene::{OBJECT_CHUNK, RenderStats};
@@ -34,8 +35,8 @@ pub use particles::ParticleEmitter;
 pub use post::PostSettings;
 pub use renderer::MaterialTemplate;
 pub use renderer::{
-    GpuMesh, GpuTexture, Material, MaterialDesc, MaterialTexture, Readback, Renderer, RendererInfo,
-    TextureOptions, read_texture, read_texture_async,
+    GpuMesh, GpuTexture, MAX_LOCAL_LIGHTS, Material, MaterialDesc, MaterialTexture, Readback,
+    Renderer, RendererInfo, TextureOptions, read_texture, read_texture_async,
 };
 
 /// Re-exported so applications can pass wgpu surface targets without a direct dependency.

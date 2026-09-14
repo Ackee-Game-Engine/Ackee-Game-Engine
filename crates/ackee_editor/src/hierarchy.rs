@@ -24,7 +24,11 @@ pub fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
                     if ui.button(preset.label()).clicked() {
                         let mut desc = preset.entity();
                         if !matches!(preset, Preset::DirectionalLight | Preset::Camera) {
-                            desc.transform.translation = editor.placement_point().to_array();
+                            // Presets like lights sit above the point they're placed at.
+                            let offset =
+                                ackee_engine::prelude::Vec3::from(desc.transform.translation);
+                            desc.transform.translation =
+                                (editor.placement_point() + offset).to_array();
                         }
                         let result = editor.create(desc, &format!("Create {}", preset.label()));
                         state.report(result);

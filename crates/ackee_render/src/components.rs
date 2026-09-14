@@ -32,10 +32,15 @@ impl Default for Camera {
 }
 
 /// A light shining along the entity's forward (-Z) direction.
+///
+/// The first one with `shadows` (or else the first one) is the main light: it casts the
+/// shadows and provides the ambient light. Up to [`MAX_DIRECTIONAL_LIGHTS`] light the scene.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DirectionalLight {
     /// Linear RGB color.
     pub color: [f32; 3],
+    /// Illuminance in kilolux: 1.0 is an overcast day, 100 direct sunlight. The renderer's
+    /// light unit is the kilolux.
     pub intensity: f32,
     /// Linear RGB ambient light added everywhere (a stand-in for global illumination).
     pub ambient: [f32; 3],
@@ -52,6 +57,61 @@ impl Default for DirectionalLight {
             intensity: 1.15,
             ambient: [0.10, 0.11, 0.14],
             shadows: true,
+        }
+    }
+}
+
+/// Directional lights shading a frame; more are ignored.
+pub const MAX_DIRECTIONAL_LIGHTS: usize = 4;
+
+/// A light shining in every direction from the entity's position.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PointLight {
+    /// Linear RGB color.
+    pub color: [f32; 3],
+    /// Luminous power in lumens.
+    pub intensity: f32,
+    /// Distance at which the light has smoothly faded to nothing.
+    pub range: f32,
+}
+
+impl Component for PointLight {}
+
+impl Default for PointLight {
+    fn default() -> Self {
+        Self {
+            color: [1.0, 0.9, 0.75],
+            intensity: 800.0,
+            range: 10.0,
+        }
+    }
+}
+
+/// A cone of light along the entity's forward (-Z) direction.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SpotLight {
+    /// Linear RGB color.
+    pub color: [f32; 3],
+    /// Luminous intensity in candela along the axis.
+    pub intensity: f32,
+    /// Distance at which the light has smoothly faded to nothing.
+    pub range: f32,
+    /// Half-angle (radians) inside which the light is at full strength.
+    pub inner_angle: f32,
+    /// Half-angle (radians) at which the light has faded to nothing.
+    pub outer_angle: f32,
+}
+
+impl Component for SpotLight {}
+
+impl Default for SpotLight {
+    fn default() -> Self {
+        Self {
+            color: [1.0, 0.95, 0.85],
+            intensity: 400.0,
+            range: 15.0,
+            inner_angle: 20f32.to_radians(),
+            outer_angle: 30f32.to_radians(),
         }
     }
 }

@@ -96,6 +96,10 @@ pub struct EntityDesc {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub directional_light: Option<LightDesc>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub point_light: Option<PointLightDesc>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spot_light: Option<SpotLightDesc>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub rigid_body: Option<RigidBodyDesc>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub collider: Option<ColliderDesc>,
@@ -390,11 +394,13 @@ impl Default for CameraDesc {
     }
 }
 
+/// The sun: a light shining along the entity's forward (-Z) direction.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Reflect)]
 #[serde(default)]
 pub struct LightDesc {
     #[reflect(color)]
     pub color: [f32; 3],
+    /// Illuminance in kilolux (1.0 is an overcast day).
     #[reflect(step = 0.02)]
     pub intensity: f32,
     #[reflect(color)]
@@ -409,6 +415,62 @@ impl Default for LightDesc {
             intensity: 3.0,
             ambient: [0.08, 0.09, 0.12],
             shadows: true,
+        }
+    }
+}
+
+/// A light shining in every direction from the entity's position.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Reflect)]
+#[serde(default)]
+pub struct PointLightDesc {
+    #[reflect(color)]
+    pub color: [f32; 3],
+    /// Luminous power in lumens (a 60 W bulb gives about 800).
+    #[reflect(step = 10.0)]
+    pub intensity: f32,
+    /// Distance in meters at which the light has faded to nothing.
+    #[reflect(step = 0.1)]
+    pub range: f32,
+}
+
+impl Default for PointLightDesc {
+    fn default() -> Self {
+        Self {
+            color: [1.0, 0.9, 0.75],
+            intensity: 800.0,
+            range: 10.0,
+        }
+    }
+}
+
+/// A cone of light along the entity's forward (-Z) direction.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Reflect)]
+#[serde(default)]
+pub struct SpotLightDesc {
+    #[reflect(color)]
+    pub color: [f32; 3],
+    /// Luminous intensity in candela along the axis.
+    #[reflect(step = 10.0)]
+    pub intensity: f32,
+    /// Distance in meters at which the light has faded to nothing.
+    #[reflect(step = 0.1)]
+    pub range: f32,
+    /// Half-angle in degrees inside which the light is at full strength.
+    #[reflect(label = "Inner angle", range(0.0, 90.0))]
+    pub inner_degrees: f32,
+    /// Half-angle in degrees at which the light has faded to nothing.
+    #[reflect(label = "Outer angle", range(0.0, 90.0))]
+    pub outer_degrees: f32,
+}
+
+impl Default for SpotLightDesc {
+    fn default() -> Self {
+        Self {
+            color: [1.0, 0.95, 0.85],
+            intensity: 400.0,
+            range: 15.0,
+            inner_degrees: 20.0,
+            outer_degrees: 30.0,
         }
     }
 }
@@ -1097,6 +1159,8 @@ pub fn merge_prefab(template: EntityDesc, instance: &EntityDesc) -> EntityDesc {
         material,
         camera,
         directional_light,
+        point_light,
+        spot_light,
         rigid_body,
         collider,
         character_controller,

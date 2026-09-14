@@ -9,8 +9,8 @@ use std::path::Path;
 use ackee_engine::reflect::{FieldDesc, FieldFlags, FieldMeta, PropertyValue, Reflect, TypeDesc};
 use ackee_engine::scene::format::{
     AnimatorDesc, Camera2dDesc, CameraDesc, CharacterControllerDesc, ColliderDesc, EntityDesc,
-    LightDesc, MaterialDesc, MeshDesc, ParticlesDesc, RigidBodyDesc, ShapeDesc, SpriteDesc,
-    TransformDesc,
+    LightDesc, MaterialDesc, MeshDesc, ParticlesDesc, PointLightDesc, RigidBodyDesc, ShapeDesc,
+    SpotLightDesc, SpriteDesc, TransformDesc,
 };
 use egui::{Color32, RichText, Ui};
 
@@ -73,6 +73,20 @@ pub fn show(ui: &mut Ui, editor: &mut Editor, state: &mut UiState) {
                     &mut desc.directional_light,
                     !inherited(|t| t.directional_light.is_some()),
                     |ui, light| reflected_ui(ui, "light", light, editor.asset_root()),
+                );
+                optional(
+                    ui,
+                    "Point Light",
+                    &mut desc.point_light,
+                    !inherited(|t| t.point_light.is_some()),
+                    |ui, light| reflected_ui(ui, "point light", light, editor.asset_root()),
+                );
+                optional(
+                    ui,
+                    "Spot Light",
+                    &mut desc.spot_light,
+                    !inherited(|t| t.spot_light.is_some()),
+                    |ui, light| reflected_ui(ui, "spot light", light, editor.asset_root()),
                 );
                 optional(
                     ui,
@@ -869,7 +883,7 @@ fn add_component_menu(
     ui.menu_button("Add Component", |ui| {
         ui.label(RichText::new("Engine").weak());
         type AddComponent = fn(&mut EntityDesc);
-        let engine: [(&str, bool, AddComponent); 11] = [
+        let engine: [(&str, bool, AddComponent); 13] = [
             ("Mesh", desc.mesh.is_some(), |d| {
                 d.mesh = Some(MeshDesc::Cube)
             }),
@@ -881,6 +895,12 @@ fn add_component_menu(
             }),
             ("Directional Light", desc.directional_light.is_some(), |d| {
                 d.directional_light = Some(LightDesc::default());
+            }),
+            ("Point Light", desc.point_light.is_some(), |d| {
+                d.point_light = Some(PointLightDesc::default());
+            }),
+            ("Spot Light", desc.spot_light.is_some(), |d| {
+                d.spot_light = Some(SpotLightDesc::default());
             }),
             ("Rigid Body", desc.rigid_body.is_some(), |d| {
                 d.rigid_body = Some(RigidBodyDesc::default())

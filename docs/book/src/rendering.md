@@ -110,13 +110,37 @@ handy) and move it from gameplay code, like the demo's `CameraFollow`.
 
 ## Lights
 
-One directional light (the sun) with PCF shadows:
+Light values use physical units, with the kilolux as the renderer's unit of illuminance.
+
+**Directional lights** (suns) shine along the entity's forward direction (-Z), so rotate the
+entity to aim them. `intensity` is illuminance in kilolux: 1 is an overcast day.
 
 ```ron
 directional_light: Some((color: (1.0, 0.95, 0.85), intensity: 1.1, ambient: (0.16, 0.19, 0.25), shadows: true)),
 ```
 
-The light shines along the entity's forward direction (-Z), so rotate the entity to aim it.
+Up to four light a scene. The main one, the first with `shadows` (or else the first), casts PCF
+shadows and gives the ambient light; the others only add direct light.
+
+**Point lights** shine in every direction from the entity. `intensity` is luminous power in
+lumens (a 60 W bulb gives about 800), and the light fades smoothly to nothing at `range` meters:
+
+```ron
+point_light: Some((color: (1.0, 0.8, 0.5), intensity: 800.0, range: 8.0)),
+```
+
+**Spot lights** shine a cone along the entity's forward direction. `intensity` is luminous
+intensity in candela along the axis; the light is at full strength within `inner_degrees` of the
+axis and fades to nothing at `outer_degrees`:
+
+```ron
+spot_light: Some((intensity: 400.0, range: 15.0, inner_degrees: 20.0, outer_degrees: 30.0)),
+```
+
+Point and spot lights fall off with the square of the distance, as real lights do, so a light
+1 m away is four times as bright as the same light 2 m away. Lights whose range doesn't reach
+into the view are skipped. Up to 256 point and spot lights shade a frame (the nearest to the
+camera when there are more); they don't cast shadows yet.
 
 ## Post-processing
 

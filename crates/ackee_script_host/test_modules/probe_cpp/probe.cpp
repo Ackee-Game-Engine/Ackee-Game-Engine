@@ -95,6 +95,86 @@ public:
 };
 ACKEE_REGISTER(CppRig);
 
+// Exercises ABI 1.5: forces and torques, angular velocity, layer masks, shape casts and
+// joints, against the world `check_thruster` builds. Must behave exactly like `Thruster` in
+// probe_rust.
+class CppThruster : public ackee::Component {
+    ACKEE_COMPONENT(CppThruster)
+public:
+    ACKEE_PROPERTY(std::int32_t, fixed_ticks) = 0;
+    ACKEE_PROPERTY(float, speed_y) = 0.0f;
+    ACKEE_PROPERTY(float, spin_z) = 0.0f;
+    ACKEE_PROPERTY(std::uint32_t, layer_bits) = 0;
+    ACKEE_PROPERTY(float, ray_all) = 0.0f;
+    ACKEE_PROPERTY(float, ray_masked) = 0.0f;
+    ACKEE_PROPERTY(float, cast_distance) = 0.0f;
+    ACKEE_PROPERTY(bool, cast_inside) = false;
+    ACKEE_PROPERTY(std::uint32_t, overlap_all) = 0;
+    ACKEE_PROPERTY(std::uint32_t, overlap_debris) = 0;
+    ACKEE_PROPERTY(float, kick_speed_x) = 0.0f;
+    ACKEE_PROPERTY(float, kick_spin_z) = 0.0f;
+    ACKEE_PROPERTY(float, kick_spin_y) = 0.0f;
+    ACKEE_PROPERTY(bool, angular_set) = false;
+    ACKEE_PROPERTY(bool, motor_set) = false;
+    ACKEE_PROPERTY(float, door_angle) = 0.0f;
+
+    void on_fixed_tick(float) override {
+        fixed_ticks += 1;
+        const ackee::Entity me = entity();
+        add_force(me, {0.0f, 10.0f, 0.0f});
+        add_torque(me, {0.0f, 0.0f, 1.0f});
+        if (fixed_ticks != 1) {
+            return;
+        }
+        if (const auto kicked = find_entity("Kicked")) {
+            const auto transform = get_transform(*kicked);
+            const ackee::Vec3 at = transform ? transform->translation : ackee::Vec3{};
+            apply_impulse_at_point(*kicked, {2.0f, 0.0f, 0.0f}, at + ackee::Vec3{0.0f, 0.5f, 0.0f});
+            const auto v = velocity(*kicked);
+            kick_speed_x = v ? v->x : 0.0f;
+            const auto w = angular_velocity(*kicked);
+            kick_spin_z = w ? w->z : 0.0f;
+            apply_torque_impulse(*kicked, {0.0f, 1.0f, 0.0f});
+            const auto w2 = angular_velocity(*kicked);
+            kick_spin_y = w2 ? w2->y : 0.0f;
+            const ackee::Vec3 spin{1.0f, 2.0f, 3.0f};
+            angular_set = set_angular_velocity(*kicked, spin) && angular_velocity(*kicked) == std::optional<ackee::Vec3>(spin);
+        }
+        if (const auto door = find_entity("Door")) {
+            motor_set = set_joint_motor_target(*door, ackee::JointAxis::AngularX, 0.0f, 1.0f);
+        }
+    }
+
+    void on_tick(float) override {
+        const ackee::Entity me = entity();
+        const auto v = velocity(me);
+        speed_y = v ? v->y : 0.0f;
+        const auto w = angular_velocity(me);
+        spin_z = w ? w->z : 0.0f;
+        layer_bits = layer_mask("ghost").bits;
+        const ackee::Vec3 origin{10.0f, 0.5f, 0.0f};
+        const auto all = raycast(origin, {0.0f, 0.0f, 1.0f}, 20.0f);
+        ray_all = all ? all->distance : -1.0f;
+        const auto masked = raycast_layers(origin, {0.0f, 0.0f, 1.0f}, 20.0f, std::nullopt, layer_mask("default"));
+        ray_masked = masked ? masked->distance : -1.0f;
+        if (const auto hit = shape_cast(ackee::Shape::ball(0.25f), {10.0f, 3.0f, 0.0f}, ackee::Quat::identity(),
+                                        {0.0f, -1.0f, 0.0f}, 10.0f)) {
+            cast_distance = hit->distance;
+            cast_inside = hit->started_inside;
+        } else {
+            cast_distance = -1.0f;
+        }
+        if (const auto zone = find_entity("Zone")) {
+            overlap_all = static_cast<std::uint32_t>(overlaps_of(*zone, ackee::LayerMask::all()).size());
+            overlap_debris = static_cast<std::uint32_t>(overlaps_of(*zone, layer_mask("debris")).size());
+        }
+        if (const auto door = find_entity("Door")) {
+            door_angle = joint_position(*door, ackee::JointAxis::AngularX).value_or(-1.0f);
+        }
+    }
+};
+ACKEE_REGISTER(CppThruster);
+
 // Exercises reflection v2 (ABI 1.4). Must match `Inventory` in probe_rust property for
 // property and function for function.
 enum class Mood : std::int32_t { Calm = 0, Angry = 3, Sleepy = 7 };

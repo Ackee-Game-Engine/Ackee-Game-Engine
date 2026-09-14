@@ -169,6 +169,192 @@ pub fn check_rig(
     assert!(!world.is_alive(child));
 }
 
+/// Runs the ABI 1.5 scenario of the `Thruster` / `CppThruster` probe components (forces,
+/// angular velocity, layer masks, shape casts, overlaps and a motorised joint) against a real
+/// physics world and checks the results, which must be identical in both languages.
+pub fn check_thruster(
+    host: &mut ackee_script_host::ScriptHost,
+    world: &mut ackee_ecs::World,
+    type_name: &str,
+) {
+    use ackee_core::FixedTime;
+    use ackee_core::math::Vec3;
+    use ackee_physics::*;
+    use ackee_reflect::PropertyValue;
+    use ackee_scene::{Name, Transform};
+
+    let get = |host: &ackee_script_host::ScriptHost, world: &ackee_ecs::World, e, name| {
+        host.get_property(world, e, type_name, name)
+            .unwrap_or_else(|| panic!("{type_name}.{name} missing"))
+    };
+    let float = |value: PropertyValue| match value {
+        PropertyValue::F32(x) => x,
+        other => panic!("expected f32, got {other:?}"),
+    };
+    let close = |a: f32, b: f32| (a - b).abs() < 1e-3;
+
+    let mut physics = Physics::default();
+    physics.set_gravity(Vec3::ZERO);
+    let layers = CollisionLayers::new(&["ghost".into(), "debris".into()], &[]).unwrap();
+    physics.set_collision_layers(world, layers);
+    world.insert_resource(physics);
+    world.insert_resource(FixedTime::default());
+
+    let cuboid = |half_extents: [f32; 3], layer: &str, sensor: bool| {
+        Collider(ColliderDesc {
+            shape: ShapeDesc::Cuboid { half_extents },
+            layer: layer.to_owned(),
+            sensor,
+            ..Default::default()
+        })
+    };
+    // 1 kg cubes that neither drift nor slow down.
+    let floating = RigidBodyDesc {
+        linear_damping: 0.0,
+        angular_damping: 0.0,
+        ..Default::default()
+    };
+    // The floor; a ghost wall and a default wall for rays from (10, 0.5, 0) along +Z; a sensor
+    // zone at x = -10 (above the floor) holding a default cube and a debris ball; a cube to
+    // kick; a door hinged to the world about Y with a velocity motor; and the thruster itself.
+    world.spawn_bundle((
+        Transform::from_xyz(0.0, -0.5, 0.0),
+        cuboid([20.0, 0.5, 20.0], "default", false),
+    ));
+    world.spawn_bundle((
+        Transform::from_xyz(10.0, 0.5, 3.0),
+        cuboid([0.5; 3], "ghost", false),
+    ));
+    world.spawn_bundle((
+        Transform::from_xyz(10.0, 0.5, 6.0),
+        cuboid([0.5; 3], "default", false),
+    ));
+    world.spawn_bundle((
+        Name("Zone".into()),
+        Transform::from_xyz(-10.0, 1.5, 0.0),
+        cuboid([2.0, 1.0, 2.0], "default", true),
+    ));
+    world.spawn_bundle((
+        Transform::from_xyz(-10.0, 0.5, 0.0),
+        RigidBody(floating),
+        cuboid([0.5; 3], "default", false),
+    ));
+    world.spawn_bundle((
+        Transform::from_xyz(-9.0, 0.6, 1.0),
+        RigidBody(floating),
+        Collider(ColliderDesc {
+            shape: ShapeDesc::Ball { radius: 0.3 },
+            layer: "debris".into(),
+            ..Default::default()
+        }),
+    ));
+    world.spawn_bundle((
+        Name("Kicked".into()),
+        Transform::from_xyz(0.0, 0.5, 20.0),
+        RigidBody(floating),
+        cuboid([0.5; 3], "default", false),
+    ));
+    let door = world.spawn_bundle((
+        Name("Door".into()),
+        Transform::from_xyz(0.0, 0.5, -20.0),
+        RigidBody(floating),
+        cuboid([0.5; 3], "default", false),
+    ));
+    world
+        .insert(
+            door,
+            Joint::new(JointDesc {
+                kind: JointKind::Revolute { limits: None },
+                axis: [0.0, 1.0, 0.0],
+                motors: vec![JointMotorDesc {
+                    axis: JointAxisDesc::AngularX,
+                    damping: 10.0,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+    let thruster = world.spawn_bundle((
+        Transform::from_xyz(0.0, 0.5, 0.0),
+        RigidBody(floating),
+        cuboid([0.5; 3], "default", false),
+    ));
+    host.add_script(world, thruster, type_name).unwrap();
+
+    let step = 1.0 / 60.0;
+    let step_physics = |world: &mut ackee_ecs::World| {
+        world.resource_scope::<Physics, _>(|world, physics| physics.step_fixed(world));
+    };
+    // Bodies exist before the first callback.
+    step_physics(world);
+    host.update(world, step);
+    for _ in 0..60 {
+        world.resource_mut::<FixedTime>().unwrap().begin_step();
+        host.fixed_update(world, step);
+        step_physics(world);
+    }
+    host.update(world, step);
+
+    assert_eq!(
+        get(host, world, thruster, "fixed_ticks"),
+        PropertyValue::I32(60)
+    );
+    // 10 N on 1 kg and 1 N·m on a cube (inertia 1/6) for a second.
+    let speed_y = float(get(host, world, thruster, "speed_y"));
+    assert!(close(speed_y, 10.0), "speed_y {speed_y}");
+    let spin_z = float(get(host, world, thruster, "spin_z"));
+    assert!(close(spin_z, 6.0), "spin_z {spin_z}");
+    // Layers: default (bit 0), ghost (bit 1), debris (bit 2).
+    assert_eq!(
+        get(host, world, thruster, "layer_bits"),
+        PropertyValue::U32(2)
+    );
+    let ray_all = float(get(host, world, thruster, "ray_all"));
+    assert!(close(ray_all, 2.5), "the ghost wall's face: {ray_all}");
+    let ray_masked = float(get(host, world, thruster, "ray_masked"));
+    assert!(
+        close(ray_masked, 5.5),
+        "the default wall's face: {ray_masked}"
+    );
+    // A 0.25 m ball from y = 3 reaches the floor's top after 2.75 m.
+    let cast = float(get(host, world, thruster, "cast_distance"));
+    assert!(close(cast, 2.75), "cast_distance {cast}");
+    assert_eq!(
+        get(host, world, thruster, "cast_inside"),
+        PropertyValue::Bool(false)
+    );
+    assert_eq!(
+        get(host, world, thruster, "overlap_all"),
+        PropertyValue::U32(2)
+    );
+    assert_eq!(
+        get(host, world, thruster, "overlap_debris"),
+        PropertyValue::U32(1)
+    );
+    // 2 N·s at 0.5 m above the center: 2 m/s and -6 rad/s about Z; 1 N·m·s: 6 rad/s about Y.
+    assert!(close(
+        float(get(host, world, thruster, "kick_speed_x")),
+        2.0
+    ));
+    assert!(close(
+        float(get(host, world, thruster, "kick_spin_z")),
+        -6.0
+    ));
+    assert!(close(float(get(host, world, thruster, "kick_spin_y")), 6.0));
+    assert_eq!(
+        get(host, world, thruster, "angular_set"),
+        PropertyValue::Bool(true)
+    );
+    assert_eq!(
+        get(host, world, thruster, "motor_set"),
+        PropertyValue::Bool(true)
+    );
+    // The motor spins the door up to 1 rad/s within a tenth of a second.
+    let angle = float(get(host, world, thruster, "door_angle"));
+    assert!(angle > 0.8 && angle < 1.0, "door_angle {angle}");
+}
+
 pub fn copy(from: &Path, to: &Path) {
     std::fs::copy(from, to)
         .unwrap_or_else(|e| panic!("copy {} -> {}: {e}", from.display(), to.display()));

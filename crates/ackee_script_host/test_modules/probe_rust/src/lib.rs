@@ -143,6 +143,122 @@ impl Behaviour for Rig {
     }
 }
 
+/// Exercises ABI 1.5: forces and torques, angular velocity, layer masks, shape casts and
+/// joints, against the world `check_thruster` builds. Must behave exactly like `CppThruster`
+/// in `probe_cpp`.
+#[derive(Component, Debug, Default)]
+pub struct Thruster {
+    #[property]
+    fixed_ticks: i32,
+    /// Own velocity after 10 N and 1 N·m every fixed tick.
+    #[property]
+    speed_y: f32,
+    #[property]
+    spin_z: f32,
+    /// The `ghost` layer's bit.
+    #[property]
+    layer_bits: u32,
+    /// Distances along +Z from (10, 0.5, 0): every layer, then `default` only.
+    #[property]
+    ray_all: f32,
+    #[property]
+    ray_masked: f32,
+    /// A ball cast down onto the floor from (10, 3, 0).
+    #[property]
+    cast_distance: f32,
+    #[property]
+    cast_inside: bool,
+    /// What the `Zone` sensor holds: everything, then `debris` only.
+    #[property]
+    overlap_all: u32,
+    #[property]
+    overlap_debris: u32,
+    /// `Kicked` after an off-center impulse, a torque impulse and a set angular velocity.
+    #[property]
+    kick_speed_x: f32,
+    #[property]
+    kick_spin_z: f32,
+    #[property]
+    kick_spin_y: f32,
+    #[property]
+    angular_set: bool,
+    /// `Door`'s motor retargeted to 1 rad/s, and how far it has turned.
+    #[property]
+    motor_set: bool,
+    #[property]
+    door_angle: f32,
+}
+
+impl Behaviour for Thruster {
+    fn on_fixed_tick(&mut self, ctx: &mut Context<'_>, _step: f32) {
+        self.fixed_ticks += 1;
+        let me = ctx.entity();
+        ctx.add_force(me, Vec3::new(0.0, 10.0, 0.0));
+        ctx.add_torque(me, Vec3::new(0.0, 0.0, 1.0));
+        if self.fixed_ticks != 1 {
+            return;
+        }
+        if let Some(kicked) = ctx.find_entity("Kicked") {
+            let at = ctx
+                .transform_of(kicked)
+                .map_or(Vec3::ZERO, |t| t.translation);
+            ctx.apply_impulse_at_point(
+                kicked,
+                Vec3::new(2.0, 0.0, 0.0),
+                at + Vec3::new(0.0, 0.5, 0.0),
+            );
+            self.kick_speed_x = ctx.velocity(kicked).map_or(0.0, |v| v.x);
+            self.kick_spin_z = ctx.angular_velocity(kicked).map_or(0.0, |w| w.z);
+            ctx.apply_torque_impulse(kicked, Vec3::new(0.0, 1.0, 0.0));
+            self.kick_spin_y = ctx.angular_velocity(kicked).map_or(0.0, |w| w.y);
+            let spin = Vec3::new(1.0, 2.0, 3.0);
+            self.angular_set = ctx.set_angular_velocity(kicked, spin)
+                && ctx.angular_velocity(kicked) == Some(spin);
+        }
+        if let Some(door) = ctx.find_entity("Door") {
+            self.motor_set = ctx.set_joint_motor_target(door, JointAxis::AngularX, 0.0, 1.0);
+        }
+    }
+
+    fn on_tick(&mut self, ctx: &mut Context<'_>, _dt: f32) {
+        let me = ctx.entity();
+        self.speed_y = ctx.velocity(me).map_or(0.0, |v| v.y);
+        self.spin_z = ctx.angular_velocity(me).map_or(0.0, |w| w.z);
+        self.layer_bits = ctx.layer_mask(&["ghost"]).0;
+        let origin = Vec3::new(10.0, 0.5, 0.0);
+        self.ray_all = ctx
+            .raycast(origin, Vec3::Z, 20.0, None)
+            .map_or(-1.0, |hit| hit.distance);
+        self.ray_masked = ctx
+            .raycast_layers(origin, Vec3::Z, 20.0, None, ctx.layer_mask(&["default"]))
+            .map_or(-1.0, |hit| hit.distance);
+        match ctx.shape_cast(
+            Shape::Ball { radius: 0.25 },
+            Vec3::new(10.0, 3.0, 0.0),
+            Quat::IDENTITY,
+            Vec3::NEG_Y,
+            10.0,
+            None,
+            LayerMask::ALL,
+        ) {
+            Some(hit) => {
+                self.cast_distance = hit.distance;
+                self.cast_inside = hit.started_inside;
+            }
+            None => self.cast_distance = -1.0,
+        }
+        if let Some(zone) = ctx.find_entity("Zone") {
+            self.overlap_all = ctx.overlaps_of(zone, LayerMask::ALL).len() as u32;
+            self.overlap_debris = ctx.overlaps_of(zone, ctx.layer_mask(&["debris"])).len() as u32;
+        }
+        if let Some(door) = ctx.find_entity("Door") {
+            self.door_angle = ctx
+                .joint_position(door, JointAxis::AngularX)
+                .unwrap_or(-1.0);
+        }
+    }
+}
+
 /// Exercises reflection v2 (ABI 1.4). Must match `CppInventory` in `probe_cpp` property for
 /// property and function for function.
 #[derive(ackee::Enum, Debug, Clone, Copy, PartialEq)]
@@ -327,7 +443,7 @@ impl Inventory {
 impl Behaviour for Inventory {}
 
 #[cfg(not(probe_variant_b))]
-ackee::module!("probe_rust", [Probe, Despawner, Rig, Inventory]);
+ackee::module!("probe_rust", [Probe, Despawner, Rig, Inventory, Thruster]);
 
 #[cfg(probe_variant_b)]
-ackee::module!("probe_rust", [Probe, Added, Rig, Inventory]);
+ackee::module!("probe_rust", [Probe, Added, Rig, Inventory, Thruster]);

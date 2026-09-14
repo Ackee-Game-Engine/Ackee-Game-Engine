@@ -312,24 +312,25 @@ impl<'a> Context<'a> {
 
     /// Entities overlapping this entity's sensor collider.
     pub fn overlaps(&self) -> Vec<Entity> {
+        self.collect_entities(|out, capacity| {
+            // SAFETY: `out` holds `capacity` entities.
+            unsafe { (self.api().overlaps)(self.raw.host, self.raw.entity, out, capacity) }
+        })
+    }
+
+    /// Gathers the entities an engine function writes into a buffer of `capacity` entities,
+    /// returning the total count: a small buffer first, then one of the right size.
+    pub(crate) fn collect_entities(
+        &self,
+        fill: impl Fn(*mut AckeeEntity, u32) -> u32,
+    ) -> Vec<Entity> {
         let mut buffer = [AckeeEntity::default(); 16];
-        // SAFETY: `buffer` holds 16 entities.
-        let count = unsafe {
-            (self.api().overlaps)(self.raw.host, self.raw.entity, buffer.as_mut_ptr(), 16)
-        } as usize;
+        let count = fill(buffer.as_mut_ptr(), 16) as usize;
         if count <= buffer.len() {
             return buffer[..count].iter().map(|e| Entity(*e)).collect();
         }
         let mut all = vec![AckeeEntity::default(); count];
-        // SAFETY: `all` holds `count` entities.
-        let count = unsafe {
-            (self.api().overlaps)(
-                self.raw.host,
-                self.raw.entity,
-                all.as_mut_ptr(),
-                count as u32,
-            )
-        };
+        let count = fill(all.as_mut_ptr(), count as u32);
         all.truncate(count as usize);
         all.into_iter().map(Entity).collect()
     }
@@ -386,7 +387,7 @@ pub struct RayHit {
     pub normal: Vec3,
 }
 
-fn raw_vec3(v: Vec3) -> AckeeVec3 {
+pub(crate) fn raw_vec3(v: Vec3) -> AckeeVec3 {
     AckeeVec3 {
         x: v.x,
         y: v.y,

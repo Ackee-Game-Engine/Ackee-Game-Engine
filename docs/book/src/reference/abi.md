@@ -19,7 +19,7 @@ boundary and logged.
 
 ## Versions
 
-The API version is `major.minor` (currently **1.4**). A module records the version it was built
+The API version is `major.minor` (currently **1.5**). A module records the version it was built
 against:
 
 - the **major** version must match the engine's exactly;
@@ -46,6 +46,7 @@ Function arguments and results cross the boundary as `AckeeValue`, a tagged unio
 | 1.2 | Mouse, seeded random numbers, UI drawing, particles, skeletal and sprite animation, profiling scopes |
 | 1.3 | `on_fixed_tick`, fixed tick and step length, local transforms, parents and children; extension tables |
 | 1.4 | String, array, enum, struct, entity, asset and matrix properties with metadata; functions and events; calling functions and reading and writing fields of other components |
+| 1.5 | Forces and torques, impulses at a point, angular velocity, collision-layer masks for rays and overlaps, shape casts, joint positions and motor targets |
 
 Rust modules additionally record the edition and compiler they were built with; the engine
 refuses modules older than edition 2024.

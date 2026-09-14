@@ -10,7 +10,9 @@ use ackee_platform::{Input, KeyCode};
 use ackee_scene::Transform;
 use ackee_script_api::*;
 
-use crate::{ScriptEvent, ScriptHost, api_gameplay, api_hierarchy, api_media, api_reflect};
+use crate::{
+    ScriptEvent, ScriptHost, api_gameplay, api_hierarchy, api_media, api_physics, api_reflect,
+};
 use crate::{from_abi_entity, to_abi_entity};
 
 pub(crate) static HOST_API: AckeeApi = AckeeApi {
@@ -79,6 +81,19 @@ pub(crate) static HOST_API: AckeeApi = AckeeApi {
     event_emit: api_reflect::event_emit,
     component_get_field: api_reflect::component_get_field,
     component_set_field: api_reflect::component_set_field,
+    physics_add_force: api_physics::physics_add_force,
+    physics_add_force_at_point: api_physics::physics_add_force_at_point,
+    physics_add_torque: api_physics::physics_add_torque,
+    physics_apply_impulse_at_point: api_physics::physics_apply_impulse_at_point,
+    physics_apply_torque_impulse: api_physics::physics_apply_torque_impulse,
+    angular_velocity_get: api_physics::angular_velocity_get,
+    angular_velocity_set: api_physics::angular_velocity_set,
+    physics_layer_mask: api_physics::physics_layer_mask,
+    raycast_layers: api_physics::raycast_layers,
+    overlaps_layers: api_physics::overlaps_layers,
+    shape_cast: api_physics::shape_cast,
+    joint_get_position: api_physics::joint_get_position,
+    joint_set_motor_target: api_physics::joint_set_motor_target,
 };
 
 /// State behind the opaque `host` pointer during script callbacks.

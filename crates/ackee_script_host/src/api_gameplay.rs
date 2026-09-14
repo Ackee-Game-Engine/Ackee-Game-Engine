@@ -4,7 +4,7 @@ use std::ffi::{c_char, c_void};
 
 use ackee_core::math::Vec3;
 use ackee_ecs::{Entity, World};
-use ackee_physics::Physics;
+use ackee_physics::{LayerMask, Physics};
 use ackee_platform::{Input, InputMap};
 use ackee_scene::{EngineRequests, Globals, Name, PrefabRequest};
 use ackee_script_api::*;
@@ -24,12 +24,12 @@ pub(crate) unsafe fn text<'a>(ptr: *const c_char, length: usize) -> Option<&'a s
 
 /// # Safety
 /// `ptr` must be null or point to a readable `AckeeVec3`.
-unsafe fn vec3(ptr: *const AckeeVec3) -> Option<Vec3> {
+pub(crate) unsafe fn vec3(ptr: *const AckeeVec3) -> Option<Vec3> {
     // SAFETY: caller contract.
     unsafe { ptr.as_ref() }.map(|v| Vec3::new(v.x, v.y, v.z))
 }
 
-fn abi_vec3(v: Vec3) -> AckeeVec3 {
+pub(crate) fn abi_vec3(v: Vec3) -> AckeeVec3 {
     AckeeVec3 {
         x: v.x,
         y: v.y,
@@ -293,24 +293,15 @@ pub(crate) unsafe extern "C" fn raycast(
         return false;
     };
     with_host(host, false, |_, world| {
-        let exclude = (exclude.generation != 0).then(|| from_abi_entity(exclude));
-        let Some(hit) = world
-            .resource::<Physics>()
-            .and_then(|p| p.raycast(origin, direction, max_distance, exclude))
-        else {
-            return false;
-        };
-        if !out.is_null() {
-            let value = AckeeRayHit {
-                entity: to_abi_entity(hit.entity),
-                distance: hit.distance,
-                point: abi_vec3(hit.point),
-                normal: abi_vec3(hit.normal),
-            };
-            // SAFETY: `out` is non-null and writable (module contract).
-            unsafe { out.write(value) };
-        }
-        true
+        crate::api_physics::raycast_into(
+            world,
+            origin,
+            direction,
+            max_distance,
+            exclude,
+            LayerMask::ALL,
+            out,
+        )
     })
 }
 
@@ -321,18 +312,7 @@ pub(crate) unsafe extern "C" fn overlaps(
     capacity: u32,
 ) -> u32 {
     with_host(host, 0, |_, world| {
-        let mut entities = world
-            .resource::<Physics>()
-            .map(|p| p.overlapping(from_abi_entity(entity)))
-            .unwrap_or_default();
-        entities.sort_by_key(|e| e.index());
-        if !out.is_null() {
-            for (i, e) in entities.iter().take(capacity as usize).enumerate() {
-                // SAFETY: the module guarantees `out` holds `capacity` entities.
-                unsafe { out.add(i).write(to_abi_entity(*e)) };
-            }
-        }
-        u32::try_from(entities.len()).unwrap_or(u32::MAX)
+        crate::api_physics::overlaps_into(world, entity, LayerMask::ALL, out, capacity)
     })
 }
 

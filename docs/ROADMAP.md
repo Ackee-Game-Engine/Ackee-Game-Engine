@@ -432,7 +432,13 @@ This phase stays on rapier3d and extends `crates/ackee_physics`, which today has
     - `crates/ackee_engine/tests/physics_debug.rs`: lines reach the renderer only while enabled, for one frame.
     - A unit test for the color conversion.
 - [ ] **Editor:** joint anchor and limit gizmos (arcs and cones), collider shape handles, "simulate selection".
-- [ ] **ABI 1.5:** `physics_add_force`, `physics_add_torque`, `physics_apply_impulse_at_point`, `get/set_angular_velocity`, `shape_cast`, `joint_set_motor_target`, `joint_get_position`, and layer-mask versions of raycast and overlap.
+- [x] **ABI 1.5:** `physics_add_force`, `physics_add_torque`, `physics_apply_impulse_at_point`, `get/set_angular_velocity`, `shape_cast`, `joint_set_motor_target`, `joint_get_position`, and layer-mask versions of raycast and overlap.
+  - **Functions appended to `AckeeApi`:** `physics_add_force`, `physics_add_force_at_point`, `physics_add_torque`, `physics_apply_impulse_at_point`, `physics_apply_torque_impulse`, `angular_velocity_get` / `angular_velocity_set`, `physics_layer_mask(name)` (a named layer's bit; OR them for a mask, `ACKEE_LAYERS_ALL` for every layer), `raycast_layers`, `overlaps_layers`, `shape_cast` (an `AckeeShape`: ball, cuboid, capsule, cylinder, cone or round cuboid, with a rotation, an excluded entity and a mask, into an `AckeeShapeHit` with `started_inside`), `joint_get_position` and `joint_set_motor_target` (`ACKEE_JOINT_AXIS_*`, meters or radians). The header is regenerated, and the 1.1 `raycast` and `overlaps` share the new masked implementations.
+  - **SDKs:** `Context` / `Component` gain the same names, plus `layer_mask(names)` and `overlaps_layers` / `overlaps_of`; `LayerMask` (`ALL`, `|`), `Shape`, `ShapeHit` and `JointAxis` types in both languages, exported from the C++ module too.
+  - **Tests:**
+    - `crates/ackee_script_host/tests/common/mod.rs` `check_thruster`, run for `probe_rust.Thruster` and both C++ standards of `CppThruster`: against a real physics world, 10 N and 1 N·m every fixed tick reach 10 m/s and 6 rad/s in a second; an off-center 2 N·s impulse gives 2 m/s and -6 rad/s, a 1 N·m·s torque impulse 6 rad/s, and a set angular velocity reads back; the `ghost` layer's bit, a ray hitting a ghost wall at 2.5 m and, masked to `default`, the wall behind it at 5.5 m; a ball cast down onto the floor stopping after 2.75 m; a sensor zone holding two bodies, one on `debris`; and a door's velocity motor retargeted to 1 rad/s turning between 0.8 and 1 rad in a second.
+    - `sdk/cpp/tests/sdk_behavior.cpp`: every new wrapper against the fake engine (shape and axis constants, masks, failure paths).
+    - Unit tests for the shape and axis conversions.
 
 ### Ragdolls (`crates/ackee_ragdoll`)
 - [ ] **Ragdoll asset** `*.ragdoll.ron`. For each bone: collision shape (capsule, box or sphere), offset, share of total mass, the joint to its parent bone with swing and twist limits, and drive strength.

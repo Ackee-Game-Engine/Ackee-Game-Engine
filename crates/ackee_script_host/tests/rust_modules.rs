@@ -37,7 +37,8 @@ fn loads_module_and_runs_lifecycle() {
             "probe_rust.Despawner",
             "probe_rust.Inventory",
             "probe_rust.Probe",
-            "probe_rust.Rig"
+            "probe_rust.Rig",
+            "probe_rust.Thruster"
         ]
     );
 
@@ -115,6 +116,16 @@ fn fixed_ticks_and_hierarchy() {
     let mut host = ScriptHost::new();
     host.load_module(&mut world, &path).unwrap();
     common::check_rig(&mut host, &mut world, "probe_rust.Rig");
+    host.unload_all(&mut world);
+}
+
+#[test]
+fn physics_forces_queries_and_joints() {
+    let path = common::probe_rust("a");
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, &path).unwrap();
+    common::check_thruster(&mut host, &mut world, "probe_rust.Thruster");
     host.unload_all(&mut world);
 }
 
@@ -267,7 +278,8 @@ fn hot_reload_swaps_code_and_preserves_properties() {
             "probe_rust.Added",
             "probe_rust.Inventory",
             "probe_rust.Probe",
-            "probe_rust.Rig"
+            "probe_rust.Rig",
+            "probe_rust.Thruster"
         ]
     );
     assert!(

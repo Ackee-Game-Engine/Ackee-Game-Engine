@@ -29,7 +29,9 @@
 //! their layout can't grow. Since 1.3, `AckeeModuleDesc` ends with an `ext` pointer
 //! (read only when the module's `abi_minor` is at least 3) to an [`AckeeModuleExt`]
 //! whose tables record their own sizes; new module data is appended there. Since 1.4 the
-//! extension tables also describe property metadata, enums, structs, functions and events.
+//! extension tables also describe property metadata, enums, structs, functions and events,
+//! and since 1.5 the API has the full physics set: forces, torques, impulses at a point,
+//! angular velocity, layer masks, shape casts and joints.
 
 #![allow(non_camel_case_types)]
 
@@ -38,7 +40,7 @@ use std::ffi::{c_char, c_void};
 /// Major ABI version. Bumped only for breaking changes.
 pub const ACKEE_API_VERSION_MAJOR: u32 = 1;
 /// Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-pub const ACKEE_API_VERSION_MINOR: u32 = 4;
+pub const ACKEE_API_VERSION_MINOR: u32 = 5;
 
 /// First minor version whose [`AckeeModuleDesc`] has the `ext` field.
 pub const ACKEE_MODULE_EXT_MINOR: u32 = 3;
@@ -182,6 +184,33 @@ pub const ACKEE_MOUSE_MIDDLE: u32 = 3;
 pub const ACKEE_ALIGN_LEFT: u32 = 0;
 pub const ACKEE_ALIGN_CENTER: u32 = 1;
 pub const ACKEE_ALIGN_RIGHT: u32 = 2;
+
+// ----- Physics (ABI 1.5) -------------------------------------------------------------------
+
+/// Shapes for [`AckeeApi::shape_cast`] ([`AckeeShape::type_`]).
+pub const ACKEE_SHAPE_BALL: u32 = 1;
+pub const ACKEE_SHAPE_CUBOID: u32 = 2;
+/// Along Y.
+pub const ACKEE_SHAPE_CAPSULE: u32 = 3;
+/// Along Y.
+pub const ACKEE_SHAPE_CYLINDER: u32 = 4;
+/// Along Y, base at `-half_height`.
+pub const ACKEE_SHAPE_CONE: u32 = 5;
+/// A cuboid with `radius` added around its edges.
+pub const ACKEE_SHAPE_ROUND_CUBOID: u32 = 6;
+
+/// Axes of a joint's frame, for [`AckeeApi::joint_get_position`] and
+/// [`AckeeApi::joint_set_motor_target`]. X is along the joint's `axis`.
+pub const ACKEE_JOINT_AXIS_LINEAR_X: u32 = 0;
+pub const ACKEE_JOINT_AXIS_LINEAR_Y: u32 = 1;
+pub const ACKEE_JOINT_AXIS_LINEAR_Z: u32 = 2;
+pub const ACKEE_JOINT_AXIS_ANGULAR_X: u32 = 3;
+pub const ACKEE_JOINT_AXIS_ANGULAR_Y: u32 = 4;
+pub const ACKEE_JOINT_AXIS_ANGULAR_Z: u32 = 5;
+
+/// A layer mask naming every collision layer. Bit `i` of a mask is the project's layer `i`;
+/// [`AckeeApi::physics_layer_mask`] gives a named layer's bit.
+pub const ACKEE_LAYERS_ALL: u32 = 0xFFFF_FFFF;
 
 // ----- Plain data --------------------------------------------------------------------------
 
@@ -888,6 +917,106 @@ pub struct AckeeApi {
         field: AckeeStr,
         value: *const AckeeValue,
     ) -> AckeeStatus,
+
+    // ----- ABI 1.5 --------------------------------------------------------------------------
+    // Physics. Every function fails (or finds nothing) for an entity without a rigid body or
+    // collider. Forces and torques act during the next fixed step only.
+    /// A force (N) through the body's center of mass during the next fixed step.
+    pub physics_add_force: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        force: *const AckeeVec3,
+    ) -> AckeeStatus,
+    /// A force (N) at a world-space point during the next fixed step.
+    pub physics_add_force_at_point: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        force: *const AckeeVec3,
+        point: *const AckeeVec3,
+    ) -> AckeeStatus,
+    /// A torque (N·m) during the next fixed step.
+    pub physics_add_torque: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        torque: *const AckeeVec3,
+    ) -> AckeeStatus,
+    /// An impulse (N·s) at a world-space point, changing linear and angular velocity at once.
+    pub physics_apply_impulse_at_point: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        impulse: *const AckeeVec3,
+        point: *const AckeeVec3,
+    ) -> AckeeStatus,
+    /// An angular impulse (N·m·s) about the center of mass.
+    pub physics_apply_torque_impulse: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        impulse: *const AckeeVec3,
+    ) -> AckeeStatus,
+    /// Radians per second about each world axis.
+    pub angular_velocity_get: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        out: *mut AckeeVec3,
+    ) -> AckeeStatus,
+    pub angular_velocity_set: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        value: *const AckeeVec3,
+    ) -> AckeeStatus,
+    /// The bit of the named collision layer (from `ackee.toml`), or 0 for an unknown name.
+    /// OR the bits together for a mask.
+    pub physics_layer_mask:
+        unsafe extern "C" fn(host: *mut c_void, name: *const c_char, length: usize) -> u32,
+    /// [`AckeeApi::raycast`] hitting only colliders on the layers in `mask`.
+    pub raycast_layers: unsafe extern "C" fn(
+        host: *mut c_void,
+        origin: *const AckeeVec3,
+        direction: *const AckeeVec3,
+        max_distance: f32,
+        exclude: AckeeEntity,
+        mask: u32,
+        out: *mut AckeeRayHit,
+    ) -> bool,
+    /// [`AckeeApi::overlaps`] keeping only colliders on the layers in `mask`.
+    pub overlaps_layers: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        mask: u32,
+        out: *mut AckeeEntity,
+        capacity: u32,
+    ) -> u32,
+    /// Sweeps a shape from `position` (with `rotation`) along `direction` for up to
+    /// `max_distance` and reports the first solid collider it touches on the layers in
+    /// `mask`; `exclude` may be a zero entity.
+    pub shape_cast: unsafe extern "C" fn(
+        host: *mut c_void,
+        shape: *const AckeeShape,
+        position: *const AckeeVec3,
+        rotation: *const AckeeQuat,
+        direction: *const AckeeVec3,
+        max_distance: f32,
+        exclude: AckeeEntity,
+        mask: u32,
+        out: *mut AckeeShapeHit,
+    ) -> bool,
+    /// The entity's joint position along or about an axis (`ACKEE_JOINT_AXIS_*`): meters or
+    /// radians from where the joint started. Fails without a joint.
+    pub joint_get_position: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        axis: u32,
+        out: *mut f32,
+    ) -> AckeeStatus,
+    /// Retargets the motor on an axis of the entity's joint (meters or radians, and per
+    /// second), keeping its stiffness and damping. Fails without a motor on that axis.
+    pub joint_set_motor_target: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        axis: u32,
+        target_position: f32,
+        target_velocity: f32,
+    ) -> AckeeStatus,
 }
 
 /// Result of [`AckeeApi::move_character`].
@@ -908,6 +1037,34 @@ pub struct AckeeRayHit {
     pub normal: AckeeVec3,
 }
 
+/// A shape for [`AckeeApi::shape_cast`]: `type_` is an `ACKEE_SHAPE_*` constant, and the
+/// other fields apply to it (`radius` and `half_height` for balls, capsules, cylinders and
+/// cones; `half_extents` for cuboids, with `radius` as the border of a round cuboid).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct AckeeShape {
+    pub type_: u32,
+    pub radius: f32,
+    pub half_height: f32,
+    pub half_extents: AckeeVec3,
+}
+
+/// Result of [`AckeeApi::shape_cast`].
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct AckeeShapeHit {
+    pub entity: AckeeEntity,
+    /// How far the shape travelled before touching.
+    pub distance: f32,
+    /// Where they touch, on the hit collider.
+    pub point: AckeeVec3,
+    /// The hit collider's surface normal there.
+    pub normal: AckeeVec3,
+    /// The shape already overlapped the collider where it started (`point` and `normal` are
+    /// then approximate).
+    pub started_inside: bool,
+}
+
 /// Signature of the exported `ackee_module_init` function.
 pub type AckeeModuleInitFn = unsafe extern "C" fn(api: *const AckeeApi) -> *const AckeeModuleDesc;
 
@@ -919,6 +1076,8 @@ const _: () = {
     assert!(size_of::<AckeeTransform>() == 40);
     assert!(size_of::<AckeeCharacterMove>() == 16);
     assert!(size_of::<AckeeRayHit>() == 36);
+    assert!(size_of::<AckeeShape>() == 24);
+    assert!(size_of::<AckeeShapeHit>() == 40);
     assert!(size_of::<AckeeVec2>() == 8);
     assert!(size_of::<AckeeColor>() == 16);
     assert!(size_of::<AckeeRect>() == 16);

@@ -29,6 +29,8 @@ include = [
     "AckeeModuleDesc",
     "AckeeCharacterMove",
     "AckeeRayHit",
+    "AckeeShape",
+    "AckeeShapeHit",
     "AckeeApi",
     "AckeeModuleInitFn",
 ]

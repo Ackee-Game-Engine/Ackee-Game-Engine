@@ -341,12 +341,16 @@ This phase stays on rapier3d and extends `crates/ackee_physics`, which today has
 
 **Builds on Phase 5:** skeletal animation: `Skeleton`, `JointPose`, `AnimationClip` in `crates/ackee_asset/src/animation.rs`, and `Animator` / `SkinnedMeshRenderer` in `crates/ackee_render`, with at most 64 joints.
 
-- [ ] **Animator extensions needed by ragdolls** (`crates/ackee_render/src/animation.rs`)
+- [x] **Animator extensions needed by ragdolls** (`crates/ackee_render/src/animation.rs`)
   - Expose the sampled local pose (`&[JointPose]`) before it becomes skinning matrices.
   - Layered playback with per-joint masks and weights, used for partial ragdolls and upper-body hit reactions.
   - A pose-override hook: per joint, replace or blend the sampled pose with an external one before the palette is built.
   - Joint lookup by name (`Skeleton::joint_index` already exists).
   - Sample animation in `FixedUpdate` when a ragdoll is attached, so poses line up with physics ticks.
+  - **Layers:** `Animator` holds a stack of layers (the base first), each with its clip, its cross-fade, a weight and an optional `JointMask` (`ackee_asset::animation`, per-joint weights with `all`, `none`, `subtree(skeleton, root)` and `Skeleton::is_below`). `play` drives the base layer; `add_layer`, `play_layer`, `stop_layer`, `set_layer_weight`, `set_layer_mask`, `layer_current`, `layer_time` and `layer_finished` the others. Sampling starts from the rest pose and blends each layer over it by `weight × mask[joint]`.
+  - **Poses and overrides:** `advance(delta)` and `sample()` are separate steps; `pose()` is the sampled local pose, `override_joint(joint, pose, blend)` / `clear_override(s)` put `PoseOverride`s over it, `final_pose()` applies them and `palette()` builds the skinning matrices from that. `update(delta)` still does all three. `skeleton()` and `joint_index(name)` are on the animator.
+  - **Fixed-step sampling:** `Animator::fixed_step`. `update_animations_fixed` (game schedule label `animation fixed`, fixed update after scripts and before physics) advances and samples those animators once per step; `update_animations` (frame update) skips them but builds every animator's palette.
+  - **Tests:** `crates/ackee_render/src/animation.rs`: a masked half-weight layer nods the head and not the root, full weight replaces, no mask reaches the root, a stopped layer contributes nothing, and a base-layer weight blends from rest; overrides replace or blend the final pose and palette while `pose()` stays the animation, survive updates and clear; frame updates skip fixed-step animators and fixed updates only touch them. `crates/ackee_engine/tests/animation.rs`: with two fixed steps a frame, a fixed-step animator's pose seen between the animation and physics systems is `tick × step` while a frame animator's lags a frame. `crates/ackee_asset`: masks follow the hierarchy.
 
 ### Physics
 - [x] **Colliders**

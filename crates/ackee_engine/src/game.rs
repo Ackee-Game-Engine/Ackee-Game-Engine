@@ -119,6 +119,8 @@ pub mod labels {
     pub const INTERPOLATION: &str = "interpolation";
     /// Fixed update: gameplay `on_fixed_tick` callbacks.
     pub const SCRIPTS_FIXED: &str = "scripts fixed";
+    /// Fixed update: samples animators with `fixed_step` set (before physics).
+    pub const ANIMATION_FIXED: &str = "animation fixed";
     /// Fixed update: one physics step.
     pub const PHYSICS: &str = "physics";
     /// Update: gameplay `on_begin_play` / `on_tick` callbacks (and module hot reload).
@@ -141,7 +143,7 @@ pub mod labels {
 ///
 /// - **pre-update:** input replay, physics frame start;
 /// - **fixed update** (per fixed step): interpolation snapshot, scripts' `on_fixed_tick`,
-///   physics step;
+///   fixed-step animation sampling, physics step;
 /// - **update:** scripts' `on_begin_play` / `on_tick` (reloading changed modules when
 ///   `hot_reload` is on), engine requests, animation and particles, UI images, changed
 ///   textures and models (when `hot_reload` is on);
@@ -189,6 +191,16 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
                 }
             })
             .label(SCRIPTS_FIXED),
+        )
+        .add_system(
+            Stage::FixedUpdate,
+            system(|world: &mut World| {
+                let step = world
+                    .resource::<FixedTime>()
+                    .map_or(0.0, FixedTime::step_secs);
+                crate::animation::update_animations_fixed(world, step);
+            })
+            .label(ANIMATION_FIXED),
         )
         .add_system(
             Stage::FixedUpdate,

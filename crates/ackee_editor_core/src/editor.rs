@@ -1583,6 +1583,18 @@ impl Editor {
         Ok(())
     }
 
+    /// Draws the entity with a material file (inside the asset directory).
+    pub fn assign_material(&mut self, entity: Entity, material: &Path) -> Result<(), String> {
+        let relative = ackee_project::relative_to(material, &self.asset_root)
+            .ok_or_else(|| format!("`{}` is outside the asset directory", material.display()))?;
+        self.modify(entity, "Assign material", None, |desc| {
+            desc.material = Some(MaterialDesc {
+                asset: Some(relative),
+                ..Default::default()
+            });
+        })
+    }
+
     /// Uses a texture file (inside the asset directory) as the entity's base color.
     pub fn assign_texture(&mut self, entity: Entity, texture: &Path) -> Result<(), String> {
         let relative = ackee_project::relative_to(texture, &self.asset_root)

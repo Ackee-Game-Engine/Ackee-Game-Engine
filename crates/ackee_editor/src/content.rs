@@ -78,7 +78,9 @@ pub fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
                         entry.kind.label(),
                         hint(entry.kind)
                     ));
-                    if entry.kind.is_placeable() || entry.kind == AssetKind::Texture {
+                    if entry.kind.is_placeable()
+                        || matches!(entry.kind, AssetKind::Texture | AssetKind::Material)
+                    {
                         response.dnd_set_drag_payload(AssetPayload(entry.path.clone()));
                     }
                     if response.double_clicked() {
@@ -110,6 +112,13 @@ pub fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
                 }
                 None => state.error("select an entity to assign the texture to"),
             },
+            AssetKind::Material => match editor.selection() {
+                Some(entity) => {
+                    let result = editor.assign_material(entity, &entry.path);
+                    state.report(result);
+                }
+                None => state.error("select an entity to assign the material to"),
+            },
             _ => {}
         }
     }
@@ -121,6 +130,7 @@ fn badge(kind: AssetKind) -> (&'static str, Color32) {
         AssetKind::Scene => ("[scene]", Color32::from_rgb(120, 200, 140)),
         AssetKind::Prefab => ("[prefab]", Color32::from_rgb(120, 170, 255)),
         AssetKind::Model => ("[model]", Color32::from_rgb(200, 150, 255)),
+        AssetKind::Material => ("[material]", Color32::from_rgb(230, 200, 120)),
         AssetKind::Texture => ("[texture]", Color32::from_rgb(240, 150, 110)),
         AssetKind::Sound => ("[sound]", Color32::from_rgb(110, 210, 220)),
         AssetKind::InputMap | AssetKind::InputRecording => {
@@ -138,6 +148,9 @@ fn hint(kind: AssetKind) -> &'static str {
             "\nDrag into the viewport, or double-click to place"
         }
         AssetKind::Texture => "\nDrag onto a material, or double-click to assign to the selection",
+        AssetKind::Material => {
+            "\nDrag onto a material's file field, or double-click to assign to the selection"
+        }
         _ => "",
     }
 }

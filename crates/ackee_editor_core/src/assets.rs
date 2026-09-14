@@ -8,6 +8,7 @@ pub enum AssetKind {
     Scene,
     Prefab,
     Model,
+    Material,
     Texture,
     Sound,
     InputMap,
@@ -22,6 +23,7 @@ impl AssetKind {
             Self::Scene => "Scene",
             Self::Prefab => "Prefab",
             Self::Model => "Model",
+            Self::Material => "Material",
             Self::Texture => "Texture",
             Self::Sound => "Sound",
             Self::InputMap => "Input map",
@@ -57,6 +59,7 @@ pub fn classify(path: &Path) -> AssetKind {
         "gltf" | "glb" => AssetKind::Model,
         "png" | "jpg" | "jpeg" => AssetKind::Texture,
         "wav" | "ogg" | "mp3" | "flac" => AssetKind::Sound,
+        "ron" if path.to_string_lossy().ends_with(".material.ron") => AssetKind::Material,
         "ron" => std::fs::read_to_string(path)
             .map(|text| classify_ron(&text))
             .unwrap_or(AssetKind::Other),
@@ -167,8 +170,9 @@ mod tests {
         let summary: Vec<(&str, AssetKind)> =
             entries.iter().map(|e| (e.name.as_str(), e.kind)).collect();
         assert_eq!(
-            summary[..5],
+            summary[..6],
             [
+                ("materials", AssetKind::Folder),
                 ("models", AssetKind::Folder),
                 ("prefabs", AssetKind::Folder),
                 ("replays", AssetKind::Folder),
@@ -193,6 +197,10 @@ mod tests {
             AssetKind::Texture
         );
         assert_eq!(classify(&root.join("sounds/jump.wav")), AssetKind::Sound);
+        assert_eq!(
+            classify(&root.join("materials/gold.material.ron")),
+            AssetKind::Material
+        );
         assert!(AssetKind::Prefab.is_placeable() && !AssetKind::Scene.is_placeable());
     }
 }

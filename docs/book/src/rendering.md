@@ -14,8 +14,8 @@ mesh: Some(Capsule(radius: 0.4, half_height: 0.5)),
 mesh: Some(Gltf("models/robot.gltf")),          // .gltf or .glb
 ```
 
-glTF files bring their own texture maps (base color, normal, metallic-roughness, occlusion and
-emissive), tangents and a second UV set. When a file has no tangents, the importer generates
+glTF files bring their own materials (factors, texture maps, alpha mode and double-sidedness),
+tangents and a second UV set. When a file has no tangents, the importer generates
 them with MikkTSpace, as the glTF specification asks. Skinned glTF models animate; see
 [Skeletal animation](animation.md).
 
@@ -48,14 +48,56 @@ material: Some((
 )),
 ```
 
-- A map the scene doesn't name comes from the glTF file, if the mesh has one. The scene's
-  factors (`base_color`, `metallic`, `roughness`, `emissive`) always apply, so set `metallic`,
-  `roughness` and `emissive` to 1 when the maps carry the values.
+- A map the scene doesn't name comes from the glTF file, if the mesh has one. When the scene
+  gives a material, its factors (`base_color`, `metallic`, `roughness`, `emissive`) apply, so
+  set `metallic`, `roughness` and `emissive` to 1 when the maps carry the values. Without a
+  scene material, a glTF mesh uses its file's material as it is.
 - Occlusion darkens only ambient light, not the sun.
 - Color and emissive maps are sRGB; normal, metallic-roughness and occlusion maps are linear.
 - Material textures get a full mip chain when they load (built on the CPU, averaging color in
   linear light) and are sampled with trilinear, 16× anisotropic filtering where the GPU
   supports it. Sprite and UI images keep a single level.
+
+### Templates
+
+`template` picks how a material shades and blends:
+
+| Template | Draws |
+|---|---|
+| `Lit` (default) | Opaque, lit by the sun and ambient light |
+| `Unlit` | Opaque, base color plus emissive, ignoring lights |
+| `Masked` | Lit, with texels whose alpha is below `alpha_cutoff` (default 0.5) cut out, in its shadow too |
+| `Transparent` | Lit and alpha-blended by base color alpha, after opaque surfaces, back to front; casts no shadow |
+
+`double_sided: true` draws back faces too, shaded as if they faced the camera. glTF files map
+`OPAQUE`, `MASK` and `BLEND` to `Lit`, `Masked` and `Transparent`. `normal_scale` and
+`occlusion_strength` (both default 1) scale the normal and occlusion maps.
+
+### Material files
+
+Put a material in its own `*.material.ron` file to share it. The file holds the same fields as
+an inline material:
+
+```ron
+// materials/gold.material.ron
+(
+    base_color: (1.0, 0.72, 0.18, 1.0),
+    metallic: 1.0,
+    roughness: 0.25,
+    emissive: (2.6, 1.2, 0.12),
+)
+```
+
+and entities name it with `asset`, which replaces the other fields:
+
+```ron
+material: Some((asset: Some("materials/gold.material.ron"))),
+```
+
+Entities with the same material file, or with equal inline materials, on meshes from the same
+source, share one GPU material. Editing a material file while the game or the editor runs
+updates every entity that uses it. In the editor, drag a material file from the content
+browser onto the Material file field, or double-click it to assign it to the selection.
 
 ## Cameras
 

@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use ackee_asset::{ColorSpace, MaterialData, MeshData, ModelData, TextureRef};
+use ackee_asset::{AlphaMode, ColorSpace, MaterialData, MeshData, ModelData, TextureRef};
 use ackee_audio::Audio;
 use ackee_core::math::Vec3;
 use ackee_core::{FixedTime, Handle, Time};
@@ -12,9 +12,11 @@ use ackee_ecs::{Entity, World};
 use ackee_physics::{CharacterController, Collider, Physics, RigidBody};
 use ackee_platform::{Input, InputMap, InputRecording};
 use ackee_render::{
-    Camera, Camera2d, DirectionalLight, GpuMesh, GpuTexture, MaterialDesc, MaterialTexture,
-    MeshRenderer, ParticleEmitter, Renderer, SkinnedMeshRenderer, Sprite, TextureOptions,
+    Camera, Camera2d, DirectionalLight, GpuMesh, GpuTexture, Material, MaterialDesc,
+    MaterialTemplate, MaterialTexture, MeshRenderer, ParticleEmitter, Renderer,
+    SkinnedMeshRenderer, Sprite, TextureOptions,
 };
+use ackee_scene::format::MaterialDesc as SceneMaterial;
 use ackee_scene::format::{
     EntityDesc, EnvironmentDesc, MeshDesc, PropertyLiteral, SceneFile, TransformDesc,
 };
@@ -636,10 +638,8 @@ pub fn despawn_entity(world: &mut World, entity: Entity) -> bool {
             .get::<MeshRenderer>(member)
             .map(|r| r.material)
             .or_else(|| world.get::<SkinnedMeshRenderer>(member).map(|r| r.material));
-        if let Some(material) = material
-            && let Some(renderer) = world.resource_mut::<Renderer>()
-        {
-            renderer.remove_material(material);
+        if let Some(material) = material {
+            release_material(world, material);
         }
         if let Some(SceneId(id)) = world.get::<SceneId>(member).copied()
             && let Some(map) = world.resource_mut::<EntityMap>()
@@ -649,6 +649,28 @@ pub fn despawn_entity(world: &mut World, entity: Entity) -> bool {
         world.despawn(member);
     }
     true
+}
+
+/// Drops an entity's use of a material, freeing it with its last user. Materials the game
+/// plugin didn't create (by gameplay or tool code) are freed right away.
+fn release_material(world: &mut World, material: Handle<Material>) {
+    let mut free = true;
+    if let Some(cache) = world.resource_mut::<RenderAssetCache>()
+        && let Some((key, shared)) = cache
+            .materials
+            .iter_mut()
+            .find(|(_, shared)| shared.handle == material)
+    {
+        shared.users -= 1;
+        free = shared.users == 0;
+        if free {
+            let key = key.clone();
+            cache.materials.remove(&key);
+        }
+    }
+    if free && let Some(renderer) = world.resource_mut::<Renderer>() {
+        renderer.remove_material(material);
+    }
 }
 
 /// Adds the components described by a (prefab-resolved) entity description. Children in
@@ -820,6 +842,10 @@ struct RenderAssetCache {
     material_textures: HashMap<(PathBuf, ColorSpace), Handle<GpuTexture>>,
     /// Images embedded in glTF files that materials use: file, image index, color space.
     model_textures: HashMap<(PathBuf, usize, ColorSpace), Handle<GpuTexture>>,
+    /// GPU materials shared by the entities that use them, by [`material_key`].
+    materials: HashMap<String, SharedMaterial>,
+    /// Loaded `*.material.ron` files.
+    material_files: HashMap<PathBuf, SceneMaterial>,
     /// Meshes loaded from glTF files.
     model_meshes: HashMap<PathBuf, Handle<GpuMesh>>,
     models: HashMap<PathBuf, ModelData>,
@@ -827,6 +853,20 @@ struct RenderAssetCache {
     skinned: HashMap<PathBuf, SharedAnimation>,
     /// Modification times of loaded files, for hot reload.
     watched: HashMap<PathBuf, Option<SystemTime>>,
+}
+
+/// A GPU material and what it was built from, so it can be rebuilt when its file changes.
+#[derive(Debug)]
+struct SharedMaterial {
+    handle: Handle<Material>,
+    /// Entities drawing with it; the material is freed when the last one despawns.
+    users: usize,
+    /// The material file, if the parameters came from one.
+    file: Option<PathBuf>,
+    /// The glTF file the mesh came from (its maps and, without scene parameters, its
+    /// material).
+    model: Option<PathBuf>,
+    asset_root: PathBuf,
 }
 
 impl RenderAssetCache {
@@ -972,6 +1012,41 @@ pub fn reload_changed_render_assets(world: &mut World) {
                 }
             }
         }
+        if cache.material_files.contains_key(&path) {
+            match SceneMaterial::load(&path) {
+                Ok(material) => {
+                    cache.material_files.insert(path.clone(), material);
+                    let users: Vec<String> = cache
+                        .materials
+                        .iter()
+                        .filter(|(_, shared)| shared.file.as_ref() == Some(&path))
+                        .map(|(key, _)| key.clone())
+                        .collect();
+                    for key in users {
+                        let shared = &cache.materials[&key];
+                        let (handle, model, root) = (
+                            shared.handle,
+                            shared.model.clone(),
+                            shared.asset_root.clone(),
+                        );
+                        let scene = cache.material_files.get(&path).cloned();
+                        let desc = build_material_desc(
+                            &mut cache,
+                            renderer,
+                            &root,
+                            scene.as_ref(),
+                            model.as_deref(),
+                        );
+                        renderer.update_material(handle, desc);
+                    }
+                    ackee_core::log::info!(path = %path.display(), "hot reloaded material");
+                }
+                Err(error) => {
+                    ackee_core::log::warn!(%error, "material reload failed; will retry");
+                    continue;
+                }
+            }
+        }
         if cache.models.contains_key(&path) {
             match ackee_asset::load_gltf(&path) {
                 Ok(model) if !model.primitives.is_empty() => {
@@ -1058,7 +1133,6 @@ fn attach_mesh(
         .remove_resource::<RenderAssetCache>()
         .expect("inserted above");
     let renderer = world.resource_mut::<Renderer>().expect("checked above");
-    let material_desc = desc.material.clone().unwrap_or_default();
 
     let key = format!("{mesh:?}");
     let mesh_handle = match cache.meshes.get(&key) {
@@ -1086,45 +1160,14 @@ fn attach_mesh(
         }
     };
     let model_path = mesh_desc_path(mesh).map(|path| asset_root.join(path));
-    let model_material = model_path.as_ref().and_then(|path| {
-        let model = load_model(&mut cache, path)?;
-        model.primitives[0]
-            .material
-            .and_then(|i| model.materials.get(i))
-            .cloned()
-    });
-    // Maps the scene names come from image files; the others from the glTF material.
-    let [base_color, normal, metallic_roughness, occlusion, emissive] =
-        MaterialMap::ALL.map(|map| match map.scene_file(&material_desc) {
-            Some(file) => material_file_texture(
-                &mut cache,
-                renderer,
-                &asset_root.join(file),
-                map.color_space(),
-            ),
-            None => {
-                let (path, reference) = model_path
-                    .as_ref()
-                    .zip(model_material.as_ref().and_then(|m| map.model_texture(m)))?;
-                model_texture(&mut cache, renderer, path, reference, map.color_space())
-            }
-        });
     if let Some(mesh) = mesh_handle {
-        let material = renderer.create_material(MaterialDesc {
-            base_color: material_desc.base_color,
-            base_color_texture: base_color,
-            metallic: material_desc.metallic,
-            roughness: material_desc.roughness,
-            metallic_roughness_texture: metallic_roughness,
-            normal_texture: normal,
-            normal_scale: model_material.as_ref().map_or(1.0, |m| m.normal_scale),
-            occlusion_texture: occlusion,
-            occlusion_strength: model_material
-                .as_ref()
-                .map_or(1.0, |m| m.occlusion_strength),
-            emissive: material_desc.emissive,
-            emissive_texture: emissive,
-        });
+        let material = shared_material(
+            &mut cache,
+            renderer,
+            asset_root,
+            desc.material.as_ref(),
+            model_path.as_deref(),
+        );
         let skinned = match mesh_desc_path(mesh_desc) {
             Some(path) => cache.skinned.get(&asset_root.join(path)).cloned(),
             None => None,
@@ -1163,6 +1206,139 @@ fn attach_mesh(
     world.insert_resource(cache);
 }
 
+/// The GPU material for an entity: an existing one with the same source, or a new one.
+///
+/// Parameters come from the material file the scene names, else the scene's inline
+/// material, else the glTF material of the mesh, else the defaults.
+fn shared_material(
+    cache: &mut RenderAssetCache,
+    renderer: &mut Renderer,
+    asset_root: &Path,
+    scene: Option<&SceneMaterial>,
+    model: Option<&Path>,
+) -> Handle<Material> {
+    let file = scene
+        .and_then(|m| m.asset.as_deref())
+        .map(|file| asset_root.join(file));
+    let key = match (&file, scene) {
+        (Some(file), _) => format!("file {} | {model:?}", file.display()),
+        (None, Some(inline)) => format!("inline {inline:?} | {model:?}"),
+        (None, None) => format!("model {model:?}"),
+    };
+    if let Some(shared) = cache.materials.get_mut(&key) {
+        shared.users += 1;
+        return shared.handle;
+    }
+    let parameters = match &file {
+        Some(file) => {
+            if !cache.material_files.contains_key(file) {
+                match SceneMaterial::load(file) {
+                    Ok(material) => {
+                        cache.material_files.insert(file.clone(), material);
+                    }
+                    Err(error) => {
+                        ackee_core::log::error!(%error, "cannot load material");
+                        cache
+                            .material_files
+                            .insert(file.clone(), SceneMaterial::default());
+                    }
+                }
+                cache.watch(file);
+            }
+            cache.material_files.get(file).cloned()
+        }
+        None => scene.cloned(),
+    };
+    let desc = build_material_desc(cache, renderer, asset_root, parameters.as_ref(), model);
+    let handle = renderer.create_material(desc);
+    cache.materials.insert(
+        key,
+        SharedMaterial {
+            handle,
+            users: 1,
+            file,
+            model: model.map(Path::to_owned),
+            asset_root: asset_root.to_owned(),
+        },
+    );
+    handle
+}
+
+/// Renderer parameters from scene material parameters (texture files relative to
+/// `asset_root`) or, without them, the glTF material of `model`. Maps the scene doesn't name
+/// come from the glTF material.
+fn build_material_desc(
+    cache: &mut RenderAssetCache,
+    renderer: &mut Renderer,
+    asset_root: &Path,
+    scene: Option<&SceneMaterial>,
+    model: Option<&Path>,
+) -> MaterialDesc {
+    let model_material = model.and_then(|path| {
+        let model = load_model(cache, path)?;
+        model.primitives[0]
+            .material
+            .and_then(|i| model.materials.get(i))
+            .cloned()
+    });
+    let maps = MaterialMap::ALL.map(|map| match scene.and_then(|m| map.scene_file(m)) {
+        Some(file) => {
+            material_file_texture(cache, renderer, &asset_root.join(file), map.color_space())
+        }
+        None => {
+            let (path, reference) =
+                model.zip(model_material.as_ref().and_then(|m| map.model_texture(m)))?;
+            model_texture(cache, renderer, path, reference, map.color_space())
+        }
+    });
+    let [
+        base_color_texture,
+        normal_texture,
+        metallic_roughness_texture,
+        occlusion_texture,
+        emissive_texture,
+    ] = maps;
+    let with_maps = MaterialDesc {
+        base_color_texture,
+        normal_texture,
+        metallic_roughness_texture,
+        occlusion_texture,
+        emissive_texture,
+        ..Default::default()
+    };
+    match (scene, &model_material) {
+        (Some(m), _) => MaterialDesc {
+            template: m.template,
+            alpha_cutoff: m.alpha_cutoff,
+            double_sided: m.double_sided,
+            base_color: m.base_color,
+            metallic: m.metallic,
+            roughness: m.roughness,
+            normal_scale: m.normal_scale,
+            occlusion_strength: m.occlusion_strength,
+            emissive: m.emissive,
+            ..with_maps
+        },
+        (None, Some(m)) => MaterialDesc {
+            template: match m.alpha_mode {
+                AlphaMode::Opaque => MaterialTemplate::Lit,
+                AlphaMode::Mask => MaterialTemplate::Masked,
+                AlphaMode::Blend => MaterialTemplate::Transparent,
+            },
+            alpha_cutoff: m.alpha_cutoff,
+            double_sided: m.double_sided,
+            base_color: m.base_color_factor,
+            metallic: m.metallic_factor,
+            roughness: m.roughness_factor,
+            normal_scale: m.normal_scale,
+            occlusion_strength: m.occlusion_strength,
+            emissive: m.emissive_factor,
+            ..with_maps
+        },
+        (None, None) => with_maps,
+    }
+}
+
 /// The texture maps a material has, in [`MaterialDesc`] terms.
 #[derive(Debug, Clone, Copy)]
 enum MaterialMap {
@@ -1189,7 +1365,7 @@ impl MaterialMap {
         }
     }
 
-    fn scene_file(self, desc: &ackee_scene::format::MaterialDesc) -> Option<&str> {
+    fn scene_file(self, desc: &SceneMaterial) -> Option<&str> {
         match self {
             Self::BaseColor => desc.texture.as_deref(),
             Self::Normal => desc.normal_map.as_deref(),

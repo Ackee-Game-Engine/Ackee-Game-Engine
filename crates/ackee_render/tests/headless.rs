@@ -869,3 +869,281 @@ fn bc5_normal_maps_shade_like_rgb_normal_maps() {
     let bc5 = shade(&mut renderer, bc5);
     assert!(rgb.abs_diff(bc5) <= 6, "RGB {rgb} vs BC5 {bc5}");
 }
+
+/// Renders `objects` (mesh, material, transform) seen from (0, 0, 5) looking at the origin,
+/// lit from the camera's side without shadows unless `shadows`.
+fn render_objects(
+    renderer: &mut Renderer,
+    objects: &[(
+        ackee_core::Handle<ackee_render::GpuMesh>,
+        MaterialDesc,
+        Transform,
+    )],
+    light: Vec3,
+    shadows: bool,
+) -> ackee_asset::ImageData {
+    let mut world = World::new();
+    world.spawn_bundle((
+        Transform::from_xyz(0.0, 0.0, 5.0).looking_at(Vec3::ZERO, Vec3::Y),
+        Camera {
+            clear_color: [0.0, 0.0, 0.0, 1.0],
+            ..Default::default()
+        },
+    ));
+    world.spawn_bundle((
+        Transform::default().looking_to(light, Vec3::Y),
+        DirectionalLight {
+            shadows,
+            ..Default::default()
+        },
+    ));
+    let mut materials = Vec::new();
+    for (mesh, material, transform) in objects {
+        let material = renderer.create_material(*material);
+        materials.push(material);
+        world.spawn_bundle((
+            *transform,
+            MeshRenderer {
+                mesh: *mesh,
+                material,
+            },
+        ));
+    }
+    renderer.render_world(&world).unwrap();
+    let image = renderer.read_pixels().unwrap();
+    for material in materials {
+        renderer.remove_material(material);
+    }
+    image
+}
+
+/// A unit quad in the XY plane facing +Z.
+fn quad() -> ackee_asset::MeshData {
+    let mut mesh = ackee_asset::MeshData::plane(1.0, 1.0);
+    for p in &mut mesh.positions {
+        *p = [p[0], -p[2], 0.0];
+    }
+    mesh.normals = vec![[0.0, 0.0, 1.0]; 4];
+    mesh.generate_tangents();
+    mesh
+}
+
+#[test]
+fn unlit_materials_ignore_lighting() {
+    use ackee_render::MaterialTemplate;
+    let Some(mut renderer) = headless_renderer(64, 64) else {
+        return;
+    };
+    let quad = renderer.upload_mesh(&quad());
+    let unlit = MaterialDesc {
+        template: MaterialTemplate::Unlit,
+        base_color: [0.2, 0.4, 0.1, 1.0],
+        ..Default::default()
+    };
+    let lit = MaterialDesc {
+        template: MaterialTemplate::Lit,
+        ..unlit
+    };
+    let scale = Transform::default().with_scale(Vec3::splat(3.0));
+    let center = |renderer: &mut Renderer, material, light| {
+        render_objects(renderer, &[(quad, material, scale)], light, false).pixel(32, 32)
+    };
+    let (front, back) = (Vec3::NEG_Z, Vec3::Z);
+    assert_eq!(
+        center(&mut renderer, unlit, front),
+        center(&mut renderer, unlit, back),
+        "unlit color doesn't depend on the light"
+    );
+    assert_ne!(
+        center(&mut renderer, lit, front),
+        center(&mut renderer, lit, back)
+    );
+}
+
+#[test]
+fn masked_materials_cut_out_texels_and_their_shadows() {
+    use ackee_asset::{ImageData, MeshData};
+    use ackee_render::{MaterialTemplate, TextureOptions};
+    let Some(mut renderer) = headless_renderer(64, 64) else {
+        return;
+    };
+    // Left half opaque, right half transparent.
+    let half = renderer.upload_texture_with(
+        &ImageData {
+            width: 2,
+            height: 1,
+            rgba8: vec![255, 255, 255, 255, 255, 255, 255, 0],
+        },
+        TextureOptions::SPRITE,
+    );
+    let quad = renderer.upload_mesh(&quad());
+    let masked = MaterialDesc {
+        template: MaterialTemplate::Masked,
+        base_color_texture: Some(half.into()),
+        roughness: 1.0,
+        ..Default::default()
+    };
+    let scale = Transform::default().with_scale(Vec3::splat(3.0));
+    let image = render_objects(&mut renderer, &[(quad, masked, scale)], Vec3::NEG_Z, false);
+    assert!(brightness(image.pixel(22, 32)) > 60, "opaque half is drawn");
+    // Only a little bloom from the opaque half reaches the cut-out half.
+    let cut = brightness(image.pixel(42, 32));
+    assert!(cut < 30, "transparent half is cut out: {cut}");
+
+    // A masked occluder only shadows the floor under its opaque half.
+    let floor = renderer.upload_mesh(&MeshData::plane(20.0, 1.0));
+    let white = MaterialDesc {
+        roughness: 1.0,
+        ..Default::default()
+    };
+    let mut world = World::new();
+    world.spawn_bundle((
+        Transform::from_xyz(0.0, 12.0, 0.001).looking_at(Vec3::ZERO, Vec3::NEG_Z),
+        Camera {
+            fov_y_radians: 40f32.to_radians(),
+            ..Default::default()
+        },
+    ));
+    // The light travels towards +X and down at 45 degrees.
+    world.spawn_bundle((
+        Transform::default().looking_to(Vec3::new(1.0, -1.0, 0.0), Vec3::Y),
+        DirectionalLight::default(),
+    ));
+    let floor_material = renderer.create_material(white);
+    world.spawn_bundle((
+        Transform::default(),
+        MeshRenderer {
+            mesh: floor,
+            material: floor_material,
+        },
+    ));
+    // The quad lies flat 2 m above the floor over x in [-2, 2], opaque where x < 0. Its
+    // opaque half shadows the floor at x in [0, 2], seen through its cut-out half; the
+    // cut-out half casts nothing onto x in [2, 4].
+    let masked_material = renderer.create_material(masked);
+    world.spawn_bundle((
+        Transform {
+            rotation: ackee_core::math::Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2),
+            ..Transform::from_xyz(0.0, 2.0, 0.0).with_scale(Vec3::splat(4.0))
+        },
+        MeshRenderer {
+            mesh: quad,
+            material: masked_material,
+        },
+    ));
+    renderer.render_world(&world).unwrap();
+    let image = renderer.read_pixels().unwrap();
+    // Floor x projects to 32 + x / (12 tan 20deg) * 32.
+    let floor_at = |x: f32| {
+        brightness(image.pixel(
+            (32.0 + x / (12.0 * 20f32.to_radians().tan()) * 32.0) as u32,
+            32,
+        ))
+    };
+    let (open, under_opaque, under_cutout) = (floor_at(-3.0), floor_at(1.0), floor_at(3.0));
+    assert!(
+        under_opaque + 60 < open,
+        "the opaque half casts a shadow: {under_opaque} vs {open}"
+    );
+    assert!(
+        under_cutout.abs_diff(open) <= 10,
+        "the cut-out half doesn't: {under_cutout} vs {open}"
+    );
+}
+
+#[test]
+fn transparent_materials_blend_back_to_front() {
+    use ackee_render::MaterialTemplate;
+    let Some(mut renderer) = headless_renderer(64, 64) else {
+        return;
+    };
+    let quad = renderer.upload_mesh(&quad());
+    let glass = |color: [f32; 3]| MaterialDesc {
+        template: MaterialTemplate::Transparent,
+        base_color: [0.0, 0.0, 0.0, 0.5],
+        emissive: color,
+        metallic: 0.0,
+        roughness: 1.0,
+        ..Default::default()
+    };
+    let (red, blue) = (glass([0.6, 0.0, 0.0]), glass([0.0, 0.0, 0.6]));
+    let near = Transform::from_xyz(0.0, 0.0, 1.0).with_scale(Vec3::splat(2.0));
+    let far = Transform::default().with_scale(Vec3::splat(2.0));
+    let light = Vec3::NEG_Z;
+    // Listed in either order, the nearer quad (red) blends over the farther one.
+    let a = render_objects(
+        &mut renderer,
+        &[(quad, red, near), (quad, blue, far)],
+        light,
+        false,
+    );
+    let b = render_objects(
+        &mut renderer,
+        &[(quad, blue, far), (quad, red, near)],
+        light,
+        false,
+    );
+    assert_eq!(
+        a.pixel(32, 32),
+        b.pixel(32, 32),
+        "sorted, not in world order"
+    );
+    let p = a.pixel(32, 32);
+    assert!(
+        p[0] > p[2] && p[2] > 10,
+        "red over half-covered blue: {p:?}"
+    );
+
+    // A transparent surface doesn't hide what's behind it.
+    let opaque = MaterialDesc {
+        template: MaterialTemplate::Unlit,
+        base_color: [0.0, 1.0, 0.0, 1.0],
+        ..Default::default()
+    };
+    let over = render_objects(
+        &mut renderer,
+        &[(quad, red, near), (quad, opaque, far)],
+        light,
+        false,
+    )
+    .pixel(32, 32);
+    assert!(
+        over[1] > 100 && over[0] > 40,
+        "green shows through red: {over:?}"
+    );
+}
+
+#[test]
+fn double_sided_materials_draw_back_faces() {
+    let Some(mut renderer) = headless_renderer(64, 64) else {
+        return;
+    };
+    let quad = renderer.upload_mesh(&quad());
+    let one_sided = MaterialDesc {
+        base_color: [0.8, 0.8, 0.8, 1.0],
+        roughness: 1.0,
+        ..Default::default()
+    };
+    let two_sided = MaterialDesc {
+        double_sided: true,
+        ..one_sided
+    };
+    // Turned away from the camera.
+    let away = Transform {
+        rotation: ackee_core::math::Quat::from_rotation_y(std::f32::consts::PI),
+        ..Transform::default().with_scale(Vec3::splat(3.0))
+    };
+    let light = Vec3::NEG_Z;
+    let hidden = render_objects(&mut renderer, &[(quad, one_sided, away)], light, false);
+    let shown = render_objects(&mut renderer, &[(quad, two_sided, away)], light, false);
+    assert_eq!(
+        brightness(hidden.pixel(32, 32)),
+        brightness(hidden.pixel(0, 0))
+    );
+    // The back face is lit as if it faced the camera: the light travels towards -Z, onto it.
+    assert!(
+        brightness(shown.pixel(32, 32)) > 150,
+        "{:?}",
+        shown.pixel(32, 32)
+    );
+}

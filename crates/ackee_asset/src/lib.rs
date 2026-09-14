@@ -69,7 +69,7 @@ pub fn decode_image(path: &std::path::Path, bytes: &[u8]) -> Result<ImageData, A
         rgba8: image.into_raw(),
     })
 }
-pub use mesh::{ImageData, MaterialData, MeshData, ModelData, Primitive, TextureRef};
+pub use mesh::{AlphaMode, ImageData, MaterialData, MeshData, ModelData, Primitive, TextureRef};
 
 use std::fmt;
 use std::path::PathBuf;

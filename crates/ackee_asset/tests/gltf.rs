@@ -100,7 +100,8 @@ fn mapped_quad_gltf() -> String {
     "normalTexture": {{ "index": 1, "scale": 0.75 }},
     "occlusionTexture": {{ "index": 1, "texCoord": 1, "strength": 0.5 }},
     "emissiveTexture": {{ "index": 0 }},
-    "emissiveFactor": [1.0, 0.5, 0.25]
+    "emissiveFactor": [1.0, 0.5, 0.25],
+    "alphaMode": "MASK", "alphaCutoff": 0.3, "doubleSided": true
   }}],
   "textures": [{{ "source": 0 }}, {{ "source": 1 }}],
   "images": [{{ "uri": "data:image/png;base64,{png}" }}, {{ "uri": "data:image/png;base64,{png}" }}],
@@ -165,6 +166,8 @@ fn imports_material_maps_uv_sets_and_generated_tangents() {
     assert_eq!(material.occlusion_strength, 0.5);
     assert_eq!(material.emissive_texture, Some(TextureRef::new(0)));
     assert_eq!(material.emissive_factor, [1.0, 0.5, 0.25]);
+    assert_eq!(material.alpha_mode, ackee_asset::AlphaMode::Mask);
+    assert_eq!((material.alpha_cutoff, material.double_sided), (0.3, true));
     assert_eq!(model.images[1].image().pixel(1, 1), [128, 128, 255, 255]);
 
     let cooked = ackee_asset::cooked::encode_model(&model);

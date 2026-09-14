@@ -1,8 +1,12 @@
 // Ackee forward shader: metallic-roughness PBR (Cook-Torrance GGX) with glTF texture maps,
 // one directional light with a PCF-filtered shadow map, a hemisphere ambient term and
 // emissive. Writes linear HDR color; post.wgsl adds bloom and tonemaps.
+//
+// Fragment entry points per material template: fs_main (lit and transparent), fs_unlit and
+// fs_masked.
 
 #include "common/object.wgsl"
+#include "common/material.wgsl"
 
 struct Frame {
     view_proj: mat4x4<f32>,
@@ -17,37 +21,9 @@ struct Frame {
     shadow_params: vec4<f32>,
 };
 
-struct Material {
-    base_color: vec4<f32>,
-    // x: metallic, y: roughness, z: normal map scale, w: occlusion strength
-    params: vec4<f32>,
-    emissive: vec4<f32>,
-    // x: 1 when there is a normal map. y: one bit per map sampled with the second UV set
-    // (MAP_BASE_COLOR and so on).
-    maps: vec4<u32>,
-};
-
-const MAP_BASE_COLOR: u32 = 1u;
-const MAP_NORMAL: u32 = 2u;
-const MAP_METALLIC_ROUGHNESS: u32 = 4u;
-const MAP_OCCLUSION: u32 = 8u;
-const MAP_EMISSIVE: u32 = 16u;
-
 @group(0) @binding(0) var<uniform> frame: Frame;
 @group(0) @binding(1) var shadow_map: texture_depth_2d;
 @group(0) @binding(2) var shadow_sampler: sampler_comparison;
-
-@group(1) @binding(0) var<uniform> material: Material;
-@group(1) @binding(1) var base_color_texture: texture_2d<f32>;
-@group(1) @binding(2) var material_sampler: sampler;
-// Linear: tangent-space normal (glTF: +Y along the bitangent). Only X and Y are read, so
-// two-channel (BC5) normal maps work.
-@group(1) @binding(3) var normal_texture: texture_2d<f32>;
-// Linear: roughness in G, metallic in B.
-@group(1) @binding(4) var metallic_roughness_texture: texture_2d<f32>;
-// Linear: ambient occlusion in R.
-@group(1) @binding(5) var occlusion_texture: texture_2d<f32>;
-@group(1) @binding(6) var emissive_texture: texture_2d<f32>;
 
 @group(2) @binding(0) var<uniform> object: Object;
 
@@ -148,15 +124,10 @@ fn shadow_factor(world_position: vec3<f32>, n_dot_l: f32) -> f32 {
     return lit / 9.0;
 }
 
-// The UV set a map is sampled with.
-fn map_uv(map: u32, uv: vec2<f32>, uv1: vec2<f32>) -> vec2<f32> {
-    return select(uv, uv1, (material.maps.y & map) != 0u);
-}
-
-@fragment
-fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
+// Lit shading. Back faces (of double-sided materials) shade with the normal flipped.
+fn shade_lit(in: VertexOut, front_facing: bool) -> vec4<f32> {
     // Every map is sampled up front: implicit-derivative sampling can't sit in a branch.
-    let albedo = textureSample(base_color_texture, material_sampler, map_uv(MAP_BASE_COLOR, in.uv, in.uv1)) * material.base_color;
+    let albedo = material_albedo(in.uv, in.uv1);
     let normal_xy = textureSample(normal_texture, material_sampler, map_uv(MAP_NORMAL, in.uv, in.uv1)).xy * 2.0 - 1.0;
     let metallic_roughness = textureSample(metallic_roughness_texture, material_sampler, map_uv(MAP_METALLIC_ROUGHNESS, in.uv, in.uv1));
     let occlusion_map = textureSample(occlusion_texture, material_sampler, map_uv(MAP_OCCLUSION, in.uv, in.uv1)).r;
@@ -167,7 +138,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     // Written so a white occlusion map gives exactly 1.
     let occlusion = 1.0 + (occlusion_map - 1.0) * material.params.w;
 
-    var n = normalize(in.world_normal);
+    var n = normalize(select(-in.world_normal, in.world_normal, front_facing));
     if material.maps.x != 0u {
         // Gram-Schmidt the interpolated tangent against the normal, then leave tangent space.
         let t = normalize(in.world_tangent.xyz - n * dot(n, in.world_tangent.xyz));
@@ -198,4 +169,28 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
 
     let color = direct * PI + ambient + material.emissive.rgb * emissive_map;
     return vec4<f32>(color, albedo.a);
+}
+
+@fragment
+fn fs_main(in: VertexOut, @builtin(front_facing) front_facing: bool) -> @location(0) vec4<f32> {
+    return shade_lit(in, front_facing);
+}
+
+// Cuts out texels below the alpha cutoff, after shading (so sampling stays in uniform
+// control flow).
+@fragment
+fn fs_masked(in: VertexOut, @builtin(front_facing) front_facing: bool) -> @location(0) vec4<f32> {
+    let color = shade_lit(in, front_facing);
+    if color.a < material.alpha.x {
+        discard;
+    }
+    return color;
+}
+
+// Base color plus emissive, without lighting.
+@fragment
+fn fs_unlit(in: VertexOut) -> @location(0) vec4<f32> {
+    let albedo = material_albedo(in.uv, in.uv1);
+    let emissive_map = textureSample(emissive_texture, material_sampler, map_uv(MAP_EMISSIVE, in.uv, in.uv1)).rgb;
+    return vec4<f32>(albedo.rgb + material.emissive.rgb * emissive_map, albedo.a);
 }

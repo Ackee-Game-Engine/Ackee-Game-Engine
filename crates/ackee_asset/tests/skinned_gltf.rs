@@ -22,7 +22,7 @@ fn imports_skeleton_skin_and_clips() {
     );
 
     let names: Vec<&str> = model.animations.iter().map(|c| c.name.as_str()).collect();
-    assert_eq!(names, ["Idle", "Walk", "Wave"]);
+    assert_eq!(names, ["Idle", "Walk", "Wave", "GetUpFront", "GetUpBack"]);
     let walk = &model.animations[1];
     assert!((walk.duration - 0.8).abs() < 1e-5);
 

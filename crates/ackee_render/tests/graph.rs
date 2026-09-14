@@ -209,8 +209,19 @@ fn shaders_reload_from_disk_and_bad_edits_keep_the_old_shaders() {
         Duration::from_secs(6),
     );
     let error = renderer.reload_shaders().unwrap_err();
+    let (_, builtin_forward) = BUILTIN_SHADERS
+        .iter()
+        .find(|(file, _)| *file == "forward.wgsl")
+        .unwrap();
+    let line = builtin_forward
+        .lines()
+        .position(|l| l == "#include \"common/object.wgsl\"")
+        .unwrap()
+        + 1;
     assert!(
-        error.starts_with("forward.wgsl:8: no shader named `common/missing.wgsl`"),
+        error.starts_with(&format!(
+            "forward.wgsl:{line}: no shader named `common/missing.wgsl`"
+        )),
         "{error}"
     );
     assert_eq!(render(&mut renderer, &world).rgba8, green.rgba8);

@@ -605,7 +605,10 @@ impl EditorApp {
                         ackee_editor_core::Preset::DirectionalLight
                             | ackee_editor_core::Preset::Camera
                     ) {
-                        desc.transform.translation = self.editor.placement_point().to_array();
+                        // Presets like lights sit above the point they're placed at.
+                        let offset = ackee_engine::prelude::Vec3::from(desc.transform.translation);
+                        desc.transform.translation =
+                            (self.editor.placement_point() + offset).to_array();
                     }
                     let result = self
                         .editor

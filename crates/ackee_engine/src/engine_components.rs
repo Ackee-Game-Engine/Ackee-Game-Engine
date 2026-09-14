@@ -9,7 +9,9 @@ use ackee_ecs::{Component, Entity, World};
 use ackee_physics::{CharacterController, Collider, RigidBody};
 use ackee_reflect::{PropertyValue, Reflect};
 use ackee_render::animation::Animator;
-use ackee_render::{Camera, Camera2d, DirectionalLight, ParticleEmitter, Sprite};
+use ackee_render::{
+    Camera, Camera2d, DirectionalLight, ParticleEmitter, PointLight, SpotLight, Sprite,
+};
 use ackee_scene::format::{CharacterControllerDesc, ParticlesDesc, RigidBodyDesc};
 use ackee_scene::{EngineComponent, EngineComponents};
 
@@ -21,6 +23,8 @@ pub fn engine_components() -> EngineComponents {
     registry.register(mirrored::<DirectionalLight, LightFields>(
         "DirectionalLight",
     ));
+    registry.register(mirrored::<PointLight, PointLightFields>("PointLight"));
+    registry.register(mirrored::<SpotLight, SpotLightFields>("SpotLight"));
     registry.register(mirrored::<Sprite, SpriteFields>("Sprite"));
     registry.register(mirrored::<ParticleEmitter, EmitterFields>(
         "ParticleEmitter",
@@ -165,6 +169,65 @@ impl WritableMirror<DirectionalLight> for LightFields {
         l.intensity = self.intensity;
         l.ambient = self.ambient;
         l.shadows = self.shadows;
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Reflect)]
+struct PointLightFields {
+    #[reflect(color)]
+    color: [f32; 3],
+    intensity: f32,
+    range: f32,
+}
+
+impl Mirror<PointLight> for PointLightFields {
+    fn read(l: &PointLight) -> Self {
+        Self {
+            color: l.color,
+            intensity: l.intensity,
+            range: l.range,
+        }
+    }
+}
+
+impl WritableMirror<PointLight> for PointLightFields {
+    fn write(self, l: &mut PointLight) {
+        l.color = self.color;
+        l.intensity = self.intensity;
+        l.range = self.range;
+    }
+}
+
+/// Spot light cone angles in degrees, like the scene format.
+#[derive(Debug, Clone, Default, PartialEq, Reflect)]
+struct SpotLightFields {
+    #[reflect(color)]
+    color: [f32; 3],
+    intensity: f32,
+    range: f32,
+    inner_degrees: f32,
+    outer_degrees: f32,
+}
+
+impl Mirror<SpotLight> for SpotLightFields {
+    fn read(l: &SpotLight) -> Self {
+        Self {
+            color: l.color,
+            intensity: l.intensity,
+            range: l.range,
+            inner_degrees: l.inner_angle.to_degrees(),
+            outer_degrees: l.outer_angle.to_degrees(),
+        }
+    }
+}
+
+impl WritableMirror<SpotLight> for SpotLightFields {
+    fn write(self, l: &mut SpotLight) {
+        l.color = self.color;
+        l.intensity = self.intensity;
+        l.range = self.range;
+        l.inner_angle = self.inner_degrees.to_radians();
+        l.outer_angle = self.outer_degrees.to_radians();
     }
 }
 
@@ -371,11 +434,66 @@ mod tests {
             "Transform",
             "Name",
             "Camera",
+            "PointLight",
+            "SpotLight",
             "Sprite",
             "RigidBody",
             "CharacterController",
         ] {
             assert!(names.contains(&expected), "{names:?}");
         }
+    }
+
+    #[test]
+    fn scene_lights_spawn_and_are_reflected() {
+        use ackee_scene::format::SceneFile;
+        let scene = SceneFile::parse(
+            "(entities: [
+                (point_light: Some((intensity: 1200.0, range: 6.0))),
+                (spot_light: Some((intensity: 500.0, inner_degrees: 15.0, outer_degrees: 25.0))),
+            ])",
+            std::path::Path::new("lights.ron"),
+        )
+        .unwrap();
+        let mut world = World::new();
+        crate::game::spawn_scene(&mut world, &scene, std::path::Path::new(".")).unwrap();
+        let (point, light) = world
+            .query_ref::<(Entity, &PointLight)>()
+            .map(|(e, l)| (e, *l))
+            .next()
+            .unwrap();
+        assert_eq!((light.intensity, light.range), (1200.0, 6.0));
+        let (spot, light) = world
+            .query_ref::<(Entity, &SpotLight)>()
+            .map(|(e, l)| (e, *l))
+            .next()
+            .unwrap();
+        assert!((light.outer_angle - 25f32.to_radians()).abs() < 1e-6);
+
+        let registry = engine_components();
+        registry
+            .set_field(
+                &mut world,
+                point,
+                "PointLight",
+                "range",
+                PropertyValue::F32(9.0),
+            )
+            .unwrap();
+        assert_eq!(world.get::<PointLight>(point).unwrap().range, 9.0);
+        registry
+            .set_field(
+                &mut world,
+                spot,
+                "SpotLight",
+                "inner_degrees",
+                PropertyValue::F32(5.0),
+            )
+            .unwrap();
+        let inner = registry.get_field(&world, spot, "SpotLight", "inner_degrees");
+        let Some(PropertyValue::F32(inner)) = inner else {
+            panic!("{inner:?}");
+        };
+        assert!((inner - 5.0).abs() < 1e-4);
     }
 }

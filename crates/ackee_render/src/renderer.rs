@@ -14,7 +14,8 @@ use wgpu::util::DeviceExt;
 
 use crate::caps::{RenderCaps, Tier};
 use crate::components::{
-    Camera, Camera2d, DirectionalLight, MAX_JOINTS, MeshRenderer, SkinnedMeshRenderer, Sprite,
+    Camera, Camera2d, DirectionalLight, MAX_DIRECTIONAL_LIGHTS, MAX_JOINTS, MeshRenderer,
+    PointLight, SkinnedMeshRenderer, SpotLight, Sprite,
 };
 use crate::error::RenderError;
 use crate::gpu_scene::{
@@ -223,6 +224,71 @@ struct FrameUniform {
     light_view_proj: [[f32; 4]; 4],
     /// x: shadows enabled, y: depth bias, z: 1 / shadow map size
     shadow_params: [f32; 4],
+    /// x: extra directional lights, y: local (point and spot) lights
+    light_counts: [u32; 4],
+    /// Directional lights after the main one: direction they travel...
+    extra_directions: [[f32; 4]; MAX_DIRECTIONAL_LIGHTS - 1],
+    /// ...and color times intensity.
+    extra_colors: [[f32; 4]; MAX_DIRECTIONAL_LIGHTS - 1],
+}
+
+/// Point and spot lights shading a frame; the ones nearest the camera are kept.
+pub const MAX_LOCAL_LIGHTS: usize = 256;
+
+/// The renderer's light unit is the kilolux; lumens and candela convert with this.
+const LUX_PER_LIGHT_UNIT: f32 = 1000.0;
+
+/// A point or spot light as the shaders see it (16 KiB for all of them, a WebGL2-sized
+/// uniform block).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+struct LocalLightUniform {
+    /// xyz: world position, w: range
+    position_range: [f32; 4],
+    /// rgb: color times intensity in candela / 1000, w: 1 for spot lights
+    color: [f32; 4],
+    /// xyz: spot direction (where it points)
+    direction: [f32; 4],
+    /// x: angle scale, y: angle offset (spot lights)
+    spot: [f32; 4],
+}
+
+/// A point or spot light gathered from the world.
+#[derive(Debug, Clone, Copy)]
+struct LocalLight {
+    position: Vec3,
+    direction: Vec3,
+    color: [f32; 3],
+    /// Candela.
+    intensity: f32,
+    range: f32,
+    /// Spot lights: cosines of the inner and outer half-angles.
+    cone: Option<(f32, f32)>,
+}
+
+impl LocalLight {
+    fn uniform(&self) -> LocalLightUniform {
+        let scale = self.intensity / LUX_PER_LIGHT_UNIT;
+        let (spot, angle_scale, angle_offset) = match self.cone {
+            // Filament's smooth angular falloff.
+            Some((cos_inner, cos_outer)) => {
+                let angle_scale = 1.0 / (cos_inner - cos_outer).max(1e-4);
+                (1.0, angle_scale, -cos_outer * angle_scale)
+            }
+            None => (0.0, 0.0, 0.0),
+        };
+        LocalLightUniform {
+            position_range: self.position.extend(self.range.max(1e-3)).to_array(),
+            color: [
+                self.color[0] * scale,
+                self.color[1] * scale,
+                self.color[2] * scale,
+                spot,
+            ],
+            direction: self.direction.extend(0.0).to_array(),
+            spot: [angle_scale, angle_offset, 0.0, 0.0],
+        }
+    }
 }
 
 #[repr(C)]
@@ -315,6 +381,9 @@ struct FrameContent<'w> {
     particles: Vec<&'w ParticleEmitter>,
     ui: Option<&'w ackee_scene::ui::UiCanvas>,
     ui_textures: Option<&'w crate::ui::UiTextures>,
+    /// Directional lights besides the main one.
+    extra_directional: Vec<(Transform, DirectionalLight)>,
+    local_lights: Vec<LocalLight>,
 }
 
 enum Target {
@@ -363,6 +432,8 @@ pub struct Renderer {
     indirect_capacity: usize,
     stats: RenderStats,
     frame_buffer: wgpu::Buffer,
+    /// [`LocalLightUniform`]s.
+    lights_buffer: wgpu::Buffer,
     frame_bind_group: wgpu::BindGroup,
     /// Trilinear, anisotropic, repeating: material textures.
     sampler: wgpu::Sampler,
@@ -540,6 +611,7 @@ impl Renderer {
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
                     count: None,
                 },
+                uniform_entry(3, wgpu::ShaderStages::FRAGMENT, false),
             ],
         });
         let material_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -668,6 +740,12 @@ impl Renderer {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let lights_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("ackee local lights"),
+            size: (MAX_LOCAL_LIGHTS * size_of::<LocalLightUniform>()) as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         let frame_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("ackee frame bind group"),
             layout: &frame_layout,
@@ -675,6 +753,10 @@ impl Renderer {
                 wgpu::BindGroupEntry {
                     binding: 0,
                     resource: frame_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: lights_buffer.as_entire_binding(),
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
@@ -741,6 +823,7 @@ impl Renderer {
             indirect_capacity,
             stats: RenderStats::default(),
             frame_buffer,
+            lights_buffer,
             frame_bind_group,
             sampler,
             meshes: Pool::new(),
@@ -1357,21 +1440,63 @@ impl Renderer {
         camera: Option<(Transform, Camera)>,
     ) -> Result<(), RenderError> {
         let alpha = interpolation_alpha(world);
-        let (light_transform, light) = world
+        // The main light casts the shadows and gives the ambient light: the first with
+        // shadows, or else the first.
+        let mut directional: Vec<(Transform, DirectionalLight)> = world
             .query_ref::<(
                 &Transform,
                 Option<&GlobalTransform>,
                 Option<&Interpolated>,
                 &DirectionalLight,
             )>()
-            .next()
             .map(|(t, g, i, l)| (render_transform(t, g, i, alpha), *l))
-            .unwrap_or_else(|| {
-                (
-                    Transform::default().looking_to(Vec3::new(-0.4, -1.0, -0.6), Vec3::Y),
-                    DirectionalLight::default(),
-                )
+            .collect();
+        let main = directional.iter().position(|(_, l)| l.shadows).unwrap_or(0);
+        let (light_transform, light) = if directional.is_empty() {
+            (
+                Transform::default().looking_to(Vec3::new(-0.4, -1.0, -0.6), Vec3::Y),
+                DirectionalLight::default(),
+            )
+        } else {
+            directional.remove(main)
+        };
+        directional.truncate(MAX_DIRECTIONAL_LIGHTS - 1);
+        let points = world
+            .query_ref::<(
+                &Transform,
+                Option<&GlobalTransform>,
+                Option<&Interpolated>,
+                &PointLight,
+            )>()
+            .map(|(t, g, i, l)| LocalLight {
+                position: render_transform(t, g, i, alpha).translation,
+                direction: Vec3::NEG_Z,
+                color: l.color,
+                // Lumens spread over the whole sphere.
+                intensity: l.intensity / (4.0 * std::f32::consts::PI),
+                range: l.range,
+                cone: None,
             });
+        let spots = world
+            .query_ref::<(
+                &Transform,
+                Option<&GlobalTransform>,
+                Option<&Interpolated>,
+                &SpotLight,
+            )>()
+            .map(|(t, g, i, l)| {
+                let transform = render_transform(t, g, i, alpha);
+                let outer = l.outer_angle.clamp(1e-3, std::f32::consts::FRAC_PI_2);
+                LocalLight {
+                    position: transform.translation,
+                    direction: transform.forward(),
+                    color: l.color,
+                    intensity: l.intensity,
+                    range: l.range,
+                    cone: Some((l.inner_angle.clamp(0.0, outer).cos(), outer.cos())),
+                }
+            });
+        let local_lights: Vec<LocalLight> = points.chain(spots).collect();
         let aspect = self.width as f32 / self.height as f32;
         let camera_2d = world
             .query_ref::<(
@@ -1470,6 +1595,8 @@ impl Renderer {
             particles: world.query_ref::<&ParticleEmitter>().collect(),
             ui: world.resource::<ackee_scene::ui::UiCanvas>(),
             ui_textures: world.resource::<crate::ui::UiTextures>(),
+            extra_directional: directional,
+            local_lights,
         };
         self.draw(&view, &light_transform, &light, content)
     }
@@ -1527,7 +1654,48 @@ impl Renderer {
             0,
             bytemuck::bytes_of(&light_matrix),
         );
+        // Local lights whose range reaches into the view, nearest first when there are too many.
+        let camera_frustum = Frustum::new(&view_proj);
+        let mut local_lights: Vec<&LocalLight> = content
+            .local_lights
+            .iter()
+            .filter(|l| {
+                let reach = Aabb {
+                    min: l.position - Vec3::splat(l.range),
+                    max: l.position + Vec3::splat(l.range),
+                };
+                camera_frustum.intersects(&Mat4::IDENTITY, &reach)
+            })
+            .collect();
+        if local_lights.len() > MAX_LOCAL_LIGHTS {
+            local_lights.sort_by(|a, b| {
+                let distance = |l: &LocalLight| l.position.distance_squared(camera_position);
+                distance(a).total_cmp(&distance(b))
+            });
+            local_lights.truncate(MAX_LOCAL_LIGHTS);
+        }
+        if !local_lights.is_empty() {
+            let uniforms: Vec<LocalLightUniform> =
+                local_lights.iter().map(|l| l.uniform()).collect();
+            self.queue
+                .write_buffer(&self.lights_buffer, 0, bytemuck::cast_slice(&uniforms));
+        }
+        let mut extra_directions = [[0.0; 4]; MAX_DIRECTIONAL_LIGHTS - 1];
+        let mut extra_colors = [[0.0; 4]; MAX_DIRECTIONAL_LIGHTS - 1];
+        for (i, (transform, extra)) in content.extra_directional.iter().enumerate() {
+            extra_directions[i] = transform.forward().extend(0.0).to_array();
+            let [r, g, b] = extra.color.map(|c| c * extra.intensity);
+            extra_colors[i] = [r, g, b, 1.0];
+        }
         let frame = FrameUniform {
+            light_counts: [
+                content.extra_directional.len() as u32,
+                local_lights.len() as u32,
+                0,
+                0,
+            ],
+            extra_directions,
+            extra_colors,
             view_proj: view_proj.to_cols_array_2d(),
             camera_position: camera_position.extend(1.0).to_array(),
             light_direction: light_transform.forward().extend(0.0).to_array(),
@@ -1604,7 +1772,6 @@ impl Renderer {
         // bind-pose bounds, so they never are). Opaque meshes are sorted by pipeline, material
         // and mesh, so equal runs become instanced draws; transparent ones follow, back to
         // front. Shadow casters are the opaque meshes in the light's frustum.
-        let camera_frustum = Frustum::new(&view_proj);
         let light_frustum = Frustum::new(&light_view_proj);
         let mut opaque = Vec::new();
         let mut transparent = Vec::new();
@@ -1741,6 +1908,7 @@ impl Renderer {
                 0
             },
             indirect,
+            local_lights: local_lights.len() as u32,
         };
 
         let (sprite_vertices, sprite_batches) = crate::overlay::build_sprites(&mut content.sprites);

@@ -55,7 +55,7 @@ Every field is optional.
 | `prefab` | Instantiates a prefab; the other fields override it |
 | `transform` | `translation`, `rotation` (Euler degrees: pitch, yaw, roll), `scale`, `look_at` |
 | `mesh`, `material` | [3D rendering](rendering.md) |
-| `camera`, `directional_light` | [3D rendering](rendering.md) |
+| `camera`, `directional_light`, `point_light`, `spot_light` | [3D rendering](rendering.md) |
 | `camera_2d`, `sprite` | [2D games and sprites](sprites.md) |
 | `particles` | [Particles](particles.md) |
 | `animator` | [Skeletal animation](animation.md) |

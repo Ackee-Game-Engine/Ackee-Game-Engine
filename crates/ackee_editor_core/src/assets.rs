@@ -91,6 +91,8 @@ pub fn classify_ron(text: &str) -> AssetKind {
         "rigid_body",
         "camera",
         "directional_light",
+        "point_light",
+        "spot_light",
         "material",
         "transform",
         "character_controller",

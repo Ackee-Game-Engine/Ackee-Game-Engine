@@ -13,8 +13,8 @@ use ackee_physics::{CharacterController, Collider, Physics, RigidBody};
 use ackee_platform::{Input, InputMap, InputRecording};
 use ackee_render::{
     Camera, Camera2d, DirectionalLight, GpuMesh, GpuTexture, Material, MaterialDesc,
-    MaterialTemplate, MaterialTexture, MeshRenderer, ParticleEmitter, Renderer,
-    SkinnedMeshRenderer, Sprite, TextureOptions,
+    MaterialTemplate, MaterialTexture, MeshRenderer, ParticleEmitter, PointLight, Renderer,
+    SkinnedMeshRenderer, SpotLight, Sprite, TextureOptions,
 };
 use ackee_scene::format::MaterialDesc as SceneMaterial;
 use ackee_scene::format::{
@@ -708,6 +708,28 @@ pub fn attach_entity(world: &mut World, entity: Entity, desc: &EntityDesc, asset
                 intensity: light.intensity,
                 ambient: light.ambient,
                 shadows: light.shadows,
+            },
+        );
+    }
+    if let Some(light) = desc.point_light {
+        let _ = world.insert(
+            entity,
+            PointLight {
+                color: light.color,
+                intensity: light.intensity,
+                range: light.range,
+            },
+        );
+    }
+    if let Some(light) = desc.spot_light {
+        let _ = world.insert(
+            entity,
+            SpotLight {
+                color: light.color,
+                intensity: light.intensity,
+                range: light.range,
+                inner_angle: light.inner_degrees.to_radians(),
+                outer_angle: light.outer_degrees.to_radians(),
             },
         );
     }

@@ -161,10 +161,26 @@ An entity has one joint. A body that needs more (the last plank of a bridge, tie
 neighbour and a post) gets a collider-only child for each extra joint: the child is part of
 the body, and its joint acts on it.
 
-Engine code reads joints with `Physics::joint_position(entity, axis)` (meters or radians),
-`joint_anchor_distance` and `joint_swing`, retargets motors with `set_joint_motor_target`, and
-sees broken joints in `Physics::broken_joints()` for the frame. (Gameplay code gets these with
-ABI 1.5.)
+Gameplay code reads a joint with `joint_position(entity, axis)` (meters or radians from where
+it started; `JointAxis::AngularX` for a hinge, `LinearX` for a slider) and retargets a motor
+with `set_joint_motor_target(entity, axis, position, velocity)`, keeping its stiffness and
+damping:
+
+```rust
+// Rust: open the door at 90°/s.
+ctx.set_joint_motor_target(door, JointAxis::AngularX, 0.0, 90f32.to_radians());
+let angle = ctx.joint_position(door, JointAxis::AngularX).unwrap_or(0.0);
+```
+
+```cpp
+// C++
+set_joint_motor_target(door, ackee::JointAxis::AngularX, 0.0f, 90.0f * 3.14159f / 180.0f);
+const float angle = joint_position(door, ackee::JointAxis::AngularX).value_or(0.0f);
+```
+
+Engine code has the same through `Physics`, plus `joint_anchor_distance`, `joint_swing` and
+the frame's `broken_joints()`; gameplay code hears about breaks through the `JointBroken`
+event (below).
 
 ## Collision layers
 
@@ -189,13 +205,24 @@ layer its own layer ignores. A collider naming an unknown layer is on `default` 
 In the editor, **Project > Project Settings** has the layer list and a matrix of checkboxes,
 applied to the open scene as you click; the collider inspector picks a collider's layer.
 
-Queries can be limited to some layers (engine code, and gameplay code from ABI 1.5):
+Queries can be limited to some layers with a mask built from layer names:
 
 ```rust
-let layers = physics.collision_layers();
-let hit = physics.raycast_layers(origin, direction, 50.0, None, layers.mask(&["enemy", "default"]));
-let pickups = physics.overlapping_layers(sensor, layers.mask(&["pickup"]));
+// Rust
+let enemies = ctx.layer_mask(&["enemy", "default"]);
+let hit = ctx.raycast_layers(origin, direction, 50.0, None, enemies);
+let pickups = ctx.overlaps_layers(ctx.layer_mask(&["pickup"]));
 ```
+
+```cpp
+// C++
+const auto hit = raycast_layers(origin, direction, 50.0f, std::nullopt, layer_mask({"enemy", "default"}));
+const auto pickups = overlaps_layers(layer_mask("pickup"));
+```
+
+Masks combine with `|`; `LayerMask::ALL` (Rust) and `ackee::LayerMask::all()` (C++) name every
+layer, and an unknown name adds nothing. Engine code does the same with
+`physics.collision_layers().mask(&[...])`, `Physics::raycast_layers` and `overlapping_layers`.
 
 A query's mask only picks which layers it hits, whatever those layers collide with. Character
 controllers stop at what their own layer collides with.
@@ -209,16 +236,40 @@ ctx.set_velocity(ctx.entity(), Vec3::new(2.0, 0.0, 0.0));
 
 For kinematic bodies, set the transform each frame; the engine moves the body to match.
 
-Engine code (and gameplay code from ABI 1.5) has the full set:
+The full set, in both languages:
 
-- `add_force(entity, force)`, `add_force_at_point` and `add_torque` push during the next fixed
-  step only; call them every fixed tick (`on_fixed_tick`) for a steady push.
+- `add_force(entity, force)`, `add_force_at_point(entity, force, point)` and
+  `add_torque(entity, torque)` push during the next fixed step only; call them every fixed
+  tick (`on_fixed_tick`) for a steady push, such as a thruster or a hover spring.
 - `apply_impulse`, `apply_impulse_at_point` and `apply_torque_impulse` change the velocity at
-  once.
-- `angular_velocity` / `set_angular_velocity`, `gravity_scale` / `set_gravity_scale`,
-  `set_ccd`, `set_locked_axes`, `set_dominance`, `is_sleeping` / `set_sleeping`.
+  once: an off-center impulse both moves and spins the body.
+- `angular_velocity` / `set_angular_velocity`, in radians per second about each world axis.
 
-Changing any of these wakes the body. Velocity along a locked axis is dropped.
+```rust
+// Rust: a thruster, every fixed tick.
+fn on_fixed_tick(&mut self, ctx: &mut Context<'_>, _step: f32) {
+    let me = ctx.entity();
+    ctx.add_force(me, Vec3::new(0.0, 12.0, 0.0));
+    if ctx.action_pressed("Kick") {
+        ctx.apply_impulse_at_point(me, Vec3::new(2.0, 0.0, 0.0), ctx.transform().translation + Vec3::Y * 0.5);
+    }
+}
+```
+
+```cpp
+// C++
+void on_fixed_tick(float) override {
+    add_force(entity(), {0.0f, 12.0f, 0.0f});
+    if (action_pressed("Kick")) {
+        apply_impulse_at_point(entity(), {2.0f, 0.0f, 0.0f}, get_transform().translation + ackee::Vec3{0.0f, 0.5f, 0.0f});
+    }
+}
+```
+
+Engine code has these on `Physics` too, plus `gravity_scale` / `set_gravity_scale`, `set_ccd`,
+`set_locked_axes`, `set_dominance` and `is_sleeping` / `set_sleeping` (the scene settings
+above cover those for gameplay code). Changing any of these wakes the body. Velocity along a
+locked axis is dropped.
 
 **Fast objects.** rapier's predictive contacts stop most fast bodies at walls on their own (a
 5 cm ball at 200 m/s stops at a 5 cm wall even without CCD). Turn on `ccd` for bullets and other
@@ -256,21 +307,36 @@ if (const auto result = move_character(desired_offset, dt)) {
 ## Queries
 
 - `raycast(origin, direction, max_distance, exclude)` returns the closest solid hit (entity,
-  distance, point), ignoring sensors and the excluded entity.
-- `overlaps()` lists the entities touching this entity's sensor collider. Pickups and the
-  Blaster ship use it.
+  distance, point, normal), ignoring sensors and the excluded entity; `raycast_layers` adds a
+  layer mask.
+- `overlaps()` lists the entities touching this entity's sensor collider (`overlaps_layers`
+  with a mask, `overlaps_of` for another entity's sensor). Pickups and the Blaster ship use it.
+- `shape_cast(shape, position, rotation, direction, max_distance, exclude, mask)` sweeps a
+  primitive shape (ball, box, capsule, cylinder, cone, rounded box) and returns the first solid
+  collider it touches: the entity, how far it travelled, the point and the surface normal, and
+  whether it started inside. A capsule cast down from a character finds the ground under its
+  whole footprint where a ray would slip off an edge:
 
-Engine code has more (gameplay code gets them with ABI 1.5), each limited to the layers in a
-mask:
+```rust
+// Rust
+let ground = ctx.shape_cast(
+    Shape::Capsule { half_height: 0.5, radius: 0.3 },
+    feet, Quat::IDENTITY, Vec3::NEG_Y, 0.2, Some(ctx.entity()), LayerMask::ALL,
+);
+```
 
-- `Physics::shape_cast(shape, position, rotation, direction, max_distance, exclude, mask)`
-  sweeps a primitive shape (box, ball, capsule, cylinder, cone, rounded box) and returns the
-  first solid collider it touches: the entity, how far it travelled, the point and the surface
-  normal, and whether it started inside.
-- `Physics::project_point(point, max_distance, solid, mask)` finds the closest point on a
-  collider. With `solid`, a point inside a collider is its own projection.
-- `Physics::contacts(entity)` lists what the entity's collider touches: the other entity, the
-  normal toward it, each contact point with its separation and impulse, and the total impulse.
+```cpp
+// C++
+const auto ground = shape_cast(ackee::Shape::capsule(0.5f, 0.3f), feet, ackee::Quat::identity(),
+                               {0.0f, -1.0f, 0.0f}, 0.2f, entity());
+```
+
+Engine code has two more on `Physics`, each limited to the layers in a mask:
+
+- `project_point(point, max_distance, solid, mask)` finds the closest point on a collider.
+  With `solid`, a point inside a collider is its own projection.
+- `contacts(entity)` lists what the entity's collider touches: the other entity, the normal
+  toward it, each contact point with its separation and impulse, and the total impulse.
 
 ## Physics events
 

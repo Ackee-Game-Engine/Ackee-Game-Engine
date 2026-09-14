@@ -43,6 +43,12 @@ using ackee::Property;
 using ackee::PropertyValue;
 using ackee::TransformRef;
 
+// Physics (ABI 1.5).
+using ackee::JointAxis;
+using ackee::LayerMask;
+using ackee::Shape;
+using ackee::ShapeHit;
+
 // Reflection v2.
 using ackee::Array;
 using ackee::AssetPath;

@@ -90,8 +90,29 @@ public:
                     ackee::text_width("héllo", 10.0f) < 30.11f;
         }
         media_ok = media;
+
+        // ABI 1.5
+        const auto spin = angular_velocity(entity());
+        const auto masked = raycast_layers({0, 0, 0}, {0, 0, -1}, 10.0f, std::nullopt, layer_mask("enemy"));
+        const auto cast = shape_cast(ackee::Shape::capsule(1.0f, 0.5f), {0, 5, 0}, ackee::Quat::identity(), {0, -1, 0},
+                                     10.0f);
+        physics_ok = add_force(entity(), {1, 0, 0}) && add_force_at_point(entity(), {1, 0, 0}, {0, 0.5f, 0}) &&
+                     add_torque(entity(), {0, 1, 0}) && apply_impulse_at_point(entity(), {1, 0, 0}, {0, 0.5f, 0}) &&
+                     apply_torque_impulse(entity(), {0, 1, 0}) && spin && spin->y == 3.0f &&
+                     set_angular_velocity(entity(), {0, 0, 0}) && layer_mask("enemy").bits == 4 &&
+                     layer_mask({"enemy", "nope"}) == ackee::LayerMask{4} && masked && masked->entity.index() == 9 &&
+                     !raycast_layers({0, 0, 0}, {0, 0, -1}, 10.0f, std::nullopt, ackee::LayerMask::none()) &&
+                     overlaps_layers(ackee::LayerMask::all()).size() == 2 &&
+                     overlaps_of(*player, ackee::LayerMask{4}).size() == 1 && cast && cast->distance == 2.5f &&
+                     cast->started_inside && cast->normal.y == 1.0f &&
+                     !shape_cast(ackee::Shape::ball(1.0f), {}, {}, {0, -1, 0}, 10.0f) &&
+                     joint_position(entity(), ackee::JointAxis::AngularX) == 1.25f &&
+                     !joint_position(entity(), ackee::JointAxis::LinearX) &&
+                     set_joint_motor_target(entity(), ackee::JointAxis::AngularX, 90.0f, 0.0f) &&
+                     !set_joint_motor_target(entity(), ackee::JointAxis::AngularY, 90.0f, 0.0f);
     }
     bool media_ok = false;
+    bool physics_ok = false;
 };
 ACKEE_REGISTER(Gameplay);
 
@@ -381,6 +402,51 @@ AckeeStatus fake_get_field(void*, AckeeEntity, AckeeStr, AckeeStr, AckeeValue* o
 }
 AckeeStatus fake_set_field(void*, AckeeEntity, AckeeStr, AckeeStr, const AckeeValue*) { return ACKEE_ERROR; }
 
+// ABI 1.5
+AckeeStatus fake_vector_at_point(void*, AckeeEntity, const AckeeVec3*, const AckeeVec3* point) {
+    return point->y == 0.5f ? ACKEE_OK : ACKEE_ERROR;
+}
+AckeeStatus fake_angular_get(void*, AckeeEntity, AckeeVec3* out) {
+    *out = AckeeVec3{0.0f, 3.0f, 0.0f};
+    return ACKEE_OK;
+}
+std::uint32_t fake_layer_mask(void*, const char* name, std::size_t length) {
+    return std::string_view(name, length) == "enemy" ? 4u : 0u;
+}
+bool fake_raycast_layers(void*, const AckeeVec3*, const AckeeVec3*, float, AckeeEntity, std::uint32_t mask,
+                         AckeeRayHit* out) {
+    if (mask != 4) {
+        return false;
+    }
+    *out = AckeeRayHit{AckeeEntity{9, 1}, 4.0f, {0.0f, 0.0f, -4.0f}, {0.0f, 0.0f, 1.0f}};
+    return true;
+}
+std::uint32_t fake_overlaps_layers(void*, AckeeEntity, std::uint32_t mask, AckeeEntity* out, std::uint32_t capacity) {
+    const std::uint32_t count = mask == ACKEE_LAYERS_ALL ? 2 : 1;
+    for (std::uint32_t i = 0; i < count && i < capacity; ++i) {
+        out[i] = AckeeEntity{5 + i, 1};
+    }
+    return count;
+}
+bool fake_shape_cast(void*, const AckeeShape* shape, const AckeeVec3*, const AckeeQuat*, const AckeeVec3*, float,
+                     AckeeEntity, std::uint32_t, AckeeShapeHit* out) {
+    if (shape->type_ != ACKEE_SHAPE_CAPSULE || shape->radius != 0.5f || shape->half_height != 1.0f) {
+        return false;
+    }
+    *out = AckeeShapeHit{AckeeEntity{9, 1}, 2.5f, {0.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f}, true};
+    return true;
+}
+AckeeStatus fake_joint_position(void*, AckeeEntity, std::uint32_t axis, float* out) {
+    if (axis != ACKEE_JOINT_AXIS_ANGULAR_X) {
+        return ACKEE_ERROR;
+    }
+    *out = 1.25f;
+    return ACKEE_OK;
+}
+AckeeStatus fake_joint_motor(void*, AckeeEntity, std::uint32_t axis, float position, float velocity) {
+    return axis == ACKEE_JOINT_AXIS_ANGULAR_X && position == 90.0f && velocity == 0.0f ? ACKEE_OK : ACKEE_ERROR;
+}
+
 const AckeeApi g_api{
     ACKEE_API_VERSION_MAJOR,
     ACKEE_API_VERSION_MINOR,
@@ -447,6 +513,19 @@ const AckeeApi g_api{
     fake_event_emit,
     fake_get_field,
     fake_set_field,
+    fake_vector_op,
+    fake_vector_at_point,
+    fake_vector_op,
+    fake_vector_at_point,
+    fake_vector_op,
+    fake_angular_get,
+    fake_vector_op,
+    fake_layer_mask,
+    fake_raycast_layers,
+    fake_overlaps_layers,
+    fake_shape_cast,
+    fake_joint_position,
+    fake_joint_motor,
 };
 
 const AckeeComponentInfo* find(const AckeeModuleDesc& desc, std::string_view name) {
@@ -558,6 +637,7 @@ int main() {
     check(static_cast<Gameplay*>(gameplay_memory.get())->ok.get(), "all ABI 1.1 wrappers returned the expected values");
     check(g_score == 1.0 && g_status == "status line", "globals and status text");
     check(static_cast<Gameplay*>(gameplay_memory.get())->media_ok, "all ABI 1.2 wrappers returned the expected values");
+    check(static_cast<Gameplay*>(gameplay_memory.get())->physics_ok, "all ABI 1.5 wrappers returned the expected values");
     check(g_media.text == "Score" && g_media.align == ACKEE_ALIGN_RIGHT, "ui text and alignment");
     check(g_media.rect.height == 40.0f && g_media.color.g == 0.5f, "ui rect and color");
     check(g_media.burst == 12 && g_media.animation == "Walk", "particles and animation");

@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <exception>
 #include <format>
+#include <initializer_list>
 #include <new>
 #include <optional>
 #include <stdexcept>
@@ -125,6 +126,77 @@ private:
     }
 
     T value_;
+};
+
+// ----- Physics types (ABI 1.5) ----------------------------------------------------------
+
+/// A set of collision layers for queries: bit i is the project's layer i (from ackee.toml).
+/// Build one with `Component::layer_mask` or combine masks with `|`.
+struct LayerMask {
+    std::uint32_t bits = ACKEE_LAYERS_ALL;
+
+    /// Every layer.
+    [[nodiscard]] static constexpr LayerMask all() noexcept { return LayerMask{ACKEE_LAYERS_ALL}; }
+    [[nodiscard]] static constexpr LayerMask none() noexcept { return LayerMask{0}; }
+    [[nodiscard]] constexpr bool empty() const noexcept { return bits == 0; }
+
+    friend constexpr bool operator==(LayerMask a, LayerMask b) noexcept { return a.bits == b.bits; }
+    friend constexpr LayerMask operator|(LayerMask a, LayerMask b) noexcept { return LayerMask{a.bits | b.bits}; }
+    constexpr LayerMask& operator|=(LayerMask o) noexcept { bits |= o.bits; return *this; }
+};
+
+/// A primitive shape for `Component::shape_cast`.
+struct Shape {
+    AckeeShape raw{};
+
+    [[nodiscard]] static constexpr Shape ball(float radius) noexcept {
+        return Shape{AckeeShape{ACKEE_SHAPE_BALL, radius, 0.0f, {}}};
+    }
+    [[nodiscard]] static constexpr Shape cuboid(Vec3 half_extents) noexcept {
+        return Shape{AckeeShape{ACKEE_SHAPE_CUBOID, 0.0f, 0.0f, {half_extents.x, half_extents.y, half_extents.z}}};
+    }
+    /// Along Y.
+    [[nodiscard]] static constexpr Shape capsule(float half_height, float radius) noexcept {
+        return Shape{AckeeShape{ACKEE_SHAPE_CAPSULE, radius, half_height, {}}};
+    }
+    /// Along Y.
+    [[nodiscard]] static constexpr Shape cylinder(float half_height, float radius) noexcept {
+        return Shape{AckeeShape{ACKEE_SHAPE_CYLINDER, radius, half_height, {}}};
+    }
+    /// Along Y, with its base at -half_height.
+    [[nodiscard]] static constexpr Shape cone(float half_height, float radius) noexcept {
+        return Shape{AckeeShape{ACKEE_SHAPE_CONE, radius, half_height, {}}};
+    }
+    /// A cuboid with border_radius added around its edges.
+    [[nodiscard]] static constexpr Shape round_cuboid(Vec3 half_extents, float border_radius) noexcept {
+        return Shape{AckeeShape{ACKEE_SHAPE_ROUND_CUBOID, border_radius, 0.0f,
+                                {half_extents.x, half_extents.y, half_extents.z}}};
+    }
+};
+
+/// Result of `Component::shape_cast`.
+struct ShapeHit {
+    Entity entity;
+    /// How far the shape travelled before touching.
+    float distance;
+    /// Where they touch, on the hit collider.
+    Vec3 point;
+    /// The hit collider's surface normal there.
+    Vec3 normal;
+    /// The shape already overlapped the collider where it started (point and normal are
+    /// then approximate).
+    bool started_inside;
+};
+
+/// An axis of a joint's frame. X is along the joint's axis: prismatic joints slide on
+/// LinearX and revolute joints turn about AngularX.
+enum class JointAxis : std::uint32_t {
+    LinearX = ACKEE_JOINT_AXIS_LINEAR_X,
+    LinearY = ACKEE_JOINT_AXIS_LINEAR_Y,
+    LinearZ = ACKEE_JOINT_AXIS_LINEAR_Z,
+    AngularX = ACKEE_JOINT_AXIS_ANGULAR_X,
+    AngularY = ACKEE_JOINT_AXIS_ANGULAR_Y,
+    AngularZ = ACKEE_JOINT_AXIS_ANGULAR_Z,
 };
 
 // ----- Components --------------------------------------------------------------------------
@@ -278,18 +350,114 @@ protected:
     }
     /// Entities overlapping this entity's sensor collider.
     [[nodiscard]] std::vector<Entity> overlaps() const {
-        std::vector<AckeeEntity> raw(16);
-        std::uint32_t count = api().overlaps(context().host, context().entity, raw.data(), 16);
-        if (count > raw.size()) {
-            raw.resize(count);
-            count = api().overlaps(context().host, context().entity, raw.data(), count);
+        return collect_entities([&](AckeeEntity* out, std::uint32_t capacity) {
+            return api().overlaps(context().host, context().entity, out, capacity);
+        });
+    }
+
+    // ----- ABI 1.5: forces, angular velocity, layer masks, shape casts and joints ----------
+
+    /// A force (N) through the entity's center of mass during the next fixed step. Call it
+    /// every fixed tick for a steady push.
+    bool add_force(Entity e, Vec3 force) {
+        const AckeeVec3 raw{force.x, force.y, force.z};
+        return api().physics_add_force(context().host, e.raw(), &raw) == ACKEE_OK;
+    }
+    /// A force (N) at a world-space point during the next fixed step.
+    bool add_force_at_point(Entity e, Vec3 force, Vec3 point) {
+        const AckeeVec3 raw_force{force.x, force.y, force.z};
+        const AckeeVec3 raw_point{point.x, point.y, point.z};
+        return api().physics_add_force_at_point(context().host, e.raw(), &raw_force, &raw_point) == ACKEE_OK;
+    }
+    /// A torque (N·m) during the next fixed step.
+    bool add_torque(Entity e, Vec3 torque) {
+        const AckeeVec3 raw{torque.x, torque.y, torque.z};
+        return api().physics_add_torque(context().host, e.raw(), &raw) == ACKEE_OK;
+    }
+    /// An impulse (N·s) at a world-space point, changing linear and angular velocity at once.
+    bool apply_impulse_at_point(Entity e, Vec3 impulse, Vec3 point) {
+        const AckeeVec3 raw_impulse{impulse.x, impulse.y, impulse.z};
+        const AckeeVec3 raw_point{point.x, point.y, point.z};
+        return api().physics_apply_impulse_at_point(context().host, e.raw(), &raw_impulse, &raw_point) == ACKEE_OK;
+    }
+    /// An angular impulse (N·m·s) about the center of mass.
+    bool apply_torque_impulse(Entity e, Vec3 impulse) {
+        const AckeeVec3 raw{impulse.x, impulse.y, impulse.z};
+        return api().physics_apply_torque_impulse(context().host, e.raw(), &raw) == ACKEE_OK;
+    }
+    /// Radians per second about each world axis.
+    [[nodiscard]] std::optional<Vec3> angular_velocity(Entity e) const {
+        AckeeVec3 out{};
+        if (api().angular_velocity_get(context().host, e.raw(), &out) != ACKEE_OK) {
+            return std::nullopt;
         }
-        std::vector<Entity> entities;
-        entities.reserve(count);
-        for (std::uint32_t i = 0; i < count && i < raw.size(); ++i) {
-            entities.emplace_back(raw[i]);
+        return Vec3{out.x, out.y, out.z};
+    }
+    bool set_angular_velocity(Entity e, Vec3 v) {
+        const AckeeVec3 raw{v.x, v.y, v.z};
+        return api().angular_velocity_set(context().host, e.raw(), &raw) == ACKEE_OK;
+    }
+    /// The mask of the named collision layers (from ackee.toml); unknown names add nothing.
+    [[nodiscard]] LayerMask layer_mask(std::initializer_list<std::string_view> names) const {
+        LayerMask mask = LayerMask::none();
+        for (const std::string_view name : names) {
+            mask.bits |= api().physics_layer_mask(context().host, name.data(), name.size());
         }
-        return entities;
+        return mask;
+    }
+    [[nodiscard]] LayerMask layer_mask(std::string_view name) const { return layer_mask({name}); }
+    /// `raycast` hitting only colliders on the layers in `mask`.
+    [[nodiscard]] std::optional<RayHit> raycast_layers(Vec3 origin, Vec3 direction, float max_distance,
+                                                       std::optional<Entity> exclude, LayerMask mask) const {
+        const AckeeVec3 o{origin.x, origin.y, origin.z};
+        const AckeeVec3 d{direction.x, direction.y, direction.z};
+        AckeeRayHit out{};
+        const AckeeEntity excluded = exclude ? exclude->raw() : AckeeEntity{};
+        if (!api().raycast_layers(context().host, &o, &d, max_distance, excluded, mask.bits, &out)) {
+            return std::nullopt;
+        }
+        return RayHit{Entity{out.entity}, out.distance, {out.point.x, out.point.y, out.point.z},
+                      {out.normal.x, out.normal.y, out.normal.z}};
+    }
+    /// Entities on the layers in `mask` overlapping this entity's sensor collider.
+    [[nodiscard]] std::vector<Entity> overlaps_layers(LayerMask mask) const { return overlaps_of(entity(), mask); }
+    /// Entities on the layers in `mask` overlapping another entity's sensor collider.
+    [[nodiscard]] std::vector<Entity> overlaps_of(Entity e, LayerMask mask) const {
+        return collect_entities([&](AckeeEntity* out, std::uint32_t capacity) {
+            return api().overlaps_layers(context().host, e.raw(), mask.bits, out, capacity);
+        });
+    }
+    /// Sweeps a shape from `position` (rotated by `rotation`) along `direction` for up to
+    /// `max_distance` and returns the first solid collider it touches on the layers in
+    /// `mask`, ignoring `exclude`.
+    [[nodiscard]] std::optional<ShapeHit> shape_cast(Shape shape, Vec3 position, Quat rotation, Vec3 direction,
+                                                     float max_distance, std::optional<Entity> exclude = std::nullopt,
+                                                     LayerMask mask = LayerMask::all()) const {
+        const AckeeVec3 p{position.x, position.y, position.z};
+        const AckeeQuat r{rotation.x, rotation.y, rotation.z, rotation.w};
+        const AckeeVec3 d{direction.x, direction.y, direction.z};
+        const AckeeEntity excluded = exclude ? exclude->raw() : AckeeEntity{};
+        AckeeShapeHit out{};
+        if (!api().shape_cast(context().host, &shape.raw, &p, &r, &d, max_distance, excluded, mask.bits, &out)) {
+            return std::nullopt;
+        }
+        return ShapeHit{Entity{out.entity}, out.distance, {out.point.x, out.point.y, out.point.z},
+                        {out.normal.x, out.normal.y, out.normal.z}, out.started_inside};
+    }
+    /// How far the entity's joint has moved along or about `axis` (meters or radians) from
+    /// where it started, if the entity has a joint.
+    [[nodiscard]] std::optional<float> joint_position(Entity e, JointAxis axis) const {
+        float out = 0.0f;
+        if (api().joint_get_position(context().host, e.raw(), static_cast<std::uint32_t>(axis), &out) != ACKEE_OK) {
+            return std::nullopt;
+        }
+        return out;
+    }
+    /// Retargets the motor on `axis` of the entity's joint (meters or radians, and per
+    /// second), keeping its stiffness and damping. False without a motor on that axis.
+    bool set_joint_motor_target(Entity e, JointAxis axis, float target_position, float target_velocity) {
+        return api().joint_set_motor_target(context().host, e.raw(), static_cast<std::uint32_t>(axis), target_position,
+                                            target_velocity) == ACKEE_OK;
     }
 
     // ----- ABI 1.2: mouse, random numbers, UI, particles, animation, profiling ---------------
@@ -514,6 +682,24 @@ private:
         return *ctx_;
     }
     [[nodiscard]] const AckeeApi& api() const { return *context().api; }
+
+    /// Gathers the entities an engine function writes into a buffer of `capacity` entities,
+    /// returning the total count: a small buffer first, then one of the right size.
+    template <class Fill>
+    [[nodiscard]] static std::vector<Entity> collect_entities(Fill fill) {
+        std::vector<AckeeEntity> raw(16);
+        std::uint32_t count = fill(raw.data(), static_cast<std::uint32_t>(raw.size()));
+        if (count > raw.size()) {
+            raw.resize(count);
+            count = fill(raw.data(), count);
+        }
+        std::vector<Entity> entities;
+        entities.reserve(count);
+        for (std::uint32_t i = 0; i < count && i < raw.size(); ++i) {
+            entities.emplace_back(raw[i]);
+        }
+        return entities;
+    }
 
     const AckeeContext* ctx_ = nullptr;
 };

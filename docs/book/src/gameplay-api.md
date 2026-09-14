@@ -71,10 +71,17 @@ See [Input](input.md).
 | Rust | C++ |
 |---|---|
 | `ctx.velocity(e)` / `ctx.set_velocity(e, v)` | `velocity(e)` / `set_velocity(e, v)` |
-| `ctx.apply_impulse(e, impulse)` | `apply_impulse(e, impulse)` |
+| `ctx.angular_velocity(e)` / `ctx.set_angular_velocity(e, w)` | `angular_velocity(e)` / `set_angular_velocity(e, w)` |
+| `ctx.apply_impulse(e, impulse)`, `apply_impulse_at_point(e, impulse, point)`, `apply_torque_impulse(e, impulse)` | same names |
+| `ctx.add_force(e, force)`, `add_force_at_point(e, force, point)`, `add_torque(e, torque)` | same names (call every fixed tick) |
 | `ctx.move_character(desired, dt)` | `move_character(desired, dt)` |
 | `ctx.raycast(origin, dir, max, exclude)` | `raycast(origin, dir, max, exclude)` |
-| `ctx.overlaps()` | `overlaps()` |
+| `ctx.layer_mask(&["enemy", "default"])` | `layer_mask({"enemy", "default"})` |
+| `ctx.raycast_layers(origin, dir, max, exclude, mask)` | `raycast_layers(origin, dir, max, exclude, mask)` |
+| `ctx.overlaps()` / `ctx.overlaps_layers(mask)` / `ctx.overlaps_of(e, mask)` | `overlaps()` / `overlaps_layers(mask)` / `overlaps_of(e, mask)` |
+| `ctx.shape_cast(Shape::Ball { radius }, pos, rot, dir, max, exclude, mask)` | `shape_cast(ackee::Shape::ball(radius), pos, rot, dir, max, exclude, mask)` |
+| `ctx.joint_position(e, JointAxis::AngularX)` | `joint_position(e, ackee::JointAxis::AngularX)` |
+| `ctx.set_joint_motor_target(e, axis, position, velocity)` | `set_joint_motor_target(e, axis, position, velocity)` |
 
 See [Physics](physics.md).
 

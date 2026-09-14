@@ -82,6 +82,7 @@ C++ component types aren't known when the engine is compiled. The ECS therefore 
   - The `EngineComponents` resource lists engine components (`Transform`, `Camera`, `Sprite`, ...) that `component_get_field` / `component_set_field` reach by name.
   - Scene entities carry a `SceneId`, found through the `EntityMap` resource; entity properties are stored in scenes and saves as scene ids.
   - `ackee_reflect::binary` encodes reflected values compactly and deterministically.
+- **Physics (ABI 1.5):** forces, torques and impulses at a point, angular velocity, layer masks by name (`physics_layer_mask`, one bit per project layer) for rays and overlaps, shape casts of primitive shapes (`AckeeShape`), and joint positions and motor targets. The host side is `api_physics.rs`; the 1.1 `raycast` and `overlaps` now share its masked implementations.
 - The loader rejects modules that target another ABI major version, C++ older than C++20, or Rust older than edition 2024 / rustc 1.89.
 
 ### 4. C++ SDK (C++20 minimum)

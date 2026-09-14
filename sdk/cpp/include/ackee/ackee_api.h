@@ -16,7 +16,7 @@
 #define ACKEE_API_VERSION_MAJOR 1
 
 // Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-#define ACKEE_API_VERSION_MINOR 4
+#define ACKEE_API_VERSION_MINOR 5
 
 // First minor version whose [`AckeeModuleDesc`] has the `ext` field.
 #define ACKEE_MODULE_EXT_MINOR 3
@@ -235,6 +235,41 @@
 
 #define ACKEE_ALIGN_RIGHT 2
 
+// Shapes for [`AckeeApi::shape_cast`] ([`AckeeShape::type_`]).
+#define ACKEE_SHAPE_BALL 1
+
+#define ACKEE_SHAPE_CUBOID 2
+
+// Along Y.
+#define ACKEE_SHAPE_CAPSULE 3
+
+// Along Y.
+#define ACKEE_SHAPE_CYLINDER 4
+
+// Along Y, base at `-half_height`.
+#define ACKEE_SHAPE_CONE 5
+
+// A cuboid with `radius` added around its edges.
+#define ACKEE_SHAPE_ROUND_CUBOID 6
+
+// Axes of a joint's frame, for [`AckeeApi::joint_get_position`] and
+// [`AckeeApi::joint_set_motor_target`]. X is along the joint's `axis`.
+#define ACKEE_JOINT_AXIS_LINEAR_X 0
+
+#define ACKEE_JOINT_AXIS_LINEAR_Y 1
+
+#define ACKEE_JOINT_AXIS_LINEAR_Z 2
+
+#define ACKEE_JOINT_AXIS_ANGULAR_X 3
+
+#define ACKEE_JOINT_AXIS_ANGULAR_Y 4
+
+#define ACKEE_JOINT_AXIS_ANGULAR_Z 5
+
+// A layer mask naming every collision layer. Bit `i` of a mask is the project's layer `i`;
+// [`AckeeApi::physics_layer_mask`] gives a named layer's bit.
+#define ACKEE_LAYERS_ALL 4294967295
+
 // Size of an [`AckeeModuleDesc`] built against ABI 1.0–1.2 (everything before `ext`).
 #define ACKEE_MODULE_DESC_V1_SIZE 48
 
@@ -359,6 +394,30 @@ typedef struct {
     uint32_t _reserved;
     AckeeValueData data;
 } AckeeValue;
+
+// A shape for [`AckeeApi::shape_cast`]: `type_` is an `ACKEE_SHAPE_*` constant, and the
+// other fields apply to it (`radius` and `half_height` for balls, capsules, cylinders and
+// cones; `half_extents` for cuboids, with `radius` as the border of a round cuboid).
+typedef struct {
+    uint32_t type_;
+    float radius;
+    float half_height;
+    AckeeVec3 half_extents;
+} AckeeShape;
+
+// Result of [`AckeeApi::shape_cast`].
+typedef struct {
+    AckeeEntity entity;
+    // How far the shape travelled before touching.
+    float distance;
+    // Where they touch, on the hit collider.
+    AckeeVec3 point;
+    // The hit collider's surface normal there.
+    AckeeVec3 normal;
+    // The shape already overlapped the collider where it started (`point` and `normal` are
+    // then approximate).
+    bool started_inside;
+} AckeeShapeHit;
 
 // Engine functions available to modules. Append-only; see the crate docs.
 //
@@ -553,6 +612,66 @@ typedef struct {
                                        AckeeStr component,
                                        AckeeStr field,
                                        const AckeeValue *value);
+    // A force (N) through the body's center of mass during the next fixed step.
+    AckeeStatus (*physics_add_force)(void *host, AckeeEntity entity, const AckeeVec3 *force);
+    // A force (N) at a world-space point during the next fixed step.
+    AckeeStatus (*physics_add_force_at_point)(void *host,
+                                              AckeeEntity entity,
+                                              const AckeeVec3 *force,
+                                              const AckeeVec3 *point);
+    // A torque (N·m) during the next fixed step.
+    AckeeStatus (*physics_add_torque)(void *host, AckeeEntity entity, const AckeeVec3 *torque);
+    // An impulse (N·s) at a world-space point, changing linear and angular velocity at once.
+    AckeeStatus (*physics_apply_impulse_at_point)(void *host,
+                                                  AckeeEntity entity,
+                                                  const AckeeVec3 *impulse,
+                                                  const AckeeVec3 *point);
+    // An angular impulse (N·m·s) about the center of mass.
+    AckeeStatus (*physics_apply_torque_impulse)(void *host,
+                                                AckeeEntity entity,
+                                                const AckeeVec3 *impulse);
+    // Radians per second about each world axis.
+    AckeeStatus (*angular_velocity_get)(void *host, AckeeEntity entity, AckeeVec3 *out);
+    AckeeStatus (*angular_velocity_set)(void *host, AckeeEntity entity, const AckeeVec3 *value);
+    // The bit of the named collision layer (from `ackee.toml`), or 0 for an unknown name.
+    // OR the bits together for a mask.
+    uint32_t (*physics_layer_mask)(void *host, const char *name, size_t length);
+    // [`AckeeApi::raycast`] hitting only colliders on the layers in `mask`.
+    bool (*raycast_layers)(void *host,
+                           const AckeeVec3 *origin,
+                           const AckeeVec3 *direction,
+                           float max_distance,
+                           AckeeEntity exclude,
+                           uint32_t mask,
+                           AckeeRayHit *out);
+    // [`AckeeApi::overlaps`] keeping only colliders on the layers in `mask`.
+    uint32_t (*overlaps_layers)(void *host,
+                                AckeeEntity entity,
+                                uint32_t mask,
+                                AckeeEntity *out,
+                                uint32_t capacity);
+    // Sweeps a shape from `position` (with `rotation`) along `direction` for up to
+    // `max_distance` and reports the first solid collider it touches on the layers in
+    // `mask`; `exclude` may be a zero entity.
+    bool (*shape_cast)(void *host,
+                       const AckeeShape *shape,
+                       const AckeeVec3 *position,
+                       const AckeeQuat *rotation,
+                       const AckeeVec3 *direction,
+                       float max_distance,
+                       AckeeEntity exclude,
+                       uint32_t mask,
+                       AckeeShapeHit *out);
+    // The entity's joint position along or about an axis (`ACKEE_JOINT_AXIS_*`): meters or
+    // radians from where the joint started. Fails without a joint.
+    AckeeStatus (*joint_get_position)(void *host, AckeeEntity entity, uint32_t axis, float *out);
+    // Retargets the motor on an axis of the entity's joint (meters or radians, and per
+    // second), keeping its stiffness and damping. Fails without a motor on that axis.
+    AckeeStatus (*joint_set_motor_target)(void *host,
+                                          AckeeEntity entity,
+                                          uint32_t axis,
+                                          float target_position,
+                                          float target_velocity);
 } AckeeApi;
 
 // Per-call context handed to component callbacks.

@@ -585,6 +585,25 @@ fn collider_ui(ui: &mut Ui, collider: &mut ColliderDesc, asset_root: &Path, laye
             .response
             .on_hover_text("Collision layers and what collides with what: Project Settings");
         ui.end_row();
+        ui.label("Force events (N)");
+        ui.horizontal(|ui| {
+            let mut on = collider.force_event_threshold.is_some();
+            if ui
+                .checkbox(&mut on, "")
+                .on_hover_text("Publish ContactForce events when pushed harder than this")
+                .changed()
+            {
+                collider.force_event_threshold = on.then_some(100.0);
+            }
+            if let Some(threshold) = &mut collider.force_event_threshold {
+                ui.add(
+                    egui::DragValue::new(threshold)
+                        .speed(1.0)
+                        .range(0.0..=f32::MAX),
+                );
+            }
+        });
+        ui.end_row();
     });
 }
 

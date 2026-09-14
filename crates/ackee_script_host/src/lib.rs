@@ -699,6 +699,13 @@ impl ScriptHost {
         self.event_handlers.push((name.into(), Box::new(handler)));
     }
 
+    /// Publishes events raised by the engine itself (physics contacts, triggers, broken joints)
+    /// through the same registry as gameplay events: subscribers see them, and so does
+    /// [`ScriptHost::take_events`].
+    pub fn publish(&mut self, events: Vec<ScriptEvent>) {
+        self.deliver(events);
+    }
+
     /// Takes the events delivered since the last frame update began (or since last taken).
     pub fn take_events(&mut self) -> Vec<ScriptEvent> {
         std::mem::take(&mut self.events)

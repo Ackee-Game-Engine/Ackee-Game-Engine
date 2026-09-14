@@ -1112,6 +1112,10 @@ pub struct ColliderDesc {
     /// collide with each other, and which layers queries hit, is set per project.
     #[serde(skip_serializing_if = "is_default_layer")]
     pub layer: String,
+    /// Report a contact force event whenever this collider is pushed harder than this many
+    /// newtons in a step.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub force_event_threshold: Option<f32>,
 }
 
 /// The layer every collider is on unless it names another.
@@ -1135,6 +1139,7 @@ impl Default for ColliderDesc {
             restitution_combine: CombineRule::Average,
             sensor: false,
             layer: DEFAULT_LAYER.to_owned(),
+            force_event_threshold: None,
         }
     }
 }

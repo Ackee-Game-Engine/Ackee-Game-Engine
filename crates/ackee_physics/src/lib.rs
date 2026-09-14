@@ -27,6 +27,7 @@
 //! `enhanced-determinism`), results are meant to match across platforms too.
 
 mod joints;
+mod queries;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -43,6 +44,7 @@ pub use ackee_scene::format::{
 };
 use ackee_scene::hierarchy::{Parent, set_world_transform, world_transform};
 pub use joints::{Joint, JointBroken};
+pub use queries::{Contact, ContactForceEvent, ContactPoint, PointHit, ShapeHit};
 use rapier3d::control::{CharacterAutostep, CharacterLength, KinematicCharacterController};
 use rapier3d::prelude::*;
 
@@ -321,6 +323,7 @@ pub struct Physics {
     fixed: FixedTimestep,
     events: Vec<ContactEvent>,
     layers: CollisionLayers,
+    force_events: Vec<ContactForceEvent>,
     joints: HashMap<Entity, joints::JointRecord>,
     /// A fixed body for joints to the world, made when the first one is.
     world_anchor: Option<RigidBodyHandle>,
@@ -395,6 +398,7 @@ impl Physics {
             fixed: FixedTimestep::new(fixed_step),
             events: Vec::new(),
             layers: CollisionLayers::default(),
+            force_events: Vec::new(),
             joints: HashMap::new(),
             world_anchor: None,
             broken_joints: Vec::new(),
@@ -481,6 +485,7 @@ impl Physics {
     pub fn step(&mut self, world: &mut World, delta: Duration) -> u32 {
         self.sync(world);
         self.events.clear();
+        self.force_events.clear();
         self.broken_joints.clear();
         let steps = self.fixed.advance(delta);
         for _ in 0..steps {
@@ -493,6 +498,7 @@ impl Physics {
     /// Starts a frame: forgets the previous frame's contact events.
     pub fn begin_frame(&mut self) {
         self.events.clear();
+        self.force_events.clear();
         self.broken_joints.clear();
     }
 
@@ -506,7 +512,7 @@ impl Physics {
 
     fn simulate(&mut self) {
         let (collision_send, collision_recv) = std::sync::mpsc::channel();
-        let (force_send, _force_recv) = std::sync::mpsc::channel();
+        let (force_send, force_recv) = std::sync::mpsc::channel();
         let collector = ChannelEventCollector::new(collision_send, force_send);
         self.world.step_with_events(&(), &collector);
         while let Ok(event) = collision_recv.try_recv() {
@@ -527,6 +533,22 @@ impl Physics {
                     b,
                     started,
                     sensor,
+                });
+            }
+        }
+        while let Ok(event) = force_recv.try_recv() {
+            if let (Some(&a), Some(&b)) = (
+                self.entity_by_collider.get(&event.collider1),
+                self.entity_by_collider.get(&event.collider2),
+            ) {
+                self.force_events.push(ContactForceEvent {
+                    a,
+                    b,
+                    total_force: event.total_force,
+                    total_force_magnitude: event.total_force_magnitude,
+                    max_force_magnitude: event.max_force_magnitude,
+                    max_force_direction: event.max_force_direction,
+                    started: event.started,
                 });
             }
         }
@@ -836,7 +858,11 @@ impl Physics {
             .restitution_combine_rule(combine_rule(c.restitution_combine))
             .density(c.density)
             .sensor(c.sensor)
-            .active_events(ActiveEvents::COLLISION_EVENTS)
+            .active_events(match c.force_event_threshold {
+                Some(_) => ActiveEvents::COLLISION_EVENTS | ActiveEvents::CONTACT_FORCE_EVENTS,
+                None => ActiveEvents::COLLISION_EVENTS,
+            })
+            .contact_force_event_threshold(c.force_event_threshold.unwrap_or(f32::MAX))
             .user_data(u128::from(entity.to_bits()));
         if c.sensor {
             // Detect overlaps with kinematic characters and fixed geometry too.
@@ -964,6 +990,7 @@ impl Physics {
             self.remove(entity);
         }
         self.events.clear();
+        self.force_events.clear();
         self.broken_joints.clear();
     }
 

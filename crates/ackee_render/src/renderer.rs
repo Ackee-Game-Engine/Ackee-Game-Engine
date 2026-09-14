@@ -3,7 +3,7 @@
 
 use std::borrow::Cow;
 
-use ackee_asset::{ImageData, MeshData};
+use ackee_asset::{ColorSpace, ImageData, MeshData};
 use ackee_core::math::{Mat4, Vec3};
 use ackee_core::{Handle, Pool};
 use ackee_ecs::World;
@@ -46,6 +46,48 @@ pub struct GpuMesh {
 pub struct GpuTexture {
     _texture: wgpu::Texture,
     view: wgpu::TextureView,
+    options: TextureOptions,
+}
+
+/// How [`Renderer::upload_texture_with`] stores an image.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct TextureOptions {
+    /// sRGB color, or linear data.
+    pub color_space: ColorSpace,
+    /// Upload a full mip chain, built on the CPU (the same on both tiers).
+    pub mipmaps: bool,
+}
+
+impl TextureOptions {
+    /// Base color and emissive maps: sRGB with mipmaps.
+    pub const COLOR: Self = Self {
+        color_space: ColorSpace::Srgb,
+        mipmaps: true,
+    };
+    /// Normal, metallic-roughness and occlusion maps: linear with mipmaps.
+    pub const DATA: Self = Self {
+        color_space: ColorSpace::Linear,
+        mipmaps: true,
+    };
+    /// Sprites and UI images: sRGB, one level (what [`Renderer::upload_texture`] uses).
+    pub const SPRITE: Self = Self {
+        color_space: ColorSpace::Srgb,
+        mipmaps: false,
+    };
+}
+
+/// A texture a material samples, and the UV set it uses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MaterialTexture {
+    pub texture: Handle<GpuTexture>,
+    /// 0 for the mesh's first UV set, 1 for its second.
+    pub uv_set: u32,
+}
+
+impl From<Handle<GpuTexture>> for MaterialTexture {
+    fn from(texture: Handle<GpuTexture>) -> Self {
+        Self { texture, uv_set: 0 }
+    }
 }
 
 /// A material instance ready to bind.
@@ -56,19 +98,34 @@ pub struct Material {
     desc: MaterialDesc,
 }
 
-/// Parameters for [`Renderer::create_material`] (metallic-roughness PBR).
-#[derive(Debug, Clone, Copy)]
+/// Parameters for [`Renderer::create_material`]: metallic-roughness PBR with the glTF
+/// texture maps. Each factor multiplies its map; a missing map counts as white (or flat, for
+/// normals).
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MaterialDesc {
     /// Linear RGBA multiplier for the base color texture.
     pub base_color: [f32; 4],
-    /// `None` uses a white texture.
-    pub base_color_texture: Option<Handle<GpuTexture>>,
+    /// sRGB color.
+    pub base_color_texture: Option<MaterialTexture>,
     /// 0 = dielectric, 1 = metal.
     pub metallic: f32,
     /// 0 = mirror-like, 1 = fully rough.
     pub roughness: f32,
+    /// Linear: roughness in G, metallic in B.
+    pub metallic_roughness_texture: Option<MaterialTexture>,
+    /// Linear tangent-space normals (glTF: +Y along the bitangent). Without one, surfaces
+    /// shade with their vertex normals.
+    pub normal_texture: Option<MaterialTexture>,
+    /// Scales the normal map's X and Y.
+    pub normal_scale: f32,
+    /// Linear: ambient occlusion in R. Darkens ambient light only.
+    pub occlusion_texture: Option<MaterialTexture>,
+    /// 0 ignores the occlusion map, 1 applies it fully.
+    pub occlusion_strength: f32,
     /// Linear RGB light emitted by the surface.
     pub emissive: [f32; 3],
+    /// sRGB; multiplies `emissive`.
+    pub emissive_texture: Option<MaterialTexture>,
 }
 
 impl Default for MaterialDesc {
@@ -78,8 +135,34 @@ impl Default for MaterialDesc {
             base_color_texture: None,
             metallic: 0.0,
             roughness: 0.6,
+            metallic_roughness_texture: None,
+            normal_texture: None,
+            normal_scale: 1.0,
+            occlusion_texture: None,
+            occlusion_strength: 1.0,
             emissive: [0.0; 3],
+            emissive_texture: None,
         }
+    }
+}
+
+impl MaterialDesc {
+    /// The maps in bind order (base color, normal, metallic-roughness, occlusion, emissive).
+    fn maps(&self) -> [Option<MaterialTexture>; 5] {
+        [
+            self.base_color_texture,
+            self.normal_texture,
+            self.metallic_roughness_texture,
+            self.occlusion_texture,
+            self.emissive_texture,
+        ]
+    }
+
+    /// Whether any map samples `texture`.
+    pub fn uses_texture(&self, texture: Handle<GpuTexture>) -> bool {
+        self.maps()
+            .iter()
+            .any(|map| map.is_some_and(|m| m.texture == texture))
     }
 }
 
@@ -99,7 +182,13 @@ struct Vertex {
     position: [f32; 3],
     normal: [f32; 3],
     uv: [f32; 2],
+    tangent: [f32; 4],
+    uv1: [f32; 2],
 }
+
+const VERTEX_ATTRIBUTES: [wgpu::VertexAttribute; 5] = wgpu::vertex_attr_array![
+    0 => Float32x3, 1 => Float32x3, 2 => Float32x2, 5 => Float32x4, 6 => Float32x2
+];
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -132,10 +221,13 @@ struct ObjectUniform {
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct MaterialUniform {
     base_color: [f32; 4],
-    /// x: metallic, y: roughness
+    /// x: metallic, y: roughness, z: normal scale, w: occlusion strength
     params: [f32; 4],
     /// rgb: emissive
     emissive: [f32; 4],
+    /// x: 1 with a normal map; y: a bit per map (in [`MaterialDesc::maps`] order) that uses
+    /// the second UV set
+    maps: [u32; 4],
 }
 
 /// The camera values a frame is drawn with.
@@ -202,12 +294,15 @@ pub struct Renderer {
     object_bind_group: wgpu::BindGroup,
     object_capacity: usize,
     object_stride: u64,
+    /// Trilinear, anisotropic, repeating: material textures.
     sampler: wgpu::Sampler,
 
     meshes: Pool<GpuMesh>,
     textures: Pool<GpuTexture>,
     materials: Pool<Material>,
     white_texture: Handle<GpuTexture>,
+    /// A 1x1 linear (0.5, 0.5, 1): the normal map of materials without one.
+    flat_normal_texture: Handle<GpuTexture>,
 
     post: crate::post::PostProcess,
     shadow_pipeline: wgpu::RenderPipeline,
@@ -400,6 +495,10 @@ impl Renderer {
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
+                material_texture_entry(3),
+                material_texture_entry(4),
+                material_texture_entry(5),
+                material_texture_entry(6),
             ],
         });
         let object_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -511,12 +610,15 @@ impl Renderer {
         let (skin_buffer, skin_bind_group) =
             create_skin_buffer(&device, &skin_layout, skin_capacity, skin_stride);
 
+        // wgpu lowers the anisotropy to 1 where the GPU doesn't support it.
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("ackee linear repeat sampler"),
+            label: Some("ackee material sampler"),
             address_mode_u: wgpu::AddressMode::Repeat,
             address_mode_v: wgpu::AddressMode::Repeat,
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            anisotropy_clamp: 16,
             ..Default::default()
         });
 
@@ -559,6 +661,7 @@ impl Renderer {
             textures: Pool::new(),
             materials: Pool::new(),
             white_texture: Handle::from_raw_parts(u32::MAX, 0),
+            flat_normal_texture: Handle::from_raw_parts(u32::MAX, 0),
             skinned_pipeline: scene.skinned,
             skinned_shadow_pipeline: scene.skinned_shadow,
             skin_layout,
@@ -575,6 +678,14 @@ impl Renderer {
             height: 1,
             rgba8: vec![255, 255, 255, 255],
         });
+        renderer.flat_normal_texture = renderer.upload_texture_with(
+            &ImageData {
+                width: 1,
+                height: 1,
+                rgba8: vec![128, 128, 255, 255],
+            },
+            TextureOptions::DATA,
+        );
         renderer.soft_dot = renderer.upload_texture(&crate::overlay::soft_dot_image());
         renderer
     }
@@ -768,12 +879,31 @@ impl Renderer {
 
     // ----- Resources ---------------------------------------------------------------------
 
+    /// Uploads a mesh. Tangents are generated if it has none, and a missing second UV set
+    /// repeats the first.
     pub fn upload_mesh(&mut self, mesh: &MeshData) -> Handle<GpuMesh> {
+        let generated;
+        let tangents = if mesh.has_tangents() {
+            &mesh.tangents
+        } else {
+            generated = ackee_asset::generate_tangents(
+                &mesh.positions,
+                &mesh.normals,
+                &mesh.uvs,
+                &mesh.indices,
+            );
+            &generated
+        };
         let vertices: Vec<Vertex> = (0..mesh.vertex_count())
-            .map(|i| Vertex {
-                position: mesh.positions[i],
-                normal: mesh.normals.get(i).copied().unwrap_or([0.0, 1.0, 0.0]),
-                uv: mesh.uvs.get(i).copied().unwrap_or_default(),
+            .map(|i| {
+                let uv = mesh.uvs.get(i).copied().unwrap_or_default();
+                Vertex {
+                    position: mesh.positions[i],
+                    normal: mesh.normals.get(i).copied().unwrap_or([0.0, 1.0, 0.0]),
+                    uv,
+                    tangent: tangents[i],
+                    uv1: mesh.uvs1.get(i).copied().unwrap_or(uv),
+                }
             })
             .collect();
         let vertex_buffer = self
@@ -813,13 +943,32 @@ impl Renderer {
         })
     }
 
-    /// Uploads an sRGB color texture.
+    /// Uploads an sRGB color texture with a single level, for sprites and UI images. Material
+    /// maps use [`Renderer::upload_texture_with`].
     pub fn upload_texture(&mut self, image: &ImageData) -> Handle<GpuTexture> {
+        self.upload_texture_with(image, TextureOptions::SPRITE)
+    }
+
+    /// Uploads a texture in the given color space, with a mip chain if asked.
+    pub fn upload_texture_with(
+        &mut self,
+        image: &ImageData,
+        options: TextureOptions,
+    ) -> Handle<GpuTexture> {
         assert_eq!(
             image.rgba8.len(),
             (image.width * image.height * 4) as usize,
             "image data size mismatch"
         );
+        let levels = if options.mipmaps {
+            image.mip_chain(options.color_space)
+        } else {
+            vec![image.clone()]
+        };
+        let data: Vec<u8> = levels
+            .iter()
+            .flat_map(|l| l.rgba8.iter().copied())
+            .collect();
         let texture = self.device.create_texture_with_data(
             &self.queue,
             &wgpu::TextureDescriptor {
@@ -829,24 +978,28 @@ impl Renderer {
                     height: image.height,
                     depth_or_array_layers: 1,
                 },
-                mip_level_count: 1,
+                mip_level_count: levels.len() as u32,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rgba8UnormSrgb,
+                format: match options.color_space {
+                    ColorSpace::Srgb => wgpu::TextureFormat::Rgba8UnormSrgb,
+                    ColorSpace::Linear => wgpu::TextureFormat::Rgba8Unorm,
+                },
                 usage: wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
             },
             wgpu::util::TextureDataOrder::LayerMajor,
-            &image.rgba8,
+            &data,
         );
         let view = texture.create_view(&Default::default());
         self.textures.insert(GpuTexture {
             _texture: texture,
             view,
+            options,
         })
     }
 
-    /// Creates a material. Panics if `base_color_texture` is a stale handle.
+    /// Creates a material. Stale texture handles sample as if the map were missing.
     pub fn create_material(&mut self, desc: MaterialDesc) -> Handle<Material> {
         let material = self.build_material(desc);
         self.materials.insert(material)
@@ -862,11 +1015,23 @@ impl Renderer {
     }
 
     fn build_material(&self, desc: MaterialDesc) -> Material {
-        let texture = self
-            .textures
-            .get(desc.base_color_texture.unwrap_or(self.white_texture))
-            .or_else(|| self.textures.get(self.white_texture))
-            .expect("the white texture always exists");
+        let maps = desc
+            .maps()
+            .map(|map| map.filter(|m| self.textures.contains(m.texture)));
+        let views: [&wgpu::TextureView; 5] = std::array::from_fn(|i| {
+            let fallback = if i == 1 {
+                self.flat_normal_texture
+            } else {
+                self.white_texture
+            };
+            let handle = maps[i].map_or(fallback, |m| m.texture);
+            &self.textures.get(handle).expect("checked above").view
+        });
+        let uv1_maps = maps
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| m.is_some_and(|m| m.uv_set == 1))
+            .fold(0, |bits, (i, _)| bits | (1 << i));
         let uniform = self
             .device
             .create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -876,10 +1041,11 @@ impl Renderer {
                     params: [
                         desc.metallic.clamp(0.0, 1.0),
                         desc.roughness.clamp(0.04, 1.0),
-                        0.0,
-                        0.0,
+                        desc.normal_scale,
+                        desc.occlusion_strength.clamp(0.0, 1.0),
                     ],
                     emissive: [desc.emissive[0], desc.emissive[1], desc.emissive[2], 0.0],
+                    maps: [u32::from(maps[1].is_some()), uv1_maps, 0, 0],
                 }),
                 usage: wgpu::BufferUsages::UNIFORM,
             });
@@ -893,11 +1059,27 @@ impl Renderer {
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&texture.view),
+                    resource: wgpu::BindingResource::TextureView(views[0]),
                 },
                 wgpu::BindGroupEntry {
                     binding: 2,
                     resource: wgpu::BindingResource::Sampler(&self.sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(views[1]),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::TextureView(views[2]),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: wgpu::BindingResource::TextureView(views[3]),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 6,
+                    resource: wgpu::BindingResource::TextureView(views[4]),
                 },
             ],
         });
@@ -919,18 +1101,19 @@ impl Renderer {
         true
     }
 
-    /// Replaces a texture's pixels in place (hot reload) and refreshes materials using it.
+    /// Replaces a texture's pixels in place (hot reload), keeping its color space and mipmap
+    /// setting, and refreshes materials using it.
     pub fn replace_texture(&mut self, handle: Handle<GpuTexture>, image: &ImageData) -> bool {
-        if !self.textures.contains(handle) {
+        let Some(options) = self.textures.get(handle).map(|t| t.options) else {
             return false;
-        }
-        let uploaded = self.upload_texture(image);
+        };
+        let uploaded = self.upload_texture_with(image, options);
         let new_texture = self.textures.remove(uploaded).expect("just uploaded");
         *self.textures.get_mut(handle).expect("checked above") = new_texture;
         let affected: Vec<_> = self
             .materials
             .iter()
-            .filter(|(_, m)| m.desc.base_color_texture == Some(handle))
+            .filter(|(_, m)| m.desc.uses_texture(handle))
             .map(|(h, m)| (h, m.desc))
             .collect();
         for (material_handle, desc) in affected {
@@ -1842,40 +2025,43 @@ fn create_scene_pipelines(
         immediate_size: 0,
     });
     let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("ackee forward pipeline"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                compilation_options: Default::default(),
-                buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: size_of::<Vertex>() as u64,
-                    step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2],
-                })],
-            },
-            primitive: wgpu::PrimitiveState { cull_mode: Some(wgpu::Face::Back), ..Default::default() },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: DEPTH_FORMAT,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::Less),
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
-            multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_main"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: crate::post::HDR_FORMAT,
-                    blend: Some(wgpu::BlendState::REPLACE),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
+        label: Some("ackee forward pipeline"),
+        layout: Some(&pipeline_layout),
+        vertex: wgpu::VertexState {
+            module: &shader,
+            entry_point: Some("vs_main"),
+            compilation_options: Default::default(),
+            buffers: &[Some(wgpu::VertexBufferLayout {
+                array_stride: size_of::<Vertex>() as u64,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &VERTEX_ATTRIBUTES,
+            })],
+        },
+        primitive: wgpu::PrimitiveState {
+            cull_mode: Some(wgpu::Face::Back),
+            ..Default::default()
+        },
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: DEPTH_FORMAT,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::Less),
+            stencil: Default::default(),
+            bias: Default::default(),
+        }),
+        multisample: Default::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: &shader,
+            entry_point: Some("fs_main"),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format: crate::post::HDR_FORMAT,
+                blend: Some(wgpu::BlendState::REPLACE),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        multiview_mask: None,
+        cache: None,
+    });
 
     let shadow_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("ackee shadow shader"),
@@ -1936,46 +2122,46 @@ fn create_scene_pipelines(
         immediate_size: 0,
     });
     let skinned_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("ackee skinned pipeline"),
-            layout: Some(&skinned_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_skinned"),
-                compilation_options: Default::default(),
-                buffers: &[
-                    Some(wgpu::VertexBufferLayout {
-                        array_stride: size_of::<Vertex>() as u64,
-                        step_mode: wgpu::VertexStepMode::Vertex,
-                        attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2],
-                    }),
-                    Some(skin_vertex_layout.clone()),
-                ],
-            },
-            primitive: wgpu::PrimitiveState {
-                cull_mode: Some(wgpu::Face::Back),
-                ..Default::default()
-            },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: DEPTH_FORMAT,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::Less),
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
-            multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_main"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: crate::post::HDR_FORMAT,
-                    blend: Some(wgpu::BlendState::REPLACE),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
+        label: Some("ackee skinned pipeline"),
+        layout: Some(&skinned_layout),
+        vertex: wgpu::VertexState {
+            module: &shader,
+            entry_point: Some("vs_skinned"),
+            compilation_options: Default::default(),
+            buffers: &[
+                Some(wgpu::VertexBufferLayout {
+                    array_stride: size_of::<Vertex>() as u64,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &VERTEX_ATTRIBUTES,
+                }),
+                Some(skin_vertex_layout.clone()),
+            ],
+        },
+        primitive: wgpu::PrimitiveState {
+            cull_mode: Some(wgpu::Face::Back),
+            ..Default::default()
+        },
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: DEPTH_FORMAT,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::Less),
+            stencil: Default::default(),
+            bias: Default::default(),
+        }),
+        multisample: Default::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: &shader,
+            entry_point: Some("fs_main"),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format: crate::post::HDR_FORMAT,
+                blend: Some(wgpu::BlendState::REPLACE),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        multiview_mask: None,
+        cache: None,
+    });
     let skinned_shadow_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("ackee skinned shadow layout"),
         bind_group_layouts: &[
@@ -2026,6 +2212,20 @@ fn create_scene_pipelines(
         skinned: skinned_pipeline,
         shadow: shadow_pipeline,
         skinned_shadow: skinned_shadow_pipeline,
+    }
+}
+
+/// A filterable 2D texture visible to fragment shaders.
+fn material_texture_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Texture {
+            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+            view_dimension: wgpu::TextureViewDimension::D2,
+            multisampled: false,
+        },
+        count: None,
     }
 }
 

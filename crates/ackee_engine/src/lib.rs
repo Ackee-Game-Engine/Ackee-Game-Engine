@@ -52,6 +52,9 @@ pub mod prelude {
     pub use ackee_core::{FixedTime, Handle, Time};
     pub use ackee_ecs::{Added, Changed, CommandQueue, Component, Entity, With, Without, World};
     pub use ackee_platform::{Input, KeyCode, MouseButton, WindowConfig};
-    pub use ackee_render::{Camera, DirectionalLight, MaterialDesc, MeshRenderer, Renderer};
+    pub use ackee_render::{
+        Camera, DirectionalLight, MaterialDesc, MaterialTexture, MeshRenderer, Renderer,
+        TextureOptions,
+    };
     pub use ackee_scene::{Children, GlobalTransform, Interpolated, Parent, Transform};
 }

@@ -239,15 +239,18 @@ fn spawn_demo_scene(world: &mut World, components: &[String]) {
     let textures: Vec<_> = model
         .images
         .iter()
-        .map(|image| renderer.upload_texture(image))
+        .map(|image| renderer.upload_texture_with(image, TextureOptions::COLOR))
         .collect();
     let primitive = &model.primitives[0];
     let material_data = primitive.material.map(|i| &model.materials[i]);
     let material = renderer.create_material(MaterialDesc {
         base_color: material_data.map_or([1.0; 4], |m| m.base_color_factor),
-        base_color_texture: material_data
-            .and_then(|m| m.base_color_texture)
-            .map(|i| textures[i]),
+        base_color_texture: material_data.and_then(|m| m.base_color_texture).map(|t| {
+            MaterialTexture {
+                texture: textures[t.image],
+                uv_set: t.uv_set,
+            }
+        }),
         ..Default::default()
     });
     let mesh = renderer.upload_mesh(&primitive.mesh);

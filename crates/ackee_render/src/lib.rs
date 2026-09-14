@@ -1,6 +1,7 @@
 //! wgpu-based renderer.
 //!
-//! A forward renderer with metallic-roughness PBR, a directional light with PCF
+//! A forward renderer with metallic-roughness PBR (normal, metallic-roughness, occlusion
+//! and emissive maps; mipmapped, anisotropic sampling), a directional light with PCF
 //! shadows, and HDR post-processing (bloom, ACES tonemapping). It renders to a window
 //! surface or to an offscreen texture (for tests and screenshots), and supports
 //! replacing meshes and textures in place for asset hot reload.
@@ -30,9 +31,10 @@ pub use error::RenderError;
 pub use particles::ParticleEmitter;
 pub use post::PostSettings;
 pub use renderer::{
-    GpuMesh, GpuTexture, Material, MaterialDesc, Readback, Renderer, RendererInfo, read_texture,
-    read_texture_async,
+    GpuMesh, GpuTexture, Material, MaterialDesc, MaterialTexture, Readback, Renderer, RendererInfo,
+    TextureOptions, read_texture, read_texture_async,
 };
 
 /// Re-exported so applications can pass wgpu surface targets without a direct dependency.
+pub use ackee_asset::ColorSpace;
 pub use wgpu;

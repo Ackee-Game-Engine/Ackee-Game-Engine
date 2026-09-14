@@ -1,11 +1,16 @@
 //! CPU-side mesh, material and image data.
 
-/// Triangle mesh with per-vertex position, normal and texture coordinates.
+/// Triangle mesh with per-vertex position, normal, tangent and texture coordinates.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct MeshData {
     pub positions: Vec<[f32; 3]>,
     pub normals: Vec<[f32; 3]>,
+    /// Unit tangent (`xyz`) and bitangent sign (`w`), glTF convention: the bitangent is
+    /// `cross(normal, tangent) * w`. Empty if unknown; the renderer then generates them.
+    pub tangents: Vec<[f32; 4]>,
     pub uvs: Vec<[f32; 2]>,
+    /// The second UV set. Empty if the mesh has none (maps assigned to it use `uvs`).
+    pub uvs1: Vec<[f32; 2]>,
     /// Triangle list, counter-clockwise front faces.
     pub indices: Vec<u32>,
     /// Skinned meshes only: up to four joint indices per vertex (into the skeleton)...
@@ -53,6 +58,7 @@ impl MeshData {
             mesh.indices
                 .extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
         }
+        mesh.generate_tangents();
         mesh
     }
 
@@ -60,13 +66,15 @@ impl MeshData {
     pub fn plane(size: f32, uv_repeat: f32) -> Self {
         let h = size / 2.0;
         let r = uv_repeat;
-        MeshData {
+        let mut mesh = MeshData {
             positions: vec![[-h, 0.0, -h], [-h, 0.0, h], [h, 0.0, h], [h, 0.0, -h]],
             normals: vec![[0.0, 1.0, 0.0]; 4],
             uvs: vec![[0.0, 0.0], [0.0, r], [r, r], [r, 0.0]],
             indices: vec![0, 1, 2, 0, 2, 3],
             ..Default::default()
-        }
+        };
+        mesh.generate_tangents();
+        mesh
     }
 
     /// A UV sphere centered at the origin.
@@ -120,6 +128,7 @@ impl MeshData {
                 mesh.indices.extend_from_slice(&[a, c, b, c, d, b]);
             }
         }
+        mesh.generate_tangents();
         mesh
     }
 }
@@ -159,22 +168,64 @@ impl ImageData {
     }
 }
 
-/// Metallic-roughness material (Phase 1 uses base color only).
+/// A texture a material samples.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct TextureRef {
+    /// Index into [`ModelData::images`].
+    pub image: usize,
+    /// The UV set it is sampled with: 0 for [`MeshData::uvs`], 1 for [`MeshData::uvs1`].
+    pub uv_set: u32,
+}
+
+impl TextureRef {
+    /// A texture sampled with the first UV set.
+    pub fn new(image: usize) -> Self {
+        Self { image, uv_set: 0 }
+    }
+}
+
+/// Metallic-roughness material with the glTF texture maps. Factors multiply their maps.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MaterialData {
     pub name: Option<String>,
     /// Linear RGBA multiplier.
     pub base_color_factor: [f32; 4],
-    /// Index into [`ModelData::images`].
-    pub base_color_texture: Option<usize>,
+    /// sRGB.
+    pub base_color_texture: Option<TextureRef>,
+    pub metallic_factor: f32,
+    pub roughness_factor: f32,
+    /// Linear: roughness in G, metallic in B.
+    pub metallic_roughness_texture: Option<TextureRef>,
+    /// Linear tangent-space normals.
+    pub normal_texture: Option<TextureRef>,
+    /// Scales the normal map's X and Y.
+    pub normal_scale: f32,
+    /// Linear: ambient occlusion in R.
+    pub occlusion_texture: Option<TextureRef>,
+    /// 0 ignores the occlusion map, 1 applies it fully.
+    pub occlusion_strength: f32,
+    /// Linear RGB.
+    pub emissive_factor: [f32; 3],
+    /// sRGB.
+    pub emissive_texture: Option<TextureRef>,
 }
 
 impl Default for MaterialData {
+    /// The glTF defaults.
     fn default() -> Self {
         Self {
             name: None,
             base_color_factor: [1.0; 4],
             base_color_texture: None,
+            metallic_factor: 1.0,
+            roughness_factor: 1.0,
+            metallic_roughness_texture: None,
+            normal_texture: None,
+            normal_scale: 1.0,
+            occlusion_texture: None,
+            occlusion_strength: 1.0,
+            emissive_factor: [0.0; 3],
+            emissive_texture: None,
         }
     }
 }

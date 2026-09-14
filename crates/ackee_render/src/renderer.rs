@@ -21,6 +21,7 @@ use crate::graph::{RenderGraph, TextureDesc, TexturePool};
 use crate::overlay::{Overlay, OverlayTexture, ViewUniform};
 use crate::particles::ParticleEmitter;
 use crate::shader::{ShaderError, ShaderSources};
+pub use ackee_scene::format::MaterialTemplate;
 
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const OFFSCREEN_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
@@ -103,6 +104,12 @@ pub struct Material {
 /// normals).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MaterialDesc {
+    /// Lit, unlit, masked (alpha-tested) or transparent (alpha-blended).
+    pub template: MaterialTemplate,
+    /// Masked materials cut out texels whose alpha is below this.
+    pub alpha_cutoff: f32,
+    /// Draws back faces too, shaded with the normal flipped.
+    pub double_sided: bool,
     /// Linear RGBA multiplier for the base color texture.
     pub base_color: [f32; 4],
     /// sRGB color.
@@ -131,6 +138,9 @@ pub struct MaterialDesc {
 impl Default for MaterialDesc {
     fn default() -> Self {
         Self {
+            template: MaterialTemplate::Lit,
+            alpha_cutoff: 0.5,
+            double_sided: false,
             base_color: [1.0; 4],
             base_color_texture: None,
             metallic: 0.0,
@@ -228,6 +238,53 @@ struct MaterialUniform {
     /// x: 1 with a normal map; y: a bit per map (in [`MaterialDesc::maps`] order) that uses
     /// the second UV set
     maps: [u32; 4],
+    /// x: alpha cutoff
+    alpha: [f32; 4],
+}
+
+/// Which forward pipeline draws a mesh.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct PipelineKey {
+    template: MaterialTemplate,
+    skinned: bool,
+    double_sided: bool,
+}
+
+impl PipelineKey {
+    fn all() -> impl Iterator<Item = Self> {
+        [
+            MaterialTemplate::Lit,
+            MaterialTemplate::Unlit,
+            MaterialTemplate::Masked,
+            MaterialTemplate::Transparent,
+        ]
+        .into_iter()
+        .flat_map(|template| {
+            [(false, false), (false, true), (true, false), (true, true)].map(
+                |(skinned, double_sided)| Self {
+                    template,
+                    skinned,
+                    double_sided,
+                },
+            )
+        })
+    }
+
+    /// Opaque draws are sorted by this.
+    fn order(self) -> (u8, bool, bool) {
+        (self.template as u8, self.skinned, self.double_sided)
+    }
+}
+
+/// One mesh to draw: its resources and dynamic offsets.
+#[derive(Debug, Clone, Copy)]
+struct Draw {
+    mesh: Handle<GpuMesh>,
+    material: Handle<Material>,
+    key: PipelineKey,
+    object_offset: u32,
+    /// Skinned meshes: the joint palette's offset.
+    skin_offset: Option<u32>,
 }
 
 /// The camera values a frame is drawn with.
@@ -283,7 +340,7 @@ pub struct Renderer {
     /// The newest modification time in the shader directory when shaders were last built.
     shader_stamp: Option<std::time::SystemTime>,
 
-    pipeline: wgpu::RenderPipeline,
+    scene: ScenePipelines,
     frame_layout: wgpu::BindGroupLayout,
     shadow_light_layout: wgpu::BindGroupLayout,
     material_layout: wgpu::BindGroupLayout,
@@ -305,13 +362,10 @@ pub struct Renderer {
     flat_normal_texture: Handle<GpuTexture>,
 
     post: crate::post::PostProcess,
-    shadow_pipeline: wgpu::RenderPipeline,
     shadow_view: wgpu::TextureView,
     shadow_bind_group: wgpu::BindGroup,
     shadow_light_buffer: wgpu::Buffer,
 
-    skinned_pipeline: wgpu::RenderPipeline,
-    skinned_shadow_pipeline: wgpu::RenderPipeline,
     skin_layout: wgpu::BindGroupLayout,
     skin_buffer: wgpu::Buffer,
     skin_bind_group: wgpu::BindGroup,
@@ -634,7 +688,6 @@ impl Renderer {
             shader_stamp: None,
             frame_layout,
             shadow_light_layout,
-            shadow_pipeline: scene.shadow,
             shadow_view,
             shadow_bind_group,
             shadow_light_buffer,
@@ -647,7 +700,7 @@ impl Renderer {
             color_format,
             width,
             height,
-            pipeline: scene.forward,
+            scene,
             material_layout,
             object_layout,
             frame_buffer,
@@ -662,8 +715,6 @@ impl Renderer {
             materials: Pool::new(),
             white_texture: Handle::from_raw_parts(u32::MAX, 0),
             flat_normal_texture: Handle::from_raw_parts(u32::MAX, 0),
-            skinned_pipeline: scene.skinned,
-            skinned_shadow_pipeline: scene.skinned_shadow,
             skin_layout,
             skin_buffer,
             skin_bind_group,
@@ -789,10 +840,7 @@ impl Renderer {
         }
         post.settings = self.post.settings;
         post.resize(&self.device, self.width, self.height);
-        self.pipeline = scene.forward;
-        self.skinned_pipeline = scene.skinned;
-        self.shadow_pipeline = scene.shadow;
-        self.skinned_shadow_pipeline = scene.skinned_shadow;
+        self.scene = scene;
         self.overlay = overlay;
         self.ui = ui;
         self.post = post;
@@ -1092,6 +1140,22 @@ impl Renderer {
         self.materials.insert(material)
     }
 
+    /// Changes a material in place (material file hot reload); entities using the handle draw
+    /// with the new parameters.
+    pub fn update_material(&mut self, handle: Handle<Material>, desc: MaterialDesc) -> bool {
+        if !self.materials.contains(handle) {
+            return false;
+        }
+        let rebuilt = self.build_material(desc);
+        *self.materials.get_mut(handle).expect("checked above") = rebuilt;
+        true
+    }
+
+    /// The parameters a material was created with.
+    pub fn material_desc(&self, handle: Handle<Material>) -> Option<&MaterialDesc> {
+        self.materials.get(handle).map(|m| &m.desc)
+    }
+
     /// Frees a material. Entities still referencing it are skipped when drawing.
     pub fn remove_material(&mut self, handle: Handle<Material>) -> bool {
         self.materials.remove(handle).is_some()
@@ -1133,6 +1197,7 @@ impl Renderer {
                     ],
                     emissive: [desc.emissive[0], desc.emissive[1], desc.emissive[2], 0.0],
                     maps: [u32::from(maps[1].is_some()), uv1_maps, 0, 0],
+                    alpha: [desc.alpha_cutoff, 0.0, 0.0, 0.0],
                 }),
                 usage: wgpu::BufferUsages::UNIFORM,
             });
@@ -1510,6 +1575,51 @@ impl Renderer {
             self.queue.write_buffer(&self.skin_buffer, 0, &bytes);
         }
 
+        // Draw lists. Opaque meshes go in pipeline order, stable so meshes sharing a pipeline
+        // keep the world's order; transparent ones follow, back to front. Shadows come from
+        // every opaque mesh, grouped by shadow pipeline.
+        let mut opaque = Vec::new();
+        let mut transparent = Vec::new();
+        let draws = visible
+            .iter()
+            .map(|(model, r)| (model, r.mesh, r.material, None))
+            .chain(
+                skinned
+                    .iter()
+                    .enumerate()
+                    .map(|(i, (model, r))| (model, r.mesh, r.material, Some(i))),
+            );
+        for (object, (model, mesh, material, skin)) in draws.enumerate() {
+            let desc = &self.materials.get(material).expect("filtered above").desc;
+            let draw = Draw {
+                mesh,
+                material,
+                key: PipelineKey {
+                    template: desc.template,
+                    skinned: skin.is_some(),
+                    double_sided: desc.double_sided,
+                },
+                object_offset: (object as u64 * self.object_stride) as u32,
+                skin_offset: skin.map(|i| (i as u64 * self.skin_stride) as u32),
+            };
+            if desc.template == MaterialTemplate::Transparent {
+                let distance = model.w_axis.truncate().distance_squared(camera.position);
+                transparent.push((distance, draw));
+            } else {
+                opaque.push(draw);
+            }
+        }
+        opaque.sort_by_key(|draw| draw.key.order());
+        transparent.sort_by(|a, b| b.0.total_cmp(&a.0));
+        let transparent: Vec<Draw> = transparent.into_iter().map(|(_, draw)| draw).collect();
+        let mut shadow_casters = opaque.clone();
+        shadow_casters.sort_by_key(|draw| {
+            (
+                draw.key.template == MaterialTemplate::Masked,
+                draw.key.skinned,
+            )
+        });
+
         let (sprite_vertices, sprite_batches) = crate::overlay::build_sprites(&mut content.sprites);
         let (particle_instances, particle_batches) =
             crate::overlay::build_particles(&content.particles, camera.position);
@@ -1582,17 +1692,12 @@ impl Renderer {
             ref meshes,
             ref materials,
             ref shadow_view,
-            ref shadow_pipeline,
             ref shadow_bind_group,
-            ref skinned_shadow_pipeline,
-            ref pipeline,
-            ref skinned_pipeline,
+            ref scene,
             ref frame_bind_group,
             ref object_bind_group,
             ref skin_bind_group,
             ref overlay,
-            object_stride,
-            skin_stride,
             ..
         } = *self;
 
@@ -1619,34 +1724,29 @@ impl Renderer {
                     occlusion_query_set: None,
                     multiview_mask: None,
                 });
-                pass.set_pipeline(shadow_pipeline);
-                pass.set_bind_group(0, shadow_bind_group, &[]);
-                for (i, (_, renderer)) in visible.iter().enumerate() {
-                    let mesh = meshes.get(renderer.mesh).expect("filtered above");
-                    pass.set_bind_group(1, object_bind_group, &[(i as u64 * object_stride) as u32]);
+                let mut current = None;
+                for draw in &shadow_casters {
+                    let masked = draw.key.template == MaterialTemplate::Masked;
+                    let variant = (masked, draw.key.skinned);
+                    if current != Some(variant) {
+                        pass.set_pipeline(scene.shadow(masked, draw.key.skinned));
+                        pass.set_bind_group(0, shadow_bind_group, &[]);
+                        current = Some(variant);
+                    }
+                    let mesh = meshes.get(draw.mesh).expect("filtered above");
+                    if masked {
+                        let material = materials.get(draw.material).expect("filtered above");
+                        pass.set_bind_group(1, &material.bind_group, &[]);
+                    }
+                    pass.set_bind_group(2, object_bind_group, &[draw.object_offset]);
                     pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
+                    if let Some(skin) = draw.skin_offset {
+                        pass.set_bind_group(3, skin_bind_group, &[skin]);
+                        let skin_buffer = mesh.skin_buffer.as_ref().expect("filtered above");
+                        pass.set_vertex_buffer(1, skin_buffer.slice(..));
+                    }
                     pass.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
                     pass.draw_indexed(0..mesh.index_count, 0, 0..1);
-                }
-                if !skinned.is_empty() {
-                    pass.set_pipeline(skinned_shadow_pipeline);
-                    pass.set_bind_group(0, shadow_bind_group, &[]);
-                    for (i, (_, renderer)) in skinned.iter().enumerate() {
-                        let mesh = meshes.get(renderer.mesh).expect("filtered above");
-                        let object = (visible.len() + i) as u64 * object_stride;
-                        pass.set_bind_group(1, object_bind_group, &[object as u32]);
-                        pass.set_bind_group(2, skin_bind_group, &[(i as u64 * skin_stride) as u32]);
-                        pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
-                        pass.set_vertex_buffer(
-                            1,
-                            mesh.skin_buffer.as_ref().expect("filtered above").slice(..),
-                        );
-                        pass.set_index_buffer(
-                            mesh.index_buffer.slice(..),
-                            wgpu::IndexFormat::Uint32,
-                        );
-                        pass.draw_indexed(0..mesh.index_count, 0, 0..1);
-                    }
                 }
             });
         }
@@ -1680,35 +1780,25 @@ impl Renderer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            pass.set_pipeline(pipeline);
-            pass.set_bind_group(0, frame_bind_group, &[]);
-            for (i, (_, renderer)) in visible.iter().enumerate() {
-                let mesh = meshes.get(renderer.mesh).expect("filtered above");
-                let material = materials.get(renderer.material).expect("filtered above");
+            let mut current = None;
+            for draw in opaque.iter().chain(&transparent) {
+                if current != Some(draw.key) {
+                    pass.set_pipeline(&scene.forward[&draw.key]);
+                    pass.set_bind_group(0, frame_bind_group, &[]);
+                    current = Some(draw.key);
+                }
+                let mesh = meshes.get(draw.mesh).expect("filtered above");
+                let material = materials.get(draw.material).expect("filtered above");
                 pass.set_bind_group(1, &material.bind_group, &[]);
-                pass.set_bind_group(2, object_bind_group, &[(i as u64 * object_stride) as u32]);
+                pass.set_bind_group(2, object_bind_group, &[draw.object_offset]);
                 pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
+                if let Some(skin) = draw.skin_offset {
+                    pass.set_bind_group(3, skin_bind_group, &[skin]);
+                    let skin_buffer = mesh.skin_buffer.as_ref().expect("filtered above");
+                    pass.set_vertex_buffer(1, skin_buffer.slice(..));
+                }
                 pass.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed(0..mesh.index_count, 0, 0..1);
-            }
-            if !skinned.is_empty() {
-                pass.set_pipeline(skinned_pipeline);
-                pass.set_bind_group(0, frame_bind_group, &[]);
-                for (i, (_, renderer)) in skinned.iter().enumerate() {
-                    let mesh = meshes.get(renderer.mesh).expect("filtered above");
-                    let material = materials.get(renderer.material).expect("filtered above");
-                    let object = (visible.len() + i) as u64 * object_stride;
-                    pass.set_bind_group(1, &material.bind_group, &[]);
-                    pass.set_bind_group(2, object_bind_group, &[object as u32]);
-                    pass.set_bind_group(3, skin_bind_group, &[(i as u64 * skin_stride) as u32]);
-                    pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
-                    pass.set_vertex_buffer(
-                        1,
-                        mesh.skin_buffer.as_ref().expect("filtered above").slice(..),
-                    );
-                    pass.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-                    pass.draw_indexed(0..mesh.index_count, 0, 0..1);
-                }
             }
             if !sprite_batches.is_empty() {
                 pass.set_pipeline(&overlay.sprite_pipeline);
@@ -2085,15 +2175,22 @@ struct SceneLayouts<'a> {
 }
 
 struct ScenePipelines {
-    forward: wgpu::RenderPipeline,
-    skinned: wgpu::RenderPipeline,
-    shadow: wgpu::RenderPipeline,
-    skinned_shadow: wgpu::RenderPipeline,
+    /// Every combination of material template, skinning and double-sidedness.
+    forward: std::collections::HashMap<PipelineKey, wgpu::RenderPipeline>,
+    /// Shadow pipelines: `[opaque, masked]` × `[static, skinned]`.
+    shadows: [[wgpu::RenderPipeline; 2]; 2],
 }
 
-/// The forward and shadow pipelines, for static and skinned meshes. Skinned meshes use the
-/// same shaders' skinned entry points, with joint matrices in an extra bind group and
-/// joints and weights in a second vertex buffer.
+impl ScenePipelines {
+    fn shadow(&self, masked: bool, skinned: bool) -> &wgpu::RenderPipeline {
+        &self.shadows[usize::from(masked)][usize::from(skinned)]
+    }
+}
+
+/// The forward and shadow pipelines. Skinned meshes use the same shaders' skinned entry
+/// points, with joint matrices in bind group 3 and joints and weights in a second vertex
+/// buffer. Material templates differ in fragment entry point (`fs_main`, `fs_unlit`,
+/// `fs_masked`), blending and depth writes; double-sided materials don't cull.
 fn create_scene_pipelines(
     device: &wgpu::Device,
     layouts: &SceneLayouts<'_>,
@@ -2103,7 +2200,11 @@ fn create_scene_pipelines(
         label: Some("ackee forward shader"),
         source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(&shaders.forward)),
     });
-    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+    let shadow_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("ackee shadow shader"),
+        source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(&shaders.shadow)),
+    });
+    let static_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("ackee forward layout"),
         bind_group_layouts: &[
             Some(layouts.frame),
@@ -2112,93 +2213,6 @@ fn create_scene_pipelines(
         ],
         immediate_size: 0,
     });
-    let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some("ackee forward pipeline"),
-        layout: Some(&pipeline_layout),
-        vertex: wgpu::VertexState {
-            module: &shader,
-            entry_point: Some("vs_main"),
-            compilation_options: Default::default(),
-            buffers: &[Some(wgpu::VertexBufferLayout {
-                array_stride: size_of::<Vertex>() as u64,
-                step_mode: wgpu::VertexStepMode::Vertex,
-                attributes: &VERTEX_ATTRIBUTES,
-            })],
-        },
-        primitive: wgpu::PrimitiveState {
-            cull_mode: Some(wgpu::Face::Back),
-            ..Default::default()
-        },
-        depth_stencil: Some(wgpu::DepthStencilState {
-            format: DEPTH_FORMAT,
-            depth_write_enabled: Some(true),
-            depth_compare: Some(wgpu::CompareFunction::Less),
-            stencil: Default::default(),
-            bias: Default::default(),
-        }),
-        multisample: Default::default(),
-        fragment: Some(wgpu::FragmentState {
-            module: &shader,
-            entry_point: Some("fs_main"),
-            compilation_options: Default::default(),
-            targets: &[Some(wgpu::ColorTargetState {
-                format: crate::post::HDR_FORMAT,
-                blend: Some(wgpu::BlendState::REPLACE),
-                write_mask: wgpu::ColorWrites::ALL,
-            })],
-        }),
-        multiview_mask: None,
-        cache: None,
-    });
-
-    let shadow_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some("ackee shadow shader"),
-        source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(&shaders.shadow)),
-    });
-    let shadow_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-        label: Some("ackee shadow layout"),
-        bind_group_layouts: &[Some(layouts.shadow_light), Some(layouts.object)],
-        immediate_size: 0,
-    });
-    let shadow_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some("ackee shadow pipeline"),
-        layout: Some(&shadow_layout),
-        vertex: wgpu::VertexState {
-            module: &shadow_shader,
-            entry_point: Some("vs_shadow"),
-            compilation_options: Default::default(),
-            buffers: &[Some(wgpu::VertexBufferLayout {
-                array_stride: size_of::<Vertex>() as u64,
-                step_mode: wgpu::VertexStepMode::Vertex,
-                attributes: &wgpu::vertex_attr_array![0 => Float32x3],
-            })],
-        },
-        primitive: wgpu::PrimitiveState {
-            cull_mode: None,
-            ..Default::default()
-        },
-        depth_stencil: Some(wgpu::DepthStencilState {
-            format: DEPTH_FORMAT,
-            depth_write_enabled: Some(true),
-            depth_compare: Some(wgpu::CompareFunction::Less),
-            stencil: Default::default(),
-            bias: wgpu::DepthBiasState {
-                constant: 2,
-                slope_scale: 2.0,
-                clamp: 0.0,
-            },
-        }),
-        multisample: Default::default(),
-        fragment: None,
-        multiview_mask: None,
-        cache: None,
-    });
-
-    let skin_vertex_layout = wgpu::VertexBufferLayout {
-        array_stride: size_of::<SkinVertex>() as u64,
-        step_mode: wgpu::VertexStepMode::Vertex,
-        attributes: &wgpu::vertex_attr_array![3 => Uint16x4, 4 => Float32x4],
-    };
     let skinned_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("ackee skinned layout"),
         bind_group_layouts: &[
@@ -2209,97 +2223,155 @@ fn create_scene_pipelines(
         ],
         immediate_size: 0,
     });
-    let skinned_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some("ackee skinned pipeline"),
-        layout: Some(&skinned_layout),
-        vertex: wgpu::VertexState {
-            module: &shader,
-            entry_point: Some("vs_skinned"),
-            compilation_options: Default::default(),
-            buffers: &[
-                Some(wgpu::VertexBufferLayout {
-                    array_stride: size_of::<Vertex>() as u64,
-                    step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &VERTEX_ATTRIBUTES,
+    let vertex_layout = wgpu::VertexBufferLayout {
+        array_stride: size_of::<Vertex>() as u64,
+        step_mode: wgpu::VertexStepMode::Vertex,
+        attributes: &VERTEX_ATTRIBUTES,
+    };
+    let skin_vertex_layout = wgpu::VertexBufferLayout {
+        array_stride: size_of::<SkinVertex>() as u64,
+        step_mode: wgpu::VertexStepMode::Vertex,
+        attributes: &wgpu::vertex_attr_array![3 => Uint16x4, 4 => Float32x4],
+    };
+
+    let forward = PipelineKey::all()
+        .map(|key| {
+            let transparent = key.template == MaterialTemplate::Transparent;
+            let fragment_entry = match key.template {
+                MaterialTemplate::Unlit => "fs_unlit",
+                MaterialTemplate::Masked => "fs_masked",
+                MaterialTemplate::Lit | MaterialTemplate::Transparent => "fs_main",
+            };
+            let (layout, vertex_entry, buffers): (_, _, &[Option<wgpu::VertexBufferLayout<'_>>]) =
+                if key.skinned {
+                    (
+                        &skinned_layout,
+                        "vs_skinned",
+                        &[
+                            Some(vertex_layout.clone()),
+                            Some(skin_vertex_layout.clone()),
+                        ],
+                    )
+                } else {
+                    (&static_layout, "vs_main", &[Some(vertex_layout.clone())])
+                };
+            let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("ackee forward pipeline"),
+                layout: Some(layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some(vertex_entry),
+                    compilation_options: Default::default(),
+                    buffers,
+                },
+                primitive: wgpu::PrimitiveState {
+                    cull_mode: (!key.double_sided).then_some(wgpu::Face::Back),
+                    ..Default::default()
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH_FORMAT,
+                    depth_write_enabled: Some(!transparent),
+                    depth_compare: Some(wgpu::CompareFunction::Less),
+                    stencil: Default::default(),
+                    bias: Default::default(),
                 }),
-                Some(skin_vertex_layout.clone()),
-            ],
-        },
-        primitive: wgpu::PrimitiveState {
-            cull_mode: Some(wgpu::Face::Back),
-            ..Default::default()
-        },
-        depth_stencil: Some(wgpu::DepthStencilState {
-            format: DEPTH_FORMAT,
-            depth_write_enabled: Some(true),
-            depth_compare: Some(wgpu::CompareFunction::Less),
-            stencil: Default::default(),
-            bias: Default::default(),
-        }),
-        multisample: Default::default(),
-        fragment: Some(wgpu::FragmentState {
-            module: &shader,
-            entry_point: Some("fs_main"),
-            compilation_options: Default::default(),
-            targets: &[Some(wgpu::ColorTargetState {
-                format: crate::post::HDR_FORMAT,
-                blend: Some(wgpu::BlendState::REPLACE),
-                write_mask: wgpu::ColorWrites::ALL,
-            })],
-        }),
-        multiview_mask: None,
-        cache: None,
-    });
-    let skinned_shadow_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-        label: Some("ackee skinned shadow layout"),
-        bind_group_layouts: &[
-            Some(layouts.shadow_light),
-            Some(layouts.object),
-            Some(layouts.skin),
-        ],
-        immediate_size: 0,
-    });
-    let skinned_shadow_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some("ackee skinned shadow pipeline"),
-        layout: Some(&skinned_shadow_layout),
-        vertex: wgpu::VertexState {
-            module: &shadow_shader,
-            entry_point: Some("vs_shadow_skinned"),
-            compilation_options: Default::default(),
-            buffers: &[
-                Some(wgpu::VertexBufferLayout {
-                    array_stride: size_of::<Vertex>() as u64,
-                    step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &wgpu::vertex_attr_array![0 => Float32x3],
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some(fragment_entry),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: crate::post::HDR_FORMAT,
+                        blend: Some(if transparent {
+                            wgpu::BlendState::ALPHA_BLENDING
+                        } else {
+                            wgpu::BlendState::REPLACE
+                        }),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
                 }),
-                Some(skin_vertex_layout),
+                multiview_mask: None,
+                cache: None,
+            });
+            (key, pipeline)
+        })
+        .collect();
+
+    // Opaque shadows only need positions; masked ones also read UVs and the material.
+    let masked_attributes = [
+        VERTEX_ATTRIBUTES[0],
+        VERTEX_ATTRIBUTES[2],
+        VERTEX_ATTRIBUTES[4],
+    ];
+    let shadow = |masked: bool, skinned: bool| {
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("ackee shadow layout"),
+            bind_group_layouts: &[
+                Some(layouts.shadow_light),
+                masked.then_some(layouts.material),
+                Some(layouts.object),
+                skinned.then_some(layouts.skin),
             ],
-        },
-        primitive: wgpu::PrimitiveState {
-            cull_mode: None,
-            ..Default::default()
-        },
-        depth_stencil: Some(wgpu::DepthStencilState {
-            format: DEPTH_FORMAT,
-            depth_write_enabled: Some(true),
-            depth_compare: Some(wgpu::CompareFunction::Less),
-            stencil: Default::default(),
-            bias: wgpu::DepthBiasState {
-                constant: 2,
-                slope_scale: 2.0,
-                clamp: 0.0,
+            immediate_size: 0,
+        });
+        let position = wgpu::vertex_attr_array![0 => Float32x3];
+        let vertex = wgpu::VertexBufferLayout {
+            array_stride: size_of::<Vertex>() as u64,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: if masked {
+                &masked_attributes
+            } else {
+                &position
             },
-        }),
-        multisample: Default::default(),
-        fragment: None,
-        multiview_mask: None,
-        cache: None,
-    });
+        };
+        let buffers = [Some(vertex), Some(skin_vertex_layout.clone())];
+        let entry = match (masked, skinned) {
+            (false, false) => "vs_shadow",
+            (false, true) => "vs_shadow_skinned",
+            (true, false) => "vs_shadow_masked",
+            (true, true) => "vs_shadow_masked_skinned",
+        };
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("ackee shadow pipeline"),
+            layout: Some(&layout),
+            vertex: wgpu::VertexState {
+                module: &shadow_shader,
+                entry_point: Some(entry),
+                compilation_options: Default::default(),
+                buffers: &buffers[..1 + usize::from(skinned)],
+            },
+            primitive: wgpu::PrimitiveState {
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH_FORMAT,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::Less),
+                stencil: Default::default(),
+                bias: wgpu::DepthBiasState {
+                    constant: 2,
+                    slope_scale: 2.0,
+                    clamp: 0.0,
+                },
+            }),
+            multisample: Default::default(),
+            fragment: masked.then(|| wgpu::FragmentState {
+                module: &shadow_shader,
+                entry_point: Some("fs_shadow_masked"),
+                compilation_options: Default::default(),
+                targets: &[],
+            }),
+            multiview_mask: None,
+            cache: None,
+        })
+    };
     ScenePipelines {
-        forward: pipeline,
-        skinned: skinned_pipeline,
-        shadow: shadow_pipeline,
-        skinned_shadow: skinned_shadow_pipeline,
+        forward,
+        shadows: [
+            [shadow(false, false), shadow(false, true)],
+            [shadow(true, false), shadow(true, true)],
+        ],
     }
 }
 

@@ -11,12 +11,12 @@ use glam::{Mat4, Quat, Vec3};
 
 use crate::animation::{AnimationClip, Channel, Joint, JointPose, Keyframes, Skeleton};
 use crate::cooked_texture::{CookedTexture, TextureData, TextureEncoding, TextureUsage};
-use crate::mesh::{ImageData, MaterialData, MeshData, ModelData, Primitive, TextureRef};
+use crate::mesh::{AlphaMode, ImageData, MaterialData, MeshData, ModelData, Primitive, TextureRef};
 
 pub const MODEL_MAGIC: &[u8; 8] = b"ACKMODEL";
 /// Version 2 added tangents, the second UV set and the material maps; version 3 cooked
-/// images.
-pub const MODEL_VERSION: u32 = 3;
+/// images; version 4 alpha modes and double-sided materials.
+pub const MODEL_VERSION: u32 = 4;
 
 pub const TEXTURE_MAGIC: &[u8; 8] = b"ACKTEXTR";
 pub const TEXTURE_VERSION: u32 = 1;
@@ -128,6 +128,13 @@ pub fn encode_model(model: &ModelData) -> Vec<u8> {
         w.f32(material.occlusion_strength);
         w.f32s(&material.emissive_factor);
         w.opt_texture(material.emissive_texture);
+        w.u8(match material.alpha_mode {
+            AlphaMode::Opaque => 0,
+            AlphaMode::Mask => 1,
+            AlphaMode::Blend => 2,
+        });
+        w.f32(material.alpha_cutoff);
+        w.u8(u8::from(material.double_sided));
     }
     w.len(model.primitives.len());
     for primitive in &model.primitives {
@@ -251,6 +258,14 @@ pub fn decode_model(bytes: &[u8]) -> Result<ModelData, String> {
             occlusion_strength: r.f32()?,
             emissive_factor: r.f32s()?,
             emissive_texture: r.opt_texture()?,
+            alpha_mode: match r.u8()? {
+                0 => AlphaMode::Opaque,
+                1 => AlphaMode::Mask,
+                2 => AlphaMode::Blend,
+                other => return Err(format!("unknown alpha mode {other}")),
+            },
+            alpha_cutoff: r.f32()?,
+            double_sided: r.u8()? != 0,
         });
     }
     for _ in 0..r.len()? {
@@ -512,6 +527,9 @@ mod tests {
                 occlusion_strength: 0.8,
                 emissive_factor: [1.0, 0.5, 0.0],
                 emissive_texture: Some(TextureRef::new(0)),
+                alpha_mode: AlphaMode::Mask,
+                alpha_cutoff: 0.25,
+                double_sided: true,
             }],
             images: vec![
                 TextureData::Image(ImageData {

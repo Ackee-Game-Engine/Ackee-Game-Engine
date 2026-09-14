@@ -107,3 +107,110 @@ fn scene_materials_load_normal_occlusion_and_emissive_maps() {
 
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn entities_share_materials_and_material_files_hot_reload() {
+    use ackee_engine::game::{despawn_entity, reload_changed_render_assets};
+    use ackee_engine::render::MaterialTemplate;
+
+    let dir = std::env::temp_dir().join(format!("ackee-material-files-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("materials")).unwrap();
+    let glass = dir.join("materials/glass.material.ron");
+    std::fs::write(
+        &glass,
+        "(template: Transparent, base_color: (0.5, 0.8, 1.0, 0.4))",
+    )
+    .unwrap();
+    let Some(renderer) = headless_renderer() else {
+        return;
+    };
+    let robot = format!(
+        "Gltf(\"{}/../../samples/demo_assets/models/robot.gltf\")",
+        env!("CARGO_MANIFEST_DIR").replace('\\', "/")
+    );
+    let scene = format!(
+        r#"(entities: [
+    (name: Some("GlassA"), mesh: Some(Cube), material: Some((asset: Some("materials/glass.material.ron")))),
+    (name: Some("GlassB"), mesh: Some(Sphere), material: Some((asset: Some("materials/glass.material.ron")))),
+    (name: Some("RedA"), mesh: Some(Cube), material: Some((base_color: (1.0, 0.0, 0.0, 1.0)))),
+    (name: Some("RedB"), mesh: Some(Cube), material: Some((base_color: (1.0, 0.0, 0.0, 1.0)))),
+    (name: Some("Blue"), mesh: Some(Cube), material: Some((base_color: (0.0, 0.0, 1.0, 1.0)))),
+    (name: Some("Robot"), mesh: Some({robot})),
+])"#
+    );
+    let file = SceneFile::parse(&scene, &dir.join("level.ron")).unwrap();
+    let mut world = World::new();
+    world.insert_resource(renderer);
+    spawn_scene(&mut world, &file, &dir).unwrap();
+
+    let entity = |world: &World, name: &str| {
+        world
+            .query_ref::<(Entity, &ackee_engine::scene::Name)>()
+            .find(|(_, n)| n.0 == name)
+            .map(|(e, _)| e)
+            .unwrap()
+    };
+    let material_of = |world: &World, name: &str| {
+        let e = entity(world, name);
+        world
+            .get::<MeshRenderer>(e)
+            .map(|r| r.material)
+            .or_else(|| {
+                world
+                    .get::<ackee_engine::render::SkinnedMeshRenderer>(e)
+                    .map(|r| r.material)
+            })
+            .unwrap()
+    };
+    assert_eq!(material_of(&world, "GlassA"), material_of(&world, "GlassB"));
+    assert_eq!(material_of(&world, "RedA"), material_of(&world, "RedB"));
+    assert_ne!(material_of(&world, "RedA"), material_of(&world, "Blue"));
+    let renderer = world.resource::<Renderer>().unwrap();
+    assert_eq!(
+        renderer.material_count(),
+        4,
+        "glass, red, blue and the robot's"
+    );
+    let glass_desc = *renderer
+        .material_desc(material_of(&world, "GlassA"))
+        .unwrap();
+    assert_eq!(glass_desc.template, MaterialTemplate::Transparent);
+    // Without a scene material, the robot uses its glTF material's factors.
+    let robot_desc = renderer
+        .material_desc(material_of(&world, "Robot"))
+        .unwrap();
+    assert_eq!((robot_desc.metallic, robot_desc.roughness), (0.3, 0.5));
+
+    // A material is freed with its last user.
+    let red_a = entity(&world, "RedA");
+    let red = material_of(&world, "RedA");
+    despawn_entity(&mut world, red_a);
+    assert_eq!(world.resource::<Renderer>().unwrap().material_count(), 4);
+    let red_b = entity(&world, "RedB");
+    despawn_entity(&mut world, red_b);
+    let renderer = world.resource::<Renderer>().unwrap();
+    assert_eq!(renderer.material_count(), 3);
+    assert!(renderer.material_desc(red).is_none());
+
+    // Editing the material file updates every entity using it.
+    std::fs::write(
+        &glass,
+        "(template: Masked, base_color: (1.0, 1.0, 0.0, 1.0))",
+    )
+    .unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&glass)
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(5))
+        .unwrap();
+    reload_changed_render_assets(&mut world);
+    let renderer = world.resource::<Renderer>().unwrap();
+    let reloaded = renderer
+        .material_desc(material_of(&world, "GlassB"))
+        .unwrap();
+    assert_eq!(reloaded.template, MaterialTemplate::Masked);
+    assert_eq!(reloaded.base_color, [1.0, 1.0, 0.0, 1.0]);
+
+    std::fs::remove_dir_all(&dir).unwrap();
+}

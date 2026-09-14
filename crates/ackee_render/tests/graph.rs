@@ -210,7 +210,7 @@ fn shaders_reload_from_disk_and_bad_edits_keep_the_old_shaders() {
     );
     let error = renderer.reload_shaders().unwrap_err();
     assert!(
-        error.starts_with("forward.wgsl:5: no shader named `common/missing.wgsl`"),
+        error.starts_with("forward.wgsl:8: no shader named `common/missing.wgsl`"),
         "{error}"
     );
     assert_eq!(render(&mut renderer, &world).rgba8, green.rgba8);

@@ -184,6 +184,16 @@ impl TextureRef {
     }
 }
 
+/// How a glTF material blends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum AlphaMode {
+    #[default]
+    Opaque,
+    /// Texels with alpha below [`MaterialData::alpha_cutoff`] are cut out.
+    Mask,
+    Blend,
+}
+
 /// Metallic-roughness material with the glTF texture maps. Factors multiply their maps.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MaterialData {
@@ -208,6 +218,9 @@ pub struct MaterialData {
     pub emissive_factor: [f32; 3],
     /// sRGB.
     pub emissive_texture: Option<TextureRef>,
+    pub alpha_mode: AlphaMode,
+    pub alpha_cutoff: f32,
+    pub double_sided: bool,
 }
 
 impl Default for MaterialData {
@@ -226,6 +239,9 @@ impl Default for MaterialData {
             occlusion_strength: 1.0,
             emissive_factor: [0.0; 3],
             emissive_texture: None,
+            alpha_mode: AlphaMode::Opaque,
+            alpha_cutoff: 0.5,
+            double_sided: false,
         }
     }
 }

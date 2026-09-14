@@ -126,6 +126,10 @@ fn packaged_demo_uses_cooked_models_and_textures() {
     for compress in [false, true] {
         let scratch = support::scratch("package", &format!("demo_compress_{compress}"));
         let packed = cook_and_mount("demo_assets", &scratch, compress);
+        assert!(
+            vfs::is_packed(packed.join("materials/gold.material.ron")),
+            "material files are packed"
+        );
 
         // Models come out of the pack as cooked models: the imported glTF, with their
         // textures cooked.
@@ -253,6 +257,27 @@ fn cooking_rejects_broken_scenes() {
         error.contains("`rock_normal.png`, which does not exist"),
         "material maps are checked too: {error}"
     );
+    std::fs::write(
+        assets.join("prefabs/rock.ron"),
+        "(mesh: Some(Cube), material: Some((asset: Some(\"rock.material.ron\"))))",
+    )
+    .unwrap();
+    let error = cook_to_file(&options, &scratch.join("out.ackpak")).unwrap_err();
+    assert!(
+        error.contains("`rock.material.ron`, which does not exist"),
+        "material files are checked: {error}"
+    );
+    std::fs::write(
+        assets.join("rock.material.ron"),
+        "(texture: Some(\"rock_color.png\"))",
+    )
+    .unwrap();
+    let error = cook_to_file(&options, &scratch.join("out.ackpak")).unwrap_err();
+    assert!(
+        error.contains("`rock.material.ron` uses `rock_color.png`, which does not exist"),
+        "and so are their textures: {error}"
+    );
+    std::fs::remove_file(assets.join("rock.material.ron")).unwrap();
     std::fs::remove_file(assets.join("prefabs/rock.ron")).unwrap();
 
     std::fs::write(

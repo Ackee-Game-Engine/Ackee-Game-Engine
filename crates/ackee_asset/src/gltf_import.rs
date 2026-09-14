@@ -8,7 +8,7 @@ use glam::{Mat4, Quat, Vec3};
 
 use crate::AssetError;
 use crate::animation::{AnimationClip, Channel, Joint, JointPose, Keyframes, Skeleton};
-use crate::mesh::{ImageData, MaterialData, MeshData, ModelData, Primitive, TextureRef};
+use crate::mesh::{AlphaMode, ImageData, MaterialData, MeshData, ModelData, Primitive, TextureRef};
 
 /// Loads every triangle primitive of the default scene, with materials and images.
 ///
@@ -345,6 +345,13 @@ fn convert_material(material: gltf::Material<'_>) -> MaterialData {
         occlusion_texture: occlusion.map(|o| reference(o.texture(), o.tex_coord())),
         emissive_factor: material.emissive_factor(),
         emissive_texture: material.emissive_texture().map(info),
+        alpha_mode: match material.alpha_mode() {
+            gltf::material::AlphaMode::Opaque => AlphaMode::Opaque,
+            gltf::material::AlphaMode::Mask => AlphaMode::Mask,
+            gltf::material::AlphaMode::Blend => AlphaMode::Blend,
+        },
+        alpha_cutoff: material.alpha_cutoff().unwrap_or(0.5),
+        double_sided: material.double_sided(),
     }
 }
 

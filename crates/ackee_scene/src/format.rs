@@ -218,9 +218,35 @@ pub enum MeshDesc {
     Gltf(String),
 }
 
+/// How a material shades and blends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, Reflect)]
+pub enum MaterialTemplate {
+    /// Opaque, lit by lights and ambient light.
+    #[default]
+    Lit,
+    /// Opaque, base color plus emissive with no lighting.
+    Unlit,
+    /// Lit, with texels whose alpha is below `alpha_cutoff` cut out (also from shadows).
+    Masked,
+    /// Lit and alpha-blended, drawn after opaque surfaces from back to front. Casts no
+    /// shadows.
+    Transparent,
+}
+
+/// A material: inline in a scene or prefab, or a `*.material.ron` file named by `asset`.
+///
+/// Entities whose materials are the same (the same file, or equal inline fields, on the same
+/// mesh source) share one GPU material.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Reflect)]
 #[serde(default)]
 pub struct MaterialDesc {
+    /// A material file (`*.material.ron`, relative to the asset directory) to use instead of
+    /// the fields below.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[reflect(asset, label = "Material file")]
+    pub asset: Option<String>,
+    #[serde(skip_serializing_if = "is_default")]
+    pub template: MaterialTemplate,
     /// Linear RGBA.
     #[reflect(color, label = "Base color")]
     pub base_color: [f32; 4],
@@ -251,11 +277,78 @@ pub struct MaterialDesc {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[reflect(asset, label = "Emissive map")]
     pub emissive_map: Option<String>,
+    /// Scales the normal map's X and Y.
+    #[serde(skip_serializing_if = "is_one_f32")]
+    #[reflect(range(0.0, 2.0))]
+    pub normal_scale: f32,
+    /// 0 ignores the occlusion map, 1 applies it fully.
+    #[serde(skip_serializing_if = "is_one_f32")]
+    #[reflect(range(0.0, 1.0))]
+    pub occlusion_strength: f32,
+    /// Masked materials cut out texels whose alpha is below this.
+    #[serde(skip_serializing_if = "is_half")]
+    #[reflect(range(0.0, 1.0))]
+    pub alpha_cutoff: f32,
+    /// Draws back faces too (with flipped normals).
+    #[serde(skip_serializing_if = "is_default")]
+    pub double_sided: bool,
+}
+
+fn is_one_f32(value: &f32) -> bool {
+    *value == 1.0
+}
+
+fn is_half(value: &f32) -> bool {
+    *value == 0.5
+}
+
+impl MaterialDesc {
+    /// Loads a material file. Material files can't name another material file.
+    pub fn load(path: &Path) -> Result<Self, SceneError> {
+        let text = ackee_vfs::read_to_string(path).map_err(|source| SceneError::Io {
+            path: path.into(),
+            source,
+        })?;
+        Self::parse(&text, path)
+    }
+
+    pub fn parse(text: &str, path: &Path) -> Result<Self, SceneError> {
+        let material: Self = ron::from_str(text).map_err(|e| SceneError::Parse {
+            path: path.into(),
+            message: e.to_string(),
+        })?;
+        if material.asset.is_some() {
+            return Err(SceneError::Parse {
+                path: path.into(),
+                message: "a material file can't use another material file (`asset`)".into(),
+            });
+        }
+        Ok(material)
+    }
+
+    pub fn to_ron(&self) -> String {
+        let config = ron::ser::PrettyConfig::new().struct_names(false);
+        ron::ser::to_string_pretty(self, config).expect("materials always serialize")
+    }
+
+    /// The texture files the material names: base color, normal, metallic-roughness,
+    /// occlusion and emissive maps.
+    pub fn texture_files(&self) -> [Option<&str>; 5] {
+        [
+            self.texture.as_deref(),
+            self.normal_map.as_deref(),
+            self.metallic_roughness_map.as_deref(),
+            self.occlusion_map.as_deref(),
+            self.emissive_map.as_deref(),
+        ]
+    }
 }
 
 impl Default for MaterialDesc {
     fn default() -> Self {
         Self {
+            asset: None,
+            template: MaterialTemplate::Lit,
             base_color: [1.0; 4],
             texture: None,
             metallic: 0.0,
@@ -265,6 +358,10 @@ impl Default for MaterialDesc {
             metallic_roughness_map: None,
             occlusion_map: None,
             emissive_map: None,
+            normal_scale: 1.0,
+            occlusion_strength: 1.0,
+            alpha_cutoff: 0.5,
+            double_sided: false,
         }
     }
 }
@@ -1025,6 +1122,33 @@ pub fn merge_prefab(template: EntityDesc, instance: &EntityDesc) -> EntityDesc {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn material_files_parse_and_save_only_what_differs() {
+        let path = Path::new("glass.material.ron");
+        let glass = MaterialDesc::parse(
+            "(template: Transparent, base_color: (0.6, 0.8, 1.0, 0.3), roughness: 0.05, double_sided: true)",
+            path,
+        )
+        .unwrap();
+        assert_eq!(glass.template, MaterialTemplate::Transparent);
+        assert!(glass.double_sided);
+        assert_eq!((glass.alpha_cutoff, glass.normal_scale), (0.5, 1.0));
+        let text = glass.to_ron();
+        assert!(
+            !text.contains("alpha_cutoff") && !text.contains("asset"),
+            "{text}"
+        );
+        assert_eq!(MaterialDesc::parse(&text, path).unwrap(), glass);
+
+        let error = MaterialDesc::parse("(asset: Some(\"other.material.ron\"))", path).unwrap_err();
+        assert!(
+            error.to_string().contains("another material file"),
+            "{error}"
+        );
+        let default = MaterialDesc::default().to_ron();
+        assert!(!default.contains("template"), "{default}");
+    }
 
     const SCENE: &str = r#"(
         globals: { "score": 0.0 },

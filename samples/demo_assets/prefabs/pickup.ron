@@ -2,7 +2,7 @@
 (
     name: Some("Pickup"),
     mesh: Some(Sphere),
-    material: Some((base_color: (1.0, 0.72, 0.18, 1.0), metallic: 1.0, roughness: 0.25, emissive: (2.6, 1.2, 0.12))),
+    material: Some((asset: Some("materials/gold.material.ron"))),
     transform: (scale: (0.6, 0.6, 0.6)),
     rigid_body: Some((kind: Kinematic)),
     collider: Some((shape: Ball(radius: 0.45), sensor: true)),

@@ -1,0 +1,7 @@
+// Shiny, glowing gold for the pickups. Every pickup shares one GPU material.
+(
+    base_color: (1.0, 0.72, 0.18, 1.0),
+    metallic: 1.0,
+    roughness: 0.25,
+    emissive: (2.6, 1.2, 0.12),
+)

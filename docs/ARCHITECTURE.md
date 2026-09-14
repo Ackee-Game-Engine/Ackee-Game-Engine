@@ -123,7 +123,7 @@ A `Schedule` runs four stages every frame. `FixedUpdate` runs once per whole ste
 
 `game::add_game_systems` registers gameplay (labels in `game::labels`):
 - **PreUpdate:** input replay, then the physics frame start.
-- **FixedUpdate:** interpolation snapshot, then scripts' `on_fixed_tick`, then one physics step.
+- **FixedUpdate:** interpolation snapshot, then scripts' `on_fixed_tick`, then fixed-step animation sampling, then one physics step.
 - **Update:** scripts' `on_begin_play` and `on_tick`, then engine requests made by scripts (sounds, prefab spawns, particle bursts, status text, save/load), then skeletal animation, sprite animation and particles, then UI images, then texture and model hot reload.
 - **PostUpdate:** transform propagation.
 
@@ -188,6 +188,7 @@ Gameplay code in either language calls the same C ABI, and the engine runs physi
 ### 13. Animation
 - glTF import converts the first skin into a `Skeleton` (joints in skin order, rest poses, inverse bind matrices) and its animations into `AnimationClip`s of translation, rotation and scale channels.
 - An `Animator` per skinned entity samples the current clip, cross-fades from the previous pose over the blend time, and writes the joint palette the renderer uploads. Skeletons and clips are shared between entities using the same model.
+- **Layers, overrides and poses (Phase 8):** playback is a stack of layers, each with a clip (and one fading out), a weight and an optional `JointMask` (per-joint weights, e.g. `JointMask::subtree` for an upper body); the sampled local pose (`Animator::pose`) is kept before per-joint overrides (`override_joint`, replace or blend) are applied and the palette is built. An animator with `fixed_step` is advanced and sampled in the fixed update (label `animation fixed`, after scripts and before physics) instead of the frame update, so ragdolls read the pose of the tick physics is about to run; the frame update still builds every animator's palette.
 - Sprite animations are named frame ranges advanced by a `SpriteAnimator`.
 
 ### 14. Profiling

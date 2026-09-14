@@ -42,6 +42,26 @@ frame with the clip you want, as the demo's `PlayerController` does.
 `set_animation_speed(entity, speed)` scales playback (0 pauses), and `animation_time(entity)`
 returns the current clip's time in seconds.
 
+## Layers, overrides and poses (engine code)
+
+Engine code (and the ragdoll system built on it) has more of the `Animator` than the gameplay
+API exposes:
+
+- **Layers.** `play` uses the base layer. `add_layer(weight, mask)` adds a layer on top that
+  plays its own clip, blended over the layers below by its weight and a `JointMask`: an
+  upper-body hit reaction over a walk is a layer masked to `JointMask::subtree(&skeleton,
+  spine)`. `play_layer`, `set_layer_weight`, `set_layer_mask` and `stop_layer` control it;
+  every layer cross-fades between its own clips.
+- **The sampled pose.** `Animator::pose()` is the local pose of every joint (relative to its
+  parent) after sampling and layering, before the skinning matrices. `joint_index(name)`
+  finds a joint.
+- **Overrides.** `override_joint(joint, pose, blend)` replaces (`blend` 1) or blends a joint's
+  local pose with one from outside the animation, from the next palette until it is cleared.
+  Ragdolls, look-at and inverse kinematics write these; `pose()` stays the pure animation.
+- **Fixed-step sampling.** With `fixed_step` set, the animator samples once per fixed
+  simulation step, in the fixed update before physics (instead of once per frame), so a
+  ragdoll driven from `pose()` sees the pose of the physics tick it is about to run.
+
 ## What is supported
 
 - One skin per glTF file, up to 64 joints, 4 weights per vertex.

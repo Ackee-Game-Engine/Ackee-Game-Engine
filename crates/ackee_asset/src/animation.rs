@@ -105,6 +105,69 @@ impl Skeleton {
     pub fn joint_index(&self, name: &str) -> Option<usize> {
         self.joints.iter().position(|j| j.name == name)
     }
+
+    /// Whether `joint` is `ancestor` or below it.
+    pub fn is_below(&self, joint: usize, ancestor: usize) -> bool {
+        let mut current = Some(joint);
+        // A malformed cycle ends the climb after one pass over the joints.
+        for _ in 0..=self.joints.len() {
+            match current {
+                Some(j) if j == ancestor => return true,
+                Some(j) => current = self.joints.get(j).and_then(|joint| joint.parent),
+                None => return false,
+            }
+        }
+        false
+    }
+}
+
+/// Per-joint weights in `[0, 1]`: how much of an animation layer or a pose override reaches
+/// each joint. Missing entries count as 0.
+#[derive(Debug, Clone, PartialEq)]
+pub struct JointMask {
+    pub weights: Vec<f32>,
+}
+
+impl JointMask {
+    /// Every one of `joints` joints, fully.
+    pub fn all(joints: usize) -> Self {
+        Self {
+            weights: vec![1.0; joints],
+        }
+    }
+
+    pub fn none(joints: usize) -> Self {
+        Self {
+            weights: vec![0.0; joints],
+        }
+    }
+
+    /// `root` and every joint below it, fully; the rest not at all. An upper-body mask is
+    /// `JointMask::subtree(&skeleton, skeleton.joint_index("spine")?)`.
+    pub fn subtree(skeleton: &Skeleton, root: usize) -> Self {
+        Self {
+            weights: (0..skeleton.joints.len())
+                .map(|joint| {
+                    if skeleton.is_below(joint, root) {
+                        1.0
+                    } else {
+                        0.0
+                    }
+                })
+                .collect(),
+        }
+    }
+
+    pub fn weight(&self, joint: usize) -> f32 {
+        self.weights.get(joint).copied().unwrap_or(0.0)
+    }
+
+    pub fn set(&mut self, joint: usize, weight: f32) {
+        if joint >= self.weights.len() {
+            self.weights.resize(joint + 1, 0.0);
+        }
+        self.weights[joint] = weight.clamp(0.0, 1.0);
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -270,6 +333,19 @@ mod tests {
             late[0].rotation.abs_diff_eq(pose[0].rotation, 1e-6),
             "clamped to the end"
         );
+    }
+
+    #[test]
+    fn masks_follow_the_hierarchy() {
+        let arm = two_joint_arm();
+        assert!(arm.is_below(1, 0) && arm.is_below(0, 0) && !arm.is_below(0, 1));
+        assert_eq!(JointMask::subtree(&arm, 1).weights, [0.0, 1.0]);
+        assert_eq!(JointMask::subtree(&arm, 0).weights, [1.0, 1.0]);
+        let mut mask = JointMask::none(2);
+        mask.set(3, 2.0);
+        assert_eq!(mask.weights, [0.0, 0.0, 0.0, 1.0]);
+        assert_eq!(mask.weight(7), 0.0);
+        assert_eq!(JointMask::all(2).weight(1), 1.0);
     }
 
     #[test]

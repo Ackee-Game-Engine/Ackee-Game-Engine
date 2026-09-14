@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use crate::{MAX_JOINTS, SkinnedMeshRenderer, Sprite};
-use ackee_asset::animation::{AnimationClip, JointPose, Skeleton};
+use ackee_asset::animation::{AnimationClip, JointMask, JointPose, Skeleton};
 use ackee_core::math::Mat4;
 use ackee_ecs::{Component, World};
 use ackee_scene::format::SpriteAnimationDesc;
@@ -15,43 +15,110 @@ struct Playback {
     looping: bool,
 }
 
+/// One clip playing (and one fading out) over some joints with some weight.
+#[derive(Debug, Clone)]
+struct Layer {
+    current: Option<Playback>,
+    /// The clip being faded out, how long it has been fading, and the fade length.
+    fading: Option<(Playback, f32, f32)>,
+    weight: f32,
+    /// Which joints the layer reaches; none means all of them.
+    mask: Option<JointMask>,
+}
+
+impl Layer {
+    fn new(weight: f32, mask: Option<JointMask>) -> Self {
+        Self {
+            current: None,
+            fading: None,
+            weight,
+            mask,
+        }
+    }
+}
+
+/// A pose put over a joint's sampled pose by something outside the animation (a ragdoll,
+/// a look-at, inverse kinematics): the joint's local pose is blended towards it by `blend`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PoseOverride {
+    pub pose: JointPose,
+    /// 0 leaves the animation, 1 replaces it.
+    pub blend: f32,
+}
+
 /// Plays a skinned model's animation clips, cross-fading between them.
+///
+/// Playback is layered: [`Animator::play`] uses the base layer, and [`Animator::add_layer`]
+/// adds layers that blend their clip over the layers below by a weight and a [`JointMask`]
+/// (an upper-body hit reaction over a walk, say). After sampling, per-joint overrides
+/// ([`Animator::override_joint`]) replace or blend the local pose before the skinning
+/// palette is built.
+///
+/// [`Animator::update`] samples once per frame. With [`Animator::fixed_step`] set, the
+/// animation system samples once per fixed step instead (before physics), so a ragdoll driven
+/// from the pose lines up with the physics ticks.
 #[derive(Debug, Clone)]
 pub struct Animator {
     skeleton: Arc<Skeleton>,
     clips: Arc<Vec<AnimationClip>>,
-    current: Option<Playback>,
-    /// The clip being faded out, how long it has been fading, and the fade length.
-    fading: Option<(Playback, f32, f32)>,
+    /// The base layer first.
+    layers: Vec<Layer>,
+    /// The last sampled local pose, before overrides.
+    pose: Vec<JointPose>,
+    overrides: Vec<Option<PoseOverride>>,
     pub speed: f32,
     pub playing: bool,
+    /// Sample on fixed simulation steps instead of frames (see the type docs).
+    pub fixed_step: bool,
 }
 
 impl Component for Animator {}
 
 impl Animator {
     pub fn new(skeleton: Arc<Skeleton>, clips: Arc<Vec<AnimationClip>>) -> Self {
+        let pose = skeleton.rest_pose();
+        let overrides = vec![None; skeleton.joints.len()];
         Self {
             skeleton,
             clips,
-            current: None,
-            fading: None,
+            layers: vec![Layer::new(1.0, None)],
+            pose,
+            overrides,
             speed: 1.0,
             playing: true,
+            fixed_step: false,
         }
+    }
+
+    pub fn skeleton(&self) -> &Arc<Skeleton> {
+        &self.skeleton
+    }
+
+    /// The index of a joint by name.
+    pub fn joint_index(&self, name: &str) -> Option<usize> {
+        self.skeleton.joint_index(name)
     }
 
     pub fn clip_names(&self) -> impl Iterator<Item = &str> {
         self.clips.iter().map(|c| c.name.as_str())
     }
 
-    /// Starts a clip by name, cross-fading from the current one over `blend` seconds.
-    /// Playing the clip that is already playing does nothing. Returns false for unknown clips.
+    /// Starts a clip by name on the base layer, cross-fading from the current one over
+    /// `blend` seconds. Playing the clip that is already playing does nothing. Returns false
+    /// for unknown clips.
     pub fn play(&mut self, name: &str, blend: f32, looping: bool) -> bool {
+        self.play_layer(0, name, blend, looping)
+    }
+
+    /// [`Animator::play`] on a layer. Returns false for unknown clips and layers.
+    pub fn play_layer(&mut self, layer: usize, name: &str, blend: f32, looping: bool) -> bool {
         let Some(clip) = self.clips.iter().position(|c| c.name == name) else {
             return false;
         };
-        if let Some(current) = &mut self.current
+        let Some(layer) = self.layers.get_mut(layer) else {
+            return false;
+        };
+        if let Some(current) = &mut layer.current
             && current.clip == clip
         {
             current.looping = looping;
@@ -62,7 +129,7 @@ impl Animator {
             time: 0.0,
             looping,
         };
-        self.fading = match (self.current.replace(next), blend > 0.0) {
+        layer.fading = match (layer.current.replace(next), blend > 0.0) {
             (Some(previous), true) => Some((previous, 0.0, blend)),
             _ => None,
         };
@@ -70,23 +137,86 @@ impl Animator {
         true
     }
 
-    /// Name of the current clip.
+    /// Adds a layer over the existing ones, playing nothing yet: `weight` scales its whole
+    /// contribution and `mask` limits it to some joints. Returns the layer's index.
+    pub fn add_layer(&mut self, weight: f32, mask: Option<JointMask>) -> usize {
+        self.layers.push(Layer::new(weight.clamp(0.0, 1.0), mask));
+        self.layers.len() - 1
+    }
+
+    pub fn layer_count(&self) -> usize {
+        self.layers.len()
+    }
+
+    /// Stops a layer's clip (and its fade): it contributes nothing until it plays again. The
+    /// base layer then shows the rest pose.
+    pub fn stop_layer(&mut self, layer: usize) {
+        if let Some(layer) = self.layers.get_mut(layer) {
+            layer.current = None;
+            layer.fading = None;
+        }
+    }
+
+    pub fn layer_weight(&self, layer: usize) -> f32 {
+        self.layers.get(layer).map_or(0.0, |l| l.weight)
+    }
+
+    pub fn set_layer_weight(&mut self, layer: usize, weight: f32) {
+        if let Some(layer) = self.layers.get_mut(layer) {
+            layer.weight = weight.clamp(0.0, 1.0);
+        }
+    }
+
+    pub fn layer_mask(&self, layer: usize) -> Option<&JointMask> {
+        self.layers.get(layer).and_then(|l| l.mask.as_ref())
+    }
+
+    pub fn set_layer_mask(&mut self, layer: usize, mask: Option<JointMask>) {
+        if let Some(layer) = self.layers.get_mut(layer) {
+            layer.mask = mask;
+        }
+    }
+
+    /// Name of the base layer's clip.
     pub fn current(&self) -> Option<&str> {
-        self.current.map(|p| self.clips[p.clip].name.as_str())
+        self.layer_current(0)
     }
 
-    /// Seconds into the current clip.
+    /// Name of a layer's clip.
+    pub fn layer_current(&self, layer: usize) -> Option<&str> {
+        self.layers
+            .get(layer)
+            .and_then(|l| l.current)
+            .map(|p| self.clips[p.clip].name.as_str())
+    }
+
+    /// Seconds into the base layer's clip.
     pub fn time(&self) -> f32 {
-        self.current.map_or(0.0, |p| p.time)
+        self.layer_time(0)
     }
 
-    /// Whether a non-looping clip has reached its end.
+    /// Seconds into a layer's clip.
+    pub fn layer_time(&self, layer: usize) -> f32 {
+        self.layers
+            .get(layer)
+            .and_then(|l| l.current)
+            .map_or(0.0, |p| p.time)
+    }
+
+    /// Whether the base layer's non-looping clip has reached its end.
     pub fn finished(&self) -> bool {
-        self.current
+        self.layer_finished(0)
+    }
+
+    /// Whether a layer's non-looping clip has reached its end.
+    pub fn layer_finished(&self, layer: usize) -> bool {
+        self.layers
+            .get(layer)
+            .and_then(|l| l.current)
             .is_some_and(|p| !p.looping && p.time >= self.clips[p.clip].duration)
     }
 
-    fn advance(&self, playback: &mut Playback, delta: f32) {
+    fn advance_playback(&self, playback: &mut Playback, delta: f32) {
         let duration = self.clips[playback.clip].duration;
         playback.time += delta;
         if duration <= 0.0 {
@@ -98,28 +228,35 @@ impl Animator {
         }
     }
 
-    /// Advances playback by `delta` seconds and returns the skinning matrices.
-    pub fn update(&mut self, delta: f32) -> Vec<Mat4> {
+    /// Advances every layer's playback by `delta` seconds (scaled by `speed`, and not at all
+    /// while paused).
+    pub fn advance(&mut self, delta: f32) {
         let delta = if self.playing {
             delta * self.speed
         } else {
             0.0
         };
-        if let Some(mut current) = self.current {
-            self.advance(&mut current, delta);
-            self.current = Some(current);
+        for index in 0..self.layers.len() {
+            if let Some(mut current) = self.layers[index].current {
+                self.advance_playback(&mut current, delta);
+                self.layers[index].current = Some(current);
+            }
+            if let Some((mut previous, elapsed, duration)) = self.layers[index].fading {
+                self.advance_playback(&mut previous, delta);
+                let elapsed = elapsed + delta.abs();
+                self.layers[index].fading =
+                    (elapsed < duration).then_some((previous, elapsed, duration));
+            }
         }
-        if let Some((mut previous, elapsed, duration)) = self.fading {
-            self.advance(&mut previous, delta);
-            let elapsed = elapsed + delta.abs();
-            self.fading = (elapsed < duration).then_some((previous, elapsed, duration));
-        }
+    }
 
+    /// A layer's pose on its own: its clip over the rest pose, cross-faded from the clip
+    /// fading out.
+    fn layer_pose(&self, layer: &Layer) -> Option<Vec<JointPose>> {
+        let current = layer.current?;
         let mut pose = self.skeleton.rest_pose();
-        if let Some(current) = self.current {
-            self.clips[current.clip].sample(current.time, &mut pose);
-        }
-        if let Some((previous, elapsed, duration)) = self.fading {
+        self.clips[current.clip].sample(current.time, &mut pose);
+        if let Some((previous, elapsed, duration)) = layer.fading {
             let mut old: Vec<JointPose> = self.skeleton.rest_pose();
             self.clips[previous.clip].sample(previous.time, &mut old);
             let t = (elapsed / duration).clamp(0.0, 1.0);
@@ -127,16 +264,117 @@ impl Animator {
                 *joint = from.lerp(joint, t);
             }
         }
-        let mut palette = self.skeleton.palette(&pose);
+        Some(pose)
+    }
+
+    /// Samples the layers at their current times into the local pose ([`Animator::pose`]):
+    /// the rest pose, then each layer blended over it by its weight and mask.
+    pub fn sample(&mut self) {
+        let mut pose = self.skeleton.rest_pose();
+        for layer in &self.layers {
+            let Some(layer_pose) = self.layer_pose(layer) else {
+                continue;
+            };
+            for (joint, (target, from)) in pose.iter_mut().zip(layer_pose.iter()).enumerate() {
+                let weight = layer.weight * layer.mask.as_ref().map_or(1.0, |m| m.weight(joint));
+                if weight >= 1.0 {
+                    *target = *from;
+                } else if weight > 0.0 {
+                    *target = target.lerp(from, weight);
+                }
+            }
+        }
+        self.pose = pose;
+    }
+
+    /// The local pose of every joint (relative to its parent) as last sampled, before
+    /// overrides. What a ragdoll's motors track.
+    pub fn pose(&self) -> &[JointPose] {
+        &self.pose
+    }
+
+    /// Puts an override on a joint, applied from the next palette on until cleared.
+    pub fn override_joint(&mut self, joint: usize, pose: JointPose, blend: f32) {
+        if let Some(slot) = self.overrides.get_mut(joint) {
+            *slot = Some(PoseOverride {
+                pose,
+                blend: blend.clamp(0.0, 1.0),
+            });
+        }
+    }
+
+    pub fn clear_override(&mut self, joint: usize) {
+        if let Some(slot) = self.overrides.get_mut(joint) {
+            *slot = None;
+        }
+    }
+
+    pub fn clear_overrides(&mut self) {
+        self.overrides.iter_mut().for_each(|slot| *slot = None);
+    }
+
+    /// One entry per joint.
+    pub fn overrides(&self) -> &[Option<PoseOverride>] {
+        &self.overrides
+    }
+
+    /// The sampled pose with the overrides applied: what the skinning palette is built from.
+    pub fn final_pose(&self) -> Vec<JointPose> {
+        self.pose
+            .iter()
+            .zip(&self.overrides)
+            .map(|(pose, over)| match over {
+                Some(PoseOverride {
+                    pose: target,
+                    blend,
+                }) if *blend >= 1.0 => *target,
+                Some(PoseOverride {
+                    pose: target,
+                    blend,
+                }) if *blend > 0.0 => pose.lerp(target, *blend),
+                _ => *pose,
+            })
+            .collect()
+    }
+
+    /// Skinning matrices for the final pose.
+    pub fn palette(&self) -> Vec<Mat4> {
+        let mut palette = self.skeleton.palette(&self.final_pose());
         palette.truncate(MAX_JOINTS);
         palette
     }
+
+    /// Advances playback by `delta` seconds, samples, and returns the skinning matrices.
+    pub fn update(&mut self, delta: f32) -> Vec<Mat4> {
+        self.advance(delta);
+        self.sample();
+        self.palette()
+    }
 }
 
-/// Advances every animator and writes its joint matrices into the skinned mesh.
+/// Advances and samples every frame-driven animator (fixed-step ones were sampled by
+/// [`update_animations_fixed`]), and writes every animator's joint matrices into its skinned
+/// mesh.
 pub fn update_animations(world: &mut World, delta: f32) {
-    for (animator, renderer) in world.query::<(&mut Animator, &mut SkinnedMeshRenderer)>() {
-        renderer.joints = animator.update(delta);
+    for animator in world.query::<&mut Animator>() {
+        if !animator.fixed_step {
+            animator.advance(delta);
+            animator.sample();
+        }
+    }
+    for (animator, renderer) in world.query::<(&Animator, &mut SkinnedMeshRenderer)>() {
+        renderer.joints = animator.palette();
+    }
+}
+
+/// Advances and samples every fixed-step animator by one fixed step of `step` seconds. Runs
+/// in the fixed update before physics, so [`Animator::pose`] is this step's pose there.
+pub fn update_animations_fixed(world: &mut World, step: f32) {
+    for animator in world.query::<&mut Animator>() {
+        if animator.fixed_step {
+            animator.advance(step);
+            animator.sample();
+        }
     }
 }
 
@@ -238,13 +476,27 @@ mod tests {
     use ackee_core::math::{Quat, Vec3};
 
     fn animator() -> Animator {
+        // A root with a child at (0, 1, 0): the child follows the root's slides and spins.
         let skeleton = Skeleton {
-            joints: vec![Joint {
-                name: "root".into(),
-                parent: None,
-                rest: JointPose::default(),
-            }],
-            inverse_bind: vec![Mat4::IDENTITY],
+            joints: vec![
+                Joint {
+                    name: "root".into(),
+                    parent: None,
+                    rest: JointPose::default(),
+                },
+                Joint {
+                    name: "head".into(),
+                    parent: Some(0),
+                    rest: JointPose {
+                        translation: Vec3::new(0.0, 1.0, 0.0),
+                        ..Default::default()
+                    },
+                },
+            ],
+            inverse_bind: vec![
+                Mat4::IDENTITY,
+                Mat4::from_translation(Vec3::new(0.0, -1.0, 0.0)),
+            ],
             root: Mat4::IDENTITY,
         };
         let slide = |name: &str, x: f32| AnimationClip {
@@ -257,15 +509,18 @@ mod tests {
                 step: false,
             }],
         };
+        // Spin turns both joints by 1 rad about Y.
         let spin = AnimationClip {
             name: "Spin".into(),
             duration: 1.0,
-            channels: vec![Channel {
-                joint: 0,
-                times: vec![0.0],
-                values: Keyframes::Rotation(vec![Quat::from_rotation_y(1.0)]),
-                step: true,
-            }],
+            channels: (0..2)
+                .map(|joint| Channel {
+                    joint,
+                    times: vec![0.0],
+                    values: Keyframes::Rotation(vec![Quat::from_rotation_y(1.0)]),
+                    step: true,
+                })
+                .collect(),
         };
         Animator::new(
             Arc::new(skeleton),
@@ -320,6 +575,135 @@ mod tests {
             (x(&palette) - (-0.5)).abs() < 1e-4,
             "fade finished: {}",
             x(&palette)
+        );
+    }
+
+    /// The base layer slides the root while an upper layer nods the head; the head's local
+    /// rotation follows the layer's weight and mask, and the root ignores it.
+    #[test]
+    fn layers_blend_by_weight_and_mask() {
+        let mut a = animator();
+        let nod = a.play_layer(0, "Right", 0.0, true);
+        assert!(nod);
+        let head = a.joint_index("head").unwrap();
+        let mask = JointMask::subtree(a.skeleton(), head);
+        let layer = a.add_layer(0.5, Some(mask));
+        assert_eq!(layer, 1);
+        assert!(!a.play_layer(2, "Spin", 0.0, true), "no such layer");
+        assert!(a.play_layer(layer, "Spin", 0.0, true));
+        a.update(0.5);
+        // The mask keeps the spin off the root.
+        let pose = a.pose();
+        assert!(
+            pose[0].rotation.abs_diff_eq(Quat::IDENTITY, 1e-6),
+            "{:?}",
+            pose[0]
+        );
+        assert!(
+            (pose[0].translation.x - 1.0).abs() < 1e-5,
+            "the slide still plays"
+        );
+        let half = Quat::IDENTITY.slerp(Quat::from_rotation_y(1.0), 0.5);
+        assert!(
+            pose[head].rotation.abs_diff_eq(half, 1e-5),
+            "{:?}",
+            pose[head]
+        );
+        a.set_layer_weight(layer, 1.0);
+        a.update(0.0);
+        assert!(
+            a.pose()[head]
+                .rotation
+                .abs_diff_eq(Quat::from_rotation_y(1.0), 1e-5)
+        );
+        assert_eq!(a.layer_current(layer), Some("Spin"));
+        assert_eq!(a.current(), Some("Right"));
+
+        // Without a mask the layer reaches the root too; stopped, it contributes nothing.
+        a.set_layer_mask(layer, None);
+        a.update(0.0);
+        assert!(
+            a.pose()[0]
+                .rotation
+                .abs_diff_eq(Quat::from_rotation_y(1.0), 1e-5)
+        );
+        a.stop_layer(layer);
+        a.update(0.0);
+        assert!(a.pose()[0].rotation.abs_diff_eq(Quat::IDENTITY, 1e-6));
+        assert_eq!(a.layer_current(layer), None);
+        // A weight below one on the base layer blends it from the rest pose.
+        a.set_layer_weight(0, 0.5);
+        a.update(0.0);
+        assert!((a.pose()[0].translation.x - 0.5).abs() < 1e-5);
+    }
+
+    /// Overrides replace or blend a joint's sampled pose before the palette, and the sampled
+    /// pose itself stays untouched.
+    #[test]
+    fn overrides_reach_the_palette_not_the_pose() {
+        let mut a = animator();
+        a.play("Right", 0.0, true);
+        a.update(0.5); // root at x = 1
+        let head = a.joint_index("head").unwrap();
+        let bent = JointPose {
+            translation: Vec3::new(0.0, 2.0, 0.0),
+            ..Default::default()
+        };
+        a.override_joint(head, bent, 1.0);
+        assert_eq!(a.overrides()[head].map(|o| o.blend), Some(1.0));
+        assert!(
+            (a.pose()[head].translation.y - 1.0).abs() < 1e-6,
+            "sampled pose kept"
+        );
+        assert!((a.final_pose()[head].translation.y - 2.0).abs() < 1e-6);
+        // The head's skinning matrix moves its bind point (0, 1, 0) up by one and right by
+        // one (the root's slide).
+        let moved = a.palette()[head].transform_point3(Vec3::new(0.0, 1.0, 0.0));
+        assert!(moved.abs_diff_eq(Vec3::new(1.0, 2.0, 0.0), 1e-5), "{moved}");
+
+        a.override_joint(head, bent, 0.25);
+        assert!(
+            (a.final_pose()[head].translation.y - 1.25).abs() < 1e-6,
+            "blended"
+        );
+        a.override_joint(head, bent, 0.0);
+        assert!(
+            (a.final_pose()[head].translation.y - 1.0).abs() < 1e-6,
+            "zero leaves it"
+        );
+        a.override_joint(99, bent, 1.0);
+        a.clear_override(head);
+        assert!(a.overrides().iter().all(Option::is_none));
+        a.override_joint(0, bent, 1.0);
+        a.clear_overrides();
+        assert!(a.overrides().iter().all(Option::is_none));
+        // The override survives the next update until cleared.
+        a.override_joint(head, bent, 1.0);
+        a.update(0.1);
+        assert!((a.final_pose()[head].translation.y - 2.0).abs() < 1e-6);
+    }
+
+    /// Frame updates leave fixed-step animators alone; fixed updates only touch them.
+    #[test]
+    fn fixed_step_animators_sample_on_fixed_updates() {
+        let mut world = World::new();
+        let mut frame = animator();
+        frame.play("Right", 0.0, true);
+        let mut fixed = animator();
+        fixed.play("Right", 0.0, true);
+        fixed.fixed_step = true;
+        let frame = world.spawn_bundle(frame);
+        let fixed = world.spawn_bundle(fixed);
+        let x = |world: &World, e| world.get::<Animator>(e).unwrap().pose()[0].translation.x;
+
+        update_animations(&mut world, 0.5);
+        assert!((x(&world, frame) - 1.0).abs() < 1e-5);
+        assert_eq!(x(&world, fixed), 0.0, "not sampled by the frame update");
+        update_animations_fixed(&mut world, 0.25);
+        assert!((x(&world, fixed) - 0.5).abs() < 1e-5);
+        assert!(
+            (x(&world, frame) - 1.0).abs() < 1e-5,
+            "not advanced by the fixed update"
         );
     }
 

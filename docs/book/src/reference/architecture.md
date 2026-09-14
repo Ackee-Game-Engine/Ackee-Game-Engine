@@ -36,7 +36,8 @@ A frame runs the stages of the app's schedule, then renders:
 
 1. **Pre-update:** window events, or the next frame of an input replay.
 2. **Fixed update**, once per fixed step (60 per second by default, so zero, one or several times
-   a frame): every gameplay component's `on_fixed_tick`, then a rapier physics step.
+   a frame): every gameplay component's `on_fixed_tick`, then the animators that sample on
+   fixed steps (for ragdolls), then a rapier physics step.
 3. **Update:** every gameplay component's `on_tick`, grouped by type, in module order; then
    engine requests (sounds, prefab spawns, save/load, status text, particle bursts); then
    skeletal poses, sprite frames and particle simulation.

@@ -13,7 +13,7 @@ const BRDF_LUT_SIZE: u32 = 64;
 const BRDF_LUT_SAMPLES: u32 = 128;
 
 /// An IEEE half float from a float, rounding to nearest and saturating to ±65504.
-fn half(value: f32) -> u16 {
+pub(crate) fn half(value: f32) -> u16 {
     let bits = value.to_bits();
     let sign = ((bits >> 16) & 0x8000) as u16;
     if value.is_nan() {

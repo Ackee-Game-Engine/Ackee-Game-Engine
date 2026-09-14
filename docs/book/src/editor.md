@@ -57,6 +57,8 @@ pressed Play.
 - **Ctrl+S** saves the scene; **Ctrl+Shift+S** saves it under a new name.
 - **Build** (toolbar, or Project > Build Gameplay Module) runs `ackee build`, and the editor
   hot-reloads the module when it finishes.
+- **Project > Bake Lighting** bakes the scene's light probe volumes as the scene is now, saved
+  or not, and shows the result right away ([Baked lighting](rendering.md#baked-lighting)).
 - **Project > Package Game** runs `ackee package`
   ([Cooking and packaging](packaging.md)).
 - **Project > Project Settings** edits `ackee.toml`'s startup scene, input map and window,

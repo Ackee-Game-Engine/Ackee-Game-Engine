@@ -93,6 +93,7 @@ pub fn classify_ron(text: &str) -> AssetKind {
         "directional_light",
         "point_light",
         "spot_light",
+        "light_probes",
         "material",
         "transform",
         "character_controller",

@@ -20,7 +20,8 @@ const INDEX_TEXTURE_WIDTH: u32 = 4096;
 /// The frame bind group layout: frame uniform, cascade shadow maps and their sampler, the
 /// lights and cluster lists as storage buffers (Full) or a uniform and integer textures
 /// (Downlevel), the spot and point shadow matrices and maps, and image-based lighting (the
-/// prefiltered specular cube map, the BRDF lookup table and their sampler).
+/// prefiltered specular cube map, the BRDF lookup table and their sampler), and the light probe
+/// volume.
 pub(crate) fn frame_layout(device: &wgpu::Device, full: bool) -> wgpu::BindGroupLayout {
     let fragment = wgpu::ShaderStages::FRAGMENT;
     let buffer = |binding, ty| wgpu::BindGroupLayoutEntry {
@@ -114,6 +115,16 @@ pub(crate) fn frame_layout(device: &wgpu::Device, full: bool) -> wgpu::BindGroup
             ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
             count: None,
         },
+        wgpu::BindGroupLayoutEntry {
+            binding: 11,
+            visibility: fragment,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                view_dimension: wgpu::TextureViewDimension::D3,
+                multisampled: false,
+            },
+            count: None,
+        },
     ]);
     device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some(if full {
@@ -132,6 +143,7 @@ pub(crate) struct FrameResources<'a> {
     pub shadow_sampler: &'a wgpu::Sampler,
     pub local_shadow_matrices: &'a wgpu::Buffer,
     pub environment: &'a crate::environment::EnvironmentGpu,
+    pub light_probes: &'a wgpu::TextureView,
 }
 
 /// The compute shaders' preprocessed sources.
@@ -340,6 +352,7 @@ impl ClusterData {
             shadow_sampler,
             local_shadow_matrices,
             environment,
+            light_probes,
         } = resources;
         let views;
         let cluster_entries: [wgpu::BindingResource<'_>; 3] = match self {
@@ -408,6 +421,10 @@ impl ClusterData {
                 wgpu::BindGroupEntry {
                     binding: 10,
                     resource: wgpu::BindingResource::Sampler(&environment.sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 11,
+                    resource: wgpu::BindingResource::TextureView(light_probes),
                 },
             ],
         })

@@ -5,6 +5,7 @@
 //! ackee build [project-dir]
 //! ackee run [project-dir] [--frames N] [--screenshot out.png] [--no-hot-reload]
 //! ackee edit [project-dir] [--scene level.ron] [--screenshot out.png] [--select Name]
+//! ackee bake [project-dir] [--scene level.ron]
 //! ackee cook [project-dir] [--out game.ackpak]
 //! ackee package [project-dir] [--out dir] [--static]
 //! ackee parity [name...] [--samples dir] [--out dir]
@@ -39,6 +40,9 @@ USAGE:
                [--screenshot out.png [--size WxH] [--select Name] [--play frames]]
         Build, then open the project in the Ackee Editor. The editor's Build button
         rebuilds and hot-reloads the gameplay module.
+    ackee bake [project-dir] [--scene level.ron]
+        Bake the light probe volumes of the startup scene (or --scene, relative to the
+        project): trace the scene's light at every probe and write each volume's file.
     ackee cook [project-dir] [--out game.ackpak]
         Cook the game's assets (everything in the startup scene's directory) into a
         content pack. Default output: <project>/dist/<name>.ackpak
@@ -75,6 +79,7 @@ fn run(args: &[String]) -> Result<(), String> {
         "build" => cmd_build(rest),
         "run" => cmd_run(rest),
         "edit" => cmd_edit(rest),
+        "bake" => cmd_bake(rest),
         "cook" => cmd_cook(rest),
         "package" => cmd_package(rest),
         "parity" => cmd_parity(rest),
@@ -254,6 +259,41 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
     } else {
         Err(format!("player exited with {status}"))
     }
+}
+
+fn cmd_bake(args: &[String]) -> Result<(), String> {
+    let parsed = parse(args, &[], &["--scene"])?;
+    let dir = parsed.project_dir()?;
+    let scene = match parsed.value("--scene") {
+        Some(scene) => dir.join(scene),
+        None => {
+            let project = Project::load(&dir)?;
+            project.scene_path().ok_or_else(|| {
+                format!(
+                    "`{}` has no [game] scene; pass --scene",
+                    project.manifest_path().display()
+                )
+            })?
+        }
+    };
+    let started = std::time::Instant::now();
+    let baked = ackee_bake::bake_scene_file(&scene)?;
+    if baked.is_empty() {
+        return Err(format!(
+            "`{}` has no light probe volumes; give an entity `light_probes`",
+            scene.display()
+        ));
+    }
+    for volume in &baked {
+        let [x, y, z] = volume.data.counts;
+        println!(
+            "baked {}: {x}x{y}x{z} probes -> {}",
+            volume.name.as_deref().unwrap_or("light probes"),
+            volume.path.display()
+        );
+    }
+    println!("baked in {:.1} s", started.elapsed().as_secs_f32());
+    Ok(())
 }
 
 fn cmd_cook(args: &[String]) -> Result<(), String> {

@@ -108,6 +108,9 @@ pub struct EntityDesc {
     pub point_light: Option<PointLightDesc>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub spot_light: Option<SpotLightDesc>,
+    /// Baked indirect light for the area around the entity (see `ackee bake`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub light_probes: Option<LightProbesDesc>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rigid_body: Option<RigidBodyDesc>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -424,6 +427,41 @@ impl Default for LightDesc {
             intensity: 3.0,
             ambient: [0.08, 0.09, 0.12],
             shadows: true,
+        }
+    }
+}
+
+/// A box of light probes centered on the entity, axis-aligned in world space. `ackee bake` (or
+/// the editor's Bake Lighting) traces the scene's light at each probe and writes `file`; the
+/// renderer lights surfaces inside the box with it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Reflect)]
+#[serde(default)]
+pub struct LightProbesDesc {
+    /// Size of the box in meters.
+    #[reflect(step = 0.5)]
+    pub size: [f32; 3],
+    /// Distance between probes in meters (at most 64 probes along each axis).
+    #[reflect(step = 0.1, range(0.1, 100.0))]
+    pub spacing: f32,
+    /// Rays traced from each probe.
+    #[reflect(range(16.0, 16384.0))]
+    pub samples: u32,
+    /// How many times light bounces between surfaces.
+    #[reflect(range(0.0, 8.0))]
+    pub bounces: u32,
+    /// Where the baked probes are stored, relative to the asset directory.
+    #[reflect(asset)]
+    pub file: String,
+}
+
+impl Default for LightProbesDesc {
+    fn default() -> Self {
+        Self {
+            size: [16.0, 6.0, 16.0],
+            spacing: 2.0,
+            samples: 256,
+            bounces: 2,
+            file: "lighting.probes".into(),
         }
     }
 }
@@ -1178,6 +1216,7 @@ pub fn merge_prefab(template: EntityDesc, instance: &EntityDesc) -> EntityDesc {
         directional_light,
         point_light,
         spot_light,
+        light_probes,
         rigid_body,
         collider,
         character_controller,

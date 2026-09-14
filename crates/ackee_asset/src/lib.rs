@@ -10,6 +10,7 @@ pub mod environment;
 mod gltf_import;
 mod loader;
 mod mesh;
+pub mod probes;
 mod tangents;
 mod texture;
 
@@ -27,6 +28,21 @@ pub fn load_image(path: impl AsRef<std::path::Path>) -> Result<ImageData, AssetE
         source,
     })?;
     decode_image(path, &bytes)
+}
+
+/// Loads a baked light probe volume (written by `ackee bake`).
+pub fn load_light_probes(
+    path: impl AsRef<std::path::Path>,
+) -> Result<probes::ProbeVolumeData, AssetError> {
+    let path = path.as_ref();
+    let bytes = ackee_vfs::read(path).map_err(|source| AssetError::Io {
+        path: path.to_owned(),
+        source,
+    })?;
+    cooked::decode_light_probes(&bytes).map_err(|reason| AssetError::Unsupported {
+        path: path.to_owned(),
+        reason,
+    })
 }
 
 /// Loads image-based lighting: a cooked environment from a pack as it is, or an HDR image

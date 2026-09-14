@@ -12,6 +12,8 @@
 //! - Equirectangular sky images (`.hdr`) become cooked environments: the skybox cube map, the
 //!   prefiltered specular mips and the irradiance, so a packaged game doesn't filter them at
 //!   load time (see [`ackee_asset::environment`]).
+//! - Baked light probe volumes (`.probes`, from `ackee bake`) are checked and stored; the
+//!   scene's volumes must have been baked.
 //! - `saves/`, hidden files and unknown file types are left out.
 //!
 //! A packaged player mounts the pack with [`ackee_vfs::mount`] at the directory the scene
@@ -43,6 +45,7 @@ pub enum CookKind {
     Model,
     Texture,
     Environment,
+    LightProbes,
     Sound,
     Scene,
     Prefab,
@@ -58,6 +61,7 @@ impl CookKind {
             Self::Model => "model",
             Self::Texture => "texture",
             Self::Environment => "environment",
+            Self::LightProbes => "light probes",
             Self::Sound => "sound",
             Self::Scene => "scene",
             Self::Prefab => "prefab",
@@ -192,6 +196,11 @@ pub fn cook(options: &CookOptions) -> Result<(PackWriter, CookReport), String> {
                     ackee_asset::cooked::encode_environment(&environment),
                     true,
                 )
+            }
+            "probes" => {
+                ackee_asset::cooked::decode_light_probes(&bytes)
+                    .map_err(|e| format!("`{name}`: {e}"))?;
+                (CookKind::LightProbes, bytes, true)
             }
             "wav" => (CookKind::Sound, bytes, true),
             "ogg" | "flac" | "mp3" => (CookKind::Sound, bytes, false),
@@ -343,7 +352,7 @@ fn texture_usages(options: &CookOptions, names: &[String]) -> HashMap<String, Te
 }
 
 /// Files an entity loads: its glTF mesh, its material file or its material's texture maps,
-/// and its sprite and particle textures.
+/// its sprite and particle textures, and its baked light probes.
 fn asset_references(entity: &EntityDesc) -> Vec<&str> {
     let mesh = entity.mesh.as_ref().and_then(|mesh| match mesh {
         MeshDesc::Gltf(path) => Some(path.as_str()),
@@ -356,6 +365,7 @@ fn asset_references(entity: &EntityDesc) -> Vec<&str> {
     let textures = [
         entity.sprite.as_ref().and_then(|s| s.texture.as_deref()),
         entity.particles.as_ref().and_then(|p| p.texture.as_deref()),
+        entity.light_probes.as_ref().map(|p| p.file.as_str()),
     ];
     std::iter::once(mesh)
         .chain(material)
@@ -374,8 +384,8 @@ pub fn cook_to_file(options: &CookOptions, out: &Path) -> Result<CookReport, Str
 
 /// File types that go into a pack; anything else is skipped.
 const PACKED_EXTENSIONS: &[&str] = &[
-    "gltf", "glb", "png", "jpg", "jpeg", "hdr", "wav", "ogg", "flac", "mp3", "ttf", "otf", "ron",
-    "txt", "json", "toml", "csv",
+    "gltf", "glb", "png", "jpg", "jpeg", "hdr", "probes", "wav", "ogg", "flac", "mp3", "ttf",
+    "otf", "ron", "txt", "json", "toml", "csv",
 ];
 
 fn collect(

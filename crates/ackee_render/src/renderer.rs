@@ -243,6 +243,12 @@ struct FrameUniform {
     sh: [[f32; 4]; 9],
     /// x: sky intensity (0 without an environment), y: the specular cube map's last mip
     environment: [f32; 4],
+    /// The light probe volume's first probe (w: 1 when there is a volume)...
+    probe_min: [f32; 4],
+    /// ...the distance between probes...
+    probe_cell: [f32; 4],
+    /// ...and the probes along each axis.
+    probe_counts: [u32; 4],
 }
 
 /// The renderer's light unit is the kilolux; lumens and candela convert with this.
@@ -479,6 +485,8 @@ pub struct Renderer {
     local_shadow_matrices: wgpu::Buffer,
     /// Image-based lighting and the skybox.
     environment: crate::environment::EnvironmentGpu,
+    /// Baked indirect light.
+    light_probes: crate::probes::LightProbesGpu,
 
     skin_layout: wgpu::BindGroupLayout,
     skin_buffer: wgpu::Buffer,
@@ -751,6 +759,7 @@ impl Renderer {
         });
         let clusters = ClusterData::new(&device, caps.tier == Tier::Full, &shaders.clusters());
         let environment = crate::environment::EnvironmentGpu::new(&device, &queue, &shaders.sky);
+        let light_probes = crate::probes::LightProbesGpu::new(&device, &queue);
         let frame_bind_group = clusters.frame_bind_group(
             &device,
             frame_layout,
@@ -760,6 +769,7 @@ impl Renderer {
                 shadow_sampler: &shadow_sampler,
                 local_shadow_matrices: &local_shadow_matrices,
                 environment: &environment,
+                light_probes: &light_probes.view,
             },
         );
 
@@ -806,6 +816,7 @@ impl Renderer {
             shadow_view_stride,
             local_shadow_matrices,
             environment,
+            light_probes,
             adapter,
             device,
             queue,
@@ -901,6 +912,24 @@ impl Renderer {
     /// color. Both tiers shade it the same way.
     pub fn set_environment(&mut self, environment: Option<&ackee_asset::environment::Environment>) {
         self.environment.set(&self.device, &self.queue, environment);
+        self.rebuild_frame_bind_group();
+    }
+
+    /// Lights surfaces inside a baked light probe volume (see [`ackee_asset::load_light_probes`])
+    /// with its indirect light, or removes it. Outside the volume, and without one, shading
+    /// uses the environment or the hemisphere ambient term. Both tiers read the probes the
+    /// same way.
+    pub fn set_light_probes(&mut self, volume: Option<&ackee_asset::probes::ProbeVolumeData>) {
+        self.light_probes.set(&self.device, &self.queue, volume);
+        self.rebuild_frame_bind_group();
+    }
+
+    /// Whether a light probe volume lights the scene.
+    pub fn has_light_probes(&self) -> bool {
+        self.light_probes.present()
+    }
+
+    fn rebuild_frame_bind_group(&mut self) {
         let full = self.caps.tier == Tier::Full;
         let frame_layout = match (&self.frame_layout_full, full) {
             (Some(layout), true) => layout,
@@ -915,6 +944,7 @@ impl Renderer {
                 shadow_sampler: &self.shadow_sampler,
                 local_shadow_matrices: &self.local_shadow_matrices,
                 environment: &self.environment,
+                light_probes: &self.light_probes.view,
             },
         );
     }
@@ -1014,6 +1044,7 @@ impl Renderer {
                     shadow_sampler: &self.shadow_sampler,
                     local_shadow_matrices: &self.local_shadow_matrices,
                     environment: &self.environment,
+                    light_probes: &self.light_probes.view,
                 },
             );
             self.clusters = clusters;
@@ -1917,6 +1948,9 @@ impl Renderer {
                     .get(i)
                     .map_or([0.0; 4], |c| [c.split, c.texel, c.depth_range, 0.0])
             }),
+            probe_min: self.light_probes.min,
+            probe_cell: self.light_probes.cell,
+            probe_counts: self.light_probes.counts,
             sh: self.environment.sh,
             environment: [
                 self.environment.shading_intensity(),

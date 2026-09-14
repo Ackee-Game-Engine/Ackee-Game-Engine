@@ -1645,6 +1645,17 @@ impl Editor {
         )
     }
 
+    /// Starts baking the scene's light probe volumes (the document as it is now) in the
+    /// background. Call [`Editor::reload_light_probes`] when it has finished.
+    pub fn bake_lighting(&self) -> crate::bake::BakeJob {
+        crate::bake::BakeJob::spawn(self.document.clone(), self.asset_root().to_owned())
+    }
+
+    /// Loads freshly baked light probe files into the renderer.
+    pub fn reload_light_probes(&mut self) {
+        ackee_engine::game::reload_light_probes(&mut self.world);
+    }
+
     pub fn set_globals(&mut self, globals: BTreeMap<String, f64>) -> Result<(), String> {
         let before = self.document.globals.clone();
         self.perform(

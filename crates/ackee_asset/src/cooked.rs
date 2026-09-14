@@ -21,6 +21,72 @@ pub const MODEL_VERSION: u32 = 4;
 pub const TEXTURE_MAGIC: &[u8; 8] = b"ACKTEXTR";
 pub const TEXTURE_VERSION: u32 = 1;
 
+pub const LIGHT_PROBES_MAGIC: &[u8; 8] = b"ACKPROBE";
+pub const LIGHT_PROBES_VERSION: u32 = 1;
+
+pub fn is_light_probes(bytes: &[u8]) -> bool {
+    bytes.starts_with(LIGHT_PROBES_MAGIC)
+}
+
+/// Serializes a baked light probe volume.
+pub fn encode_light_probes(volume: &crate::probes::ProbeVolumeData) -> Vec<u8> {
+    let mut w = Writer(Vec::new());
+    w.0.extend_from_slice(LIGHT_PROBES_MAGIC);
+    w.u32(LIGHT_PROBES_VERSION);
+    w.f32s(&volume.min);
+    w.f32s(&volume.max);
+    volume.counts.iter().for_each(|&c| w.u32(c));
+    for probe in &volume.probes {
+        probe.sh.iter().for_each(|c| w.f32s(c));
+        w.f32(probe.distance);
+        w.f32(probe.validity);
+    }
+    w.0
+}
+
+/// Deserializes a light probe volume written by [`encode_light_probes`].
+pub fn decode_light_probes(bytes: &[u8]) -> Result<crate::probes::ProbeVolumeData, String> {
+    use crate::probes::{MAX_PROBES_PER_AXIS, Probe, ProbeVolumeData};
+    let mut r = Reader(bytes);
+    if r.take(8)? != LIGHT_PROBES_MAGIC {
+        return Err("not a light probe volume".into());
+    }
+    let version = r.u32()?;
+    if version != LIGHT_PROBES_VERSION {
+        return Err(format!(
+            "light probe volume version {version} is not supported (expected {LIGHT_PROBES_VERSION}); bake the lighting again"
+        ));
+    }
+    let min = r.f32s()?;
+    let max = r.f32s()?;
+    let counts = [r.u32()?, r.u32()?, r.u32()?];
+    if counts
+        .iter()
+        .any(|&c| !(2..=MAX_PROBES_PER_AXIS).contains(&c))
+    {
+        return Err(format!("light probe counts {counts:?} are out of range"));
+    }
+    let count = ProbeVolumeData::probe_count(counts);
+    if count * 56 != r.0.len() {
+        return Err("light probe volume is truncated or has trailing bytes".into());
+    }
+    let mut probes = Vec::with_capacity(count);
+    for _ in 0..count {
+        let sh = [r.f32s()?, r.f32s()?, r.f32s()?, r.f32s()?];
+        probes.push(Probe {
+            sh,
+            distance: r.f32()?,
+            validity: r.f32()?,
+        });
+    }
+    Ok(ProbeVolumeData {
+        min,
+        max,
+        counts,
+        probes,
+    })
+}
+
 pub const ENVIRONMENT_MAGIC: &[u8; 8] = b"ACKENVMP";
 pub const ENVIRONMENT_VERSION: u32 = 1;
 
@@ -715,6 +781,35 @@ mod tests {
         assert_eq!(encoding(1), Some(TextureEncoding::Bc5));
         assert_eq!(encoding(2), None, "unused images stay as they are");
         assert_eq!(decode_model(&encode_model(&model)).unwrap(), model);
+    }
+
+    #[test]
+    fn light_probes_round_trip() {
+        use crate::probes::{Probe, ProbeVolumeData};
+        let volume = ProbeVolumeData {
+            min: [-1.0, 0.0, -2.0],
+            max: [1.0, 2.0, 2.0],
+            counts: [2, 3, 2],
+            probes: (0..12)
+                .map(|i| Probe {
+                    sh: [[i as f32, 0.5, -0.25], [0.1; 3], [0.2; 3], [-0.3; 3]],
+                    distance: 1.5 + i as f32,
+                    validity: 1.0,
+                })
+                .collect(),
+        };
+        let bytes = encode_light_probes(&volume);
+        assert!(is_light_probes(&bytes));
+        assert_eq!(decode_light_probes(&bytes).unwrap(), volume);
+        for cut in [0, 7, 12, 30, bytes.len() - 1] {
+            assert!(decode_light_probes(&bytes[..cut]).is_err(), "cut at {cut}");
+        }
+        let mut extra = bytes.clone();
+        extra.push(0);
+        assert!(decode_light_probes(&extra).is_err());
+        let mut wrong_counts = bytes;
+        wrong_counts[36..40].copy_from_slice(&1u32.to_le_bytes());
+        assert!(decode_light_probes(&wrong_counts).is_err());
     }
 
     #[test]

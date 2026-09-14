@@ -31,7 +31,8 @@ Ackee is a modular 3D and 2D game engine written in Rust. Gameplay code lives in
 | `ackee_reflect_derive` | `#[derive(Reflect)]` for engine types |
 | `ackee_platform` | Window, input devices, input action maps |
 | `ackee_render` | wgpu renderer: PBR, shadows, skinned meshes, sprites, particles, post-processing, in-game UI |
-| `ackee_asset` | glTF (meshes, materials, skins, animation clips) and image import, cooked models |
+| `ackee_asset` | glTF (meshes, materials, skins, animation clips) and image import, cooked models, textures, environments and light probe volumes |
+| `ackee_bake` | Light baking: a deterministic CPU path tracer (BVH, rayon) that fills light probe volumes |
 | `ackee_vfs` | Virtual file system: mounted sources (`.ackpak` packs, directories) over the disk, blocking and asynchronous reads, a small I/O worker pool |
 | `ackee_scene` | Transforms, scene/prefab serialization, stable scene ids, the reflected engine component registry, UI draw commands, seeded random numbers |
 | `ackee_physics` | rapier3d integration |
@@ -42,7 +43,7 @@ Ackee is a modular 3D and 2D game engine written in Rust. Gameplay code lives in
 | `ackee_project` | `ackee.toml` project files and `game.toml` launcher files, shared by the CLI, player and editor |
 | `ackee_editor_core` | Editor logic without UI: scene documents, undo/redo, world sync, picking, play-in-editor |
 | `ackee_editor` | The egui editor application (`ackee_editor`, started by `ackee edit`) |
-| `ackee_cli` | `ackee new / build / run / edit / cook / package / parity` |
+| `ackee_cli` | `ackee new / build / run / edit / bake / cook / package / parity` |
 | `sdk/rust/ackee`, `ackee_macros` | Rust SDK |
 | `sdk/cpp` | C++ SDK |
 | `runtime/ackee_player` | Standalone player; also the executable of packaged games |
@@ -154,6 +155,7 @@ A `Schedule` runs four stages every frame. `FixedUpdate` runs once per whole ste
 - **Shadows:** the main directional light has cascaded shadow maps (4 on Full, 2 on Downlevel, 2048² each, up to 80 m) fitted to bounding spheres of the view frustum's slices and snapped to texels, blended between cascades. Shadowed spot and point lights (8 on Full, 2 on Downlevel) render one or six 512² layers of a second depth array. Each shadow view is a depth pass with its own culled casters.
 - **Image-based lighting:** a scene's equirectangular HDR sky is cooked on the CPU into a skybox cube, a GGX-prefiltered specular cube (5 mips) and L2 spherical-harmonic irradiance; the split-sum BRDF table is computed once. All are `Rgba16Float` textures or uniforms, so both tiers shade them identically. Without a sky, a hemisphere ambient term from the main light stands in.
 - **Forward pass:** metallic-roughness PBR (GGX), the directional lights with PCF-filtered cascaded shadows, the clustered point and spot lights, image-based or hemisphere ambient light and emissive, written to an `Rgba16Float` HDR target. The skybox follows the opaque geometry.
+- **Baked GI ([ADR 0018](adr/0018-baked-gi-and-ibl.md)):** a `light_probes` volume is baked by `ackee_bake` (`ackee bake` or the editor) into L1 SH irradiance, mean distance and validity per probe. The renderer keeps it in one `Rgba16Float` 3D texture read with `textureLoad` on both tiers and blends the 8 surrounding probes with normal, distance and validity weights. Diffuse ambient light falls back from the probes to the environment to the hemisphere term.
 - **Skinned meshes:** a second vertex buffer holds joint indices and weights; each skinned mesh's joint palette (up to 64 matrices) sits in a shared uniform buffer addressed by dynamic offset. Skinned meshes have their own forward and shadow pipelines.
 - **2D:** `Camera2d` is an orthographic camera looking down -Z; the renderer uses it when no 3D `Camera` is active. Sprites are quads sorted by layer, then back to front, drawn with alpha blending into the same HDR target, so they bloom like everything else. Sprite sheets select a UV rectangle per frame.
 - **Particles:** emitters simulate on the CPU in world space with a per-entity seeded generator, and draw as camera-facing billboards in alpha or additive batches after the opaque geometry.
@@ -190,4 +192,4 @@ Gameplay code in either language calls the same C ABI, and the engine runs physi
 - Tests cook both samples and check that packed runs produce the same reports and frames as loose files; CI also runs a packaged release build against the loose debug build.
 
 ## Main third-party crates
-In use: glam, winit, wgpu, naga, gltf, image, rapier3d, kira, serde, ron, toml / toml_edit, libloading, cbindgen, tracing, bytemuck, fontdue (UI text), lz4_flex (content packs), syn/quote (SDK macros), egui / egui-wgpu / egui-winit / egui_dock / transform-gizmo-egui (editor). Planned: gilrs (gamepads), rayon.
+In use: glam, winit, wgpu, naga, gltf, image, rapier3d, kira, serde, ron, toml / toml_edit, libloading, cbindgen, tracing, bytemuck, fontdue (UI text), lz4_flex (content packs), syn/quote (SDK macros), egui / egui-wgpu / egui-winit / egui_dock / transform-gizmo-egui (editor). rayon (light baking). Planned: gilrs (gamepads).

@@ -22,6 +22,7 @@ pub mod graph;
 mod overlay;
 pub mod particles;
 mod post;
+mod probes;
 mod renderer;
 pub mod shader;
 pub mod shadows;

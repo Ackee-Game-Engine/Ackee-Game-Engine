@@ -12,7 +12,7 @@
 //! A headless server has no cameras, so it only loads what its players' colliders need.
 
 use ackee_core::math::Vec3;
-use ackee_ecs::{Component, Entity, World};
+use ackee_ecs::{Entity, World};
 use ackee_render::{Renderer, TerrainRenderer};
 use ackee_scene::hierarchy::world_transform;
 use ackee_terrain::streaming::tile_distance;
@@ -23,11 +23,7 @@ use crate::terrain_physics::{COLLIDER_HYSTERESIS, streaming_sources};
 /// Tiles uploaded to the GPU per frame, at most.
 pub const MAX_TILE_UPLOADS_PER_FRAME: usize = 2;
 
-/// A scene terrain's streamer.
-#[derive(Debug)]
-pub struct TerrainStream(pub TerrainStreamer);
-
-impl Component for TerrainStream {}
+pub use ackee_terrain::TerrainStream;
 
 /// Streams every terrain for this frame's sources (see the module docs).
 pub fn stream_terrain(world: &mut World) {

@@ -12,7 +12,7 @@ use ackee_script_api::*;
 
 use crate::{
     ScriptEvent, ScriptHost, api_gameplay, api_hierarchy, api_media, api_net, api_physics,
-    api_ragdoll, api_reflect,
+    api_ragdoll, api_reflect, api_terrain,
 };
 use crate::{from_abi_entity, to_abi_entity};
 
@@ -112,6 +112,9 @@ pub(crate) static HOST_API: AckeeApi = AckeeApi {
     net_set_owner: api_net::net_set_owner,
     net_spawn: api_net::net_spawn,
     net_call_rpc: api_reflect::net_call_rpc,
+    terrain_height_at: api_terrain::terrain_height_at,
+    terrain_normal_at: api_terrain::terrain_normal_at,
+    terrain_layer_at: api_terrain::terrain_layer_at,
 };
 
 /// State behind the opaque `host` pointer during script callbacks.

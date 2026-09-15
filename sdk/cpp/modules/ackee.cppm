@@ -43,7 +43,7 @@ using ackee::Property;
 using ackee::PropertyValue;
 using ackee::TransformRef;
 
-// Physics (ABI 1.5), ragdolls (ABI 1.6) and networking (ABI 1.7).
+// Physics (ABI 1.5), ragdolls (ABI 1.6), networking (ABI 1.7) and terrain (ABI 1.8).
 using ackee::JointAxis;
 using ackee::net_server;
 using ackee::NetMode;
@@ -52,6 +52,7 @@ using ackee::RagdollMode;
 using ackee::RagdollState;
 using ackee::Shape;
 using ackee::ShapeHit;
+using ackee::TerrainLayer;
 
 // Reflection v2.
 using ackee::Array;

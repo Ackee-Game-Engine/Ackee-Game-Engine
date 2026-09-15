@@ -267,8 +267,37 @@ let surface = query
 Each cell of the grid is split into two triangles the same way physics splits heightfield
 cells, so `height_at` gives the height a raycast would hit, and `normal_at` the normal of the
 triangle under the point. A point off the terrain, over a hole, or on a tile that hasn't
-loaded has no answer (`None`). C++ and Rust gameplay code will get the same queries in
-scripting API 1.8.
+loaded has no answer (`None`).
+
+Gameplay modules ask the same questions in world space (scripting API 1.8), from whichever
+terrain has ground under the point (the highest, where terrains overlap), for example to pick
+footstep sounds:
+
+```rust
+fn on_tick(&mut self, ctx: &mut Context<'_>, _dt: f32) {
+    let position = ctx.transform().translation;
+    if let Some(layer) = ctx.terrain_layer_at(position.x, position.z) {
+        self.footstep = match layer.name.as_str() {
+            "sand" => "sounds/step_sand.ogg",
+            _ => "sounds/step_grass.ogg",
+        };
+    }
+    let ground = ctx.terrain_height_at(position.x, position.z);
+}
+```
+
+```cpp
+void on_tick(float) override {
+    const ackee::Vec3 position = get_transform().translation;
+    if (const auto layer = terrain_layer_at(position.x, position.z)) {
+        footstep = layer->name == "sand" ? "sounds/step_sand.ogg" : "sounds/step_grass.ogg";
+    }
+    const std::optional<float> ground = terrain_height_at(position.x, position.z);
+}
+```
+
+`terrain_height_at` gives the height a physics ray straight down would hit (within a
+centimeter), and `terrain_normal_at` the ground's upward normal.
 
 Gameplay code can read the `Terrain` component's `world_size` and `height_scale` by name like
 other engine components. They can't be changed at runtime.

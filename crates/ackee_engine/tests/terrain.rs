@@ -771,3 +771,95 @@ fn foliage_grows_around_the_camera_and_draws() {
         .unwrap();
     assert_eq!(again, instances);
 }
+
+const HILLS: &str = r#"(
+    entities: [
+        (
+            name: Some("Hills"),
+            transform: (translation: (12.0, -8.0, -30.0)),
+            terrain: Some((asset: "terrain/hills.terrain.ron", world_size: 500.0, height_scale: 90.0)),
+        ),
+        (
+            name: Some("Survey"),
+            transform: (translation: (12.0, 0.0, -30.0)),
+            streaming_source: Some((collider_radius: 400.0)),
+        ),
+    ],
+)"#;
+
+/// Done-when: the ground height gameplay code gets (`terrain_height_at`, scripting API 1.8)
+/// agrees with a physics raycast within 1 cm at 10,000 random points, and both find nothing
+/// over the same holes.
+#[test]
+fn terrain_height_at_agrees_with_physics_raycasts() {
+    use ackee_engine::game::{GameAssets, GamePlugin};
+    use ackee_engine::physics::Physics;
+    use ackee_engine::script_host::terrain_sample;
+
+    let dir = support::scratch("terrain", "abi");
+    let level = dir.join("hills.ron");
+    std::fs::write(&level, HILLS).unwrap();
+    let mut asset = TerrainAsset::from_heights((2, 2), vec![TerrainLayer::new("grass")], |x, z| {
+        let (fx, fz) = (x as f32 * 0.021, z as f32 * 0.033);
+        ((fx.sin() * fz.cos() * 0.5 + 0.5) * 52000.0 + (fz * 3.7).sin() * 4000.0 + 6000.0) as u16
+    });
+    for row in 30..60 {
+        for column in 200..230 {
+            asset.tile_mut(1, 1).set_hole(column, row, true);
+        }
+    }
+    asset.save(&dir.join("terrain/hills.terrain.ron")).unwrap();
+    let mut app = App::new();
+    app.set_fixed_delta(Some(std::time::Duration::from_secs_f64(1.0 / 60.0)));
+    app.add_plugin(GamePlugin {
+        assets: GameAssets {
+            root: dir.clone(),
+            scene: level,
+            save_dir: dir.clone(),
+        },
+        input_map: None,
+        audio_output: false,
+        hot_reload: false,
+        physics_layers: Default::default(),
+        net: Default::default(),
+    });
+    let mut game = app.into_simulation().unwrap();
+    game.step().unwrap();
+    game.step().unwrap();
+    let world = game.world();
+    let hills = named(world, "Hills");
+    let physics = world.resource::<Physics>().unwrap();
+    assert_eq!(physics.terrain_tiles(hills).len(), 4);
+
+    let mut state = 0x2545_f491_4f6c_dd1du64;
+    let mut next = || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state >> 11) as f32 / (1u64 << 53) as f32
+    };
+    let (mut worst, mut holes) = (0.0f32, 0);
+    for _ in 0..10_000 {
+        let x = 12.0 + (next() - 0.5) * 499.0;
+        let z = -30.0 + (next() - 0.5) * 499.0;
+        let sample = terrain_sample(world, x, z);
+        let hit = physics.raycast(Vec3::new(x, 200.0, z), Vec3::NEG_Y, 400.0, None);
+        match (sample, hit) {
+            (Some(sample), Some(hit)) => {
+                assert_eq!(hit.entity, hills);
+                let error = (sample.height - hit.point.y).abs();
+                worst = worst.max(error);
+                assert!(
+                    error < 0.01,
+                    "at ({x}, {z}): {} vs {}",
+                    sample.height,
+                    hit.point.y
+                );
+            }
+            (None, None) => holes += 1,
+            (sample, hit) => panic!("at ({x}, {z}): {sample:?} vs {hit:?}"),
+        }
+    }
+    assert!(holes > 0, "some points fall in the hole");
+    eprintln!("worst difference {worst} m, {holes} points over the hole");
+}

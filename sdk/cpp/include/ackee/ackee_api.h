@@ -25,6 +25,9 @@
 
 #define ACKEE_LANGUAGE_RUST 2
 
+// Graph modules (visual scripts). The host loads them itself; no module reports this id.
+#define ACKEE_LANGUAGE_GRAPH 3
+
 #define ACKEE_LOG_TRACE 0
 
 #define ACKEE_LOG_DEBUG 1

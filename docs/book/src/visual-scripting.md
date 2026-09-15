@@ -1,8 +1,9 @@
 # Visual scripting
 
 > Phase 10 is in progress. So far this chapter covers the graph file format, the nodes
-> graphs can use, how graphs are compiled, and how they run. Using graphs as components in a
-> game, the graph editor and the debugger come in later milestones; the plan is in
+> graphs can use, how graphs are compiled and run, and graph modules in the script host.
+> Loading graph modules from a project, the graph editor and the debugger come in later
+> milestones; the plan is in
 > [the roadmap](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/ROADMAP.md).
 
 Graphs are a third way to write gameplay, next to C++ and Rust. A graph component is a
@@ -257,3 +258,27 @@ Latent nodes pause an event until later: Delay for a number of seconds (zero or 
 next frame), NextTick until the next frame, Tween every frame until its duration is over. If the
 same event reaches a Delay it is already waiting at, that run ends there: a Delay isn't
 restarted or doubled by firing its event again.
+
+## Graph modules
+
+The engine loads graphs as a module, the way it loads a C++ or Rust library: a directory of
+`*.graph.ron` files. Each component graph becomes a component type named after its file, in
+the module's name: `graphs/Door.graph.ron` in the module `doors` is `doors.Door`, and a scene
+can add it as `Door`. Function and macro libraries are named after their files and are
+available to every graph.
+
+Graph components are components like any other:
+
+- Their variables are properties: scenes and prefabs set them, the inspector shows them, saves
+  keep them, and replicated ones replicate.
+- They get BeginPlay, Tick (after resuming any Delay or Tween that finished), FixedTick and
+  EndPlay, input action events, and events other components on the entity emit.
+- C++ and Rust code calls their functions (with up to one output) and custom events by name,
+  exactly as it calls each other's; graphs call C++ and Rust functions with `call.<Type>.*`.
+- Editing a graph file reloads the module while the game runs: values you changed while
+  playing stay, values still at their default take the new default, and new variables appear.
+  A graph that no longer compiles is reported, and the previous version keeps running.
+
+A graph module is compiled against the modules already loaded, so C++ and Rust modules load
+first. From Rust, `ScriptHost::load_graph_module(&mut world, "doors", "assets/graphs")` loads
+one; projects and packaged games will do it for you.

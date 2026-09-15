@@ -79,6 +79,11 @@ pub enum ScriptError {
         function: String,
         reason: String,
     },
+    /// A graph asset of a graph module doesn't load or compile.
+    GraphInvalid {
+        path: PathBuf,
+        messages: Vec<String>,
+    },
     /// The function reported an error (an exception or panic in module code, or a result
     /// of the wrong type).
     FunctionFailed {
@@ -183,6 +188,13 @@ impl fmt::Display for ScriptError {
             Self::FunctionFailed { function } => write!(f, "function `{function}` failed"),
             Self::CallDenied { function, reason } => {
                 write!(f, "call to `{function}` refused: {reason}")
+            }
+            Self::GraphInvalid { path, messages } => {
+                write!(f, "graph `{}` doesn't compile", path.display())?;
+                for message in messages {
+                    write!(f, "\n  {message}")?;
+                }
+                Ok(())
             }
             Self::Ecs(e) => write!(f, "{e}"),
         }

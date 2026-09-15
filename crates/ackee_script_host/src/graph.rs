@@ -681,6 +681,42 @@ pub(crate) unsafe fn run_component_event(
     }
 }
 
+/// Continues a graph object's paused run (see `ackee_graph::vm::debug`). A runtime error
+/// ends the run and is logged, like any other graph error.
+///
+/// # Safety
+/// As for [`run_lifecycle`].
+pub(crate) unsafe fn run_resume(
+    graph: &GraphRuntime,
+    object: *mut u8,
+    host: *mut c_void,
+    entity: Entity,
+    mode: vm::StepMode,
+) -> vm::Resumed {
+    let mut vm_host = GraphHost::new(host, entity, &graph.name);
+    // SAFETY: caller contract.
+    unsafe {
+        with_object(graph, object, |state| {
+            match vm::resume(&graph.program, &mut state.instance, &mut vm_host, mode) {
+                Ok(resumed) => resumed,
+                Err(error) => {
+                    report(graph, entity, [error]);
+                    vm::Resumed::Finished
+                }
+            }
+        })
+    }
+}
+
+/// A graph object's VM state.
+///
+/// # Safety
+/// `object` must be a live object of `graph`'s type, with no run in progress.
+pub(crate) unsafe fn object_state<'a>(object: *mut u8) -> &'a mut GraphObject {
+    // SAFETY: caller contract: the header points at the object's state.
+    unsafe { &mut *object.cast::<*mut GraphObject>().read_unaligned() }
+}
+
 /// Whether the graph has an event for component event `component.event`.
 pub(crate) fn handles(graph: &GraphRuntime, component: &str, event: &str) -> bool {
     graph.program.graph().events.iter().any(|e| {

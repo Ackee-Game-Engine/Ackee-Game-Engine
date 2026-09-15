@@ -268,7 +268,7 @@ pub fn map_entities(value: &PropertyValue, f: &dyn Fn(u64) -> u64) -> PropertyVa
 }
 
 /// An entity's network id as wire bits: 0 for no entity or one without an id.
-fn entity_to_net(world: &World, bits: u64) -> u64 {
+pub(crate) fn entity_to_net(world: &World, bits: u64) -> u64 {
     if bits == 0 {
         return 0;
     }
@@ -278,7 +278,7 @@ fn entity_to_net(world: &World, bits: u64) -> u64 {
 }
 
 /// The entity with a network id, as entity bits: 0 when this machine does not have it.
-fn net_to_entity(world: &World, id: u64) -> u64 {
+pub(crate) fn net_to_entity(world: &World, id: u64) -> u64 {
     let Ok(id) = u32::try_from(id) else {
         return 0;
     };

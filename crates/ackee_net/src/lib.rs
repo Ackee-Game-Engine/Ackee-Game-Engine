@@ -19,6 +19,8 @@
 //!   server's jitter buffer, and the client clock that runs ahead of the server.
 //! - [`prediction`]: the history, comparison and smoothing a client uses to simulate its
 //!   own entities ahead of the server and re-simulate when the server disagrees.
+//! - [`rpc`]: calls to gameplay functions flagged to run on another machine, and the rate
+//!   limit a server holds clients to.
 //! - [`interpolation`]: per-entity pose buffers and the remote clock a client shows other
 //!   entities from, a little in the past, smoothly; [`Teleported`] marks a snap.
 
@@ -30,6 +32,7 @@ pub mod prediction;
 pub mod registry;
 pub mod replicated;
 pub mod role;
+pub mod rpc;
 pub mod session;
 pub mod snapshot;
 pub mod transport;
@@ -47,6 +50,7 @@ pub use prediction::{
 pub use registry::{ReplicatedComponent, ReplicationRegistry, ReplicationSource, map_entities};
 pub use replicated::{Owner, Predict, Relevancy, Replicated};
 pub use role::NetRole;
+pub use rpc::{RateLimiter, RpcCall, RpcDesc, RpcError, RpcKind, RpcSchema, RpcStats};
 pub use session::{
     ClientState, HANDSHAKE_TIMEOUT, LeaveReason, NetClient, NetServer, PROTOCOL_VERSION, Refusal,
     SessionEvent,

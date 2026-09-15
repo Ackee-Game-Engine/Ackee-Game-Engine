@@ -1,9 +1,9 @@
 # Networking
 
 > Phase 9 is in progress. This chapter grows with it; today it covers the simulation model,
-> the `[net]` settings, the `replicated` scene section, joining a server, and the transport
-> layer. The plan for the rest (snapshot deltas, prediction, interpolation, RPCs, lag
-> compensation and a dedicated server) is in
+> the `[net]` settings, replicated entities, snapshots, input, prediction, interpolation,
+> RPCs, joining a server, and the transport layer. The plan for the rest (lag compensation,
+> the networking ABI, a dedicated server and networked play in the editor) is in
 > [the roadmap](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/ROADMAP.md).
 
 Ackee's networking lives in the `ackee_net` crate. Gameplay code will not talk to it
@@ -203,6 +203,71 @@ the networking ABI milestone gives both languages the call.
 The client session's `interpolation_stats` count how many frames were interpolated,
 extrapolated or held, and how many teleports arrived: interpolated should dominate, and a
 lot of holding means snapshots are not keeping up.
+
+## RPCs
+
+Replication says what *is*; an RPC says that something *happened*. Any gameplay function can
+be one: flag it `server`, `client` or `multicast`, and optionally `reliable`.
+
+```rust
+#[ackee::functions]
+impl Player {
+    /// The owning client asks; the server decides.
+    #[function(server, reliable)]
+    fn fire(&mut self, ctx: &mut Context<'_>, direction: Vec3) {
+        // Validate: an owner asking to fire is not proof it can.
+    }
+
+    /// Only this player's client hears it.
+    #[function(client, reliable)]
+    fn hit(&mut self, damage: i32) {}
+
+    /// The server and everyone who can see the player.
+    #[function(multicast)]
+    fn taunt(&mut self) {}
+}
+```
+
+```cpp
+ACKEE_FUNCTIONS(
+    ACKEE_FUNCTION(fire, ackee::server, ackee::reliable, ackee::params("direction")),
+    ACKEE_FUNCTION(hit, ackee::client, ackee::reliable, ackee::params("damage")),
+    ACKEE_FUNCTION(taunt, ackee::multicast))
+```
+
+Call an RPC by name through the engine, the same way you call any function on a component:
+
+```rust
+ctx.call_function(ctx.entity(), "Player", "fire", &[Value::Vec3(aim)]);
+```
+
+Where it runs depends on its flag and on who calls it:
+
+| Flag | Called on a client | Called on the server |
+|------|--------------------|----------------------|
+| `server` | Sent to the server, if this client owns the entity; refused otherwise | Runs there |
+| `client` | Refused | Sent to the client that owns the entity (runs on the server for its own entities) |
+| `multicast` | Refused | Runs there, and is sent to every client the entity is relevant to |
+
+Without a session (single-player play) every call simply runs where it is made, so the
+same code works alone and online. A call that runs on another machine returns no result where it was made; answer with another RPC or
+with replicated state. Calling the method directly on the object (`self.fire(...)`) is
+always local.
+
+`reliable` calls arrive once and in order, after the spawn of any entity they name; the
+others are cheaper and may be lost, which suits things that are soon out of date. Entity
+arguments arrive as the receiver's own entities.
+
+The server trusts nothing a client sends. It runs a client's call only if it is a `server`
+RPC on an entity that client owns, and only within a rate limit (20 calls a second, bursts
+of 40; `ServerSession::rpc_limit` changes it for clients that join afterwards). Everything
+else is dropped and counted in the session's `rpc_stats`. A client likewise runs only
+`client` and `multicast` calls. Builds with different RPCs refuse to connect, like builds
+with different replicated fields.
+
+Multicasts go to clients that could see the entity in their last snapshot. A client that
+walks into range a moment later has missed it, so anything a latecomer must see belongs in
+replicated state.
 
 ## Joining a server
 

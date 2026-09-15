@@ -5,7 +5,7 @@
 
 A 3D and 2D game engine written in Rust, inspired by Unity and Unreal. Write gameplay code in **C++** or **Rust**, whichever you prefer.
 
-> **Status:** Phase 8 (advanced physics and ragdolls) is done; Phase 9 (networking) is in progress: the transport layer (loopback with simulated network conditions, and UDP with connect tokens and encryption) has landed. Two sample games (a 3D demo and a 2D arcade game), a night market lighting showcase and a ragdoll playground run with identical gameplay in C++ and Rust, edit in the Ackee Editor, and package into standalone game folders. See [docs/ROADMAP.md](docs/ROADMAP.md).
+> **Status:** Phase 8 (advanced physics and ragdolls) is done; Phase 9 (networking) is in progress: the transport layer (loopback with simulated network conditions, and UDP with connect tokens and encryption), server-authoritative replication with delta snapshots, networked input, client prediction, interpolation and RPCs have landed. Two sample games (a 3D demo and a 2D arcade game), a night market lighting showcase and a ragdoll playground run with identical gameplay in C++ and Rust, edit in the Ackee Editor, and package into standalone game folders. See [docs/ROADMAP.md](docs/ROADMAP.md).
 
 **Documentation:** [the Ackee book](docs/book/src/SUMMARY.md) (build it with `mdbook build docs/book`, or run the *Publish the book* workflow to put it on GitHub Pages).
 

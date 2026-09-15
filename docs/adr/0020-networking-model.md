@@ -7,7 +7,7 @@
 Phase 9 makes Ackee games playable over a network. The choices that shape everything else
 are made here: who simulates, how time is counted, how entities are named on the wire, and
 what a client is allowed to do. The transport underneath is ADR 0019; the replication schema
-and RPC rules get their own record when those milestones land.
+is ADR 0021 and RPCs are ADR 0022.
 
 The games Ackee targets (a handful to a few dozen players, fast movement, physics that
 matters) rule out lockstep, and the anti-cheat and consistency story rules out peer
@@ -95,9 +95,12 @@ authority. That leaves the well-trodden server-authoritative model with client p
   marker on the server sets a flag in the transform's replicated fields for one snapshot:
   clients drop the poses before it and snap, since blending through a teleport would show
   the entity crossing ground it never touched.
-- **Planned, in the milestones that follow:** RPCs on the Phase 6
-  function registry with ownership checks and rate limits; and lag compensation from 250 ms
-  of hitbox history.
+- **RPCs** (added with the RPC milestone, ADR 0022): functions flagged `server` run on the
+  server when their entity's owner calls them, `client` ones on the owning client, and
+  `multicast` ones on the server and the clients the entity is relevant to, each reliable or
+  not; the server checks ownership and a per-client rate limit before running anything.
+- **Planned, in the milestones that follow:** lag compensation from 250 ms of hitbox
+  history.
 
 ## Consequences
 - **Good:** one simulation, one truth; cheating is limited to what a client's input can

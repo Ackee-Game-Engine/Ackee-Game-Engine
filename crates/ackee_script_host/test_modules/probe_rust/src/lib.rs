@@ -552,7 +552,7 @@ impl Behaviour for Inventory {}
 
 /// Moves along X by the `MoveRight` axis and counts `Jump` presses each fixed tick. On a
 /// server, networked input from the client that owns the entity reaches it through the
-/// same calls.
+/// same calls. Its RPCs count what reached them.
 #[derive(Component, Debug, Default)]
 pub struct Mover {
     /// Metres per second at full axis; 0 means the default of 2.
@@ -562,9 +562,75 @@ pub struct Mover {
     jumps: i32,
     #[property]
     moved: f32,
+    /// Calls to `boost`, their amounts added up, and the latest amount.
+    #[property]
+    boosts: i32,
+    #[property]
+    boost_total: f32,
+    #[property]
+    last_boost: f32,
+    /// Calls to `ping` and the entity the latest named.
+    #[property]
+    pings: i32,
+    #[property]
+    pinged: Entity,
+    /// Values `notice` brought, added up.
+    #[property]
+    notices: i32,
+    /// Calls to `cheer`.
+    #[property]
+    cheers: i32,
+    /// When set, the next frame calls `boost` with it through the engine, and records 1 in
+    /// `request_result` if the call went through or -1 if it did not.
+    #[property]
+    request_boost: f32,
+    #[property]
+    request_result: i32,
+}
+
+#[ackee::functions]
+impl Mover {
+    /// Server RPC, reliable.
+    #[function(server, reliable)]
+    fn boost(&mut self, amount: f32) {
+        self.boosts += 1;
+        self.boost_total += amount;
+        self.last_boost = amount;
+    }
+
+    /// Server RPC, unreliable.
+    #[function(server)]
+    fn ping(&mut self, target: Entity) {
+        self.pings += 1;
+        self.pinged = target;
+    }
+
+    /// Client RPC, reliable.
+    #[function(client, reliable)]
+    fn notice(&mut self, value: i32) {
+        self.notices += value;
+    }
+
+    /// Multicast RPC, reliable.
+    #[function(multicast, reliable)]
+    fn cheer(&mut self) {
+        self.cheers += 1;
+    }
 }
 
 impl Behaviour for Mover {
+    fn on_tick(&mut self, ctx: &mut Context<'_>, _dt: f32) {
+        if self.request_boost != 0.0 {
+            let me = ctx.entity();
+            let amount = std::mem::take(&mut self.request_boost);
+            self.request_result =
+                match ctx.call_function(me, "Mover", "boost", &[Value::F32(amount)]) {
+                    Some(_) => 1,
+                    None => -1,
+                };
+        }
+    }
+
     fn on_fixed_tick(&mut self, ctx: &mut Context<'_>, step: f32) {
         let speed = if self.speed == 0.0 { 2.0 } else { self.speed };
         let dx = ctx.axis("MoveRight") * speed * step;

@@ -39,9 +39,34 @@ pub struct Terrain {
     pub world_size: f32,
     /// Height in meters of the highest sample (65535) above the entity.
     pub height_scale: f32,
+    /// The collision layer of the terrain's height fields.
+    pub layer: String,
+    pub friction: f32,
 }
 
 impl ackee_ecs::Component for Terrain {}
+
+/// Terrain within this many meters of a camera or character gets colliders.
+pub const DEFAULT_COLLIDER_RADIUS: f32 = 64.0;
+
+/// Keeps terrain collidable around the entity: tiles within `collider_radius` meters
+/// (horizontally) get height field colliders. Cameras and character controllers are sources
+/// without this component (reaching [`DEFAULT_COLLIDER_RADIUS`]), and so are dynamic bodies,
+/// for the tile under them.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StreamingSource {
+    pub collider_radius: f32,
+}
+
+impl Default for StreamingSource {
+    fn default() -> Self {
+        Self {
+            collider_radius: DEFAULT_COLLIDER_RADIUS,
+        }
+    }
+}
+
+impl ackee_ecs::Component for StreamingSource {}
 
 impl Terrain {
     /// Where this terrain's tiles lie, given its manifest's grid.

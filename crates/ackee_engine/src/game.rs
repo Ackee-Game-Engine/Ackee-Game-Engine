@@ -134,6 +134,8 @@ pub mod labels {
     pub const ANIMATION_FIXED: &str = "animation fixed";
     /// Fixed update: builds ragdolls and drives their bodies from the animation.
     pub const RAGDOLL_DRIVE: &str = "ragdoll drive";
+    /// Fixed update: gives terrain tiles near streaming sources colliders (before physics).
+    pub const TERRAIN_COLLIDERS: &str = "terrain colliders";
     /// Fixed update: one physics step.
     pub const PHYSICS: &str = "physics";
     /// Fixed update: reads ragdoll bodies back into their animators.
@@ -255,6 +257,13 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
         .add_system(
             Stage::FixedUpdate,
             system(ackee_ragdoll::drive_ragdolls).label(RAGDOLL_DRIVE),
+        )
+        .add_system(
+            Stage::FixedUpdate,
+            system(crate::terrain_physics::update_terrain_colliders)
+                .label(TERRAIN_COLLIDERS)
+                .after(RAGDOLL_DRIVE)
+                .before(PHYSICS),
         )
         .add_system(
             Stage::FixedUpdate,
@@ -1132,9 +1141,27 @@ pub fn attach_entity(world: &mut World, entity: Entity, desc: &EntityDesc, asset
             asset: asset_root.join(&terrain.asset),
             world_size: terrain.world_size,
             height_scale: terrain.height_scale,
+            layer: terrain.layer.clone(),
+            friction: terrain.friction,
         };
-        attach_terrain_renderer(world, entity, &terrain, asset_root);
+        // Loaded whole until streaming: physics needs it on headless servers too.
+        match ackee_terrain::TerrainAsset::load(&terrain.asset) {
+            Ok(asset) => {
+                let asset = std::sync::Arc::new(asset);
+                attach_terrain_renderer(world, entity, &terrain, &asset, asset_root);
+                let _ = world.insert(entity, crate::terrain_physics::LoadedTerrain(asset));
+            }
+            Err(error) => ackee_core::log::warn!(%error, "cannot load the terrain"),
+        }
         let _ = world.insert(entity, terrain);
+    }
+    if let Some(source) = desc.streaming_source {
+        let _ = world.insert(
+            entity,
+            ackee_terrain::StreamingSource {
+                collider_radius: source.collider_radius,
+            },
+        );
     }
     if let Some(body) = desc.rigid_body {
         let _ = world.insert(entity, RigidBody(body));
@@ -1680,18 +1707,12 @@ fn attach_terrain_renderer(
     world: &mut World,
     entity: Entity,
     terrain: &ackee_terrain::Terrain,
+    asset: &ackee_terrain::TerrainAsset,
     asset_root: &Path,
 ) {
     if world.resource::<Renderer>().is_none() {
         return;
     }
-    let asset = match ackee_terrain::TerrainAsset::load(&terrain.asset) {
-        Ok(asset) => asset,
-        Err(error) => {
-            ackee_core::log::warn!(%error, "cannot load the terrain");
-            return;
-        }
-    };
     let manifest = &asset.manifest;
     // Layer textures are named relative to the asset directory; one that doesn't load is
     // drawn plain.

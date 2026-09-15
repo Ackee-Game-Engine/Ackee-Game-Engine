@@ -152,6 +152,9 @@ pub struct EntityDesc {
     /// Tiled heightmap ground centered on the entity (see the terrain chapter).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub terrain: Option<TerrainDesc>,
+    /// Keeps terrain collidable around the entity.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub streaming_source: Option<StreamingSourceDesc>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rigid_body: Option<RigidBodyDesc>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -531,6 +534,10 @@ pub struct TerrainDesc {
     /// Height of the highest possible sample in meters.
     #[reflect(step = 1.0, range(0.01, 10000.0))]
     pub height_scale: f32,
+    /// The collision layer of the terrain's height fields.
+    pub layer: String,
+    #[reflect(step = 0.05, range(0.0, 2.0))]
+    pub friction: f32,
 }
 
 impl Default for TerrainDesc {
@@ -539,6 +546,25 @@ impl Default for TerrainDesc {
             asset: "terrain/terrain.terrain.ron".into(),
             world_size: 256.0,
             height_scale: 64.0,
+            layer: DEFAULT_LAYER.to_owned(),
+            friction: 0.7,
+        }
+    }
+}
+
+/// Keeps terrain collidable around the entity: tiles within `collider_radius` meters get
+/// colliders. Cameras, character controllers and dynamic bodies are sources without one.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Reflect)]
+#[serde(default)]
+pub struct StreamingSourceDesc {
+    #[reflect(label = "Collider radius", step = 1.0, range(0.0, 10000.0))]
+    pub collider_radius: f32,
+}
+
+impl Default for StreamingSourceDesc {
+    fn default() -> Self {
+        Self {
+            collider_radius: 64.0,
         }
     }
 }
@@ -1795,6 +1821,7 @@ pub fn merge_prefab(template: EntityDesc, instance: &EntityDesc) -> EntityDesc {
         spot_light,
         light_probes,
         terrain,
+        streaming_source,
         rigid_body,
         collider,
         joint,

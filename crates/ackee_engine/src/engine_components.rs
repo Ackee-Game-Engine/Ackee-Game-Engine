@@ -15,7 +15,7 @@ use ackee_render::{
 };
 use ackee_scene::format::{CharacterControllerDesc, ParticlesDesc, ReplicatedDesc, RigidBodyDesc};
 use ackee_scene::{EngineComponent, EngineComponents};
-use ackee_terrain::Terrain;
+use ackee_terrain::{StreamingSource, Terrain};
 
 /// The registry with every reflected engine component.
 pub fn engine_components() -> EngineComponents {
@@ -39,6 +39,9 @@ pub fn engine_components() -> EngineComponents {
         "CharacterController",
     ));
     registry.register(read_only::<Terrain, TerrainFields>("Terrain"));
+    registry.register(mirrored::<StreamingSource, StreamingSourceFields>(
+        "StreamingSource",
+    ));
     registry
 }
 
@@ -114,6 +117,27 @@ impl Mirror<Terrain> for TerrainFields {
             world_size: t.world_size,
             height_scale: t.height_scale,
         }
+    }
+}
+
+/// How far around the entity terrain gets colliders; changes apply from the next fixed step.
+#[derive(Debug, Clone, Default, PartialEq, Reflect)]
+struct StreamingSourceFields {
+    #[reflect(range(0.0, 10000.0))]
+    collider_radius: f32,
+}
+
+impl Mirror<StreamingSource> for StreamingSourceFields {
+    fn read(s: &StreamingSource) -> Self {
+        Self {
+            collider_radius: s.collider_radius,
+        }
+    }
+}
+
+impl WritableMirror<StreamingSource> for StreamingSourceFields {
+    fn write(self, s: &mut StreamingSource) {
+        s.collider_radius = self.collider_radius.max(0.0);
     }
 }
 

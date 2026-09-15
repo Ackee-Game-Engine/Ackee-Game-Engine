@@ -104,7 +104,9 @@ Cooking reads everything in the asset directory (the startup scene's directory) 
   name must exist.
 - **Terrains** (`*.terrain.ron`) are loaded with all their tiles: a tile that is missing,
   doesn't match the hash its manifest records, or doesn't meet its neighbour along their edge
-  fails the cook. Tiles are packed compressed.
+  fails the cook. Tiles are packed compressed. Layer textures are cooked like material
+  textures; one that is missing, or whose size doesn't fit the other layers' textures of its
+  kind, fails the cook.
 - **HDR skies** (`.hdr`) become *cooked environments*: the skybox, the sky blurred for each
   roughness and its diffuse light, so the game doesn't filter them when it loads.
 - **The startup scene, its prefabs and the input map** are parsed. The models and textures they

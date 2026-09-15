@@ -26,6 +26,7 @@ pub mod replication;
 mod runner;
 pub mod schedule;
 mod scripting;
+pub mod terrain_physics;
 
 pub use app::{App, AppExit, Plugin, Simulation};
 pub use error::EngineError;

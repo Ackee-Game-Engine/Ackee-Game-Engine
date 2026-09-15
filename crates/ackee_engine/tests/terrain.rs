@@ -1,6 +1,7 @@
 //! Terrain in a game: a scene's terrain entity gets its component, gameplay reads it by name,
 //! saves keep it, cooking packs the manifest, tiles and layer textures (checking their sizes),
-//! and a renderer draws it with its layers' textures.
+//! a renderer draws it with its layers' textures, and physics gives tiles near streaming
+//! sources colliders.
 //!
 //! The drawing test skips (passes with a message) when no GPU adapter is available, unless
 //! `ACKEE_REQUIRE_GPU=1` is set.
@@ -53,6 +54,8 @@ fn scenes_place_terrains_and_cooking_packs_them() {
             asset: dir.join("terrain/island.terrain.ron"),
             world_size: 500.0,
             height_scale: 80.0,
+            layer: "default".into(),
+            friction: 0.7,
         })
     );
     let registry = ackee_engine::engine_components::engine_components();
@@ -307,5 +310,123 @@ fn terrain_layer_textures_cook_compressed_and_must_share_a_size() {
     assert!(
         error.contains("uses `textures/gone.png`, which does not exist"),
         "{error}"
+    );
+}
+
+const FIELD: &str = r#"(
+    entities: [
+        (
+            name: Some("Field"),
+            terrain: Some((asset: "terrain/field.terrain.ron", world_size: 256.0, height_scale: 20.0)),
+        ),
+        (
+            name: Some("Walker"),
+            transform: (translation: (-96.0, 10.0, -96.0)),
+            streaming_source: Some((collider_radius: 10.0)),
+        ),
+        (
+            name: Some("Ball"),
+            transform: (translation: (96.0, 8.0, 96.0)),
+            rigid_body: Some(()),
+            collider: Some((shape: Ball(radius: 0.5))),
+        ),
+    ],
+)"#;
+
+fn named(world: &World, name: &str) -> Entity {
+    world
+        .query_ref::<(Entity, &ackee_engine::scene::Name)>()
+        .find(|(_, n)| n.0 == name)
+        .map(|(e, _)| e)
+        .unwrap_or_else(|| panic!("no entity named {name}"))
+}
+
+/// Tiles near streaming sources (and under dynamic bodies) get colliders in a headless game,
+/// lose them once out of reach (past the hysteresis), and go with their terrain.
+#[test]
+fn terrain_colliders_follow_streaming_sources() {
+    use ackee_engine::Simulation;
+    use ackee_engine::game::{GameAssets, GamePlugin, despawn_entity};
+    use ackee_engine::physics::Physics;
+
+    let dir = support::scratch("terrain", "colliders");
+    let level = dir.join("field.ron");
+    std::fs::write(&level, FIELD).unwrap();
+    // 4 × 4 tiles of 64 m, flat at 5 m.
+    TerrainAsset::from_heights((4, 4), vec![TerrainLayer::new("grass")], |_, _| 16384)
+        .save(&dir.join("terrain/field.terrain.ron"))
+        .unwrap();
+    let mut app = App::new();
+    app.set_fixed_delta(Some(std::time::Duration::from_secs_f64(1.0 / 60.0)));
+    app.add_plugin(GamePlugin {
+        assets: GameAssets {
+            root: dir.clone(),
+            scene: level,
+            save_dir: dir.clone(),
+        },
+        input_map: None,
+        audio_output: false,
+        hot_reload: false,
+        physics_layers: Default::default(),
+        net: Default::default(),
+    });
+    let mut game = app.into_simulation().unwrap();
+    game.step().unwrap();
+    let field = named(game.world(), "Field");
+    let walker = named(game.world(), "Walker");
+    let tiles = |game: &Simulation| {
+        game.world()
+            .resource::<Physics>()
+            .unwrap()
+            .terrain_tiles(field)
+    };
+    // The walker's own tile (its reach ends 22 m short of the next) and the ball's.
+    assert_eq!(tiles(&game), [(0, 0), (3, 3)]);
+
+    for _ in 0..120 {
+        game.step().unwrap();
+    }
+    let ball = named(game.world(), "Ball");
+    let height = game.world().get::<Transform>(ball).unwrap().translation.y;
+    let ground = 16384.0 / 65535.0 * 20.0;
+    assert!(
+        (height - (ground + 0.5)).abs() < 0.05,
+        "the ball rests at {height}"
+    );
+    let hit = game
+        .world()
+        .resource::<Physics>()
+        .unwrap()
+        .raycast(Vec3::new(-96.0, 10.0, -96.0), Vec3::NEG_Y, 20.0, None)
+        .unwrap();
+    assert_eq!(hit.entity, field);
+    assert!((hit.point.y - ground).abs() < 0.01);
+
+    let walk_to = |game: &mut Simulation, x: f32| {
+        game.world_mut()
+            .get_mut::<Transform>(walker)
+            .unwrap()
+            .translation
+            .x = x;
+        game.step().unwrap();
+    };
+    // 34 m past tile (0, 0): beyond its reach and the hysteresis.
+    walk_to(&mut game, -30.0);
+    assert_eq!(tiles(&game), [(1, 0), (3, 3)]);
+    // 4 m from tile (0, 0) again: both.
+    walk_to(&mut game, -60.0);
+    assert_eq!(tiles(&game), [(0, 0), (1, 0), (3, 3)]);
+    // 11 m from tile (1, 0): out of reach, but within the hysteresis.
+    walk_to(&mut game, -75.0);
+    assert_eq!(tiles(&game), [(0, 0), (1, 0), (3, 3)]);
+
+    despawn_entity(game.world_mut(), field);
+    game.step().unwrap();
+    assert!(
+        game.world()
+            .resource::<Physics>()
+            .unwrap()
+            .terrain_entities()
+            .is_empty()
     );
 }

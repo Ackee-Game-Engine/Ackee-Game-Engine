@@ -11,6 +11,8 @@ An entity with a `terrain` component places one, centered on the entity:
         asset: "terrain/island.terrain.ron",
         world_size: 2000.0,
         height_scale: 200.0,
+        layer: "ground",
+        friction: 0.8,
     )),
 )
 ```
@@ -20,12 +22,14 @@ An entity with a `terrain` component places one, centered on the entity:
   the tile grid (an 8 × 8 terrain 2000 m wide is 2000 m deep, with 250 m tiles).
 - `height_scale`: the height in meters of the highest possible sample. Heights run from the
   entity's position up to `height_scale` above it.
+- `layer` and `friction`: the collision layer (`default` unless set) and friction (0.7) of
+  the ground (see [Collisions](#collisions)).
 
 Only the entity's position applies: terrains are not rotated or scaled.
 
-> Collisions, streaming, foliage and the editor's terrain tools are being added through
-> Phase 12 (see the roadmap). So far, a terrain's data loads, cooks and renders with textured
-> layers, and the component is available to gameplay code.
+> Streaming, foliage and the editor's terrain tools are being added through Phase 12 (see the
+> roadmap). So far, a terrain's data loads, cooks, renders with textured layers and collides,
+> and the component is available to gameplay code.
 
 ## Files
 A terrain is a manifest plus one file per tile, in a directory named after it:
@@ -133,6 +137,34 @@ draws the 64 tiles nearest its center and logs a warning.
 Renderer code can draw terrains without scenes: `Renderer::create_terrain` makes a GPU
 terrain, `upload_terrain_tile` and `remove_terrain_tile` add and remove tiles, and a
 `TerrainRenderer` component on an entity draws it at the entity's translation.
+
+## Collisions
+Terrain collides where something needs it: the tiles near a *streaming source* get height
+field colliders, and tiles left behind lose them again.
+
+- Cameras and character controllers are streaming sources: tiles within 64 m of them
+  (horizontally) collide.
+- Dynamic rigid bodies keep the tile under them (within 4 m) collidable, so a ball that rolls
+  away from the player doesn't fall through the ground.
+- Any other entity becomes a source with a `streaming_source` component, reaching as far as
+  you like:
+
+  ```ron
+  (
+      name: Some("Patrol"),
+      streaming_source: Some((collider_radius: 120.0)),
+  )
+  ```
+
+- A tile keeps its collider until every source is 16 m past its reach, so walking back and
+  forth over a tile edge doesn't rebuild it.
+- A dedicated server has no cameras; its players' character controllers keep the ground under
+  them.
+
+The colliders split cells along the same diagonal as terrain queries, so a raycast hits within
+a millimeter or two of `height_at`, and holes have no collider: bodies and rays fall through.
+Ray hits and contacts report the terrain entity. Gameplay code can change a streaming source's
+`collider_radius` by name at runtime.
 
 ## Heights, normals and layers
 `ackee_terrain::TerrainQuery` answers questions about the ground under a point, given in the

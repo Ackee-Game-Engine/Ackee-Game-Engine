@@ -21,6 +21,11 @@
 //! own collider), contacts and ray hits report the collider's entity, and the child moves with
 //! its parent. A body entity needs no collider of its own.
 //!
+//! **Terrain:** [`Physics::insert_terrain_tile`] adds a terrain tile as a fixed height field
+//! owned by the terrain entity, with the cells under its holes removed, and
+//! [`Physics::remove_terrain_tile`] takes it out again (the engine keeps tiles near streaming
+//! sources). Tiles go with their entity when it is despawned.
+//!
 //! [`Physics::snapshot`] and [`Physics::restore`] rewind the simulation, and
 //! [`Physics::world_hash`] fingerprints it. Re-simulating from a snapshot gives bit-identical
 //! results on the same build. With the `deterministic` feature (rapier's
@@ -30,6 +35,7 @@ mod bones;
 mod debug_draw;
 mod joints;
 mod queries;
+mod terrain;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -51,6 +57,7 @@ pub use joints::{Joint, JointBroken};
 pub use queries::{Contact, ContactForceEvent, ContactPoint, PointHit, ShapeHit};
 use rapier3d::control::{CharacterAutostep, CharacterLength, KinematicCharacterController};
 use rapier3d::prelude::*;
+pub use terrain::{TerrainSurface, TerrainTileShape};
 
 /// Whether this build uses cross-platform deterministic floating point (the `deterministic`
 /// cargo feature).
@@ -344,6 +351,8 @@ pub struct Physics {
     bone_by_collider: HashMap<ColliderHandle, u16>,
     /// Poses ray casts use for these entities' bodies instead of the live ones, while set.
     rewound: Vec<(Entity, Vec3, Quat)>,
+    /// Terrain tile colliders by terrain entity and tile.
+    terrain_tiles: HashMap<(Entity, (u32, u32)), terrain::TerrainTileRecord>,
 }
 
 impl std::fmt::Debug for Physics {
@@ -391,6 +400,7 @@ pub struct PhysicsSnapshot {
     bones: HashMap<Entity, Vec<bones::BoneRecord>>,
     bone_joints: HashMap<Entity, Vec<ImpulseJointHandle>>,
     bone_by_collider: HashMap<ColliderHandle, u16>,
+    terrain_tiles: HashMap<(Entity, (u32, u32)), terrain::TerrainTileRecord>,
 }
 
 impl std::fmt::Debug for PhysicsSnapshot {
@@ -425,6 +435,7 @@ impl Physics {
             bone_joints: HashMap::new(),
             bone_by_collider: HashMap::new(),
             rewound: Vec::new(),
+            terrain_tiles: HashMap::new(),
         }
     }
 
@@ -469,6 +480,7 @@ impl Physics {
                 collider.set_collision_groups(groups);
             }
         }
+        self.regroup_terrain_tiles();
     }
 
     /// A collider's layer index; unknown names go on `default` with a warning.
@@ -617,6 +629,11 @@ impl Physics {
             .collect();
         for entity in dead {
             self.remove(entity);
+        }
+        for terrain in self.terrain_entities() {
+            if !world.is_alive(terrain) {
+                self.remove_terrain(terrain);
+            }
         }
         self.invalid.retain(|e| world.is_alive(*e));
 
@@ -962,6 +979,7 @@ impl Physics {
             bones: self.bones.clone(),
             bone_joints: self.bone_joints.clone(),
             bone_by_collider: self.bone_by_collider.clone(),
+            terrain_tiles: self.terrain_tiles.clone(),
         }
     }
 
@@ -991,6 +1009,7 @@ impl Physics {
         self.bones = s.bones;
         self.bone_joints = s.bone_joints;
         self.bone_by_collider = s.bone_by_collider;
+        self.terrain_tiles = s.terrain_tiles;
         self.broken_joints.clear();
         self.fixed = s.fixed;
         self.events.clear();
@@ -1039,8 +1058,11 @@ impl Physics {
         hash.0
     }
 
-    /// Removes every body (e.g. before loading another scene).
+    /// Removes every body and terrain tile (e.g. before loading another scene).
     pub fn clear(&mut self) {
+        for terrain in self.terrain_entities() {
+            self.remove_terrain(terrain);
+        }
         let entities: Vec<Entity> = self.records.keys().copied().collect();
         let joints: Vec<Entity> = self.joints.keys().copied().collect();
         for entity in joints {

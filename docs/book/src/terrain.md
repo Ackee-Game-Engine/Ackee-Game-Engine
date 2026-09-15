@@ -262,6 +262,22 @@ stream in around the streaming sources every frame, and old ones are dropped:
 Tiles stream from packs as well as loose files, and each is checked against its manifest's
 hash as it loads; a tile that fails to load is logged and left out.
 
+## Terrain in a networked game
+Terrain is never replicated: server and client each walk on the tiles they loaded. So the
+terrain is part of the [connect check](networking.md#the-terrain-check). Hosting or joining
+hashes the level's terrains — every tile's content, plus the `world_size`, `height_scale`,
+`layer` and `friction` the scene gives them — and a client whose ground hashes to something
+else is refused with `Refusal::Terrain`, instead of joining and falling through it:
+
+```text
+WARN the server refused us refusal=terrain 186d537eebd5e956 (the server has ad6ff18ca13074ee)
+```
+
+Installing the game elsewhere, or streaming with a smaller `tile_budget` or `load_radius`,
+changes nothing: neither the path nor the memory settings are part of the hash. Cooking the
+terrain into a pack doesn't either, since the tiles are the same bytes. What does: editing a
+tile, shipping a client an older terrain, and moving or scaling the terrain in the scene.
+
 ## Heights, normals and layers
 `ackee_terrain::TerrainQuery` answers questions about the ground under a point, given in the
 terrain entity's space:

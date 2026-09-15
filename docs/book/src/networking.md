@@ -433,11 +433,12 @@ the net arena sample's bots.
 ## Joining a server
 
 `ackee_net::session` turns a transport connection into a client of the game. A `NetClient`
-sends a hello as soon as its transport connects, naming the protocol version and the
-replication schema hash of its build. The `NetServer` answers with a welcome (the client's
-id, the current tick, the rates) or a refusal: another protocol, another schema, a full
-server, or a first message that was not a hello. A client that says nothing for five seconds
-is dropped. Both sides report `SessionEvent`s: `Joined`, `Left` and `Refused`.
+sends a hello as soon as its transport connects, naming the protocol version, the
+replication schema hash of its build and the hash of the terrain it loaded. The `NetServer`
+answers with a welcome (the client's id, the current tick, the rates) or a refusal: another
+protocol, another schema, another terrain, a full server, or a first message that was not a
+hello. A client that says nothing for five seconds is dropped. Both sides report
+`SessionEvent`s: `Joined`, `Left` and `Refused`.
 
 ```rust
 use std::time::Duration;
@@ -460,6 +461,35 @@ assert_eq!(client.poll_event(), Some(SessionEvent::Joined(PeerId::SERVER)));
 
 The server counts simulation ticks (`advance_tick`, once per fixed step); a welcome tells
 the client where the clock stands.
+
+### The terrain check
+
+Ground the two machines disagree about would drop players through it or hold them above it,
+and no snapshot corrects that: the terrain is not replicated, each machine walks on the tiles
+it loaded. So the hello carries a terrain hash as well, and a mismatch is
+`Refusal::Terrain { server, client }` ("terrain 186d537eebd5e956 (the server has
+ad6ff18ca13074ee)" in the log).
+
+`start_server` and `start_client` fill it in with `terrain_streaming::terrain_hash(world)`:
+every `Terrain` entity's manifest hash — the tile grid, the layers and every tile's heights,
+splat maps, holes, density and trees — together with the `world_size`, `height_scale`, `layer`
+and `friction` its level gives it, folded in sorted order. So an edited tile, a stale download,
+a terrain moved or scaled in the scene, and a missing terrain are all refused, while the same
+terrain installed in another directory is not: the path is not part of the hash. Neither are
+`load_radius` and `tile_budget`, which only decide how much each machine keeps in memory. A
+level without terrain hashes to 0, which is what `NetServer::new` and `NetClient::new` start
+with; `with_terrain_hash` sets it by hand.
+
+```rust
+use ackee_net::{NetClient, NetConfig, NetServer};
+# let hub = ackee_net::LoopbackHub::new();
+# let schema_hash = 0x1234;
+let terrain_hash = 0xad6f_f18c_a130_74ee; // ackee_engine::terrain_streaming::terrain_hash
+let server = NetServer::new(hub.server().unwrap(), NetConfig::default(), schema_hash)
+    .with_terrain_hash(terrain_hash);
+let client = NetClient::new(hub.client(), schema_hash).with_terrain_hash(terrain_hash);
+assert_eq!(server.terrain_hash(), client.terrain_hash());
+```
 
 A server starts at most ten handshakes a second, in bursts of up to 32
 (`NetServer::set_handshake_limit` changes that). Connections beyond it are dropped straight

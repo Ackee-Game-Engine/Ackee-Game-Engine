@@ -20,6 +20,12 @@
 //! [`Ragdoll::get_up`] brings a fallen ragdoll back to animation: it picks the face-up or
 //! face-down clip from the root bone, moves the entity under it, and blends the pose from the
 //! ragdoll to the clip.
+//!
+//! In a networked game a ragdoll is [`RagdollNetwork::Cosmetic`] (clients repeat the server's
+//! [`RagdollCommand`]s and pull their root bone toward the server's) or
+//! [`RagdollNetwork::Replicated`] (clients show the server's [`NetworkPose`] as a kinematic
+//! puppet). The engine's networking sends both; this crate records, captures and applies
+//! them.
 
 pub mod asset;
 pub mod generate;
@@ -51,6 +57,80 @@ pub enum RagdollMode {
     Partial { root_bone: String },
 }
 
+/// How a ragdoll plays in a networked game. See the book's ragdoll chapter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RagdollNetwork {
+    /// Clients simulate their own ragdoll from the server's commands (mode changes, impulses,
+    /// get-ups), and its root bone is pulled toward the server's. Cheap; limbs may differ.
+    #[default]
+    Cosmetic,
+    /// Clients show the server's pose, captured [`NETWORK_POSE_RATE`] times a second and
+    /// interpolated, with kinematic bodies: for ragdolls gameplay depends on.
+    Replicated,
+}
+
+/// Something done to a ragdoll that a cosmetic copy on a client repeats.
+#[derive(Debug, Clone, PartialEq)]
+pub enum RagdollCommand {
+    SetMode {
+        mode: RagdollMode,
+        blend_seconds: f32,
+    },
+    Impulse {
+        bone: usize,
+        impulse: Vec3,
+        point: Vec3,
+    },
+    GetUp {
+        seconds: f32,
+    },
+}
+
+/// A ragdoll's pose on the wire: its root bone's world position and every bone's world
+/// rotation, in bone order. Clients rebuild the other positions from the rest pose's bone
+/// lengths, which the joints hold.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NetworkPose {
+    pub root: Vec3,
+    pub rotations: Vec<Quat>,
+}
+
+/// Captures a second of a replicated ragdoll's pose.
+pub const NETWORK_POSE_RATE: u32 = 10;
+/// Commands kept until the engine takes them (older ones are dropped).
+const MAX_COMMANDS: usize = 32;
+/// How fast a cosmetic root bone is pulled toward the server's (per second of error), the
+/// fastest it is pulled, and the share of the missing velocity added each step.
+const ROOT_FOLLOW_RATE: f32 = 2.0;
+const ROOT_FOLLOW_MAX_SPEED: f32 = 4.0;
+const ROOT_FOLLOW_GAIN: f32 = 0.2;
+/// Errors below this are left alone.
+const ROOT_FOLLOW_DEAD_ZONE: f32 = 0.05;
+
+#[derive(Debug, Clone)]
+struct Puppet {
+    from: NetworkPose,
+    to: NetworkPose,
+    /// From 0 (showing `from`) to 1 (showing `to`), over one capture interval.
+    progress: f32,
+}
+
+impl Puppet {
+    fn current(&self) -> NetworkPose {
+        let t = self.progress.clamp(0.0, 1.0);
+        NetworkPose {
+            root: self.from.root.lerp(self.to.root, t),
+            rotations: self
+                .from
+                .rotations
+                .iter()
+                .zip(&self.to.rotations)
+                .map(|(a, b)| a.slerp(*b, t).normalize())
+                .collect(),
+        }
+    }
+}
+
 /// The PD gains a bone's motor uses at drive 1 and strength 1: an angular frequency of 20
 /// rad/s, critically damped, scaled by the bone's inertia. Higher gains make the explicit
 /// torques unstable at 60 steps a second.
@@ -71,6 +151,8 @@ struct Bone {
     rotation: Quat,
     /// Kinematic last time it was driven.
     kinematic: bool,
+    /// The bone's origin in its parent bone's frame in the rest pose (zero for the root).
+    rest_offset: Vec3,
 }
 
 #[derive(Debug, Clone)]
@@ -93,6 +175,8 @@ pub struct Ragdoll {
     /// The clips [`Ragdoll::get_up`] plays, by how the character lies.
     pub get_up_face_down_clip: String,
     pub get_up_face_up_clip: String,
+    /// How the ragdoll plays in a networked game.
+    pub network: RagdollNetwork,
     mode: RagdollMode,
     /// How much of the visible pose comes from the bodies (0 animation, 1 ragdoll).
     blend: f32,
@@ -106,6 +190,14 @@ pub struct Ragdoll {
     pending_impulses: Vec<(usize, Vec3, Vec3)>,
     /// Per bone: at or below the partial root (all when not partial).
     active: Vec<bool>,
+    /// What was done to the ragdoll since the engine last took the commands.
+    commands: Vec<RagdollCommand>,
+    /// The pose last captured for the network.
+    captured: Option<NetworkPose>,
+    /// A cosmetic copy's pull toward the server's root bone.
+    root_target: Option<Vec3>,
+    /// A replicated copy's pose from the server.
+    puppet: Option<Puppet>,
 }
 
 impl Component for Ragdoll {}
@@ -129,7 +221,167 @@ impl Ragdoll {
             built: false,
             pending_impulses: Vec::new(),
             active: Vec::new(),
+            network: RagdollNetwork::Cosmetic,
+            commands: Vec::new(),
+            captured: None,
+            root_target: None,
+            puppet: None,
         }
+    }
+
+    fn record(&mut self, command: RagdollCommand) {
+        if self.commands.len() >= MAX_COMMANDS {
+            self.commands.remove(0);
+        }
+        self.commands.push(command);
+    }
+
+    /// Everything done to the ragdoll (mode changes, impulses, get-ups) since the last call.
+    pub fn take_commands(&mut self) -> Vec<RagdollCommand> {
+        std::mem::take(&mut self.commands)
+    }
+
+    /// Repeats a command the server recorded.
+    pub fn apply_command(&mut self, command: RagdollCommand) {
+        match command {
+            RagdollCommand::SetMode {
+                mode,
+                blend_seconds,
+            } => self.set_mode(mode, blend_seconds),
+            RagdollCommand::Impulse {
+                bone,
+                impulse,
+                point,
+            } => self.apply_impulse(bone, impulse, point),
+            RagdollCommand::GetUp { seconds } => self.get_up(seconds),
+        }
+    }
+
+    /// The bodies' pose right now: the root bone's position and every bone's rotation, once
+    /// the bodies exist.
+    pub fn network_pose(&self) -> Option<NetworkPose> {
+        let root = self.bones.first()?;
+        Some(NetworkPose {
+            root: root.position,
+            rotations: self.bones.iter().map(|b| b.rotation).collect(),
+        })
+    }
+
+    /// Captures the pose for the network, or clears it while the ragdoll is kinematic (the
+    /// animation says where it is then).
+    pub fn capture_network_pose(&mut self) {
+        self.captured = if self.mode == RagdollMode::Kinematic && self.get_up.is_none() {
+            None
+        } else {
+            self.network_pose()
+        };
+    }
+
+    /// The pose last captured by [`Ragdoll::capture_network_pose`].
+    pub fn captured_network_pose(&self) -> Option<&NetworkPose> {
+        self.captured.as_ref()
+    }
+
+    /// A cosmetic copy: the server's root bone position (or none), which the root bone is
+    /// gently pulled toward while simulated.
+    pub fn set_root_target(&mut self, target: Option<Vec3>) {
+        self.root_target = target;
+    }
+
+    pub fn root_target(&self) -> Option<Vec3> {
+        self.root_target
+    }
+
+    /// A replicated copy: shows `pose` from now on, blending from what it showed over one
+    /// capture interval, with every body kinematic. `None` hands the ragdoll back to its
+    /// mode. A pose for another number of bones is ignored.
+    pub fn set_network_pose(&mut self, pose: Option<NetworkPose>) {
+        let Some(pose) = pose else {
+            if self.puppet.take().is_some() {
+                self.blend_target = if self.mode == RagdollMode::Kinematic {
+                    0.0
+                } else {
+                    1.0
+                };
+                self.blend_rate = 1.0 / 0.25;
+            }
+            return;
+        };
+        if self.built && pose.rotations.len() != self.bones.len() {
+            return;
+        }
+        let from = match &self.puppet {
+            Some(puppet) => puppet.current(),
+            None => self.network_pose().unwrap_or_else(|| pose.clone()),
+        };
+        let from = if from.rotations.len() == pose.rotations.len() {
+            from
+        } else {
+            pose.clone()
+        };
+        self.puppet = Some(Puppet {
+            from,
+            to: pose,
+            progress: 0.0,
+        });
+        self.blend = 1.0;
+        self.blend_target = 1.0;
+    }
+
+    /// A replicated copy: moves the root of the pose it is heading to (the root and the
+    /// rotations arrive as separate values).
+    pub fn set_network_root(&mut self, root: Vec3) {
+        if let Some(puppet) = &mut self.puppet {
+            puppet.to.root = root;
+        }
+    }
+
+    /// The pose a replicated copy is heading to.
+    pub fn network_target(&self) -> Option<&NetworkPose> {
+        self.puppet.as_ref().map(|p| &p.to)
+    }
+
+    /// Whether the ragdoll shows a pose from the server.
+    pub fn is_puppet(&self) -> bool {
+        self.puppet.is_some()
+    }
+
+    /// The puppet's bone poses in world space: the root where the server put it, and each
+    /// child at its rest offset from its parent, turned by the parent's rotation.
+    fn puppet_targets(&self, scale: Vec3) -> Option<Vec<(Vec3, Quat)>> {
+        let pose = self.puppet.as_ref()?.current();
+        if pose.rotations.len() != self.bones.len() {
+            return None;
+        }
+        let mut targets: Vec<(Vec3, Quat)> = Vec::with_capacity(self.bones.len());
+        // Bones are built parents first, but kept in asset order: resolve by depth.
+        let mut resolved = vec![None; self.bones.len()];
+        let mut remaining = self.bones.len();
+        while remaining > 0 {
+            let before = remaining;
+            for (i, bone) in self.bones.iter().enumerate() {
+                if resolved[i].is_some() {
+                    continue;
+                }
+                let position = match bone.parent {
+                    None => pose.root,
+                    Some(p) => match resolved[p] {
+                        Some((parent_position, parent_rotation)) => {
+                            let parent_rotation: Quat = parent_rotation;
+                            parent_position + parent_rotation * (bone.rest_offset * scale)
+                        }
+                        None => continue,
+                    },
+                };
+                resolved[i] = Some((position, pose.rotations[i]));
+                remaining -= 1;
+            }
+            if remaining == before {
+                return None;
+            }
+        }
+        targets.extend(resolved.into_iter().map(|r| r.expect("resolved")));
+        Some(targets)
     }
 
     pub fn mode(&self) -> &RagdollMode {
@@ -138,6 +390,10 @@ impl Ragdoll {
 
     /// Switches mode, blending the visible pose over `blend_seconds` (0 switches at once).
     pub fn set_mode(&mut self, mode: RagdollMode, blend_seconds: f32) {
+        self.record(RagdollCommand::SetMode {
+            mode: mode.clone(),
+            blend_seconds,
+        });
         self.get_up = None;
         self.blend_target = match mode {
             RagdollMode::Kinematic => 0.0,
@@ -170,6 +426,8 @@ impl Ragdoll {
     /// facing where the head points), and from there the pose blends from the bodies to the
     /// clip. The bodies follow the blended pose meanwhile and stay kinematic afterwards.
     pub fn get_up(&mut self, seconds: f32) {
+        self.record(RagdollCommand::GetUp { seconds });
+        self.root_target = None;
         self.mode = RagdollMode::Kinematic;
         self.blend_target = 0.0;
         self.blend_rate = if seconds > 0.0 {
@@ -226,6 +484,11 @@ impl Ragdoll {
     /// Applies an impulse (N·s) at a world point to a bone at the next fixed step (a shot, a
     /// punch). Pairs with `RayHit::bone`.
     pub fn apply_impulse(&mut self, bone: usize, impulse: Vec3, point: Vec3) {
+        self.record(RagdollCommand::Impulse {
+            bone,
+            impulse,
+            point,
+        });
         self.pending_impulses.push((bone, impulse, point));
     }
 
@@ -289,6 +552,7 @@ impl Ragdoll {
         // first.
         let mut bones: Vec<Option<Bone>> = vec![None; asset.bones.len()];
         let mut ids: Vec<Option<BoneId>> = vec![None; asset.bones.len()];
+        let mut rest_offsets = vec![Vec3::ZERO; asset.bones.len()];
         for (_, asset_index) in order {
             let desc = &asset.bones[asset_index];
             let joint = skeleton
@@ -330,6 +594,7 @@ impl Ragdoll {
                 let (_, relative_rotation, relative_position) =
                     (rest_globals[parent_joint].inverse() * rest_globals[joint])
                         .to_scale_rotation_translation();
+                rest_offsets[asset_index] = relative_position;
                 let limits = desc.joint.unwrap_or(RagdollJointDesc {
                     swing1: 0.0,
                     swing2: 0.0,
@@ -360,6 +625,7 @@ impl Ragdoll {
                 position,
                 rotation,
                 kinematic: true,
+                rest_offset: rest_offsets[asset_index],
             });
         }
         self.bones = bones
@@ -463,10 +729,12 @@ fn drive_one(
         .get_up
         .is_some()
         .then(|| skeleton.global_poses(&animator.final_pose()));
+    // A replicated copy follows the server's pose with every body kinematic.
+    let puppet = ragdoll.puppet_targets(transform.scale);
 
     // Body types by mode, keeping velocity across a switch.
     for i in 0..ragdoll.bones.len() {
-        let dynamic = ragdoll.is_dynamic(i);
+        let dynamic = puppet.is_none() && ragdoll.is_dynamic(i);
         let bone = &mut ragdoll.bones[i];
         if bone.kinematic == dynamic {
             physics.set_bone_kinematic(bone.id, !dynamic);
@@ -476,9 +744,12 @@ fn drive_one(
 
     // Kinematic bones follow the pose. Every bone's animated world pose feeds the motors.
     let mut targets: Vec<(Vec3, Quat)> = Vec::with_capacity(ragdoll.bones.len());
-    for bone in &ragdoll.bones {
+    for (i, bone) in ragdoll.bones.iter().enumerate() {
         let globals = visible.as_deref().unwrap_or(&animated);
-        let target = world_pose(entity_world, globals[bone.joint]);
+        let target = match &puppet {
+            Some(puppet) => puppet[i],
+            None => world_pose(entity_world, globals[bone.joint]),
+        };
         if bone.kinematic {
             physics.set_bone_kinematic_target(bone.id, target.0, target.1);
         }
@@ -489,7 +760,28 @@ fn drive_one(
     // parent bone, and a balance spring on the root. The torque acts on the bone alone (the
     // parent feels only the joint), like a puppet string: the reaction torque of a real
     // motor makes a branching chain of explicit torques unstable.
-    if ragdoll.is_powered() && ragdoll.strength > 0.0 {
+    // A cosmetic copy's root bone drifts toward the server's: a velocity change toward it,
+    // a share of the way each step, which the joints pass on to the rest of the body.
+    if puppet.is_none()
+        && let (Some(target), Some(root)) = (ragdoll.root_target, ragdoll.bones.first())
+        && !root.kinematic
+        && let Some((position, _)) = physics.bone_pose(root.id)
+    {
+        let error = target - position;
+        if error.length() > ROOT_FOLLOW_DEAD_ZONE {
+            let (velocity, _) = physics.bone_velocity(root.id).unwrap_or_default();
+            let desired = (error * ROOT_FOLLOW_RATE).clamp_length_max(ROOT_FOLLOW_MAX_SPEED);
+            let total_share: f32 = ragdoll.asset.bones.iter().map(|b| b.mass_share).sum();
+            let mass = ragdoll.asset.total_mass * ragdoll.asset.bones[0].mass_share
+                / total_share.max(1e-6);
+            let impulse = (desired - velocity) * mass * ROOT_FOLLOW_GAIN;
+            if impulse.is_finite() {
+                physics.apply_bone_impulse(root.id, impulse, position);
+            }
+        }
+    }
+
+    if puppet.is_none() && ragdoll.is_powered() && ragdoll.strength > 0.0 {
         for i in 0..ragdoll.bones.len() {
             let bone = &ragdoll.bones[i];
             if bone.kinematic {
@@ -676,6 +968,9 @@ fn read_back_one(
     }
 
     ragdoll.advance_blend(step);
+    if let Some(puppet) = &mut ragdoll.puppet {
+        puppet.progress = (puppet.progress + step * NETWORK_POSE_RATE as f32).min(1.0);
+    }
     if let Some(get_up) = &mut ragdoll.get_up {
         get_up.remaining = (get_up.remaining - step).max(0.0);
         if get_up.remaining <= 0.0 {
@@ -723,4 +1018,65 @@ fn read_back_one(
         globals[joint] = parent_global * local.matrix();
     }
     moved
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn commands_are_recorded_bounded_and_replayed() {
+        let mut ragdoll = Ragdoll::new(Arc::new(RagdollAsset::default()));
+        ragdoll.set_mode(RagdollMode::Dynamic, 0.25);
+        ragdoll.apply_impulse(2, Vec3::X, Vec3::Y);
+        ragdoll.get_up(1.0);
+        let commands = ragdoll.take_commands();
+        assert_eq!(
+            commands,
+            [
+                RagdollCommand::SetMode {
+                    mode: RagdollMode::Dynamic,
+                    blend_seconds: 0.25
+                },
+                RagdollCommand::Impulse {
+                    bone: 2,
+                    impulse: Vec3::X,
+                    point: Vec3::Y
+                },
+                RagdollCommand::GetUp { seconds: 1.0 },
+            ]
+        );
+        assert!(ragdoll.take_commands().is_empty(), "taken once");
+
+        let mut copy = Ragdoll::new(Arc::new(RagdollAsset::default()));
+        for command in commands {
+            copy.apply_command(command);
+        }
+        assert_eq!(copy.mode(), &RagdollMode::Kinematic);
+        assert!(copy.is_getting_up());
+        assert_eq!(
+            copy.take_commands().len(),
+            3,
+            "a copy records what it repeats"
+        );
+
+        for _ in 0..100 {
+            ragdoll.apply_impulse(0, Vec3::Y, Vec3::ZERO);
+        }
+        assert_eq!(ragdoll.take_commands().len(), MAX_COMMANDS);
+
+        // Without bodies there is no pose to capture or show.
+        ragdoll.set_mode(RagdollMode::Dynamic, 0.0);
+        ragdoll.capture_network_pose();
+        assert!(ragdoll.captured_network_pose().is_none());
+        ragdoll.set_network_pose(Some(NetworkPose {
+            root: Vec3::ONE,
+            rotations: Vec::new(),
+        }));
+        assert!(ragdoll.is_puppet());
+        ragdoll.set_network_root(Vec3::Y);
+        assert_eq!(ragdoll.network_target().unwrap().root, Vec3::Y);
+        ragdoll.set_network_pose(None);
+        assert!(!ragdoll.is_puppet());
+    }
 }

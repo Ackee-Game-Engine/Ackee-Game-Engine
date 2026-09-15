@@ -24,6 +24,8 @@ is generated from the skeleton (see below). The settings:
 - `total_mass` in kilograms for a generated ragdoll (a file carries its own).
 - `get_up_face_down_clip` and `get_up_face_up_clip`: the clips a get-up plays (`GetUpFront`
   and `GetUpBack` by default).
+- `network`: how a replicated entity's ragdoll plays on clients, `Cosmetic` (the default) or
+  `Replicated` (see [Networking](#networking)).
 
 ## Modes
 
@@ -117,16 +119,27 @@ every bone's shape and limits in the file with undo, and previews the ragdoll fa
 copy of the scene; the scene view outlines the bones and their limits. See
 [The editor](editor.md).
 
-## Networking (wired up in Phase 9)
+## Networking
 
-Ragdolls are cosmetic by default: the server sends one multicast RPC with the trigger (the
-mode, the bone and the impulse), every client simulates its own ragdoll from it, and the root
-follows the server's root so the bodies end up in the same place even when the poses differ
-a little. A ragdoll that matters to gameplay (a body that blocks a door, a corpse to loot)
-replicates its root plus a compressed pose: each bone's rotation as a smallest-three
-quaternion at 10 Hz, interpolated on clients. Both need Phase 9's RPCs and replication; the
-`Ragdoll` API already exposes what they send (`set_mode`, `apply_impulse`, `bone_transform`)
-and what they apply (`override_joint` on the animator).
+A ragdoll on a [replicated](networking.md) entity is driven on the server; gameplay changes
+its mode, shoves it and gets it up there, as in single-player. What clients see depends on
+the ragdoll's `network` setting:
+
+- **`Cosmetic`** (the default): the server sends what was done to the ragdoll (each mode
+  change, impulse and get-up) to the clients the entity is relevant to, reliably and in
+  order, and each client does the same to its own copy, which then falls by itself. Ten times
+  a second the server also sends where its root bone is, and a client's root bone is pulled
+  gently toward it, so the bodies end up in the same place even when the limbs land a little
+  differently. It costs a few bytes per hit.
+- **`Replicated`**: for ragdolls gameplay depends on (a body blocking a door, a corpse to
+  loot). While it is not kinematic, the server sends its root bone's position and every
+  bone's rotation (smallest-three quaternions, about four bytes a bone) ten times a second,
+  and clients show that pose with every body kinematic, blending from one pose to the next.
+  Once the server's ragdoll is kinematic again (a get-up has finished), clients let go and
+  blend back to the animation, which replicates as usual.
+
+Either way the mode itself replicates, so a late-joining client sees a fallen ragdoll fall.
+Clients never send ragdoll commands: a client's own calls change only its copy.
 
 ## In the frame
 

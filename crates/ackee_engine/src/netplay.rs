@@ -78,6 +78,7 @@ impl ackee_ecs::Component for RemoteBody {}
 /// simulation does not fight them. (Prediction, a later milestone, exempts what the client
 /// simulates itself.)
 mod lag;
+mod ragdoll;
 mod rpc;
 
 pub use lag::{LagStats, raycast_as_seen_by, view_tick_of};
@@ -139,6 +140,8 @@ pub struct SessionStats {
     pub inputs: u64,
     /// Input acknowledgements received (client).
     pub input_acks: u64,
+    /// Ragdoll commands sent to clients (server) or repeated (client).
+    pub ragdoll_commands: u64,
 }
 
 /// The server side of networked play: a world resource while a server runs.
@@ -574,7 +577,9 @@ pub fn net_input(world: &mut World) {
 pub fn net_tick(world: &mut World) {
     if let Some(session) = world.resource_mut::<ServerSession>() {
         session.session.advance_tick();
+        let (tick, tick_rate) = (session.session.tick(), session.session.config().tick_rate);
         lag::record(world);
+        ragdoll::capture(world, tick, tick_rate);
         return;
     }
     let Some(tick) = world
@@ -887,6 +892,8 @@ fn server_send(world: &mut World) {
             world.remove::<Teleported>(entity);
         }
     }
+    // What gameplay did to cosmetic ragdolls, after this frame's spawns and snapshots.
+    ragdoll::send_commands(world, &mut session);
     // Tell each client how far ahead its commands run.
     for peer in session.session.clients() {
         let buffered = session
@@ -974,6 +981,7 @@ fn client_receive(world: &mut World) {
         Owner(Ownership),
         /// Decoded when its turn comes, so it can name entities spawned just before it.
         Rpc(Vec<u8>),
+        Ragdoll(Vec<u8>),
     }
     let mut reliable = Vec::new();
     while let Some(bytes) = session
@@ -998,6 +1006,7 @@ fn client_receive(world: &mut World) {
                 None => {}
             },
             Some(wire::RPC) => reliable.push(Reliable::Rpc(bytes)),
+            Some(wire::RAGDOLL) => reliable.push(Reliable::Ragdoll(bytes)),
             _ => {}
         }
     }
@@ -1013,6 +1022,7 @@ fn client_receive(world: &mut World) {
             Reliable::Owner(ownership) => {
                 apply_ownership(world, ownership, my_id);
             }
+            Reliable::Ragdoll(bytes) => ragdoll::apply(world, &mut session, &bytes),
             Reliable::Rpc(bytes) => {
                 // The call runs gameplay code, which may use the session.
                 world.insert_resource(session);
@@ -1597,6 +1607,10 @@ fn despawn_dynamic(world: &mut World, id: NetId) -> bool {
 }
 
 fn client_send(world: &mut World) {
+    if world.resource::<ClientSession>().is_none() {
+        return;
+    }
+    ragdoll::discard_commands(world);
     let Some(session) = world.resource_mut::<ClientSession>() else {
         return;
     };

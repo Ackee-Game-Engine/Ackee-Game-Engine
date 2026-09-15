@@ -539,6 +539,16 @@ impl ScreenSpace {
         &self.targets.as_ref().expect("targets are created first").ao
     }
 
+    /// The layout of [`Self::view_group`].
+    pub fn view_layout(&self) -> &wgpu::BindGroupLayout {
+        &self.view_layout
+    }
+
+    /// The pre-pass depth copy's format.
+    pub fn depth_copy_format(&self) -> wgpu::TextureFormat {
+        depth_copy_format(self.packed_depth)
+    }
+
     pub fn motion_pipeline(&self, masked: bool, skinned: bool) -> &wgpu::RenderPipeline {
         &self.motion[usize::from(masked)][usize::from(skinned)]
     }

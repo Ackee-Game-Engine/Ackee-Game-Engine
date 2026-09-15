@@ -18,7 +18,8 @@ use ackee_ragdoll::Ragdoll;
 use ackee_render::{
     Camera, Camera2d, DirectionalLight, GpuMesh, GpuTexture, Material, MaterialDesc,
     MaterialTemplate, MaterialTexture, MeshRenderer, ParticleEmitter, PointLight, Renderer,
-    SkinnedMeshRenderer, SpotLight, Sprite, TextureOptions,
+    SkinnedMeshRenderer, SpotLight, Sprite, TerrainDesc, TerrainLayerLook, TerrainRenderer,
+    TextureOptions,
 };
 use ackee_scene::format::MaterialDesc as SceneMaterial;
 use ackee_scene::format::{
@@ -1015,6 +1016,11 @@ pub fn despawn_entity(world: &mut World, entity: Entity) -> bool {
                 renderer.set_light_probes(None);
             }
         }
+        if let Some(terrain) = world.get::<TerrainRenderer>(member).copied()
+            && let Some(renderer) = world.resource_mut::<Renderer>()
+        {
+            renderer.destroy_terrain(terrain.terrain);
+        }
         let material = world
             .get::<MeshRenderer>(member)
             .map(|r| r.material)
@@ -1122,14 +1128,13 @@ pub fn attach_entity(world: &mut World, entity: Entity, desc: &EntityDesc, asset
         load_light_probes(world, &path, false);
     }
     if let Some(terrain) = &desc.terrain {
-        let _ = world.insert(
-            entity,
-            ackee_terrain::Terrain {
-                asset: asset_root.join(&terrain.asset),
-                world_size: terrain.world_size,
-                height_scale: terrain.height_scale,
-            },
-        );
+        let terrain = ackee_terrain::Terrain {
+            asset: asset_root.join(&terrain.asset),
+            world_size: terrain.world_size,
+            height_scale: terrain.height_scale,
+        };
+        attach_terrain_renderer(world, entity, &terrain);
+        let _ = world.insert(entity, terrain);
     }
     if let Some(body) = desc.rigid_body {
         let _ = world.insert(entity, RigidBody(body));
@@ -1664,6 +1669,60 @@ fn load_texture(world: &mut World, path: &Path) -> Option<Handle<GpuTexture>> {
             None
         }
     }
+}
+
+/// How many level-0 terrain nodes away the finest terrain detail reaches.
+pub const TERRAIN_DETAIL: f32 = 3.0;
+
+/// Loads a terrain and uploads its tiles for drawing (the tiles nearest its center when there
+/// are more than the GPU holds). Headless worlds skip it.
+fn attach_terrain_renderer(world: &mut World, entity: Entity, terrain: &ackee_terrain::Terrain) {
+    let Some(renderer) = world.resource_mut::<Renderer>() else {
+        return;
+    };
+    let asset = match ackee_terrain::TerrainAsset::load(&terrain.asset) {
+        Ok(asset) => asset,
+        Err(error) => {
+            ackee_core::log::warn!(%error, "cannot load the terrain");
+            return;
+        }
+    };
+    let layout = terrain.layout(&asset.manifest);
+    let desc = TerrainDesc {
+        tiles: layout.tiles,
+        world_size: layout.world_size,
+        height_scale: layout.height_scale,
+        layers: asset
+            .manifest
+            .layers
+            .iter()
+            .map(|layer| TerrainLayerLook {
+                albedo: layer.albedo,
+                roughness: layer.roughness,
+            })
+            .collect(),
+        detail: TERRAIN_DETAIL,
+        slots: ackee_render::terrain::MAX_TERRAIN_SLOTS,
+    };
+    let handle = renderer.create_terrain(&desc);
+    let mut tiles: Vec<(u32, u32)> = asset.manifest.tile_coords().collect();
+    tiles.sort_by(|a, b| {
+        let distance = |(x, z): (u32, u32)| {
+            let [cx, cz] = layout.tile_center(x, z);
+            cx * cx + cz * cz
+        };
+        distance(*a).total_cmp(&distance(*b))
+    });
+    for (x, z) in tiles {
+        if !renderer.upload_terrain_tile(handle, x, z, asset.tile(x, z)) {
+            ackee_core::log::warn!(
+                path = %terrain.asset.display(),
+                "the terrain has more tiles than the GPU holds; the farthest are not drawn"
+            );
+            break;
+        }
+    }
+    let _ = world.insert(entity, TerrainRenderer { terrain: handle });
 }
 
 fn attach_mesh(

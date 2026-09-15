@@ -13,6 +13,7 @@
 //! heights agree with physics.
 
 pub mod asset;
+pub mod lod;
 pub mod manifest;
 pub mod tile;
 

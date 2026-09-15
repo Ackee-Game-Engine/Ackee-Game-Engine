@@ -5,7 +5,7 @@
 //!     version: 1,
 //!     tiles: (2, 2),
 //!     layers: [
-//!         (name: "grass"),
+//!         (name: "grass", albedo: (0.2, 0.4, 0.1)),
 //!         (name: "rock"),
 //!     ],
 //!     hashes: [
@@ -37,7 +37,7 @@ pub const MANIFEST_SUFFIX: &str = ".terrain.ron";
 pub const TILE_EXTENSION: &str = "tile";
 
 /// A terrain manifest.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TerrainManifest {
     pub version: u32,
@@ -51,16 +51,39 @@ pub struct TerrainManifest {
 }
 
 /// A splat layer.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TerrainLayer {
     /// Unique within the terrain; gameplay code tells surfaces apart by it (footsteps).
     pub name: String,
+    /// Linear RGB albedo.
+    #[serde(default = "default_albedo")]
+    pub albedo: [f32; 3],
+    #[serde(default = "default_roughness")]
+    pub roughness: f32,
+}
+
+fn default_albedo() -> [f32; 3] {
+    [0.5, 0.5, 0.5]
+}
+
+fn default_roughness() -> f32 {
+    0.9
 }
 
 impl TerrainLayer {
+    /// A grey layer.
     pub fn new(name: impl Into<String>) -> Self {
-        Self { name: name.into() }
+        Self {
+            name: name.into(),
+            albedo: default_albedo(),
+            roughness: default_roughness(),
+        }
+    }
+
+    /// The layer with another albedo.
+    pub fn with_albedo(self, albedo: [f32; 3]) -> Self {
+        Self { albedo, ..self }
     }
 }
 
@@ -187,8 +210,15 @@ impl TerrainManifest {
         ));
         out.push_str("    layers: [\n");
         for layer in &self.layers {
-            let name = ron::to_string(&layer.name).expect("strings always serialize");
-            out.push_str(&format!("        (name: {name}),\n"));
+            let mut fields = format!("name: {}", ron_text(&layer.name));
+            if layer.albedo != default_albedo() {
+                let [r, g, b] = layer.albedo.map(|c| ron_text(&c));
+                fields.push_str(&format!(", albedo: ({r}, {g}, {b})"));
+            }
+            if layer.roughness != default_roughness() {
+                fields.push_str(&format!(", roughness: {}", ron_text(&layer.roughness)));
+            }
+            out.push_str(&format!("        ({fields}),\n"));
         }
         out.push_str("    ],\n");
         out.push_str("    hashes: [\n");
@@ -223,6 +253,10 @@ pub fn tile_dir(manifest: &Path) -> PathBuf {
         .or_else(|| file.strip_suffix(".ron"))
         .unwrap_or(&file);
     manifest.with_file_name(format!("{stem}_tiles"))
+}
+
+fn ron_text<T: Serialize>(value: &T) -> String {
+    ron::to_string(value).expect("terrain manifest values always serialize")
 }
 
 mod hex_hashes {
@@ -276,6 +310,22 @@ mod tests {
         let back = TerrainManifest::parse(&text, Path::new("t.terrain.ron")).unwrap();
         assert_eq!(back, manifest);
         assert_eq!(back.to_ron(), text);
+
+        // Layer looks are written only when they aren't the grey default.
+        let mut manifest = manifest;
+        manifest.layers[0] = TerrainLayer::new("grass").with_albedo([0.25, 0.5, 0.125]);
+        manifest.layers[1].roughness = 0.5;
+        let text = manifest.to_ron();
+        assert!(
+            text.contains("(name: \"grass\", albedo: (0.25, 0.5, 0.125)),\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains("\\\"cliff\\\"\", roughness: 0.5),\n"),
+            "{text}"
+        );
+        let back = TerrainManifest::parse(&text, Path::new("t.terrain.ron")).unwrap();
+        assert_eq!(back, manifest);
     }
 
     #[test]

@@ -23,9 +23,9 @@ An entity with a `terrain` component places one, centered on the entity:
 
 Only the entity's position applies: terrains are not rotated or scaled.
 
-> Rendering, collisions, streaming, foliage and the editor's terrain tools are being added
-> through Phase 12 (see the roadmap). So far, a terrain's data loads and cooks, and the
-> component is available to gameplay code.
+> Collisions, streaming, textured layers, foliage and the editor's terrain tools are being
+> added through Phase 12 (see the roadmap). So far, a terrain's data loads, cooks and renders,
+> and the component is available to gameplay code.
 
 ## Files
 A terrain is a manifest plus one file per tile, in a directory named after it:
@@ -46,8 +46,8 @@ The manifest lists the tile grid, the layers painted on it, and a content hash f
     version: 1,
     tiles: (8, 8),
     layers: [
-        (name: "grass"),
-        (name: "sand"),
+        (name: "grass", albedo: (0.18, 0.32, 0.08)),
+        (name: "sand", albedo: (0.62, 0.55, 0.38), roughness: 0.8),
         (name: "rock"),
     ],
     hashes: [
@@ -68,9 +68,34 @@ Tools write these files; you don't edit them by hand. Each tile holds:
   hit: use holes for cave entrances.
 - **Foliage density:** one byte per cell, read by grass and other foliage.
 
+Until layers get textures, each layer has a linear RGB `albedo` (grey by default) and a
+`roughness` (0.9 by default); the renderer blends them by the painted weights.
+
 The hashes tie the files together. If a tile doesn't match the hash its manifest records, the
 terrain refuses to load with "save the terrain again". Saving through the engine's terrain
 API writes only the tiles that changed, then the manifest.
+
+## Rendering
+A scene's terrain is drawn as soon as it spawns in a game with a window (headless worlds skip
+it). The renderer draws nearby ground in full detail and distant ground coarser:
+
+- Each tile is a quadtree of patches of 32, 64, 128 and 256 cells, all drawn with one shared
+  32 × 32 grid. Nearby patches use every height sample, distant ones every eighth.
+- Near the end of its range, a patch's vertices slide smoothly onto the coarser grid, so
+  detail changes without popping and patches of different detail meet without cracks.
+- Normals and holes are shaded per pixel from the full-resolution tile, whatever detail the
+  geometry has.
+- Terrain casts and receives shadows (cascades use coarser patches), is lit by local lights,
+  light probes and the sky, and works with ambient occlusion and TAA.
+- Both render tiers draw it the same way: heights are read in the vertex shader with
+  `textureLoad`, which the Downlevel tier supports.
+
+The GPU holds up to 64 tiles of a terrain at once. Until streaming arrives, a larger terrain
+draws the 64 tiles nearest its center and logs a warning.
+
+Renderer code can draw terrains without scenes: `Renderer::create_terrain` makes a GPU
+terrain, `upload_terrain_tile` and `remove_terrain_tile` add and remove tiles, and a
+`TerrainRenderer` component on an entity draws it at the entity's translation.
 
 ## Heights, normals and layers
 `ackee_terrain::TerrainQuery` answers questions about the ground under a point, given in the

@@ -399,6 +399,100 @@ impl ScriptHost {
         Ok(id)
     }
 
+    /// Every graph component in the world: its entity and qualified type name.
+    pub fn graph_components(&self, world: &World) -> Vec<(Entity, String)> {
+        let mut out = Vec::new();
+        for &ty_ptr in &self.types {
+            // SAFETY: type records are never freed.
+            let ty = unsafe { ty_ptr.as_ref() };
+            if ty.graph.is_none() {
+                continue;
+            }
+            for entity in world.entities_with(ty.component_id) {
+                out.push((entity, ty.qualified_name.clone()));
+            }
+        }
+        out
+    }
+
+    /// Runs `f` with a graph component's compiled program and VM instance, to set up its
+    /// debugger or read its state. `None` if the entity has no such graph component.
+    pub fn with_graph_instance<T>(
+        &self,
+        world: &mut World,
+        entity: Entity,
+        type_name: &str,
+        f: impl FnOnce(&ackee_graph::vm::Program, &mut ackee_graph::vm::Instance) -> T,
+    ) -> Option<T> {
+        let qualified = self.resolve_type(type_name).ok()?;
+        let (graph, object) = self.graph_object(world, entity, &qualified)?;
+        // SAFETY: the object is live, and no callback runs while the host is borrowed here.
+        let state = unsafe { graph::object_state(object) };
+        Some(f(&graph.program, &mut state.instance))
+    }
+
+    /// The graph components whose run the debugger paused, with their call stacks
+    /// (innermost frame first).
+    pub fn paused_graphs(&self, world: &mut World) -> Vec<GraphPause> {
+        self.graph_components(world)
+            .into_iter()
+            .filter_map(|(entity, type_name)| {
+                let stack = self
+                    .with_graph_instance(world, entity, &type_name, |program, instance| {
+                        ackee_graph::vm::paused_stack(program, instance)
+                    })
+                    .flatten()?;
+                Some(GraphPause {
+                    entity,
+                    type_name,
+                    stack,
+                })
+            })
+            .collect()
+    }
+
+    /// Continues a graph component's paused run inside a callback, as an update would run
+    /// it: to the next breakpoint, or by a step.
+    pub fn resume_graph(
+        &mut self,
+        world: &mut World,
+        entity: Entity,
+        type_name: &str,
+        mode: ackee_graph::vm::StepMode,
+    ) -> Result<ackee_graph::vm::Resumed, ScriptError> {
+        let qualified = self.resolve_type(type_name)?;
+        let Some((graph, object)) = self.graph_object(world, entity, &qualified) else {
+            return Err(ScriptError::UnknownType(qualified));
+        };
+        let mut resumed = ackee_graph::vm::Resumed::NotPaused;
+        let mut state = HostState::new(self);
+        state.call_object(world, entity, object, |ctx| {
+            // SAFETY: the object is live and active; `ctx` is valid for the call.
+            resumed = unsafe { graph::run_resume(&graph, object, (*ctx).host, entity, mode) };
+            ACKEE_OK
+        });
+        self.finish(world, state);
+        Ok(resumed)
+    }
+
+    /// The last value of a node's output pin in a graph component (see
+    /// `ackee_graph::vm::pin_value`).
+    pub fn graph_pin_value(
+        &self,
+        world: &mut World,
+        entity: Entity,
+        type_name: &str,
+        section: &ackee_graph::Section,
+        node: ackee_graph::NodeId,
+        pin: &str,
+    ) -> Option<PropertyValue> {
+        self.with_graph_instance(world, entity, type_name, |program, instance| {
+            ackee_graph::vm::pin_value(program, instance, section, node, pin)
+                .map(|v| PropertyValue::from(&v))
+        })
+        .flatten()
+    }
+
     /// The graph runtime and live object of a graph component on an entity.
     pub(crate) fn graph_object(
         &self,
@@ -1659,4 +1753,14 @@ fn to_abi_entity(entity: Entity) -> AckeeEntity {
 
 fn from_abi_entity(entity: AckeeEntity) -> Entity {
     Entity::from_bits((u64::from(entity.generation) << 32) | u64::from(entity.index))
+}
+
+/// A graph component whose run the debugger paused.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GraphPause {
+    pub entity: Entity,
+    /// The qualified type name.
+    pub type_name: String,
+    /// Innermost frame first: the node it stopped at, then the nodes that called it.
+    pub stack: Vec<ackee_graph::vm::StackEntry>,
 }

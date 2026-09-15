@@ -23,3 +23,5 @@ samples/*/saves/
 samples/*/build-release/
 samples/*/dist/
 samples/*/build-static/
+# The editor's per-user project file (graph breakpoints).
+.ackee/

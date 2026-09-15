@@ -24,7 +24,7 @@ use ackee_reflect::FunctionFlags;
 
 pub use bytecode::{
     Body, BodyKind, CompiledGraph, ConstId, EventEntry, Instr, Label, LocalCall, NameId, Operand,
-    Origin, Reg, VariableSlot,
+    Origin, PinSlot, Reg, VariableSlot,
 };
 pub use expand::MAX_MACRO_DEPTH;
 pub use typing::implicit_conversion;
@@ -241,12 +241,15 @@ pub fn compile(asset: &GraphAsset, registry: &NodeRegistry) -> CompileOutput {
         if codegen.code.is_empty() {
             codegen.emit_end();
         }
+        let (stops, pins) = codegen.debug_info();
         graph.bodies.push(Body {
             section: body.section.clone(),
             kind,
             registers: std::mem::take(&mut codegen.registers),
             code: std::mem::take(&mut codegen.code),
             origins: std::mem::take(&mut codegen.origins),
+            stops,
+            pins,
         });
     }
     if has_errors(&diagnostics) {

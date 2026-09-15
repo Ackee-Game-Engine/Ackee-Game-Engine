@@ -398,6 +398,10 @@ pub struct Editor {
     modules: Vec<PathBuf>,
     /// The project's graph modules (name and directory), loaded after `modules`.
     graphs: Vec<(String, PathBuf)>,
+    /// Graph breakpoints and which instances to debug.
+    graph_debug: crate::graph_debug::GraphDebug,
+    /// The graph run the debugger paused play at.
+    graph_pause: Option<ackee_engine::script_host::GraphPause>,
 }
 
 impl std::fmt::Debug for Editor {
@@ -460,6 +464,11 @@ impl Editor {
             .map(|p| p.dir.clone())
             .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
 
+        let breakpoints = project
+            .as_ref()
+            .map(|p| crate::graph_debug::UserFile::load(&p.dir))
+            .unwrap_or_default()
+            .graph_breakpoints;
         let mut editor = Self {
             world,
             project,
@@ -483,6 +492,11 @@ impl Editor {
             net_session: None,
             modules: options.modules.clone(),
             graphs,
+            graph_debug: crate::graph_debug::GraphDebug {
+                breakpoints: breakpoints.into_iter().collect(),
+                instance: None,
+            },
+            graph_pause: None,
         };
         match scene_path {
             Some(path) => editor.open_scene(&path)?,
@@ -2444,6 +2458,9 @@ impl Editor {
     /// Starts playing a copy of the scene, or resumes from pause.
     pub fn play(&mut self) {
         match self.state {
+            PlayState::Paused if self.graph_pause.is_some() => {
+                self.graph_step(ackee_engine::graph::vm::StepMode::Continue);
+            }
             PlayState::Paused => self.state = PlayState::Playing,
             PlayState::Playing => {}
             PlayState::Editing => {
@@ -2462,6 +2479,8 @@ impl Editor {
                 self.play_schedule = game_schedule(true);
                 self.install_game_resources();
                 self.play_entities = self.spawn_document().into_iter().map(|(e, _)| e).collect();
+                self.graph_pause = None;
+                self.graph_debug.apply(&mut self.world);
                 self.nodes.clear();
                 self.locations.clear();
                 self.state = PlayState::Playing;
@@ -2496,6 +2515,7 @@ impl Editor {
             .collect();
         self.stop_net_play();
         self.play_entities.clear();
+        self.graph_pause = None;
         self.state = PlayState::Editing;
         self.world.insert_resource(Input::default());
         self.selection.clear();
@@ -2518,7 +2538,12 @@ impl Editor {
         if let Some(time) = self.world.resource_mut::<Time>() {
             time.update_with_delta(delta);
         }
+        // Graph components spawned since the last frame get their breakpoints before they run.
+        if !self.graph_debug.breakpoints.is_empty() || self.graph_debug.instance.is_some() {
+            self.graph_debug.apply(&mut self.world);
+        }
         self.play_schedule.run(&mut self.world);
+        self.check_graph_pause();
         if let Some(session) = &mut self.net_session {
             for client in &mut session.clients {
                 if let Some(time) = client.world.resource_mut::<Time>() {
@@ -2526,6 +2551,120 @@ impl Editor {
                 }
                 client.schedule.run(&mut client.world);
             }
+        }
+    }
+
+    // ----- Graph debugger ----------------------------------------------------------------
+
+    /// Breakpoints on graph nodes, from the project's user file.
+    pub fn graph_breakpoints(&self) -> impl Iterator<Item = &crate::graph_debug::GraphBreakpoint> {
+        self.graph_debug.breakpoints.iter()
+    }
+
+    /// Adds or removes a breakpoint, saving the user file and applying it to a running game.
+    pub fn set_graph_breakpoint(
+        &mut self,
+        breakpoint: crate::graph_debug::GraphBreakpoint,
+        on: bool,
+    ) {
+        let changed = if on {
+            self.graph_debug.breakpoints.insert(breakpoint)
+        } else {
+            self.graph_debug.breakpoints.remove(&breakpoint)
+        };
+        if !changed {
+            return;
+        }
+        if let Some(project) = &self.project {
+            let file = crate::graph_debug::UserFile {
+                graph_breakpoints: self.graph_debug.breakpoints.iter().cloned().collect(),
+            };
+            if let Err(error) = file.save(&project.dir) {
+                ackee_engine::core::log::error!(%error, "cannot save graph breakpoints");
+            }
+        }
+        if self.state != PlayState::Editing {
+            self.graph_debug.apply(&mut self.world);
+        }
+    }
+
+    /// Debugs only this entity's graph components (all when `None`).
+    pub fn set_graph_debug_instance(&mut self, entity: Option<Entity>) {
+        self.graph_debug.instance = entity;
+        if self.state != PlayState::Editing {
+            self.graph_debug.apply(&mut self.world);
+        }
+    }
+
+    /// The graph run play is paused at, with its call stack.
+    pub fn graph_pause(&self) -> Option<&ackee_engine::script_host::GraphPause> {
+        self.graph_pause.as_ref()
+    }
+
+    /// Continues the paused graph run: to the next breakpoint (play resumes) or by a step
+    /// (play stays paused).
+    pub fn graph_step(&mut self, mode: ackee_engine::graph::vm::StepMode) {
+        let Some(pause) = self.graph_pause.take() else {
+            return;
+        };
+        let result = self.world.resource_scope::<ScriptHost, _>(|world, host| {
+            host.resume_graph(world, pause.entity, &pause.type_name, mode)
+        });
+        if let Err(error) = result {
+            ackee_engine::core::log::error!(%error, "cannot resume the graph");
+        }
+        self.check_graph_pause();
+        if self.graph_pause.is_none() && mode == ackee_engine::graph::vm::StepMode::Continue {
+            self.state = PlayState::Playing;
+        }
+    }
+
+    /// A pin's last value in the paused graph instance.
+    pub fn graph_pin_value(
+        &mut self,
+        section: &ackee_engine::graph::Section,
+        node: ackee_engine::graph::NodeId,
+        pin: &str,
+    ) -> Option<ackee_engine::reflect::PropertyValue> {
+        let pause = self.graph_pause.clone()?;
+        self.world.resource_scope::<ScriptHost, _>(|world, host| {
+            host.graph_pin_value(world, pause.entity, &pause.type_name, section, node, pin)
+        })
+    }
+
+    /// The nodes a debugged graph instance ran recently, oldest first.
+    pub fn graph_trace(
+        &mut self,
+        entity: Entity,
+        type_name: &str,
+    ) -> Vec<ackee_engine::graph::vm::TraceEntry> {
+        self.world
+            .resource_scope::<ScriptHost, _>(|world, host| {
+                host.with_graph_instance(world, entity, type_name, |_, instance| {
+                    instance
+                        .debugger()
+                        .map(|d| d.trace().cloned().collect())
+                        .unwrap_or_default()
+                })
+            })
+            .unwrap_or_default()
+    }
+
+    /// Pauses play when a graph run stopped.
+    fn check_graph_pause(&mut self) {
+        if self.state == PlayState::Editing {
+            return;
+        }
+        self.graph_pause = self
+            .world
+            .resource_scope::<ScriptHost, _>(|world, host| host.paused_graphs(world))
+            .into_iter()
+            .next();
+        if let Some(pause) = &self.graph_pause {
+            if self.state == PlayState::Playing {
+                ackee_engine::core::log::info!(graph = %pause.type_name, "paused at a graph breakpoint");
+            }
+            self.state = PlayState::Paused;
         }
     }
 

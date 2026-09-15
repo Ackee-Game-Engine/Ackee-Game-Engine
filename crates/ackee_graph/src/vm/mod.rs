@@ -9,12 +9,14 @@
 //! - [`call`] runs a function of the graph (functions never wait).
 //! - [`tick`] advances the instance's clock and resumes the events whose wait is over.
 //! - [`notify_replicated`] runs a replicated variable's notify function and RepNotify events.
+//! - [`resume`] continues a run a breakpoint or step paused (see [`debug`]).
 //!
 //! Each of those gets [`INSTRUCTION_BUDGET`] instructions; running out, a While loop passing
 //! its cap, calls nesting past [`MAX_CALL_DEPTH`], division by zero, an array index out of
 //! range and host failures stop the event with a [`RuntimeError`] naming the node. The
 //! instance stays usable: the event's work so far is kept, and later events run normally.
 
+pub mod debug;
 mod math;
 mod value;
 
@@ -22,6 +24,7 @@ use std::fmt;
 
 use ackee_reflect::PropertyValue;
 
+pub use debug::{Debugger, StackEntry, StepMode, TraceEntry};
 pub use value::Value;
 
 use crate::compile::{Body, BodyKind, CompiledGraph, Instr, LocalCall, Operand, Origin, Reg};
@@ -195,6 +198,8 @@ pub struct Program {
     graph: CompiledGraph,
     constants: Vec<Value>,
     registers: Vec<Vec<Value>>,
+    /// Per body, per instruction: the node whose code starts there.
+    stops: Vec<Vec<Option<crate::asset::NodeId>>>,
 }
 
 impl Program {
@@ -205,10 +210,24 @@ impl Program {
             .iter()
             .map(|b| b.registers.iter().map(Value::default_for).collect())
             .collect();
+        let stops = graph
+            .bodies
+            .iter()
+            .map(|b| {
+                let mut at = vec![None; b.code.len()];
+                for (label, origin) in &b.stops {
+                    if let Some(slot) = at.get_mut(label.0 as usize) {
+                        *slot = Some(origin.node);
+                    }
+                }
+                at
+            })
+            .collect();
         Self {
             graph,
             constants,
             registers,
+            stops,
         }
     }
 
@@ -243,6 +262,8 @@ impl Program {
             suspended: Vec::new(),
             time: 0.0,
             ticks: 0,
+            debug: None,
+            spare: Vec::new(),
         }
     }
 }
@@ -262,10 +283,15 @@ struct Frame {
     pc: u32,
     /// Return addresses of local chain calls.
     stack: Vec<u32>,
-    /// A function's registers (event graphs use the instance's).
+    /// A function's registers, or an event graph's while this frame holds them.
     locals: Vec<Value>,
     /// Seconds between the last suspension and resuming.
     elapsed: f32,
+    /// An event graph's registers live in the instance (they persist between events) and move
+    /// into the frame running that graph; they go back whenever the frame stops running.
+    holding: bool,
+    /// For a function the graph called itself: the caller's registers for its outputs.
+    returns: Option<Box<[Reg]>>,
 }
 
 #[derive(Debug, Clone)]
@@ -284,9 +310,27 @@ pub struct Instance {
     suspended: Vec<Suspended>,
     time: f64,
     ticks: u64,
+    debug: Option<Box<Debugger>>,
+    /// A call stack kept between runs, so running an event doesn't allocate one.
+    spare: Vec<Frame>,
 }
 
 impl Instance {
+    /// The debugger, turning debugging on.
+    pub fn debugger_mut(&mut self) -> &mut Debugger {
+        self.debug.get_or_insert_with(Default::default)
+    }
+
+    /// The debugger, if debugging is on.
+    pub fn debugger(&self) -> Option<&Debugger> {
+        self.debug.as_deref()
+    }
+
+    /// Turns debugging off. A paused run is dropped: its event ends where it stopped.
+    pub fn stop_debugging(&mut self) {
+        self.debug = None;
+    }
+
     /// A variable by name.
     pub fn variable(&self, program: &Program, name: &str) -> Option<&Value> {
         let slot = program
@@ -336,13 +380,55 @@ enum Outcome {
     /// Finished, with a function's outputs.
     Done(Vec<Value>),
     Suspended,
+    /// Stopped by the debugger.
+    Paused,
+}
+
+/// Why a frame stopped running its instructions.
+enum Transfer {
+    /// It calls one of the graph's functions or custom events (boxed: calls are rarer than
+    /// returns, and a small result keeps every run fast).
+    Call(Box<Call>),
+    /// It finished.
+    Return(Vec<Value>),
+    /// A latent node: continue at `next` later.
+    Wait { next: u32, resume: Resume },
+    /// The debugger stops here.
+    Pause,
+}
+
+enum Call {
+    Function {
+        function: usize,
+        args: Vec<Value>,
+        outs: Box<[Reg]>,
+    },
+    Event {
+        event: usize,
+        args: Vec<Value>,
+    },
 }
 
 struct Exec<'a> {
     program: &'a Program,
     host: &'a mut dyn Host,
     budget: u32,
-    depth: usize,
+    /// Whether the debugger may pause the run (nobody is waiting for its outputs).
+    pausable: bool,
+    /// Where a resumed run paused, so it doesn't stop there again at once.
+    resumed_at: Option<(u16, u32)>,
+}
+
+impl<'a> Exec<'a> {
+    fn new(program: &'a Program, host: &'a mut dyn Host, pausable: bool) -> Self {
+        Self {
+            program,
+            host,
+            budget: INSTRUCTION_BUDGET,
+            pausable,
+            resumed_at: None,
+        }
+    }
 }
 
 /// Runs event `event` (an index into the graph's events) with its arguments.
@@ -353,12 +439,7 @@ pub fn fire(
     event: usize,
     args: &[Value],
 ) -> Result<(), RuntimeError> {
-    let mut exec = Exec {
-        program,
-        host,
-        budget: INSTRUCTION_BUDGET,
-        depth: 0,
-    };
+    let mut exec = Exec::new(program, host, true);
     exec.fire(instance, event, args).map_err(|e| *e)
 }
 
@@ -384,12 +465,7 @@ pub fn call(
             },
             pc: 0,
         })?;
-    let mut exec = Exec {
-        program,
-        host,
-        budget: INSTRUCTION_BUDGET,
-        depth: 0,
-    };
+    let mut exec = Exec::new(program, host, false);
     exec.call_function(instance, index, args).map_err(|e| *e)
 }
 
@@ -402,12 +478,7 @@ pub fn notify_replicated(
     host: &mut dyn Host,
     variable: &str,
 ) -> Result<(), RuntimeError> {
-    let mut exec = Exec {
-        program,
-        host,
-        budget: INSTRUCTION_BUDGET,
-        depth: 0,
-    };
+    let mut exec = Exec::new(program, host, false);
     let notify = program
         .graph
         .variables
@@ -423,6 +494,7 @@ pub fn notify_replicated(
     {
         exec.call_function(instance, index, &[]).map_err(|e| *e)?;
     }
+    exec.pausable = true;
     for (index, event) in program.graph.events.iter().enumerate() {
         if matches!(&event.op, EventOp::RepNotify(name) if name == variable) {
             exec.fire(instance, index, &[]).map_err(|e| *e)?;
@@ -455,13 +527,8 @@ pub fn tick(
             continue;
         }
         suspended.frame.elapsed = (instance.time - suspended.since) as f32;
-        let mut exec = Exec {
-            program,
-            host: &mut *host,
-            budget: INSTRUCTION_BUDGET,
-            depth: 0,
-        };
-        if let Err(error) = exec.run(instance, &mut suspended.frame) {
+        let mut exec = Exec::new(program, &mut *host, true);
+        if let Err(error) = exec.run_one(instance, &mut suspended.frame) {
             errors.push(*error);
         }
     }
@@ -469,6 +536,123 @@ pub fn tick(
     still.append(&mut instance.suspended);
     instance.suspended = still;
     errors
+}
+
+/// What [`resume`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Resumed {
+    /// Nothing was paused.
+    NotPaused,
+    /// It stopped again.
+    Paused,
+    /// The run ended (or waits at a latent node).
+    Finished,
+}
+
+/// Continues the instance's paused run: to its end or the next breakpoint
+/// ([`StepMode::Continue`]), or to the next node the step asks for.
+pub fn resume(
+    program: &Program,
+    instance: &mut Instance,
+    host: &mut dyn Host,
+    mode: StepMode,
+) -> Result<Resumed, RuntimeError> {
+    let Some(debug) = instance.debug.as_deref_mut() else {
+        return Ok(Resumed::NotPaused);
+    };
+    let Some(frames) = debug.paused.take() else {
+        return Ok(Resumed::NotPaused);
+    };
+    debug.step = (mode != StepMode::Continue).then_some(debug::Step {
+        mode,
+        depth: frames.len(),
+    });
+    let top = frames.last().map(|f| (f.body, f.pc));
+    let mut exec = Exec::new(program, host, true);
+    exec.resumed_at = top;
+    let result = exec.run(instance, frames, None);
+    let paused = matches!(result, Ok(Outcome::Paused));
+    if !paused && let Some(debug) = instance.debug.as_deref_mut() {
+        debug.step = None;
+    }
+    match result {
+        Ok(Outcome::Paused) => Ok(Resumed::Paused),
+        Ok(_) => Ok(Resumed::Finished),
+        Err(error) => Err(*error),
+    }
+}
+
+/// Where the instance's paused run is: its call stack, innermost frame first.
+pub fn paused_stack(program: &Program, instance: &Instance) -> Option<Vec<StackEntry>> {
+    let frames = instance.debug.as_deref()?.paused.as_ref()?;
+    Some(
+        frames
+            .iter()
+            .rev()
+            .enumerate()
+            .map(|(i, frame)| {
+                let body = &program.graph.bodies[frame.body as usize];
+                let node = if i == 0 {
+                    program.stops[frame.body as usize]
+                        .get(frame.pc as usize)
+                        .copied()
+                        .flatten()
+                } else {
+                    None
+                }
+                .unwrap_or_else(|| {
+                    let pc = if i == 0 {
+                        frame.pc
+                    } else {
+                        frame.pc.saturating_sub(1)
+                    };
+                    body.origins
+                        .get(pc as usize)
+                        .map_or(crate::asset::NodeId(0), |o| o.node)
+                });
+                StackEntry {
+                    section: body.section.clone(),
+                    node,
+                }
+            })
+            .collect(),
+    )
+}
+
+/// The last value of a node's output pin: from the paused run's innermost frame of that
+/// function or event graph, or (for event graphs, whose registers persist) from the instance.
+pub fn pin_value(
+    program: &Program,
+    instance: &Instance,
+    section: &Section,
+    node: crate::asset::NodeId,
+    pin: &str,
+) -> Option<Value> {
+    let body_index = program
+        .graph
+        .bodies
+        .iter()
+        .position(|b| &b.section == section)?;
+    let body = &program.graph.bodies[body_index];
+    let reg = body
+        .pins
+        .iter()
+        .find(|p| p.node == node && p.pin == pin)?
+        .reg;
+    if matches!(body.kind, BodyKind::EventGraph) {
+        return instance.ubergraphs[body_index].get(reg.0 as usize).cloned();
+    }
+    instance
+        .debug
+        .as_deref()?
+        .paused
+        .as_ref()?
+        .iter()
+        .rev()
+        .find(|f| f.body as usize == body_index)?
+        .locals
+        .get(reg.0 as usize)
+        .cloned()
 }
 
 impl Exec<'_> {
@@ -491,6 +675,18 @@ impl Exec<'_> {
     }
 
     fn fire(&mut self, instance: &mut Instance, event: usize, args: &[Value]) -> Result<(), Fault> {
+        let mut frame = self.event_frame(instance, event, args)?;
+        self.run_one(instance, &mut frame).map(|_| ())
+    }
+
+    /// A frame starting an event, its arguments written to the event graph's registers (so
+    /// no frame may hold them).
+    fn event_frame(
+        &self,
+        instance: &mut Instance,
+        event: usize,
+        args: &[Value],
+    ) -> Result<Frame, Fault> {
         let Some(entry) = self.program.graph.events.get(event) else {
             return Err(Box::new(RuntimeError {
                 kind: RuntimeErrorKind::Invalid(format!("no event {event}")),
@@ -502,7 +698,7 @@ impl Exec<'_> {
                 pc: 0,
             }));
         };
-        let mut frame = Frame {
+        let frame = Frame {
             body: entry.body,
             pc: entry.entry.0,
             ..Frame::default()
@@ -521,15 +717,10 @@ impl Exec<'_> {
         for (reg, arg) in entry.params.iter().zip(args) {
             registers[reg.0 as usize] = arg.clone();
         }
-        self.run(instance, &mut frame).map(|_| ())
+        Ok(frame)
     }
 
-    fn call_function(
-        &mut self,
-        instance: &mut Instance,
-        index: usize,
-        args: &[Value],
-    ) -> Result<Vec<Value>, Fault> {
+    fn function_frame(&self, index: usize, args: &[Value]) -> Result<Frame, Fault> {
         let body_index = self.program.graph.functions[index].1;
         let body = self.body(body_index);
         let BodyKind::Function { params, .. } = &body.kind else {
@@ -553,12 +744,193 @@ impl Exec<'_> {
         for (reg, arg) in params.iter().zip(args) {
             frame.locals[reg.0 as usize] = arg.clone();
         }
-        match self.run(instance, &mut frame)? {
+        Ok(frame)
+    }
+
+    fn call_function(
+        &mut self,
+        instance: &mut Instance,
+        index: usize,
+        args: &[Value],
+    ) -> Result<Vec<Value>, Fault> {
+        let mut frame = self.function_frame(index, args)?;
+        match self.run_one(instance, &mut frame)? {
             Outcome::Done(outputs) => Ok(outputs),
-            Outcome::Suspended => Err(self.error(
-                &frame,
-                RuntimeErrorKind::Invalid("a function can't wait".into()),
-            )),
+            Outcome::Suspended | Outcome::Paused => Ok(Vec::new()),
+        }
+    }
+
+    fn is_graph(&self, body: u16) -> bool {
+        matches!(self.body(body).kind, BodyKind::EventGraph)
+    }
+
+    /// Moves an event graph's registers into the frame about to run it.
+    fn acquire(&self, instance: &mut Instance, frame: &mut Frame) {
+        if !frame.holding && self.is_graph(frame.body) {
+            frame.locals = std::mem::take(&mut instance.ubergraphs[frame.body as usize]);
+            frame.holding = true;
+        }
+    }
+
+    /// Gives an event graph's registers back to the instance.
+    fn release(instance: &mut Instance, frame: &mut Frame) {
+        if frame.holding {
+            instance.ubergraphs[frame.body as usize] = std::mem::take(&mut frame.locals);
+            frame.holding = false;
+        }
+    }
+
+    /// Runs a call stack (the graph's own events and functions calling each other) until the
+    /// outermost frame finishes, waits at a latent node, or the debugger pauses it. A custom
+    /// event the graph runs that waits lets its caller continue.
+    fn run(
+        &mut self,
+        instance: &mut Instance,
+        mut frames: Vec<Frame>,
+        pending: Option<Transfer>,
+    ) -> Result<Outcome, Fault> {
+        let result = self.run_frames(instance, &mut frames, pending);
+        if result.is_err() {
+            for frame in frames.iter_mut().rev() {
+                Self::release(instance, frame);
+            }
+        }
+        frames.clear();
+        if frames.capacity() > instance.spare.capacity() {
+            instance.spare = frames;
+        }
+        result
+    }
+
+    /// [`Exec::run`] from one frame. A frame that runs to the end without calling the graph's
+    /// own functions (most events) needs no call stack.
+    fn run_one(&mut self, instance: &mut Instance, frame: &mut Frame) -> Result<Outcome, Fault> {
+        self.acquire(instance, frame);
+        let transfer = match self.run_frame(instance, frame, 1) {
+            Ok(transfer) => transfer,
+            Err(error) => {
+                Self::release(instance, frame);
+                return Err(error);
+            }
+        };
+        if let Transfer::Return(values) = transfer {
+            Self::release(instance, frame);
+            return Ok(Outcome::Done(values));
+        }
+        let mut frames = std::mem::take(&mut instance.spare);
+        frames.push(std::mem::take(frame));
+        self.run(instance, frames, Some(transfer))
+    }
+
+    fn run_frames(
+        &mut self,
+        instance: &mut Instance,
+        frames: &mut Vec<Frame>,
+        mut pending: Option<Transfer>,
+    ) -> Result<Outcome, Fault> {
+        loop {
+            let depth = frames.len();
+            let transfer = match pending.take() {
+                Some(transfer) => transfer,
+                None => {
+                    let frame = frames.last_mut().expect("a run has a frame");
+                    self.acquire(instance, frame);
+                    self.run_frame(instance, frame, depth)?
+                }
+            };
+            match transfer {
+                Transfer::Call(call) => {
+                    let caller = frames.last_mut().expect("running");
+                    Self::release(instance, caller);
+                    if depth >= MAX_CALL_DEPTH {
+                        return Err(self.error(caller, RuntimeErrorKind::CallDepth));
+                    }
+                    let callee = match *call {
+                        Call::Function {
+                            function,
+                            args,
+                            outs,
+                        } => {
+                            let mut callee = self.function_frame(function, &args)?;
+                            callee.returns = Some(outs);
+                            callee
+                        }
+                        Call::Event { event, args } => self.event_frame(instance, event, &args)?,
+                    };
+                    frames.push(callee);
+                }
+                Transfer::Return(values) => {
+                    let mut done = frames.pop().expect("running");
+                    Self::release(instance, &mut done);
+                    let Some(caller) = frames.last_mut() else {
+                        return Ok(Outcome::Done(values));
+                    };
+                    if let Some(outs) = done.returns {
+                        self.acquire(instance, caller);
+                        for (out, value) in outs.iter().zip(values) {
+                            Self::set(caller, *out, value);
+                        }
+                    }
+                }
+                Transfer::Wait { next, resume } => {
+                    let frame = frames.last().expect("running");
+                    if !self.is_graph(frame.body) {
+                        return Err(self.error(
+                            frame,
+                            RuntimeErrorKind::Invalid("a function can't wait".into()),
+                        ));
+                    }
+                    let mut waiting = frames.pop().expect("running");
+                    Self::release(instance, &mut waiting);
+                    Self::suspend(instance, waiting, next, resume);
+                    if frames.is_empty() {
+                        return Ok(Outcome::Suspended);
+                    }
+                }
+                Transfer::Pause => {
+                    for frame in frames.iter_mut() {
+                        Self::release(instance, frame);
+                    }
+                    let debug = instance
+                        .debug
+                        .as_deref_mut()
+                        .expect("only a debugged instance pauses");
+                    debug.paused = Some(std::mem::take(frames));
+                    return Ok(Outcome::Paused);
+                }
+            }
+        }
+    }
+
+    /// Whether the debugger stops the run where `frame` is, recording the node in the trace.
+    #[cold]
+    #[inline(never)]
+    fn stops_here(&mut self, instance: &mut Instance, frame: &Frame, depth: usize) -> bool {
+        let Some(node) = self.program.stops[frame.body as usize]
+            .get(frame.pc as usize)
+            .copied()
+            .flatten()
+        else {
+            return false;
+        };
+        if self.resumed_at.take() == Some((frame.body, frame.pc)) {
+            return false;
+        }
+        let tick = instance.ticks;
+        let section = &self.program.graph.bodies[frame.body as usize].section;
+        let Some(debug) = instance.debug.as_deref_mut() else {
+            return false;
+        };
+        debug.record(tick, section, node);
+        if !debug.wants_stop(section, node, depth) {
+            return false;
+        }
+        if self.pausable && debug.paused.is_none() {
+            debug.step = None;
+            true
+        } else {
+            debug.miss();
+            false
         }
     }
 
@@ -603,33 +975,21 @@ impl Exec<'_> {
         &self.program.graph.names[id.0 as usize]
     }
 
-    /// Runs `frame` until its chain ends, it returns, or it suspends. An event graph's
-    /// registers move into the frame while it runs (one place to read and write them) and go
-    /// back to the instance when it stops, suspends, or runs another event of the graph.
-    fn run(&mut self, instance: &mut Instance, frame: &mut Frame) -> Result<Outcome, Fault> {
-        let body = frame.body as usize;
-        let graph = matches!(self.program.graph.bodies[body].kind, BodyKind::EventGraph);
-        if graph {
-            frame.locals = std::mem::take(&mut instance.ubergraphs[body]);
-        }
-        self.depth += 1;
-        let result = if self.depth > MAX_CALL_DEPTH {
-            Err(self.error(frame, RuntimeErrorKind::CallDepth))
-        } else {
-            self.run_inner(instance, frame)
-        };
-        self.depth -= 1;
-        // A suspended frame already gave its registers back.
-        if graph && !matches!(result, Ok(Outcome::Suspended)) {
-            instance.ubergraphs[body] = std::mem::take(&mut frame.locals);
-        }
-        result
-    }
-
-    fn run_inner(&mut self, instance: &mut Instance, frame: &mut Frame) -> Result<Outcome, Fault> {
+    /// Runs `frame`'s instructions (it holds its registers) until it calls, returns, waits,
+    /// or the debugger stops it; `depth` is how many frames the run has.
+    fn run_frame(
+        &mut self,
+        instance: &mut Instance,
+        frame: &mut Frame,
+        depth: usize,
+    ) -> Result<Transfer, Fault> {
         let program = self.program;
         let body = &program.graph.bodies[frame.body as usize];
+        let debugging = instance.debug.is_some();
         loop {
+            if debugging && self.stops_here(instance, frame, depth) {
+                return Ok(Transfer::Pause);
+            }
             if self.budget == 0 {
                 return Err(self.error(frame, RuntimeErrorKind::Budget));
             }
@@ -782,7 +1142,7 @@ impl Exec<'_> {
                             }
                             BodyKind::EventGraph => Vec::new(),
                         };
-                        return Ok(Outcome::Done(outputs));
+                        return Ok(Transfer::Return(outputs));
                     }
                 },
                 Instr::LoopGuard { counter, max } => {
@@ -800,24 +1160,21 @@ impl Exec<'_> {
                     args,
                     outs,
                 } => {
-                    let values = self.args(frame, args);
-                    let outputs = self.call_function(instance, *function as usize, &values)?;
-                    for (out, value) in outs.iter().zip(outputs) {
-                        Self::set(frame, *out, value);
-                    }
+                    let args = self.args(frame, args);
+                    frame.pc = next;
+                    return Ok(Transfer::Call(Box::new(Call::Function {
+                        function: *function as usize,
+                        args,
+                        outs: outs.clone(),
+                    })));
                 }
                 Instr::CallEvent { event, args } => {
-                    let values = self.args(frame, args);
-                    let own = frame.body as usize;
-                    let graph = matches!(body.kind, BodyKind::EventGraph);
-                    if graph {
-                        instance.ubergraphs[own] = std::mem::take(&mut frame.locals);
-                    }
-                    let result = self.fire(instance, *event as usize, &values);
-                    if graph {
-                        frame.locals = std::mem::take(&mut instance.ubergraphs[own]);
-                    }
-                    result?;
+                    let args = self.args(frame, args);
+                    frame.pc = next;
+                    return Ok(Transfer::Call(Box::new(Call::Event {
+                        event: *event as usize,
+                        args,
+                    })));
                 }
                 Instr::CallNative { name, args, out } => {
                     let values = self.args(frame, args);
@@ -934,25 +1291,25 @@ impl Exec<'_> {
                         .map_err(|e| self.error(frame, RuntimeErrorKind::Host(e)))?;
                     match (run_here, local) {
                         (true, Some(LocalCall::Function(index))) => {
-                            self.call_function(instance, *index as usize, &values)?;
+                            frame.pc = next;
+                            return Ok(Transfer::Call(Box::new(Call::Function {
+                                function: *index as usize,
+                                args: values,
+                                outs: Box::new([]),
+                            })));
                         }
                         (true, Some(LocalCall::Event(event))) => {
-                            let own = frame.body as usize;
-                            let graph = matches!(body.kind, BodyKind::EventGraph);
-                            if graph {
-                                instance.ubergraphs[own] = std::mem::take(&mut frame.locals);
-                            }
-                            let result = self.fire(instance, *event as usize, &values);
-                            if graph {
-                                frame.locals = std::mem::take(&mut instance.ubergraphs[own]);
-                            }
-                            result?;
+                            frame.pc = next;
+                            return Ok(Transfer::Call(Box::new(Call::Event {
+                                event: *event as usize,
+                                args: values,
+                            })));
                         }
                         _ => {}
                     }
                 }
                 Instr::Return { values } => {
-                    return Ok(Outcome::Done(self.args(frame, values)));
+                    return Ok(Transfer::Return(self.args(frame, values)));
                 }
                 Instr::WaitSeconds { seconds } => {
                     let seconds = self.get(frame, *seconds).as_f32().unwrap_or(0.0);
@@ -961,11 +1318,11 @@ impl Exec<'_> {
                     } else {
                         Resume::NextTick(instance.ticks)
                     };
-                    return Ok(self.suspend(instance, frame, next, resume));
+                    return Ok(Transfer::Wait { next, resume });
                 }
                 Instr::WaitTick => {
                     let resume = Resume::NextTick(instance.ticks);
-                    return Ok(self.suspend(instance, frame, next, resume));
+                    return Ok(Transfer::Wait { next, resume });
                 }
                 Instr::WaitElapsed { dst } => {
                     let elapsed = Value::F32(frame.elapsed);
@@ -976,19 +1333,10 @@ impl Exec<'_> {
         }
     }
 
-    /// Suspends the frame to continue at `next`. An event that reaches a wait another run of
-    /// the same event is already suspended at ends there instead (like Unreal's Delay, a
-    /// pending wait isn't restarted or doubled).
-    fn suspend(
-        &self,
-        instance: &mut Instance,
-        frame: &mut Frame,
-        next: u32,
-        resume: Resume,
-    ) -> Outcome {
-        if matches!(self.body(frame.body).kind, BodyKind::EventGraph) {
-            instance.ubergraphs[frame.body as usize] = std::mem::take(&mut frame.locals);
-        }
+    /// Suspends the frame (which holds no registers) to continue at `next`. An event that
+    /// reaches a wait another run of the same event is already suspended at ends there instead
+    /// (like Unreal's Delay, a pending wait isn't restarted or doubled).
+    fn suspend(instance: &mut Instance, mut frame: Frame, next: u32, resume: Resume) {
         let waiting_here = instance
             .suspended
             .iter()
@@ -996,11 +1344,10 @@ impl Exec<'_> {
         if !waiting_here {
             frame.pc = next;
             instance.suspended.push(Suspended {
-                frame: std::mem::take(frame),
+                frame,
                 resume,
                 since: instance.time,
             });
         }
-        Outcome::Suspended
     }
 }

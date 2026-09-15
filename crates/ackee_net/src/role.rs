@@ -2,6 +2,10 @@
 
 use std::fmt;
 
+/// A client's own id, as the server assigned it: a world resource while it is joined.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct LocalClient(pub crate::PeerId);
+
 /// The part a process plays. A world resource; [`NetRole::Standalone`] until a server or
 /// client is started.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]

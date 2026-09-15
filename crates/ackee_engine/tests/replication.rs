@@ -67,7 +67,8 @@ fn the_registry_lists_engine_state_and_replicated_gameplay_fields() {
             "Ragdoll",
             "Transform",
             "Velocity",
-            "probe_rust.Inventory"
+            "probe_rust.Inventory",
+            "probe_rust.Netter"
         ]
     );
     let inventory = registry.index_of("probe_rust.Inventory").unwrap();
@@ -212,7 +213,7 @@ fn velocities_and_controllers_replicate_from_a_running_game() {
     let registry = world
         .remove_resource::<ReplicationRegistry>()
         .expect("the game plugin builds the registry");
-    assert_eq!(registry.len(), 6, "{:?}", names(&registry));
+    assert_eq!(registry.len(), 7, "{:?}", names(&registry));
 
     let crate_ = find(&world, "Crate");
     let velocity = registry.index_of("Velocity").unwrap();

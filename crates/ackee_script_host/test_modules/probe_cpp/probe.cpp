@@ -370,3 +370,75 @@ public:
         ACKEE_EVENT(mood_changed, ackee::param<Mood>("mood")))
 };
 ACKEE_REGISTER(CppInventory);
+
+
+// Networking from gameplay code (ABI 1.7); `probe_rust.Netter` does exactly the same.
+class CppNetter : public ackee::Component {
+    ACKEE_COMPONENT(CppNetter)
+public:
+    ACKEE_PROPERTY(std::uint32_t, mode) = 0;
+    ACKEE_PROPERTY(bool, is_server) = false;
+    ACKEE_PROPERTY(std::uint32_t, local_client) = 0;
+    ACKEE_PROPERTY(bool, authority) = false;
+    ACKEE_PROPERTY(bool, controlled) = false;
+    ACKEE_PROPERTY(std::uint32_t, owner) = 0;
+    ACKEE_PROPERTY(std::int32_t, health, ackee::replicated, ackee::notify("on_health")) = 0;
+    ACKEE_PROPERTY(std::int32_t, health_notices) = 0;
+    ACKEE_PROPERTY(std::int32_t, rep_notices) = 0;
+    ACKEE_PROPERTY(ackee::String, notified_field);
+    ACKEE_PROPERTY(std::int32_t, connected) = 0;
+    ACKEE_PROPERTY(std::int32_t, disconnected) = 0;
+    ACKEE_PROPERTY(std::uint32_t, last_client) = 0;
+    ACKEE_PROPERTY(std::int32_t, pings) = 0;
+    ACKEE_PROPERTY(std::int32_t, ping_total) = 0;
+
+    void ping(std::int32_t amount) {
+        pings += 1;
+        ping_total += amount;
+    }
+
+    void on_health() { health_notices += 1; }
+
+    void query() {
+        const ackee::Entity me = entity();
+        mode = static_cast<std::uint32_t>(net_mode());
+        is_server = net_is_server();
+        local_client = net_local_client().value_or(0);
+        authority = net_has_authority(me);
+        controlled = net_is_locally_controlled(me);
+        owner = net_owner(me).value_or(0xFFFFFFFFu);
+    }
+
+    bool send_ping(std::int32_t amount) { return rpc(&CppNetter::ping, amount); }
+
+    bool call_plain() { return net_call_rpc(entity(), "CppNetter", "on_health").has_value(); }
+
+    bool give(std::uint32_t to) { return net_set_owner(entity(), to); }
+
+    ackee::Entity spawn(std::string_view prefab, std::uint32_t to) {
+        return net_spawn(prefab, {1.0f, 2.0f, 3.0f}, to).value_or(ackee::Entity{});
+    }
+
+    void on_rep_notify(std::string_view field) override {
+        rep_notices += 1;
+        notified_field = std::string(field);
+    }
+    void on_client_connected(std::uint32_t client) override {
+        connected += 1;
+        last_client = client;
+    }
+    void on_client_disconnected(std::uint32_t client) override {
+        disconnected += 1;
+        last_client = client;
+    }
+
+    ACKEE_FUNCTIONS(
+        ACKEE_RPC(ping, ackee::server, ackee::reliable, ackee::params("amount")),
+        ACKEE_FUNCTION(on_health),
+        ACKEE_FUNCTION(query),
+        ACKEE_FUNCTION(send_ping, ackee::params("amount")),
+        ACKEE_FUNCTION(call_plain),
+        ACKEE_FUNCTION(give, ackee::params("owner")),
+        ACKEE_FUNCTION(spawn, ackee::params("prefab", "owner")))
+};
+ACKEE_REGISTER(CppNetter);

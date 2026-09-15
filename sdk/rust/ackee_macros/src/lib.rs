@@ -508,14 +508,46 @@ fn expand_struct(input: &DeriveInput) -> syn::Result<TokenStream2> {
 
 // ----- Functions ---------------------------------------------------------------------------
 
-fn function_flags(attr: &Attribute) -> syn::Result<TokenStream2> {
+/// A function's flags, and whether it is an RPC. Options are `pure`, `graph`, `reliable`,
+/// and the RPC kind either bare (`server`, `client`, `multicast`) or as `rpc = server`.
+fn function_flags(attr: &Attribute) -> syn::Result<(TokenStream2, bool)> {
     if matches!(attr.meta, Meta::Path(_)) {
-        return Ok(quote!(0));
+        return Ok((quote!(0), false));
     }
-    let items = attr.parse_args_with(Punctuated::<syn::Ident, Token![,]>::parse_terminated)?;
+    let items = attr.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)?;
     let mut flags = Vec::new();
+    let mut rpc = false;
     for item in items {
-        let constant = match item.to_string().as_str() {
+        let (word, spanned): (String, &dyn quote::ToTokens) = match &item {
+            Meta::Path(path) if path.get_ident().is_some() => {
+                (path.get_ident().unwrap().to_string(), path)
+            }
+            Meta::NameValue(nv) if nv.path.is_ident("rpc") => match &nv.value {
+                syn::Expr::Path(value) if value.path.get_ident().is_some() => {
+                    let kind = value.path.get_ident().unwrap().to_string();
+                    if !matches!(kind.as_str(), "server" | "client" | "multicast") {
+                        return Err(syn::Error::new_spanned(
+                            value,
+                            "`rpc` is `server`, `client` or `multicast`",
+                        ));
+                    }
+                    (kind, value)
+                }
+                other => {
+                    return Err(syn::Error::new_spanned(
+                        other,
+                        "`rpc` is `server`, `client` or `multicast`",
+                    ));
+                }
+            },
+            other => {
+                return Err(syn::Error::new_spanned(
+                    other,
+                    "unknown function option (expected pure, graph, server, client, multicast, rpc = ... or reliable)",
+                ));
+            }
+        };
+        let constant = match word.as_str() {
             "pure" => "ACKEE_FUNCTION_PURE",
             "graph" => "ACKEE_FUNCTION_GRAPH_CALLABLE",
             "server" => "ACKEE_FUNCTION_RPC_SERVER",
@@ -524,15 +556,16 @@ fn function_flags(attr: &Attribute) -> syn::Result<TokenStream2> {
             "reliable" => "ACKEE_FUNCTION_RELIABLE",
             _ => {
                 return Err(syn::Error::new_spanned(
-                    item,
-                    "unknown function option (expected pure, graph, server, client, multicast or reliable)",
+                    spanned,
+                    "unknown function option (expected pure, graph, server, client, multicast, rpc = ... or reliable)",
                 ));
             }
         };
+        rpc |= matches!(word.as_str(), "server" | "client" | "multicast");
         let constant = format_ident!("{constant}");
         flags.push(quote!(::ackee::ffi::#constant));
     }
-    Ok(quote!(0 #(| #flags)*))
+    Ok((quote!(0 #(| #flags)*), rpc))
 }
 
 fn is_context(ty: &Type) -> bool {
@@ -562,6 +595,7 @@ fn expand_functions(mut item: ItemImpl) -> syn::Result<TokenStream2> {
     let mut thunks = Vec::new();
     let mut param_statics = Vec::new();
     let mut registrations = Vec::new();
+    let mut rpc_methods = Vec::new();
 
     for impl_item in &mut item.items {
         let ImplItem::Fn(method) = impl_item else {
@@ -575,7 +609,7 @@ fn expand_functions(mut item: ItemImpl) -> syn::Result<TokenStream2> {
             continue;
         };
         let attr = method.attrs.remove(position);
-        let flags = function_flags(&attr)?;
+        let (flags, is_rpc) = function_flags(&attr)?;
         let method_name = method.sig.ident.clone();
         let index = entries.len();
 
@@ -638,6 +672,43 @@ fn expand_functions(mut item: ItemImpl) -> syn::Result<TokenStream2> {
         let arg_names = params.iter().map(|(ident, _)| ident);
         let context_arg = takes_context.then(|| quote!(ctx,));
         let label = method_name.to_string();
+        if is_rpc {
+            let wrapper = format_ident!("rpc_{}", label.trim_start_matches("r#"));
+            let wrapper_params = params.iter().map(|(ident, ty)| quote!(#ident: #ty));
+            let values = params
+                .iter()
+                .map(|(ident, _)| quote!(::ackee::ArgValue::arg_value(&#ident)));
+            let call_args = params.iter().map(|(ident, _)| ident);
+            let doc = format!(
+                "Calls [`Self::{label}`] as an RPC, where its flags say it runs (running it here \
+                 when that includes this machine). Call it from this component's own callbacks and \
+                 functions. `false` if the engine refused the call."
+            );
+            rpc_methods.push(quote! {
+                #[doc = #doc]
+                #[allow(clippy::too_many_arguments)]
+                pub fn #wrapper(&mut self, ctx: &mut ::ackee::Context<'_> #(, #wrapper_params)*) -> bool {
+                    let run_here = {
+                        let values: [::core::option::Option<::ackee::Value<'_>>; #count] = [#(#values),*];
+                        if values.iter().any(::core::option::Option::is_none) {
+                            return false;
+                        }
+                        let values: ::std::vec::Vec<::ackee::Value<'_>> =
+                            values.into_iter().flatten().collect();
+                        let component = <Self as ::ackee::Component>::NAME.to_str().unwrap_or("");
+                        let entity = ctx.entity();
+                        match ctx.net_call_rpc(entity, component, #label, &values) {
+                            ::core::option::Option::Some(run_here) => run_here,
+                            ::core::option::Option::None => return false,
+                        }
+                    };
+                    if run_here {
+                        let _ = self.#method_name(#context_arg #(#call_args),*);
+                    }
+                    true
+                }
+            });
+        }
         thunks.push(quote! {
             unsafe extern "C" fn #thunk(
                 object: *mut ::core::ffi::c_void,
@@ -680,6 +751,8 @@ fn expand_functions(mut item: ItemImpl) -> syn::Result<TokenStream2> {
         #item
 
         impl #self_ty {
+            #(#rpc_methods)*
+
             #[doc(hidden)]
             pub fn __ackee_functions() -> ::ackee::__private::FunctionTable {
                 #(#thunks)*

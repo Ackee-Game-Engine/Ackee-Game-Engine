@@ -13,6 +13,13 @@ pub enum Owner {
     Client(PeerId),
 }
 
+/// The owner a networked spawn asked for (`net_spawn`), given to the entity's
+/// [`Replicated`] once its prefab is instantiated, then removed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SpawnOwner(pub Owner);
+
+impl ackee_ecs::Component for SpawnOwner {}
+
 /// Which clients an entity is sent to.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Relevancy {

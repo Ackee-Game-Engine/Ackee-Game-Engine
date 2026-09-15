@@ -200,6 +200,21 @@ enum class RagdollMode : std::uint32_t {
     Partial = ACKEE_RAGDOLL_PARTIAL,
 };
 
+/// What this machine is in a networked session (ABI 1.7).
+enum class NetMode : std::uint32_t {
+    /// No networking.
+    Standalone = ACKEE_NET_STANDALONE,
+    /// A server without a local player.
+    DedicatedServer = ACKEE_NET_DEDICATED_SERVER,
+    /// A server with a local player.
+    ListenServer = ACKEE_NET_LISTEN_SERVER,
+    /// Connected to a server.
+    Client = ACKEE_NET_CLIENT,
+};
+
+/// The owner id of the server, for `net_set_owner` and `net_spawn`; clients have ids from 1.
+inline constexpr std::uint32_t net_server = ACKEE_NET_SERVER;
+
 /// Result of `Component::ragdoll_state`.
 struct RagdollState {
     RagdollMode mode;
@@ -228,6 +243,10 @@ class TransformRef;
 
 namespace detail {
 struct ComponentAccess;
+template <class F>
+struct MemberFunction;
+template <class C, class F>
+const char* rpc_function_name(F function);
 } // namespace detail
 
 /// Base class for gameplay components, in the spirit of Unreal's UActorComponent and
@@ -249,6 +268,13 @@ public:
     virtual void on_fixed_tick([[maybe_unused]] float step_seconds) {}
     /// Called when the entity is despawned (if play had begun).
     virtual void on_end_play() {}
+    /// On a client, after the server changed a property marked with `ackee::notify` (and after
+    /// that property's own notify function), with the property's name (ABI 1.7).
+    virtual void on_rep_notify([[maybe_unused]] std::string_view field) {}
+    /// On a server, when a client has joined (ABI 1.7).
+    virtual void on_client_connected([[maybe_unused]] std::uint32_t client_id) {}
+    /// On a server, when a client has left (ABI 1.7).
+    virtual void on_client_disconnected([[maybe_unused]] std::uint32_t client_id) {}
 
 protected:
     [[nodiscard]] Entity entity() const { return Entity{context().entity}; }
@@ -722,6 +748,85 @@ protected:
         return Value{out};
     }
 
+    // ----- ABI 1.7: networking ------------------------------------------------------------
+
+    /// This machine's role.
+    [[nodiscard]] NetMode net_mode() const { return static_cast<NetMode>(api().net_mode(context().host)); }
+    /// Whether this machine is a dedicated or listen server.
+    [[nodiscard]] bool net_is_server() const { return api().net_is_server(context().host); }
+    /// This client's id, once it has joined a server.
+    [[nodiscard]] std::optional<std::uint32_t> net_local_client() const {
+        const std::uint32_t id = api().net_local_client(context().host);
+        return id == ACKEE_NET_SERVER ? std::nullopt : std::optional<std::uint32_t>{id};
+    }
+    /// Whether this machine decides the entity's state: servers and standalone play do;
+    /// clients do not, even for the entities they own and predict.
+    [[nodiscard]] bool net_has_authority(Entity e) const { return api().net_has_authority(context().host, e.raw()); }
+    /// Whether this machine's player controls the entity: on a client, the entities it owns;
+    /// on a listen server or in standalone play, the ones no client owns; on a dedicated
+    /// server, none.
+    [[nodiscard]] bool net_is_locally_controlled(Entity e) const {
+        return api().net_is_locally_controlled(context().host, e.raw());
+    }
+    /// The id of the client that owns a replicated entity (`ackee::net_server` when no client
+    /// does), or nothing for an entity that is not replicated.
+    [[nodiscard]] std::optional<std::uint32_t> net_owner(Entity e) const {
+        const std::uint32_t owner = api().net_owner(context().host, e.raw());
+        return owner == ACKEE_NET_NO_OWNER ? std::nullopt : std::optional<std::uint32_t>{owner};
+    }
+    /// Hands a replicated entity to a client, or back to the server with `ackee::net_server`.
+    /// Only a machine with authority may.
+    bool net_set_owner(Entity e, std::uint32_t owner) {
+        return api().net_set_owner(context().host, e.raw(), owner) == ACKEE_OK;
+    }
+    /// Spawns a prefab at `position` owned by `owner`, sent to clients if it is replicated. The
+    /// prefab is instantiated at the end of the frame. Only a machine with authority may.
+    std::optional<Entity> net_spawn(std::string_view prefab, Vec3 position, std::uint32_t owner = net_server) {
+        const AckeeVec3 raw_position{position.x, position.y, position.z};
+        AckeeEntity out{};
+        if (api().net_spawn(context().host, prefab.data(), prefab.size(), &raw_position, owner, &out) != ACKEE_OK) {
+            return std::nullopt;
+        }
+        return Entity{out};
+    }
+    /// Calls an RPC function of a component on an entity where its flags say it runs. Nothing
+    /// if the call failed or was refused; `true` when it runs here on the object whose
+    /// callback is calling, which the engine cannot call into: the caller runs it itself.
+    /// `rpc` does that for this component's own RPCs.
+    template <class... Args>
+        requires(detail::FunctionValue<std::remove_cvref_t<Args>> && ...)
+    std::optional<bool> net_call_rpc(Entity e, std::string_view component, std::string_view function,
+                                     const Args&... args) {
+        const std::array<AckeeValue, sizeof...(Args)> values{detail::ValueTraits<std::remove_cvref_t<Args>>::to_value(args)...};
+        bool run_here = false;
+        if (api().net_call_rpc(context().host, e.raw(), AckeeStr{component.data(), component.size()},
+                               AckeeStr{function.data(), function.size()}, values.data(),
+                               static_cast<std::uint32_t>(values.size()), &run_here) != ACKEE_OK) {
+            return std::nullopt;
+        }
+        return run_here;
+    }
+    /// Calls one of this component's RPCs (declared with ACKEE_RPC) where its flags say it
+    /// runs, running it here when that includes this machine: `rpc(&Player::fire, direction)`.
+    /// False if the engine refused the call.
+    template <class F, class... Args>
+        requires std::is_member_function_pointer_v<F> && (detail::FunctionValue<std::remove_cvref_t<Args>> && ...)
+    bool rpc(F function, Args&&... args) {
+        using C = typename detail::MemberFunction<F>::Class;
+        const char* name = detail::rpc_function_name<C>(function);
+        if (name == nullptr) {
+            return false;
+        }
+        const std::optional<bool> run_here = net_call_rpc(entity(), C::ackee_type_name, name, args...);
+        if (!run_here) {
+            return false;
+        }
+        if (*run_here) {
+            (static_cast<C&>(*this).*function)(std::forward<Args>(args)...);
+        }
+        return true;
+    }
+
     /// Emits an event this component declares with ACKEE_EVENTS: `emit_event("opened", 2.5f)`.
     template <class... Args>
         requires(detail::FunctionValue<std::remove_cvref_t<Args>> && ...)
@@ -858,6 +963,9 @@ struct ComponentEntry {
     AckeeStatus (*on_fixed_tick)(void*, const AckeeContext*, float);
     void (*register_functions)(FunctionList&);
     void (*register_events)(EventList&);
+    AckeeStatus (*on_rep_notify)(void*, const AckeeContext*, AckeeStr);
+    AckeeStatus (*on_client_connected)(void*, const AckeeContext*, std::uint32_t);
+    AckeeStatus (*on_client_disconnected)(void*, const AckeeContext*, std::uint32_t);
 };
 
 inline std::vector<ComponentEntry>& registry() {
@@ -908,6 +1016,23 @@ struct Trampolines {
 
     static AckeeStatus on_fixed_tick(void* object, const AckeeContext* ctx, float step) noexcept {
         return call(object, ctx, "on_fixed_tick", [](Component& c, float s) { c.on_fixed_tick(s); }, step);
+    }
+
+    static AckeeStatus on_rep_notify(void* object, const AckeeContext* ctx, AckeeStr field) noexcept {
+        const std::string_view name =
+            field.data != nullptr ? std::string_view{field.data, field.length} : std::string_view{};
+        return call(object, ctx, "on_rep_notify", [name](Component& c, float) { c.on_rep_notify(name); }, 0.0f);
+    }
+
+    static AckeeStatus on_client_connected(void* object, const AckeeContext* ctx, std::uint32_t client_id) noexcept {
+        return call(object, ctx, "on_client_connected",
+                    [client_id](Component& c, float) { c.on_client_connected(client_id); }, 0.0f);
+    }
+
+    static AckeeStatus on_client_disconnected(void* object, const AckeeContext* ctx,
+                                              std::uint32_t client_id) noexcept {
+        return call(object, ctx, "on_client_disconnected",
+                    [client_id](Component& c, float) { c.on_client_disconnected(client_id); }, 0.0f);
     }
 
     /// Builds a prototype object and records where its properties live.
@@ -980,6 +1105,10 @@ struct MemberFunction<R (C::*)(A...) noexcept> : MemberFunction<R (C::*)(A...)> 
 template <class C, class R, class... A>
 struct MemberFunction<R (C::*)(A...) const noexcept> : MemberFunction<R (C::*)(A...)> {};
 
+/// One address per member function pointer type, to tell entries apart without RTTI.
+template <class F>
+inline constexpr char member_type_tag = 0;
+
 struct FunctionEntry {
     const char* name;
     std::uint32_t flags;
@@ -988,6 +1117,10 @@ struct FunctionEntry {
     const char* return_type_name;
     AckeeStatus (*invoke)(void*, const AckeeContext*, const AckeeValue*, std::uint32_t, AckeeValue*) noexcept;
     void (*register_types)(TypeRegistry&);
+    /// Which member function it is, for `Component::rpc`: the address of `member_type_tag` for
+    /// the pointer's type, and a test that a pointer of that type is this function.
+    const void* member_type = nullptr;
+    bool (*same_member)(const void*) noexcept = nullptr;
 };
 
 template <class R>
@@ -1052,6 +1185,9 @@ template <auto Fn>
     using Return = std::remove_cvref_t<typename M::Return>;
     FunctionEntry entry{name, options.flags, {}, ReturnInfo<Return>::type, ReturnInfo<Return>::type_name(),
                         &invoke_member<Fn>, nullptr};
+    using Pointer = std::remove_cvref_t<decltype(Fn)>;
+    entry.member_type = &member_type_tag<Pointer>;
+    entry.same_member = [](const void* candidate) noexcept { return *static_cast<const Pointer*>(candidate) == Fn; };
     const std::size_t count = std::tuple_size_v<Args>;
     for (std::size_t i = 0; i < count; ++i) {
         entry.params.push_back(AckeeParamInfo{i < options.name_count ? options.names[i] : nullptr, 0, 0, nullptr});
@@ -1188,9 +1324,33 @@ struct Registrar {
             &Trampolines<T>::on_fixed_tick,
             &FunctionsOf<T>::register_all,
             &EventsOf<T>::register_all,
+            &Trampolines<T>::on_rep_notify,
+            &Trampolines<T>::on_client_connected,
+            &Trampolines<T>::on_client_disconnected,
         });
     }
 };
+
+/// The name `C` registered `function` under, or null when it is not one of its functions.
+template <class C, class F>
+const char* rpc_function_name(F function) {
+    static const std::vector<FunctionEntry> entries = [] {
+        FunctionList list;
+        FunctionsOf<C>::register_all(list);
+        return std::move(list.entries);
+    }();
+    for (const FunctionEntry& entry : entries) {
+        if (entry.member_type == &member_type_tag<F> && entry.same_member != nullptr && entry.same_member(&function)) {
+            return entry.name;
+        }
+    }
+    return nullptr;
+}
+
+/// ACKEE_RPC's check that an RPC kind was given.
+[[nodiscard]] constexpr bool has_rpc_kind(const FunctionOptions& options) noexcept {
+    return (options.flags & (ACKEE_FUNCTION_RPC_SERVER | ACKEE_FUNCTION_RPC_CLIENT | ACKEE_FUNCTION_RPC_MULTICAST)) != 0;
+}
 
 [[nodiscard]] inline const char* toolchain_name() {
 #if defined(__clang__)
@@ -1281,6 +1441,9 @@ struct Registrar {
             });
             AckeeComponentExt component_ext{};
             component_ext.on_fixed_tick = e.on_fixed_tick;
+            component_ext.on_rep_notify = e.on_rep_notify;
+            component_ext.on_client_connected = e.on_client_connected;
+            component_ext.on_client_disconnected = e.on_client_disconnected;
             component_ext.field_ext_size = static_cast<std::uint32_t>(sizeof(AckeeFieldExt));
             component_ext.function_count = static_cast<std::uint32_t>(t.function_infos.size());
             component_ext.field_ext = t.field_exts.data();

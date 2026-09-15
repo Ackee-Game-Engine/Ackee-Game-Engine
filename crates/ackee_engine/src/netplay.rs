@@ -48,7 +48,7 @@ use ackee_net::{Predict, wire::OWNER};
 use ackee_physics::PhysicsSnapshot;
 use ackee_physics::{Physics, RigidBody};
 use ackee_platform::{Input, InputMap};
-use ackee_reflect::PropertyValue;
+use ackee_reflect::{FieldFlags, PropertyValue};
 use ackee_scene::format::{BodyKind, EntityDesc, SceneFile};
 use ackee_scene::hierarchy::world_transform;
 use ackee_scene::hierarchy::{GlobalTransform, Parent};
@@ -510,6 +510,7 @@ pub fn stop(world: &mut World) {
     }
     set_input_source(world, false);
     rpc::set_function_router(world, false);
+    world.remove_resource::<ackee_net::LocalClient>();
     world.insert_resource(NetRole::Standalone);
 }
 
@@ -607,6 +608,7 @@ fn server_receive(world: &mut World) {
         limiter.advance(delta.as_secs_f32());
     }
     let mut joined = Vec::new();
+    let mut left = Vec::new();
     while let Some(event) = session.session.poll_event() {
         match event {
             SessionEvent::Joined(peer) => {
@@ -619,6 +621,7 @@ fn server_receive(world: &mut World) {
                 session.snapshots.remove_client(peer);
                 session.inputs.remove(&peer);
                 session.rpc_limiters.remove(&peer);
+                left.push(peer);
             }
             SessionEvent::Refused { peer, refusal } => {
                 ackee_core::log::warn!(%peer, %refusal, "client refused");
@@ -707,6 +710,17 @@ fn server_receive(world: &mut World) {
         }
     }
     world.insert_resource(session);
+    // Gameplay hears about arrivals and departures before any of the new client's calls.
+    if (!joined.is_empty() || !left.is_empty()) && world.resource::<ScriptHost>().is_some() {
+        world.resource_scope::<ScriptHost, _>(|world, host| {
+            for peer in &joined {
+                host.client_connected(world, peer.0 as u32);
+            }
+            for peer in &left {
+                host.client_disconnected(world, peer.0 as u32);
+            }
+        });
+    }
     // Run clients' calls with the session in the world, so they can make calls of their own.
     rpc::server_run(world, calls);
 }
@@ -904,6 +918,9 @@ fn client_receive(world: &mut World) {
         match event {
             SessionEvent::Joined(_) => {
                 ackee_core::log::info!("joined the server");
+                if let Some(id) = session.session.client_id() {
+                    world.insert_resource(ackee_net::LocalClient(id));
+                }
                 let tick = match session.session.state() {
                     ClientState::Joined { tick, .. } => *tick,
                     _ => 0,
@@ -931,6 +948,7 @@ fn client_receive(world: &mut World) {
             }
             SessionEvent::Left { reason, .. } => {
                 ackee_core::log::info!(%reason, "left the server");
+                world.remove_resource::<ackee_net::LocalClient>();
             }
             SessionEvent::Refused { refusal, .. } => {
                 ackee_core::log::warn!(%refusal, "the server refused us");
@@ -1459,6 +1477,8 @@ fn update_prediction_role(world: &mut World, entity: Entity, my_id: Option<PeerI
 /// Writes snapshot changes into the entities they name; unknown ids are skipped (their
 /// spawn has not arrived, or they were never relevant).
 fn apply_changes(world: &mut World, registry: &ReplicationRegistry, changes: &[FieldChange]) {
+    // Properties marked `notify` whose value the changes altered, notified afterwards.
+    let mut notify: Vec<(Entity, usize, usize)> = Vec::new();
     for change in changes {
         let Some(entity) = world
             .resource::<NetEntityMap>()
@@ -1466,12 +1486,43 @@ fn apply_changes(world: &mut World, registry: &ReplicationRegistry, changes: &[F
         else {
             continue;
         };
+        let flagged = registry
+            .component(change.component)
+            .and_then(|c| c.fields().get(change.field))
+            .is_some_and(|f| f.meta.flags.contains(FieldFlags::REP_NOTIFY));
+        let value_now = |world: &World| {
+            registry
+                .read(world, entity, change.component)
+                .and_then(|values| values.get(change.field).cloned())
+        };
+        let before = if flagged { value_now(world) } else { None };
         if let Err(error) =
             registry.write(world, entity, change.component, change.field, &change.value)
         {
             ackee_core::log::debug!(id = change.id.0, %error, "replicated value not applied");
+            continue;
+        }
+        if flagged
+            && before != value_now(world)
+            && !notify.contains(&(entity, change.component, change.field))
+        {
+            notify.push((entity, change.component, change.field));
         }
     }
+    if notify.is_empty() || world.resource::<ScriptHost>().is_none() {
+        return;
+    }
+    world.resource_scope::<ScriptHost, _>(|world, host| {
+        for (entity, component, field) in notify {
+            let Some(component) = registry.component(component) else {
+                continue;
+            };
+            let field = &component.fields()[field].name;
+            if let Err(error) = host.notify_replicated(world, entity, component.name(), field) {
+                ackee_core::log::warn!(%error, field, "replicated notify failed");
+            }
+        }
+    });
 }
 
 /// Instantiates a spawned entity's prefab under the server's id.

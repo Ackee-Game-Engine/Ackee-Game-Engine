@@ -89,6 +89,22 @@ See [Input](input.md).
 
 See [Physics](physics.md) and [Ragdolls](ragdolls.md).
 
+## Networking
+
+| Rust | C++ | |
+|---|---|---|
+| `ctx.net_mode()` / `ctx.net_is_server()` | `net_mode()` / `net_is_server()` | Standalone, dedicated server, listen server or client |
+| `ctx.net_local_client()` | `net_local_client()` | This client's id, once joined |
+| `ctx.net_has_authority(e)` / `ctx.net_is_locally_controlled(e)` | `net_has_authority(e)` / `net_is_locally_controlled(e)` | Whether this machine decides, and whether its player controls |
+| `ctx.net_owner(e)` / `ctx.net_set_owner(e, NetOwner::Client(id))` | `net_owner(e)` / `net_set_owner(e, id)` | Who owns a replicated entity; hand it over (server only) |
+| `ctx.net_spawn(prefab, position, owner)` | `net_spawn(prefab, position, owner)` | Spawn a networked prefab (server only) |
+| `self.rpc_fire(ctx, dir)` | `rpc(&Player::fire, dir)` | Call this component's RPC where its flags say |
+| `ctx.net_call_rpc(e, "Player", "fire", &[...])` | `net_call_rpc(e, "Player", "fire", ...)` | Call any component's RPC by name |
+| `fn on_rep_notify(&mut self, ctx, field: &str)` | `void on_rep_notify(std::string_view field) override` | A `notify` property changed from the server (client) |
+| `fn on_client_connected(&mut self, ctx, client: u32)` | `void on_client_connected(std::uint32_t client_id) override` | Also `on_client_disconnected` (server) |
+
+See [Networking](networking.md).
+
 ## Sound, sprites, particles, animation and UI
 
 | Rust | C++ |

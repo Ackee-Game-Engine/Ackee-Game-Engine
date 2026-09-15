@@ -52,8 +52,8 @@ pub use prediction::{
     MAX_RESIMULATE_TICKS, Ownership, PredictionHistory, PredictionStats, Smoothing, values_match,
 };
 pub use registry::{ReplicatedComponent, ReplicationRegistry, ReplicationSource, map_entities};
-pub use replicated::{Owner, Predict, Relevancy, Replicated};
-pub use role::NetRole;
+pub use replicated::{Owner, Predict, Relevancy, Replicated, SpawnOwner};
+pub use role::{LocalClient, NetRole};
 pub use rpc::{RateLimiter, RpcCall, RpcDesc, RpcError, RpcKind, RpcSchema, RpcStats};
 pub use session::{
     ClientState, HANDSHAKE_TIMEOUT, LeaveReason, NetClient, NetServer, PROTOCOL_VERSION, Refusal,

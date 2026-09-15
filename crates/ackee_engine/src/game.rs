@@ -649,6 +649,18 @@ pub fn process_requests(world: &mut World) {
                 if world.is_alive(prefab.entity) {
                     attach_entity_tree(world, prefab.entity, &resolved.entities[0], &assets.root);
                     let _ = world.insert(prefab.entity, PrefabSource(prefab.path.clone()));
+                    // A networked spawn's owner, now that the prefab's `Replicated` exists.
+                    if let Some(ackee_net::SpawnOwner(owner)) =
+                        world.remove::<ackee_net::SpawnOwner>(prefab.entity)
+                    {
+                        match world.get_mut::<ackee_net::Replicated>(prefab.entity) {
+                            Some(replicated) => replicated.owner = owner,
+                            None => ackee_core::log::warn!(
+                                prefab = %prefab.path,
+                                "net_spawn: the prefab is not replicated, so it has no owner"
+                            ),
+                        }
+                    }
                 }
             }
             Err(error) => ackee_core::log::error!(%error, "cannot spawn prefab"),

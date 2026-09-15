@@ -49,7 +49,10 @@ pub use renderer::{
     GpuMesh, GpuTexture, Material, MaterialDesc, MaterialTexture, Readback, Renderer, RendererInfo,
     TextureOptions, read_texture, read_texture_async,
 };
-pub use terrain::{GpuTerrain, TerrainDesc, TerrainLayerLook, TerrainRenderer};
+pub use terrain::{
+    GpuTerrain, TerrainDesc, TerrainLayerLook, TerrainLayerTextures, TerrainRenderer,
+    TerrainTextureMisfit,
+};
 
 /// Re-exported so applications can pass wgpu surface targets without a direct dependency.
 pub use ackee_asset::ColorSpace;

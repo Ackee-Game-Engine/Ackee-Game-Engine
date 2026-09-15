@@ -102,9 +102,8 @@ tile's content hash, and they are drawn with CDLOD.
     each draw binds its slice of the buffer.
 - **Surface.** Grid cells split along the physics diagonal. Normals come per pixel from the
   finest samples, whatever level is drawn.
-  - Until layers get textures (12c), each manifest layer has an `albedo` and `roughness`.
-    Pixels blend them by the splat weights and are lit like materials: shadows, local lights,
-    probes and the environment.
+  - Pixels are lit like materials: shadows, local lights, probes and the environment. (12c
+    replaced the flat per-layer colours with textured layers; see Materials.)
   - Holes are discarded per pixel in every pass.
 - **Skirts** hang below node edges only where a node meets another tile, one grid step of the
   node deep (the cell size × 2^level), to hide gaps while neighbouring tiles stream at
@@ -117,10 +116,51 @@ tile's content hash, and they are drawn with CDLOD.
   spawns, uploads the tiles nearest its center until the slots run out, and frees the GPU
   terrain when the entity despawns.
 
+### Materials (Phase 12c, `ackee_terrain::material` and the terrain shader)
+- **Layer fields.** Each manifest layer has an `albedo` multiplier (white by default),
+  `roughness` and `normal_scale` multipliers, a `size` in meters per texture repeat (4 m by
+  default) and three optional textures named relative to the asset directory, like material
+  textures:
+  - `albedo_texture`: sRGB colour, with the height layers blend by in alpha;
+  - `normal_texture`: tangent-space X and Y, green up the image as in glTF (BC5-friendly);
+  - `orm_texture`: occlusion, roughness and metallic in red, green and blue, as a packed glTF
+    map.
+  The manifest adds `height_blend` (0.2) and `macro_variation` (0.25). Defaults are not written,
+  so 12a and 12b manifests read and save unchanged. Untextured layers draw with a plain texel:
+  white albedo at full height, a flat normal, no occlusion, full roughness, no metal.
+- **Texture arrays.** Each kind of layer texture is one `D2Array` per terrain with a layer per
+  splat layer (at least two, since GL can't bind a one-layer array).
+  - The array size is the size the most textures of that kind reach by halving (ties go to the
+    larger). Larger textures join with their smaller mip levels. Any other size is left out
+    and reported (`TerrainTextureMisfit`); cooking refuses it.
+  - When the GPU supports BC and every texture of the kind is cooked in its compressed encoding
+    (BC7 albedo and ORM, BC5 normals), the array stays compressed; plain layers repeat one
+    encoded block. Otherwise everything is decoded to RGBA8 on the CPU.
+  - Mip levels are the cooked ones, or the CPU box-filtered chain for images, as for materials.
+  - A repeating, trilinear, anisotropic sampler is added to the terrain bind group, which keeps
+    the Downlevel fragment stage at 14 of 16 textures and 4 samplers.
+- **Height blending.** Weights come from the splat maps, then each layer's weight plus its
+  albedo alpha is compared with the highest: layers more than `height_blend` below it drop out.
+  Painted gradients turn into height-shaped transitions (stones show through sand first).
+- **Triplanar mapping.** Every pixel projects along X, Y and Z with weights from the fourth
+  power of the per-pixel normal; projections under 5 % are skipped. Flat ground samples only the
+  top projection, so the cost appears on slopes. Tangent frames are right-handed around each
+  axis, so side textures aren't mirrored. Normal maps are applied as offsets along each
+  projection's tangent and bitangent (a UDN blend) around the geometric normal.
+  - Sampling uses `textureSampleGrad` with the world position's derivatives taken before the
+    hole discard, so the branches that skip layers and projections stay valid WGSL.
+- **Tiers.** Full blends all eight layers. Downlevel reads only the first splat map (layers 0–3)
+  and fades the side projections out between 75 % and 100 % of the level-0 range, so triplanar
+  mapping is limited to the nearest level of detail.
+- **Macro variation** multiplies albedo by two octaves of value noise (47 m and 173 m) hashed in
+  integer arithmetic, so every GPU draws the same pattern.
+- **Engine and cooking.** The game plugin loads layer textures when the terrain spawns (a missing
+  or ill-sized texture is logged and drawn plain). Cooking treats them as material textures
+  (albedo as colour, normals as normal maps, ORM as data), checks that they exist, and checks
+  their sizes.
+
 ### Later milestones
 This record gets an addendum as each part lands:
-- **Materials:** height-blended splat layers from texture arrays, triplanar on steep slopes.
-  Downlevel uses four layers.
 - **Physics:** one rapier heightfield per tile near each streaming source, with removed cells
   for holes.
 - **Streaming:** priority rings, asynchronous VFS reads, at most two GPU uploads per frame,

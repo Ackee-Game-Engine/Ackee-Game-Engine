@@ -6,13 +6,25 @@
 //! selected on the CPU ([`ackee_terrain::lod::select`]) for the camera and, with coarser
 //! ranges, for each shadow cascade, and drawn as instances of one shared grid mesh. Instances
 //! are vertex attributes, so the Downlevel tier needs no storage buffers.
+//!
+//! The layers' albedo, normal and ORM textures live in three more arrays, one layer each
+//! ([`Renderer::set_terrain_textures`](crate::Renderer::set_terrain_textures)). Block-compressed
+//! cooked textures stay compressed where the GPU supports it; layers without a texture of a
+//! kind get a plain one (white albedo, flat normal, unoccluded rough dielectric).
 
 use std::collections::HashMap;
 
+use ackee_asset::{
+    ColorSpace, CookedTexture, ImageData, TextureData, TextureEncoding, TextureUsage,
+    mip_level_count,
+};
 use ackee_core::math::{Mat4, Vec3};
 use ackee_ecs::Component;
 use ackee_terrain::lod::{GRID, LodRanges, LodSource, SelectedNode, TileBounds};
-use ackee_terrain::{CELL_RESOLUTION, MAX_LAYERS, TerrainLayout, TileData, VERTEX_RESOLUTION};
+use ackee_terrain::material::{array_size, mip_offset, mip_size};
+use ackee_terrain::{
+    CELL_RESOLUTION, MAX_LAYERS, TerrainLayout, TextureKind, TileData, VERTEX_RESOLUTION,
+};
 use bytemuck::{Pod, Zeroable};
 
 use crate::gpu_scene::{Aabb, Frustum};
@@ -35,8 +47,12 @@ pub struct TerrainDesc {
     pub world_size: f32,
     /// Height of the highest sample in meters.
     pub height_scale: f32,
-    /// Linear RGB albedo and roughness per splat layer (at most eight).
+    /// How each splat layer looks (at most eight).
     pub layers: Vec<TerrainLayerLook>,
+    /// How far layer heights reach into each other where layers blend (above 0, at most 1).
+    pub height_blend: f32,
+    /// How strongly noise varies the brightness across the terrain (0 to 1).
+    pub macro_variation: f32,
     /// How many level-0 nodes away the finest detail reaches (at least 2).
     pub detail: f32,
     /// Tiles the GPU holds at once (at most [`MAX_TERRAIN_SLOTS`]).
@@ -53,20 +69,57 @@ impl TerrainDesc {
     }
 }
 
-/// The shading of one splat layer until layers have textures.
+/// The factors of one splat layer; its textures are set with
+/// [`Renderer::set_terrain_textures`](crate::Renderer::set_terrain_textures).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TerrainLayerLook {
+    /// Linear RGB multiplying the albedo texture.
     pub albedo: [f32; 3],
+    /// Multiplies the ORM texture's roughness.
     pub roughness: f32,
+    pub normal_scale: f32,
+    /// Meters one texture repeat covers.
+    pub size: f32,
 }
 
 impl Default for TerrainLayerLook {
     fn default() -> Self {
         Self {
-            albedo: [0.5, 0.5, 0.5],
-            roughness: 0.9,
+            albedo: [1.0; 3],
+            roughness: 1.0,
+            normal_scale: 1.0,
+            size: 4.0,
         }
     }
+}
+
+/// One layer's textures: sRGB albedo with height in alpha, a tangent-space normal map (X and
+/// Y; green up the image) and occlusion, roughness and metallic in red, green and blue.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct TerrainLayerTextures<'a> {
+    pub albedo: Option<&'a TextureData>,
+    pub normal: Option<&'a TextureData>,
+    pub orm: Option<&'a TextureData>,
+}
+
+impl<'a> TerrainLayerTextures<'a> {
+    fn get(&self, kind: TextureKind) -> Option<&'a TextureData> {
+        match kind {
+            TextureKind::Albedo => self.albedo,
+            TextureKind::Normal => self.normal,
+            TextureKind::Orm => self.orm,
+        }
+    }
+}
+
+/// A layer texture that couldn't join its array: its size is not the array's size or a
+/// power-of-two multiple of it. The layer draws without a texture of that kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TerrainTextureMisfit {
+    pub layer: usize,
+    pub kind: TextureKind,
+    pub size: (u32, u32),
+    pub array_size: (u32, u32),
 }
 
 /// Draws a terrain uploaded with [`crate::Renderer::create_terrain`] at the entity's
@@ -85,6 +138,8 @@ pub struct GpuTerrain {
     heights: wgpu::Texture,
     holes: wgpu::Texture,
     splat: wgpu::Texture,
+    /// Albedo, normal and ORM, in [`TextureKind::ALL`] order.
+    layer_arrays: [wgpu::Texture; 3],
     uniform: wgpu::Buffer,
     pub(crate) bind_group: wgpu::BindGroup,
     /// Uploaded tiles: their slot and node bounds.
@@ -104,6 +159,17 @@ impl GpuTerrain {
 
     pub fn desc(&self) -> &TerrainDesc {
         &self.desc
+    }
+
+    /// The size, format and layer count of the texture array for a kind of layer texture.
+    pub fn layer_array(&self, kind: TextureKind) -> (u32, u32, wgpu::TextureFormat, u32) {
+        let texture = &self.layer_arrays[kind as usize];
+        (
+            texture.width(),
+            texture.height(),
+            texture.format(),
+            texture.depth_or_array_layers(),
+        )
     }
 }
 
@@ -141,7 +207,15 @@ struct TerrainUniform {
     origin: [f32; 4],
     params: [f32; 4],
     camera: [f32; 4],
-    layers: [[f32; 4]; MAX_LAYERS],
+    material: [f32; 4],
+    layers: [TerrainLayerUniform; MAX_LAYERS],
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+struct TerrainLayerUniform {
+    look: [f32; 4],
+    tiling: [f32; 4],
 }
 
 const GRID_ATTRIBUTES: [wgpu::VertexAttribute; 1] = wgpu::vertex_attr_array![0 => Uint32x3];
@@ -222,6 +296,7 @@ pub(crate) struct TerrainDraw {
 pub(crate) struct TerrainGpu {
     pub layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
+    layer_sampler: wgpu::Sampler,
     pipelines: Option<TerrainPipelines>,
     grid_vertices: wgpu::Buffer,
     grid_indices: wgpu::Buffer,
@@ -298,12 +373,44 @@ impl TerrainGpu {
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
+                texture(
+                    5,
+                    wgpu::TextureSampleType::Float { filterable: true },
+                    wgpu::ShaderStages::FRAGMENT,
+                ),
+                texture(
+                    6,
+                    wgpu::TextureSampleType::Float { filterable: true },
+                    wgpu::ShaderStages::FRAGMENT,
+                ),
+                texture(
+                    7,
+                    wgpu::TextureSampleType::Float { filterable: true },
+                    wgpu::ShaderStages::FRAGMENT,
+                ),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 8,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
             ],
         });
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("ackee terrain sampler"),
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        // Like the material sampler; wgpu lowers the anisotropy where it isn't supported.
+        let layer_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("ackee terrain layer sampler"),
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::Repeat,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            anisotropy_clamp: 16,
             ..Default::default()
         });
         let (vertices, indices) = grid_mesh();
@@ -321,6 +428,7 @@ impl TerrainGpu {
         Self {
             layout,
             sampler,
+            layer_sampler,
             pipelines: None,
             grid_vertices,
             grid_indices,
@@ -459,11 +567,16 @@ impl TerrainGpu {
         }
     }
 
-    /// A terrain with empty slots.
-    pub fn create(&self, device: &wgpu::Device, desc: &TerrainDesc) -> GpuTerrain {
-        let slots = desc.slots.clamp(1, MAX_TERRAIN_SLOTS);
+    /// A terrain with empty slots and untextured layers.
+    pub fn create(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        desc: &TerrainDesc,
+    ) -> GpuTerrain {
+        // Arrays keep at least two layers: GL can't bind a single-layer texture as an array.
         let tiles = desc.tiles.0 * desc.tiles.1;
-        let slots = slots.min(tiles.max(1));
+        let slots = desc.slots.clamp(2, MAX_TERRAIN_SLOTS).min(tiles.max(2));
         let array = |label, size: u32, layers: u32, format| {
             device.create_texture(&wgpu::TextureDescriptor {
                 label: Some(label),
@@ -499,13 +612,73 @@ impl TerrainGpu {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let layers = layer_count(desc);
+        let layer_arrays = TextureKind::ALL.map(|kind| {
+            let (array, _) = LayerArray::build(kind, &[], layers, false);
+            array.upload(device, queue)
+        });
+        let bind_group =
+            self.bind_group(device, &uniform, [&heights, &holes, &splat], &layer_arrays);
+        GpuTerrain {
+            desc: TerrainDesc {
+                slots,
+                ..desc.clone()
+            },
+            heights,
+            holes,
+            splat,
+            layer_arrays,
+            uniform,
+            bind_group,
+            tiles: HashMap::new(),
+            free: (0..slots).rev().collect(),
+        }
+    }
+
+    /// Replaces a terrain's layer textures (one entry per layer; missing entries and kinds
+    /// are untextured). `compressed` keeps block-compressed cooked textures compressed.
+    /// Returns the textures that couldn't join their array.
+    pub fn set_textures(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        terrain: &mut GpuTerrain,
+        textures: &[TerrainLayerTextures<'_>],
+        compressed: bool,
+    ) -> Vec<TerrainTextureMisfit> {
+        let layers = layer_count(&terrain.desc);
+        let mut misfits = Vec::new();
+        terrain.layer_arrays = TextureKind::ALL.map(|kind| {
+            let of_kind: Vec<Option<&TextureData>> =
+                textures.iter().map(|layer| layer.get(kind)).collect();
+            let (array, kind_misfits) = LayerArray::build(kind, &of_kind, layers, compressed);
+            misfits.extend(kind_misfits);
+            array.upload(device, queue)
+        });
+        terrain.bind_group = self.bind_group(
+            device,
+            &terrain.uniform,
+            [&terrain.heights, &terrain.holes, &terrain.splat],
+            &terrain.layer_arrays,
+        );
+        misfits
+    }
+
+    fn bind_group(
+        &self,
+        device: &wgpu::Device,
+        uniform: &wgpu::Buffer,
+        [heights, holes, splat]: [&wgpu::Texture; 3],
+        layer_arrays: &[wgpu::Texture; 3],
+    ) -> wgpu::BindGroup {
         let view = |texture: &wgpu::Texture| {
             texture.create_view(&wgpu::TextureViewDescriptor {
                 dimension: Some(wgpu::TextureViewDimension::D2Array),
                 ..Default::default()
             })
         };
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        let [albedo, normal, orm] = layer_arrays.each_ref().map(view);
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("ackee terrain bind group"),
             layout: &self.layout,
             entries: &[
@@ -515,35 +688,38 @@ impl TerrainGpu {
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&view(&heights)),
+                    resource: wgpu::BindingResource::TextureView(&view(heights)),
                 },
                 wgpu::BindGroupEntry {
                     binding: 2,
-                    resource: wgpu::BindingResource::TextureView(&view(&holes)),
+                    resource: wgpu::BindingResource::TextureView(&view(holes)),
                 },
                 wgpu::BindGroupEntry {
                     binding: 3,
-                    resource: wgpu::BindingResource::TextureView(&view(&splat)),
+                    resource: wgpu::BindingResource::TextureView(&view(splat)),
                 },
                 wgpu::BindGroupEntry {
                     binding: 4,
                     resource: wgpu::BindingResource::Sampler(&self.sampler),
                 },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: wgpu::BindingResource::TextureView(&albedo),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 6,
+                    resource: wgpu::BindingResource::TextureView(&normal),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 7,
+                    resource: wgpu::BindingResource::TextureView(&orm),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 8,
+                    resource: wgpu::BindingResource::Sampler(&self.layer_sampler),
+                },
             ],
-        });
-        GpuTerrain {
-            desc: TerrainDesc {
-                slots,
-                ..desc.clone()
-            },
-            heights,
-            holes,
-            splat,
-            uniform,
-            bind_group,
-            tiles: HashMap::new(),
-            free: (0..slots).rev().collect(),
-        }
+        })
     }
 
     /// Selects every terrain's nodes for the camera and the cascades, writes the instances and
@@ -597,11 +773,15 @@ impl TerrainGpu {
                 .map(|r| (r.end - r.start) as u32)
                 .sum::<u32>();
             let [min_x, min_z] = layout.tile_min(0, 0);
-            let mut layers = [[0.5, 0.5, 0.5, 0.9]; MAX_LAYERS];
-            for (slot, look) in layers.iter_mut().zip(&terrain.desc.layers) {
+            let default_look = TerrainLayerLook::default();
+            let layers = std::array::from_fn(|i| {
+                let look = terrain.desc.layers.get(i).unwrap_or(&default_look);
                 let [r, g, b] = look.albedo;
-                *slot = [r, g, b, look.roughness];
-            }
+                TerrainLayerUniform {
+                    look: [r, g, b, look.roughness],
+                    tiling: [1.0 / look.size.max(1e-3), look.normal_scale, 0.0, 0.0],
+                }
+            });
             let uniform = TerrainUniform {
                 origin: [
                     origin.x + min_x,
@@ -616,6 +796,12 @@ impl TerrainGpu {
                     terrain.desc.layers.len().clamp(1, MAX_LAYERS) as f32,
                 ],
                 camera: camera.extend(1.0).to_array(),
+                material: [
+                    terrain.desc.height_blend.clamp(1e-3, 1.0),
+                    terrain.desc.macro_variation.clamp(0.0, 1.0),
+                    ranges.ranges[0],
+                    0.0,
+                ],
                 layers,
             };
             queue.write_buffer(&terrain.uniform, 0, bytemuck::bytes_of(&uniform));
@@ -761,6 +947,225 @@ fn create_instance_buffer(device: &wgpu::Device, capacity: u64) -> wgpu::Buffer 
     })
 }
 
+/// Layers in a terrain's texture arrays: one per splat layer, and at least two (see
+/// [`TerrainGpu::create`]).
+fn layer_count(desc: &TerrainDesc) -> usize {
+    desc.layers.len().clamp(2, MAX_LAYERS)
+}
+
+/// A texture array's contents, built on the CPU.
+#[derive(Debug, PartialEq)]
+struct LayerArray {
+    kind: TextureKind,
+    width: u32,
+    height: u32,
+    mips: u32,
+    layers: u32,
+    encoding: TextureEncoding,
+    /// Layer by layer, each layer's mip levels largest first.
+    bytes: Vec<u8>,
+}
+
+/// How the renderer stores each kind of layer texture.
+trait LayerTextureKind: Copy {
+    fn color_space(self) -> ColorSpace;
+    fn usage(self) -> TextureUsage;
+    fn compressed_encoding(self) -> TextureEncoding;
+    fn plain_texel(self) -> [u8; 4];
+}
+
+impl LayerTextureKind for TextureKind {
+    fn color_space(self) -> ColorSpace {
+        match self {
+            TextureKind::Albedo => ColorSpace::Srgb,
+            TextureKind::Normal | TextureKind::Orm => ColorSpace::Linear,
+        }
+    }
+
+    fn usage(self) -> TextureUsage {
+        TextureUsage {
+            color: self == TextureKind::Albedo,
+            normal: self == TextureKind::Normal,
+            data: self == TextureKind::Orm,
+            sprite: false,
+        }
+    }
+
+    /// The encoding a cooked texture of this kind has when it is compressed.
+    fn compressed_encoding(self) -> TextureEncoding {
+        match self {
+            TextureKind::Normal => TextureEncoding::Bc5,
+            TextureKind::Albedo | TextureKind::Orm => TextureEncoding::Bc7,
+        }
+    }
+
+    /// The texel of a layer without a texture of this kind: white albedo at full height, a
+    /// flat normal, and no occlusion, full roughness and no metal.
+    fn plain_texel(self) -> [u8; 4] {
+        match self {
+            TextureKind::Albedo => [255, 255, 255, 255],
+            TextureKind::Normal => [128, 128, 255, 255],
+            TextureKind::Orm => [255, 255, 0, 255],
+        }
+    }
+}
+
+/// Size of plain arrays (no layer has a texture of the kind).
+const PLAIN_SIZE: u32 = 4;
+
+impl LayerArray {
+    /// Builds the array for `layers` layers from each layer's texture of `kind` (missing
+    /// entries are plain). Textures that can't join are left out and returned.
+    fn build(
+        kind: TextureKind,
+        textures: &[Option<&TextureData>],
+        layers: usize,
+        compressed: bool,
+    ) -> (Self, Vec<TerrainTextureMisfit>) {
+        let given: Vec<(usize, &TextureData)> = textures
+            .iter()
+            .take(layers)
+            .enumerate()
+            .filter_map(|(layer, texture)| texture.map(|texture| (layer, texture)))
+            .collect();
+        let sizes: Vec<(u32, u32)> = given
+            .iter()
+            .map(|(_, texture)| (texture.width(), texture.height()))
+            .collect();
+        let (width, height) = array_size(&sizes).unwrap_or((PLAIN_SIZE, PLAIN_SIZE));
+        let mut misfits = Vec::new();
+        let mut fitting: Vec<Option<(&TextureData, usize)>> = vec![None; layers];
+        for ((layer, texture), size) in given.into_iter().zip(sizes) {
+            match mip_offset(size, (width, height)) {
+                Some(offset) => fitting[layer] = Some((texture, offset)),
+                None => misfits.push(TerrainTextureMisfit {
+                    layer,
+                    kind,
+                    size,
+                    array_size: (width, height),
+                }),
+            }
+        }
+        let mips = mip_level_count(width, height);
+        let target = kind.compressed_encoding();
+        let blocks = width.is_multiple_of(4) && height.is_multiple_of(4);
+        let any = fitting.iter().any(Option::is_some);
+        let all_compressed = fitting.iter().flatten().all(|(texture, _)| {
+            matches!(texture, TextureData::Cooked(cooked) if cooked.encoding == target)
+        });
+        let encoding = if compressed && blocks && any && all_compressed {
+            target
+        } else {
+            TextureEncoding::Rgba8
+        };
+        let plain = plain_levels(kind, encoding, (width, height), mips);
+        let mut bytes = Vec::new();
+        for layer in fitting {
+            match layer {
+                None => bytes.extend_from_slice(&plain),
+                Some((TextureData::Cooked(cooked), offset)) if cooked.encoding == encoding => {
+                    for level in &cooked.levels[offset..offset + mips as usize] {
+                        bytes.extend_from_slice(level);
+                    }
+                }
+                Some((TextureData::Cooked(cooked), offset)) => {
+                    for level in offset..offset + mips as usize {
+                        bytes.extend_from_slice(&cooked.decode_level(level).rgba8);
+                    }
+                }
+                Some((TextureData::Image(image), offset)) => {
+                    let mut level = image.clone();
+                    for _ in 0..offset {
+                        level = level.downsample(kind.color_space());
+                    }
+                    for mip in level.mip_chain(kind.color_space()) {
+                        bytes.extend_from_slice(&mip.rgba8);
+                    }
+                }
+            }
+        }
+        let array = Self {
+            kind,
+            width,
+            height,
+            mips,
+            layers: layers as u32,
+            encoding,
+            bytes,
+        };
+        (array, misfits)
+    }
+
+    fn format(&self) -> wgpu::TextureFormat {
+        use wgpu::TextureFormat as F;
+        match (self.encoding, self.kind) {
+            (TextureEncoding::Rgba8, TextureKind::Albedo) => F::Rgba8UnormSrgb,
+            (TextureEncoding::Rgba8, _) => F::Rgba8Unorm,
+            (TextureEncoding::Bc7, TextureKind::Albedo) => F::Bc7RgbaUnormSrgb,
+            (TextureEncoding::Bc7, _) => F::Bc7RgbaUnorm,
+            (TextureEncoding::Bc5, _) => F::Bc5RgUnorm,
+        }
+    }
+
+    fn upload(&self, device: &wgpu::Device, queue: &wgpu::Queue) -> wgpu::Texture {
+        use wgpu::util::DeviceExt;
+        device.create_texture_with_data(
+            queue,
+            &wgpu::TextureDescriptor {
+                label: Some(match self.kind {
+                    TextureKind::Albedo => "ackee terrain albedo",
+                    TextureKind::Normal => "ackee terrain normals",
+                    TextureKind::Orm => "ackee terrain orm",
+                }),
+                size: wgpu::Extent3d {
+                    width: self.width,
+                    height: self.height,
+                    depth_or_array_layers: self.layers,
+                },
+                mip_level_count: self.mips,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: self.format(),
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            },
+            wgpu::util::TextureDataOrder::LayerMajor,
+            &self.bytes,
+        )
+    }
+}
+
+/// Every mip level of a plain layer, largest first.
+fn plain_levels(
+    kind: TextureKind,
+    encoding: TextureEncoding,
+    size: (u32, u32),
+    mips: u32,
+) -> Vec<u8> {
+    let texel = kind.plain_texel();
+    // A uniform image compresses to the same block everywhere: encode one and repeat it.
+    let block = (encoding != TextureEncoding::Rgba8).then(|| {
+        let image = ImageData {
+            width: 4,
+            height: 4,
+            rgba8: texel.repeat(16),
+        };
+        CookedTexture::cook(&image, kind.usage(), true).levels[0].clone()
+    });
+    let mut bytes = Vec::new();
+    for level in 0..mips as usize {
+        let (width, height) = mip_size(size, level);
+        match &block {
+            None => bytes.extend(texel.repeat((width * height) as usize)),
+            Some(block) => {
+                let blocks = encoding.level_bytes(width, height) / block.len();
+                bytes.extend(block.repeat(blocks));
+            }
+        }
+    }
+    bytes
+}
+
 /// Uploads a tile into a free slot (or its existing one). False when every slot is taken.
 pub(crate) fn upload_tile(
     queue: &wgpu::Queue,
@@ -868,6 +1273,110 @@ mod tests {
     fn instances_match_their_attributes() {
         assert_eq!(size_of::<TerrainInstance>(), 56);
         assert_eq!(size_of::<GridVertex>(), 12);
-        assert_eq!(size_of::<TerrainUniform>(), 3 * 16 + 8 * 16);
+        assert_eq!(size_of::<TerrainUniform>(), 4 * 16 + 8 * 32);
+    }
+
+    fn image(size: u32, texel: [u8; 4]) -> ImageData {
+        ImageData {
+            width: size,
+            height: size,
+            rgba8: texel.repeat((size * size) as usize),
+        }
+    }
+
+    fn cooked(size: u32, texel: [u8; 4], kind: TextureKind) -> TextureData {
+        TextureData::Cooked(CookedTexture::cook(&image(size, texel), kind.usage(), true))
+    }
+
+    #[test]
+    fn plain_arrays_have_a_layer_per_splat_layer_and_neutral_texels() {
+        for kind in TextureKind::ALL {
+            let (array, misfits) = LayerArray::build(kind, &[], 2, true);
+            assert!(misfits.is_empty());
+            assert_eq!(
+                (array.width, array.height, array.mips, array.layers),
+                (4, 4, 3, 2)
+            );
+            assert_eq!(array.encoding, TextureEncoding::Rgba8);
+            assert_eq!(array.bytes.len(), 2 * (16 + 4 + 1) * 4);
+            assert!(array.bytes.chunks(4).all(|t| t == kind.plain_texel()));
+        }
+    }
+
+    #[test]
+    fn images_join_with_their_mips_and_odd_sizes_are_left_out() {
+        let big = TextureData::Image(image(16, [10, 20, 30, 40]));
+        let small = TextureData::Image(image(8, [50, 60, 70, 80]));
+        let odd = TextureData::Image(image(6, [1, 1, 1, 1]));
+        let (array, misfits) = LayerArray::build(
+            TextureKind::Orm,
+            &[Some(&big), None, Some(&small), Some(&odd)],
+            4,
+            true,
+        );
+        assert_eq!(
+            (array.width, array.height, array.mips, array.layers),
+            (8, 8, 4, 4)
+        );
+        assert_eq!(array.encoding, TextureEncoding::Rgba8);
+        assert_eq!(
+            misfits,
+            [TerrainTextureMisfit {
+                layer: 3,
+                kind: TextureKind::Orm,
+                size: (6, 6),
+                array_size: (8, 8),
+            }]
+        );
+        let per_layer = ((64 + 16 + 4 + 1) * 4) as usize;
+        let layer = |i: usize| &array.bytes[i * per_layer..(i + 1) * per_layer];
+        assert!(layer(0).chunks(4).all(|t| t == [10, 20, 30, 40]));
+        assert!(
+            layer(1)
+                .chunks(4)
+                .all(|t| t == TextureKind::Orm.plain_texel())
+        );
+        assert!(layer(2).chunks(4).all(|t| t == [50, 60, 70, 80]));
+        assert!(
+            layer(3)
+                .chunks(4)
+                .all(|t| t == TextureKind::Orm.plain_texel())
+        );
+    }
+
+    #[test]
+    fn cooked_textures_stay_compressed_only_when_all_are() {
+        let normal = cooked(16, [200, 100, 255, 255], TextureKind::Normal);
+        let (array, _) = LayerArray::build(TextureKind::Normal, &[None, Some(&normal)], 3, true);
+        assert_eq!(array.encoding, TextureEncoding::Bc5);
+        assert_eq!(array.format(), wgpu::TextureFormat::Bc5RgUnorm);
+        let level_bytes: usize = (0..5)
+            .map(|l| {
+                let (w, h) = mip_size((16, 16), l);
+                TextureEncoding::Bc5.level_bytes(w, h)
+            })
+            .sum();
+        assert_eq!(array.bytes.len(), 3 * level_bytes);
+        let TextureData::Cooked(source) = &normal else {
+            unreachable!()
+        };
+        assert_eq!(
+            &array.bytes[level_bytes..level_bytes + source.levels[0].len()],
+            &source.levels[0][..]
+        );
+
+        // Without GPU support, or next to an image, everything is decoded.
+        let (array, _) = LayerArray::build(TextureKind::Normal, &[Some(&normal)], 2, false);
+        assert_eq!(array.encoding, TextureEncoding::Rgba8);
+        let image = TextureData::Image(image(16, [128, 128, 255, 255]));
+        let (array, _) =
+            LayerArray::build(TextureKind::Normal, &[Some(&normal), Some(&image)], 2, true);
+        assert_eq!(array.encoding, TextureEncoding::Rgba8);
+        assert_eq!(&array.bytes[..2], &[200, 100]);
+
+        // Albedo compresses to sRGB BC7.
+        let albedo = cooked(8, [255, 0, 0, 255], TextureKind::Albedo);
+        let (array, _) = LayerArray::build(TextureKind::Albedo, &[Some(&albedo)], 2, true);
+        assert_eq!(array.format(), wgpu::TextureFormat::Bc7RgbaUnormSrgb);
     }
 }

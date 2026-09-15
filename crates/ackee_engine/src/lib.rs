@@ -21,12 +21,13 @@ pub mod cook;
 pub mod engine_components;
 mod error;
 pub mod game;
+pub mod netplay;
 pub mod replication;
 mod runner;
 pub mod schedule;
 mod scripting;
 
-pub use app::{App, AppExit, Plugin};
+pub use app::{App, AppExit, Plugin, Simulation};
 pub use error::EngineError;
 pub use schedule::{Schedule, Stage, SystemSpec, system};
 pub use scripting::{ModuleId, ReloadReport, ScriptError, ScriptHost, ScriptPlugin};

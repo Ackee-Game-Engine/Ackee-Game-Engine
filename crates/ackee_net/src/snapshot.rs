@@ -1,0 +1,1196 @@
+//! Snapshots: the server's replicated state, sent to each client as deltas against the last
+//! snapshot that client acknowledged.
+//!
+//! Every snapshot interval the server gathers each replicated entity's values (through the
+//! [`ReplicationRegistry`]) and, for every client:
+//! 1. decides which entities are *relevant* (a [`SpatialGrid`] of 32 m cells narrows the
+//!    `Distance` ones, with hysteresis so entities do not flicker at the edge);
+//! 2. compares them with the baseline (the last snapshot the client acknowledged), so an
+//!    unchanged entity costs two bits and a changed one only its dirty fields;
+//! 3. shares a per-packet byte budget out by a priority accumulator: every relevant entity
+//!    with changes gains its priority each snapshot, the highest go first, and those that
+//!    fit are reset. Entities left out are marked unchanged, so the delta stays consistent
+//!    and they gain priority for the next packet.
+//!
+//! Both sides keep a ring of the last [`RING`] snapshot records (the state the client knows
+//! after applying each one) so deltas can refer to them by tick. A client acknowledges the
+//! newest tick it applied ([`encode_ack`]); a server without an acknowledged baseline in its
+//! ring sends everything in full.
+//!
+//! Spawns and despawns of entities that were not in the level travel on the reliable
+//! ordered channel ([`Spawn`], [`Despawn`]), stamped with their tick.
+
+use std::collections::{HashMap, HashSet, VecDeque};
+
+use ackee_core::math::Vec3;
+use ackee_ecs::World;
+use ackee_reflect::PropertyValue;
+use ackee_reflect::binary::{BitReader, BitWriter, DecodeError};
+
+use crate::ids::NetId;
+use crate::registry::ReplicationRegistry;
+use crate::replicated::{Owner, Relevancy, Replicated};
+use crate::transport::PeerId;
+use crate::wire;
+
+/// Snapshot records each side keeps to serve as delta baselines.
+pub const RING: usize = 32;
+/// The oldest acknowledged baseline (in snapshots) a server still deltas against; older
+/// ones get a full snapshot, so a client whose ring moved on never meets an unknown tick.
+pub const MAX_BASELINE_AGE: u64 = 16;
+/// Message bytes a snapshot fills before entities wait for the next one.
+pub const SNAPSHOT_BUDGET_BYTES: usize = 1100;
+/// The relevancy grid's cell size in metres.
+pub const CELL_SIZE: f32 = 32.0;
+/// How far beyond its distance an entity stays relevant once it was, in metres.
+pub const HYSTERESIS: f32 = 8.0;
+
+/// One entity's replicated values: registry component index and its field values, sorted
+/// by component index.
+pub type EntityValues = Vec<(usize, Vec<PropertyValue>)>;
+
+/// Per component: its index and one flag per field that differs from the baseline.
+type DirtyFields = Vec<(usize, Vec<bool>)>;
+
+/// What the server knows about a replicated entity when it builds snapshots.
+#[derive(Debug, Clone)]
+pub struct ReplicatedEntity {
+    pub id: NetId,
+    /// World position, for distance relevancy.
+    pub position: Vec3,
+    pub replicated: Replicated,
+    pub values: EntityValues,
+}
+
+/// Buckets entities by 32 m cells so distance relevancy looks at a few cells, not at
+/// every entity.
+#[derive(Debug, Default)]
+pub struct SpatialGrid {
+    cells: HashMap<[i32; 3], Vec<usize>>,
+}
+
+impl SpatialGrid {
+    fn cell(position: Vec3) -> [i32; 3] {
+        let c = (position / CELL_SIZE).floor();
+        [c.x as i32, c.y as i32, c.z as i32]
+    }
+
+    /// Rebuilds the grid from `entities` (indices into it are what queries return).
+    pub fn rebuild(&mut self, entities: &[ReplicatedEntity]) {
+        self.cells.clear();
+        for (index, entity) in entities.iter().enumerate() {
+            self.cells
+                .entry(Self::cell(entity.position))
+                .or_default()
+                .push(index);
+        }
+    }
+
+    /// Indices of entities in cells within `radius` of `center` (a superset of those within
+    /// the distance; callers check exact distances).
+    pub fn near(&self, center: Vec3, radius: f32) -> Vec<usize> {
+        let reach = (radius / CELL_SIZE).ceil() as i32;
+        let [cx, cy, cz] = Self::cell(center);
+        let mut found = Vec::new();
+        for x in cx - reach..=cx + reach {
+            for y in cy - reach..=cy + reach {
+                for z in cz - reach..=cz + reach {
+                    if let Some(indices) = self.cells.get(&[x, y, z]) {
+                        found.extend_from_slice(indices);
+                    }
+                }
+            }
+        }
+        found
+    }
+}
+
+/// The state a client knows after applying one snapshot: every entity it holds and the
+/// values it has for them.
+#[derive(Debug, Clone, Default)]
+pub struct SnapshotRecord {
+    pub tick: u64,
+    /// In the order the entities were listed, which the next delta relies on.
+    pub entities: Vec<(NetId, EntityValues)>,
+}
+
+impl SnapshotRecord {
+    fn index_of(&self, id: NetId) -> Option<usize> {
+        self.entities.iter().position(|(e, _)| *e == id)
+    }
+}
+
+/// Per-client sending state.
+#[derive(Debug, Default)]
+struct ClientSnapshots {
+    ring: VecDeque<SnapshotRecord>,
+    acked: Option<u64>,
+    accumulators: HashMap<NetId, f32>,
+    /// Entities that were relevant last time (for hysteresis).
+    relevant: HashSet<NetId>,
+}
+
+impl ClientSnapshots {
+    fn baseline(&self, tick: u64) -> Option<&SnapshotRecord> {
+        let acked = self.acked?;
+        if tick.saturating_sub(acked) > MAX_BASELINE_AGE * 4 {
+            return None;
+        }
+        self.ring.iter().find(|r| r.tick == acked)
+    }
+}
+
+/// Builds each client's snapshots on the server.
+#[derive(Debug, Default)]
+pub struct Snapshotter {
+    clients: HashMap<PeerId, ClientSnapshots>,
+    grid: SpatialGrid,
+}
+
+/// A snapshot the server built: the message, and what it holds.
+#[derive(Debug)]
+pub struct BuiltSnapshot {
+    pub bytes: Vec<u8>,
+    /// Entities sent with changes.
+    pub changed: usize,
+    /// Entities sent for the first time (in full).
+    pub new: usize,
+    /// Relevant entities whose changes did not fit the budget.
+    pub deferred: usize,
+}
+
+impl Snapshotter {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn add_client(&mut self, peer: PeerId) {
+        self.clients.entry(peer).or_default();
+    }
+
+    pub fn remove_client(&mut self, peer: PeerId) {
+        self.clients.remove(&peer);
+    }
+
+    pub fn has_client(&self, peer: PeerId) -> bool {
+        self.clients.contains_key(&peer)
+    }
+
+    /// Records that `peer` applied the snapshot of `tick` (ignored if older than the last).
+    pub fn ack(&mut self, peer: PeerId, tick: u64) {
+        if let Some(client) = self.clients.get_mut(&peer)
+            && client.acked.is_none_or(|acked| tick > acked)
+            && client.ring.iter().any(|r| r.tick == tick)
+        {
+            client.acked = Some(tick);
+        }
+    }
+
+    /// The last tick `peer` acknowledged.
+    pub fn acked(&self, peer: PeerId) -> Option<u64> {
+        self.clients.get(&peer)?.acked
+    }
+
+    /// Call once per snapshot before [`build`](Self::build) for each client.
+    pub fn begin(&mut self, entities: &[ReplicatedEntity]) {
+        self.grid.rebuild(entities);
+    }
+
+    /// Which of `entities` `peer` should get: everything `Always`, its own `OwnerOnly`
+    /// entities, and `Distance` ones within reach of `view` (with hysteresis).
+    fn relevant(
+        &mut self,
+        peer: PeerId,
+        view: Option<Vec3>,
+        entities: &[ReplicatedEntity],
+    ) -> Vec<usize> {
+        let client = self.clients.entry(peer).or_default();
+        let mut result = Vec::new();
+        let mut now_relevant = HashSet::new();
+        let mut near = Vec::new();
+        let far_reach = entities
+            .iter()
+            .filter_map(|e| match e.replicated.relevancy {
+                Relevancy::Distance(r) => Some(r + HYSTERESIS),
+                _ => None,
+            })
+            .fold(0.0f32, f32::max);
+        if let Some(view) = view
+            && far_reach > 0.0
+        {
+            near = self.grid.near(view, far_reach);
+            near.sort_unstable();
+        }
+        for (index, entity) in entities.iter().enumerate() {
+            let owned = entity.replicated.owner == Owner::Client(peer);
+            let include = match entity.replicated.relevancy {
+                Relevancy::Always => true,
+                Relevancy::OwnerOnly => owned,
+                Relevancy::Distance(radius) => {
+                    owned
+                        || match view {
+                            Some(view) if near.binary_search(&index).is_ok() => {
+                                let limit = if client.relevant.contains(&entity.id) {
+                                    radius + HYSTERESIS
+                                } else {
+                                    radius
+                                };
+                                view.distance(entity.position) <= limit
+                            }
+                            _ => false,
+                        }
+                }
+            };
+            if include {
+                result.push(index);
+                now_relevant.insert(entity.id);
+            }
+        }
+        client.relevant = now_relevant;
+        result
+    }
+
+    /// Builds the snapshot of `tick` for `peer`: `entities` are every replicated entity with
+    /// its current values, `view` the position the client sees from (its player).
+    pub fn build(
+        &mut self,
+        peer: PeerId,
+        tick: u64,
+        view: Option<Vec3>,
+        entities: &[ReplicatedEntity],
+        registry: &ReplicationRegistry,
+        world: &World,
+    ) -> BuiltSnapshot {
+        let relevant = self.relevant(peer, view, entities);
+        let client = self.clients.entry(peer).or_default();
+        let baseline = client.baseline(tick).cloned();
+
+        // Sort relevant entities into: in the baseline (unchanged, changed or gone) and new.
+        let mut changed: Vec<(usize, DirtyFields)> = Vec::new();
+        let mut new: Vec<usize> = Vec::new();
+        let mut in_baseline: HashMap<NetId, usize> = HashMap::new();
+        for &index in &relevant {
+            let entity = &entities[index];
+            match baseline.as_ref().and_then(|b| b.index_of(entity.id)) {
+                Some(position) => {
+                    in_baseline.insert(entity.id, index);
+                    let dirty = dirty_fields(
+                        &baseline.as_ref().expect("checked").entities[position].1,
+                        &entity.values,
+                    );
+                    if !dirty.is_empty() {
+                        changed.push((index, dirty));
+                    }
+                }
+                None => new.push(index),
+            }
+        }
+
+        // Priority: everything with changes gains its priority; the highest go first.
+        for &(index, _) in &changed {
+            let entity = &entities[index];
+            *client.accumulators.entry(entity.id).or_insert(0.0) +=
+                entity.replicated.priority.max(0.0);
+        }
+        for &index in &new {
+            client.accumulators.remove(&entities[index].id);
+        }
+        changed.sort_by(|a, b| {
+            let pa = client
+                .accumulators
+                .get(&entities[a.0].id)
+                .copied()
+                .unwrap_or(0.0);
+            let pb = client
+                .accumulators
+                .get(&entities[b.0].id)
+                .copied()
+                .unwrap_or(0.0);
+            pb.partial_cmp(&pa)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| entities[a.0].id.cmp(&entities[b.0].id))
+        });
+
+        // Encode. New entities always go (a client must learn they exist); changed ones fill
+        // what is left of the budget.
+        let mut writer = BitWriter::new();
+        writer.write_bits(u64::from(wire::SNAPSHOT), 8);
+        writer.write_varint(tick);
+        writer.write_varint(baseline.as_ref().map_or(0, |b| b.tick));
+        let mut record = SnapshotRecord {
+            tick,
+            entities: Vec::new(),
+        };
+        let mut sent_changed = 0;
+        let mut deferred = 0;
+
+        // New entities first: a client must learn they exist, whatever the budget.
+        writer.write_varint(new.len() as u64);
+        for &index in &new {
+            let entity = &entities[index];
+            writer.write_varint(u64::from(entity.id.0));
+            encode_values(&mut writer, registry, world, &entity.values);
+            record.entities.push((entity.id, entity.values.clone()));
+        }
+
+        // Then the baseline's entities in order, as unchanged, changed or gone.
+        // Two bits per baseline entity come after the changes; reserve them first.
+        let baseline_bits = 2 * baseline.as_ref().map_or(0, |b| b.entities.len());
+        let budget_bits =
+            (SNAPSHOT_BUDGET_BYTES * 8).saturating_sub(writer.bit_len() + baseline_bits);
+        let mut fits: HashMap<NetId, &DirtyFields> = HashMap::new();
+        let mut used_bits = 0;
+        for (index, dirty) in &changed {
+            let entity = &entities[*index];
+            let mut probe = BitWriter::new();
+            encode_changes(&mut probe, registry, world, &entity.values, dirty);
+            let cost = probe.bit_len();
+            if used_bits + cost <= budget_bits {
+                used_bits += cost;
+                fits.insert(entity.id, dirty);
+                client.accumulators.insert(entity.id, 0.0);
+                sent_changed += 1;
+            } else {
+                deferred += 1;
+            }
+        }
+        if let Some(baseline) = &baseline {
+            for (id, old_values) in &baseline.entities {
+                match in_baseline.get(id) {
+                    None => {
+                        writer.write_bits(GONE, 2);
+                    }
+                    Some(&index) => match fits.get(id) {
+                        Some(dirty) => {
+                            writer.write_bits(CHANGED, 2);
+                            let entity = &entities[index];
+                            encode_changes(&mut writer, registry, world, &entity.values, dirty);
+                            record.entities.push((*id, entity.values.clone()));
+                        }
+                        None => {
+                            writer.write_bits(UNCHANGED, 2);
+                            record.entities.push((*id, old_values.clone()));
+                        }
+                    },
+                }
+            }
+        }
+
+        client.ring.push_back(record);
+        while client.ring.len() > RING {
+            client.ring.pop_front();
+        }
+        BuiltSnapshot {
+            bytes: writer.finish(),
+            changed: sent_changed,
+            new: new.len(),
+            deferred,
+        }
+    }
+}
+
+const UNCHANGED: u64 = 0;
+const CHANGED: u64 = 1;
+const GONE: u64 = 2;
+
+/// Per component the entity has now: the component index and one flag per field that
+/// differs from the baseline (a component the baseline lacks is all dirty). Empty when
+/// nothing changed.
+fn dirty_fields(old: &EntityValues, new: &EntityValues) -> DirtyFields {
+    let mut dirty = Vec::new();
+    for (component, values) in new {
+        let flags: Vec<bool> = match old.iter().find(|(c, _)| c == component) {
+            Some((_, old_values)) if old_values.len() == values.len() => {
+                values.iter().zip(old_values).map(|(a, b)| a != b).collect()
+            }
+            _ => vec![true; values.len()],
+        };
+        if flags.iter().any(|&f| f) {
+            dirty.push((*component, flags));
+        }
+    }
+    dirty
+}
+
+/// Every component and field, for an entity the client has not seen.
+fn encode_values(
+    writer: &mut BitWriter,
+    registry: &ReplicationRegistry,
+    world: &World,
+    values: &EntityValues,
+) {
+    writer.write_varint(values.len() as u64);
+    for (component, fields) in values {
+        writer.write_varint(*component as u64);
+        for (field, value) in fields.iter().enumerate() {
+            if let Err(error) = registry.encode_field(world, writer, *component, field, value) {
+                tracing::error!(%error, "replicated value not encodable");
+            }
+        }
+    }
+}
+
+/// The dirty fields of the dirty components.
+fn encode_changes(
+    writer: &mut BitWriter,
+    registry: &ReplicationRegistry,
+    world: &World,
+    values: &EntityValues,
+    dirty: &[(usize, Vec<bool>)],
+) {
+    writer.write_varint(dirty.len() as u64);
+    for (component, flags) in dirty {
+        writer.write_varint(*component as u64);
+        let Some((_, fields)) = values.iter().find(|(c, _)| c == component) else {
+            continue;
+        };
+        for (field, (value, &is_dirty)) in fields.iter().zip(flags).enumerate() {
+            writer.write_bool(is_dirty);
+            if is_dirty
+                && let Err(error) = registry.encode_field(world, writer, *component, field, value)
+            {
+                tracing::error!(%error, "replicated value not encodable");
+            }
+        }
+    }
+}
+
+/// One field value a snapshot changed.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FieldChange {
+    pub id: NetId,
+    pub component: usize,
+    pub field: usize,
+    pub value: PropertyValue,
+}
+
+/// What a decoded snapshot means for the client's world.
+#[derive(Debug, Default)]
+pub struct SnapshotUpdate {
+    pub tick: u64,
+    /// Entities listed for the first time, with every field.
+    pub new: Vec<NetId>,
+    pub changes: Vec<FieldChange>,
+}
+
+/// Receives snapshots on a client and keeps the records deltas refer to.
+#[derive(Debug, Default)]
+pub struct SnapshotClient {
+    ring: VecDeque<SnapshotRecord>,
+    latest: Option<u64>,
+}
+
+/// Why a client could not use a snapshot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SnapshotError {
+    /// Malformed.
+    Decode(DecodeError),
+    /// Not a snapshot message.
+    NotASnapshot,
+    /// Older than one already applied.
+    Stale { tick: u64, latest: u64 },
+    /// Its baseline is not in the ring (too old, or never received).
+    UnknownBaseline(u64),
+}
+
+impl From<DecodeError> for SnapshotError {
+    fn from(e: DecodeError) -> Self {
+        SnapshotError::Decode(e)
+    }
+}
+
+impl std::fmt::Display for SnapshotError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            SnapshotError::Decode(e) => write!(f, "malformed snapshot: {e}"),
+            SnapshotError::NotASnapshot => f.write_str("not a snapshot message"),
+            SnapshotError::Stale { tick, latest } => {
+                write!(f, "snapshot {tick} is older than {latest}")
+            }
+            SnapshotError::UnknownBaseline(tick) => write!(f, "no record of baseline {tick}"),
+        }
+    }
+}
+
+impl SnapshotClient {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The newest tick applied, to acknowledge.
+    pub fn latest(&self) -> Option<u64> {
+        self.latest
+    }
+
+    /// The values the client holds for `id`, from the newest record.
+    pub fn values(&self, id: NetId) -> Option<&EntityValues> {
+        self.ring
+            .back()?
+            .entities
+            .iter()
+            .find(|(e, _)| *e == id)
+            .map(|(_, v)| v)
+    }
+
+    /// Decodes a snapshot message and records the state it leaves the client in.
+    pub fn decode(
+        &mut self,
+        bytes: &[u8],
+        registry: &ReplicationRegistry,
+        world: &World,
+    ) -> Result<SnapshotUpdate, SnapshotError> {
+        let mut reader = BitReader::new(bytes);
+        if reader.read_bits(8)? != u64::from(wire::SNAPSHOT) {
+            return Err(SnapshotError::NotASnapshot);
+        }
+        let tick = reader.read_varint()?;
+        if let Some(latest) = self.latest
+            && tick <= latest
+        {
+            return Err(SnapshotError::Stale { tick, latest });
+        }
+        let baseline_tick = reader.read_varint()?;
+        let baseline = if baseline_tick == 0 {
+            SnapshotRecord::default()
+        } else {
+            self.ring
+                .iter()
+                .find(|r| r.tick == baseline_tick)
+                .cloned()
+                .ok_or(SnapshotError::UnknownBaseline(baseline_tick))?
+        };
+
+        let mut update = SnapshotUpdate {
+            tick,
+            ..Default::default()
+        };
+        let mut record = SnapshotRecord {
+            tick,
+            entities: Vec::new(),
+        };
+        let count = reader.read_varint()?;
+        if count > MAX_ENTITIES_PER_SNAPSHOT {
+            return Err(DecodeError::Invalid("too many new entities").into());
+        }
+        for _ in 0..count {
+            let id = NetId(
+                u32::try_from(reader.read_varint()?).map_err(|_| DecodeError::Invalid("net id"))?,
+            );
+            let values = decode_values(&mut reader, registry, world, id, &mut update.changes)?;
+            update.new.push(id);
+            record.entities.push((id, values));
+        }
+        for (id, old_values) in &baseline.entities {
+            match reader.read_bits(2)? {
+                UNCHANGED => record.entities.push((*id, old_values.clone())),
+                GONE => {}
+                CHANGED => {
+                    let mut values = old_values.clone();
+                    decode_changes(
+                        &mut reader,
+                        registry,
+                        world,
+                        *id,
+                        &mut values,
+                        &mut update.changes,
+                    )?;
+                    record.entities.push((*id, values));
+                }
+                _ => return Err(DecodeError::Invalid("entity state").into()),
+            }
+        }
+
+        self.latest = Some(tick);
+        self.ring.push_back(record);
+        while self.ring.len() > RING {
+            self.ring.pop_front();
+        }
+        Ok(update)
+    }
+}
+
+/// More entities than a packet can carry: a malformed message, not a real snapshot.
+const MAX_ENTITIES_PER_SNAPSHOT: u64 = 4096;
+
+fn decode_values(
+    reader: &mut BitReader<'_>,
+    registry: &ReplicationRegistry,
+    world: &World,
+    id: NetId,
+    changes: &mut Vec<FieldChange>,
+) -> Result<EntityValues, DecodeError> {
+    let count = reader.read_varint()?;
+    if count as usize > registry.len() {
+        return Err(DecodeError::Invalid("too many components"));
+    }
+    let mut values = EntityValues::new();
+    for _ in 0..count {
+        let component = reader.read_varint()? as usize;
+        let desc = registry
+            .component(component)
+            .ok_or(DecodeError::Invalid("unknown component"))?;
+        let mut fields = Vec::with_capacity(desc.fields().len());
+        for field in 0..desc.fields().len() {
+            let value = registry.decode_field(world, reader, component, field)?;
+            changes.push(FieldChange {
+                id,
+                component,
+                field,
+                value: value.clone(),
+            });
+            fields.push(value);
+        }
+        values.push((component, fields));
+    }
+    Ok(values)
+}
+
+fn decode_changes(
+    reader: &mut BitReader<'_>,
+    registry: &ReplicationRegistry,
+    world: &World,
+    id: NetId,
+    values: &mut EntityValues,
+    changes: &mut Vec<FieldChange>,
+) -> Result<(), DecodeError> {
+    let count = reader.read_varint()?;
+    if count as usize > registry.len() {
+        return Err(DecodeError::Invalid("too many components"));
+    }
+    for _ in 0..count {
+        let component = reader.read_varint()? as usize;
+        let desc = registry
+            .component(component)
+            .ok_or(DecodeError::Invalid("unknown component"))?;
+        let field_count = desc.fields().len();
+        let slot = match values.iter().position(|(c, _)| *c == component) {
+            Some(position) => position,
+            None => {
+                values.push((component, vec![PropertyValue::Bool(false); field_count]));
+                values.len() - 1
+            }
+        };
+        for field in 0..field_count {
+            if reader.read_bool()? {
+                let value = registry.decode_field(world, reader, component, field)?;
+                changes.push(FieldChange {
+                    id,
+                    component,
+                    field,
+                    value: value.clone(),
+                });
+                values[slot].1[field] = value;
+            }
+        }
+    }
+    values.sort_by_key(|(c, _)| *c);
+    Ok(())
+}
+
+/// A client's acknowledgement of the newest snapshot tick it applied.
+pub fn encode_ack(tick: u64) -> Vec<u8> {
+    let mut writer = BitWriter::new();
+    writer.write_bits(u64::from(wire::ACK), 8);
+    writer.write_varint(tick);
+    writer.finish()
+}
+
+/// The tick an acknowledgement names, or `None` for another message.
+pub fn decode_ack(bytes: &[u8]) -> Option<u64> {
+    let mut reader = BitReader::new(bytes);
+    if reader.read_bits(8).ok()? != u64::from(wire::ACK) {
+        return None;
+    }
+    reader.read_varint().ok()
+}
+
+/// An entity that was not in the level, sent to clients when it appears.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Spawn {
+    pub tick: u64,
+    pub id: NetId,
+    pub owner: Owner,
+    /// The prefab the client instantiates, relative to the asset directory.
+    pub prefab: String,
+    /// Every replicated component and field, for the client to apply once spawned.
+    pub values: EntityValues,
+}
+
+/// An entity the server removed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Despawn {
+    pub tick: u64,
+    pub id: NetId,
+}
+
+impl Spawn {
+    pub fn encode(&self, registry: &ReplicationRegistry, world: &World) -> Vec<u8> {
+        let mut writer = BitWriter::new();
+        writer.write_bits(u64::from(wire::SPAWN), 8);
+        writer.write_varint(self.tick);
+        writer.write_varint(u64::from(self.id.0));
+        writer.write_varint(match self.owner {
+            Owner::Server => 0,
+            Owner::Client(peer) => peer.0,
+        });
+        writer.write_bytes(self.prefab.as_bytes());
+        encode_values(&mut writer, registry, world, &self.values);
+        writer.finish()
+    }
+
+    /// Decodes a spawn message; `None` for another kind of message. The values come back
+    /// as changes to apply once the entity exists.
+    pub fn decode(
+        bytes: &[u8],
+        registry: &ReplicationRegistry,
+        world: &World,
+    ) -> Option<Result<(Spawn, Vec<FieldChange>), DecodeError>> {
+        let mut reader = BitReader::new(bytes);
+        if reader.read_bits(8).ok()? != u64::from(wire::SPAWN) {
+            return None;
+        }
+        Some((|| {
+            let tick = reader.read_varint()?;
+            let id = NetId(
+                u32::try_from(reader.read_varint()?).map_err(|_| DecodeError::Invalid("net id"))?,
+            );
+            let owner = match reader.read_varint()? {
+                0 => Owner::Server,
+                peer => Owner::Client(PeerId(peer)),
+            };
+            let prefab = String::from_utf8(reader.read_bytes()?)
+                .map_err(|_| DecodeError::Invalid("prefab path"))?;
+            let mut changes = Vec::new();
+            let values = decode_values(&mut reader, registry, world, id, &mut changes)?;
+            Ok((
+                Spawn {
+                    tick,
+                    id,
+                    owner,
+                    prefab,
+                    values,
+                },
+                changes,
+            ))
+        })())
+    }
+}
+
+impl Despawn {
+    pub fn encode(&self) -> Vec<u8> {
+        let mut writer = BitWriter::new();
+        writer.write_bits(u64::from(wire::DESPAWN), 8);
+        writer.write_varint(self.tick);
+        writer.write_varint(u64::from(self.id.0));
+        writer.finish()
+    }
+
+    /// Decodes a despawn message; `None` for another kind of message.
+    pub fn decode(bytes: &[u8]) -> Option<Result<Despawn, DecodeError>> {
+        let mut reader = BitReader::new(bytes);
+        if reader.read_bits(8).ok()? != u64::from(wire::DESPAWN) {
+            return None;
+        }
+        Some((|| {
+            let tick = reader.read_varint()?;
+            let id = NetId(
+                u32::try_from(reader.read_varint()?).map_err(|_| DecodeError::Invalid("net id"))?,
+            );
+            Ok(Despawn { tick, id })
+        })())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ackee_ecs::{Component, Entity};
+    use ackee_reflect::{FieldDesc, FieldFlags, FieldMeta, Quantization, TypeDesc};
+
+    /// A replicated component with an integer and a quantized float.
+    #[derive(Debug, Clone, PartialEq)]
+    struct Blob {
+        a: i32,
+        b: f32,
+    }
+    impl Component for Blob {}
+
+    #[derive(Debug)]
+    struct BlobSource;
+
+    impl ReplicationSource for BlobSource {
+        fn has(&self, world: &World, entity: Entity) -> bool {
+            world.has::<Blob>(entity)
+        }
+        fn read(&self, world: &World, entity: Entity) -> Option<Vec<PropertyValue>> {
+            let blob = world.get::<Blob>(entity)?;
+            Some(vec![PropertyValue::I32(blob.a), PropertyValue::F32(blob.b)])
+        }
+        fn write(
+            &self,
+            world: &mut World,
+            entity: Entity,
+            field: usize,
+            value: &PropertyValue,
+        ) -> Result<(), String> {
+            let blob = world.get_mut::<Blob>(entity).ok_or("no blob")?;
+            match (field, value) {
+                (0, PropertyValue::I32(v)) => blob.a = *v,
+                (1, PropertyValue::F32(v)) => blob.b = *v,
+                _ => return Err("bad field".into()),
+            }
+            Ok(())
+        }
+    }
+
+    use crate::registry::ReplicationSource;
+
+    fn registry() -> ReplicationRegistry {
+        let field = |name: &str, ty, quantization| FieldDesc {
+            name: name.into(),
+            ty,
+            offset: 0,
+            meta: FieldMeta {
+                flags: FieldFlags::REPLICATED,
+                quantization,
+                ..FieldMeta::default()
+            },
+        };
+        let mut registry = ReplicationRegistry::new();
+        registry.register(
+            "Blob",
+            vec![
+                field("a", TypeDesc::I32, None),
+                field(
+                    "b",
+                    TypeDesc::F32,
+                    Some(Quantization {
+                        min: 0.0,
+                        max: 10.0,
+                        bits: 8,
+                    }),
+                ),
+            ],
+            BlobSource,
+        );
+        registry
+    }
+
+    fn entity(id: u32, position: Vec3, a: i32, b: f32) -> ReplicatedEntity {
+        ReplicatedEntity {
+            id: NetId(id),
+            position,
+            replicated: Replicated::default(),
+            values: vec![(0, vec![PropertyValue::I32(a), PropertyValue::F32(b)])],
+        }
+    }
+
+    fn values_of(update: &SnapshotUpdate, id: NetId) -> Vec<(usize, PropertyValue)> {
+        update
+            .changes
+            .iter()
+            .filter(|c| c.id == id)
+            .map(|c| (c.field, c.value.clone()))
+            .collect()
+    }
+
+    #[test]
+    fn the_grid_finds_nearby_cells() {
+        let entities = vec![
+            entity(1, Vec3::new(1.0, 0.0, 1.0), 0, 0.0),
+            entity(2, Vec3::new(40.0, 0.0, 0.0), 0, 0.0),
+            entity(3, Vec3::new(-100.0, 0.0, 0.0), 0, 0.0),
+        ];
+        let mut grid = SpatialGrid::default();
+        grid.rebuild(&entities);
+        let mut near = grid.near(Vec3::ZERO, 10.0);
+        near.sort_unstable();
+        assert_eq!(
+            near,
+            [0, 1],
+            "the next cell over is included, 100 m away is not"
+        );
+        let mut far = grid.near(Vec3::ZERO, 100.0);
+        far.sort_unstable();
+        assert_eq!(far, [0, 1, 2]);
+        assert!(grid.near(Vec3::new(500.0, 0.0, 0.0), 10.0).is_empty());
+    }
+
+    #[test]
+    fn a_full_snapshot_then_a_delta() {
+        let registry = registry();
+        let world = World::new();
+        let peer = PeerId(1);
+        let mut server = Snapshotter::new();
+        server.add_client(peer);
+        let mut client = SnapshotClient::new();
+
+        let mut entities = vec![entity(1, Vec3::ZERO, 5, 1.0), entity(2, Vec3::ZERO, 7, 2.0)];
+        server.begin(&entities);
+        let full = server.build(peer, 10, None, &entities, &registry, &world);
+        assert_eq!((full.new, full.changed, full.deferred), (2, 0, 0));
+        let update = client.decode(&full.bytes, &registry, &world).unwrap();
+        assert_eq!(update.tick, 10);
+        assert_eq!(update.new, [NetId(1), NetId(2)]);
+        assert_eq!(update.changes.len(), 4, "every field of both");
+        assert_eq!(
+            values_of(&update, NetId(2)),
+            [(0, PropertyValue::I32(7)), (1, PropertyValue::F32(2.0))]
+        );
+        assert_eq!(client.latest(), Some(10));
+        assert_eq!(
+            client.values(NetId(1)).unwrap()[0].1[0],
+            PropertyValue::I32(5)
+        );
+
+        // Not acknowledged yet: the next one is full again.
+        let again = server.build(peer, 12, None, &entities, &registry, &world);
+        assert_eq!(again.new, 2);
+        client.decode(&again.bytes, &registry, &world).unwrap();
+
+        // Acknowledged: only the change goes, the rest costs two bits each.
+        server.ack(peer, 12);
+        assert_eq!(server.acked(peer), Some(12));
+        entities[1].values[0].1[0] = PropertyValue::I32(8);
+        let delta = server.build(peer, 14, None, &entities, &registry, &world);
+        assert_eq!((delta.new, delta.changed, delta.deferred), (0, 1, 0));
+        assert!(
+            delta.bytes.len() < full.bytes.len(),
+            "{} < {}",
+            delta.bytes.len(),
+            full.bytes.len()
+        );
+        let update = client.decode(&delta.bytes, &registry, &world).unwrap();
+        assert!(update.new.is_empty());
+        assert_eq!(values_of(&update, NetId(2)), [(0, PropertyValue::I32(8))]);
+        assert!(values_of(&update, NetId(1)).is_empty());
+        assert_eq!(
+            client.values(NetId(2)).unwrap()[0].1[0],
+            PropertyValue::I32(8)
+        );
+        let PropertyValue::F32(carried) = client.values(NetId(1)).unwrap()[0].1[1] else {
+            panic!("an f32");
+        };
+        assert!(
+            (carried - 1.0).abs() < 0.05,
+            "carried over (quantized): {carried}"
+        );
+
+        // Nothing changed: an empty delta still records the state.
+        server.ack(peer, 14);
+        let quiet = server.build(peer, 16, None, &entities, &registry, &world);
+        assert_eq!((quiet.new, quiet.changed), (0, 0));
+        let update = client.decode(&quiet.bytes, &registry, &world).unwrap();
+        assert!(update.changes.is_empty());
+        assert_eq!(
+            client.values(NetId(2)).unwrap()[0].1[0],
+            PropertyValue::I32(8)
+        );
+    }
+
+    #[test]
+    fn stale_and_unknown_baselines_are_refused() {
+        let registry = registry();
+        let world = World::new();
+        let peer = PeerId(1);
+        let mut server = Snapshotter::new();
+        server.add_client(peer);
+        let entities = vec![entity(1, Vec3::ZERO, 1, 1.0)];
+        server.begin(&entities);
+        let first = server.build(peer, 5, None, &entities, &registry, &world);
+        let second = server.build(peer, 6, None, &entities, &registry, &world);
+        server.ack(peer, 6);
+        let delta = server.build(peer, 7, None, &entities, &registry, &world);
+
+        let mut client = SnapshotClient::new();
+        client.decode(&second.bytes, &registry, &world).unwrap();
+        assert_eq!(
+            client.decode(&first.bytes, &registry, &world).unwrap_err(),
+            SnapshotError::Stale { tick: 5, latest: 6 }
+        );
+        let mut fresh = SnapshotClient::new();
+        assert_eq!(
+            fresh.decode(&delta.bytes, &registry, &world).unwrap_err(),
+            SnapshotError::UnknownBaseline(6)
+        );
+        assert_eq!(
+            fresh.decode(&encode_ack(3), &registry, &world).unwrap_err(),
+            SnapshotError::NotASnapshot
+        );
+        assert!(matches!(
+            client
+                .decode(&delta.bytes[..3], &registry, &world)
+                .unwrap_err(),
+            SnapshotError::Decode(_)
+        ));
+
+        // Acks of ticks never sent, or older than the last, change nothing.
+        server.ack(peer, 99);
+        assert_eq!(server.acked(peer), Some(6));
+        server.ack(peer, 5);
+        assert_eq!(server.acked(peer), Some(6));
+        assert_eq!(server.acked(PeerId(9)), None);
+    }
+
+    #[test]
+    fn relevancy_follows_distance_owner_and_hysteresis() {
+        let registry = registry();
+        let world = World::new();
+        let peer = PeerId(1);
+        let mut server = Snapshotter::new();
+        server.add_client(peer);
+        let mut near = entity(1, Vec3::new(5.0, 0.0, 0.0), 1, 1.0);
+        near.replicated.relevancy = Relevancy::Distance(10.0);
+        let mut far = entity(2, Vec3::new(50.0, 0.0, 0.0), 2, 2.0);
+        far.replicated.relevancy = Relevancy::Distance(10.0);
+        let mut mine = entity(3, Vec3::new(500.0, 0.0, 0.0), 3, 3.0);
+        mine.replicated.relevancy = Relevancy::OwnerOnly;
+        mine.replicated.owner = Owner::Client(peer);
+        let mut theirs = entity(4, Vec3::ZERO, 4, 4.0);
+        theirs.replicated.relevancy = Relevancy::OwnerOnly;
+        theirs.replicated.owner = Owner::Client(PeerId(2));
+        let always = entity(5, Vec3::new(900.0, 0.0, 0.0), 5, 5.0);
+        let mut entities = vec![near, far, mine, theirs, always];
+
+        server.begin(&entities);
+        let view = Some(Vec3::ZERO);
+        let built = server.build(peer, 1, view, &entities, &registry, &world);
+        let mut client = SnapshotClient::new();
+        let update = client.decode(&built.bytes, &registry, &world).unwrap();
+        assert_eq!(update.new, [NetId(1), NetId(3), NetId(5)]);
+
+        // Without a view only the owned and always-relevant ones go.
+        let mut other = Snapshotter::new();
+        other.add_client(peer);
+        other.begin(&entities);
+        let built = other.build(peer, 1, None, &entities, &registry, &world);
+        let update = SnapshotClient::new()
+            .decode(&built.bytes, &registry, &world)
+            .unwrap();
+        assert_eq!(update.new, [NetId(3), NetId(5)]);
+
+        // The near one drifts to 15 m: still relevant (hysteresis), then gone at 20 m.
+        server.ack(peer, 1);
+        entities[0].position = Vec3::new(15.0, 0.0, 0.0);
+        server.begin(&entities);
+        let built = server.build(peer, 2, view, &entities, &registry, &world);
+        let update = client.decode(&built.bytes, &registry, &world).unwrap();
+        assert!(update.new.is_empty());
+        assert!(client.values(NetId(1)).is_some());
+        server.ack(peer, 2);
+        entities[0].position = Vec3::new(20.0, 0.0, 0.0);
+        server.begin(&entities);
+        let built = server.build(peer, 3, view, &entities, &registry, &world);
+        client.decode(&built.bytes, &registry, &world).unwrap();
+        assert!(client.values(NetId(1)).is_none(), "gone from the record");
+        // A new entity at 15 m is not relevant: hysteresis only keeps what was.
+        server.ack(peer, 3);
+        entities.push({
+            let mut e = entity(6, Vec3::new(15.0, 0.0, 0.0), 6, 6.0);
+            e.replicated.relevancy = Relevancy::Distance(10.0);
+            e
+        });
+        server.begin(&entities);
+        let built = server.build(peer, 4, view, &entities, &registry, &world);
+        let update = client.decode(&built.bytes, &registry, &world).unwrap();
+        assert!(update.new.is_empty());
+    }
+
+    #[test]
+    fn the_budget_defers_changes_by_priority() {
+        let registry = registry();
+        let world = World::new();
+        let peer = PeerId(1);
+        let mut server = Snapshotter::new();
+        server.add_client(peer);
+        let mut entities: Vec<ReplicatedEntity> = (1..=600)
+            .map(|i| entity(i, Vec3::ZERO, i as i32, 1.0))
+            .collect();
+        entities[599].replicated.priority = 50.0;
+        server.begin(&entities);
+        let full = server.build(peer, 1, None, &entities, &registry, &world);
+        assert_eq!(full.new, 600, "new entities always go");
+        let mut client = SnapshotClient::new();
+        client.decode(&full.bytes, &registry, &world).unwrap();
+        server.ack(peer, 1);
+
+        for e in &mut entities {
+            e.values[0].1[0] = PropertyValue::I32(-1);
+        }
+        let delta = server.build(peer, 2, None, &entities, &registry, &world);
+        assert!(
+            delta.bytes.len() <= SNAPSHOT_BUDGET_BYTES + 8,
+            "{} bytes",
+            delta.bytes.len()
+        );
+        assert!(delta.changed > 50 && delta.deferred > 0, "{delta:?}");
+        let update = client.decode(&delta.bytes, &registry, &world).unwrap();
+        assert!(
+            update.changes.iter().any(|c| c.id == NetId(600)),
+            "the high-priority entity went first"
+        );
+        let sent_first = update.changes.len();
+
+        // Deferred entities gained priority and go next; nothing is lost over time.
+        server.ack(peer, 2);
+        let mut got: HashSet<NetId> = update.changes.iter().map(|c| c.id).collect();
+        for tick in 3..40 {
+            let delta = server.build(peer, tick, None, &entities, &registry, &world);
+            let update = client.decode(&delta.bytes, &registry, &world).unwrap();
+            got.extend(update.changes.iter().map(|c| c.id));
+            server.ack(peer, tick);
+            if delta.deferred == 0 {
+                break;
+            }
+        }
+        assert_eq!(got.len(), 600, "every change arrived");
+        assert!(sent_first < 600);
+        for id in 1..=600 {
+            assert_eq!(
+                client.values(NetId(id)).unwrap()[0].1[0],
+                PropertyValue::I32(-1)
+            );
+        }
+    }
+
+    #[test]
+    fn spawns_despawns_and_acks_round_trip() {
+        let registry = registry();
+        let world = World::new();
+        let spawn = Spawn {
+            tick: 42,
+            id: NetId(ALLOCATED),
+            owner: Owner::Client(PeerId(7)),
+            prefab: "prefabs/box.ron".into(),
+            values: vec![(0, vec![PropertyValue::I32(3), PropertyValue::F32(2.5)])],
+        };
+        let bytes = spawn.encode(&registry, &world);
+        assert_eq!(wire::kind(&bytes), Some(wire::SPAWN));
+        let (back, changes) = Spawn::decode(&bytes, &registry, &world).unwrap().unwrap();
+        assert_eq!(back.tick, 42);
+        assert_eq!(back.id, spawn.id);
+        assert_eq!(back.owner, spawn.owner);
+        assert_eq!(back.prefab, spawn.prefab);
+        assert_eq!(changes.len(), 2);
+        assert_eq!(changes[0].value, PropertyValue::I32(3));
+        assert!(
+            Spawn::decode(&bytes[..4], &registry, &world)
+                .unwrap()
+                .is_err()
+        );
+
+        let despawn = Despawn {
+            tick: 43,
+            id: NetId(9),
+        };
+        let bytes = despawn.encode();
+        assert_eq!(Despawn::decode(&bytes).unwrap().unwrap(), despawn);
+        assert!(Spawn::decode(&bytes, &registry, &world).is_none());
+        assert!(Despawn::decode(&spawn.encode(&registry, &world)).is_none());
+
+        assert_eq!(decode_ack(&encode_ack(1234)), Some(1234));
+        assert_eq!(decode_ack(&bytes), None);
+    }
+
+    const ALLOCATED: u32 = crate::ids::ALLOCATED_IDS_START + 3;
+}

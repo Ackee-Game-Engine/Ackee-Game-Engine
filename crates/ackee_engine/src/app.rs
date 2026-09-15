@@ -184,6 +184,16 @@ impl App {
         Ok(self.world)
     }
 
+    /// Starts the game (its startup systems) and hands it back to be stepped by hand, with
+    /// a fixed 1/60 s time step unless another was set: for tests and tools that run several
+    /// worlds in one process, such as a server and its clients.
+    pub fn into_simulation(mut self) -> Result<Simulation, EngineError> {
+        self.fixed_delta
+            .get_or_insert(Duration::from_secs_f64(1.0 / 60.0));
+        self.run_startup();
+        Ok(Simulation { app: self })
+    }
+
     pub(crate) fn run_shutdown(&mut self) {
         for system in std::mem::take(&mut self.shutdown) {
             system(&mut self.world);
@@ -229,6 +239,41 @@ impl App {
 
     pub(crate) fn frame_count(&self) -> u64 {
         self.world.resource::<Time>().map_or(0, Time::frame)
+    }
+}
+
+/// A started game without a window or GPU, stepped one frame at a time. See
+/// [`App::into_simulation`].
+pub struct Simulation {
+    app: App,
+}
+
+impl std::fmt::Debug for Simulation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Simulation")
+            .field("frame", &self.app.world.resource::<Time>().map(Time::frame))
+            .finish()
+    }
+}
+
+impl Simulation {
+    /// Runs one frame.
+    pub fn step(&mut self) -> Result<(), EngineError> {
+        self.app.frame()
+    }
+
+    pub fn world(&self) -> &World {
+        &self.app.world
+    }
+
+    pub fn world_mut(&mut self) -> &mut World {
+        &mut self.app.world
+    }
+
+    /// Runs the shutdown systems and returns the world.
+    pub fn finish(mut self) -> World {
+        self.app.run_shutdown();
+        self.app.world
     }
 }
 

@@ -13,6 +13,8 @@
 //! - The [`ReplicationRegistry`]: which components and fields go on the wire, in an order
 //!   both sides agree on (its schema hash is what the handshake checks), and how values
 //!   are encoded with their quantization and entity references as ids.
+//! - [`snapshot`]: delta snapshots against acknowledged baselines with relevancy and a
+//!   priority budget, plus spawn and despawn messages; [`wire`] names every message kind.
 
 pub mod config;
 pub mod ids;
@@ -20,7 +22,9 @@ pub mod registry;
 pub mod replicated;
 pub mod role;
 pub mod session;
+pub mod snapshot;
 pub mod transport;
+pub mod wire;
 
 pub use config::NetConfig;
 pub use ids::{ALLOCATED_IDS_START, NetEntityMap, NetId, assign_net_id, assign_net_ids};
@@ -30,6 +34,10 @@ pub use role::NetRole;
 pub use session::{
     ClientState, HANDSHAKE_TIMEOUT, LeaveReason, NetClient, NetServer, PROTOCOL_VERSION, Refusal,
     SessionEvent,
+};
+pub use snapshot::{
+    Despawn, FieldChange, ReplicatedEntity, SnapshotClient, SnapshotError, SnapshotUpdate,
+    Snapshotter, Spawn,
 };
 pub use transport::conditioned::{Conditioner, NetworkConditions, REORDER_DELAY};
 pub use transport::loopback::{LoopbackClient, LoopbackHub, LoopbackServer};

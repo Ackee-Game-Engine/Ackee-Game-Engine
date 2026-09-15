@@ -1,0 +1,306 @@
+//! Networked play over the loopback: a server and clients running as separate worlds in
+//! one process. Level entities line up by id, dynamic entities arrive through spawn
+//! messages, snapshots keep clients at the server's state, and a lossy link still ends in
+//! the same place.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use ackee_engine::App;
+use ackee_engine::Simulation;
+use ackee_engine::game::{GameAssets, GamePlugin, despawn_entity};
+use ackee_engine::net::{LoopbackHub, NetEntityMap, NetId, NetRole, NetworkConditions};
+use ackee_engine::netplay::{ClientSession, ServerSession, start_client, start_server, stop};
+use ackee_engine::physics::RigidBody;
+use ackee_engine::prelude::*;
+use ackee_engine::scene::{EngineRequests, Name, PrefabRequest};
+
+const LEVEL: &str = r#"(entities: [
+    (id: Some(1), name: Some("Floor"), transform: (translation: (0.0, -0.5, 0.0)), collider: Some((shape: Cuboid(half_extents: (20.0, 0.5, 20.0))))),
+    (id: Some(2), name: Some("Crate"), transform: (translation: (0.0, 4.0, 0.0), rotation: (0.2, 0.3, 0.1)), rigid_body: Some(()), collider: Some(()), replicated: Some(())),
+    (id: Some(3), name: Some("Sign"), transform: (translation: (5.0, 1.0, 0.0)), replicated: Some((relevancy: Distance, distance: 10.0))),
+])"#;
+
+const BOX_PREFAB: &str = r#"(name: Some("Box"), rigid_body: Some(()), collider: Some(()), replicated: Some((priority: 2.0)))"#;
+
+const BOX_ID: NetId = NetId(ackee_engine::net::ALLOCATED_IDS_START);
+
+fn assets(test: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("ackee_netplay_{}_{test}", std::process::id()));
+    std::fs::create_dir_all(dir.join("prefabs")).unwrap();
+    std::fs::write(dir.join("level.ron"), LEVEL).unwrap();
+    std::fs::write(dir.join("prefabs/box.ron"), BOX_PREFAB).unwrap();
+    dir
+}
+
+/// A game running the level, stepped by hand.
+fn game(dir: &Path) -> Simulation {
+    let mut app = App::new();
+    app.add_plugin(GamePlugin {
+        assets: GameAssets {
+            root: dir.to_owned(),
+            scene: dir.join("level.ron"),
+            save_dir: dir.join("saves"),
+        },
+        input_map: None,
+        audio_output: false,
+        hot_reload: false,
+        physics_layers: Default::default(),
+        net: Default::default(),
+    });
+    app.into_simulation().unwrap()
+}
+
+fn find(world: &World, name: &str) -> Entity {
+    world
+        .query_ref::<(Entity, &Name)>()
+        .find(|(_, n)| n.0 == name)
+        .map(|(e, _)| e)
+        .unwrap_or_else(|| panic!("no entity named {name}"))
+}
+
+fn entity_by_id(world: &World, id: NetId) -> Option<Entity> {
+    world.resource::<NetEntityMap>()?.entity(world, id)
+}
+
+fn transform_by_id(world: &World, id: NetId) -> Option<Transform> {
+    world.get::<Transform>(entity_by_id(world, id)?).copied()
+}
+
+fn close(a: &Transform, b: &Transform) -> bool {
+    (a.translation - b.translation).abs().max_element() <= 0.002
+        && a.rotation.dot(b.rotation).abs() > 0.999
+}
+
+fn step_all(games: &mut [&mut Simulation]) {
+    for game in games.iter_mut() {
+        game.step().unwrap();
+    }
+}
+
+#[test]
+fn clients_follow_the_server_through_spawns_snapshots_and_despawns() {
+    let dir = assets("follow");
+    let hub = LoopbackHub::with_seed(5);
+    let mut server = game(&dir);
+    let mut good = game(&dir);
+    let mut lossy = game(&dir);
+    start_server(
+        server.world_mut(),
+        hub.server().unwrap(),
+        NetRole::DedicatedServer,
+    )
+    .unwrap();
+    start_client(good.world_mut(), hub.client()).unwrap();
+    start_client(
+        lossy.world_mut(),
+        hub.client_with_conditions(NetworkConditions {
+            latency: Duration::from_millis(150),
+            jitter: Duration::from_millis(20),
+            loss: 0.05,
+            ..NetworkConditions::PERFECT
+        }),
+    )
+    .unwrap();
+    assert_eq!(
+        server.world().resource::<NetRole>(),
+        Some(&NetRole::DedicatedServer)
+    );
+    assert_eq!(good.world().resource::<NetRole>(), Some(&NetRole::Client));
+
+    // The server's crate transform by tick, to check clients against the snapshot they hold.
+    let mut history: HashMap<u64, Transform> = HashMap::new();
+    let mut box_history: HashMap<u64, Transform> = HashMap::new();
+    let mut compared = 0;
+    let mut late: Option<Simulation> = None;
+
+    for frame in 0..240 {
+        if frame == 30 {
+            // The server spawns a box from a prefab: a dynamic entity.
+            let world = server.world_mut();
+            let entity = world.spawn();
+            world
+                .resource_mut::<EngineRequests>()
+                .unwrap()
+                .prefabs
+                .push(PrefabRequest {
+                    entity,
+                    path: "prefabs/box.ron".into(),
+                    transform: Transform {
+                        translation: Vec3::new(3.0, 5.0, 0.0),
+                        ..Transform::IDENTITY
+                    },
+                });
+        }
+        if frame == 100 {
+            let mut joiner = game(&dir);
+            start_client(joiner.world_mut(), hub.client()).unwrap();
+            late = Some(joiner);
+        }
+        if frame == 180 {
+            let world = server.world_mut();
+            let entity = entity_by_id(world, BOX_ID).expect("the box exists on the server");
+            despawn_entity(world, entity);
+        }
+
+        let mut games: Vec<&mut Simulation> = vec![&mut server, &mut good, &mut lossy];
+        if let Some(joiner) = late.as_mut() {
+            games.push(joiner);
+        }
+        step_all(&mut games);
+
+        let world = server.world();
+        let tick = world.resource::<ServerSession>().unwrap().session.tick();
+        history.insert(tick, *world.get::<Transform>(find(world, "Crate")).unwrap());
+        if let Some(transform) = transform_by_id(world, BOX_ID) {
+            box_history.insert(tick, transform);
+        }
+
+        // The good client holds exactly the server's state of the snapshot tick it applied.
+        let world = good.world();
+        if let Some(server_tick) = world.resource::<ClientSession>().unwrap().server_tick {
+            let mine = world.get::<Transform>(find(world, "Crate")).unwrap();
+            let theirs = &history[&server_tick];
+            assert!(close(mine, theirs), "frame {frame}: {mine:?} vs {theirs:?}");
+            if let Some(theirs) = box_history.get(&server_tick)
+                && let Some(mine) = transform_by_id(world, BOX_ID)
+            {
+                assert!(
+                    close(&mine, theirs),
+                    "frame {frame}: box {mine:?} vs {theirs:?}"
+                );
+            }
+            compared += 1;
+        }
+    }
+    assert!(compared > 150, "compared {compared} frames");
+
+    // The dynamic box: spawned on every client with its prefab, then despawned.
+    for (name, client) in [
+        ("good", &good),
+        ("lossy", &lossy),
+        ("late", late.as_ref().unwrap()),
+    ] {
+        let world = client.world();
+        let session = world.resource::<ClientSession>().unwrap();
+        assert!(session.session.is_joined(), "{name} joined");
+        assert!(session.stats.snapshots > 0, "{name} got snapshots");
+        assert_eq!(
+            session.stats.spawns,
+            1,
+            "{name} saw the box spawn: {:?}; server {:?}",
+            session.stats,
+            server.world().resource::<ServerSession>().unwrap().stats
+        );
+        assert_eq!(session.stats.despawns, 1, "{name} saw the box despawn");
+        assert!(
+            entity_by_id(world, BOX_ID).is_none(),
+            "{name} removed the box"
+        );
+        assert!(session.dynamic_entities().is_empty());
+        // Level entities line up by id without spawn messages.
+        assert_eq!(entity_by_id(world, NetId(2)), Some(find(world, "Crate")));
+    }
+    let server_world = server.world();
+    let server_session = server_world.resource::<ServerSession>().unwrap();
+    assert_eq!(server_session.session.clients().len(), 3);
+    assert!(server_session.stats.snapshots > 0);
+    assert!(
+        server_session.dynamic_entities().is_empty(),
+        "the box is gone"
+    );
+    assert!(server_session.acked(ackee_engine::net::PeerId(1)).is_some());
+
+    // The crate has settled; even the lossy client and the late joiner ended where the
+    // server did.
+    let final_crate = server_world
+        .get::<Transform>(find(server_world, "Crate"))
+        .unwrap();
+    for (name, client) in [("lossy", &lossy), ("late", late.as_ref().unwrap())] {
+        let world = client.world();
+        let mine = world.get::<Transform>(find(world, "Crate")).unwrap();
+        assert!(
+            close(mine, final_crate),
+            "{name}: {mine:?} vs {final_crate:?}"
+        );
+    }
+    let sign = server_world
+        .get::<Transform>(find(server_world, "Sign"))
+        .unwrap();
+    let mine = good
+        .world()
+        .get::<Transform>(find(good.world(), "Sign"))
+        .unwrap();
+    assert!(
+        close(mine, sign),
+        "the sign is 5 m from the origin; no client owns anything, so it is out of reach"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_spawned_box_carries_its_prefab_components_and_values() {
+    let dir = assets("box");
+    let hub = LoopbackHub::new();
+    let mut server = game(&dir);
+    let mut client = game(&dir);
+    start_server(
+        server.world_mut(),
+        hub.server().unwrap(),
+        NetRole::ListenServer,
+    )
+    .unwrap();
+    start_client(client.world_mut(), hub.client()).unwrap();
+    for _ in 0..5 {
+        step_all(&mut [&mut server, &mut client]);
+    }
+    let world = server.world_mut();
+    let entity = world.spawn();
+    world
+        .resource_mut::<EngineRequests>()
+        .unwrap()
+        .prefabs
+        .push(PrefabRequest {
+            entity,
+            path: "prefabs/box.ron".into(),
+            transform: Transform {
+                translation: Vec3::new(-2.0, 0.5, 1.0),
+                ..Transform::IDENTITY
+            },
+        });
+    for _ in 0..10 {
+        step_all(&mut [&mut server, &mut client]);
+    }
+    let world = client.world();
+    let entity = entity_by_id(world, BOX_ID).unwrap_or_else(|| {
+        panic!(
+            "the box arrived: server {:?} {:?} prefab-sourced {} replicated {} with ids {}, client {:?} {:?}",
+            server.world().resource::<ServerSession>().unwrap().dynamic_entities(),
+            server.world().resource::<ServerSession>().unwrap().stats,
+            server.world().query_ref::<(Entity, &ackee_engine::scene::PrefabSource)>().count(),
+            server.world().query_ref::<(Entity, &ackee_engine::net::Replicated)>().count(),
+            server.world().query_ref::<(Entity, &NetId, &ackee_engine::net::Replicated)>().count(),
+            world.resource::<ClientSession>().unwrap().stats,
+            world.resource::<ClientSession>().unwrap().dynamic_entities(),
+        )
+    });
+    assert!(
+        world.has::<RigidBody>(entity),
+        "the prefab's components came with it"
+    );
+    assert_eq!(world.get::<Name>(entity).map(|n| n.0.as_str()), Some("Box"));
+    let transform = world.get::<Transform>(entity).unwrap();
+    let theirs = transform_by_id(server.world(), BOX_ID).unwrap();
+    assert!(close(transform, &theirs), "{transform:?} vs {theirs:?}");
+
+    stop(client.world_mut());
+    stop(server.world_mut());
+    assert_eq!(
+        client.world().resource::<NetRole>(),
+        Some(&NetRole::Standalone)
+    );
+    assert!(client.world().resource::<ClientSession>().is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}

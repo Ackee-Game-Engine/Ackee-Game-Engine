@@ -239,7 +239,7 @@ impl From<std::io::Error> for TransportError {
 /// [`receive`](Self::receive), and [`flush`](Self::flush) at the end after
 /// [`send`](Self::send) to put the frame's packets on the wire. Time comes from the caller,
 /// so tests and play-in-editor can step it.
-pub trait Transport: fmt::Debug {
+pub trait Transport: fmt::Debug + Send + Sync {
     /// Advances the transport by `delta` and receives what arrived.
     fn update(&mut self, delta: Duration);
 

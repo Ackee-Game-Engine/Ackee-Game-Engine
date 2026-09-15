@@ -43,6 +43,13 @@ pub struct SceneEntity {
 
 impl Component for SceneEntity {}
 
+/// The prefab an entity was instantiated from while playing (relative to the asset
+/// directory), so a server can tell clients to spawn the same thing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrefabSource(pub String);
+
+impl Component for PrefabSource {}
+
 /// Named numbers shared by gameplay code (score, collected items, ...), saved with the game.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Globals(pub std::collections::BTreeMap<String, f64>);

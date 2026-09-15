@@ -96,6 +96,34 @@ The join handshake compares the hash, so a client built with different replicate
 refused rather than misreading snapshots. Values are encoded with each field's
 quantization, and entity references travel as network ids.
 
+## Snapshots
+
+Every snapshot interval (`snapshot_rate`, 30 Hz by default) the server sends each client
+the state of the entities *relevant* to it: everything with `Always` relevancy, the
+client's own `OwnerOnly` entities, and `Distance` entities within their distance of the
+client's player (an entity that was in reach stays in reach for another 8 m, so nothing
+flickers at the edge).
+
+A snapshot is a *delta* against the last snapshot the client acknowledged: an unchanged
+entity costs two bits, a changed one only the fields that changed, and an entity that
+went away costs the same two bits. Both sides keep the last 32 snapshots to delta against;
+a client that has not acknowledged anything gets everything in full. When more changed
+than fits in one packet (1100 bytes), a priority accumulator decides: every changed entity
+gains its `priority` each snapshot, the highest go first, and the rest wait for the next
+packet. Nothing is lost, only delayed.
+
+Entities that were not in the level (spawned from a prefab while playing) are announced
+on the reliable channel with their prefab, owner and every replicated value; a client
+instantiates the same prefab under the server's id. Despawns travel the same way. Level
+entities need none of this: both sides derive their ids from the scene.
+
+On a client, the server's dynamic bodies become kinematic so snapshots move them instead
+of the client's own physics (prediction, later in Phase 9, exempts what the client
+simulates itself). `ackee_engine::netplay` wires all of this into the game schedule:
+`start_server` and `start_client` install a session, and the `net receive`, `net tick`
+and `net send` systems do the rest every frame. Tests and tools that run several worlds
+in one process step them by hand with `App::into_simulation`.
+
 ## Joining a server
 
 `ackee_net::session` turns a transport connection into a client of the game. A `NetClient`

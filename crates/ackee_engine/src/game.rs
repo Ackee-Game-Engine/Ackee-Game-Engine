@@ -27,7 +27,8 @@ use ackee_scene::format::{
 };
 use ackee_scene::ui::{UiCanvas, UiCommand};
 use ackee_scene::{
-    EngineRequests, EntityMap, GameRandom, Globals, Name, Rng, SceneEntity, SceneId, Transform,
+    EngineRequests, EntityMap, GameRandom, Globals, Name, PrefabSource, Rng, SceneEntity, SceneId,
+    Transform,
 };
 
 use ackee_render::animation::{Animator, SpriteAnimator};
@@ -152,6 +153,12 @@ pub mod labels {
     pub const SCENE_RELOAD: &str = "scene hot reload";
     /// Post-update: recomputes `GlobalTransform` of entities in hierarchies.
     pub const TRANSFORMS: &str = "transforms";
+    /// Pre-update: reads the network (a server admits clients, a client applies snapshots).
+    pub const NET_RECEIVE: &str = "net receive";
+    /// Fixed update, after physics: a server counts the tick.
+    pub const NET_TICK: &str = "net tick";
+    /// Post-update, after transforms: sends snapshots and acknowledgements.
+    pub const NET_SEND: &str = "net send";
 }
 
 /// Adds the gameplay systems to a schedule. A frame then runs:
@@ -175,6 +182,12 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
         }),
     );
     schedule
+        .add_system(
+            Stage::PreUpdate,
+            system(crate::netplay::net_receive)
+                .label(NET_RECEIVE)
+                .before(INPUT_REPLAY),
+        )
         .add_system(
             Stage::PreUpdate,
             system(apply_input_replay).label(INPUT_REPLAY),
@@ -251,6 +264,12 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
             .label(RAGDOLL_READBACK),
         )
         .add_system(
+            Stage::FixedUpdate,
+            system(crate::netplay::net_tick)
+                .label(NET_TICK)
+                .after(RAGDOLL_READBACK),
+        )
+        .add_system(
             Stage::Update,
             system(move |world: &mut World| {
                 if world.resource::<ScriptHost>().is_some() {
@@ -288,7 +307,13 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
             })
             .label(ANIMATION),
         )
-        .add_system(Stage::Update, system(prepare_ui_images).label(UI_IMAGES));
+        .add_system(Stage::Update, system(prepare_ui_images).label(UI_IMAGES))
+        .add_system(
+            Stage::PostUpdate,
+            system(crate::netplay::net_send)
+                .label(NET_SEND)
+                .after(TRANSFORMS),
+        );
     if hot_reload {
         schedule.add_system(
             Stage::Update,
@@ -596,6 +621,7 @@ pub fn process_requests(world: &mut World) {
             Ok(resolved) => {
                 if world.is_alive(prefab.entity) {
                     attach_entity_tree(world, prefab.entity, &resolved.entities[0], &assets.root);
+                    let _ = world.insert(prefab.entity, PrefabSource(prefab.path.clone()));
                 }
             }
             Err(error) => ackee_core::log::error!(%error, "cannot spawn prefab"),

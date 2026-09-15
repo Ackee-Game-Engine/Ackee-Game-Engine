@@ -159,10 +159,40 @@ tile's content hash, and they are drawn with CDLOD.
   (albedo as colour, normals as normal maps, ORM as data), checks that they exist, and checks
   their sizes.
 
+### Physics (Phase 12d, `ackee_physics::terrain` and `ackee_engine::terrain_physics`)
+- **One fixed height field per tile.** `Physics::insert_terrain_tile` builds a rapier
+  `HeightField` from a tile's 257 × 257 samples (stored column by column, rows along Z),
+  scaled to the tile size and `height_scale` and centered on the tile, with
+  `FIX_INTERNAL_EDGES` so bodies don't catch on triangle edges. Cells under holes get
+  `CELL_REMOVED`.
+  - The collider has no rigid body and is owned by the terrain entity: ray hits and contact
+    events report it. `remove_terrain_tile`, `remove_terrain` and `terrain_tiles` manage them.
+  - Tiles are part of snapshots, so rolling back client prediction restores the tiles that
+    existed at the snapshot. They are removed when the terrain entity despawns or physics is
+    cleared, and regrouped when the collision layers change.
+  - The physics API takes plain slices, not `ackee_terrain` types, so the physics crate doesn't
+    depend on terrain.
+- **Collision matches queries.** rapier's default cell split is the diagonal `TerrainQuery`
+  already uses. A test casts 10,000 rays straight down across tile boundaries and holes and
+  checks the hit height within 1 cm and the normal of `height_at` and `normal_at`.
+- **Streaming sources.** Before each physics step, the `terrain colliders` fixed-update system
+  gives tiles within reach of a source colliders and removes those no source reaches within a
+  16 m hysteresis. Sources are:
+  - entities with a `StreamingSource { collider_radius }` component (scene field
+    `streaming_source`);
+  - cameras and character controllers, reaching 64 m (`DEFAULT_COLLIDER_RADIUS`);
+  - dynamic rigid bodies, reaching 4 m, so bodies away from players keep ground under them.
+  Only the tiles under each source's reach are examined, so many bodies stay cheap.
+- **Loaded whole for now.** A scene's terrain is loaded once when it spawns, also on headless
+  servers, and kept in a `LoadedTerrain` component that the renderer and colliders share.
+  Streaming (12e) replaces it with tiles loaded around the same sources.
+- **Scene fields.** `terrain` gains `layer` and `friction`, applied to every tile.
+- Rejected: one height field for the whole terrain (a 2 km island would be 2049² samples
+  rebuilt whenever any tile streams) and trimeshes (larger, slower, and holes would need
+  re-triangulation).
+
 ### Later milestones
 This record gets an addendum as each part lands:
-- **Physics:** one rapier heightfield per tile near each streaming source, with removed cells
-  for holes.
 - **Streaming:** priority rings, asynchronous VFS reads, at most two GPU uploads per frame,
   and least-recently-used eviction.
 - **Foliage:** procedural grass seeded per cell from the density map; painted trees stored per

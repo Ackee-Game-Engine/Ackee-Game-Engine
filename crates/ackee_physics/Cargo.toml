@@ -15,6 +15,9 @@ ackee_scene.workspace = true
 rapier3d = { workspace = true, features = ["debug-render"] }
 tracing.workspace = true
 
+[dev-dependencies]
+ackee_terrain.workspace = true
+
 [features]
 # Cross-platform deterministic floating point in rapier (slower). Needed for lockstep and
 # predicted networking; see ADR 0014.

@@ -191,6 +191,13 @@ impl Snapshotter {
         self.clients.get(&peer)?.acked
     }
 
+    /// Whether `id` was relevant to `peer` when its last snapshot was built.
+    pub fn is_relevant(&self, peer: PeerId, id: NetId) -> bool {
+        self.clients
+            .get(&peer)
+            .is_some_and(|client| client.relevant.contains(&id))
+    }
+
     /// Call once per snapshot before [`build`](Self::build) for each client.
     pub fn begin(&mut self, entities: &[ReplicatedEntity]) {
         self.grid.rebuild(entities);

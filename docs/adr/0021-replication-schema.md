@@ -43,8 +43,8 @@ quantization.
 - **What is not encoded.** Cross-fade progress and a ragdoll's blend are read-only: a client
   that receives a new clip or mode starts its own short blend (`CLIENT_CROSS_FADE`). The
   owner of a `Replicated` entity is not a field; it travels with spawns.
-- **RPCs** (kinds, ownership checks, rate limits) are decided in their own milestone; they
-  will use the same function registry and value encoding.
+- **RPCs** (kinds, ownership checks, rate limits) are ADR 0022; they use the function
+  registry and this value encoding.
 
 ## Consequences
 - **Good:** gameplay declares replication with one flag per property, in either language,

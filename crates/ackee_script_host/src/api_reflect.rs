@@ -13,7 +13,7 @@ use ackee_scene::EngineComponents;
 use crate::api::{HOST_API, HostState, with_host};
 use crate::api_gameplay::text;
 use crate::values::{from_abi_value, to_abi_value};
-use crate::{ScriptEvent, from_abi_entity};
+use crate::{CallRoute, ScriptEvent, from_abi_entity};
 
 // Both sides agree on the string and array headers.
 const _: () = {
@@ -116,6 +116,13 @@ unsafe fn abi_args<'a>(args: *const AckeeValue, count: u32) -> &'a [AckeeValue] 
     unsafe { std::slice::from_raw_parts(args, count as usize) }
 }
 
+/// What `call_function` found to do.
+enum Prepared {
+    Call(crate::PreparedCall),
+    /// An RPC the router sent elsewhere.
+    Sent,
+}
+
 pub(crate) unsafe extern "C" fn call_function(
     host: *mut c_void,
     entity: AckeeEntity,
@@ -146,6 +153,36 @@ pub(crate) unsafe extern "C" fn call_function(
                 return None;
             }
         };
+        let values: Option<Vec<PropertyValue>> = args
+            .iter()
+            .zip(&call.desc.params)
+            // SAFETY: argument strings are valid for the call (module contract).
+            .map(|(arg, param)| unsafe { from_abi_value(arg, &param.ty) })
+            .collect();
+        let values = match values {
+            Some(values) if args.len() == call.desc.params.len() => values,
+            _ => {
+                ackee_core::log::warn!(target: "script", function, "call_function: bad arguments");
+                return None;
+            }
+        };
+        if let Err(error) = call.desc.check_args(&values) {
+            ackee_core::log::warn!(target: "script", %error, "call_function: bad arguments");
+            return None;
+        }
+        // An RPC may run elsewhere; that needs no local object, so a component may send
+        // its own RPCs from its callbacks.
+        if crate::is_rpc(&call.desc) {
+            let component = script_host.resolve_type(component).ok()?;
+            match script_host.route_call(world, target, &component, &call.desc, &values) {
+                CallRoute::Local | CallRoute::LocalAndRemote => {}
+                CallRoute::Remote => return Some(Prepared::Sent),
+                CallRoute::Denied(reason) => {
+                    ackee_core::log::warn!(target: "script", function, %reason, "call_function: refused");
+                    return None;
+                }
+            }
+        }
         if state.active_objects.contains(&call.object) {
             ackee_core::log::warn!(
                 target: "script",
@@ -154,28 +191,19 @@ pub(crate) unsafe extern "C" fn call_function(
             );
             return None;
         }
-        let values: Option<Vec<PropertyValue>> = args
-            .iter()
-            .zip(&call.desc.params)
-            // SAFETY: argument strings are valid for the call (module contract).
-            .map(|(arg, param)| unsafe { from_abi_value(arg, &param.ty) })
-            .collect();
-        match values.map(|v| call.desc.check_args(&v)) {
-            Some(Ok(())) if args.len() == call.desc.params.len() => {}
-            Some(Err(error)) => {
-                ackee_core::log::warn!(target: "script", %error, "call_function: bad arguments");
-                return None;
-            }
-            _ => {
-                ackee_core::log::warn!(target: "script", function, "call_function: bad arguments");
-                return None;
-            }
-        }
         state.active_objects.push(call.object);
-        Some(call)
+        Some(Prepared::Call(call))
     });
-    let Some(call) = prepared else {
-        return ACKEE_ERROR;
+    let call = match prepared {
+        None => return ACKEE_ERROR,
+        Some(Prepared::Sent) => {
+            if !out.is_null() {
+                // SAFETY: `out` is writable (module contract); zeroed is "no result".
+                unsafe { out.write(std::mem::zeroed()) };
+            }
+            return ACKEE_OK;
+        }
+        Some(Prepared::Call(call)) => call,
     };
     let context = AckeeContext {
         api: &HOST_API,

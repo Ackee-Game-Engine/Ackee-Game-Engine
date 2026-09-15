@@ -37,7 +37,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use ackee_ecs::{ComponentDescriptor, ComponentId, Entity, World};
 use ackee_reflect::{
-    EventDesc, FieldDesc, FunctionDesc, PropertySnapshot, PropertyValue, TypeDesc,
+    EventDesc, FieldDesc, FunctionDesc, FunctionFlags, PropertySnapshot, PropertyValue, TypeDesc,
 };
 use ackee_script_api::{ACKEE_OK, AckeeEntity, AckeeInvokeFn, AckeeValue};
 
@@ -112,6 +112,8 @@ pub struct ScriptHost {
     pub reload_settle_time: Duration,
     /// Answers the input API per entity before the local input map does (networking).
     input_source: Option<Box<dyn EntityInputSource>>,
+    /// Decides where calls to RPC-flagged functions run (networking).
+    function_router: Option<Box<dyn FunctionRouter>>,
 }
 
 /// Input for a script's entity from somewhere other than this machine's devices: on a
@@ -121,6 +123,41 @@ pub trait EntityInputSource: Send + Sync + std::fmt::Debug {
     fn action_down(&self, world: &World, entity: Entity, action: &str) -> Option<bool>;
     fn action_pressed(&self, world: &World, entity: Entity, action: &str) -> Option<bool>;
     fn axis(&self, world: &World, entity: Entity, axis: &str) -> Option<f32>;
+}
+
+/// Where a call to a function flagged as an RPC runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CallRoute {
+    /// Here, as a plain call.
+    Local,
+    /// On another machine only: the router sent it, and the call has no result here.
+    Remote,
+    /// Here, and the router sent it to other machines too (a multicast on a server).
+    LocalAndRemote,
+    /// Nowhere, for this reason.
+    Denied(String),
+}
+
+/// Decides where calls to functions flagged `server`, `client` or `multicast` go, and sends
+/// the ones that run elsewhere. Without a router (standalone play) every call runs here;
+/// plain functions never ask it.
+pub trait FunctionRouter: Send + Sync + std::fmt::Debug {
+    /// `component` is the qualified type name; `args` already match the parameters.
+    fn route(
+        &self,
+        world: &mut World,
+        entity: Entity,
+        component: &str,
+        function: &FunctionDesc,
+        args: &[PropertyValue],
+    ) -> CallRoute;
+}
+
+/// Whether `desc` is flagged as any kind of RPC.
+pub fn is_rpc(desc: &FunctionDesc) -> bool {
+    let rpc =
+        FunctionFlags::RPC_SERVER.0 | FunctionFlags::RPC_CLIENT.0 | FunctionFlags::RPC_MULTICAST.0;
+    desc.flags.0 & rpc != 0
 }
 
 // SAFETY: type records are only accessed through `&self`/`&mut self` of the host
@@ -174,6 +211,33 @@ impl ScriptHost {
             event_handlers: Vec::new(),
             reload_settle_time: Duration::from_millis(300),
             input_source: None,
+            function_router: None,
+        }
+    }
+
+    /// Sends calls to RPC-flagged functions through `router` (see [`FunctionRouter`]);
+    /// `None` runs every call locally again.
+    pub fn set_function_router(&mut self, router: Option<Box<dyn FunctionRouter>>) {
+        self.function_router = router;
+    }
+
+    pub fn function_router(&self) -> Option<&dyn FunctionRouter> {
+        self.function_router.as_deref()
+    }
+
+    /// Asks the router where a call goes: [`CallRoute::Local`] for plain functions or
+    /// without a router.
+    pub(crate) fn route_call(
+        &self,
+        world: &mut World,
+        entity: Entity,
+        component: &str,
+        desc: &FunctionDesc,
+        args: &[PropertyValue],
+    ) -> CallRoute {
+        match &self.function_router {
+            Some(router) if is_rpc(desc) => router.route(world, entity, component, desc, args),
+            _ => CallRoute::Local,
         }
     }
 
@@ -613,7 +677,8 @@ impl ScriptHost {
     }
 
     /// Calls a function of a script component on an entity with reflected arguments.
-    /// Returns its result, if it has one.
+    /// Returns its result, if it has one. A function flagged as an RPC goes where the
+    /// [`FunctionRouter`] says: a call that runs on another machine returns `Ok(None)`.
     pub fn call_function(
         &mut self,
         world: &mut World,
@@ -626,6 +691,45 @@ impl ScriptHost {
         call.desc
             .check_args(args)
             .map_err(ScriptError::InvalidArguments)?;
+        let qualified = self.resolve_type(type_name)?;
+        match self.route_call(world, entity, &qualified, &call.desc, args) {
+            CallRoute::Local | CallRoute::LocalAndRemote => {}
+            CallRoute::Remote => return Ok(None),
+            CallRoute::Denied(reason) => {
+                return Err(ScriptError::CallDenied {
+                    function: function.into(),
+                    reason,
+                });
+            }
+        }
+        self.invoke_prepared(world, entity, function, call, args)
+    }
+
+    /// Runs a function here without asking the router: how a machine runs an RPC another
+    /// one sent it.
+    pub fn invoke_function(
+        &mut self,
+        world: &mut World,
+        entity: Entity,
+        type_name: &str,
+        function: &str,
+        args: &[PropertyValue],
+    ) -> Result<Option<PropertyValue>, ScriptError> {
+        let call = self.prepare_call(world, entity, type_name, function)?;
+        call.desc
+            .check_args(args)
+            .map_err(ScriptError::InvalidArguments)?;
+        self.invoke_prepared(world, entity, function, call, args)
+    }
+
+    fn invoke_prepared(
+        &mut self,
+        world: &mut World,
+        entity: Entity,
+        function: &str,
+        call: PreparedCall,
+        args: &[PropertyValue],
+    ) -> Result<Option<PropertyValue>, ScriptError> {
         let abi_args: Vec<AckeeValue> = args
             .iter()
             .map(values::to_abi_value)

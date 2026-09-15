@@ -10,7 +10,7 @@
 
 use ackee_core::math::{Quat, Vec3};
 use ackee_ecs::{Entity, World};
-use ackee_net::{ReplicationRegistry, ReplicationSource};
+use ackee_net::{ReplicationRegistry, ReplicationSource, Teleported};
 use ackee_physics::{CharacterController, Physics, RigidBody};
 use ackee_ragdoll::{Ragdoll, RagdollMode};
 use ackee_reflect::{FieldDesc, FieldFlags, FieldMeta, PropertyValue, Quantization, TypeDesc};
@@ -126,7 +126,8 @@ pub fn build_registry(world: &World) -> ReplicationRegistry {
     registry
 }
 
-/// Position, rotation and scale. Fields: `rotation`, `scale`, `translation`.
+/// Position, rotation and scale, and whether the entity just teleported. Fields:
+/// `rotation`, `scale`, `teleport`, `translation`.
 #[derive(Debug)]
 struct TransformSource;
 
@@ -141,6 +142,8 @@ impl TransformSource {
             // Any quantization makes the encoder write smallest-three quaternions.
             field("rotation", TypeDesc::Quat, quantized(-1.0, 1.0, 10)),
             field("scale", TypeDesc::Vec3, quantized(0.0, 64.0, 12)),
+            // Set while the entity carries `Teleported`: clients snap instead of sliding.
+            field("teleport", TypeDesc::Bool, None),
         ]
     }
 }
@@ -155,6 +158,7 @@ impl ReplicationSource for TransformSource {
         Some(vec![
             PropertyValue::Quat(t.rotation.to_array()),
             vec3(t.scale),
+            PropertyValue::Bool(world.has::<Teleported>(entity)),
             vec3(t.translation),
         ])
     }
@@ -173,8 +177,12 @@ impl ReplicationSource for TransformSource {
                 other => return Err(format!("expected a Quat, got {}", other.kind().name())),
             },
             1 => t.scale = as_vec3(value)?,
-            2 => t.translation = as_vec3(value)?,
-            _ => return Err("Transform has three fields".into()),
+            2 => {
+                // The flag is the server's to set; a client reads it from the snapshot.
+                as_bool(value)?;
+            }
+            3 => t.translation = as_vec3(value)?,
+            _ => return Err("Transform has four fields".into()),
         }
         Ok(())
     }

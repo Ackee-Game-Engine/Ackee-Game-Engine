@@ -1,4 +1,4 @@
-# ADR 0022: Graph assets
+# ADR 0023: Graph assets
 
 - **Status:** Accepted
 - **Date:** 2026-09-15

@@ -1,9 +1,9 @@
 # Networking
 
 > Phase 9 is in progress. This chapter grows with it; today it covers the simulation model,
-> the `[net]` settings, the `replicated` scene section, joining a server, and the transport
-> layer. The plan for the rest (snapshot deltas, prediction, interpolation, RPCs, lag
-> compensation and a dedicated server) is in
+> the `[net]` settings, replicated entities, snapshots, input, prediction, interpolation,
+> RPCs, joining a server, and the transport layer. The plan for the rest (lag compensation,
+> the networking ABI, a dedicated server and networked play in the editor) is in
 > [the roadmap](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/ROADMAP.md).
 
 Ackee's networking lives in the `ackee_net` crate. Gameplay code will not talk to it
@@ -170,6 +170,104 @@ A predicted rigid body that interacts with other bodies needs the whole physics 
 the tick being restored; `predict_world` on the client session keeps a physics snapshot
 per tick and restores it before re-simulating. That is exact across machines only with
 deterministic physics (`[physics] deterministic = true`), and costs a snapshot a tick.
+
+## Interpolation
+
+Snapshots arrive thirty times a second, late and unevenly, while the game draws as fast as
+the screen allows. Moving a remote entity to each pose as it lands would make it stutter, so
+a client keeps each one's recent poses by server tick and draws it at a **render tick** that
+trails its estimate of the server's clock. The delay is two snapshot intervals plus twice the
+measured jitter, so there is nearly always a newer pose to move towards.
+
+Between two poses the entity blends: linearly for position and scale, the short way round
+for rotation. Past the newest pose it carries on with the last motion it had, for at most
+250 ms, then holds still until something arrives. This applies to every replicated entity
+with `interpolate: true` (the default) that the client does not predict; predicted entities
+are the client's own simulation, and `interpolate: false` puts an entity at the snapshot's
+pose the moment it lands, which suits anything that must not lag.
+
+A teleport is not something to slide through. When something on the server moves an entity
+somewhere it could not have walked, it adds the `Teleported` marker component; the next
+snapshot carries the flag in the transform, clients throw away the poses before it and snap
+there, and the server clears the mark once the snapshot has gone out.
+
+```rust
+// Engine-side Rust, sending a player to the other end of the level.
+world.get_mut::<Transform>(player).unwrap().translation = spawn_point;
+world.insert(player, Teleported);
+```
+
+The marker is an engine component today, so gameplay modules cannot add it by name yet;
+the networking ABI milestone gives both languages the call.
+
+The client session's `interpolation_stats` count how many frames were interpolated,
+extrapolated or held, and how many teleports arrived: interpolated should dominate, and a
+lot of holding means snapshots are not keeping up.
+
+## RPCs
+
+Replication says what *is*; an RPC says that something *happened*. Any gameplay function can
+be one: flag it `server`, `client` or `multicast`, and optionally `reliable`.
+
+```rust
+#[ackee::functions]
+impl Player {
+    /// The owning client asks; the server decides.
+    #[function(server, reliable)]
+    fn fire(&mut self, ctx: &mut Context<'_>, direction: Vec3) {
+        // Validate: an owner asking to fire is not proof it can.
+    }
+
+    /// Only this player's client hears it.
+    #[function(client, reliable)]
+    fn hit(&mut self, damage: i32) {}
+
+    /// The server and everyone who can see the player.
+    #[function(multicast)]
+    fn taunt(&mut self) {}
+}
+```
+
+```cpp
+ACKEE_FUNCTIONS(
+    ACKEE_FUNCTION(fire, ackee::server, ackee::reliable, ackee::params("direction")),
+    ACKEE_FUNCTION(hit, ackee::client, ackee::reliable, ackee::params("damage")),
+    ACKEE_FUNCTION(taunt, ackee::multicast))
+```
+
+Call an RPC by name through the engine, the same way you call any function on a component:
+
+```rust
+ctx.call_function(ctx.entity(), "Player", "fire", &[Value::Vec3(aim)]);
+```
+
+Where it runs depends on its flag and on who calls it:
+
+| Flag | Called on a client | Called on the server |
+|------|--------------------|----------------------|
+| `server` | Sent to the server, if this client owns the entity; refused otherwise | Runs there |
+| `client` | Refused | Sent to the client that owns the entity (runs on the server for its own entities) |
+| `multicast` | Refused | Runs there, and is sent to every client the entity is relevant to |
+
+Without a session (single-player play) every call simply runs where it is made, so the
+same code works alone and online. A call that runs on another machine returns no result where it was made; answer with another RPC or
+with replicated state. Calling the method directly on the object (`self.fire(...)`) is
+always local.
+
+`reliable` calls arrive once and in order, after the spawn of any entity they name; the
+others are cheaper and may be lost, which suits things that are soon out of date. Entity
+arguments arrive as the receiver's own entities.
+
+The server trusts nothing a client sends. It runs a client's call only if it is a `server`
+RPC on an entity that client owns, and only within a rate limit (20 calls a second, bursts
+of 40; `ServerSession::rpc_limit` changes it for clients that join afterwards). Everything
+else is dropped and counted in the session's `rpc_stats`. A client likewise runs only
+`client` and `multicast` calls. Builds with different RPCs refuse to connect, like builds
+with different replicated fields.
+
+Multicasts go to clients that could see the entity in their last snapshot. A client that
+walks into range a moment later has missed it, so anything a latecomer must see belongs in
+replicated state.
 
 ## Joining a server
 

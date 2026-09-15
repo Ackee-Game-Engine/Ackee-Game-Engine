@@ -9,7 +9,9 @@
 //!   and despawn messages with the entity's prefab and replicated values), and every
 //!   snapshot interval sends each client a delta snapshot of the entities relevant to it;
 //! - a client applies spawns, despawns and snapshots to its own world through the
-//!   [`ReplicationRegistry`], and acknowledges the newest snapshot tick.
+//!   [`ReplicationRegistry`], and acknowledges the newest snapshot tick;
+//! - calls to RPC-flagged gameplay functions go where their flags say (see the `rpc`
+//!   module): a server checks and runs what clients call, a client what the server calls.
 //!
 //! Level entities need no spawn message: both sides derive their network ids from the
 //! scene. A dynamic entity must come from a prefab ([`PrefabSource`]), so a client can
@@ -20,12 +22,14 @@ use std::time::Duration;
 
 use ackee_core::FixedTime;
 use ackee_core::Time;
-use ackee_core::math::Vec3;
+use ackee_core::math::{Quat, Vec3};
 use ackee_ecs::{Entity, World};
 use ackee_net::input::decode_input;
+use ackee_net::interpolation::{Pose, PoseBuffer, RemoteClock, Sampling, Teleported};
 use ackee_net::prediction::{
     MAX_RESIMULATE_TICKS, Ownership, PredictionHistory, PredictionStats, Smoothing, values_match,
 };
+use ackee_net::rpc::{RateLimiter, RpcSchema, RpcStats};
 use ackee_net::session::ClientState;
 use ackee_net::snapshot::{
     Despawn, FieldChange, ReplicatedEntity, SnapshotClient, Snapshotter, Spawn, decode_ack,
@@ -43,6 +47,7 @@ use ackee_net::{Predict, wire::OWNER};
 use ackee_physics::PhysicsSnapshot;
 use ackee_physics::{Physics, RigidBody};
 use ackee_platform::{Input, InputMap};
+use ackee_reflect::PropertyValue;
 use ackee_scene::format::{BodyKind, EntityDesc, SceneFile};
 use ackee_scene::hierarchy::world_transform;
 use ackee_scene::hierarchy::{GlobalTransform, Parent};
@@ -71,6 +76,8 @@ impl ackee_ecs::Component for RemoteBody {}
 /// Makes a replicated entity's dynamic body kinematic, so snapshots move it and the local
 /// simulation does not fight them. (Prediction, a later milestone, exempts what the client
 /// simulates itself.)
+mod rpc;
+
 fn drive_remotely(world: &mut World, entity: Entity) {
     let Some(body) = world.get::<RigidBody>(entity) else {
         return;
@@ -147,6 +154,13 @@ pub struct ServerSession {
     schema: InputSchema,
     /// The owner each client was last told about, per entity.
     owners: HashMap<NetId, Owner>,
+    /// The RPCs both sides agreed on in the handshake.
+    rpcs: RpcSchema,
+    /// Each client's RPC allowance.
+    rpc_limiters: HashMap<PeerId, RateLimiter>,
+    /// The allowance a client starts with; change it before clients join.
+    pub rpc_limit: RateLimiter,
+    pub rpc_stats: RpcStats,
     pub stats: SessionStats,
 }
 
@@ -220,7 +234,28 @@ pub struct ClientSession {
     pub predict_world: bool,
     physics_history: PhysicsHistory,
     pub prediction_stats: PredictionStats,
+    /// Recent poses of the remote entities shown interpolated, by id.
+    interpolation: HashMap<NetId, PoseBuffer>,
+    /// The client's estimate of the server's clock, once joined.
+    remote_clock: Option<RemoteClock>,
+    pub interpolation_stats: InterpolationStats,
+    /// The RPCs both sides agreed on in the handshake.
+    rpcs: RpcSchema,
+    pub rpc_stats: RpcStats,
     pub stats: SessionStats,
+}
+
+/// Counts of how remote entities were placed, for stats overlays and tests.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct InterpolationStats {
+    /// Frames an entity was placed between two known poses.
+    pub interpolated: u64,
+    /// Frames an entity was carried on past its newest pose.
+    pub extrapolated: u64,
+    /// Frames an entity was held at its newest (or oldest) pose.
+    pub held: u64,
+    /// Poses that arrived flagged as teleports.
+    pub teleports: u64,
 }
 
 /// Physics snapshots by tick, for `predict_world`.
@@ -373,8 +408,9 @@ pub fn start_server(
         .map(|map| map.iter().map(|(id, _)| id).collect())
         .unwrap_or_default();
     let schema = input_schema(world);
+    let rpcs = rpc::rpc_schema(world);
     world.insert_resource(ServerSession {
-        session: NetServer::new(transport, config, schema_hash ^ schema.hash()),
+        session: NetServer::new(transport, config, schema_hash ^ schema.hash() ^ rpcs.hash()),
         snapshots: Snapshotter::new(),
         level,
         dynamic: HashMap::new(),
@@ -383,10 +419,15 @@ pub fn start_server(
         inputs: HashMap::new(),
         schema,
         owners: HashMap::new(),
+        rpcs,
+        rpc_limiters: HashMap::new(),
+        rpc_limit: RateLimiter::default(),
+        rpc_stats: RpcStats::default(),
         stats: SessionStats::default(),
     });
     world.insert_resource(role);
     set_input_source(world, true);
+    rpc::set_function_router(world, true);
     Ok(())
 }
 
@@ -406,8 +447,9 @@ pub fn start_client(world: &mut World, transport: impl Transport + 'static) -> R
     let base_step = world
         .resource::<NetConfig>()
         .map_or(Duration::from_secs_f64(1.0 / 60.0), NetConfig::tick_step);
+    let rpcs = rpc::rpc_schema(world);
     world.insert_resource(ClientSession {
-        session: NetClient::new(transport, schema_hash ^ schema.hash()),
+        session: NetClient::new(transport, schema_hash ^ schema.hash() ^ rpcs.hash()),
         snapshots: SnapshotClient::new(),
         server_tick: None,
         dynamic: HashSet::new(),
@@ -421,10 +463,16 @@ pub fn start_client(world: &mut World, transport: impl Transport + 'static) -> R
         predict_world: false,
         physics_history: PhysicsHistory::default(),
         prediction_stats: PredictionStats::default(),
+        interpolation: HashMap::new(),
+        remote_clock: None,
+        interpolation_stats: InterpolationStats::default(),
+        rpcs,
+        rpc_stats: RpcStats::default(),
         stats: SessionStats::default(),
     });
     world.insert_resource(NetRole::Client);
     set_input_source(world, true);
+    rpc::set_function_router(world, true);
     Ok(())
 }
 
@@ -451,6 +499,7 @@ pub fn stop(world: &mut World) {
         }
     }
     set_input_source(world, false);
+    rpc::set_function_router(world, false);
     world.insert_resource(NetRole::Standalone);
 }
 
@@ -539,6 +588,9 @@ fn server_receive(world: &mut World) {
     };
     let delta = frame_delta(world);
     session.session.update(delta);
+    for limiter in session.rpc_limiters.values_mut() {
+        limiter.advance(delta.as_secs_f32());
+    }
     let mut joined = Vec::new();
     while let Some(event) = session.session.poll_event() {
         match event {
@@ -551,6 +603,7 @@ fn server_receive(world: &mut World) {
                 ackee_core::log::info!(%peer, %reason, "client left");
                 session.snapshots.remove_client(peer);
                 session.inputs.remove(&peer);
+                session.rpc_limiters.remove(&peer);
             }
             SessionEvent::Refused { peer, refusal } => {
                 ackee_core::log::warn!(%peer, %refusal, "client refused");
@@ -596,13 +649,27 @@ fn server_receive(world: &mut World) {
             }
         }
     }
+    let mut calls = Vec::new();
     for peer in session.session.clients() {
+        // Reliable: RPCs, in the order the client made them.
+        while let Some(bytes) = session
+            .session
+            .transport_mut()
+            .receive(peer, Channel::ReliableOrdered)
+        {
+            if wire::kind(&bytes) == Some(wire::RPC) {
+                calls.extend(rpc::server_accept(&mut session, world, peer, &bytes));
+            }
+        }
         while let Some(bytes) = session
             .session
             .transport_mut()
             .receive(peer, Channel::Unreliable)
         {
             match wire::kind(&bytes) {
+                Some(wire::RPC) => {
+                    calls.extend(rpc::server_accept(&mut session, world, peer, &bytes));
+                }
                 Some(wire::ACK) => {
                     if let Some(tick) = decode_ack(&bytes) {
                         session.snapshots.ack(peer, tick);
@@ -625,6 +692,8 @@ fn server_receive(world: &mut World) {
         }
     }
     world.insert_resource(session);
+    // Run clients' calls with the session in the world, so they can make calls of their own.
+    rpc::server_run(world, calls);
 }
 
 fn send(session: &mut NetServer, peer: PeerId, channel: Channel, bytes: &[u8]) {
@@ -781,6 +850,13 @@ fn server_send(world: &mut World) {
             );
         }
         session.last_snapshot_tick = Some(tick);
+        let marked: Vec<Entity> = world
+            .query_ref::<(Entity, &Teleported)>()
+            .map(|(e, _)| e)
+            .collect();
+        for entity in marked {
+            world.remove::<Teleported>(entity);
+        }
     }
     // Tell each client how far ahead its commands run.
     for peer in session.session.clients() {
@@ -825,6 +901,18 @@ fn client_receive(world: &mut World) {
                 let half_rtt_ticks =
                     (rtt.as_secs_f64() / 2.0 / session.base_step.as_secs_f64()).round() as u64;
                 session.clock = Some(ClientClock::start(tick, half_rtt_ticks));
+                let interval = match session.session.state() {
+                    ClientState::Joined {
+                        tick_rate,
+                        snapshot_rate,
+                        ..
+                    } => tick_rate / (*snapshot_rate).max(1),
+                    _ => 2,
+                };
+                session.remote_clock = Some(RemoteClock::new(
+                    session.base_step.as_secs_f64(),
+                    interval.max(1),
+                ));
             }
             SessionEvent::Left { reason, .. } => {
                 ackee_core::log::info!(%reason, "left the server");
@@ -833,6 +921,9 @@ fn client_receive(world: &mut World) {
                 ackee_core::log::warn!(%refusal, "the server refused us");
             }
         }
+    }
+    if let Some(clock) = session.remote_clock.as_mut() {
+        clock.advance(delta.as_secs_f32());
     }
     if !session.session.is_joined() {
         world.insert_resource(session);
@@ -848,6 +939,8 @@ fn client_receive(world: &mut World) {
         Spawn(Spawn, Vec<FieldChange>),
         Despawn(Despawn),
         Owner(Ownership),
+        /// Decoded when its turn comes, so it can name entities spawned just before it.
+        Rpc(Vec<u8>),
     }
     let mut reliable = Vec::new();
     while let Some(bytes) = session
@@ -871,6 +964,7 @@ fn client_receive(world: &mut World) {
                 Some(Err(error)) => ackee_core::log::warn!(%error, "bad ownership message"),
                 None => {}
             },
+            Some(wire::RPC) => reliable.push(Reliable::Rpc(bytes)),
             _ => {}
         }
     }
@@ -886,6 +980,16 @@ fn client_receive(world: &mut World) {
             Reliable::Owner(ownership) => {
                 apply_ownership(world, ownership, my_id);
             }
+            Reliable::Rpc(bytes) => {
+                // The call runs gameplay code, which may use the session.
+                world.insert_resource(session);
+                rpc::client_run(world, &bytes);
+                let Some(back) = world.remove_resource::<ClientSession>() else {
+                    world.insert_resource(registry);
+                    return;
+                };
+                session = back;
+            }
             Reliable::Despawn(despawn) => {
                 if despawn_dynamic(world, despawn.id) {
                     session.dynamic.remove(&despawn.id);
@@ -895,12 +999,17 @@ fn client_receive(world: &mut World) {
         }
     }
 
-    // Unreliable: the server's word on our input timing.
+    // Unreliable: the server's word on our input timing, and unreliable RPCs.
+    let mut unreliable_calls = Vec::new();
     while let Some(bytes) = session
         .session
         .transport_mut()
         .receive(PeerId::SERVER, Channel::Unreliable)
     {
+        if wire::kind(&bytes) == Some(wire::RPC) {
+            unreliable_calls.push(bytes);
+            continue;
+        }
         if let Some(ack) = InputAck::decode(&bytes)
             && let Some(clock) = session.clock.as_mut()
         {
@@ -938,6 +1047,9 @@ fn client_receive(world: &mut World) {
     // Applying needs the session in the world: re-simulation runs scripts, which read the
     // replayed commands through it.
     world.insert_resource(session);
+    for bytes in unreliable_calls {
+        rpc::client_run(world, &bytes);
+    }
     for update in updates {
         apply_snapshot(world, &registry, update);
     }
@@ -971,11 +1083,50 @@ fn apply_snapshot(world: &mut World, registry: &ReplicationRegistry, update: Sna
         .changes
         .into_iter()
         .partition(|c| predicted_ids.contains(&c.id));
-    apply_changes(world, registry, &others);
+    let tick = update.tick;
+
+    // Remote entities shown interpolated get their transform through a pose buffer, at
+    // the render tick, rather than the moment the snapshot lands.
+    let transform_index = registry.index_of("Transform");
+    let interpolated_ids: HashSet<NetId> = world
+        .query_ref::<(Entity, &NetId, &Replicated)>()
+        .filter(|(_, id, r)| r.interpolate && !predicted_ids.contains(id))
+        .map(|(_, id, _)| *id)
+        .collect();
+    let (buffered, direct): (Vec<FieldChange>, Vec<FieldChange>) = others
+        .into_iter()
+        .partition(|c| Some(c.component) == transform_index && interpolated_ids.contains(&c.id));
+    apply_changes(world, registry, &direct);
+    if let (Some(transform_index), Some(session)) =
+        (transform_index, world.resource_mut::<ClientSession>())
+    {
+        let mut ids: Vec<NetId> = buffered.iter().map(|c| c.id).collect();
+        ids.sort();
+        ids.dedup();
+        for id in ids {
+            let Some(values) = session.snapshots.values(id) else {
+                continue;
+            };
+            let Some((_, fields)) = values.iter().find(|(c, _)| *c == transform_index) else {
+                continue;
+            };
+            let Some(pose) = pose_of(fields) else {
+                continue;
+            };
+            let teleport = matches!(fields.get(2), Some(PropertyValue::Bool(true)));
+            let buffer = session.interpolation.entry(id).or_default();
+            buffer.push(tick, pose, teleport);
+            if buffer.take_teleport() {
+                session.interpolation_stats.teleports += 1;
+            }
+        }
+        if let Some(clock) = session.remote_clock.as_mut() {
+            clock.arrived(tick);
+        }
+    }
     if mine.is_empty() {
         return;
     }
-    let tick = update.tick;
     let touched: HashSet<NetId> = mine.iter().map(|c| c.id).collect();
 
     // Compare the server's state at `tick` with what was predicted for it.
@@ -1193,6 +1344,64 @@ pub fn net_smooth(world: &mut World) {
     }
 }
 
+/// The pose in a Transform component's replicated values (rotation, scale, teleport,
+/// translation).
+fn pose_of(fields: &[PropertyValue]) -> Option<Pose> {
+    match (fields.first()?, fields.get(1)?, fields.get(3)?) {
+        (PropertyValue::Quat(r), PropertyValue::Vec3(s), PropertyValue::Vec3(t)) => Some(Pose {
+            translation: Vec3::from_array(*t),
+            rotation: Quat::from_array(*r).normalize(),
+            scale: Vec3::from_array(*s),
+        }),
+        _ => None,
+    }
+}
+
+/// Pre-update, after receiving: places every remote entity shown interpolated at the pose
+/// its buffer gives for the render tick (two snapshot intervals plus the jitter behind the
+/// server's clock), extrapolating a little past the newest pose and snapping on teleports.
+pub fn net_interpolate(world: &mut World) {
+    let Some(session) = world.resource::<ClientSession>() else {
+        return;
+    };
+    let Some(render_tick) = session
+        .remote_clock
+        .as_ref()
+        .and_then(RemoteClock::render_tick)
+    else {
+        return;
+    };
+    let max_extrapolation = session
+        .remote_clock
+        .as_ref()
+        .map_or(0.0, RemoteClock::max_extrapolation_ticks);
+    let Some(mut session) = world.remove_resource::<ClientSession>() else {
+        return;
+    };
+    for (id, buffer) in session.interpolation.iter_mut() {
+        let Some(entity) = world
+            .resource::<NetEntityMap>()
+            .and_then(|map| map.entity(world, *id))
+        else {
+            continue;
+        };
+        let Some((pose, how)) = buffer.sample(render_tick, max_extrapolation) else {
+            continue;
+        };
+        if let Some(transform) = world.get_mut::<Transform>(entity) {
+            transform.translation = pose.translation;
+            transform.rotation = pose.rotation;
+            transform.scale = pose.scale;
+        }
+        match how {
+            Sampling::Interpolated => session.interpolation_stats.interpolated += 1,
+            Sampling::Extrapolated => session.interpolation_stats.extrapolated += 1,
+            Sampling::Held | Sampling::Early => session.interpolation_stats.held += 1,
+        }
+    }
+    world.insert_resource(session);
+}
+
 /// Takes the server's word on who owns an entity, and predicts or stops predicting it.
 fn apply_ownership(world: &mut World, ownership: Ownership, my_id: Option<PeerId>) {
     let Some(entity) = world
@@ -1213,6 +1422,12 @@ fn update_prediction_role(world: &mut World, entity: Entity, my_id: Option<PeerI
         r.predict == Predict::Owner && my_id.is_some_and(|id| r.owner == Owner::Client(id))
     });
     if predicted {
+        if let (Some(id), Some(session)) = (
+            world.get::<NetId>(entity).copied(),
+            world.resource_mut::<ClientSession>(),
+        ) {
+            session.interpolation.remove(&id);
+        }
         if let Some(remote) = world.remove::<RemoteBody>(entity) {
             if let Some(body) = world.get_mut::<RigidBody>(entity) {
                 body.0.kind = remote.kind;

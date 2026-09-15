@@ -12,7 +12,7 @@ use ackee_engine::scene::format::{
     CombineRule, DEFAULT_LAYER, EntityDesc, JointAxisDesc, JointDesc, JointKind, JointMotorDesc,
     JointSolver, LightDesc, LightProbesDesc, MaterialDesc, MeshDesc, ParticlesDesc, PointLightDesc,
     RagdollDesc, RagdollModeDesc, RagdollNetworkDesc, ReplicatedDesc, RigidBodyDesc, ShapeDesc,
-    SpotLightDesc, SpriteDesc, TransformDesc,
+    SpotLightDesc, SpriteDesc, TerrainDesc, TransformDesc,
 };
 use egui::{Color32, RichText, Ui};
 
@@ -100,6 +100,13 @@ pub fn show(ui: &mut Ui, editor: &mut Editor, state: &mut UiState) {
                     &mut desc.light_probes,
                     !inherited(|t| t.light_probes.is_some()),
                     |ui, probes| reflected_ui(ui, "light probes", probes, editor.asset_root()),
+                );
+                optional(
+                    ui,
+                    "Terrain",
+                    &mut desc.terrain,
+                    !inherited(|t| t.terrain.is_some()),
+                    |ui, terrain| reflected_ui(ui, "terrain", terrain, editor.asset_root()),
                 );
                 optional(
                     ui,
@@ -1643,7 +1650,7 @@ fn add_component_menu(
     ui.menu_button("Add Component", |ui| {
         ui.label(RichText::new("Engine").weak());
         type AddComponent = fn(&mut EntityDesc);
-        let engine: [(&str, bool, AddComponent); 16] = [
+        let engine: [(&str, bool, AddComponent); 17] = [
             ("Mesh", desc.mesh.is_some(), |d| {
                 d.mesh = Some(MeshDesc::Cube)
             }),
@@ -1664,6 +1671,9 @@ fn add_component_menu(
             }),
             ("Light Probes", desc.light_probes.is_some(), |d| {
                 d.light_probes = Some(LightProbesDesc::default());
+            }),
+            ("Terrain", desc.terrain.is_some(), |d| {
+                d.terrain = Some(TerrainDesc::default())
             }),
             ("Rigid Body", desc.rigid_body.is_some(), |d| {
                 d.rigid_body = Some(RigidBodyDesc::default())

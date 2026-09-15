@@ -1121,6 +1121,16 @@ pub fn attach_entity(world: &mut World, entity: Entity, desc: &EntityDesc, asset
         let _ = world.insert(entity, LightProbes { path: path.clone() });
         load_light_probes(world, &path, false);
     }
+    if let Some(terrain) = &desc.terrain {
+        let _ = world.insert(
+            entity,
+            ackee_terrain::Terrain {
+                asset: asset_root.join(&terrain.asset),
+                world_size: terrain.world_size,
+                height_scale: terrain.height_scale,
+            },
+        );
+    }
     if let Some(body) = desc.rigid_body {
         let _ = world.insert(entity, RigidBody(body));
     }

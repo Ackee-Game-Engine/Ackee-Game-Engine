@@ -12,6 +12,7 @@ members = [
     "crates/ackee_scene",
     "crates/ackee_physics",
     "crates/ackee_ragdoll",
+    "crates/ackee_terrain",
     "crates/ackee_net",
     "crates/ackee_graph",
     "crates/ackee_audio",
@@ -58,6 +59,7 @@ ackee_bake = { path = "crates/ackee_bake" }
 ackee_scene = { path = "crates/ackee_scene" }
 ackee_physics = { path = "crates/ackee_physics" }
 ackee_ragdoll = { path = "crates/ackee_ragdoll" }
+ackee_terrain = { path = "crates/ackee_terrain" }
 ackee_net = { path = "crates/ackee_net" }
 ackee_graph = { path = "crates/ackee_graph" }
 ackee_audio = { path = "crates/ackee_audio" }

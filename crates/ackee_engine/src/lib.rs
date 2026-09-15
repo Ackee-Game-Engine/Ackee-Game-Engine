@@ -48,6 +48,7 @@ pub use ackee_render as render;
 pub use ackee_render::animation;
 pub use ackee_scene as scene;
 pub use ackee_script_host as script_host;
+pub use ackee_terrain as terrain;
 pub use ackee_vfs as vfs;
 
 /// The types most games need.

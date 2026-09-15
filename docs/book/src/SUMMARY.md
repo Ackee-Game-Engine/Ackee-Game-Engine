@@ -21,6 +21,7 @@
 - [Particles](particles.md)
 - [Skeletal animation](animation.md)
 - [Ragdolls](ragdolls.md)
+- [Terrain](terrain.md)
 - [Networking](networking.md)
 - [Visual scripting](visual-scripting.md)
 - [In-game UI](ui.md)

@@ -42,6 +42,11 @@ impl PackEntry {
     pub fn stored_size(&self) -> u64 {
         self.stored_size
     }
+
+    /// The [`content_hash`] of the entry's uncompressed data.
+    pub fn hash(&self) -> u64 {
+        self.hash
+    }
 }
 
 /// Builds a pack in memory.
@@ -98,7 +103,7 @@ impl PackWriter {
                 stored_size: stored.len() as u64,
                 size: data.len() as u64,
                 flags,
-                hash: fnv1a(data),
+                hash: content_hash(data),
             });
             offset += stored.len() as u64;
             blobs.push(stored);
@@ -236,7 +241,7 @@ impl Pack {
         } else {
             stored
         };
-        if data.len() as u64 != entry.size || fnv1a(&data) != entry.hash {
+        if data.len() as u64 != entry.size || content_hash(&data) != entry.hash {
             return Err(invalid(format!("`{}` is corrupt", entry.name)));
         }
         Ok(Some(data))
@@ -323,7 +328,10 @@ pub fn normalize_name(name: &str) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join("/"))
 }
 
-fn fnv1a(data: &[u8]) -> u64 {
+/// The 64-bit FNV-1a hash packs store for every entry. Formats that record the hashes of the
+/// files they refer to (terrain manifests name their tiles' hashes) use it too, so the
+/// recorded hash equals the pack entry's.
+pub fn content_hash(data: &[u8]) -> u64 {
     data.iter().fold(0xcbf2_9ce4_8422_2325, |hash, &byte| {
         (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
     })

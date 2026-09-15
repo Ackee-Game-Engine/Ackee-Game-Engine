@@ -11,6 +11,7 @@ pub enum AssetKind {
     Material,
     PhysicsMaterial,
     Ragdoll,
+    Terrain,
     Texture,
     Sound,
     InputMap,
@@ -28,6 +29,7 @@ impl AssetKind {
             Self::Material => "Material",
             Self::PhysicsMaterial => "Physics material",
             Self::Ragdoll => "Ragdoll",
+            Self::Terrain => "Terrain",
             Self::Texture => "Texture",
             Self::Sound => "Sound",
             Self::InputMap => "Input map",
@@ -66,6 +68,7 @@ pub fn classify(path: &Path) -> AssetKind {
         "ron" if path.to_string_lossy().ends_with(".material.ron") => AssetKind::Material,
         "ron" if path.to_string_lossy().ends_with(".physmat.ron") => AssetKind::PhysicsMaterial,
         "ron" if path.to_string_lossy().ends_with(".ragdoll.ron") => AssetKind::Ragdoll,
+        "ron" if path.to_string_lossy().ends_with(".terrain.ron") => AssetKind::Terrain,
         "ron" => std::fs::read_to_string(path)
             .map(|text| classify_ron(&text))
             .unwrap_or(AssetKind::Other),
@@ -100,6 +103,7 @@ pub fn classify_ron(text: &str) -> AssetKind {
         "point_light",
         "spot_light",
         "light_probes",
+        "terrain",
         "material",
         "transform",
         "character_controller",
@@ -188,6 +192,10 @@ mod tests {
             AssetKind::Ragdoll
         );
         assert!(!AssetKind::Ragdoll.is_placeable());
+        assert_eq!(
+            classify(Path::new("terrain/island.terrain.ron")),
+            AssetKind::Terrain
+        );
         assert!(!AssetKind::PhysicsMaterial.is_placeable());
     }
 

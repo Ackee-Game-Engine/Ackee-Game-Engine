@@ -582,3 +582,186 @@ pub fn probe_cpp_bin() -> Option<PathBuf> {
 pub fn module_path(bin: &std::path::Path, target: &str) -> PathBuf {
     bin.join(format!("{target}{}", std::env::consts::DLL_SUFFIX))
 }
+
+/// Runs a `Netter` (Rust) or `CppNetter` (C++) through networking from gameplay code
+/// without a session: standalone, as a joined client, as a dedicated server, then the
+/// connection callbacks and replicated notifications. The results must be identical in
+/// both languages.
+pub fn check_net(
+    host: &mut ackee_script_host::ScriptHost,
+    world: &mut ackee_ecs::World,
+    type_name: &str,
+) {
+    use ackee_core::math::Vec3;
+    use ackee_net::{LocalClient, NetRole, Owner, PeerId, Replicated, SpawnOwner};
+    use ackee_reflect::PropertyValue;
+    use ackee_scene::{EngineRequests, Transform};
+
+    let short = type_name.rsplit('.').next().unwrap();
+    let get = |host: &ackee_script_host::ScriptHost, world: &ackee_ecs::World, e, name: &str| {
+        host.get_property(world, e, type_name, name)
+            .unwrap_or_else(|| panic!("{type_name}.{name} missing"))
+    };
+    let call = |host: &mut ackee_script_host::ScriptHost,
+                world: &mut ackee_ecs::World,
+                e,
+                function: &str,
+                args: &[PropertyValue]| {
+        host.call_function(world, e, short, function, args)
+            .unwrap_or_else(|error| panic!("{type_name}.{function}: {error}"))
+    };
+    // (mode, is_server, local_client, authority, controlled, owner)
+    let query = |host: &mut ackee_script_host::ScriptHost, world: &mut ackee_ecs::World, e| {
+        call(host, world, e, "query", &[]);
+        let u = |v| match v {
+            PropertyValue::U32(x) => x,
+            other => panic!("expected u32, got {other:?}"),
+        };
+        let b = |v| match v {
+            PropertyValue::Bool(x) => x,
+            other => panic!("expected bool, got {other:?}"),
+        };
+        (
+            u(get(host, world, e, "mode")),
+            b(get(host, world, e, "is_server")),
+            u(get(host, world, e, "local_client")),
+            b(get(host, world, e, "authority")),
+            b(get(host, world, e, "controlled")),
+            u(get(host, world, e, "owner")),
+        )
+    };
+    let int =
+        |host: &ackee_script_host::ScriptHost, world: &ackee_ecs::World, e, name: &str| match get(
+            host, world, e, name,
+        ) {
+            PropertyValue::I32(x) => x,
+            other => panic!("{name}: expected i32, got {other:?}"),
+        };
+
+    let e = world.spawn_bundle(Transform::default());
+    host.add_script(world, e, type_name).unwrap();
+    host.update(world, 0.016);
+
+    // Standalone: authority, control of everything no client owns, RPCs run here.
+    assert_eq!(query(host, world, e), (0, false, 0, true, true, u32::MAX));
+    assert_eq!(
+        call(host, world, e, "send_ping", &[PropertyValue::I32(3)]),
+        Some(PropertyValue::Bool(true))
+    );
+    assert_eq!(
+        int(host, world, e, "pings"),
+        1,
+        "ran here, through the object itself"
+    );
+    assert_eq!(int(host, world, e, "ping_total"), 3);
+    assert_eq!(
+        call(host, world, e, "call_plain", &[]),
+        Some(PropertyValue::Bool(false)),
+        "not an RPC"
+    );
+
+    // A joined client that owns the entity: controls it, has no authority over it.
+    world.insert_resource(NetRole::Client);
+    world.insert_resource(LocalClient(PeerId(2)));
+    world
+        .insert(
+            e,
+            Replicated {
+                owner: Owner::Client(PeerId(2)),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(query(host, world, e), (3, false, 2, false, true, 2));
+    assert_eq!(
+        call(host, world, e, "give", &[PropertyValue::U32(0)]),
+        Some(PropertyValue::Bool(false)),
+        "a client cannot give entities away"
+    );
+    assert!(
+        matches!(
+            call(
+                host,
+                world,
+                e,
+                "spawn",
+                &[
+                    PropertyValue::String("prefabs/thing.ron".into()),
+                    PropertyValue::U32(4)
+                ]
+            ),
+            Some(PropertyValue::Entity(0))
+        ),
+        "nor spawn networked entities"
+    );
+    world.get_mut::<Replicated>(e).unwrap().owner = Owner::Client(PeerId(3));
+    assert_eq!(query(host, world, e), (3, false, 2, false, false, 3));
+
+    // A dedicated server: authority, no local player.
+    world.insert_resource(NetRole::DedicatedServer);
+    world.remove_resource::<LocalClient>();
+    assert_eq!(query(host, world, e), (1, true, 0, true, false, 3));
+    assert_eq!(
+        call(host, world, e, "give", &[PropertyValue::U32(0)]),
+        Some(PropertyValue::Bool(true))
+    );
+    assert_eq!(world.get::<Replicated>(e).unwrap().owner, Owner::Server);
+    assert_eq!(query(host, world, e), (1, true, 0, true, false, 0));
+    let Some(PropertyValue::Entity(bits)) = call(
+        host,
+        world,
+        e,
+        "spawn",
+        &[
+            PropertyValue::String("prefabs/thing.ron".into()),
+            PropertyValue::U32(4),
+        ],
+    ) else {
+        panic!("spawn returns an entity");
+    };
+    let spawned = ackee_ecs::Entity::from_bits(bits);
+    assert!(world.is_alive(spawned));
+    assert_eq!(
+        world.get::<SpawnOwner>(spawned),
+        Some(&SpawnOwner(Owner::Client(PeerId(4))))
+    );
+    assert_eq!(
+        world.get::<Transform>(spawned).unwrap().translation,
+        Vec3::new(1.0, 2.0, 3.0)
+    );
+    let requests = world.resource::<EngineRequests>().unwrap();
+    assert!(
+        requests
+            .prefabs
+            .iter()
+            .any(|r| r.entity == spawned && r.path == "prefabs/thing.ron")
+    );
+
+    // Connections reach every object that has begun play.
+    host.client_connected(world, 7);
+    assert_eq!(int(host, world, e, "connected"), 1);
+    assert_eq!(get(host, world, e, "last_client"), PropertyValue::U32(7));
+    host.client_disconnected(world, 9);
+    assert_eq!(int(host, world, e, "disconnected"), 1);
+    assert_eq!(get(host, world, e, "last_client"), PropertyValue::U32(9));
+
+    // A replicated value arrived: the named notify function, then on_rep_notify.
+    assert!(
+        host.notify_replicated(world, e, type_name, "health")
+            .unwrap()
+    );
+    assert_eq!(int(host, world, e, "health_notices"), 1);
+    assert_eq!(int(host, world, e, "rep_notices"), 1);
+    assert_eq!(
+        get(host, world, e, "notified_field"),
+        PropertyValue::String("health".into())
+    );
+    assert!(
+        !host
+            .notify_replicated(world, e, type_name, "pings")
+            .unwrap(),
+        "not a notify property"
+    );
+    assert_eq!(int(host, world, e, "rep_notices"), 1);
+    world.remove_resource::<NetRole>();
+}

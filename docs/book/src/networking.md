@@ -2,8 +2,9 @@
 
 > Phase 9 is in progress. This chapter grows with it; today it covers the simulation model,
 > the `[net]` settings, replicated entities, snapshots, input, prediction, interpolation,
-> RPCs, lag compensation, joining a server, and the transport layer. The plan for the rest
-> (the networking ABI, a dedicated server and networked play in the editor) is in
+> RPCs, lag compensation, networking from gameplay code, joining a server, and the
+> transport layer. The plan for the rest (networked ragdolls, a dedicated server and
+> networked play in the editor) is in
 > [the roadmap](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/ROADMAP.md).
 
 Ackee's networking lives in the `ackee_net` crate. Gameplay code will not talk to it
@@ -230,16 +231,30 @@ impl Player {
 
 ```cpp
 ACKEE_FUNCTIONS(
-    ACKEE_FUNCTION(fire, ackee::server, ackee::reliable, ackee::params("direction")),
-    ACKEE_FUNCTION(hit, ackee::client, ackee::reliable, ackee::params("damage")),
-    ACKEE_FUNCTION(taunt, ackee::multicast))
+    ACKEE_RPC(fire, ackee::server, ackee::reliable, ackee::params("direction")),
+    ACKEE_RPC(hit, ackee::client, ackee::reliable, ackee::params("damage")),
+    ACKEE_RPC(taunt, ackee::multicast))
 ```
 
-Call an RPC by name through the engine, the same way you call any function on a component:
+In Rust, `#[function(rpc = server)]` means the same as `#[function(server)]`. `ACKEE_RPC` is
+`ACKEE_FUNCTION` that refuses to compile without a kind.
+
+Call a component's own RPC through the wrapper the SDK makes for it:
 
 ```rust
-ctx.call_function(ctx.entity(), "Player", "fire", &[Value::Vec3(aim)]);
+// Rust: every RPC gets an `rpc_<name>` method.
+self.rpc_fire(ctx, aim);
 ```
+
+```cpp
+// C++: `rpc` finds the function by its member pointer.
+rpc(&Player::fire, aim);
+```
+
+When the call runs on this machine as well (a listen server firing, or any call in
+single-player play), the wrapper runs the function right there. Another component's RPC is
+called by name with `ctx.net_call_rpc(entity, "Player", "fire", &[Value::Vec3(aim)])` or
+`net_call_rpc(entity, "Player", "fire", aim)`; plain `call_function` routes RPCs the same way.
 
 Where it runs depends on its flag and on who calls it:
 
@@ -268,6 +283,49 @@ with different replicated fields.
 Multicasts go to clients that could see the entity in their last snapshot. A client that
 walks into range a moment later has missed it, so anything a latecomer must see belongs in
 replicated state.
+
+## Networking from gameplay code
+
+Both SDKs can ask what this machine is and who controls what:
+
+| Rust | C++ | Answers |
+|---|---|---|
+| `ctx.net_mode()` | `net_mode()` | `Standalone`, `DedicatedServer`, `ListenServer` or `Client` |
+| `ctx.net_is_server()` | `net_is_server()` | A dedicated or listen server |
+| `ctx.net_has_authority(e)` | `net_has_authority(e)` | This machine decides the entity's state (servers and single-player) |
+| `ctx.net_is_locally_controlled(e)` | `net_is_locally_controlled(e)` | This machine's player drives it: a client's own entities, or on a listen server and in single-player the ones no client owns |
+| `ctx.net_owner(e)` | `net_owner(e)` | `NetOwner::Server`, `NetOwner::Client(id)`, or nothing if not replicated (C++: an id, `ackee::net_server`, or nothing) |
+| `ctx.net_local_client()` | `net_local_client()` | This client's id once it has joined |
+
+The server hands entities to players and spawns networked ones:
+
+```rust
+fn on_client_connected(&mut self, ctx: &mut Context<'_>, client: u32) {
+    // A pawn for the new player, owned by it: it predicts the pawn and its input drives it.
+    ctx.net_spawn("prefabs/pawn.ron", Vec3::new(0.0, 1.0, 0.0), NetOwner::Client(client));
+}
+
+fn on_client_disconnected(&mut self, ctx: &mut Context<'_>, client: u32) {
+    // Give its entities back to the server, or despawn them.
+}
+```
+
+`net_set_owner(entity, owner)` hands over an existing replicated entity. Both calls are the
+server's to make: on a client they fail. The spawned prefab must have a `replicated` section;
+it is instantiated at the end of the frame, and clients get it like any other spawn.
+
+A property marked `notify` names a function a client runs when the server changes the value,
+and then the component's `on_rep_notify` callback runs with the property's name. Neither
+runs on the server, and neither runs again until the value changes again.
+
+```rust
+#[property(replicated, notify = on_health)]
+health: i32,
+```
+
+```cpp
+ACKEE_PROPERTY(std::int32_t, health, ackee::replicated, ackee::notify("on_health")) = 100;
+```
 
 ## Lag compensation
 

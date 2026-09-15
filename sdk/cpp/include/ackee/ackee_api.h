@@ -16,7 +16,7 @@
 #define ACKEE_API_VERSION_MAJOR 1
 
 // Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-#define ACKEE_API_VERSION_MINOR 6
+#define ACKEE_API_VERSION_MINOR 7
 
 // First minor version whose [`AckeeModuleDesc`] has the `ext` field.
 #define ACKEE_MODULE_EXT_MINOR 3
@@ -269,6 +269,24 @@
 // A layer mask naming every collision layer. Bit `i` of a mask is the project's layer `i`;
 // [`AckeeApi::physics_layer_mask`] gives a named layer's bit.
 #define ACKEE_LAYERS_ALL 4294967295
+
+// [`AckeeApi::net_mode`]: no networking.
+#define ACKEE_NET_STANDALONE 0
+
+// A server without a local player.
+#define ACKEE_NET_DEDICATED_SERVER 1
+
+// A server with a local player.
+#define ACKEE_NET_LISTEN_SERVER 2
+
+// Connected to a server.
+#define ACKEE_NET_CLIENT 3
+
+// The owner id of the server (and of entities no client owns).
+#define ACKEE_NET_SERVER 0
+
+// [`AckeeApi::net_owner`] of an entity that is not replicated.
+#define ACKEE_NET_NO_OWNER 4294967295
 
 // Ragdoll modes for [`AckeeApi::ragdoll_set_mode`] and [`AckeeRagdollState::mode`].
 // The bodies follow the animation.
@@ -739,6 +757,46 @@ typedef struct {
                          uint32_t mask,
                          AckeeRayHit *out,
                          int32_t *out_bone);
+    // This machine's role: an `ACKEE_NET_*` mode constant.
+    uint32_t (*net_mode)(void *host);
+    // Whether this machine is a dedicated or listen server.
+    bool (*net_is_server)(void *host);
+    // This client's id once it has joined a server; `ACKEE_NET_SERVER` (0) otherwise.
+    uint32_t (*net_local_client)(void *host);
+    // Whether this machine decides the entity's state: true on servers and in standalone
+    // play, false on clients (whose own entities are predicted, not decided).
+    bool (*net_has_authority)(void *host, AckeeEntity entity);
+    // Whether this machine's player controls the entity: on a client, the entities it
+    // owns; on a listen server or in standalone play, the ones no client owns; on a
+    // dedicated server, none.
+    bool (*net_is_locally_controlled)(void *host, AckeeEntity entity);
+    // The id of the client that owns a replicated entity, `ACKEE_NET_SERVER` when no client
+    // does, or `ACKEE_NET_NO_OWNER` for an entity that is not replicated.
+    uint32_t (*net_owner)(void *host, AckeeEntity entity);
+    // Hands a replicated entity to a client (or back to the server with
+    // `ACKEE_NET_SERVER`). Only a machine with authority may; clients learn of it.
+    AckeeStatus (*net_set_owner)(void *host, AckeeEntity entity, uint32_t owner);
+    // Spawns a prefab (UTF-8 asset path, pointer and length) at `position` owned by `owner`,
+    // like `spawn_prefab`, and sends it to clients if it is replicated. The prefab is
+    // instantiated at the end of the frame. Only a machine with authority may.
+    AckeeStatus (*net_spawn)(void *host,
+                             const char *prefab,
+                             size_t prefab_length,
+                             const AckeeVec3 *position,
+                             uint32_t owner,
+                             AckeeEntity *out);
+    // Calls an RPC-flagged function of a component on an entity where its flags say it
+    // runs. Fails for functions without an RPC flag and for calls the engine refuses (a
+    // client calling another's server RPC, or a client or multicast RPC). When the call
+    // also runs here on the object whose callback is making it, the engine cannot call
+    // into that object: it sets `out_run_here` and the caller runs the function itself.
+    AckeeStatus (*net_call_rpc)(void *host,
+                                AckeeEntity entity,
+                                AckeeStr component,
+                                AckeeStr function,
+                                const AckeeValue *args,
+                                uint32_t arg_count,
+                                bool *out_run_here);
 } AckeeApi;
 
 // Per-call context handed to component callbacks.
@@ -852,6 +910,13 @@ typedef struct {
     uint32_t event_size;
     uint32_t _reserved;
     const AckeeEventInfo *events;
+    // On a client, after snapshot or spawn data changed a property flagged `notify`
+    // (after the property's named notify function, if it has one).
+    AckeeStatus (*on_rep_notify)(void *object, const AckeeContext *context, AckeeStr field);
+    // On a server, for objects that have begun play, when a client has joined.
+    AckeeStatus (*on_client_connected)(void *object, const AckeeContext *context, uint32_t client);
+    // On a server, for objects that have begun play, when a client has left.
+    AckeeStatus (*on_client_disconnected)(void *object, const AckeeContext *context, uint32_t client);
 } AckeeComponentExt;
 
 typedef struct {

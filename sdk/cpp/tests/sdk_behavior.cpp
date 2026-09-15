@@ -131,6 +131,40 @@ public:
 };
 ACKEE_REGISTER(Gameplay);
 
+// Exercises the ABI 1.7 networking wrappers.
+class Networked : public ackee::Component {
+    ACKEE_COMPONENT(Networked)
+    ACKEE_FUNCTIONS(ACKEE_RPC(fire, ackee::server, ackee::reliable, ackee::params("power")),
+                    ACKEE_RPC(hop, ackee::multicast), ACKEE_FUNCTION(plain))
+public:
+    void fire(float power) { fired += power; }
+    void hop() { hops += 1; }
+    void plain() {}
+
+    void on_tick(float) override {
+        const auto owner = net_owner(entity());
+        const auto spawned = net_spawn("prefabs/pawn.ron", {1, 2, 3}, 5);
+        ok = net_mode() == ackee::NetMode::ListenServer && net_is_server() && !net_local_client() &&
+             net_has_authority(entity()) && !net_is_locally_controlled(entity()) && owner == 4u &&
+             !net_owner(ackee::Entity{AckeeEntity{2, 1}}) && net_set_owner(entity(), ackee::net_server) &&
+             !net_set_owner(entity(), 3) && spawned && spawned->index() == 11 &&
+             !net_spawn("prefabs/other.ron", {1, 2, 3}, 5) && rpc(&Networked::fire, 2.5f) && fired == 0.0f &&
+             rpc(&Networked::hop) && hops == 1 && !rpc(&Networked::plain) &&
+             net_call_rpc(entity(), "Other", "remote", 1.0f) == std::optional<bool>{false};
+    }
+    void on_rep_notify(std::string_view field) override { notified = std::string(field); }
+    void on_client_connected(std::uint32_t client) override { connected = client; }
+    void on_client_disconnected(std::uint32_t client) override { disconnected = client; }
+
+    float fired = 0.0f;
+    int hops = 0;
+    bool ok = false;
+    std::string notified;
+    std::uint32_t connected = 0;
+    std::uint32_t disconnected = 0;
+};
+ACKEE_REGISTER(Networked);
+
 class Empty : public ackee::Component {
     ACKEE_COMPONENT(Empty)
 };
@@ -497,6 +531,46 @@ bool fake_raycast_bone(void*, const AckeeVec3*, const AckeeVec3*, float, AckeeEn
     return true;
 }
 
+// ABI 1.7
+std::string g_rpc_calls;
+std::uint32_t fake_net_mode(void*) { return ACKEE_NET_LISTEN_SERVER; }
+bool fake_net_is_server(void*) { return true; }
+std::uint32_t fake_net_local_client(void*) { return ACKEE_NET_SERVER; }
+bool fake_net_authority(void*, AckeeEntity) { return true; }
+bool fake_net_controlled(void*, AckeeEntity) { return false; }
+std::uint32_t fake_net_owner(void*, AckeeEntity e) { return e.index == 7 ? 4 : ACKEE_NET_NO_OWNER; }
+AckeeStatus fake_net_set_owner(void*, AckeeEntity, std::uint32_t owner) {
+    return owner == ACKEE_NET_SERVER ? ACKEE_OK : ACKEE_ERROR;
+}
+AckeeStatus fake_net_spawn(void*, const char* prefab, std::size_t length, const AckeeVec3* position,
+                           std::uint32_t owner, AckeeEntity* out) {
+    if (std::string_view(prefab, length) != "prefabs/pawn.ron" || position->y != 2.0f || owner != 5) {
+        return ACKEE_ERROR;
+    }
+    *out = AckeeEntity{11, 1};
+    return ACKEE_OK;
+}
+AckeeStatus fake_net_call_rpc(void*, AckeeEntity, AckeeStr component, AckeeStr function, const AckeeValue* args,
+                              std::uint32_t count, bool* run_here) {
+    const std::string name = std::string(component.data, component.length) + "." +
+                             std::string(function.data, function.length);
+    g_rpc_calls += name + ";";
+    if (name == "Networked.fire") {
+        *run_here = false;
+        return count == 1 && args[0].type_ == ACKEE_PROPERTY_F32 && args[0].data.f32_ == 2.5f ? ACKEE_OK
+                                                                                               : ACKEE_ERROR;
+    }
+    if (name == "Networked.hop") {
+        *run_here = true;
+        return count == 0 ? ACKEE_OK : ACKEE_ERROR;
+    }
+    if (name == "Other.remote") {
+        *run_here = false;
+        return ACKEE_OK;
+    }
+    return ACKEE_ERROR;
+}
+
 const AckeeApi g_api{
     ACKEE_API_VERSION_MAJOR,
     ACKEE_API_VERSION_MINOR,
@@ -584,6 +658,15 @@ const AckeeApi g_api{
     fake_ragdoll_bone_index,
     fake_ragdoll_get_up,
     fake_raycast_bone,
+    fake_net_mode,
+    fake_net_is_server,
+    fake_net_local_client,
+    fake_net_authority,
+    fake_net_controlled,
+    fake_net_owner,
+    fake_net_set_owner,
+    fake_net_spawn,
+    fake_net_call_rpc,
 };
 
 const AckeeComponentInfo* find(const AckeeModuleDesc& desc, std::string_view name) {
@@ -628,7 +711,8 @@ int main() {
     check(desc->language == ACKEE_LANGUAGE_CPP, "language");
     check(desc->language_version == static_cast<std::uint32_t>(ACKEE_CPLUSPLUS), "language version");
     check(desc->language_version >= 202002, "C++20 or newer");
-    check(desc->component_count == 5, "Mover, Gameplay, Empty, Rigged and Reflected registered; OutsideAccess skipped");
+    check(desc->component_count == 6,
+          "Mover, Gameplay, Networked, Empty, Rigged and Reflected registered; OutsideAccess skipped");
     check(find(*desc, "OutsideAccess") == nullptr, "component with a throwing constructor is skipped");
     check(!g_engine.logs.empty() && g_engine.logs.front().find("OutsideAccess") != std::string::npos,
           "skipped component is reported");
@@ -702,6 +786,37 @@ int main() {
     check(g_media.burst == 12 && g_media.animation == "Walk", "particles and animation");
     check(g_media.profile_depth == 0, "profile scope closed");
     gameplay->destruct(gameplay_memory.get());
+
+    // ABI 1.7: networking wrappers, RPCs by member pointer, and the new callbacks.
+    const AckeeComponentInfo* networked = find(*desc, "Networked");
+    check(networked != nullptr && desc->ext != nullptr, "Networked registered");
+    if (networked != nullptr && desc->ext != nullptr) {
+        const auto index = static_cast<std::size_t>(networked - desc->components);
+        const AckeeComponentExt& ext = desc->ext->component_ext[index];
+        check(ext.function_count == 3 &&
+                  ext.functions[0].flags == (ACKEE_FUNCTION_RPC_SERVER | ACKEE_FUNCTION_RELIABLE) &&
+                  ext.functions[1].flags == ACKEE_FUNCTION_RPC_MULTICAST && ext.functions[2].flags == 0,
+              "ACKEE_RPC flags");
+        check(ext.on_rep_notify != nullptr && ext.on_client_connected != nullptr &&
+                  ext.on_client_disconnected != nullptr,
+              "networking callbacks exported");
+        auto networked_memory = allocate(*networked);
+        check(networked->construct(networked_memory.get()) == ACKEE_OK, "construct networked");
+        check(networked->on_tick(networked_memory.get(), &ctx, 0.016f) == ACKEE_OK, "networked tick");
+        auto* n = static_cast<Networked*>(networked_memory.get());
+        check(n->ok, "all ABI 1.7 wrappers returned the expected values");
+        check(g_rpc_calls == "Networked.fire;Networked.hop;Networked.plain;Other.remote;",
+              "rpc() named each function");
+        const char field_name[] = "health";
+        check(ext.on_rep_notify(networked_memory.get(), &ctx, AckeeStr{field_name, 6}) == ACKEE_OK &&
+                  n->notified == "health",
+              "on_rep_notify gets the property name");
+        check(ext.on_client_connected(networked_memory.get(), &ctx, 3) == ACKEE_OK && n->connected == 3,
+              "on_client_connected");
+        check(ext.on_client_disconnected(networked_memory.get(), &ctx, 8) == ACKEE_OK && n->disconnected == 8,
+              "on_client_disconnected");
+        networked->destruct(networked_memory.get());
+    }
 
     // ABI 1.3: the extension table parallels the components and carries on_fixed_tick.
     check(desc->ext != nullptr && desc->ext->struct_size == sizeof(AckeeModuleExt) &&

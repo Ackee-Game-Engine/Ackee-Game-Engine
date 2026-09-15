@@ -40,6 +40,7 @@ mod functions;
 mod hierarchy;
 mod key;
 mod media;
+mod net;
 mod physics;
 mod ragdoll;
 mod reflect;
@@ -53,10 +54,12 @@ pub use functions::OwnedValue;
 pub use glam::{Mat4, Quat, Vec2, Vec3, Vec4};
 pub use key::Key;
 pub use media::{Align, Color, MouseButton, ProfileScope, Rect, text_width};
+pub use net::{NetMode, NetOwner};
 pub use physics::{JointAxis, LayerMask, Shape, ShapeHit};
 pub use ragdoll::{BoneHit, RagdollMode, RagdollModeKind, RagdollState};
 pub use reflect::{
-    AArray, AString, ArrayElement, AssetPath, FunctionArg, FunctionReturn, Property, Value,
+    AArray, AString, ArgValue, ArrayElement, AssetPath, FunctionArg, FunctionReturn, Property,
+    Value,
 };
 pub use transform::Transform;
 
@@ -69,8 +72,8 @@ pub mod ffi {
 pub mod prelude {
     pub use crate::{
         AArray, AString, Align, AssetPath, Behaviour, CharacterMove, Color, Component, Context,
-        Entity, JointAxis, Key, LayerMask, LogLevel, Mat4, MouseButton, Quat, RagdollMode, RayHit,
-        Rect, Shape, ShapeHit, Transform, Value, Vec2, Vec3, Vec4,
+        Entity, JointAxis, Key, LayerMask, LogLevel, Mat4, MouseButton, NetMode, NetOwner, Quat,
+        RagdollMode, RayHit, Rect, Shape, ShapeHit, Transform, Value, Vec2, Vec3, Vec4,
     };
 }
 
@@ -99,6 +102,13 @@ pub trait Behaviour: Component {
     fn on_fixed_tick(&mut self, _ctx: &mut Context<'_>, _step_seconds: f32) {}
     /// Called when the entity is despawned (if play had begun).
     fn on_end_play(&mut self, _ctx: &mut Context<'_>) {}
+    /// On a client, after the server changed a property marked `notify` (and after that
+    /// property's own notify function), with the property's name.
+    fn on_rep_notify(&mut self, _ctx: &mut Context<'_>, _field: &str) {}
+    /// On a server, when a client has joined.
+    fn on_client_connected(&mut self, _ctx: &mut Context<'_>, _client: u32) {}
+    /// On a server, when a client has left.
+    fn on_client_disconnected(&mut self, _ctx: &mut Context<'_>, _client: u32) {}
 }
 
 /// Exports the module entry point. Use exactly once per module crate, at its root.
@@ -445,6 +455,9 @@ pub mod __private {
                 event_size: size_of::<AckeeEventInfo>() as u32,
                 _reserved: 0,
                 events: T::EVENTS.as_ptr().cast(),
+                on_rep_notify: Some(on_rep_notify::<T>),
+                on_client_connected: Some(on_client_connected::<T>),
+                on_client_disconnected: Some(on_client_disconnected::<T>),
             },
             register_types: register_component_types::<T>,
             register_function_types: functions.register,
@@ -537,6 +550,53 @@ pub mod __private {
         unsafe {
             with_object::<T>(object, ctx, "on_fixed_tick", |this, ctx| {
                 this.on_fixed_tick(ctx, step)
+            })
+        }
+    }
+
+    unsafe extern "C" fn on_rep_notify<T: Behaviour>(
+        object: *mut c_void,
+        ctx: *const AckeeContext,
+        field: AckeeStr,
+    ) -> AckeeStatus {
+        let name = if field.data.is_null() {
+            ""
+        } else {
+            // SAFETY: the engine passes a valid UTF-8 name for the call.
+            let bytes =
+                unsafe { std::slice::from_raw_parts(field.data.cast::<u8>(), field.length) };
+            std::str::from_utf8(bytes).unwrap_or("")
+        };
+        // SAFETY: forwarded engine contract.
+        unsafe {
+            with_object::<T>(object, ctx, "on_rep_notify", |this, ctx| {
+                this.on_rep_notify(ctx, name)
+            })
+        }
+    }
+
+    unsafe extern "C" fn on_client_connected<T: Behaviour>(
+        object: *mut c_void,
+        ctx: *const AckeeContext,
+        client: u32,
+    ) -> AckeeStatus {
+        // SAFETY: forwarded engine contract.
+        unsafe {
+            with_object::<T>(object, ctx, "on_client_connected", |this, ctx| {
+                this.on_client_connected(ctx, client)
+            })
+        }
+    }
+
+    unsafe extern "C" fn on_client_disconnected<T: Behaviour>(
+        object: *mut c_void,
+        ctx: *const AckeeContext,
+        client: u32,
+    ) -> AckeeStatus {
+        // SAFETY: forwarded engine contract.
+        unsafe {
+            with_object::<T>(object, ctx, "on_client_disconnected", |this, ctx| {
+                this.on_client_disconnected(ctx, client)
             })
         }
     }

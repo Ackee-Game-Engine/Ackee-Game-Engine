@@ -621,6 +621,30 @@ pub trait FunctionArg<'a>: Sized {
     fn register_types(_types: &mut crate::__private::TypeRegistry) {}
 }
 
+/// Values the `rpc_*` methods of [`functions`](macro@crate::functions) pass on: every
+/// function return type, plus strings.
+pub trait ArgValue {
+    fn arg_value(&self) -> Option<Value<'_>>;
+}
+
+impl<T: FunctionReturn> ArgValue for T {
+    fn arg_value(&self) -> Option<Value<'_>> {
+        self.to_value()
+    }
+}
+
+impl ArgValue for &str {
+    fn arg_value(&self) -> Option<Value<'_>> {
+        Some(Value::String(self))
+    }
+}
+
+impl ArgValue for String {
+    fn arg_value(&self) -> Option<Value<'_>> {
+        Some(Value::String(self))
+    }
+}
+
 /// Types a function can return.
 pub trait FunctionReturn {
     /// 0 for no result.

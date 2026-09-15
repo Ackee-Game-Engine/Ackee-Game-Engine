@@ -19,6 +19,7 @@ mod api;
 mod api_gameplay;
 mod api_hierarchy;
 mod api_media;
+mod api_net;
 mod api_physics;
 mod api_ragdoll;
 mod api_reflect;
@@ -37,7 +38,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 use ackee_ecs::{ComponentDescriptor, ComponentId, Entity, World};
 use ackee_reflect::{
-    EventDesc, FieldDesc, FunctionDesc, FunctionFlags, PropertySnapshot, PropertyValue, TypeDesc,
+    EventDesc, FieldDesc, FieldFlags, FunctionDesc, FunctionFlags, PropertySnapshot, PropertyValue,
+    TypeDesc,
 };
 use ackee_script_api::{ACKEE_OK, AckeeEntity, AckeeInvokeFn, AckeeValue};
 
@@ -906,6 +908,111 @@ impl ScriptHost {
             "on_fixed_tick",
             |vtable| vtable.on_fixed_tick,
         );
+    }
+
+    /// Tells every script instance that has begun play that client `client` joined
+    /// (`on_client_connected`). A server calls it.
+    pub fn client_connected(&mut self, world: &mut World, client: u32) {
+        self.dispatch_client(world, client, "on_client_connected", |vtable| {
+            vtable.on_client_connected
+        });
+    }
+
+    /// Tells every script instance that has begun play that client `client` left
+    /// (`on_client_disconnected`). A server calls it.
+    pub fn client_disconnected(&mut self, world: &mut World, client: u32) {
+        self.dispatch_client(world, client, "on_client_disconnected", |vtable| {
+            vtable.on_client_disconnected
+        });
+    }
+
+    fn dispatch_client(
+        &mut self,
+        world: &mut World,
+        client: u32,
+        callback_name: &str,
+        callback: impl Fn(&slot::ScriptVTable) -> Option<ackee_script_api::AckeeClientFn>,
+    ) {
+        let mut state = HostState::new(self);
+        for &ty_ptr in &self.types {
+            // SAFETY: type records are never freed and not mutated during dispatch.
+            let ty = unsafe { ty_ptr.as_ref() };
+            let Some(function) = ty.vtable.as_ref().and_then(&callback) else {
+                continue;
+            };
+            for entity in world.entities_with(ty.component_id) {
+                let Some(slot_ptr) = world.get_mut_by_id(entity, ty.component_id) else {
+                    continue;
+                };
+                let slot_ptr = slot_ptr.cast::<ScriptSlot>().as_ptr();
+                // SAFETY: the component is a live `ScriptSlot`; values are copied out first.
+                let (object, begun) = unsafe { ((*slot_ptr).object, (*slot_ptr).begun) };
+                if object.is_null() || !begun {
+                    continue;
+                }
+                let status = state.call_object(world, entity, object, |ctx| {
+                    // SAFETY: `object` is a live object of this type and `ctx` is valid.
+                    unsafe { function(object.cast(), ctx, client) }
+                });
+                report_failure(status, callback_name, ty, entity);
+            }
+        }
+        self.finish(world, state);
+    }
+
+    /// A client received a new value for `field` of the component `type_name` on `entity`:
+    /// runs the property's named `notify` function (if it has one), then the component's
+    /// `on_rep_notify`. Returns `false`, doing nothing, for a property without the notify
+    /// flag.
+    pub fn notify_replicated(
+        &mut self,
+        world: &mut World,
+        entity: Entity,
+        type_name: &str,
+        field: &str,
+    ) -> Result<bool, ScriptError> {
+        let qualified = self.resolve_type(type_name)?;
+        let ty_ptr = self.types[self.type_by_name[&qualified]];
+        // SAFETY: type records are never freed.
+        let ty = unsafe { ty_ptr.as_ref() };
+        let desc = ty.fields.iter().find(|f| f.name == field).ok_or_else(|| {
+            ScriptError::UnknownProperty {
+                type_name: qualified.clone(),
+                property: field.into(),
+            }
+        })?;
+        if !desc.meta.flags.contains(FieldFlags::REP_NOTIFY) {
+            return Ok(false);
+        }
+        if let Some(function) = desc.meta.notify.clone() {
+            self.invoke_function(world, entity, &qualified, &function, &[])?;
+        }
+        let Some(callback) = ty.vtable.and_then(|v| v.on_rep_notify) else {
+            return Ok(true);
+        };
+        // Look the object up again: the notify function may have moved the slot.
+        let object = world
+            .get_by_id(entity, ty.component_id)
+            // SAFETY: the component id belongs to a script type, so the value is a slot.
+            .map(|slot| unsafe { slot.cast::<ScriptSlot>().as_ref().object })
+            .filter(|object| !object.is_null())
+            .ok_or_else(|| ScriptError::MissingComponent {
+                entity,
+                type_name: qualified.clone(),
+            })?;
+        let mut state = HostState::new(self);
+        let status = state.call_object(world, entity, object, |ctx| {
+            let name = ackee_script_api::AckeeStr {
+                data: field.as_ptr().cast(),
+                length: field.len(),
+            };
+            // SAFETY: `object` is a live object of this type, `ctx` is valid, and `name`
+            // outlives the call.
+            unsafe { callback(object.cast(), ctx, name) }
+        });
+        self.finish(world, state);
+        report_failure(status, "on_rep_notify", ty, entity);
+        Ok(true)
     }
 
     /// `on_fixed_tick` for the scripts of `entities` only: a networked client re-simulating

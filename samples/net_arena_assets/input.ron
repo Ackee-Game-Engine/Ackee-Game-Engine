@@ -1,0 +1,13 @@
+// Input map shared by net_arena_rust and net_arena_cpp. The networked actions and axes travel
+// to the server in every input command; the server runs each player with its owner's.
+(
+    actions: {
+        "Fire": [Key(Space)],
+    },
+    axes: {
+        "MoveX": (negative: [Key(KeyA)], positive: [Key(KeyD)]),
+        "MoveY": (negative: [Key(KeyS)], positive: [Key(KeyW)]),
+        "Turn": (negative: [Key(ArrowLeft), Key(KeyQ)], positive: [Key(ArrowRight), Key(KeyE)]),
+    },
+    networked: (actions: ["Fire"], axes: ["MoveX", "MoveY", "Turn"]),
+)

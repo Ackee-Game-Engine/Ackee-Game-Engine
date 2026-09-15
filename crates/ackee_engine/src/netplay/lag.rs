@@ -2,7 +2,8 @@
 //! things were in the world that client was showing.
 //!
 //! After every simulated tick the server records the pose of every replicated entity with
-//! a rigid body (its hitboxes are that body's colliders) in a [`PoseHistory`] of the last
+//! a rigid body or a character controller (its hitboxes are that body's colliders) in a
+//! [`PoseHistory`] of the last
 //! quarter second. Clients put the server tick they were showing in each input command and
 //! each `server` RPC they send. Two things then rewind:
 //! - a client's `server` RPC runs with physics ray casts seeing those bodies where they
@@ -17,7 +18,7 @@
 use ackee_core::math::Vec3;
 use ackee_ecs::{Entity, World};
 use ackee_net::{PeerId, Pose, Replicated};
-use ackee_physics::{Physics, RayHit, RigidBody};
+use ackee_physics::{CharacterController, Physics, RayHit, RigidBody};
 use ackee_scene::hierarchy::world_transform;
 
 use super::ServerSession;
@@ -39,9 +40,13 @@ pub(super) fn record(world: &mut World) {
         return;
     };
     let tick = session.session.tick();
+    // Bodies and characters: anything a shot can hit that moves.
     let poses: Vec<(Entity, Pose)> = world
-        .query_ref::<(Entity, &Replicated, &RigidBody)>()
-        .filter_map(|(entity, _, _)| {
+        .query_ref::<(Entity, &Replicated)>()
+        .filter(|(entity, _)| {
+            world.has::<RigidBody>(*entity) || world.has::<CharacterController>(*entity)
+        })
+        .filter_map(|(entity, _)| {
             let transform = world_transform(world, entity)?;
             Some((
                 entity,

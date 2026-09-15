@@ -5,7 +5,7 @@
 
 A 3D and 2D game engine written in Rust, inspired by Unity and Unreal. Write gameplay code in **C++** or **Rust**, whichever you prefer.
 
-> **Status:** Phase 8 (advanced physics and ragdolls) is done; Phase 9 (networking) is in progress: the transport layer (loopback with simulated network conditions, and UDP with connect tokens and encryption), server-authoritative replication with delta snapshots, networked input, client prediction, interpolation, RPCs, lag compensation, networked ragdolls, the networking ABI, a dedicated server and networked play in the editor for gameplay code in both languages, and message limits, fuzzed decoders and disconnection of misbehaving clients have landed. Phase 10 (visual scripting) has started alongside it with the graph asset format. Two sample games (a 3D demo and a 2D arcade game), a night market lighting showcase and a ragdoll playground run with identical gameplay in C++ and Rust, edit in the Ackee Editor, and package into standalone game folders. See [docs/ROADMAP.md](docs/ROADMAP.md).
+> **Status:** Phase 8 (advanced physics and ragdolls) is done; Phase 9 (networking) is in progress: the transport layer (loopback with simulated network conditions, and UDP with connect tokens and encryption), server-authoritative replication with delta snapshots, networked input, client prediction, interpolation, RPCs, lag compensation, networked ragdolls, the networking ABI, a dedicated server and networked play in the editor for gameplay code in both languages, message limits, fuzzed decoders and disconnection of misbehaving clients, and the net arena sample have landed. Phase 10 (visual scripting) has started alongside it with the graph asset format. Two sample games (a 3D demo and a 2D arcade game), a night market lighting showcase, a ragdoll playground and a networked arena run with identical gameplay in C++ and Rust, edit in the Ackee Editor, and package into standalone game folders. See [docs/ROADMAP.md](docs/ROADMAP.md).
 
 **Documentation:** [the Ackee book](docs/book/src/SUMMARY.md) (build it with `mdbook build docs/book`, or run the *Publish the book* workflow to put it on GitHub Pages).
 
@@ -29,6 +29,8 @@ Each sample is the same game written twice, and CI checks that both versions pla
 **The night market** (lights): [samples/lights_cpp](samples/lights_cpp/src) and [samples/lights_rust](samples/lights_rust/src/lib.rs), sharing [samples/lights_assets](samples/lights_assets/level.ron). 480 flickering lanterns and 20 shadowed stall lamps, a night sky lighting the scene, baked light probes, ambient occlusion and TAA.
 
 **The ragdoll playground** (physics): [samples/ragdoll_playground_cpp](samples/ragdoll_playground_cpp/src) and [samples/ragdoll_playground_rust](samples/ragdoll_playground_rust/src/lib.rs), sharing [samples/ragdoll_playground_assets](samples/ragdoll_playground_assets/level.ron). Powered ragdolls that flinch, fall and get up, a rope bridge, a motorised elevator and a bullet gallery with continuous collision detection.
+
+**The net arena** (networking): [samples/net_arena_cpp](samples/net_arena_cpp/src) and [samples/net_arena_rust](samples/net_arena_rust/src/lib.rs), sharing [samples/net_arena_assets](samples/net_arena_assets/level.ron). Up to 16 players over the network with predicted movement, lag-compensated hitscan, a replicated score, RepNotify pickups, interpolated crates and ragdoll deaths; a C++ server takes Rust clients.
 
 ![The night market sample](docs/book/src/images/night_market.png)
 

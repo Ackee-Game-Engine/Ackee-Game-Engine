@@ -43,10 +43,14 @@ fn samples_simulate_identically_in_cpp_and_rust() {
                 .as_ref()
                 .map(|input| ackee_project::normalize(&project.dir.join(input)).unwrap());
             let dir = support::scratch("parity", &name);
-            let report = support::simulate_scene(
+            let layers = &project.manifest.physics.layers;
+            let layers =
+                ackee_engine::physics::CollisionLayers::new(&layers.names, &layers.ignore).unwrap();
+            let report = support::simulate_scene_with_layers(
                 &module,
                 &scene,
                 input.as_deref(),
+                layers,
                 recording.clone(),
                 frames,
                 &dir,

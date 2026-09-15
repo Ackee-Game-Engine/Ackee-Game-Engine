@@ -1,0 +1,109 @@
+// The arena, shared by samples/net_arena_rust and samples/net_arena_cpp. Asset paths are
+// relative to this directory.
+//
+// A walled square with four pillars for cover, a stack of crates in the middle and three
+// pickups. Players are not in the level: `GameMode` spawns one for every client that joins
+// (and one for the local player when playing alone or hosting) on a circle of spawn points.
+// Every entity that clients must agree on has an authored id, which gives it its network id.
+(
+    globals: { "kills": 0.0, "pickups": 0.0, "shots": 0.0, "hits": 0.0 },
+    environment: (seed: 9),
+    entities: [
+        (
+            name: Some("Sun"),
+            transform: (rotation: (-50.0, 35.0, 0.0)),
+            directional_light: Some((color: (1.0, 0.95, 0.88), intensity: 1.25, ambient: (0.22, 0.24, 0.3), shadows: true)),
+        ),
+        (
+            name: Some("Camera"),
+            transform: (translation: (0.0, 24.0, 20.0), look_at: Some((0.0, 0.0, 0.0))),
+            camera: Some((fov_degrees: 60.0, clear_color: (0.5, 0.62, 0.78, 1.0))),
+            components: [(type: "ArenaCamera")],
+        ),
+        (name: Some("GameMode"), components: [(type: "GameMode")]),
+
+        // ----- Floor and walls ----------------------------------------------------------
+        (
+            name: Some("Floor"),
+            mesh: Some(Plane(uv_repeat: 10.0)),
+            material: Some((base_color: (0.36, 0.4, 0.44, 1.0), roughness: 0.95)),
+            transform: (scale: (32.0, 1.0, 32.0)),
+        ),
+        (
+            name: Some("Ground"),
+            transform: (translation: (0.0, -0.5, 0.0)),
+            collider: Some((shape: Cuboid(half_extents: (16.0, 0.5, 16.0)), layer: "arena")),
+        ),
+        (
+            name: Some("WallNorth"),
+            transform: (translation: (0.0, 1.0, -15.5), scale: (32.0, 2.0, 1.0)),
+            mesh: Some(Cube),
+            material: Some((base_color: (0.55, 0.52, 0.48, 1.0), roughness: 0.9)),
+            collider: Some((shape: Cuboid(half_extents: (16.0, 1.0, 0.5)), layer: "arena")),
+        ),
+        (
+            name: Some("WallSouth"),
+            transform: (translation: (0.0, 1.0, 15.5), scale: (32.0, 2.0, 1.0)),
+            mesh: Some(Cube),
+            material: Some((base_color: (0.55, 0.52, 0.48, 1.0), roughness: 0.9)),
+            collider: Some((shape: Cuboid(half_extents: (16.0, 1.0, 0.5)), layer: "arena")),
+        ),
+        (
+            name: Some("WallWest"),
+            transform: (translation: (-15.5, 1.0, 0.0), scale: (1.0, 2.0, 30.0)),
+            mesh: Some(Cube),
+            material: Some((base_color: (0.55, 0.52, 0.48, 1.0), roughness: 0.9)),
+            collider: Some((shape: Cuboid(half_extents: (0.5, 1.0, 15.0)), layer: "arena")),
+        ),
+        (
+            name: Some("WallEast"),
+            transform: (translation: (15.5, 1.0, 0.0), scale: (1.0, 2.0, 30.0)),
+            mesh: Some(Cube),
+            material: Some((base_color: (0.55, 0.52, 0.48, 1.0), roughness: 0.9)),
+            collider: Some((shape: Cuboid(half_extents: (0.5, 1.0, 15.0)), layer: "arena")),
+        ),
+
+        // ----- Pillars ------------------------------------------------------------------
+        (
+            name: Some("Pillar1"),
+            transform: (translation: (-7.0, 1.5, 0.0), scale: (1.2, 3.0, 1.2)),
+            mesh: Some(Cube),
+            material: Some((base_color: (0.3, 0.34, 0.5, 1.0), roughness: 0.7)),
+            collider: Some((shape: Cuboid(half_extents: (0.6, 1.5, 0.6)), layer: "arena")),
+        ),
+        (
+            name: Some("Pillar2"),
+            transform: (translation: (7.0, 1.5, 0.0), scale: (1.2, 3.0, 1.2)),
+            mesh: Some(Cube),
+            material: Some((base_color: (0.3, 0.34, 0.5, 1.0), roughness: 0.7)),
+            collider: Some((shape: Cuboid(half_extents: (0.6, 1.5, 0.6)), layer: "arena")),
+        ),
+        (
+            name: Some("Pillar3"),
+            transform: (translation: (-4.0, 1.5, -7.0), scale: (1.2, 3.0, 1.2)),
+            mesh: Some(Cube),
+            material: Some((base_color: (0.3, 0.34, 0.5, 1.0), roughness: 0.7)),
+            collider: Some((shape: Cuboid(half_extents: (0.6, 1.5, 0.6)), layer: "arena")),
+        ),
+        (
+            name: Some("Pillar4"),
+            transform: (translation: (4.0, 1.5, -7.0), scale: (1.2, 3.0, 1.2)),
+            mesh: Some(Cube),
+            material: Some((base_color: (0.3, 0.34, 0.5, 1.0), roughness: 0.7)),
+            collider: Some((shape: Cuboid(half_extents: (0.6, 1.5, 0.6)), layer: "arena")),
+        ),
+
+        // ----- Crates: replicated, interpolated physics -----------------------------------
+        (id: Some(101), name: Some("Crate1"), prefab: Some("prefabs/crate.ron"), transform: (translation: (-0.750, 0.5, 0.0))),
+        (id: Some(102), name: Some("Crate2"), prefab: Some("prefabs/crate.ron"), transform: (translation: (0.300, 0.5, 0.0))),
+        (id: Some(103), name: Some("Crate3"), prefab: Some("prefabs/crate.ron"), transform: (translation: (1.350, 0.5, 0.0))),
+        (id: Some(104), name: Some("Crate4"), prefab: Some("prefabs/crate.ron"), transform: (translation: (-0.225, 1.5, 0.0))),
+        (id: Some(105), name: Some("Crate5"), prefab: Some("prefabs/crate.ron"), transform: (translation: (0.825, 1.5, 0.0))),
+        (id: Some(106), name: Some("Crate6"), prefab: Some("prefabs/crate.ron"), transform: (translation: (0.300, 2.5, 0.0))),
+
+        // ----- Pickups ------------------------------------------------------------------
+        (id: Some(201), name: Some("Pickup1"), prefab: Some("prefabs/pickup.ron"), transform: (translation: (8.0, 0.8, 6.0))),
+        (id: Some(202), name: Some("Pickup2"), prefab: Some("prefabs/pickup.ron"), transform: (translation: (-8.0, 0.8, -6.0))),
+        (id: Some(203), name: Some("Pickup3"), prefab: Some("prefabs/pickup.ron"), transform: (translation: (0.0, 0.8, -10.0))),
+    ],
+)

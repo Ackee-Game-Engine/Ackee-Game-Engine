@@ -32,6 +32,7 @@ members = [
     "samples/blaster_rust",
     "samples/lights_rust",
     "samples/ragdoll_playground_rust",
+    "samples/net_arena_rust",
     "crates/ackee_script_host/test_modules/probe_rust",
     "crates/ackee_script_host/test_modules/probe_abi_1_1",
 ]

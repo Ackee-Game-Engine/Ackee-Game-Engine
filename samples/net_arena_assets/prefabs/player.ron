@@ -1,0 +1,19 @@
+// A player: a capsule moved by a character controller, predicted by the client that owns it,
+// with a robot body that follows its animation and goes limp as a ragdoll when the player dies.
+// The body is not replicated: every machine ragdolls its own copy when the `die` multicast
+// arrives.
+(
+    name: Some("Player"),
+    collider: Some((shape: Capsule(half_height: 0.5, radius: 0.4), layer: "player")),
+    character_controller: Some((step_height: 0.3, max_slope_degrees: 45.0, snap_to_ground: 0.3)),
+    replicated: Some((predict: Owner, priority: 2.0)),
+    components: [(type: "Player")],
+    children: [
+        (
+            name: Some("Body"),
+            mesh: Some(Gltf("models/robot.gltf")),
+            animator: Some((clip: Some("Idle"))),
+            ragdoll: Some((mode: Kinematic)),
+        ),
+    ],
+)

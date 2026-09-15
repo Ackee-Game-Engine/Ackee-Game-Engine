@@ -10,6 +10,7 @@ checks that they play and render identically.
 | Blaster (2D) | `samples/blaster_rust` | `samples/blaster_cpp` | Sprites and sprite animation, a 2D camera, particles, UI text and images, prefabs, seeded randomness, profiling scopes |
 | Night market (lights) | `samples/lights_rust` | `samples/lights_cpp` | 500 point and spot lights driven by gameplay code, clustered shading, spot shadows, image-based lighting from an HDR sky, baked light probes, ambient occlusion, TAA |
 | Ragdoll playground | `samples/ragdoll_playground_rust` | `samples/ragdoll_playground_cpp` | Powered ragdolls with hit reactions, knockdowns and get-ups, a rope bridge of revolute joints, a motorised prismatic elevator, a CCD bullet gallery, layer-masked bone raycasts |
+| Net arena | `samples/net_arena_rust` | `samples/net_arena_cpp` | Networked play for up to 16 players: players spawned per client, predicted movement, lag-compensated hitscan, a replicated score, RepNotify pickups, interpolated physics crates, ragdoll deaths by multicast, collision layers |
 
 ## Demo
 
@@ -83,6 +84,41 @@ Components: `Shooter`, `Dummy`, `Elevator`, `Cannon`. Assets: `samples/ragdoll_p
 for both the demo and the playground). The aim uses sines and cosines rather than quaternion
 rotation so both languages compute the same bits, and the parity report carries a hash of every
 dummy's bone poses.
+
+## Net arena
+
+```bash
+target/debug/ackee run samples/net_arena_rust --listen 0.0.0.0:7777
+```
+```bash
+target/debug/ackee run samples/net_arena_cpp --connect 127.0.0.1:7777
+```
+
+W/S move, A/D strafe, the arrows (or Q/E) turn, Space shoots. Run it without `--listen` or
+`--connect` to play alone, with `--server` for a dedicated server, or pick **Listen server +
+clients** in the editor's Network panel. The two languages share a module name (`net_arena`),
+so a C++ server takes Rust clients and the other way round.
+
+`GameMode` spawns a player prefab for every client that joins (`on_client_connected`, then
+`net_spawn` owned by that client) and one for the local player when playing alone or hosting.
+`Player` runs in `on_fixed_tick` on the server with its owner's input and, predicted, on the
+owning client; other clients show it interpolated. It moves with a character controller and
+shoots through a `server` RPC, so the server judges the shot where the shooter saw its target.
+Four hits kill: the shooter scores (a replicated property), and the `die` multicast turns the
+victim's robot body into a ragdoll on every machine. The body is a child entity that is not
+replicated, so each machine ragdolls its own copy. Three seconds later the server puts the
+player back at its spawn point, which clients snap to, and the RepNotify on `dead` stands the
+body up again. `Pickup` gems give a point and some health, and tell clients they were taken or
+came back through a RepNotify function. The crates in the middle are replicated rigid bodies
+that shots knock about and clients show interpolated.
+
+The project's `[physics.layers]` put the arena, crates and players on named layers and leave
+the ragdoll bones on `default`: bones fall on the floor but pass through players, and shots
+cast only against the named layers, so they hit the capsule rather than the robot inside it.
+Directions come from sines and cosines rather than quaternion rotation, so both languages
+compute the same bits.
+
+Components: `GameMode`, `Player`, `Pickup`, `ArenaCamera`. Assets: `samples/net_arena_assets`.
 
 ## Watching a recorded run
 

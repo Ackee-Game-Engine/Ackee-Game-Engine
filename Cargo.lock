@@ -2287,6 +2287,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "net_arena_rust"
+version = "0.1.0"
+dependencies = [
+ "ackee",
+]
+
+[[package]]
 name = "nohash-hasher"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

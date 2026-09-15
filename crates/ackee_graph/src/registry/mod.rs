@@ -286,8 +286,22 @@ pub struct NodeDef {
 }
 
 impl NodeDef {
+    /// The first pin with this name. An input and an output may share a name (a Set node's
+    /// `Value`); use [`NodeDef::pin_at`] where the direction is known.
     pub fn pin(&self, name: &str) -> Option<&PinDef> {
         self.pins.iter().find(|p| p.name == name)
+    }
+
+    /// The index of the pin with this name and direction.
+    pub fn pin_index(&self, name: &str, dir: PinDir) -> Option<usize> {
+        self.pins
+            .iter()
+            .position(|p| p.name == name && p.dir == dir)
+    }
+
+    /// The pin with this name and direction.
+    pub fn pin_at(&self, name: &str, dir: PinDir) -> Option<&PinDef> {
+        self.pin_index(name, dir).map(|i| &self.pins[i])
     }
 
     pub fn inputs(&self) -> impl Iterator<Item = &PinDef> {
@@ -511,6 +525,11 @@ impl NodeRegistry {
     /// Resolves a type expression against the registered enums and structs.
     pub fn resolve_type(&self, ty: &TypeExpr) -> Result<TypeDesc, TypeError> {
         ty.resolve(&|name| self.named_type(name))
+    }
+
+    /// The macros of a macro library.
+    pub fn library_macros(&self, library: &str) -> Option<&[Macro]> {
+        self.macro_libraries.get(library).map(Vec::as_slice)
     }
 
     /// A component by qualified name, or by short name when only one module has it.

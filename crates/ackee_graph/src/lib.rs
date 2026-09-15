@@ -15,12 +15,16 @@
 //!   functions, components, types and graphs added to it, lists what can be placed
 //!   ([`NodeRegistry::catalog`]), and checks an asset's nodes and links
 //!   ([`GraphAsset::check_nodes`]).
+//! - [`mod@compile`]: the compiler, from an asset to a [`CompiledGraph`] of register bytecode
+//!   ([`compile::bytecode`]) through macro expansion, typing with wildcard inference and
+//!   implicit conversions, and code generation, with diagnostics at node and pin.
 //!
 //! The crate has no UI and no `unsafe`, and builds for the web.
 
 #![forbid(unsafe_code)]
 
 pub mod asset;
+pub mod compile;
 pub mod diagnostic;
 pub mod registry;
 pub mod types;
@@ -33,6 +37,7 @@ pub use asset::{
     GraphBody, GraphError, GraphKind, Link, Local, Macro, Node, NodeId, Param, PinRef,
     QuantizationDesc, Variable, VariableFlag,
 };
+pub use compile::{CompileOutput, CompiledGraph, compile};
 pub use diagnostic::{Diagnostic, Location, Section, Severity};
 pub use registry::{
     Accepts, CatalogEntry, ComponentDesc, CustomEvent, EventOp, FlowOp, GraphContext, LatentOp,

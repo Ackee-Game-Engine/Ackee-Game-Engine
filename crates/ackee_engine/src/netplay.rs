@@ -26,6 +26,7 @@ use ackee_core::math::{Quat, Vec3};
 use ackee_ecs::{Entity, World};
 use ackee_net::input::decode_input;
 use ackee_net::interpolation::{Pose, PoseBuffer, RemoteClock, Sampling, Teleported};
+use ackee_net::lag::PoseHistory;
 use ackee_net::prediction::{
     MAX_RESIMULATE_TICKS, Ownership, PredictionHistory, PredictionStats, Smoothing, values_match,
 };
@@ -76,7 +77,10 @@ impl ackee_ecs::Component for RemoteBody {}
 /// Makes a replicated entity's dynamic body kinematic, so snapshots move it and the local
 /// simulation does not fight them. (Prediction, a later milestone, exempts what the client
 /// simulates itself.)
+mod lag;
 mod rpc;
+
+pub use lag::{LagStats, raycast_as_seen_by, view_tick_of};
 
 fn drive_remotely(world: &mut World, entity: Entity) {
     let Some(body) = world.get::<RigidBody>(entity) else {
@@ -161,6 +165,9 @@ pub struct ServerSession {
     /// The allowance a client starts with; change it before clients join.
     pub rpc_limit: RateLimiter,
     pub rpc_stats: RpcStats,
+    /// Where hittable entities were over the last quarter second.
+    hitboxes: PoseHistory,
+    pub lag_stats: LagStats,
     pub stats: SessionStats,
 }
 
@@ -397,6 +404,7 @@ pub fn start_server(
         return Err("a session is already running".into());
     }
     let config = world.resource::<NetConfig>().cloned().unwrap_or_default();
+    let tick_secs = config.tick_step().as_secs_f64();
     let schema_hash = world
         .resource::<ReplicationRegistry>()
         .ok_or("no replication registry (start the game plugin first)")?
@@ -423,6 +431,8 @@ pub fn start_server(
         rpc_limiters: HashMap::new(),
         rpc_limit: RateLimiter::default(),
         rpc_stats: RpcStats::default(),
+        hitboxes: PoseHistory::new(tick_secs),
+        lag_stats: LagStats::default(),
         stats: SessionStats::default(),
     });
     world.insert_resource(role);
@@ -550,6 +560,10 @@ pub fn net_input(world: &mut World) {
             command.yaw = view.yaw;
             command.pitch = view.pitch;
         }
+        command.view_tick = session
+            .remote_clock
+            .as_ref()
+            .and_then(RemoteClock::render_tick);
         session.sender.push(command);
     }
     world.insert_resource(session);
@@ -559,6 +573,7 @@ pub fn net_input(world: &mut World) {
 pub fn net_tick(world: &mut World) {
     if let Some(session) = world.resource_mut::<ServerSession>() {
         session.session.advance_tick();
+        lag::record(world);
         return;
     }
     let Some(tick) = world

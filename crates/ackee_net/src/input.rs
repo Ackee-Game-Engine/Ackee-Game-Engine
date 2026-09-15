@@ -109,6 +109,9 @@ pub struct InputCommand {
     pub yaw: f32,
     /// View pitch in radians, `[-π/2, π/2]`.
     pub pitch: f32,
+    /// The server tick the client was showing remote entities at when it made the command
+    /// (fractional), once it knows the server's clock. Lag compensation rewinds to it.
+    pub view_tick: Option<f64>,
 }
 
 impl InputCommand {
@@ -121,6 +124,7 @@ impl InputCommand {
             axes: vec![0.0; schema.axes.len()],
             yaw: 0.0,
             pitch: 0.0,
+            view_tick: None,
         }
     }
 
@@ -159,6 +163,10 @@ impl InputCommand {
         Self {
             tick,
             pressed: 0,
+            // The client would have been showing that much later too.
+            view_tick: self
+                .view_tick
+                .map(|view| view + tick.saturating_sub(self.tick) as f64),
             ..self.clone()
         }
     }
@@ -195,7 +203,24 @@ fn write_command(writer: &mut BitWriter, command: &InputCommand, schema: &InputS
         quantize(command.pitch, -PITCH_RANGE, PITCH_RANGE, VIEW_BITS),
         VIEW_BITS,
     );
+    // How far behind the command's tick the view was, in sixteenths of a tick.
+    match command.view_tick {
+        Some(view) => {
+            writer.write_bool(true);
+            let behind = ((command.tick as f64 - view) * VIEW_TICK_UNITS)
+                .round()
+                .clamp(0.0, VIEW_TICK_MAX as f64);
+            writer.write_bits(behind as u64, VIEW_TICK_BITS);
+        }
+        None => writer.write_bool(false),
+    }
 }
+
+/// Bits for how far behind a command's tick its view was.
+const VIEW_TICK_BITS: u32 = 12;
+/// Steps per tick of that distance.
+const VIEW_TICK_UNITS: f64 = 16.0;
+const VIEW_TICK_MAX: u64 = (1 << VIEW_TICK_BITS) - 1;
 
 fn mask(bits: u32) -> u64 {
     if bits >= 64 {
@@ -237,6 +262,12 @@ fn read_command(
         PITCH_RANGE,
         VIEW_BITS,
     );
+    let view_tick = if reader.read_bool()? {
+        let behind = reader.read_bits(VIEW_TICK_BITS)? as f64 / VIEW_TICK_UNITS;
+        Some(tick as f64 - behind)
+    } else {
+        None
+    };
     Ok(InputCommand {
         tick,
         down,
@@ -244,6 +275,7 @@ fn read_command(
         axes,
         yaw,
         pitch,
+        view_tick,
     })
 }
 
@@ -563,12 +595,15 @@ mod tests {
         a.axes[1] = -0.5;
         a.yaw = 1.25;
         a.pitch = -0.4;
+        a.view_tick = Some(3.3);
         let mut b = a.repeated(11);
+        assert_eq!(b.view_tick, Some(4.3), "a repeat was seen a tick later too");
+        b.view_tick = None;
         b.set_action(0, true, true);
         b.axes[0] = 1.0;
         let bytes = encode_input(&[a.clone(), b.clone()], &schema);
         assert_eq!(wire::kind(&bytes), Some(wire::INPUT));
-        assert!(bytes.len() <= 16, "{} bytes for two commands", bytes.len());
+        assert!(bytes.len() <= 18, "{} bytes for two commands", bytes.len());
         let back = decode_input(&bytes, &schema).unwrap().unwrap();
         assert_eq!(back.len(), 2);
         assert_eq!(back[0].tick, 10);
@@ -584,6 +619,12 @@ mod tests {
         assert_eq!(back[1].axis(0), 1.0);
         assert!((back[0].yaw - 1.25).abs() < 0.001);
         assert!((back[0].pitch + 0.4).abs() < 0.001);
+        let view = back[0].view_tick.expect("the view travels");
+        assert!(
+            (view - 3.3).abs() <= 1.0 / 32.0,
+            "to a sixteenth of a tick: {view}"
+        );
+        assert_eq!(back[1].view_tick, None);
         assert!(decode_input(&bytes[..2], &schema).unwrap().is_err());
         assert!(
             decode_input(

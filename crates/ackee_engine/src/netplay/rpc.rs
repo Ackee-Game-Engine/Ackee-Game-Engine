@@ -10,7 +10,9 @@
 //!   refused otherwise; `client` and `multicast` RPCs are the server's to call.
 //!
 //! A server holds each client to a rate limit, and runs a client's call only if it is a
-//! `server` RPC on an entity that client owns. A client runs only `client` and `multicast`
+//! `server` RPC on an entity that client owns. A client's call carries the server tick it
+//! was showing, and ray casts during it see replicated bodies where they were then (see the
+//! `lag` module). A client runs only `client` and `multicast`
 //! RPCs. Calls that run elsewhere have no result where they were made.
 
 use ackee_ecs::{Entity, World};
@@ -124,7 +126,7 @@ fn server_route(
     let Some(mut session) = world.remove_resource::<ServerSession>() else {
         return CallRoute::Local;
     };
-    let result = encode(&session.rpcs, world, id, component, function, args);
+    let result = encode(&session.rpcs, world, id, component, function, args, None);
     let route = match result {
         Ok((bytes, desc_channel)) => {
             for peer in peers {
@@ -189,7 +191,20 @@ fn client_route(
     let Some(mut session) = world.remove_resource::<ClientSession>() else {
         return CallRoute::Denied("no client session".into());
     };
-    let route = match encode(&session.rpcs, world, id, component, function, args) {
+    // The server judges the call against the world as this client is showing it.
+    let view_tick = session
+        .remote_clock
+        .as_ref()
+        .and_then(ackee_net::RemoteClock::render_tick);
+    let route = match encode(
+        &session.rpcs,
+        world,
+        id,
+        component,
+        function,
+        args,
+        view_tick,
+    ) {
         Ok((bytes, channel)) => {
             match session
                 .session
@@ -216,6 +231,7 @@ fn encode(
     component: &str,
     function: &str,
     args: &[PropertyValue],
+    view_tick: Option<f64>,
 ) -> Result<(Vec<u8>, ackee_net::Channel), String> {
     let index = schema
         .index_of(component, function)
@@ -227,6 +243,7 @@ fn encode(
         id,
         index,
         args: args.to_vec(),
+        view_tick,
     }
     .encode(schema, world)
     .map_err(|e| e.to_string())?;
@@ -265,8 +282,17 @@ pub(super) fn server_accept(
 /// the checks (a `server` RPC, on an entity the caller owns).
 pub(super) fn server_run(world: &mut World, calls: Vec<(PeerId, RpcCall)>) {
     for (peer, call) in calls {
-        let outcome = check_server_call(world, peer, &call)
-            .and_then(|(entity, desc)| invoke(world, entity, &desc, &call.args));
+        let outcome = check_server_call(world, peer, &call).and_then(|(entity, desc)| {
+            // Ray casts in the call see the world the client was showing (lag compensation).
+            let rewound = call
+                .view_tick
+                .and_then(|view| super::lag::rewind(world, view, Some(entity)));
+            let result = invoke(world, entity, &desc, &call.args);
+            if rewound.is_some() {
+                super::lag::restore(world);
+            }
+            result
+        });
         let Some(session) = world.resource_mut::<ServerSession>() else {
             return;
         };

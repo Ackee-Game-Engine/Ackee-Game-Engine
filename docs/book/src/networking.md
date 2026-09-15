@@ -2,8 +2,8 @@
 
 > Phase 9 is in progress. This chapter grows with it; today it covers the simulation model,
 > the `[net]` settings, replicated entities, snapshots, input, prediction, interpolation,
-> RPCs, joining a server, and the transport layer. The plan for the rest (lag compensation,
-> the networking ABI, a dedicated server and networked play in the editor) is in
+> RPCs, lag compensation, joining a server, and the transport layer. The plan for the rest
+> (the networking ABI, a dedicated server and networked play in the editor) is in
 > [the roadmap](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/ROADMAP.md).
 
 Ackee's networking lives in the `ackee_net` crate. Gameplay code will not talk to it
@@ -268,6 +268,41 @@ with different replicated fields.
 Multicasts go to clients that could see the entity in their last snapshot. A client that
 walks into range a moment later has missed it, so anything a latecomer must see belongs in
 replicated state.
+
+## Lag compensation
+
+A player aims at what their screen shows, and their screen shows other entities a little in
+the past. By the time a shot reaches the server, the target has moved on. Judged against
+the present, a shot that looked perfect would miss.
+
+So the server keeps where every replicated entity with a rigid body was over the last
+quarter second, and every command and call a client sends says which moment it was
+looking at. While a client's `server` RPC runs, ray casts see those bodies where they were
+at that moment. Hitscan needs nothing special:
+
+```rust
+#[function(server, reliable)]
+fn fire(&mut self, ctx: &mut Context<'_>, direction: Vec3) {
+    let me = ctx.entity();
+    let Some(eye) = ctx.transform_of(me) else { return };
+    // Sees other players where this client saw them; `me` stays where it is.
+    if let Some(hit) = ctx.raycast(eye.translation, direction, 200.0, Some(me)) {
+        // Still validate: is the weapon ready, is the direction plausible?
+    }
+}
+```
+
+A body's colliders are its hitboxes, so a character with a capsule is hit as a capsule.
+Only ray casts are rewound; the simulation, overlaps and shape casts stay in the present,
+and so does the calling entity's own body. Shots fired from `on_fixed_tick` on input rather
+than through an RPC can be judged the same way from engine code with
+`netplay::raycast_as_seen_by`, using the view the client put in its command for that tick.
+
+The quarter second is a cap. The rewind is roughly the round trip plus the interpolation
+delay, so on a link where that is longer, shots are judged against the oldest pose kept
+and the player has to lead their target a little. The server's `lag_stats` count how many
+shots were rewound, how many hit the cap, and how far back the last one went. Ragdoll
+bones are not rewound yet.
 
 ## Joining a server
 

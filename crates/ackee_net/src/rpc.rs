@@ -27,6 +27,8 @@ pub const MAX_RPC_BYTES: usize = 1024;
 pub const DEFAULT_RPC_RATE: f32 = 20.0;
 /// Calls a client may make at once before the average applies.
 pub const DEFAULT_RPC_BURST: f32 = 40.0;
+/// Steps per tick of a call's view tick.
+const VIEW_TICK_UNITS: f64 = 16.0;
 
 /// Where an RPC runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -226,6 +228,9 @@ pub struct RpcCall {
     pub index: u16,
     /// The arguments, with entity references as this machine's entities.
     pub args: Vec<PropertyValue>,
+    /// For a client's call: the server tick it was showing remote entities at when it made
+    /// the call (fractional), so the server can judge it against that world.
+    pub view_tick: Option<f64>,
 }
 
 impl RpcCall {
@@ -247,6 +252,13 @@ impl RpcCall {
         writer.write_bits(u64::from(wire::RPC), 8);
         writer.write_varint(u64::from(self.id.0));
         writer.write_bits(u64::from(self.index), 16);
+        match self.view_tick {
+            Some(view) => {
+                writer.write_bool(true);
+                writer.write_varint((view.max(0.0) * VIEW_TICK_UNITS).round() as u64);
+            }
+            None => writer.write_bool(false),
+        }
         for (arg, param) in self.args.iter().zip(&desc.params) {
             let mapped = map_entities(arg, &|bits| entity_to_net(world, bits));
             binary::write_value(&mut writer, &param.ty, &mapped, None)
@@ -282,6 +294,11 @@ impl RpcCall {
         let id = u32::try_from(reader.read_varint().map_err(malformed)?)
             .map_err(|_| RpcError::Malformed("entity id out of range".into()))?;
         let index = reader.read_bits(16).map_err(malformed)? as u16;
+        let view_tick = if reader.read_bool().map_err(malformed)? {
+            Some(reader.read_varint().map_err(malformed)? as f64 / VIEW_TICK_UNITS)
+        } else {
+            None
+        };
         let desc = schema.get(index).ok_or(RpcError::Unknown(index))?;
         let mut args = Vec::with_capacity(desc.params.len());
         for param in &desc.params {
@@ -296,6 +313,7 @@ impl RpcCall {
             id: NetId(id),
             index,
             args,
+            view_tick,
         })
     }
 }
@@ -508,6 +526,7 @@ mod tests {
                 PropertyValue::Entity(target.to_bits()),
                 PropertyValue::F32(2.5),
             ],
+            view_tick: Some(1234.5625),
         };
         let bytes = call.encode(&schema, &server).unwrap();
         assert_eq!(wire::kind(&bytes), Some(wire::RPC));
@@ -522,6 +541,11 @@ mod tests {
         client.insert_resource(map);
         let decoded = RpcCall::decode(&bytes, &schema, &client).unwrap().unwrap();
         assert_eq!(decoded.id, NetId(7));
+        assert_eq!(
+            decoded.view_tick,
+            Some(1234.5625),
+            "to a sixteenth of a tick"
+        );
         assert_eq!(decoded.index, 1);
         assert_eq!(
             decoded.args,
@@ -549,6 +573,7 @@ mod tests {
             id: NetId(1),
             index,
             args,
+            view_tick: None,
         };
         assert_eq!(
             call(9, vec![]).encode(&schema, &world),

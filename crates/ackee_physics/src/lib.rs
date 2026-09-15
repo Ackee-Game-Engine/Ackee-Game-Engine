@@ -342,6 +342,8 @@ pub struct Physics {
     bones: HashMap<Entity, Vec<bones::BoneRecord>>,
     bone_joints: HashMap<Entity, Vec<ImpulseJointHandle>>,
     bone_by_collider: HashMap<ColliderHandle, u16>,
+    /// Poses ray casts use for these entities' bodies instead of the live ones, while set.
+    rewound: Vec<(Entity, Vec3, Quat)>,
 }
 
 impl std::fmt::Debug for Physics {
@@ -422,7 +424,26 @@ impl Physics {
             bones: HashMap::new(),
             bone_joints: HashMap::new(),
             bone_by_collider: HashMap::new(),
+            rewound: Vec::new(),
         }
+    }
+
+    /// Makes ray casts ([`Physics::raycast`], [`Physics::raycast_layers`] and the script
+    /// raycasts built on them) find each listed entity's body at the given position and
+    /// rotation instead of where it is, until [`Physics::clear_rewound_poses`]. Lag
+    /// compensation uses it to judge a client's shot against the world that client saw.
+    /// Other queries and the simulation are unaffected.
+    pub fn set_rewound_poses(&mut self, poses: Vec<(Entity, Vec3, Quat)>) {
+        self.rewound = poses;
+    }
+
+    pub fn clear_rewound_poses(&mut self) {
+        self.rewound.clear();
+    }
+
+    /// The poses set by [`Physics::set_rewound_poses`].
+    pub fn rewound_poses(&self) -> &[(Entity, Vec3, Quat)] {
+        &self.rewound
     }
 
     pub fn collision_layers(&self) -> &CollisionLayers {
@@ -1409,20 +1430,60 @@ impl Physics {
         let direction = direction.try_normalize()?;
         let ray = Ray::new(origin, direction);
         let on_layers = on_layers(mask);
-        let mut filter = QueryFilter::default()
-            .exclude_sensors()
-            .predicate(&on_layers);
-        if let Some(body) = exclude.and_then(|e| self.body_handle(e)) {
+        let exclude_body = exclude.and_then(|e| self.body_handle(e));
+        let rewound: Vec<(RigidBodyHandle, Pose)> = self
+            .rewound
+            .iter()
+            .filter_map(|(entity, translation, rotation)| {
+                let body = self.body_handle(*entity)?;
+                Some((body, Pose::from_parts(*translation, *rotation)))
+            })
+            .filter(|(body, _)| Some(*body) != exclude_body)
+            .collect();
+        let live = |handle: ColliderHandle, collider: &rapier3d::geometry::Collider| {
+            on_layers(handle, collider)
+                && collider
+                    .parent()
+                    .is_none_or(|body| rewound.iter().all(|(b, _)| *b != body))
+        };
+        let mut filter = QueryFilter::default().exclude_sensors().predicate(&live);
+        if let Some(body) = exclude_body {
             filter = filter.exclude_rigid_body(body);
         }
-        let (handle, hit) = self
+        let mut best = self
             .world
-            .cast_ray_and_get_normal(&ray, max_distance, true, filter)?;
+            .cast_ray_and_get_normal(&ray, max_distance, true, filter)
+            .map(|(handle, hit)| (handle, hit.time_of_impact, hit.normal));
+        // Rewound bodies: each collider where it sits on the body, the body where it was.
+        for (handle, pose) in &rewound {
+            let Some(body) = self.world.bodies.get(*handle) else {
+                continue;
+            };
+            let from_body = body.position().inverse();
+            for &collider_handle in body.colliders() {
+                let Some(collider) = self.world.colliders.get(collider_handle) else {
+                    continue;
+                };
+                if collider.is_sensor() || !on_layers(collider_handle, collider) {
+                    continue;
+                }
+                let at = *pose * (from_body * *collider.position());
+                let limit = best.map_or(max_distance, |(_, distance, _)| distance);
+                if let Some(hit) = collider
+                    .shape()
+                    .cast_ray_and_get_normal(&at, &ray, limit, true)
+                    && best.is_none_or(|(_, distance, _)| hit.time_of_impact < distance)
+                {
+                    best = Some((collider_handle, hit.time_of_impact, hit.normal));
+                }
+            }
+        }
+        let (handle, distance, normal) = best?;
         Some(RayHit {
             entity: *self.entity_by_collider.get(&handle)?,
-            distance: hit.time_of_impact,
-            point: ray.point_at(hit.time_of_impact),
-            normal: hit.normal,
+            distance,
+            point: ray.point_at(distance),
+            normal,
             bone: self.bone_of_collider(handle),
         })
     }

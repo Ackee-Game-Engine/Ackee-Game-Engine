@@ -229,6 +229,7 @@ fn rpcs_run_where_their_flags_say_and_nowhere_else() {
             id: NetId(1),
             index: schema.index_of(MOVER, function).unwrap(),
             args,
+            view_tick: None,
         }
         .encode(&schema, b.world())
         .unwrap();

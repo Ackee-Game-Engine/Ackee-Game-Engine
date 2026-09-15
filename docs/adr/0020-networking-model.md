@@ -99,8 +99,14 @@ authority. That leaves the well-trodden server-authoritative model with client p
   server when their entity's owner calls them, `client` ones on the owning client, and
   `multicast` ones on the server and the clients the entity is relevant to, each reliable or
   not; the server checks ownership and a per-client rate limit before running anything.
-- **Planned, in the milestones that follow:** lag compensation from 250 ms of hitbox
-  history.
+- **Lag compensation** (added with the lag compensation milestone): after every tick the
+  server records the pose of each replicated entity with a rigid body over the last 250 ms.
+  Clients put the server tick they were showing (their interpolation render tick) in every
+  input command and every call they make. While a client's `server` RPC runs, physics ray
+  casts see those bodies at the call's tick, blended between recorded ticks and clamped to
+  the history; the caller's own body, the simulation and other queries stay in the present.
+  Engine code and input-driven shots use `raycast_as_seen_by` with the tick of the command
+  being simulated. The message changes raised the protocol version to 2.
 
 ## Consequences
 - **Good:** one simulation, one truth; cheating is limited to what a client's input can
@@ -109,8 +115,11 @@ authority. That leaves the well-trodden server-authoritative model with client p
   every machine.
 - **Cost:** clients see remote entities in the past and their own player only as predicted.
   Prediction and interpolation hide the stutter, not the delay: an interpolated entity is
-  shown two snapshot intervals plus the jitter behind where the server has it, which lag
-  compensation has to account for when the server judges a shot.
+  shown two snapshot intervals plus the jitter behind where the server has it.
+- **Cost:** lag compensation favours the shooter: a target can be hit a moment after it
+  reached cover on its own screen. The 250 ms cap bounds that; beyond it (a round trip plus
+  the interpolation delay over a quarter second) shots are judged against the oldest pose
+  kept, and players on such links have to lead their targets.
 - **Cost:** the tick rate is global: a project that wants a faster server simulation pays for
   it on every client too.
 - **Not yet verified:** the handshake has no rate limit on connection attempts; the

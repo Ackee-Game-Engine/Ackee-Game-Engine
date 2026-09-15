@@ -83,6 +83,8 @@ pub(super) struct Codegen<'a> {
     compiled: BTreeSet<NodeId>,
     /// Impure nodes whose outputs were read, with a reader.
     read: BTreeMap<NodeId, (NodeId, String)>,
+    /// Output pins something reads.
+    used: BTreeSet<(NodeId, usize)>,
     origin: Origin,
 }
 
@@ -105,6 +107,15 @@ impl<'a> Codegen<'a> {
             evaluated: BTreeSet::new(),
             compiled: BTreeSet::new(),
             read: BTreeMap::new(),
+            used: body
+                .nodes
+                .values()
+                .flat_map(|n| &n.inputs)
+                .filter_map(|i| match i {
+                    Input::Link { node, pin, .. } => Some((*node, *pin)),
+                    _ => None,
+                })
+                .collect(),
             origin: Origin {
                 node: NodeId(0),
                 inner: None,
@@ -152,6 +163,15 @@ impl<'a> Codegen<'a> {
         let reg = self.register(ty);
         self.outputs.insert((node, pin), reg);
         reg
+    }
+
+    /// Copies `src` into a Set node's `Value` output, if anything reads it.
+    fn pass_through(&mut self, node: NodeId, src: Operand) {
+        let index = self.node(node).pin_index("Value", PinDir::Out);
+        if self.used.contains(&(node, index)) {
+            let dst = self.output(node, index);
+            self.emit(Instr::Copy { dst, src });
+        }
     }
 
     fn output_named(&mut self, node: NodeId, pin: &str) -> Reg {
@@ -500,16 +520,14 @@ impl<'a> Codegen<'a> {
                 let src = self.input_named(id, "Value");
                 let slot = self.pools.variables[name];
                 self.emit(Instr::StoreVar { slot, src });
-                let dst = self.output_named(id, "Value");
-                self.emit(Instr::Copy { dst, src });
+                self.pass_through(id, src);
                 self.tail(id, "then")
             }
             NodeOp::SetLocal(name) => {
                 let src = self.input_named(id, "Value");
                 let local = self.locals[name];
                 self.emit(Instr::Copy { dst: local, src });
-                let dst = self.output_named(id, "Value");
-                self.emit(Instr::Copy { dst, src });
+                self.pass_through(id, src);
                 self.tail(id, "then")
             }
             NodeOp::SetField { component, field } => {
@@ -523,8 +541,7 @@ impl<'a> Codegen<'a> {
                     target,
                     src,
                 });
-                let dst = self.output_named(id, "Value");
-                self.emit(Instr::Copy { dst, src });
+                self.pass_through(id, src);
                 self.tail(id, "then")
             }
             op @ (NodeOp::CallSelf(_)

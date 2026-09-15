@@ -1,8 +1,8 @@
 # Visual scripting
 
 > Phase 10 is in progress. So far this chapter covers the graph file format, the nodes
-> graphs can use, and how graphs are compiled. The VM that runs them, the graph editor and the
-> debugger come in later milestones; the plan is in
+> graphs can use, how graphs are compiled, and how they run. Using graphs as components in a
+> game, the graph editor and the debugger come in later milestones; the plan is in
 > [the roadmap](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/ROADMAP.md).
 
 Graphs are a third way to write gameplay, next to C++ and Rust. A graph component is a
@@ -213,3 +213,23 @@ their inputs, or failing that, their outputs.
 | A function without an entry node | Warning |
 | A value that comes from an unknown node | Error at the input pin |
 | A macro that expands itself | Error at the macro node |
+
+### When a graph goes wrong while running
+
+A running event stops, with an error naming the node, when:
+
+- it runs a million instructions without finishing (usually a loop that never ends);
+- a While loop runs more times than its `max_iterations`;
+- functions and custom events call each other more than 256 deep;
+- an integer is divided by zero (floats give infinity instead);
+- an array is read outside its length;
+- the engine refuses a call, for example a function on an entity that doesn't have the component.
+
+Whatever the event did before the error stays done, and the component keeps running: its next
+events run normally. Integer arithmetic wraps around instead of failing, and converting a float
+to an integer saturates (a huge float becomes the largest integer; NaN becomes 0).
+
+Latent nodes pause an event until later: Delay for a number of seconds (zero or less means the
+next frame), NextTick until the next frame, Tween every frame until its duration is over. If the
+same event reaches a Delay it is already waiting at, that run ends there: a Delay isn't
+restarted or doubled by firing its event again.

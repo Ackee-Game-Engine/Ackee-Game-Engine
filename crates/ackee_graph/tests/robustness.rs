@@ -1,4 +1,4 @@
-//! The loader and compiler never panic, whatever they're given: random graphs built from the
+//! The loader, compiler and VM never panic, whatever they're given: random graphs built from the
 //! registry's catalog (with random links, pin values and settings), and random edits of a
 //! graph file. Seeded, so a failure reproduces; `ACKEE_GRAPH_FUZZ_ITERATIONS` runs longer.
 
@@ -7,6 +7,7 @@ mod support;
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use ackee_graph::vm::{self, Value};
 use ackee_graph::{
     EventGraph, Function, GraphAsset, GraphBody, GraphContext, GraphKind, Link, Local, Macro, Node,
     NodeId, Param, PinDir, PinKind, PinRef, PinType, PropertyLiteral, Section, TypeExpr, Variable,
@@ -274,6 +275,72 @@ fn random_asset(rng: &mut Rng) -> GraphAsset {
     asset
 }
 
+/// A host that answers every request with a plausible value.
+struct Obliging;
+
+impl vm::Host for Obliging {
+    fn call_native(&mut self, _: &str, _: &[Value]) -> Result<Option<Value>, String> {
+        Ok(Some(Value::Entity(0)))
+    }
+    fn call_component(
+        &mut self,
+        _: u64,
+        _: &str,
+        _: &str,
+        _: &[Value],
+    ) -> Result<Vec<Value>, String> {
+        Ok(vec![Value::Bool(true)])
+    }
+    fn call_library(&mut self, _: &str, _: &str, _: &[Value]) -> Result<Vec<Value>, String> {
+        Err("no libraries".into())
+    }
+    fn get_field(&mut self, _: u64, _: &str, _: &str) -> Result<Value, String> {
+        Ok(Value::Vec3([0.0; 3]))
+    }
+    fn set_field(&mut self, _: u64, _: &str, _: &str, _: &Value) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+/// Fires every event with zero arguments, calls every function, and ticks a few times.
+/// Runtime errors are fine; panics are not.
+fn run_everything(graph: ackee_graph::CompiledGraph) {
+    let program = vm::Program::new(graph);
+    let mut instance = program.instantiate();
+    let graph = program.graph().clone();
+    for round in 0..2 {
+        for (index, event) in graph.events.iter().enumerate() {
+            let body = &graph.bodies[event.body as usize];
+            let args: Vec<Value> = event
+                .params
+                .iter()
+                .map(|r| Value::default_for(&body.registers[r.0 as usize]))
+                .collect();
+            if round == 0 {
+                let _ = vm::fire(&program, &mut instance, &mut vm::NoHost, index, &args);
+            } else {
+                let _ = vm::fire(&program, &mut instance, &mut Obliging, index, &args);
+            }
+        }
+        for (name, body) in &graph.functions {
+            let ackee_graph::compile::BodyKind::Function { params, .. } =
+                &graph.bodies[*body as usize].kind
+            else {
+                continue;
+            };
+            let body = &graph.bodies[*body as usize];
+            let args: Vec<Value> = params
+                .iter()
+                .map(|r| Value::default_for(&body.registers[r.0 as usize]))
+                .collect();
+            let _ = vm::call(&program, &mut instance, &mut Obliging, name, &args);
+        }
+        for _ in 0..3 {
+            let _ = vm::tick(&program, &mut instance, &mut Obliging, 0.4);
+        }
+    }
+}
+
 #[test]
 fn random_graphs_compile_without_panicking() {
     let registry = support::registry();
@@ -294,6 +361,12 @@ fn random_graphs_compile_without_panicking() {
                 assert_eq!(body.code.len(), body.origins.len());
                 let _ = graph.disassemble(body);
             }
+            std::panic::catch_unwind(|| run_everything(graph.clone())).unwrap_or_else(|_| {
+                panic!(
+                    "the VM panicked on
+{text}"
+                )
+            });
         }
         *outcomes
             .entry(if output.graph.is_some() {

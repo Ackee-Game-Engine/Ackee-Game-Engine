@@ -590,4 +590,4 @@ authenticated. A server built without a key is *insecure*: any client that knows
 protocol id may connect with `UdpClient::connect_insecure`, which is fine on a LAN or while
 developing. Both ends time out after the token's timeout without packets.
 
-Browser transports (WebTransport with a WebSocket fallback) come in Phase 11.
+Browser transports (WebTransport with a WebSocket fallback) are planned for the deferred macOS and Web phase.

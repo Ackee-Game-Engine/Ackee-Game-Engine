@@ -112,9 +112,8 @@ tile's content hash, and they are drawn with CDLOD.
 - **Passes.** Terrain draws in the forward pass before meshes, into the depth and motion
   pre-pass when ambient occlusion or TAA is on, and into every shadow cascade. Cascades select
   nodes from the camera with half the detail (`SHADOW_DETAIL_SCALE`).
-- **Game integration.** Until streaming (12e), the game plugin loads a scene's terrain when it
-  spawns, uploads the tiles nearest its center until the slots run out, and frees the GPU
-  terrain when the entity despawns.
+- **Game integration.** The game plugin creates the GPU terrain when a scene terrain spawns and
+  frees it when the entity despawns; streaming (12e) uploads and removes the tiles.
 
 ### Materials (Phase 12c, `ackee_terrain::material` and the terrain shader)
 - **Layer fields.** Each manifest layer has an `albedo` multiplier (white by default),
@@ -183,18 +182,48 @@ tile's content hash, and they are drawn with CDLOD.
   - cameras and character controllers, reaching 64 m (`DEFAULT_COLLIDER_RADIUS`);
   - dynamic rigid bodies, reaching 4 m, so bodies away from players keep ground under them.
   Only the tiles under each source's reach are examined, so many bodies stay cheap.
-- **Loaded whole for now.** A scene's terrain is loaded once when it spawns, also on headless
-  servers, and kept in a `LoadedTerrain` component that the renderer and colliders share.
-  Streaming (12e) replaces it with tiles loaded around the same sources.
+- **Tile data.** Colliders are built from the tiles the terrain's streamer has loaded (12e); a
+  tile that is evicted loses its collider.
 - **Scene fields.** `terrain` gains `layer` and `friction`, applied to every tile.
 - Rejected: one height field for the whole terrain (a 2 km island would be 2049² samples
   rebuilt whenever any tile streams) and trimeshes (larger, slower, and holes would need
   re-triangulation).
 
+### Streaming (Phase 12e, `ackee_terrain::streaming` and `ackee_engine::terrain_streaming`)
+- **`TerrainStreamer`** holds a terrain's manifest and the loaded tiles (shared `Arc<TileData>`).
+  Each `update` takes requests in the terrain's space, each with a *reach* (tiles within it load
+  in the background) and a *required* distance (tiles within it load before `update` returns):
+  1. finished reads are taken in;
+  2. missing required tiles load at once, on the calling thread, nearest first;
+  3. background reads start for the tiles in reach, nearest a request first (rings), at most
+     `max_pending_reads` (4) at a time. Each read runs on the VFS worker pool, reads the tile
+     through the VFS (loose files or packs) and checks it against the manifest's hash there;
+  4. tiles out of reach are evicted, least recently needed first, while more than the
+     `tile_budget` are loaded.
+  - Tiles in reach are never evicted. A read beyond the budget starts only when a tile out of
+    reach could make room, so the budget holds once reads finish (the reach should fit it).
+  - A tile that fails to load is logged once and not retried.
+  - `TerrainStreamer` is a `TileSource`, so queries answer from the streamed tiles.
+- **Requests in a game.** A `terrain streaming` pre-update system (after `physics frame`) builds
+  the requests from the same sources as colliders:
+  - every source requires its collider reach plus the 16 m hysteresis, so the fixed steps that
+    follow always find the tiles their colliders need; this is how "the character never lacks
+    ground" holds even when reads fall behind;
+  - cameras also reach the terrain's `load_radius` (500 m by default), so visible terrain
+    streams in ahead of them;
+  - headless worlds have no cameras, so servers stream only what physics needs.
+  The editor streams around its scene camera, which isn't an entity
+  (`stream_terrain_with_views`).
+- **GPU uploads.** After updating, at most two loaded tiles that the GPU lacks are uploaded per
+  frame (`MAX_TILE_UPLOADS_PER_FRAME`), nearest a view first, and evicted tiles are removed. The
+  budget is clamped to the GPU's 64 tile slots, so every loaded tile can be drawn.
+- **Scene fields.** `terrain` gains `load_radius` and `tile_budget` (36, about 26 MB of tiles).
+- Rejected: streaming by distance rings without a budget (memory would follow the view
+  distance) and loading colliders' tiles asynchronously (a character could fall through the
+  ground while a read waits behind others).
+
 ### Later milestones
 This record gets an addendum as each part lands:
-- **Streaming:** priority rings, asynchronous VFS reads, at most two GPU uploads per frame,
-  and least-recently-used eviction.
 - **Foliage:** procedural grass seeded per cell from the density map; painted trees stored per
   tile.
 - **ABI 1.8:** `terrain_height_at`, `terrain_normal_at` and `terrain_layer_at`.

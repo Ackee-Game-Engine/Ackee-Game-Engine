@@ -16,6 +16,7 @@ pub mod asset;
 pub mod lod;
 pub mod manifest;
 pub mod material;
+pub mod streaming;
 pub mod tile;
 
 use std::fmt;
@@ -27,6 +28,9 @@ pub use asset::{SaveReport, TerrainAsset, decode_tile, load_tile};
 pub use manifest::{
     MANIFEST_SUFFIX, MANIFEST_VERSION, MAX_TILES, TILE_EXTENSION, TerrainLayer, TerrainManifest,
     TextureKind, tile_dir, tile_path,
+};
+pub use streaming::{
+    StreamingRequest, StreamingSettings, StreamingUpdate, TILE_MEMORY, TerrainStreamer,
 };
 pub use tile::{CELL_RESOLUTION, MAX_LAYERS, TileData, VERTEX_RESOLUTION};
 
@@ -42,6 +46,10 @@ pub struct Terrain {
     /// The collision layer of the terrain's height fields.
     pub layer: String,
     pub friction: f32,
+    /// Around cameras, tiles within this many meters stream in.
+    pub load_radius: f32,
+    /// Tiles loaded at most.
+    pub tile_budget: u32,
 }
 
 impl ackee_ecs::Component for Terrain {}

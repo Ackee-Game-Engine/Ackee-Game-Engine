@@ -5,7 +5,7 @@
 
 A 3D and 2D game engine written in Rust, inspired by Unity and Unreal. Write gameplay code in **C++** or **Rust**, whichever you prefer.
 
-> **Status:** Phase 8 (advanced physics and ragdolls) is done; Phase 9 (networking) is in progress: the transport layer (loopback with simulated network conditions, and UDP with connect tokens and encryption), server-authoritative replication with delta snapshots, networked input, client prediction, interpolation, RPCs, lag compensation, networked ragdolls, the networking ABI, a dedicated server and networked play in the editor for gameplay code in both languages, message limits, fuzzed decoders and disconnection of misbehaving clients, and the net arena sample with tests of a bad link, mixed-language servers and clients, and bandwidth have landed. Phase 10 (visual scripting) is under way alongside it: graph assets, a compiler and VM, and graphs as a third gameplay language that projects load and package, including games written in graphs alone (the editor and debugger for graphs are next). Two sample games (a 3D demo and a 2D arcade game), a night market lighting showcase, a ragdoll playground, a networked arena and a graph interop sample run with identical gameplay in C++ and Rust, edit in the Ackee Editor, and package into standalone game folders. See [docs/ROADMAP.md](docs/ROADMAP.md).
+> **Status:** Phase 8 (advanced physics and ragdolls) is done; Phase 9 (networking) is in progress: the transport layer (loopback with simulated network conditions, and UDP with connect tokens and encryption), server-authoritative replication with delta snapshots, networked input, client prediction, interpolation, RPCs, lag compensation, networked ragdolls, the networking ABI, a dedicated server and networked play in the editor for gameplay code in both languages, message limits, fuzzed decoders and disconnection of misbehaving clients, and the net arena sample with tests of a bad link, mixed-language servers and clients, and bandwidth have landed. Phase 10 (visual scripting) is under way alongside it: graph assets, a compiler and VM, and graphs as a third gameplay language that projects load and package, including games written in graphs alone, edited in the editor's graph editor with a debugger. Two sample games (a 3D demo and a 2D arcade game), a night market lighting showcase, a ragdoll playground, a networked arena and a graph interop sample run with identical gameplay in C++ and Rust, edit in the Ackee Editor, and package into standalone game folders. See [docs/ROADMAP.md](docs/ROADMAP.md).
 
 **Documentation:** [the Ackee book](docs/book/src/SUMMARY.md) (build it with `mdbook build docs/book`, or run the *Publish the book* workflow to put it on GitHub Pages).
 
@@ -154,7 +154,7 @@ The running game swaps in the new code. Properties you changed at runtime keep t
 ## Building
 
 Requirements:
-- Rust 1.89 or newer (installed with [rustup](https://rustup.rs)) for the engine, player and SDK. The editor needs Rust 1.96 or newer. On Windows, use the MSVC toolchain.
+- Rust 1.96 or newer (installed with [rustup](https://rustup.rs)) for the engine, editor, player and SDK. On Windows, use the MSVC toolchain.
 - C++ modules and the C++ SDK: CMake 3.28+ and one of MSVC 19.38+ (VS 2022 17.8), Clang 17+, or GCC 13+. `import ackee;` additionally needs Ninja (or VS 17.8+) and GCC 14+ on Linux.
 
 ```bash
@@ -179,7 +179,7 @@ cmake --build build/sdk
 ctest --test-dir build/sdk --output-on-failure
 ```
 
-Run the checks from the CI workflow locally (formatting, clippy on stable, 1.89 and 1.96, all tests with GPU and C++ tests required, C++/Rust replay parity for every sample in `samples/parity.toml`, the physics determinism hash, Miri, the book, the C++ SDK with MSVC and, through WSL, with GCC 13/14 and Clang 18, and a wasm32 check of the runtime crates); logs go to `target/ci-local/`. Pass step names to run only some of them:
+Run the checks from the CI workflow locally (formatting, clippy on stable and 1.96, all tests with GPU and C++ tests required, C++/Rust replay parity for every sample in `samples/parity.toml`, the physics determinism hash, Miri, the book, the C++ SDK with MSVC and, through WSL, with GCC 13/14 and Clang 18, and a wasm32 check of the runtime crates); logs go to `target/ci-local/`. Pass step names to run only some of them:
 ```bash
 scripts/ci-local.sh
 ```

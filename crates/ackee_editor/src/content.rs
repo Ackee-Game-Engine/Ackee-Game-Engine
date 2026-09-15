@@ -100,6 +100,7 @@ pub fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
                     state.error("stop play mode before opening another scene");
                 }
             }
+            AssetKind::Graph => state.pending = Some(PendingAction::OpenGraph(entry.path)),
             AssetKind::Prefab | AssetKind::Model => {
                 let point = editor.placement_point();
                 let result = editor.instantiate(&entry.path, point);
@@ -138,6 +139,7 @@ fn badge(kind: AssetKind) -> (&'static str, Color32) {
         AssetKind::InputMap | AssetKind::InputRecording => {
             ("[input]", Color32::from_rgb(190, 190, 190))
         }
+        AssetKind::Graph => ("[graph]", Color32::from_rgb(230, 130, 200)),
         AssetKind::Other => ("[file]", Color32::from_rgb(150, 150, 150)),
     }
 }
@@ -155,6 +157,7 @@ fn hint(kind: AssetKind) -> &'static str {
         }
         AssetKind::PhysicsMaterial => "\nDrag onto a collider's material field",
         AssetKind::Ragdoll => "\nName it in an entity's ragdoll field",
+        AssetKind::Graph => "\nDouble-click to open in the graph editor",
         _ => "",
     }
 }

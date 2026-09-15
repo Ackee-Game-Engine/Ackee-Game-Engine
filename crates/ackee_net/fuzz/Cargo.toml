@@ -5,7 +5,7 @@
 name = "ackee_net_fuzz"
 version = "0.0.0"
 edition = "2024"
-rust-version = "1.89"
+rust-version = "1.96"
 publish = false
 license = "MIT OR Apache-2.0"
 

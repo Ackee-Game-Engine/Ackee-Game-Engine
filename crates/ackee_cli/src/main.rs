@@ -494,6 +494,7 @@ fn cmd_edit(args: &[String]) -> Result<(), String> {
             "--select",
             "--play",
             "--frames",
+            "--graph",
         ],
     )?;
     let project = Project::load(&parsed.project_dir()?)?;
@@ -513,6 +514,7 @@ fn cmd_edit(args: &[String]) -> Result<(), String> {
         "--select",
         "--play",
         "--frames",
+        "--graph",
     ] {
         if let Some(value) = parsed.value(option) {
             command.args([option, value]);

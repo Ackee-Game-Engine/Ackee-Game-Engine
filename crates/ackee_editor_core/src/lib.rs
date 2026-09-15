@@ -12,6 +12,7 @@ pub mod camera;
 mod editor;
 pub mod gizmos;
 pub mod graph_debug;
+pub mod graph_editor;
 pub mod history;
 pub mod picking;
 pub mod pie;

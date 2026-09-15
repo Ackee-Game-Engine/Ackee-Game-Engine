@@ -72,6 +72,9 @@ either language.
 - **Console:** the engine log and build output.
 - **Profiler:** frame times and a per-scope breakdown ([Profiling](profiling.md)).
 
+- **Graph editor:** visual scripts open in their own tabs; see
+  [Visual scripting](visual-scripting.md#the-graph-editor).
+
 ## Playing
 
 **Ctrl+P** or **Play** runs the scene inside the editor with the game camera; the game gets the
@@ -119,4 +122,5 @@ The editor can render itself headless, which the tests and CI use:
 target/debug/ackee edit samples/demo_cpp --screenshot editor.png --size 1600x900 --select Player
 ```
 
-Add `--play 120` to press Play and capture the 120th frame.
+Add `--play 120` to press Play and capture the 120th frame, and `--graph path/to/File.graph.ron`
+to open a graph in the graph editor first.

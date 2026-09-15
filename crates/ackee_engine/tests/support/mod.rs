@@ -135,6 +135,7 @@ pub fn simulate_scene(
         audio_output: false,
         hot_reload: false,
         physics_layers: Default::default(),
+        net: Default::default(),
     });
     app.world_mut().insert_resource(InputReplay(recording));
     let world = app.run_simulation(frames).unwrap();

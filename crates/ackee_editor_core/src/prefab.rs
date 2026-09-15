@@ -103,6 +103,7 @@ pub fn instance_overrides(template: &EntityDesc, prefab: &str, edited: &EntityDe
         particles: differs(&template.particles, &edited.particles),
         animator: differs(&template.animator, &edited.animator),
         ragdoll: differs(&template.ragdoll, &edited.ragdoll),
+        replicated: differs(&template.replicated, &edited.replicated),
         components,
         // The prefab's children always come first; the instance adds any after them.
         children: edited

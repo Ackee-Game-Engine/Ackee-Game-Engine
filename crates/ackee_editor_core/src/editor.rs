@@ -914,6 +914,7 @@ impl Editor {
             audio_output: self.audio,
             hot_reload: true,
             physics_layers: Default::default(),
+            net: Default::default(),
         }
         .insert_resources(&mut self.world);
         self.apply_collision_layers();

@@ -85,6 +85,9 @@ pub struct GamePlugin {
     pub hot_reload: bool,
     /// The project's collision layers (`[physics.layers]` in `ackee.toml`).
     pub physics_layers: ackee_physics::CollisionLayers,
+    /// The project's network settings (`[net]` in `ackee.toml`): the tick rate sets the
+    /// fixed step.
+    pub net: ackee_net::NetConfig,
 }
 
 impl Plugin for GamePlugin {
@@ -132,6 +135,8 @@ pub mod labels {
     pub const SCRIPTS: &str = "scripts";
     /// Update: sounds, prefab spawns, particle bursts, status text, save and load.
     pub const ENGINE_REQUESTS: &str = "engine requests";
+    /// Update: gives new scene entities their network ids.
+    pub const NET_IDS: &str = "net ids";
     /// Update: skeletal animation, sprite animation and particles.
     pub const ANIMATION: &str = "animation and particles";
     /// Update: loads textures for this frame's UI images.
@@ -259,6 +264,14 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
         .add_system(
             Stage::Update,
             system(process_requests).label(ENGINE_REQUESTS),
+        )
+        .add_system(
+            Stage::Update,
+            system(|world: &mut World| {
+                ackee_net::assign_net_ids(world);
+            })
+            .label(NET_IDS)
+            .after(ENGINE_REQUESTS),
         )
         .add_system(
             Stage::Update,
@@ -416,6 +429,14 @@ impl GamePlugin {
         let mut physics = Physics::default();
         physics.set_collision_layers(world, self.physics_layers.clone());
         world.insert_resource(physics);
+        if let Some(fixed) = world.resource_mut::<FixedTime>() {
+            fixed.set_step(self.net.tick_step());
+        }
+        world.insert_resource(self.net.clone());
+        if world.resource::<ackee_net::NetRole>().is_none() {
+            world.insert_resource(ackee_net::NetRole::Standalone);
+        }
+        world.insert_resource(ackee_net::NetEntityMap::default());
         world.insert_resource(if self.audio_output {
             Audio::new()
         } else {
@@ -1060,6 +1081,9 @@ pub fn attach_entity(world: &mut World, entity: Entity, desc: &EntityDesc, asset
                 grounded: false,
             },
         );
+    }
+    if let Some(replicated) = &desc.replicated {
+        let _ = world.insert(entity, ackee_net::Replicated::from_desc(replicated));
     }
     if let Some(mesh) = &desc.mesh {
         attach_mesh(world, entity, mesh, desc, asset_root);

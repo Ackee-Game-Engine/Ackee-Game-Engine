@@ -11,8 +11,8 @@ use ackee_engine::scene::format::{
     AnimatorDesc, AxisMode, Camera2dDesc, CameraDesc, CharacterControllerDesc, ColliderDesc,
     CombineRule, DEFAULT_LAYER, EntityDesc, JointAxisDesc, JointDesc, JointKind, JointMotorDesc,
     JointSolver, LightDesc, LightProbesDesc, MaterialDesc, MeshDesc, ParticlesDesc, PointLightDesc,
-    RagdollDesc, RagdollModeDesc, RigidBodyDesc, ShapeDesc, SpotLightDesc, SpriteDesc,
-    TransformDesc,
+    RagdollDesc, RagdollModeDesc, ReplicatedDesc, RigidBodyDesc, ShapeDesc, SpotLightDesc,
+    SpriteDesc, TransformDesc,
 };
 use egui::{Color32, RichText, Ui};
 
@@ -129,6 +129,15 @@ pub fn show(ui: &mut Ui, editor: &mut Editor, state: &mut UiState) {
                     !inherited(|t| t.character_controller.is_some()),
                     |ui, controller| {
                         reflected_ui(ui, "controller", controller, editor.asset_root())
+                    },
+                );
+                optional(
+                    ui,
+                    "Replicated",
+                    &mut desc.replicated,
+                    !inherited(|t| t.replicated.is_some()),
+                    |ui, replicated| {
+                        reflected_ui(ui, "replicated", replicated, editor.asset_root())
                     },
                 );
                 optional(
@@ -1613,7 +1622,7 @@ fn add_component_menu(
     ui.menu_button("Add Component", |ui| {
         ui.label(RichText::new("Engine").weak());
         type AddComponent = fn(&mut EntityDesc);
-        let engine: [(&str, bool, AddComponent); 15] = [
+        let engine: [(&str, bool, AddComponent); 16] = [
             ("Mesh", desc.mesh.is_some(), |d| {
                 d.mesh = Some(MeshDesc::Cube)
             }),
@@ -1648,6 +1657,9 @@ fn add_component_menu(
                     d.character_controller = Some(CharacterControllerDesc::default());
                 },
             ),
+            ("Replicated", desc.replicated.is_some(), |d| {
+                d.replicated = Some(ReplicatedDesc::default())
+            }),
             ("Sprite", desc.sprite.is_some(), |d| {
                 d.sprite = Some(SpriteDesc::default())
             }),

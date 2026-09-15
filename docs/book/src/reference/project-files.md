@@ -26,6 +26,12 @@ deterministic = false      # cross-platform deterministic physics (needs a match
 names = ["player", "enemy", "pickup"]
 ignore = [["player", "pickup"], ["enemy", "enemy"]]
 
+[net]                      # networked play; see the networking chapter
+tick_rate = 60             # server simulation ticks per second: the fixed step (1 to 240)
+snapshot_rate = 30         # snapshots per second sent to each client, at most tick_rate
+port = 7777                # the server's UDP port
+max_clients = 16           # 1 to 1024
+
 [cook]
 compress_textures = true   # BC7/BC5 material textures in packs; false keeps RGBA8 mips
 

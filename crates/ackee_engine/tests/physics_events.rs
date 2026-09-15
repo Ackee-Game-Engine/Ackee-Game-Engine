@@ -40,6 +40,7 @@ fn physics_events_are_published_to_the_registry() {
         audio_output: false,
         hot_reload: false,
         physics_layers: Default::default(),
+        net: Default::default(),
     });
     let seen: Arc<Mutex<Vec<ScriptEvent>>> = Arc::default();
     {

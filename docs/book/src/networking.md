@@ -1,13 +1,103 @@
 # Networking
 
-> Phase 9 is in progress. This chapter grows with it; today it covers the transport layer.
-> The plan (server-authoritative ticks, snapshot deltas, prediction, interpolation, RPCs,
-> lag compensation and a dedicated server) is in
+> Phase 9 is in progress. This chapter grows with it; today it covers the simulation model,
+> the `[net]` settings, the `replicated` scene section, joining a server, and the transport
+> layer. The plan for the rest (snapshot deltas, prediction, interpolation, RPCs, lag
+> compensation and a dedicated server) is in
 > [the roadmap](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/ROADMAP.md).
 
 Ackee's networking lives in the `ackee_net` crate. Gameplay code will not talk to it
 directly: the engine replicates components and calls RPCs on its behalf, in both languages,
-through the script API. What follows is for engine work, tests and tools.
+through the script API. The first two sections are what a game sees; the rest is for engine
+work, tests and tools.
+
+## The model
+
+The **server is the truth**. It simulates the game at the project's tick rate in the fixed
+update, so `on_fixed_tick` and physics step once per tick, on the server and on every client
+alike. Clients send their input, predict their own player, and show everything else as the
+server says, interpolated between snapshots.
+
+A running game has a **role**, a world resource of type `NetRole`:
+
+| Role | Simulates | Has a local player |
+|---|---|---|
+| `Standalone` (the default) | Yes: no networking at all | Yes |
+| `DedicatedServer` | Yes, for its clients, without a window | No |
+| `ListenServer` | Yes, for its clients | Yes |
+| `Client` | Only its own predicted entities | Yes |
+
+The settings live in `ackee.toml` (see [project files](reference/project-files.md)):
+
+```toml
+[net]
+tick_rate = 60      # server simulation ticks per second: the fixed step
+snapshot_rate = 30  # snapshots per second sent to each client, at most tick_rate
+port = 7777         # the server's UDP port
+max_clients = 16
+```
+
+The tick rate sets the fixed step for every role, so a project that changes it changes how
+often `on_fixed_tick` runs in single-player too.
+
+## Replicated entities
+
+An entity the server sends to clients has a `replicated` section in its scene or prefab:
+
+```ron
+(
+    name: Some("Crate"),
+    rigid_body: Some(()),
+    replicated: Some((
+        relevancy: Distance,   // Always (the default), Distance or OwnerOnly
+        distance: 30.0,        // metres from a client's player, for Distance
+        priority: 1.0,         // its share of the snapshot budget; 1 is normal
+        interpolate: true,     // remote copies move smoothly between snapshots
+        predict: None,         // or Owner: the owning client simulates it ahead
+    )),
+)
+```
+
+The editor's inspector adds and edits it like any other section. Scenes cannot name an
+owner: an entity belongs to the server until gameplay hands it to a client. At runtime the
+settings are the `Replicated` engine component, readable and writable by name from both
+languages (`ctx.field(entity, "Replicated", "priority")`).
+
+Every entity with a scene id also gets a **network id** (`NetId`), the name it goes by on the
+wire. Entities with an authored scene id (the editor gives every entity one) derive it, so a
+server and its clients agree without a spawn message; prefab children and entities spawned
+while playing get ids the server allocates. The `NetEntityMap` resource finds entities by id.
+
+## Joining a server
+
+`ackee_net::session` turns a transport connection into a client of the game. A `NetClient`
+sends a hello as soon as its transport connects, naming the protocol version and the
+replication schema hash of its build. The `NetServer` answers with a welcome (the client's
+id, the current tick, the rates) or a refusal: another protocol, another schema, a full
+server, or a first message that was not a hello. A client that says nothing for five seconds
+is dropped. Both sides report `SessionEvent`s: `Joined`, `Left` and `Refused`.
+
+```rust
+use std::time::Duration;
+use ackee_net::{LoopbackHub, NetClient, NetConfig, NetServer, PeerId, SessionEvent};
+
+let hub = LoopbackHub::new();
+let schema_hash = 0x1234; // from the replication registry, in a later milestone
+let mut server = NetServer::new(hub.server().unwrap(), NetConfig::default(), schema_hash);
+let mut client = NetClient::new(hub.client(), schema_hash);
+for _ in 0..3 {
+    // Every frame: update at the start, flush at the end.
+    server.update(Duration::from_millis(16));
+    client.update(Duration::from_millis(16));
+    server.flush();
+    client.flush();
+}
+assert_eq!(server.poll_event(), Some(SessionEvent::Joined(client.client_id().unwrap())));
+assert_eq!(client.poll_event(), Some(SessionEvent::Joined(PeerId::SERVER)));
+```
+
+The server counts simulation ticks (`advance_tick`, once per fixed step); a welcome tells
+the client where the clock stands.
 
 ## Transports
 

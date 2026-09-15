@@ -6,13 +6,14 @@
 //! their state once they exist.
 
 use ackee_ecs::{Component, Entity, World};
+use ackee_net::Replicated;
 use ackee_physics::{CharacterController, Collider, RigidBody};
 use ackee_reflect::{PropertyValue, Reflect};
 use ackee_render::animation::Animator;
 use ackee_render::{
     Camera, Camera2d, DirectionalLight, ParticleEmitter, PointLight, SpotLight, Sprite,
 };
-use ackee_scene::format::{CharacterControllerDesc, ParticlesDesc, RigidBodyDesc};
+use ackee_scene::format::{CharacterControllerDesc, ParticlesDesc, ReplicatedDesc, RigidBodyDesc};
 use ackee_scene::{EngineComponent, EngineComponents};
 
 /// The registry with every reflected engine component.
@@ -30,12 +31,26 @@ pub fn engine_components() -> EngineComponents {
         "ParticleEmitter",
     ));
     registry.register(mirrored::<Animator, AnimatorFields>("Animator"));
+    registry.register(mirrored::<Replicated, ReplicatedDesc>("Replicated"));
     registry.register(read_only::<RigidBody, RigidBodyDesc>("RigidBody"));
     registry.register(read_only::<Collider, ColliderFields>("Collider"));
     registry.register(read_only::<CharacterController, ControllerFields>(
         "CharacterController",
     ));
     registry
+}
+
+impl Mirror<Replicated> for ReplicatedDesc {
+    fn read(c: &Replicated) -> Self {
+        c.to_desc()
+    }
+}
+
+impl WritableMirror<Replicated> for ReplicatedDesc {
+    /// The owner is not a field: gameplay changes it through the network API.
+    fn write(self, c: &mut Replicated) {
+        c.apply_desc(&self);
+    }
 }
 
 /// A reflected struct read from a component.

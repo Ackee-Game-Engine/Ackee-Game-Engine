@@ -34,6 +34,7 @@ pub use ackee_asset as asset;
 pub use ackee_audio as audio;
 pub use ackee_core as core;
 pub use ackee_ecs as ecs;
+pub use ackee_net as net;
 pub use ackee_physics as physics;
 pub use ackee_platform as platform;
 pub use ackee_ragdoll as ragdoll;

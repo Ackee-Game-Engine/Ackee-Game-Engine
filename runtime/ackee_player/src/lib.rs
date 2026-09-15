@@ -79,6 +79,8 @@ struct Args {
     linked: Vec<String>,
     /// From `--project` or `game.toml`.
     physics_layers: ackee_project::PhysicsLayersSection,
+    /// From `--project` (`[net]` in `ackee.toml`).
+    net: ackee_engine::net::NetConfig,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -133,6 +135,7 @@ fn parse_args() -> Result<Args, String> {
                 let manifest = ackee_project::Manifest::parse(&text)
                     .map_err(|e| format!("invalid `{path}`: {e}"))?;
                 args.physics_layers = manifest.physics.layers;
+                args.net = net_config(&manifest.net);
             }
             "--require-deterministic" => args.require_deterministic = true,
             "--build-features" => args.build_features = true,
@@ -141,6 +144,16 @@ fn parse_args() -> Result<Args, String> {
         }
     }
     Ok(args)
+}
+
+/// The runtime's network settings from a project's `[net]` section.
+fn net_config(section: &ackee_project::NetSection) -> ackee_engine::net::NetConfig {
+    ackee_engine::net::NetConfig {
+        tick_rate: section.tick_rate,
+        snapshot_rate: section.snapshot_rate,
+        port: section.port,
+        max_clients: section.max_clients,
+    }
 }
 
 /// The cargo features that change how games run.
@@ -423,6 +436,7 @@ fn run(static_modules: &[StaticModule]) -> Result<(), String> {
                     audio_output: !args.mute && !headless,
                     hot_reload: args.hot_reload && !headless && content.is_none(),
                     physics_layers,
+                    net: args.net.clone(),
                 });
             if let Some(path) = &args.replay {
                 let recording = InputRecording::load(path)?;

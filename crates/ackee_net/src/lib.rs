@@ -19,10 +19,13 @@
 //!   server's jitter buffer, and the client clock that runs ahead of the server.
 //! - [`prediction`]: the history, comparison and smoothing a client uses to simulate its
 //!   own entities ahead of the server and re-simulate when the server disagrees.
+//! - [`interpolation`]: per-entity pose buffers and the remote clock a client shows other
+//!   entities from, a little in the past, smoothly; [`Teleported`] marks a snap.
 
 pub mod config;
 pub mod ids;
 pub mod input;
+pub mod interpolation;
 pub mod prediction;
 pub mod registry;
 pub mod replicated;
@@ -37,6 +40,7 @@ pub use ids::{ALLOCATED_IDS_START, NetEntityMap, NetId, assign_net_id, assign_ne
 pub use input::{
     ClientClock, InputAck, InputBuffer, InputCommand, InputSchema, InputSender, LocalView,
 };
+pub use interpolation::{Pose, PoseBuffer, RemoteClock, Sampling, Teleported};
 pub use prediction::{
     MAX_RESIMULATE_TICKS, Ownership, PredictionHistory, PredictionStats, Smoothing, values_match,
 };

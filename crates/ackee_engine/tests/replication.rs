@@ -128,7 +128,7 @@ fn transforms_round_trip_within_a_millimetre() {
     let transform = registry.index_of("Transform").unwrap();
     let component = registry.component(transform).unwrap();
     let fields: Vec<&str> = component.fields().iter().map(|f| f.name.as_str()).collect();
-    assert_eq!(fields, ["rotation", "scale", "translation"]);
+    assert_eq!(fields, ["rotation", "scale", "teleport", "translation"]);
 
     let values = registry.read(&world, entity, transform).unwrap();
     let mut writer = BitWriter::new();
@@ -142,15 +142,19 @@ fn transforms_round_trip_within_a_millimetre() {
 
     let mut reader = BitReader::new(&bytes);
     let mut decoded = Vec::new();
-    for i in 0..3 {
+    for i in 0..4 {
         decoded.push(
             registry
                 .decode_field(&world, &mut reader, transform, i)
                 .unwrap(),
         );
     }
-    let (PropertyValue::Quat(q), PropertyValue::Vec3(s), PropertyValue::Vec3(t)) =
-        (&decoded[0], &decoded[1], &decoded[2])
+    let (
+        PropertyValue::Quat(q),
+        PropertyValue::Vec3(s),
+        PropertyValue::Bool(false),
+        PropertyValue::Vec3(t),
+    ) = (&decoded[0], &decoded[1], &decoded[2], &decoded[3])
     else {
         panic!("{decoded:?}");
     };

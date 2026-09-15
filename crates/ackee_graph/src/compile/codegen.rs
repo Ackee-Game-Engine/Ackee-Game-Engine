@@ -1,0 +1,1065 @@
+//! Lowering the typed representation to register bytecode.
+//!
+//! Every value output pin gets a register. An impure node's code starts by evaluating the
+//! pure nodes its inputs depend on, each once for that run of the node, then does its work,
+//! then continues along its execution output (a jump, or [`Instr::Ret`] when the wire ends).
+//! Code for a node's execution input is emitted once and jumped to from everywhere else.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use ackee_reflect::{PropertyType, PropertyValue, TypeDesc};
+
+use super::bytecode::{ConstId, Instr, Label, NameId, Operand, Origin, Reg};
+use super::typing::{Input, TypedBody, TypedNode};
+use crate::asset::NodeId;
+use crate::diagnostic::{Diagnostic, Location};
+use crate::registry::{EventOp, FlowOp, LatentOp, MathFn, NodeKind, NodeOp, PinDir, PinKind};
+
+/// The constants, names and indices shared by all bodies of a graph.
+#[derive(Debug, Default)]
+pub(super) struct Pools {
+    pub constants: Vec<PropertyValue>,
+    pub names: Vec<String>,
+    /// Variable name to slot.
+    pub variables: BTreeMap<String, u16>,
+    /// Function name to index in the compiled graph's function list.
+    pub functions: BTreeMap<String, u16>,
+    /// Custom event name to event index.
+    pub custom_events: BTreeMap<String, u16>,
+}
+
+impl Pools {
+    pub fn constant(&mut self, value: PropertyValue) -> ConstId {
+        let index = match self.constants.iter().position(|c| *c == value) {
+            Some(index) => index,
+            None => {
+                self.constants.push(value);
+                self.constants.len() - 1
+            }
+        };
+        ConstId(index as u32)
+    }
+
+    pub fn name(&mut self, name: &str) -> NameId {
+        let index = match self.names.iter().position(|n| n == name) {
+            Some(index) => index,
+            None => {
+                self.names.push(name.to_owned());
+                self.names.len() - 1
+            }
+        };
+        NameId(index as u32)
+    }
+}
+
+/// An execution input: a node and the index of one of its execution input pins.
+type BlockKey = (NodeId, usize);
+
+/// What a node's code ends with.
+enum Tail {
+    /// Continue with this block.
+    Next(BlockKey),
+    /// The chain ends.
+    Ret,
+    /// The node's code already ended every path.
+    Done,
+}
+
+pub(super) struct Codegen<'a> {
+    pools: &'a mut Pools,
+    body: &'a TypedBody,
+    pub code: Vec<Instr>,
+    pub origins: Vec<Origin>,
+    pub registers: Vec<TypeDesc>,
+    outputs: BTreeMap<(NodeId, usize), Reg>,
+    states: BTreeMap<(NodeId, &'static str), Reg>,
+    pub locals: BTreeMap<String, Reg>,
+    blocks: BTreeMap<BlockKey, Label>,
+    pending: Vec<BlockKey>,
+    patches: Vec<(usize, BlockKey)>,
+    /// Pure nodes evaluated for the node being compiled.
+    evaluated: BTreeSet<NodeId>,
+    /// Nodes with code.
+    compiled: BTreeSet<NodeId>,
+    /// Impure nodes whose outputs were read, with a reader.
+    read: BTreeMap<NodeId, (NodeId, String)>,
+    origin: Origin,
+}
+
+const PLACEHOLDER: Label = Label(u32::MAX);
+
+impl<'a> Codegen<'a> {
+    pub fn new(pools: &'a mut Pools, body: &'a TypedBody) -> Self {
+        Self {
+            pools,
+            body,
+            code: Vec::new(),
+            origins: Vec::new(),
+            registers: Vec::new(),
+            outputs: BTreeMap::new(),
+            states: BTreeMap::new(),
+            locals: BTreeMap::new(),
+            blocks: BTreeMap::new(),
+            pending: Vec::new(),
+            patches: Vec::new(),
+            evaluated: BTreeSet::new(),
+            compiled: BTreeSet::new(),
+            read: BTreeMap::new(),
+            origin: Origin {
+                node: NodeId(0),
+                inner: None,
+            },
+        }
+    }
+
+    fn node(&self, id: NodeId) -> &'a TypedNode {
+        &self.body.nodes[&id]
+    }
+
+    fn emit(&mut self, instr: Instr) -> usize {
+        self.code.push(instr);
+        self.origins.push(self.origin);
+        self.code.len() - 1
+    }
+
+    fn here(&self) -> Label {
+        Label(self.code.len() as u32)
+    }
+
+    /// Points a jump emitted at `at` to the current position.
+    fn land(&mut self, at: usize) {
+        let here = self.here();
+        match &mut self.code[at] {
+            Instr::Jump { target }
+            | Instr::JumpIf { target, .. }
+            | Instr::JumpIfNot { target, .. }
+            | Instr::CallLocal { target } => *target = here,
+            _ => unreachable!("only jumps land"),
+        }
+    }
+
+    pub fn register(&mut self, ty: TypeDesc) -> Reg {
+        self.registers.push(ty);
+        Reg((self.registers.len() - 1) as u16)
+    }
+
+    /// The register of a value output pin.
+    pub fn output(&mut self, node: NodeId, pin: usize) -> Reg {
+        if let Some(reg) = self.outputs.get(&(node, pin)) {
+            return *reg;
+        }
+        let ty = self.node(node).types[pin].clone().unwrap_or(TypeDesc::Bool);
+        let reg = self.register(ty);
+        self.outputs.insert((node, pin), reg);
+        reg
+    }
+
+    fn output_named(&mut self, node: NodeId, pin: &str) -> Reg {
+        let index = self.node(node).pin_index(pin, PinDir::Out);
+        self.output(node, index)
+    }
+
+    /// A register holding node state that persists between runs of the node.
+    fn state(&mut self, node: NodeId, name: &'static str, ty: TypeDesc) -> Reg {
+        if let Some(reg) = self.states.get(&(node, name)) {
+            return *reg;
+        }
+        let reg = self.register(ty);
+        self.states.insert((node, name), reg);
+        reg
+    }
+
+    fn constant(&mut self, value: PropertyValue) -> Operand {
+        Operand::Const(self.pools.constant(value))
+    }
+
+    /// The value of an input pin, evaluating the pure nodes it depends on.
+    fn input(&mut self, node: NodeId, pin: usize) -> Operand {
+        let typed = self.node(node);
+        match typed.inputs[pin].clone() {
+            Input::Const(value) => self.constant(value),
+            Input::None => {
+                let ty = typed.types[pin].clone().unwrap_or(TypeDesc::Bool);
+                self.constant(PropertyValue::default_for(&ty))
+            }
+            Input::Link {
+                node: source,
+                pin: source_pin,
+                convert,
+            } => {
+                let source_node = self.node(source);
+                if source_node.def.kind == NodeKind::Pure {
+                    self.evaluate(source);
+                } else if !matches!(source_node.def.kind, NodeKind::Entry) {
+                    self.read
+                        .entry(source)
+                        .or_insert((node, typed.def.pins[pin].name.clone()));
+                }
+                let reg = self.output(source, source_pin);
+                match convert {
+                    None => Operand::Reg(reg),
+                    Some((from, to)) => {
+                        let ty = typed.types[pin].clone().unwrap_or(TypeDesc::Bool);
+                        let dst = self.register(ty);
+                        self.emit(Instr::Convert {
+                            from,
+                            to,
+                            dst,
+                            src: Operand::Reg(reg),
+                        });
+                        Operand::Reg(dst)
+                    }
+                }
+            }
+        }
+    }
+
+    fn input_named(&mut self, node: NodeId, pin: &str) -> Operand {
+        let index = self.node(node).pin_index(pin, PinDir::In);
+        self.input(node, index)
+    }
+
+    /// Every value input, in pin order.
+    fn value_inputs(&mut self, node: NodeId) -> Vec<Operand> {
+        let pins: Vec<usize> = self
+            .node(node)
+            .def
+            .pins
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.dir == PinDir::In && !p.kind.is_exec())
+            .map(|(i, _)| i)
+            .collect();
+        pins.into_iter().map(|i| self.input(node, i)).collect()
+    }
+
+    /// Every value output's register, in pin order.
+    fn value_outputs(&mut self, node: NodeId) -> Vec<Reg> {
+        let pins: Vec<usize> = self
+            .node(node)
+            .def
+            .pins
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.dir == PinDir::Out && !p.kind.is_exec())
+            .map(|(i, _)| i)
+            .collect();
+        pins.into_iter().map(|i| self.output(node, i)).collect()
+    }
+
+    /// Emits a pure node once for the current step.
+    fn evaluate(&mut self, id: NodeId) {
+        if !self.evaluated.insert(id) {
+            return;
+        }
+        let saved = self.origin;
+        let node = self.node(id);
+        self.origin = node.origin;
+        match &node.def.op {
+            NodeOp::Math(op) => {
+                // The first input's type decides (an enum for `math.Equal.enum`).
+                let kind = node
+                    .def
+                    .pins
+                    .iter()
+                    .zip(&node.types)
+                    .find(|(p, _)| p.dir == PinDir::In && !p.kind.is_exec())
+                    .and_then(|(_, ty)| ty.as_ref().map(TypeDesc::kind))
+                    .unwrap_or_else(|| op.ty.kind());
+                let args = self.value_inputs(id).into_boxed_slice();
+                let outs = self.value_outputs(id).into_boxed_slice();
+                self.emit(Instr::Math {
+                    func: op.func,
+                    kind,
+                    args,
+                    outs,
+                });
+            }
+            NodeOp::Convert { from, to } => {
+                let src = self.input_named(id, "Value");
+                let dst = self.output_named(id, "Result");
+                self.emit(Instr::Convert {
+                    from: from.kind(),
+                    to: to.kind(),
+                    dst,
+                    src,
+                });
+            }
+            NodeOp::Flow(FlowOp::Select(count)) => {
+                let index = self.input_named(id, "Index");
+                let options = (0..*count)
+                    .map(|i| self.input_named(id, &format!("Option_{i}")))
+                    .collect();
+                let dst = self.output_named(id, "Result");
+                self.emit(Instr::Select {
+                    dst,
+                    index,
+                    options,
+                });
+            }
+            NodeOp::Flow(FlowOp::Reroute { exec: false }) => {
+                let src = self.input_named(id, "In");
+                let dst = self.output_named(id, "Out");
+                self.emit(Instr::Copy { dst, src });
+            }
+            NodeOp::GetVariable(name) => {
+                let slot = self.pools.variables[name];
+                let dst = self.output_named(id, "Value");
+                self.emit(Instr::LoadVar { dst, slot });
+            }
+            NodeOp::GetLocal(name) => {
+                let local = self.locals[name];
+                let dst = self.output_named(id, "Value");
+                self.emit(Instr::Copy {
+                    dst,
+                    src: Operand::Reg(local),
+                });
+            }
+            NodeOp::GetField { component, field } => {
+                let target = self.input_named(id, "Target");
+                let dst = self.output_named(id, "Value");
+                let component = self.pools.name(component);
+                let field = self.pools.name(field);
+                self.emit(Instr::GetField {
+                    component,
+                    field,
+                    target,
+                    dst,
+                });
+            }
+            op @ (NodeOp::CallSelf(_)
+            | NodeOp::CallNative(_)
+            | NodeOp::CallComponent { .. }
+            | NodeOp::CallLibrary { .. }) => {
+                let op = op.clone();
+                self.call(id, &op);
+            }
+            other => unreachable!("{other:?} is not a pure operation"),
+        }
+        self.origin = saved;
+    }
+
+    fn call(&mut self, id: NodeId, op: &NodeOp) {
+        match op {
+            NodeOp::CallSelf(name) => {
+                let args = self.value_inputs(id).into_boxed_slice();
+                if let Some(function) = self.pools.functions.get(name).copied() {
+                    let outs = self.value_outputs(id).into_boxed_slice();
+                    self.emit(Instr::Call {
+                        function,
+                        args,
+                        outs,
+                    });
+                } else {
+                    let event = self.pools.custom_events[name];
+                    self.emit(Instr::CallEvent { event, args });
+                }
+            }
+            NodeOp::CallNative(name) => {
+                let args = self.value_inputs(id).into_boxed_slice();
+                let out = self.value_outputs(id).first().copied();
+                let name = self.pools.name(name);
+                self.emit(Instr::CallNative { name, args, out });
+            }
+            NodeOp::CallComponent {
+                component,
+                function,
+            } => {
+                let mut args = self.value_inputs(id);
+                let target = args.remove(0);
+                let outs = self.value_outputs(id).into_boxed_slice();
+                let component = self.pools.name(component);
+                let function = self.pools.name(function);
+                self.emit(Instr::CallComponent {
+                    component,
+                    function,
+                    target,
+                    args: args.into_boxed_slice(),
+                    outs,
+                });
+            }
+            NodeOp::CallLibrary { library, function } => {
+                let args = self.value_inputs(id).into_boxed_slice();
+                let outs = self.value_outputs(id).into_boxed_slice();
+                let library = self.pools.name(library);
+                let function = self.pools.name(function);
+                self.emit(Instr::CallLibrary {
+                    library,
+                    function,
+                    args,
+                    outs,
+                });
+            }
+            other => unreachable!("{other:?} is not a call"),
+        }
+    }
+
+    fn next_of(&self, node: NodeId, pin: &str) -> Option<BlockKey> {
+        let typed = self.node(node);
+        typed.next[typed.pin_index(pin, PinDir::Out)]
+    }
+
+    /// The tail for an execution output.
+    fn tail(&self, node: NodeId, pin: &str) -> Tail {
+        self.next_of(node, pin).map_or(Tail::Ret, Tail::Next)
+    }
+
+    /// Emits a jump (or call) to the chain of an execution output, or its end.
+    fn branch_to(&mut self, node: NodeId, pin: &str) {
+        match self.next_of(node, pin) {
+            None => {
+                self.emit(Instr::Ret);
+            }
+            Some(key) => self.jump(key, false),
+        }
+    }
+
+    fn jump(&mut self, key: BlockKey, call: bool) {
+        let target = match self.blocks.get(&key) {
+            Some(label) => *label,
+            None => {
+                self.pending.push(key);
+                PLACEHOLDER
+            }
+        };
+        let at = self.emit(if call {
+            Instr::CallLocal { target }
+        } else {
+            Instr::Jump { target }
+        });
+        if target == PLACEHOLDER {
+            self.patches.push((at, key));
+        }
+    }
+
+    /// Runs the chain of an execution output and comes back (nothing if it isn't wired).
+    fn call_chain(&mut self, node: NodeId, pin: &str) {
+        if let Some(key) = self.next_of(node, pin) {
+            self.jump(key, true);
+        }
+    }
+
+    /// Compiles the chain starting at `start` (its end when `None`) and every chain it
+    /// jumps to that has no code yet.
+    pub fn chain(&mut self, start: Option<BlockKey>) {
+        let mut next = Some(start);
+        while let Some(tail) = next.take() {
+            match tail {
+                None => {
+                    self.emit(Instr::Ret);
+                }
+                Some(key) if self.blocks.contains_key(&key) => self.jump(key, false),
+                Some(key) => {
+                    self.blocks.insert(key, self.here());
+                    match self.block(key) {
+                        Tail::Next(key) => next = Some(Some(key)),
+                        Tail::Ret => next = Some(None),
+                        Tail::Done => {}
+                    }
+                    if next.is_some() {
+                        continue;
+                    }
+                }
+            }
+            while let Some(key) = self.pending.pop() {
+                if !self.blocks.contains_key(&key) {
+                    next = Some(Some(key));
+                    break;
+                }
+            }
+        }
+    }
+
+    /// Fills in jumps to blocks placed after the jump.
+    pub fn patch(&mut self) {
+        for (at, key) in std::mem::take(&mut self.patches) {
+            let label = self.blocks[&key];
+            match &mut self.code[at] {
+                Instr::Jump { target } | Instr::CallLocal { target } => *target = label,
+                _ => unreachable!("only jumps are patched"),
+            }
+        }
+    }
+
+    /// The code of one execution input of an impure node.
+    fn block(&mut self, (id, pin): BlockKey) -> Tail {
+        self.evaluated.clear();
+        self.compiled.insert(id);
+        let node = self.node(id);
+        self.origin = node.origin;
+        let pin_name = node.def.pins[pin].name.as_str();
+        match &node.def.op {
+            NodeOp::Flow(flow) => self.flow(id, pin_name, flow),
+            NodeOp::Latent(latent) => self.latent(id, *latent),
+            NodeOp::FunctionReturn => {
+                let values = self.value_inputs(id).into_boxed_slice();
+                self.emit(Instr::Return { values });
+                Tail::Done
+            }
+            NodeOp::SetVariable(name) => {
+                let src = self.input_named(id, "Value");
+                let slot = self.pools.variables[name];
+                self.emit(Instr::StoreVar { slot, src });
+                let dst = self.output_named(id, "Value");
+                self.emit(Instr::Copy { dst, src });
+                self.tail(id, "then")
+            }
+            NodeOp::SetLocal(name) => {
+                let src = self.input_named(id, "Value");
+                let local = self.locals[name];
+                self.emit(Instr::Copy { dst: local, src });
+                let dst = self.output_named(id, "Value");
+                self.emit(Instr::Copy { dst, src });
+                self.tail(id, "then")
+            }
+            NodeOp::SetField { component, field } => {
+                let target = self.input_named(id, "Target");
+                let src = self.input_named(id, "Value");
+                let component = self.pools.name(component);
+                let field = self.pools.name(field);
+                self.emit(Instr::SetField {
+                    component,
+                    field,
+                    target,
+                    src,
+                });
+                let dst = self.output_named(id, "Value");
+                self.emit(Instr::Copy { dst, src });
+                self.tail(id, "then")
+            }
+            op @ (NodeOp::CallSelf(_)
+            | NodeOp::CallNative(_)
+            | NodeOp::CallComponent { .. }
+            | NodeOp::CallLibrary { .. }) => {
+                let op = op.clone();
+                self.call(id, &op);
+                self.tail(id, "then")
+            }
+            other => unreachable!("{other:?} has no execution input"),
+        }
+    }
+
+    fn flow(&mut self, id: NodeId, pin: &str, flow: &FlowOp) -> Tail {
+        let bool_const = |this: &mut Self, b| this.constant(PropertyValue::Bool(b));
+        match flow {
+            FlowOp::Branch => {
+                let cond = self.input_named(id, "Condition");
+                let jump = self.emit(Instr::JumpIfNot {
+                    cond,
+                    target: PLACEHOLDER,
+                });
+                self.branch_to(id, "True");
+                self.land(jump);
+                self.tail(id, "False")
+            }
+            FlowOp::Sequence(count) => {
+                for i in 0..count.saturating_sub(1) {
+                    self.call_chain(id, &format!("then_{i}"));
+                }
+                self.tail(id, &format!("then_{}", count.saturating_sub(1)))
+            }
+            FlowOp::ForLoop => {
+                let first = self.input_named(id, "First");
+                let last = self.input_named(id, "Last");
+                let index = self.output_named(id, "Index");
+                let done = self.register(TypeDesc::Bool);
+                self.emit(Instr::Copy {
+                    dst: index,
+                    src: first,
+                });
+                let head = self.here();
+                self.emit(Instr::Math {
+                    func: MathFn::Greater,
+                    kind: PropertyType::I32,
+                    args: Box::new([Operand::Reg(index), last]),
+                    outs: Box::new([done]),
+                });
+                let exit = self.emit(Instr::JumpIf {
+                    cond: Operand::Reg(done),
+                    target: PLACEHOLDER,
+                });
+                self.call_chain(id, "LoopBody");
+                let one = self.constant(PropertyValue::I32(1));
+                self.emit(Instr::Math {
+                    func: MathFn::Add,
+                    kind: PropertyType::I32,
+                    args: Box::new([Operand::Reg(index), one]),
+                    outs: Box::new([index]),
+                });
+                self.emit(Instr::Jump { target: head });
+                self.land(exit);
+                self.tail(id, "Completed")
+            }
+            FlowOp::ForEach => {
+                let array = self.input_named(id, "Array");
+                let index = self.output_named(id, "Index");
+                let element = self.output_named(id, "Element");
+                let len = self.register(TypeDesc::I32);
+                let more = self.register(TypeDesc::Bool);
+                self.emit(Instr::ArrayLen { dst: len, array });
+                let zero = self.constant(PropertyValue::I32(0));
+                self.emit(Instr::Copy {
+                    dst: index,
+                    src: zero,
+                });
+                let head = self.here();
+                self.emit(Instr::Math {
+                    func: MathFn::Less,
+                    kind: PropertyType::I32,
+                    args: Box::new([Operand::Reg(index), Operand::Reg(len)]),
+                    outs: Box::new([more]),
+                });
+                let exit = self.emit(Instr::JumpIfNot {
+                    cond: Operand::Reg(more),
+                    target: PLACEHOLDER,
+                });
+                self.emit(Instr::ArrayGet {
+                    dst: element,
+                    array,
+                    index: Operand::Reg(index),
+                });
+                self.call_chain(id, "LoopBody");
+                let one = self.constant(PropertyValue::I32(1));
+                self.emit(Instr::Math {
+                    func: MathFn::Add,
+                    kind: PropertyType::I32,
+                    args: Box::new([Operand::Reg(index), one]),
+                    outs: Box::new([index]),
+                });
+                self.emit(Instr::Jump { target: head });
+                self.land(exit);
+                self.tail(id, "Completed")
+            }
+            FlowOp::While { max_iterations } => {
+                let counter = self.register(TypeDesc::U32);
+                let zero = self.constant(PropertyValue::U32(0));
+                self.emit(Instr::Copy {
+                    dst: counter,
+                    src: zero,
+                });
+                let head = self.here();
+                // The condition is evaluated afresh for every iteration.
+                self.evaluated.clear();
+                let cond = self.input_named(id, "Condition");
+                let exit = self.emit(Instr::JumpIfNot {
+                    cond,
+                    target: PLACEHOLDER,
+                });
+                self.emit(Instr::LoopGuard {
+                    counter,
+                    max: *max_iterations,
+                });
+                self.call_chain(id, "LoopBody");
+                self.emit(Instr::Jump { target: head });
+                self.land(exit);
+                self.tail(id, "Completed")
+            }
+            FlowOp::Gate => {
+                let open = self.state(id, "open", TypeDesc::Bool);
+                self.init_once(id, |this| {
+                    let closed = this.input_named(id, "StartClosed");
+                    this.emit(Instr::Math {
+                        func: MathFn::Not,
+                        kind: PropertyType::Bool,
+                        args: Box::new([closed]),
+                        outs: Box::new([open]),
+                    });
+                });
+                match pin {
+                    "Enter" => {
+                        let jump = self.emit(Instr::JumpIf {
+                            cond: Operand::Reg(open),
+                            target: PLACEHOLDER,
+                        });
+                        self.emit(Instr::Ret);
+                        self.land(jump);
+                        self.tail(id, "Exit")
+                    }
+                    "Open" | "Close" => {
+                        let src = bool_const(self, pin == "Open");
+                        self.emit(Instr::Copy { dst: open, src });
+                        Tail::Ret
+                    }
+                    _ => {
+                        self.emit(Instr::Math {
+                            func: MathFn::Not,
+                            kind: PropertyType::Bool,
+                            args: Box::new([Operand::Reg(open)]),
+                            outs: Box::new([open]),
+                        });
+                        Tail::Ret
+                    }
+                }
+            }
+            FlowOp::DoOnce => {
+                let done = self.state(id, "done", TypeDesc::Bool);
+                self.init_once(id, |this| {
+                    let closed = this.input_named(id, "StartClosed");
+                    this.emit(Instr::Copy {
+                        dst: done,
+                        src: closed,
+                    });
+                });
+                if pin == "Reset" {
+                    let src = bool_const(self, false);
+                    self.emit(Instr::Copy { dst: done, src });
+                    return Tail::Ret;
+                }
+                let jump = self.emit(Instr::JumpIfNot {
+                    cond: Operand::Reg(done),
+                    target: PLACEHOLDER,
+                });
+                self.emit(Instr::Ret);
+                self.land(jump);
+                let src = bool_const(self, true);
+                self.emit(Instr::Copy { dst: done, src });
+                self.tail(id, "Completed")
+            }
+            FlowOp::FlipFlop => {
+                let is_a = self.output_named(id, "IsA");
+                self.emit(Instr::Math {
+                    func: MathFn::Not,
+                    kind: PropertyType::Bool,
+                    args: Box::new([Operand::Reg(is_a)]),
+                    outs: Box::new([is_a]),
+                });
+                let jump = self.emit(Instr::JumpIfNot {
+                    cond: Operand::Reg(is_a),
+                    target: PLACEHOLDER,
+                });
+                self.branch_to(id, "A");
+                self.land(jump);
+                self.tail(id, "B")
+            }
+            FlowOp::SwitchInt(_) | FlowOp::SwitchString(_) | FlowOp::SwitchEnum(_) => {
+                let value = self.input_named(id, "Selection");
+                let cases: Vec<(String, PropertyValue)> = match flow {
+                    FlowOp::SwitchInt(cases) => cases
+                        .iter()
+                        .map(|c| (c.to_string(), PropertyValue::I32(*c)))
+                        .collect(),
+                    FlowOp::SwitchString(cases) => cases
+                        .iter()
+                        .map(|c| (c.clone(), PropertyValue::String(c.clone())))
+                        .collect(),
+                    FlowOp::SwitchEnum(desc) => desc
+                        .values
+                        .iter()
+                        .map(|(n, v)| (n.clone(), PropertyValue::Enum(*v)))
+                        .collect(),
+                    _ => unreachable!(),
+                };
+                let consts: Vec<ConstId> = cases
+                    .iter()
+                    .map(|(_, v)| self.pools.constant(v.clone()))
+                    .collect();
+                let switch = self.emit(Instr::Switch {
+                    value,
+                    cases: consts.iter().map(|c| (*c, PLACEHOLDER)).collect(),
+                    default: PLACEHOLDER,
+                });
+                let mut labels = Vec::new();
+                for (name, _) in &cases {
+                    labels.push(self.here());
+                    self.branch_to(id, name);
+                }
+                let default = self.here();
+                let Instr::Switch {
+                    cases: slots,
+                    default: slot,
+                    ..
+                } = &mut self.code[switch]
+                else {
+                    unreachable!()
+                };
+                for ((_, target), label) in slots.iter_mut().zip(labels) {
+                    *target = label;
+                }
+                *slot = default;
+                self.tail(id, "Default")
+            }
+            FlowOp::Reroute { .. } => self.tail(id, "Out"),
+            FlowOp::Select(_) => unreachable!("Select is pure"),
+        }
+    }
+
+    /// Runs `init` the first time the node runs.
+    fn init_once(&mut self, id: NodeId, init: impl FnOnce(&mut Self)) {
+        let ready = self.state(id, "ready", TypeDesc::Bool);
+        let skip = self.emit(Instr::JumpIf {
+            cond: Operand::Reg(ready),
+            target: PLACEHOLDER,
+        });
+        // Pure nodes evaluated here run only the first time, so they don't count as
+        // evaluated for the rest of the node.
+        let evaluated = self.evaluated.clone();
+        init(self);
+        self.evaluated = evaluated;
+        let yes = self.constant(PropertyValue::Bool(true));
+        self.emit(Instr::Copy {
+            dst: ready,
+            src: yes,
+        });
+        self.land(skip);
+    }
+
+    fn latent(&mut self, id: NodeId, latent: LatentOp) -> Tail {
+        match latent {
+            LatentOp::Delay => {
+                let seconds = self.input_named(id, "Duration");
+                self.emit(Instr::WaitSeconds { seconds });
+                self.tail(id, "then")
+            }
+            LatentOp::NextTick => {
+                self.emit(Instr::WaitTick);
+                self.tail(id, "then")
+            }
+            LatentOp::Tween => self.tween(id),
+        }
+    }
+
+    fn tween(&mut self, id: NodeId) -> Tail {
+        let f32_const = |this: &mut Self, v: f32| this.constant(PropertyValue::F32(v));
+        let value_ty = self.node(id).types[self.node(id).pin_index("Value", PinDir::Out)]
+            .clone()
+            .unwrap_or(TypeDesc::F32);
+        let from_in = self.input_named(id, "From");
+        let to_in = self.input_named(id, "To");
+        let duration_in = self.input_named(id, "Duration");
+        let from = self.register(value_ty.clone());
+        let to = self.register(value_ty.clone());
+        let duration = self.register(TypeDesc::F32);
+        let time = self.register(TypeDesc::F32);
+        let elapsed = self.register(TypeDesc::F32);
+        let ratio = self.register(TypeDesc::F32);
+        let running = self.register(TypeDesc::Bool);
+        let alpha = self.output_named(id, "Alpha");
+        let value = self.output_named(id, "Value");
+        self.emit(Instr::Copy {
+            dst: from,
+            src: from_in,
+        });
+        self.emit(Instr::Copy {
+            dst: to,
+            src: to_in,
+        });
+        // A zero duration finishes on the first tick instead of dividing by zero.
+        let tiny = f32_const(self, 1e-6);
+        self.emit(Instr::Math {
+            func: MathFn::Max,
+            kind: PropertyType::F32,
+            args: Box::new([duration_in, tiny]),
+            outs: Box::new([duration]),
+        });
+        let zero = f32_const(self, 0.0);
+        self.emit(Instr::Copy {
+            dst: time,
+            src: zero,
+        });
+        let head = self.here();
+        self.emit(Instr::WaitTick);
+        self.emit(Instr::WaitElapsed { dst: elapsed });
+        self.emit(Instr::Math {
+            func: MathFn::Add,
+            kind: PropertyType::F32,
+            args: Box::new([Operand::Reg(time), Operand::Reg(elapsed)]),
+            outs: Box::new([time]),
+        });
+        self.emit(Instr::Math {
+            func: MathFn::Divide,
+            kind: PropertyType::F32,
+            args: Box::new([Operand::Reg(time), Operand::Reg(duration)]),
+            outs: Box::new([ratio]),
+        });
+        let one = f32_const(self, 1.0);
+        self.emit(Instr::Math {
+            func: MathFn::Clamp,
+            kind: PropertyType::F32,
+            args: Box::new([Operand::Reg(ratio), zero, one]),
+            outs: Box::new([alpha]),
+        });
+        let blend_alpha = if value_ty == TypeDesc::F64 {
+            let wide = self.register(TypeDesc::F64);
+            self.emit(Instr::Convert {
+                from: PropertyType::F32,
+                to: PropertyType::F64,
+                dst: wide,
+                src: Operand::Reg(alpha),
+            });
+            Operand::Reg(wide)
+        } else {
+            Operand::Reg(alpha)
+        };
+        self.emit(Instr::Math {
+            func: if value_ty == TypeDesc::Quat {
+                MathFn::Slerp
+            } else {
+                MathFn::Lerp
+            },
+            kind: value_ty.kind(),
+            args: Box::new([Operand::Reg(from), Operand::Reg(to), blend_alpha]),
+            outs: Box::new([value]),
+        });
+        self.call_chain(id, "Update");
+        self.emit(Instr::Math {
+            func: MathFn::Less,
+            kind: PropertyType::F32,
+            args: Box::new([Operand::Reg(alpha), one]),
+            outs: Box::new([running]),
+        });
+        self.emit(Instr::JumpIf {
+            cond: Operand::Reg(running),
+            target: head,
+        });
+        self.tail(id, "Finished")
+    }
+
+    /// Errors for impure nodes that never run but whose outputs are read, and warnings for
+    /// the other impure nodes that never run.
+    pub fn report_unreached(&self, diagnostics: &mut Vec<Diagnostic>) {
+        for (id, node) in &self.body.nodes {
+            if !matches!(node.def.kind, NodeKind::Impure | NodeKind::Latent)
+                || self.compiled.contains(id)
+            {
+                continue;
+            }
+            let at = Location::section(self.body.section.clone()).node(node.origin.node);
+            let inner = node
+                .origin
+                .inner
+                .map(|i| format!(" (node {i} inside the macro)"))
+                .unwrap_or_default();
+            match self.read.get(id) {
+                Some((reader, pin)) => diagnostics.push(Diagnostic::error(
+                    at,
+                    format!(
+                        "`{}` never runs, but node {} reads its output into `{pin}`{inner}",
+                        node.def.title, self.body.nodes[reader].origin.node,
+                    ),
+                )),
+                None => diagnostics.push(Diagnostic::warning(
+                    at,
+                    format!(
+                        "`{}` never runs: no execution wire reaches it{inner}",
+                        node.def.title
+                    ),
+                )),
+            }
+        }
+    }
+
+    pub fn set_origin(&mut self, origin: Origin) {
+        self.origin = origin;
+    }
+
+    /// Starts a function's local at its default value.
+    pub fn emit_local_default(&mut self, reg: Reg, value: PropertyValue) {
+        let src = self.constant(value);
+        self.emit(Instr::Copy { dst: reg, src });
+    }
+
+    /// Ends a body that has no code otherwise.
+    pub fn emit_end(&mut self) {
+        self.emit(Instr::Ret);
+    }
+}
+
+/// Errors for cycles among pure nodes, which have no order to evaluate in.
+pub(super) fn pure_cycles(body: &TypedBody, diagnostics: &mut Vec<Diagnostic>) -> bool {
+    #[derive(Clone, Copy, PartialEq)]
+    enum Mark {
+        Visiting,
+        Done,
+    }
+    let pure_sources = |id: NodeId| -> Vec<NodeId> {
+        body.nodes[&id]
+            .inputs
+            .iter()
+            .filter_map(|i| match i {
+                Input::Link { node, .. } if body.nodes[node].def.kind == NodeKind::Pure => {
+                    Some(*node)
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    let mut marks: BTreeMap<NodeId, Mark> = BTreeMap::new();
+    let mut found = false;
+    for start in body.nodes.keys().copied() {
+        if body.nodes[&start].def.kind != NodeKind::Pure || marks.contains_key(&start) {
+            continue;
+        }
+        // Iterative depth-first search keeping the path for the message.
+        let mut path: Vec<(NodeId, Vec<NodeId>)> = vec![(start, pure_sources(start))];
+        marks.insert(start, Mark::Visiting);
+        while let Some((node, sources)) = path.last_mut() {
+            let node = *node;
+            match sources.pop() {
+                Some(next) => match marks.get(&next) {
+                    None => {
+                        marks.insert(next, Mark::Visiting);
+                        let next_sources = pure_sources(next);
+                        path.push((next, next_sources));
+                    }
+                    Some(Mark::Visiting) => {
+                        let from = path.iter().position(|(n, _)| *n == next).unwrap_or(0);
+                        let mut cycle: Vec<String> = path[from..]
+                            .iter()
+                            .map(|(n, _)| body.nodes[n].origin.node.to_string())
+                            .collect();
+                        cycle.push(body.nodes[&next].origin.node.to_string());
+                        diagnostics.push(Diagnostic::error(
+                            Location::section(body.section.clone())
+                                .node(body.nodes[&next].origin.node),
+                            format!(
+                                "pure nodes feed each other in a cycle: {}",
+                                cycle.join(" -> ")
+                            ),
+                        ));
+                        found = true;
+                    }
+                    Some(Mark::Done) => {}
+                },
+                None => {
+                    marks.insert(node, Mark::Done);
+                    path.pop();
+                }
+            }
+        }
+    }
+    found
+}
+
+/// Event param registers and outputs for an entry node, in pin order.
+pub(super) fn entry_outputs(codegen: &mut Codegen<'_>, node: NodeId) -> Vec<Reg> {
+    let pins: Vec<usize> = codegen.body.nodes[&node]
+        .def
+        .pins
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| p.dir == PinDir::Out && !matches!(p.kind, PinKind::Exec))
+        .map(|(i, _)| i)
+        .collect();
+    pins.into_iter().map(|i| codegen.output(node, i)).collect()
+}
+
+/// The event op of an entry node, if it is an event.
+pub(super) fn event_op(node: &TypedNode) -> Option<&EventOp> {
+    match &node.def.op {
+        NodeOp::Event(op) => Some(op),
+        _ => None,
+    }
+}
+
+impl Codegen<'_> {
+    /// The execution output an entry node continues with.
+    pub fn entry_next(&self, node: NodeId) -> Option<BlockKey> {
+        let typed = self.node(node);
+        typed
+            .def
+            .pins
+            .iter()
+            .position(|p| p.dir == PinDir::Out && p.kind.is_exec())
+            .and_then(|i| typed.next[i])
+    }
+}

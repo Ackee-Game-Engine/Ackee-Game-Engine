@@ -1,0 +1,281 @@
+//! The graph compiler: graph asset → typed intermediate representation → register bytecode.
+//!
+//! [`compile`] runs in stages, stopping at the first that reports errors:
+//! 1. [`GraphAsset::validate`] and [`GraphAsset::check_nodes`].
+//! 2. Flattening: every node resolved against the registry, macro instances expanded in place.
+//! 3. Typing: wildcard pins take the types of what they connect to, links that need one get
+//!    an implicit conversion ([`implicit_conversion`]), unconnected inputs become constants.
+//!    Links between types that don't convert, and wildcards nothing decides, are errors.
+//! 4. Pure-node cycles are errors (nothing says which to evaluate first).
+//! 5. Code generation ([`bytecode`]): one body per event graph and function. Impure nodes that
+//!    never run are warnings, or errors when something reads their outputs.
+//!
+//! Every diagnostic points at a section, node and (where it applies) pin; nodes expanded from
+//! a macro point at the macro instance and name their id inside the macro.
+
+pub mod bytecode;
+mod codegen;
+mod expand;
+mod typing;
+
+use std::collections::BTreeMap;
+
+use ackee_reflect::FunctionFlags;
+
+pub use bytecode::{
+    Body, BodyKind, CompiledGraph, ConstId, EventEntry, Instr, Label, NameId, Operand, Origin, Reg,
+    VariableSlot,
+};
+pub use expand::MAX_MACRO_DEPTH;
+pub use typing::implicit_conversion;
+
+use crate::asset::{GraphAsset, GraphKind, NodeId, literal_value};
+use crate::diagnostic::{Diagnostic, Location, Section};
+use crate::registry::{EventOp, NodeKind, NodeRegistry};
+use codegen::{Codegen, Pools};
+use typing::TypedBody;
+
+/// What compiling produced: the graph, if there were no errors, and every diagnostic.
+#[derive(Debug, Clone)]
+pub struct CompileOutput {
+    pub graph: Option<CompiledGraph>,
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+impl CompileOutput {
+    pub fn errors(&self) -> impl Iterator<Item = &Diagnostic> {
+        self.diagnostics.iter().filter(|d| d.is_error())
+    }
+
+    pub fn warnings(&self) -> impl Iterator<Item = &Diagnostic> {
+        self.diagnostics.iter().filter(|d| !d.is_error())
+    }
+
+    fn failed(diagnostics: Vec<Diagnostic>) -> Self {
+        Self {
+            graph: None,
+            diagnostics,
+        }
+    }
+}
+
+fn has_errors(diagnostics: &[Diagnostic]) -> bool {
+    diagnostics.iter().any(Diagnostic::is_error)
+}
+
+/// Compiles a component or function library. A macro library compiles to an empty graph:
+/// its macros are compiled where they are used.
+pub fn compile(asset: &GraphAsset, registry: &NodeRegistry) -> CompileOutput {
+    let mut diagnostics = asset.validate();
+    diagnostics.extend(asset.check_nodes(registry));
+    if has_errors(&diagnostics) {
+        return CompileOutput::failed(diagnostics);
+    }
+    let mut graph = CompiledGraph::default();
+    if asset.kind == GraphKind::MacroLibrary {
+        return CompileOutput {
+            graph: Some(graph),
+            diagnostics,
+        };
+    }
+
+    let mut pools = Pools::default();
+    for (slot, variable) in asset.variables.iter().enumerate() {
+        let here = || Location::section(Section::Variable(variable.name.clone()));
+        let ty = match registry.resolve_type(&variable.ty) {
+            Ok(ty) => ty,
+            Err(e) => {
+                diagnostics.push(Diagnostic::error(here(), e.to_string()));
+                continue;
+            }
+        };
+        let Some(default) = variable.default_value(&ty) else {
+            diagnostics.push(Diagnostic::error(
+                here(),
+                format!("the default value is not of type `{ty}`"),
+            ));
+            continue;
+        };
+        pools.variables.insert(variable.name.clone(), slot as u16);
+        graph.variables.push(VariableSlot {
+            name: variable.name.clone(),
+            ty,
+            default,
+        });
+    }
+    for (index, function) in asset.functions.iter().enumerate() {
+        pools.functions.insert(function.name.clone(), index as u16);
+    }
+
+    // Flatten and type every body before generating code, so events have indices.
+    let mut typed: Vec<TypedBody> = Vec::new();
+    for (section, body) in asset.bodies() {
+        if matches!(section, Section::Macro(_)) {
+            continue;
+        }
+        let flat = expand::flatten(asset, &section, body, registry, &mut diagnostics);
+        if matches!(section, Section::Function(_)) {
+            // Macros can bring latent nodes into a function; functions can't wait.
+            for node in flat.nodes.values() {
+                if let (crate::registry::NodeOp::Latent(_), Some(inner)) =
+                    (&node.def.op, node.origin.inner)
+                {
+                    diagnostics.push(Diagnostic::error(
+                        Location::section(section.clone()).node(node.origin.node),
+                        format!(
+                            "the macro waits (node {inner} inside it), but functions run to completion"
+                        ),
+                    ));
+                }
+            }
+        }
+        typed.push(typing::type_body(flat, &mut diagnostics));
+    }
+    for body in &typed {
+        codegen::pure_cycles(body, &mut diagnostics);
+    }
+    if has_errors(&diagnostics) {
+        return CompileOutput::failed(diagnostics);
+    }
+    let event_graphs = asset.event_graphs.len();
+    let mut event_nodes: Vec<(usize, NodeId, EventOp)> = Vec::new();
+    for (index, body) in typed.iter().enumerate().take(event_graphs) {
+        for (id, node) in &body.nodes {
+            if let Some(op) = codegen::event_op(node) {
+                if let EventOp::Custom(name) = op {
+                    pools
+                        .custom_events
+                        .insert(name.clone(), event_nodes.len() as u16);
+                }
+                event_nodes.push((index, *id, op.clone()));
+            }
+        }
+    }
+
+    let mut events: BTreeMap<usize, EventEntry> = BTreeMap::new();
+    for (index, body) in typed.iter().enumerate() {
+        let mut codegen = Codegen::new(&mut pools, body);
+        let kind = if index < event_graphs {
+            for (event_index, (_, id, op)) in event_nodes
+                .iter()
+                .enumerate()
+                .filter(|(_, (b, _, _))| *b == index)
+            {
+                codegen.set_origin(body.nodes[id].origin);
+                let params = codegen::entry_outputs(&mut codegen, *id);
+                let entry = Label(codegen.code.len() as u32);
+                let next = codegen.entry_next(*id);
+                codegen.chain(next);
+                events.insert(
+                    event_index,
+                    EventEntry {
+                        op: op.clone(),
+                        body: index as u16,
+                        entry,
+                        params,
+                        node: *id,
+                    },
+                );
+            }
+            BodyKind::EventGraph
+        } else {
+            let function = &asset.functions[index - event_graphs];
+            let entry = body
+                .nodes
+                .iter()
+                .find(|(_, n)| matches!(n.def.op, crate::registry::NodeOp::FunctionEntry))
+                .map(|(id, _)| *id);
+            if let Some(id) = entry {
+                codegen.set_origin(body.nodes[&id].origin);
+            }
+            for local in &function.locals {
+                if let Ok(ty) = registry.resolve_type(&local.ty) {
+                    let reg = codegen.register(ty.clone());
+                    codegen.locals.insert(local.name.clone(), reg);
+                    if let Some(value) = local
+                        .default
+                        .as_ref()
+                        .and_then(|l| literal_value(Some(l), &ty))
+                    {
+                        codegen.emit_local_default(reg, value);
+                    }
+                }
+            }
+            let params = match entry {
+                Some(id) => {
+                    let params = codegen::entry_outputs(&mut codegen, id);
+                    let next = codegen.entry_next(id);
+                    codegen.chain(next);
+                    params
+                }
+                None => {
+                    diagnostics.push(Diagnostic::warning(
+                        Location::section(body.section.clone()),
+                        "the function has no entry node, so calling it does nothing",
+                    ));
+                    let params = function
+                        .inputs
+                        .iter()
+                        .filter_map(|p| p.ty.value())
+                        .filter_map(|ty| registry.resolve_type(ty).ok())
+                        .map(|ty| codegen.register(ty))
+                        .collect();
+                    codegen.chain(None);
+                    params
+                }
+            };
+            BodyKind::Function {
+                params,
+                outputs: function
+                    .outputs
+                    .iter()
+                    .filter_map(|p| p.ty.value())
+                    .filter_map(|ty| registry.resolve_type(ty).ok())
+                    .collect(),
+                pure: function.function_flags().contains(FunctionFlags::PURE),
+            }
+        };
+        codegen.patch();
+        codegen.report_unreached(&mut diagnostics);
+        if codegen.code.is_empty() {
+            codegen.emit_end();
+        }
+        graph.bodies.push(Body {
+            section: body.section.clone(),
+            kind,
+            registers: std::mem::take(&mut codegen.registers),
+            code: std::mem::take(&mut codegen.code),
+            origins: std::mem::take(&mut codegen.origins),
+        });
+    }
+    if has_errors(&diagnostics) {
+        return CompileOutput::failed(diagnostics);
+    }
+    graph.functions = asset
+        .functions
+        .iter()
+        .enumerate()
+        .map(|(i, f)| (f.name.clone(), (event_graphs + i) as u16))
+        .collect();
+    graph.events = events.into_values().collect();
+    graph.constants = pools.constants;
+    graph.names = pools.names;
+    // Entries that aren't events never run on their own.
+    debug_assert!(
+        graph
+            .events
+            .iter()
+            .all(|e| typed[e.body as usize].nodes[&e.node].def.kind == NodeKind::Entry)
+    );
+    CompileOutput {
+        graph: Some(graph),
+        diagnostics,
+    }
+}
+
+impl GraphAsset {
+    /// Compiles the asset; see [`compile`].
+    pub fn compile(&self, registry: &NodeRegistry) -> CompileOutput {
+        compile(self, registry)
+    }
+}

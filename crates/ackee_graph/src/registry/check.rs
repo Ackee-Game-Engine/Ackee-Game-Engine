@@ -70,8 +70,8 @@ impl GraphAsset {
                 }
                 for (pin, literal) in &node.pins {
                     let there = || here().pin(pin.clone());
-                    match def.pin(pin) {
-                        Some(p) if p.dir == PinDir::In => match &p.kind {
+                    match def.pin_at(pin, PinDir::In) {
+                        Some(p) => match &p.kind {
                             PinKind::Exec => out
                                 .push(Diagnostic::error(there(), "an execution pin has no value")),
                             PinKind::Value(ty) => {
@@ -163,9 +163,9 @@ fn check_links(
                 .node(end.node())
                 .pin(end.pin())
         };
-        let from = match from_def.pin(link.from.pin()) {
-            Some(pin) if pin.dir == PinDir::Out => pin,
-            Some(_) => {
+        let from = match from_def.pin_at(link.from.pin(), PinDir::Out) {
+            Some(pin) => pin,
+            None if from_def.pin_at(link.from.pin(), PinDir::In).is_some() => {
                 out.push(Diagnostic::error(
                     at(&link.from),
                     "a link starts at an input pin",
@@ -180,9 +180,9 @@ fn check_links(
                 continue;
             }
         };
-        let to = match to_def.pin(link.to.pin()) {
-            Some(pin) if pin.dir == PinDir::In => pin,
-            Some(_) => {
+        let to = match to_def.pin_at(link.to.pin(), PinDir::In) {
+            Some(pin) => pin,
+            None if to_def.pin_at(link.to.pin(), PinDir::Out).is_some() => {
                 out.push(Diagnostic::error(
                     at(&link.to),
                     "a link ends at an output pin",

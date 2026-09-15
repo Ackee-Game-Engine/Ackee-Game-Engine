@@ -1,0 +1,76 @@
+# ADR 0024: Graph execution: compiler and bytecode
+
+- **Status:** Accepted (compiler); the VM milestone completes it
+- **Date:** 2026-09-15
+
+## Context
+Graphs (ADR 0023) run inside the engine as gameplay code next to C++ and Rust. They need an
+execution model that:
+- **behaves like Blueprints** where designers expect it to: execution wires run impure nodes
+  in order, pure nodes compute values when something needs them, loops and Sequences run a
+  chain and come back, Delay suspends an event, and a node can read what another node left
+  behind earlier;
+- **costs little per event** (the Phase 10 target is at most 10× a native Rust component for
+  event dispatch) without a JIT, and also runs on the web;
+- **reports mistakes before running** at the node and pin that caused them;
+- **stays parity-friendly:** the same graph in a Rust host and a C++ host must compute the same
+  floats as the equivalent C++ and Rust components.
+
+## Decision
+- **Three stages.** `ackee_graph::compile` flattens each body (resolving nodes, expanding
+  macros in place), types it, then generates register bytecode. Each stage stops on errors;
+  diagnostics carry a section, node and pin, and nodes from macros name the instance node and
+  their id inside the macro.
+- **Macros are expanded, not called.** A macro instance is replaced by a copy of the macro's
+  nodes with fresh ids. Links into and out of the instance join the macro's entry and exit
+  tunnels directly, and a value set on an unconnected macro input goes to every node that
+  reads it. Expansion is depth-limited (16) and a macro reaching itself is an error.
+- **Typing is explicit.** Every value pin gets a concrete type. Wildcards take the type of what
+  feeds them, and only if nothing does, of what they feed. Links between different types need
+  an implicit conversion: integer widening, integers and `f32` to wider floats, `asset` to
+  `string`, enums to `i32`. Anything else is an error; narrowing is an explicit `convert.*`
+  node.
+- **Event graphs are ubergraphs.** One body per event graph, with an entry point per event.
+  Its registers belong to the instance and persist between events, as Unreal does. That is what
+  lets a Delay's continuation or a later event read an output an earlier event produced, and it
+  is where node state (Gate open, DoOnce done, FlipFlop side) lives. Functions get a fresh
+  frame per call, with parameters and locals in registers.
+- **Registers, not a stack.** Every value output pin has a register. Instructions read
+  `Operand`s (a register or a constant from the graph's pool) and write registers. A register
+  VM needs no stack juggling for multi-output nodes, and is what the debugger's "last value on
+  each pin" reads.
+- **Pure nodes are evaluated per impure node.** Before an impure node runs, the pure nodes its
+  inputs depend on are evaluated in dependency order, each once for that run. A pure node shared
+  by two inputs of one node runs once; used by two impure nodes, it runs for each (a While
+  loop's condition runs every iteration). Cycles among pure nodes have no order and are errors.
+- **Execution wires are jumps.** Each execution input of a node is compiled once; other paths
+  jump to it. Nodes that run a chain and come back (Sequence outputs, loop bodies, Tween's
+  Update) use `CallLocal`, and a chain whose wire ends `Ret`urns to its caller, or ends the event
+  or call. Latent nodes compile to `WaitSeconds` / `WaitTick`, which the VM suspends on, keeping
+  the event's program counter and local call stack.
+- **Loops are bounded.** While counts iterations (`LoopGuard`, `max_iterations` setting, 100,000
+  by default). The VM adds the 1,000,000-instruction budget per event.
+- **Never-running nodes are found at compile time.** An impure node no execution wire reaches is
+  a warning, or an error when a node that does run reads its output (the value would silently
+  be a default).
+- **Math is named, not inlined.** Math instructions carry the operation and operand kind; the VM
+  implements each with the operation order of glam and the C++ SDK, so results match native
+  components bit for bit on the same machine.
+- **The bytecode is data.** `CompiledGraph` holds variables with defaults, bodies (register types,
+  instructions, one `Origin` per instruction), event entries, a constant pool and a name pool.
+  `disassemble` prints it, which the compiler tests compare.
+
+## Consequences
+- **Good:** the compiler is testable on its own (disassembly snapshots), and everything a graph
+  does wrong structurally is reported before it runs.
+- **Good:** register bytecode over a small operand enum is simple to interpret quickly and needs
+  nothing platform-specific.
+- **Cost:** pure nodes re-run for every consumer run, as in Unreal; a costly pure call feeding
+  many nodes should be cached in a variable or local.
+- **Cost:** shared ubergraph registers mean an output read before its node ran this event holds
+  the value from an earlier one. That matches Blueprints, but is surprising; the error for
+  never-running producers catches the worst case.
+- **Cost:** a macro used many times grows the body (no sharing); functions are the tool for
+  reuse.
+- **Not yet:** a cargo-fuzz target; for now the loader and compiler run seeded random graphs and
+  random file edits in the test suite (`ACKEE_GRAPH_FUZZ_ITERATIONS` runs longer).

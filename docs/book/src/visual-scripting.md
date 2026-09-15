@@ -1,8 +1,8 @@
 # Visual scripting
 
-> Phase 10 is in progress. So far this chapter covers the graph file format and the nodes
-> graphs can use. The compiler, the VM, the graph editor and the debugger come in later
-> milestones; the plan is in
+> Phase 10 is in progress. So far this chapter covers the graph file format, the nodes
+> graphs can use, and how graphs are compiled. The VM that runs them, the graph editor and the
+> debugger come in later milestones; the plan is in
 > [the roadmap](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/ROADMAP.md).
 
 Graphs are a third way to write gameplay, next to C++ and Rust. A graph component is a
@@ -164,3 +164,52 @@ When a graph is checked, a node nobody knows (a module that isn't loaded) is a w
 settings, pin values of the wrong type, links between pins that can't connect, events inside
 functions, waiting inside functions, and changes inside pure functions are errors, each
 pointing at the node and pin.
+
+## How graphs run
+
+Graphs are compiled before they run, and compiling reports every mistake it finds at the node
+and pin where it is.
+
+- **Execution wires** run impure nodes in order. When a wire ends, the chain ends; after a
+  Sequence output or a loop body ends, the Sequence or loop carries on.
+- **Pure nodes** (no execution pins, like math and Get nodes) compute their values right before
+  a node that uses them runs, once for that run. If two nodes use the same pure node, it runs for
+  each. A pure node that costs a lot and feeds many nodes is worth storing in a variable.
+- **Event graphs keep their values.** Outputs of nodes in an event graph stay set after the event
+  ends, so a later event, or the rest of an event after a Delay, can read them. That is also
+  where Gate, DoOnce and FlipFlop remember their state. Functions start fresh on every call.
+- **Latent nodes** (Delay, NextTick, Tween) pause the event and pick it up later. They can't be
+  used in functions, which always run to the end.
+- **While loops** stop with an error after `max_iterations` iterations (100,000 unless set).
+- **Macros** are copied in where they are used, so a change to a macro changes every use.
+
+### Types and conversions
+
+A link joins an output to an input of the same type, or of a type it converts to without losing
+anything:
+
+| From | To |
+|---|---|
+| `i32` | `i64`, `f32`, `f64` |
+| `u32` | `u64`, `i64`, `f32`, `f64` |
+| `i64`, `u64` | `f64` |
+| `f32` | `f64` |
+| `asset` | `string` |
+| an enum | `i32` |
+
+Other conversions, like `f32` to `i32`, need a `convert.<from>.<to>` node. Wildcard pins (on
+Select, ForEach, Reroute, enum comparisons and Tween) take the type of what is connected to
+their inputs, or failing that, their outputs.
+
+### Errors and warnings
+
+| Problem | Reported as |
+|---|---|
+| A link between types that don't convert | Error at the input pin |
+| A wildcard nothing decides the type of | Error at the pin |
+| Pure nodes feeding each other in a circle | Error listing the nodes |
+| A node no execution wire reaches, whose output a running node reads | Error |
+| A node no execution wire reaches otherwise | Warning |
+| A function without an entry node | Warning |
+| A value that comes from an unknown node | Error at the input pin |
+| A macro that expands itself | Error at the macro node |

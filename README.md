@@ -185,4 +185,4 @@ scripts/ci-local.sh
 ```
 
 ## License
-Dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option.
+Proprietary. Copyright (c) 2026 Ackee Engine. All rights reserved. See [LICENSE](LICENSE).

@@ -50,6 +50,17 @@ pub fn create(
                 "/build/\n/build-release/\n/build-static/\n/dist/\n".into(),
             ),
         ],
+        Language::Graph => vec![
+            (
+                "ackee.toml",
+                format!(
+                    "{}\n# The graph module holding this project's components.\n[[graphs]]\nname = \"{name}\"\ndir = \"graphs\"\n",
+                    manifest(name, "graph")
+                ),
+            ),
+            ("graphs/Rotator.graph.ron", GRAPH_ROTATOR.into()),
+            (".gitignore", "/dist/\n".into()),
+        ],
     };
     for (relative, contents) in files {
         let path = dir.join(relative);
@@ -152,4 +163,43 @@ public:
     }
 };
 ACKEE_REGISTER(Rotator);
+"#;
+
+const GRAPH_ROTATOR: &str = r#"// An Ackee gameplay component written as a graph. Edit it while the game runs and the game
+// reloads it.
+(
+    version: 1,
+    kind: Component,
+    variables: [
+        (name: "degrees_per_second", type: "f32", default: Some(45.0)),
+    ],
+    event_graphs: [
+        (
+            name: "EventGraph",
+            nodes: [
+                (id: 1, key: "event.BeginPlay", pos: (0.0, 0.0)),
+                (id: 2, key: "native.log", pos: (240.0, 0.0), pins: {"message": "Rotator started"}),
+                (id: 3, key: "event.Tick", pos: (0.0, 200.0)),
+                (id: 4, key: "native.set_rotation", pos: (960.0, 200.0)),
+                (id: 5, key: "math.Multiply.quat", pos: (720.0, 320.0)),
+                (id: 6, key: "math.RotationY.quat", pos: (560.0, 320.0)),
+                (id: 7, key: "math.Multiply.f32", pos: (400.0, 320.0)),
+                (id: 8, key: "math.ToRadians.f32", pos: (240.0, 320.0)),
+                (id: 9, key: "self.get.degrees_per_second", pos: (0.0, 320.0)),
+                (id: 10, key: "native.rotation", pos: (560.0, 440.0)),
+            ],
+            links: [
+                (from: (1, "then"), to: (2, "exec")),
+                (from: (3, "then"), to: (4, "exec")),
+                (from: (9, "Value"), to: (8, "Value")),
+                (from: (8, "Result"), to: (7, "A")),
+                (from: (3, "DeltaSeconds"), to: (7, "B")),
+                (from: (7, "Result"), to: (6, "Angle")),
+                (from: (6, "Result"), to: (5, "A")),
+                (from: (10, "Result"), to: (5, "B")),
+                (from: (5, "Result"), to: (4, "rotation")),
+            ],
+        ),
+    ],
+)
 "#;

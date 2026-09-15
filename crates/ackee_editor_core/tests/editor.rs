@@ -1249,3 +1249,31 @@ fn projects_load_their_graph_modules() {
     );
     editor.stop();
 }
+
+/// A graph project needs no module: the editor loads demo_graph's graphs as its components.
+#[test]
+fn graph_projects_open_without_a_module() {
+    let editor = Editor::new(
+        World::new(),
+        EditorOptions {
+            project: Some(root().join("samples/demo_graph")),
+            ..Default::default()
+        },
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    let types: Vec<String> = editor
+        .component_types()
+        .into_iter()
+        .map(|(_, qualified)| qualified)
+        .collect();
+    assert_eq!(
+        types,
+        [
+            "demo_graph.CameraFollow",
+            "demo_graph.Pickup",
+            "demo_graph.PlayerController",
+            "demo_graph.ScoreManager"
+        ]
+    );
+    assert!(editor.hierarchy().iter().any(|row| row.label == "Player"));
+}

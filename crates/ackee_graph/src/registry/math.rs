@@ -43,6 +43,10 @@ pub enum MathFn {
     Floor,
     Ceil,
     Round,
+    /// Degrees to radians (`f32::to_radians`).
+    ToRadians,
+    /// Radians to degrees (`f32::to_degrees`).
+    ToDegrees,
     Lerp,
     /// A vector or color times a scalar.
     Scale,
@@ -58,6 +62,13 @@ pub enum MathFn {
     Break,
     /// A quaternion rotating a vector.
     Rotate,
+    /// A rotation about the X, Y or Z axis (`Quat::from_rotation_x`, `_y`, `_z`).
+    RotationX,
+    RotationY,
+    RotationZ,
+    /// The rotation that points -Z from `Eye` at `Target` with `Up` above, as
+    /// `Transform::looking_at` in the SDKs.
+    LookAt,
     Inverse,
     Slerp,
     FromAxisAngle,
@@ -186,7 +197,8 @@ pub(super) fn generated() -> Vec<NodeDef> {
     }
     for ty in &FLOATS {
         for func in [
-            Sin, Cos, Tan, Asin, Acos, Atan, Sqrt, Exp, Ln, Floor, Ceil, Round,
+            Sin, Cos, Tan, Asin, Acos, Atan, Sqrt, Exp, Ln, Floor, Ceil, Round, ToRadians,
+            ToDegrees,
         ] {
             g.math(func, ty, &["Value"], ty.clone());
         }
@@ -296,6 +308,30 @@ pub(super) fn generated() -> Vec<NodeDef> {
             PinDef::input("Axis", TypeDesc::Vec3)
                 .with_default(PropertyValue::Vec3([0.0, 1.0, 0.0])),
             input("Angle", TypeDesc::F32),
+            PinDef::output("Result", quat.clone()),
+        ],
+    );
+    for func in [RotationX, RotationY, RotationZ] {
+        g.custom(
+            &format!("math.{func:?}.quat"),
+            func,
+            &quat,
+            quat_category,
+            vec![
+                input("Angle", TypeDesc::F32),
+                PinDef::output("Result", quat.clone()),
+            ],
+        );
+    }
+    g.custom(
+        "math.LookAt.quat",
+        LookAt,
+        &quat,
+        quat_category,
+        vec![
+            input("Eye", TypeDesc::Vec3),
+            input("Target", TypeDesc::Vec3),
+            PinDef::input("Up", TypeDesc::Vec3).with_default(PropertyValue::Vec3([0.0, 1.0, 0.0])),
             PinDef::output("Result", quat.clone()),
         ],
     );

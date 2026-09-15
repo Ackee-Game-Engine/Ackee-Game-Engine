@@ -107,7 +107,7 @@ pub fn simulate(
     save_dir: &Path,
 ) -> GameReport {
     simulate_scene(
-        module,
+        Some(module),
         &[],
         &assets.join("level.ron"),
         Some(&assets.join("input.ron")),
@@ -120,7 +120,7 @@ pub fn simulate(
 /// Runs a scene headless with recorded input, with a module and graph modules (name and
 /// directory); assets resolve relative to the scene.
 pub fn simulate_scene(
-    module: &Path,
+    module: Option<&Path>,
     graphs: &[(String, PathBuf)],
     scene: &Path,
     input_map: Option<&Path>,
@@ -143,7 +143,7 @@ pub fn simulate_scene(
 /// [`simulate_scene`] with a project's collision layers.
 #[allow(clippy::too_many_arguments)]
 pub fn simulate_scene_with_layers(
-    module: &Path,
+    module: Option<&Path>,
     graphs: &[(String, PathBuf)],
     scene: &Path,
     input_map: Option<&Path>,
@@ -153,7 +153,9 @@ pub fn simulate_scene_with_layers(
     save_dir: &Path,
 ) -> GameReport {
     let mut app = App::new();
-    app.load_module(module).unwrap_or_else(|e| panic!("{e}"));
+    if let Some(module) = module {
+        app.load_module(module).unwrap_or_else(|e| panic!("{e}"));
+    }
     for (name, dir) in graphs {
         app.load_graph_module(name, dir)
             .unwrap_or_else(|e| panic!("{e}"));

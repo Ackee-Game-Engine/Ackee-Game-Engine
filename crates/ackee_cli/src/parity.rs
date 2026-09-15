@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use ackee_project::Project;
-use ackee_project::parity::{LANGUAGES, ParitySample, ParityTable};
+use ackee_project::parity::{GRAPH, ParitySample, ParityTable};
 
 pub struct Options {
     pub samples: PathBuf,
@@ -69,8 +69,9 @@ fn check_sample(ackee: &Path, options: &Options, sample: &ParitySample) -> Vec<C
     let replay = sample.replay_path(&options.samples);
 
     // Dynamic runs through `ackee run`.
+    let languages = sample.languages();
     let mut has_report = false;
-    for language in LANGUAGES {
+    for &language in &languages {
         let dir = sample.project_dir(&options.samples, language);
         has_report = Project::load(&dir).is_ok_and(|p| p.manifest.game.is_some());
         let mut command = Command::new(ackee);
@@ -92,19 +93,28 @@ fn check_sample(ackee: &Path, options: &Options, sample: &ParitySample) -> Vec<C
     let compare = |checks: &mut Vec<Check>, what: &str, a: PathBuf, b: PathBuf| {
         checks.push((what.to_owned(), identical(&a, &b)));
     };
-    compare(
-        &mut checks,
-        "screenshots match",
-        file("cpp", "", "png"),
-        file("rust", "", "png"),
-    );
-    if has_report {
+    // Every language matches the first.
+    let reference = languages[0];
+    for &language in &languages[1..] {
+        let versus = if languages.len() > 2 {
+            format!(" ({language} vs {reference})")
+        } else {
+            String::new()
+        };
         compare(
             &mut checks,
-            "reports match",
-            file("cpp", "", "json"),
-            file("rust", "", "json"),
+            &format!("screenshots match{versus}"),
+            file(reference, "", "png"),
+            file(language, "", "png"),
         );
+        if has_report {
+            compare(
+                &mut checks,
+                &format!("reports match{versus}"),
+                file(reference, "", "json"),
+                file(language, "", "json"),
+            );
+        }
     }
 
     // Packaged runs (the stock player with the module library, or a player with the module
@@ -120,7 +130,11 @@ fn check_sample(ackee: &Path, options: &Options, sample: &ParitySample) -> Vec<C
             format!("_{kind}")
         };
         let label = if kind.is_empty() { "packaged" } else { kind };
-        for language in LANGUAGES {
+        // Graphs are never linked into a player.
+        for &language in languages
+            .iter()
+            .filter(|&&language| kind.is_empty() || language != GRAPH)
+        {
             let dir = sample.project_dir(&options.samples, language);
             let dist = out.join("dist").join(format!(
                 "{}_{language}{}",

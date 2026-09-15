@@ -799,14 +799,22 @@ struct Reached {
 impl vm::Host for GraphHost {
     fn call_native(&mut self, name: &str, args: &[Value]) -> Result<Option<Value>, String> {
         let args: Vec<PropertyValue> = args.iter().map(PropertyValue::from).collect();
-        with_host(self.host, Err("no world".to_owned()), |_, world| {
-            let native = crate::natives::natives()
-                .iter()
-                .find(|n| n.desc.name == name)
-                .ok_or_else(|| format!("no engine function `{name}`"))?;
-            native.desc.check_args(&args)?;
-            (native.call)(world, &args).map(|v| v.map(Value::from))
-        })
+        let native = crate::natives::natives()
+            .iter()
+            .find(|n| n.desc.name == name)
+            .ok_or_else(|| format!("no engine function `{name}`"))?;
+        native.desc.check_args(&args)?;
+        match native.call {
+            crate::natives::NativeCall::World(call) => {
+                with_host(self.host, Err("no world".to_owned()), |_, world| {
+                    call(world, &args).map(|v| v.map(Value::from))
+                })
+            }
+            // SAFETY: `host` is the live host pointer of the callback running this graph.
+            crate::natives::NativeCall::Context(call) => unsafe {
+                call(self.host, self.entity, &args).map(|v| v.map(Value::from))
+            },
+        }
     }
 
     fn call_component(

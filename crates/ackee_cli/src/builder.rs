@@ -1,4 +1,5 @@
-//! Building projects: Cargo for Rust, CMake for C++.
+//! Building projects: Cargo for Rust, CMake for C++. Graph projects have no library; building
+//! one compiles its graph modules to report their errors.
 
 use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
@@ -18,16 +19,29 @@ pub enum Profile {
     Release,
 }
 
-/// Builds the project and returns the path of its module library.
-pub fn build(project: &Project) -> Result<PathBuf, String> {
+/// Builds the project and returns the path of its module library (`None` for a graph
+/// project, whose graphs are checked instead).
+pub fn build(project: &Project) -> Result<Option<PathBuf>, String> {
     build_profile(project, Profile::Debug)
 }
 
-pub fn build_profile(project: &Project, profile: Profile) -> Result<PathBuf, String> {
+pub fn build_profile(project: &Project, profile: Profile) -> Result<Option<PathBuf>, String> {
     match project.manifest.project.language {
-        Language::Rust => build_rust(project, profile),
-        Language::Cpp => build_cpp(project, profile),
+        Language::Rust => build_rust(project, profile).map(Some),
+        Language::Cpp => build_cpp(project, profile).map(Some),
+        Language::Graph => check_graphs(project).map(|()| None),
     }
+}
+
+/// Loads a graph project's graph modules the way the player does, failing with every
+/// compile error.
+pub fn check_graphs(project: &Project) -> Result<(), String> {
+    let mut app = ackee_engine::App::new();
+    for (name, dir) in project.graph_modules() {
+        app.load_graph_module(&name, &dir)
+            .map_err(|e| format!("graph module `{name}`: {e}"))?;
+    }
+    Ok(())
 }
 
 fn cargo() -> Command {

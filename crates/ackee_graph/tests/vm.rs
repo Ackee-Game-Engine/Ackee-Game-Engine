@@ -526,6 +526,82 @@ fn graph_math_matches_glam() {
     );
 }
 
+/// The operations the demo's graphs use to match the SDKs: vectors made from floats (a vec3
+/// operation, not an f32 one), degrees to radians, rotations about an axis, and
+/// `Transform::looking_at`.
+#[test]
+fn sdk_style_math_matches_the_sdks() {
+    let text = asset(
+        r#"(name: "angle", type: "f32", default: Some(0.7)), (name: "made", type: "vec3"), (name: "radians", type: "f32"), (name: "turn", type: "quat"), (name: "look", type: "quat")"#,
+        r#"
+        (id: 1, key: "event.BeginPlay"),
+        (id: 2, key: "self.set.made"),
+        (id: 3, key: "math.Make.vec3", pins: {"Y": 2.0}),
+        (id: 4, key: "math.Sin.f32"),
+        (id: 5, key: "self.get.angle"),
+        (id: 6, key: "math.Negate.f32"),
+        (id: 7, key: "math.Cos.f32"),
+        (id: 8, key: "self.set.radians"),
+        (id: 9, key: "math.ToRadians.f32", pins: {"Value": 120.0}),
+        (id: 10, key: "self.set.turn"),
+        (id: 11, key: "math.RotationY.quat"),
+        (id: 12, key: "self.set.look"),
+        (id: 13, key: "math.LookAt.quat", pins: {"Target": [4.0, 5.0, 6.0]}),
+        (id: 14, key: "self.get.made"),
+        "#,
+        r#"
+        (from: (1, "then"), to: (2, "exec")),
+        (from: (5, "Value"), to: (4, "Value")),
+        (from: (4, "Result"), to: (3, "X")),
+        (from: (5, "Value"), to: (7, "Value")),
+        (from: (7, "Result"), to: (6, "Value")),
+        (from: (6, "Result"), to: (3, "Z")),
+        (from: (3, "Result"), to: (2, "Value")),
+        (from: (2, "then"), to: (8, "exec")),
+        (from: (9, "Result"), to: (8, "Value")),
+        (from: (8, "then"), to: (10, "exec")),
+        (from: (5, "Value"), to: (11, "Angle")),
+        (from: (11, "Result"), to: (10, "Value")),
+        (from: (10, "then"), to: (12, "exec")),
+        (from: (14, "Value"), to: (13, "Eye")),
+        (from: (13, "Result"), to: (12, "Value")),
+        "#,
+        "",
+    );
+    let program = program(&text);
+    let mut instance = program.instantiate();
+    fire(
+        &program,
+        &mut instance,
+        &mut Recorder::default(),
+        EventOp::BeginPlay,
+        &[],
+    );
+    let angle = 0.7_f32;
+    let made = Vec3::new(angle.sin(), 2.0, -angle.cos());
+    assert_eq!(
+        instance.variable(&program, "made"),
+        Some(&Value::Vec3(made.to_array()))
+    );
+    assert_eq!(
+        instance.variable(&program, "radians"),
+        Some(&Value::F32(120.0_f32.to_radians()))
+    );
+    assert_eq!(
+        instance.variable(&program, "turn"),
+        Some(&Value::Quat(Quat::from_rotation_y(angle).to_array()))
+    );
+    // `Transform::looking_to` in sdk/rust/ackee/src/transform.rs.
+    let forward = (Vec3::new(4.0, 5.0, 6.0) - made).normalize_or(Vec3::NEG_Z);
+    let right = Vec3::Y.cross(-forward).normalize_or(Vec3::X);
+    let up = (-forward).cross(right);
+    let look = Quat::from_mat3(&glam::Mat3::from_cols(right, up, -forward));
+    assert_eq!(
+        instance.variable(&program, "look"),
+        Some(&Value::Quat(look.to_array()))
+    );
+}
+
 #[test]
 fn runtime_errors_stop_the_event_and_name_the_node() {
     let text = asset(

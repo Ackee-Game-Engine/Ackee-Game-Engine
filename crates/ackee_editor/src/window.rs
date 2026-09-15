@@ -6,7 +6,6 @@ use std::time::Instant;
 use ackee_editor_core::{Editor, EditorOptions};
 use ackee_engine::core::log::LogBuffer;
 use ackee_engine::ecs::World;
-use ackee_engine::platform::Input;
 use ackee_engine::render::{Renderer, wgpu};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
@@ -154,9 +153,9 @@ impl ApplicationHandler for Shell {
             return;
         };
         let response = running.egui.on_window_event(&running.window, &event);
-        let viewport = running.app.ui.viewport_rect;
+        let viewport = running.app.game_view_rect();
         if running.app.game_wants_input()
-            && let Some(input) = running.app.editor.world_mut().resource_mut::<Input>()
+            && let Some(input) = running.app.editor.game_input_mut()
         {
             match (&event, viewport) {
                 // The game sees the cursor relative to the viewport it is drawn in.

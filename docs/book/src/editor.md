@@ -79,6 +79,24 @@ keyboard and mouse while the viewport has focus (Esc releases it). **Pause** and
 freeze and advance single frames. **Stop** restores the scene exactly as it was before you
 pressed Play.
 
+### Playing a networked game
+
+The **Network** panel (Window menu) sets how Play plays the scene: **Standalone**, **Listen
+server + clients** or **Dedicated server + clients**, with one to four clients and the
+latency, jitter, packet loss, duplicates and reordering every client's link has. With a
+server mode, Play makes the editor's world the server and starts a world per client in the
+same process, each with its own copy of the scene and the gameplay modules, connected over the
+loopback transport.
+
+Each client gets a **Client N** view beside the viewport, showing its game camera; drag it
+anywhere like any panel. Click a view to play as that client (a green border shows which
+view has the keyboard); click the viewport to go back to the server (a listen server's own
+player). Every view shows its world's stats in the corner: round-trip time, packet loss,
+kilobits a second each way, snapshot size and mispredictions. The Network panel lists them all
+while playing. Pause, Step and Stop apply to every world; Stop closes the client views.
+
+See [Networking](networking.md) for what the worlds exchange.
+
 ## Undo, saving and building
 
 - **Ctrl+Z / Ctrl+Y** undo and redo every edit; drags merge into a single step.

@@ -8,6 +8,8 @@ pub struct UiPainter {
     device: wgpu::Device,
     queue: wgpu::Queue,
     viewport_texture: Option<(egui::TextureId, u64)>,
+    /// The client viewports' textures in networked play, by client.
+    client_textures: Vec<Option<(egui::TextureId, u64)>>,
 }
 
 impl std::fmt::Debug for UiPainter {
@@ -29,6 +31,7 @@ impl UiPainter {
             device: scene.device().clone(),
             queue: scene.queue().clone(),
             viewport_texture: None,
+            client_textures: Vec::new(),
         }
     }
 
@@ -43,9 +46,42 @@ impl UiPainter {
     /// The egui texture showing the scene renderer's target, re-registered when the
     /// renderer recreates it (on resize).
     pub fn viewport_texture(&mut self, scene: &Renderer) -> Option<egui::TextureId> {
+        let mut slot = self.viewport_texture;
+        let id = self.sync_texture(&mut slot, scene);
+        self.viewport_texture = slot;
+        id
+    }
+
+    /// The egui texture showing a client world's renderer target (networked play).
+    pub fn client_texture(&mut self, index: usize, scene: &Renderer) -> Option<egui::TextureId> {
+        if self.client_textures.len() <= index {
+            self.client_textures.resize(index + 1, None);
+        }
+        let mut slot = self.client_textures[index];
+        let id = self.sync_texture(&mut slot, scene);
+        self.client_textures[index] = slot;
+        id
+    }
+
+    /// Frees the client textures from `count` on (their worlds are gone).
+    pub fn release_client_textures(&mut self, count: usize) {
+        for (id, _) in self
+            .client_textures
+            .drain(count.min(self.client_textures.len())..)
+            .flatten()
+        {
+            self.renderer.free_texture(&id);
+        }
+    }
+
+    fn sync_texture(
+        &mut self,
+        slot: &mut Option<(egui::TextureId, u64)>,
+        scene: &Renderer,
+    ) -> Option<egui::TextureId> {
         let view = scene.target_view()?;
         let generation = scene.target_generation();
-        match self.viewport_texture {
+        match *slot {
             Some((id, seen)) if seen == generation => Some(id),
             Some((id, _)) => {
                 self.renderer.update_egui_texture_from_wgpu_texture(
@@ -54,7 +90,7 @@ impl UiPainter {
                     wgpu::FilterMode::Linear,
                     id,
                 );
-                self.viewport_texture = Some((id, generation));
+                *slot = Some((id, generation));
                 Some(id)
             }
             None => {
@@ -63,7 +99,7 @@ impl UiPainter {
                     view,
                     wgpu::FilterMode::Linear,
                 );
-                self.viewport_texture = Some((id, generation));
+                *slot = Some((id, generation));
                 Some(id)
             }
         }

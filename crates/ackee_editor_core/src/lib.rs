@@ -13,6 +13,7 @@ mod editor;
 pub mod gizmos;
 pub mod history;
 pub mod picking;
+pub mod pie;
 pub mod prefab;
 pub mod ragdoll;
 mod sandbox;
@@ -23,3 +24,4 @@ pub use editor::{
     PropertyRow, transform_desc,
 };
 pub use history::{Edit, EntityPath, History};
+pub use pie::{NetPlayMode, NetPlaySettings, NetPlayStats};

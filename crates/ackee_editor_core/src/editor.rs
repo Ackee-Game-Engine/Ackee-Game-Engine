@@ -39,6 +39,7 @@ use ackee_project::Project;
 use crate::camera::EditorCamera;
 use crate::history::{self, Edit, EntityPath, History};
 use crate::picking::{Aabb, MeshBounds, Ray};
+use crate::pie::{NetPlay, NetPlayMode, NetPlaySettings, NetPlayStats, PlayClient};
 use crate::prefab;
 
 /// How to open the editor.
@@ -388,6 +389,12 @@ pub struct Editor {
     pub camera: EditorCamera,
     /// Models loaded for their skeletons (ragdoll tools), by path; `None` for failures.
     pub(crate) models: HashMap<PathBuf, Option<std::sync::Arc<ackee_engine::asset::ModelData>>>,
+    /// How Play plays the scene: alone, or as a server with client worlds.
+    pub net_play: NetPlaySettings,
+    /// The client worlds while a networked play session runs.
+    net_session: Option<NetPlay>,
+    /// The gameplay modules, loaded again into every client world.
+    modules: Vec<PathBuf>,
 }
 
 impl std::fmt::Debug for Editor {
@@ -460,6 +467,9 @@ impl Editor {
             play_schedule: ackee_engine::Schedule::new(),
             models: HashMap::new(),
             camera: EditorCamera::default(),
+            net_play: NetPlaySettings::default(),
+            net_session: None,
+            modules: options.modules.clone(),
         };
         match scene_path {
             Some(path) => editor.open_scene(&path)?,
@@ -914,10 +924,189 @@ impl Editor {
             audio_output: self.audio,
             hot_reload: true,
             physics_layers: Default::default(),
-            net: Default::default(),
+            net: self.net_config(),
         }
         .insert_resources(&mut self.world);
         self.apply_collision_layers();
+    }
+
+    /// The project's `[net]` settings (the defaults without a project).
+    fn net_config(&self) -> ackee_engine::net::NetConfig {
+        let section = self
+            .project
+            .as_ref()
+            .map(|p| p.manifest.net.clone())
+            .unwrap_or_default();
+        ackee_engine::net::NetConfig {
+            tick_rate: section.tick_rate,
+            snapshot_rate: section.snapshot_rate,
+            port: section.port,
+            max_clients: section.max_clients,
+        }
+    }
+
+    /// A client world for networked play: the scene's resolved entities, the game's
+    /// resources, its own script host with the editor's modules, and (when the editor renders)
+    /// its own renderer on the same GPU.
+    fn new_play_world(&self, descriptions: &[EntityDesc]) -> Result<World, String> {
+        let mut world = World::new();
+        world.insert_resource(Time::default());
+        world.insert_resource(ackee_engine::core::FixedTime::default());
+        world.insert_resource(Input::default());
+        if let Some(renderer) = self.world.resource::<ackee_engine::render::Renderer>() {
+            world.insert_resource(renderer.offscreen_sharing(640, 360));
+        }
+        let mut host = ScriptHost::new();
+        for module in &self.modules {
+            host.load_module(&mut world, module)
+                .map_err(|e| format!("a client cannot load `{}`: {e}", module.display()))?;
+        }
+        world.insert_resource(host);
+        let scene = self
+            .path
+            .clone()
+            .unwrap_or_else(|| self.asset_root.join(UNTITLED));
+        GamePlugin {
+            assets: GameAssets {
+                root: self.asset_root.clone(),
+                scene,
+                save_dir: self.asset_root.join("saves"),
+            },
+            input_map: self.input_map.clone(),
+            audio_output: false,
+            hot_reload: false,
+            physics_layers: self.collision_layers().unwrap_or_default(),
+            net: self.net_config(),
+        }
+        .insert_resources(&mut world);
+        apply_environment(&mut world, self.document.environment.clone());
+        if let Some(globals) = world.resource_mut::<Globals>() {
+            globals.0.clone_from(&self.document.globals);
+        }
+        for desc in descriptions {
+            let entity = world.spawn();
+            attach_entity_tree(&mut world, entity, desc, &self.asset_root);
+        }
+        finish_entity_refs(&mut world);
+        let registry = ackee_engine::replication::build_registry(&world);
+        world.insert_resource(registry);
+        Ok(world)
+    }
+
+    /// Makes the play world a server and starts the client worlds (`net_play`).
+    fn start_net_play(&mut self) -> Result<(), String> {
+        let settings = self.net_play.clone();
+        if settings.mode == NetPlayMode::Standalone {
+            return Ok(());
+        }
+        // The game plugin builds the registry at startup; play mode builds it here.
+        let registry = ackee_engine::replication::build_registry(&self.world);
+        self.world.insert_resource(registry);
+        let hub = ackee_engine::net::LoopbackHub::new();
+        let server = hub
+            .server()
+            .ok_or("the loopback hub already has a server")?;
+        ackee_engine::netplay::start_server(&mut self.world, server, settings.mode.role())?;
+        let descriptions: Vec<EntityDesc> = self
+            .document
+            .entities
+            .iter()
+            .map(|desc| self.resolve(desc))
+            .collect();
+        let mut clients = Vec::new();
+        for index in 0..settings.clients.clamp(1, crate::pie::MAX_CLIENTS) {
+            let mut world = self.new_play_world(&descriptions)?;
+            ackee_engine::netplay::start_client(
+                &mut world,
+                hub.client_with_conditions(settings.conditions),
+            )?;
+            clients.push(PlayClient {
+                world,
+                schedule: game_schedule(true),
+                label: format!("Client {}", index + 1),
+            });
+        }
+        ackee_engine::core::log::info!(
+            mode = settings.mode.label(),
+            clients = clients.len(),
+            "networked play"
+        );
+        self.net_session = Some(NetPlay {
+            _hub: hub,
+            clients,
+            focus: None,
+        });
+        Ok(())
+    }
+
+    /// Ends a networked play session: clients leave, then the server stops.
+    fn stop_net_play(&mut self) {
+        if let Some(mut session) = self.net_session.take() {
+            for client in &mut session.clients {
+                ackee_engine::netplay::stop(&mut client.world);
+            }
+            ackee_engine::netplay::stop(&mut self.world);
+        }
+    }
+
+    // ----- Networked play ------------------------------------------------------------------
+
+    /// The client worlds of the running networked play session (none otherwise).
+    pub fn play_clients(&self) -> usize {
+        self.net_session.as_ref().map_or(0, |s| s.clients.len())
+    }
+
+    /// A client world of the running networked play session.
+    pub fn play_client_world(&self, index: usize) -> Option<&World> {
+        Some(&self.net_session.as_ref()?.clients.get(index)?.world)
+    }
+
+    pub fn play_client_world_mut(&mut self, index: usize) -> Option<&mut World> {
+        Some(&mut self.net_session.as_mut()?.clients.get_mut(index)?.world)
+    }
+
+    /// A client world's name ("Client 1").
+    pub fn play_client_label(&self, index: usize) -> Option<&str> {
+        Some(&self.net_session.as_ref()?.clients.get(index)?.label)
+    }
+
+    /// Sends keyboard and mouse input to a client world (`None`: the editor's own world).
+    pub fn focus_play_client(&mut self, index: Option<usize>) {
+        if let Some(session) = &mut self.net_session {
+            session.focus = index.filter(|&i| i < session.clients.len());
+        }
+    }
+
+    /// The client world that gets input, if one does.
+    pub fn focused_play_client(&self) -> Option<usize> {
+        self.net_session.as_ref()?.focus
+    }
+
+    /// The input of the world that has the keyboard and mouse: the focused client's, or the
+    /// editor's own.
+    pub fn game_input_mut(&mut self) -> Option<&mut Input> {
+        match self.focused_play_client() {
+            Some(index) => self.play_client_world_mut(index)?.resource_mut::<Input>(),
+            None => self.world.resource_mut::<Input>(),
+        }
+    }
+
+    /// What every world of the networked play session sees: the server first, then the
+    /// clients. Empty while not playing networked.
+    pub fn net_stats(&self) -> Vec<NetPlayStats> {
+        let Some(session) = &self.net_session else {
+            return Vec::new();
+        };
+        let mut stats: Vec<NetPlayStats> = crate::pie::server_stats(&self.world, "Server")
+            .into_iter()
+            .collect();
+        stats.extend(
+            session
+                .clients
+                .iter()
+                .filter_map(|c| crate::pie::client_stats(&c.world, &c.label)),
+        );
+        stats
     }
 
     /// Saves to the current path. Fails for a scene that has never been saved.
@@ -2263,6 +2452,10 @@ impl Editor {
                     .iter()
                     .filter_map(|path| self.play_entity(path))
                     .collect();
+                if let Err(error) = self.start_net_play() {
+                    ackee_engine::core::log::error!(%error, "networked play did not start");
+                    self.stop_net_play();
+                }
                 ackee_engine::core::log::info!("play");
             }
         }
@@ -2284,6 +2477,7 @@ impl Editor {
             .iter()
             .filter_map(|&e| self.play_path(e))
             .collect();
+        self.stop_net_play();
         self.play_entities.clear();
         self.state = PlayState::Editing;
         self.world.insert_resource(Input::default());
@@ -2308,6 +2502,14 @@ impl Editor {
             time.update_with_delta(delta);
         }
         self.play_schedule.run(&mut self.world);
+        if let Some(session) = &mut self.net_session {
+            for client in &mut session.clients {
+                if let Some(time) = client.world.resource_mut::<Time>() {
+                    time.update_with_delta(delta);
+                }
+                client.schedule.run(&mut client.world);
+            }
+        }
     }
 
     /// Advances the editor by `delta`: gameplay while playing; in edit mode, reloading
@@ -2351,6 +2553,14 @@ impl Editor {
             input.end_frame();
         }
         ackee_engine::game::end_ui_frame(&mut self.world);
+        if let Some(session) = &mut self.net_session {
+            for client in &mut session.clients {
+                if let Some(input) = client.world.resource_mut::<Input>() {
+                    input.end_frame();
+                }
+                ackee_engine::game::end_ui_frame(&mut client.world);
+            }
+        }
     }
 
     /// Live globals (play mode) or the document's (edit mode).

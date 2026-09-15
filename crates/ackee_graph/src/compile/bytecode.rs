@@ -15,7 +15,7 @@ use ackee_reflect::{PropertyType, PropertyValue, TypeDesc};
 
 use crate::asset::NodeId;
 use crate::diagnostic::Section;
-use crate::registry::{EventOp, MathFn};
+use crate::registry::{EventOp, MathFn, NetQuery};
 
 /// A register of a body.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -154,6 +154,21 @@ pub enum Instr {
         target: Operand,
         src: Operand,
     },
+    /// Asks the host a networking question about `target` (ignored by `IsServer`).
+    Net {
+        query: NetQuery,
+        target: Operand,
+        dst: Reg,
+    },
+    /// Sends an RPC through the host. When the host says it runs here, `local` (the graph's
+    /// own function or custom event) runs now; other components' RPCs the host runs itself.
+    CallRpc {
+        component: Option<NameId>,
+        function: NameId,
+        target: Operand,
+        args: Box<[Operand]>,
+        local: Option<LocalCall>,
+    },
     /// Returns from a function with its outputs.
     Return {
         values: Box<[Operand]>,
@@ -168,6 +183,15 @@ pub enum Instr {
     WaitElapsed {
         dst: Reg,
     },
+}
+
+/// The graph's own function or custom event an RPC runs here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum LocalCall {
+    /// An index into [`CompiledGraph::functions`].
+    Function(u16),
+    /// An index into [`CompiledGraph::events`].
+    Event(u16),
 }
 
 /// What a body is.
@@ -223,6 +247,8 @@ pub struct VariableSlot {
     pub name: String,
     pub ty: TypeDesc,
     pub default: PropertyValue,
+    /// For a replicated variable: the function clients run when a new value arrives.
+    pub notify: Option<String>,
 }
 
 /// A graph asset compiled.
@@ -461,6 +487,32 @@ impl fmt::Display for Disasm<'_> {
                 self.operand(target),
                 self.operand(src)
             ),
+            Instr::Net { query, target, dst } => {
+                write!(f, "Net {query:?} {} of {}", r(dst), self.operand(target))
+            }
+            Instr::CallRpc {
+                component,
+                function,
+                target,
+                args,
+                local,
+            } => {
+                let component = component.map_or("self", |c| self.name(c));
+                let local = match local {
+                    Some(LocalCall::Function(i)) => {
+                        format!(" else Call {}", self.graph.functions[*i as usize].0)
+                    }
+                    Some(LocalCall::Event(_)) => " else CallEvent".to_owned(),
+                    None => String::new(),
+                };
+                write!(
+                    f,
+                    "CallRpc {component}.{} on {} ({}){local}",
+                    self.name(*function),
+                    self.operand(target),
+                    self.operands(args)
+                )
+            }
             Instr::Return { values } => write!(f, "Return ({})", self.operands(values)),
             Instr::WaitSeconds { seconds } => write!(f, "WaitSeconds {}", self.operand(seconds)),
             Instr::WaitTick => f.write_str("WaitTick"),

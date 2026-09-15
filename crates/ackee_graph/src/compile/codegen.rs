@@ -9,11 +9,13 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use ackee_reflect::{PropertyType, PropertyValue, TypeDesc};
 
-use super::bytecode::{ConstId, Instr, Label, NameId, Operand, Origin, Reg};
+use super::bytecode::{ConstId, Instr, Label, LocalCall, NameId, Operand, Origin, Reg};
 use super::typing::{Input, TypedBody, TypedNode};
 use crate::asset::NodeId;
 use crate::diagnostic::{Diagnostic, Location};
-use crate::registry::{EventOp, FlowOp, LatentOp, MathFn, NodeKind, NodeOp, PinDir, PinKind};
+use crate::registry::{
+    EventOp, FlowOp, LatentOp, MathFn, NetQuery, NodeKind, NodeOp, PinDir, PinKind,
+};
 
 /// The constants, names and indices shared by all bodies of a graph.
 #[derive(Debug, Default)]
@@ -347,6 +349,18 @@ impl<'a> Codegen<'a> {
                     dst,
                 });
             }
+            NodeOp::Net(query) => {
+                let target = match query {
+                    NetQuery::IsServer => self.constant(PropertyValue::Entity(0)),
+                    _ => self.input_named(id, "Target"),
+                };
+                let dst = self.output_named(id, "Result");
+                self.emit(Instr::Net {
+                    query: *query,
+                    target,
+                    dst,
+                });
+            }
             op @ (NodeOp::CallSelf(_)
             | NodeOp::CallNative(_)
             | NodeOp::CallComponent { .. }
@@ -542,6 +556,54 @@ impl<'a> Codegen<'a> {
                     src,
                 });
                 self.pass_through(id, src);
+                self.tail(id, "then")
+            }
+            NodeOp::Net(query) => {
+                let target = self.input_named(id, "Target");
+                let dst = self.register(TypeDesc::Bool);
+                self.emit(Instr::Net {
+                    query: *query,
+                    target,
+                    dst,
+                });
+                let jump = self.emit(Instr::JumpIfNot {
+                    cond: Operand::Reg(dst),
+                    target: PLACEHOLDER,
+                });
+                self.branch_to(id, "Authority");
+                self.land(jump);
+                self.tail(id, "Remote")
+            }
+            NodeOp::CallRpc {
+                component,
+                function,
+            } => {
+                let mut args = self.value_inputs(id);
+                let target = if component.is_some() {
+                    args.remove(0)
+                } else {
+                    self.constant(PropertyValue::Entity(0))
+                };
+                let local = match component {
+                    Some(_) => None,
+                    None => match self.pools.functions.get(function) {
+                        Some(index) => Some(LocalCall::Function(*index)),
+                        None => self
+                            .pools
+                            .custom_events
+                            .get(function)
+                            .map(|e| LocalCall::Event(*e)),
+                    },
+                };
+                let component = component.as_ref().map(|c| self.pools.name(c));
+                let function = self.pools.name(function);
+                self.emit(Instr::CallRpc {
+                    component,
+                    function,
+                    target,
+                    args: args.into_boxed_slice(),
+                    local,
+                });
                 self.tail(id, "then")
             }
             op @ (NodeOp::CallSelf(_)

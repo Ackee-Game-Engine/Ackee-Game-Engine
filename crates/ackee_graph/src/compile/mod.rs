@@ -23,8 +23,8 @@ use std::collections::BTreeMap;
 use ackee_reflect::FunctionFlags;
 
 pub use bytecode::{
-    Body, BodyKind, CompiledGraph, ConstId, EventEntry, Instr, Label, NameId, Operand, Origin, Reg,
-    VariableSlot,
+    Body, BodyKind, CompiledGraph, ConstId, EventEntry, Instr, Label, LocalCall, NameId, Operand,
+    Origin, Reg, VariableSlot,
 };
 pub use expand::MAX_MACRO_DEPTH;
 pub use typing::implicit_conversion;
@@ -101,6 +101,7 @@ pub fn compile(asset: &GraphAsset, registry: &NodeRegistry) -> CompileOutput {
             name: variable.name.clone(),
             ty,
             default,
+            notify: variable.notify.clone(),
         });
     }
     for (index, function) in asset.functions.iter().enumerate() {

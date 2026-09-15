@@ -53,6 +53,7 @@ impl GraphAsset {
                         EventOp::FixedTick => Some("FixedTick".to_owned()),
                         EventOp::EndPlay => Some("EndPlay".to_owned()),
                         EventOp::Custom(name) => Some(format!("custom event `{name}`")),
+                        EventOp::RepNotify(name) => Some(format!("RepNotify of `{name}`")),
                         _ => None,
                     };
                     if let Some(name) = name
@@ -102,6 +103,27 @@ impl GraphAsset {
             check_links(&section, body, &defs, &mut out);
         }
         for event in custom_events(self) {
+            if event.rpc.is_some() && self.kind == GraphKind::Component {
+                for (param, ty) in &event.params {
+                    if let Ok(resolved) = registry.resolve_type(ty)
+                        && matches!(
+                            resolved,
+                            ackee_reflect::TypeDesc::Mat4
+                                | ackee_reflect::TypeDesc::Struct(_)
+                                | ackee_reflect::TypeDesc::Array(_)
+                                | ackee_reflect::TypeDesc::FixedArray(..)
+                        )
+                    {
+                        out.push(Diagnostic::error(
+                            Location::asset(),
+                            format!(
+                                "the RPC event `{}` can't send `{param}`: RPC arguments can't be {resolved}",
+                                event.name
+                            ),
+                        ));
+                    }
+                }
+            }
             if self.function(&event.name).is_some() {
                 out.push(Diagnostic::error(
                     Location::section(Section::Function(event.name.clone())),

@@ -8,6 +8,7 @@
 //! - [`fire`] runs an event to completion or to its first wait.
 //! - [`call`] runs a function of the graph (functions never wait).
 //! - [`tick`] advances the instance's clock and resumes the events whose wait is over.
+//! - [`notify_replicated`] runs a replicated variable's notify function and RepNotify events.
 //!
 //! Each of those gets [`INSTRUCTION_BUDGET`] instructions; running out, a While loop passing
 //! its cap, calls nesting past [`MAX_CALL_DEPTH`], division by zero, an array index out of
@@ -23,9 +24,9 @@ use ackee_reflect::PropertyValue;
 
 pub use value::Value;
 
-use crate::compile::{Body, BodyKind, CompiledGraph, Instr, Operand, Origin, Reg};
+use crate::compile::{Body, BodyKind, CompiledGraph, Instr, LocalCall, Operand, Origin, Reg};
 use crate::diagnostic::{Location, Section};
-use crate::registry::{EventOp, MathFn};
+use crate::registry::{EventOp, MathFn, NetQuery};
 
 /// Instructions an event (or a resumption, or a call from the host) may run.
 pub const INSTRUCTION_BUDGET: u32 = 1_000_000;
@@ -62,6 +63,35 @@ pub trait Host {
         field: &str,
         value: &Value,
     ) -> Result<(), String>;
+
+    /// Whether this machine decides `target`'s state. Standalone play has authority.
+    fn has_authority(&mut self, _target: u64) -> bool {
+        true
+    }
+
+    /// Whether this machine's player controls `target`. Standalone play controls
+    /// everything.
+    fn is_locally_controlled(&mut self, _target: u64) -> bool {
+        true
+    }
+
+    /// Whether this machine is a dedicated or listen server.
+    fn is_server(&mut self) -> bool {
+        false
+    }
+
+    /// Sends an RPC: `component` is `None` for the graph's own function or custom event.
+    /// Returns whether it also runs here, now; for the graph's own RPCs the VM then runs it
+    /// (the host runs other components' itself). Standalone play runs every RPC here.
+    fn call_rpc(
+        &mut self,
+        _target: u64,
+        _component: Option<&str>,
+        _function: &str,
+        _args: &[Value],
+    ) -> Result<bool, String> {
+        Ok(true)
+    }
 }
 
 /// A host that offers nothing: every request fails.
@@ -361,6 +391,44 @@ pub fn call(
         depth: 0,
     };
     exec.call_function(instance, index, args).map_err(|e| *e)
+}
+
+/// A client received a new value of replicated variable `variable`: runs its notify function,
+/// then its RepNotify events, in the order the graph declares them. Does nothing for a
+/// variable without either.
+pub fn notify_replicated(
+    program: &Program,
+    instance: &mut Instance,
+    host: &mut dyn Host,
+    variable: &str,
+) -> Result<(), RuntimeError> {
+    let mut exec = Exec {
+        program,
+        host,
+        budget: INSTRUCTION_BUDGET,
+        depth: 0,
+    };
+    let notify = program
+        .graph
+        .variables
+        .iter()
+        .find(|v| v.name == variable)
+        .and_then(|v| v.notify.as_deref());
+    if let Some(function) = notify
+        && let Some(index) = program
+            .graph
+            .functions
+            .iter()
+            .position(|(n, _)| n == function)
+    {
+        exec.call_function(instance, index, &[]).map_err(|e| *e)?;
+    }
+    for (index, event) in program.graph.events.iter().enumerate() {
+        if matches!(&event.op, EventOp::RepNotify(name) if name == variable) {
+            exec.fire(instance, index, &[]).map_err(|e| *e)?;
+        }
+    }
+    Ok(())
 }
 
 /// Advances the instance's clock by `delta_seconds` and resumes every suspended event whose
@@ -834,6 +902,54 @@ impl Exec<'_> {
                     self.host
                         .set_field(target, &component, &field, &value)
                         .map_err(|e| self.error(frame, RuntimeErrorKind::Host(e)))?;
+                }
+                Instr::Net { query, target, dst } => {
+                    let answer = match query {
+                        NetQuery::IsServer => self.host.is_server(),
+                        NetQuery::HasAuthority => {
+                            let target = self.entity(frame, *target)?;
+                            self.host.has_authority(target)
+                        }
+                        NetQuery::IsLocallyControlled => {
+                            let target = self.entity(frame, *target)?;
+                            self.host.is_locally_controlled(target)
+                        }
+                    };
+                    Self::set(frame, *dst, Value::Bool(answer));
+                }
+                Instr::CallRpc {
+                    component,
+                    function,
+                    target,
+                    args,
+                    local,
+                } => {
+                    let target = self.entity(frame, *target)?;
+                    let values = self.args(frame, args);
+                    let component = component.map(|c| self.name(c).to_owned());
+                    let function = self.name(*function).to_owned();
+                    let run_here = self
+                        .host
+                        .call_rpc(target, component.as_deref(), &function, &values)
+                        .map_err(|e| self.error(frame, RuntimeErrorKind::Host(e)))?;
+                    match (run_here, local) {
+                        (true, Some(LocalCall::Function(index))) => {
+                            self.call_function(instance, *index as usize, &values)?;
+                        }
+                        (true, Some(LocalCall::Event(event))) => {
+                            let own = frame.body as usize;
+                            let graph = matches!(body.kind, BodyKind::EventGraph);
+                            if graph {
+                                instance.ubergraphs[own] = std::mem::take(&mut frame.locals);
+                            }
+                            let result = self.fire(instance, *event as usize, &values);
+                            if graph {
+                                frame.locals = std::mem::take(&mut instance.ubergraphs[own]);
+                            }
+                            result?;
+                        }
+                        _ => {}
+                    }
                 }
                 Instr::Return { values } => {
                     return Ok(Outcome::Done(self.args(frame, values)));

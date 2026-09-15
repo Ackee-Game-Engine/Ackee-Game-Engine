@@ -100,5 +100,9 @@ after it reads and writes it:
   (pins exist, directions and execution-versus-value agree, settings are valid, nodes sit
   where they may); type compatibility, conversions and wildcard resolution belong to the
   compiler.
-- **Networking nodes wait for ABI 1.6** (HasAuthority, IsLocallyControlled, RPC custom events,
-  RepNotify events), so their keys are reserved but not defined yet.
+- **Networking nodes follow the engine's ABI (1.7).** `net.HasAuthority` is an execution switch
+  and `net.IsLocallyControlled` / `net.IsServer` pure queries, answered by the host. RPCs are
+  not a separate node family: a custom event takes `rpc` and `reliable` settings, and calls to
+  RPC-flagged events or functions (the graph's own or a module's) become RPC calls the host
+  routes. `event.RepNotify` names a replicated variable in its settings, next to the variable's
+  `notify` function.

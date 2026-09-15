@@ -21,6 +21,8 @@ use crate::wire;
 
 /// Commands a client sends in every packet.
 pub const HISTORY: usize = 8;
+/// Commands a client keeps, for re-simulating after a correction.
+pub const KEEP: usize = 32;
 /// The most networked actions an input map may have (one bit each on the wire).
 pub const MAX_ACTIONS: usize = 64;
 /// The most networked axes an input map may have.
@@ -339,12 +341,12 @@ impl InputSender {
             self.history.clear();
         }
         self.history.push_back(command);
-        while self.history.len() > HISTORY {
+        while self.history.len() > KEEP {
             self.history.pop_front();
         }
     }
 
-    /// The commands to send, oldest first.
+    /// The commands kept (the last [`KEEP`]), oldest first; the last [`HISTORY`] are sent.
     pub fn commands(&self) -> impl Iterator<Item = &InputCommand> + '_ {
         self.history.iter()
     }
@@ -617,14 +619,19 @@ mod tests {
             sender.push(InputCommand::empty(tick, &schema));
         }
         let ticks: Vec<u64> = sender.commands().map(|c| c.tick).collect();
-        assert_eq!(ticks, (5..=12).collect::<Vec<_>>());
-        assert!(sender.command(4).is_none() && sender.command(5).is_some());
-        assert_eq!(sender.latest().unwrap().tick, 12);
+        assert_eq!(ticks, (1..=12).collect::<Vec<_>>(), "all kept");
+        assert!(sender.command(1).is_some());
+        for tick in 13..=40 {
+            sender.push(InputCommand::empty(tick, &schema));
+        }
+        assert_eq!(sender.commands().count(), KEEP);
+        assert!(sender.command(8).is_none() && sender.command(9).is_some());
+        assert_eq!(sender.latest().unwrap().tick, 40);
         let back = decode_input(&sender.encode(&schema).unwrap(), &schema)
             .unwrap()
             .unwrap();
         assert_eq!(back.len(), 8);
-        assert_eq!(back[0].tick, 5);
+        assert_eq!(back[0].tick, 33, "the last eight are sent");
         // A jump in ticks starts over.
         sender.push(InputCommand::empty(20, &schema));
         assert_eq!(sender.commands().count(), 1);

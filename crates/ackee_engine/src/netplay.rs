@@ -23,11 +23,15 @@ use ackee_core::Time;
 use ackee_core::math::Vec3;
 use ackee_ecs::{Entity, World};
 use ackee_net::input::decode_input;
+use ackee_net::prediction::{
+    MAX_RESIMULATE_TICKS, Ownership, PredictionHistory, PredictionStats, Smoothing, values_match,
+};
 use ackee_net::session::ClientState;
 use ackee_net::snapshot::{
     Despawn, FieldChange, ReplicatedEntity, SnapshotClient, Snapshotter, Spawn, decode_ack,
     encode_ack,
 };
+use ackee_net::snapshot::{EntityValues, SnapshotUpdate};
 use ackee_net::{
     Channel, NetClient, NetConfig, NetEntityMap, NetId, NetRole, NetServer, Owner, PeerId,
     Replicated, ReplicationRegistry, SessionEvent, Transport, wire,
@@ -35,10 +39,13 @@ use ackee_net::{
 use ackee_net::{
     ClientClock, InputAck, InputBuffer, InputCommand, InputSchema, InputSender, LocalView,
 };
+use ackee_net::{Predict, wire::OWNER};
+use ackee_physics::PhysicsSnapshot;
 use ackee_physics::{Physics, RigidBody};
 use ackee_platform::{Input, InputMap};
 use ackee_scene::format::{BodyKind, EntityDesc, SceneFile};
 use ackee_scene::hierarchy::world_transform;
+use ackee_scene::hierarchy::{GlobalTransform, Parent};
 use ackee_scene::{PrefabSource, Transform};
 use ackee_script_host::{EntityInputSource, ScriptHost};
 
@@ -138,6 +145,8 @@ pub struct ServerSession {
     /// Each client's commands by tick.
     inputs: HashMap<PeerId, InputBuffer>,
     schema: InputSchema,
+    /// The owner each client was last told about, per entity.
+    owners: HashMap<NetId, Owner>,
     pub stats: SessionStats,
 }
 
@@ -199,7 +208,45 @@ pub struct ClientSession {
     schema: InputSchema,
     /// The fixed step from the settings; the clock scales it by up to 5%.
     base_step: Duration,
+    /// The replicated values of the predicted entities after each tick.
+    prediction: PredictionHistory,
+    /// The command being replayed while re-simulating, in place of live input.
+    replaying: Option<InputCommand>,
+    /// Corrections still fading on screen, with whether the render transform is ours.
+    smoothing: HashMap<Entity, (Smoothing, bool)>,
+    /// Keep whole physics snapshots per tick and restore them before re-simulating, so
+    /// predicted rigid bodies interact with the rest of the world exactly as the server's
+    /// do. Costly, and only bit-exact across machines with deterministic physics.
+    pub predict_world: bool,
+    physics_history: PhysicsHistory,
+    pub prediction_stats: PredictionStats,
     pub stats: SessionStats,
+}
+
+/// Physics snapshots by tick, for `predict_world`.
+#[derive(Default)]
+struct PhysicsHistory(Vec<(u64, PhysicsSnapshot)>);
+
+impl std::fmt::Debug for PhysicsHistory {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_list()
+            .entries(self.0.iter().map(|(t, _)| t))
+            .finish()
+    }
+}
+
+impl PhysicsHistory {
+    fn record(&mut self, tick: u64, snapshot: PhysicsSnapshot) {
+        self.0.retain(|(t, _)| *t != tick);
+        self.0.push((tick, snapshot));
+        while self.0.len() > ackee_net::prediction::HISTORY_TICKS {
+            self.0.remove(0);
+        }
+    }
+
+    fn at(&self, tick: u64) -> Option<&PhysicsSnapshot> {
+        self.0.iter().find(|(t, _)| *t == tick).map(|(_, s)| s)
+    }
 }
 
 impl ClientSession {
@@ -260,7 +307,11 @@ impl NetInputSource {
                 .session
                 .client_id()
                 .is_some_and(|id| owner == Owner::Client(id));
-            return if mine { None } else { Some(None) };
+            return match (mine, &client.replaying) {
+                (true, Some(command)) => Some(Some((command, &client.schema))),
+                (true, None) => None,
+                (false, _) => Some(None),
+            };
         }
         None
     }
@@ -331,6 +382,7 @@ pub fn start_server(
         unspawnable: HashSet::new(),
         inputs: HashMap::new(),
         schema,
+        owners: HashMap::new(),
         stats: SessionStats::default(),
     });
     world.insert_resource(role);
@@ -363,6 +415,12 @@ pub fn start_client(world: &mut World, transport: impl Transport + 'static) -> R
         clock: None,
         schema,
         base_step,
+        prediction: PredictionHistory::new(),
+        replaying: None,
+        smoothing: HashMap::new(),
+        predict_world: false,
+        physics_history: PhysicsHistory::default(),
+        prediction_stats: PredictionStats::default(),
         stats: SessionStats::default(),
     });
     world.insert_resource(NetRole::Client);
@@ -385,6 +443,11 @@ pub fn stop(world: &mut World) {
         restore_bodies(world);
         if let Some(fixed) = world.resource_mut::<FixedTime>() {
             fixed.set_step(session.base_step);
+        }
+        for (entity, (_, ours)) in session.smoothing {
+            if ours {
+                world.remove::<GlobalTransform>(entity);
+            }
         }
     }
     set_input_source(world, false);
@@ -447,7 +510,20 @@ pub fn net_input(world: &mut World) {
 pub fn net_tick(world: &mut World) {
     if let Some(session) = world.resource_mut::<ServerSession>() {
         session.session.advance_tick();
+        return;
     }
+    let Some(tick) = world
+        .resource::<ClientSession>()
+        .filter(|s| s.session.is_joined())
+        .and_then(|s| s.clock.as_ref().map(|c| c.tick))
+    else {
+        return;
+    };
+    let Some(registry) = world.remove_resource::<ReplicationRegistry>() else {
+        return;
+    };
+    record_prediction(world, &registry, tick);
+    world.insert_resource(registry);
 }
 
 /// Post-update: a server sends spawns, despawns and this interval's snapshots; a client
@@ -504,6 +580,19 @@ fn server_receive(world: &mut World) {
             for &peer in &joined {
                 send(&mut session.session, peer, Channel::ReliableOrdered, &bytes);
                 session.stats.spawns += 1;
+            }
+        }
+        let mut owned: Vec<(NetId, Owner)> = session
+            .owners
+            .iter()
+            .filter(|(_, owner)| **owner != Owner::Server)
+            .map(|(id, owner)| (*id, *owner))
+            .collect();
+        owned.sort_by_key(|(id, _)| *id);
+        for (id, owner) in owned {
+            let bytes = Ownership { tick, id, owner }.encode();
+            for &peer in &joined {
+                send(&mut session.session, peer, Channel::ReliableOrdered, &bytes);
             }
         }
     }
@@ -648,6 +737,27 @@ fn server_send(world: &mut World) {
         }
     }
 
+    // Owners that changed since clients were last told.
+    let mut changed_owners = Vec::new();
+    for (_, id, replicated) in world.query_ref::<(Entity, &NetId, &Replicated)>() {
+        let known = session.owners.get(id).copied().unwrap_or(Owner::Server);
+        if known != replicated.owner {
+            session.owners.insert(*id, replicated.owner);
+            changed_owners.push(Ownership {
+                tick,
+                id: *id,
+                owner: replicated.owner,
+            });
+        }
+    }
+    changed_owners.sort_by_key(|o| o.id);
+    for ownership in changed_owners {
+        let bytes = ownership.encode();
+        for &peer in &clients {
+            send(&mut session.session, peer, Channel::ReliableOrdered, &bytes);
+        }
+    }
+
     // Snapshots on the interval.
     let interval = u64::from(session.session.config().ticks_per_snapshot());
     let due = session
@@ -737,6 +847,7 @@ fn client_receive(world: &mut World) {
     enum Reliable {
         Spawn(Spawn, Vec<FieldChange>),
         Despawn(Despawn),
+        Owner(Ownership),
     }
     let mut reliable = Vec::new();
     while let Some(bytes) = session
@@ -755,16 +866,25 @@ fn client_receive(world: &mut World) {
                 Some(Err(error)) => ackee_core::log::warn!(%error, "bad despawn message"),
                 None => {}
             },
+            Some(OWNER) => match Ownership::decode(&bytes) {
+                Some(Ok(ownership)) => reliable.push(Reliable::Owner(ownership)),
+                Some(Err(error)) => ackee_core::log::warn!(%error, "bad ownership message"),
+                None => {}
+            },
             _ => {}
         }
     }
+    let my_id = session.session.client_id();
     for message in reliable {
         match message {
             Reliable::Spawn(spawn, changes) => {
-                if spawn_dynamic(world, &registry, &spawn, &changes) {
+                if spawn_dynamic(world, &registry, &spawn, &changes, my_id) {
                     session.dynamic.insert(spawn.id);
                     session.stats.spawns += 1;
                 }
+            }
+            Reliable::Owner(ownership) => {
+                apply_ownership(world, ownership, my_id);
             }
             Reliable::Despawn(despawn) => {
                 if despawn_dynamic(world, despawn.id) {
@@ -793,6 +913,7 @@ fn client_receive(world: &mut World) {
     }
 
     // Unreliable sequenced: snapshots, newest last.
+    let mut updates = Vec::new();
     while let Some(bytes) = session
         .session
         .transport_mut()
@@ -803,10 +924,10 @@ fn client_receive(world: &mut World) {
         }
         match session.snapshots.decode(&bytes, &registry, world) {
             Ok(update) => {
-                apply_changes(world, &registry, &update.changes);
                 session.server_tick = Some(update.tick);
                 session.stats.snapshots += 1;
                 session.stats.snapshot_bytes += bytes.len() as u64;
+                updates.push(update);
             }
             Err(error) => {
                 session.stats.rejected += 1;
@@ -814,8 +935,295 @@ fn client_receive(world: &mut World) {
             }
         }
     }
-    world.insert_resource(registry);
+    // Applying needs the session in the world: re-simulation runs scripts, which read the
+    // replayed commands through it.
     world.insert_resource(session);
+    for update in updates {
+        apply_snapshot(world, &registry, update);
+    }
+    world.insert_resource(registry);
+}
+
+/// The entities this client predicts: its own, marked `Predict::Owner`.
+fn predicted_entities(world: &World, my_id: Option<PeerId>) -> Vec<(Entity, NetId)> {
+    let Some(my_id) = my_id else {
+        return Vec::new();
+    };
+    let mut entities: Vec<(Entity, NetId)> = world
+        .query_ref::<(Entity, &NetId, &Replicated)>()
+        .filter(|(_, _, r)| r.predict == Predict::Owner && r.owner == Owner::Client(my_id))
+        .map(|(e, id, _)| (e, *id))
+        .collect();
+    entities.sort_by_key(|(_, id)| *id);
+    entities
+}
+
+/// Applies a snapshot: other entities take the server's values as they are; the
+/// predicted ones are compared with the prediction made for that tick and, on a
+/// mismatch, put back to the server's state and re-simulated to the present.
+fn apply_snapshot(world: &mut World, registry: &ReplicationRegistry, update: SnapshotUpdate) {
+    let my_id = world
+        .resource::<ClientSession>()
+        .and_then(|s| s.session.client_id());
+    let predicted = predicted_entities(world, my_id);
+    let predicted_ids: HashSet<NetId> = predicted.iter().map(|(_, id)| *id).collect();
+    let (mine, others): (Vec<FieldChange>, Vec<FieldChange>) = update
+        .changes
+        .into_iter()
+        .partition(|c| predicted_ids.contains(&c.id));
+    apply_changes(world, registry, &others);
+    if mine.is_empty() {
+        return;
+    }
+    let tick = update.tick;
+    let touched: HashSet<NetId> = mine.iter().map(|c| c.id).collect();
+
+    // Compare the server's state at `tick` with what was predicted for it.
+    let (mismatch, missing, checked) = {
+        let session = world
+            .resource::<ClientSession>()
+            .expect("inserted by the caller");
+        let mut mismatch = false;
+        let mut missing = false;
+        let mut checked = false;
+        for (_, id) in &predicted {
+            if !touched.contains(id) {
+                continue;
+            }
+            let Some(server_state) = session.snapshots.values(*id) else {
+                continue;
+            };
+            match session.prediction.state(tick, *id) {
+                Some(predicted_state) => {
+                    checked = true;
+                    if !values_match(predicted_state, server_state) {
+                        mismatch = true;
+                    }
+                }
+                None => missing = true,
+            }
+        }
+        (mismatch, missing, checked)
+    };
+    if checked && let Some(session) = world.resource_mut::<ClientSession>() {
+        session.prediction_stats.checks += 1;
+    }
+    if !mismatch && !missing {
+        return;
+    }
+
+    // Remember what is on screen, then take the server's state at `tick`.
+    let shown: Vec<(Entity, Transform)> = predicted
+        .iter()
+        .filter_map(|(e, _)| world.get::<Transform>(*e).map(|t| (*e, *t)))
+        .collect();
+    let (current, predict_world) = {
+        let session = world
+            .resource_mut::<ClientSession>()
+            .expect("inserted by the caller");
+        if mismatch {
+            session.prediction_stats.corrections += 1;
+        } else {
+            session.prediction_stats.adopted += 1;
+        }
+        (
+            session.clock.as_ref().map_or(tick, |c| c.tick),
+            session.predict_world,
+        )
+    };
+    if predict_world {
+        let snapshot = world
+            .resource::<ClientSession>()
+            .and_then(|s| s.physics_history.at(tick).cloned());
+        if let Some(snapshot) = snapshot {
+            world.resource_scope::<Physics, _>(|world, physics| physics.restore(world, &snapshot));
+        }
+    }
+    let server_states: Vec<(Entity, EntityValues)> = {
+        let session = world
+            .resource::<ClientSession>()
+            .expect("inserted by the caller");
+        predicted
+            .iter()
+            .filter_map(|(e, id)| session.snapshots.values(*id).map(|v| (*e, v.clone())))
+            .collect()
+    };
+    for (entity, state) in &server_states {
+        for (component, fields) in state {
+            for (field, value) in fields.iter().enumerate() {
+                let _ = registry.write(world, *entity, *component, field, value);
+            }
+        }
+    }
+
+    // Re-simulate the ticks since, replaying the commands sent for them.
+    let behind = current.saturating_sub(tick);
+    if behind > MAX_RESIMULATE_TICKS {
+        if let Some(session) = world.resource_mut::<ClientSession>() {
+            session.prediction_stats.snapped += 1;
+            session.prediction.forget_before(current + 1);
+        }
+    } else {
+        let entities: HashSet<Entity> = predicted.iter().map(|(e, _)| *e).collect();
+        let step = world
+            .resource::<FixedTime>()
+            .map_or(1.0 / 60.0, FixedTime::step_secs);
+        record_prediction(world, registry, tick);
+        for t in tick + 1..=current {
+            if let Some(session) = world.resource_mut::<ClientSession>() {
+                session.replaying = session.sender.command(t).cloned();
+            }
+            world.resource_scope::<ScriptHost, _>(|world, host| {
+                host.fixed_update_entities(world, step, &entities);
+            });
+            world.resource_scope::<Physics, _>(|world, physics| physics.step_fixed(world));
+            if let Some(session) = world.resource_mut::<ClientSession>() {
+                session.replaying = None;
+                session.prediction_stats.resimulated_ticks += 1;
+            }
+            record_prediction(world, registry, t);
+        }
+    }
+
+    // Hide the jump: keep showing the old place and fade towards the new one.
+    let mut offsets = Vec::new();
+    for (entity, old) in shown {
+        if let Some(new) = world.get::<Transform>(entity) {
+            offsets.push((
+                entity,
+                Smoothing::between(old.translation, old.rotation, new.translation, new.rotation),
+            ));
+        }
+    }
+    let session = world
+        .resource_mut::<ClientSession>()
+        .expect("checked above");
+    for (entity, smoothing) in offsets {
+        let entry = session
+            .smoothing
+            .entry(entity)
+            .or_insert((smoothing, false));
+        entry.0 = smoothing;
+    }
+}
+
+/// Records the predicted entities' values (and, with `predict_world`, the physics world)
+/// after `tick`.
+fn record_prediction(world: &mut World, registry: &ReplicationRegistry, tick: u64) {
+    let my_id = world
+        .resource::<ClientSession>()
+        .and_then(|s| s.session.client_id());
+    let predicted = predicted_entities(world, my_id);
+    let states: Vec<(NetId, EntityValues)> = predicted
+        .iter()
+        .map(|(entity, id)| (*id, gather_values(world, registry, *entity)))
+        .collect();
+    let snapshot = world
+        .resource::<ClientSession>()
+        .is_some_and(|s| s.predict_world)
+        .then(|| world.resource::<Physics>().map(|p| p.snapshot(world)))
+        .flatten();
+    if let Some(session) = world.resource_mut::<ClientSession>() {
+        session.prediction.record(tick, states);
+        if let Some(snapshot) = snapshot {
+            session.physics_history.record(tick, snapshot);
+        }
+    }
+}
+
+/// Post-update, after transforms: keeps a corrected entity where it was shown and fades
+/// the difference away, through its render transform.
+pub fn net_smooth(world: &mut World) {
+    let seconds = world.resource::<Time>().map_or(0.0, Time::delta_secs);
+    let Some(session) = world.resource_mut::<ClientSession>() else {
+        return;
+    };
+    if session.smoothing.is_empty() {
+        return;
+    }
+    let mut entries: Vec<(Entity, Smoothing, bool)> = session
+        .smoothing
+        .iter()
+        .map(|(e, (s, ours))| (*e, *s, *ours))
+        .collect();
+    let mut done = Vec::new();
+    for (entity, smoothing, ours) in entries.iter_mut() {
+        let Some(transform) = world.get::<Transform>(*entity).copied() else {
+            done.push((*entity, *ours));
+            continue;
+        };
+        if !smoothing.decay(seconds) {
+            done.push((*entity, *ours));
+            continue;
+        }
+        if world.get::<Parent>(*entity).is_some() {
+            // Under a parent the render transform is the hierarchy's; leave it.
+            done.push((*entity, false));
+            continue;
+        }
+        let (translation, rotation) = smoothing.apply(transform.translation, transform.rotation);
+        let had = world.has::<GlobalTransform>(*entity);
+        let _ = world.insert(
+            *entity,
+            GlobalTransform(Transform {
+                translation,
+                rotation,
+                scale: transform.scale,
+            }),
+        );
+        if !had {
+            *ours = true;
+        }
+    }
+    for (entity, ours) in &done {
+        if *ours {
+            world.remove::<GlobalTransform>(*entity);
+        }
+    }
+    let Some(session) = world.resource_mut::<ClientSession>() else {
+        return;
+    };
+    for (entity, _) in &done {
+        session.smoothing.remove(entity);
+    }
+    for (entity, smoothing, ours) in entries {
+        if let Some(entry) = session.smoothing.get_mut(&entity) {
+            *entry = (smoothing, ours);
+        }
+    }
+}
+
+/// Takes the server's word on who owns an entity, and predicts or stops predicting it.
+fn apply_ownership(world: &mut World, ownership: Ownership, my_id: Option<PeerId>) {
+    let Some(entity) = world
+        .resource::<NetEntityMap>()
+        .and_then(|map| map.entity(world, ownership.id))
+    else {
+        return;
+    };
+    if let Some(replicated) = world.get_mut::<Replicated>(entity) {
+        replicated.owner = ownership.owner;
+    }
+    update_prediction_role(world, entity, my_id);
+}
+
+/// A predicted entity of ours simulates its own body; anything else is driven remotely.
+fn update_prediction_role(world: &mut World, entity: Entity, my_id: Option<PeerId>) {
+    let predicted = world.get::<Replicated>(entity).is_some_and(|r| {
+        r.predict == Predict::Owner && my_id.is_some_and(|id| r.owner == Owner::Client(id))
+    });
+    if predicted {
+        if let Some(remote) = world.remove::<RemoteBody>(entity) {
+            if let Some(body) = world.get_mut::<RigidBody>(entity) {
+                body.0.kind = remote.kind;
+            }
+            if let Some(physics) = world.resource_mut::<Physics>() {
+                physics.set_body_kind(entity, remote.kind);
+            }
+        }
+    } else {
+        drive_remotely(world, entity);
+    }
 }
 
 /// Writes snapshot changes into the entities they name; unknown ids are skipped (their
@@ -842,6 +1250,7 @@ fn spawn_dynamic(
     registry: &ReplicationRegistry,
     spawn: &Spawn,
     changes: &[FieldChange],
+    my_id: Option<PeerId>,
 ) -> bool {
     if world
         .resource::<NetEntityMap>()
@@ -886,7 +1295,7 @@ fn spawn_dynamic(
     let _ = world.insert(entity, replicated);
     let _ = world.insert(entity, PrefabSource(spawn.prefab.clone()));
     let _ = world.insert(entity, Transform::default());
-    drive_remotely(world, entity);
+    update_prediction_role(world, entity, my_id);
     apply_changes(world, registry, changes);
     true
 }

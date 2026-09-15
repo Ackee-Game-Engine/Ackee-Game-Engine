@@ -19,6 +19,8 @@ pub const ACK: u8 = 7;
 pub const INPUT: u8 = 8;
 /// The server's tick and how many of a client's commands it holds (unreliable).
 pub const INPUT_ACK: u8 = 9;
+/// Who owns a replicated entity (reliable ordered).
+pub const OWNER: u8 = 10;
 
 /// The kind of a message, if it has one.
 pub fn kind(bytes: &[u8]) -> Option<u8> {

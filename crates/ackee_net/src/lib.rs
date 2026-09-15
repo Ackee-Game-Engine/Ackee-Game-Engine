@@ -17,10 +17,13 @@
 //!   priority budget, plus spawn and despawn messages; [`wire`] names every message kind.
 //! - [`input`]: per-tick [`InputCommand`]s from the networked actions, axes and view, the
 //!   server's jitter buffer, and the client clock that runs ahead of the server.
+//! - [`prediction`]: the history, comparison and smoothing a client uses to simulate its
+//!   own entities ahead of the server and re-simulate when the server disagrees.
 
 pub mod config;
 pub mod ids;
 pub mod input;
+pub mod prediction;
 pub mod registry;
 pub mod replicated;
 pub mod role;
@@ -33,6 +36,9 @@ pub use config::NetConfig;
 pub use ids::{ALLOCATED_IDS_START, NetEntityMap, NetId, assign_net_id, assign_net_ids};
 pub use input::{
     ClientClock, InputAck, InputBuffer, InputCommand, InputSchema, InputSender, LocalView,
+};
+pub use prediction::{
+    MAX_RESIMULATE_TICKS, Ownership, PredictionHistory, PredictionStats, Smoothing, values_match,
 };
 pub use registry::{ReplicatedComponent, ReplicationRegistry, ReplicationSource, map_entities};
 pub use replicated::{Owner, Predict, Relevancy, Replicated};

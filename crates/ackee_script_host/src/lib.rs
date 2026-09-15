@@ -28,6 +28,7 @@ mod error;
 mod graph;
 mod module;
 mod natives;
+mod natives_context;
 mod slot;
 mod types;
 mod values;
@@ -912,7 +913,14 @@ impl ScriptHost {
             .desc
             .check_args(args)
             .map_err(ScriptError::InvalidArguments)?;
-        (native.call)(world, args).map_err(ScriptError::InvalidArguments)
+        match native.call {
+            natives::NativeCall::World(call) => {
+                call(world, args).map_err(ScriptError::InvalidArguments)
+            }
+            natives::NativeCall::Context(_) => Err(ScriptError::InvalidArguments(format!(
+                "`{name}` acts for a component and runs only inside its callbacks"
+            ))),
+        }
     }
 
     /// The event `name` declared by a script component on `entity`, with the component's

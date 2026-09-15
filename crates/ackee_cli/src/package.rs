@@ -94,6 +94,11 @@ pub enum Player {
 }
 
 pub fn package(project: &Project, player: &Player, out: &Path) -> Result<Packaged, String> {
+    if matches!(player, Player::Static)
+        && project.manifest.project.language == ackee_project::Language::Graph
+    {
+        return Err("a graph project has no module to link in; package it without --static".into());
+    }
     let files = game_files(project)?;
     let name = &project.manifest.project.name;
     let scene_name = relative_to(&files.scene, &files.root).expect("the scene is in its directory");
@@ -127,15 +132,21 @@ pub fn package(project: &Project, player: &Player, out: &Path) -> Result<Package
     let executable = out.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
     let (modules, linked) = match player {
         Player::Stock(player) => {
-            let module = builder::build_profile(project, Profile::Release)?;
-            let module_file = module
-                .file_name()
-                .ok_or("the module path has no file name")?
-                .to_string_lossy()
-                .into_owned();
-            copy(&module, &out.join(&module_file))?;
+            let modules = match builder::build_profile(project, Profile::Release)? {
+                Some(module) => {
+                    let module_file = module
+                        .file_name()
+                        .ok_or("the module path has no file name")?
+                        .to_string_lossy()
+                        .into_owned();
+                    copy(&module, &out.join(&module_file))?;
+                    vec![module_file]
+                }
+                // A graph project's gameplay is its graphs, copied below.
+                None => Vec::new(),
+            };
             copy(player, &executable)?;
-            (vec![module_file], Vec::new())
+            (modules, Vec::new())
         }
         Player::Static => {
             copy(&crate::static_player::build(project)?, &executable)?;
@@ -189,7 +200,7 @@ pub fn add_server(
     server: &Path,
 ) -> Result<PathBuf, String> {
     let game = LauncherConfig::load(&packaged.dir.join(LAUNCHER_FILE))?;
-    if game.game.modules.is_empty() {
+    if !game.game.linked.is_empty() {
         return Err(
             "the dedicated server loads the module as a library; package without --static".into(),
         );

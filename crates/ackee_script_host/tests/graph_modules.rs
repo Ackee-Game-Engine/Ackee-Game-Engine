@@ -296,6 +296,113 @@ fn graph_components_live_beside_rust_components() {
     );
 }
 
+const MOVER_GRAPH: &str = r#"(
+    version: 1,
+    kind: Component,
+    variables: [
+        (name: "name", type: "string"),
+        (name: "other_name", type: "string"),
+        (name: "screen", type: "vec2"),
+        (name: "jumping", type: "bool", default: Some(true)),
+    ],
+    event_graphs: [
+        (
+            name: "EventGraph",
+            nodes: [
+                (id: 1, key: "event.Tick"),
+                (id: 2, key: "native.set_location"),
+                (id: 3, key: "math.Add.vec3", pins: {"B": [1.0, 0.0, 0.0]}),
+                (id: 4, key: "native.location"),
+                (id: 5, key: "native.set_rotation"),
+                (id: 6, key: "math.RotationY.quat", pins: {"Angle": 0.5}),
+                (id: 7, key: "self.set.name"),
+                (id: 8, key: "native.entity_name"),
+                (id: 9, key: "self.set.other_name"),
+                (id: 10, key: "native.entity_name"),
+                (id: 11, key: "native.find_entity", pins: {"name": "Other"}),
+                (id: 12, key: "self.set.screen"),
+                (id: 13, key: "native.ui_screen_size"),
+                (id: 14, key: "self.set.jumping"),
+                (id: 15, key: "native.action_down", pins: {"name": "Jump"}),
+                (id: 16, key: "native.despawn"),
+            ],
+            links: [
+                (from: (1, "then"), to: (2, "exec")),
+                (from: (4, "Result"), to: (3, "A")),
+                (from: (3, "Result"), to: (2, "location")),
+                (from: (2, "then"), to: (5, "exec")),
+                (from: (6, "Result"), to: (5, "rotation")),
+                (from: (5, "then"), to: (7, "exec")),
+                (from: (8, "Result"), to: (7, "Value")),
+                (from: (7, "then"), to: (9, "exec")),
+                (from: (11, "Result"), to: (10, "entity")),
+                (from: (10, "Result"), to: (9, "Value")),
+                (from: (9, "then"), to: (12, "exec")),
+                (from: (13, "Result"), to: (12, "Value")),
+                (from: (12, "then"), to: (14, "exec")),
+                (from: (15, "Result"), to: (14, "Value")),
+                (from: (14, "then"), to: (16, "exec")),
+                (from: (11, "Result"), to: (16, "entity")),
+            ],
+        ),
+    ],
+)"#;
+
+/// Engine functions that act for the component: its transform, names, UI, input and
+/// despawns, through the same API modules use.
+#[test]
+fn graphs_use_engine_functions_for_their_entity() {
+    const MOVER: &str = "graphs.Mover";
+    let (mut world, mut host, _dir) = setup("context", &[("Mover", MOVER_GRAPH)]);
+    let entity = world.spawn_bundle((
+        Transform::from_translation(ackee_core::math::Vec3::new(0.0, 2.0, 0.0)),
+        ackee_scene::Name("Crate".into()),
+    ));
+    let other = world.spawn_bundle((Transform::default(), ackee_scene::Name("Other".into())));
+    host.add_script(&mut world, entity, MOVER).unwrap();
+
+    host.update(&mut world, 0.1);
+    let transform = *world.get::<Transform>(entity).unwrap();
+    assert_eq!(transform.translation.to_array(), [1.0, 2.0, 0.0]);
+    assert_eq!(
+        transform.rotation,
+        ackee_core::math::Quat::from_rotation_y(0.5)
+    );
+    assert_eq!(
+        property(&host, &world, entity, MOVER, "name"),
+        PropertyValue::String("Crate".into())
+    );
+    assert_eq!(
+        property(&host, &world, entity, MOVER, "other_name"),
+        PropertyValue::String("Other".into())
+    );
+    let PropertyValue::Vec2([_, height]) = property(&host, &world, entity, MOVER, "screen") else {
+        panic!("the screen size is a vec2");
+    };
+    assert_eq!(height, 720.0, "UI units are 720 tall");
+    assert_eq!(
+        property(&host, &world, entity, MOVER, "jumping"),
+        PropertyValue::Bool(false),
+        "no input map: no action is down"
+    );
+    assert!(!world.is_alive(other), "despawned at the end of the update");
+
+    // Tools can't call them: they need a component's callback.
+    let error = host
+        .call_native(&mut world, "location", &[PropertyValue::Entity(0)])
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("inside its callbacks"),
+        "{error}"
+    );
+    assert!(
+        host.native_functions()
+            .iter()
+            .any(|f| f.name == "move_character"),
+        "graphs see every engine function"
+    );
+}
+
 #[test]
 fn replicated_graph_variables_notify_and_runtime_errors_stay_contained() {
     let (mut world, mut host, _dir) = setup(

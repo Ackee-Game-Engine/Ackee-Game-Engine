@@ -94,3 +94,30 @@ code at run time.
 - **The editor** loads a project's graph modules after its modules, and again into every
   client world of networked play. Editing a graph file reloads the module while editing or
   playing, through the host's hot reload.
+
+## Addendum: games in graphs alone (Phase 10h)
+- **Graph projects.** `language = "graph"` in `ackee.toml` is a project without a module
+  library. It lists at least one `[[graphs]]` module, which may use the project's name.
+  `ackee build` loads its graph modules in a bare app and fails with their errors; `run` and
+  `edit` pass no `--module`; `package` ships the stock player and the graphs (and refuses
+  `--static`). `ackee new --lang graph` creates one with a `Rotator` graph.
+- **Engine functions for a component.** Natives are either world functions (callable by
+  tools through `ScriptHost::call_native`) or context functions, which run only inside a
+  component's callback and call the module API with that callback's host pointer: `axis`,
+  `action_pressed` / `action_down`, `location` / `rotation` / `set_location` / `set_rotation`
+  (read, change and write the world transform, like `transform_mut`), `move_character`,
+  `play_animation`, `overlaps`, `entity_name`, `despawn`, `ui_screen_size` / `ui_rect` /
+  `ui_text`, `save_game` / `load_game`, `elapsed` and `random`. Going through the API rather
+  than the world gives graphs networked input, deferred despawns and the SDKs' transform
+  semantics (writing the `Transform` engine component normalizes its rotation, which the API
+  doesn't). An entity argument of 0 is the calling component's entity, like `Target` pins.
+- **Math the SDKs use.** `ToRadians` / `ToDegrees`, `RotationX/Y/Z` (`Quat::from_rotation_*`)
+  and `LookAt` (the SDKs' `Transform::looking_at`, operation for operation) join the math
+  nodes, so a graph can compute the same floats as C++ and Rust code.
+- **Update order.** Component types update in registration order, and modules register
+  theirs by name (C++ static initializers run in link order); graph modules do the same, so
+  no ordering setting is needed for parity.
+- **Parity.** `graph = true` in `samples/parity.toml` adds `samples/<name>_graph` to the
+  comparison (every language must match the first; graphs are packaged but never linked).
+  `samples/demo_graph` plays the demo's recorded input with a report and screenshot identical
+  to demo_cpp's and demo_rust's.

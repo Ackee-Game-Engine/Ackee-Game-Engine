@@ -1,12 +1,13 @@
 # The samples
 
 Every sample exists in both languages. The two versions share their assets and scene, and CI
-checks that they play and render identically.
+checks that they play and render identically. The demo also exists as graphs alone
+(`samples/demo_graph`), held to the same check.
 
 | Sample | Rust | C++ | Shows |
 |---|---|---|---|
 | Spinner | `samples/spinner_rust` | `samples/spinner_cpp` | The smallest module; hot reload |
-| Demo (3D) | `samples/demo_rust` | `samples/demo_cpp` | Character controller, physics, pickups, save/load, a skinned animated robot, particles, a HUD |
+| Demo (3D) | `samples/demo_rust` | `samples/demo_cpp` | Character controller, physics, pickups, save/load, a skinned animated robot, particles, a HUD (also in graphs: `samples/demo_graph`) |
 | Blaster (2D) | `samples/blaster_rust` | `samples/blaster_cpp` | Sprites and sprite animation, a 2D camera, particles, UI text and images, prefabs, seeded randomness, profiling scopes |
 | Night market (lights) | `samples/lights_rust` | `samples/lights_cpp` | 500 point and spot lights driven by gameplay code, clustered shading, spot shadows, image-based lighting from an HDR sky, baked light probes, ambient occlusion, TAA |
 | Ragdoll playground | `samples/ragdoll_playground_rust` | `samples/ragdoll_playground_cpp` | Powered ragdolls with hit reactions, knockdowns and get-ups, a rope bridge of revolute joints, a motorised prismatic elevator, a CCD bullet gallery, layer-masked bone raycasts |
@@ -24,6 +25,13 @@ blends between Idle, Walk and Wave animations.
 
 Components: `PlayerController`, `CameraFollow`, `Pickup`, `ScoreManager`.
 Assets: `samples/demo_assets`.
+
+`samples/demo_graph` is the same game with the four components written as graphs
+(`samples/demo_graph/graphs`), and no C++ or Rust:
+
+```bash
+target/debug/ackee run samples/demo_graph
+```
 
 ## Blaster
 

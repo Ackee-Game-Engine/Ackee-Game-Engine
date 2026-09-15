@@ -16,7 +16,16 @@ pub(crate) type NativeFn =
 
 pub(crate) struct Native {
     pub(crate) desc: FunctionDesc,
-    pub(crate) call: NativeFn,
+    pub(crate) call: NativeCall,
+}
+
+/// How an engine function runs.
+#[derive(Clone, Copy)]
+pub(crate) enum NativeCall {
+    /// With the world alone; tools can call it too.
+    World(NativeFn),
+    /// For a component, inside one of its callbacks (see `natives_context`).
+    Context(crate::natives_context::ContextFn),
 }
 
 fn native(
@@ -27,19 +36,29 @@ fn native(
     call: NativeFn,
 ) -> Native {
     Native {
-        desc: FunctionDesc {
-            name: name.to_owned(),
-            flags: flags | FunctionFlags::GRAPH_CALLABLE,
-            params: params
-                .iter()
-                .map(|(name, ty)| ParamDesc {
-                    name: (*name).to_owned(),
-                    ty: ty.clone(),
-                })
-                .collect(),
-            returns,
-        },
-        call,
+        desc: describe(name, flags, params, returns),
+        call: NativeCall::World(call),
+    }
+}
+
+/// A graph-callable function description.
+pub(crate) fn describe(
+    name: &str,
+    flags: FunctionFlags,
+    params: &[(&str, TypeDesc)],
+    returns: Option<TypeDesc>,
+) -> FunctionDesc {
+    FunctionDesc {
+        name: name.to_owned(),
+        flags: flags | FunctionFlags::GRAPH_CALLABLE,
+        params: params
+            .iter()
+            .map(|(name, ty)| ParamDesc {
+                name: (*name).to_owned(),
+                ty: ty.clone(),
+            })
+            .collect(),
+        returns,
     }
 }
 
@@ -65,7 +84,7 @@ fn vec3(value: &PropertyValue) -> Vec3 {
 pub(crate) fn natives() -> &'static [Native] {
     static NATIVES: OnceLock<Vec<Native>> = OnceLock::new();
     NATIVES.get_or_init(|| {
-        vec![
+        let mut natives = vec![
             native(
                 "find_entity",
                 FunctionFlags::PURE,
@@ -176,6 +195,8 @@ pub(crate) fn natives() -> &'static [Native] {
                     Ok(None)
                 },
             ),
-        ]
+        ];
+        natives.extend(crate::natives_context::natives());
+        natives
     })
 }

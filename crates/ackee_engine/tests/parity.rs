@@ -1,5 +1,6 @@
 //! Every sample in `samples/parity.toml` that has a replay, simulated headless in C++ and
-//! Rust with the same input: the reports must be identical. `ackee parity` checks the same
+//! Rust (and graphs, for samples with a graph version) with the same input: the reports must
+//! be identical. `ackee parity` checks the same
 //! samples in the player with screenshots and packaged builds.
 //!
 //! C++ samples are skipped when CMake is unavailable, unless `ACKEE_REQUIRE_CPP=1`.
@@ -8,10 +9,10 @@ mod support;
 
 use ackee_engine::platform::InputRecording;
 use ackee_project::Project;
-use ackee_project::parity::{LANGUAGES, ParityTable};
+use ackee_project::parity::{GRAPH, ParityTable};
 
 #[test]
-fn samples_simulate_identically_in_cpp_and_rust() {
+fn samples_simulate_identically_in_every_language() {
     let samples = support::root().join("samples");
     let table = ParityTable::load(&samples.join("parity.toml")).unwrap();
     let mut compared = 0;
@@ -22,12 +23,13 @@ fn samples_simulate_identically_in_cpp_and_rust() {
         };
         let recording = InputRecording::load(&replay).unwrap();
         let mut reports = Vec::new();
-        for language in LANGUAGES {
+        for language in sample.languages() {
             let project = Project::load(&sample.project_dir(&samples, language)).unwrap();
             let name = project.manifest.project.name.clone();
             let module = match language {
-                "rust" => Some(support::rust_module(&name)),
-                _ => support::cpp_module(&name),
+                "rust" => Some(Some(support::rust_module(&name))),
+                GRAPH => Some(None),
+                _ => support::cpp_module(&name).map(Some),
             };
             let Some(module) = module else {
                 continue;
@@ -44,7 +46,7 @@ fn samples_simulate_identically_in_cpp_and_rust() {
                 .map(|input| ackee_project::normalize(&project.dir.join(input)).unwrap());
             let dir = support::scratch("parity", &name);
             let report = support::simulate_scene(
-                &module,
+                module.as_deref(),
                 &project.graph_modules(),
                 &scene,
                 input.as_deref(),
@@ -56,8 +58,12 @@ fn samples_simulate_identically_in_cpp_and_rust() {
             std::fs::write(dir.join("report.json"), report.to_json()).unwrap();
             reports.push((name, report.to_json()));
         }
-        if let [(cpp, cpp_report), (rust, rust_report)] = reports.as_slice() {
-            assert_eq!(cpp_report, rust_report, "{cpp} and {rust} differ");
+        if let [(first, first_report), others @ ..] = reports.as_slice()
+            && !others.is_empty()
+        {
+            for (other, other_report) in others {
+                assert_eq!(first_report, other_report, "{first} and {other} differ");
+            }
             compared += 1;
         }
     }

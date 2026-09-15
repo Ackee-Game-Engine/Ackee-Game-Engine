@@ -24,6 +24,9 @@ use crate::paths::{engine_root, forward_slashes};
 
 /// Builds the project's static player and returns the executable.
 pub fn build(project: &Project) -> Result<PathBuf, String> {
+    if project.manifest.project.language == Language::Graph {
+        return Err("a graph project has no module to link in; package it without --static".into());
+    }
     let engine = engine_root()?;
     let name = &project.manifest.project.name;
     let dir = project.dir.join("build-static");
@@ -92,6 +95,7 @@ pub fn build(project: &Project) -> Result<PathBuf, String> {
                 )),
             )
         }
+        Language::Graph => unreachable!("refused above"),
     };
 
     let manifest = format!(

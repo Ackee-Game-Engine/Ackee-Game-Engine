@@ -1,0 +1,13 @@
+[project]
+name = "demo_graph"
+language = "graph"
+
+[game]
+scene = "../demo_assets/level.ron"
+input = "../demo_assets/input.ron"
+
+# The demo's PlayerController, CameraFollow, Pickup and ScoreManager, as graphs. They
+# behave exactly like samples/demo_rust and samples/demo_cpp.
+[[graphs]]
+name = "demo_graph"
+dir = "graphs"

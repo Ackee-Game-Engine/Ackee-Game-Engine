@@ -66,15 +66,17 @@ jobs:
           target/debug/ackee run samples/spinner_cpp --frames 45 --screenshot spinner_cpp.png
           target/debug/ackee run samples/spinner_rust --frames 45 --screenshot spinner_rust.png
           cmp spinner_cpp.png spinner_rust.png
-      - name: Demo in C++ and Rust plays and renders identically (replayed input)
+      - name: Demo in C++, Rust and graphs plays and renders identically (replayed input)
         shell: bash
         run: |
           replay=samples/demo_assets/replays/collect.ron
-          for lang in cpp rust; do
+          for lang in cpp rust graph; do
             target/debug/ackee run samples/demo_$lang --mute --frames 240 --replay $replay --screenshot demo_$lang.png --report demo_$lang.json
           done
           cmp demo_cpp.json demo_rust.json
           cmp demo_cpp.png demo_rust.png
+          cmp demo_cpp.json demo_graph.json
+          cmp demo_cpp.png demo_graph.png
       - name: Blaster (2D) in C++ and Rust plays and renders identically (replayed input)
         shell: bash
         run: |
@@ -132,6 +134,7 @@ jobs:
             spinner_rust.png
             demo_cpp.png
             demo_rust.png
+            demo_graph.png
             demo_cpp.json
             demo_rust.json
             blaster_cpp.png

@@ -21,6 +21,7 @@ pub mod cook;
 pub mod engine_components;
 mod error;
 pub mod game;
+pub mod replication;
 mod runner;
 pub mod schedule;
 mod scripting;

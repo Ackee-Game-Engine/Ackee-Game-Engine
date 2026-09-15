@@ -68,6 +68,34 @@ wire. Entities with an authored scene id (the editor gives every entity one) der
 server and its clients agree without a spawn message; prefab children and entities spawned
 while playing get ids the server allocates. The `NetEntityMap` resource finds entities by id.
 
+## What is replicated
+
+A gameplay property goes on the wire when it is flagged `replicated`; `notify` names the
+function called on clients when a new value arrives (see
+[properties](reflection.md)):
+
+```rust
+#[property(replicated, quantize(0.0, 100.0, 7), notify = on_health)]
+health: f32,
+```
+
+```cpp
+ACKEE_PROPERTY(float, health, ackee::replicated, ackee::quantize(0, 100, 7),
+               ackee::notify("on_health")) = 100;
+```
+
+The engine adds its own state for entities that have it: the `Transform` (positions to a
+millimetre within 4 km of the origin, rotations as smallest-three quaternions), a rigid
+body's `Velocity`, a `CharacterController`'s grounded state, an `Animator`'s clip, time,
+cross-fade, speed and looping, and a `Ragdoll`'s mode.
+
+All of it is listed in the **replication registry** (`ReplicationRegistry`, a world
+resource the game plugin builds at startup): components and fields sorted by name, so every
+machine numbers them the same, with a *schema hash* over the names, types and quantization.
+The join handshake compares the hash, so a client built with different replicated fields is
+refused rather than misreading snapshots. Values are encoded with each field's
+quantization, and entity references travel as network ids.
+
 ## Joining a server
 
 `ackee_net::session` turns a transport connection into a client of the game. A `NetClient`

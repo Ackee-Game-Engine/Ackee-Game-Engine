@@ -126,6 +126,30 @@ pub fn simulate_scene(
     frames: u64,
     save_dir: &Path,
 ) -> GameReport {
+    simulate_scene_with_layers(
+        module,
+        graphs,
+        scene,
+        input_map,
+        Default::default(),
+        recording,
+        frames,
+        save_dir,
+    )
+}
+
+/// [`simulate_scene`] with a project's collision layers.
+#[allow(clippy::too_many_arguments)]
+pub fn simulate_scene_with_layers(
+    module: &Path,
+    graphs: &[(String, PathBuf)],
+    scene: &Path,
+    input_map: Option<&Path>,
+    physics_layers: ackee_engine::physics::CollisionLayers,
+    recording: InputRecording,
+    frames: u64,
+    save_dir: &Path,
+) -> GameReport {
     let mut app = App::new();
     app.load_module(module).unwrap_or_else(|e| panic!("{e}"));
     for (name, dir) in graphs {
@@ -141,7 +165,7 @@ pub fn simulate_scene(
         input_map: input_map.map(Path::to_owned),
         audio_output: false,
         hot_reload: false,
-        physics_layers: Default::default(),
+        physics_layers,
         net: Default::default(),
     });
     app.world_mut().insert_resource(InputReplay(recording));

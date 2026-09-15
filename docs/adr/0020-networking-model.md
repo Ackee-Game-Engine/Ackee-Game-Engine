@@ -94,13 +94,17 @@ authority. That leaves the well-trodden server-authoritative model with client p
   entity's transform; an entity that becomes predicted loses its buffer. A `Teleported`
   marker on the server sets a flag in the transform's replicated fields for one snapshot:
   clients drop the poses before it and snap, since blending through a teleport would show
-  the entity crossing ground it never touched.
+  the entity crossing ground it never touched. The server also marks any replicated entity
+  that moved more than `teleport_distance` (4 m, 240 m/s at 60 Hz) in one tick, so gameplay
+  code in either language teleports by just moving the entity (added with the net arena
+  sample).
 - **RPCs** (added with the RPC milestone, ADR 0022): functions flagged `server` run on the
   server when their entity's owner calls them, `client` ones on the owning client, and
   `multicast` ones on the server and the clients the entity is relevant to, each reliable or
   not; the server checks ownership and a per-client rate limit before running anything.
 - **Lag compensation** (added with the lag compensation milestone): after every tick the
-  server records the pose of each replicated entity with a rigid body over the last 250 ms.
+  server records the pose of each replicated entity with a rigid body or a character
+  controller over the last 250 ms.
   Clients put the server tick they were showing (their interpolation render tick) in every
   input command and every call they make. While a client's `server` RPC runs, physics ray
   casts see those bodies at the call's tick, blended between recorded ticks and clamped to

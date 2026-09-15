@@ -3,8 +3,9 @@
 > Phase 9 is in progress. This chapter grows with it; today it covers the simulation model,
 > the `[net]` settings, replicated entities, snapshots, input, prediction, interpolation,
 > RPCs, ragdolls, lag compensation, networking from gameplay code, joining a server, and the
-> transport layer, and running dedicated and listen servers. The plan for the rest
-> (networked play in the editor, security work and the net_arena sample) is in
+> transport layer, running dedicated and listen servers, networked play in the editor and
+> security. The net arena sample ([The samples](samples.md#net-arena)) puts it all together
+> in both languages. What is left is in
 > [the roadmap](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/ROADMAP.md).
 
 Ackee's networking lives in the `ackee_net` crate. Gameplay code will not talk to it
@@ -198,8 +199,10 @@ world.get_mut::<Transform>(player).unwrap().translation = spawn_point;
 world.insert(player, Teleported);
 ```
 
-The marker is an engine component today, so gameplay modules cannot add it by name yet;
-the networking ABI milestone gives both languages the call.
+Gameplay code needs no marker for a real teleport: the server treats any replicated entity
+that moves farther than `ServerSession::teleport_distance` (4 m) in one tick as teleported,
+so a respawn from gameplay code snaps on every client. Add the marker from engine code for
+shorter jumps that should not slide.
 
 The client session's `interpolation_stats` count how many frames were interpolated,
 extrapolated or held, and how many teleports arrived: interpolated should dominate, and a
@@ -317,7 +320,9 @@ it is instantiated at the end of the frame, and clients get it like any other sp
 
 A property marked `notify` names a function a client runs when the server changes the value,
 and then the component's `on_rep_notify` callback runs with the property's name. Neither
-runs on the server, and neither runs again until the value changes again.
+runs on the server, and neither runs again until the value changes again. On the client that
+predicts the entity, they run when the server's value differs from what the client predicted
+(a respawn the client could not foresee), not for changes the prediction already made.
 
 ```rust
 #[property(replicated, notify = on_health)]
@@ -341,8 +346,8 @@ A player aims at what their screen shows, and their screen shows other entities 
 the past. By the time a shot reaches the server, the target has moved on. Judged against
 the present, a shot that looked perfect would miss.
 
-So the server keeps where every replicated entity with a rigid body was over the last
-quarter second, and every command and call a client sends says which moment it was
+So the server keeps where every replicated entity with a rigid body or a character controller
+was over the last quarter second, and every command and call a client sends says which moment it was
 looking at. While a client's `server` RPC runs, ray casts see those bodies where they were
 at that moment. Hitscan needs nothing special:
 

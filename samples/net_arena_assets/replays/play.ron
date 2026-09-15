@@ -1,0 +1,16 @@
+// Played alone: walk toward the crates and shoot them, turn right and walk through a pickup,
+// then turn back toward the middle and shoot again. Frames are at 60 Hz.
+(events: [
+    (frame: 20, key: KeyW, down: true),
+    (frame: 80, key: KeyW, down: false),
+    (frame: 80, key: Space, down: true),
+    (frame: 84, key: Space, down: false),
+    (frame: 90, key: ArrowRight, down: true),
+    (frame: 135, key: ArrowRight, down: false),
+    (frame: 140, key: KeyW, down: true),
+    (frame: 236, key: KeyW, down: false),
+    (frame: 250, key: ArrowLeft, down: true),
+    (frame: 322, key: ArrowLeft, down: false),
+    (frame: 330, key: Space, down: true),
+    (frame: 334, key: Space, down: false),
+])

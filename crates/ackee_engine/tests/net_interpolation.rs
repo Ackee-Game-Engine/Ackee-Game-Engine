@@ -199,5 +199,30 @@ fn remote_entities_move_smoothly_a_little_behind_the_server() {
         server.world().get::<Teleported>(runner).is_none(),
         "the mark is cleared once a snapshot carried it"
     );
+
+    // A jump longer than the teleport distance in one tick snaps too, unmarked.
+    server
+        .world_mut()
+        .get_mut::<Transform>(runner)
+        .unwrap()
+        .translation
+        .x -= 20.0;
+    let mut jumps = 0;
+    let mut last = x_of(good.world());
+    for _ in 0..60 {
+        step_all(&mut [&mut server, &mut good, &mut lossy]);
+        let now = x_of(good.world());
+        if (now - last).abs() > 10.0 {
+            jumps += 1;
+        }
+        last = now;
+    }
+    assert_eq!(jumps, 1, "one snap back");
+    let stats = good
+        .world()
+        .resource::<ClientSession>()
+        .unwrap()
+        .interpolation_stats;
+    assert_eq!(stats.teleports, 2, "{stats:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }

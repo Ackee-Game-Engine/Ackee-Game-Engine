@@ -1,0 +1,22 @@
+[project]
+name = "net_arena_rust"
+language = "rust"
+
+[game]
+scene = "../net_arena_assets/level.ron"
+input = "../net_arena_assets/input.ron"
+
+[physics.layers]
+names = ["arena", "crate", "player"]
+# Ragdoll bodies are on the default layer: they fall on the arena and crates but pass through
+# players, and shots (which only hit the named layers) pass through them.
+ignore = [["player", "default"]]
+
+[net]
+tick_rate = 60
+snapshot_rate = 30
+port = 7777
+max_clients = 16
+
+[window]
+title = "Ackee Net Arena (Rust)"

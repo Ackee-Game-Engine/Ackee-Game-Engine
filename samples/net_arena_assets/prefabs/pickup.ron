@@ -1,0 +1,15 @@
+// A pickup: a spinning gem that gives the player who walks through it a point and some health,
+// then comes back after a while. Whether it is there is a replicated property; clients hear
+// about changes through its RepNotify function.
+(
+    replicated: Some((interpolate: false)),
+    components: [(type: "Pickup")],
+    children: [
+        (
+            name: Some("Gem"),
+            mesh: Some(Sphere),
+            material: Some((base_color: (0.2, 0.85, 0.45, 1.0), emissive: (0.1, 0.6, 0.25), roughness: 0.3)),
+            transform: (scale: (0.5, 0.5, 0.5)),
+        ),
+    ],
+)

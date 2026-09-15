@@ -24,7 +24,7 @@ use crate::rpc::RateLimiter;
 use crate::transport::{Channel, DisconnectReason, PeerId, Transport, TransportEvent};
 
 /// The version of everything on the wire. Bumped when a message changes shape.
-pub const PROTOCOL_VERSION: u32 = 2;
+pub const PROTOCOL_VERSION: u32 = 3;
 
 /// How long a server waits for a client's hello.
 pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);

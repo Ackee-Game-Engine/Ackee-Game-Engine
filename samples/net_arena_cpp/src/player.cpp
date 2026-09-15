@@ -13,8 +13,9 @@ public:
     ACKEE_PROPERTY(float, turn_speed) = 120.0f;
     ACKEE_PROPERTY(float, gravity) = 20.0f;
     ACKEE_PROPERTY(std::int32_t, damage) = 25;
-    // Degrees left of -Z the player faces.
-    ACKEE_PROPERTY(float, yaw_degrees, ackee::replicated) = 0.0f;
+    // Degrees left of -Z the player faces, in [-180, 180), replicated to about a fiftieth of a
+    // degree.
+    ACKEE_PROPERTY(float, yaw_degrees, ackee::replicated, ackee::quantize(-180.0, 180.0, 14)) = 0.0f;
     ACKEE_PROPERTY(float, vertical_speed, ackee::replicated) = 0.0f;
     ACKEE_PROPERTY(std::int32_t, health, ackee::replicated) = 100;
     ACKEE_PROPERTY(std::int32_t, score, ackee::replicated) = 0;
@@ -137,16 +138,20 @@ public:
             return;
         }
 
-        yaw_degrees = yaw_degrees.get() - axis("Turn") * turn_speed * step;
+        yaw_degrees = arena::wrap_degrees(yaw_degrees.get() - axis("Turn") * turn_speed * step);
         const ackee::Vec3 ahead = arena::forward(yaw_degrees);
         const ackee::Vec3 right{-ahead.z, 0.0f, ahead.x};
         ackee::Vec3 direction = ahead * axis("MoveY") + right * axis("MoveX");
         if (direction.length() > 1.0f) {
             direction = direction.normalized();
         }
+        // Walk, then fall, as two moves: a single move angled into the floor sometimes loses
+        // its horizontal part against the ground.
+        if (!(direction == ackee::Vec3{})) {
+            move_character(direction * (move_speed * step), step);
+        }
         vertical_speed = vertical_speed.get() - gravity * step;
-        const ackee::Vec3 desired = direction * (move_speed * step) + ackee::Vec3::up() * (vertical_speed * step);
-        if (const auto movement = move_character(desired, step);
+        if (const auto movement = move_character(ackee::Vec3::up() * (vertical_speed * step), step);
             movement && movement->grounded && vertical_speed < 0.0f) {
             vertical_speed = -1.0f;
         }

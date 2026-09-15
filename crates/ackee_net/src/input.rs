@@ -33,6 +33,10 @@ pub const MAX_ACTIONS: usize = 64;
 pub const MAX_AXES: usize = 32;
 /// Bits per axis on the wire, over `[-1, 1]`.
 const AXIS_BITS: u32 = 8;
+/// Steps either side of zero: an axis goes on the wire as -127 to 127 (plus 127), so rest
+/// and full deflection arrive exactly. An even number of steps over `[-1, 1]` has no zero,
+/// and a released stick would drift on the server.
+const AXIS_STEPS: f32 = 127.0;
 /// Bits for yaw (over a full turn) and pitch (over half a turn).
 const VIEW_BITS: u32 = 16;
 
@@ -119,6 +123,16 @@ pub struct InputCommand {
 }
 
 impl InputCommand {
+    /// This command as the server will read it: axes, view and view tick at their wire
+    /// precision. A client predicts with this, so it simulates exactly what the server will.
+    pub fn quantized(&self, schema: &InputSchema) -> Self {
+        let bytes = encode_input(std::slice::from_ref(self), schema);
+        match decode_input(&bytes, schema) {
+            Some(Ok(mut commands)) if commands.len() == 1 => commands.remove(0),
+            _ => self.clone(),
+        }
+    }
+
     /// An empty command for `tick`: nothing held, nothing pressed, every axis 0.
     pub fn empty(tick: u64, schema: &InputSchema) -> Self {
         Self {
@@ -180,6 +194,19 @@ fn quantize(value: f32, min: f32, max: f32, bits: u32) -> u64 {
     ackee_reflect::binary::quantize_float(f64::from(value), f64::from(min), f64::from(max), bits)
 }
 
+fn quantize_axis(value: f32) -> u64 {
+    let steps = if value.is_nan() {
+        0.0
+    } else {
+        (value.clamp(-1.0, 1.0) * AXIS_STEPS).round()
+    };
+    (steps + AXIS_STEPS) as u64
+}
+
+fn dequantize_axis(raw: u64) -> f32 {
+    ((raw as f32 - AXIS_STEPS) / AXIS_STEPS).clamp(-1.0, 1.0)
+}
+
 fn dequantize(raw: u64, min: f32, max: f32, bits: u32) -> f32 {
     ackee_reflect::binary::dequantize_float(raw, f64::from(min), f64::from(max), bits) as f32
 }
@@ -187,36 +214,96 @@ fn dequantize(raw: u64, min: f32, max: f32, bits: u32) -> f32 {
 const YAW_RANGE: f32 = std::f32::consts::PI;
 const PITCH_RANGE: f32 = std::f32::consts::FRAC_PI_2;
 
-fn write_command(writer: &mut BitWriter, command: &InputCommand, schema: &InputSchema) {
-    let actions = schema.actions.len() as u32;
-    if actions > 0 {
-        writer.write_bits(command.down & mask(actions), actions);
-        writer.write_bits(command.pressed & mask(actions), actions);
-    }
-    for index in 0..schema.axes.len() {
-        writer.write_bits(
-            quantize(command.axis(index), -1.0, 1.0, AXIS_BITS),
-            AXIS_BITS,
-        );
-    }
-    writer.write_bits(
-        quantize(command.yaw, -YAW_RANGE, YAW_RANGE, VIEW_BITS),
-        VIEW_BITS,
-    );
-    writer.write_bits(
-        quantize(command.pitch, -PITCH_RANGE, PITCH_RANGE, VIEW_BITS),
-        VIEW_BITS,
-    );
-    // How far behind the command's tick the view was, in sixteenths of a tick.
-    match command.view_tick {
-        Some(view) => {
-            writer.write_bool(true);
-            let behind = ((command.tick as f64 - view) * VIEW_TICK_UNITS)
-                .round()
-                .clamp(0.0, VIEW_TICK_MAX as f64);
-            writer.write_bits(behind as u64, VIEW_TICK_BITS);
+/// A command as it goes on the wire, without its tick.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct WireCommand {
+    down: u64,
+    pressed: u64,
+    axes: Vec<u64>,
+    yaw: u64,
+    pitch: u64,
+    /// How far behind the command's tick the view was, in sixteenths of a tick.
+    behind: Option<u64>,
+}
+
+impl WireCommand {
+    fn of(command: &InputCommand, schema: &InputSchema) -> Self {
+        let actions = schema.actions.len() as u32;
+        Self {
+            down: command.down & mask(actions),
+            pressed: command.pressed & mask(actions),
+            axes: (0..schema.axes.len())
+                .map(|index| quantize_axis(command.axis(index)))
+                .collect(),
+            yaw: quantize(command.yaw, -YAW_RANGE, YAW_RANGE, VIEW_BITS),
+            pitch: quantize(command.pitch, -PITCH_RANGE, PITCH_RANGE, VIEW_BITS),
+            behind: command.view_tick.map(|view| {
+                ((command.tick as f64 - view) * VIEW_TICK_UNITS)
+                    .round()
+                    .clamp(0.0, VIEW_TICK_MAX as f64) as u64
+            }),
         }
-        None => writer.write_bool(false),
+    }
+
+    fn write(&self, writer: &mut BitWriter, schema: &InputSchema) {
+        let actions = schema.actions.len() as u32;
+        if actions > 0 {
+            writer.write_bits(self.down, actions);
+            writer.write_bits(self.pressed, actions);
+        }
+        for &axis in &self.axes {
+            writer.write_bits(axis, AXIS_BITS);
+        }
+        writer.write_bits(self.yaw, VIEW_BITS);
+        writer.write_bits(self.pitch, VIEW_BITS);
+        match self.behind {
+            Some(behind) => {
+                writer.write_bool(true);
+                writer.write_bits(behind, VIEW_TICK_BITS);
+            }
+            None => writer.write_bool(false),
+        }
+    }
+
+    fn read(reader: &mut BitReader<'_>, schema: &InputSchema) -> Result<Self, DecodeError> {
+        let actions = schema.actions.len() as u32;
+        let (down, pressed) = if actions > 0 {
+            (reader.read_bits(actions)?, reader.read_bits(actions)?)
+        } else {
+            (0, 0)
+        };
+        let axes = (0..schema.axes.len())
+            .map(|_| reader.read_bits(AXIS_BITS))
+            .collect::<Result<_, _>>()?;
+        let yaw = reader.read_bits(VIEW_BITS)?;
+        let pitch = reader.read_bits(VIEW_BITS)?;
+        let behind = if reader.read_bool()? {
+            Some(reader.read_bits(VIEW_TICK_BITS)?)
+        } else {
+            None
+        };
+        Ok(Self {
+            down,
+            pressed,
+            axes,
+            yaw,
+            pitch,
+            behind,
+        })
+    }
+
+    fn command(&self, tick: u64) -> InputCommand {
+        InputCommand {
+            tick,
+            down: self.down,
+            pressed: self.pressed,
+            axes: self.axes.iter().map(|&raw| dequantize_axis(raw)).collect(),
+            yaw: dequantize(self.yaw, -YAW_RANGE, YAW_RANGE, VIEW_BITS),
+            pitch: dequantize(self.pitch, -PITCH_RANGE, PITCH_RANGE, VIEW_BITS),
+            view_tick: self
+                .behind
+                .map(|behind| tick as f64 - behind as f64 / VIEW_TICK_UNITS),
+        }
     }
 }
 
@@ -234,56 +321,8 @@ fn mask(bits: u32) -> u64 {
     }
 }
 
-fn read_command(
-    reader: &mut BitReader<'_>,
-    tick: u64,
-    schema: &InputSchema,
-) -> Result<InputCommand, DecodeError> {
-    let actions = schema.actions.len() as u32;
-    let (down, pressed) = if actions > 0 {
-        (reader.read_bits(actions)?, reader.read_bits(actions)?)
-    } else {
-        (0, 0)
-    };
-    let mut axes = Vec::with_capacity(schema.axes.len());
-    for _ in 0..schema.axes.len() {
-        axes.push(dequantize(
-            reader.read_bits(AXIS_BITS)?,
-            -1.0,
-            1.0,
-            AXIS_BITS,
-        ));
-    }
-    let yaw = dequantize(
-        reader.read_bits(VIEW_BITS)?,
-        -YAW_RANGE,
-        YAW_RANGE,
-        VIEW_BITS,
-    );
-    let pitch = dequantize(
-        reader.read_bits(VIEW_BITS)?,
-        -PITCH_RANGE,
-        PITCH_RANGE,
-        VIEW_BITS,
-    );
-    let view_tick = if reader.read_bool()? {
-        let behind = reader.read_bits(VIEW_TICK_BITS)? as f64 / VIEW_TICK_UNITS;
-        Some(tick as f64 - behind)
-    } else {
-        None
-    };
-    Ok(InputCommand {
-        tick,
-        down,
-        pressed,
-        axes,
-        yaw,
-        pitch,
-        view_tick,
-    })
-}
-
-/// Encodes commands for consecutive ticks (oldest first) as one input message.
+/// Encodes commands for consecutive ticks (oldest first) as one input message. A command
+/// the same as the one before it (a key held, a stick at rest) costs one bit.
 pub fn encode_input(commands: &[InputCommand], schema: &InputSchema) -> Vec<u8> {
     let mut writer = BitWriter::new();
     writer.write_bits(u64::from(wire::INPUT), 8);
@@ -291,8 +330,18 @@ pub fn encode_input(commands: &[InputCommand], schema: &InputSchema) -> Vec<u8> 
     let commands = &commands[commands.len() - count..];
     writer.write_bits(count as u64, 4);
     writer.write_varint(commands.first().map_or(0, |c| c.tick));
+    let mut previous: Option<WireCommand> = None;
     for command in commands {
-        write_command(&mut writer, command, schema);
+        let wire = WireCommand::of(command, schema);
+        if let Some(previous) = &previous {
+            let same = *previous == wire;
+            writer.write_bool(same);
+            if same {
+                continue;
+            }
+        }
+        wire.write(&mut writer, schema);
+        previous = Some(wire);
     }
     writer.finish()
 }
@@ -317,8 +366,14 @@ pub fn decode_input(
             return Err(DecodeError::Invalid("tick out of range"));
         }
         let mut commands = Vec::with_capacity(count);
+        let mut previous: Option<WireCommand> = None;
         for i in 0..count {
-            commands.push(read_command(&mut reader, first + i as u64, schema)?);
+            let wire = match previous.take() {
+                Some(previous) if reader.read_bool()? => previous,
+                _ => WireCommand::read(&mut reader, schema)?,
+            };
+            commands.push(wire.command(first + i as u64));
+            previous = Some(wire);
         }
         Ok(commands)
     })())
@@ -821,5 +876,66 @@ mod tests {
             "{} bytes",
             bytes.len()
         );
+    }
+
+    #[test]
+    fn axes_at_rest_and_full_deflection_arrive_exactly() {
+        let schema = InputSchema::new(&[], &["X".to_string()]);
+        for value in [0.0, 1.0, -1.0, 0.5, -0.25, 2.0, f32::NAN] {
+            let mut command = InputCommand::empty(1, &schema);
+            command.axes[0] = value;
+            let back = command.quantized(&schema).axis(0);
+            match value {
+                v if v.is_nan() => assert_eq!(back, 0.0),
+                v if v.abs() >= 1.0 => assert_eq!(back, v.clamp(-1.0, 1.0)),
+                0.0 => assert_eq!(back, 0.0, "rest is exact"),
+                v => assert!((back - v).abs() <= 0.5 / AXIS_STEPS, "{v} -> {back}"),
+            }
+            // Quantizing again changes nothing.
+            let again = command.quantized(&schema).quantized(&schema);
+            assert_eq!(again.axis(0), back);
+        }
+    }
+
+    #[test]
+    fn repeated_commands_cost_a_bit() {
+        let names =
+            |prefix: &str, n: usize| (0..n).map(|i| format!("{prefix}{i}")).collect::<Vec<_>>();
+        let schema = InputSchema::new(&names("a", 2), &names("x", 3));
+        let mut held = InputCommand::empty(100, &schema);
+        held.set_action(0, true, false);
+        held.axes[1] = 1.0;
+        held.view_tick = Some(96.5);
+        let commands: Vec<InputCommand> = (0..HISTORY as u64)
+            .map(|i| held.repeated(100 + i))
+            .collect();
+        let one = encode_input(&commands[..1], &schema);
+        let all = encode_input(&commands, &schema);
+        assert!(
+            all.len() <= one.len() + 1,
+            "{} vs {} bytes",
+            all.len(),
+            one.len()
+        );
+        let back = decode_input(&all, &schema).unwrap().unwrap();
+        assert_eq!(back.len(), HISTORY);
+        for (i, command) in back.iter().enumerate() {
+            assert_eq!(command.tick, 100 + i as u64);
+            assert!(command.action_down(0) && !command.action_pressed(0));
+            assert_eq!(command.axis(1), 1.0);
+            assert_eq!(command.view_tick, Some(96.5 + i as f64));
+        }
+        // A change in the middle is sent in full, and the run after it refers to it.
+        let mut changed = commands.clone();
+        for command in &mut changed[4..] {
+            command.axes[1] = -1.0;
+        }
+        changed[4].set_action(1, true, true);
+        let back = decode_input(&encode_input(&changed, &schema), &schema)
+            .unwrap()
+            .unwrap();
+        assert_eq!(back[3].axis(1), 1.0);
+        assert!(back[4].action_pressed(1) && back[4].axis(1) == -1.0);
+        assert!(!back[5].action_pressed(1) && back[5].axis(1) == -1.0);
     }
 }

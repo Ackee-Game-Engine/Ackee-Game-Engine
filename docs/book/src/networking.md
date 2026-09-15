@@ -132,7 +132,9 @@ A client sends the server what its player does, one **command** per tick: the in
 networked actions (held and pressed bits) and axes (see [input](input.md)), plus the view's
 yaw and pitch (the `LocalView` resource, which gameplay or the camera keeps up to date).
 Every packet carries the last eight commands, so a lost packet costs nothing unless eight
-in a row go missing. The server keeps each client's commands by tick and, when it
+in a row go missing; a command the same as the one before it (a key held) takes one bit.
+Axes travel in 255 steps with zero and full deflection exact, and a client predicts its own
+player from the command as the server will read it, so both simulate the same values. The server keeps each client's commands by tick and, when it
 simulates a tick, uses that tick's command or repeats the last one it had (held actions
 and axes carry over, presses do not).
 
@@ -201,7 +203,10 @@ world.insert(player, Teleported);
 
 Gameplay code needs no marker for a real teleport: the server treats any replicated entity
 that moves farther than `ServerSession::teleport_distance` (4 m) in one tick as teleported,
-so a respawn from gameplay code snaps on every client. Add the marker from engine code for
+so a respawn from gameplay code snaps on every client. The mark goes out in every snapshot
+until each client has acknowledged one that carried it, so a lost snapshot does not lose the
+snap, and a client also snaps an entity whose next pose is further than that distance per
+tick from the last. Add the marker from engine code for
 shorter jumps that should not slide.
 
 The client session's `interpolation_stats` count how many frames were interpolated,
@@ -411,6 +416,17 @@ choose a listen or dedicated server with up to four clients and the network cond
 press Play. The server and every client run in the editor's process, each client in its own
 view with its own keyboard focus and stats. See
 [The editor](editor.md#playing-a-networked-game).
+
+## Testing a networked game
+
+Tests run a server and clients in one process over the loopback transport, with network
+conditions on each link. To give a client the same input on every run, replay a recording by
+tick: `world.insert_resource(TickInputReplay::new(recording))` on the client world, where each
+event's `frame` names the command tick it goes into. Over a clean link and a bad one, the
+server then simulates the same commands in the same ticks, and the runs can be compared.
+`ClientSession::replicated_values(id)` is what a client holds from the newest snapshot. The
+engine's `net_loopback.rs`, `net_arena_parity.rs` and `net_bandwidth.rs` tests do this with
+the net arena sample's bots.
 
 ## Joining a server
 

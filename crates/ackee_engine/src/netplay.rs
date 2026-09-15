@@ -233,6 +233,8 @@ pub struct ServerSession {
     /// Metres a replicated entity may move in one tick before clients are told it teleported
     /// ([`TELEPORT_DISTANCE`] by default).
     pub teleport_distance: f32,
+    /// The first snapshot tick that carried each entity's teleport mark.
+    teleport_marks: HashMap<Entity, u64>,
 }
 
 impl ServerSession {
@@ -345,6 +347,19 @@ pub struct ClientSession {
     pub stats: SessionStats,
 }
 
+impl ClientSession {
+    /// The replicated values the client holds for `id` from the newest snapshot applied
+    /// (the server's state at [`server_tick`](Self::server_tick)).
+    pub fn replicated_values(&self, id: NetId) -> Option<&EntityValues> {
+        self.snapshots.values(id)
+    }
+
+    /// Where the client's clock is: the tick of the command it builds next, less one.
+    pub fn client_tick(&self) -> Option<u64> {
+        self.clock.as_ref().map(|c| c.tick)
+    }
+}
+
 /// Counts of how remote entities were placed, for stats overlays and tests.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct InterpolationStats {
@@ -442,7 +457,15 @@ impl NetInputSource {
                 .session
                 .client_id()
                 .is_some_and(|id| owner == Owner::Client(id));
-            return match (mine, &client.replaying) {
+            // The client's own entity simulates the command it sends (at wire precision),
+            // live or replayed, so prediction agrees with the server.
+            let live = client.sender.latest().filter(|c| {
+                client
+                    .clock
+                    .as_ref()
+                    .is_some_and(|clock| clock.tick == c.tick)
+            });
+            return match (mine, client.replaying.as_ref().or(live)) {
                 (true, Some(command)) => Some(Some((command, &client.schema))),
                 (true, None) => None,
                 (false, _) => Some(None),
@@ -532,6 +555,7 @@ pub fn start_server(
         strike_limit: STRIKE_LIMIT,
         positions: HashMap::new(),
         teleport_distance: TELEPORT_DISTANCE,
+        teleport_marks: HashMap::new(),
     });
     world.insert_resource(role);
     set_input_source(world, true);
@@ -672,6 +696,7 @@ pub fn net_input(world: &mut World) {
         && session.session.is_joined()
     {
         let tick = clock.advance();
+        apply_tick_replay(world, tick);
         let mut command = InputCommand::empty(tick, &session.schema);
         if let (Some(map), Some(input)) = (world.resource::<InputMap>(), world.resource::<Input>())
         {
@@ -694,9 +719,48 @@ pub fn net_input(world: &mut World) {
             .remote_clock
             .as_ref()
             .and_then(RemoteClock::render_tick);
-        session.sender.push(command);
+        // What the server will read, which is also what this tick predicts with.
+        session.sender.push(command.quantized(&session.schema));
     }
     world.insert_resource(session);
+}
+
+/// Replays recorded input on a client by the tick of the command it goes into rather than
+/// by frame: each event's `frame` names a tick. Commands then carry the same input for the
+/// same server ticks whatever the link does to the client's clock, so a lossy run and a
+/// clean one can be compared tick for tick (tests and bots).
+#[derive(Debug, Clone, Default)]
+pub struct TickInputReplay {
+    pub recording: ackee_platform::InputRecording,
+    /// The last tick whose events were applied.
+    applied_through: Option<u64>,
+}
+
+impl TickInputReplay {
+    pub fn new(recording: ackee_platform::InputRecording) -> Self {
+        Self {
+            recording,
+            applied_through: None,
+        }
+    }
+}
+
+/// Client, before building the command for `tick`: applies the events up to it (ticks the
+/// clock jumped over included; nothing again when it jumps back).
+fn apply_tick_replay(world: &mut World, tick: u64) {
+    let Some(mut replay) = world.remove_resource::<TickInputReplay>() else {
+        return;
+    };
+    let from = replay.applied_through.map_or(0, |t| t + 1);
+    if tick >= from {
+        if let Some(input) = world.resource_mut::<Input>() {
+            for t in from..=tick {
+                replay.recording.apply(t, input);
+            }
+        }
+        replay.applied_through = Some(tick);
+    }
+    world.insert_resource(replay);
 }
 
 /// Fixed update, after physics: a server counts the tick.
@@ -1074,7 +1138,7 @@ fn server_send(world: &mut World) {
     if due && !clients.is_empty() {
         let entities = gather_entities(world, registry);
         session.snapshots.begin(&entities);
-        for peer in clients {
+        for &peer in &clients {
             let view = view_of(peer, &entities);
             let built = session
                 .snapshots
@@ -1089,12 +1153,27 @@ fn server_send(world: &mut World) {
             );
         }
         session.last_snapshot_tick = Some(tick);
+        // A teleport mark stays (and goes out in every snapshot) until each client has
+        // acknowledged a snapshot that carried it: a lost snapshot must not lose the snap.
         let marked: Vec<Entity> = world
             .query_ref::<(Entity, &Teleported)>()
             .map(|(e, _)| e)
             .collect();
+        session
+            .teleport_marks
+            .retain(|entity, _| marked.contains(entity));
         for entity in marked {
-            world.remove::<Teleported>(entity);
+            let sent = *session.teleport_marks.entry(entity).or_insert(tick);
+            let seen_by_all = clients.iter().all(|&peer| {
+                session
+                    .snapshots
+                    .acked(peer)
+                    .is_some_and(|acked| acked >= sent)
+            });
+            if seen_by_all {
+                world.remove::<Teleported>(entity);
+                session.teleport_marks.remove(&entity);
+            }
         }
     }
     // What gameplay did to cosmetic ragdolls, after this frame's spawns and snapshots.
@@ -1383,9 +1462,9 @@ fn apply_snapshot(world: &mut World, registry: &ReplicationRegistry, update: Sna
             let Some(pose) = pose_of(fields) else {
                 continue;
             };
-            let teleport = matches!(fields.get(2), Some(PropertyValue::Bool(true)));
             let buffer = session.interpolation.entry(id).or_default();
-            buffer.push(tick, pose, teleport);
+            let flagged = matches!(fields.get(2), Some(PropertyValue::Bool(true)));
+            buffer.arrive(tick, pose, flagged, TELEPORT_DISTANCE);
             if buffer.take_teleport() {
                 session.interpolation_stats.teleports += 1;
             }

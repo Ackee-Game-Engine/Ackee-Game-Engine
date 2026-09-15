@@ -63,7 +63,10 @@ authority. That leaves the well-trodden server-authoritative model with client p
   the input map's `networked` actions and axes and its view, keeps the last eight and sends
   them all in every packet on the unreliable channel; the server buffers each client's
   commands by tick and, simulating a tick, takes that tick's command or repeats the last
-  (held state carries over, presses do not). The script input API answers from the owning
+  (held state carries over, presses do not). Axes take 255 steps with an exact zero, a
+  command repeating the one before it costs a bit, and a client predicts its own entities
+  from its commands at wire precision (protocol 3, with the net arena tests). The script
+  input API answers from the owning
   client's command for scripts on that client's entities, through a hook in the script host
   that knows which entity's callback is running. The client's tick counter runs ahead of
   the server's by half the round trip plus a two-tick buffer; the server's input
@@ -97,7 +100,8 @@ authority. That leaves the well-trodden server-authoritative model with client p
   the entity crossing ground it never touched. The server also marks any replicated entity
   that moved more than `teleport_distance` (4 m, 240 m/s at 60 Hz) in one tick, so gameplay
   code in either language teleports by just moving the entity (added with the net arena
-  sample).
+  sample). The mark stays until every client has acknowledged a snapshot carrying it, and
+  clients also snap a pose too far from the last one to have been reached smoothly.
 - **RPCs** (added with the RPC milestone, ADR 0022): functions flagged `server` run on the
   server when their entity's owner calls them, `client` ones on the owning client, and
   `multicast` ones on the server and the clients the entity is relevant to, each reliable or

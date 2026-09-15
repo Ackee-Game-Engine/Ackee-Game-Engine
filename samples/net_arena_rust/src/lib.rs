@@ -36,6 +36,11 @@ fn forward(yaw_degrees: f32) -> Vec3 {
     Vec3::new(-yaw.sin(), 0.0, -yaw.cos())
 }
 
+/// `degrees` brought into `[-180, 180)`, where the replicated yaw is quantized.
+fn wrap_degrees(degrees: f32) -> f32 {
+    (degrees + 180.0).rem_euclid(360.0) - 180.0
+}
+
 /// A rotation of `yaw_degrees` about +Y, built from its half-angle sine and cosine.
 fn yaw_rotation(yaw_degrees: f32) -> Quat {
     let half = yaw_degrees * RADIANS_PER_DEGREE * 0.5;
@@ -122,8 +127,9 @@ pub struct Player {
     gravity: f32,
     #[property]
     damage: i32,
-    /// Degrees left of -Z the player faces.
-    #[property(replicated)]
+    /// Degrees left of -Z the player faces, in `[-180, 180)`, replicated to about a fiftieth of
+    /// a degree.
+    #[property(replicated, quantize(-180.0, 180.0, 14))]
     yaw_degrees: f32,
     #[property(replicated)]
     vertical_speed: f32,
@@ -315,16 +321,21 @@ impl Behaviour for Player {
             return;
         }
 
-        self.yaw_degrees -= ctx.axis("Turn") * self.turn_speed * step;
+        self.yaw_degrees =
+            wrap_degrees(self.yaw_degrees - ctx.axis("Turn") * self.turn_speed * step);
         let ahead = forward(self.yaw_degrees);
         let right = Vec3::new(-ahead.z, 0.0, ahead.x);
         let mut direction = ahead * ctx.axis("MoveY") + right * ctx.axis("MoveX");
         if direction.length() > 1.0 {
             direction = direction.normalize();
         }
+        // Walk, then fall, as two moves: a single move angled into the floor sometimes loses
+        // its horizontal part against the ground.
+        if direction != Vec3::ZERO {
+            ctx.move_character(direction * (self.move_speed * step), step);
+        }
         self.vertical_speed -= self.gravity * step;
-        let desired = direction * (self.move_speed * step) + Vec3::Y * (self.vertical_speed * step);
-        if let Some(movement) = ctx.move_character(desired, step)
+        if let Some(movement) = ctx.move_character(Vec3::Y * (self.vertical_speed * step), step)
             && movement.grounded
             && self.vertical_speed < 0.0
         {
@@ -536,6 +547,15 @@ mod tests {
             assert!((forward(yaw) - to_middle).length() < 1e-4, "slot {slot}");
         }
         assert_eq!(spawn_point(SPAWN_POINTS).0, spawn_point(0).0);
+    }
+
+    #[test]
+    fn yaw_wraps_into_a_half_open_turn() {
+        assert_eq!(wrap_degrees(0.0), 0.0);
+        assert_eq!(wrap_degrees(190.0), -170.0);
+        assert_eq!(wrap_degrees(-190.0), 170.0);
+        assert_eq!(wrap_degrees(180.0), -180.0);
+        assert!((forward(wrap_degrees(725.0)) - forward(5.0)).length() < 1e-4);
     }
 
     #[test]

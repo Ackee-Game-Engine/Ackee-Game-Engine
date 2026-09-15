@@ -118,3 +118,41 @@ fn play_mode_shows_the_game_camera() {
         "the game camera sees a different view ({differing} pixels differ)"
     );
 }
+
+#[test]
+fn networked_play_shows_a_view_per_client() {
+    use ackee_editor::Tab;
+    use ackee_editor_core::{NetPlayMode, NetPlaySettings};
+
+    let Some(image) = render(
+        |app| {
+            app.editor.net_play = NetPlaySettings {
+                mode: NetPlayMode::ListenServer,
+                clients: 2,
+                conditions: ackee_engine::net::NetworkConditions::PERFECT,
+            };
+            app.toggle_play();
+            assert_eq!(app.editor.play_clients(), 2);
+            for index in 0..2 {
+                assert!(
+                    app.dock.find_tab(&Tab::Client(index)).is_some(),
+                    "client {index} has a view"
+                );
+            }
+            // Bring the first client's view to the front and give it the keyboard.
+            let client = app.dock.find_tab(&Tab::Client(0)).unwrap();
+            let _ = app.dock.set_active_tab(client);
+            app.editor.focus_play_client(Some(0));
+        },
+        30,
+    ) else {
+        return;
+    };
+    save(&image, "editor_net_play.png");
+    // The client renders its own copy of the level where the viewport was.
+    let view = distinct_colors(&image, 360..920, 160..420);
+    assert!(
+        view > 60,
+        "the client's view shows the level ({view} colors)"
+    );
+}

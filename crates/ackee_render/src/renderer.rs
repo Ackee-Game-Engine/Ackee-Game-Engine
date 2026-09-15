@@ -665,6 +665,23 @@ impl Renderer {
         ))
     }
 
+    /// Another offscreen renderer on this renderer's GPU device and queue, so its target can
+    /// be shown beside this one's (the editor's client viewports). It has resources of its
+    /// own: meshes, textures and pipelines are made for it separately.
+    pub fn offscreen_sharing(&self, width: u32, height: u32) -> Self {
+        let (width, height) = (width.max(1), height.max(1));
+        let (texture, view) = create_offscreen_target(&self.device, width, height);
+        Self::build(
+            self.adapter.clone(),
+            self.device.clone(),
+            self.queue.clone(),
+            Target::Offscreen { texture, view },
+            OFFSCREEN_FORMAT,
+            width,
+            height,
+        )
+    }
+
     /// A wgpu instance configured from the environment (`WGPU_BACKEND` and friends).
     pub fn create_instance() -> wgpu::Instance {
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env())

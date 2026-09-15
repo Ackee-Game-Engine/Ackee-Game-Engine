@@ -398,6 +398,14 @@ let address = host_udp(world, "0.0.0.0:7777".parse()?, NetRole::DedicatedServer)
 let client_id = join_udp(world, "192.168.1.20:7777".parse()?)?;
 ```
 
+## Playing in the editor
+
+The editor plays networked scenes without starting anything else: in the **Network** panel,
+choose a listen or dedicated server with up to four clients and the network conditions, and
+press Play. The server and every client run in the editor's process, each client in its own
+view with its own keyboard focus and stats. See
+[The editor](editor.md#playing-a-networked-game).
+
 ## Joining a server
 
 `ackee_net::session` turns a transport connection into a client of the game. A `NetClient`

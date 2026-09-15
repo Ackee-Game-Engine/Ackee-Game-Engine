@@ -1,0 +1,72 @@
+// A door that opens when a player with enough keys walks into its trigger. Written by hand,
+// out of order: loading sorts it (see door.graph.ron for the canonical form).
+(
+    version: 1,
+    kind: Component,
+    variables: [
+        (name: "open_speed", type: "f32", default: Some(2.5), range: Some((0.1, 10.0)), tooltip: Some("Metres per second")),
+        (name: "is_open", type: "bool", flags: [save_game, replicated, replicated], notify: Some("OnIsOpen")),
+        (name: "keys_needed", type: "i32", default: Some(1), category: Some("Rules")),
+        (name: "offset", type: "vec3", default: Some([0.0, 3.0, 0.0])),
+        (name: "sounds", type: "array<asset>", default: Some(["sounds/open.wav", "sounds/close.wav"])),
+        (name: "mode", type: "DoorMode", default: Some("Sliding"), flags: [replicated], quantization: Some((0.0, 4.0, 3))),
+    ],
+    event_graphs: [
+        (
+            name: "EventGraph",
+            nodes: [
+                (id: 7, key: "engine.Transform.SetLocalLocation", pos: (640.0, 80.0)),
+                (id: 3, key: "flow.Branch", pos: (320.0, 80.0)),
+                (id: 1, key: "event.TriggerEnter", pos: (0.0, 80.0), comment: Some("Players only")),
+                (id: 12, key: "future.Teleport", pos: (0.0, 400.0), pins: {"Where": [1.0, 2.0, 3.0], "Fast": true}, settings: {"mode": "blink"}),
+                (id: 4, key: "math.GreaterEqual.i32", pos: (160.0, 200.0), pins: {"B": 1}),
+            ],
+            links: [
+                (from: (3, "True"), to: (7, "exec")),
+                (from: (1, "then"), to: (3, "exec")),
+                (from: (4, "Result"), to: (3, "Condition")),
+                (from: (1, "then"), to: (3, "exec")),
+            ],
+            comments: [
+                (id: 20, pos: (-40.0, 20.0), size: (900.0, 320.0), text: "Opening", color: Some((0.2, 0.4, 0.8, 0.5))),
+            ],
+        ),
+    ],
+    functions: [
+        (
+            name: "OnIsOpen",
+            nodes: [
+                (id: 2, key: "sound.Play", pos: (240.0, 0.0)),
+                (id: 1, key: "function.Entry", pos: (0.0, 0.0)),
+            ],
+            links: [(from: (1, "then"), to: (2, "exec"))],
+        ),
+        (
+            name: "CanOpen",
+            inputs: [(name: "keys", type: "i32")],
+            outputs: [(name: "allowed", type: "bool")],
+            flags: [pure],
+            locals: [(name: "spare", type: "i32", default: Some(0))],
+            tooltip: Some("Whether enough keys are held"),
+            category: Some("Rules"),
+            nodes: [
+                (id: 1, key: "function.Entry", pos: (0.0, 0.0)),
+                (id: 2, key: "function.Return", pos: (400.0, 0.0)),
+            ],
+        ),
+        (
+            name: "ServerOpen",
+            flags: [reliable, rpc_server],
+        ),
+    ],
+    macros: [
+        (
+            name: "OpenOnce",
+            inputs: [(name: "In", type: "exec"), (name: "Target", type: "wildcard")],
+            outputs: [(name: "Out", type: "exec")],
+            tooltip: Some("Opens the target the first time only"),
+            category: Some("Flow"),
+            nodes: [(id: 1, key: "flow.DoOnce", pos: (0.0, 0.0))],
+        ),
+    ],
+)

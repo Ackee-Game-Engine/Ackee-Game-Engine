@@ -1,0 +1,582 @@
+//! Checks on an asset's structure that need no node registry and no loaded modules.
+//!
+//! [`GraphAsset::validate`] reports what makes an asset unusable whatever nodes exist:
+//! names, duplicate ids, links to nodes that aren't there, flags that contradict each other,
+//! defaults that don't fit their type. Whether pins exist and types connect is the
+//! compiler's job, against the registry.
+
+use std::collections::BTreeSet;
+
+use crate::asset::{
+    FunctionFlag, GraphAsset, GraphBody, GraphKind, Param, VariableFlag, literal_value,
+};
+use crate::diagnostic::{Diagnostic, Location, Section};
+use crate::types::{PinType, is_identifier, is_path};
+
+impl GraphAsset {
+    /// Errors and warnings about the asset's structure, in file order.
+    pub fn validate(&self) -> Vec<Diagnostic> {
+        let mut out = Vec::new();
+        self.check_kind(&mut out);
+        self.check_variables(&mut out);
+        self.check_functions(&mut out);
+        self.check_macros(&mut out);
+        unique_names(
+            self.event_graphs.iter().map(|g| g.name.as_str()),
+            Section::EventGraph,
+            "event graph",
+            &mut out,
+        );
+        for (section, body) in self.bodies() {
+            check_body(section, body, &mut out);
+        }
+        out
+    }
+
+    /// A warning for every node whose key `is_known` doesn't recognize. The nodes stay in
+    /// the asset as they were written, so saving it loses nothing.
+    pub fn unknown_keys(&self, is_known: &dyn Fn(&str) -> bool) -> Vec<Diagnostic> {
+        let mut out = Vec::new();
+        for (section, body) in self.bodies() {
+            for node in body.nodes() {
+                if !is_known(&node.key) {
+                    out.push(Diagnostic::warning(
+                        Location::section(section.clone()).node(node.id),
+                        format!("unknown node `{}`; it is kept but does nothing", node.key),
+                    ));
+                }
+            }
+        }
+        out
+    }
+
+    fn check_kind(&self, out: &mut Vec<Diagnostic>) {
+        let asset = Location::asset;
+        match self.kind {
+            GraphKind::Component => {}
+            GraphKind::FunctionLibrary => {
+                if !self.variables.is_empty() {
+                    out.push(Diagnostic::error(
+                        asset(),
+                        "a function library has no variables",
+                    ));
+                }
+                if !self.event_graphs.is_empty() {
+                    out.push(Diagnostic::error(
+                        asset(),
+                        "a function library has no event graphs",
+                    ));
+                }
+            }
+            GraphKind::MacroLibrary => {
+                if !self.variables.is_empty()
+                    || !self.event_graphs.is_empty()
+                    || !self.functions.is_empty()
+                {
+                    out.push(Diagnostic::error(
+                        asset(),
+                        "a macro library holds only macros",
+                    ));
+                }
+            }
+        }
+    }
+
+    fn check_variables(&self, out: &mut Vec<Diagnostic>) {
+        unique_names(
+            self.variables.iter().map(|v| v.name.as_str()),
+            Section::Variable,
+            "variable",
+            out,
+        );
+        for variable in &self.variables {
+            let here = || Location::section(Section::Variable(variable.name.clone()));
+            if self.function(&variable.name).is_some() {
+                out.push(Diagnostic::error(
+                    here(),
+                    format!("a function is also named `{}`", variable.name),
+                ));
+            }
+            // Types that name enums or structs are checked when modules are loaded.
+            if variable.ty.names().is_empty()
+                && let Ok(ty) = variable.ty.resolve(&|_| None)
+                && literal_value(variable.default.as_ref(), &ty).is_none()
+            {
+                out.push(Diagnostic::error(
+                    here(),
+                    format!("the default value is not of type `{}`", variable.ty),
+                ));
+            }
+            if variable.has_flag(VariableFlag::Transient)
+                && variable.has_flag(VariableFlag::SaveGame)
+            {
+                out.push(Diagnostic::error(
+                    here(),
+                    "a transient variable can't be saved",
+                ));
+            }
+            if let Some((min, max)) = variable.range
+                && min > max
+            {
+                out.push(Diagnostic::error(
+                    here(),
+                    format!("the range {min}..{max} is empty"),
+                ));
+            }
+            if let Some(q) = variable.quantization
+                && (q.0 >= q.1 || !(1..=32).contains(&q.2))
+            {
+                out.push(Diagnostic::error(
+                    here(),
+                    "quantization needs min < max and 1 to 32 bits",
+                ));
+            }
+            if variable.quantization.is_some() && !variable.has_flag(VariableFlag::Replicated) {
+                out.push(Diagnostic::warning(
+                    here(),
+                    "quantization only matters for replicated variables",
+                ));
+            }
+            if let Some(notify) = &variable.notify {
+                if !variable.has_flag(VariableFlag::Replicated) {
+                    out.push(Diagnostic::error(
+                        here(),
+                        "only replicated variables have a notify function",
+                    ));
+                }
+                match self.function(notify) {
+                    None => out.push(Diagnostic::error(
+                        here(),
+                        format!("no function `{notify}` to notify"),
+                    )),
+                    Some(function) if !function.inputs.is_empty() => {
+                        out.push(Diagnostic::error(
+                            here(),
+                            format!("the notify function `{notify}` must take no inputs"),
+                        ));
+                    }
+                    Some(_) => {}
+                }
+            }
+        }
+    }
+
+    fn check_functions(&self, out: &mut Vec<Diagnostic>) {
+        unique_names(
+            self.functions.iter().map(|f| f.name.as_str()),
+            Section::Function,
+            "function",
+            out,
+        );
+        for function in &self.functions {
+            let here = || Location::section(Section::Function(function.name.clone()));
+            check_params(&function.inputs, &function.outputs, false, &here, out);
+            let rpcs = function.flags.iter().filter(|f| f.is_rpc()).count();
+            if rpcs > 1 {
+                out.push(Diagnostic::error(here(), "a function is one kind of RPC"));
+            }
+            if function.has_flag(FunctionFlag::Reliable) && rpcs == 0 {
+                out.push(Diagnostic::error(here(), "only RPCs are reliable"));
+            }
+            if rpcs > 0 {
+                if function.has_flag(FunctionFlag::Pure) {
+                    out.push(Diagnostic::error(here(), "an RPC can't be pure"));
+                }
+                if !function.outputs.is_empty() {
+                    out.push(Diagnostic::error(here(), "an RPC has no outputs"));
+                }
+                if self.kind != GraphKind::Component {
+                    out.push(Diagnostic::error(
+                        here(),
+                        "only component functions can be RPCs",
+                    ));
+                }
+            }
+            let params: BTreeSet<&str> = function
+                .inputs
+                .iter()
+                .chain(&function.outputs)
+                .map(|p| p.name.as_str())
+                .collect();
+            let mut locals = BTreeSet::new();
+            for local in &function.locals {
+                if !is_identifier(&local.name) {
+                    out.push(Diagnostic::error(
+                        here(),
+                        format!("`{}` is not a valid local variable name", local.name),
+                    ));
+                } else if params.contains(local.name.as_str()) {
+                    out.push(Diagnostic::error(
+                        here(),
+                        format!("the local `{}` has the name of a parameter", local.name),
+                    ));
+                } else if !locals.insert(local.name.as_str()) {
+                    out.push(Diagnostic::error(
+                        here(),
+                        format!("two locals are named `{}`", local.name),
+                    ));
+                }
+                if local.ty.names().is_empty()
+                    && let Ok(ty) = local.ty.resolve(&|_| None)
+                    && literal_value(local.default.as_ref(), &ty).is_none()
+                {
+                    out.push(Diagnostic::error(
+                        here(),
+                        format!(
+                            "the default of local `{}` is not of type `{}`",
+                            local.name, local.ty
+                        ),
+                    ));
+                }
+            }
+        }
+    }
+
+    fn check_macros(&self, out: &mut Vec<Diagnostic>) {
+        unique_names(
+            self.macros.iter().map(|m| m.name.as_str()),
+            Section::Macro,
+            "macro",
+            out,
+        );
+        for def in &self.macros {
+            let here = || Location::section(Section::Macro(def.name.clone()));
+            check_params(&def.inputs, &def.outputs, true, &here, out);
+        }
+    }
+}
+
+/// Names must be identifiers, and unique within their kind.
+fn unique_names<'a>(
+    names: impl Iterator<Item = &'a str>,
+    section: fn(String) -> Section,
+    what: &str,
+    out: &mut Vec<Diagnostic>,
+) {
+    let mut seen = BTreeSet::new();
+    for name in names {
+        let here = Location::section(section(name.to_owned()));
+        if !is_identifier(name) {
+            out.push(Diagnostic::error(
+                here,
+                format!("`{name}` is not a valid {what} name"),
+            ));
+        } else if !seen.insert(name) {
+            out.push(Diagnostic::error(
+                here,
+                format!("two {what}s are named `{name}`"),
+            ));
+        }
+    }
+}
+
+/// Parameter names are identifiers and unique on each side. Functions pass values only;
+/// macros may also have execution and wildcard pins.
+fn check_params(
+    inputs: &[Param],
+    outputs: &[Param],
+    is_macro: bool,
+    here: &dyn Fn() -> Location,
+    out: &mut Vec<Diagnostic>,
+) {
+    for (side, params) in [("input", inputs), ("output", outputs)] {
+        let mut seen = BTreeSet::new();
+        for param in params {
+            if !is_identifier(&param.name) {
+                out.push(Diagnostic::error(
+                    here(),
+                    format!("`{}` is not a valid {side} name", param.name),
+                ));
+            } else if !seen.insert(param.name.as_str()) {
+                out.push(Diagnostic::error(
+                    here(),
+                    format!("two {side}s are named `{}`", param.name),
+                ));
+            }
+            if !is_macro && !matches!(param.ty, PinType::Value(_)) {
+                out.push(Diagnostic::error(
+                    here(),
+                    format!(
+                        "the {side} `{}` of a function must be a value, not {}",
+                        param.name, param.ty
+                    ),
+                ));
+            }
+        }
+    }
+}
+
+fn check_body(section: Section, body: &dyn GraphBody, out: &mut Vec<Diagnostic>) {
+    let here = || Location::section(section.clone());
+    let mut ids = BTreeSet::new();
+    for id in body
+        .nodes()
+        .iter()
+        .map(|n| n.id)
+        .chain(body.comments().iter().map(|c| c.id))
+    {
+        if !ids.insert(id) {
+            out.push(Diagnostic::error(
+                here().node(id),
+                format!("two nodes or comments have the id {id}"),
+            ));
+        }
+    }
+    for node in body.nodes() {
+        if !is_path(&node.key) {
+            out.push(Diagnostic::error(
+                here().node(node.id),
+                format!("`{}` is not a node key", node.key),
+            ));
+        }
+        for pin in node.pins.keys() {
+            if pin.is_empty() {
+                out.push(Diagnostic::error(here().node(node.id), "a pin has no name"));
+            }
+        }
+    }
+    let nodes: BTreeSet<_> = body.nodes().iter().map(|n| n.id).collect();
+    for link in body.links() {
+        for end in [&link.from, &link.to] {
+            if !nodes.contains(&end.node()) {
+                out.push(Diagnostic::error(
+                    here().node(end.node()).pin(end.pin()),
+                    format!("a link refers to node {}, which doesn't exist", end.node()),
+                ));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ackee_reflect::PropertyType;
+    use ackee_scene::format::PropertyLiteral;
+
+    use super::*;
+    use crate::asset::{
+        Comment, EventGraph, Function, Link, Local, Macro, Node, NodeId, PinRef, QuantizationDesc,
+        Variable,
+    };
+    use crate::types::TypeExpr;
+
+    fn simple(kind: PropertyType) -> TypeExpr {
+        TypeExpr::Simple(kind)
+    }
+
+    fn messages(asset: &GraphAsset) -> Vec<String> {
+        asset.validate().iter().map(ToString::to_string).collect()
+    }
+
+    #[test]
+    fn a_sound_asset_has_no_diagnostics() {
+        let mut asset = GraphAsset::new(GraphKind::Component);
+        let mut open = Variable::new("is_open", simple(PropertyType::Bool));
+        open.flags = vec![VariableFlag::Replicated];
+        open.notify = Some("OnOpen".into());
+        asset.variables.push(open);
+        asset.variables.push(Variable::new(
+            "targets",
+            TypeExpr::parse("array<Mode>").unwrap(),
+        ));
+        asset.functions.push(Function {
+            name: "OnOpen".into(),
+            ..Function::default()
+        });
+        asset.event_graphs.push(EventGraph {
+            name: "EventGraph".into(),
+            nodes: vec![
+                Node::new(NodeId(1), "event.BeginPlay", [0.0, 0.0]),
+                Node::new(NodeId(2), "flow.Branch", [200.0, 0.0]),
+            ],
+            links: vec![Link::new(
+                PinRef::new(NodeId(1), "then"),
+                PinRef::new(NodeId(2), "exec"),
+            )],
+            comments: Vec::new(),
+        });
+        asset.macros.push(Macro {
+            name: "Twice".into(),
+            inputs: vec![Param::new("In", PinType::Exec)],
+            outputs: vec![Param::new("Out", PinType::Exec)],
+            ..Macro::default()
+        });
+        assert_eq!(messages(&asset), Vec::<String>::new());
+    }
+
+    #[test]
+    fn names_and_kinds_are_checked() {
+        let mut asset = GraphAsset::new(GraphKind::FunctionLibrary);
+        asset
+            .variables
+            .push(Variable::new("speed", simple(PropertyType::F32)));
+        asset
+            .variables
+            .push(Variable::new("speed", simple(PropertyType::F32)));
+        asset
+            .variables
+            .push(Variable::new("2fast", simple(PropertyType::F32)));
+        asset.event_graphs.push(EventGraph::default());
+        asset.functions.push(Function {
+            name: "speed".into(),
+            inputs: vec![
+                Param::new("a", PinType::Exec),
+                Param::new("a", simple(PropertyType::I32)),
+            ],
+            locals: vec![
+                Local {
+                    name: "a".into(),
+                    ty: simple(PropertyType::I32),
+                    default: None,
+                },
+                Local {
+                    name: "b".into(),
+                    ty: simple(PropertyType::I32),
+                    default: Some(PropertyLiteral::Bool(true)),
+                },
+            ],
+            ..Function::default()
+        });
+        assert_eq!(
+            messages(&asset),
+            [
+                "error: asset: a function library has no variables",
+                "error: asset: a function library has no event graphs",
+                "error: variable `speed`: two variables are named `speed`",
+                "error: variable `2fast`: `2fast` is not a valid variable name",
+                "error: variable `speed`: a function is also named `speed`",
+                "error: variable `speed`: a function is also named `speed`",
+                "error: function `speed`: the input `a` of a function must be a value, not exec",
+                "error: function `speed`: two inputs are named `a`",
+                "error: function `speed`: the local `a` has the name of a parameter",
+                "error: function `speed`: the default of local `b` is not of type `i32`",
+                "error: event graph ``: `` is not a valid event graph name",
+            ]
+        );
+        let mut macros = GraphAsset::new(GraphKind::MacroLibrary);
+        macros.functions.push(Function {
+            name: "F".into(),
+            ..Function::default()
+        });
+        assert_eq!(
+            messages(&macros),
+            ["error: asset: a macro library holds only macros"]
+        );
+    }
+
+    #[test]
+    fn variable_flags_and_metadata_are_checked() {
+        let mut asset = GraphAsset::new(GraphKind::Component);
+        let mut v = Variable::new("v", simple(PropertyType::Vec3));
+        v.default = Some(PropertyLiteral::Vector(vec![1.0, 2.0]));
+        v.flags = vec![VariableFlag::Transient, VariableFlag::SaveGame];
+        v.range = Some((5.0, 1.0));
+        v.quantization = Some(QuantizationDesc(0.0, 1.0, 40));
+        v.notify = Some("Missing".into());
+        asset.variables.push(v);
+        let mut w = Variable::new("w", simple(PropertyType::I32));
+        w.flags = vec![VariableFlag::Replicated];
+        w.notify = Some("Takes".into());
+        asset.variables.push(w);
+        asset.functions.push(Function {
+            name: "Takes".into(),
+            inputs: vec![Param::new("x", simple(PropertyType::I32))],
+            ..Function::default()
+        });
+        assert_eq!(
+            messages(&asset),
+            [
+                "error: variable `v`: the default value is not of type `vec3`",
+                "error: variable `v`: a transient variable can't be saved",
+                "error: variable `v`: the range 5..1 is empty",
+                "error: variable `v`: quantization needs min < max and 1 to 32 bits",
+                "warning: variable `v`: quantization only matters for replicated variables",
+                "error: variable `v`: only replicated variables have a notify function",
+                "error: variable `v`: no function `Missing` to notify",
+                "error: variable `w`: the notify function `Takes` must take no inputs",
+            ]
+        );
+    }
+
+    #[test]
+    fn rpc_flags_are_checked() {
+        let mut asset = GraphAsset::new(GraphKind::Component);
+        asset.functions.push(Function {
+            name: "A".into(),
+            flags: vec![
+                FunctionFlag::RpcServer,
+                FunctionFlag::RpcClient,
+                FunctionFlag::Pure,
+            ],
+            outputs: vec![Param::new("r", simple(PropertyType::I32))],
+            ..Function::default()
+        });
+        asset.functions.push(Function {
+            name: "B".into(),
+            flags: vec![FunctionFlag::Reliable],
+            ..Function::default()
+        });
+        assert_eq!(
+            messages(&asset),
+            [
+                "error: function `A`: a function is one kind of RPC",
+                "error: function `A`: an RPC can't be pure",
+                "error: function `A`: an RPC has no outputs",
+                "error: function `B`: only RPCs are reliable",
+            ]
+        );
+        let mut library = GraphAsset::new(GraphKind::FunctionLibrary);
+        library.functions.push(Function {
+            name: "C".into(),
+            flags: vec![FunctionFlag::RpcMulticast],
+            ..Function::default()
+        });
+        assert_eq!(
+            messages(&library),
+            ["error: function `C`: only component functions can be RPCs"]
+        );
+    }
+
+    #[test]
+    fn node_ids_keys_and_links_are_checked() {
+        let mut asset = GraphAsset::new(GraphKind::Component);
+        let mut graph = EventGraph {
+            name: "EventGraph".into(),
+            nodes: vec![
+                Node::new(NodeId(1), "event.Tick", [0.0, 0.0]),
+                Node::new(NodeId(1), "not a key", [0.0, 0.0]),
+            ],
+            links: vec![Link::new(
+                PinRef::new(NodeId(1), "then"),
+                PinRef::new(NodeId(7), "exec"),
+            )],
+            comments: vec![Comment {
+                id: NodeId(1),
+                pos: [0.0, 0.0],
+                size: [1.0, 1.0],
+                text: String::new(),
+                color: None,
+            }],
+        };
+        graph.nodes[0]
+            .pins
+            .insert(String::new(), PropertyLiteral::Bool(true));
+        asset.event_graphs.push(graph);
+        assert_eq!(
+            messages(&asset),
+            [
+                "error: event graph `EventGraph`, node 1: two nodes or comments have the id 1",
+                "error: event graph `EventGraph`, node 1: two nodes or comments have the id 1",
+                "error: event graph `EventGraph`, node 1: a pin has no name",
+                "error: event graph `EventGraph`, node 1: `not a key` is not a node key",
+                "error: event graph `EventGraph`, node 7, pin `exec`: a link refers to node 7, which doesn't exist",
+            ]
+        );
+        let warnings = asset.unknown_keys(&|key| key == "event.Tick");
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(
+            warnings[0].to_string(),
+            "warning: event graph `EventGraph`, node 1: unknown node `not a key`; it is kept but does nothing"
+        );
+    }
+}

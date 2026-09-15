@@ -9,3 +9,4 @@
 *.probes binary
 *.envmap binary
 *.ackpak binary
+*.graph.ron text eol=lf

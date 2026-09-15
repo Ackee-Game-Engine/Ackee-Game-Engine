@@ -23,9 +23,9 @@ An entity with a `terrain` component places one, centered on the entity:
 
 Only the entity's position applies: terrains are not rotated or scaled.
 
-> Rendering, collisions, streaming, foliage and the editor's terrain tools are being added
-> through Phase 12 (see the roadmap). So far, a terrain's data loads and cooks, and the
-> component is available to gameplay code.
+> Collisions, streaming, foliage and the editor's terrain tools are being added through
+> Phase 12 (see the roadmap). So far, a terrain's data loads, cooks and renders with textured
+> layers, and the component is available to gameplay code.
 
 ## Files
 A terrain is a manifest plus one file per tile, in a directory named after it:
@@ -46,9 +46,9 @@ The manifest lists the tile grid, the layers painted on it, and a content hash f
     version: 1,
     tiles: (8, 8),
     layers: [
-        (name: "grass"),
-        (name: "sand"),
-        (name: "rock"),
+        (name: "grass", albedo_texture: Some("textures/grass.png")),
+        (name: "sand", albedo: (0.62, 0.55, 0.38), roughness: 0.8),
+        (name: "rock", size: 6.0, albedo_texture: Some("textures/rock.png")),
     ],
     hashes: [
         "5f0c3a9e81d2b467",
@@ -57,7 +57,8 @@ The manifest lists the tile grid, the layers painted on it, and a content hash f
 )
 ```
 
-Tools write these files; you don't edit them by hand. Each tile holds:
+Tools write the tiles and their hashes. The layer settings (see [Layers](#layers)) can be
+edited by hand. Each tile holds:
 
 - **Heights:** 257 × 257 16-bit samples. The last row and column repeat the neighbouring
   tile's first, so tiles meet without gaps. One sample step is `height_scale / 65535`, which
@@ -71,6 +72,67 @@ Tools write these files; you don't edit them by hand. Each tile holds:
 The hashes tie the files together. If a tile doesn't match the hash its manifest records, the
 terrain refuses to load with "save the terrain again". Saving through the engine's terrain
 API writes only the tiles that changed, then the manifest.
+
+## Layers
+Each layer can have up to three textures, named relative to the asset directory:
+
+```ron
+(
+    name: "rock",
+    size: 6.0,
+    albedo_texture: Some("textures/rock_albedo.png"),
+    normal_texture: Some("textures/rock_normal.png"),
+    orm_texture: Some("textures/rock_orm.png"),
+),
+```
+
+- `albedo_texture`: the colour. Its alpha is the layer's height map (see below); leave it
+  opaque if you don't have one.
+- `normal_texture`: a tangent-space normal map with green pointing up the image (the glTF and
+  OpenGL convention).
+- `orm_texture`: ambient occlusion in red, roughness in green, metallic in blue.
+- `size`: how many meters one repeat of the textures covers (4 m by default).
+- `albedo`, `roughness` and `normal_scale` multiply the textures (and give an untextured layer
+  its colour and roughness).
+
+All textures of one kind (every layer's albedo, say) are drawn at one size. Give them the same
+size, or sizes that are powers of two apart (a 2048² texture next to 1024² ones is drawn from
+its 1024² mip level). `ackee cook` refuses other sizes, and compresses the textures like
+material textures.
+
+Two settings apply to the whole terrain:
+
+- `height_blend` (0.2): where layers are painted over each other, the one with the higher
+  height map shows first, and a layer more than this far below the top one disappears. Lower
+  values give sharper, more detailed transitions; 1 blends almost evenly.
+- `macro_variation` (0.25): large-scale brightness noise that hides texture repetition in the
+  distance. 0 turns it off.
+
+Steep slopes are textured from the side as well as from above (triplanar mapping), so cliffs
+don't smear. The Downlevel tier draws the first four layers only and uses side projections
+near the camera only.
+
+## Rendering
+A scene's terrain is drawn as soon as it spawns in a game with a window (headless worlds skip
+it). The renderer draws nearby ground in full detail and distant ground coarser:
+
+- Each tile is a quadtree of patches of 32, 64, 128 and 256 cells, all drawn with one shared
+  32 × 32 grid. Nearby patches use every height sample, distant ones every eighth.
+- Near the end of its range, a patch's vertices slide smoothly onto the coarser grid, so
+  detail changes without popping and patches of different detail meet without cracks.
+- Normals and holes are shaded per pixel from the full-resolution tile, whatever detail the
+  geometry has.
+- Terrain casts and receives shadows (cascades use coarser patches), is lit by local lights,
+  light probes and the sky, and works with ambient occlusion and TAA.
+- Both render tiers draw it the same way: heights are read in the vertex shader with
+  `textureLoad`, which the Downlevel tier supports.
+
+The GPU holds up to 64 tiles of a terrain at once. Until streaming arrives, a larger terrain
+draws the 64 tiles nearest its center and logs a warning.
+
+Renderer code can draw terrains without scenes: `Renderer::create_terrain` makes a GPU
+terrain, `upload_terrain_tile` and `remove_terrain_tile` add and remove tiles, and a
+`TerrainRenderer` component on an entity draws it at the entity's translation.
 
 ## Heights, normals and layers
 `ackee_terrain::TerrainQuery` answers questions about the ground under a point, given in the

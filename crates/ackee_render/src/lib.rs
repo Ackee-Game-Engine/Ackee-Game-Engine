@@ -30,6 +30,7 @@ mod renderer;
 mod screen_space;
 pub mod shader;
 pub mod shadows;
+pub mod terrain;
 pub mod ui;
 
 pub use caps::{RenderCaps, Tier};
@@ -47,6 +48,10 @@ pub use renderer::{DebugView, MaterialTemplate};
 pub use renderer::{
     GpuMesh, GpuTexture, Material, MaterialDesc, MaterialTexture, Readback, Renderer, RendererInfo,
     TextureOptions, read_texture, read_texture_async,
+};
+pub use terrain::{
+    GpuTerrain, TerrainDesc, TerrainLayerLook, TerrainLayerTextures, TerrainRenderer,
+    TerrainTextureMisfit,
 };
 
 /// Re-exported so applications can pass wgpu surface targets without a direct dependency.

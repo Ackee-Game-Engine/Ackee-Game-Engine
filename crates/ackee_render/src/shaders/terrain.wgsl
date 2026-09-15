@@ -1,0 +1,291 @@
+// Terrain forward shader: CDLOD geometry (common/terrain.wgsl) shaded like a lit material from
+// the splat layers' textures.
+//
+// - Each layer has albedo (height in alpha), normal and ORM textures in three arrays, repeating
+//   every `1 / tiling.x` meters in world space.
+// - Painted weights are sharpened by the layers' heights, so a layer shows first where its
+//   height map is high (stones through sand) instead of fading evenly.
+// - Steep ground is textured from the sides too (triplanar mapping), so cliffs don't smear.
+//   The Downlevel tier fades that out beyond the nearest level of detail.
+// - Low-frequency noise varies the brightness across the terrain to hide the tiling.
+// The Full tier blends all eight layers; Downlevel the first four.
+
+#include "common/lighting.wgsl"
+#include "common/terrain.wgsl"
+
+#ifdef TIER_FULL
+const SHADER_LAYERS: u32 = 8u;
+#else
+const SHADER_LAYERS: u32 = 4u;
+#endif
+
+// Layers and projections weighing less than this are not sampled.
+const MIN_LAYER_WEIGHT: f32 = 0.002;
+const MIN_PROJECTION_WEIGHT: f32 = 0.05;
+
+const KIND_ALBEDO: u32 = 0u;
+const KIND_NORMAL: u32 = 1u;
+const KIND_ORM: u32 = 2u;
+
+struct TerrainOut {
+    @builtin(position) clip_position: vec4<f32>,
+    @location(0) world_position: vec3<f32>,
+    @location(1) cell: vec2<f32>,
+    @location(2) @interpolate(flat) slot: u32,
+};
+
+@vertex
+fn vs_terrain(v: TerrainVertex) -> TerrainOut {
+    let point = terrain_point(v);
+    var out: TerrainOut;
+    out.clip_position = frame.view_proj * vec4<f32>(point.world, 1.0);
+    out.world_position = point.world;
+    out.cell = point.cell;
+    out.slot = point.slot;
+    return out;
+}
+
+// The painted weight of every layer under a position, summing to 1 (unpainted ground is the
+// first layer).
+fn splat_weights(slot: u32, cell: vec2<f32>) -> array<f32, 8> {
+    let uv = (cell + 0.5) / f32(TERRAIN_SAMPLES);
+    let first = textureSampleLevel(terrain_splat, terrain_sampler, uv, i32(slot * 2u), 0.0);
+    var weights = array<f32, 8>(first.r, first.g, first.b, first.a, 0.0, 0.0, 0.0, 0.0);
+#ifdef TIER_FULL
+    let second = textureSampleLevel(terrain_splat, terrain_sampler, uv, i32(slot * 2u + 1u), 0.0);
+    weights[4] = second.r;
+    weights[5] = second.g;
+    weights[6] = second.b;
+    weights[7] = second.a;
+#endif
+    let layers = min(u32(terrain.params.w), SHADER_LAYERS);
+    var total = 0.0;
+    for (var i = 0u; i < 8u; i++) {
+        if i >= layers {
+            weights[i] = 0.0;
+        }
+        total += weights[i];
+    }
+    if total <= 0.0 {
+        weights[0] = 1.0;
+        total = 1.0;
+    }
+    for (var i = 0u; i < 8u; i++) {
+        weights[i] /= total;
+    }
+    return weights;
+}
+
+// Where the three planar projections of a point sample, and how much each counts.
+struct Projections {
+    // X, Y and Z projections, summing to 1; zero for those not sampled.
+    weights: vec3<f32>,
+    uv_x: vec2<f32>,
+    uv_y: vec2<f32>,
+    uv_z: vec2<f32>,
+    // Each uv's change per pixel, horizontally then vertically.
+    dx_x: vec2<f32>,
+    dy_x: vec2<f32>,
+    dx_y: vec2<f32>,
+    dy_y: vec2<f32>,
+    dx_z: vec2<f32>,
+    dy_z: vec2<f32>,
+    // Which way the surface faces along each axis (±1).
+    facing: vec3<f32>,
+};
+
+// The projections of `p` with derivatives `dx` and `dy`, for a surface with normal `n`. Image
+// up is world up on the side projections and −Z (for ground facing up) on the top one, and
+// each projection's tangent frame is right-handed around the axis it faces, so textures
+// aren't mirrored. `side` scales the side projections (0 turns triplanar mapping off).
+fn projections(p: vec3<f32>, dx: vec3<f32>, dy: vec3<f32>, n: vec3<f32>, side: f32) -> Projections {
+    var pr: Projections;
+    let s = select(vec3<f32>(-1.0), vec3<f32>(1.0), n >= vec3<f32>(0.0));
+    pr.facing = s;
+    var w = pow(abs(n), vec3<f32>(4.0));
+    w = vec3<f32>(w.x * side, w.y + 1e-5, w.z * side);
+    w /= w.x + w.y + w.z;
+    w = select(w, vec3<f32>(0.0), w < vec3<f32>(MIN_PROJECTION_WEIGHT));
+    pr.weights = w / (w.x + w.y + w.z);
+    pr.uv_x = vec2<f32>(-s.x * p.z, -p.y);
+    pr.dx_x = vec2<f32>(-s.x * dx.z, -dx.y);
+    pr.dy_x = vec2<f32>(-s.x * dy.z, -dy.y);
+    pr.uv_y = vec2<f32>(p.x, s.y * p.z);
+    pr.dx_y = vec2<f32>(dx.x, s.y * dx.z);
+    pr.dy_y = vec2<f32>(dy.x, s.y * dy.z);
+    pr.uv_z = vec2<f32>(s.z * p.x, -p.y);
+    pr.dx_z = vec2<f32>(s.z * dx.x, -dx.y);
+    pr.dy_z = vec2<f32>(s.z * dy.x, -dy.y);
+    return pr;
+}
+
+fn layer_texel(kind: u32, uv: vec2<f32>, layer: u32, dx: vec2<f32>, dy: vec2<f32>) -> vec4<f32> {
+    switch kind {
+        case 0u: {
+            return textureSampleGrad(terrain_albedo, terrain_layer_sampler, uv, i32(layer), dx, dy);
+        }
+        case 1u: {
+            return textureSampleGrad(terrain_normals, terrain_layer_sampler, uv, i32(layer), dx, dy);
+        }
+        default: {
+            return textureSampleGrad(terrain_orm, terrain_layer_sampler, uv, i32(layer), dx, dy);
+        }
+    }
+}
+
+// A layer's texels of one kind through each projection (zero for projections not sampled).
+// Explicit gradients keep sampling inside branches valid.
+fn project(kind: u32, pr: Projections, layer: u32) -> array<vec4<f32>, 3> {
+    let tiling = terrain.layers[layer].tiling.x;
+    var texels = array<vec4<f32>, 3>(vec4<f32>(0.0), vec4<f32>(0.0), vec4<f32>(0.0));
+    if pr.weights.x > 0.0 {
+        texels[0] = layer_texel(kind, pr.uv_x * tiling, layer, pr.dx_x * tiling, pr.dy_x * tiling);
+    }
+    if pr.weights.y > 0.0 {
+        texels[1] = layer_texel(kind, pr.uv_y * tiling, layer, pr.dx_y * tiling, pr.dy_y * tiling);
+    }
+    if pr.weights.z > 0.0 {
+        texels[2] = layer_texel(kind, pr.uv_z * tiling, layer, pr.dx_z * tiling, pr.dy_z * tiling);
+    }
+    return texels;
+}
+
+fn blend(pr: Projections, texels: array<vec4<f32>, 3>) -> vec4<f32> {
+    return texels[0] * pr.weights.x + texels[1] * pr.weights.y + texels[2] * pr.weights.z;
+}
+
+// How a layer's normal map tilts the surface: the tangent-space X and Y of each projection
+// along that projection's tangent and bitangent, blended.
+fn normal_offset(pr: Projections, texels: array<vec4<f32>, 3>, scale: f32) -> vec3<f32> {
+    let s = pr.facing;
+    let x = (texels[0].xy * 2.0 - 1.0) * scale;
+    let y = (texels[1].xy * 2.0 - 1.0) * scale;
+    let z = (texels[2].xy * 2.0 - 1.0) * scale;
+    let from_x = vec3<f32>(0.0, x.y, -s.x * x.x);
+    let from_y = vec3<f32>(y.x, 0.0, -s.y * y.y);
+    let from_z = vec3<f32>(s.z * z.x, z.y, 0.0);
+    return from_x * pr.weights.x + from_y * pr.weights.y + from_z * pr.weights.z;
+}
+
+// A hash of a lattice point in [0, 1], in integer arithmetic so every GPU agrees.
+fn lattice_hash(p: vec2<i32>) -> f32 {
+    var h = (bitcast<u32>(p.x) * 0x8da6b343u) ^ (bitcast<u32>(p.y) * 0xd8163841u);
+    h = (h ^ (h >> 15u)) * 0x2c1b3c6du;
+    h = h ^ (h >> 12u);
+    return f32(h & 0xffffu) / 65535.0;
+}
+
+fn value_noise(p: vec2<f32>) -> f32 {
+    let base = floor(p);
+    let f = p - base;
+    let c = vec2<i32>(base);
+    let u = f * f * (3.0 - 2.0 * f);
+    let a = lattice_hash(c);
+    let b = lattice_hash(c + vec2<i32>(1, 0));
+    let d = lattice_hash(c + vec2<i32>(0, 1));
+    let e = lattice_hash(c + vec2<i32>(1, 1));
+    return mix(mix(a, b, u.x), mix(d, e, u.x), u.y);
+}
+
+@fragment
+fn fs_terrain(in: TerrainOut) -> @location(0) vec4<f32> {
+    let position = in.world_position;
+    // Derivatives before anything that can discard.
+    let dx = dpdx(position);
+    let dy = dpdy(position);
+    if terrain_hole(in.slot, in.cell) {
+        discard;
+    }
+    let geometry_normal = terrain_normal(in.slot, in.cell);
+    let weights = splat_weights(in.slot, in.cell);
+
+#ifdef TIER_FULL
+    let side = 1.0;
+#else
+    let fade_end = terrain.material.z;
+    let side = 1.0 - smoothstep(fade_end * 0.75, fade_end, distance(position, frame.camera_position.xyz));
+#endif
+    let pr = projections(position, dx, dy, geometry_normal, side);
+
+    // Albedo first: its alpha is the height the layers blend by.
+    var albedos = array<vec4<f32>, 8>();
+    var blended = array<f32, 8>();
+    var top = 0.0;
+    for (var i = 0u; i < SHADER_LAYERS; i++) {
+        if weights[i] < MIN_LAYER_WEIGHT {
+            continue;
+        }
+        albedos[i] = blend(pr, project(KIND_ALBEDO, pr, i));
+        blended[i] = albedos[i].a + weights[i];
+        top = max(top, blended[i]);
+    }
+    let depth = terrain.material.x;
+    var total = 0.0;
+    for (var i = 0u; i < SHADER_LAYERS; i++) {
+        if weights[i] < MIN_LAYER_WEIGHT {
+            blended[i] = 0.0;
+        } else {
+            blended[i] = max(blended[i] - (top - depth), 0.0);
+        }
+        total += blended[i];
+    }
+
+    var albedo = vec3<f32>(0.0);
+    var orm = vec3<f32>(0.0);
+    var offset = vec3<f32>(0.0);
+    for (var i = 0u; i < SHADER_LAYERS; i++) {
+        if blended[i] <= 0.0 {
+            continue;
+        }
+        let w = blended[i] / total;
+        let layer = terrain.layers[i];
+        albedo += albedos[i].rgb * layer.look.rgb * w;
+        let texel = blend(pr, project(KIND_ORM, pr, i));
+        orm += vec3<f32>(texel.r, texel.g * layer.look.w, texel.b) * w;
+        offset += normal_offset(pr, project(KIND_NORMAL, pr, i), layer.tiling.y) * w;
+    }
+    let macro_noise = value_noise(position.xz / 47.0) * 0.6 + value_noise(position.xz / 173.0 + 31.7) * 0.4;
+    albedo *= mix(1.0, 0.7 + 0.6 * macro_noise, terrain.material.y);
+    let n = normalize(geometry_normal + offset);
+
+    switch frame.debug.x {
+        case 0u: {}
+        case 2u: {
+            return vec4<f32>(n * 0.5 + 0.5, 1.0);
+        }
+        default: {
+            return vec4<f32>(albedo, 1.0);
+        }
+    }
+    let occlusion = orm.r * screen_occlusion(in.clip_position);
+    let roughness = max(orm.g, 0.04);
+    let metallic = orm.b;
+    let v = normalize(frame.camera_position.xyz - position);
+    let l = normalize(-frame.light_direction.xyz);
+    let n_dot_l = max(dot(geometry_normal, l), 0.0);
+    let view_depth = dot(position - frame.camera_position.xyz, frame.camera_forward.xyz);
+    let f0 = mix(vec3<f32>(0.04), albedo, metallic);
+    var direct = light_contribution(n, v, l, frame.light_color.rgb, albedo, metallic, roughness, f0)
+        * shadow_factor(position, geometry_normal, n_dot_l, view_depth);
+    for (var i = 0u; i < frame.light_counts.x; i++) {
+        direct += light_contribution(n, v, normalize(-frame.extra_directions[i].xyz), frame.extra_colors[i].rgb, albedo, metallic, roughness, f0);
+    }
+    if frame.light_counts.y > 0u {
+        let range = cluster_range(cluster_of(in.clip_position, position));
+        for (var i = 0u; i < range.y; i++) {
+            let light = local_light(cluster_light(range.x + i));
+            direct += local_light_contribution(light, position, n, v, albedo, metallic, roughness, f0);
+        }
+    }
+    var ambient: vec3<f32>;
+    if frame.probe_min.w > 0.0 {
+        ambient = probe_ambient(position, n, v, albedo, metallic, roughness, f0) * occlusion;
+    } else if frame.environment.x > 0.0 {
+        ambient = environment_light(n, v, albedo, metallic, roughness, f0) * occlusion;
+    } else {
+        let sky = 0.6 + 0.4 * n.y;
+        ambient = (frame.ambient_color.rgb * sky * albedo * (1.0 - 0.5 * metallic)
+            + frame.ambient_color.rgb * f0 * 0.5) * occlusion;
+    }
+    return vec4<f32>(direct * PI + ambient, 1.0);
+}

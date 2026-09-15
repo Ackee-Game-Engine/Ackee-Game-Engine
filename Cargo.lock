@@ -262,6 +262,7 @@ dependencies = [
  "ackee_core",
  "ackee_ecs",
  "ackee_scene",
+ "ackee_terrain",
  "bytemuck",
  "fontdue",
  "pollster",

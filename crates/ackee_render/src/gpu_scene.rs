@@ -163,6 +163,10 @@ pub struct RenderStats {
     pub gpu_particles: bool,
     /// Debug line segments drawn.
     pub debug_lines: u32,
+    /// Terrain quadtree nodes drawn in the forward pass.
+    pub terrain_nodes: u32,
+    /// Terrain nodes drawn into the shadow cascades, summed over the cascades.
+    pub terrain_shadow_nodes: u32,
 }
 
 /// Where per-object data lives on the GPU.

@@ -1,0 +1,119 @@
+# Visual scripting
+
+> Phase 10 is in progress. So far this chapter covers the graph file format. Nodes, the
+> compiler, the VM, the graph editor and the debugger come in later milestones; the plan is in
+> [the roadmap](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/ROADMAP.md).
+
+Graphs are a third way to write gameplay, next to C++ and Rust. A graph component is a
+component like any other: its variables are reflected properties, so scenes, saves, the
+inspector, hot reload and replication handle them the same way as properties declared with
+`ACKEE_PROPERTY` or `#[property]`.
+
+## Graph files
+
+A graph lives in a `*.graph.ron` file in the asset directory. Each file is one of three kinds:
+
+| Kind | Holds |
+|---|---|
+| `Component` | A gameplay component: variables, event graphs, functions and macros |
+| `FunctionLibrary` | Functions any graph can call (no variables or event graphs) |
+| `MacroLibrary` | Macros any graph can use, and nothing else |
+
+The editor writes these files, but they are plain text and meant to be reviewed and merged
+like code:
+
+```ron
+(
+    version: 1,
+    kind: Component,
+    variables: [
+        (name: "open_speed", type: "f32", default: Some(2.5), range: Some((0.1, 10.0))),
+        (name: "is_open", type: "bool", flags: [replicated, save_game], notify: Some("OnIsOpen")),
+        (name: "mode", type: "DoorMode", default: Some("Sliding")),
+    ],
+    event_graphs: [
+        (
+            name: "EventGraph",
+            nodes: [
+                (id: 1, key: "event.TriggerEnter", pos: (0.0, 80.0)),
+                (id: 3, key: "flow.Branch", pos: (320.0, 80.0)),
+                (id: 4, key: "math.GreaterEqual.i32", pos: (160.0, 200.0), pins: {"B": 1.0}),
+            ],
+            links: [
+                (from: (1, "then"), to: (3, "exec")),
+                (from: (4, "Result"), to: (3, "Condition")),
+            ],
+        ),
+    ],
+    functions: [
+        (
+            name: "CanOpen",
+            inputs: [
+                (name: "keys", type: "i32"),
+            ],
+            outputs: [
+                (name: "allowed", type: "bool"),
+            ],
+            flags: [pure],
+        ),
+        (
+            name: "OnIsOpen",
+        ),
+    ],
+)
+```
+
+### Variables
+
+| Field | Meaning |
+|---|---|
+| `name` | A name made of letters, digits and `_`, not starting with a digit |
+| `type` | The property type (below) |
+| `default` | The value new instances start with, written like a scene property; the type's zero value when left out |
+| `flags` | Any of `replicated`, `save_game`, `transient`, `read_only`, `hidden` |
+| `notify` | For a replicated variable: a function of this graph, without inputs, that runs on clients when a new value arrives |
+| `range`, `step` | Limits and increment in the inspector |
+| `quantization` | `(min, max, bits)` for replication |
+| `tooltip`, `category` | Shown in the inspector |
+
+Types are written as text: `bool`, `i32`, `i64`, `u32`, `u64`, `f32`, `f64`, `vec2`, `vec3`,
+`vec4`, `quat`, `color`, `mat4`, `string`, `entity`, `asset`; `array<T>` for a dynamic array
+and `T[N]` for a fixed one; and the name of an enum or struct that a C++ or Rust module
+declares (`DoorMode`, or `doors.DoorMode` to name the module). Enums and structs are looked
+up when the graph is compiled, so a graph can be opened before its modules are built.
+
+### Nodes and links
+
+Every event graph, function and macro holds `nodes`, `links` and `comments`.
+
+- **A node** has an `id` that stays the same for as long as the node exists, a `key` that
+  says what it is (`flow.Branch`, `engine.Transform.SetLocalLocation`, a module's
+  `Pickup.Collect`), a position, the values of input pins nothing is connected to (`pins`), and
+  node `settings` such as a Sequence's number of outputs.
+- **A link** connects an output pin to an input pin, each named by node id and pin name.
+  Execution wires and value wires are both links.
+- **A comment** is a box drawn behind nodes, with its own id from the same numbering.
+
+If a node's key isn't known (a module that isn't loaded, a function that was renamed), the
+graph still loads: the node is reported as a warning and kept exactly as written, so saving
+doesn't lose it.
+
+### Functions and macros
+
+A function has `inputs` and `outputs` (values only), `flags` (`pure` for functions without
+side effects; `rpc_server`, `rpc_client` or `rpc_multicast`, optionally with `reliable`, for
+RPCs), `locals`, and optionally a `tooltip` and `category`. A macro's inputs and outputs may
+also be `exec` pins, and `wildcard` pins that take the type of whatever is connected.
+
+### Canonical files
+
+Loading a graph puts it in a fixed order, and saving writes a fixed layout:
+
+- nodes and comments sorted by id, and links sorted, without repeats;
+- variables, functions and macros in the order you gave them;
+- one variable, parameter, node, link or comment per line, with `\n` line ends on every
+  platform.
+
+Moving a node changes one line, and saving a graph you didn't change leaves the file as it
+was. A file from a newer version of the format is refused with a message naming its version,
+and a field this version doesn't know is an error, not silently dropped.

@@ -31,9 +31,26 @@ An entity with a `terrain` component places one, centered on the entity:
 
 Only the entity's position applies: terrains are not rotated or scaled.
 
-> The editor's terrain tools are being added through Phase 12 (see the roadmap). So far, a
-> terrain's data cooks, streams, renders with textured layers and foliage, and collides, and the
-> component is available to gameplay code.
+## Editing terrain
+The editor's **Terrain** panel (beside the inspector) creates terrains and edits the selected
+one:
+
+- **New terrain** writes a flat terrain (one `ground` layer) to `terrain/<name>.terrain.ron`
+  with the tile grid, size and height scale you choose, and adds an entity placing it.
+- Select a terrain and turn on **Paint in the viewport**. Holding the left button over the
+  terrain applies the brush; the outline on the ground shows its radius and, inside, where it
+  works at full strength (its hardness). Alt+drag still orbits the camera.
+- **Sculpt:** raise, lower, smooth, flatten (toward the height where the stroke started), noise
+  (with a size and seed) and ramp (a straight slope from where the stroke started to the brush).
+- **Paint:** a splat layer, holes (and filling them), grass density, and trees of a tree layer
+  the manifest lists, `spacing` meters apart. Painting trees where they already stand adds none;
+  erasing removes them.
+- **Heightmap:** import or export the whole terrain's heights as a 16-bit grayscale PNG or a
+  16-bit RAW file (`.raw` or `.r16`), `tiles × 256 + 1` samples along each side. Rows start at
+  the terrain's −Z edge and columns at its −X edge.
+
+Each brush stroke, and each import, is one undo step. Edits stay in the editor until you save
+the scene, which writes only the tiles that changed; play mode already uses them.
 
 ## Files
 A terrain is a manifest plus one file per tile, in a directory named after it:

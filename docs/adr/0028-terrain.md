@@ -292,9 +292,39 @@ tile's content hash, and they are drawn with CDLOD.
   a character stands on always answers.
 - Graphs get no terrain nodes yet: their values can't say "nothing".
 
-### Later milestones
-This record gets an addendum as each part lands:
-- **Editor tools:** undo patches per tile rectangle.
+### Editor tools (Phase 12h, `ackee_editor_core::terrain` and the editor's Terrain panel)
+- The editor keeps a `TerrainDocument` per manifest it edits: the manifest and the tiles it
+  has loaded (on demand, hash-checked), changed in memory. Saving the scene writes the edited
+  tiles whose content hash differs from the manifest's, then the manifest file as it is on
+  disk with the new hashes. A reopened editor that saves again writes nothing. Opening another
+  scene discards unsaved terrain edits with the scene's.
+- Brushes (`Brush { tool, radius, strength, hardness, spacing, noise_size, seed }`) work on the
+  whole terrain's vertex grid, so a vertex on a tile edge changes in both (or all four) tiles.
+  Raise, lower and noise move up to 1 m per dab at full strength (`RAISE_METERS`, scaled by the
+  dab's `amount`, which the UI makes frame-time based); smooth and flatten blend toward the
+  neighbours' average or the stroke's start height; a ramp is recomputed from the heights before
+  the stroke on every dab, so it follows the pointer without accumulating. Painting renormalizes
+  splat weights to 255, holes change cells whose center is at half weight or more, grass adds or
+  removes density, and trees come from a jittered lattice `spacing` apart, seeded by the brush,
+  kept only where a hash is below the brush weight and no tree stands within half the spacing,
+  so painting a place again adds nothing. Value noise and tree hashes use SplitMix64.
+- A stroke snapshots each tile before its first change and tracks the rectangle it changed.
+  When the stroke ends (pointer released, undo, save or play), it records one undo step: an
+  `Edit::TerrainPatch { terrain, tile, rect, before, after }` per changed tile (a `Batch` for
+  several), each side the rectangle's heights, splat weights, holes and density (and the tile's
+  whole tree list when the stroke changed trees) compressed with zstd. Patches go on the scene's
+  history, so terrain and entity edits undo in order.
+- Dabs write only their rectangle to the GPU (`Renderer::update_terrain_tile_region`). When a
+  stroke ends, or a patch is undone or redone, every streamed copy of the terrain gets the tiles
+  as `TerrainStreamer` overrides (loaded from memory, even after eviction), their colliders are
+  dropped to rebuild, and their foliage patches regrow (`terrain_foliage::regrow_tiles`).
+  Worlds spawned later (play mode, a respawned entity) get the overrides too.
+- Heightmaps are the whole grid (`tiles × 256 + 1` samples each way, rows from the −Z edge):
+  16-bit grayscale PNG, or little-endian 16-bit RAW (`.raw`, `.r16`). Imports must match the
+  size and are one undo step. `create_terrain` writes a flat terrain with one layer to
+  `terrain/<name>.terrain.ron` and adds an entity; undo removes the entity, not the files.
+- The scene view's brush outline follows the ground (two rings of line segments); a projected
+  decal on the terrain itself would need a render pass the editor doesn't have yet.
 
 ## Consequences
 - The 257-sample tile size is fixed by the format version. Other sizes would need a new version,

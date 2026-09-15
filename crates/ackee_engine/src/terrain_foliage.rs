@@ -219,6 +219,33 @@ pub fn update_terrain_foliage_with_views(world: &mut World, views: &[Vec3]) {
     }
 }
 
+/// Drops a terrain's foliage patches on these tiles, so they grow again from the tiles' current
+/// data (after an editor changes them). Returns how many patches were dropped.
+pub fn regrow_tiles(world: &mut World, entity: Entity, tiles: &[(u32, u32)]) -> usize {
+    let Some(handle) = world.get::<FoliageRenderer>(entity).map(|r| r.foliage) else {
+        return 0;
+    };
+    let Some(mut foliage) = world.remove::<TerrainFoliage>(entity) else {
+        return 0;
+    };
+    let stale: Vec<u64> = foliage
+        .uploaded
+        .iter()
+        .copied()
+        .filter(|key| tiles.contains(&key_tile(*key)))
+        .collect();
+    if let Some(renderer) = world.resource_mut::<Renderer>() {
+        for &key in &stale {
+            renderer.remove_foliage_patch(handle, key);
+        }
+    }
+    for key in &stale {
+        foliage.uploaded.remove(key);
+    }
+    let _ = world.insert(entity, foliage);
+    stale.len()
+}
+
 fn grow(
     renderer: &mut Renderer,
     handle: ackee_core::Handle<ackee_render::GpuFoliage>,

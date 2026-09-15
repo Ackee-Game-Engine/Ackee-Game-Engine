@@ -1511,6 +1511,22 @@ impl Renderer {
         }
     }
 
+    /// Writes the vertices (and their cells) inside `rect` of an uploaded tile again, for edits
+    /// that change a small part of a tile. Returns false when the tile isn't uploaded.
+    pub fn update_terrain_tile_region(
+        &mut self,
+        terrain: Handle<crate::GpuTerrain>,
+        x: u32,
+        z: u32,
+        tile: &ackee_terrain::TileData,
+        rect: ackee_terrain::TileRect,
+    ) -> bool {
+        match self.terrains.get_mut(terrain) {
+            Some(gpu) => crate::terrain::update_tile_region(&self.queue, gpu, x, z, tile, rect),
+            None => false,
+        }
+    }
+
     /// Frees a tile's slot; the tile is no longer drawn. Returns whether it was uploaded.
     pub fn remove_terrain_tile(
         &mut self,

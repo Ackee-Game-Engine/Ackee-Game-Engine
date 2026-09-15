@@ -239,3 +239,51 @@ fn broken_tiles_are_skipped_and_not_retried() {
     streamer.update(&[request]);
     assert_eq!(fixture.source.reads.load(Ordering::SeqCst), 1);
 }
+
+#[test]
+fn overridden_tiles_load_from_memory_even_after_eviction() {
+    let (fixture, mut streamer) = big_terrain(
+        "overrides",
+        Some("big_tiles/0_0.tile"),
+        StreamingSettings {
+            tile_budget: 1,
+            max_pending_reads: 4,
+        },
+    );
+    let mut edited = TileData::flat(1000);
+    edited.set_height(5, 5, 9000);
+    let edited = Arc::new(edited);
+    // Tile (0, 0) is broken on disk; its override loads instead, without a read.
+    assert!(!streamer.set_tile_override(0, 0, Arc::clone(&edited)));
+    assert!(streamer.has_tile_override(0, 0));
+    let at_first = StreamingRequest {
+        position: Vec3::new(-1900.0, 0.0, -100.0),
+        reach: 0.0,
+        required: 1.0,
+    };
+    let update = streamer.update(&[at_first]);
+    assert_eq!(update.loaded, [(0, 0)]);
+    assert_eq!(streamer.tile_data(0, 0).unwrap().height(5, 5), 9000);
+    assert_eq!(fixture.source.reads.load(Ordering::SeqCst), 0);
+
+    // Replacing a loaded tile's override changes it at once.
+    let mut again = (*edited).clone();
+    again.set_height(5, 5, 100);
+    assert!(streamer.set_tile_override(0, 0, Arc::new(again)));
+    assert_eq!(streamer.tile_data(0, 0).unwrap().height(5, 5), 100);
+
+    // Evicted for a tile far away, then needed again: still the override.
+    let far = StreamingRequest {
+        position: Vec3::new(1900.0, 0.0, 100.0),
+        ..at_first
+    };
+    let update = streamer.update(&[far]);
+    assert_eq!(update.evicted, [(0, 0)]);
+    streamer.update(&[at_first]);
+    assert_eq!(streamer.tile_data(0, 0).unwrap().height(5, 5), 100);
+    assert_eq!(
+        fixture.source.reads.load(Ordering::SeqCst),
+        1,
+        "only the far tile was read"
+    );
+}

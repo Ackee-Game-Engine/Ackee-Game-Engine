@@ -1229,6 +1229,84 @@ pub(crate) fn upload_tile(
     true
 }
 
+/// Writes the part of an uploaded tile inside `rect` again (an editor's brush dab): heights and
+/// splat weights of its vertices and holes of its cells. False when the tile isn't uploaded.
+pub(crate) fn update_tile_region(
+    queue: &wgpu::Queue,
+    terrain: &mut GpuTerrain,
+    x: u32,
+    z: u32,
+    tile: &TileData,
+    rect: ackee_terrain::TileRect,
+) -> bool {
+    let Some((slot, bounds)) = terrain.tiles.get_mut(&(x, z)) else {
+        return false;
+    };
+    let slot = *slot;
+    let write = |texture: &wgpu::Texture,
+                 layer: u32,
+                 rect: ackee_terrain::TileRect,
+                 bytes: &[u8],
+                 per_texel: u32| {
+        if rect.is_empty() {
+            return;
+        }
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d {
+                    x: rect.column,
+                    y: rect.row,
+                    z: layer,
+                },
+                aspect: wgpu::TextureAspect::All,
+            },
+            bytes,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(rect.width * per_texel),
+                rows_per_image: Some(rect.height),
+            },
+            wgpu::Extent3d {
+                width: rect.width,
+                height: rect.height,
+                depth_or_array_layers: 1,
+            },
+        );
+    };
+    let vertices = |rect: ackee_terrain::TileRect| {
+        (rect.row..rect.row + rect.height)
+            .flat_map(move |row| (rect.column..rect.column + rect.width).map(move |c| (c, row)))
+    };
+    let heights: Vec<u8> = vertices(rect)
+        .flat_map(|(c, r)| tile.height(c, r).to_le_bytes())
+        .collect();
+    write(&terrain.heights, slot, rect, &heights, 2);
+    let cells = rect.cells();
+    let holes: Vec<u8> = vertices(cells)
+        .map(|(c, r)| u8::from(tile.is_hole(c, r)))
+        .collect();
+    write(&terrain.holes, slot, cells, &holes, 1);
+    for map in 0..2 {
+        let splat: Vec<u8> = vertices(rect)
+            .flat_map(|(c, r)| {
+                let weights = tile.splat(c, r);
+                let start = map * 4;
+                [
+                    weights[start],
+                    weights[start + 1],
+                    weights[start + 2],
+                    weights[start + 3],
+                ]
+            })
+            .collect();
+        write(&terrain.splat, slot * 2 + map as u32, rect, &splat, 4);
+    }
+    *bounds = TileBounds::new(tile);
+    true
+}
+
 /// Frees a tile's slot. False when the tile wasn't uploaded.
 pub(crate) fn remove_tile(terrain: &mut GpuTerrain, x: u32, z: u32) -> bool {
     match terrain.tiles.remove(&(x, z)) {

@@ -332,6 +332,84 @@ impl TileData {
     }
 }
 
+/// A rectangle of a tile's vertices, columns `column..column + width` and rows
+/// `row..row + height`: what an edit changed. The cells it covers are the same ranges without
+/// the tile's last column and row of vertices ([`cells`](Self::cells)).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct TileRect {
+    pub column: u32,
+    pub row: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl TileRect {
+    /// Every vertex of a tile.
+    pub const FULL: Self = Self {
+        column: 0,
+        row: 0,
+        width: VERTEX_RESOLUTION,
+        height: VERTEX_RESOLUTION,
+    };
+
+    /// The rectangle from vertex `(column0, row0)` to `(column1, row1)` inclusive, clipped to
+    /// the tile. `None` when nothing of it is on the tile.
+    pub fn from_corners(column0: i64, row0: i64, column1: i64, row1: i64) -> Option<Self> {
+        let last = i64::from(VERTEX_RESOLUTION - 1);
+        let (c0, c1) = (column0.max(0), column1.min(last));
+        let (r0, r1) = (row0.max(0), row1.min(last));
+        (c0 <= c1 && r0 <= r1).then(|| Self {
+            column: c0 as u32,
+            row: r0 as u32,
+            width: (c1 - c0 + 1) as u32,
+            height: (r1 - r0 + 1) as u32,
+        })
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.width == 0 || self.height == 0
+    }
+
+    /// The smallest rectangle holding both.
+    pub fn union(&self, other: &Self) -> Self {
+        if self.is_empty() {
+            return *other;
+        }
+        if other.is_empty() {
+            return *self;
+        }
+        let column = self.column.min(other.column);
+        let row = self.row.min(other.row);
+        Self {
+            column,
+            row,
+            width: (self.column + self.width).max(other.column + other.width) - column,
+            height: (self.row + self.height).max(other.row + other.height) - row,
+        }
+    }
+
+    /// The cells the rectangle covers: its columns and rows that start a cell.
+    pub fn cells(&self) -> Self {
+        let clip =
+            |start: u32, size: u32| (start + size).min(CELL_RESOLUTION).saturating_sub(start);
+        Self {
+            column: self.column.min(CELL_RESOLUTION),
+            row: self.row.min(CELL_RESOLUTION),
+            width: clip(self.column, self.width),
+            height: clip(self.row, self.height),
+        }
+    }
+
+    /// Whether a point in cells (as trees are placed) is on one of the rectangle's cells.
+    pub fn contains_cell_point(&self, column: f32, row: f32) -> bool {
+        let cells = self.cells();
+        column >= cells.column as f32
+            && column < (cells.column + cells.width) as f32
+            && row >= cells.row as f32
+            && row < (cells.row + cells.height) as f32
+    }
+}
+
 fn vertex(column: u32, row: u32) -> usize {
     assert!(
         column < VERTEX_RESOLUTION && row < VERTEX_RESOLUTION,
@@ -351,6 +429,34 @@ fn cell(column: u32, row: u32) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rects_clip_join_and_cover_cells() {
+        let rect = TileRect::from_corners(-3, 250, 4, 300).unwrap();
+        assert_eq!(
+            rect,
+            TileRect {
+                column: 0,
+                row: 250,
+                width: 5,
+                height: 7
+            }
+        );
+        assert!(TileRect::from_corners(257, 0, 300, 10).is_none());
+        let cells = rect.cells();
+        assert_eq!(
+            (cells.column, cells.width, cells.row, cells.height),
+            (0, 5, 250, 6)
+        );
+        let joined = rect.union(&TileRect::from_corners(10, 10, 12, 11).unwrap());
+        assert_eq!(
+            (joined.column, joined.row, joined.width, joined.height),
+            (0, 10, 13, 247)
+        );
+        assert_eq!(TileRect::FULL.cells().width, CELL_RESOLUTION);
+        assert!(rect.contains_cell_point(4.5, 255.9));
+        assert!(!rect.contains_cell_point(5.0, 251.0));
+    }
 
     #[test]
     fn round_trips() {

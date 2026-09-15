@@ -71,6 +71,8 @@ either language.
   textures onto material or sprite texture fields.
 - **Console:** the engine log and build output.
 - **Profiler:** frame times and a per-scope breakdown ([Profiling](profiling.md)).
+- **Terrain:** creates terrains, and sculpts, paints and plants the selected one with brushes in
+  the viewport, with heightmap import and export; see [Terrain](terrain.md#editing-terrain).
 
 - **Graph editor:** visual scripts open in their own tabs; see
   [Visual scripting](visual-scripting.md#the-graph-editor).

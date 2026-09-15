@@ -35,7 +35,9 @@ pub use streaming::{
     StreamingRequest, StreamingSettings, StreamingUpdate, TILE_MEMORY, TerrainStream,
     TerrainStreamer,
 };
-pub use tile::{CELL_RESOLUTION, MAX_LAYERS, MAX_TREES, TileData, TreeInstance, VERTEX_RESOLUTION};
+pub use tile::{
+    CELL_RESOLUTION, MAX_LAYERS, MAX_TREES, TileData, TileRect, TreeInstance, VERTEX_RESOLUTION,
+};
 
 /// Places a terrain asset in the world, centered on the entity.
 #[derive(Debug, Clone, PartialEq)]

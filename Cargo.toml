@@ -98,6 +98,8 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["fmt"] }
 wgpu = "30.0"
 winit = "0.30.13"
+# Terrain edits in the editor's undo history are stored compressed.
+zstd = "0.13"
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

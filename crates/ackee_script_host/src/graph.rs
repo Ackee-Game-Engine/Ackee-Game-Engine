@@ -58,6 +58,11 @@ pub(crate) struct GraphRuntime {
     pub(crate) input_actions: Vec<String>,
     /// What a function name reaches: a graph function, or a custom event by index.
     pub(crate) callables: HashMap<String, Callable>,
+    /// The lifecycle events' indices, found once rather than on every call.
+    begin_play: Option<usize>,
+    tick: Option<usize>,
+    fixed_tick: Option<usize>,
+    end_play: Option<usize>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -469,6 +474,10 @@ fn component_def(
         vtable: VTABLE,
         graph: Some(Arc::new(GraphRuntime {
             name,
+            begin_play: program.event(&EventOp::BeginPlay),
+            tick: program.event(&EventOp::Tick),
+            fixed_tick: program.event(&EventOp::FixedTick),
+            end_play: program.event(&EventOp::EndPlay),
             program,
             fields,
             input_actions,
@@ -523,8 +532,8 @@ pub(crate) unsafe fn destruct(graph: &GraphRuntime, object: *mut u8) {
     };
 }
 
-/// Runs `f` with the object's VM state: variables are read from the object's fields first,
-/// and the ones that changed are written back afterwards.
+/// Runs `f` with the object's VM state: variables whose fields changed since the last run are
+/// read from the object first, and the ones the run changed are written back afterwards.
 ///
 /// # Safety
 /// `object` must be a live object of `graph`, not accessed elsewhere while `f` runs (the
@@ -538,28 +547,100 @@ pub(crate) unsafe fn with_object<T>(
     let state = unsafe { &mut *object.cast::<*mut GraphObject>().read_unaligned() };
     for (field, slot) in graph.fields.iter().zip(&mut state.instance.variables) {
         // SAFETY: the field lies within the live object.
-        *slot = Value::from(unsafe { ackee_reflect::read(&field.ty, object.add(field.offset)) });
+        let ptr = unsafe { object.add(field.offset) };
+        // SAFETY: as above.
+        if !unsafe { holds(&field.ty, ptr, slot) } {
+            // SAFETY: as above.
+            *slot = Value::from(unsafe { ackee_reflect::read(&field.ty, ptr) });
+        }
     }
-    let before = state.instance.variables.clone();
     let result = f(state);
-    for ((field, now), then) in graph
-        .fields
-        .iter()
-        .zip(&state.instance.variables)
-        .zip(&before)
-    {
-        if now != then {
-            // SAFETY: as above; the value has the field's type.
-            let _ = unsafe {
-                ackee_reflect::write(
-                    &field.ty,
-                    object.add(field.offset),
-                    &PropertyValue::from(now),
-                )
-            };
+    for (field, now) in graph.fields.iter().zip(&state.instance.variables) {
+        // SAFETY: the field lies within the live object.
+        let ptr = unsafe { object.add(field.offset) };
+        // SAFETY: as above; the value has the field's type.
+        if !unsafe { holds(&field.ty, ptr, now) } {
+            // SAFETY: as above.
+            unsafe { store(&field.ty, ptr, now) };
         }
     }
     result
+}
+
+/// Whether the field at `ptr` holds `value`, compared without allocating for scalars, vectors,
+/// text and entities (bit for bit, so a NaN matches itself); other types are read.
+///
+/// # Safety
+/// `ptr` must point at a live value of type `ty`.
+unsafe fn holds(ty: &TypeDesc, ptr: *const u8, value: &Value) -> bool {
+    // SAFETY: caller contract; unaligned reads make no assumption about the offset.
+    unsafe {
+        let floats = |v: &[f32]| {
+            v.iter().enumerate().all(|(i, f)| {
+                ptr.add(i * 4).cast::<f32>().read_unaligned().to_bits() == f.to_bits()
+            })
+        };
+        match (ty, value) {
+            (TypeDesc::Bool, Value::Bool(v)) => (ptr.read() != 0) == *v,
+            (TypeDesc::I32, Value::I32(v)) | (TypeDesc::Enum(_), Value::Enum(v)) => {
+                ptr.cast::<i32>().read_unaligned() == *v
+            }
+            (TypeDesc::I64, Value::I64(v)) => ptr.cast::<i64>().read_unaligned() == *v,
+            (TypeDesc::U32, Value::U32(v)) => ptr.cast::<u32>().read_unaligned() == *v,
+            (TypeDesc::U64, Value::U64(v)) => ptr.cast::<u64>().read_unaligned() == *v,
+            (TypeDesc::F32, Value::F32(v)) => floats(&[*v]),
+            (TypeDesc::F64, Value::F64(v)) => {
+                ptr.cast::<f64>().read_unaligned().to_bits() == v.to_bits()
+            }
+            (TypeDesc::Vec2, Value::Vec2(v)) => floats(v),
+            (TypeDesc::Vec3, Value::Vec3(v)) => floats(v),
+            (TypeDesc::Vec4, Value::Vec4(v))
+            | (TypeDesc::Quat, Value::Quat(v))
+            | (TypeDesc::Color, Value::Color(v)) => floats(v),
+            (TypeDesc::Mat4, Value::Mat4(v)) => floats(&v[..]),
+            (TypeDesc::String, Value::String(v)) | (TypeDesc::Asset, Value::Asset(v)) => {
+                ptr.cast::<ackee_reflect::raw::RawString>()
+                    .read_unaligned()
+                    .bytes()
+                    == v.as_bytes()
+            }
+            (TypeDesc::Entity, Value::Entity(bits)) => {
+                let index = ptr.cast::<u32>().read_unaligned();
+                let generation = ptr.add(4).cast::<u32>().read_unaligned();
+                ((u64::from(generation) << 32) | u64::from(index)) == *bits
+            }
+            _ => Value::from(ackee_reflect::read(ty, ptr)) == *value,
+        }
+    }
+}
+
+/// Writes `value` to the field at `ptr`: scalars directly, everything else through reflection.
+///
+/// # Safety
+/// `ptr` must point at a live value of type `ty`.
+unsafe fn store(ty: &TypeDesc, ptr: *mut u8, value: &Value) {
+    // SAFETY: caller contract; unaligned writes make no assumption about the offset.
+    unsafe {
+        match (ty, value) {
+            (TypeDesc::Bool, Value::Bool(v)) => ptr.write(u8::from(*v)),
+            (TypeDesc::I32, Value::I32(v)) | (TypeDesc::Enum(_), Value::Enum(v)) => {
+                ptr.cast::<i32>().write_unaligned(*v);
+            }
+            (TypeDesc::I64, Value::I64(v)) => ptr.cast::<i64>().write_unaligned(*v),
+            (TypeDesc::U32, Value::U32(v)) => ptr.cast::<u32>().write_unaligned(*v),
+            (TypeDesc::U64, Value::U64(v)) => ptr.cast::<u64>().write_unaligned(*v),
+            (TypeDesc::F32, Value::F32(v)) => ptr.cast::<f32>().write_unaligned(*v),
+            (TypeDesc::F64, Value::F64(v)) => ptr.cast::<f64>().write_unaligned(*v),
+            (TypeDesc::Vec2, Value::Vec2(v)) => ptr.cast::<[f32; 2]>().write_unaligned(*v),
+            (TypeDesc::Vec3, Value::Vec3(v)) => ptr.cast::<[f32; 3]>().write_unaligned(*v),
+            (TypeDesc::Vec4, Value::Vec4(v))
+            | (TypeDesc::Quat, Value::Quat(v))
+            | (TypeDesc::Color, Value::Color(v)) => ptr.cast::<[f32; 4]>().write_unaligned(*v),
+            _ => {
+                let _ = ackee_reflect::write(ty, ptr, &PropertyValue::from(value));
+            }
+        }
+    }
 }
 
 /// The lifecycle calls a graph object gets.
@@ -591,20 +672,21 @@ pub(crate) unsafe fn run_lifecycle(
 ) {
     let mut vm_host = GraphHost::new(host, entity, &graph.name);
     let program = &graph.program;
-    let fire = |state: &mut GraphObject, host: &mut GraphHost, op: EventOp, args: &[Value]| {
-        if let Some(event) = program.event(&op)
-            && let Err(error) = vm::fire(program, &mut state.instance, host, event, args)
-        {
-            report(graph, entity, [error]);
-        }
-    };
+    let fire =
+        |state: &mut GraphObject, host: &mut GraphHost, event: Option<usize>, args: &[Value]| {
+            if let Some(event) = event
+                && let Err(error) = vm::fire(program, &mut state.instance, host, event, args)
+            {
+                report(graph, entity, [error]);
+            }
+        };
     // SAFETY: caller contract.
     unsafe {
         with_object(graph, object, |state| match call {
-            Lifecycle::BeginPlay => fire(state, &mut vm_host, EventOp::BeginPlay, &[]),
-            Lifecycle::EndPlay => fire(state, &mut vm_host, EventOp::EndPlay, &[]),
+            Lifecycle::BeginPlay => fire(state, &mut vm_host, graph.begin_play, &[]),
+            Lifecycle::EndPlay => fire(state, &mut vm_host, graph.end_play, &[]),
             Lifecycle::FixedTick(step) => {
-                fire(state, &mut vm_host, EventOp::FixedTick, &[Value::F32(step)]);
+                fire(state, &mut vm_host, graph.fixed_tick, &[Value::F32(step)]);
             }
             Lifecycle::Tick(delta) => {
                 report(
@@ -619,7 +701,7 @@ pub(crate) unsafe fn run_lifecycle(
                         fire(
                             state,
                             &mut vm_host,
-                            EventOp::InputPressed(action.clone()),
+                            program.event(&EventOp::InputPressed(action.clone())),
                             &[],
                         );
                     }
@@ -627,12 +709,12 @@ pub(crate) unsafe fn run_lifecycle(
                         fire(
                             state,
                             &mut vm_host,
-                            EventOp::InputReleased(action.clone()),
+                            program.event(&EventOp::InputReleased(action.clone())),
                             &[],
                         );
                     }
                 }
-                fire(state, &mut vm_host, EventOp::Tick, &[Value::F32(delta)]);
+                fire(state, &mut vm_host, graph.tick, &[Value::F32(delta)]);
             }
         });
     }
@@ -783,18 +865,18 @@ pub(crate) unsafe fn run_notify(
 }
 
 /// The engine as a graph's VM sees it, through a callback context's host pointer.
-pub(crate) struct GraphHost {
+pub(crate) struct GraphHost<'a> {
     host: *mut c_void,
     entity: Entity,
-    component: String,
+    component: &'a str,
 }
 
-impl GraphHost {
-    fn new(host: *mut c_void, entity: Entity, component: &str) -> Self {
+impl<'a> GraphHost<'a> {
+    fn new(host: *mut c_void, entity: Entity, component: &'a str) -> Self {
         Self {
             host,
             entity,
-            component: component.to_owned(),
+            component,
         }
     }
 
@@ -832,7 +914,7 @@ struct Reached {
     object: *mut u8,
 }
 
-impl vm::Host for GraphHost {
+impl vm::Host for GraphHost<'_> {
     fn call_native(&mut self, name: &str, args: &[Value]) -> Result<Option<Value>, String> {
         let args: Vec<PropertyValue> = args.iter().map(PropertyValue::from).collect();
         let native = crate::natives::natives()
@@ -1041,7 +1123,7 @@ impl vm::Host for GraphHost {
         args: &[Value],
     ) -> Result<bool, String> {
         let entity = self.target(target);
-        let component = component.unwrap_or(&self.component).to_owned();
+        let component = component.unwrap_or(self.component).to_owned();
         let values: Vec<PropertyValue> = args.iter().map(PropertyValue::from).collect();
         let abi: Vec<AckeeValue> = values
             .iter()

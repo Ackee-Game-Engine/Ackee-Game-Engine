@@ -1360,7 +1360,7 @@ impl ScriptHost {
                 if object.is_null() || (!begun && !begin_play) {
                     continue;
                 }
-                if let Some(graph) = ty.graph.clone() {
+                if let Some(graph) = ty.graph.as_deref() {
                     if !begun {
                         // SAFETY: as above.
                         unsafe { (*slot_ptr).begun = true };
@@ -1377,7 +1377,7 @@ impl ScriptHost {
                         state.call_object(world, entity, object, |ctx| {
                             // SAFETY: the object is live and active; `ctx` is valid.
                             unsafe {
-                                graph::run_lifecycle(&graph, object, (*ctx).host, entity, call)
+                                graph::run_lifecycle(graph, object, (*ctx).host, entity, call)
                             };
                             ACKEE_OK
                         });

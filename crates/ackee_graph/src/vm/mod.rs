@@ -397,6 +397,22 @@ enum Transfer {
     Pause,
 }
 
+/// Where a frame goes after an instruction [`Exec::step`] ran.
+enum Flow {
+    Next(u32),
+    Transfer(Transfer),
+}
+
+impl Flow {
+    /// The next instruction after a step that can't transfer (math).
+    fn next(self) -> u32 {
+        match self {
+            Flow::Next(at) => at,
+            Flow::Transfer(_) => unreachable!("math doesn't transfer"),
+        }
+    }
+}
+
 enum Call {
     Function {
         function: usize,
@@ -514,6 +530,9 @@ pub fn tick(
 ) -> Vec<RuntimeError> {
     instance.ticks += 1;
     instance.time += f64::from(delta_seconds.max(0.0));
+    if instance.suspended.is_empty() {
+        return Vec::new();
+    }
     let waiting = std::mem::take(&mut instance.suspended);
     let mut still = Vec::new();
     let mut errors = Vec::new();
@@ -655,11 +674,37 @@ pub fn pin_value(
         .cloned()
 }
 
+#[cold]
+#[inline(never)]
+fn no_event(event: usize) -> Fault {
+    Box::new(RuntimeError {
+        kind: RuntimeErrorKind::Invalid(format!("no event {event}")),
+        section: Section::Asset,
+        origin: Origin {
+            node: crate::asset::NodeId(0),
+            inner: None,
+        },
+        pc: 0,
+    })
+}
+
 impl Exec<'_> {
+    #[inline]
     fn body(&self, index: u16) -> &Body {
         &self.program.graph.bodies[index as usize]
     }
 
+    #[cold]
+    #[inline(never)]
+    fn arity_error(&self, frame: &Frame, what: &str, takes: usize, got: usize) -> Fault {
+        self.error(
+            frame,
+            RuntimeErrorKind::Invalid(format!("the {what} takes {takes} argument(s), got {got}")),
+        )
+    }
+
+    #[cold]
+    #[inline(never)]
     fn error(&self, frame: &Frame, kind: RuntimeErrorKind) -> Fault {
         let body = self.body(frame.body);
         let pc = frame.pc.min(body.code.len().saturating_sub(1) as u32);
@@ -674,13 +719,48 @@ impl Exec<'_> {
         })
     }
 
+    /// Runs an event. Written out rather than as [`Exec::event_frame`] and [`Exec::run_one`]:
+    /// every component's every frame comes through here, and the frame is built in place.
     fn fire(&mut self, instance: &mut Instance, event: usize, args: &[Value]) -> Result<(), Fault> {
-        let mut frame = self.event_frame(instance, event, args)?;
-        self.run_one(instance, &mut frame).map(|_| ())
+        let Some(entry) = self.program.graph.events.get(event) else {
+            return Err(no_event(event));
+        };
+        let mut frame = Frame {
+            body: entry.body,
+            pc: entry.entry.0,
+            ..Frame::default()
+        };
+        if args.len() != entry.params.len() {
+            return Err(self.arity_error(&frame, "event", entry.params.len(), args.len()));
+        }
+        std::mem::swap(
+            &mut frame.locals,
+            &mut instance.ubergraphs[entry.body as usize],
+        );
+        frame.holding = true;
+        for (reg, arg) in entry.params.iter().zip(args) {
+            frame.locals[reg.0 as usize].clone_from(arg);
+        }
+        match self.run_frame(instance, &mut frame, 1) {
+            Ok(Transfer::Return(_)) => {
+                Self::release(instance, &mut frame);
+                Ok(())
+            }
+            Ok(transfer) => {
+                let mut frames = std::mem::take(&mut instance.spare);
+                frames.push(std::mem::take(&mut frame));
+                self.run(instance, frames, Some(transfer)).map(|_| ())
+            }
+            Err(error) => {
+                Self::release(instance, &mut frame);
+                Err(error)
+            }
+        }
     }
 
     /// A frame starting an event, its arguments written to the event graph's registers (so
     /// no frame may hold them).
+    #[inline]
     fn event_frame(
         &self,
         instance: &mut Instance,
@@ -688,15 +768,7 @@ impl Exec<'_> {
         args: &[Value],
     ) -> Result<Frame, Fault> {
         let Some(entry) = self.program.graph.events.get(event) else {
-            return Err(Box::new(RuntimeError {
-                kind: RuntimeErrorKind::Invalid(format!("no event {event}")),
-                section: Section::Asset,
-                origin: Origin {
-                    node: crate::asset::NodeId(0),
-                    inner: None,
-                },
-                pc: 0,
-            }));
+            return Err(no_event(event));
         };
         let frame = Frame {
             body: entry.body,
@@ -704,14 +776,7 @@ impl Exec<'_> {
             ..Frame::default()
         };
         if args.len() != entry.params.len() {
-            return Err(self.error(
-                &frame,
-                RuntimeErrorKind::Invalid(format!(
-                    "the event takes {} argument(s), got {}",
-                    entry.params.len(),
-                    args.len()
-                )),
-            ));
+            return Err(self.arity_error(&frame, "event", entry.params.len(), args.len()));
         }
         let registers = &mut instance.ubergraphs[entry.body as usize];
         for (reg, arg) in entry.params.iter().zip(args) {
@@ -732,14 +797,7 @@ impl Exec<'_> {
             ..Frame::default()
         };
         if args.len() != params.len() {
-            return Err(self.error(
-                &frame,
-                RuntimeErrorKind::Invalid(format!(
-                    "the function takes {} argument(s), got {}",
-                    params.len(),
-                    args.len()
-                )),
-            ));
+            return Err(self.arity_error(&frame, "function", params.len(), args.len()));
         }
         for (reg, arg) in params.iter().zip(args) {
             frame.locals[reg.0 as usize] = arg.clone();
@@ -760,22 +818,33 @@ impl Exec<'_> {
         }
     }
 
+    #[inline]
     fn is_graph(&self, body: u16) -> bool {
         matches!(self.body(body).kind, BodyKind::EventGraph)
     }
 
     /// Moves an event graph's registers into the frame about to run it.
+    #[inline]
     fn acquire(&self, instance: &mut Instance, frame: &mut Frame) {
         if !frame.holding && self.is_graph(frame.body) {
-            frame.locals = std::mem::take(&mut instance.ubergraphs[frame.body as usize]);
+            // Swapped, not assigned: an event graph's frame holds no registers of its own, and
+            // nothing needs dropping.
+            std::mem::swap(
+                &mut frame.locals,
+                &mut instance.ubergraphs[frame.body as usize],
+            );
             frame.holding = true;
         }
     }
 
     /// Gives an event graph's registers back to the instance.
+    #[inline]
     fn release(instance: &mut Instance, frame: &mut Frame) {
         if frame.holding {
-            instance.ubergraphs[frame.body as usize] = std::mem::take(&mut frame.locals);
+            std::mem::swap(
+                &mut instance.ubergraphs[frame.body as usize],
+                &mut frame.locals,
+            );
             frame.holding = false;
         }
     }
@@ -804,6 +873,7 @@ impl Exec<'_> {
 
     /// [`Exec::run`] from one frame. A frame that runs to the end without calling the graph's
     /// own functions (most events) needs no call stack.
+    #[inline]
     fn run_one(&mut self, instance: &mut Instance, frame: &mut Frame) -> Result<Outcome, Fault> {
         self.acquire(instance, frame);
         let transfer = match self.run_frame(instance, frame, 1) {
@@ -942,6 +1012,15 @@ impl Exec<'_> {
         }
     }
 
+    /// An operand's value in place.
+    #[inline]
+    fn peek<'f>(&'f self, frame: &'f Frame, op: Operand) -> &'f Value {
+        match op {
+            Operand::Const(c) => &self.program.constants[c.0 as usize],
+            Operand::Reg(r) => &frame.locals[r.0 as usize],
+        }
+    }
+
     #[inline]
     fn set(frame: &mut Frame, r: Reg, value: Value) {
         frame.locals[r.0 as usize] = value;
@@ -949,7 +1028,7 @@ impl Exec<'_> {
 
     #[inline]
     fn bool(&self, frame: &Frame, op: Operand) -> Result<bool, Fault> {
-        self.get(frame, op)
+        self.peek(frame, op)
             .as_bool()
             .ok_or_else(|| self.error(frame, RuntimeErrorKind::Invalid("expected a bool".into())))
     }
@@ -977,6 +1056,9 @@ impl Exec<'_> {
 
     /// Runs `frame`'s instructions (it holds its registers) until it calls, returns, waits,
     /// or the debugger stops it; `depth` is how many frames the run has.
+    ///
+    /// The loop handles the instructions most graphs spend their time in, reading operands in
+    /// place; everything else goes through [`Exec::step`], which keeps this function small.
     fn run_frame(
         &mut self,
         instance: &mut Instance,
@@ -1003,106 +1085,25 @@ impl Exec<'_> {
             let mut next = frame.pc + 1;
             match instr {
                 Instr::Copy { dst, src } => {
-                    let value = self.get(frame, *src);
+                    let value = self.peek(frame, *src).clone();
                     Self::set(frame, *dst, value);
                 }
                 Instr::Math {
-                    func,
-                    kind,
-                    args,
-                    outs,
-                } => {
-                    if let [x, y] = &**args {
-                        let (a, b) = (self.get(frame, *x), self.get(frame, *y));
-                        if let Some(result) = math::binary(*func, &a, &b) {
-                            let value =
-                                result.map_err(|e| self.error(frame, RuntimeErrorKind::Math(e)))?;
-                            Self::set(frame, outs[0], value);
-                            frame.pc = next;
-                            continue;
-                        }
+                    func, args, outs, ..
+                } if args.len() == 2 && outs.len() == 1 => {
+                    match math::binary(*func, self.peek(frame, args[0]), self.peek(frame, args[1]))
+                    {
+                        Some(Ok(value)) => Self::set(frame, outs[0], value),
+                        Some(Err(e)) => return Err(self.error(frame, RuntimeErrorKind::Math(e))),
+                        None => next = self.step(instance, frame, instr, next)?.next(),
                     }
-                    let mut values: [Value; 4] = Default::default();
-                    for (slot, op) in values.iter_mut().zip(args.iter()) {
-                        *slot = self.get(frame, *op);
-                    }
-                    let values = &values[..args.len().min(4)];
-                    if *func == MathFn::Break {
-                        let (parts, count) = values
-                            .first()
-                            .ok_or_else(|| "`Break` needs a value".to_owned())
-                            .and_then(math::break_value)
-                            .map_err(|e| self.error(frame, RuntimeErrorKind::Invalid(e)))?;
-                        for (out, part) in outs.iter().zip(&parts[..count]) {
-                            Self::set(frame, *out, Value::F32(*part));
-                        }
-                    } else {
-                        let value = math::math(*func, *kind, values)
-                            .map_err(|e| self.error(frame, RuntimeErrorKind::Math(e)))?;
-                        if let Some(out) = outs.first() {
-                            Self::set(frame, *out, value);
-                        }
-                    }
-                }
-                Instr::Convert { to, dst, src, .. } => {
-                    let value = math::convert(*to, &self.get(frame, *src))
-                        .map_err(|e| self.error(frame, RuntimeErrorKind::Invalid(e)))?;
-                    Self::set(frame, *dst, value);
-                }
-                Instr::Select {
-                    dst,
-                    index,
-                    options,
-                } => {
-                    let index = self.get(frame, *index).as_i32().unwrap_or(0);
-                    let last = options.len().saturating_sub(1);
-                    let at = usize::try_from(index).unwrap_or(0).min(last);
-                    let value = self.get(frame, options[at]);
-                    Self::set(frame, *dst, value);
-                }
-                Instr::ArrayLen { dst, array } => {
-                    let len = match self.get(frame, *array) {
-                        Value::Array(items) => items.len(),
-                        _ => {
-                            return Err(self.error(
-                                frame,
-                                RuntimeErrorKind::Invalid("expected an array".into()),
-                            ));
-                        }
-                    };
-                    Self::set(
-                        frame,
-                        *dst,
-                        Value::I32(i32::try_from(len).unwrap_or(i32::MAX)),
-                    );
-                }
-                Instr::ArrayGet { dst, array, index } => {
-                    let Value::Array(items) = self.get(frame, *array) else {
-                        return Err(self
-                            .error(frame, RuntimeErrorKind::Invalid("expected an array".into())));
-                    };
-                    let index = self.get(frame, *index).as_i32().unwrap_or(-1);
-                    let item = usize::try_from(index)
-                        .ok()
-                        .and_then(|i| items.get(i))
-                        .cloned()
-                        .ok_or_else(|| {
-                            self.error(
-                                frame,
-                                RuntimeErrorKind::IndexOutOfRange {
-                                    index,
-                                    len: items.len(),
-                                },
-                            )
-                        })?;
-                    Self::set(frame, *dst, item);
                 }
                 Instr::LoadVar { dst, slot } => {
                     let value = instance.variables[*slot as usize].clone();
                     Self::set(frame, *dst, value);
                 }
                 Instr::StoreVar { slot, src } => {
-                    instance.variables[*slot as usize] = self.get(frame, *src);
+                    instance.variables[*slot as usize] = self.peek(frame, *src).clone();
                 }
                 Instr::Jump { target } => next = target.0,
                 Instr::JumpIf { cond, target } => {
@@ -1115,17 +1116,6 @@ impl Exec<'_> {
                         next = target.0;
                     }
                 }
-                Instr::Switch {
-                    value,
-                    cases,
-                    default,
-                } => {
-                    let value = self.get(frame, *value);
-                    next = cases
-                        .iter()
-                        .find(|(c, _)| program.constants[c.0 as usize] == value)
-                        .map_or(default.0, |(_, label)| label.0);
-                }
                 Instr::CallLocal { target } => {
                     if frame.stack.len() >= MAX_CALL_DEPTH {
                         return Err(self.error(frame, RuntimeErrorKind::CallDepth));
@@ -1135,202 +1125,322 @@ impl Exec<'_> {
                 }
                 Instr::Ret => match frame.stack.pop() {
                     Some(back) => next = back,
-                    None => {
-                        let outputs = match &body.kind {
-                            BodyKind::Function { outputs, .. } => {
-                                outputs.iter().map(Value::default_for).collect()
-                            }
-                            BodyKind::EventGraph => Vec::new(),
-                        };
-                        return Ok(Transfer::Return(outputs));
-                    }
+                    None => return Ok(Self::finished(body)),
                 },
-                Instr::LoopGuard { counter, max } => {
-                    let count = match &frame.locals[counter.0 as usize] {
-                        Value::U32(n) => n.saturating_add(1),
-                        _ => 1,
-                    };
-                    if count > *max {
-                        return Err(self.error(frame, RuntimeErrorKind::LoopLimit(*max)));
-                    }
-                    Self::set(frame, *counter, Value::U32(count));
-                }
-                Instr::Call {
-                    function,
-                    args,
-                    outs,
-                } => {
-                    let args = self.args(frame, args);
-                    frame.pc = next;
-                    return Ok(Transfer::Call(Box::new(Call::Function {
-                        function: *function as usize,
-                        args,
-                        outs: outs.clone(),
-                    })));
-                }
-                Instr::CallEvent { event, args } => {
-                    let args = self.args(frame, args);
-                    frame.pc = next;
-                    return Ok(Transfer::Call(Box::new(Call::Event {
-                        event: *event as usize,
-                        args,
-                    })));
-                }
-                Instr::CallNative { name, args, out } => {
-                    let values = self.args(frame, args);
-                    let name = self.name(*name).to_owned();
-                    let result = self
-                        .host
-                        .call_native(&name, &values)
-                        .map_err(|e| self.error(frame, RuntimeErrorKind::Host(e)))?;
-                    if let (Some(out), Some(value)) = (out, result) {
-                        Self::set(frame, *out, value);
-                    }
-                }
-                Instr::CallComponent {
-                    component,
-                    function,
-                    target,
-                    args,
-                    outs,
-                } => {
-                    let target = self.entity(frame, *target)?;
-                    let values = self.args(frame, args);
-                    let (component, function) = (
-                        self.name(*component).to_owned(),
-                        self.name(*function).to_owned(),
-                    );
-                    let results = self
-                        .host
-                        .call_component(target, &component, &function, &values)
-                        .map_err(|e| self.error(frame, RuntimeErrorKind::Host(e)))?;
-                    for (out, value) in outs.iter().zip(results) {
-                        Self::set(frame, *out, value);
-                    }
-                }
-                Instr::CallLibrary {
-                    library,
-                    function,
-                    args,
-                    outs,
-                } => {
-                    let values = self.args(frame, args);
-                    let (library, function) = (
-                        self.name(*library).to_owned(),
-                        self.name(*function).to_owned(),
-                    );
-                    let results = self
-                        .host
-                        .call_library(&library, &function, &values)
-                        .map_err(|e| self.error(frame, RuntimeErrorKind::Host(e)))?;
-                    for (out, value) in outs.iter().zip(results) {
-                        Self::set(frame, *out, value);
-                    }
-                }
-                Instr::GetField {
-                    component,
-                    field,
-                    target,
-                    dst,
-                } => {
-                    let target = self.entity(frame, *target)?;
-                    let (component, field) = (
-                        self.name(*component).to_owned(),
-                        self.name(*field).to_owned(),
-                    );
-                    let value = self
-                        .host
-                        .get_field(target, &component, &field)
-                        .map_err(|e| self.error(frame, RuntimeErrorKind::Host(e)))?;
-                    Self::set(frame, *dst, value);
-                }
-                Instr::SetField {
-                    component,
-                    field,
-                    target,
-                    src,
-                } => {
-                    let target = self.entity(frame, *target)?;
-                    let value = self.get(frame, *src);
-                    let (component, field) = (
-                        self.name(*component).to_owned(),
-                        self.name(*field).to_owned(),
-                    );
-                    self.host
-                        .set_field(target, &component, &field, &value)
-                        .map_err(|e| self.error(frame, RuntimeErrorKind::Host(e)))?;
-                }
-                Instr::Net { query, target, dst } => {
-                    let answer = match query {
-                        NetQuery::IsServer => self.host.is_server(),
-                        NetQuery::HasAuthority => {
-                            let target = self.entity(frame, *target)?;
-                            self.host.has_authority(target)
-                        }
-                        NetQuery::IsLocallyControlled => {
-                            let target = self.entity(frame, *target)?;
-                            self.host.is_locally_controlled(target)
-                        }
-                    };
-                    Self::set(frame, *dst, Value::Bool(answer));
-                }
-                Instr::CallRpc {
-                    component,
-                    function,
-                    target,
-                    args,
-                    local,
-                } => {
-                    let target = self.entity(frame, *target)?;
-                    let values = self.args(frame, args);
-                    let component = component.map(|c| self.name(c).to_owned());
-                    let function = self.name(*function).to_owned();
-                    let run_here = self
-                        .host
-                        .call_rpc(target, component.as_deref(), &function, &values)
-                        .map_err(|e| self.error(frame, RuntimeErrorKind::Host(e)))?;
-                    match (run_here, local) {
-                        (true, Some(LocalCall::Function(index))) => {
-                            frame.pc = next;
-                            return Ok(Transfer::Call(Box::new(Call::Function {
-                                function: *index as usize,
-                                args: values,
-                                outs: Box::new([]),
-                            })));
-                        }
-                        (true, Some(LocalCall::Event(event))) => {
-                            frame.pc = next;
-                            return Ok(Transfer::Call(Box::new(Call::Event {
-                                event: *event as usize,
-                                args: values,
-                            })));
-                        }
-                        _ => {}
-                    }
-                }
-                Instr::Return { values } => {
-                    return Ok(Transfer::Return(self.args(frame, values)));
-                }
-                Instr::WaitSeconds { seconds } => {
-                    let seconds = self.get(frame, *seconds).as_f32().unwrap_or(0.0);
-                    let resume = if seconds > 0.0 {
-                        Resume::At(instance.time + f64::from(seconds))
-                    } else {
-                        Resume::NextTick(instance.ticks)
-                    };
-                    return Ok(Transfer::Wait { next, resume });
-                }
-                Instr::WaitTick => {
-                    let resume = Resume::NextTick(instance.ticks);
-                    return Ok(Transfer::Wait { next, resume });
-                }
-                Instr::WaitElapsed { dst } => {
-                    let elapsed = Value::F32(frame.elapsed);
-                    Self::set(frame, *dst, elapsed);
-                }
+                _ => match self.step(instance, frame, instr, next)? {
+                    Flow::Next(at) => next = at,
+                    Flow::Transfer(transfer) => return Ok(transfer),
+                },
             }
             frame.pc = next;
         }
+    }
+
+    /// What a body returns when it runs past its last `Ret`: a function's outputs at their
+    /// zero values (a `Return` node gives the real ones).
+    fn finished(body: &Body) -> Transfer {
+        Transfer::Return(match &body.kind {
+            BodyKind::Function { outputs, .. } => outputs.iter().map(Value::default_for).collect(),
+            BodyKind::EventGraph => Vec::new(),
+        })
+    }
+
+    /// Runs one instruction the loop in [`Exec::run_frame`] doesn't handle itself.
+    #[inline(never)]
+    fn step(
+        &mut self,
+        instance: &mut Instance,
+        frame: &mut Frame,
+        instr: &Instr,
+        next: u32,
+    ) -> Result<Flow, Fault> {
+        let program = self.program;
+        let mut next = next;
+        match instr {
+            Instr::Convert { to, dst, src, .. } => {
+                let value = math::convert(*to, &self.get(frame, *src))
+                    .map_err(|e| self.error(frame, RuntimeErrorKind::Invalid(e)))?;
+                Self::set(frame, *dst, value);
+            }
+            Instr::Select {
+                dst,
+                index,
+                options,
+            } => {
+                let index = self.get(frame, *index).as_i32().unwrap_or(0);
+                let last = options.len().saturating_sub(1);
+                let at = usize::try_from(index).unwrap_or(0).min(last);
+                let value = self.get(frame, options[at]);
+                Self::set(frame, *dst, value);
+            }
+            Instr::ArrayLen { dst, array } => {
+                let len = match self.get(frame, *array) {
+                    Value::Array(items) => items.len(),
+                    _ => {
+                        return Err(self
+                            .error(frame, RuntimeErrorKind::Invalid("expected an array".into())));
+                    }
+                };
+                Self::set(
+                    frame,
+                    *dst,
+                    Value::I32(i32::try_from(len).unwrap_or(i32::MAX)),
+                );
+            }
+            Instr::ArrayGet { dst, array, index } => {
+                let Value::Array(items) = self.get(frame, *array) else {
+                    return Err(
+                        self.error(frame, RuntimeErrorKind::Invalid("expected an array".into()))
+                    );
+                };
+                let index = self.get(frame, *index).as_i32().unwrap_or(-1);
+                let item = usize::try_from(index)
+                    .ok()
+                    .and_then(|i| items.get(i))
+                    .cloned()
+                    .ok_or_else(|| {
+                        self.error(
+                            frame,
+                            RuntimeErrorKind::IndexOutOfRange {
+                                index,
+                                len: items.len(),
+                            },
+                        )
+                    })?;
+                Self::set(frame, *dst, item);
+            }
+            Instr::Switch {
+                value,
+                cases,
+                default,
+            } => {
+                let value = self.get(frame, *value);
+                next = cases
+                    .iter()
+                    .find(|(c, _)| program.constants[c.0 as usize] == value)
+                    .map_or(default.0, |(_, label)| label.0);
+            }
+            Instr::LoopGuard { counter, max } => {
+                let count = match &frame.locals[counter.0 as usize] {
+                    Value::U32(n) => n.saturating_add(1),
+                    _ => 1,
+                };
+                if count > *max {
+                    return Err(self.error(frame, RuntimeErrorKind::LoopLimit(*max)));
+                }
+                Self::set(frame, *counter, Value::U32(count));
+            }
+            Instr::Call {
+                function,
+                args,
+                outs,
+            } => {
+                let args = self.args(frame, args);
+                frame.pc = next;
+                return Ok(Flow::Transfer(Transfer::Call(Box::new(Call::Function {
+                    function: *function as usize,
+                    args,
+                    outs: outs.clone(),
+                }))));
+            }
+            Instr::CallEvent { event, args } => {
+                let args = self.args(frame, args);
+                frame.pc = next;
+                return Ok(Flow::Transfer(Transfer::Call(Box::new(Call::Event {
+                    event: *event as usize,
+                    args,
+                }))));
+            }
+            Instr::CallNative { name, args, out } => {
+                let values = self.args(frame, args);
+                let name = self.name(*name).to_owned();
+                let result = self
+                    .host
+                    .call_native(&name, &values)
+                    .map_err(|e| self.error(frame, RuntimeErrorKind::Host(e)))?;
+                if let (Some(out), Some(value)) = (out, result) {
+                    Self::set(frame, *out, value);
+                }
+            }
+            Instr::CallComponent {
+                component,
+                function,
+                target,
+                args,
+                outs,
+            } => {
+                let target = self.entity(frame, *target)?;
+                let values = self.args(frame, args);
+                let (component, function) = (
+                    self.name(*component).to_owned(),
+                    self.name(*function).to_owned(),
+                );
+                let results = self
+                    .host
+                    .call_component(target, &component, &function, &values)
+                    .map_err(|e| self.error(frame, RuntimeErrorKind::Host(e)))?;
+                for (out, value) in outs.iter().zip(results) {
+                    Self::set(frame, *out, value);
+                }
+            }
+            Instr::CallLibrary {
+                library,
+                function,
+                args,
+                outs,
+            } => {
+                let values = self.args(frame, args);
+                let (library, function) = (
+                    self.name(*library).to_owned(),
+                    self.name(*function).to_owned(),
+                );
+                let results = self
+                    .host
+                    .call_library(&library, &function, &values)
+                    .map_err(|e| self.error(frame, RuntimeErrorKind::Host(e)))?;
+                for (out, value) in outs.iter().zip(results) {
+                    Self::set(frame, *out, value);
+                }
+            }
+            Instr::GetField {
+                component,
+                field,
+                target,
+                dst,
+            } => {
+                let target = self.entity(frame, *target)?;
+                let (component, field) = (
+                    self.name(*component).to_owned(),
+                    self.name(*field).to_owned(),
+                );
+                let value = self
+                    .host
+                    .get_field(target, &component, &field)
+                    .map_err(|e| self.error(frame, RuntimeErrorKind::Host(e)))?;
+                Self::set(frame, *dst, value);
+            }
+            Instr::SetField {
+                component,
+                field,
+                target,
+                src,
+            } => {
+                let target = self.entity(frame, *target)?;
+                let value = self.get(frame, *src);
+                let (component, field) = (
+                    self.name(*component).to_owned(),
+                    self.name(*field).to_owned(),
+                );
+                self.host
+                    .set_field(target, &component, &field, &value)
+                    .map_err(|e| self.error(frame, RuntimeErrorKind::Host(e)))?;
+            }
+            Instr::Net { query, target, dst } => {
+                let answer = match query {
+                    NetQuery::IsServer => self.host.is_server(),
+                    NetQuery::HasAuthority => {
+                        let target = self.entity(frame, *target)?;
+                        self.host.has_authority(target)
+                    }
+                    NetQuery::IsLocallyControlled => {
+                        let target = self.entity(frame, *target)?;
+                        self.host.is_locally_controlled(target)
+                    }
+                };
+                Self::set(frame, *dst, Value::Bool(answer));
+            }
+            Instr::CallRpc {
+                component,
+                function,
+                target,
+                args,
+                local,
+            } => {
+                let target = self.entity(frame, *target)?;
+                let values = self.args(frame, args);
+                let component = component.map(|c| self.name(c).to_owned());
+                let function = self.name(*function).to_owned();
+                let run_here = self
+                    .host
+                    .call_rpc(target, component.as_deref(), &function, &values)
+                    .map_err(|e| self.error(frame, RuntimeErrorKind::Host(e)))?;
+                match (run_here, local) {
+                    (true, Some(LocalCall::Function(index))) => {
+                        frame.pc = next;
+                        return Ok(Flow::Transfer(Transfer::Call(Box::new(Call::Function {
+                            function: *index as usize,
+                            args: values,
+                            outs: Box::new([]),
+                        }))));
+                    }
+                    (true, Some(LocalCall::Event(event))) => {
+                        frame.pc = next;
+                        return Ok(Flow::Transfer(Transfer::Call(Box::new(Call::Event {
+                            event: *event as usize,
+                            args: values,
+                        }))));
+                    }
+                    _ => {}
+                }
+            }
+            Instr::Return { values } => {
+                return Ok(Flow::Transfer(Transfer::Return(self.args(frame, values))));
+            }
+            Instr::WaitSeconds { seconds } => {
+                let seconds = self.get(frame, *seconds).as_f32().unwrap_or(0.0);
+                let resume = if seconds > 0.0 {
+                    Resume::At(instance.time + f64::from(seconds))
+                } else {
+                    Resume::NextTick(instance.ticks)
+                };
+                return Ok(Flow::Transfer(Transfer::Wait { next, resume }));
+            }
+            Instr::WaitTick => {
+                let resume = Resume::NextTick(instance.ticks);
+                return Ok(Flow::Transfer(Transfer::Wait { next, resume }));
+            }
+            Instr::WaitElapsed { dst } => {
+                let elapsed = Value::F32(frame.elapsed);
+                Self::set(frame, *dst, elapsed);
+            }
+            Instr::Math {
+                func,
+                kind,
+                args,
+                outs,
+            } => {
+                let mut values: [Value; 4] = Default::default();
+                for (slot, op) in values.iter_mut().zip(args.iter()) {
+                    *slot = self.get(frame, *op);
+                }
+                let values = &values[..args.len().min(4)];
+                if *func == MathFn::Break {
+                    let (parts, count) = values
+                        .first()
+                        .ok_or_else(|| "`Break` needs a value".to_owned())
+                        .and_then(math::break_value)
+                        .map_err(|e| self.error(frame, RuntimeErrorKind::Invalid(e)))?;
+                    for (out, part) in outs.iter().zip(&parts[..count]) {
+                        Self::set(frame, *out, Value::F32(*part));
+                    }
+                } else {
+                    let value = math::math(*func, *kind, values)
+                        .map_err(|e| self.error(frame, RuntimeErrorKind::Math(e)))?;
+                    if let Some(out) = outs.first() {
+                        Self::set(frame, *out, value);
+                    }
+                }
+            }
+            Instr::Copy { .. }
+            | Instr::LoadVar { .. }
+            | Instr::StoreVar { .. }
+            | Instr::Jump { .. }
+            | Instr::JumpIf { .. }
+            | Instr::JumpIfNot { .. }
+            | Instr::CallLocal { .. }
+            | Instr::Ret => unreachable!("run_frame runs these itself"),
+        }
+        Ok(Flow::Next(next))
     }
 
     /// Suspends the frame (which holds no registers) to continue at `next`. An event that

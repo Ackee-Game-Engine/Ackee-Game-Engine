@@ -438,15 +438,23 @@ pub trait GraphBody {
         self.nodes_mut().iter_mut().find(|n| n.id == id)
     }
 
-    /// An id no node or comment of the graph uses: one past the highest.
+    /// An id no node or comment of the graph uses: one past the highest, or the lowest free
+    /// one when the highest is `u32::MAX`.
     fn next_id(&self) -> NodeId {
-        let highest = self
-            .nodes()
-            .iter()
-            .map(|n| n.id)
-            .chain(self.comments().iter().map(|c| c.id))
-            .max();
-        highest.map_or(NodeId(1), |NodeId(id)| NodeId(id + 1))
+        let ids = || {
+            self.nodes()
+                .iter()
+                .map(|n| n.id.0)
+                .chain(self.comments().iter().map(|c| c.id.0))
+        };
+        match ids().max() {
+            None => NodeId(1),
+            Some(highest) if highest < u32::MAX => NodeId(highest + 1),
+            Some(_) => {
+                let used: std::collections::BTreeSet<u32> = ids().collect();
+                NodeId((1..=u32::MAX).find(|id| !used.contains(id)).unwrap_or(0))
+            }
+        }
     }
 
     /// Links that start at `pin` of `node`.
@@ -851,6 +859,9 @@ mod tests {
             color: None,
         });
         assert_eq!(graph.next_id(), NodeId(10));
+        graph.comments[0].id = NodeId(u32::MAX);
+        assert_eq!(graph.next_id(), NodeId(1));
+        graph.comments[0].id = NodeId(9);
         let link = Link::new(
             PinRef::new(NodeId(4), "then"),
             PinRef::new(NodeId(2), "exec"),

@@ -1,0 +1,33 @@
+# libFuzzer targets for the graph loader, compiler and VM: `cargo +nightly fuzz run <target>`
+# from crates/ackee_graph (needs cargo-fuzz), or `scripts/fuzz.sh`. Not a workspace member, so
+# the workspace builds without nightly or libFuzzer.
+[package]
+name = "ackee_graph_fuzz"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.96"
+publish = false
+license = "MIT OR Apache-2.0"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+ackee_graph = { path = ".." }
+
+[workspace]
+
+[[bin]]
+name = "graph_load"
+path = "fuzz_targets/graph_load.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "graph_build"
+path = "fuzz_targets/graph_build.rs"
+test = false
+doc = false
+bench = false

@@ -21,6 +21,7 @@
 //! - [`vm`]: the register interpreter that runs a [`Program`] for an [`Instance`], reaching the
 //!   engine through a [`Host`], with suspended events, an instruction budget and
 //!   [`RuntimeError`]s that name the node.
+//! - [`fuzzing`]: fuzz targets for the loader, compiler and VM, with seeds and mutations.
 //!
 //! The crate has no UI and no `unsafe`, and builds for the web.
 
@@ -29,6 +30,7 @@
 pub mod asset;
 pub mod compile;
 pub mod diagnostic;
+pub mod fuzzing;
 pub mod registry;
 pub mod types;
 pub mod vm;

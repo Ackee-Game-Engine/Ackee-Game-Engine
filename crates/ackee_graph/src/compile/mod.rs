@@ -26,7 +26,7 @@ pub use bytecode::{
     Body, BodyKind, CompiledGraph, ConstId, EventEntry, Instr, Label, LocalCall, NameId, Operand,
     Origin, PinSlot, Reg, VariableSlot,
 };
-pub use expand::MAX_MACRO_DEPTH;
+pub use expand::{MAX_EXPANSION, MAX_MACRO_DEPTH};
 pub use typing::implicit_conversion;
 
 use crate::asset::{GraphAsset, GraphKind, NodeId, literal_value};

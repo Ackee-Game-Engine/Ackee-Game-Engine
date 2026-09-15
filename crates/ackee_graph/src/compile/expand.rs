@@ -12,6 +12,11 @@ use crate::registry::{GraphContext, NodeDef, NodeOp, NodeRegistry};
 /// How deeply macros may expand macros.
 pub const MAX_MACRO_DEPTH: usize = 16;
 
+/// How much expanding a body's macros may do: every macro body read and every node copied
+/// counts. Macros that instance other macros several times each grow exponentially with
+/// depth, so a file of a few kilobytes could otherwise ask for billions of nodes.
+pub const MAX_EXPANSION: usize = 50_000;
+
 #[derive(Debug, Clone)]
 pub(super) struct FlatNode {
     pub def: NodeDef,
@@ -32,6 +37,12 @@ pub(super) struct FlatBody {
 /// Which macro is being expanded: the library (`None` for the asset's own) and the name.
 type MacroRef = (Option<String>, String);
 
+/// The macros being expanded, innermost last, and what's left of [`MAX_EXPANSION`].
+struct Expansion {
+    stack: Vec<MacroRef>,
+    budget: usize,
+}
+
 pub(super) fn flatten(
     asset: &GraphAsset,
     section: &Section,
@@ -39,7 +50,11 @@ pub(super) fn flatten(
     registry: &NodeRegistry,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> FlatBody {
-    flatten_in(asset, section, body, registry, diagnostics, &mut Vec::new())
+    let mut expansion = Expansion {
+        stack: Vec::new(),
+        budget: MAX_EXPANSION,
+    };
+    flatten_in(asset, section, body, registry, diagnostics, &mut expansion)
 }
 
 fn flatten_in(
@@ -48,7 +63,7 @@ fn flatten_in(
     body: &dyn GraphBody,
     registry: &NodeRegistry,
     diagnostics: &mut Vec<Diagnostic>,
-    stack: &mut Vec<MacroRef>,
+    expansion: &mut Expansion,
 ) -> FlatBody {
     let ctx = GraphContext::new(asset, section);
     let mut flat = FlatBody {
@@ -95,7 +110,7 @@ fn flatten_in(
             (Some(library), name) => format!("{library}.{name}"),
             (None, name) => name.clone(),
         };
-        if stack.contains(&macro_ref) || stack.len() >= MAX_MACRO_DEPTH {
+        if expansion.stack.contains(&macro_ref) || expansion.stack.len() >= MAX_MACRO_DEPTH {
             diagnostics.push(Diagnostic::error(
                 here,
                 format!("macro `{label}` expands itself"),
@@ -125,19 +140,58 @@ fn flatten_in(
             flat.missing.insert(instance);
             continue;
         };
-        stack.push(macro_ref.clone());
+        let refuse =
+            |expansion: &mut Expansion, flat: &mut FlatBody, diagnostics: &mut Vec<Diagnostic>| {
+                if expansion.budget > 0 {
+                    diagnostics.push(Diagnostic::error(
+                        here.clone(),
+                        format!(
+                            "macro `{label}` makes the macros here expand to more than \
+                         {MAX_EXPANSION} nodes"
+                        ),
+                    ));
+                }
+                expansion.budget = 0;
+                flat.nodes.remove(&instance);
+                flat.missing.insert(instance);
+            };
+        let cost = def.nodes().len() + 1;
+        if cost > expansion.budget {
+            refuse(expansion, &mut flat, diagnostics);
+            continue;
+        }
+        expansion.budget -= cost;
+        expansion.stack.push(macro_ref.clone());
         let inner = flatten_in(
             macro_asset,
             &Section::Macro(def.name.clone()),
             def,
             registry,
             diagnostics,
-            stack,
+            expansion,
         );
-        stack.pop();
+        expansion.stack.pop();
+        let copied = inner.nodes.len() + inner.missing.len();
+        if copied > expansion.budget {
+            refuse(expansion, &mut flat, diagnostics);
+            continue;
+        }
+        expansion.budget -= copied;
         splice(&mut flat, instance, inner, &mut next_id);
     }
     flat
+}
+
+/// An id from `next` on that no node of the body has, wrapping past `u32::MAX`. The
+/// expansion budget keeps bodies far smaller than the id space.
+fn fresh_id(flat: &FlatBody, next: &mut u32) -> NodeId {
+    loop {
+        let id = NodeId(*next);
+        *next = next.checked_add(1).unwrap_or(1);
+        if id.0 != 0 && !flat.nodes.contains_key(&id) && !flat.missing.contains(&id) {
+            return id;
+        }
+    }
 }
 
 /// Replaces macro instance `instance` with the nodes of its expanded body, joining the
@@ -174,8 +228,7 @@ fn splice(flat: &mut FlatBody, instance: NodeId, inner: FlatBody, next_id: &mut 
         if entries.contains(id) || exits.contains(id) {
             continue;
         }
-        let fresh = NodeId(*next_id);
-        *next_id += 1;
+        let fresh = fresh_id(flat, next_id);
         ids.insert(*id, fresh);
         flat.nodes.insert(
             fresh,
@@ -190,8 +243,7 @@ fn splice(flat: &mut FlatBody, instance: NodeId, inner: FlatBody, next_id: &mut 
         );
     }
     for id in &inner.missing {
-        let fresh = NodeId(*next_id);
-        *next_id += 1;
+        let fresh = fresh_id(flat, next_id);
         ids.insert(*id, fresh);
         flat.missing.insert(fresh);
     }

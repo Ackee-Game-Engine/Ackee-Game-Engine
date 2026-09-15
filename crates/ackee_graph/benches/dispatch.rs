@@ -96,32 +96,39 @@ fn main() {
         native.tick(black_box(0.016));
     }
 
-    let graph_time = time(|| {
-        for _ in 0..events {
-            vm::fire(
-                black_box(&program),
-                &mut instance,
-                &mut NoHost,
-                tick,
-                black_box(&args),
-            )
-            .expect("the graph runs");
-        }
-    });
-    let native_time = time(|| {
-        for _ in 0..events {
-            native.tick(black_box(0.016));
-        }
-    });
+    // Rounds alternate between the two, and the fastest of each counts, so other work on the
+    // machine skews both alike.
+    let rounds = 10;
+    let per_round = (events / rounds).max(1);
+    let (mut graph_time, mut native_time) = (Duration::MAX, Duration::MAX);
+    for _ in 0..rounds {
+        graph_time = graph_time.min(time(|| {
+            for _ in 0..per_round {
+                vm::fire(
+                    black_box(&program),
+                    &mut instance,
+                    &mut NoHost,
+                    tick,
+                    black_box(&args),
+                )
+                .expect("the graph runs");
+            }
+        }));
+        native_time = native_time.min(time(|| {
+            for _ in 0..per_round {
+                native.tick(black_box(0.016));
+            }
+        }));
+    }
     assert_eq!(
         instance.variable(&program, "count"),
         Some(&Value::I32(native.count)),
         "the graph and the native component agree"
     );
 
-    let per = |d: Duration| d.as_secs_f64() * 1e9 / f64::from(events);
+    let per = |d: Duration| d.as_secs_f64() * 1e9 / f64::from(per_round);
     let (graph_ns, native_ns) = (per(graph_time), per(native_time));
-    println!("events:          {events}");
+    println!("events:          {per_round}, fastest of {rounds} rounds");
     println!("graph dispatch:  {graph_ns:.1} ns/event");
     println!("native dispatch: {native_ns:.2} ns/event");
     println!("ratio:           {:.1}x", graph_ns / native_ns.max(1e-9));

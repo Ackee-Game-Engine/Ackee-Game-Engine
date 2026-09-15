@@ -741,16 +741,10 @@ impl GraphDocument {
                 .chain(clipboard.comments.iter().map(|c| c.pos))
                 .fold([f32::MAX; 2], |m, p| [m[0].min(p[0]), m[1].min(p[1])]);
             let offset = [at[0] - origin[0], at[1] - origin[1]];
-            let mut next = body.next_id().0;
             let mut ids = BTreeMap::new();
-            let mut fresh = || {
-                let id = NodeId(next);
-                next += 1;
-                id
-            };
             let mut added = Vec::new();
             for mut node in clipboard.nodes {
-                let id = fresh();
+                let id = body.next_id();
                 ids.insert(node.id, id);
                 node.id = id;
                 node.pos = [node.pos[0] + offset[0], node.pos[1] + offset[1]];
@@ -758,7 +752,7 @@ impl GraphDocument {
                 body.nodes_mut().push(node);
             }
             for mut comment in clipboard.comments {
-                comment.id = fresh();
+                comment.id = body.next_id();
                 comment.pos = [comment.pos[0] + offset[0], comment.pos[1] + offset[1]];
                 added.push(comment.id);
                 body.comments_mut().push(comment);

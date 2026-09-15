@@ -23,6 +23,10 @@ use crate::wire;
 pub const HISTORY: usize = 8;
 /// Commands a client keeps, for re-simulating after a correction.
 pub const KEEP: usize = 32;
+/// The most commands a server holds for a client, and how far past the tick it simulated
+/// (one second at 60 Hz). A client's commands for later ticks are dropped, so it cannot
+/// make the server hold more.
+pub const MAX_BUFFERED: usize = 64;
 /// The most networked actions an input map may have (one bit each on the wire).
 pub const MAX_ACTIONS: usize = 64;
 /// The most networked axes an input map may have.
@@ -309,6 +313,9 @@ pub fn decode_input(
             return Err(DecodeError::Invalid("too many commands"));
         }
         let first = reader.read_varint()?;
+        if first.checked_add(count as u64).is_none() {
+            return Err(DecodeError::Invalid("tick out of range"));
+        }
         let mut commands = Vec::with_capacity(count);
         for i in 0..count {
             commands.push(read_command(&mut reader, first + i as u64, schema)?);
@@ -421,17 +428,21 @@ impl InputBuffer {
         Self::default()
     }
 
-    /// Stores received commands (ticks already simulated are dropped).
+    /// Stores received commands. Ticks already simulated are dropped, and so are ticks more
+    /// than [`MAX_BUFFERED`] past the last one simulated; the buffer never holds more than
+    /// that many.
     pub fn receive(&mut self, commands: Vec<InputCommand>) {
         for command in commands {
             self.newest = Some(self.newest.map_or(command.tick, |n| n.max(command.tick)));
-            if self
-                .consumed
-                .is_some_and(|consumed| command.tick <= consumed)
-            {
+            if self.consumed.is_some_and(|consumed| {
+                command.tick <= consumed || command.tick - consumed > MAX_BUFFERED as u64
+            }) {
                 continue;
             }
             self.commands.entry(command.tick).or_insert(command);
+            if self.commands.len() > MAX_BUFFERED {
+                self.commands.pop_last();
+            }
         }
     }
 
@@ -746,5 +757,69 @@ mod tests {
         assert_eq!(clock.tick, 116, "still settling");
         clock.feedback(ack(104 + 8 + ClientClock::SETTLE_MARGIN, 12));
         assert_eq!(clock.tick, 106, "far ahead: jump back");
+    }
+
+    #[test]
+    fn a_client_cannot_fill_the_servers_buffer() {
+        let schema = InputSchema::new(&["Fire".to_string()], &[]);
+        let mut buffer = InputBuffer::new();
+        // Before anything is simulated: at most MAX_BUFFERED, the earliest kept.
+        for start in (0..10_000).step_by(HISTORY) {
+            let commands = (0..HISTORY as u64)
+                .map(|i| InputCommand::empty(1_000 + start + i, &schema))
+                .collect();
+            buffer.receive(commands);
+        }
+        assert_eq!(buffer.commands.len(), MAX_BUFFERED);
+        assert_eq!(buffer.advance(1_000).map(|c| c.tick), Some(1_000));
+        // Once simulating, ticks far ahead are dropped on arrival.
+        buffer.receive(vec![InputCommand::empty(u64::MAX, &schema)]);
+        buffer.receive(vec![InputCommand::empty(
+            1_000 + MAX_BUFFERED as u64 + 1,
+            &schema,
+        )]);
+        assert!(buffer.commands.len() < MAX_BUFFERED);
+        assert!(
+            buffer
+                .commands
+                .keys()
+                .all(|&t| t <= 1_000 + MAX_BUFFERED as u64)
+        );
+    }
+
+    #[test]
+    fn input_messages_cannot_overflow_ticks() {
+        let schema = InputSchema::new(&[], &[]);
+        let commands: Vec<InputCommand> = (0..3)
+            .map(|i| InputCommand::empty(u64::MAX - 5 + i, &schema))
+            .collect();
+        let bytes = encode_input(&commands, &schema);
+        assert!(matches!(decode_input(&bytes, &schema), Some(Ok(_))));
+        let mut writer = BitWriter::new();
+        writer.write_bits(u64::from(wire::INPUT), 8);
+        writer.write_bits(HISTORY as u64, 4);
+        writer.write_varint(u64::MAX - 1);
+        let bytes = writer.finish();
+        assert!(matches!(decode_input(&bytes, &schema), Some(Err(_))));
+    }
+
+    #[test]
+    fn the_largest_input_message_fits_its_limit() {
+        let names =
+            |prefix: &str, n: usize| (0..n).map(|i| format!("{prefix}{i}")).collect::<Vec<_>>();
+        let schema = InputSchema::new(&names("a", MAX_ACTIONS), &names("x", MAX_AXES));
+        let commands: Vec<InputCommand> = (0..HISTORY as u64)
+            .map(|i| {
+                let mut c = InputCommand::empty(u64::MAX / 2 + i, &schema);
+                c.view_tick = Some(0.0);
+                c
+            })
+            .collect();
+        let bytes = encode_input(&commands, &schema);
+        assert!(
+            bytes.len() <= wire::max_from_client(wire::INPUT).unwrap(),
+            "{} bytes",
+            bytes.len()
+        );
     }
 }

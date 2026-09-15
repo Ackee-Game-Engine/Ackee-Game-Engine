@@ -13,6 +13,12 @@
 //! - calls to RPC-flagged gameplay functions go where their flags say (see the `rpc`
 //!   module): a server checks and runs what clients call, a client what the server calls.
 //!
+//! A server holds clients to the protocol: a message of a kind clients do not send, over
+//! its kind's size limit ([`wire::max_from_client`]), malformed, over the RPC rate limit, or
+//! calling an RPC the client may not call earns [`Offense`] points, which drain at
+//! [`STRIKE_DECAY`] a second; a client over [`ServerSession::strike_limit`] is disconnected.
+//! A client drops messages from the server over their limits.
+//!
 //! Level entities need no spawn message: both sides derive their network ids from the
 //! scene. A dynamic entity must come from a prefab ([`PrefabSource`]), so a client can
 //! instantiate the same thing.
@@ -143,7 +149,46 @@ pub struct SessionStats {
     pub input_acks: u64,
     /// Ragdoll commands sent to clients (server) or repeated (client).
     pub ragdoll_commands: u64,
+    /// Messages from clients a server judged misbehavior (see [`Offense`]), and messages from
+    /// the server a client dropped for their kind or size.
+    pub offenses: u64,
+    /// Clients a server disconnected for misbehaving.
+    pub kicked: u64,
 }
+
+/// Something a client did that a correct client never does, and what it costs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Offense {
+    /// A message longer than its kind's limit.
+    Oversized,
+    /// A message of a kind clients do not send, or on a channel they do not use.
+    Unexpected,
+    /// A message that does not decode.
+    Malformed,
+    /// An RPC over the client's rate limit.
+    RateLimited,
+    /// An RPC the client may not call: not a server RPC, or on an entity it does not own.
+    /// Correct clients do this rarely (an entity despawned as they called on it).
+    Refused,
+}
+
+impl Offense {
+    /// The strike points it earns.
+    pub fn points(self) -> f32 {
+        match self {
+            Offense::Oversized => 20.0,
+            Offense::Unexpected | Offense::Malformed => 10.0,
+            Offense::Refused => 1.0,
+            Offense::RateLimited => 0.25,
+        }
+    }
+}
+
+/// Strike points a client may hold before the server disconnects it: a few bad messages, or
+/// a sustained RPC flood.
+pub const STRIKE_LIMIT: f32 = 50.0;
+/// Strike points that drain from every client each second.
+pub const STRIKE_DECAY: f32 = 10.0;
 
 /// The server side of networked play: a world resource while a server runs.
 #[derive(Debug)]
@@ -173,9 +218,44 @@ pub struct ServerSession {
     hitboxes: PoseHistory,
     pub lag_stats: LagStats,
     pub stats: SessionStats,
+    /// Each client's strike points.
+    strikes: HashMap<PeerId, f32>,
+    /// Clients disconnected for misbehaving, until the transport confirms.
+    kicked: HashSet<PeerId>,
+    /// The strike points a client may hold ([`STRIKE_LIMIT`] by default).
+    pub strike_limit: f32,
 }
 
 impl ServerSession {
+    /// Records that `peer` misbehaved, and disconnects it once its points pass the limit.
+    /// Returns whether the client is (now) disconnected.
+    pub fn strike(&mut self, peer: PeerId, offense: Offense) -> bool {
+        if self.kicked.contains(&peer) {
+            return true;
+        }
+        self.stats.offenses += 1;
+        let points = self.strikes.entry(peer).or_insert(0.0);
+        *points += offense.points();
+        if *points <= self.strike_limit {
+            return false;
+        }
+        ackee_core::log::warn!(%peer, ?offense, "disconnecting a misbehaving client");
+        self.session.disconnect(peer);
+        self.kicked.insert(peer);
+        self.stats.kicked += 1;
+        true
+    }
+
+    /// The strike points `peer` holds.
+    pub fn strikes(&self, peer: PeerId) -> f32 {
+        self.strikes.get(&peer).copied().unwrap_or(0.0)
+    }
+
+    /// Whether `peer` was disconnected for misbehaving (until it is gone).
+    pub fn is_kicked(&self, peer: PeerId) -> bool {
+        self.kicked.contains(&peer)
+    }
+
     /// Whether `id` is a level entity (present when the server started).
     pub fn is_level_entity(&self, id: NetId) -> bool {
         self.level.contains(&id)
@@ -438,6 +518,9 @@ pub fn start_server(
         hitboxes: PoseHistory::new(tick_secs),
         lag_stats: LagStats::default(),
         stats: SessionStats::default(),
+        strikes: HashMap::new(),
+        kicked: HashSet::new(),
+        strike_limit: STRIKE_LIMIT,
     });
     world.insert_resource(role);
     set_input_source(world, true);
@@ -644,6 +727,11 @@ fn server_receive(world: &mut World) {
     for limiter in session.rpc_limiters.values_mut() {
         limiter.advance(delta.as_secs_f32());
     }
+    let drained = STRIKE_DECAY * delta.as_secs_f32();
+    session.strikes.retain(|_, points| {
+        *points -= drained;
+        *points > 0.0
+    });
     let mut joined = Vec::new();
     let mut left = Vec::new();
     while let Some(event) = session.session.poll_event() {
@@ -658,7 +746,15 @@ fn server_receive(world: &mut World) {
                 session.snapshots.remove_client(peer);
                 session.inputs.remove(&peer);
                 session.rpc_limiters.remove(&peer);
+                session.strikes.remove(&peer);
+                session.kicked.remove(&peer);
                 left.push(peer);
+            }
+            SessionEvent::Refused {
+                peer,
+                refusal: refusal @ ackee_net::Refusal::Busy,
+            } => {
+                ackee_core::log::debug!(%peer, %refusal, "connection dropped");
             }
             SessionEvent::Refused { peer, refusal } => {
                 ackee_core::log::warn!(%peer, %refusal, "client refused");
@@ -705,44 +801,68 @@ fn server_receive(world: &mut World) {
         }
     }
     let mut calls = Vec::new();
-    for peer in session.session.clients() {
+    'peers: for peer in session.session.clients() {
         // Reliable: RPCs, in the order the client made them.
-        while let Some(bytes) = session
-            .session
-            .transport_mut()
-            .receive(peer, Channel::ReliableOrdered)
+        while !session.is_kicked(peer)
+            && let Some(bytes) = session
+                .session
+                .transport_mut()
+                .receive(peer, Channel::ReliableOrdered)
         {
-            if wire::kind(&bytes) == Some(wire::RPC) {
-                calls.extend(rpc::server_accept(&mut session, world, peer, &bytes));
-            }
-        }
-        while let Some(bytes) = session
-            .session
-            .transport_mut()
-            .receive(peer, Channel::Unreliable)
-        {
-            match wire::kind(&bytes) {
-                Some(wire::RPC) => {
+            match judge(&bytes) {
+                Err(offense) => {
+                    session.strike(peer, offense);
+                }
+                Ok(wire::RPC) => {
                     calls.extend(rpc::server_accept(&mut session, world, peer, &bytes));
                 }
-                Some(wire::ACK) => {
-                    if let Some(tick) = decode_ack(&bytes) {
-                        session.snapshots.ack(peer, tick);
-                    }
+                Ok(_) => {
+                    session.strike(peer, Offense::Unexpected);
                 }
-                Some(wire::INPUT) => match decode_input(&bytes, &session.schema) {
+            }
+        }
+        while !session.is_kicked(peer)
+            && let Some(bytes) = session
+                .session
+                .transport_mut()
+                .receive(peer, Channel::Unreliable)
+        {
+            match judge(&bytes) {
+                Err(offense) => {
+                    session.strike(peer, offense);
+                }
+                Ok(wire::RPC) => {
+                    calls.extend(rpc::server_accept(&mut session, world, peer, &bytes));
+                }
+                Ok(wire::ACK) => match decode_ack(&bytes) {
+                    Some(tick) => session.snapshots.ack(peer, tick),
+                    None => {
+                        session.strike(peer, Offense::Malformed);
+                    }
+                },
+                Ok(wire::INPUT) => match decode_input(&bytes, &session.schema) {
                     Some(Ok(commands)) => {
                         session.stats.inputs += 1;
                         if let Some(buffer) = session.inputs.get_mut(&peer) {
                             buffer.receive(commands);
                         }
                     }
-                    Some(Err(error)) => {
-                        ackee_core::log::debug!(%peer, %error, "bad input message");
+                    _ => {
+                        ackee_core::log::debug!(%peer, "bad input message");
+                        session.strike(peer, Offense::Malformed);
                     }
-                    None => {}
                 },
-                _ => {}
+                Ok(_) => {
+                    session.strike(peer, Offense::Unexpected);
+                }
+            }
+        }
+        // Clients send nothing on the other channels.
+        for channel in [Channel::UnreliableSequenced, Channel::ReliableUnordered] {
+            while let Some(_bytes) = session.session.transport_mut().receive(peer, channel) {
+                if session.strike(peer, Offense::Unexpected) {
+                    continue 'peers;
+                }
             }
         }
     }
@@ -760,6 +880,16 @@ fn server_receive(world: &mut World) {
     }
     // Run clients' calls with the session in the world, so they can make calls of their own.
     rpc::server_run(world, calls);
+}
+
+/// A client's message by its kind and size: the kind, or what is wrong with it.
+fn judge(bytes: &[u8]) -> Result<u8, Offense> {
+    let kind = wire::kind(bytes).ok_or(Offense::Malformed)?;
+    let max = wire::max_from_client(kind).ok_or(Offense::Unexpected)?;
+    if bytes.len() > max {
+        return Err(Offense::Oversized);
+    }
+    Ok(kind)
 }
 
 fn send(session: &mut NetServer, peer: PeerId, channel: Channel, bytes: &[u8]) {
@@ -1021,6 +1151,9 @@ fn client_receive(world: &mut World) {
         .transport_mut()
         .receive(PeerId::SERVER, Channel::ReliableOrdered)
     {
+        if !server_message_fits(&mut session, &bytes) {
+            continue;
+        }
         match wire::kind(&bytes) {
             Some(wire::SPAWN) => match Spawn::decode(&bytes, &registry, world) {
                 Some(Ok((spawn, changes))) => reliable.push(Reliable::Spawn(spawn, changes)),
@@ -1081,6 +1214,9 @@ fn client_receive(world: &mut World) {
         .transport_mut()
         .receive(PeerId::SERVER, Channel::Unreliable)
     {
+        if !server_message_fits(&mut session, &bytes) {
+            continue;
+        }
         if wire::kind(&bytes) == Some(wire::RPC) {
             unreliable_calls.push(bytes);
             continue;
@@ -1103,7 +1239,8 @@ fn client_receive(world: &mut World) {
         .transport_mut()
         .receive(PeerId::SERVER, Channel::UnreliableSequenced)
     {
-        if wire::kind(&bytes) != Some(wire::SNAPSHOT) {
+        if !server_message_fits(&mut session, &bytes) || wire::kind(&bytes) != Some(wire::SNAPSHOT)
+        {
             continue;
         }
         match session.snapshots.decode(&bytes, &registry, world) {
@@ -1129,6 +1266,21 @@ fn client_receive(world: &mut World) {
         apply_snapshot(world, &registry, update);
     }
     world.insert_resource(registry);
+}
+
+/// Whether a message from the server is of a kind servers send and within its size limit;
+/// counts it as an offense if not.
+fn server_message_fits(session: &mut ClientSession, bytes: &[u8]) -> bool {
+    if wire::acceptable_from_server(bytes) {
+        return true;
+    }
+    session.stats.offenses += 1;
+    ackee_core::log::debug!(
+        kind = ?wire::kind(bytes),
+        len = bytes.len(),
+        "dropped a message from the server"
+    );
+    false
 }
 
 /// The entities this client predicts: its own, marked `Predict::Owner`.

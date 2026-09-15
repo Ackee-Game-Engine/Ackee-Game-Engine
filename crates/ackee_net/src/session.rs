@@ -8,6 +8,10 @@
 //! refusal has had time to arrive. A client that never says hello is dropped after
 //! [`HANDSHAKE_TIMEOUT`]. Both sides report what happened as [`SessionEvent`]s.
 //!
+//! A server starts at most [`HANDSHAKE_RATE`] handshakes a second (up to
+//! [`HANDSHAKE_BURST`] at once); connections beyond that are dropped straight away as
+//! [`Refusal::Busy`], so a flood of connections cannot hold every slot.
+//!
 //! The handshake travels on [`Channel::ReliableOrdered`] and is the first message each way;
 //! after it, the channels belong to the layers above (snapshots, input, RPCs).
 
@@ -16,6 +20,7 @@ use std::fmt;
 use std::time::Duration;
 
 use crate::config::NetConfig;
+use crate::rpc::RateLimiter;
 use crate::transport::{Channel, DisconnectReason, PeerId, Transport, TransportEvent};
 
 /// The version of everything on the wire. Bumped when a message changes shape.
@@ -23,6 +28,11 @@ pub const PROTOCOL_VERSION: u32 = 2;
 
 /// How long a server waits for a client's hello.
 pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Handshakes a server starts per second, on average.
+pub const HANDSHAKE_RATE: f32 = 10.0;
+/// Handshakes a server starts at once: a full server's worth of clients arriving together.
+pub const HANDSHAKE_BURST: f32 = 32.0;
 
 /// How long a refusal has to reach the client before the server drops the connection.
 const REFUSAL_GRACE: Duration = Duration::from_millis(250);
@@ -40,6 +50,8 @@ pub enum Refusal {
     BadHello,
     /// No hello arrived within [`HANDSHAKE_TIMEOUT`].
     NoHello,
+    /// Too many connections arrived too quickly; the server dropped this one unanswered.
+    Busy,
 }
 
 impl fmt::Display for Refusal {
@@ -57,6 +69,7 @@ impl fmt::Display for Refusal {
             }
             Refusal::BadHello => f.write_str("the first message was not a hello"),
             Refusal::NoHello => f.write_str("no hello arrived in time"),
+            Refusal::Busy => f.write_str("too many connections at once"),
         }
     }
 }
@@ -129,6 +142,7 @@ impl Handshake {
                     Refusal::Full { max_clients } => (2, u64::from(max_clients), 0),
                     Refusal::BadHello => (3, 0, 0),
                     Refusal::NoHello => (4, 0, 0),
+                    Refusal::Busy => (5, 0, 0),
                 };
                 bytes.push(code);
                 bytes.extend_from_slice(&a.to_le_bytes());
@@ -164,11 +178,13 @@ impl Handshake {
                         server: a,
                         client: b,
                     },
-                    2 => Refusal::Full {
+                    // Fields a refusal does not use are zero: one encoding per message.
+                    2 if b == 0 => Refusal::Full {
                         max_clients: u32::try_from(a).ok()?,
                     },
-                    3 => Refusal::BadHello,
-                    4 => Refusal::NoHello,
+                    3 if a == 0 && b == 0 => Refusal::BadHello,
+                    4 if a == 0 && b == 0 => Refusal::NoHello,
+                    5 if a == 0 && b == 0 => Refusal::Busy,
                     _ => return None,
                 })
             }
@@ -176,6 +192,40 @@ impl Handshake {
         };
         reader.0.is_empty().then_some(message)
     }
+}
+
+/// Valid handshake messages of every kind, for [`crate::fuzzing`].
+pub(crate) fn handshake_seeds() -> Vec<Vec<u8>> {
+    [
+        Handshake::Hello {
+            protocol: PROTOCOL_VERSION,
+            schema_hash: 0x0123_4567_89ab_cdef,
+        },
+        Handshake::Welcome {
+            client_id: 7,
+            tick: 1234,
+            tick_rate: 60,
+            snapshot_rate: 30,
+        },
+        Handshake::Refused(Refusal::Schema {
+            server: 1,
+            client: 2,
+        }),
+        Handshake::Refused(Refusal::Full { max_clients: 16 }),
+    ]
+    .iter()
+    .map(Handshake::encode)
+    .collect()
+}
+
+/// Decodes `bytes` as a handshake message, for [`crate::fuzzing`]: whether it is one.
+/// Whatever decodes encodes back to the same bytes.
+pub(crate) fn fuzz_handshake(bytes: &[u8]) -> bool {
+    let message = Handshake::decode(bytes);
+    if let Some(message) = &message {
+        assert_eq!(message.encode(), bytes, "{message:?} round-trips");
+    }
+    message.is_some()
 }
 
 struct Reader<'a>(&'a [u8]);
@@ -218,6 +268,7 @@ pub struct NetServer {
     peers: HashMap<PeerId, PeerState>,
     events: VecDeque<SessionEvent>,
     tick: u64,
+    handshakes: RateLimiter,
 }
 
 impl NetServer {
@@ -231,6 +282,7 @@ impl NetServer {
             peers: HashMap::new(),
             events: VecDeque::new(),
             tick: 0,
+            handshakes: RateLimiter::new(HANDSHAKE_RATE, HANDSHAKE_BURST),
         }
     }
 
@@ -240,6 +292,12 @@ impl NetServer {
 
     pub fn schema_hash(&self) -> u64 {
         self.schema_hash
+    }
+
+    /// How many handshakes the server starts: `rate` a second, up to `burst` at once
+    /// (by default [`HANDSHAKE_RATE`] and [`HANDSHAKE_BURST`]).
+    pub fn set_handshake_limit(&mut self, rate: f32, burst: f32) {
+        self.handshakes = RateLimiter::new(rate, burst);
     }
 
     /// The simulation tick, counted with [`advance_tick`](Self::advance_tick).
@@ -281,8 +339,16 @@ impl NetServer {
     /// Reads the transport and runs the handshake with new clients.
     pub fn update(&mut self, delta: Duration) {
         self.transport.update(delta);
+        self.handshakes.advance(delta.as_secs_f32());
         while let Some(event) = self.transport.poll_event() {
             match event {
+                TransportEvent::Connected(peer) if !self.handshakes.try_take() => {
+                    self.transport.disconnect(peer);
+                    self.events.push_back(SessionEvent::Refused {
+                        peer,
+                        refusal: Refusal::Busy,
+                    });
+                }
                 TransportEvent::Connected(peer) => {
                     self.peers.insert(
                         peer,
@@ -624,6 +690,7 @@ mod tests {
             Handshake::Refused(Refusal::Full { max_clients: 16 }),
             Handshake::Refused(Refusal::BadHello),
             Handshake::Refused(Refusal::NoHello),
+            Handshake::Refused(Refusal::Busy),
         ];
         for message in messages {
             let bytes = message.encode();

@@ -354,3 +354,53 @@ fn a_vanished_server_ends_the_attempt() {
         ClientState::Ended(LeaveReason::Disconnected(_))
     ));
 }
+
+#[test]
+fn a_flood_of_connections_is_turned_away() {
+    let hub = LoopbackHub::new();
+    let mut server = server(&hub, NetConfig::default());
+    server.set_handshake_limit(10.0, 4.0);
+
+    // Ten connections in one frame: four get a handshake, six are dropped unanswered.
+    let mut raw: Vec<LoopbackClient> = (0..10).map(|_| hub.client()).collect();
+    let step_all = |server: &mut NetServer, raw: &mut [LoopbackClient]| {
+        server.flush();
+        for client in raw.iter_mut() {
+            client.flush();
+        }
+        server.update(TICK);
+        for client in raw.iter_mut() {
+            client.update(TICK);
+        }
+    };
+    for _ in 0..3 {
+        step_all(&mut server, &mut raw);
+    }
+    let busy = server_events(&mut server)
+        .into_iter()
+        .filter(|e| {
+            matches!(
+                e,
+                SessionEvent::Refused {
+                    refusal: Refusal::Busy,
+                    ..
+                }
+            )
+        })
+        .count();
+    assert_eq!(busy, 6);
+    let connected = raw
+        .iter()
+        .filter(|c| c.state() == ConnectionState::Connected)
+        .count();
+    assert_eq!(connected, 4, "the rest were dropped");
+
+    // The allowance comes back with time: a real client joins later.
+    for _ in 0..60 {
+        step_all(&mut server, &mut raw);
+    }
+    let _ = server_events(&mut server);
+    let mut client = NetClient::new(hub.client(), SCHEMA);
+    steps(&mut server, std::slice::from_mut(&mut client), 10);
+    assert!(client.is_joined(), "{:?}", client.state());
+}

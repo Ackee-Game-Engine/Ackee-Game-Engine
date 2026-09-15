@@ -21,7 +21,7 @@ use ackee_net::{NetEntityMap, NetId, NetRole, Owner, PeerId, Replicated};
 use ackee_reflect::{FunctionDesc, PropertyValue};
 use ackee_script_host::{CallRoute, FunctionRouter, ScriptHost};
 
-use super::{ClientSession, ServerSession};
+use super::{ClientSession, Offense, ServerSession};
 
 /// The RPCs of every loaded gameplay type.
 pub(super) fn rpc_schema(world: &World) -> RpcSchema {
@@ -266,12 +266,14 @@ pub(super) fn server_accept(
         .or_insert_with(|| template.clone());
     if !limiter.try_take() {
         session.rpc_stats.rate_limited += 1;
+        session.strike(peer, Offense::RateLimited);
         return None;
     }
     match RpcCall::decode(bytes, &session.rpcs, world)? {
         Ok(call) => Some((peer, call)),
         Err(error) => {
             session.rpc_stats.rejected += 1;
+            session.strike(peer, Offense::Malformed);
             ackee_core::log::debug!(%peer, %error, "bad RPC message");
             None
         }
@@ -282,24 +284,38 @@ pub(super) fn server_accept(
 /// the checks (a `server` RPC, on an entity the caller owns).
 pub(super) fn server_run(world: &mut World, calls: Vec<(PeerId, RpcCall)>) {
     for (peer, call) in calls {
-        let outcome = check_server_call(world, peer, &call).and_then(|(entity, desc)| {
-            // Ray casts in the call see the world the client was showing (lag compensation).
-            let rewound = call
-                .view_tick
-                .and_then(|view| super::lag::rewind(world, view, Some(entity)));
-            let result = invoke(world, entity, &desc, &call.args);
-            if rewound.is_some() {
-                super::lag::restore(world);
+        if world
+            .resource::<ServerSession>()
+            .is_none_or(|session| session.is_kicked(peer))
+        {
+            continue;
+        }
+        // A call the client may not make is its fault; one that fails running is not.
+        let outcome = match check_server_call(world, peer, &call) {
+            Err(reason) => Err((reason, true)),
+            Ok((entity, desc)) => {
+                // Ray casts in the call see the world the client was showing (lag
+                // compensation).
+                let rewound = call
+                    .view_tick
+                    .and_then(|view| super::lag::rewind(world, view, Some(entity)));
+                let result = invoke(world, entity, &desc, &call.args);
+                if rewound.is_some() {
+                    super::lag::restore(world);
+                }
+                result.map_err(|reason| (reason, false))
             }
-            result
-        });
+        };
         let Some(session) = world.resource_mut::<ServerSession>() else {
             return;
         };
         match outcome {
             Ok(()) => session.rpc_stats.invoked += 1,
-            Err(reason) => {
+            Err((reason, offense)) => {
                 session.rpc_stats.rejected += 1;
+                if offense {
+                    session.strike(peer, Offense::Refused);
+                }
                 ackee_core::log::debug!(%peer, %reason, "RPC from a client not run");
             }
         }

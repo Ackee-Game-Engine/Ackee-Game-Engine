@@ -2,7 +2,8 @@
 //!
 //! Panels: viewport (scene and game cameras, gizmos, picking, asset drops), hierarchy,
 //! inspector (engine components and reflected C++/Rust gameplay properties), content
-//! browser, console and scene settings, plus play-in-editor, undo/redo and project
+//! browser, console and scene settings, plus play-in-editor (alone, or as a server with
+//! client worlds in their own viewports and a Network panel), undo/redo and project
 //! settings. Run it with `ackee edit <project>`.
 
 mod app;
@@ -11,6 +12,7 @@ mod content;
 mod gpu;
 mod hierarchy;
 mod inspector;
+mod network;
 mod profiler;
 mod settings;
 mod viewport;
@@ -18,7 +20,7 @@ mod window;
 
 use std::time::Duration;
 
-pub use app::{EditorApp, GizmoKind, Tab, ViewCamera};
+pub use app::{ClientView, EditorApp, GizmoKind, Tab, ViewCamera};
 pub use window::run;
 
 use ackee_editor_core::{Editor, EditorOptions};

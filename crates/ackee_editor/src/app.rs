@@ -25,10 +25,15 @@ pub enum Tab {
     Console,
     Scene,
     Profiler,
+    /// Networked play settings and stats.
+    Network,
+    /// A client world's view in networked play (opened by Play, closed by Stop).
+    Client(u8),
 }
 
 impl Tab {
-    pub const ALL: [Self; 7] = [
+    /// The panels the Window menu opens (client views come and go with networked play).
+    pub const ALL: [Self; 8] = [
         Self::Viewport,
         Self::Hierarchy,
         Self::Inspector,
@@ -36,6 +41,7 @@ impl Tab {
         Self::Console,
         Self::Scene,
         Self::Profiler,
+        Self::Network,
     ];
 
     pub fn title(self) -> &'static str {
@@ -47,6 +53,8 @@ impl Tab {
             Self::Console => "Console",
             Self::Scene => "Scene Settings",
             Self::Profiler => "Profiler",
+            Self::Network => "Network",
+            Self::Client(_) => "Client",
         }
     }
 }
@@ -127,6 +135,16 @@ pub enum Dialog {
     About,
 }
 
+/// Where a client world's view is drawn, measured while drawing the UI, and its texture.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct ClientView {
+    /// Size in physical pixels.
+    pub pixels: Option<[u32; 2]>,
+    /// Rectangle in window pixels: left, top, width, height.
+    pub rect: Option<[f32; 4]>,
+    pub texture: Option<egui::TextureId>,
+}
+
 /// UI state that isn't part of the editor model.
 pub struct UiState {
     pub gizmo: transform_gizmo_egui::Gizmo,
@@ -148,6 +166,8 @@ pub struct UiState {
     /// The viewport's rectangle in window pixels: left, top, width, height.
     pub viewport_rect: Option<[f32; 4]>,
     pub viewport_texture: Option<egui::TextureId>,
+    /// Networked play: the client worlds' views.
+    pub client_views: Vec<ClientView>,
     /// Keyboard input goes to the game (play mode, after clicking the viewport).
     pub game_has_focus: bool,
     pub navigation: Option<crate::viewport::Navigation>,
@@ -233,6 +253,7 @@ impl EditorApp {
                 viewport_pixels: None,
                 viewport_rect: None,
                 viewport_texture: None,
+                client_views: Vec::new(),
                 game_has_focus: false,
                 navigation: None,
                 content_dir: None,
@@ -276,6 +297,38 @@ impl EditorApp {
     /// Whether keyboard and mouse events should reach the game.
     pub fn game_wants_input(&self) -> bool {
         self.ui.game_has_focus && self.editor.state() == PlayState::Playing
+    }
+
+    /// The window rectangle of the view that has the keyboard: the focused client's, or the
+    /// main viewport.
+    pub fn game_view_rect(&self) -> Option<[f32; 4]> {
+        match self.editor.focused_play_client() {
+            Some(index) => self.ui.client_views.get(index).and_then(|v| v.rect),
+            None => self.ui.viewport_rect,
+        }
+    }
+
+    /// Opens a view per client world while networked play runs, and closes them after.
+    fn sync_client_tabs(&mut self) {
+        let clients = self.editor.play_clients();
+        self.dock
+            .retain_tabs(|tab| !matches!(tab, Tab::Client(i) if usize::from(*i) >= clients));
+        self.ui.client_views.truncate(clients);
+        let mut added = false;
+        for index in 0..clients.min(usize::from(u8::MAX)) {
+            let tab = Tab::Client(index as u8);
+            if self.dock.find_tab(&tab).is_none() {
+                if let Some(viewport) = self.dock.find_tab(&Tab::Viewport) {
+                    self.dock.set_focused_node_and_surface(viewport.node_path());
+                }
+                self.dock.push_to_focused_leaf(tab);
+                added = true;
+            }
+        }
+        // New client views open beside the viewport, which stays in front.
+        if added && let Some(viewport) = self.dock.find_tab(&Tab::Viewport) {
+            let _ = self.dock.set_active_tab(viewport);
+        }
     }
 
     /// Advances the editor (gameplay while playing) and collects build output.
@@ -337,6 +390,7 @@ impl EditorApp {
     /// Draws the whole editor UI.
     pub fn ui(&mut self, ui: &mut egui::Ui, painter_texture: Option<egui::TextureId>) {
         self.ui.viewport_texture = painter_texture;
+        self.sync_client_tabs();
         self.shortcuts(ui.ctx());
 
         egui::Panel::top("ackee_menu").show(ui, |ui| {
@@ -418,10 +472,43 @@ impl EditorApp {
         if let Err(error) = result {
             self.ui.error(format!("rendering failed: {error}"));
         }
+        // Networked play: each client world renders its game camera into its own target.
+        for index in 0..self.editor.play_clients() {
+            let Some([width, height]) = self.ui.client_views.get(index).and_then(|v| v.pixels)
+            else {
+                continue;
+            };
+            let Some(world) = self.editor.play_client_world_mut(index) else {
+                continue;
+            };
+            if world.resource::<Renderer>().is_none() {
+                continue;
+            }
+            let result = world.resource_scope::<Renderer, _>(|world, renderer| {
+                renderer.resize(width, height);
+                renderer.render_world(world)
+            });
+            if let Err(error) = result {
+                self.ui
+                    .error(format!("rendering client {} failed: {error}", index + 1));
+            }
+        }
     }
 
-    /// Refreshes the egui texture for the scene view after rendering.
+    /// Refreshes the egui textures for the scene view and the client views after rendering.
     pub fn sync_viewport_texture(&mut self, painter: &mut UiPainter) -> Option<egui::TextureId> {
+        let clients = self.editor.play_clients();
+        painter.release_client_textures(clients);
+        for index in 0..clients {
+            let texture = self
+                .editor
+                .play_client_world(index)
+                .and_then(|world| world.resource::<Renderer>())
+                .and_then(|renderer| painter.client_texture(index, renderer));
+            if let Some(view) = self.ui.client_views.get_mut(index) {
+                view.texture = texture;
+            }
+        }
         let renderer = self.editor.world().resource::<Renderer>()?;
         painter.viewport_texture(renderer)
     }
@@ -537,6 +624,7 @@ impl EditorApp {
                 self.editor.play();
                 self.ui.view = ViewCamera::Game;
                 self.ui.game_has_focus = true;
+                self.sync_client_tabs();
             }
             _ => {
                 self.editor.stop();
@@ -862,10 +950,18 @@ impl EditorApp {
     fn toolbar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             let state = self.editor.state();
-            let play_label = if state == PlayState::Editing {
-                "Play"
-            } else {
-                "Stop"
+            let play_label = match (state, self.editor.net_play.mode) {
+                (PlayState::Editing, ackee_editor_core::NetPlayMode::Standalone) => "Play".to_owned(),
+                (PlayState::Editing, _) => format!(
+                    "Play ({}, {} client{})",
+                    match self.editor.net_play.mode {
+                        ackee_editor_core::NetPlayMode::ListenServer => "listen server",
+                        _ => "dedicated server",
+                    },
+                    self.editor.net_play.clients,
+                    if self.editor.net_play.clients == 1 { "" } else { "s" }
+                ),
+                _ => "Stop".to_owned(),
             };
             let play_color = if state == PlayState::Editing {
                 egui::Color32::from_rgb(90, 190, 110)
@@ -1138,7 +1234,10 @@ impl TabViewer for Panels<'_> {
     }
 
     fn title(&mut self, tab: &mut Tab) -> egui::WidgetText {
-        tab.title().into()
+        match tab {
+            Tab::Client(index) => format!("Client {}", usize::from(*index) + 1).into(),
+            _ => tab.title().into(),
+        }
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, tab: &mut Tab) {
@@ -1150,6 +1249,10 @@ impl TabViewer for Panels<'_> {
             Tab::Console => crate::console::show(ui, self.ui),
             Tab::Scene => crate::settings::scene_settings(ui, self.editor, self.ui),
             Tab::Profiler => crate::profiler::show(ui, self.ui),
+            Tab::Network => crate::network::panel(ui, self.editor, self.ui),
+            Tab::Client(index) => {
+                crate::network::client_view(ui, self.editor, self.ui, usize::from(*index))
+            }
         }
     }
 
@@ -1158,12 +1261,12 @@ impl TabViewer for Panels<'_> {
     }
 
     fn clear_background(&self, tab: &Tab) -> bool {
-        *tab != Tab::Viewport
+        !matches!(tab, Tab::Viewport | Tab::Client(_))
     }
 
     fn scroll_bars(&self, tab: &Tab) -> [bool; 2] {
         match tab {
-            Tab::Viewport => [false, false],
+            Tab::Viewport | Tab::Client(_) => [false, false],
             _ => [true, true],
         }
     }

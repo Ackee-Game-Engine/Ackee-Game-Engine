@@ -67,11 +67,15 @@ pub fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
             (false, _) => "The scene has no active camera",
         };
         overlay_text(&painter, rect, text);
+        if let Some(server) = editor.net_stats().first() {
+            crate::network::draw_overlay(&painter, rect, server);
+        }
         if editor.state() == PlayState::Playing
             && hovered
             && ui.input(|i| i.pointer.primary_pressed())
         {
             state.game_has_focus = true;
+            editor.focus_play_client(None);
         }
         handle_drop(ui, editor, state, rect, hovered, aspect);
         return;

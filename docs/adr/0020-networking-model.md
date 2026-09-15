@@ -1,0 +1,68 @@
+# ADR 0020: Networking model
+
+- **Status:** Accepted
+- **Date:** 2026-09-14
+
+## Context
+Phase 9 makes Ackee games playable over a network. The choices that shape everything else
+are made here: who simulates, how time is counted, how entities are named on the wire, and
+what a client is allowed to do. The transport underneath is ADR 0019; the replication schema
+and RPC rules get their own record when those milestones land.
+
+The games Ackee targets (a handful to a few dozen players, fast movement, physics that
+matters) rule out lockstep, and the anti-cheat and consistency story rules out peer
+authority. That leaves the well-trodden server-authoritative model with client prediction.
+
+## Decision
+- **The server is the truth.** It runs the simulation at `tick_rate` (60 Hz by default) in
+  the fixed update; gameplay's `on_fixed_tick` and physics step once per tick, on the server
+  and on clients alike. Clients send input, predict their own player, and show everything
+  else as the server says. Snapshots go out at `snapshot_rate` (30 Hz), at most every tick.
+- **Roles.** A process is `Standalone` (no networking, the default), a `DedicatedServer`
+  (headless), a `ListenServer` (a server with a local player) or a `Client`. The role is a
+  world resource (`NetRole`); the server roles and standalone play have authority.
+- **Settings** live in `ackee.toml`'s `[net]` section (`tick_rate`, `snapshot_rate`, `port`,
+  `max_clients`), parsed by `ackee_project`, validated (1 ≤ `snapshot_rate` ≤ `tick_rate` ≤
+  240, 1 ≤ `max_clients` ≤ 1024), and handed to the engine as `NetConfig`, which the game
+  plugin installs as a resource and uses to set the fixed step.
+- **Joining.** A connection becomes a client through a handshake on the reliable ordered
+  channel: the client's *hello* carries the protocol version and the replication schema
+  hash of its build; the server answers with a *welcome* (the client's id, the current tick,
+  the rates) or a *refusal* (another protocol, another schema, a full server, or a message
+  that was not a hello), and drops a refused client once the refusal has had a quarter
+  second to arrive. A client that says nothing for five seconds is dropped. `NetServer` and
+  `NetClient` (`ackee_net::session`) do this over any transport and report `SessionEvent`s;
+  after the handshake the channels belong to the layers above.
+- **Identity.** Entities are named on the wire by a `NetId(u32)`. Level entities with an
+  authored scene id (the editor assigns small sequential ones) derive it directly, so a
+  server and its clients agree on them without a spawn message. Everything else (prefab
+  children, entities spawned while playing) gets an allocated id from 2³¹ up; at load, ids
+  are allocated in scene id order, which is load order, so a client that loaded the same
+  scene allocates the same ones, and the server's later allocations are sent in spawn
+  messages. A `NetEntityMap` resource finds entities by id; entity references travel as
+  ids.
+- **`Replicated`.** An entity the server sends to clients carries this component: its
+  `owner` (`Server` or `Client(id)`), its `relevancy` (`Always`, `Distance(metres)` from the
+  client's player, or `OwnerOnly`), a `priority` weight for the snapshot byte budget,
+  whether remote copies `interpolate` between snapshots, and whether the owner `predict`s
+  it. Scenes set all but the owner through a `replicated` section; it is also a reflected
+  engine component, so gameplay reads and writes it by name in both languages.
+- **Planned, in the milestones that follow:** snapshots as deltas against the last snapshot
+  each client acknowledged, with per-client relevancy and a priority accumulator filling a
+  per-packet byte budget; per-tick input commands with a small jitter buffer; prediction of
+  the owner's entities with re-simulation from the last authoritative tick (at most 16
+  ticks); interpolation of everything else two snapshot intervals behind; RPCs on the Phase 6
+  function registry with ownership checks and rate limits; and lag compensation from 250 ms
+  of hitbox history.
+
+## Consequences
+- **Good:** one simulation, one truth; cheating is limited to what a client's input can
+  express, and every machine runs the same fixed-step gameplay code.
+- **Good:** level entities cost no spawn traffic, and the same scene gives the same ids on
+  every machine.
+- **Cost:** clients see remote entities in the past and their own player only as predicted;
+  the prediction and interpolation milestones exist to hide that.
+- **Cost:** the tick rate is global: a project that wants a faster server simulation pays for
+  it on every client too.
+- **Not yet verified:** the handshake has no rate limit on connection attempts; the
+  security milestone adds one along with the message size and decoder fuzzing work.

@@ -1,6 +1,6 @@
 [package]
 name = "ackee_net"
-description = "Networking: transports (loopback, conditioned, UDP), and later replication, prediction and RPCs."
+description = "Networking: transports (loopback, conditioned, UDP), roles, identities, the join handshake and the Replicated component; replication, prediction and RPCs follow."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,6 +9,9 @@ authors.workspace = true
 publish = false
 
 [dependencies]
+ackee_core.workspace = true
+ackee_ecs.workspace = true
+ackee_scene.workspace = true
 renet2.workspace = true
 renet2_netcode = { workspace = true, optional = true }
 tracing.workspace = true

@@ -170,6 +170,9 @@ pub struct EntityDesc {
     /// Physics bodies for the skinned mesh's bones.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ragdoll: Option<RagdollDesc>,
+    /// Sent from the server to clients in networked play (see the networking chapter).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub replicated: Option<ReplicatedDesc>,
     /// Gameplay (script) components.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub components: Vec<ComponentDesc>,
@@ -788,6 +791,59 @@ pub enum RagdollModeDesc {
     Powered,
     /// Powered (or loose with strength 0) from `root_bone` down.
     Partial { root_bone: String },
+}
+
+/// An entity the server replicates to clients. Scenes cannot name an owner: an entity is the
+/// server's until gameplay hands it to a client.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Reflect)]
+#[serde(default)]
+pub struct ReplicatedDesc {
+    /// Which clients get the entity.
+    pub relevancy: RelevancyDesc,
+    /// Metres, for `Distance` relevancy.
+    #[reflect(range(0.0, 100000.0))]
+    pub distance: f32,
+    /// Its weight when the snapshot byte budget is shared out; 1 is normal.
+    #[reflect(range(0.0, 100.0))]
+    pub priority: f32,
+    /// Show remote copies interpolated between snapshots.
+    pub interpolate: bool,
+    /// Whether the owning client simulates it ahead of the server.
+    pub predict: PredictDesc,
+}
+
+impl Default for ReplicatedDesc {
+    fn default() -> Self {
+        Self {
+            relevancy: RelevancyDesc::Always,
+            distance: 100.0,
+            priority: 1.0,
+            interpolate: true,
+            predict: PredictDesc::None,
+        }
+    }
+}
+
+/// Which clients a replicated entity is sent to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, Reflect)]
+pub enum RelevancyDesc {
+    /// Everyone.
+    #[default]
+    Always,
+    /// Clients whose player is within `distance`.
+    Distance,
+    /// Only its owner.
+    OwnerOnly,
+}
+
+/// Whether a client simulates a replicated entity ahead of the server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, Reflect)]
+pub enum PredictDesc {
+    /// Shown as the server says.
+    #[default]
+    None,
+    /// The owning client predicts it from its own input.
+    Owner,
 }
 
 /// Skeletal animation playback for a skinned glTF mesh.

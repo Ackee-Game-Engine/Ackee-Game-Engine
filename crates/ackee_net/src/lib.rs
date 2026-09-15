@@ -4,9 +4,28 @@
 //! - [`transport`]: the [`Transport`] trait and its implementations: in-process
 //!   [`transport::loopback`] for tests and play-in-editor, simulated [`NetworkConditions`] on
 //!   any link, and native UDP with connect tokens and encryption in [`transport::udp`].
+//! - The simulation model: [`NetConfig`] (`[net]` in `ackee.toml`: tick and snapshot rates),
+//!   [`NetRole`]s, and [`session`]: a [`NetServer`] that admits [`NetClient`]s through a
+//!   handshake checking the protocol version and the replication schema hash.
+//! - Identity: [`NetId`]s derived from authored scene ids or allocated by the server, found
+//!   through the [`NetEntityMap`] resource.
+//! - The [`Replicated`] component: what the server sends to clients, to whom, and how.
 
+pub mod config;
+pub mod ids;
+pub mod replicated;
+pub mod role;
+pub mod session;
 pub mod transport;
 
+pub use config::NetConfig;
+pub use ids::{ALLOCATED_IDS_START, NetEntityMap, NetId, assign_net_id, assign_net_ids};
+pub use replicated::{Owner, Predict, Relevancy, Replicated};
+pub use role::NetRole;
+pub use session::{
+    ClientState, HANDSHAKE_TIMEOUT, LeaveReason, NetClient, NetServer, PROTOCOL_VERSION, Refusal,
+    SessionEvent,
+};
 pub use transport::conditioned::{Conditioner, NetworkConditions, REORDER_DELAY};
 pub use transport::loopback::{LoopbackClient, LoopbackHub, LoopbackServer};
 pub use transport::{

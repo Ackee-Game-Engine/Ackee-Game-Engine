@@ -51,6 +51,8 @@ pub struct Manifest {
     #[serde(default)]
     pub physics: PhysicsSection,
     #[serde(default)]
+    pub net: NetSection,
+    #[serde(default)]
     pub cook: CookSection,
 }
 
@@ -103,6 +105,62 @@ pub struct PhysicsLayersSection {
 impl PhysicsLayersSection {
     pub fn is_empty(&self) -> bool {
         self.names.is_empty() && self.ignore.is_empty()
+    }
+}
+
+/// `[net]`: how the game runs when networked (Phase 9).
+///
+/// ```toml
+/// [net]
+/// tick_rate = 60      # server simulation ticks per second (the fixed step)
+/// snapshot_rate = 30  # snapshots per second sent to each client, at most tick_rate
+/// port = 7777         # the server's UDP port
+/// max_clients = 16
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NetSection {
+    pub tick_rate: u32,
+    pub snapshot_rate: u32,
+    pub port: u16,
+    pub max_clients: u32,
+}
+
+impl Default for NetSection {
+    fn default() -> Self {
+        Self {
+            tick_rate: 60,
+            snapshot_rate: 30,
+            port: 7777,
+            max_clients: 16,
+        }
+    }
+}
+
+impl NetSection {
+    /// The highest tick rate a project may ask for.
+    pub const MAX_TICK_RATE: u32 = 240;
+    /// The most clients a server may be set to accept.
+    pub const MAX_CLIENTS: u32 = 1024;
+
+    /// Checks the rates and limits, naming the first problem.
+    pub fn validate(&self) -> Result<(), String> {
+        if self.tick_rate == 0 || self.tick_rate > Self::MAX_TICK_RATE {
+            return Err(format!(
+                "[net] tick_rate must be between 1 and {}",
+                Self::MAX_TICK_RATE
+            ));
+        }
+        if self.snapshot_rate == 0 || self.snapshot_rate > self.tick_rate {
+            return Err("[net] snapshot_rate must be between 1 and tick_rate".into());
+        }
+        if self.max_clients == 0 || self.max_clients > Self::MAX_CLIENTS {
+            return Err(format!(
+                "[net] max_clients must be between 1 and {}",
+                Self::MAX_CLIENTS
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -228,6 +286,7 @@ impl Manifest {
         if manifest.window.width == 0 || manifest.window.height == 0 {
             return Err("window width and height must be positive".into());
         }
+        manifest.net.validate()?;
         Ok(manifest)
     }
 }
@@ -363,6 +422,38 @@ mod tests {
             Manifest::parse("[project]\nname = \"x\"\nlanguage = \"rust\"\n[window]\nwidth = 0\n")
                 .is_err()
         );
+    }
+
+    #[test]
+    fn net_section_parses_and_validates() {
+        let base = "[project]\nname = \"g\"\nlanguage = \"rust\"\n";
+        let manifest = Manifest::parse(base).unwrap();
+        assert_eq!(manifest.net, NetSection::default());
+        assert_eq!(manifest.net.tick_rate, 60);
+        assert_eq!(manifest.net.snapshot_rate, 30);
+        assert_eq!(manifest.net.port, 7777);
+        assert_eq!(manifest.net.max_clients, 16);
+
+        let custom = Manifest::parse(&format!(
+            "{base}[net]\ntick_rate = 30\nsnapshot_rate = 15\nport = 9000\nmax_clients = 4\n"
+        ))
+        .unwrap();
+        assert_eq!(
+            custom.net,
+            NetSection {
+                tick_rate: 30,
+                snapshot_rate: 15,
+                port: 9000,
+                max_clients: 4,
+            }
+        );
+
+        let error = Manifest::parse(&format!("{base}[net]\nsnapshot_rate = 90\n")).unwrap_err();
+        assert!(error.contains("snapshot_rate"), "{error}");
+        let error = Manifest::parse(&format!("{base}[net]\ntick_rate = 0\n")).unwrap_err();
+        assert!(error.contains("tick_rate"), "{error}");
+        let error = Manifest::parse(&format!("{base}[net]\nmax_clients = 0\n")).unwrap_err();
+        assert!(error.contains("max_clients"), "{error}");
     }
 
     #[test]

@@ -64,6 +64,7 @@ Every field is optional.
 | `camera_2d`, `sprite` | [2D games and sprites](sprites.md) |
 | `particles` | [Particles](particles.md) |
 | `animator` | [Skeletal animation](animation.md) |
+| `replicated` | [Networking](networking.md) |
 | `rigid_body`, `collider`, `character_controller` | [Physics](physics.md) |
 | `components` | Gameplay components: `(type: "Name", properties: { "field": value })` |
 | `children` | Child entities, whose transforms are relative to this one |

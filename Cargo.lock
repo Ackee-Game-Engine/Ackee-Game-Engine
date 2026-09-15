@@ -129,6 +129,7 @@ dependencies = [
  "ackee_bake",
  "ackee_core",
  "ackee_ecs",
+ "ackee_net",
  "ackee_physics",
  "ackee_platform",
  "ackee_project",
@@ -157,6 +158,9 @@ dependencies = [
 name = "ackee_net"
 version = "0.1.0"
 dependencies = [
+ "ackee_core",
+ "ackee_ecs",
+ "ackee_scene",
  "renet2",
  "renet2_netcode",
  "tracing",

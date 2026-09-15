@@ -3,85 +3,11 @@
 #![allow(dead_code)]
 
 use std::path::Path;
-use std::sync::Arc;
 
-use ackee_graph::{CompileOutput, ComponentDesc, GraphAsset, NodeRegistry};
-use ackee_reflect::{
-    EnumDesc, EventDesc, FieldDesc, FunctionDesc, FunctionFlags, ParamDesc, TypeDesc,
-};
-use ackee_scene::reflected::EngineComponents;
+use ackee_graph::{CompileOutput, GraphAsset};
 
-pub fn function(
-    name: &str,
-    flags: FunctionFlags,
-    params: &[(&str, TypeDesc)],
-    returns: Option<TypeDesc>,
-) -> FunctionDesc {
-    FunctionDesc {
-        name: name.into(),
-        flags: flags | FunctionFlags::GRAPH_CALLABLE,
-        params: params
-            .iter()
-            .map(|(n, ty)| ParamDesc {
-                name: (*n).into(),
-                ty: ty.clone(),
-            })
-            .collect(),
-        returns,
-    }
-}
-
-pub fn door_mode() -> Arc<EnumDesc> {
-    Arc::new(EnumDesc {
-        name: "DoorMode".into(),
-        values: vec![("Swinging".into(), 0), ("Sliding".into(), 1)],
-    })
-}
-
-pub fn registry() -> NodeRegistry {
-    let mut registry = NodeRegistry::with_builtins();
-    registry.add_natives(&[
-        function(
-            "log",
-            FunctionFlags::default(),
-            &[("message", TypeDesc::String)],
-            None,
-        ),
-        function(
-            "find_entity",
-            FunctionFlags::PURE,
-            &[("name", TypeDesc::String)],
-            Some(TypeDesc::Entity),
-        ),
-        function(
-            "play_sound",
-            FunctionFlags::default(),
-            &[("path", TypeDesc::Asset), ("volume", TypeDesc::F32)],
-            None,
-        ),
-    ]);
-    registry.add_engine_components(&EngineComponents::with_scene_components());
-    registry.add_enum("doors.DoorMode", door_mode());
-    registry.add_component(ComponentDesc {
-        name: "keypad_rust.Keypad".into(),
-        fields: vec![FieldDesc::new("code", TypeDesc::String, 0)],
-        read_only: Vec::new(),
-        functions: vec![function(
-            "CheckCode",
-            FunctionFlags::default(),
-            &[("Code", TypeDesc::String)],
-            Some(TypeDesc::Bool),
-        )],
-        events: vec![EventDesc {
-            name: "CodeAccepted".into(),
-            params: vec![ParamDesc {
-                name: "Code".into(),
-                ty: TypeDesc::String,
-            }],
-        }],
-    });
-    registry
-}
+#[allow(unused_imports)]
+pub use ackee_graph::fuzzing::{door_mode, function, registry};
 
 pub fn parse(text: &str) -> GraphAsset {
     GraphAsset::parse(text, Path::new("test.graph.ron")).unwrap_or_else(|e| panic!("{e}"))

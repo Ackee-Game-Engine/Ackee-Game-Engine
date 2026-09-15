@@ -473,6 +473,85 @@ fn macros_expand_in_place_with_their_values() {
     );
 }
 
+/// Found by fuzzing: macros that each instance the next several times multiply, so twelve
+/// levels of eight instances would be 8^12 nodes; and a node id of `u32::MAX` overflowed the
+/// ids handed to expanded nodes.
+#[test]
+fn macros_that_multiply_are_refused_and_ids_wrap() {
+    let level = |i: usize| {
+        let (nodes, links) = if i == 11 {
+            (
+                "(id: 2, key: \"native.log\", pins: {\"message\": \"deep\"}),".to_owned(),
+                "(from: (1, \"In\"), to: (2, \"exec\")), (from: (2, \"then\"), to: (99, \"Out\")),"
+                    .to_owned(),
+            )
+        } else {
+            let nodes: String = (2..10)
+                .map(|id| format!("(id: {id}, key: \"self.macro.M{}\"),", i + 1))
+                .collect();
+            let mut links = "(from: (1, \"In\"), to: (2, \"In\")),".to_owned();
+            for id in 2..9 {
+                links.push_str(&format!(
+                    "(from: ({id}, \"Out\"), to: ({}, \"In\")),",
+                    id + 1
+                ));
+            }
+            links.push_str("(from: (9, \"Out\"), to: (99, \"Out\")),");
+            (nodes, links)
+        };
+        format!(
+            "(name: \"M{i}\", inputs: [(name: \"In\", type: \"exec\")], outputs: [(name: \"Out\", \
+             type: \"exec\")], nodes: [(id: 1, key: \"macro.Entry\"), {nodes} (id: 99, key: \
+             \"macro.Exit\")], links: [{links}]),"
+        )
+    };
+    let macros: String = (0..12).map(level).collect();
+    let text = format!(
+        r#"(
+    version: 1,
+    kind: Component,
+    event_graphs: [
+        (
+            name: "EventGraph",
+            nodes: [
+                (id: 1, key: "event.BeginPlay"),
+                (id: 4294967295, key: "self.macro.M{{start}}"),
+            ],
+            links: [
+                (from: (1, "then"), to: (4294967295, "In")),
+            ],
+        ),
+    ],
+    macros: [{macros}],
+)"#
+    );
+    let output = compile(&text.replace("{start}", "0"));
+    assert!(output.graph.is_none());
+    // Reported once, where the budget ran out.
+    let too_big: Vec<_> = messages(&output)
+        .into_iter()
+        .filter(|m| {
+            m.contains(&format!(
+                "expand to more than {} nodes",
+                ackee_graph::compile::MAX_EXPANSION
+            ))
+        })
+        .collect();
+    assert_eq!(too_big.len(), 1, "{:#?}", messages(&output));
+    // Three levels (8^2 logs) fit, with fresh ids past the top one.
+    let output = compile(&text.replace("{start}", "9"));
+    let graph = output
+        .graph
+        .as_ref()
+        .unwrap_or_else(|| panic!("{:#?}", messages(&output)));
+    let logs = graph.bodies[0]
+        .code
+        .iter()
+        .filter(|i| matches!(i, ackee_graph::compile::Instr::CallNative { .. }))
+        .count();
+    assert_eq!(logs, 64);
+}
+
 #[test]
 fn custom_events_components_and_libraries_are_called() {
     let text = asset(

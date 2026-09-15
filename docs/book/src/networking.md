@@ -492,7 +492,7 @@ despawns, ownership, RPCs) is fuzzed. `crates/ackee_net/tests/fuzz.rs` runs a mu
 fuzzer on all of them with every test run, and `scripts/fuzz.sh` fuzzes for longer:
 
 ```sh
-scripts/fuzz.sh            # ten minutes per decoder
+scripts/fuzz.sh            # ten minutes per target (the decoders, then the graph loader and compiler)
 scripts/fuzz.sh 60 rpc     # one minute, the RPC decoder only
 ```
 

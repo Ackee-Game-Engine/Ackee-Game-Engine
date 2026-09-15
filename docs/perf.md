@@ -33,3 +33,39 @@ each fragment only loops over its cluster's list. The Downlevel tier shades at m
 (the nearest), binned on the CPU and uploaded as data textures each frame, and its screen-space
 passes use the simpler SSAO path. The GL numbers use the native NVIDIA driver, not a software
 rasterizer.
+
+## Graph event dispatch (Phase 10)
+
+Target: a graph component's event dispatch costs no more than 10× the same component written in
+native Rust.
+
+```bash
+cargo bench -p ackee_script_host --bench dispatch
+cargo bench -p ackee_graph --bench dispatch
+```
+
+Both run the same component: a Tick event adds the frame time to a float, increments a counter and
+resets it through a Branch every 1000 ticks. The script host bench puts the graph on 1,000 entities
+in one world and the Rust version (a module written with the Rust SDK and linked into the bench) on
+1,000 entities in another, and times `ScriptHost::update`, so both pay for the host's work per
+component. `ACKEE_BENCH_ENTITIES`, `ACKEE_BENCH_FRAMES` and `ACKEE_BENCH_ROUNDS` change the size.
+The VM bench fires the event directly against an inlined Rust method. Rounds alternate between the
+graph and native code and the fastest round of each counts, so other work on the machine skews both
+alike.
+
+Measured 2026-09-15 on Windows 11 with an AMD Ryzen 5 7600, Rust 1.98.1 and a release build:
+
+| Bench | Components | Graph | Native | Ratio |
+|---|---|---|---|---|
+| Script host, before Phase 10k | 1,000 | 404 ns | 14.5 ns | 27.9× |
+| Script host | 100 | 88.5 ns | 11.0 ns | 8.1× |
+| Script host | 1,000 | 89.6–91.5 ns | 10.1–10.8 ns | 8.3–9.1× |
+| Script host | 10,000 | 101–110 ns | 10.1–11.0 ns | 9.9–10.2× |
+| VM alone (inlined native method) | 1 | 62 ns | 2.4 ns | 25× |
+
+The target is met at the bench's default size, with little margin: with 10,000 components the
+graph's scattered per-object state (the object, its VM instance and their vectors) costs cache
+misses the native components don't pay, and the ratio reaches 10×. The VM is about 60% of a graph
+component's cost; the rest is the host's work around it (synchronizing variables with the
+component's memory and the callback context). Superinstructions for common instruction pairs and
+keeping an instance's registers next to its variables are the next steps if the margin matters.

@@ -227,6 +227,8 @@ and pin where it is.
   used in functions, which always run to the end.
 - **While loops** stop with an error after `max_iterations` iterations (100,000 unless set).
 - **Macros** are copied in where they are used, so a change to a macro changes every use.
+- **Speed:** a graph component's events cost about 9× the same component written in Rust (see `docs/perf.md`), mostly in the VM. Graph code suits gameplay logic; heavy per-frame
+  work across many entities belongs in C++ or Rust, which graphs can call.
 
 ### Types and conversions
 
@@ -258,6 +260,7 @@ their inputs, or failing that, their outputs.
 | A function without an entry node | Warning |
 | A value that comes from an unknown node | Error at the input pin |
 | A macro that expands itself | Error at the macro node |
+| Macros that together expand to more than 50,000 nodes in one graph | Error at the macro node where the limit is reached |
 
 ### When a graph goes wrong while running
 

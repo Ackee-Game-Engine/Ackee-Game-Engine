@@ -132,7 +132,7 @@ step_wasm_check() {
     fi
     cargo check --target wasm32-unknown-unknown \
         -p ackee_core -p ackee_ecs -p ackee_reflect -p ackee_scene -p ackee_physics \
-        -p ackee_render -p ackee_asset -p ackee_ragdoll
+        -p ackee_render -p ackee_asset -p ackee_ragdoll -p ackee_terrain
     cargo check --target wasm32-unknown-unknown -p ackee_physics --features deterministic
     cargo check --target wasm32-unknown-unknown -p ackee_vfs --no-default-features
     cargo check --target wasm32-unknown-unknown -p ackee_net --no-default-features

@@ -10,3 +10,5 @@
 *.envmap binary
 *.ackpak binary
 *.graph.ron text eol=lf
+*.tile binary
+*.terrain.ron text eol=lf

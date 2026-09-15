@@ -141,6 +141,7 @@ dependencies = [
  "ackee_render",
  "ackee_scene",
  "ackee_script_host",
+ "ackee_terrain",
  "ackee_vfs",
  "image",
  "pollster",
@@ -314,6 +315,17 @@ version = "0.1.0"
 dependencies = [
  "ackee_engine",
  "ackee_project",
+]
+
+[[package]]
+name = "ackee_terrain"
+version = "0.1.0"
+dependencies = [
+ "ackee_core",
+ "ackee_ecs",
+ "ackee_vfs",
+ "ron",
+ "serde",
 ]
 
 [[package]]

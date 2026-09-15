@@ -1,6 +1,7 @@
-//! Loads gameplay modules (C++ or Rust shared libraries speaking the Ackee C ABI),
-//! attaches their components to entities, runs their callbacks, and hot-reloads
-//! them when the library file changes on disk.
+//! Loads gameplay modules (C++ or Rust shared libraries speaking the Ackee C ABI, and graph
+//! modules: directories of visual scripts the host compiles and runs itself), attaches their
+//! components to entities, runs their callbacks, and hot-reloads them when their files change
+//! on disk.
 //!
 //! # Object model
 //! Script components live on the heap. The host allocates each object and the
@@ -24,6 +25,7 @@ mod api_physics;
 mod api_ragdoll;
 mod api_reflect;
 mod error;
+mod graph;
 mod module;
 mod natives;
 mod slot;
@@ -34,6 +36,7 @@ use std::alloc::Layout;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::ptr::NonNull;
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use ackee_ecs::{ComponentDescriptor, ComponentId, Entity, World};
@@ -68,6 +71,8 @@ pub(crate) struct PreparedCall {
     pub(crate) object: *mut u8,
     pub(crate) desc: FunctionDesc,
     pub(crate) invoke: AckeeInvokeFn,
+    /// Set when the component is a graph: the host runs the function itself.
+    pub(crate) graph: Option<Arc<graph::GraphRuntime>>,
 }
 
 /// Identifies a loaded module within a [`ScriptHost`].
@@ -94,6 +99,8 @@ struct Module {
     modified: Option<SystemTime>,
     /// Linked into the executable: no file to watch or reload.
     linked: bool,
+    /// A graph module: the directory of its `*.graph.ron` files.
+    graph_dir: Option<PathBuf>,
     /// Indices into `ScriptHost::types`.
     types: Vec<usize>,
     pending_change: Option<(SystemTime, Instant)>,
@@ -116,6 +123,12 @@ pub struct ScriptHost {
     input_source: Option<Box<dyn EntityInputSource>>,
     /// Decides where calls to RPC-flagged functions run (networking).
     function_router: Option<Box<dyn FunctionRouter>>,
+    /// Function libraries of graph modules, by name.
+    graph_libraries: HashMap<String, Arc<ackee_graph::vm::Program>>,
+    /// The assets of loaded graph modules by the name graphs use for them, with their module.
+    graph_assets: HashMap<String, (String, ackee_graph::GraphAsset)>,
+    /// Delivered events some graph handles, run at the start of the next update.
+    graph_events: Vec<ScriptEvent>,
 }
 
 /// Input for a script's entity from somewhere other than this machine's devices: on a
@@ -214,6 +227,9 @@ impl ScriptHost {
             reload_settle_time: Duration::from_millis(300),
             input_source: None,
             function_router: None,
+            graph_libraries: HashMap::new(),
+            graph_assets: HashMap::new(),
+            graph_events: Vec::new(),
         }
     }
 
@@ -346,6 +362,59 @@ impl ScriptHost {
         )
     }
 
+    /// Loads the graph module `name` from the `*.graph.ron` files under `dir` (see
+    /// [`Language::Graph`]): component assets become component types `name.File`, function
+    /// and macro libraries are available to every graph by file name. Graphs compile against
+    /// everything loaded so far, so load C++ and Rust modules first.
+    pub fn load_graph_module(
+        &mut self,
+        world: &mut World,
+        name: &str,
+        dir: impl AsRef<Path>,
+    ) -> Result<ModuleId, ScriptError> {
+        let dir = dir.as_ref().to_path_buf();
+        if let Some(existing) = self.modules.iter().find(|m| m.source_path == dir) {
+            return Err(ScriptError::AlreadyLoaded {
+                path: dir,
+                module: existing.info.name.clone(),
+            });
+        }
+        let modified = graph::stamp(&dir);
+        let compiled = graph::load_module(self, world, name, &dir)?;
+        let id = self.add_module(
+            world,
+            dir.clone(),
+            modified,
+            module::LoadedLibrary::linked(),
+            compiled.def,
+            false,
+        )?;
+        self.modules[id.0].graph_dir = Some(dir);
+        self.graph_libraries.extend(compiled.libraries);
+        for (asset_name, asset) in compiled.assets {
+            self.graph_assets
+                .insert(asset_name, (name.to_owned(), asset));
+        }
+        Ok(id)
+    }
+
+    /// The graph runtime and live object of a graph component on an entity.
+    pub(crate) fn graph_object(
+        &self,
+        world: &World,
+        entity: Entity,
+        qualified: &str,
+    ) -> Option<(Arc<graph::GraphRuntime>, *mut u8)> {
+        let ty = self.ty(*self.type_by_name.get(qualified)?);
+        let graph = ty.graph.clone()?;
+        let slot = world
+            .get_by_id(entity, ty.component_id)?
+            .cast::<ScriptSlot>();
+        // SAFETY: the component id belongs to a script type, so the value is a `ScriptSlot`.
+        let object = unsafe { slot.as_ref().object };
+        (!object.is_null()).then_some((graph, object))
+    }
+
     fn add_module(
         &mut self,
         world: &mut World,
@@ -395,6 +464,7 @@ impl ScriptHost {
             library,
             modified,
             linked,
+            graph_dir: None,
             types: type_indices,
             pending_change: None,
         });
@@ -432,6 +502,7 @@ impl ScriptHost {
             functions: component.functions.clone(),
             events: component.events.clone(),
             vtable: Some(component.vtable),
+            graph: component.graph.clone(),
         });
         let index = self.types.len();
         self.types.push(NonNull::from(Box::leak(record)));
@@ -486,6 +557,11 @@ impl ScriptHost {
             .vtable
             .ok_or_else(|| ScriptError::UnknownType(ty.qualified_name.clone()))?;
         let object = slot::allocate(ty.layout);
+        if let Some(graph) = &ty.graph {
+            // SAFETY: a fresh allocation of the type's layout.
+            unsafe { graph::construct(graph, object.as_ptr(), ty.layout.size()) };
+            return Ok(object);
+        }
         // SAFETY: `object` is a fresh allocation of the type's size and alignment.
         let status = unsafe { (vtable.construct)(object.as_ptr().cast()) };
         if status != ACKEE_OK {
@@ -675,6 +751,7 @@ impl ScriptHost {
             object,
             desc: desc.clone(),
             invoke: *invoke,
+            graph: ty.graph.clone(),
         })
     }
 
@@ -732,6 +809,36 @@ impl ScriptHost {
         call: PreparedCall,
         args: &[PropertyValue],
     ) -> Result<Option<PropertyValue>, ScriptError> {
+        if let Some(graph) = call.graph.clone() {
+            let values: Vec<ackee_graph::Value> =
+                args.iter().map(ackee_graph::Value::from).collect();
+            let mut state = HostState::new(self);
+            let mut result = Err(String::new());
+            let status = state.call_object(world, entity, call.object, |ctx| {
+                // SAFETY: `ctx` is valid for the call and the object is live and active.
+                result = unsafe {
+                    graph::run_call(&graph, call.object, (*ctx).host, entity, function, &values)
+                };
+                ACKEE_OK
+            });
+            self.finish(world, state);
+            return match (status, result) {
+                (ACKEE_OK, Ok(outputs)) => Ok(call
+                    .desc
+                    .returns
+                    .as_ref()
+                    .and(outputs.first().map(PropertyValue::from))),
+                (_, Err(message)) => {
+                    ackee_core::log::error!(target: "script", function, %message, "graph function failed");
+                    Err(ScriptError::FunctionFailed {
+                        function: function.into(),
+                    })
+                }
+                _ => Err(ScriptError::FunctionFailed {
+                    function: function.into(),
+                }),
+            };
+        }
         let abi_args: Vec<AckeeValue> = args
             .iter()
             .map(values::to_abi_value)
@@ -852,6 +959,18 @@ impl ScriptHost {
 
     fn deliver(&mut self, events: Vec<ScriptEvent>) {
         for event in &events {
+            let handled = self.types.iter().any(|&ty| {
+                // SAFETY: type records are never freed.
+                let ty = unsafe { ty.as_ref() };
+                ty.graph
+                    .as_ref()
+                    .is_some_and(|g| graph::handles(g, &event.component, &event.name))
+            });
+            if handled {
+                self.graph_events.push(event.clone());
+            }
+        }
+        for event in &events {
             for (name, handler) in &mut self.event_handlers {
                 if *name == event.name {
                     handler(event);
@@ -888,6 +1007,7 @@ impl ScriptHost {
     /// `World::resource_scope`).
     pub fn update(&mut self, world: &mut World, delta_seconds: f32) {
         self.elapsed += f64::from(delta_seconds);
+        self.run_graph_events(world);
         self.events.clear();
         self.dispatch(world, delta_seconds, true, None, "on_tick", |vtable| {
             vtable.on_tick
@@ -984,6 +1104,22 @@ impl ScriptHost {
         if !desc.meta.flags.contains(FieldFlags::REP_NOTIFY) {
             return Ok(false);
         }
+        if let Some(graph) = ty.graph.clone() {
+            let (_, object) = self
+                .graph_object(world, entity, &qualified)
+                .ok_or_else(|| ScriptError::MissingComponent {
+                    entity,
+                    type_name: qualified.clone(),
+                })?;
+            let mut state = HostState::new(self);
+            state.call_object(world, entity, object, |ctx| {
+                // SAFETY: the object is live and active; `ctx` is valid.
+                unsafe { graph::run_notify(&graph, object, (*ctx).host, entity, field) };
+                ACKEE_OK
+            });
+            self.finish(world, state);
+            return Ok(true);
+        }
         if let Some(function) = desc.meta.notify.clone() {
             self.invoke_function(world, entity, &qualified, &function, &[])?;
         }
@@ -1033,6 +1169,52 @@ impl ScriptHost {
         );
     }
 
+    /// Runs the graph handlers of events delivered since the last update: engine events
+    /// published after a physics step, and events components emitted.
+    fn run_graph_events(&mut self, world: &mut World) {
+        let events = std::mem::take(&mut self.graph_events);
+        if events.is_empty() {
+            return;
+        }
+        let mut state = HostState::new(self);
+        for event in &events {
+            for &ty_ptr in &self.types {
+                // SAFETY: type records are never freed and not mutated here.
+                let ty = unsafe { ty_ptr.as_ref() };
+                let Some(graph) = ty.graph.clone() else {
+                    continue;
+                };
+                if !graph::handles(&graph, &event.component, &event.name) {
+                    continue;
+                }
+                let Some(slot) = world.get_by_id(event.entity, ty.component_id) else {
+                    continue;
+                };
+                // SAFETY: the component is a live `ScriptSlot`.
+                let slot = unsafe { *slot.cast::<ScriptSlot>().as_ptr() };
+                if slot.object.is_null() || !slot.begun {
+                    continue;
+                }
+                state.call_object(world, event.entity, slot.object, |ctx| {
+                    // SAFETY: the object is live and active; `ctx` is valid for the call.
+                    unsafe {
+                        graph::run_component_event(
+                            &graph,
+                            slot.object,
+                            (*ctx).host,
+                            event.entity,
+                            &event.component,
+                            &event.name,
+                            &event.args,
+                        );
+                    }
+                    ACKEE_OK
+                });
+            }
+        }
+        self.finish(world, state);
+    }
+
     fn dispatch(
         &mut self,
         world: &mut World,
@@ -1049,7 +1231,7 @@ impl ScriptHost {
             let ty = unsafe { ty_ptr.as_ref() };
             let Some(vtable) = ty.vtable else { continue };
             let tick = callback(&vtable);
-            if tick.is_none() && !begin_play {
+            if tick.is_none() && !begin_play && ty.graph.is_none() {
                 continue;
             }
             let _scope = ackee_core::profile::is_enabled()
@@ -1066,6 +1248,30 @@ impl ScriptHost {
                 // before any callback runs, because callbacks may move the slot.
                 let (object, begun) = unsafe { ((*slot_ptr).object, (*slot_ptr).begun) };
                 if object.is_null() || (!begun && !begin_play) {
+                    continue;
+                }
+                if let Some(graph) = ty.graph.clone() {
+                    if !begun {
+                        // SAFETY: as above.
+                        unsafe { (*slot_ptr).begun = true };
+                    }
+                    let calls = [
+                        (!begun).then_some(graph::Lifecycle::BeginPlay),
+                        Some(if begin_play {
+                            graph::Lifecycle::Tick(seconds)
+                        } else {
+                            graph::Lifecycle::FixedTick(seconds)
+                        }),
+                    ];
+                    for call in calls.into_iter().flatten() {
+                        state.call_object(world, entity, object, |ctx| {
+                            // SAFETY: the object is live and active; `ctx` is valid.
+                            unsafe {
+                                graph::run_lifecycle(&graph, object, (*ctx).host, entity, call)
+                            };
+                            ACKEE_OK
+                        });
+                    }
                     continue;
                 }
                 if !begun {
@@ -1120,6 +1326,24 @@ impl ScriptHost {
             };
             // SAFETY: the component is a live `ScriptSlot`.
             let slot = unsafe { *slot.cast::<ScriptSlot>().as_ptr() };
+            if let (Some(graph), true, false) =
+                (ty.graph.clone(), slot.begun, slot.object.is_null())
+            {
+                state.call_object(world, entity, slot.object, |ctx| {
+                    // SAFETY: the object is live and active; `ctx` is valid.
+                    unsafe {
+                        graph::run_lifecycle(
+                            &graph,
+                            slot.object,
+                            (*ctx).host,
+                            entity,
+                            graph::Lifecycle::EndPlay,
+                        );
+                    }
+                    ACKEE_OK
+                });
+                continue;
+            }
             if let (Some(end), true, false) =
                 (vtable.on_end_play, slot.begun, slot.object.is_null())
             {
@@ -1154,7 +1378,11 @@ impl ScriptHost {
             if module.linked {
                 continue;
             }
-            let Some(modified) = file_modified(&module.source_path) else {
+            let modified = match &module.graph_dir {
+                Some(dir) => graph::stamp(dir),
+                None => file_modified(&module.source_path),
+            };
+            let Some(modified) = modified else {
                 continue;
             };
             if Some(modified) == module.modified {
@@ -1201,14 +1429,31 @@ impl ScriptHost {
             ));
         }
         let source_path = self.modules[module_index].source_path.clone();
-        let modified = file_modified(&source_path);
+        let graph_dir = self.modules[module_index].graph_dir.clone();
+        let modified = match &graph_dir {
+            Some(dir) => graph::stamp(dir),
+            None => file_modified(&source_path),
+        };
         // Mark the change as seen even if loading fails, so a broken build isn't retried every frame.
         self.modules[module_index].modified = modified;
         self.modules[module_index].pending_change = None;
 
         // 1. Load and validate the new version first; on failure the old one keeps running.
-        let (new_library, def) = module::load(&source_path, &api::HOST_API)?;
         let old_name = self.modules[module_index].info.name.clone();
+        let (new_library, def) = match &graph_dir {
+            Some(dir) => {
+                let compiled = graph::load_module(self, world, &old_name, dir)?;
+                self.graph_libraries.extend(compiled.libraries);
+                self.graph_assets
+                    .retain(|_, (module, _)| *module != old_name);
+                for (asset_name, asset) in compiled.assets {
+                    self.graph_assets
+                        .insert(asset_name, (old_name.clone(), asset));
+                }
+                (module::LoadedLibrary::linked(), compiled.def)
+            }
+            None => module::load(&source_path, &api::HOST_API)?,
+        };
         if def.info.name != old_name {
             return Err(ScriptError::ModuleRenamed {
                 old: old_name,
@@ -1291,6 +1536,7 @@ impl ScriptHost {
                         (*ty_ptr).functions = component.functions.clone();
                         (*ty_ptr).events = component.events.clone();
                         (*ty_ptr).vtable = Some(component.vtable);
+                        (*ty_ptr).graph = component.graph.clone();
                     }
                     new_types.push(type_index);
                 }
@@ -1369,6 +1615,9 @@ impl ScriptHost {
             unsafe { (*ty_ptr.as_ptr()).vtable = None };
         }
         self.type_by_name.clear();
+        self.graph_libraries.clear();
+        self.graph_assets.clear();
+        self.graph_events.clear();
         for module in self.modules.drain(..) {
             module.library.unload();
         }

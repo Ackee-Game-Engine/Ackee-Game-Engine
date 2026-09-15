@@ -22,6 +22,8 @@ const MIN_RUSTC: (u32, u32) = (1, 89);
 pub enum Language {
     Cpp,
     Rust,
+    /// A graph module: visual scripts the host compiles and runs.
+    Graph,
 }
 
 impl fmt::Display for Language {
@@ -29,6 +31,7 @@ impl fmt::Display for Language {
         f.write_str(match self {
             Self::Cpp => "C++",
             Self::Rust => "Rust",
+            Self::Graph => "Graph",
         })
     }
 }
@@ -50,6 +53,7 @@ impl ModuleInfo {
         match self.language {
             Language::Cpp => format!("C++{}", cpp_standard_name(self.language_version)),
             Language::Rust => format!("Rust {}", self.language_version),
+            Language::Graph => format!("Graph (format {})", self.language_version),
         }
     }
 }
@@ -70,6 +74,8 @@ pub(crate) struct ComponentDef {
     pub(crate) functions: Vec<(FunctionDesc, AckeeInvokeFn)>,
     pub(crate) events: Vec<EventDesc>,
     pub(crate) vtable: ScriptVTable,
+    /// Set for graph components, which the host builds and runs itself.
+    pub(crate) graph: Option<std::sync::Arc<crate::graph::GraphRuntime>>,
 }
 
 pub(crate) struct ModuleDef {
@@ -336,7 +342,7 @@ unsafe fn parse_desc(path: &Path, desc: &AckeeModuleDesc) -> Result<ModuleDef, S
                 });
             }
         },
-        Language::Cpp => {}
+        Language::Cpp | Language::Graph => {}
     }
 
     if desc.component_count > 0 && desc.components.is_null() {
@@ -454,6 +460,7 @@ unsafe fn parse_component(
             on_client_connected: ext.on_client_connected,
             on_client_disconnected: ext.on_client_disconnected,
         },
+        graph: None,
     })
 }
 

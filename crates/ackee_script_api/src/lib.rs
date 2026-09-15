@@ -63,6 +63,8 @@ pub const ACKEE_ERROR: AckeeStatus = 1;
 
 pub const ACKEE_LANGUAGE_CPP: u32 = 1;
 pub const ACKEE_LANGUAGE_RUST: u32 = 2;
+/// Graph modules (visual scripts). The host loads them itself; no module reports this id.
+pub const ACKEE_LANGUAGE_GRAPH: u32 = 3;
 
 pub const ACKEE_LOG_TRACE: u32 = 0;
 pub const ACKEE_LOG_DEBUG: u32 = 1;

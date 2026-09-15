@@ -291,6 +291,7 @@ dependencies = [
  "ackee_asset",
  "ackee_core",
  "ackee_ecs",
+ "ackee_graph",
  "ackee_net",
  "ackee_physics",
  "ackee_platform",

@@ -38,6 +38,8 @@ pub(crate) struct ScriptType {
     pub(crate) events: Vec<EventDesc>,
     /// `None` once the type's module is unloaded or the type was removed by a reload.
     pub(crate) vtable: Option<ScriptVTable>,
+    /// Set for graph components: the host builds, runs and destroys their objects.
+    pub(crate) graph: Option<std::sync::Arc<crate::graph::GraphRuntime>>,
 }
 
 /// Stored in the ECS for each script component.
@@ -79,7 +81,10 @@ pub(crate) unsafe fn destroy_object(object: *mut u8, ty: *const ScriptType) {
     };
     // SAFETY: type records are never freed.
     let ty = unsafe { &*ty };
-    if let Some(vtable) = ty.vtable {
+    if let Some(graph) = &ty.graph {
+        // SAFETY: the object was built for this graph type and is not used again.
+        unsafe { crate::graph::destruct(graph, object.as_ptr()) };
+    } else if let Some(vtable) = ty.vtable {
         // SAFETY: the object is live and of this type.
         unsafe { (vtable.destruct)(object.as_ptr().cast()) };
     }

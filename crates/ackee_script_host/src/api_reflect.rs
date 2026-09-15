@@ -293,6 +293,37 @@ unsafe fn call_by_name(
         Some(Prepared::RunHere) => return (ACKEE_OK, true),
         Some(Prepared::Call(call)) => call,
     };
+    if let Some(graph) = call.graph.clone() {
+        let values: Vec<ackee_graph::Value> = args
+            .iter()
+            .zip(&call.desc.params)
+            // SAFETY: argument strings are valid for the call (module contract).
+            .filter_map(|(arg, param)| unsafe { from_abi_value(arg, &param.ty) })
+            .map(|v| ackee_graph::Value::from(&v))
+            .collect();
+        // SAFETY: the object is live and was marked active above.
+        let result =
+            unsafe { crate::graph::run_call(&graph, call.object, host, target, function, &values) };
+        with_host(host, (), |state, _| {
+            state.active_objects.retain(|&o| o != call.object);
+        });
+        let Ok(outputs) = result else {
+            return (ACKEE_ERROR, false);
+        };
+        if !out.is_null() {
+            let value = call
+                .desc
+                .returns
+                .as_ref()
+                .and(outputs.first())
+                .map(PropertyValue::from)
+                .and_then(|v| crate::values::to_abi_value(&v));
+            // SAFETY: `out` is writable (module contract); results are never text, so the
+            // value borrows nothing.
+            unsafe { out.write(value.unwrap_or_else(|| std::mem::zeroed())) };
+        }
+        return (ACKEE_OK, false);
+    }
     let context = AckeeContext {
         api: &HOST_API,
         host,

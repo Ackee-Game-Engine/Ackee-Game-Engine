@@ -1156,6 +1156,21 @@ impl Physics {
             .is_some()
     }
 
+    /// Changes an existing body's kind (a networked client makes the server's dynamic bodies
+    /// kinematic, so snapshots drive them instead of its own simulation). The entity's
+    /// `RigidBody` description is not changed.
+    pub fn set_body_kind(&mut self, entity: Entity, kind: BodyKind) -> bool {
+        use rapier3d::dynamics::RigidBodyType;
+        let body_type = match kind {
+            BodyKind::Dynamic => RigidBodyType::Dynamic,
+            BodyKind::Fixed => RigidBodyType::Fixed,
+            BodyKind::Kinematic => RigidBodyType::KinematicPositionBased,
+        };
+        self.body_mut(entity)
+            .map(|b| b.set_body_type(body_type, true))
+            .is_some()
+    }
+
     pub fn gravity_scale(&self, entity: Entity) -> Option<f32> {
         self.body(entity).map(|b| b.gravity_scale())
     }

@@ -47,9 +47,19 @@ authority. That leaves the well-trodden server-authoritative model with client p
   whether remote copies `interpolate` between snapshots, and whether the owner `predict`s
   it. Scenes set all but the owner through a `replicated` section; it is also a reflected
   engine component, so gameplay reads and writes it by name in both languages.
-- **Planned, in the milestones that follow:** snapshots as deltas against the last snapshot
-  each client acknowledged, with per-client relevancy and a priority accumulator filling a
-  per-packet byte budget; per-tick input commands with a small jitter buffer; prediction of
+- **Snapshots** (added with the snapshot milestone): every `snapshot_rate` tick the server
+  sends each client a delta of the entities relevant to it (`Always`, its own `OwnerOnly`,
+  and `Distance` ones within reach of its player, found through a 32 m spatial grid with
+  8 m of hysteresis) against the last snapshot the client acknowledged. The baseline's
+  entities are listed in its order as two bits each (unchanged, changed with per-field
+  dirty flags, or gone), then new entities in full; both sides keep a ring of the last 32
+  records, and a baseline older than 64 ticks means a full snapshot. A priority
+  accumulator fills an 1100-byte budget (each changed entity gains its priority per
+  snapshot, the highest go first, sent ones reset); deferred entities are marked unchanged
+  so the delta stays consistent. Spawns and despawns of entities that were not in the
+  level go on the reliable ordered channel with their tick, prefab, owner and values. On
+  clients, the server's dynamic bodies become kinematic so snapshots drive them.
+- **Planned, in the milestones that follow:** per-tick input commands with a small jitter buffer; prediction of
   the owner's entities with re-simulation from the last authoritative tick (at most 16
   ticks); interpolation of everything else two snapshot intervals behind; RPCs on the Phase 6
   function registry with ownership checks and rate limits; and lag compensation from 250 ms

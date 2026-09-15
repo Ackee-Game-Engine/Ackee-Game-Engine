@@ -93,9 +93,7 @@ enum Handshake {
     Refused(Refusal),
 }
 
-const HELLO: u8 = 1;
-const WELCOME: u8 = 2;
-const REFUSED: u8 = 3;
+use crate::wire::{HELLO, REFUSED, WELCOME};
 
 impl Handshake {
     fn encode(&self) -> Vec<u8> {

@@ -203,6 +203,32 @@ impl Animator {
             .map_or(0.0, |p| p.time)
     }
 
+    /// Whether the base layer's clip loops.
+    pub fn looping(&self) -> bool {
+        self.layers
+            .first()
+            .and_then(|l| l.current)
+            .is_some_and(|p| p.looping)
+    }
+
+    /// The base layer's cross-fade in progress: seconds elapsed and its length.
+    pub fn cross_fade(&self) -> Option<(f32, f32)> {
+        self.layers
+            .first()
+            .and_then(|l| l.fading)
+            .map(|(_, elapsed, duration)| (elapsed, duration))
+    }
+
+    /// Moves the base layer's clip to `seconds` in (networking puts a remote animator where
+    /// the server says).
+    pub fn set_time(&mut self, seconds: f32) {
+        if let Some(layer) = self.layers.first_mut()
+            && let Some(current) = &mut layer.current
+        {
+            current.time = seconds.max(0.0);
+        }
+    }
+
     /// Whether the base layer's non-looping clip has reached its end.
     pub fn finished(&self) -> bool {
         self.layer_finished(0)

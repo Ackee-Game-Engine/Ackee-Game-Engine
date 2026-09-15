@@ -10,9 +10,13 @@
 //! - Identity: [`NetId`]s derived from authored scene ids or allocated by the server, found
 //!   through the [`NetEntityMap`] resource.
 //! - The [`Replicated`] component: what the server sends to clients, to whom, and how.
+//! - The [`ReplicationRegistry`]: which components and fields go on the wire, in an order
+//!   both sides agree on (its schema hash is what the handshake checks), and how values
+//!   are encoded with their quantization and entity references as ids.
 
 pub mod config;
 pub mod ids;
+pub mod registry;
 pub mod replicated;
 pub mod role;
 pub mod session;
@@ -20,6 +24,7 @@ pub mod transport;
 
 pub use config::NetConfig;
 pub use ids::{ALLOCATED_IDS_START, NetEntityMap, NetId, assign_net_id, assign_net_ids};
+pub use registry::{ReplicatedComponent, ReplicationRegistry, ReplicationSource, map_entities};
 pub use replicated::{Owner, Predict, Relevancy, Replicated};
 pub use role::NetRole;
 pub use session::{

@@ -160,6 +160,7 @@ version = "0.1.0"
 dependencies = [
  "ackee_core",
  "ackee_ecs",
+ "ackee_reflect",
  "ackee_scene",
  "renet2",
  "renet2_netcode",

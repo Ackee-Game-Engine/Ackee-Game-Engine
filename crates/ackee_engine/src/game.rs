@@ -93,6 +93,11 @@ pub struct GamePlugin {
 impl Plugin for GamePlugin {
     fn build(&self, app: &mut App) {
         self.insert_resources(app.world_mut());
+        // Modules are loaded by now, so the registry sees every replicated field.
+        app.add_startup_system(|world| {
+            let registry = crate::replication::build_registry(world);
+            world.insert_resource(registry);
+        });
         let scene_path = self.assets.scene.clone();
         app.add_startup_system(move |world| {
             if let Err(error) = load_scene_file(world, &scene_path) {

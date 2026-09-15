@@ -19,6 +19,8 @@
 //!   server's jitter buffer, and the client clock that runs ahead of the server.
 //! - [`prediction`]: the history, comparison and smoothing a client uses to simulate its
 //!   own entities ahead of the server and re-simulate when the server disagrees.
+//! - [`lag`]: where hittable entities were over the last quarter second, so a server can
+//!   judge a client's shot against the world that client saw.
 //! - [`rpc`]: calls to gameplay functions flagged to run on another machine, and the rate
 //!   limit a server holds clients to.
 //! - [`interpolation`]: per-entity pose buffers and the remote clock a client shows other
@@ -28,6 +30,7 @@ pub mod config;
 pub mod ids;
 pub mod input;
 pub mod interpolation;
+pub mod lag;
 pub mod prediction;
 pub mod registry;
 pub mod replicated;
@@ -44,6 +47,7 @@ pub use input::{
     ClientClock, InputAck, InputBuffer, InputCommand, InputSchema, InputSender, LocalView,
 };
 pub use interpolation::{Pose, PoseBuffer, RemoteClock, Sampling, Teleported};
+pub use lag::PoseHistory;
 pub use prediction::{
     MAX_RESIMULATE_TICKS, Ownership, PredictionHistory, PredictionStats, Smoothing, values_match,
 };

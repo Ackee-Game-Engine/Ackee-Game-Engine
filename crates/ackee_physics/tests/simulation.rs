@@ -323,6 +323,77 @@ fn raycasts_hit_the_closest_solid() {
 }
 
 #[test]
+fn rewound_poses_move_bodies_for_ray_casts_only() {
+    let mut world = World::new();
+    let mut physics = Physics::default();
+    let floor = ground(&mut world);
+    // A box floating at x = 5 with a second collider on a child a metre above it.
+    let crate_ = world.spawn_bundle((
+        Transform::from_xyz(5.0, 3.0, 0.0),
+        RigidBody(RigidBodyDesc {
+            kind: BodyKind::Kinematic,
+            ..Default::default()
+        }),
+        Collider(ColliderDesc {
+            shape: ShapeDesc::Cuboid {
+                half_extents: [0.5; 3],
+            },
+            ..Default::default()
+        }),
+    ));
+    let lid = world.spawn_bundle((
+        Transform::from_xyz(0.0, 1.0, 0.0),
+        ackee_scene::hierarchy::Parent(crate_),
+        Collider(ColliderDesc {
+            shape: ShapeDesc::Ball { radius: 0.25 },
+            ..Default::default()
+        }),
+    ));
+    physics.step(&mut world, FRAME);
+    let down = |physics: &Physics, x: f32| {
+        physics.raycast(Vec3::new(x, 10.0, 0.0), Vec3::NEG_Y, 100.0, None)
+    };
+    assert_eq!(down(&physics, 5.0).unwrap().entity, lid);
+    assert_eq!(down(&physics, 0.0).unwrap().entity, floor);
+
+    // Seen at x = 0, rotated a quarter turn about Z: the lid sticks out along -X there.
+    physics.set_rewound_poses(vec![(
+        crate_,
+        Vec3::new(0.0, 3.0, 0.0),
+        ackee_core::math::Quat::from_rotation_z(std::f32::consts::FRAC_PI_2),
+    )]);
+    let hit = down(&physics, 0.0).expect("the rewound box");
+    assert_eq!(hit.entity, crate_);
+    assert!(
+        (hit.distance - 6.5).abs() < 0.01,
+        "top face at 3.5: {}",
+        hit.distance
+    );
+    let hit = down(&physics, -1.0).expect("the lid, where the turn put it");
+    assert_eq!(hit.entity, lid);
+    assert_eq!(
+        down(&physics, 5.0).unwrap().entity,
+        floor,
+        "not where it really is"
+    );
+    // The shooter's own body is never rewound or hit.
+    assert_eq!(
+        physics
+            .raycast(Vec3::new(0.0, 10.0, 0.0), Vec3::NEG_Y, 100.0, Some(crate_))
+            .unwrap()
+            .entity,
+        floor
+    );
+    // Other queries and the simulation still see the present.
+    assert_eq!(world.get::<Transform>(crate_).unwrap().translation.x, 5.0);
+
+    physics.clear_rewound_poses();
+    assert!(physics.rewound_poses().is_empty());
+    assert_eq!(down(&physics, 5.0).unwrap().entity, lid);
+    assert_eq!(down(&physics, 0.0).unwrap().entity, floor);
+}
+
+#[test]
 fn despawned_entities_leave_the_simulation() {
     let mut world = World::new();
     let mut physics = Physics::default();

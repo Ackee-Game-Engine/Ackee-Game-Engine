@@ -586,6 +586,13 @@ pub struct Mover {
     request_boost: f32,
     #[property]
     request_result: i32,
+    /// Calls to `shoot`, and what the latest hit (a null entity and -1 for a miss).
+    #[property]
+    shots: i32,
+    #[property]
+    shot_hit: Entity,
+    #[property]
+    shot_distance: f32,
 }
 
 #[ackee::functions]
@@ -615,6 +622,26 @@ impl Mover {
     #[function(multicast, reliable)]
     fn cheer(&mut self) {
         self.cheers += 1;
+    }
+
+    /// Server RPC: casts a ray from the entity along `direction` and records the hit.
+    #[function(server, reliable)]
+    fn shoot(&mut self, ctx: &mut Context<'_>, direction: Vec3) {
+        let me = ctx.entity();
+        let Some(transform) = ctx.transform_of(me) else {
+            return;
+        };
+        self.shots += 1;
+        match ctx.raycast(transform.translation, direction, 100.0, Some(me)) {
+            Some(hit) => {
+                self.shot_hit = hit.entity;
+                self.shot_distance = hit.distance;
+            }
+            None => {
+                self.shot_hit = Entity::default();
+                self.shot_distance = -1.0;
+            }
+        }
     }
 }
 

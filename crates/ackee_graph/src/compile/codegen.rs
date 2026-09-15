@@ -279,13 +279,16 @@ impl<'a> Codegen<'a> {
         self.origin = node.origin;
         match &node.def.op {
             NodeOp::Math(op) => {
-                // The first input's type decides (an enum for `math.Equal.enum`).
+                // The node's type decides, except for wildcard operands, whose resolved type
+                // does (an enum for `math.Equal.enum`). `math.Make.vec3` takes f32s and is a
+                // vec3 operation.
                 let kind = node
                     .def
                     .pins
                     .iter()
                     .zip(&node.types)
                     .find(|(p, _)| p.dir == PinDir::In && !p.kind.is_exec())
+                    .filter(|(p, _)| matches!(p.kind, PinKind::Wildcard(_)))
                     .and_then(|(_, ty)| ty.as_ref().map(TypeDesc::kind))
                     .unwrap_or_else(|| op.ty.kind());
                 let args = self.value_inputs(id).into_boxed_slice();

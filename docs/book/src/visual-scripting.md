@@ -1,8 +1,8 @@
 # Visual scripting
 
 > Phase 10 is in progress. So far this chapter covers the graph file format, the nodes
-> graphs can use, how graphs are compiled and run, and graph modules in projects and
-> packaged games. The graph editor and the debugger come in later milestones; the plan is in
+> graphs can use, how graphs are compiled and run, graph modules in projects and packaged
+> games, and games written in graphs alone. The graph editor and the debugger come in later milestones; the plan is in
 > [the roadmap](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/ROADMAP.md).
 
 Graphs are a third way to write gameplay, next to C++ and Rust. A graph component is a
@@ -127,7 +127,7 @@ A node's key says what it is and where it comes from:
 |---|---|
 | `flow.Branch`, `flow.Sequence`, `flow.ForLoop`, `flow.ForEach`, `flow.While`, `flow.Gate`, `flow.DoOnce`, `flow.FlipFlop`, `flow.Select`, `flow.Reroute` | Flow control |
 | `flow.SwitchInt`, `flow.SwitchString`, `flow.SwitchEnum.<Enum>` | One execution output per case, plus `Default` |
-| `math.<Op>.<type>` | Math and comparisons for one type: `math.Add.f32`, `math.Cross.vec3`, `math.Rotate.quat`, `math.Equal.enum` |
+| `math.<Op>.<type>` | Math and comparisons for one type: `math.Add.f32`, `math.ToRadians.f32`, `math.Cross.vec3`, `math.RotationY.quat`, `math.LookAt.quat`, `math.Equal.enum` |
 | `logic.And`, `logic.Or`, `logic.Xor`, `logic.Not` | Boolean logic |
 | `string.Append`, `string.Length`, `string.Contains`, `string.From.<type>` | Text |
 | `convert.<from>.<to>` | Number conversions: `convert.i32.f32` |
@@ -141,7 +141,7 @@ A node's key says what it is and where it comes from:
 | `self.get.<variable>`, `self.set.<variable>` | This graph's variables |
 | `self.call.<name>`, `self.macro.<name>` | This graph's functions, custom events and macros |
 | `local.get.<name>`, `local.set.<name>` | A function's local variables |
-| `native.<name>` | Engine functions: `native.log`, `native.spawn_prefab` |
+| `native.<name>` | Engine functions (below): `native.log`, `native.move_character` |
 | `get.<Type>.<field>`, `set.<Type>.<field>` | A field of a component: `get.Transform.translation` |
 | `call.<Type>.<function>` | A function of a component (C++, Rust or graph) or of a function library |
 | `on.<Type>.<event>` | An event a component on this entity announces |
@@ -153,6 +153,27 @@ A node's key says what it is and where it comes from:
 Component nodes have a `Target` pin: the entity to act on, or nothing for the graph's own
 entity. Types can be written with their module (`call.keypad_rust.Keypad.CheckCode`) or
 without it while only one module has that name.
+
+### Engine functions
+
+`native.*` nodes are the engine's functions. The ones that act for the graph's component go
+through the same engine API C++ and Rust code uses, so they behave exactly like the SDKs'
+functions; an `entity` pin left empty means the graph's own entity.
+
+| Function | Does |
+|---|---|
+| `log`, `set_status` | Writes to the log; sets the player's status line |
+| `global`, `set_global` | Reads and writes a global number |
+| `find_entity`, `entity_name` | The first entity with a name; an entity's name |
+| `location`, `rotation`, `set_location`, `set_rotation` | An entity's world transform, as the SDKs' `transform` and `transform_mut` |
+| `axis`, `action_pressed`, `action_down` | Input axes and actions (from the input map, or a networked player's input) |
+| `move_character` | Moves a character controller and returns whether it is on the ground |
+| `overlaps`, `raycast` | Entities in the entity's sensor; the first entity along a ray |
+| `play_animation` | Plays an animation clip with a blend time |
+| `play_sound`, `spawn_prefab`, `despawn` | Sounds, prefabs and despawns (at the end of the update) |
+| `ui_screen_size`, `ui_rect`, `ui_text` | Draws the HUD this frame, in UI units (the screen is 720 tall); `align` is 0 left, 1 center, 2 right |
+| `save_game`, `load_game` | Saves or loads a slot at the end of the frame |
+| `elapsed`, `random` | Seconds since the game started; the game's seeded random numbers |
 
 Settings change a node's shape:
 
@@ -305,3 +326,23 @@ Enter the graph calls `call.Keypad.check_code`; its `on.Keypad.code_accepted` ha
 the keypad's light green and starts raising the door, eased by the `Easing` function library's
 `SmoothStep`. The keypad calls the graph back through `call_function(entity, "Door",
 "Progress")` every frame. The same graphs run with either module and behave identically.
+
+## Games written in graphs
+
+A project can have no C++ or Rust at all. Create one with
+
+```bash
+target/debug/ackee new my_game --lang graph
+```
+
+Its `ackee.toml` says `language = "graph"` and lists at least one graph module (which may
+have the project's name). `ackee build` compiles the graphs and reports their errors, `ackee
+run` and `ackee edit` start without building anything, and saved graph changes reach a running
+game straight away. `ackee package` ships the stock player with the graphs beside the pack;
+`--static` doesn't apply.
+
+`samples/demo_graph` is the demo written this way: `PlayerController`, `CameraFollow`, `Pickup`
+and `ScoreManager` as graphs, on the demo's shared scene. They follow the Rust components
+operation for operation, and the parity check requires the graph demo's report and screenshot
+to be identical to the C++ and Rust demos'. The graphs are generated by
+`samples/demo_graph/tools/generate_graphs.py`.

@@ -159,9 +159,10 @@ fn cmd_new(args: &[String]) -> Result<(), String> {
     let language = match parsed.value("--lang").unwrap_or("cpp") {
         "cpp" | "c++" => Language::Cpp,
         "rust" | "rs" => Language::Rust,
+        "graph" => Language::Graph,
         other => {
             return Err(format!(
-                "unknown language `{other}` (expected `cpp` or `rust`)"
+                "unknown language `{other}` (expected `cpp`, `rust` or `graph`)"
             ));
         }
     };
@@ -182,8 +183,14 @@ fn cmd_new(args: &[String]) -> Result<(), String> {
 fn cmd_build(args: &[String]) -> Result<(), String> {
     let parsed = parse(args, &[], &[])?;
     let project = Project::load(&parsed.project_dir()?)?;
-    let module = builder::build(&project)?;
-    println!("built {}", module.display());
+    match builder::build(&project)? {
+        Some(module) => println!("built {}", module.display()),
+        None => println!(
+            "checked {} graph module(s) of {}",
+            project.manifest.graphs.len(),
+            project.dir.display()
+        ),
+    }
     Ok(())
 }
 
@@ -210,14 +217,18 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
     }
     let project = Project::load(&parsed.project_dir()?)?;
     let module = builder::build(&project)?;
-    println!("built {}", module.display());
+    if let Some(module) = &module {
+        println!("built {}", module.display());
+    }
     if parsed.has("--server") {
-        return run_server(&project, &module, &parsed);
+        return run_server(&project, module.as_deref(), &parsed);
     }
 
     let player = paths::player_executable()?;
     let mut command = std::process::Command::new(&player);
-    command.arg("--module").arg(&module);
+    if let Some(module) = &module {
+        command.arg("--module").arg(module);
+    }
     graph_arguments(&mut command, &project);
     let window = &project.manifest.window;
     command.args(["--title", &project.window_title()]).args([
@@ -274,11 +285,13 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
     }
     if parsed.has("--no-hot-reload") {
         command.arg("--no-hot-reload");
-    } else {
+    } else if module.is_some() {
         println!(
             "hot reload is on: run `ackee build {}` after editing to update the game",
             project.dir.display()
         );
+    } else {
+        println!("hot reload is on: saved graph changes update the game");
     }
     let status = command
         .status()
@@ -300,7 +313,11 @@ fn graph_arguments(command: &mut std::process::Command, project: &Project) {
 }
 
 /// `ackee run --server`: the project's scene in the dedicated server.
-fn run_server(project: &Project, module: &std::path::Path, parsed: &Parsed) -> Result<(), String> {
+fn run_server(
+    project: &Project,
+    module: Option<&std::path::Path>,
+    parsed: &Parsed,
+) -> Result<(), String> {
     let Some(game) = &project.manifest.game else {
         return Err(format!(
             "`{}` has no [game] scene; only scene-based games run on a server",
@@ -309,7 +326,9 @@ fn run_server(project: &Project, module: &std::path::Path, parsed: &Parsed) -> R
     };
     let server = paths::server_executable()?;
     let mut command = std::process::Command::new(&server);
-    command.arg("--module").arg(module);
+    if let Some(module) = module {
+        command.arg("--module").arg(module);
+    }
     graph_arguments(&mut command, project);
     command
         .arg("--scene")
@@ -479,15 +498,14 @@ fn cmd_edit(args: &[String]) -> Result<(), String> {
     )?;
     let project = Project::load(&parsed.project_dir()?)?;
     let module = builder::build(&project)?;
-    println!("built {}", module.display());
 
     let editor = paths::sibling_executable("ackee_editor")?;
     let mut command = std::process::Command::new(&editor);
-    command
-        .arg("--project")
-        .arg(&project.dir)
-        .arg("--module")
-        .arg(&module);
+    command.arg("--project").arg(&project.dir);
+    if let Some(module) = &module {
+        println!("built {}", module.display());
+        command.arg("--module").arg(module);
+    }
     for option in [
         "--scene",
         "--screenshot",

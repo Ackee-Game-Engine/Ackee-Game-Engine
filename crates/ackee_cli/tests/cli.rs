@@ -91,6 +91,102 @@ fn new_rust_project_builds_a_module() {
 }
 
 #[test]
+fn new_graph_project_checks_packages_and_runs_its_graphs() {
+    let dir = scratch("graph");
+    let out = ackee(&["new", "hello_graph", "--lang", "graph"], &dir);
+    assert!(out.status.success(), "{}", text(&out));
+    let project = dir.join("hello_graph");
+    for file in ["ackee.toml", "graphs/Rotator.graph.ron", ".gitignore"] {
+        assert!(project.join(file).is_file(), "missing {file}");
+    }
+
+    // Building a graph project compiles its graphs.
+    let out = ackee(&["build", "hello_graph"], &dir);
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(
+        text(&out).contains("checked 1 graph module"),
+        "{}",
+        text(&out)
+    );
+    let graph = project.join("graphs/Rotator.graph.ron");
+    let good = std::fs::read_to_string(&graph).unwrap();
+    std::fs::write(
+        &graph,
+        good.replace("to: (4, \"rotation\")", "to: (4, \"nope\")"),
+    )
+    .unwrap();
+    let out = ackee(&["build", "hello_graph"], &dir);
+    assert!(!out.status.success());
+    assert!(
+        text(&out).contains("Rotator.graph.ron") && text(&out).contains("nope"),
+        "{}",
+        text(&out)
+    );
+    std::fs::write(&graph, good).unwrap();
+
+    // A scene-based graph game packages without a module library.
+    std::fs::write(
+        project.join("level.ron"),
+        "(entities: [(name: Some(\"Spinner\"), components: [(type: \"Rotator\")])])",
+    )
+    .unwrap();
+    let manifest = std::fs::read_to_string(project.join("ackee.toml")).unwrap();
+    std::fs::write(
+        project.join("ackee.toml"),
+        format!(
+            "{manifest}
+[game]
+scene = \"level.ron\"
+"
+        ),
+    )
+    .unwrap();
+    let real_player = Path::new(env!("CARGO_BIN_EXE_ackee"))
+        .with_file_name(format!("ackee_player{}", std::env::consts::EXE_SUFFIX));
+    let player = if real_player.is_file() {
+        real_player.clone()
+    } else {
+        PathBuf::from(env!("CARGO_BIN_EXE_ackee"))
+    };
+    let package = |extra: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_ackee"))
+            .args(["package", "hello_graph", "--out", "dist"])
+            .args(extra)
+            .current_dir(&dir)
+            .env("ACKEE_PLAYER", &player)
+            .output()
+            .unwrap()
+    };
+    let out = package(&["--static"]);
+    assert!(!out.status.success());
+    assert!(text(&out).contains("without --static"), "{}", text(&out));
+    let out = package(&[]);
+    assert!(out.status.success(), "{}", text(&out));
+    let dist = dir.join("dist");
+    assert!(dist.join("graphs/hello_graph/Rotator.graph.ron").is_file());
+    let config = std::fs::read_to_string(dist.join("game.toml")).unwrap();
+    assert!(config.contains("modules = []"), "{config}");
+
+    if !real_player.is_file() {
+        eprintln!("skipping the packaged run: build ackee_player to include it");
+        return;
+    }
+    let exe = dist.join(format!("hello_graph{}", std::env::consts::EXE_SUFFIX));
+    let run = Command::new(&exe)
+        .args(["--simulate", "--frames", "5", "--save-dir"])
+        .arg(dir.join("saves"))
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(run.status.success(), "{}", text(&run));
+    assert!(
+        text(&run).contains("loaded hello_graph (Graph") && text(&run).contains("Rotator started"),
+        "{}",
+        text(&run)
+    );
+}
+
+#[test]
 fn new_cpp_project_builds_a_module() {
     if Command::new("cmake").arg("--version").output().is_err() {
         assert!(

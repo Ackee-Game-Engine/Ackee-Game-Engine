@@ -9,6 +9,7 @@
 //! simulate_frames = 900     # headless simulation in the engine's tests (needs a replay)
 //! package = true            # also package both and compare the packaged runs
 //! static = true             # also package both with the module linked in, and compare
+//! graph = true              # also samples/blaster_graph, a graph-only project
 //! ```
 //!
 //! `ackee parity` (and `scripts/ci-local.sh parity`) runs each sample in the player for both
@@ -21,6 +22,8 @@ use serde::Deserialize;
 
 /// The languages every parity sample is written in, as project directory suffixes.
 pub const LANGUAGES: [&str; 2] = ["cpp", "rust"];
+/// The suffix of a sample's graph-only project (`graph = true`).
+pub const GRAPH: &str = "graph";
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -47,6 +50,10 @@ pub struct ParitySample {
     /// (`ackee package --static`) and compare those runs too.
     #[serde(default, rename = "static")]
     pub static_link: bool,
+    /// The sample also exists as `samples/<name>_graph`, written in graphs alone, and must
+    /// match too (dynamic and packaged; graphs are never linked in).
+    #[serde(default)]
+    pub graph: bool,
 }
 
 impl ParityTable {
@@ -80,6 +87,16 @@ impl ParityTable {
 }
 
 impl ParitySample {
+    /// The project directory suffixes to compare: `cpp`, `rust`, and `graph` when the sample
+    /// has a graph version. The first is the reference the others must match.
+    pub fn languages(&self) -> Vec<&'static str> {
+        let mut languages = LANGUAGES.to_vec();
+        if self.graph {
+            languages.push(GRAPH);
+        }
+        languages
+    }
+
     /// The project directory for one language.
     pub fn project_dir(&self, samples: &Path, language: &str) -> PathBuf {
         samples.join(format!("{}_{language}", self.name))
@@ -108,6 +125,16 @@ mod tests {
             Path::new("samples").join("blaster_cpp")
         );
         assert_eq!(blaster.simulate_frames, Some(900));
+        assert_eq!(blaster.languages(), ["cpp", "rust"]);
+        let graph = ParityTable::parse(
+            "[[sample]]
+name = \"demo\"
+frames = 1
+graph = true
+",
+        )
+        .unwrap();
+        assert_eq!(graph.samples[0].languages(), ["cpp", "rust", "graph"]);
 
         let error = |text| ParityTable::parse(text).unwrap_err();
         assert!(
@@ -130,7 +157,7 @@ mod tests {
         let table = ParityTable::load(&samples.join("parity.toml")).unwrap();
         assert!(!table.samples.is_empty());
         for sample in &table.samples {
-            for language in LANGUAGES {
+            for language in sample.languages() {
                 let dir = sample.project_dir(&samples, language);
                 assert!(
                     dir.join("ackee.toml").is_file(),

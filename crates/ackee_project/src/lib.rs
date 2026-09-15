@@ -33,6 +33,8 @@ use serde::{Deserialize, Serialize};
 pub enum Language {
     Cpp,
     Rust,
+    /// Gameplay in graphs alone: no module library, just `[[graphs]]`.
+    Graph,
 }
 
 impl Language {
@@ -40,6 +42,7 @@ impl Language {
         match self {
             Self::Cpp => "C++",
             Self::Rust => "Rust",
+            Self::Graph => "Graph",
         }
     }
 }
@@ -76,8 +79,8 @@ pub struct GraphModuleSection {
     pub dir: String,
 }
 
-/// Checks graph module names: identifiers, unique, and not `project` (the project's own
-/// module name, when there is one).
+/// Checks graph module names: identifiers, unique, and not `project` (the name of the
+/// project's module library, when it has one).
 pub fn validate_graph_modules(
     graphs: &[GraphModuleSection],
     project: Option<&str>,
@@ -345,7 +348,15 @@ impl Manifest {
             return Err("window width and height must be positive".into());
         }
         manifest.net.validate()?;
-        validate_graph_modules(&manifest.graphs, Some(&manifest.project.name))?;
+        if manifest.project.language == Language::Graph {
+            if manifest.graphs.is_empty() {
+                return Err("a graph project lists its graph modules under [[graphs]]".into());
+            }
+            // No module library claims the project's name, so a graph module may.
+            validate_graph_modules(&manifest.graphs, None)?;
+        } else {
+            validate_graph_modules(&manifest.graphs, Some(&manifest.project.name))?;
+        }
         Ok(manifest)
     }
 }
@@ -627,6 +638,17 @@ mod tests {
             Manifest::parse(&format!("{base}[[graphs]]\nname = \"a\"\n")).is_err(),
             "the directory is required"
         );
+
+        // A graph project has no library: its graph module may take the project's name, and
+        // it needs at least one.
+        let graph = "[project]\nname = \"g\"\nlanguage = \"graph\"\n";
+        let only = Manifest::parse(&format!(
+            "{graph}[[graphs]]\nname = \"g\"\ndir = \"graphs\"\n"
+        ))
+        .unwrap();
+        assert_eq!(only.project.language, Language::Graph);
+        let error = Manifest::parse(graph).unwrap_err();
+        assert!(error.contains("[[graphs]]"), "{error}");
     }
 
     #[test]

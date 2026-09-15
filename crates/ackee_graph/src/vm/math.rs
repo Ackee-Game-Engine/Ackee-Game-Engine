@@ -115,6 +115,8 @@ macro_rules! float_ops {
                 (MathFn::Floor, [Value::$variant(v)]) => return Ok(Value::$variant(v.floor())),
                 (MathFn::Ceil, [Value::$variant(v)]) => return Ok(Value::$variant(v.ceil())),
                 (MathFn::Round, [Value::$variant(v)]) => return Ok(Value::$variant(v.round())),
+                (MathFn::ToRadians, [Value::$variant(v)]) => return Ok(Value::$variant(v.to_radians())),
+                (MathFn::ToDegrees, [Value::$variant(v)]) => return Ok(Value::$variant(v.to_degrees())),
                 (MathFn::Atan2, [Value::$variant(y), Value::$variant(x)]) => return Ok(Value::$variant(y.atan2(*x))),
                 (MathFn::Pow, [Value::$variant(b), Value::$variant(e)]) => return Ok(Value::$variant(b.powf(*e))),
                 (MathFn::Lerp, [Value::$variant(a), Value::$variant(b), Value::$variant(t)]) => return Ok(Value::$variant(a.lerp(*b, *t))),
@@ -266,6 +268,23 @@ pub(super) fn math(func: MathFn, kind: PropertyType, args: &[Value]) -> Result<V
         }
         (MathFn::Rotate, [Value::Quat(q), Value::Vec3(v)]) => {
             Value::Vec3((quat(*q) * Vec3::from_array(*v)).to_array())
+        }
+        (MathFn::RotationX, [Value::F32(angle)]) => {
+            Value::Quat(Quat::from_rotation_x(*angle).to_array())
+        }
+        (MathFn::RotationY, [Value::F32(angle)]) => {
+            Value::Quat(Quat::from_rotation_y(*angle).to_array())
+        }
+        (MathFn::RotationZ, [Value::F32(angle)]) => {
+            Value::Quat(Quat::from_rotation_z(*angle).to_array())
+        }
+        (MathFn::LookAt, [Value::Vec3(eye), Value::Vec3(target), Value::Vec3(up)]) => {
+            // The SDKs' `Transform::looking_to`, operation for operation.
+            let forward =
+                (Vec3::from_array(*target) - Vec3::from_array(*eye)).normalize_or(Vec3::NEG_Z);
+            let right = Vec3::from_array(*up).cross(-forward).normalize_or(Vec3::X);
+            let up = (-forward).cross(right);
+            Value::Quat(Quat::from_mat3(&glam::Mat3::from_cols(right, up, -forward)).to_array())
         }
         (MathFn::FromAxisAngle, [Value::Vec3(axis), Value::F32(angle)]) => {
             let axis = Vec3::from_array(*axis).normalize_or_zero();

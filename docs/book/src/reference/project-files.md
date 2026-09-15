@@ -7,7 +7,7 @@ Every project has one at its root.
 ```toml
 [project]
 name = "blaster_rust"      # letters, digits and _; component types are addressed as name.Type
-language = "rust"          # or "cpp"
+language = "rust"          # "cpp", "rust", or "graph" (graphs only: no module library)
 
 [game]                     # a scene-based game
 scene = "../blaster_assets/level.ron"   # relative to this file

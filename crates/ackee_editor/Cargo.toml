@@ -3,14 +3,13 @@ name = "ackee_editor"
 description = "The Ackee Editor: docked scene view, hierarchy, inspector, content browser and play-in-editor."
 version.workspace = true
 edition.workspace = true
-# The editor UI (egui 0.36 and its gizmo) needs a newer compiler than the runtime and
-# SDKs, which stay at the workspace minimum. See docs/adr/0005-editor-architecture.md.
-rust-version = "1.96"
+rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
 publish = false
 
 [dependencies]
+ron.workspace = true
 ackee_editor_core.workspace = true
 ackee_engine.workspace = true
 ackee_project.workspace = true

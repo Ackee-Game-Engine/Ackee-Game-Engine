@@ -1275,6 +1275,9 @@ impl Editor {
             }
             return Ok(());
         }
+        if let Edit::Graph { .. } = edit {
+            return Err("graph edits belong to a graph document".into());
+        }
         if let Edit::File { path, after, .. } = edit {
             let full = self.asset_root.join(path);
             match after {
@@ -1343,7 +1346,9 @@ impl Editor {
                 }
             }
             Edit::Batch(_) => unreachable!("batches are applied edit by edit"),
-            Edit::File { .. } => unreachable!("file edits are applied before the world"),
+            Edit::File { .. } | Edit::Graph { .. } => {
+                unreachable!("file and graph edits don't reach the world")
+            }
         }
     }
 
@@ -2552,6 +2557,60 @@ impl Editor {
                 client.schedule.run(&mut client.world);
             }
         }
+    }
+
+    // ----- Graph editing -----------------------------------------------------------------
+
+    /// The graph node registry of everything loaded (engine functions and components, every
+    /// module's components, and graph modules' assets).
+    pub fn graph_registry(&self) -> ackee_engine::graph::NodeRegistry {
+        self.world
+            .resource::<ScriptHost>()
+            .map(|host| host.graph_registry(&self.world))
+            .unwrap_or_else(ackee_engine::graph::NodeRegistry::with_builtins)
+    }
+
+    /// The project's graph files, with the graph module each belongs to, sorted by path.
+    pub fn graph_files(&self) -> Vec<(String, PathBuf)> {
+        fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
+            let Ok(entries) = std::fs::read_dir(dir) else {
+                return;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    collect(&path, out);
+                } else if path
+                    .to_string_lossy()
+                    .ends_with(ackee_engine::graph::GRAPH_EXTENSION)
+                {
+                    out.push(path);
+                }
+            }
+        }
+        let mut files = Vec::new();
+        for (module, dir) in &self.graphs {
+            let mut paths = Vec::new();
+            collect(dir, &mut paths);
+            files.extend(paths.into_iter().map(|p| (module.clone(), p)));
+        }
+        files.sort_by(|a, b| a.1.cmp(&b.1));
+        files
+    }
+
+    /// The component type a graph file defines (`module.File`), when it is in one of the
+    /// project's graph modules.
+    pub fn graph_type_name(&self, path: &Path) -> Option<String> {
+        let path = ackee_project::normalize(path).ok()?;
+        let stem = path
+            .file_name()?
+            .to_str()?
+            .strip_suffix(ackee_engine::graph::GRAPH_EXTENSION)?
+            .to_owned();
+        self.graphs.iter().find_map(|(module, dir)| {
+            let dir = ackee_project::normalize(dir).ok()?;
+            path.starts_with(&dir).then(|| format!("{module}.{stem}"))
+        })
     }
 
     // ----- Graph debugger ----------------------------------------------------------------

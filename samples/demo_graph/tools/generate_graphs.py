@@ -85,25 +85,43 @@ class Graph:
 
     # ----- output -----
     def layout(self):
+        """Execution nodes left to right (a row per event), each with the tree of pure nodes
+        feeding it placed below and to its left."""
+        pure = {n[0] for n in self.nodes if n[0] not in self.exec_nodes}
+        sources = {}
+        for (a, _), (b, _) in self.links:
+            if a in pure and a not in sources.get(b, []):
+                sources.setdefault(b, []).append(a)
+
         pos = {}
-        row = 0
-        column = 0
+        row_top = 0.0
+        row_bottom = 0.0
+        x = 0.0
+        used = {}
+
+        def place(node, cx, cy):
+            for source in sources.get(node, []):
+                if source in pos:
+                    continue
+                px = cx - 240.0
+                slot = used.get(round(px / 240.0), 0)
+                used[round(px / 240.0)] = slot + 1
+                py = cy + 100.0 + slot * 70.0
+                pos[source] = (px, py)
+                place(source, px, py)
+
         for node_id in self.exec_nodes:
             key = next(n[1] for n in self.nodes if n[0] == node_id)
-            if key.startswith("event."):
-                row += 1 if pos else 0
-                column = 0
-            pos[node_id] = (column * 300.0, row * 600.0)
-            column += 1
-        depth_rows = {}
-        for node_id, *_ in reversed(self.nodes):
-            if node_id in pos:
-                continue
-            consumer = self.pure_of.get(node_id)
-            cx, cy = pos.get(consumer, (0.0, 0.0))
-            slot = depth_rows.get(consumer, 0)
-            depth_rows[consumer] = slot + 1
-            pos[node_id] = (cx - 240.0, cy + 120.0 + 90.0 * slot)
+            if key.startswith("event.") and pos:
+                row_top = row_bottom + 160.0
+                x = 0.0
+                used = {}
+            pos[node_id] = (x, row_top)
+            place(node_id, x, row_top)
+            row_bottom = max([row_bottom] + [p[1] + 60.0 for p in pos.values()])
+            x += 280.0
+        for node_id, *_ in self.nodes:
+            pos.setdefault(node_id, (0.0, row_bottom + 200.0))
         return pos
 
     def write(self, name):

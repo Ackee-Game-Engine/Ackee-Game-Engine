@@ -52,6 +52,13 @@ pub enum Edit {
         before: Option<String>,
         after: Option<String>,
     },
+    /// Replaces a graph asset open in a graph document (`crate::graph_editor`): the whole
+    /// asset before and after, which is small next to the scene.
+    Graph {
+        path: PathBuf,
+        before: Box<ackee_engine::graph::GraphAsset>,
+        after: Box<ackee_engine::graph::GraphAsset>,
+    },
     /// Several edits applied in order, undone as one step.
     Batch(Vec<Edit>),
 }
@@ -132,6 +139,15 @@ impl Edit {
                 before: after,
                 after: before,
             },
+            Self::Graph {
+                path,
+                before,
+                after,
+            } => Self::Graph {
+                path,
+                before: after,
+                after: before,
+            },
             Self::Batch(edits) => Self::Batch(edits.iter().rev().map(Self::inverse).collect()),
         }
     }
@@ -179,8 +195,9 @@ impl Edit {
             }
             Self::Environment { after, .. } => scene.environment = after.clone(),
             Self::Globals { after, .. } => scene.globals.clone_from(after),
-            // Files are written by the editor, which knows the asset directory.
-            Self::File { .. } => {}
+            // Files are written by the editor, which knows the asset directory; graph edits
+            // belong to their graph document.
+            Self::File { .. } | Self::Graph { .. } => {}
             Self::Batch(edits) => {
                 for (done, edit) in edits.iter().enumerate() {
                     if let Err(error) = edit.apply(scene) {
@@ -206,6 +223,7 @@ impl Edit {
             Self::Environment { before, after } => before == after,
             Self::Globals { before, after } => before == after,
             Self::File { before, after, .. } => before == after,
+            Self::Graph { before, after, .. } => before == after,
             Self::Insert { .. } | Self::Remove { .. } => false,
             Self::Batch(edits) => edits.iter().all(Self::is_noop),
         }
@@ -254,19 +272,36 @@ impl History {
         self.next_id += 1;
         if let (Some(key), Some(top)) = (&merge_key, self.undo.last_mut())
             && top.merge_key.as_ref() == Some(key)
-            && let (
-                Edit::Entity {
-                    path: top_path,
-                    after: top_after,
-                    ..
-                },
-                Edit::Entity { path, after, .. },
-            ) = (&mut top.edit, &edit)
-            && top_path == path
         {
-            *top_after = after.clone();
-            top.id = id;
-            return;
+            let merged = match (&mut top.edit, &edit) {
+                (
+                    Edit::Entity {
+                        path: top_path,
+                        after: top_after,
+                        ..
+                    },
+                    Edit::Entity { path, after, .. },
+                ) if top_path == path => {
+                    *top_after = after.clone();
+                    true
+                }
+                (
+                    Edit::Graph {
+                        path: top_path,
+                        after: top_after,
+                        ..
+                    },
+                    Edit::Graph { path, after, .. },
+                ) if top_path == path => {
+                    top_after.clone_from(after);
+                    true
+                }
+                _ => false,
+            };
+            if merged {
+                top.id = id;
+                return;
+            }
         }
         self.undo.push(Entry {
             edit,

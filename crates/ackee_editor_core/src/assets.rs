@@ -16,6 +16,8 @@ pub enum AssetKind {
     Sound,
     InputMap,
     InputRecording,
+    /// A visual script (`*.graph.ron`).
+    Graph,
     Other,
 }
 
@@ -34,6 +36,7 @@ impl AssetKind {
             Self::Sound => "Sound",
             Self::InputMap => "Input map",
             Self::InputRecording => "Input recording",
+            Self::Graph => "Graph",
             Self::Other => "File",
         }
     }
@@ -69,6 +72,13 @@ pub fn classify(path: &Path) -> AssetKind {
         "ron" if path.to_string_lossy().ends_with(".physmat.ron") => AssetKind::PhysicsMaterial,
         "ron" if path.to_string_lossy().ends_with(".ragdoll.ron") => AssetKind::Ragdoll,
         "ron" if path.to_string_lossy().ends_with(".terrain.ron") => AssetKind::Terrain,
+        "ron"
+            if path
+                .to_string_lossy()
+                .ends_with(ackee_engine::graph::GRAPH_EXTENSION) =>
+        {
+            AssetKind::Graph
+        }
         "ron" => std::fs::read_to_string(path)
             .map(|text| classify_ron(&text))
             .unwrap_or(AssetKind::Other),

@@ -105,6 +105,7 @@ dependencies = [
  "egui_dock",
  "image",
  "pollster",
+ "ron",
  "transform-gizmo-egui",
  "wgpu",
  "winit",

@@ -29,6 +29,8 @@ pub enum Tab {
     Network,
     /// A client world's view in networked play (opened by Play, closed by Stop).
     Client(u8),
+    /// A graph open in the graph editor, by its id in `UiState::graphs`.
+    Graph(u32),
 }
 
 impl Tab {
@@ -55,6 +57,7 @@ impl Tab {
             Self::Profiler => "Profiler",
             Self::Network => "Network",
             Self::Client(_) => "Client",
+            Self::Graph(_) => "Graph",
         }
     }
 }
@@ -92,6 +95,8 @@ pub enum ViewCamera {
 pub enum PendingAction {
     NewScene,
     OpenScene(PathBuf),
+    /// Open a graph file in the graph editor.
+    OpenGraph(PathBuf),
     Exit,
     /// Generate the entity's ragdoll file from its skeleton.
     GenerateRagdoll(Entity),
@@ -131,6 +136,8 @@ pub const PREVIEW_SECONDS: f32 = 3.0;
 pub enum Dialog {
     SaveAs(String),
     ConfirmDiscard(PendingAction),
+    /// Closing a graph tab with unsaved changes.
+    CloseGraph(u32),
     ProjectSettings,
     About,
 }
@@ -189,6 +196,8 @@ pub struct UiState {
     /// Light baking in progress.
     pub bake: Option<BakeJob>,
     pub dialog: Option<Dialog>,
+    /// Graphs open in the graph editor.
+    pub graphs: crate::graph::GraphTabs,
     pub notice: Option<(String, bool, Instant)>,
     pub frame_time: Duration,
     pub exit: bool,
@@ -269,6 +278,7 @@ impl EditorApp {
                 packaging: false,
                 bake: None,
                 dialog: None,
+                graphs: Default::default(),
                 notice: None,
                 frame_time: Duration::ZERO,
                 exit: false,
@@ -305,6 +315,33 @@ impl EditorApp {
         match self.editor.focused_play_client() {
             Some(index) => self.ui.client_views.get(index).and_then(|v| v.rect),
             None => self.ui.viewport_rect,
+        }
+    }
+
+    /// Opens a graph file in a graph tab beside the viewport (or shows its tab) and returns
+    /// the tab's id.
+    pub fn open_graph(&mut self, path: &std::path::Path) -> Option<u32> {
+        let result = self.ui.graphs.open(&self.editor, path);
+        let id = self.ui.report(result)?;
+        let tab = Tab::Graph(id);
+        if self.dock.find_tab(&tab).is_none() {
+            if let Some(viewport) = self.dock.find_tab(&Tab::Viewport) {
+                self.dock.set_focused_node_and_surface(viewport.node_path());
+            }
+            self.dock.push_to_focused_leaf(tab);
+        }
+        if let Some(found) = self.dock.find_tab(&tab) {
+            let _ = self.dock.set_active_tab(found);
+            self.dock.set_focused_node_and_surface(found.node_path());
+        }
+        Some(id)
+    }
+
+    /// The graph tab the keyboard works in: the focused dock tab, when it's a graph.
+    fn focused_graph(&mut self) -> Option<u32> {
+        match self.dock.find_active_focused() {
+            Some((_, Tab::Graph(id))) => Some(*id),
+            _ => None,
         }
     }
 
@@ -407,7 +444,7 @@ impl EditorApp {
                     ui: &mut self.ui,
                 };
                 DockArea::new(&mut self.dock)
-                    .show_close_buttons(false)
+                    .show_close_buttons(true)
                     .show_leaf_close_all_buttons(false)
                     .show_inside(ui, &mut viewer);
             });
@@ -527,7 +564,8 @@ impl EditorApp {
 
     /// Runs `action`, first asking about unsaved changes.
     pub fn guarded(&mut self, action: PendingAction) {
-        if self.editor.is_dirty() {
+        let graphs_dirty = action == PendingAction::Exit && self.ui.graphs.any_dirty();
+        if self.editor.is_dirty() || graphs_dirty {
             self.ui.dialog = Some(Dialog::ConfirmDiscard(action));
         } else {
             self.run_pending(action);
@@ -548,6 +586,9 @@ impl EditorApp {
                 }
             }
             PendingAction::Exit => self.ui.exit = true,
+            PendingAction::OpenGraph(path) => {
+                let _ = self.open_graph(&path);
+            }
             PendingAction::GenerateRagdoll(entity) => {
                 self.ui.ragdoll_panel = None;
                 if let Some(path) = self.ui.report(self.editor.generate_ragdoll(entity)) {
@@ -683,6 +724,26 @@ impl EditorApp {
         let command_shift = |key| KeyboardShortcut::new(Modifiers::COMMAND | Modifiers::SHIFT, key);
         let pressed = |shortcut: KeyboardShortcut| ctx.input_mut(|i| i.consume_shortcut(&shortcut));
 
+        // In a graph tab, saving and undo work on the graph; its canvas handles the rest.
+        if let Some(id) = self.focused_graph() {
+            if pressed(command(Key::S)) {
+                let result = self.ui.graphs.save(id);
+                self.ui.report(result);
+            }
+            if let Some(tab) = self.ui.graphs.tab_mut(id) {
+                if pressed(command_shift(Key::Z)) || pressed(command(Key::Y)) {
+                    tab.doc.redo();
+                }
+                if pressed(command(Key::Z)) {
+                    tab.doc.undo();
+                }
+            }
+            if pressed(command(Key::P)) {
+                self.toggle_play();
+            }
+            return;
+        }
+
         if pressed(command_shift(Key::S)) {
             self.ui.dialog = Some(Dialog::SaveAs(self.default_save_name()));
         }
@@ -751,6 +812,22 @@ impl EditorApp {
             if ui.button("New Scene").clicked() {
                 self.guarded(PendingAction::NewScene);
             }
+            ui.menu_button("Open Graph", |ui| {
+                let graphs = self.editor.graph_files();
+                if graphs.is_empty() {
+                    ui.label("The project lists no graph modules");
+                }
+                for (module, path) in graphs {
+                    let name = path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    if ui.button(format!("{module}: {name}")).clicked() {
+                        self.open_graph(&path);
+                        ui.close();
+                    }
+                }
+            });
             ui.menu_button("Open Scene", |ui| {
                 let scenes = scene_files(self.editor.asset_root());
                 if scenes.is_empty() {
@@ -1173,6 +1250,36 @@ impl EditorApp {
                     });
                 });
             }
+            Dialog::CloseGraph(id) => {
+                let title = self.ui.graphs.tab(id).map(super::graph::GraphTab::title);
+                egui::Modal::new(egui::Id::new("ackee_close_graph")).show(ctx, |ui| {
+                    ui.heading("Unsaved changes");
+                    ui.label(format!(
+                        "Save changes to {} first?",
+                        title.unwrap_or_default()
+                    ));
+                    ui.horizontal(|ui| {
+                        let mut closing = false;
+                        if ui.button("Save").clicked() {
+                            let result = self.ui.graphs.save(id);
+                            closing = self.ui.report(result).is_some();
+                        }
+                        if ui.button("Don't Save").clicked() {
+                            closing = true;
+                        }
+                        if closing {
+                            self.ui.graphs.close(id);
+                            if let Some(found) = self.dock.find_tab(&Tab::Graph(id)) {
+                                self.dock.remove_tab(found);
+                            }
+                            close = true;
+                        }
+                        if ui.button("Cancel").clicked() {
+                            close = true;
+                        }
+                    });
+                });
+            }
             Dialog::ProjectSettings => {
                 let mut open = true;
                 egui::Window::new("Project Settings")
@@ -1236,6 +1343,12 @@ impl TabViewer for Panels<'_> {
     fn title(&mut self, tab: &mut Tab) -> egui::WidgetText {
         match tab {
             Tab::Client(index) => format!("Client {}", usize::from(*index) + 1).into(),
+            Tab::Graph(id) => self
+                .ui
+                .graphs
+                .tab(*id)
+                .map_or_else(|| "Graph".to_owned(), crate::graph::GraphTab::title)
+                .into(),
             _ => tab.title().into(),
         }
     }
@@ -1253,20 +1366,34 @@ impl TabViewer for Panels<'_> {
             Tab::Client(index) => {
                 crate::network::client_view(ui, self.editor, self.ui, usize::from(*index))
             }
+            Tab::Graph(id) => crate::graph::show(ui, self.editor, self.ui, *id),
         }
     }
 
-    fn is_closeable(&self, _tab: &Tab) -> bool {
-        false
+    fn is_closeable(&self, tab: &Tab) -> bool {
+        matches!(tab, Tab::Graph(_))
+    }
+
+    fn on_close(&mut self, tab: &mut Tab) -> egui_dock::tab_viewer::OnCloseResponse {
+        let Tab::Graph(id) = *tab else {
+            return egui_dock::tab_viewer::OnCloseResponse::Ignore;
+        };
+        if self.ui.graphs.tab(id).is_some_and(|t| t.doc.is_dirty()) {
+            self.ui.dialog = Some(Dialog::CloseGraph(id));
+            egui_dock::tab_viewer::OnCloseResponse::Ignore
+        } else {
+            self.ui.graphs.close(id);
+            egui_dock::tab_viewer::OnCloseResponse::Close
+        }
     }
 
     fn clear_background(&self, tab: &Tab) -> bool {
-        !matches!(tab, Tab::Viewport | Tab::Client(_))
+        !matches!(tab, Tab::Viewport | Tab::Client(_) | Tab::Graph(_))
     }
 
     fn scroll_bars(&self, tab: &Tab) -> [bool; 2] {
         match tab {
-            Tab::Viewport | Tab::Client(_) => [false, false],
+            Tab::Viewport | Tab::Client(_) | Tab::Graph(_) => [false, false],
             _ => [true, true],
         }
     }

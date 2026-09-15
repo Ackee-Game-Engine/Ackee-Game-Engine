@@ -19,13 +19,12 @@ jobs:
       fail-fast: false
       matrix:
         os: [windows-latest, ubuntu-24.04]
-        # 1.89 is the minimum supported Rust (edition 2024) for the runtime and SDKs.
-        toolchain: ["1.89", stable]
+        # 1.96 is the minimum supported Rust (edition 2024) for the whole engine.
+        toolchain: ["1.96", stable]
     env:
-      # Overrides rust-toolchain.toml so the MSRV job really uses 1.89.
+      # Overrides rust-toolchain.toml so the MSRV job really uses 1.96.
       RUSTUP_TOOLCHAIN: ${{ matrix.toolchain }}
-      # The editor needs Rust 1.96 (see the editor-msrv job), so the 1.89 job skips it.
-      WORKSPACE: ${{ matrix.toolchain == '1.89' && '--workspace --exclude ackee_editor' || '--workspace' }}
+      WORKSPACE: --workspace
       # GPU tests must run, not skip: software adapters are provided below
       # (lavapipe on Linux, WARP via DX12 on Windows).
       ACKEE_REQUIRE_GPU: "1"
@@ -151,18 +150,6 @@ jobs:
             editor_playing.png
             editor_rust.png
             editor_cpp.png
-
-  editor-msrv:
-    name: Editor on Rust 1.96 (its minimum)
-    runs-on: ubuntu-24.04
-    env:
-      RUSTUP_TOOLCHAIN: "1.96"
-    steps:
-      - uses: actions/checkout@v4
-      - run: rustup toolchain install 1.96 --profile minimal --component clippy
-      - run: sudo apt-get update && sudo apt-get install -y libasound2-dev
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo clippy -p ackee_editor --all-targets -- -D warnings
 
   docs:
     name: Documentation book (mdBook)

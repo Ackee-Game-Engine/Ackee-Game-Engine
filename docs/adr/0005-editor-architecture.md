@@ -24,3 +24,10 @@ The only immediate-mode UI stack that works with our renderer (wgpu 30) is egui 
 - **Cost:** a respawn per structural edit (materials are freed with the entity, so repeated edits don't leak GPU memory).
 - **Cost:** scenes saved by the editor are re-serialized; comments in hand-written scene files are not preserved. Default values are omitted to keep files readable.
 - **Limits for now:** single selection; flat hierarchy (the scene format has no parenting yet); the editor grid is drawn without depth testing.
+
+## Addendum: one Rust minimum (Phase 10j)
+The engine's minimum Rust is now 1.96 everywhere: the runtime, the SDK, samples, `ackee new`
+templates and the module loader (which rejects modules built by an older rustc) share the
+editor's toolchain floor. CI's MSRV job builds, lints and tests the whole workspace on 1.96,
+and the separate editor-on-1.96 job is gone. `ackee_editor_core` still has no UI dependency;
+the split is about keeping editor logic testable headless, not about toolchains.

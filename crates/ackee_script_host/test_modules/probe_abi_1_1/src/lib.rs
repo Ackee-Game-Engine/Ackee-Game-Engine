@@ -188,7 +188,7 @@ pub unsafe extern "C" fn ackee_module_init(_api: *const c_void) -> *const Module
                 name: c"probe_abi_1_1".as_ptr(),
                 language: 2, // Rust
                 language_version: 2024,
-                toolchain: c"rustc 1.89.0 (frozen ABI 1.1 probe)".as_ptr(),
+                toolchain: c"rustc 1.96.0 (frozen ABI 1.1 probe)".as_ptr(),
                 components: std::ptr::null(),
                 component_count: 1,
             },

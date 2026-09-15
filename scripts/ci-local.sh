@@ -7,10 +7,9 @@
 #   editions      Rust edition guard (and that it rejects an edition 2021 crate)
 #   fmt           cargo fmt --check
 #   clippy        clippy on stable, the whole workspace
-#   clippy-msrv   clippy on Rust 1.89 (the runtime and SDK minimum), without the editor
-#   clippy-editor clippy on Rust 1.96 (the editor's minimum)
+#   clippy-msrv   clippy on Rust 1.96 (the engine's minimum), the whole workspace
 #   test          tests on stable, with GPU and C++ tests required
-#   test-msrv     tests on Rust 1.89, without the editor
+#   test-msrv     tests on Rust 1.96
 #   parity        the spinning cube, `ackee parity` (every sample in samples/parity.toml
 #                 in C++ and Rust, dynamic and packaged), and editor screenshots
 #   determinism   physics snapshot/restore and the deterministic world hash (debug and
@@ -29,7 +28,7 @@
 # Logs and screenshots go to target/ci-local/ (override with ACKEE_CI_OUT). The script
 # runs every requested step and exits non-zero if any failed.
 #
-# Needs: rustup with the stable, 1.89, 1.96 and nightly (miri) toolchains and the
+# Needs: rustup with the stable, 1.96 and nightly (miri) toolchains and the
 # wasm32-unknown-unknown target; CMake and Ninja; mdbook; jq; on Windows, Visual Studio or
 # its Build Tools, and WSL with g++-13, g++-14, clang-18, clang-tools-18, cmake and
 # ninja-build, plus Rust, CMake and Mesa's EGL and llvmpipe for downlevel-gl. The Rust jobs on
@@ -46,7 +45,7 @@ export CARGO_PROFILE_DEV_DEBUG=line-tables-only
 export ACKEE_REQUIRE_GPU=1
 export ACKEE_REQUIRE_CPP=1
 
-all_steps=(editions fmt clippy clippy-msrv clippy-editor test test-msrv parity determinism miri book cpp-sdk cpp-sdk-linux wasm-check downlevel-gl)
+all_steps=(editions fmt clippy clippy-msrv test test-msrv parity determinism miri book cpp-sdk cpp-sdk-linux wasm-check downlevel-gl)
 steps=("$@")
 if [[ ${#steps[@]} -eq 0 ]]; then
     steps=("${all_steps[@]}")
@@ -86,11 +85,7 @@ step_clippy() {
 }
 
 step_clippy_msrv() {
-    RUSTUP_TOOLCHAIN=1.89 cargo clippy --workspace --exclude ackee_editor --all-targets -- -D warnings
-}
-
-step_clippy_editor() {
-    RUSTUP_TOOLCHAIN=1.96 cargo clippy -p ackee_editor --all-targets -- -D warnings
+    RUSTUP_TOOLCHAIN=1.96 cargo clippy --workspace --all-targets -- -D warnings
 }
 
 # The CLI's package test runs `ackee_player` from the target directory when it exists, so
@@ -101,8 +96,8 @@ step_test() {
 }
 
 step_test_msrv() {
-    RUSTUP_TOOLCHAIN=1.89 cargo build -p ackee_player -p ackee_cli || return 1
-    RUSTUP_TOOLCHAIN=1.89 cargo test --workspace --exclude ackee_editor --no-fail-fast
+    RUSTUP_TOOLCHAIN=1.96 cargo build -p ackee_player -p ackee_cli || return 1
+    RUSTUP_TOOLCHAIN=1.96 cargo test --workspace --no-fail-fast
 }
 
 step_parity() {

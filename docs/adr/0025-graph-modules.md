@@ -1,0 +1,78 @@
+# ADR 0025: Graph modules in the script host
+
+- **Status:** Accepted
+- **Date:** 2026-09-15
+
+## Context
+Graphs compile to bytecode (ADR 0024) and run in `ackee_graph`'s VM, which reaches the
+engine through a `Host` trait. To be a third gameplay language, graph components must be
+components in the full sense C++ and Rust ones are: attached by type name from scenes and
+prefabs, shown in the inspector, saved, replicated, hot reloaded, callable by name from other
+components, and subject to the same rules (a component can't be called while its own
+callback runs; RPCs go through the router; despawns wait for the end of the update).
+
+The script host is built around the C ABI: a component type is a memory layout with fields at
+offsets plus `extern "C"` function pointers, and every callback receives only the object
+pointer and a context. A graph type can't be expressed that way: a construct or invoke entry
+point has no way to know which graph (or which function) it belongs to without generating
+code at run time.
+
+## Decision
+- **The host knows graph types.** `ScriptHost::load_graph_module(world, name, dir)` loads a
+  directory of `*.graph.ron` files as a module of language `Language::Graph`
+  (`ACKEE_LANGUAGE_GRAPH` names it in the ABI; no library reports it). A type record keeps
+  an optional `GraphRuntime` next to its (placeholder) vtable, and object creation,
+  destruction, lifecycle dispatch, calls and replication notifications branch on it. Module
+  code paths are unchanged.
+- **Names follow files.** A component asset `Door.graph.ron` in module `doors` is the type
+  `doors.Door`; function and macro libraries are named by file too. Scenes use short type
+  names as before.
+- **Compiled against the live host.** A graph module's node registry is built from what is
+  loaded when it loads: engine functions, engine components, the fields, functions and
+  events of every other module's types (with their enums and structs under their module's
+  name), other graph modules' assets, and this module's own assets. Load C++ and Rust modules
+  first. A graph that doesn't load or compile fails the module load (or reload) with
+  `ScriptError::GraphInvalid` and every error message; warnings are logged.
+- **Memory laid out by reflection.** A graph object is host-allocated memory: a header word
+  pointing at its VM state, then its variables as reflected fields at computed offsets
+  (engine-allocated strings and arrays, like module objects). Everything that reads reflected
+  memory (scenes, the inspector, saves, replication, `capture` / `restore`) works unchanged.
+  Around every VM run the variables are read from the fields into the VM instance, and
+  changed ones are written back.
+- **The VM talks to the engine through the module API.** `GraphHost` implements the VM's
+  `Host` with the callback context's host pointer: component calls go through `call_function`
+  (and `net_call_rpc`), queries through `net_*`, input through `action_pressed` /
+  `action_down`, fields through the same field locations the API uses. Graphs therefore obey
+  the engine's rules for modules. Two shortcuts: a call to another graph component runs its VM
+  directly (keeping every output, still marked active), and engine natives are called
+  directly.
+- **Lifecycle.** Dispatch fires `BeginPlay` on an instance's first update, then per update
+  resumes waiting events (`vm::tick`), fires input action events, and `Tick`; `FixedTick` per
+  fixed step; `EndPlay` on despawn. Component events (a module's `event_emit`, the engine's
+  physics events) that some graph handles are queued when delivered and run at the start of
+  the next update, so event handlers never nest inside callbacks. `notify_replicated` runs
+  the variable's notify function and RepNotify events; a variable with a RepNotify event is
+  flagged `REP_NOTIFY` even without a notify function.
+- **Calls into graphs.** A graph function with at most one output, and every custom event, is
+  a function of the type: `ScriptHost::call_function` and modules' `call_function` run it
+  (routing RPCs first, as for module functions). Functions with several outputs stay callable
+  from other graphs, which get every output.
+- **Hot reload.** A graph module is watched by the newest modification time under its
+  directory. A change recompiles the module and goes through the existing reload: capture
+  properties, destroy objects, swap type records (layout, fields, functions and runtime),
+  recreate objects and restore properties by name, with values still equal to the old default
+  taking the new one.
+
+## Consequences
+- **Good:** graph components need nothing new from scenes, the editor, saves or replication,
+  and the rules modules follow apply to graphs by construction.
+- **Good:** C++ and Rust code call graph functions the way they call each other's.
+- **Cost:** syncing variables around each VM run reads every variable (allocating for text and
+  arrays) and compares them afterwards. It is simple and correct; a graph with many large
+  variables pays for it every callback. Reading and writing fields in place from the VM is the
+  optimization if profiles ask for it.
+- **Cost:** a graph module compiles against what is loaded when it loads; a module loaded later
+  doesn't recompile existing graph modules (a reload does).
+- **Not yet:** projects, the player and packaging don't load graph modules; the samples
+  milestone adds that. Graph components have no `ClientConnected` / `ClientDisconnected`
+  events and can't emit events of their own yet.

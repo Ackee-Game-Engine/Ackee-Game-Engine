@@ -73,6 +73,12 @@ pub enum ScriptError {
         type_name: String,
     },
     InvalidArguments(String),
+    /// The function router refused the call (an RPC called on the wrong side, or on an
+    /// entity the caller does not own).
+    CallDenied {
+        function: String,
+        reason: String,
+    },
     /// The function reported an error (an exception or panic in module code, or a result
     /// of the wrong type).
     FunctionFailed {
@@ -175,6 +181,9 @@ impl fmt::Display for ScriptError {
             }
             Self::InvalidArguments(message) => f.write_str(message),
             Self::FunctionFailed { function } => write!(f, "function `{function}` failed"),
+            Self::CallDenied { function, reason } => {
+                write!(f, "call to `{function}` refused: {reason}")
+            }
             Self::Ecs(e) => write!(f, "{e}"),
         }
     }

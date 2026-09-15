@@ -550,14 +550,46 @@ impl Inventory {
 
 impl Behaviour for Inventory {}
 
+/// Moves along X by the `MoveRight` axis and counts `Jump` presses each fixed tick. On a
+/// server, networked input from the client that owns the entity reaches it through the
+/// same calls.
+#[derive(Component, Debug, Default)]
+pub struct Mover {
+    /// Metres per second at full axis; 0 means the default of 2.
+    #[property]
+    speed: f32,
+    #[property]
+    jumps: i32,
+    #[property]
+    moved: f32,
+}
+
+impl Behaviour for Mover {
+    fn on_fixed_tick(&mut self, ctx: &mut Context<'_>, step: f32) {
+        let speed = if self.speed == 0.0 { 2.0 } else { self.speed };
+        let dx = ctx.axis("MoveRight") * speed * step;
+        if dx != 0.0 {
+            let me = ctx.entity();
+            if let Some(mut transform) = ctx.transform_of(me) {
+                transform.translation.x += dx;
+                ctx.set_transform_of(me, &transform);
+                self.moved += dx;
+            }
+        }
+        if ctx.action_pressed("Jump") {
+            self.jumps += 1;
+        }
+    }
+}
+
 #[cfg(not(probe_variant_b))]
 ackee::module!(
     "probe_rust",
-    [Probe, Despawner, Rig, Inventory, Thruster, Puppet]
+    [Probe, Despawner, Rig, Inventory, Thruster, Puppet, Mover]
 );
 
 #[cfg(probe_variant_b)]
 ackee::module!(
     "probe_rust",
-    [Probe, Added, Rig, Inventory, Thruster, Puppet]
+    [Probe, Added, Rig, Inventory, Thruster, Puppet, Mover]
 );

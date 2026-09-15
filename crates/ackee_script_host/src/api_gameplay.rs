@@ -9,6 +9,7 @@ use ackee_platform::{Input, InputMap};
 use ackee_scene::{EngineRequests, Globals, Name, PrefabRequest};
 use ackee_script_api::*;
 
+use crate::HostState;
 use crate::api::{from_abi_transform, with_host};
 use crate::{from_abi_entity, to_abi_entity};
 
@@ -141,9 +142,25 @@ pub(crate) unsafe extern "C" fn global_set(
     });
 }
 
-fn with_input<T>(world: &World, default: T, f: impl FnOnce(&InputMap, &Input) -> T) -> T {
+/// Reads input for the running script: from the host's input source for its entity when
+/// that has an answer (a client's commands on a server), else from the local input map.
+fn with_input<T>(
+    state: &HostState,
+    world: &World,
+    default: T,
+    remote: impl FnOnce(&dyn crate::EntityInputSource, &World, Entity) -> Option<T>,
+    local: impl FnOnce(&InputMap, &Input) -> T,
+) -> T {
+    if let Some(entity) = state.current_entity()
+        // SAFETY: the host outlives the callbacks it runs (see `HostState::script_host`).
+        && let Some(host) = (unsafe { state.script_host.as_ref() })
+        && let Some(source) = host.input_source()
+        && let Some(value) = remote(source, world, entity)
+    {
+        return value;
+    }
     match (world.resource::<InputMap>(), world.resource::<Input>()) {
-        (Some(map), Some(input)) => f(map, input),
+        (Some(map), Some(input)) => local(map, input),
         _ => default,
     }
 }
@@ -157,8 +174,14 @@ pub(crate) unsafe extern "C" fn action_down(
     let Some(name) = (unsafe { text(name, length) }) else {
         return false;
     };
-    with_host(host, false, |_, world| {
-        with_input(world, false, |map, input| map.action_down(input, name))
+    with_host(host, false, |state, world| {
+        with_input(
+            state,
+            world,
+            false,
+            |source, world, entity| source.action_down(world, entity, name),
+            |map, input| map.action_down(input, name),
+        )
     })
 }
 
@@ -171,8 +194,14 @@ pub(crate) unsafe extern "C" fn action_pressed(
     let Some(name) = (unsafe { text(name, length) }) else {
         return false;
     };
-    with_host(host, false, |_, world| {
-        with_input(world, false, |map, input| map.action_pressed(input, name))
+    with_host(host, false, |state, world| {
+        with_input(
+            state,
+            world,
+            false,
+            |source, world, entity| source.action_pressed(world, entity, name),
+            |map, input| map.action_pressed(input, name),
+        )
     })
 }
 
@@ -185,8 +214,14 @@ pub(crate) unsafe extern "C" fn axis_value(
     let Some(name) = (unsafe { text(name, length) }) else {
         return 0.0;
     };
-    with_host(host, 0.0, |_, world| {
-        with_input(world, 0.0, |map, input| map.axis(input, name))
+    with_host(host, 0.0, |state, world| {
+        with_input(
+            state,
+            world,
+            0.0,
+            |source, world, entity| source.axis(world, entity, name),
+            |map, input| map.axis(input, name),
+        )
     })
 }
 

@@ -38,6 +38,25 @@ pub struct AxisBinding {
     pub positive: Vec<Binding>,
 }
 
+/// The actions and axes a client sends to the server every tick in networked play (the
+/// map's "network = true" marking), by name. Everything else stays local.
+///
+/// ```ron
+/// networked: (actions: ["Jump", "Fire"], axes: ["MoveForward", "MoveRight"]),
+/// ```
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NetworkedInputs {
+    pub actions: Vec<String>,
+    pub axes: Vec<String>,
+}
+
+impl NetworkedInputs {
+    pub fn is_empty(&self) -> bool {
+        self.actions.is_empty() && self.axes.is_empty()
+    }
+}
+
 /// Maps action and axis names to bindings, so gameplay code asks for "Jump" rather than
 /// the space bar. Loaded from RON, e.g. `samples/demo_assets/input.ron`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -45,6 +64,9 @@ pub struct AxisBinding {
 pub struct InputMap {
     pub actions: BTreeMap<String, Vec<Binding>>,
     pub axes: BTreeMap<String, AxisBinding>,
+    /// What travels to the server in networked play.
+    #[serde(skip_serializing_if = "NetworkedInputs::is_empty")]
+    pub networked: NetworkedInputs,
 }
 
 impl InputMap {

@@ -1,0 +1,702 @@
+//! Input commands: what a client's player did each tick, sent to the server, and the
+//! server's jitter buffer that hands the right command to each tick.
+//!
+//! A client builds one [`InputCommand`] per tick from the input map's *networked* actions
+//! and axes plus its view (yaw and pitch), keeps the last [`HISTORY`] and sends them all in
+//! every packet, so a lost packet costs nothing unless eight in a row go missing. The
+//! server keeps each client's commands by tick in an [`InputBuffer`] and, when it simulates
+//! a tick, takes that tick's command or repeats the last one it had. The client runs its
+//! own tick counter ahead of the server ([`ClientClock`]) by the round trip plus a small
+//! buffer, and the server's [`InputAck`] tells it how far ahead it really is, so it speeds up
+//! or slows down by up to [`ClientClock::MAX_RATE_CHANGE`] to keep the buffer on target.
+//!
+//! Both sides derive the [`InputSchema`] (which actions and axes travel, in what order) from
+//! the same input map; its hash is part of what the handshake compares.
+
+use std::collections::{BTreeMap, VecDeque};
+
+use ackee_reflect::binary::{BitReader, BitWriter, DecodeError};
+
+use crate::wire;
+
+/// Commands a client sends in every packet.
+pub const HISTORY: usize = 8;
+/// The most networked actions an input map may have (one bit each on the wire).
+pub const MAX_ACTIONS: usize = 64;
+/// The most networked axes an input map may have.
+pub const MAX_AXES: usize = 32;
+/// Bits per axis on the wire, over `[-1, 1]`.
+const AXIS_BITS: u32 = 8;
+/// Bits for yaw (over a full turn) and pitch (over half a turn).
+const VIEW_BITS: u32 = 16;
+
+/// The networked actions and axes, in wire order.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct InputSchema {
+    actions: Vec<String>,
+    axes: Vec<String>,
+}
+
+impl InputSchema {
+    /// Sorts and caps the names; the same names give the same schema on every machine.
+    pub fn new(actions: &[String], axes: &[String]) -> Self {
+        let mut actions: Vec<String> = actions.to_vec();
+        actions.sort();
+        actions.dedup();
+        actions.truncate(MAX_ACTIONS);
+        let mut axes: Vec<String> = axes.to_vec();
+        axes.sort();
+        axes.dedup();
+        axes.truncate(MAX_AXES);
+        Self { actions, axes }
+    }
+
+    pub fn actions(&self) -> &[String] {
+        &self.actions
+    }
+
+    pub fn axes(&self) -> &[String] {
+        &self.axes
+    }
+
+    pub fn action_index(&self, name: &str) -> Option<usize> {
+        self.actions.iter().position(|a| a == name)
+    }
+
+    pub fn axis_index(&self, name: &str) -> Option<usize> {
+        self.axes.iter().position(|a| a == name)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.actions.is_empty() && self.axes.is_empty()
+    }
+
+    /// A fingerprint of the names and their order, folded into the handshake's schema hash.
+    pub fn hash(&self) -> u64 {
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        let mut feed = |bytes: &[u8]| {
+            for &b in bytes {
+                hash ^= u64::from(b);
+                hash = hash.wrapping_mul(0x0100_0000_01b3);
+            }
+        };
+        feed(b"input");
+        for list in [&self.actions, &self.axes] {
+            feed(&(list.len() as u64).to_le_bytes());
+            for name in list {
+                feed(&(name.len() as u64).to_le_bytes());
+                feed(name.as_bytes());
+            }
+        }
+        hash
+    }
+}
+
+/// What a client's player did in one tick.
+#[derive(Debug, Clone, PartialEq)]
+pub struct InputCommand {
+    /// The client's tick the command is for.
+    pub tick: u64,
+    /// One bit per networked action: held.
+    pub down: u64,
+    /// One bit per networked action: pressed this tick.
+    pub pressed: u64,
+    /// One value per networked axis, in `[-1, 1]`.
+    pub axes: Vec<f32>,
+    /// View yaw in radians, `[-π, π]`.
+    pub yaw: f32,
+    /// View pitch in radians, `[-π/2, π/2]`.
+    pub pitch: f32,
+}
+
+impl InputCommand {
+    /// An empty command for `tick`: nothing held, nothing pressed, every axis 0.
+    pub fn empty(tick: u64, schema: &InputSchema) -> Self {
+        Self {
+            tick,
+            down: 0,
+            pressed: 0,
+            axes: vec![0.0; schema.axes.len()],
+            yaw: 0.0,
+            pitch: 0.0,
+        }
+    }
+
+    pub fn action_down(&self, index: usize) -> bool {
+        index < MAX_ACTIONS && self.down & (1 << index) != 0
+    }
+
+    pub fn action_pressed(&self, index: usize) -> bool {
+        index < MAX_ACTIONS && self.pressed & (1 << index) != 0
+    }
+
+    pub fn set_action(&mut self, index: usize, down: bool, pressed: bool) {
+        if index >= MAX_ACTIONS {
+            return;
+        }
+        let bit = 1 << index;
+        self.down = if down {
+            self.down | bit
+        } else {
+            self.down & !bit
+        };
+        self.pressed = if pressed {
+            self.pressed | bit
+        } else {
+            self.pressed & !bit
+        };
+    }
+
+    pub fn axis(&self, index: usize) -> f32 {
+        self.axes.get(index).copied().unwrap_or(0.0)
+    }
+
+    /// The same command repeated for a later tick: held actions and axes stay, presses
+    /// do not repeat.
+    pub fn repeated(&self, tick: u64) -> Self {
+        Self {
+            tick,
+            pressed: 0,
+            ..self.clone()
+        }
+    }
+}
+
+fn quantize(value: f32, min: f32, max: f32, bits: u32) -> u64 {
+    ackee_reflect::binary::quantize_float(f64::from(value), f64::from(min), f64::from(max), bits)
+}
+
+fn dequantize(raw: u64, min: f32, max: f32, bits: u32) -> f32 {
+    ackee_reflect::binary::dequantize_float(raw, f64::from(min), f64::from(max), bits) as f32
+}
+
+const YAW_RANGE: f32 = std::f32::consts::PI;
+const PITCH_RANGE: f32 = std::f32::consts::FRAC_PI_2;
+
+fn write_command(writer: &mut BitWriter, command: &InputCommand, schema: &InputSchema) {
+    let actions = schema.actions.len() as u32;
+    if actions > 0 {
+        writer.write_bits(command.down & mask(actions), actions);
+        writer.write_bits(command.pressed & mask(actions), actions);
+    }
+    for index in 0..schema.axes.len() {
+        writer.write_bits(
+            quantize(command.axis(index), -1.0, 1.0, AXIS_BITS),
+            AXIS_BITS,
+        );
+    }
+    writer.write_bits(
+        quantize(command.yaw, -YAW_RANGE, YAW_RANGE, VIEW_BITS),
+        VIEW_BITS,
+    );
+    writer.write_bits(
+        quantize(command.pitch, -PITCH_RANGE, PITCH_RANGE, VIEW_BITS),
+        VIEW_BITS,
+    );
+}
+
+fn mask(bits: u32) -> u64 {
+    if bits >= 64 {
+        u64::MAX
+    } else {
+        (1u64 << bits) - 1
+    }
+}
+
+fn read_command(
+    reader: &mut BitReader<'_>,
+    tick: u64,
+    schema: &InputSchema,
+) -> Result<InputCommand, DecodeError> {
+    let actions = schema.actions.len() as u32;
+    let (down, pressed) = if actions > 0 {
+        (reader.read_bits(actions)?, reader.read_bits(actions)?)
+    } else {
+        (0, 0)
+    };
+    let mut axes = Vec::with_capacity(schema.axes.len());
+    for _ in 0..schema.axes.len() {
+        axes.push(dequantize(
+            reader.read_bits(AXIS_BITS)?,
+            -1.0,
+            1.0,
+            AXIS_BITS,
+        ));
+    }
+    let yaw = dequantize(
+        reader.read_bits(VIEW_BITS)?,
+        -YAW_RANGE,
+        YAW_RANGE,
+        VIEW_BITS,
+    );
+    let pitch = dequantize(
+        reader.read_bits(VIEW_BITS)?,
+        -PITCH_RANGE,
+        PITCH_RANGE,
+        VIEW_BITS,
+    );
+    Ok(InputCommand {
+        tick,
+        down,
+        pressed,
+        axes,
+        yaw,
+        pitch,
+    })
+}
+
+/// Encodes commands for consecutive ticks (oldest first) as one input message.
+pub fn encode_input(commands: &[InputCommand], schema: &InputSchema) -> Vec<u8> {
+    let mut writer = BitWriter::new();
+    writer.write_bits(u64::from(wire::INPUT), 8);
+    let count = commands.len().min(HISTORY);
+    let commands = &commands[commands.len() - count..];
+    writer.write_bits(count as u64, 4);
+    writer.write_varint(commands.first().map_or(0, |c| c.tick));
+    for command in commands {
+        write_command(&mut writer, command, schema);
+    }
+    writer.finish()
+}
+
+/// Decodes an input message; `None` for another kind of message. The commands come back
+/// oldest first with consecutive ticks from the first one.
+pub fn decode_input(
+    bytes: &[u8],
+    schema: &InputSchema,
+) -> Option<Result<Vec<InputCommand>, DecodeError>> {
+    let mut reader = BitReader::new(bytes);
+    if reader.read_bits(8).ok()? != u64::from(wire::INPUT) {
+        return None;
+    }
+    Some((|| {
+        let count = reader.read_bits(4)? as usize;
+        if count > HISTORY {
+            return Err(DecodeError::Invalid("too many commands"));
+        }
+        let first = reader.read_varint()?;
+        let mut commands = Vec::with_capacity(count);
+        for i in 0..count {
+            commands.push(read_command(&mut reader, first + i as u64, schema)?);
+        }
+        Ok(commands)
+    })())
+}
+
+/// The server's word on a client's input timing: its tick, and how many ticks of commands
+/// it holds beyond it (negative when it had to repeat).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InputAck {
+    pub server_tick: u64,
+    /// See [`InputBuffer::buffered`]; `None` before any command arrived.
+    pub buffered: Option<i32>,
+}
+
+impl InputAck {
+    pub fn encode(&self) -> Vec<u8> {
+        let mut writer = BitWriter::new();
+        writer.write_bits(u64::from(wire::INPUT_ACK), 8);
+        writer.write_varint(self.server_tick);
+        writer.write_bool(self.buffered.is_some());
+        writer.write_signed_varint(i64::from(self.buffered.unwrap_or(0)));
+        writer.finish()
+    }
+
+    /// Decodes an input acknowledgement; `None` for another kind of message.
+    pub fn decode(bytes: &[u8]) -> Option<InputAck> {
+        let mut reader = BitReader::new(bytes);
+        if reader.read_bits(8).ok()? != u64::from(wire::INPUT_ACK) {
+            return None;
+        }
+        let server_tick = reader.read_varint().ok()?;
+        let known = reader.read_bool().ok()?;
+        let buffered = i32::try_from(reader.read_signed_varint().ok()?).ok()?;
+        Some(InputAck {
+            server_tick,
+            buffered: known.then_some(buffered),
+        })
+    }
+}
+
+/// A client's last [`HISTORY`] commands.
+#[derive(Debug, Default)]
+pub struct InputSender {
+    history: VecDeque<InputCommand>,
+}
+
+impl InputSender {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Adds this tick's command (a tick out of sequence starts the history over).
+    pub fn push(&mut self, command: InputCommand) {
+        if self
+            .history
+            .back()
+            .is_some_and(|last| command.tick != last.tick + 1)
+        {
+            self.history.clear();
+        }
+        self.history.push_back(command);
+        while self.history.len() > HISTORY {
+            self.history.pop_front();
+        }
+    }
+
+    /// The commands to send, oldest first.
+    pub fn commands(&self) -> impl Iterator<Item = &InputCommand> + '_ {
+        self.history.iter()
+    }
+
+    /// The command built for `tick`, while it is in the history.
+    pub fn command(&self, tick: u64) -> Option<&InputCommand> {
+        self.history.iter().find(|c| c.tick == tick)
+    }
+
+    pub fn latest(&self) -> Option<&InputCommand> {
+        self.history.back()
+    }
+
+    /// The input message with every command in the history, if any.
+    pub fn encode(&self, schema: &InputSchema) -> Option<Vec<u8>> {
+        if self.history.is_empty() {
+            return None;
+        }
+        let commands: Vec<InputCommand> = self.history.iter().cloned().collect();
+        Some(encode_input(&commands, schema))
+    }
+}
+
+/// The server's commands from one client, by tick.
+#[derive(Debug, Default)]
+pub struct InputBuffer {
+    commands: BTreeMap<u64, InputCommand>,
+    current: Option<InputCommand>,
+    consumed: Option<u64>,
+    /// The newest tick any received command was for, consumed or not.
+    newest: Option<u64>,
+    /// Ticks simulated with a repeated command because the client's was missing.
+    pub misses: u64,
+    /// Ticks simulated with the client's own command.
+    pub hits: u64,
+}
+
+impl InputBuffer {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Stores received commands (ticks already simulated are dropped).
+    pub fn receive(&mut self, commands: Vec<InputCommand>) {
+        for command in commands {
+            self.newest = Some(self.newest.map_or(command.tick, |n| n.max(command.tick)));
+            if self
+                .consumed
+                .is_some_and(|consumed| command.tick <= consumed)
+            {
+                continue;
+            }
+            self.commands.entry(command.tick).or_insert(command);
+        }
+    }
+
+    /// The command for `tick`: the client's, or the last one repeated (a miss). Older
+    /// commands are dropped.
+    pub fn advance(&mut self, tick: u64) -> Option<&InputCommand> {
+        let older: Vec<u64> = self.commands.range(..tick).map(|(&t, _)| t).collect();
+        for t in older {
+            self.commands.remove(&t);
+        }
+        match self.commands.remove(&tick) {
+            Some(command) => {
+                self.hits += 1;
+                self.current = Some(command);
+            }
+            None => {
+                if let Some(last) = &self.current {
+                    self.misses += 1;
+                    self.current = Some(last.repeated(tick));
+                }
+            }
+        }
+        self.consumed = Some(tick);
+        self.current.as_ref()
+    }
+
+    /// The command in force for the tick last advanced to.
+    pub fn current(&self) -> Option<&InputCommand> {
+        self.current.as_ref()
+    }
+
+    /// How far beyond `tick` the newest command received reaches: positive when commands
+    /// wait in the buffer, negative when the client's newest command was already too old
+    /// (by that many ticks), `None` when nothing has arrived yet.
+    pub fn buffered(&self, tick: u64) -> Option<i32> {
+        let newest = self.newest?;
+        Some(i32::try_from(newest as i64 - tick as i64).unwrap_or(i32::MAX))
+    }
+}
+
+/// The client's tick counter, kept ahead of the server's so its commands arrive in time.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ClientClock {
+    /// The tick the client builds commands for and predicts.
+    pub tick: u64,
+    /// How many ticks of commands the server should hold when a tick comes due.
+    pub target_buffer: i32,
+    rate: f32,
+    /// After a jump, acknowledgements before this server tick still describe the old
+    /// commands and are ignored.
+    settle_until: Option<u64>,
+}
+
+impl ClientClock {
+    /// The most the simulation speeds up or slows down to correct its lead.
+    pub const MAX_RATE_CHANGE: f32 = 0.05;
+    /// The buffer the server keeps: one to two ticks.
+    pub const DEFAULT_BUFFER: i32 = 2;
+    /// Errors bigger than this many ticks are corrected by a jump, not a rate change.
+    pub const JUMP_THRESHOLD: i32 = 3;
+    /// Ticks of slack after a jump before acknowledgements count again (jitter).
+    pub const SETTLE_MARGIN: u64 = 4;
+
+    /// Starts at the server's tick plus half the round trip (in ticks) plus the buffer.
+    pub fn start(server_tick: u64, half_rtt_ticks: u64) -> Self {
+        Self {
+            tick: server_tick + half_rtt_ticks + Self::DEFAULT_BUFFER as u64,
+            target_buffer: Self::DEFAULT_BUFFER,
+            rate: 1.0,
+            settle_until: None,
+        }
+    }
+
+    /// Counts a tick and returns the new one.
+    pub fn advance(&mut self) -> u64 {
+        self.tick += 1;
+        self.tick
+    }
+
+    /// Takes the server's word on the buffer. A small error (a tick or two) is corrected by
+    /// running faster or slower for a while; a big one (the first ack after joining, or a
+    /// hiccup) by jumping, since the commands in between are lost either way.
+    pub fn feedback(&mut self, ack: InputAck) {
+        let Some(buffered) = ack.buffered else {
+            return;
+        };
+        if let Some(until) = self.settle_until {
+            if ack.server_tick < until {
+                return;
+            }
+            self.settle_until = None;
+        }
+        let error = self.target_buffer - buffered;
+        if error.abs() > Self::JUMP_THRESHOLD {
+            self.tick = (self.tick as i64 + i64::from(error)).max(0) as u64;
+            self.rate = 1.0;
+            // The jumped commands reach the server about `error` ticks from now.
+            self.settle_until =
+                Some(ack.server_tick + u64::from(error.unsigned_abs()) + Self::SETTLE_MARGIN);
+        } else if error > 0 {
+            self.rate = 1.0 + Self::MAX_RATE_CHANGE;
+        } else if error < 0 {
+            self.rate = 1.0 - Self::MAX_RATE_CHANGE;
+        } else {
+            self.rate = 1.0;
+        }
+    }
+
+    /// The simulation speed multiplier: ticks run this much faster or slower.
+    pub fn rate(&self) -> f32 {
+        self.rate
+    }
+}
+
+/// The local player's view, put into every command: a world resource gameplay or the
+/// camera keeps up to date.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct LocalView {
+    /// Radians, `[-π, π]`.
+    pub yaw: f32,
+    /// Radians, `[-π/2, π/2]`.
+    pub pitch: f32,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn schema() -> InputSchema {
+        InputSchema::new(
+            &["Jump".into(), "Fire".into(), "Jump".into()],
+            &["MoveRight".into(), "MoveForward".into()],
+        )
+    }
+
+    #[test]
+    fn schemas_sort_and_hash_their_names() {
+        let schema = schema();
+        assert_eq!(schema.actions(), ["Fire", "Jump"]);
+        assert_eq!(schema.axes(), ["MoveForward", "MoveRight"]);
+        assert_eq!(schema.action_index("Jump"), Some(1));
+        assert_eq!(schema.axis_index("MoveRight"), Some(1));
+        assert_eq!(schema.action_index("Crouch"), None);
+        assert_eq!(
+            schema.hash(),
+            InputSchema::new(schema.actions(), schema.axes()).hash()
+        );
+        assert_ne!(
+            schema.hash(),
+            InputSchema::new(&["Fire".into()], &[]).hash()
+        );
+        assert_ne!(schema.hash(), InputSchema::default().hash());
+        assert!(InputSchema::default().is_empty());
+    }
+
+    #[test]
+    fn commands_round_trip_through_a_message() {
+        let schema = schema();
+        let mut a = InputCommand::empty(10, &schema);
+        a.set_action(1, true, true);
+        a.axes[1] = -0.5;
+        a.yaw = 1.25;
+        a.pitch = -0.4;
+        let mut b = a.repeated(11);
+        b.set_action(0, true, true);
+        b.axes[0] = 1.0;
+        let bytes = encode_input(&[a.clone(), b.clone()], &schema);
+        assert_eq!(wire::kind(&bytes), Some(wire::INPUT));
+        assert!(bytes.len() <= 16, "{} bytes for two commands", bytes.len());
+        let back = decode_input(&bytes, &schema).unwrap().unwrap();
+        assert_eq!(back.len(), 2);
+        assert_eq!(back[0].tick, 10);
+        assert_eq!(back[1].tick, 11);
+        assert!(back[0].action_down(1) && back[0].action_pressed(1));
+        assert!(!back[0].action_down(0));
+        assert!(
+            back[1].action_down(1) && !back[1].action_pressed(1),
+            "presses do not repeat"
+        );
+        assert!(back[1].action_pressed(0));
+        assert!((back[0].axis(1) + 0.5).abs() < 0.01);
+        assert_eq!(back[1].axis(0), 1.0);
+        assert!((back[0].yaw - 1.25).abs() < 0.001);
+        assert!((back[0].pitch + 0.4).abs() < 0.001);
+        assert!(decode_input(&bytes[..2], &schema).unwrap().is_err());
+        assert!(
+            decode_input(
+                &InputAck {
+                    server_tick: 1,
+                    buffered: Some(0)
+                }
+                .encode(),
+                &schema
+            )
+            .is_none()
+        );
+
+        let ack = InputAck {
+            server_tick: 500,
+            buffered: Some(-1),
+        };
+        assert_eq!(InputAck::decode(&ack.encode()), Some(ack));
+        let none = InputAck {
+            server_tick: 501,
+            buffered: None,
+        };
+        assert_eq!(InputAck::decode(&none.encode()), Some(none));
+        assert_eq!(InputAck::decode(&bytes), None);
+    }
+
+    #[test]
+    fn the_sender_keeps_the_last_eight_consecutive_commands() {
+        let schema = schema();
+        let mut sender = InputSender::new();
+        assert!(sender.encode(&schema).is_none());
+        for tick in 1..=12 {
+            sender.push(InputCommand::empty(tick, &schema));
+        }
+        let ticks: Vec<u64> = sender.commands().map(|c| c.tick).collect();
+        assert_eq!(ticks, (5..=12).collect::<Vec<_>>());
+        assert!(sender.command(4).is_none() && sender.command(5).is_some());
+        assert_eq!(sender.latest().unwrap().tick, 12);
+        let back = decode_input(&sender.encode(&schema).unwrap(), &schema)
+            .unwrap()
+            .unwrap();
+        assert_eq!(back.len(), 8);
+        assert_eq!(back[0].tick, 5);
+        // A jump in ticks starts over.
+        sender.push(InputCommand::empty(20, &schema));
+        assert_eq!(sender.commands().count(), 1);
+    }
+
+    #[test]
+    fn the_buffer_hands_out_commands_by_tick_and_repeats_the_last() {
+        let schema = schema();
+        let mut buffer = InputBuffer::new();
+        assert!(buffer.advance(1).is_none(), "nothing yet");
+        assert_eq!(buffer.buffered(1), None);
+        let mut c2 = InputCommand::empty(2, &schema);
+        c2.set_action(0, true, true);
+        let c3 = InputCommand::empty(3, &schema);
+        let c5 = InputCommand::empty(5, &schema);
+        buffer.receive(vec![c2.clone(), c3.clone(), c5.clone()]);
+        assert_eq!(buffer.buffered(1), Some(4));
+        assert_eq!(buffer.advance(2), Some(&c2));
+        assert_eq!(buffer.buffered(2), Some(3));
+        assert_eq!(buffer.advance(3), Some(&c3));
+        // Tick 4 is missing: 3 is repeated, presses cleared.
+        let repeated = buffer.advance(4).unwrap().clone();
+        assert_eq!(repeated.tick, 4);
+        assert_eq!(repeated.down, c3.down);
+        assert_eq!(buffer.misses, 1);
+        assert_eq!(buffer.advance(5), Some(&c5));
+        assert_eq!(buffer.hits, 3);
+        assert_eq!(buffer.buffered(5), Some(0));
+        assert_eq!(
+            buffer.buffered(8),
+            Some(-3),
+            "the newest command is three ticks too old"
+        );
+        // Late arrivals for simulated ticks are dropped; duplicates keep the first.
+        buffer.receive(vec![
+            InputCommand::empty(4, &schema),
+            InputCommand::empty(6, &schema),
+        ]);
+        assert_eq!(buffer.advance(6).unwrap().tick, 6);
+        assert_eq!(buffer.hits, 4);
+    }
+
+    #[test]
+    fn the_clock_runs_ahead_and_corrects_its_lead() {
+        let ack = |server_tick, buffered| InputAck {
+            server_tick,
+            buffered: Some(buffered),
+        };
+        let mut clock = ClientClock::start(100, 5);
+        assert_eq!(clock.tick, 107);
+        assert_eq!(clock.advance(), 108);
+        assert_eq!(clock.rate(), 1.0);
+        clock.feedback(InputAck {
+            server_tick: 100,
+            buffered: None,
+        });
+        assert_eq!(clock.rate(), 1.0, "nothing received yet says nothing");
+        clock.feedback(ack(101, 0));
+        assert!(clock.rate() > 1.0, "too few buffered: speed up");
+        clock.feedback(ack(102, 4));
+        assert!(clock.rate() < 1.0, "too many: slow down");
+        clock.feedback(ack(103, 2));
+        assert_eq!(clock.rate(), 1.0);
+
+        // Far behind (commands arrive after their ticks): jump ahead by the deficit, then
+        // ignore acknowledgements until the jumped commands can have arrived.
+        clock.feedback(ack(104, -6));
+        assert_eq!(clock.tick, 116);
+        assert_eq!(clock.rate(), 1.0);
+        clock.feedback(ack(110, -6));
+        assert_eq!(clock.tick, 116, "still settling");
+        clock.feedback(ack(104 + 8 + ClientClock::SETTLE_MARGIN, 12));
+        assert_eq!(clock.tick, 106, "far ahead: jump back");
+    }
+}

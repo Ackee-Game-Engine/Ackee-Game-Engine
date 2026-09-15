@@ -13,8 +13,12 @@ pub const SPAWN: u8 = 4;
 pub const DESPAWN: u8 = 5;
 /// Replicated state for one tick (unreliable sequenced).
 pub const SNAPSHOT: u8 = 6;
-/// A client's newest applied snapshot tick (unreliable sequenced).
+/// A client's newest applied snapshot tick (unreliable).
 pub const ACK: u8 = 7;
+/// A client's last few input commands (unreliable).
+pub const INPUT: u8 = 8;
+/// The server's tick and how many of a client's commands it holds (unreliable).
+pub const INPUT_ACK: u8 = 9;
 
 /// The kind of a message, if it has one.
 pub fn kind(bytes: &[u8]) -> Option<u8> {

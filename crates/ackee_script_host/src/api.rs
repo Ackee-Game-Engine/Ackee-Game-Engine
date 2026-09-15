@@ -116,6 +116,8 @@ pub(crate) struct HostState {
     /// Objects whose callback or function is running; they can't be called or have their
     /// fields accessed through the engine meanwhile.
     pub(crate) active_objects: Vec<*mut u8>,
+    /// The entities those objects belong to, innermost last.
+    active_entities: Vec<Entity>,
     /// Events emitted during the callbacks, delivered afterwards.
     pub(crate) events: Vec<ScriptEvent>,
     /// Text read from engine components, kept alive until the callbacks finish.
@@ -130,6 +132,7 @@ impl HostState {
             despawns: Vec::new(),
             script_host: host,
             active_objects: Vec::new(),
+            active_entities: Vec::new(),
             events: Vec::new(),
             engine_text: Vec::new(),
         }
@@ -145,6 +148,7 @@ impl HostState {
     ) -> AckeeStatus {
         let previous = std::mem::replace(&mut self.world, world);
         self.active_objects.push(object);
+        self.active_entities.push(entity);
         let context = AckeeContext {
             api: &HOST_API,
             host: (self as *mut Self).cast::<c_void>(),
@@ -152,8 +156,14 @@ impl HostState {
         };
         let status = callback(&context);
         self.active_objects.pop();
+        self.active_entities.pop();
         self.world = previous;
         status
+    }
+
+    /// The entity whose callback is running.
+    pub(crate) fn current_entity(&self) -> Option<Entity> {
+        self.active_entities.last().copied()
     }
 
     pub(crate) fn take_despawns(&mut self) -> Vec<Entity> {

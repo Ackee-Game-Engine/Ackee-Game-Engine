@@ -18,9 +18,12 @@
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
+use ackee_core::FixedTime;
 use ackee_core::Time;
 use ackee_core::math::Vec3;
 use ackee_ecs::{Entity, World};
+use ackee_net::input::decode_input;
+use ackee_net::session::ClientState;
 use ackee_net::snapshot::{
     Despawn, FieldChange, ReplicatedEntity, SnapshotClient, Snapshotter, Spawn, decode_ack,
     encode_ack,
@@ -29,10 +32,15 @@ use ackee_net::{
     Channel, NetClient, NetConfig, NetEntityMap, NetId, NetRole, NetServer, Owner, PeerId,
     Replicated, ReplicationRegistry, SessionEvent, Transport, wire,
 };
+use ackee_net::{
+    ClientClock, InputAck, InputBuffer, InputCommand, InputSchema, InputSender, LocalView,
+};
 use ackee_physics::{Physics, RigidBody};
+use ackee_platform::{Input, InputMap};
 use ackee_scene::format::{BodyKind, EntityDesc, SceneFile};
 use ackee_scene::hierarchy::world_transform;
 use ackee_scene::{PrefabSource, Transform};
+use ackee_script_host::{EntityInputSource, ScriptHost};
 
 use crate::game::{GameAssets, attach_entity_tree, despawn_entity, finish_entity_refs};
 
@@ -109,6 +117,10 @@ pub struct SessionStats {
     pub despawns: u64,
     /// Snapshots a client could not apply (stale, unknown baseline, malformed).
     pub rejected: u64,
+    /// Input messages received (server) or sent (client).
+    pub inputs: u64,
+    /// Input acknowledgements received (client).
+    pub input_acks: u64,
 }
 
 /// The server side of networked play: a world resource while a server runs.
@@ -123,6 +135,9 @@ pub struct ServerSession {
     last_snapshot_tick: Option<u64>,
     /// Replicated entities without a prefab, warned about once.
     unspawnable: HashSet<NetId>,
+    /// Each client's commands by tick.
+    inputs: HashMap<PeerId, InputBuffer>,
+    schema: InputSchema,
     pub stats: SessionStats,
 }
 
@@ -143,6 +158,31 @@ impl ServerSession {
     pub fn acked(&self, peer: PeerId) -> Option<u64> {
         self.snapshots.acked(peer)
     }
+
+    /// The networked actions and axes, as both sides derived them from the input map.
+    pub fn input_schema(&self) -> &InputSchema {
+        &self.schema
+    }
+
+    /// The command of `peer` in force for the tick being simulated.
+    pub fn command_of(&self, peer: PeerId) -> Option<&InputCommand> {
+        self.inputs.get(&peer)?.current()
+    }
+
+    /// Where `peer` looks, from its current command.
+    pub fn view_of(&self, peer: PeerId) -> Option<LocalView> {
+        let command = self.command_of(peer)?;
+        Some(LocalView {
+            yaw: command.yaw,
+            pitch: command.pitch,
+        })
+    }
+
+    /// Ticks simulated with `peer`'s own command, and with a repeated one.
+    pub fn input_stats(&self, peer: PeerId) -> Option<(u64, u64)> {
+        let buffer = self.inputs.get(&peer)?;
+        Some((buffer.hits, buffer.misses))
+    }
 }
 
 /// The client side of networked play: a world resource while connected.
@@ -154,6 +194,11 @@ pub struct ClientSession {
     pub server_tick: Option<u64>,
     /// Entities the server spawned here through spawn messages.
     dynamic: HashSet<NetId>,
+    sender: InputSender,
+    clock: Option<ClientClock>,
+    schema: InputSchema,
+    /// The fixed step from the settings; the clock scales it by up to 5%.
+    base_step: Duration,
     pub stats: SessionStats,
 }
 
@@ -163,6 +208,91 @@ impl ClientSession {
         let mut ids: Vec<NetId> = self.dynamic.iter().copied().collect();
         ids.sort();
         ids
+    }
+
+    /// The client's tick clock, once joined.
+    pub fn clock(&self) -> Option<&ClientClock> {
+        self.clock.as_ref()
+    }
+
+    /// The commands built so far, oldest first.
+    pub fn commands(&self) -> impl Iterator<Item = &InputCommand> + '_ {
+        self.sender.commands()
+    }
+
+    pub fn input_schema(&self) -> &InputSchema {
+        &self.schema
+    }
+}
+
+/// The networked actions and axes of the world's input map.
+fn input_schema(world: &World) -> InputSchema {
+    match world.resource::<InputMap>() {
+        Some(map) => InputSchema::new(&map.networked.actions, &map.networked.axes),
+        None => InputSchema::default(),
+    }
+}
+
+fn set_input_source(world: &mut World, on: bool) {
+    if let Some(host) = world.resource_mut::<ScriptHost>() {
+        host.set_input_source(on.then(|| Box::new(NetInputSource) as Box<dyn EntityInputSource>));
+    }
+}
+
+/// Answers the script input API per entity: on a server, from the commands of the client
+/// that owns the entity; on a client, nothing for entities it does not own. `None` leaves
+/// it to the local input map.
+#[derive(Debug)]
+struct NetInputSource;
+
+impl NetInputSource {
+    /// `None`: local input. `Some(None)`: no input at all. `Some(Some(..))`: a command.
+    fn command(world: &World, entity: Entity) -> Option<Option<(&InputCommand, &InputSchema)>> {
+        let owner = world.get::<Replicated>(entity)?.owner;
+        if let Some(server) = world.resource::<ServerSession>() {
+            return match owner {
+                Owner::Server => None,
+                Owner::Client(peer) => Some(server.command_of(peer).map(|c| (c, &server.schema))),
+            };
+        }
+        if let Some(client) = world.resource::<ClientSession>() {
+            let mine = client
+                .session
+                .client_id()
+                .is_some_and(|id| owner == Owner::Client(id));
+            return if mine { None } else { Some(None) };
+        }
+        None
+    }
+}
+
+impl EntityInputSource for NetInputSource {
+    fn action_down(&self, world: &World, entity: Entity, action: &str) -> Option<bool> {
+        Self::command(world, entity).map(|command| {
+            command.is_some_and(|(c, schema)| {
+                schema
+                    .action_index(action)
+                    .is_some_and(|i| c.action_down(i))
+            })
+        })
+    }
+
+    fn action_pressed(&self, world: &World, entity: Entity, action: &str) -> Option<bool> {
+        Self::command(world, entity).map(|command| {
+            command.is_some_and(|(c, schema)| {
+                schema
+                    .action_index(action)
+                    .is_some_and(|i| c.action_pressed(i))
+            })
+        })
+    }
+
+    fn axis(&self, world: &World, entity: Entity, axis: &str) -> Option<f32> {
+        Self::command(world, entity).map(|command| {
+            command.map_or(0.0, |(c, schema)| {
+                schema.axis_index(axis).map_or(0.0, |i| c.axis(i))
+            })
+        })
     }
 }
 
@@ -191,16 +321,20 @@ pub fn start_server(
         .resource::<NetEntityMap>()
         .map(|map| map.iter().map(|(id, _)| id).collect())
         .unwrap_or_default();
+    let schema = input_schema(world);
     world.insert_resource(ServerSession {
-        session: NetServer::new(transport, config, schema_hash),
+        session: NetServer::new(transport, config, schema_hash ^ schema.hash()),
         snapshots: Snapshotter::new(),
         level,
         dynamic: HashMap::new(),
         last_snapshot_tick: None,
         unspawnable: HashSet::new(),
+        inputs: HashMap::new(),
+        schema,
         stats: SessionStats::default(),
     });
     world.insert_resource(role);
+    set_input_source(world, true);
     Ok(())
 }
 
@@ -216,14 +350,23 @@ pub fn start_client(world: &mut World, transport: impl Transport + 'static) -> R
         .schema_hash();
     ackee_net::assign_net_ids(world);
     drive_all_remotely(world);
+    let schema = input_schema(world);
+    let base_step = world
+        .resource::<NetConfig>()
+        .map_or(Duration::from_secs_f64(1.0 / 60.0), NetConfig::tick_step);
     world.insert_resource(ClientSession {
-        session: NetClient::new(transport, schema_hash),
+        session: NetClient::new(transport, schema_hash ^ schema.hash()),
         snapshots: SnapshotClient::new(),
         server_tick: None,
         dynamic: HashSet::new(),
+        sender: InputSender::new(),
+        clock: None,
+        schema,
+        base_step,
         stats: SessionStats::default(),
     });
     world.insert_resource(NetRole::Client);
+    set_input_source(world, true);
     Ok(())
 }
 
@@ -240,7 +383,11 @@ pub fn stop(world: &mut World) {
         session.session.disconnect();
         session.session.flush();
         restore_bodies(world);
+        if let Some(fixed) = world.resource_mut::<FixedTime>() {
+            fixed.set_step(session.base_step);
+        }
     }
+    set_input_source(world, false);
     world.insert_resource(NetRole::Standalone);
 }
 
@@ -253,6 +400,47 @@ fn frame_delta(world: &World) -> Duration {
 pub fn net_receive(world: &mut World) {
     server_receive(world);
     client_receive(world);
+}
+
+/// Fixed update, before scripts: a client builds this tick's command from the networked
+/// actions, axes and its view; a server picks each client's command for the tick it is
+/// about to simulate (repeating the last one when the client's is missing).
+pub fn net_input(world: &mut World) {
+    if let Some(session) = world.resource_mut::<ServerSession>() {
+        let next = session.session.tick() + 1;
+        for buffer in session.inputs.values_mut() {
+            buffer.advance(next);
+        }
+        return;
+    }
+    let Some(mut session) = world.remove_resource::<ClientSession>() else {
+        return;
+    };
+    if let Some(clock) = session.clock.as_mut()
+        && session.session.is_joined()
+    {
+        let tick = clock.advance();
+        let mut command = InputCommand::empty(tick, &session.schema);
+        if let (Some(map), Some(input)) = (world.resource::<InputMap>(), world.resource::<Input>())
+        {
+            for (index, action) in session.schema.actions().iter().enumerate() {
+                command.set_action(
+                    index,
+                    map.action_down(input, action),
+                    map.action_pressed(input, action),
+                );
+            }
+            for (index, axis) in session.schema.axes().iter().enumerate() {
+                command.axes[index] = map.axis(input, axis);
+            }
+        }
+        if let Some(view) = world.resource::<LocalView>() {
+            command.yaw = view.yaw;
+            command.pitch = view.pitch;
+        }
+        session.sender.push(command);
+    }
+    world.insert_resource(session);
 }
 
 /// Fixed update, after physics: a server counts the tick.
@@ -280,11 +468,13 @@ fn server_receive(world: &mut World) {
         match event {
             SessionEvent::Joined(peer) => {
                 session.snapshots.add_client(peer);
+                session.inputs.insert(peer, InputBuffer::new());
                 joined.push(peer);
             }
             SessionEvent::Left { peer, reason } => {
                 ackee_core::log::info!(%peer, %reason, "client left");
                 session.snapshots.remove_client(peer);
+                session.inputs.remove(&peer);
             }
             SessionEvent::Refused { peer, refusal } => {
                 ackee_core::log::warn!(%peer, %refusal, "client refused");
@@ -321,10 +511,27 @@ fn server_receive(world: &mut World) {
         while let Some(bytes) = session
             .session
             .transport_mut()
-            .receive(peer, Channel::UnreliableSequenced)
+            .receive(peer, Channel::Unreliable)
         {
-            if let Some(tick) = decode_ack(&bytes) {
-                session.snapshots.ack(peer, tick);
+            match wire::kind(&bytes) {
+                Some(wire::ACK) => {
+                    if let Some(tick) = decode_ack(&bytes) {
+                        session.snapshots.ack(peer, tick);
+                    }
+                }
+                Some(wire::INPUT) => match decode_input(&bytes, &session.schema) {
+                    Some(Ok(commands)) => {
+                        session.stats.inputs += 1;
+                        if let Some(buffer) = session.inputs.get_mut(&peer) {
+                            buffer.receive(commands);
+                        }
+                    }
+                    Some(Err(error)) => {
+                        ackee_core::log::debug!(%peer, %error, "bad input message");
+                    }
+                    None => {}
+                },
+                _ => {}
             }
         }
     }
@@ -465,6 +672,23 @@ fn server_send(world: &mut World) {
         }
         session.last_snapshot_tick = Some(tick);
     }
+    // Tell each client how far ahead its commands run.
+    for peer in session.session.clients() {
+        let buffered = session
+            .inputs
+            .get(&peer)
+            .and_then(|buffer| buffer.buffered(tick));
+        let ack = InputAck {
+            server_tick: tick,
+            buffered,
+        };
+        send(
+            &mut session.session,
+            peer,
+            Channel::Unreliable,
+            &ack.encode(),
+        );
+    }
     session.session.flush();
     world.insert_resource(session);
 }
@@ -477,7 +701,21 @@ fn client_receive(world: &mut World) {
     session.session.update(delta);
     while let Some(event) = session.session.poll_event() {
         match event {
-            SessionEvent::Joined(_) => ackee_core::log::info!("joined the server"),
+            SessionEvent::Joined(_) => {
+                ackee_core::log::info!("joined the server");
+                let tick = match session.session.state() {
+                    ClientState::Joined { tick, .. } => *tick,
+                    _ => 0,
+                };
+                let rtt = session
+                    .session
+                    .transport()
+                    .stats(PeerId::SERVER)
+                    .map_or(Duration::ZERO, |s| s.rtt);
+                let half_rtt_ticks =
+                    (rtt.as_secs_f64() / 2.0 / session.base_step.as_secs_f64()).round() as u64;
+                session.clock = Some(ClientClock::start(tick, half_rtt_ticks));
+            }
             SessionEvent::Left { reason, .. } => {
                 ackee_core::log::info!(%reason, "left the server");
             }
@@ -537,7 +775,24 @@ fn client_receive(world: &mut World) {
         }
     }
 
-    // Unreliable: snapshots, newest last.
+    // Unreliable: the server's word on our input timing.
+    while let Some(bytes) = session
+        .session
+        .transport_mut()
+        .receive(PeerId::SERVER, Channel::Unreliable)
+    {
+        if let Some(ack) = InputAck::decode(&bytes)
+            && let Some(clock) = session.clock.as_mut()
+        {
+            clock.feedback(ack);
+            session.stats.input_acks += 1;
+            if let Some(fixed) = world.resource_mut::<FixedTime>() {
+                fixed.set_step(session.base_step.div_f32(clock.rate()));
+            }
+        }
+    }
+
+    // Unreliable sequenced: snapshots, newest last.
     while let Some(bytes) = session
         .session
         .transport_mut()
@@ -655,17 +910,29 @@ fn client_send(world: &mut World) {
     let Some(session) = world.resource_mut::<ClientSession>() else {
         return;
     };
-    if session.session.is_joined()
-        && let Some(tick) = session.snapshots.latest()
-    {
-        let ack = encode_ack(tick);
-        if let Err(error) =
-            session
-                .session
-                .transport_mut()
-                .send(PeerId::SERVER, Channel::UnreliableSequenced, &ack)
-        {
-            ackee_core::log::debug!(%error, "could not acknowledge a snapshot");
+    if session.session.is_joined() {
+        if let Some(tick) = session.snapshots.latest() {
+            let ack = encode_ack(tick);
+            if let Err(error) =
+                session
+                    .session
+                    .transport_mut()
+                    .send(PeerId::SERVER, Channel::Unreliable, &ack)
+            {
+                ackee_core::log::debug!(%error, "could not acknowledge a snapshot");
+            }
+        }
+        if let Some(bytes) = session.sender.encode(&session.schema) {
+            if let Err(error) =
+                session
+                    .session
+                    .transport_mut()
+                    .send(PeerId::SERVER, Channel::Unreliable, &bytes)
+            {
+                ackee_core::log::debug!(%error, "could not send input");
+            } else {
+                session.stats.inputs += 1;
+            }
         }
     }
     session.session.flush();

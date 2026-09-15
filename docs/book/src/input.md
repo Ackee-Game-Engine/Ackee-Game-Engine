@@ -36,6 +36,22 @@ const float right = axis("MoveRight"); // -1.0 ..= 1.0
 `action_down` is true while any binding is held; `action_pressed` only on the frame one is
 pressed.
 
+## Networked actions and axes
+
+In networked play a client sends the server what its player does every tick. Only the
+actions and axes listed in the map's `networked` section travel (the rest stay local, for
+menus and camera controls); the server's scripts read them through the same
+`action_down`, `action_pressed` and `axis` calls for the entity the client owns. See
+[networking](networking.md).
+
+```ron
+(
+    actions: { "Jump": [Key(Space)], "Menu": [Key(Escape)] },
+    axes: { "MoveRight": (negative: [Key(KeyA)], positive: [Key(KeyD)]) },
+    networked: (actions: ["Jump"], axes: ["MoveRight"]),
+)
+```
+
 ## Raw keys and the mouse
 
 `key_down(Key::Space)`, `key_pressed(...)`, `mouse_down(MouseButton::Left)`,

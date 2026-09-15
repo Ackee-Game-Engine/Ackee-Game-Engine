@@ -149,6 +149,9 @@ pub struct EntityDesc {
     /// Baked indirect light for the area around the entity (see `ackee bake`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub light_probes: Option<LightProbesDesc>,
+    /// Tiled heightmap ground centered on the entity (see the terrain chapter).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub terrain: Option<TerrainDesc>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rigid_body: Option<RigidBodyDesc>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -509,6 +512,33 @@ impl Default for LightProbesDesc {
             samples: 256,
             bounces: 2,
             file: "lighting.probes".into(),
+        }
+    }
+}
+
+/// Terrain ground centered on the entity: the tiles of a `*.terrain.ron` asset spread over
+/// `world_size` meters along X, with heights from the entity up to `height_scale` meters.
+/// Only the entity's translation applies.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Reflect)]
+#[serde(default)]
+pub struct TerrainDesc {
+    /// The terrain manifest, relative to the asset directory.
+    #[reflect(asset)]
+    pub asset: String,
+    /// Size along X in meters; the size along Z follows from the tile grid.
+    #[reflect(step = 1.0, range(1.0, 100000.0))]
+    pub world_size: f32,
+    /// Height of the highest possible sample in meters.
+    #[reflect(step = 1.0, range(0.01, 10000.0))]
+    pub height_scale: f32,
+}
+
+impl Default for TerrainDesc {
+    fn default() -> Self {
+        Self {
+            asset: "terrain/terrain.terrain.ron".into(),
+            world_size: 256.0,
+            height_scale: 64.0,
         }
     }
 }
@@ -1764,6 +1794,7 @@ pub fn merge_prefab(template: EntityDesc, instance: &EntityDesc) -> EntityDesc {
         point_light,
         spot_light,
         light_probes,
+        terrain,
         rigid_body,
         collider,
         joint,

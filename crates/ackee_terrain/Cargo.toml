@@ -1,0 +1,19 @@
+[package]
+name = "ackee_terrain"
+description = "Terrain: `*.terrain.ron` manifests, per-tile height, splat, hole and foliage density data, and height queries."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish = false
+
+[dependencies]
+ackee_core.workspace = true
+ackee_ecs.workspace = true
+ackee_vfs.workspace = true
+ron.workspace = true
+serde.workspace = true
+
+[lints]
+workspace = true

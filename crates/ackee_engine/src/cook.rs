@@ -16,6 +16,9 @@
 //!   scene's volumes must have been baked.
 //! - Physics material files (`*.physmat.ron`) are parsed. Models that `ConvexHull` colliders
 //!   use get their hull computed once and stored next to them as `<model>.hull`.
+//! - Terrain manifests (`*.terrain.ron`) are loaded with every tile, which checks each tile
+//!   against the content hash the manifest records (the same hash its pack entry gets) and that
+//!   neighbouring tiles share their edges. Tiles (`.tile`) are checked and stored.
 //! - `saves/`, hidden files and unknown file types are left out.
 //!
 //! A packaged player mounts the pack with [`ackee_vfs::mount`] at the directory the scene
@@ -57,6 +60,8 @@ pub enum CookKind {
     Material,
     PhysicsMaterial,
     Ragdoll,
+    Terrain,
+    TerrainTile,
     InputMap,
     Font,
     Data,
@@ -76,6 +81,8 @@ impl CookKind {
             Self::Material => "material",
             Self::PhysicsMaterial => "physics material",
             Self::Ragdoll => "ragdoll",
+            Self::Terrain => "terrain",
+            Self::TerrainTile => "terrain tile",
             Self::InputMap => "input map",
             Self::Font => "font",
             Self::Data => "data",
@@ -230,6 +237,10 @@ pub fn cook(options: &CookOptions) -> Result<(PackWriter, CookReport), String> {
                     .map_err(|e| format!("`{name}`: {e}"))?;
                 (CookKind::LightProbes, bytes, true)
             }
+            ackee_terrain::TILE_EXTENSION => {
+                ackee_terrain::TileData::decode(&bytes).map_err(|e| format!("`{name}`: {e}"))?;
+                (CookKind::TerrainTile, bytes, true)
+            }
             "wav" => (CookKind::Sound, bytes, true),
             "ogg" | "flac" | "mp3" => (CookKind::Sound, bytes, false),
             "ttf" | "otf" => (CookKind::Font, bytes, true),
@@ -262,6 +273,17 @@ pub fn cook(options: &CookOptions) -> Result<(PackWriter, CookReport), String> {
                 let text = utf8(&name, &bytes)?;
                 ackee_ragdoll::RagdollAsset::parse(text, &path).map_err(|e| e.to_string())?;
                 (CookKind::Ragdoll, bytes, true)
+            }
+            "ron" if name.ends_with(ackee_terrain::MANIFEST_SUFFIX) => {
+                // Loading reads every tile (beside the manifest, so inside the asset directory)
+                // and checks it against the hash the manifest records, which is also the hash
+                // of the tile's pack entry.
+                let terrain =
+                    ackee_terrain::TerrainAsset::load(&path).map_err(|e| e.to_string())?;
+                terrain
+                    .check_seams()
+                    .map_err(|e| format!("`{name}`: {e}"))?;
+                (CookKind::Terrain, bytes, true)
             }
             "ron" if name.ends_with(".material.ron") => {
                 let text = utf8(&name, &bytes)?;
@@ -431,6 +453,7 @@ fn asset_references(entity: &EntityDesc) -> Vec<&str> {
         entity.collider.as_ref().and_then(|c| c.material.as_deref()),
         entity.collider.as_ref().and_then(|c| c.shape.mesh()),
         entity.ragdoll.as_ref().and_then(|r| r.asset.as_deref()),
+        entity.terrain.as_ref().map(|t| t.asset.as_str()),
     ];
     std::iter::once(mesh)
         .chain(material)
@@ -449,8 +472,8 @@ pub fn cook_to_file(options: &CookOptions, out: &Path) -> Result<CookReport, Str
 
 /// File types that go into a pack; anything else is skipped.
 const PACKED_EXTENSIONS: &[&str] = &[
-    "gltf", "glb", "png", "jpg", "jpeg", "hdr", "probes", "wav", "ogg", "flac", "mp3", "ttf",
-    "otf", "ron", "txt", "json", "toml", "csv",
+    "gltf", "glb", "png", "jpg", "jpeg", "hdr", "probes", "tile", "wav", "ogg", "flac", "mp3",
+    "ttf", "otf", "ron", "txt", "json", "toml", "csv",
 ];
 
 fn collect(

@@ -15,6 +15,7 @@ use ackee_render::{
 };
 use ackee_scene::format::{CharacterControllerDesc, ParticlesDesc, ReplicatedDesc, RigidBodyDesc};
 use ackee_scene::{EngineComponent, EngineComponents};
+use ackee_terrain::Terrain;
 
 /// The registry with every reflected engine component.
 pub fn engine_components() -> EngineComponents {
@@ -37,6 +38,7 @@ pub fn engine_components() -> EngineComponents {
     registry.register(read_only::<CharacterController, ControllerFields>(
         "CharacterController",
     ));
+    registry.register(read_only::<Terrain, TerrainFields>("Terrain"));
     registry
 }
 
@@ -95,6 +97,23 @@ fn read_only<C: Component, M: Mirror<C>>(name: &'static str) -> EngineComponent 
         ty: M::type_desc(),
         get: get::<C, M>,
         set: None,
+    }
+}
+
+/// The terrain's placement. Read-only: its tiles, colliders and streaming follow the values it
+/// was spawned with.
+#[derive(Debug, Clone, Default, PartialEq, Reflect)]
+struct TerrainFields {
+    world_size: f32,
+    height_scale: f32,
+}
+
+impl Mirror<Terrain> for TerrainFields {
+    fn read(t: &Terrain) -> Self {
+        Self {
+            world_size: t.world_size,
+            height_scale: t.height_scale,
+        }
     }
 }
 

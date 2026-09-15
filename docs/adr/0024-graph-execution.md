@@ -80,6 +80,11 @@ execution model that:
   zero and host errors end that event with a `RuntimeError` naming the node; what it did so far
   stays, and the instance keeps working. Nothing in the VM panics on any compiled graph (the
   random-graph tests run every graph that compiles).
+- **Networking.** `Net` instructions ask the host for authority, local control and the server
+  role; `CallRpc` hands an RPC to the host, which says whether it also runs here (then the VM
+  runs the graph's own function or event). The host's defaults are standalone play, so a graph
+  runs the same without a session. `notify_replicated` runs a variable's notify function and
+  its RepNotify events when a client receives a new value.
 - **Math.** glam's operations (and its operation order) for vectors, rotations and matrices;
   wrapping integers; Rust `as` conversions (floats saturate into integers, NaN becomes 0).
 - **Speed.** A two-operand numeric fast path, no allocation on math instructions, and unused

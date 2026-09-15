@@ -45,8 +45,8 @@ pub use compile::{CompileOutput, CompiledGraph, compile};
 pub use diagnostic::{Diagnostic, Location, Section, Severity};
 pub use registry::{
     Accepts, CatalogEntry, ComponentDesc, CustomEvent, EventOp, FlowOp, GraphContext, LatentOp,
-    MathFn, MathOp, NodeDef, NodeKind, NodeOp, NodeRegistry, PinDef, PinDir, PinKind, ResolveError,
-    Wildcard, custom_events,
+    MathFn, MathOp, NetQuery, NodeDef, NodeKind, NodeOp, NodeRegistry, PinDef, PinDir, PinKind,
+    ResolveError, RpcKind, Wildcard, custom_events,
 };
 pub use types::{PinType, TypeError, TypeExpr, is_identifier};
 pub use vm::{Host, Instance, Program, RuntimeError, Value};

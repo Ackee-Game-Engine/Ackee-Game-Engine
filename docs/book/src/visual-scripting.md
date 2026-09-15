@@ -146,6 +146,9 @@ A node's key says what it is and where it comes from:
 | `call.<Type>.<function>` | A function of a component (C++, Rust or graph) or of a function library |
 | `on.<Type>.<event>` | An event a component on this entity announces |
 | `macro.<Library>.<name>` | A macro from a macro library |
+| `net.HasAuthority` | Continues along `Authority` on the machine that decides the entity's state, `Remote` elsewhere |
+| `net.IsLocallyControlled`, `net.IsServer` | Whether this machine's player controls the entity; whether this machine is a server |
+| `event.RepNotify` | A replicated variable's new value arrived, named by the `variable` setting |
 
 Component nodes have a `Target` pin: the entity to act on, or nothing for the graph's own
 entity. Types can be written with their module (`call.keypad_rust.Keypad.CheckCode`) or
@@ -159,6 +162,27 @@ Settings change a node's shape:
 (id: 8, key: "event.Custom", settings: {"name": "Unlock", "params": [{"name": "by", "type": "entity"}]}),
 (id: 9, key: "event.InputPressed", settings: {"action": "Jump"}),
 ```
+
+### Networking
+
+Graphs follow the same networking rules as C++ and Rust components (see
+[Networking](networking.md)):
+
+- **RPCs.** Give a custom event an `rpc` setting (`server`, `client` or `multicast`), and
+  `reliable: true` if it must arrive:
+
+  ```ron
+  (id: 6, key: "event.Custom", settings: {"name": "Shoot", "rpc": "server", "reliable": true, "params": [{"name": "power", "type": "f32"}]}),
+  ```
+
+  Calling it with `self.call.Shoot` sends it where it runs; RPC-flagged functions of the graph and
+  of C++ or Rust components are called the same way. RPC parameters can't be matrices, arrays
+  or structs. Without a network session, an RPC simply runs where it is called.
+- **RepNotify.** A replicated variable's `notify` function and any `event.RepNotify` for it run
+  on clients when a new value arrives.
+- **Authority.** `net.HasAuthority` splits execution between the machine that decides an
+  entity's state and the others; `net.IsLocallyControlled` tells whether this machine's player
+  controls it.
 
 When a graph is checked, a node nobody knows (a module that isn't loaded) is a warning. Wrong
 settings, pin values of the wrong type, links between pins that can't connect, events inside

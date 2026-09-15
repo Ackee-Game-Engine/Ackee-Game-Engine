@@ -73,6 +73,24 @@ code at run time.
   optimization if profiles ask for it.
 - **Cost:** a graph module compiles against what is loaded when it loads; a module loaded later
   doesn't recompile existing graph modules (a reload does).
-- **Not yet:** projects, the player and packaging don't load graph modules; the samples
-  milestone adds that. Graph components have no `ClientConnected` / `ClientDisconnected`
-  events and can't emit events of their own yet.
+- **Not yet:** graph components have no `ClientConnected` / `ClientDisconnected` events and
+  can't emit events of their own yet.
+
+## Addendum: graph modules in projects (Phase 10g)
+- **Declared by projects.** `ackee.toml` lists graph modules as `[[graphs]]` tables
+  (`name`, `dir` relative to the project), loaded in order after the project's module; a
+  packaged game's `game.toml` lists them as `[[game.graphs]]` with directories relative to
+  it. Graph modules count as gameplay modules, so a launcher may list only graphs.
+- **Loaded after native modules, against every engine component.** The player and server
+  take `--graph name=dir` and load graph modules after `--module`s and linked modules;
+  `ackee run` passes the project's. `App::load_graph_module` (and
+  `ackee_engine::load_graph_module` for a bare world, used by the editor) insert the full
+  `EngineComponents` registry when it is missing, since `GamePlugin` adds it only later and
+  graphs would otherwise compile against the scene crate's components alone.
+- **Shipped as loose files.** `ackee package` copies each module's `*.graph.ron` files to
+  `graphs/<name>/` beside the pack, and cooking leaves graph files out of packs. The virtual
+  file system has no directory listing, which loading a module needs; packaged games don't
+  hot reload, so nothing else would change by packing them.
+- **The editor** loads a project's graph modules after its modules, and again into every
+  client world of networked play. Editing a graph file reloads the module while editing or
+  playing, through the host's hot reload.

@@ -45,6 +45,7 @@ fn samples_simulate_identically_in_cpp_and_rust() {
             let dir = support::scratch("parity", &name);
             let report = support::simulate_scene(
                 &module,
+                &project.graph_modules(),
                 &scene,
                 input.as_deref(),
                 recording.clone(),

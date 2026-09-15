@@ -49,7 +49,8 @@ pub struct EditorOptions {
     pub project: Option<PathBuf>,
     /// The scene to open; defaults to the project's startup scene, else a new scene.
     pub scene: Option<PathBuf>,
-    /// Gameplay modules (C++ or Rust) whose components the scene uses.
+    /// Gameplay modules (C++ or Rust) whose components the scene uses. The project's graph
+    /// modules load after them.
     pub modules: Vec<PathBuf>,
     /// Input map for play mode; defaults to the project's.
     pub input_map: Option<PathBuf>,
@@ -395,6 +396,8 @@ pub struct Editor {
     net_session: Option<NetPlay>,
     /// The gameplay modules, loaded again into every client world.
     modules: Vec<PathBuf>,
+    /// The project's graph modules (name and directory), loaded after `modules`.
+    graphs: Vec<(String, PathBuf)>,
 }
 
 impl std::fmt::Debug for Editor {
@@ -434,6 +437,15 @@ impl Editor {
                 }
             }
         });
+        let graphs = project
+            .as_ref()
+            .map(Project::graph_modules)
+            .unwrap_or_default();
+        for (name, dir) in &graphs {
+            if let Err(error) = ackee_engine::load_graph_module(&mut world, name, dir) {
+                ackee_engine::core::log::error!(%error, module = %name, "cannot load graph module");
+            }
+        }
 
         let scene_path = options
             .scene
@@ -470,6 +482,7 @@ impl Editor {
             net_play: NetPlaySettings::default(),
             net_session: None,
             modules: options.modules.clone(),
+            graphs,
         };
         match scene_path {
             Some(path) => editor.open_scene(&path)?,
@@ -962,6 +975,10 @@ impl Editor {
                 .map_err(|e| format!("a client cannot load `{}`: {e}", module.display()))?;
         }
         world.insert_resource(host);
+        for (name, dir) in &self.graphs {
+            ackee_engine::load_graph_module(&mut world, name, dir)
+                .map_err(|e| format!("a client cannot load graph module `{name}`: {e}"))?;
+        }
         let scene = self
             .path
             .clone()

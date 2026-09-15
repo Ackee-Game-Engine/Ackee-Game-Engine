@@ -1,0 +1,37 @@
+// Easing curves for the door graph. A function library: any graph calls these as
+// `call.Easing.<Function>`.
+(
+    version: 1,
+    kind: FunctionLibrary,
+    functions: [
+        (
+            name: "SmoothStep",
+            inputs: [
+                (name: "t", type: "f32"),
+            ],
+            outputs: [
+                (name: "eased", type: "f32"),
+            ],
+            flags: [pure],
+            tooltip: Some("0 to 1, starting and ending slowly: t * t * (3 - 2t)"),
+            nodes: [
+                (id: 1, key: "function.Entry", pos: (0.0, 0.0)),
+                (id: 2, key: "function.Return", pos: (720.0, 0.0)),
+                (id: 3, key: "math.Multiply.f32", pos: (240.0, 120.0)),
+                (id: 4, key: "math.Multiply.f32", pos: (240.0, 240.0), pins: {"A": 2.0}),
+                (id: 5, key: "math.Subtract.f32", pos: (400.0, 240.0), pins: {"A": 3.0}),
+                (id: 6, key: "math.Multiply.f32", pos: (560.0, 120.0)),
+            ],
+            links: [
+                (from: (1, "then"), to: (2, "exec")),
+                (from: (1, "t"), to: (3, "A")),
+                (from: (1, "t"), to: (3, "B")),
+                (from: (1, "t"), to: (4, "B")),
+                (from: (4, "Result"), to: (5, "B")),
+                (from: (3, "Result"), to: (6, "A")),
+                (from: (5, "Result"), to: (6, "B")),
+                (from: (6, "Result"), to: (2, "eased")),
+            ],
+        ),
+    ],
+)

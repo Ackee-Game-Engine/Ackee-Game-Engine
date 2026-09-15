@@ -881,6 +881,14 @@ impl ScriptHost {
         }
     }
 
+    /// The graph nodes of everything loaded: engine functions and components (from the
+    /// world's `EngineComponents`), every module's components with their fields, functions
+    /// and events, and graph modules' assets. Graph modules compile against the same
+    /// registry, less their own module's types.
+    pub fn graph_registry(&self, world: &World) -> ackee_graph::NodeRegistry {
+        graph::registry(self, world, "")
+    }
+
     /// Functions the engine itself provides to visual scripts and tools.
     pub fn native_functions(&self) -> Vec<FunctionDesc> {
         natives::natives().iter().map(|n| n.desc.clone()).collect()

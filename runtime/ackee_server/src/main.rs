@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! ackee_server --module game.dll --scene level.ron [--input input.ron] [--pack game.ackpak]
-//!              [--project ackee.toml] [--listen 0.0.0.0:7777] [--frames N]
+//!              [--graph name=dir]... [--project ackee.toml] [--listen 0.0.0.0:7777] [--frames N]
 //!              [--report report.json] [--save-dir dir] [--quiet]
 //!
 //! ackee_server [--config server.toml]   (a packaged server; with no arguments it reads
@@ -26,7 +26,7 @@ use ackee_engine::prelude::*;
 use ackee_engine::vfs;
 use ackee_project::launcher::{LauncherConfig, SERVER_LAUNCHER_FILE};
 
-const USAGE: &str = "usage: ackee_server --module <path>... --scene level.ron [--input input.ron] [--pack game.ackpak] \
+const USAGE: &str = "usage: ackee_server --module <path>... [--graph name=dir]... --scene level.ron [--input input.ron] [--pack game.ackpak] \
                      [--project ackee.toml] [--listen addr:port] [--frames N] [--report r.json] [--save-dir dir] [--quiet]
        ackee_server [--config server.toml]   (packaged server; default: server.toml next to the server)";
 
@@ -38,6 +38,8 @@ const MAX_LAG: Duration = Duration::from_millis(250);
 #[derive(Debug, Default)]
 struct Args {
     modules: Vec<PathBuf>,
+    /// Graph modules by name, with their directories.
+    graphs: Vec<(String, PathBuf)>,
     scene: Option<PathBuf>,
     input: Option<PathBuf>,
     pack: Option<PathBuf>,
@@ -58,6 +60,11 @@ fn parse_args() -> Result<Args, String> {
         let mut value = |name: &str| it.next().ok_or_else(|| format!("{name} needs a value"));
         match arg.as_str() {
             "--module" => args.modules.push(value("--module")?.into()),
+            "--graph" => args
+                .graphs
+                .push(ackee_project::launcher::parse_graph_argument(&value(
+                    "--graph",
+                )?)?),
             "--scene" => args.scene = Some(value("--scene")?.into()),
             "--input" => args.input = Some(value("--input")?.into()),
             "--pack" => args.pack = Some(value("--pack")?.into()),
@@ -99,7 +106,7 @@ fn config_path(args: &Args) -> Option<PathBuf> {
     if let Some(path) = &args.config {
         return Some(path.clone());
     }
-    if !args.modules.is_empty() || args.scene.is_some() {
+    if !args.modules.is_empty() || !args.graphs.is_empty() || args.scene.is_some() {
         return None;
     }
     let beside = std::env::current_exe()
@@ -112,8 +119,14 @@ fn config_path(args: &Args) -> Option<PathBuf> {
 fn apply_config(args: &mut Args, path: &Path) -> Result<(), String> {
     let config = LauncherConfig::load(path)?;
     let base = path.parent().unwrap_or(Path::new("."));
-    if args.modules.is_empty() {
+    if args.modules.is_empty() && args.graphs.is_empty() {
         args.modules = config.game.modules.iter().map(|m| base.join(m)).collect();
+        args.graphs = config
+            .game
+            .graphs
+            .iter()
+            .map(|graph| (graph.name.clone(), base.join(&graph.dir)))
+            .collect();
     }
     if args.pack.is_none() {
         args.pack = config.game.pack.as_ref().map(|pack| base.join(pack));
@@ -195,6 +208,10 @@ fn run() -> Result<(), String> {
     let mut app = App::new();
     for module in &args.modules {
         app.load_module(module).map_err(|e| e.to_string())?;
+    }
+    for (name, dir) in &args.graphs {
+        app.load_graph_module(name, dir)
+            .map_err(|e| e.to_string())?;
     }
     if let Some(host) = app.world().resource::<ScriptHost>() {
         for (_, info) in host.modules() {

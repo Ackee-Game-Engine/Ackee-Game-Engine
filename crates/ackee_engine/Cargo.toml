@@ -13,6 +13,7 @@ ackee_asset.workspace = true
 ackee_audio.workspace = true
 ackee_core.workspace = true
 ackee_ecs.workspace = true
+ackee_graph.workspace = true
 ackee_net.workspace = true
 ackee_physics.workspace = true
 ackee_ragdoll.workspace = true

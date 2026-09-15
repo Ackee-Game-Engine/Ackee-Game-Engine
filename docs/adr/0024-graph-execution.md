@@ -106,4 +106,39 @@ execution model that:
 - **Cost:** a macro used many times grows the body (no sharing); functions are the tool for
   reuse.
 - **Not yet:** a cargo-fuzz target; for now the loader and compiler run seeded random graphs and
-  random file edits in the test suite (`ACKEE_GRAPH_FUZZ_ITERATIONS` runs longer).
+  random file edits in the test suite (`ACKEE_GRAPH_FUZZ_ITERATIONS` runs longer). (Done in 10k;
+  see the addendum.)
+
+## Addendum: fuzzing and dispatch cost (Phase 10k)
+- **Fuzz targets in the crate.** `ackee_graph::fuzzing` holds the targets, like
+  `ackee_net::fuzzing`: `graph_load` takes graph text, `graph_build` takes bytes that choose a
+  graph from the registry's catalog (so libFuzzer's mutations reach the compiler and VM, which
+  text rarely does). Both write the asset, read it back and require the same text, compile it
+  against a fixture registry, and run whatever compiles: every event with a host that refuses
+  everything and one that obliges, every function, ticks, and again with a breakpoint at every
+  node, stepping over, into and out. `tests/robustness.rs` runs them from fixed seeds in every
+  test run and for `ACKEE_FUZZ_SECONDS` from `scripts/fuzz.sh`; `crates/ackee_graph/fuzz` has
+  the libFuzzer binaries. Inputs are capped at 16 KiB.
+- **Expansion is budgeted.** A macro that instances another several times, repeated a dozen
+  levels deep, asks for billions of nodes from a few kilobytes. Expanding a body may read and
+  copy at most `MAX_EXPANSION` (50,000) nodes, counting every macro body read, so the work is
+  bounded however the macros nest; the first instance past the budget gets one error.
+- **Ids never overflow.** `GraphBody::next_id` takes the lowest free id when the highest is
+  `u32::MAX`, and expansion hands out ids that skip the ones in use, wrapping.
+- **The budget is 10× a native component, through the host.** `crates/ackee_script_host/
+  benches/dispatch.rs` updates the bench graph and the same component written with the Rust SDK
+  (linked into the bench) on 1,000 entities each, so both pay for the host's per-component work.
+  It measured 404 against 14.5 ns at first. What closed the gap:
+  - the host finds lifecycle events once per type, borrows names instead of copying them,
+    compares variables with their fields in place and reads only the ones that changed, and
+    writes scalars back directly;
+  - the VM keeps the instructions graphs spend their time in (copies, variable loads and
+    stores, two-operand math, jumps, local calls and returns) in a small loop that reads
+    operands without cloning them, with every other instruction in a separate function;
+    builds an event's frame in place and swaps the event graph's registers in and out; keeps
+    error construction out of line; and returns at once from a tick with nothing waiting.
+  The VM alone went from about 117 to 62 ns for the bench's Tick event, and through the host the
+  graph costs 8.3–9.1× the native component with 1,000 entities; with 10,000 it reaches
+  9.9–10.2×, since a graph object's state is spread over several allocations (`docs/perf.md`).
+  Superinstructions and registers stored beside the variables are the next steps if needed.
+  Keeping the program counter in a local variable made the loop slower and was dropped.

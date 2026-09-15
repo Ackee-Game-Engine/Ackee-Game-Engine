@@ -23,9 +23,15 @@ ackee_script_api.workspace = true
 libloading.workspace = true
 
 [dev-dependencies]
+# The native component of the dispatch bench.
+ackee.workspace = true
 ackee_asset.workspace = true
 # Linked into the static-module tests (the other tests load it as a library).
 probe_rust = { path = "test_modules/probe_rust" }
+
+[[bench]]
+name = "dispatch"
+harness = false
 
 [lints]
 workspace = true

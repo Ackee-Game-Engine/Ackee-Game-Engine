@@ -1,6 +1,6 @@
 [package]
 name = "ackee_graph"
-description = "Visual scripting: graph assets (`*.graph.ron`); the node registry, compiler and VM follow in Phase 10."
+description = "Visual scripting: graph assets (`*.graph.ron`) and the node registry; the compiler and VM follow in Phase 10."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

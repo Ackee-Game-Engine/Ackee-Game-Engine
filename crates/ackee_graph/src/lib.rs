@@ -10,6 +10,11 @@
 //!   loaded modules' enums and structs.
 //! - Structural validation ([`GraphAsset::validate`], [`GraphAsset::unknown_keys`]) that
 //!   reports [`Diagnostic`]s pointing at a section, node and pin.
+//! - [`registry`]: the [`NodeRegistry`], which resolves a node's key and settings to a
+//!   [`NodeDef`] (pins, kind and [`NodeOp`]) from the built-in nodes and the engine
+//!   functions, components, types and graphs added to it, lists what can be placed
+//!   ([`NodeRegistry::catalog`]), and checks an asset's nodes and links
+//!   ([`GraphAsset::check_nodes`]).
 //!
 //! The crate has no UI and no `unsafe`, and builds for the web.
 
@@ -17,6 +22,7 @@
 
 pub mod asset;
 pub mod diagnostic;
+pub mod registry;
 pub mod types;
 
 mod validate;
@@ -28,4 +34,9 @@ pub use asset::{
     QuantizationDesc, Variable, VariableFlag,
 };
 pub use diagnostic::{Diagnostic, Location, Section, Severity};
+pub use registry::{
+    Accepts, CatalogEntry, ComponentDesc, CustomEvent, EventOp, FlowOp, GraphContext, LatentOp,
+    MathFn, MathOp, NodeDef, NodeKind, NodeOp, NodeRegistry, PinDef, PinDir, PinKind, ResolveError,
+    Wildcard, custom_events,
+};
 pub use types::{PinType, TypeError, TypeExpr, is_identifier};

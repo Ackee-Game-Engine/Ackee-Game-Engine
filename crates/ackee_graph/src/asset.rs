@@ -272,8 +272,8 @@ impl FunctionFlag {
 #[serde(deny_unknown_fields)]
 pub struct Node {
     pub id: NodeId,
-    /// The node registry key: `flow.Branch`, `engine.Transform.SetLocalLocation`,
-    /// `Pickup.Collect`.
+    /// The node registry key: `flow.Branch`, `set.Transform.translation`,
+    /// `call.Pickup.Collect` (see [`crate::registry`]).
     pub key: String,
     /// Position on the canvas.
     #[serde(default)]

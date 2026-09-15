@@ -1,7 +1,8 @@
 # Visual scripting
 
-> Phase 10 is in progress. So far this chapter covers the graph file format. Nodes, the
-> compiler, the VM, the graph editor and the debugger come in later milestones; the plan is in
+> Phase 10 is in progress. So far this chapter covers the graph file format and the nodes
+> graphs can use. The compiler, the VM, the graph editor and the debugger come in later
+> milestones; the plan is in
 > [the roadmap](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/ROADMAP.md).
 
 Graphs are a third way to write gameplay, next to C++ and Rust. A graph component is a
@@ -87,8 +88,8 @@ up when the graph is compiled, so a graph can be opened before its modules are b
 Every event graph, function and macro holds `nodes`, `links` and `comments`.
 
 - **A node** has an `id` that stays the same for as long as the node exists, a `key` that
-  says what it is (`flow.Branch`, `engine.Transform.SetLocalLocation`, a module's
-  `Pickup.Collect`), a position, the values of input pins nothing is connected to (`pins`), and
+  says what it is (`flow.Branch`, `set.Transform.translation`, a module's
+  `call.Pickup.Collect`; see [Nodes](#nodes)), a position, the values of input pins nothing is connected to (`pins`), and
   node `settings` such as a Sequence's number of outputs.
 - **A link** connects an output pin to an input pin, each named by node id and pin name.
   Execution wires and value wires are both links.
@@ -117,3 +118,49 @@ Loading a graph puts it in a fixed order, and saving writes a fixed layout:
 Moving a node changes one line, and saving a graph you didn't change leaves the file as it
 was. A file from a newer version of the format is refused with a message naming its version,
 and a field this version doesn't know is an error, not silently dropped.
+
+## Nodes
+
+A node's key says what it is and where it comes from:
+
+| Key | Node |
+|---|---|
+| `flow.Branch`, `flow.Sequence`, `flow.ForLoop`, `flow.ForEach`, `flow.While`, `flow.Gate`, `flow.DoOnce`, `flow.FlipFlop`, `flow.Select`, `flow.Reroute` | Flow control |
+| `flow.SwitchInt`, `flow.SwitchString`, `flow.SwitchEnum.<Enum>` | One execution output per case, plus `Default` |
+| `math.<Op>.<type>` | Math and comparisons for one type: `math.Add.f32`, `math.Cross.vec3`, `math.Rotate.quat`, `math.Equal.enum` |
+| `logic.And`, `logic.Or`, `logic.Xor`, `logic.Not` | Boolean logic |
+| `string.Append`, `string.Length`, `string.Contains`, `string.From.<type>` | Text |
+| `convert.<from>.<to>` | Number conversions: `convert.i32.f32` |
+| `latent.Delay`, `latent.NextTick`, `latent.Tween` | Actions that wait (event graphs only) |
+| `event.BeginPlay`, `event.Tick`, `event.FixedTick`, `event.EndPlay` | Lifecycle events |
+| `event.CollisionBegin`, `event.CollisionEnd`, `event.TriggerEnter`, `event.TriggerExit`, `event.ContactForce`, `event.JointBroken` | Physics events on this entity |
+| `event.InputPressed`, `event.InputReleased` | An input action, named by the `action` setting |
+| `event.Custom` | A custom event, with `name` and `params` settings |
+| `function.Entry`, `function.Return` | Where a function starts and returns |
+| `macro.Entry`, `macro.Exit` | A macro's inputs and outputs |
+| `self.get.<variable>`, `self.set.<variable>` | This graph's variables |
+| `self.call.<name>`, `self.macro.<name>` | This graph's functions, custom events and macros |
+| `local.get.<name>`, `local.set.<name>` | A function's local variables |
+| `native.<name>` | Engine functions: `native.log`, `native.spawn_prefab` |
+| `get.<Type>.<field>`, `set.<Type>.<field>` | A field of a component: `get.Transform.translation` |
+| `call.<Type>.<function>` | A function of a component (C++, Rust or graph) or of a function library |
+| `on.<Type>.<event>` | An event a component on this entity announces |
+| `macro.<Library>.<name>` | A macro from a macro library |
+
+Component nodes have a `Target` pin: the entity to act on, or nothing for the graph's own
+entity. Types can be written with their module (`call.keypad_rust.Keypad.CheckCode`) or
+without it while only one module has that name.
+
+Settings change a node's shape:
+
+```ron
+(id: 6, key: "flow.Sequence", settings: {"outputs": 3.0}),
+(id: 7, key: "flow.SwitchString", settings: {"cases": ["red", "green"]}),
+(id: 8, key: "event.Custom", settings: {"name": "Unlock", "params": [{"name": "by", "type": "entity"}]}),
+(id: 9, key: "event.InputPressed", settings: {"action": "Jump"}),
+```
+
+When a graph is checked, a node nobody knows (a module that isn't loaded) is a warning. Wrong
+settings, pin values of the wrong type, links between pins that can't connect, events inside
+functions, waiting inside functions, and changes inside pure functions are errors, each
+pointing at the node and pin.

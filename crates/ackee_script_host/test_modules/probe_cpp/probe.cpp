@@ -442,3 +442,36 @@ public:
         ACKEE_FUNCTION(spawn, ackee::params("prefab", "owner")))
 };
 ACKEE_REGISTER(CppNetter);
+
+// Terrain queries from gameplay code (ABI 1.8), like `Surveyor` in the Rust probe.
+class CppSurveyor : public ackee::Component {
+    ACKEE_COMPONENT(CppSurveyor)
+public:
+    ACKEE_PROPERTY(bool, found) = false;
+    ACKEE_PROPERTY(float, height) = 0.0f;
+    ACKEE_PROPERTY(float, normal_x) = 0.0f;
+    ACKEE_PROPERTY(float, normal_y) = 0.0f;
+    ACKEE_PROPERTY(float, normal_z) = 0.0f;
+    ACKEE_PROPERTY(std::int32_t, layer) = 0;
+    ACKEE_PROPERTY(ackee::String, layer_name);
+
+    void survey(float x, float z) {
+        const auto ground = terrain_height_at(x, z);
+        found = ground.has_value();
+        height = ground.value_or(0.0f);
+        const auto normal = terrain_normal_at(x, z).value_or(ackee::Vec3{0.0f, 0.0f, 0.0f});
+        normal_x = normal.x;
+        normal_y = normal.y;
+        normal_z = normal.z;
+        if (const auto hit = terrain_layer_at(x, z)) {
+            layer = static_cast<std::int32_t>(hit->index);
+            layer_name = hit->name;
+        } else {
+            layer = -1;
+            layer_name = std::string();
+        }
+    }
+
+    ACKEE_FUNCTIONS(ACKEE_FUNCTION(survey, ackee::params("x", "z")))
+};
+ACKEE_REGISTER(CppSurveyor);

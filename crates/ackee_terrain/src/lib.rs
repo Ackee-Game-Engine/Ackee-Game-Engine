@@ -32,7 +32,8 @@ pub use manifest::{
     TextureKind, tile_dir, tile_path,
 };
 pub use streaming::{
-    StreamingRequest, StreamingSettings, StreamingUpdate, TILE_MEMORY, TerrainStreamer,
+    StreamingRequest, StreamingSettings, StreamingUpdate, TILE_MEMORY, TerrainStream,
+    TerrainStreamer,
 };
 pub use tile::{CELL_RESOLUTION, MAX_LAYERS, MAX_TREES, TileData, TreeInstance, VERTEX_RESOLUTION};
 

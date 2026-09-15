@@ -307,6 +307,7 @@ dependencies = [
  "ackee_render",
  "ackee_scene",
  "ackee_script_api",
+ "ackee_terrain",
  "libloading",
  "probe_rust",
 ]

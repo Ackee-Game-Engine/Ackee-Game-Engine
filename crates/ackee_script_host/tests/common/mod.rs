@@ -765,3 +765,146 @@ pub fn check_net(
     assert_eq!(int(host, world, e, "rep_notices"), 1);
     world.remove_resource::<NetRole>();
 }
+
+/// Runs a `Surveyor` (Rust) or `CppSurveyor` (C++) over a streamed terrain and checks the
+/// ABI 1.8 queries against `TerrainQuery`: heights and normals across tiles, the layer and its
+/// name, and no answer over a hole, off the terrain or on a tile that hasn't loaded.
+pub fn check_terrain(
+    host: &mut ackee_script_host::ScriptHost,
+    world: &mut ackee_ecs::World,
+    type_name: &str,
+) {
+    use ackee_core::math::Vec3;
+    use ackee_reflect::PropertyValue;
+    use ackee_scene::Transform;
+    use ackee_terrain::{
+        StreamingRequest, StreamingSettings, Terrain, TerrainAsset, TerrainLayer, TerrainQuery,
+        TerrainStream, TerrainStreamer,
+    };
+
+    let short = type_name.rsplit('.').next().unwrap().to_owned();
+    // Two 32 m tiles of slopes, the right one painted "rock", with a hole.
+    let dir = std::env::temp_dir().join(format!(
+        "ackee-terrain-abi-{}-{}",
+        std::process::id(),
+        short
+    ));
+    let manifest = dir.join("hills.terrain.ron");
+    let mut asset = TerrainAsset::from_heights(
+        (2, 1),
+        vec![TerrainLayer::new("grass"), TerrainLayer::new("rock")],
+        |x, z| (x * 50 + z * 20) as u16,
+    );
+    for row in 0..=256 {
+        for column in 0..=256 {
+            asset
+                .tile_mut(1, 0)
+                .set_splat(column, row, [0, 255, 0, 0, 0, 0, 0, 0]);
+        }
+    }
+    // The left tile's edge column carries the right tile's weights so seams agree.
+    for row in 0..=256 {
+        asset
+            .tile_mut(0, 0)
+            .set_splat(256, row, [0, 255, 0, 0, 0, 0, 0, 0]);
+    }
+    asset.tile_mut(0, 0).set_hole(100, 100, true);
+    asset.save(&manifest).unwrap();
+    let terrain = Terrain {
+        asset: manifest.clone(),
+        world_size: 64.0,
+        height_scale: 30.0,
+        layer: "default".into(),
+        friction: 0.7,
+        load_radius: 500.0,
+        tile_budget: 8,
+    };
+    let origin = Vec3::new(5.0, -3.0, 7.0);
+    let layout = terrain.layout(&asset.manifest);
+    let mut streamer = TerrainStreamer::new(
+        &manifest,
+        asset.manifest.clone(),
+        layout,
+        StreamingSettings::default(),
+    );
+    // Only the left tile loads.
+    streamer.update(&[StreamingRequest {
+        position: Vec3::new(-16.0, 0.0, 0.0),
+        reach: 0.0,
+        required: 1.0,
+    }]);
+    assert_eq!(streamer.loaded_tiles(), [(0, 0)]);
+    world.spawn_bundle((
+        Transform::from_translation(origin),
+        terrain,
+        TerrainStream(streamer),
+    ));
+    let entity = world.spawn_bundle(Transform::default());
+    host.add_script(world, entity, type_name).unwrap();
+
+    let query = TerrainQuery::new(layout, &asset);
+    let survey =
+        |host: &mut ackee_script_host::ScriptHost, world: &mut ackee_ecs::World, x: f32, z: f32| {
+            host.call_function(
+                world,
+                entity,
+                type_name,
+                "survey",
+                &[PropertyValue::F32(x), PropertyValue::F32(z)],
+            )
+            .unwrap_or_else(|error| panic!("{type_name}.survey: {error}"));
+            let get = |name: &str| {
+                host.get_property(world, entity, type_name, name)
+                    .unwrap_or_else(|| panic!("{type_name}.{name} missing"))
+            };
+            let float = |name: &str| match get(name) {
+                PropertyValue::F32(v) => v,
+                other => panic!("expected f32, got {other:?}"),
+            };
+            let found = matches!(get("found"), PropertyValue::Bool(true));
+            let layer = match get("layer") {
+                PropertyValue::I32(v) => v,
+                other => panic!("expected i32, got {other:?}"),
+            };
+            let name = match get("layer_name") {
+                PropertyValue::String(s) => s,
+                other => panic!("expected a string, got {other:?}"),
+            };
+            (
+                found,
+                float("height"),
+                Vec3::new(float("normal_x"), float("normal_y"), float("normal_z")),
+                layer,
+                name,
+            )
+        };
+
+    for (x, z) in [(-20.0, -5.0), (-1.5, 12.25), (-30.0, 15.0), (-0.01, -15.9)] {
+        let (found, height, normal, layer, name) = survey(host, world, origin.x + x, origin.z + z);
+        let expected = query.height_at(x, z).unwrap();
+        assert!(found, "ground at ({x}, {z})");
+        assert!(
+            (height - (origin.y + expected)).abs() < 1e-4,
+            "{height} vs {expected}"
+        );
+        assert!(
+            normal.distance(query.normal_at(x, z).unwrap()) < 1e-5,
+            "{normal}"
+        );
+        assert_eq!(layer, query.layer_at(x, z).unwrap() as i32);
+        assert_eq!(name, ["grass", "rock"][layer as usize]);
+    }
+    // The hole (cell 100, 100 of the left tile: 12.5 to 12.625 m from its corner).
+    let hole = (-32.0 + 12.55, -16.0 + 12.55);
+    assert!(query.height_at(hole.0, hole.1).is_none());
+    // Over the hole, off the terrain and on the unloaded right tile: nothing.
+    for (x, z) in [hole, (40.0, 0.0), (16.0, 0.0)] {
+        let (found, height, normal, layer, name) = survey(host, world, origin.x + x, origin.z + z);
+        assert!(
+            !found && height == 0.0 && normal == Vec3::ZERO,
+            "({x}, {z})"
+        );
+        assert_eq!((layer, name.as_str()), (-1, ""));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

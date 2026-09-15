@@ -275,9 +275,25 @@ tile's content hash, and they are drawn with CDLOD.
   scattering of grass (it would need the height and density textures on both tiers and
   couldn't give collisions or gameplay the same instances).
 
+### Gameplay queries (Phase 12g, scripting API 1.8)
+- `AckeeApi` appends `terrain_height_at(host, x, z, out) -> bool`,
+  `terrain_normal_at(host, x, z, out) -> bool` and
+  `terrain_layer_at(host, x, z, out_name, capacity, out_name_length) -> i32` (the layer index
+  or -1, with the name copied into the caller's buffer as `entity_name` does). Positions are
+  world X and Z; the SDKs return optionals and a `TerrainLayer { index, name }` (a 64-byte
+  buffer first, a second call for longer names).
+- The host (`api_terrain.rs`) reads every entity with a `Terrain` and a `TerrainStream`; the
+  stream component moved from the engine into `ackee_terrain` so the script host, which the
+  engine depends on, can see it. Each terrain answers from its loaded tiles through
+  `TerrainQuery` at its entity's world translation, and where several have ground the highest
+  answers. `terrain_sample` is public, so engine tests check the functions against physics.
+- Queries answer nothing where the colliders have nothing: off the terrain, over holes, or on
+  tiles not loaded. Streaming loads every tile within a source's collider reach, so the ground
+  a character stands on always answers.
+- Graphs get no terrain nodes yet: their values can't say "nothing".
+
 ### Later milestones
 This record gets an addendum as each part lands:
-- **ABI 1.8:** `terrain_height_at`, `terrain_normal_at` and `terrain_layer_at`.
 - **Editor tools:** undo patches per tile rectangle.
 
 ## Consequences

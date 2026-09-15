@@ -337,6 +337,13 @@ fn wait(pending: Pending<Result<TileData, TerrainError>>) -> Result<TileData, Te
     }
 }
 
+/// A terrain entity's streamer: scene terrains get one when they spawn, and gameplay queries
+/// (scripting API 1.8) answer from its loaded tiles.
+#[derive(Debug)]
+pub struct TerrainStream(pub TerrainStreamer);
+
+impl ackee_ecs::Component for TerrainStream {}
+
 impl TileSource for TerrainStreamer {
     fn tiles(&self) -> (u32, u32) {
         self.layout.tiles

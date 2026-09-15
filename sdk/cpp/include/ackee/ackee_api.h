@@ -16,7 +16,7 @@
 #define ACKEE_API_VERSION_MAJOR 1
 
 // Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-#define ACKEE_API_VERSION_MINOR 7
+#define ACKEE_API_VERSION_MINOR 8
 
 // First minor version whose [`AckeeModuleDesc`] has the `ext` field.
 #define ACKEE_MODULE_EXT_MINOR 3
@@ -800,6 +800,21 @@ typedef struct {
                                 const AckeeValue *args,
                                 uint32_t arg_count,
                                 bool *out_run_here);
+    // The world height of the ground under (`x`, `z`): the height a ray straight down hits.
+    // False when there is no ground.
+    bool (*terrain_height_at)(void *host, float x, float z, float *out);
+    // The upward unit normal of the ground under (`x`, `z`).
+    bool (*terrain_normal_at)(void *host, float x, float z, AckeeVec3 *out);
+    // The splat layer with the most weight under (`x`, `z`) (for footstep sounds, say): its
+    // index in the terrain's manifest, or -1 without ground. Copies up to `capacity` bytes of
+    // the layer's UTF-8 name to `out_name` and writes its full length to `out_name_length`;
+    // either may be null.
+    int32_t (*terrain_layer_at)(void *host,
+                                float x,
+                                float z,
+                                char *out_name,
+                                size_t capacity,
+                                size_t *out_name_length);
 } AckeeApi;
 
 // Per-call context handed to component callbacks.

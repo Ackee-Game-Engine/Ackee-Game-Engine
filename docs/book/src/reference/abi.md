@@ -19,7 +19,7 @@ boundary and logged.
 
 ## Versions
 
-The API version is `major.minor` (currently **1.7**). A module records the version it was built
+The API version is `major.minor` (currently **1.8**). A module records the version it was built
 against:
 
 - the **major** version must match the engine's exactly;
@@ -49,6 +49,7 @@ Function arguments and results cross the boundary as `AckeeValue`, a tagged unio
 | 1.5 | Forces and torques, impulses at a point, angular velocity, collision-layer masks for rays and overlaps, shape casts, joint positions and motor targets |
 | 1.6 | Ragdolls: mode, state, impulses on bones, strength, bone transforms and numbers, getting up, and rays that name the bone hit |
 | 1.7 | Networking: role, authority, ownership and handing entities over, networked prefab spawns, RPC calls; `on_rep_notify`, `on_client_connected` and `on_client_disconnected` callbacks |
+| 1.8 | Terrain: the height, normal and dominant splat layer (with its name) of the ground under a point |
 
 Rust modules additionally record the edition and compiler they were built with; the engine
 refuses modules older than edition 2024.

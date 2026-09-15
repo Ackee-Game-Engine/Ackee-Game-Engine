@@ -105,6 +105,17 @@ See [Physics](physics.md) and [Ragdolls](ragdolls.md).
 
 See [Networking](networking.md).
 
+## Terrain
+
+| Rust | C++ | |
+|---|---|---|
+| `ctx.terrain_height_at(x, z)` | `terrain_height_at(x, z)` | World height of the ground under world X and Z (`Option<f32>` / `std::optional<float>`) |
+| `ctx.terrain_normal_at(x, z)` | `terrain_normal_at(x, z)` | The ground's upward normal |
+| `ctx.terrain_layer_at(x, z)` | `terrain_layer_at(x, z)` | The splat layer painted most there: `index` and `name` |
+
+They answer nothing off the terrain, over holes, or where a tile hasn't streamed in. See
+[Terrain](terrain.md).
+
 ## Sound, sprites, particles, animation and UI
 
 | Rust | C++ |

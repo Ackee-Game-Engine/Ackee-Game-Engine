@@ -41,6 +41,7 @@ fn loads_module_and_runs_lifecycle() {
             "probe_rust.Probe",
             "probe_rust.Puppet",
             "probe_rust.Rig",
+            "probe_rust.Surveyor",
             "probe_rust.Thruster"
         ]
     );
@@ -149,6 +150,16 @@ fn networking_from_gameplay_code() {
     let mut host = ScriptHost::new();
     host.load_module(&mut world, &path).unwrap();
     common::check_net(&mut host, &mut world, "probe_rust.Netter");
+    host.unload_all(&mut world);
+}
+
+#[test]
+fn terrain_queries_from_gameplay_code() {
+    let path = common::probe_rust("a");
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, &path).unwrap();
+    common::check_terrain(&mut host, &mut world, "probe_rust.Surveyor");
     host.unload_all(&mut world);
 }
 
@@ -305,6 +316,7 @@ fn hot_reload_swaps_code_and_preserves_properties() {
             "probe_rust.Probe",
             "probe_rust.Puppet",
             "probe_rust.Rig",
+            "probe_rust.Surveyor",
             "probe_rust.Thruster"
         ]
     );

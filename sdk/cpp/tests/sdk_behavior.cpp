@@ -115,6 +115,16 @@ public:
         const auto state = ragdoll_state(entity());
         const auto bone = ragdoll_bone_transform(entity(), 2);
         const auto shot = raycast_bone({0, 0, 0}, {0, 0, -1}, 10.0f);
+        // ABI 1.8
+        const auto height = terrain_height_at(1.0f, 3.0f);
+        const auto normal = terrain_normal_at(1.0f, 3.0f);
+        const auto layer = terrain_layer_at(1.0f, 3.0f);
+        const auto long_layer = terrain_layer_at(60.0f, 3.0f);
+        terrain_ok = height == 5.0f && normal && normal->y == 1.0f && layer && layer->index == 1u &&
+                     layer->name == "sand" && long_layer && long_layer->index == 3u &&
+                     long_layer->name == std::string(100, 'g') && !terrain_height_at(200.0f, 0.0f) &&
+                     !terrain_normal_at(200.0f, 0.0f) && !terrain_layer_at(200.0f, 0.0f);
+
         ragdoll_ok = ragdoll_set_mode(entity(), ackee::RagdollMode::Dynamic, 0.5f) &&
                      ragdoll_set_mode(entity(), ackee::RagdollMode::Partial, 0.1f, "spine") &&
                      !ragdoll_set_mode(entity(), ackee::RagdollMode::Partial, 0.1f) && state &&
@@ -128,6 +138,7 @@ public:
     bool media_ok = false;
     bool physics_ok = false;
     bool ragdoll_ok = false;
+    bool terrain_ok = false;
 };
 ACKEE_REGISTER(Gameplay);
 
@@ -571,6 +582,36 @@ AckeeStatus fake_net_call_rpc(void*, AckeeEntity, AckeeStr component, AckeeStr f
     return ACKEE_ERROR;
 }
 
+// ABI 1.8
+bool fake_terrain_height(void*, float x, float z, float* out) {
+    if (x > 100.0f) {
+        return false;
+    }
+    *out = 2.0f + z;
+    return true;
+}
+bool fake_terrain_normal(void*, float x, float, AckeeVec3* out) {
+    if (x > 100.0f) {
+        return false;
+    }
+    *out = AckeeVec3{0.0f, 1.0f, 0.0f};
+    return true;
+}
+std::int32_t fake_terrain_layer(void*, float x, float, char* name, std::size_t capacity, std::size_t* length) {
+    if (x > 100.0f) {
+        return -1;
+    }
+    // Past 50 m a name longer than the SDK's first buffer, to take the second call.
+    const std::string layer = x > 50.0f ? std::string(100, 'g') : "sand";
+    if (name != nullptr) {
+        std::memcpy(name, layer.data(), std::min(capacity, layer.size()));
+    }
+    if (length != nullptr) {
+        *length = layer.size();
+    }
+    return x > 50.0f ? 3 : 1;
+}
+
 const AckeeApi g_api{
     ACKEE_API_VERSION_MAJOR,
     ACKEE_API_VERSION_MINOR,
@@ -667,6 +708,9 @@ const AckeeApi g_api{
     fake_net_set_owner,
     fake_net_spawn,
     fake_net_call_rpc,
+    fake_terrain_height,
+    fake_terrain_normal,
+    fake_terrain_layer,
 };
 
 const AckeeComponentInfo* find(const AckeeModuleDesc& desc, std::string_view name) {
@@ -781,6 +825,7 @@ int main() {
     check(static_cast<Gameplay*>(gameplay_memory.get())->media_ok, "all ABI 1.2 wrappers returned the expected values");
     check(static_cast<Gameplay*>(gameplay_memory.get())->physics_ok, "all ABI 1.5 wrappers returned the expected values");
     check(static_cast<Gameplay*>(gameplay_memory.get())->ragdoll_ok, "all ABI 1.6 wrappers returned the expected values");
+    check(static_cast<Gameplay*>(gameplay_memory.get())->terrain_ok, "all ABI 1.8 wrappers returned the expected values");
     check(g_media.text == "Score" && g_media.align == ACKEE_ALIGN_RIGHT, "ui text and alignment");
     check(g_media.rect.height == 40.0f && g_media.color.g == 0.5f, "ui rect and color");
     check(g_media.burst == 12 && g_media.animation == "Walk", "particles and animation");

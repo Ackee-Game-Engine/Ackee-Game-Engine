@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use ackee_reflect::{PropertyType, PropertyValue, TypeDesc};
 
-use super::bytecode::{ConstId, Instr, Label, LocalCall, NameId, Operand, Origin, Reg};
+use super::bytecode::{ConstId, Instr, Label, LocalCall, NameId, Operand, Origin, PinSlot, Reg};
 use super::typing::{Input, TypedBody, TypedNode};
 use crate::asset::NodeId;
 use crate::diagnostic::{Diagnostic, Location};
@@ -505,6 +505,31 @@ impl<'a> Codegen<'a> {
                 }
             }
         }
+    }
+
+    /// Where the debugger can stop, and the registers of top-level nodes' output pins.
+    pub fn debug_info(&self) -> (Vec<(Label, Origin)>, Vec<PinSlot>) {
+        let mut stops: Vec<(Label, Origin)> = self
+            .blocks
+            .iter()
+            .filter(|(_, label)| (label.0 as usize) < self.code.len())
+            .map(|((node, _), label)| (*label, self.node(*node).origin))
+            .collect();
+        stops.sort_by_key(|(label, _)| *label);
+        stops.dedup_by_key(|(label, _)| *label);
+        let pins = self
+            .outputs
+            .iter()
+            .filter_map(|((node, pin), reg)| {
+                let typed = self.node(*node);
+                (typed.origin.inner.is_none()).then(|| PinSlot {
+                    node: typed.origin.node,
+                    pin: typed.def.pins[*pin].name.clone(),
+                    reg: *reg,
+                })
+            })
+            .collect();
+        (stops, pins)
     }
 
     /// Fills in jumps to blocks placed after the jump.

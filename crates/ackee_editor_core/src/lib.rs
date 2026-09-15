@@ -1,6 +1,6 @@
 //! Editor logic without a user interface: scene documents with undo/redo, keeping a live
 //! world in sync with them, picking, the scene camera, the content browser's asset model,
-//! project settings, background builds, and play-in-editor.
+//! project settings, background builds, play-in-editor, and the graph debugger.
 //!
 //! The `ackee_editor` crate puts an egui interface on top. Keeping the logic here means it
 //! is tested without a window and builds with the same Rust version as the runtime.
@@ -11,6 +11,7 @@ pub mod build;
 pub mod camera;
 mod editor;
 pub mod gizmos;
+pub mod graph_debug;
 pub mod history;
 pub mod picking;
 pub mod pie;

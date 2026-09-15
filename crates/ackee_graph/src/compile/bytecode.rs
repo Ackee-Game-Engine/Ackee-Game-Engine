@@ -227,6 +227,19 @@ pub struct Body {
     pub code: Vec<Instr>,
     /// One per instruction.
     pub origins: Vec<Origin>,
+    /// Where the debugger can stop: the start of each impure node's code (before its pure
+    /// inputs are evaluated), in instruction order.
+    pub stops: Vec<(Label, Origin)>,
+    /// The registers holding nodes' value outputs, for the debugger to read.
+    pub pins: Vec<PinSlot>,
+}
+
+/// A value output pin of a node (not one inside a macro) and the register holding it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PinSlot {
+    pub node: NodeId,
+    pub pin: String,
+    pub reg: Reg,
 }
 
 /// An event entry point into an event graph body.

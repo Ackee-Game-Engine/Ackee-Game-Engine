@@ -59,7 +59,7 @@ pub fn create(
                 ),
             ),
             ("graphs/Rotator.graph.ron", GRAPH_ROTATOR.into()),
-            (".gitignore", "/dist/\n".into()),
+            (".gitignore", "/dist/\n/.ackee/\n".into()),
         ],
     };
     for (relative, contents) in files {

@@ -118,6 +118,7 @@ dependencies = [
  "ackee_engine",
  "ackee_project",
  "ron",
+ "serde",
 ]
 
 [[package]]

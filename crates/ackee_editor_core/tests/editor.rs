@@ -1277,3 +1277,97 @@ fn graph_projects_open_without_a_module() {
     );
     assert!(editor.hierarchy().iter().any(|row| row.label == "Player"));
 }
+
+/// The graph debugger in play-in-editor: a breakpoint from the project's user file pauses
+/// play inside a graph, a step moves to the next node, a pin's value reads back, and
+/// continuing resumes play.
+#[test]
+fn graph_breakpoints_pause_play_step_and_resume() {
+    use ackee_editor_core::graph_debug::{GraphBreakpoint, GraphSection, UserFile};
+    use ackee_engine::graph::vm::StepMode;
+    use ackee_engine::graph::{NodeId, Section};
+
+    // A private copy of demo_graph and the demo assets: breakpoints are saved in the project.
+    let dir = root().join("target/ackee-test-scratch/editor/graph_debug");
+    let _ = std::fs::remove_dir_all(&dir);
+    copy_dir(
+        &root().join("samples/demo_assets"),
+        &dir.join("demo_assets"),
+    );
+    copy_dir(&root().join("samples/demo_graph"), &dir.join("demo_graph"));
+    let project = dir.join("demo_graph");
+    let open = || {
+        Editor::new(
+            World::new(),
+            EditorOptions {
+                project: Some(project.clone()),
+                ..Default::default()
+            },
+        )
+        .unwrap_or_else(|e| panic!("{e}"))
+    };
+    let set_score = GraphBreakpoint {
+        graph: "demo_graph.ScoreManager".into(),
+        section: GraphSection::EventGraph("EventGraph".into()),
+        node: 4,
+    };
+    let mut editor = open();
+    editor.set_graph_breakpoint(set_score.clone(), true);
+    assert_eq!(
+        UserFile::load(&project).graph_breakpoints,
+        std::slice::from_ref(&set_score),
+        "breakpoints live in the user file"
+    );
+    let mut editor = open();
+    assert_eq!(editor.graph_breakpoints().collect::<Vec<_>>(), [&set_score]);
+
+    let event = Section::EventGraph("EventGraph".into());
+    let frame = Duration::from_millis(16);
+    editor.play();
+    editor.update(frame);
+    assert_eq!(editor.state(), PlayState::Paused);
+    let pause = editor.graph_pause().expect("paused in a graph").clone();
+    assert_eq!(pause.type_name, "demo_graph.ScoreManager");
+    assert_eq!(pause.stack.len(), 1);
+    assert_eq!(
+        (pause.stack[0].section.clone(), pause.stack[0].node),
+        (event.clone(), NodeId(4))
+    );
+    // Paused play doesn't advance.
+    editor.update(frame);
+    assert_eq!(editor.graph_pause(), Some(&pause));
+
+    // Step over `Set score` to the Branch after it; the score it read is on its pin.
+    editor.graph_step(StepMode::Over);
+    assert_eq!(editor.state(), PlayState::Paused);
+    let stopped = editor.graph_pause().expect("still paused").stack[0].node;
+    assert_eq!(stopped, NodeId(11));
+    assert_eq!(
+        editor.graph_pin_value(&event, NodeId(3), "Result"),
+        Some(PropertyValue::F32(0.0))
+    );
+
+    // Continue: play resumes, and the breakpoint stops the next frame's Tick again.
+    editor.graph_step(StepMode::Continue);
+    assert_eq!(editor.state(), PlayState::Playing);
+    editor.update(frame);
+    assert_eq!(editor.state(), PlayState::Paused);
+    let manager = editor.graph_pause().unwrap().entity;
+    let trace = editor.graph_trace(manager, "demo_graph.ScoreManager");
+    assert!(
+        trace.iter().any(|t| t.node == NodeId(11)) && trace.iter().any(|t| t.node == NodeId(4)),
+        "{trace:?}"
+    );
+
+    // Without the breakpoint, Play continues and keeps playing.
+    editor.set_graph_breakpoint(set_score, false);
+    editor.play();
+    assert_eq!(editor.state(), PlayState::Playing);
+    for _ in 0..3 {
+        editor.update(frame);
+    }
+    assert_eq!(editor.state(), PlayState::Playing);
+    assert!(editor.graph_pause().is_none());
+    editor.stop();
+    assert!(UserFile::load(&project).graph_breakpoints.is_empty());
+}

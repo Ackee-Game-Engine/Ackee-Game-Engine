@@ -100,7 +100,7 @@ The demo is a small third-person physics game: move and jump, push crates, colle
 - [x] The book covers getting started, every engine feature in both languages, the tools and the file formats.
 
 ## Beyond Phase 5: plan overview
-Phases 6–13 turn the former stretch list into scheduled work: networking and replication, visual scripting, macOS and Web, terrain, clustered lighting and GI, plus advanced physics and ragdolls.
+Phases 6–13 turn the former stretch list into scheduled work: networking and replication, visual scripting, terrain, clustered lighting and GI, plus advanced physics and ragdolls. macOS and Web (Phase 11) is deferred while development focuses on Windows; its plan is kept at the end of the roadmap.
 
 They build on what Phase 5 shipped:
 - skeletal animation (`Animator` with cross-fades, GPU skinning up to 64 joints)
@@ -131,8 +131,8 @@ Phases that run in parallel take the next free minor when they merge, so the num
 | 1.5 | 8 | Forces, torques, impulses at a point, angular velocity, shape casts, layer-masked queries, joint motors |
 | 1.6 | 8 | Ragdoll control: modes, state, impulses on bones, strength, bone transforms, getting up, rays naming the bone hit |
 | 1.7 | 9 | Network roles, authority and ownership, `net_spawn`, RPC calls, `on_rep_notify`, client connection callbacks (per-connection input needed no ABI change) |
-| 1.8 | 10–11 | `ACKEE_LANGUAGE_GRAPH`, platform queries, save-store access |
-| 1.9 | 12 | Terrain height, normal and layer queries |
+| 1.8 | 12 | Terrain height, normal and layer queries (Phase 10's `ACKEE_LANGUAGE_GRAPH` is informational and needed no minor) |
+| later | 11 (deferred) | Platform queries, save-store access |
 
 ### Dependencies
 ```mermaid
@@ -145,16 +145,16 @@ graph TD
   P8 -.->|networked ragdolls, rewind| P9
   P6 --> P10["10 Graphs<br/>visual scripting"]
   P9 -.->|RPC nodes, replicated variables| P10
-  P7 --> P11["11 Everywhere<br/>macOS and Web"]
-  P9 --> P11
-  P10 --> P11
   P7 --> P12["12 Open World<br/>terrain"]
   P8 -->|heightfields| P12
-  P11 --> P12
   P7 --> P13["13 Global Illumination<br/>DDGI"]
   P12 --> P13
+  P7 -.-> P11["11 Everywhere (deferred)<br/>macOS and Web"]
+  P9 -.-> P11
+  P10 -.-> P11
+  P12 -.->|browser checks| P11
 ```
-After Phase 6 there are three parallel tracks: rendering (7), physics then networking (8 → 9), and visual scripting (10). Dashed edges are soft: the phase can start first and adds the linked items when the other phase lands. Web (11) comes after all three so it can check each of them on both tiers. Terrain and dynamic GI come last, and their **Done when** criteria include the web tiers.
+After Phase 6 there are three parallel tracks: rendering (7), physics then networking (8 → 9), and visual scripting (10). Dashed edges are soft: the phase can start first and adds the linked items when the other phase lands. Terrain and dynamic GI follow the rendering track. macOS and Web (11) is deferred: it comes after everything it would check, and picks up the browser-tier checks of terrain and GI when it starts.
 
 ## Phase 6: Engine foundations v2. Milestone: "Solid Ground"
 Internal work that networking, graphs, ragdolls, terrain and web would otherwise each redo on their own.
@@ -170,7 +170,7 @@ Internal work that networking, graphs, ragdolls, terrain and web would otherwise
     - [x] ABI transform calls keep world-space meaning; local-transform, parent and child calls are added (ABI 1.3, both SDKs). Despawning an entity despawns its children.
     - [x] Editor tree view, multi-selection and drag reparenting that keeps world transforms, with undo. This closes the open Phase 4 item.
   - [x] **Asynchronous sources for `ackee_vfs`**
-    - A `Source` trait behind the (still process-global) mount table: `Pack` and `DirectorySource` now, `Http` in Phase 11. `mount_source` mounts any source; later mounts win.
+    - A `Source` trait behind the (still process-global) mount table: `Pack` and `DirectorySource` now, `Http` in the deferred Web phase. `mount_source` mounts any source; later mounts win.
     - `read_async` returns a `Pending` (poll, await or wait) served by a small I/O worker pool, inline on wasm32. `ackee_asset::AssetLoader<T>` reads asynchronously and decodes images, models and text on the workers, polled per frame. The game plugin keeps its synchronous spawn-time loads so replays stay frame-exact.
     - The disk fallback is the default `disk` feature; builds without it only see mounted sources, and that configuration builds for wasm32 (`wasm-check`).
   - [x] **Static-link module mode** (deferred in Phase 5, ADR 0006)
@@ -337,7 +337,7 @@ Internal work that networking, graphs, ragdolls, terrain and web would otherwise
 
 **Risks:** WebGL2 uniform-block size limits and float render targets (`EXT_color_buffer_float`); shader permutations multiplying (keep defines per tier, not per feature); keeping TAA deterministic; slow software GPUs in CI (render tests use 640×360).
 
-## Phase 8: Advanced physics and ragdolls. Milestone: "Ragdoll Playground" ← *done*
+## Phase 8: Advanced physics and ragdolls. Milestone: "Ragdoll Playground"
 This phase stays on rapier3d and extends `crates/ackee_physics`, which today has no joints, one collider per body and three shapes.
 
 **Builds on Phase 5:** skeletal animation: `Skeleton`, `JointPose`, `AnimationClip` in `crates/ackee_asset/src/animation.rs`, and `Animator` / `SkinnedMeshRenderer` in `crates/ackee_render`, with at most 64 joints.
@@ -497,14 +497,14 @@ This phase stays on rapier3d and extends `crates/ackee_physics`, which today has
 
 **Risks:** rapier has no native cone-twist limit (approximated per axis); tuning motors and solver iterations for stable powered ragdolls; the performance budget (16 ragdolls × 16 bodies at 60 Hz); multibody joints can't form loops.
 
-## Phase 9: Networking and replication. Milestone: "Net Arena" ← *current*
+## Phase 9: Networking and replication. Milestone: "Net Arena" ← *done* (the nightly fuzz run waits for a nightly CI)
 Server-authoritative client/server, with snapshot deltas, prediction for the local player and interpolation for everything else.
 
 - [x] **Transport** (`crates/ackee_net/src/transport/`)
   - A narrow `Transport` trait with `Unreliable`, `UnreliableSequenced`, `ReliableOrdered` and `ReliableUnordered` channels.
   - Native: UDP with connect tokens and encryption, in the style of netcode.io. The first implementation wraps renet2 (evaluated in a spike first; a custom implementation is the fallback). 1200-byte MTU with fragmentation.
   - A `loopback` transport for tests and play-in-editor, and `ConditionedTransport { latency, jitter, loss, duplicate, reorder }`.
-  - Browser transports (WebTransport, WebSocket) come in Phase 11.
+  - Browser transports (WebTransport, WebSocket) come with the deferred Web phase.
   - **Shipped** (ADR 0019): `Transport` is one object-safe trait (`update(delta)`, `flush`, `poll_event`, `state`, `peers`, `send(peer, channel, bytes)`, `receive`, `disconnect`, `stats`) with `PeerId` (clients from 1; `PeerId::SERVER` is 0) and `Channel`; messages are capped at 64 KiB (`MAX_MESSAGE_BYTES`) and packets at 1200 bytes of payload, 1400 on the wire. renet2 0.16 (spike: builds on Rust 1.89; its core builds on wasm32) provides the channels behind a private module; the sequenced channel is a 4-byte sequence over its unreliable one. `LoopbackHub` gives one server and any number of clients per process, each link with `NetworkConditions { latency, jitter, loss, duplicate, reorder }` applied by a seeded, deterministic `Conditioner` on the receiver's clock (a reordered packet is delayed an extra 50 ms). `transport::udp` (feature `udp`, off for the web): `UdpServer` / `UdpClient` over renet2_netcode with `PrivateKey`, `connect_token` / `TokenParams` (client id, addresses, expiry, timeout, 256 bytes of user data) and byte round-trips for tokens, insecure servers for development, and `ConditionedSocket` for real sockets under simulated conditions.
   - **Tests:** `crates/ackee_net/tests/transport.rs` (loopback): ids and events, every channel both ways, the sequenced channel dropping overtaken messages under reordering while the plain channel keeps them, 500 reliable messages in order under 150 ms / 20 ms / 30% loss plus duplicates and reordering, a 20 KB message sliced and rebuilt under loss, the size cap, latency measured in ticks, conditions changed live, identical runs from one seed, client- and server-side disconnects, a dropped server and a dropped-before-accept client, stats measuring the round trip, and a boxed transport. `tests/udp.rs` (real sockets): two secure clients with tokens (one from the server, one from a matchmaker with user data) exchanging on every channel plus a 30 KB message, disconnects both ways, an insecure server, a wrong protocol id timing out, a token from another key refused, and conditioned sockets keeping 200 reliable messages in order while losing unreliable ones.
 - [x] **Simulation model:** 60 Hz server ticks, 30 Hz snapshots (configurable in `ackee.toml` `[net]`). Roles: `Standalone`, `DedicatedServer`, `ListenServer`, `Client`. The protocol version and replication-schema hash are checked on connect.
@@ -576,16 +576,20 @@ Server-authoritative client/server, with snapshot deltas, prediction for the loc
   - **Tests:** `crates/ackee_engine/tests/net_arena.rs` loads the sample's scene and Rust module into a dedicated server and two clients (one over a 60 ms link): each client gets a player on every machine; a strafing player shot four times by the other client at where that client saw it (more than half a metre behind the server's position for at least three shots) dies on the server, with the rewinds counted, the shooter's score replicated and the body a ragdoll on all three machines; three seconds later it is back at its spawn point on every machine, standing (kinematic) on both clients including the one predicting it, and the slower client snapped it there; a pickup taken on the server disappears on both clients through its RepNotify and comes back eight seconds later; a shot knocks the top crate off and both clients hold it where the server landed it, interpolated; the leaving client's player is removed everywhere. A C++ server (listen) takes a Rust client, which joins, gets a player and moves it with its input. `net_interpolation.rs` snaps an unmarked 20 m jump once. `parity.rs` and `ackee parity` compare the C++ and Rust arena reports and screenshots. Checked by hand: a Rust listen server and a C++ client over UDP with the player (`--listen`, `--connect`), each showing both players.
 
 **Done when:**
-- [ ] `crates/ackee_net/tests/loopback.rs`: a server and two clients with recorded inputs and zero latency; client state equals server state every tick.
-- [ ] With 150 ms latency, 20 ms jitter and 5% loss, the final server state equals the lossless run, mispredictions stay under a set limit, and interpolated entities never jump more than the teleport threshold.
-- [ ] A C++ server with Rust clients, and a Rust server with C++ clients, produce the same reports as all-Rust and all-C++ runs (net_arena parity test in CI).
-- [ ] net_arena uses 64 kbit/s or less per client with 16 bots (measured and asserted in the test).
+- [x] `crates/ackee_net/tests/loopback.rs`: a server and two clients with recorded inputs and zero latency; client state equals server state every tick.
+  - **Shipped:** `crates/ackee_engine/tests/net_loopback.rs` (not in `ackee_net`: the state is the net_arena sample's, which needs the engine and a gameplay module). A dedicated server and two bot clients play a scripted duel (`tests/support/arena.rs`: A walks, strafes onto a pickup and stands; B turns and shoots it four times; A dies and respawns) with input replayed by tick and a snapshot every tick. After every client frame, every replicated value the client holds equals the server's at that tick within the replication tolerances (the teleport flag, which comes and goes with acknowledgements, aside); the clients never correct their own walking or turning, only what the server alone decides (the spawn, the pickup, hits, the score, the respawn). Engine changes the tests led to: axes went on the wire as 256 steps over [-1, 1], which has no zero, so a released stick arrived as about 0.004 and every idle player drifted and turned slowly on the server while its client predicted it still; axes now use -127 to 127 steps (exact rest and full deflection), a client predicts its own entity from the command it sends at wire precision rather than from its raw input, and the protocol version is 3. A command identical to the one before it in an input message costs one bit (held keys are most of them: a bot's upload fell from 46 to 21 kbit/s). The server keeps an entity's `Teleported` mark, and sends it in every snapshot, until each client has acknowledged a snapshot that carried it (one lost snapshot used to lose the snap); a client acts on the first flagged pose of a run only, and also treats a pose further away than the teleport distance per tick since the last one as a teleport. The client clock ran its ticks faster or slower by shortening or lengthening the fixed step, so a client catching up simulated each tick up to 5% short (a turning player aimed a few degrees off the server); `FixedTime::set_rate` now makes steps come due faster or slower while each still simulates its full length. The clock's rate control switched between +5% and -5% on every report, which with 150 ms of latency and jitter kept overshooting into jumps (one build missed most of a client's commands); it now steers by the running average of the reports, in proportion to the error with a dead band, jumps only when the average and the latest report agree, and grows the buffer it aims for with the jitter it sees. `netplay::TickInputReplay` replays an input recording on a client by command tick rather than frame, so a lossy run and a clean one put the same input in the same server ticks; `ClientSession::replicated_values` and `client_tick` expose what a client holds. The sample: players walk and then fall as two character-controller moves (one move angled into the floor sometimes lost its horizontal part, a tick or two of walking that depended on when the player spawned), the replicated yaw wraps to [-180, 180) in 14 bits, and snapshots go out 20 times a second.
+- [x] With 150 ms latency, 20 ms jitter and 5% loss, the final server state equals the lossless run, mispredictions stay under a set limit, and interpolated entities never jump more than the teleport threshold.
+  - **Shipped:** `net_loopback.rs` plays the duel over a perfect link and over 150 ms latency, 20 ms jitter and 5% loss (both clients). Every replicated value on the server at the end matches between the two runs (score, health, pickups, positions and yaw within tolerance); each client corrects at most 10 times in either run; the server repeats at most 10 missing commands; and on both clients every remote entity shown interpolated moves at most the teleport distance (4 m) a frame, except as many snaps as teleports arrived (A's respawn, which B sees in both runs).
+- [x] A C++ server with Rust clients, and a Rust server with C++ clients, produce the same reports as all-Rust and all-C++ runs (net_arena parity test in CI).
+  - **Shipped:** `crates/ackee_engine/tests/net_arena_parity.rs` plays the duel with a Rust server and Rust clients, C++ with C++, a C++ server with Rust clients and a Rust server with C++ clients; the server's and both clients' reports (globals, named positions, sounds, ragdoll pose hashes) and the server's replicated state are byte-identical across all four. It runs in the test step of local CI (skipped without CMake unless `ACKEE_REQUIRE_CPP=1`).
+- [x] net_arena uses 64 kbit/s or less per client with 16 bots (measured and asserted in the test).
+  - **Shipped:** `crates/ackee_engine/tests/net_bandwidth.rs` runs a dedicated server and 16 bot clients with the sample's `[net]` settings for 25 seconds, each bot strafing back and forth, turning and shooting twice a second on its own phase. Sampled once a second after play starts, the transport's per-client rates peak at 58.5 kbit/s from the server and 20.7 kbit/s from a client, and the test asserts at most 64 each way, with every bot connected, 16 players on every client and hundreds of shots invoked. Before the input and yaw changes above and 20 Hz snapshots, the same run peaked at 81 and 46 kbit/s.
 - [x] Play-in-editor with one server and two clients runs headless in `crates/ackee_editor_core/tests/net_pie.rs`.
 - [ ] The fuzz targets run for 10 minutes in nightly CI without crashing. (The targets and `scripts/fuzz.sh` are in, and every target has run for 10 minutes locally without crashing; there is no nightly CI to run them yet.)
 
 **Risks:** script input changes from one global keyboard to per-connection input; the cost of rolling back whole-world physics; renet2 maintenance (keep the `Transport` trait narrow); several worlds sharing one script host; floating-point differences between C++ and Rust breaking reconciliation (the existing math-parity rules apply).
 
-## Phase 10: Visual scripting. Milestone: "Graphs"
+## Phase 10: Visual scripting. Milestone: "Graphs" ← *graph editor in progress*
 Blueprint-style graphs become a third gameplay language next to C++ and Rust. They sit behind the same component model, so reflection, saves, the inspector, hot reload and replication all work on them unchanged.
 
 - [x] **Graph assets** (`crates/ackee_graph`: no UI, no `unsafe`, builds for wasm)
@@ -652,7 +656,67 @@ Blueprint-style graphs become a third gameplay language next to C++ and Rust. Th
 
 **Risks:** scope creep (ship a limited first node set); node-editor widget effort; pausing the single-threaded editor at a breakpoint; float parity in the VM; merge conflicts in graph files.
 
-## Phase 11: macOS and Web. Milestone: "Everywhere"
+## Phase 12: Terrain. Milestone: "Open World" ← *current*
+- [ ] **Terrain data** (`crates/ackee_terrain`)
+  - A `Terrain { asset, world_size, height_scale }` component.
+  - A `*.terrain.ron` manifest plus per-tile binaries: 257×257 16-bit heights, two RGBA8 splat maps (up to 8 layers), a hole mask and a foliage density map.
+  - Tiles are cooked into the pak with content hashes.
+- [ ] **Rendering:** a CDLOD quadtree with geomorphing (continuous level of detail with smooth transitions)
+  - One shared 32×32 grid mesh, instanced per quadtree node (offset, scale, LOD level, morph range).
+  - The vertex shader reads heights with `textureLoad` and filters them manually, so it needs no vertex-stage sampling and stays within the Downlevel tier.
+  - Skirts along tile edges hide gaps between streamed LODs.
+  - Terrain renders into the cascaded shadow maps at a coarser LOD.
+- [ ] **Terrain materials:** splat blending with height-based transitions using albedo, normal and ORM texture arrays, triplanar mapping on steep slopes, and macro variation. Downlevel uses 4 layers, with triplanar only at the nearest LOD.
+- [ ] **Physics:** a rapier `HeightField` for each tile around every `StreamingSource` (cameras and players; on the server, every connected player). Holes remove heightfield cells.
+- [ ] **Streaming:** `TerrainStreamer` loads tiles in priority rings through the async VFS, uploads at most 2 tiles to the GPU per frame, and evicts least-recently-used tiles. Servers run physics-only streaming.
+- [ ] **Foliage**
+  - `FoliageLayer` assets: mesh LODs, density, scale and rotation ranges, slope and height rules, cull distance, wind.
+  - Grass is generated deterministically per cell from a hash seed and the density map, so it isn't stored.
+  - Painted trees are stored per tile with capsule colliders.
+  - Compute culling with indirect draws on Full, CPU culling on Downlevel.
+- [ ] **ABI 1.8:** `terrain_height_at`, `terrain_normal_at` and `terrain_layer_at` (for example, to choose footstep sounds).
+- [ ] **Editor tools** (`crates/ackee_editor/src/terrain/`, operations in `crates/ackee_editor_core/src/terrain.rs`)
+  - Create terrains; import and export 16-bit PNG or RAW heightmaps.
+  - Sculpt brushes (raise/lower, smooth, flatten, noise, ramp), layer painting, holes, foliage painting and erasing. Brush falloff and strength with a preview decal.
+  - Edits happen on the CPU and re-upload only the dirty region.
+  - Undo through `Edit::TerrainPatch { tile, rect, before, after }` (zstd-compressed), merged per brush stroke. Only changed tiles are saved.
+- [ ] **Networking:** the terrain asset hash is part of the connect check.
+- [ ] **Sample:** `samples/terrain_rust`, `samples/terrain_cpp`, `samples/terrain_assets`. A 2×2 km island (8×8 tiles) with a character walking on the heightfield, rolling physics balls, footstep sounds chosen by layer, grass and trees.
+
+**Done when:**
+- [ ] The terrain sample passes parity (report and screenshots) in CI on both render tiers. (Playwright parity in the browser waits for the deferred macOS and Web phase.)
+- [ ] Crack test: a flat terrain over a red clear colour, rendered from 50 camera positions across LOD and tile boundaries, shows no red below the horizon.
+- [ ] `terrain_height_at` agrees with a physics raycast within 1 cm at 10,000 random points.
+- [ ] A 4 km fly-through stays within the tile memory budget and the character never lacks a collider underneath.
+- [ ] Sculpt, paint and undo pass `ackee_editor_core` tests, and saving then reloading gives byte-identical files.
+- [ ] The sample renders in 16.6 ms or less per frame at 1080p with foliage on the RTX 4070 (recorded in `docs/perf.md`).
+
+**Risks:** height precision and texture-format limits on the Downlevel tier; hitches while streaming; foliage draw counts on Downlevel; the amount of editor tool work.
+
+## Phase 13: Dynamic global illumination. Milestone: "Global Illumination"
+Builds on Phase 7's baked GI. On the Full tier, lighting updates live as lights, doors and time of day change.
+
+- [ ] **DDGI probe volumes** (dynamic diffuse global illumination)
+  - Cascades around the camera.
+  - Each probe stores octahedral irradiance (8×8) and distance moments (16×16) in atlases, with Chebyshev visibility tests to reduce light leaking.
+  - Probes are classified and relocated out of geometry. An eighth of the probes update each frame with 64–144 rays each, with the ray rotation seeded by frame index so results are deterministic.
+- [ ] **Scene representation for rays:** a voxel clipmap (3 cascades × 64³ holding albedo, emissive and normal) voxelized in compute. Direct light from the clustered lights is injected into it, and terrain is added as a heightfield. Rays are marched through it in compute.
+- [ ] **Optional hardware ray tracing:** DDGI rays use wgpu ray queries on adapters that support them (Vulkan, DX12, Metal).
+- [ ] **Integration:** shading falls back from DDGI to the baked probe volume to IBL and spherical harmonics. Downlevel stays on baked GI.
+- [ ] **Reflections:** screen-space reflections on Full, falling back to reflection probes, with specular occlusion from GTAO.
+- [ ] **Editor:** probe and voxel debug views, GI settings, and "Bake from DDGI" to produce a baked volume for the Downlevel tier.
+- [ ] **Sample:** `samples/gi_rust`, `samples/gi_cpp`, `samples/gi_assets`. A Cornell-box-style room with a day/night cycle and a gameplay-controlled door that changes the indirect light.
+
+**Done when:**
+- [ ] The gi sample passes parity (report and screenshots on the same GPU) in CI.
+- [ ] Convergence test: after N frames, indirect brightness in the test regions is within 10% of the `ackee_bake` CPU path-traced reference, and the light-leak test room stays under its threshold.
+- [ ] GI costs at most 3 ms at 1080p on the RTX 4070 (recorded in `docs/perf.md`).
+
+**Risks:** compute performance on weaker GPUs; voxel light leaking and temporal stability; tuning effort.
+
+## Deferred: Phase 11, macOS and Web. Milestone: "Everywhere"
+**Deferred (September 2026):** development is focused on Windows for now, so this phase is out of the sequence: Phase 12 follows Phase 10 directly, and nothing after it depends on this phase. It keeps its number so that the ADRs, branches and notes that mention Phase 11 stay right, and its plan is kept as written so it can be picked up later. Until then, the Downlevel tier is verified natively (the `wasm-check` job and the Full / Downlevel rule stay, since they cost little), and the web-tier checks that Phases 12 and 13 used to list are gathered at the end of this section.
+
 The Web target has two tiers: **WebGPU** runs the Full feature set, and **WebGL2** runs Downlevel (CPU-binned clustered lights, baked GI, no compute).
 
 - [ ] **macOS runtime**
@@ -694,65 +758,12 @@ The Web target has two tiers: **WebGPU** runs the Full feature set, and **WebGL2
 - [ ] A browser net_arena client (Rust and C++ builds) plays a scripted match against a native `ackee_server` in CI.
 - [ ] The demo wasm is at most 15 MB raw and 5 MB brotli-compressed (checked in CI).
 
+**Picked up from later phases when this one lands:**
+- [ ] ABI: platform queries and save-store access (the `SaveStore` trait above).
+- [ ] Terrain (Phase 12): the terrain sample passes Playwright parity on the WebGPU and WebGL2 tiers; height precision and texture-format limits on WebGL2 are checked in the browser.
+- [ ] Dynamic GI (Phase 13): WebGPU uses reduced DDGI settings and WebGL2 stays on baked GI; the reduced settings render in the WebGPU Playwright job; the GI budget on Apple M-series is 6 ms at 1080p.
+
 **Risks:** the C++-to-wasm toolchain (libc++, exceptions); WebGPU availability and flakiness in headless CI (fallback: a self-hosted GPU runner); float render targets on WebGL2; Safari's WebGPU and WebTransport gaps (WebSocket fallback); single-threaded physics performance in the browser.
-
-## Phase 12: Terrain. Milestone: "Open World"
-- [ ] **Terrain data** (`crates/ackee_terrain`)
-  - A `Terrain { asset, world_size, height_scale }` component.
-  - A `*.terrain.ron` manifest plus per-tile binaries: 257×257 16-bit heights, two RGBA8 splat maps (up to 8 layers), a hole mask and a foliage density map.
-  - Tiles are cooked into the pak with content hashes.
-- [ ] **Rendering:** a CDLOD quadtree with geomorphing (continuous level of detail with smooth transitions)
-  - One shared 32×32 grid mesh, instanced per quadtree node (offset, scale, LOD level, morph range).
-  - The vertex shader reads heights with `textureLoad` and filters them manually, which also works on WebGL2.
-  - Skirts along tile edges hide gaps between streamed LODs.
-  - Terrain renders into the cascaded shadow maps at a coarser LOD.
-- [ ] **Terrain materials:** splat blending with height-based transitions using albedo, normal and ORM texture arrays, triplanar mapping on steep slopes, and macro variation. Downlevel uses 4 layers, with triplanar only at the nearest LOD.
-- [ ] **Physics:** a rapier `HeightField` for each tile around every `StreamingSource` (cameras and players; on the server, every connected player). Holes remove heightfield cells.
-- [ ] **Streaming:** `TerrainStreamer` loads tiles in priority rings through the async VFS, uploads at most 2 tiles to the GPU per frame, and evicts least-recently-used tiles. Servers run physics-only streaming.
-- [ ] **Foliage**
-  - `FoliageLayer` assets: mesh LODs, density, scale and rotation ranges, slope and height rules, cull distance, wind.
-  - Grass is generated deterministically per cell from a hash seed and the density map, so it isn't stored.
-  - Painted trees are stored per tile with capsule colliders.
-  - Compute culling with indirect draws on Full, CPU culling on Downlevel.
-- [ ] **ABI 1.8:** `terrain_height_at`, `terrain_normal_at` and `terrain_layer_at` (for example, to choose footstep sounds).
-- [ ] **Editor tools** (`crates/ackee_editor/src/terrain/`, operations in `crates/ackee_editor_core/src/terrain.rs`)
-  - Create terrains; import and export 16-bit PNG or RAW heightmaps.
-  - Sculpt brushes (raise/lower, smooth, flatten, noise, ramp), layer painting, holes, foliage painting and erasing. Brush falloff and strength with a preview decal.
-  - Edits happen on the CPU and re-upload only the dirty region.
-  - Undo through `Edit::TerrainPatch { tile, rect, before, after }` (zstd-compressed), merged per brush stroke. Only changed tiles are saved.
-- [ ] **Networking:** the terrain asset hash is part of the connect check.
-- [ ] **Sample:** `samples/terrain_rust`, `samples/terrain_cpp`, `samples/terrain_assets`. A 2×2 km island (8×8 tiles) with a character walking on the heightfield, rolling physics balls, footstep sounds chosen by layer, grass and trees.
-
-**Done when:**
-- [ ] The terrain sample passes parity (report and screenshots) in CI, and Playwright parity on the WebGPU and WebGL2 tiers.
-- [ ] Crack test: a flat terrain over a red clear colour, rendered from 50 camera positions across LOD and tile boundaries, shows no red below the horizon.
-- [ ] `terrain_height_at` agrees with a physics raycast within 1 cm at 10,000 random points.
-- [ ] A 4 km fly-through stays within the tile memory budget and the character never lacks a collider underneath.
-- [ ] Sculpt, paint and undo pass `ackee_editor_core` tests, and saving then reloading gives byte-identical files.
-- [ ] The sample renders in 16.6 ms or less per frame at 1080p with foliage on the RTX 4070 (recorded in `docs/perf.md`).
-
-**Risks:** height precision and texture-format limits on WebGL2; hitches while streaming; foliage draw counts on Downlevel; the amount of editor tool work.
-
-## Phase 13: Dynamic global illumination. Milestone: "Global Illumination"
-Builds on Phase 7's baked GI. On the Full tier, lighting updates live as lights, doors and time of day change.
-
-- [ ] **DDGI probe volumes** (dynamic diffuse global illumination)
-  - Cascades around the camera.
-  - Each probe stores octahedral irradiance (8×8) and distance moments (16×16) in atlases, with Chebyshev visibility tests to reduce light leaking.
-  - Probes are classified and relocated out of geometry. An eighth of the probes update each frame with 64–144 rays each, with the ray rotation seeded by frame index so results are deterministic.
-- [ ] **Scene representation for rays:** a voxel clipmap (3 cascades × 64³ holding albedo, emissive and normal) voxelized in compute. Direct light from the clustered lights is injected into it, and terrain is added as a heightfield. Rays are marched through it in compute.
-- [ ] **Optional hardware ray tracing:** DDGI rays use wgpu ray queries on adapters that support them (Vulkan, DX12, Metal).
-- [ ] **Integration:** shading falls back from DDGI to the baked probe volume to IBL and spherical harmonics. WebGPU uses reduced settings, and WebGL2 stays on baked GI.
-- [ ] **Reflections:** screen-space reflections on Full, falling back to reflection probes, with specular occlusion from GTAO.
-- [ ] **Editor:** probe and voxel debug views, GI settings, and "Bake from DDGI" to produce a baked volume for the Downlevel tier and the web.
-- [ ] **Sample:** `samples/gi_rust`, `samples/gi_cpp`, `samples/gi_assets`. A Cornell-box-style room with a day/night cycle and a gameplay-controlled door that changes the indirect light.
-
-**Done when:**
-- [ ] The gi sample passes parity (report and screenshots on the same GPU) in CI.
-- [ ] Convergence test: after N frames, indirect brightness in the test regions is within 10% of the `ackee_bake` CPU path-traced reference, and the light-leak test room stays under its threshold.
-- [ ] GI costs at most 3 ms at 1080p on the RTX 4070 and 6 ms on Apple M-series (recorded in `docs/perf.md`), and the reduced settings render in the WebGPU Playwright job.
-
-**Risks:** compute performance on the web and on Metal; voxel light leaking and temporal stability; tuning effort.
 
 ## Planned design records
 Each is written as an ADR in `docs/adr/` when its phase starts. Phase 5 used 0006 (content packs) and 0007 (immediate-mode UI), so these continue from 0008, numbered in the order they are written.
@@ -781,11 +792,11 @@ Each is written as an ADR in `docs/adr/` when its phase starts. Phase 5 used 000
 | 10 | Visual scripting execution | Bytecode VM in the host as the third module language; no JIT; instruction budgets; native export later. |
 | 10 | Graph asset format (ADR 0023) | RON with stable node ids and string keys; sorted output; unknown keys become warnings. |
 | 10 | Graph editor widget | Custom egui widget (or `egui-snarl`); debugger state kept out of assets. |
-| 11 | Web platform | wasm-bindgen, single-threaded, async init, IndexedDB saves, WebGPU→WebGL2 tier selection. |
-| 11 | C++ modules on the web | wasi-sdk objects statically linked into the Rust wasm. Rejected: Emscripten (toolchain friction with wgpu) and side modules (separate memory breaks the pointer-based ABI). |
-| 11 | macOS packaging and signing | `.app` bundles, ad-hoc signing for dev hot reload, Developer ID plus notarization for shipping. |
-| 12 | Terrain | CDLOD with geomorphing, WebGL2-safe vertex texture fetch, 257² tiles, per-tile heightfields, ring streaming, procedural grass. |
+| 12 | Terrain | CDLOD with geomorphing, Downlevel-safe vertex texture fetch, 257² tiles, per-tile heightfields, ring streaming, procedural grass. |
 | 13 | Dynamic GI | DDGI probes traced through a compute voxel clipmap; hardware RT optional; Downlevel uses baked GI. |
+| 11 (deferred) | Web platform | wasm-bindgen, single-threaded, async init, IndexedDB saves, WebGPU→WebGL2 tier selection. |
+| 11 (deferred) | C++ modules on the web | wasi-sdk objects statically linked into the Rust wasm. Rejected: Emscripten (toolchain friction with wgpu) and side modules (separate memory breaks the pointer-based ABI). |
+| 11 (deferred) | macOS packaging and signing | `.app` bundles, ad-hoc signing for dev hot reload, Developer ID plus notarization for shipping. |
 | all | Parity and golden-image policy | Byte-identical C++ vs Rust (and graphs) on the same machine; SSIM tolerance across platforms and tiers; performance budgets measured by hand. |
 
 ## Future and stretch

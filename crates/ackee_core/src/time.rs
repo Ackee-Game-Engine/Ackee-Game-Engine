@@ -130,6 +130,7 @@ pub struct FixedTime {
     timestep: FixedTimestep,
     tick: u64,
     steps_this_frame: u32,
+    rate: f32,
 }
 
 impl Default for FixedTime {
@@ -145,6 +146,7 @@ impl FixedTime {
             timestep: FixedTimestep::new(step),
             tick: 0,
             steps_this_frame: 0,
+            rate: 1.0,
         }
     }
 
@@ -178,8 +180,28 @@ impl FixedTime {
         self.timestep.alpha()
     }
 
+    /// How fast steps come due: at 1.05, a step runs every 1/1.05 of its length. Each step
+    /// still simulates its full length, so a networked client can run slightly ahead or behind
+    /// the server's clock while simulating exactly what the server does.
+    pub fn rate(&self) -> f32 {
+        self.rate
+    }
+
+    pub fn set_rate(&mut self, rate: f32) {
+        self.rate = if rate.is_finite() && rate > 0.0 {
+            rate
+        } else {
+            1.0
+        };
+    }
+
     /// Adds a frame's time and returns how many fixed steps to run.
     pub fn advance(&mut self, delta: Duration) -> u32 {
+        let delta = if self.rate == 1.0 {
+            delta
+        } else {
+            delta.mul_f32(self.rate)
+        };
         self.steps_this_frame = self.timestep.advance(delta);
         self.steps_this_frame
     }
@@ -237,5 +259,18 @@ mod tests {
             assert_eq!(sixty.advance(Duration::from_secs_f64(1.0 / 60.0)), 1);
         }
         assert_eq!(sixty.alpha(), 0.0);
+    }
+
+    #[test]
+    fn a_faster_rate_runs_more_steps_of_the_same_length() {
+        let mut fixed = FixedTime::new(Duration::from_millis(10));
+        fixed.set_rate(1.5);
+        assert_eq!(fixed.step(), Duration::from_millis(10));
+        let steps: u32 = (0..10)
+            .map(|_| fixed.advance(Duration::from_millis(10)))
+            .sum();
+        assert_eq!(steps, 15);
+        fixed.set_rate(f32::NAN);
+        assert_eq!(fixed.rate(), 1.0);
     }
 }

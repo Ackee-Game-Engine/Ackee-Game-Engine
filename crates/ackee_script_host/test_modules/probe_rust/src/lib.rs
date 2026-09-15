@@ -675,14 +675,144 @@ impl Behaviour for Mover {
     }
 }
 
+/// Networking from gameplay code (ABI 1.7): role and ownership queries, handing the entity
+/// over, networked spawns, an RPC through its generated wrapper, replicated notifications
+/// and client connections. `CppNetter` in the C++ probe does exactly the same.
+#[derive(Component, Debug, Default)]
+pub struct Netter {
+    /// What `query` found: the `NetMode` as 0 to 3, and so on.
+    #[property]
+    mode: u32,
+    #[property]
+    is_server: bool,
+    #[property]
+    local_client: u32,
+    #[property]
+    authority: bool,
+    #[property]
+    controlled: bool,
+    /// The owner's client id, 0 for the server, or 0xFFFFFFFF when not replicated.
+    #[property]
+    owner: u32,
+    #[property(replicated, notify = on_health)]
+    health: i32,
+    /// Calls to `on_health`, and to `on_rep_notify` with the property it named.
+    #[property]
+    health_notices: i32,
+    #[property]
+    rep_notices: i32,
+    #[property]
+    notified_field: AString,
+    #[property]
+    connected: i32,
+    #[property]
+    disconnected: i32,
+    #[property]
+    last_client: u32,
+    /// Calls to `ping` and their amounts added up.
+    #[property]
+    pings: i32,
+    #[property]
+    ping_total: i32,
+}
+
+fn net_owner_of(id: u32) -> NetOwner {
+    if id == 0 {
+        NetOwner::Server
+    } else {
+        NetOwner::Client(id)
+    }
+}
+
+#[ackee::functions]
+impl Netter {
+    #[function(rpc = server, reliable)]
+    fn ping(&mut self, amount: i32) {
+        self.pings += 1;
+        self.ping_total += amount;
+    }
+
+    #[function]
+    fn on_health(&mut self) {
+        self.health_notices += 1;
+    }
+
+    /// Records what the engine says about this machine and this entity.
+    #[function]
+    fn query(&mut self, ctx: &mut Context<'_>) {
+        let me = ctx.entity();
+        self.mode = match ctx.net_mode() {
+            NetMode::Standalone => 0,
+            NetMode::DedicatedServer => 1,
+            NetMode::ListenServer => 2,
+            NetMode::Client => 3,
+        };
+        self.is_server = ctx.net_is_server();
+        self.local_client = ctx.net_local_client().unwrap_or(0);
+        self.authority = ctx.net_has_authority(me);
+        self.controlled = ctx.net_is_locally_controlled(me);
+        self.owner = match ctx.net_owner(me) {
+            None => u32::MAX,
+            Some(NetOwner::Server) => 0,
+            Some(NetOwner::Client(id)) => id,
+        };
+    }
+
+    /// Calls `ping` as an RPC through the generated wrapper.
+    #[function]
+    fn send_ping(&mut self, ctx: &mut Context<'_>, amount: i32) -> bool {
+        self.rpc_ping(ctx, amount)
+    }
+
+    /// `net_call_rpc` on a function that is not an RPC: must fail.
+    #[function]
+    fn call_plain(&mut self, ctx: &mut Context<'_>) -> bool {
+        let me = ctx.entity();
+        ctx.net_call_rpc(me, "Netter", "on_health", &[]).is_some()
+    }
+
+    #[function]
+    fn give(&mut self, ctx: &mut Context<'_>, owner: u32) -> bool {
+        let me = ctx.entity();
+        ctx.net_set_owner(me, net_owner_of(owner))
+    }
+
+    #[function]
+    fn spawn(&mut self, ctx: &mut Context<'_>, prefab: &str, owner: u32) -> Entity {
+        ctx.net_spawn(prefab, Vec3::new(1.0, 2.0, 3.0), net_owner_of(owner))
+            .unwrap_or_default()
+    }
+}
+
+impl Behaviour for Netter {
+    fn on_rep_notify(&mut self, _ctx: &mut Context<'_>, field: &str) {
+        self.rep_notices += 1;
+        self.notified_field.set(field);
+    }
+
+    fn on_client_connected(&mut self, _ctx: &mut Context<'_>, client: u32) {
+        self.connected += 1;
+        self.last_client = client;
+    }
+
+    fn on_client_disconnected(&mut self, _ctx: &mut Context<'_>, client: u32) {
+        self.disconnected += 1;
+        self.last_client = client;
+    }
+}
+
 #[cfg(not(probe_variant_b))]
 ackee::module!(
     "probe_rust",
-    [Probe, Despawner, Rig, Inventory, Thruster, Puppet, Mover]
+    [
+        Probe, Despawner, Rig, Inventory, Thruster, Puppet, Mover, Netter
+    ]
 );
 
 #[cfg(probe_variant_b)]
 ackee::module!(
     "probe_rust",
-    [Probe, Added, Rig, Inventory, Thruster, Puppet, Mover]
+    [
+        Probe, Added, Rig, Inventory, Thruster, Puppet, Mover, Netter
+    ]
 );

@@ -74,6 +74,16 @@ private:
 #define ACKEE_FUNCTION(Name, ...) \
     ::ackee::detail::make_function<&ackee_self::Name>(#Name, ::ackee::detail::function_options(__VA_ARGS__))
 
+/// One RPC for ACKEE_FUNCTIONS: ACKEE_FUNCTION that must name where it runs (`ackee::server`,
+/// `ackee::client` or `ackee::multicast`; also `ackee::reliable` and `ackee::params`). Call it
+/// with `rpc(&Self::Name, args...)`.
+#define ACKEE_RPC(Name, ...)                                                                   \
+    ([] {                                                                                      \
+        static_assert(::ackee::detail::has_rpc_kind(::ackee::detail::function_options(__VA_ARGS__)), \
+                      "ACKEE_RPC needs ackee::server, ackee::client or ackee::multicast");     \
+    }(),                                                                                       \
+     ::ackee::detail::make_function<&ackee_self::Name>(#Name, ::ackee::detail::function_options(__VA_ARGS__)))
+
 /// Declares the events a component emits with `emit_event`; it leaves the access specifier
 /// at `private:`.
 ///

@@ -450,6 +450,9 @@ unsafe fn parse_component(
             on_tick: raw.on_tick,
             on_end_play: raw.on_end_play,
             on_fixed_tick: ext.on_fixed_tick,
+            on_rep_notify: ext.on_rep_notify,
+            on_client_connected: ext.on_client_connected,
+            on_client_disconnected: ext.on_client_disconnected,
         },
     })
 }
@@ -476,6 +479,14 @@ mod tests {
         _: *mut std::ffi::c_void,
         _: *const AckeeContext,
         _: f32,
+    ) -> AckeeStatus {
+        ACKEE_OK
+    }
+
+    unsafe extern "C" fn client(
+        _: *mut std::ffi::c_void,
+        _: *const AckeeContext,
+        _: u32,
     ) -> AckeeStatus {
         ACKEE_OK
     }
@@ -514,6 +525,7 @@ mod tests {
             AckeeComponentExt {
                 on_fixed_tick: Some(tick),
                 function_count: 7,
+                on_client_connected: Some(client),
                 ..zeroed
             },
             zeroed,
@@ -528,6 +540,7 @@ mod tests {
         let read = unsafe { read_component_exts(Some(&ext), 2) }.unwrap();
         assert!(read[0].on_fixed_tick.is_some());
         assert_eq!(read[0].function_count, 7);
+        assert!(read[0].on_client_connected.is_some());
         assert!(read[1].on_fixed_tick.is_none());
 
         // A 1.3 module's entries end after `on_fixed_tick`: the 1.4 fields read as zero.
@@ -539,6 +552,16 @@ mod tests {
         let read = unsafe { read_component_exts(Some(&v13), 1) }.unwrap();
         assert!(read[0].on_fixed_tick.is_some());
         assert_eq!(read[0].function_count, 0, "not read past the recorded size");
+
+        // A 1.4–1.6 module's entries end before the 1.7 callbacks.
+        let v16 = AckeeModuleExt {
+            component_ext_size: std::mem::offset_of!(AckeeComponentExt, on_rep_notify) as u32,
+            ..ext
+        };
+        // SAFETY: the entries are larger than the size claimed.
+        let read = unsafe { read_component_exts(Some(&v16), 1) }.unwrap();
+        assert_eq!(read[0].function_count, 7);
+        assert!(read[0].on_client_connected.is_none() && read[0].on_rep_notify.is_none());
 
         // An extension struct too small for the table: defaults.
         let short = AckeeModuleExt {

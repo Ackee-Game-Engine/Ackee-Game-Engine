@@ -31,7 +31,9 @@
 //! whose tables record their own sizes; new module data is appended there. Since 1.4 the
 //! extension tables also describe property metadata, enums, structs, functions and events,
 //! and since 1.5 the API has the full physics set: forces, torques, impulses at a point,
-//! angular velocity, layer masks, shape casts and joints. 1.6 adds ragdoll control.
+//! angular velocity, layer masks, shape casts and joints. 1.6 adds ragdoll control, and 1.7
+//! networking: roles, authority and ownership, networked spawns, RPC calls, and the
+//! `on_rep_notify`, `on_client_connected` and `on_client_disconnected` callbacks.
 
 #![allow(non_camel_case_types)]
 
@@ -40,7 +42,7 @@ use std::ffi::{c_char, c_void};
 /// Major ABI version. Bumped only for breaking changes.
 pub const ACKEE_API_VERSION_MAJOR: u32 = 1;
 /// Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-pub const ACKEE_API_VERSION_MINOR: u32 = 6;
+pub const ACKEE_API_VERSION_MINOR: u32 = 7;
 
 /// First minor version whose [`AckeeModuleDesc`] has the `ext` field.
 pub const ACKEE_MODULE_EXT_MINOR: u32 = 3;
@@ -211,6 +213,21 @@ pub const ACKEE_JOINT_AXIS_ANGULAR_Z: u32 = 5;
 /// A layer mask naming every collision layer. Bit `i` of a mask is the project's layer `i`;
 /// [`AckeeApi::physics_layer_mask`] gives a named layer's bit.
 pub const ACKEE_LAYERS_ALL: u32 = 0xFFFF_FFFF;
+
+// ----- Networking (ABI 1.7) ---------------------------------------------------------------
+
+/// [`AckeeApi::net_mode`]: no networking.
+pub const ACKEE_NET_STANDALONE: u32 = 0;
+/// A server without a local player.
+pub const ACKEE_NET_DEDICATED_SERVER: u32 = 1;
+/// A server with a local player.
+pub const ACKEE_NET_LISTEN_SERVER: u32 = 2;
+/// Connected to a server.
+pub const ACKEE_NET_CLIENT: u32 = 3;
+/// The owner id of the server (and of entities no client owns).
+pub const ACKEE_NET_SERVER: u32 = 0;
+/// [`AckeeApi::net_owner`] of an entity that is not replicated.
+pub const ACKEE_NET_NO_OWNER: u32 = 0xFFFF_FFFF;
 
 // ----- Ragdolls (ABI 1.6) ------------------------------------------------------------------
 
@@ -499,6 +516,19 @@ pub type AckeeTickFn = unsafe extern "C" fn(
     context: *const AckeeContext,
     delta_seconds: f32,
 ) -> AckeeStatus;
+/// The type of [`AckeeComponentExt::on_client_connected`] and `on_client_disconnected`
+/// (ABI 1.7): `client` is the client's id.
+pub type AckeeClientFn = unsafe extern "C" fn(
+    object: *mut c_void,
+    context: *const AckeeContext,
+    client: u32,
+) -> AckeeStatus;
+/// The type of [`AckeeComponentExt::on_rep_notify`]: `field` is the property's name.
+pub type AckeeRepNotifyFn = unsafe extern "C" fn(
+    object: *mut c_void,
+    context: *const AckeeContext,
+    field: AckeeStr,
+) -> AckeeStatus;
 /// Calls a component function; see [`AckeeFunctionInfo::invoke`].
 pub type AckeeInvokeFn = unsafe extern "C" fn(
     object: *mut c_void,
@@ -616,6 +646,33 @@ pub struct AckeeComponentExt {
     pub event_size: u32,
     pub _reserved: u32,
     pub events: *const AckeeEventInfo,
+
+    // ----- ABI 1.7 --------------------------------------------------------------------------
+    /// On a client, after snapshot or spawn data changed a property flagged `notify`
+    /// (after the property's named notify function, if it has one).
+    pub on_rep_notify: Option<
+        unsafe extern "C" fn(
+            object: *mut c_void,
+            context: *const AckeeContext,
+            field: AckeeStr,
+        ) -> AckeeStatus,
+    >,
+    /// On a server, for objects that have begun play, when a client has joined.
+    pub on_client_connected: Option<
+        unsafe extern "C" fn(
+            object: *mut c_void,
+            context: *const AckeeContext,
+            client: u32,
+        ) -> AckeeStatus,
+    >,
+    /// On a server, for objects that have begun play, when a client has left.
+    pub on_client_disconnected: Option<
+        unsafe extern "C" fn(
+            object: *mut c_void,
+            context: *const AckeeContext,
+            client: u32,
+        ) -> AckeeStatus,
+    >,
 }
 
 /// Engine functions available to modules. Append-only; see the crate docs.
@@ -1098,6 +1155,56 @@ pub struct AckeeApi {
         out: *mut AckeeRayHit,
         out_bone: *mut i32,
     ) -> bool,
+
+    // ----- ABI 1.7 --------------------------------------------------------------------------
+    // Networking. Without a session every machine is standalone: it has authority, controls
+    // the entities no client owns, and RPCs run where they are called.
+    /// This machine's role: an `ACKEE_NET_*` mode constant.
+    pub net_mode: unsafe extern "C" fn(host: *mut c_void) -> u32,
+    /// Whether this machine is a dedicated or listen server.
+    pub net_is_server: unsafe extern "C" fn(host: *mut c_void) -> bool,
+    /// This client's id once it has joined a server; `ACKEE_NET_SERVER` (0) otherwise.
+    pub net_local_client: unsafe extern "C" fn(host: *mut c_void) -> u32,
+    /// Whether this machine decides the entity's state: true on servers and in standalone
+    /// play, false on clients (whose own entities are predicted, not decided).
+    pub net_has_authority: unsafe extern "C" fn(host: *mut c_void, entity: AckeeEntity) -> bool,
+    /// Whether this machine's player controls the entity: on a client, the entities it
+    /// owns; on a listen server or in standalone play, the ones no client owns; on a
+    /// dedicated server, none.
+    pub net_is_locally_controlled:
+        unsafe extern "C" fn(host: *mut c_void, entity: AckeeEntity) -> bool,
+    /// The id of the client that owns a replicated entity, `ACKEE_NET_SERVER` when no client
+    /// does, or `ACKEE_NET_NO_OWNER` for an entity that is not replicated.
+    pub net_owner: unsafe extern "C" fn(host: *mut c_void, entity: AckeeEntity) -> u32,
+    /// Hands a replicated entity to a client (or back to the server with
+    /// `ACKEE_NET_SERVER`). Only a machine with authority may; clients learn of it.
+    pub net_set_owner:
+        unsafe extern "C" fn(host: *mut c_void, entity: AckeeEntity, owner: u32) -> AckeeStatus,
+    /// Spawns a prefab (UTF-8 asset path, pointer and length) at `position` owned by `owner`,
+    /// like `spawn_prefab`, and sends it to clients if it is replicated. The prefab is
+    /// instantiated at the end of the frame. Only a machine with authority may.
+    pub net_spawn: unsafe extern "C" fn(
+        host: *mut c_void,
+        prefab: *const c_char,
+        prefab_length: usize,
+        position: *const AckeeVec3,
+        owner: u32,
+        out: *mut AckeeEntity,
+    ) -> AckeeStatus,
+    /// Calls an RPC-flagged function of a component on an entity where its flags say it
+    /// runs. Fails for functions without an RPC flag and for calls the engine refuses (a
+    /// client calling another's server RPC, or a client or multicast RPC). When the call
+    /// also runs here on the object whose callback is making it, the engine cannot call
+    /// into that object: it sets `out_run_here` and the caller runs the function itself.
+    pub net_call_rpc: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        component: AckeeStr,
+        function: AckeeStr,
+        args: *const AckeeValue,
+        arg_count: u32,
+        out_run_here: *mut bool,
+    ) -> AckeeStatus,
 }
 
 /// Result of [`AckeeApi::move_character`].
@@ -1187,7 +1294,9 @@ const _: () = {
     assert!(std::mem::offset_of!(AckeeModuleDesc, ext) == ACKEE_MODULE_DESC_V1_SIZE);
     assert!(size_of::<AckeeModuleDesc>() == 56);
     assert!(size_of::<AckeeModuleExt>() == 48);
-    assert!(size_of::<AckeeComponentExt>() == 56);
+    assert!(size_of::<AckeeComponentExt>() == 80);
+    // A 1.4–1.6 module's entries end where the 1.7 callbacks begin.
+    assert!(std::mem::offset_of!(AckeeComponentExt, on_rep_notify) == 56);
     assert!(size_of::<AckeeFieldExt>() == 88);
     assert!(size_of::<AckeeValue>() == 24);
     assert!(size_of::<AckeeString>() == 16);

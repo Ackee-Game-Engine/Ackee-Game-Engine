@@ -6,7 +6,8 @@ use std::ptr::NonNull;
 use ackee_ecs::ComponentId;
 use ackee_reflect::{EventDesc, FieldDesc, FunctionDesc};
 use ackee_script_api::{
-    AckeeCallbackFn, AckeeConstructFn, AckeeDestructFn, AckeeInvokeFn, AckeeTickFn,
+    AckeeCallbackFn, AckeeClientFn, AckeeConstructFn, AckeeDestructFn, AckeeInvokeFn,
+    AckeeRepNotifyFn, AckeeTickFn,
 };
 
 /// Function pointers into the currently loaded module code for a type.
@@ -18,6 +19,9 @@ pub(crate) struct ScriptVTable {
     pub(crate) on_tick: Option<AckeeTickFn>,
     pub(crate) on_end_play: Option<AckeeCallbackFn>,
     pub(crate) on_fixed_tick: Option<AckeeTickFn>,
+    pub(crate) on_rep_notify: Option<AckeeRepNotifyFn>,
+    pub(crate) on_client_connected: Option<AckeeClientFn>,
+    pub(crate) on_client_disconnected: Option<AckeeClientFn>,
 }
 
 /// Host-owned record for one script component type. Never freed or moved.

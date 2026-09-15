@@ -11,8 +11,8 @@ use ackee_scene::Transform;
 use ackee_script_api::*;
 
 use crate::{
-    ScriptEvent, ScriptHost, api_gameplay, api_hierarchy, api_media, api_physics, api_ragdoll,
-    api_reflect,
+    ScriptEvent, ScriptHost, api_gameplay, api_hierarchy, api_media, api_net, api_physics,
+    api_ragdoll, api_reflect,
 };
 use crate::{from_abi_entity, to_abi_entity};
 
@@ -103,6 +103,15 @@ pub(crate) static HOST_API: AckeeApi = AckeeApi {
     ragdoll_bone_index: api_ragdoll::ragdoll_bone_index,
     ragdoll_get_up: api_ragdoll::ragdoll_get_up,
     raycast_bone: api_ragdoll::raycast_bone,
+    net_mode: api_net::net_mode,
+    net_is_server: api_net::net_is_server,
+    net_local_client: api_net::net_local_client,
+    net_has_authority: api_net::net_has_authority,
+    net_is_locally_controlled: api_net::net_is_locally_controlled,
+    net_owner: api_net::net_owner,
+    net_set_owner: api_net::net_set_owner,
+    net_spawn: api_net::net_spawn,
+    net_call_rpc: api_reflect::net_call_rpc,
 };
 
 /// State behind the opaque `host` pointer during script callbacks.

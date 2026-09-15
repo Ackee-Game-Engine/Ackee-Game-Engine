@@ -43,8 +43,10 @@ using ackee::Property;
 using ackee::PropertyValue;
 using ackee::TransformRef;
 
-// Physics (ABI 1.5) and ragdolls (ABI 1.6).
+// Physics (ABI 1.5), ragdolls (ABI 1.6) and networking (ABI 1.7).
 using ackee::JointAxis;
+using ackee::net_server;
+using ackee::NetMode;
 using ackee::LayerMask;
 using ackee::RagdollMode;
 using ackee::RagdollState;

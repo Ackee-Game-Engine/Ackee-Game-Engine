@@ -116,11 +116,22 @@ unsafe fn abi_args<'a>(args: *const AckeeValue, count: u32) -> &'a [AckeeValue] 
     unsafe { std::slice::from_raw_parts(args, count as usize) }
 }
 
-/// What `call_function` found to do.
+/// What a call by name found to do.
 enum Prepared {
     Call(crate::PreparedCall),
     /// An RPC the router sent elsewhere.
     Sent,
+    /// An RPC that runs here, on the object whose callback is making the call.
+    RunHere,
+}
+
+/// How a call by name was made.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CallMode {
+    /// `call_function`: any function; the result is written out.
+    Function,
+    /// `net_call_rpc`: RPC-flagged functions only; no result.
+    Rpc,
 }
 
 pub(crate) unsafe extern "C" fn call_function(
@@ -132,13 +143,80 @@ pub(crate) unsafe extern "C" fn call_function(
     arg_count: u32,
     out: *mut AckeeValue,
 ) -> AckeeStatus {
+    // SAFETY: forwarded module contract.
+    let (status, _) = unsafe {
+        call_by_name(
+            host,
+            entity,
+            component,
+            function,
+            args,
+            arg_count,
+            out,
+            CallMode::Function,
+        )
+    };
+    status
+}
+
+pub(crate) unsafe extern "C" fn net_call_rpc(
+    host: *mut c_void,
+    entity: AckeeEntity,
+    component: AckeeStr,
+    function: AckeeStr,
+    args: *const AckeeValue,
+    arg_count: u32,
+    out_run_here: *mut bool,
+) -> AckeeStatus {
+    // SAFETY: forwarded module contract.
+    let (status, run_here) = unsafe {
+        call_by_name(
+            host,
+            entity,
+            component,
+            function,
+            args,
+            arg_count,
+            std::ptr::null_mut(),
+            CallMode::Rpc,
+        )
+    };
+    if !out_run_here.is_null() {
+        // SAFETY: `out_run_here` is writable (module contract).
+        unsafe { out_run_here.write(status == ACKEE_OK && run_here) };
+    }
+    status
+}
+
+/// Calls a function by name; returns the status and whether the caller must run it itself
+/// (an RPC that runs on the calling object).
+///
+/// # Safety
+/// The module contract of `call_function`: valid strings, `arg_count` readable arguments,
+/// and a writable (or null) `out`.
+#[allow(clippy::too_many_arguments)]
+unsafe fn call_by_name(
+    host: *mut c_void,
+    entity: AckeeEntity,
+    component: AckeeStr,
+    function: AckeeStr,
+    args: *const AckeeValue,
+    arg_count: u32,
+    out: *mut AckeeValue,
+    mode: CallMode,
+) -> (AckeeStatus, bool) {
+    let name = if mode == CallMode::Rpc {
+        "net_call_rpc"
+    } else {
+        "call_function"
+    };
     // SAFETY: the module passes valid strings and arguments.
     let (Some(component), Some(function), args) = (
         unsafe { str_arg(component) },
         unsafe { str_arg(function) },
         unsafe { abi_args(args, arg_count) },
     ) else {
-        return ACKEE_ERROR;
+        return (ACKEE_ERROR, false);
     };
     let target = from_abi_entity(entity);
     // Look everything up with the world borrowed, then call with nothing borrowed: the
@@ -149,7 +227,7 @@ pub(crate) unsafe extern "C" fn call_function(
         let call = match script_host.prepare_call(world, target, component, function) {
             Ok(call) => call,
             Err(error) => {
-                ackee_core::log::warn!(target: "script", %error, "call_function failed");
+                ackee_core::log::warn!(target: "script", %error, "{name} failed");
                 return None;
             }
         };
@@ -162,32 +240,41 @@ pub(crate) unsafe extern "C" fn call_function(
         let values = match values {
             Some(values) if args.len() == call.desc.params.len() => values,
             _ => {
-                ackee_core::log::warn!(target: "script", function, "call_function: bad arguments");
+                ackee_core::log::warn!(target: "script", function, "{name}: bad arguments");
                 return None;
             }
         };
         if let Err(error) = call.desc.check_args(&values) {
-            ackee_core::log::warn!(target: "script", %error, "call_function: bad arguments");
+            ackee_core::log::warn!(target: "script", %error, "{name}: bad arguments");
             return None;
         }
+        let rpc = crate::is_rpc(&call.desc);
+        if mode == CallMode::Rpc && !rpc {
+            ackee_core::log::warn!(target: "script", function, "net_call_rpc: the function is not an RPC");
+            return None;
+        }
+        let active = state.active_objects.contains(&call.object);
         // An RPC may run elsewhere; that needs no local object, so a component may send
         // its own RPCs from its callbacks.
-        if crate::is_rpc(&call.desc) {
+        if rpc {
             let component = script_host.resolve_type(component).ok()?;
             match script_host.route_call(world, target, &component, &call.desc, &values) {
                 CallRoute::Local | CallRoute::LocalAndRemote => {}
                 CallRoute::Remote => return Some(Prepared::Sent),
                 CallRoute::Denied(reason) => {
-                    ackee_core::log::warn!(target: "script", function, %reason, "call_function: refused");
+                    ackee_core::log::warn!(target: "script", function, %reason, "{name}: refused");
                     return None;
                 }
             }
+            if active && mode == CallMode::Rpc {
+                return Some(Prepared::RunHere);
+            }
         }
-        if state.active_objects.contains(&call.object) {
+        if active {
             ackee_core::log::warn!(
                 target: "script",
                 function,
-                "call_function: the component is running a callback and can't be called through the engine"
+                "{name}: the component is running a callback and can't be called through the engine"
             );
             return None;
         }
@@ -195,14 +282,15 @@ pub(crate) unsafe extern "C" fn call_function(
         Some(Prepared::Call(call))
     });
     let call = match prepared {
-        None => return ACKEE_ERROR,
+        None => return (ACKEE_ERROR, false),
         Some(Prepared::Sent) => {
             if !out.is_null() {
                 // SAFETY: `out` is writable (module contract); zeroed is "no result".
                 unsafe { out.write(std::mem::zeroed()) };
             }
-            return ACKEE_OK;
+            return (ACKEE_OK, false);
         }
+        Some(Prepared::RunHere) => return (ACKEE_OK, true),
         Some(Prepared::Call(call)) => call,
     };
     let context = AckeeContext {
@@ -227,12 +315,12 @@ pub(crate) unsafe extern "C" fn call_function(
         state.active_objects.retain(|&o| o != call.object);
     });
     if status != ACKEE_OK {
-        return ACKEE_ERROR;
+        return (ACKEE_ERROR, false);
     }
     if let Some(returns) = &call.desc.returns {
         if result.type_ != returns.kind() as u32 {
             ackee_core::log::warn!(target: "script", function, "function returned the wrong type");
-            return ACKEE_ERROR;
+            return (ACKEE_ERROR, false);
         }
         if !out.is_null() {
             // SAFETY: `out` is writable (module contract).
@@ -242,7 +330,7 @@ pub(crate) unsafe extern "C" fn call_function(
         // SAFETY: as above.
         unsafe { out.write(std::mem::zeroed()) };
     }
-    ACKEE_OK
+    (ACKEE_OK, false)
 }
 
 pub(crate) unsafe extern "C" fn event_emit(

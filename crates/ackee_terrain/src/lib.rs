@@ -13,6 +13,7 @@
 //! heights agree with physics.
 
 pub mod asset;
+pub mod foliage;
 pub mod lod;
 pub mod manifest;
 pub mod material;
@@ -25,6 +26,7 @@ use std::path::PathBuf;
 use ackee_core::math::Vec3;
 
 pub use asset::{SaveReport, TerrainAsset, decode_tile, load_tile};
+pub use foliage::{FOLIAGE_SUFFIX, FoliageInstance, FoliageLayer, GrassLayer};
 pub use manifest::{
     MANIFEST_SUFFIX, MANIFEST_VERSION, MAX_TILES, TILE_EXTENSION, TerrainLayer, TerrainManifest,
     TextureKind, tile_dir, tile_path,
@@ -32,7 +34,7 @@ pub use manifest::{
 pub use streaming::{
     StreamingRequest, StreamingSettings, StreamingUpdate, TILE_MEMORY, TerrainStreamer,
 };
-pub use tile::{CELL_RESOLUTION, MAX_LAYERS, TileData, VERTEX_RESOLUTION};
+pub use tile::{CELL_RESOLUTION, MAX_LAYERS, MAX_TREES, TileData, TreeInstance, VERTEX_RESOLUTION};
 
 /// Places a terrain asset in the world, centered on the entity.
 #[derive(Debug, Clone, PartialEq)]

@@ -73,6 +73,11 @@ impl Frustum {
         Self([r3 + r0, r3 - r0, r3 + r1, r3 - r1, r2, r3 - r2])
     }
 
+    /// The planes, facing inward: `dot(xyz, point) + w >= 0` inside (not normalized).
+    pub fn planes(&self) -> [Vec4; 6] {
+        self.0
+    }
+
     /// Whether a box transformed by `model` may be inside. Conservative: boxes crossing a
     /// plane count as visible.
     pub fn intersects(&self, model: &Mat4, bounds: &Aabb) -> bool {
@@ -167,6 +172,12 @@ pub struct RenderStats {
     pub terrain_nodes: u32,
     /// Terrain nodes drawn into the shadow cascades, summed over the cascades.
     pub terrain_shadow_nodes: u32,
+    /// Foliage instances in patches near enough and in view.
+    pub foliage_candidates: u32,
+    /// Foliage instances drawn (Downlevel), or culled on the GPU (Full: the candidates).
+    pub foliage_instances: u32,
+    /// Foliage instances drawn into the shadow cascades, summed over the cascades.
+    pub foliage_shadow_instances: u32,
 }
 
 /// Where per-object data lives on the GPU.

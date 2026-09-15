@@ -31,8 +31,8 @@ An entity with a `terrain` component places one, centered on the entity:
 
 Only the entity's position applies: terrains are not rotated or scaled.
 
-> Foliage and the editor's terrain tools are being added through Phase 12 (see the roadmap).
-> So far, a terrain's data cooks, streams, renders with textured layers and collides, and the
+> The editor's terrain tools are being added through Phase 12 (see the roadmap). So far, a
+> terrain's data cooks, streams, renders with textured layers and foliage, and collides, and the
 > component is available to gameplay code.
 
 ## Files
@@ -75,7 +75,8 @@ edited by hand. Each tile holds:
   ground counts as the first layer.
 - **Holes:** one bit per cell (256 × 256 cells). A hole has no ground to stand on, render or
   hit: use holes for cave entrances.
-- **Foliage density:** one byte per cell, read by grass and other foliage.
+- **Foliage density:** one byte per cell, where grass grows (see [Foliage](#foliage)).
+- **Trees:** the trees painted on the tile.
 
 The hashes tie the files together. If a tile doesn't match the hash its manifest records, the
 terrain refuses to load with "save the terrain again". Saving through the engine's terrain
@@ -140,6 +141,60 @@ The GPU holds up to 64 tiles of a terrain at once; streaming decides which (see 
 Renderer code can draw terrains without scenes: `Renderer::create_terrain` makes a GPU
 terrain, `upload_terrain_tile` and `remove_terrain_tile` add and remove tiles, and a
 `TerrainRenderer` component on an entity draws it at the entity's translation.
+
+## Foliage
+Grass and trees are *foliage layers*, each described by a `*.foliage.ron` file:
+
+```ron
+(
+    version: 1,
+    lods: [
+        (mesh: "foliage/grass.glb", distance: 25.0),
+        (mesh: "foliage/grass_far.glb", distance: 50.0),
+    ],
+    density: 6.0,
+    scale: (0.7, 1.2),
+    max_tilt: 10.0,
+    slope: (0.0, 35.0),
+    cull_distance: 50.0,
+    wind: (strength: 0.15, frequency: 0.8),
+)
+```
+
+- `lods`: meshes from nearest to farthest (up to four), each drawn up to its `distance`. Each is
+  a glTF file's first mesh with its material, so grass cards use a masked, double-sided material.
+- `density`: grass blades per square meter where the terrain's foliage density is full.
+- `scale`, `random_yaw` (on), `max_tilt` (degrees) and `align_to_ground` (0 upright, 1 along the
+  ground): how instances vary.
+- `slope` (degrees) and `height` (meters above the terrain's base): where they may grow.
+- `cull_distance`: nothing farther from the camera is drawn.
+- `wind`: how far tops sway per meter of height, and how often.
+- `shadows`: whether the layer casts shadows (costly for dense grass; good for trees).
+- `collider`: an upright capsule (`radius`, `height`) per painted instance, scaled with it.
+
+The terrain manifest names its foliage:
+
+```ron
+    grass: [
+        (foliage: "foliage/grass.foliage.ron", layer: Some("grass")),
+        (foliage: "foliage/flowers.foliage.ron"),
+    ],
+    trees: [
+        "foliage/pine.foliage.ron",
+    ],
+```
+
+- **Grass** grows wherever a tile's foliage density is above zero, only on the named splat layer
+  when `layer` is set. It isn't saved anywhere: every blade comes from a hash of its tile, cell
+  and grass layer, so it's the same on every machine and every run, and painting density
+  changes it immediately.
+- **Trees** are painted: each tile stores its trees (position, rotation, scale and which entry of
+  `trees` they are). They stand on the ground wherever it is, so sculpting under a tree moves it
+  with the ground. Trees with a `collider` block characters and bodies.
+
+Foliage grows around the camera as tiles stream in, a few patches of grass a frame, and is
+dropped again behind it. The Full tier culls every instance on the GPU; the Downlevel tier
+culls on the CPU, so keep dense grass's `cull_distance` short there.
 
 ## Collisions
 Terrain collides where something needs it: the tiles near a *streaming source* get height

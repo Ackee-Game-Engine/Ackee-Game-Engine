@@ -530,3 +530,244 @@ fn streamed_terrain_keeps_ground_under_a_moving_character() {
         "most {most}, evicted {evicted_any}"
     );
 }
+
+/// A 64 m terrain with grass over one quarter and two painted trees, and the files they use.
+fn wooded_terrain(dir: &std::path::Path) {
+    std::fs::create_dir_all(dir.join("foliage")).unwrap();
+    std::fs::copy(
+        support::root().join("samples/demo_assets/models/cube.gltf"),
+        dir.join("foliage/cube.gltf"),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("foliage/grass.foliage.ron"),
+        r#"(version: 1, lods: [(mesh: "foliage/cube.gltf", distance: 40.0)], density: 2.0, scale: (0.2, 0.3), cull_distance: 40.0, wind: (strength: 0.1))"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("foliage/tree.foliage.ron"),
+        r#"(version: 1, lods: [(mesh: "foliage/cube.gltf", distance: 200.0)], cull_distance: 200.0, shadows: true, collider: Some((radius: 0.5, height: 6.0)))"#,
+    )
+    .unwrap();
+    let mut terrain =
+        TerrainAsset::from_heights((1, 1), vec![TerrainLayer::new("grass")], |_, _| 16384);
+    terrain.manifest.grass = vec![ackee_engine::terrain::GrassLayer {
+        foliage: "foliage/grass.foliage.ron".into(),
+        layer: None,
+    }];
+    terrain.manifest.trees = vec!["foliage/tree.foliage.ron".into()];
+    let tile = terrain.tile_mut(0, 0);
+    for row in 0..128 {
+        for column in 0..128 {
+            tile.set_density(column, row, 255);
+        }
+    }
+    // Trees at (-16, -16) m and (16, 16) m from the terrain's center.
+    tile.set_trees(vec![
+        ackee_engine::terrain::TreeInstance {
+            column: 64.0,
+            row: 64.0,
+            yaw: 0.0,
+            scale: 1.0,
+            layer: 0,
+        },
+        ackee_engine::terrain::TreeInstance {
+            column: 192.0,
+            row: 192.0,
+            yaw: 0.5,
+            scale: 2.0,
+            layer: 0,
+        },
+    ]);
+    terrain
+        .save(&dir.join("terrain/woods.terrain.ron"))
+        .unwrap();
+}
+
+const WOODS: &str = r#"(
+    entities: [
+        (
+            name: Some("Woods"),
+            terrain: Some((asset: "terrain/woods.terrain.ron", world_size: 64.0, height_scale: 20.0)),
+        ),
+        (
+            name: Some("Walker"),
+            transform: (translation: (-10.0, 6.0, -16.0)),
+            character_controller: Some(()),
+            collider: Some((shape: Capsule(half_height: 0.5, radius: 0.3))),
+        ),
+    ],
+)"#;
+
+/// Painted trees collide in a headless game: capsules stand on the tile, scaled with the tree,
+/// and ray hits report the terrain. Cooking checks the foliage files the manifest names.
+#[test]
+fn painted_trees_collide_and_foliage_files_cook() {
+    use ackee_engine::game::{GameAssets, GamePlugin};
+    use ackee_engine::physics::Physics;
+
+    let dir = support::scratch("terrain", "trees");
+    wooded_terrain(&dir);
+    let level = dir.join("woods.ron");
+    std::fs::write(&level, WOODS).unwrap();
+    let mut app = App::new();
+    app.set_fixed_delta(Some(std::time::Duration::from_secs_f64(1.0 / 60.0)));
+    app.add_plugin(GamePlugin {
+        assets: GameAssets {
+            root: dir.clone(),
+            scene: level.clone(),
+            save_dir: dir.clone(),
+        },
+        input_map: None,
+        audio_output: false,
+        hot_reload: false,
+        physics_layers: Default::default(),
+        net: Default::default(),
+    });
+    let mut game = app.into_simulation().unwrap();
+    game.step().unwrap();
+    game.step().unwrap();
+    let woods = named(game.world(), "Woods");
+    let walker = named(game.world(), "Walker");
+    let physics = game.world().resource::<Physics>().unwrap();
+    assert!(physics.has_terrain_trees(woods, (0, 0)));
+    let ground = 16384.0 / 65535.0 * 20.0;
+    // Toward the first tree (radius 0.5 at x = -16) from the walker, at chest height.
+    let hit = physics
+        .raycast(
+            Vec3::new(-10.0, ground + 1.5, -16.0),
+            Vec3::NEG_X,
+            20.0,
+            Some(walker),
+        )
+        .expect("the first tree");
+    assert_eq!(hit.entity, woods);
+    assert!((hit.point.x - -15.5).abs() < 0.01, "{}", hit.point.x);
+    // The second tree is twice as big: 1 m radius, 12 m tall.
+    let hit = physics
+        .raycast(Vec3::new(10.0, ground + 11.0, 16.0), Vec3::X, 20.0, None)
+        .expect("the tall tree");
+    assert!((hit.point.x - 15.0).abs() < 0.01, "{}", hit.point.x);
+    assert!(
+        physics
+            .raycast(Vec3::new(10.0, ground + 12.5, 16.0), Vec3::X, 20.0, None)
+            .is_none(),
+        "above the tall tree"
+    );
+
+    let options = CookOptions {
+        root: dir.clone(),
+        scene: Some(level),
+        input: None,
+        compress_textures: false,
+    };
+    let report = cook_to_file(&options, &dir.join("woods.ackpak")).unwrap();
+    assert_eq!(report.count(CookKind::Foliage), 2);
+    std::fs::write(
+        dir.join("foliage/tree.foliage.ron"),
+        r#"(version: 1, lods: [(mesh: "foliage/gone.gltf", distance: 20.0)])"#,
+    )
+    .unwrap();
+    let error = cook(&options).unwrap_err();
+    assert!(
+        error.contains("uses `foliage/gone.gltf`, which does not exist"),
+        "{error}"
+    );
+    std::fs::remove_file(dir.join("foliage/tree.foliage.ron")).unwrap();
+    let error = cook(&options).unwrap_err();
+    assert!(
+        error.contains("uses `foliage/tree.foliage.ron`, which does not exist"),
+        "{error}"
+    );
+}
+
+/// With a renderer, grass and trees grow around the camera in patches (a few a frame), draw,
+/// and go with the terrain.
+#[test]
+fn foliage_grows_around_the_camera_and_draws() {
+    use ackee_engine::render::FoliageRenderer;
+    use ackee_engine::terrain_foliage::{MAX_PATCHES_PER_FRAME, update_terrain_foliage};
+    use ackee_engine::terrain_streaming::stream_terrain;
+
+    let renderer = match pollster::block_on(Renderer::headless(64, 64)) {
+        Ok(renderer) => renderer,
+        Err(RenderError::NoAdapter(e)) if std::env::var_os("ACKEE_REQUIRE_GPU").is_none() => {
+            eprintln!("skipping GPU test: no adapter available ({e})");
+            return;
+        }
+        Err(e) => panic!("failed to create headless renderer: {e}"),
+    };
+    let dir = support::scratch("terrain", "foliage");
+    wooded_terrain(&dir);
+    let level = dir.join("view.ron");
+    std::fs::write(
+        &level,
+        r#"(entities: [
+            (transform: (translation: (-16.0, 30.0, -15.99), look_at: Some((-16.0, 0.0, -16.0))), camera: Some(())),
+            (directional_light: Some(())),
+            (name: Some("Woods"), terrain: Some((asset: "terrain/woods.terrain.ron", world_size: 64.0, height_scale: 20.0))),
+        ])"#,
+    )
+    .unwrap();
+    let mut world = World::new();
+    world.insert_resource(renderer);
+    load_scene_file(&mut world, &level).unwrap();
+    let woods = named(&world, "Woods");
+    let foliage = world.get::<FoliageRenderer>(woods).unwrap().foliage;
+    let patches = |world: &World| {
+        world
+            .resource::<Renderer>()
+            .unwrap()
+            .foliage(foliage)
+            .map(|set| (set.patch_count(), set.instance_count()))
+            .unwrap()
+    };
+    stream_terrain(&mut world);
+    update_terrain_foliage(&mut world);
+    let (first, _) = patches(&world);
+    assert_eq!(first, MAX_PATCHES_PER_FRAME, "a few patches a frame");
+    for _ in 0..40 {
+        stream_terrain(&mut world);
+        update_terrain_foliage(&mut world);
+    }
+    let (count, instances) = patches(&world);
+    // Up to 16 × 16 grass patches of 4 m over the tile (those within the grass's cull distance
+    // of the camera), and the tree layer's one.
+    assert!(count > first && count <= 16 * 16 + 1, "{count} patches");
+    // The painted quarter: 128² cells of 0.25 m at 2 per m² is about 2048 blades, plus 2 trees.
+    assert!((1900..=2200).contains(&instances), "{instances} instances");
+
+    let mut renderer = world.remove_resource::<Renderer>().unwrap();
+    renderer.render_world(&world).unwrap();
+    let stats = renderer.stats();
+    assert!(
+        stats.foliage_candidates > 0 && stats.foliage_instances > 0,
+        "{stats:?}"
+    );
+    world.insert_resource(renderer);
+
+    // The same terrain grows the same grass.
+    clear_scene(&mut world);
+    assert!(
+        world
+            .resource::<Renderer>()
+            .unwrap()
+            .foliage(foliage)
+            .is_none(),
+        "the foliage goes with its terrain"
+    );
+    load_scene_file(&mut world, &level).unwrap();
+    let woods = named(&world, "Woods");
+    let foliage = world.get::<FoliageRenderer>(woods).unwrap().foliage;
+    for _ in 0..41 {
+        stream_terrain(&mut world);
+        update_terrain_foliage(&mut world);
+    }
+    let again = world
+        .resource::<Renderer>()
+        .unwrap()
+        .foliage(foliage)
+        .map(|set| set.instance_count())
+        .unwrap();
+    assert_eq!(again, instances);
+}

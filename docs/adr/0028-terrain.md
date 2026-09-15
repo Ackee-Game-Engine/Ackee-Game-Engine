@@ -222,10 +222,61 @@ tile's content hash, and they are drawn with CDLOD.
   distance) and loading colliders' tiles asynchronously (a character could fall through the
   ground while a read waits behind others).
 
+### Foliage (Phase 12f, `ackee_terrain::foliage`, `ackee_render::foliage`, `ackee_engine::terrain_foliage`)
+- **`*.foliage.ron` layers**, format version 1: up to four levels of detail (a glTF file's first
+  primitive and its material, each drawn up to a distance), `density` (grass instances per m²
+  where the density map is full), `scale` range, `random_yaw`, `max_tilt`, `align_to_ground`,
+  `slope` and `height` rules, `cull_distance`, `wind` (`strength` in meters of sway per meter of
+  height, `frequency`), `shadows` and an optional capsule `collider`.
+- **The manifest names foliage**: `grass: [(foliage, layer: Option<splat layer>)]` and
+  `trees: [foliage files]` (at most 256, indexed by the trees' layer byte). Both are written only
+  when not empty, so earlier manifests keep their text.
+- **Grass isn't stored.** `scatter_grass` grows a 16 × 16-cell patch from the tile's density map
+  (times the splat layer's weight when the grass names one): each cell's expected count is
+  `density × cell area × density byte / 255`, its whole part plus one more by chance, at most 64.
+  Positions, yaw, scale and lean come from SplitMix64 seeded by the tile, the cell and the grass
+  layer's index, so every machine, both tiers and every run grow the same blades. Heights and
+  normals come from `TerrainQuery` on the tile, so blades stand exactly on the collision surface;
+  holes and the slope and height rules reject instances without shifting the next one's numbers.
+- **Painted trees are stored per tile.** The tile format gains version 2: after the density map,
+  a `u32` count and 20 bytes per tree (column and row in cells, yaw, scale, tree layer). A tile
+  without trees is still written as version 1, so existing tiles keep their bytes and hashes;
+  version 1 and 2 both load. `place_trees` stands a tile's trees on its ground.
+- **Tree colliders.** For tree layers with a `collider`, each tile's trees become one fixed
+  compound collider of upright capsules (scaled with each tree), added with the tile's height
+  field (`Physics::insert_terrain_trees`) and removed with it; it is in snapshots and reports
+  the terrain entity.
+- **Rendering.** A `GpuFoliage` holds the layers and their instances in patches (world space,
+  32 bytes each: base and scale, rotation quaternion). Each frame:
+  - patches beyond a layer's cull distance or outside the view are skipped on both tiers;
+  - on the Full tier, a compute pass (`foliage_cull.wgsl`) tests every candidate against the
+    frustum planes (a sphere from the meshes' bounds, grown by the wind's sway) and the cull
+    distance, picks its level of detail, appends it to that level's block of a shared buffer and
+    counts it in the level's indirect draw (an atomic instance count). Each level draws with
+    `draw_indexed_indirect` over its block bound as the instance vertex buffer, so no
+    first-instance support is needed;
+  - on the Downlevel tier the same test runs on the CPU, and the blocks draw with ordinary
+    instanced draws;
+  - layers with shadows are selected on the CPU for each cascade.
+  The compute pass is submitted before the frame's passes. Culling swaps between the tiers when
+  the tier changes.
+- **Shading.** Foliage uses the mesh forward shader's surface shading (split into
+  `common/forward_shading.wgsl`, unchanged) with its material: lit or masked, single or double
+  sided. Wind sways vertices above the base along one direction, phased by position; the motion
+  pre-pass uses last frame's time, so TAA and motion vectors follow the sway.
+- **In a game.** A scene terrain loads its foliage layers and their meshes and materials when it
+  spawns. Every frame after streaming, grass patches of loaded tiles within a layer's cull
+  distance of a camera (or the editor camera) are generated and uploaded, nearest first and at
+  most eight a frame; patches past the cull distance plus 16 m, or on evicted tiles, are dropped.
+  Tree layers upload a tile's trees the same way.
+- **Cooking** parses foliage files and checks their meshes exist; manifests' foliage files must
+  exist.
+- Rejected: storing grass instances (megabytes per tile, and edits would rewrite them), and GPU
+  scattering of grass (it would need the height and density textures on both tiers and
+  couldn't give collisions or gameplay the same instances).
+
 ### Later milestones
 This record gets an addendum as each part lands:
-- **Foliage:** procedural grass seeded per cell from the density map; painted trees stored per
-  tile.
 - **ABI 1.8:** `terrain_height_at`, `terrain_normal_at` and `terrain_layer_at`.
 - **Editor tools:** undo patches per tile rectangle.
 

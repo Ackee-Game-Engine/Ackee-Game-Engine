@@ -11,6 +11,7 @@ pub enum AssetKind {
     Material,
     PhysicsMaterial,
     Ragdoll,
+    Foliage,
     Terrain,
     Texture,
     Sound,
@@ -31,6 +32,7 @@ impl AssetKind {
             Self::Material => "Material",
             Self::PhysicsMaterial => "Physics material",
             Self::Ragdoll => "Ragdoll",
+            Self::Foliage => "Foliage",
             Self::Terrain => "Terrain",
             Self::Texture => "Texture",
             Self::Sound => "Sound",
@@ -72,6 +74,7 @@ pub fn classify(path: &Path) -> AssetKind {
         "ron" if path.to_string_lossy().ends_with(".physmat.ron") => AssetKind::PhysicsMaterial,
         "ron" if path.to_string_lossy().ends_with(".ragdoll.ron") => AssetKind::Ragdoll,
         "ron" if path.to_string_lossy().ends_with(".terrain.ron") => AssetKind::Terrain,
+        "ron" if path.to_string_lossy().ends_with(".foliage.ron") => AssetKind::Foliage,
         "ron"
             if path
                 .to_string_lossy()
@@ -205,6 +208,10 @@ mod tests {
         assert_eq!(
             classify(Path::new("terrain/island.terrain.ron")),
             AssetKind::Terrain
+        );
+        assert_eq!(
+            classify(Path::new("foliage/grass.foliage.ron")),
+            AssetKind::Foliage
         );
         assert!(!AssetKind::PhysicsMaterial.is_placeable());
     }

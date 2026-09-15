@@ -1,0 +1,1164 @@
+//! Foliage rendering: instanced meshes in patches, culled per instance and drawn in levels of
+//! detail, swaying in the wind.
+//!
+//! A [`GpuFoliage`] holds a set of foliage layers (each with up to [`MAX_FOLIAGE_LODS`]
+//! mesh-and-material levels of detail) and their instances, in patches set with
+//! [`Renderer::set_foliage_patch`](crate::Renderer::set_foliage_patch). Instances are in world
+//! space. Every frame:
+//! 1. patches farther than their layer's cull distance or outside the view are skipped (both
+//!    tiers);
+//! 2. every remaining instance is tested against the view frustum and the cull distance and
+//!    sorted into its level of detail:
+//!    - on the Full tier by a compute pass (`foliage_cull.wgsl`) that fills each level's block
+//!      of instances and its indirect draw's count;
+//!    - on the Downlevel tier by the same test on the CPU, with ordinary instanced draws;
+//! 3. layers with shadows are also selected on the CPU for each cascade.
+//!
+//! Instances are vertex attributes (slot 1), so the Downlevel tier needs no storage buffers.
+
+use std::collections::HashMap;
+
+use ackee_core::math::{Mat4, Quat, Vec3, Vec4};
+use ackee_core::{Handle, Pool};
+use ackee_ecs::Component;
+use bytemuck::{Pod, Zeroable};
+
+use crate::gpu_scene::Frustum;
+use crate::renderer::{GpuMesh, Material, MaterialTemplate};
+
+/// Levels of detail a foliage layer has at most.
+pub const MAX_FOLIAGE_LODS: usize = 4;
+/// The workgroup size of the culling compute shader.
+const CULL_WORKGROUP: u32 = 64;
+
+/// One level of detail: a mesh drawn with a material while nearer than `distance`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FoliageLodDesc {
+    pub mesh: Handle<GpuMesh>,
+    pub material: Handle<Material>,
+    pub distance: f32,
+}
+
+/// A layer of foliage.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FoliageLayerDesc {
+    /// Nearest first; the last is drawn up to `cull_distance`.
+    pub lods: Vec<FoliageLodDesc>,
+    pub cull_distance: f32,
+    pub shadows: bool,
+    /// Sway in meters per meter of height, and sways per second.
+    pub wind_strength: f32,
+    pub wind_frequency: f32,
+}
+
+/// What a [`GpuFoliage`] draws.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct FoliageDesc {
+    pub layers: Vec<FoliageLayerDesc>,
+}
+
+/// One instance, in world space.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FoliageInstanceDesc {
+    /// Where the mesh's origin goes.
+    pub position: Vec3,
+    pub rotation: Quat,
+    pub scale: f32,
+}
+
+/// Draws a foliage set made with [`Renderer::create_foliage`](crate::Renderer::create_foliage).
+/// Its instances are already in world space, so the entity's transform doesn't apply.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FoliageRenderer {
+    pub foliage: Handle<GpuFoliage>,
+}
+
+impl Component for FoliageRenderer {}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable, PartialEq)]
+pub(crate) struct InstanceGpu {
+    placement: [f32; 4],
+    rotation: [f32; 4],
+}
+
+const INSTANCE_SIZE: u64 = size_of::<InstanceGpu>() as u64;
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+struct WindUniform {
+    wind: [f32; 4],
+    direction: [f32; 4],
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+struct CullUniform {
+    planes: [[f32; 4]; 6],
+    camera: [f32; 4],
+    lods: [f32; 4],
+    counts: [u32; 4],
+    bounds: [f32; 4],
+}
+
+#[derive(Debug)]
+struct Patch {
+    layer: usize,
+    instances: Vec<InstanceGpu>,
+    /// A sphere around every instance's base.
+    center: Vec3,
+    radius: f32,
+}
+
+/// A layer's GPU state.
+#[derive(Debug)]
+struct LayerGpu {
+    wind: wgpu::Buffer,
+    wind_group: wgpu::BindGroup,
+    /// A sphere around one instance at scale 1: radius and its center's height.
+    bounds: (f32, f32),
+    capacity: u64,
+    /// Full tier: this frame's candidates.
+    candidates: Option<wgpu::Buffer>,
+    /// Each level's block of `capacity` visible instances.
+    visible: wgpu::Buffer,
+    /// Full tier: the levels' indirect draws.
+    draws: Option<wgpu::Buffer>,
+    cull: Option<(wgpu::Buffer, wgpu::BindGroup)>,
+    shadow: wgpu::Buffer,
+    shadow_capacity: u64,
+}
+
+/// A foliage set's GPU data.
+#[derive(Debug)]
+pub struct GpuFoliage {
+    desc: FoliageDesc,
+    patches: HashMap<u64, Patch>,
+    layers: Vec<LayerGpu>,
+    /// This frame's and last frame's time, in seconds.
+    time: (f32, f32),
+    wind_direction: Vec3,
+}
+
+impl GpuFoliage {
+    pub fn desc(&self) -> &FoliageDesc {
+        &self.desc
+    }
+
+    pub fn patch_count(&self) -> usize {
+        self.patches.len()
+    }
+
+    pub fn has_patch(&self, key: u64) -> bool {
+        self.patches.contains_key(&key)
+    }
+
+    /// Instances in every patch.
+    pub fn instance_count(&self) -> usize {
+        self.patches.values().map(|p| p.instances.len()).sum()
+    }
+}
+
+/// How a frame draws one layer's level of detail.
+#[derive(Debug, Clone)]
+pub(crate) struct FoliageDraw {
+    foliage: Handle<GpuFoliage>,
+    layer: usize,
+    lod: usize,
+    /// Downlevel: how many of the level's block to draw. Full: drawn indirectly.
+    count: Option<u32>,
+}
+
+/// A shadow draw: foliage, layer, level of detail, and instances in the layer's shadow buffer.
+type ShadowDraw = (Handle<GpuFoliage>, usize, usize, std::ops::Range<u32>);
+
+/// A frame's foliage draws.
+#[derive(Debug, Default)]
+pub(crate) struct FoliageFrame {
+    forward: Vec<FoliageDraw>,
+    /// Per cascade: the shadow draws.
+    shadows: Vec<Vec<ShadowDraw>>,
+    /// Instances in patches that passed patch culling.
+    pub candidates: u32,
+    /// Instances drawn (Downlevel) or handed to the compute pass (Full).
+    pub drawn: u32,
+    pub shadow_instances: u32,
+}
+
+/// The renderer's foliage pipelines and layouts.
+pub(crate) struct FoliageGpu {
+    wind_layout: wgpu::BindGroupLayout,
+    cull_layout: Option<wgpu::BindGroupLayout>,
+    cull_pipeline: Option<wgpu::ComputePipeline>,
+    pipelines: Option<FoliagePipelines>,
+}
+
+pub(crate) struct FoliagePipelines {
+    /// Indexed by `masked as usize * 2 + double_sided as usize`.
+    forward: [wgpu::RenderPipeline; 4],
+    shadow: [wgpu::RenderPipeline; 2],
+    motion: [wgpu::RenderPipeline; 2],
+}
+
+/// The shaders and layouts foliage pipelines are built from.
+pub(crate) struct FoliagePipelineInputs<'a> {
+    pub forward_shader: &'a str,
+    pub shadow_shader: &'a str,
+    pub motion_shader: &'a str,
+    pub cull_shader: &'a str,
+    pub frame_layout: &'a wgpu::BindGroupLayout,
+    pub material_layout: &'a wgpu::BindGroupLayout,
+    pub shadow_light_layout: &'a wgpu::BindGroupLayout,
+    pub motion_view_layout: &'a wgpu::BindGroupLayout,
+    pub hdr_format: wgpu::TextureFormat,
+    pub depth_format: wgpu::TextureFormat,
+    pub velocity_format: wgpu::TextureFormat,
+    pub depth_copy_format: wgpu::TextureFormat,
+    pub cache: Option<&'a wgpu::PipelineCache>,
+}
+
+const MESH_ATTRIBUTES: [wgpu::VertexAttribute; 5] = wgpu::vertex_attr_array![
+    0 => Float32x3, 1 => Float32x3, 2 => Float32x2, 5 => Float32x4, 6 => Float32x2
+];
+const INSTANCE_ATTRIBUTES: [wgpu::VertexAttribute; 2] =
+    wgpu::vertex_attr_array![7 => Float32x4, 8 => Float32x4];
+
+fn vertex_layouts() -> [wgpu::VertexBufferLayout<'static>; 2] {
+    [
+        wgpu::VertexBufferLayout {
+            array_stride: 56,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &MESH_ATTRIBUTES,
+        },
+        wgpu::VertexBufferLayout {
+            array_stride: INSTANCE_SIZE,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &INSTANCE_ATTRIBUTES,
+        },
+    ]
+}
+
+impl FoliageGpu {
+    /// `compute` when the tier has compute shaders and storage buffers.
+    pub fn new(device: &wgpu::Device, compute: bool) -> Self {
+        let wind_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("ackee foliage wind layout"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }],
+        });
+        let cull_layout = compute.then(|| {
+            let storage = |binding, read_only| wgpu::BindGroupLayoutEntry {
+                binding,
+                visibility: wgpu::ShaderStages::COMPUTE,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Storage { read_only },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            };
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("ackee foliage cull layout"),
+                entries: &[
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 0,
+                        visibility: wgpu::ShaderStages::COMPUTE,
+                        ty: wgpu::BindingType::Buffer {
+                            ty: wgpu::BufferBindingType::Uniform,
+                            has_dynamic_offset: false,
+                            min_binding_size: None,
+                        },
+                        count: None,
+                    },
+                    storage(1, true),
+                    storage(2, false),
+                    storage(3, false),
+                ],
+            })
+        });
+        Self {
+            wind_layout,
+            cull_layout,
+            cull_pipeline: None,
+            pipelines: None,
+        }
+    }
+
+    pub fn compute(&self) -> bool {
+        self.cull_layout.is_some()
+    }
+
+    pub fn set_pipelines(
+        &mut self,
+        (pipelines, cull): (FoliagePipelines, Option<wgpu::ComputePipeline>),
+    ) {
+        self.pipelines = Some(pipelines);
+        self.cull_pipeline = cull;
+    }
+
+    /// Builds the pipelines (again after a shader reload or tier change).
+    pub fn build_pipelines(
+        &self,
+        device: &wgpu::Device,
+        inputs: &FoliagePipelineInputs<'_>,
+    ) -> (FoliagePipelines, Option<wgpu::ComputePipeline>) {
+        let module = |label, source: &str| {
+            device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some(label),
+                source: wgpu::ShaderSource::Wgsl(source.into()),
+            })
+        };
+        let forward_shader = module("ackee foliage shader", inputs.forward_shader);
+        let shadow_shader = module("ackee foliage shadow shader", inputs.shadow_shader);
+        let motion_shader = module("ackee foliage motion shader", inputs.motion_shader);
+        let layout = |label, first: &wgpu::BindGroupLayout| {
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some(label),
+                bind_group_layouts: &[
+                    Some(first),
+                    Some(inputs.material_layout),
+                    Some(&self.wind_layout),
+                ],
+                immediate_size: 0,
+            })
+        };
+        let buffers = vertex_layouts().map(Some);
+        let depth = |bias| wgpu::DepthStencilState {
+            format: inputs.depth_format,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::Less),
+            stencil: Default::default(),
+            bias,
+        };
+        let target = |format| {
+            Some(wgpu::ColorTargetState {
+                format,
+                blend: None,
+                write_mask: wgpu::ColorWrites::ALL,
+            })
+        };
+        let forward_layout = layout("ackee foliage layout", inputs.frame_layout);
+        let forward = |masked: bool, double_sided: bool| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("ackee foliage pipeline"),
+                layout: Some(&forward_layout),
+                vertex: wgpu::VertexState {
+                    module: &forward_shader,
+                    entry_point: Some("vs_foliage"),
+                    compilation_options: Default::default(),
+                    buffers: &buffers,
+                },
+                primitive: wgpu::PrimitiveState {
+                    cull_mode: (!double_sided).then_some(wgpu::Face::Back),
+                    ..Default::default()
+                },
+                depth_stencil: Some(depth(Default::default())),
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &forward_shader,
+                    entry_point: Some(if masked { "fs_masked" } else { "fs_main" }),
+                    compilation_options: Default::default(),
+                    targets: &[target(inputs.hdr_format)],
+                }),
+                multiview_mask: None,
+                cache: inputs.cache,
+            })
+        };
+        let shadow_layout = layout("ackee foliage shadow layout", inputs.shadow_light_layout);
+        let shadow = |masked: bool| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("ackee foliage shadow pipeline"),
+                layout: Some(&shadow_layout),
+                vertex: wgpu::VertexState {
+                    module: &shadow_shader,
+                    entry_point: Some("vs_foliage_shadow"),
+                    compilation_options: Default::default(),
+                    buffers: &buffers,
+                },
+                primitive: Default::default(),
+                depth_stencil: Some(depth(wgpu::DepthBiasState {
+                    constant: 2,
+                    slope_scale: 2.0,
+                    clamp: 0.0,
+                })),
+                multisample: Default::default(),
+                fragment: masked.then(|| wgpu::FragmentState {
+                    module: &shadow_shader,
+                    entry_point: Some("fs_foliage_shadow_masked"),
+                    compilation_options: Default::default(),
+                    targets: &[],
+                }),
+                multiview_mask: None,
+                cache: inputs.cache,
+            })
+        };
+        let motion_layout = layout("ackee foliage motion layout", inputs.motion_view_layout);
+        let motion_targets = [
+            target(inputs.velocity_format),
+            target(inputs.depth_copy_format),
+        ];
+        let motion = |masked: bool| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("ackee foliage motion pipeline"),
+                layout: Some(&motion_layout),
+                vertex: wgpu::VertexState {
+                    module: &motion_shader,
+                    entry_point: Some("vs_foliage_motion"),
+                    compilation_options: Default::default(),
+                    buffers: &buffers,
+                },
+                primitive: Default::default(),
+                depth_stencil: Some(depth(Default::default())),
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &motion_shader,
+                    entry_point: Some(if masked {
+                        "fs_foliage_motion_masked"
+                    } else {
+                        "fs_foliage_motion"
+                    }),
+                    compilation_options: Default::default(),
+                    targets: &motion_targets,
+                }),
+                multiview_mask: None,
+                cache: inputs.cache,
+            })
+        };
+        let pipelines = FoliagePipelines {
+            forward: [
+                forward(false, false),
+                forward(false, true),
+                forward(true, false),
+                forward(true, true),
+            ],
+            shadow: [shadow(false), shadow(true)],
+            motion: [motion(false), motion(true)],
+        };
+        let cull = self.cull_layout.as_ref().map(|cull_layout| {
+            let cull_shader = module("ackee foliage cull shader", inputs.cull_shader);
+            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("ackee foliage cull layout"),
+                bind_group_layouts: &[Some(cull_layout)],
+                immediate_size: 0,
+            });
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some("ackee foliage cull pipeline"),
+                layout: Some(&layout),
+                module: &cull_shader,
+                entry_point: Some("cs_foliage_cull"),
+                compilation_options: Default::default(),
+                cache: inputs.cache,
+            })
+        });
+        (pipelines, cull)
+    }
+
+    /// A foliage set without instances. `meshes` gives each level's bounds.
+    pub fn create(
+        &self,
+        device: &wgpu::Device,
+        desc: &FoliageDesc,
+        meshes: &Pool<GpuMesh>,
+    ) -> GpuFoliage {
+        let layers = desc
+            .layers
+            .iter()
+            .map(|layer| {
+                let wind = device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("ackee foliage wind"),
+                    size: size_of::<WindUniform>() as u64,
+                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                let wind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("ackee foliage wind"),
+                    layout: &self.wind_layout,
+                    entries: &[wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wind.as_entire_binding(),
+                    }],
+                });
+                // A sphere around every level's mesh, grown by the sway at its top.
+                let (mut low, mut high) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+                for lod in &layer.lods {
+                    if let Some(mesh) = meshes.get(lod.mesh) {
+                        let bounds = mesh.bounds();
+                        low = low.min(bounds.min);
+                        high = high.max(bounds.max);
+                    }
+                }
+                if low.x > high.x {
+                    (low, high) = (Vec3::splat(-0.5), Vec3::splat(0.5));
+                }
+                let center = (low + high) * 0.5;
+                let sway = layer.wind_strength * high.y.max(0.0);
+                let off_axis = (center.x * center.x + center.z * center.z).sqrt();
+                let radius = (high - center).length() + off_axis + sway;
+                let mut gpu = LayerGpu {
+                    wind,
+                    wind_group,
+                    bounds: (radius, center.y),
+                    capacity: 0,
+                    candidates: None,
+                    visible: create_buffer(device, "ackee foliage instances", INSTANCE_SIZE, false),
+                    draws: None,
+                    cull: None,
+                    shadow: create_buffer(
+                        device,
+                        "ackee foliage shadow instances",
+                        INSTANCE_SIZE,
+                        false,
+                    ),
+                    shadow_capacity: 1,
+                };
+                self.grow(device, &mut gpu, layer, 1);
+                gpu
+            })
+            .collect();
+        GpuFoliage {
+            desc: desc.clone(),
+            patches: HashMap::new(),
+            layers,
+            time: (0.0, 0.0),
+            wind_direction: Vec3::X,
+        }
+    }
+
+    /// Makes room for `needed` candidates in a layer.
+    fn grow(
+        &self,
+        device: &wgpu::Device,
+        layer: &mut LayerGpu,
+        desc: &FoliageLayerDesc,
+        needed: u64,
+    ) {
+        if needed <= layer.capacity {
+            return;
+        }
+        let capacity = needed.next_power_of_two();
+        layer.capacity = capacity;
+        let lods = desc.lods.len().max(1) as u64;
+        let compute = self.compute();
+        layer.visible = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("ackee foliage instances"),
+            size: capacity * lods * INSTANCE_SIZE,
+            usage: wgpu::BufferUsages::VERTEX
+                | wgpu::BufferUsages::COPY_DST
+                | if compute {
+                    wgpu::BufferUsages::STORAGE
+                } else {
+                    wgpu::BufferUsages::empty()
+                },
+            mapped_at_creation: false,
+        });
+        if let Some(cull_layout) = &self.cull_layout {
+            let candidates = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("ackee foliage candidates"),
+                size: capacity * INSTANCE_SIZE,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            let draws = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("ackee foliage draws"),
+                size: lods * 20,
+                usage: wgpu::BufferUsages::STORAGE
+                    | wgpu::BufferUsages::INDIRECT
+                    | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            let uniform = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("ackee foliage cull"),
+                size: size_of::<CullUniform>() as u64,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("ackee foliage cull"),
+                layout: cull_layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: uniform.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: candidates.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: layer.visible.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: draws.as_entire_binding(),
+                    },
+                ],
+            });
+            layer.candidates = Some(candidates);
+            layer.draws = Some(draws);
+            layer.cull = Some((uniform, group));
+        }
+    }
+
+    /// Selects this frame's instances for the camera (and each cascade), runs the culling
+    /// compute pass on the Full tier, and returns the draws.
+    #[allow(clippy::too_many_arguments)]
+    pub fn prepare(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        foliage: &mut Pool<GpuFoliage>,
+        placed: &[Handle<GpuFoliage>],
+        meshes: &Pool<GpuMesh>,
+        (camera, view_proj): (Vec3, &Mat4),
+        cascades: &[Mat4],
+    ) -> FoliageFrame {
+        let mut frame = FoliageFrame {
+            shadows: vec![Vec::new(); cascades.len()],
+            ..Default::default()
+        };
+        let planes = normalized_planes(view_proj);
+        let cascade_planes: Vec<[Vec4; 6]> = cascades.iter().map(normalized_planes).collect();
+        let mut encoder = None;
+        for &handle in placed {
+            let Some(set) = foliage.get_mut(handle) else {
+                continue;
+            };
+            let GpuFoliage {
+                desc,
+                patches,
+                layers,
+                time,
+                wind_direction,
+            } = set;
+            let mut keys: Vec<&u64> = patches.keys().collect();
+            keys.sort_unstable();
+            for (index, (layer_desc, layer)) in
+                desc.layers.iter().zip(layers.iter_mut()).enumerate()
+            {
+                let lods = layer_desc.lods.len().min(MAX_FOLIAGE_LODS);
+                if lods == 0 {
+                    continue;
+                }
+                let direction = wind_direction.normalize_or(Vec3::X);
+                queue.write_buffer(
+                    &layer.wind,
+                    0,
+                    bytemuck::bytes_of(&WindUniform {
+                        wind: [
+                            layer_desc.wind_strength,
+                            layer_desc.wind_frequency,
+                            time.0,
+                            time.1,
+                        ],
+                        direction: [direction.x, direction.y, direction.z, 0.0],
+                    }),
+                );
+                let reach = layer_desc.cull_distance;
+                let (radius, center_height) = layer.bounds;
+                // Patches in view and within reach.
+                let mut candidates: Vec<InstanceGpu> = Vec::new();
+                let mut shadow_patches: Vec<&Patch> = Vec::new();
+                for key in &keys {
+                    let patch = &patches[*key];
+                    if patch.layer != index {
+                        continue;
+                    }
+                    let near = patch.center.distance(camera) - patch.radius <= reach;
+                    if !near {
+                        continue;
+                    }
+                    let sphere_radius = patch.radius + radius * 4.0;
+                    if layer_desc.shadows {
+                        shadow_patches.push(patch);
+                    }
+                    if sphere_in(&planes, patch.center, sphere_radius) {
+                        candidates.extend_from_slice(&patch.instances);
+                    }
+                }
+                frame.candidates += candidates.len() as u32;
+                self.grow(device, layer, layer_desc, candidates.len() as u64);
+                let lod_ends = std::array::from_fn::<f32, 4, _>(|i| {
+                    layer_desc.lods.get(i).map_or(f32::MAX, |lod| lod.distance)
+                });
+                let lod_of = |instance: &InstanceGpu| -> Option<usize> {
+                    let base = Vec3::from_slice(&instance.placement[..3]);
+                    let distance = base.distance(camera);
+                    if distance > reach {
+                        return None;
+                    }
+                    Some(
+                        (0..lods)
+                            .find(|&l| distance <= lod_ends[l])
+                            .unwrap_or(lods - 1),
+                    )
+                };
+                if let (
+                    Some(pipeline),
+                    Some(candidate_buffer),
+                    Some(draws),
+                    Some((uniform, group)),
+                ) = (
+                    &self.cull_pipeline,
+                    &layer.candidates,
+                    &layer.draws,
+                    &layer.cull,
+                ) {
+                    // Full: the compute pass sorts candidates into levels.
+                    queue.write_buffer(candidate_buffer, 0, bytemuck::cast_slice(&candidates));
+                    let mut args = Vec::with_capacity(lods * 20);
+                    for lod in &layer_desc.lods[..lods] {
+                        let index_count = meshes.get(lod.mesh).map_or(0, |mesh| mesh.index_count());
+                        args.extend_from_slice(
+                            wgpu::util::DrawIndexedIndirectArgs {
+                                index_count,
+                                instance_count: 0,
+                                first_index: 0,
+                                base_vertex: 0,
+                                first_instance: 0,
+                            }
+                            .as_bytes(),
+                        );
+                    }
+                    queue.write_buffer(draws, 0, &args);
+                    queue.write_buffer(
+                        uniform,
+                        0,
+                        bytemuck::bytes_of(&CullUniform {
+                            planes: planes.map(|p| p.to_array()),
+                            camera: camera.extend(reach).to_array(),
+                            lods: lod_ends,
+                            counts: [
+                                candidates.len() as u32,
+                                lods as u32,
+                                layer.capacity as u32,
+                                0,
+                            ],
+                            bounds: [radius, center_height, 0.0, 0.0],
+                        }),
+                    );
+                    if !candidates.is_empty() {
+                        let encoder = encoder.get_or_insert_with(|| {
+                            device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                                label: Some("ackee foliage culling"),
+                            })
+                        });
+                        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                            label: Some("ackee foliage culling"),
+                            timestamp_writes: None,
+                        });
+                        pass.set_pipeline(pipeline);
+                        pass.set_bind_group(0, group, &[]);
+                        pass.dispatch_workgroups(
+                            (candidates.len() as u32).div_ceil(CULL_WORKGROUP),
+                            1,
+                            1,
+                        );
+                    }
+                    frame.drawn += candidates.len() as u32;
+                    for lod in 0..lods {
+                        frame.forward.push(FoliageDraw {
+                            foliage: handle,
+                            layer: index,
+                            lod,
+                            count: None,
+                        });
+                    }
+                } else {
+                    // Downlevel: the same test on the CPU.
+                    let mut blocks: Vec<Vec<InstanceGpu>> = vec![Vec::new(); lods];
+                    for instance in &candidates {
+                        let scale = instance.placement[3];
+                        let base = Vec3::from_slice(&instance.placement[..3]);
+                        let center = base + Vec3::Y * center_height * scale;
+                        if !sphere_in(&planes, center, radius * scale) {
+                            continue;
+                        }
+                        if let Some(lod) = lod_of(instance) {
+                            blocks[lod].push(*instance);
+                        }
+                    }
+                    for (lod, block) in blocks.iter().enumerate() {
+                        if block.is_empty() {
+                            continue;
+                        }
+                        queue.write_buffer(
+                            &layer.visible,
+                            lod as u64 * layer.capacity * INSTANCE_SIZE,
+                            bytemuck::cast_slice(block),
+                        );
+                        frame.drawn += block.len() as u32;
+                        frame.forward.push(FoliageDraw {
+                            foliage: handle,
+                            layer: index,
+                            lod,
+                            count: Some(block.len() as u32),
+                        });
+                    }
+                }
+
+                // Shadows: per cascade, the instances in the cascade's view, by the level the
+                // camera sees them at.
+                if layer_desc.shadows && !cascades.is_empty() {
+                    let mut shadow_instances: Vec<InstanceGpu> = Vec::new();
+                    for (cascade, planes) in cascade_planes.iter().enumerate() {
+                        let mut blocks: Vec<Vec<InstanceGpu>> = vec![Vec::new(); lods];
+                        for patch in &shadow_patches {
+                            if !sphere_in(planes, patch.center, patch.radius + radius * 4.0) {
+                                continue;
+                            }
+                            for instance in &patch.instances {
+                                let scale = instance.placement[3];
+                                let base = Vec3::from_slice(&instance.placement[..3]);
+                                if !sphere_in(
+                                    planes,
+                                    base + Vec3::Y * center_height * scale,
+                                    radius * scale,
+                                ) {
+                                    continue;
+                                }
+                                if let Some(lod) = lod_of(instance) {
+                                    blocks[lod].push(*instance);
+                                }
+                            }
+                        }
+                        for (lod, block) in blocks.into_iter().enumerate() {
+                            if block.is_empty() {
+                                continue;
+                            }
+                            let start = shadow_instances.len() as u32;
+                            shadow_instances.extend(block);
+                            frame.shadows[cascade].push((
+                                handle,
+                                index,
+                                lod,
+                                start..shadow_instances.len() as u32,
+                            ));
+                        }
+                    }
+                    frame.shadow_instances += shadow_instances.len() as u32;
+                    let needed = shadow_instances.len() as u64;
+                    if needed > layer.shadow_capacity {
+                        layer.shadow_capacity = needed.next_power_of_two();
+                        layer.shadow = create_buffer(
+                            device,
+                            "ackee foliage shadow instances",
+                            layer.shadow_capacity * INSTANCE_SIZE,
+                            false,
+                        );
+                    }
+                    if !shadow_instances.is_empty() {
+                        queue.write_buffer(
+                            &layer.shadow,
+                            0,
+                            bytemuck::cast_slice(&shadow_instances),
+                        );
+                    }
+                }
+            }
+        }
+        if let Some(encoder) = encoder {
+            queue.submit([encoder.finish()]);
+        }
+        frame
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_layer<'p>(
+        pass: &mut wgpu::RenderPass<'_>,
+        set: &GpuFoliage,
+        layer: usize,
+        lod: usize,
+        meshes: &Pool<GpuMesh>,
+        materials: &Pool<Material>,
+        pipeline: &dyn Fn(bool, bool) -> Option<&'p wgpu::RenderPipeline>,
+        instances: Instances,
+    ) {
+        let (Some(layer_desc), Some(layer_gpu)) =
+            (set.desc.layers.get(layer), set.layers.get(layer))
+        else {
+            return;
+        };
+        let Some(lod_desc) = layer_desc.lods.get(lod) else {
+            return;
+        };
+        let (Some(mesh), Some(material)) =
+            (meshes.get(lod_desc.mesh), materials.get(lod_desc.material))
+        else {
+            return;
+        };
+        let desc = material.desc();
+        let masked = desc.template == MaterialTemplate::Masked;
+        let Some(pipeline) = pipeline(masked, desc.double_sided) else {
+            return;
+        };
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(1, material.bind_group(), &[]);
+        pass.set_bind_group(2, &layer_gpu.wind_group, &[]);
+        pass.set_vertex_buffer(0, mesh.vertex_buffer().slice(..));
+        pass.set_index_buffer(mesh.index_buffer().slice(..), wgpu::IndexFormat::Uint32);
+        fn block(buffer: &wgpu::Buffer, start: u64, end: u64) -> wgpu::BufferSlice<'_> {
+            buffer.slice(start * INSTANCE_SIZE..end * INSTANCE_SIZE)
+        }
+        match instances {
+            Instances::Visible(count) => {
+                let start = lod as u64 * layer_gpu.capacity;
+                match (count, &layer_gpu.draws) {
+                    (Some(count), _) => {
+                        pass.set_vertex_buffer(
+                            1,
+                            block(&layer_gpu.visible, start, start + u64::from(count)),
+                        );
+                        pass.draw_indexed(0..mesh.index_count(), 0, 0..count);
+                    }
+                    (None, Some(draws)) => {
+                        pass.set_vertex_buffer(
+                            1,
+                            block(&layer_gpu.visible, start, start + layer_gpu.capacity),
+                        );
+                        pass.draw_indexed_indirect(draws, lod as u64 * 20);
+                    }
+                    (None, None) => {}
+                }
+            }
+            Instances::Shadow(range) => {
+                pass.set_vertex_buffer(
+                    1,
+                    block(
+                        &layer_gpu.shadow,
+                        u64::from(range.start),
+                        u64::from(range.end),
+                    ),
+                );
+                pass.draw_indexed(0..mesh.index_count(), 0, 0..range.end - range.start);
+            }
+        }
+    }
+
+    /// Draws foliage into the forward pass (the frame bind group is at group 0).
+    pub fn draw_forward(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        frame_group: &wgpu::BindGroup,
+        foliage: &Pool<GpuFoliage>,
+        frame: &FoliageFrame,
+        meshes: &Pool<GpuMesh>,
+        materials: &Pool<Material>,
+    ) {
+        let Some(pipelines) = &self.pipelines else {
+            return;
+        };
+        for draw in &frame.forward {
+            let Some(set) = foliage.get(draw.foliage) else {
+                continue;
+            };
+            pass.set_bind_group(0, frame_group, &[]);
+            Self::draw_layer(
+                pass,
+                set,
+                draw.layer,
+                draw.lod,
+                meshes,
+                materials,
+                &|masked, double_sided| {
+                    Some(&pipelines.forward[usize::from(masked) * 2 + usize::from(double_sided)])
+                },
+                Instances::Visible(draw.count),
+            );
+        }
+    }
+
+    /// Draws foliage into the depth and motion pre-pass.
+    pub fn draw_motion(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        view_group: &wgpu::BindGroup,
+        foliage: &Pool<GpuFoliage>,
+        frame: &FoliageFrame,
+        meshes: &Pool<GpuMesh>,
+        materials: &Pool<Material>,
+    ) {
+        let Some(pipelines) = &self.pipelines else {
+            return;
+        };
+        for draw in &frame.forward {
+            let Some(set) = foliage.get(draw.foliage) else {
+                continue;
+            };
+            pass.set_bind_group(0, view_group, &[]);
+            Self::draw_layer(
+                pass,
+                set,
+                draw.layer,
+                draw.lod,
+                meshes,
+                materials,
+                &|masked, _| Some(&pipelines.motion[usize::from(masked)]),
+                Instances::Visible(draw.count),
+            );
+        }
+    }
+
+    /// Draws foliage into cascade `cascade`'s shadow map.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_shadow(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        light: (&wgpu::BindGroup, u32),
+        foliage: &Pool<GpuFoliage>,
+        frame: &FoliageFrame,
+        cascade: usize,
+        meshes: &Pool<GpuMesh>,
+        materials: &Pool<Material>,
+    ) {
+        let (Some(pipelines), Some(draws)) = (&self.pipelines, frame.shadows.get(cascade)) else {
+            return;
+        };
+        for (handle, layer, lod, range) in draws {
+            let Some(set) = foliage.get(*handle) else {
+                continue;
+            };
+            pass.set_bind_group(0, light.0, &[light.1]);
+            Self::draw_layer(
+                pass,
+                set,
+                *layer,
+                *lod,
+                meshes,
+                materials,
+                &|masked, _| Some(&pipelines.shadow[usize::from(masked)]),
+                Instances::Shadow(range.clone()),
+            );
+        }
+    }
+}
+
+enum Instances {
+    /// The level's visible block; `None` for the Full tier's indirect draw.
+    Visible(Option<u32>),
+    Shadow(std::ops::Range<u32>),
+}
+
+fn create_buffer(device: &wgpu::Device, label: &str, size: u64, storage: bool) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some(label),
+        size: size.max(INSTANCE_SIZE),
+        usage: wgpu::BufferUsages::VERTEX
+            | wgpu::BufferUsages::COPY_DST
+            | if storage {
+                wgpu::BufferUsages::STORAGE
+            } else {
+                wgpu::BufferUsages::empty()
+            },
+        mapped_at_creation: false,
+    })
+}
+
+/// The frustum's planes, scaled so their normals have unit length (for sphere tests).
+fn normalized_planes(view_proj: &Mat4) -> [Vec4; 6] {
+    Frustum::new(view_proj)
+        .planes()
+        .map(|plane| plane / plane.truncate().length().max(f32::EPSILON))
+}
+
+fn sphere_in(planes: &[Vec4; 6], center: Vec3, radius: f32) -> bool {
+    planes
+        .iter()
+        .all(|plane| plane.truncate().dot(center) + plane.w >= -radius)
+}
+
+/// Replaces the instances of patch `key` (creating it), for layer `layer`.
+pub(crate) fn set_patch(
+    foliage: &mut GpuFoliage,
+    key: u64,
+    layer: usize,
+    instances: &[FoliageInstanceDesc],
+) {
+    if layer >= foliage.desc.layers.len() {
+        return;
+    }
+    let gpu: Vec<InstanceGpu> = instances
+        .iter()
+        .map(|instance| InstanceGpu {
+            placement: instance.position.extend(instance.scale).to_array(),
+            rotation: instance.rotation.normalize().to_array(),
+        })
+        .collect();
+    let (low, high) = instances.iter().fold(
+        (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)),
+        |(low, high), instance| (low.min(instance.position), high.max(instance.position)),
+    );
+    let (center, radius) = if instances.is_empty() {
+        (Vec3::ZERO, 0.0)
+    } else {
+        let max_scale = instances.iter().map(|i| i.scale).fold(0.0f32, f32::max);
+        let center = (low + high) * 0.5;
+        (center, (high - center).length() + max_scale)
+    };
+    foliage.patches.insert(
+        key,
+        Patch {
+            layer,
+            instances: gpu,
+            center,
+            radius,
+        },
+    );
+}
+
+pub(crate) fn remove_patch(foliage: &mut GpuFoliage, key: u64) -> bool {
+    foliage.patches.remove(&key).is_some()
+}
+
+/// Drops a set's per-frame buffers, to be made again for the current tier.
+pub(crate) fn reset_buffers(foliage: &mut GpuFoliage) {
+    for layer in &mut foliage.layers {
+        layer.capacity = 0;
+        layer.candidates = None;
+        layer.draws = None;
+        layer.cull = None;
+    }
+}
+
+/// Sets the wind's direction and the time foliage sways at (seconds, rising every frame).
+pub(crate) fn set_wind(foliage: &mut GpuFoliage, seconds: f32, direction: Vec3) {
+    foliage.time = (seconds, foliage.time.0);
+    foliage.wind_direction = direction;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gpu_structs_match_the_shaders() {
+        assert_eq!(size_of::<InstanceGpu>(), 32);
+        assert_eq!(size_of::<WindUniform>(), 32);
+        assert_eq!(size_of::<CullUniform>(), 6 * 16 + 4 * 16);
+    }
+
+    #[test]
+    fn spheres_are_tested_against_normalized_planes() {
+        let view_proj =
+            ackee_core::math::camera::rh::proj::directx::perspective(
+                90f32.to_radians(),
+                1.0,
+                0.1,
+                100.0,
+            ) * ackee_core::math::camera::rh::view::look_to_mat4(Vec3::ZERO, Vec3::NEG_Z, Vec3::Y);
+        let planes = normalized_planes(&view_proj);
+        assert!(sphere_in(&planes, Vec3::new(0.0, 0.0, -10.0), 0.1));
+        assert!(!sphere_in(&planes, Vec3::new(0.0, 0.0, 10.0), 1.0));
+        // 12 m to the side at 10 m depth: 2 m past the 45° plane, about 1.41 m away from it.
+        assert!(!sphere_in(&planes, Vec3::new(12.0, 0.0, -10.0), 1.3));
+        assert!(sphere_in(&planes, Vec3::new(12.0, 0.0, -10.0), 1.5));
+    }
+}

@@ -57,7 +57,7 @@ pub use joints::{Joint, JointBroken};
 pub use queries::{Contact, ContactForceEvent, ContactPoint, PointHit, ShapeHit};
 use rapier3d::control::{CharacterAutostep, CharacterLength, KinematicCharacterController};
 use rapier3d::prelude::*;
-pub use terrain::{TerrainSurface, TerrainTileShape};
+pub use terrain::{TerrainSurface, TerrainTileShape, TreeCapsule};
 
 /// Whether this build uses cross-platform deterministic floating point (the `deterministic`
 /// cargo feature).

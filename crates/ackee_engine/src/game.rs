@@ -128,6 +128,8 @@ pub mod labels {
     pub const PHYSICS_FRAME: &str = "physics frame";
     /// Pre-update: streams terrain tiles around the streaming sources and uploads a few.
     pub const TERRAIN_STREAMING: &str = "terrain streaming";
+    /// Pre-update: grows terrain foliage around the views (after streaming).
+    pub const TERRAIN_FOLIAGE: &str = "terrain foliage";
     /// Fixed update: records transforms of `Interpolated` entities.
     pub const INTERPOLATION: &str = "interpolation";
     /// Fixed update: gameplay `on_fixed_tick` callbacks.
@@ -225,6 +227,12 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
             system(crate::terrain_streaming::stream_terrain)
                 .label(TERRAIN_STREAMING)
                 .after(PHYSICS_FRAME),
+        )
+        .add_system(
+            Stage::PreUpdate,
+            system(crate::terrain_foliage::update_terrain_foliage)
+                .label(TERRAIN_FOLIAGE)
+                .after(TERRAIN_STREAMING),
         )
         .add_system(
             Stage::FixedUpdate,
@@ -1038,6 +1046,17 @@ pub fn despawn_entity(world: &mut World, entity: Entity) -> bool {
         {
             renderer.destroy_terrain(terrain.terrain);
         }
+        if let Some(foliage) = world.get::<ackee_render::FoliageRenderer>(member).copied()
+            && let Some(renderer) = world.resource_mut::<Renderer>()
+        {
+            renderer.destroy_foliage(foliage.foliage);
+        }
+        if let Some(foliage) = world.get_mut::<crate::terrain_foliage::TerrainFoliage>(member) {
+            let materials = std::mem::take(&mut foliage.materials);
+            for material in materials {
+                release_material(world, material);
+            }
+        }
         let material = world
             .get::<MeshRenderer>(member)
             .map(|r| r.material)
@@ -1159,6 +1178,16 @@ pub fn attach_entity(world: &mut World, entity: Entity, desc: &EntityDesc, asset
         match ackee_terrain::TerrainManifest::load(&terrain.asset) {
             Ok(manifest) => {
                 attach_terrain_renderer(world, entity, &terrain, &manifest, asset_root);
+                // Foliage layers load on headless worlds too: their trees collide.
+                let mut foliage =
+                    crate::terrain_foliage::load_foliage_layers(&manifest, asset_root);
+                crate::terrain_foliage::create_foliage_renderer(
+                    world,
+                    entity,
+                    &mut foliage,
+                    |world, mesh| foliage_lod(world, asset_root, mesh),
+                );
+                let _ = world.insert(entity, foliage);
                 let layout = terrain.layout(&manifest);
                 let settings = ackee_terrain::StreamingSettings {
                     // Every loaded tile fits on the GPU.
@@ -1794,6 +1823,43 @@ fn attach_terrain_renderer(
         }
     }
     let _ = world.insert(entity, TerrainRenderer { terrain: handle });
+}
+
+/// A foliage level's mesh and material: a glTF file's first primitive and its material,
+/// shared with other users of the file.
+fn foliage_lod(
+    world: &mut World,
+    asset_root: &Path,
+    mesh: &str,
+) -> Option<(Handle<GpuMesh>, Handle<Material>)> {
+    world.resource::<Renderer>()?;
+    if world.resource::<RenderAssetCache>().is_none() {
+        world.insert_resource(RenderAssetCache::default());
+    }
+    let mut cache = world
+        .remove_resource::<RenderAssetCache>()
+        .expect("inserted above");
+    let renderer = world.resource_mut::<Renderer>().expect("checked above");
+    let desc = MeshDesc::Gltf(mesh.to_owned());
+    let key = format!("{desc:?}");
+    let path = asset_root.join(mesh);
+    let handle = match cache.meshes.get(&key) {
+        Some(handle) => Some(*handle),
+        None => load_model(&mut cache, &path)
+            .map(|model| model.primitives[0].mesh.clone())
+            .map(|data| {
+                let handle = renderer.upload_mesh(&data);
+                cache.meshes.insert(key, handle);
+                cache.model_meshes.insert(path.clone(), handle);
+                handle
+            }),
+    };
+    let result = handle.map(|mesh| {
+        let material = shared_material(&mut cache, renderer, asset_root, None, Some(&path));
+        (mesh, material)
+    });
+    world.insert_resource(cache);
+    result
 }
 
 fn attach_mesh(

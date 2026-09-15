@@ -462,6 +462,8 @@ struct FrameContent<'w> {
     /// Directional lights besides the main one.
     extra_directional: Vec<(Transform, DirectionalLight)>,
     local_lights: Vec<LocalLight>,
+    /// Terrains and where their entities are.
+    terrains: Vec<(Vec3, Handle<crate::terrain::GpuTerrain>)>,
 }
 
 enum Target {
@@ -565,6 +567,8 @@ pub struct Renderer {
     /// Lines for the next frame (see [`Renderer::draw_debug_lines`]).
     queued_debug_lines: Vec<crate::DebugLine>,
     soft_dot: Handle<GpuTexture>,
+    terrain: crate::terrain::TerrainGpu,
+    terrains: Pool<crate::terrain::GpuTerrain>,
 }
 
 impl Drop for Renderer {
@@ -884,6 +888,18 @@ impl Renderer {
             &motion_vertex_layouts(),
             cache,
         );
+        let mut terrain = crate::terrain::TerrainGpu::new(&device);
+        let terrain_pipelines = terrain.build_pipelines(
+            &device,
+            &terrain_inputs(
+                &shaders,
+                frame_layout,
+                &shadow_light_layout,
+                &screen_space,
+                cache,
+            ),
+        );
+        terrain.set_pipelines(terrain_pipelines);
         let frame_ao = (false, 0);
         let frame_bind_group = clusters.frame_bind_group(
             &device,
@@ -990,6 +1006,8 @@ impl Renderer {
             debug_lines,
             queued_debug_lines: Vec::new(),
             soft_dot: Handle::from_raw_parts(u32::MAX, 0),
+            terrain,
+            terrains: Pool::new(),
         };
         renderer.white_texture = renderer.upload_texture(&ImageData {
             width: 1,
@@ -1259,6 +1277,16 @@ impl Renderer {
             );
             None
         };
+        let terrain_pipelines = self.terrain.build_pipelines(
+            &self.device,
+            &terrain_inputs(
+                &shaders,
+                frame_layout,
+                &self.shadow_light_layout,
+                screen_space.as_ref().unwrap_or(&self.screen_space),
+                cache,
+            ),
+        );
         let mut post = crate::post::PostProcess::new(
             &self.device,
             self.color_format,
@@ -1310,6 +1338,7 @@ impl Renderer {
             self.objects = ObjectBuffers::new(&self.device, self.object_layout(), storage, 64);
         }
         self.scene = scene;
+        self.terrain.set_pipelines(terrain_pipelines);
         self.overlay = overlay;
         self.ui = ui;
         self.post = post;
@@ -1364,6 +1393,49 @@ impl Renderer {
     pub fn light_clusters_gpu(&self) -> Option<LightClusters> {
         self.last_cluster_inputs.as_ref()?;
         self.clusters.read_lists(&self.device, &self.queue)
+    }
+
+    /// Creates a terrain with no tiles uploaded yet. Draw it by giving an entity a
+    /// [`crate::TerrainRenderer`].
+    pub fn create_terrain(&mut self, desc: &crate::TerrainDesc) -> Handle<crate::GpuTerrain> {
+        let terrain = self.terrain.create(&self.device, desc);
+        self.terrains.insert(terrain)
+    }
+
+    /// Uploads (or replaces) tile `(x, z)` of a terrain. Returns false when every slot is
+    /// taken or the terrain doesn't exist.
+    pub fn upload_terrain_tile(
+        &mut self,
+        terrain: Handle<crate::GpuTerrain>,
+        x: u32,
+        z: u32,
+        tile: &ackee_terrain::TileData,
+    ) -> bool {
+        match self.terrains.get_mut(terrain) {
+            Some(gpu) => crate::terrain::upload_tile(&self.queue, gpu, x, z, tile),
+            None => false,
+        }
+    }
+
+    /// Frees a tile's slot; the tile is no longer drawn. Returns whether it was uploaded.
+    pub fn remove_terrain_tile(
+        &mut self,
+        terrain: Handle<crate::GpuTerrain>,
+        x: u32,
+        z: u32,
+    ) -> bool {
+        self.terrains
+            .get_mut(terrain)
+            .is_some_and(|gpu| crate::terrain::remove_tile(gpu, x, z))
+    }
+
+    /// A terrain's GPU state (which tiles are uploaded).
+    pub fn terrain(&self, terrain: Handle<crate::GpuTerrain>) -> Option<&crate::GpuTerrain> {
+        self.terrains.get(terrain)
+    }
+
+    pub fn destroy_terrain(&mut self, terrain: Handle<crate::GpuTerrain>) {
+        self.terrains.remove(terrain);
     }
 
     /// Draw counts from the last rendered frame.
@@ -1991,6 +2063,15 @@ impl Renderer {
             ui_textures: world.resource::<crate::ui::UiTextures>(),
             extra_directional: directional,
             local_lights,
+            terrains: world
+                .query_ref::<(
+                    &Transform,
+                    Option<&GlobalTransform>,
+                    Option<&Interpolated>,
+                    &crate::terrain::TerrainRenderer,
+                )>()
+                .map(|(t, g, i, r)| (render_transform(t, g, i, alpha).translation, r.terrain))
+                .collect(),
         };
         self.draw(&view, &light_transform, &light, content)
     }
@@ -2519,7 +2600,18 @@ impl Renderer {
             }
             self.queue.write_buffer(&self.indirect_buffer, 0, &args);
         }
+        let cascade_view_projs: Vec<Mat4> = cascades.iter().map(|c| c.view_proj).collect();
+        let (terrain_draws, terrain_nodes, terrain_shadow_nodes) = self.terrain.prepare(
+            &self.device,
+            &self.queue,
+            &self.terrains,
+            &content.terrains,
+            (camera.position, &view_proj),
+            &cascade_view_projs,
+        );
         self.stats = RenderStats {
+            terrain_nodes,
+            terrain_shadow_nodes,
             visible: forward.len() as u32,
             culled,
             forward_draws: forward_batches.len() as u32,
@@ -2653,6 +2745,8 @@ impl Renderer {
             ref environment,
             ref screen_space,
             ref debug_lines,
+            ref terrain,
+            ref terrains,
             ..
         } = *self;
 
@@ -2714,6 +2808,15 @@ impl Renderer {
                     pass.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
                     pass.draw_indexed(0..mesh.index_count, 0, instance..instance + b.count);
                 }
+                if index < cascades.len() {
+                    terrain.draw_shadow(
+                        &mut pass,
+                        (shadow_bind_group, view_offset),
+                        terrains,
+                        &terrain_draws,
+                        index,
+                    );
+                }
             };
         let cascade_passes = cascades.len();
         if cascade_passes > 0 {
@@ -2751,6 +2854,7 @@ impl Renderer {
         });
         if let Some((scene_depth, velocity)) = motion_targets {
             let motion_batches = &forward_batches;
+            let terrain_draws = &terrain_draws;
             graph.add_pass(
                 "depth and motion",
                 &[],
@@ -2813,6 +2917,12 @@ impl Renderer {
                         );
                         pass.draw_indexed(0..mesh.index_count, 0, instance..instance + b.count);
                     }
+                    terrain.draw_motion(
+                        &mut pass,
+                        &screen_space.view_group,
+                        terrains,
+                        terrain_draws,
+                    );
                 },
             );
             if ambient_occlusion.is_some() {
@@ -2853,6 +2963,9 @@ impl Renderer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
+            if !overdraw {
+                terrain.draw_forward(&mut pass, frame_bind_group, terrains, &terrain_draws);
+            }
             let mut current = None;
             // The sky goes after opaque geometry (so depth rejects most of it) and before
             // transparent geometry (which blends over it).
@@ -3331,6 +3444,9 @@ struct BuiltShaders {
     taa: String,
     particles: String,
     lit_particles: String,
+    terrain: String,
+    terrain_shadow: String,
+    terrain_motion: String,
     /// Built with `DEPTH_PACKED`: the pre-pass depth goes into 8-bit channels.
     packed_depth: bool,
 }
@@ -3357,6 +3473,9 @@ impl BuiltShaders {
             ao: sources.build("ao.wgsl", defines)?,
             taa: sources.build("taa.wgsl", defines)?,
             particles: sources.build("particles.wgsl", defines)?,
+            terrain: sources.build("terrain.wgsl", defines)?,
+            terrain_shadow: sources.build("terrain_shadow.wgsl", defines)?,
+            terrain_motion: sources.build("terrain_motion.wgsl", defines)?,
             lit_particles: sources.build("lit_particles.wgsl", defines)?,
             packed_depth,
         })
@@ -3376,6 +3495,29 @@ impl BuiltShaders {
             bounds: &self.cluster_bounds,
             cull: &self.cluster_cull,
         }
+    }
+}
+
+/// The inputs terrain pipelines are built from.
+fn terrain_inputs<'a>(
+    shaders: &'a BuiltShaders,
+    frame_layout: &'a wgpu::BindGroupLayout,
+    shadow_light_layout: &'a wgpu::BindGroupLayout,
+    screen_space: &'a ScreenSpace,
+    cache: Option<&'a wgpu::PipelineCache>,
+) -> crate::terrain::TerrainPipelineInputs<'a> {
+    crate::terrain::TerrainPipelineInputs {
+        forward_shader: &shaders.terrain,
+        shadow_shader: &shaders.terrain_shadow,
+        motion_shader: &shaders.terrain_motion,
+        frame_layout,
+        shadow_light_layout,
+        motion_view_layout: screen_space.view_layout(),
+        hdr_format: crate::post::HDR_FORMAT,
+        depth_format: DEPTH_FORMAT,
+        velocity_format: crate::screen_space::VELOCITY_FORMAT,
+        depth_copy_format: screen_space.depth_copy_format(),
+        cache,
     }
 }
 

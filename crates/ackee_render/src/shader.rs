@@ -31,6 +31,10 @@ pub const BUILTIN_SHADERS: &[(&str, &str)] = &[
         include_str!("shaders/common/depth.wgsl"),
     ),
     (
+        "common/terrain.wgsl",
+        include_str!("shaders/common/terrain.wgsl"),
+    ),
+    (
         "clustered/common.wgsl",
         include_str!("shaders/clustered/common.wgsl"),
     ),
@@ -57,6 +61,15 @@ pub const BUILTIN_SHADERS: &[(&str, &str)] = &[
     ("motion.wgsl", include_str!("shaders/motion.wgsl")),
     ("ao.wgsl", include_str!("shaders/ao.wgsl")),
     ("taa.wgsl", include_str!("shaders/taa.wgsl")),
+    ("terrain.wgsl", include_str!("shaders/terrain.wgsl")),
+    (
+        "terrain_shadow.wgsl",
+        include_str!("shaders/terrain_shadow.wgsl"),
+    ),
+    (
+        "terrain_motion.wgsl",
+        include_str!("shaders/terrain_motion.wgsl"),
+    ),
 ];
 
 /// A preprocessing error, with the file and line it happened at.

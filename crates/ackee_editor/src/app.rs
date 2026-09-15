@@ -482,6 +482,10 @@ impl EditorApp {
                 world,
                 &[scene_camera.0.translation],
             );
+            ackee_engine::terrain_foliage::update_terrain_foliage_with_views(
+                world,
+                &[scene_camera.0.translation],
+            );
         }
         world.insert_resource(ackee_engine::game::PhysicsDebugDraw {
             enabled: physics_debug,

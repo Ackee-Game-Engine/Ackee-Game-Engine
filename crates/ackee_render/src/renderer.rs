@@ -51,6 +51,25 @@ pub struct GpuMesh {
     bounds: Aabb,
 }
 
+impl GpuMesh {
+    pub(crate) fn vertex_buffer(&self) -> &wgpu::Buffer {
+        &self.vertex_buffer
+    }
+
+    pub(crate) fn index_buffer(&self) -> &wgpu::Buffer {
+        &self.index_buffer
+    }
+
+    pub(crate) fn index_count(&self) -> u32 {
+        self.index_count
+    }
+
+    /// Local-space bounds.
+    pub fn bounds(&self) -> Aabb {
+        self.bounds
+    }
+}
+
 /// Texture uploaded to the GPU.
 #[derive(Debug)]
 pub struct GpuTexture {
@@ -106,6 +125,16 @@ pub struct Material {
     bind_group: wgpu::BindGroup,
     _uniform: wgpu::Buffer,
     desc: MaterialDesc,
+}
+
+impl Material {
+    pub(crate) fn bind_group(&self) -> &wgpu::BindGroup {
+        &self.bind_group
+    }
+
+    pub(crate) fn desc(&self) -> &MaterialDesc {
+        &self.desc
+    }
 }
 
 /// Parameters for [`Renderer::create_material`]: metallic-roughness PBR with the glTF
@@ -464,6 +493,7 @@ struct FrameContent<'w> {
     local_lights: Vec<LocalLight>,
     /// Terrains and where their entities are.
     terrains: Vec<(Vec3, Handle<crate::terrain::GpuTerrain>)>,
+    foliage: Vec<Handle<crate::foliage::GpuFoliage>>,
 }
 
 enum Target {
@@ -569,6 +599,8 @@ pub struct Renderer {
     soft_dot: Handle<GpuTexture>,
     terrain: crate::terrain::TerrainGpu,
     terrains: Pool<crate::terrain::GpuTerrain>,
+    foliage: crate::foliage::FoliageGpu,
+    foliage_sets: Pool<crate::foliage::GpuFoliage>,
 }
 
 impl Drop for Renderer {
@@ -900,6 +932,19 @@ impl Renderer {
             ),
         );
         terrain.set_pipelines(terrain_pipelines);
+        let mut foliage = crate::foliage::FoliageGpu::new(&device, foliage_compute(&caps));
+        let foliage_pipelines = foliage.build_pipelines(
+            &device,
+            &foliage_inputs(
+                &shaders,
+                frame_layout,
+                &material_layout,
+                &shadow_light_layout,
+                &screen_space,
+                cache,
+            ),
+        );
+        foliage.set_pipelines(foliage_pipelines);
         let frame_ao = (false, 0);
         let frame_bind_group = clusters.frame_bind_group(
             &device,
@@ -1008,6 +1053,8 @@ impl Renderer {
             soft_dot: Handle::from_raw_parts(u32::MAX, 0),
             terrain,
             terrains: Pool::new(),
+            foliage,
+            foliage_sets: Pool::new(),
         };
         renderer.white_texture = renderer.upload_texture(&ImageData {
             width: 1,
@@ -1287,6 +1334,24 @@ impl Renderer {
                 cache,
             ),
         );
+        // Culling moves between a compute pass and the CPU with the tier.
+        let compute = foliage_compute(&self.caps);
+        let new_foliage = (self.foliage.compute() != compute)
+            .then(|| crate::foliage::FoliageGpu::new(&self.device, compute));
+        let foliage_pipelines = new_foliage
+            .as_ref()
+            .unwrap_or(&self.foliage)
+            .build_pipelines(
+                &self.device,
+                &foliage_inputs(
+                    &shaders,
+                    frame_layout,
+                    &self.material_layout,
+                    &self.shadow_light_layout,
+                    screen_space.as_ref().unwrap_or(&self.screen_space),
+                    cache,
+                ),
+            );
         let mut post = crate::post::PostProcess::new(
             &self.device,
             self.color_format,
@@ -1339,6 +1404,16 @@ impl Renderer {
         }
         self.scene = scene;
         self.terrain.set_pipelines(terrain_pipelines);
+        if let Some(foliage) = new_foliage {
+            self.foliage = foliage;
+            let sets: Vec<_> = self.foliage_sets.iter().map(|(handle, _)| handle).collect();
+            for handle in sets {
+                if let Some(set) = self.foliage_sets.get_mut(handle) {
+                    crate::foliage::reset_buffers(set);
+                }
+            }
+        }
+        self.foliage.set_pipelines(foliage_pipelines);
         self.overlay = overlay;
         self.ui = ui;
         self.post = post;
@@ -1455,6 +1530,59 @@ impl Renderer {
 
     pub fn destroy_terrain(&mut self, terrain: Handle<crate::GpuTerrain>) {
         self.terrains.remove(terrain);
+    }
+
+    /// Creates a foliage set without instances. Draw it by giving an entity a
+    /// [`crate::FoliageRenderer`]; its meshes and materials must stay alive while it draws.
+    pub fn create_foliage(&mut self, desc: &crate::FoliageDesc) -> Handle<crate::GpuFoliage> {
+        let set = self.foliage.create(&self.device, desc, &self.meshes);
+        self.foliage_sets.insert(set)
+    }
+
+    /// Sets the instances (in world space) of patch `key` of a foliage set, for layer `layer`.
+    /// Returns false when the set or layer doesn't exist.
+    pub fn set_foliage_patch(
+        &mut self,
+        foliage: Handle<crate::GpuFoliage>,
+        key: u64,
+        layer: usize,
+        instances: &[crate::FoliageInstanceDesc],
+    ) -> bool {
+        match self.foliage_sets.get_mut(foliage) {
+            Some(set) if layer < set.desc().layers.len() => {
+                crate::foliage::set_patch(set, key, layer, instances);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Removes a patch. Returns whether it was there.
+    pub fn remove_foliage_patch(&mut self, foliage: Handle<crate::GpuFoliage>, key: u64) -> bool {
+        self.foliage_sets
+            .get_mut(foliage)
+            .is_some_and(|set| crate::foliage::remove_patch(set, key))
+    }
+
+    /// Sets the time a foliage set sways at (in seconds, once per frame) and the wind's
+    /// direction.
+    pub fn set_foliage_wind(
+        &mut self,
+        foliage: Handle<crate::GpuFoliage>,
+        seconds: f32,
+        direction: Vec3,
+    ) {
+        if let Some(set) = self.foliage_sets.get_mut(foliage) {
+            crate::foliage::set_wind(set, seconds, direction);
+        }
+    }
+
+    pub fn foliage(&self, foliage: Handle<crate::GpuFoliage>) -> Option<&crate::GpuFoliage> {
+        self.foliage_sets.get(foliage)
+    }
+
+    pub fn destroy_foliage(&mut self, foliage: Handle<crate::GpuFoliage>) {
+        self.foliage_sets.remove(foliage);
     }
 
     /// Draw counts from the last rendered frame.
@@ -2091,6 +2219,10 @@ impl Renderer {
                 )>()
                 .map(|(t, g, i, r)| (render_transform(t, g, i, alpha).translation, r.terrain))
                 .collect(),
+            foliage: world
+                .query_ref::<&crate::foliage::FoliageRenderer>()
+                .map(|renderer| renderer.foliage)
+                .collect(),
         };
         self.draw(&view, &light_transform, &light, content)
     }
@@ -2628,9 +2760,21 @@ impl Renderer {
             (camera.position, &view_proj),
             &cascade_view_projs,
         );
+        let foliage_frame = self.foliage.prepare(
+            &self.device,
+            &self.queue,
+            &mut self.foliage_sets,
+            &content.foliage,
+            &self.meshes,
+            (camera.position, &view_proj),
+            &cascade_view_projs,
+        );
         self.stats = RenderStats {
             terrain_nodes,
             terrain_shadow_nodes,
+            foliage_candidates: foliage_frame.candidates,
+            foliage_instances: foliage_frame.drawn,
+            foliage_shadow_instances: foliage_frame.shadow_instances,
             visible: forward.len() as u32,
             culled,
             forward_draws: forward_batches.len() as u32,
@@ -2766,6 +2910,8 @@ impl Renderer {
             ref debug_lines,
             ref terrain,
             ref terrains,
+            ref foliage,
+            ref foliage_sets,
             ..
         } = *self;
 
@@ -2835,6 +2981,15 @@ impl Renderer {
                         &terrain_draws,
                         index,
                     );
+                    foliage.draw_shadow(
+                        &mut pass,
+                        (shadow_bind_group, view_offset),
+                        foliage_sets,
+                        &foliage_frame,
+                        index,
+                        meshes,
+                        materials,
+                    );
                 }
             };
         let cascade_passes = cascades.len();
@@ -2874,6 +3029,7 @@ impl Renderer {
         if let Some((scene_depth, velocity)) = motion_targets {
             let motion_batches = &forward_batches;
             let terrain_draws = &terrain_draws;
+            let foliage_frame = &foliage_frame;
             graph.add_pass(
                 "depth and motion",
                 &[],
@@ -2942,6 +3098,14 @@ impl Renderer {
                         terrains,
                         terrain_draws,
                     );
+                    foliage.draw_motion(
+                        &mut pass,
+                        &screen_space.view_group,
+                        foliage_sets,
+                        foliage_frame,
+                        meshes,
+                        materials,
+                    );
                 },
             );
             if ambient_occlusion.is_some() {
@@ -2984,6 +3148,14 @@ impl Renderer {
             });
             if !overdraw {
                 terrain.draw_forward(&mut pass, frame_bind_group, terrains, &terrain_draws);
+                foliage.draw_forward(
+                    &mut pass,
+                    frame_bind_group,
+                    foliage_sets,
+                    &foliage_frame,
+                    meshes,
+                    materials,
+                );
             }
             let mut current = None;
             // The sky goes after opaque geometry (so depth rejects most of it) and before
@@ -3466,6 +3638,10 @@ struct BuiltShaders {
     terrain: String,
     terrain_shadow: String,
     terrain_motion: String,
+    foliage: String,
+    foliage_shadow: String,
+    foliage_motion: String,
+    foliage_cull: String,
     /// Built with `DEPTH_PACKED`: the pre-pass depth goes into 8-bit channels.
     packed_depth: bool,
 }
@@ -3495,6 +3671,10 @@ impl BuiltShaders {
             terrain: sources.build("terrain.wgsl", defines)?,
             terrain_shadow: sources.build("terrain_shadow.wgsl", defines)?,
             terrain_motion: sources.build("terrain_motion.wgsl", defines)?,
+            foliage: sources.build("foliage.wgsl", defines)?,
+            foliage_shadow: sources.build("foliage_shadow.wgsl", defines)?,
+            foliage_motion: sources.build("foliage_motion.wgsl", defines)?,
+            foliage_cull: sources.build("foliage_cull.wgsl", defines)?,
             lit_particles: sources.build("lit_particles.wgsl", defines)?,
             packed_depth,
         })
@@ -3514,6 +3694,37 @@ impl BuiltShaders {
             bounds: &self.cluster_bounds,
             cull: &self.cluster_cull,
         }
+    }
+}
+
+/// Whether foliage culls in a compute pass (Full tier) or on the CPU.
+fn foliage_compute(caps: &RenderCaps) -> bool {
+    caps.compute_shaders && caps.storage_buffers && caps.indirect_draws
+}
+
+/// The inputs foliage pipelines are built from.
+fn foliage_inputs<'a>(
+    shaders: &'a BuiltShaders,
+    frame_layout: &'a wgpu::BindGroupLayout,
+    material_layout: &'a wgpu::BindGroupLayout,
+    shadow_light_layout: &'a wgpu::BindGroupLayout,
+    screen_space: &'a ScreenSpace,
+    cache: Option<&'a wgpu::PipelineCache>,
+) -> crate::foliage::FoliagePipelineInputs<'a> {
+    crate::foliage::FoliagePipelineInputs {
+        forward_shader: &shaders.foliage,
+        shadow_shader: &shaders.foliage_shadow,
+        motion_shader: &shaders.foliage_motion,
+        cull_shader: &shaders.foliage_cull,
+        frame_layout,
+        material_layout,
+        shadow_light_layout,
+        motion_view_layout: screen_space.view_layout(),
+        hdr_format: crate::post::HDR_FORMAT,
+        depth_format: DEPTH_FORMAT,
+        velocity_format: crate::screen_space::VELOCITY_FORMAT,
+        depth_copy_format: screen_space.depth_copy_format(),
+        cache,
     }
 }
 

@@ -35,6 +35,14 @@ pub const BUILTIN_SHADERS: &[(&str, &str)] = &[
         include_str!("shaders/common/terrain.wgsl"),
     ),
     (
+        "common/forward_shading.wgsl",
+        include_str!("shaders/common/forward_shading.wgsl"),
+    ),
+    (
+        "common/foliage.wgsl",
+        include_str!("shaders/common/foliage.wgsl"),
+    ),
+    (
         "clustered/common.wgsl",
         include_str!("shaders/clustered/common.wgsl"),
     ),
@@ -69,6 +77,19 @@ pub const BUILTIN_SHADERS: &[(&str, &str)] = &[
     (
         "terrain_motion.wgsl",
         include_str!("shaders/terrain_motion.wgsl"),
+    ),
+    ("foliage.wgsl", include_str!("shaders/foliage.wgsl")),
+    (
+        "foliage_shadow.wgsl",
+        include_str!("shaders/foliage_shadow.wgsl"),
+    ),
+    (
+        "foliage_motion.wgsl",
+        include_str!("shaders/foliage_motion.wgsl"),
+    ),
+    (
+        "foliage_cull.wgsl",
+        include_str!("shaders/foliage_cull.wgsl"),
     ),
 ];
 

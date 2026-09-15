@@ -325,3 +325,63 @@ fn terrain_tiles_are_on_their_collision_layer() {
     assert!(down(&physics, swapped.mask(&["ground"])).is_some());
     assert!(down(&physics, swapped.mask(&["default"])).is_none());
 }
+
+#[test]
+fn tree_capsules_stand_on_their_tile_and_go_with_it() {
+    let mut world = World::new();
+    let mut physics = Physics::default();
+    let asset = TerrainAsset::from_heights((1, 1), vec![TerrainLayer::new("ground")], |_, _| 0);
+    let layout = TerrainLayout {
+        tiles: (1, 1),
+        world_size: 32.0,
+        height_scale: 1.0,
+    };
+    let terrain = world.spawn_bundle((Transform::default(),));
+    let capsule = |x: f32| TreeCapsule {
+        base: Vec3::new(x, 0.0, 0.0),
+        radius: 0.4,
+        height: 6.0,
+    };
+    let error = physics
+        .insert_terrain_trees(terrain, (0, 0), &[capsule(0.0)], &TerrainSurface::default())
+        .unwrap_err();
+    assert!(error.contains("no height field"), "{error}");
+    insert_all(
+        &mut physics,
+        terrain,
+        &asset,
+        &layout,
+        Vec3::ZERO,
+        &TerrainSurface::default(),
+    );
+    physics
+        .insert_terrain_trees(
+            terrain,
+            (0, 0),
+            &[capsule(-5.0), capsule(5.0)],
+            &TerrainSurface::default(),
+        )
+        .unwrap();
+    assert!(physics.has_terrain_trees(terrain, (0, 0)));
+    physics.step(&mut world, FRAME);
+    let across = |physics: &Physics, y: f32| {
+        physics
+            .raycast(Vec3::new(-10.0, y, 0.0), Vec3::X, 20.0, None)
+            .map(|hit| (hit.entity, hit.point.x))
+    };
+    let (entity, x) = across(&physics, 3.0).expect("the first trunk");
+    assert_eq!(entity, terrain);
+    assert!((x - -5.4).abs() < 1e-3, "{x}");
+    assert!(across(&physics, 6.5).is_none(), "above the trees");
+
+    // Replacing them, removing them, and removing the tile.
+    physics
+        .insert_terrain_trees(terrain, (0, 0), &[capsule(5.0)], &TerrainSurface::default())
+        .unwrap();
+    physics.step(&mut world, FRAME);
+    assert!((across(&physics, 3.0).unwrap().1 - 4.6).abs() < 1e-3);
+    physics.remove_terrain_tile(terrain, (0, 0));
+    physics.step(&mut world, FRAME);
+    assert!(across(&physics, 3.0).is_none());
+    assert!(!physics.has_terrain_trees(terrain, (0, 0)));
+}

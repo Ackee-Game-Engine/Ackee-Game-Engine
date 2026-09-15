@@ -1,0 +1,386 @@
+//! Terrain foliage in a game: the layers a terrain's manifest names, grown around the views.
+//!
+//! When a terrain spawns, its grass and tree layers (`*.foliage.ron`) load with their meshes
+//! and materials into a [`GpuFoliage`](ackee_render::GpuFoliage) drawn by a `FoliageRenderer`
+//! on the terrain entity. Every frame, after streaming:
+//! - grass patches of loaded tiles within a layer's cull distance of a view are generated
+//!   ([`ackee_terrain::foliage::scatter_grass`]) and uploaded, nearest first, at most
+//!   [`MAX_PATCHES_PER_FRAME`] a frame; patches farther than the cull distance plus
+//!   [`PATCH_HYSTERESIS`], or on tiles that were evicted, are dropped;
+//! - each loaded tile's painted trees are placed per tree layer the same way;
+//! - the wind's time advances.
+//!
+//! Tree colliders come with the tile's height field (see `terrain_physics`).
+
+use std::collections::HashSet;
+use std::path::Path;
+
+use ackee_core::math::Vec3;
+use ackee_ecs::{Component, Entity, World};
+use ackee_render::{
+    FoliageDesc, FoliageInstanceDesc, FoliageLayerDesc, FoliageLodDesc, FoliageRenderer, GpuMesh,
+    Material, Renderer,
+};
+use ackee_scene::hierarchy::world_transform;
+use ackee_terrain::foliage::{
+    FoliageInstance, FoliageLayer, PATCH_CELLS, place_trees, scatter_grass,
+};
+use ackee_terrain::{CELL_RESOLUTION, Terrain, TerrainLayout, TerrainManifest};
+
+use crate::terrain_physics::streaming_sources;
+use crate::terrain_streaming::TerrainStream;
+
+/// Grass patches generated per frame, at most.
+pub const MAX_PATCHES_PER_FRAME: usize = 8;
+/// How much farther than its cull distance a patch stays uploaded.
+pub const PATCH_HYSTERESIS: f32 = 16.0;
+/// The direction foliage sways in.
+pub const WIND_DIRECTION: Vec3 = Vec3::new(0.8, 0.0, 0.6);
+
+/// A terrain's foliage layers: what the manifest names, and what the GPU holds.
+#[derive(Debug, Default)]
+pub struct TerrainFoliage {
+    /// Grass layers: the layer, and the splat layer it grows on.
+    pub grass: Vec<(FoliageLayer, Option<usize>)>,
+    /// Tree layers by index (`None` where the file didn't load).
+    pub trees: Vec<Option<FoliageLayer>>,
+    /// The render layer of each grass layer, then each tree layer.
+    render_layers: Vec<Option<usize>>,
+    /// Materials to release with the terrain.
+    pub(crate) materials: Vec<Handle>,
+    /// Uploaded patches by key.
+    uploaded: HashSet<u64>,
+}
+
+type Handle = ackee_core::Handle<Material>;
+
+impl Component for TerrainFoliage {}
+
+/// Loads the foliage layers a manifest names (relative to `asset_root`). Layers that don't
+/// load are logged and left out.
+pub fn load_foliage_layers(manifest: &TerrainManifest, asset_root: &Path) -> TerrainFoliage {
+    let load = |file: &str| match FoliageLayer::load(&asset_root.join(file)) {
+        Ok(layer) => Some(layer),
+        Err(error) => {
+            ackee_core::log::warn!(%error, "cannot load a foliage layer");
+            None
+        }
+    };
+    let grass = manifest
+        .grass
+        .iter()
+        .filter_map(|grass| {
+            let layer = load(&grass.foliage)?;
+            let splat = match &grass.layer {
+                Some(name) => Some(manifest.layer_index(name)?),
+                None => None,
+            };
+            Some((layer, splat))
+        })
+        .collect();
+    let trees = manifest.trees.iter().map(|file| load(file)).collect();
+    TerrainFoliage {
+        grass,
+        trees,
+        ..Default::default()
+    }
+}
+
+/// Creates a terrain's foliage on the GPU: every layer's meshes and materials (through
+/// `load_lod`, which gives a glTF file's first primitive and its material).
+pub(crate) fn create_foliage_renderer(
+    world: &mut World,
+    entity: Entity,
+    foliage: &mut TerrainFoliage,
+    mut load_lod: impl FnMut(&mut World, &str) -> Option<(ackee_core::Handle<GpuMesh>, Handle)>,
+) {
+    if world.resource::<Renderer>().is_none() {
+        return;
+    }
+    let all: Vec<Option<FoliageLayer>> = foliage
+        .grass
+        .iter()
+        .map(|(layer, _)| Some(layer.clone()))
+        .chain(foliage.trees.iter().cloned())
+        .collect();
+    let mut desc = FoliageDesc::default();
+    foliage.render_layers.clear();
+    for layer in all {
+        let Some(layer) = layer else {
+            foliage.render_layers.push(None);
+            continue;
+        };
+        let mut lods = Vec::new();
+        for lod in layer.lods.iter().take(ackee_render::MAX_FOLIAGE_LODS) {
+            if let Some((mesh, material)) = load_lod(world, &lod.mesh) {
+                foliage.materials.push(material);
+                lods.push(FoliageLodDesc {
+                    mesh,
+                    material,
+                    distance: lod.distance,
+                });
+            }
+        }
+        if lods.is_empty() {
+            foliage.render_layers.push(None);
+            continue;
+        }
+        foliage.render_layers.push(Some(desc.layers.len()));
+        desc.layers.push(FoliageLayerDesc {
+            lods,
+            cull_distance: layer.cull_distance,
+            shadows: layer.shadows,
+            wind_strength: layer.wind.strength,
+            wind_frequency: layer.wind.frequency,
+        });
+    }
+    let Some(renderer) = world.resource_mut::<Renderer>() else {
+        return;
+    };
+    let handle = renderer.create_foliage(&desc);
+    let _ = world.insert(entity, FoliageRenderer { foliage: handle });
+}
+
+/// A patch's key: grass (0) or trees (1), the layer, the tile and the patch in it.
+fn patch_key(trees: bool, layer: usize, tile: (u32, u32), patch: (u32, u32)) -> u64 {
+    (u64::from(trees) << 48)
+        | ((layer as u64 & 0xff) << 40)
+        | (u64::from(tile.0) << 28)
+        | (u64::from(tile.1) << 16)
+        | (u64::from(patch.0) << 8)
+        | u64::from(patch.1)
+}
+
+fn key_tile(key: u64) -> (u32, u32) {
+    (((key >> 28) & 0xfff) as u32, ((key >> 16) & 0xfff) as u32)
+}
+
+/// The horizontal distance from a point to a square, in the terrain's space.
+fn square_distance(min: [f32; 2], size: f32, point: Vec3) -> f32 {
+    let dx = (min[0] - point.x).max(point.x - (min[0] + size)).max(0.0);
+    let dz = (min[1] - point.z).max(point.z - (min[1] + size)).max(0.0);
+    (dx * dx + dz * dz).sqrt()
+}
+
+/// Grows foliage around cameras (see the module docs).
+pub fn update_terrain_foliage(world: &mut World) {
+    update_terrain_foliage_with_views(world, &[]);
+}
+
+/// [`update_terrain_foliage`] with extra views (the editor's scene camera).
+pub fn update_terrain_foliage_with_views(world: &mut World, views: &[Vec3]) {
+    if world.resource::<Renderer>().is_none() {
+        return;
+    }
+    let seconds = world
+        .resource::<ackee_core::time::Time>()
+        .map_or(0.0, |time| time.elapsed_secs());
+    let mut view_positions: Vec<Vec3> = views.to_vec();
+    view_positions.extend(
+        streaming_sources(world)
+            .iter()
+            .filter(|source| source.view)
+            .map(|source| source.position),
+    );
+    let terrains: Vec<(Entity, Vec3, ackee_core::Handle<ackee_render::GpuFoliage>)> = world
+        .query_ref::<(Entity, &TerrainFoliage, &FoliageRenderer)>()
+        .filter_map(|(entity, _, renderer)| {
+            Some((
+                entity,
+                world_transform(world, entity)?.translation,
+                renderer.foliage,
+            ))
+        })
+        .collect();
+    for (entity, origin, handle) in terrains {
+        let Some(mut foliage) = world.remove::<TerrainFoliage>(entity) else {
+            continue;
+        };
+        world.resource_scope::<Renderer, _>(|world, renderer| {
+            renderer.set_foliage_wind(handle, seconds, WIND_DIRECTION);
+            if let (Some(stream), Some(terrain)) = (
+                world.get::<TerrainStream>(entity),
+                world.get::<Terrain>(entity),
+            ) {
+                let layout = terrain.layout(stream.0.manifest());
+                let views: Vec<Vec3> = view_positions.iter().map(|v| *v - origin).collect();
+                grow(
+                    renderer,
+                    handle,
+                    &mut foliage,
+                    &stream.0,
+                    &layout,
+                    origin,
+                    &views,
+                );
+            }
+        });
+        let _ = world.insert(entity, foliage);
+    }
+}
+
+fn grow(
+    renderer: &mut Renderer,
+    handle: ackee_core::Handle<ackee_render::GpuFoliage>,
+    foliage: &mut TerrainFoliage,
+    stream: &ackee_terrain::TerrainStreamer,
+    layout: &TerrainLayout,
+    origin: Vec3,
+    views: &[Vec3],
+) {
+    let nearest = |min: [f32; 2], size: f32| {
+        views
+            .iter()
+            .map(|&view| square_distance(min, size, view))
+            .fold(f32::INFINITY, f32::min)
+    };
+    let loaded = stream.loaded_tiles();
+    let cell = layout.cell_size();
+    let patches_per_side = CELL_RESOLUTION.div_ceil(PATCH_CELLS);
+    let mut wanted: Vec<(f32, u64)> = Vec::new();
+    let mut keep: HashSet<u64> = HashSet::new();
+    let grass_count = foliage.grass.len();
+    for (index, (layer, _)) in foliage.grass.iter().enumerate() {
+        if foliage
+            .render_layers
+            .get(index)
+            .copied()
+            .flatten()
+            .is_none()
+        {
+            continue;
+        }
+        for &(tx, tz) in &loaded {
+            let [min_x, min_z] = layout.tile_min(tx, tz);
+            if nearest([min_x, min_z], layout.tile_size()) > layer.cull_distance + PATCH_HYSTERESIS
+            {
+                continue;
+            }
+            for pz in 0..patches_per_side {
+                for px in 0..patches_per_side {
+                    let size = PATCH_CELLS as f32 * cell;
+                    let min = [
+                        min_x + (px * PATCH_CELLS) as f32 * cell,
+                        min_z + (pz * PATCH_CELLS) as f32 * cell,
+                    ];
+                    let distance = nearest(min, size);
+                    let key = patch_key(false, index, (tx, tz), (px, pz));
+                    if distance <= layer.cull_distance + PATCH_HYSTERESIS {
+                        keep.insert(key);
+                    }
+                    if distance <= layer.cull_distance {
+                        wanted.push((distance, key));
+                    }
+                }
+            }
+        }
+    }
+    for (index, layer) in foliage.trees.iter().enumerate() {
+        let Some(layer) = layer else {
+            continue;
+        };
+        if foliage
+            .render_layers
+            .get(grass_count + index)
+            .copied()
+            .flatten()
+            .is_none()
+        {
+            continue;
+        }
+        for &(tx, tz) in &loaded {
+            let distance = nearest(layout.tile_min(tx, tz), layout.tile_size());
+            let key = patch_key(true, index, (tx, tz), (0, 0));
+            if distance <= layer.cull_distance + PATCH_HYSTERESIS {
+                keep.insert(key);
+            }
+            if distance <= layer.cull_distance {
+                wanted.push((distance, key));
+            }
+        }
+    }
+    // Drop what's out of reach or unloaded.
+    let loaded_set: HashSet<(u32, u32)> = loaded.iter().copied().collect();
+    let stale: Vec<u64> = foliage
+        .uploaded
+        .iter()
+        .copied()
+        .filter(|key| !keep.contains(key) || !loaded_set.contains(&key_tile(*key)))
+        .collect();
+    for key in stale {
+        renderer.remove_foliage_patch(handle, key);
+        foliage.uploaded.remove(&key);
+    }
+    // Grow the nearest missing patches.
+    wanted.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    let mut generated = 0;
+    let mut instances: Vec<FoliageInstance> = Vec::new();
+    for (_, key) in wanted {
+        if foliage.uploaded.contains(&key) {
+            continue;
+        }
+        if generated == MAX_PATCHES_PER_FRAME {
+            break;
+        }
+        let trees = key >> 48 == 1;
+        let index = ((key >> 40) & 0xff) as usize;
+        let tile = key_tile(key);
+        let patch = (((key >> 8) & 0xff) as u32, (key & 0xff) as u32);
+        let Some(tile_data) = stream.tile_data(tile.0, tile.1) else {
+            continue;
+        };
+        instances.clear();
+        let render_layer = if trees {
+            let Some(layer) = foliage.trees[index].as_ref() else {
+                continue;
+            };
+            place_trees(layout, tile_data, tile, index, layer, &mut instances);
+            foliage.render_layers[grass_count + index]
+        } else {
+            let (layer, splat) = &foliage.grass[index];
+            scatter_grass(
+                layout,
+                tile_data,
+                tile,
+                patch,
+                index,
+                layer,
+                *splat,
+                &mut instances,
+            );
+            foliage.render_layers[index]
+        };
+        let Some(render_layer) = render_layer else {
+            continue;
+        };
+        let world_instances: Vec<FoliageInstanceDesc> = instances
+            .iter()
+            .map(|instance| FoliageInstanceDesc {
+                position: origin + instance.position,
+                rotation: instance.rotation,
+                scale: instance.scale,
+            })
+            .collect();
+        renderer.set_foliage_patch(handle, key, render_layer, &world_instances);
+        foliage.uploaded.insert(key);
+        generated += 1;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn patch_keys_round_trip_their_tile() {
+        let key = patch_key(true, 7, (63, 41), (15, 3));
+        assert_eq!(key_tile(key), (63, 41));
+        assert_eq!(key >> 48, 1);
+        assert_eq!((key >> 40) & 0xff, 7);
+        assert_ne!(key, patch_key(false, 7, (63, 41), (15, 3)));
+        assert_eq!(
+            square_distance([0.0, 0.0], 10.0, Vec3::new(13.0, 5.0, 14.0)),
+            5.0
+        );
+    }
+}

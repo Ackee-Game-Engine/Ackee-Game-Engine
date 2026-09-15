@@ -18,12 +18,15 @@ use ackee_core::math::Vec3;
 use ackee_ecs::{Entity, World};
 use ackee_physics::{
     BodyKind, CharacterController, Physics, RigidBody, TerrainSurface, TerrainTileShape,
+    TreeCapsule,
 };
 use ackee_render::Camera;
 use ackee_scene::hierarchy::world_transform;
+use ackee_terrain::foliage::place_trees;
 use ackee_terrain::streaming::tile_distance;
 use ackee_terrain::{DEFAULT_COLLIDER_RADIUS, StreamingSource, Terrain, VERTEX_RESOLUTION};
 
+use crate::terrain_foliage::TerrainFoliage;
 use crate::terrain_streaming::TerrainStream;
 
 /// How far around a dynamic body terrain gets colliders.
@@ -133,6 +136,32 @@ pub fn update_terrain_colliders(world: &mut World) {
                 };
                 if let Err(error) = physics.insert_terrain_tile(entity, (x, z), &shape, &surface) {
                     ackee_core::log::warn!(%error, x, z, "cannot build a terrain tile collider");
+                    continue;
+                }
+                // The tile's trees, for tree layers with colliders.
+                let Some(foliage) = world.get::<TerrainFoliage>(entity) else {
+                    continue;
+                };
+                let mut capsules = Vec::new();
+                let mut instances = Vec::new();
+                for (index, layer) in foliage.trees.iter().enumerate() {
+                    let Some((layer, collider)) = layer
+                        .as_ref()
+                        .and_then(|layer| Some((layer, layer.collider?)))
+                    else {
+                        continue;
+                    };
+                    instances.clear();
+                    place_trees(layout, tile, (x, z), index, layer, &mut instances);
+                    capsules.extend(instances.iter().map(|tree| TreeCapsule {
+                        base: origin + tree.position,
+                        radius: collider.radius * tree.scale,
+                        height: collider.height * tree.scale,
+                    }));
+                }
+                if let Err(error) = physics.insert_terrain_trees(entity, (x, z), &capsules, &surface)
+                {
+                    ackee_core::log::warn!(%error, x, z, "cannot build a terrain tile's tree colliders");
                 }
             }
         }

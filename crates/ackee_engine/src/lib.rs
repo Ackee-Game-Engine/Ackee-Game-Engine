@@ -26,6 +26,7 @@ pub mod replication;
 mod runner;
 pub mod schedule;
 mod scripting;
+pub mod terrain_foliage;
 pub mod terrain_physics;
 pub mod terrain_streaming;
 

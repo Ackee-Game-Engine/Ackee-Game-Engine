@@ -18,6 +18,7 @@ mod components;
 pub mod debug_lines;
 mod environment;
 mod error;
+pub mod foliage;
 mod gpu_scene;
 mod gpu_timing;
 pub mod graph;
@@ -40,6 +41,10 @@ pub use components::{
 };
 pub use debug_lines::DebugLine;
 pub use error::RenderError;
+pub use foliage::{
+    FoliageDesc, FoliageInstanceDesc, FoliageLayerDesc, FoliageLodDesc, FoliageRenderer,
+    GpuFoliage, MAX_FOLIAGE_LODS,
+};
 pub use gpu_scene::{OBJECT_CHUNK, RenderStats};
 pub use particles::ParticleEmitter;
 pub use pipeline_cache::set_pipeline_cache_directory;

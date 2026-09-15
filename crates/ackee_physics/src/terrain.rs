@@ -3,9 +3,10 @@
 //! A terrain's tiles are added and removed one by one as the areas around streaming sources
 //! change (the engine decides which tiles). Each tile is a rapier height field over the tile's
 //! samples with the cells under its holes removed, owned by the terrain entity: contacts and
-//! ray hits report that entity.
+//! ray hits report that entity. A tile's trees are one more fixed collider, a compound of
+//! capsules, that goes with the tile.
 
-use ackee_core::math::Vec3;
+use ackee_core::math::{Quat, Vec3};
 use ackee_ecs::Entity;
 use rapier3d::parry::shape::{HeightField, HeightFieldCellStatus, HeightFieldFlags};
 use rapier3d::parry::utils::Array2;
@@ -50,10 +51,21 @@ impl Default for TerrainSurface {
     }
 }
 
+/// A tree's collider: an upright capsule standing on `base` (world space), `height` meters tall
+/// including its caps.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TreeCapsule {
+    pub base: Vec3,
+    pub radius: f32,
+    pub height: f32,
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct TerrainTileRecord {
     pub collider: ColliderHandle,
     pub layer: String,
+    /// The tile's trees, when it has any with colliders.
+    pub trees: Option<ColliderHandle>,
 }
 
 impl Physics {
@@ -130,17 +142,84 @@ impl Physics {
             TerrainTileRecord {
                 collider: handle,
                 layer: surface.layer.clone(),
+                trees: None,
             },
         );
         Ok(())
+    }
+
+    /// Gives a terrain tile (whose height field is there) its tree colliders, replacing the ones
+    /// it had; no capsules removes them.
+    pub fn insert_terrain_trees(
+        &mut self,
+        terrain: Entity,
+        tile: (u32, u32),
+        capsules: &[TreeCapsule],
+        surface: &TerrainSurface,
+    ) -> Result<(), String> {
+        if !self.terrain_tiles.contains_key(&(terrain, tile)) {
+            return Err(format!(
+                "terrain tile ({}, {}) has no height field for its trees",
+                tile.0, tile.1
+            ));
+        }
+        if let Some(bad) = capsules
+            .iter()
+            .find(|c| !(c.base.is_finite() && c.radius > 0.0 && c.height >= 2.0 * c.radius))
+        {
+            return Err(format!("a tree capsule is invalid: {bad:?}"));
+        }
+        if let Some(old) = self
+            .terrain_tiles
+            .get_mut(&(terrain, tile))
+            .and_then(|record| record.trees.take())
+        {
+            self.entity_by_collider.remove(&old);
+            self.world.remove_collider(old);
+        }
+        if capsules.is_empty() {
+            return Ok(());
+        }
+        let parts = capsules
+            .iter()
+            .map(|capsule| {
+                let half = capsule.height / 2.0;
+                (
+                    Pose::from_parts(capsule.base + Vec3::Y * half, Quat::IDENTITY),
+                    SharedShape::capsule_y(half - capsule.radius, capsule.radius),
+                )
+            })
+            .collect();
+        let layer = self.layer_index(terrain, &surface.layer);
+        let collider = ColliderBuilder::new(SharedShape::compound(parts))
+            .collision_groups(self.layers.groups(layer))
+            .friction(surface.friction)
+            .restitution(surface.restitution)
+            .active_events(ActiveEvents::COLLISION_EVENTS)
+            .user_data(u128::from(terrain.to_bits()));
+        let handle = self.world.insert_collider(collider, None);
+        self.entity_by_collider.insert(handle, terrain);
+        if let Some(record) = self.terrain_tiles.get_mut(&(terrain, tile)) {
+            record.trees = Some(handle);
+        }
+        Ok(())
+    }
+
+    /// Whether a terrain tile has tree colliders.
+    pub fn has_terrain_trees(&self, terrain: Entity, tile: (u32, u32)) -> bool {
+        self.terrain_tiles
+            .get(&(terrain, tile))
+            .is_some_and(|record| record.trees.is_some())
     }
 
     /// Removes a terrain tile's collider. Returns whether it was there.
     pub fn remove_terrain_tile(&mut self, terrain: Entity, tile: (u32, u32)) -> bool {
         match self.terrain_tiles.remove(&(terrain, tile)) {
             Some(record) => {
-                self.entity_by_collider.remove(&record.collider);
-                self.world.remove_collider(record.collider);
+                for handle in std::iter::once(record.collider).chain(record.trees) {
+                    self.entity_by_collider.remove(&handle);
+                    self.world.remove_collider(handle);
+                }
                 true
             }
             None => false,
@@ -179,7 +258,11 @@ impl Physics {
         let tiles: Vec<(Entity, ColliderHandle, String)> = self
             .terrain_tiles
             .iter()
-            .map(|((entity, _), record)| (*entity, record.collider, record.layer.clone()))
+            .flat_map(|((entity, _), record)| {
+                std::iter::once(record.collider)
+                    .chain(record.trees)
+                    .map(|handle| (*entity, handle, record.layer.clone()))
+            })
             .collect();
         for (entity, handle, layer) in tiles {
             let groups = self.layers.groups(self.layer_index(entity, &layer));

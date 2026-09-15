@@ -1,0 +1,484 @@
+//! Math, logic, string, entity and conversion nodes, generated for every reflection v2 type
+//! they apply to.
+//!
+//! Keys are `math.<Op>.<type>` (`math.Add.f32`, `math.Cross.vec3`), `logic.<Op>`,
+//! `string.<Op>` and `string.From.<type>`, `entity.<Op>` and `convert.<from>.<to>`.
+
+use ackee_reflect::{PropertyValue, TypeDesc};
+
+use super::{Accepts, NodeDef, NodeKind, NodeOp, PinDef, PinDir, PinKind, Wildcard};
+
+/// A math operation. Which types it applies to is part of the key; the VM implements each
+/// with the operation order of glam and the C++ SDK.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum MathFn {
+    Add,
+    Subtract,
+    Multiply,
+    Divide,
+    /// The remainder with the sign of the dividend (`%` in Rust and C++).
+    Modulo,
+    Min,
+    Max,
+    Clamp,
+    Abs,
+    Negate,
+    Equal,
+    NotEqual,
+    Less,
+    LessEqual,
+    Greater,
+    GreaterEqual,
+    Sin,
+    Cos,
+    Tan,
+    Asin,
+    Acos,
+    Atan,
+    Atan2,
+    Sqrt,
+    Pow,
+    Exp,
+    Ln,
+    Floor,
+    Ceil,
+    Round,
+    Lerp,
+    /// A vector or color times a scalar.
+    Scale,
+    Dot,
+    Cross,
+    Length,
+    LengthSquared,
+    Distance,
+    Normalize,
+    /// A vector, color or quaternion from its components.
+    Make,
+    /// A vector, color or quaternion's components.
+    Break,
+    /// A quaternion rotating a vector.
+    Rotate,
+    Inverse,
+    Slerp,
+    FromAxisAngle,
+    Identity,
+    TransformPoint,
+    TransformVector,
+    /// A matrix from translation, rotation and scale.
+    Compose,
+    And,
+    Or,
+    Xor,
+    Not,
+    Append,
+    StringLength,
+    Contains,
+    ToString,
+    IsValid,
+}
+
+/// A math operation on values of type `ty` (the first operand's type).
+#[derive(Debug, Clone, PartialEq)]
+pub struct MathOp {
+    pub func: MathFn,
+    pub ty: TypeDesc,
+}
+
+const INTS: [TypeDesc; 4] = [TypeDesc::I32, TypeDesc::I64, TypeDesc::U32, TypeDesc::U64];
+const FLOATS: [TypeDesc; 2] = [TypeDesc::F32, TypeDesc::F64];
+const VECTORS: [TypeDesc; 3] = [TypeDesc::Vec2, TypeDesc::Vec3, TypeDesc::Vec4];
+
+fn name(ty: &TypeDesc) -> &'static str {
+    ty.kind().name()
+}
+
+struct Gen {
+    out: Vec<NodeDef>,
+}
+
+impl Gen {
+    fn node(
+        &mut self,
+        key: String,
+        title: &str,
+        category: &str,
+        pins: Vec<PinDef>,
+        func: MathFn,
+        ty: &TypeDesc,
+    ) {
+        self.out.push(NodeDef {
+            key,
+            title: title.to_owned(),
+            category: category.to_owned(),
+            tooltip: None,
+            kind: NodeKind::Pure,
+            pins,
+            op: NodeOp::Math(MathOp {
+                func,
+                ty: ty.clone(),
+            }),
+        });
+    }
+
+    /// `math.<Op>.<type>`: inputs of `ty` named `ins`, one output `Result` of `result`.
+    fn math(&mut self, func: MathFn, ty: &TypeDesc, ins: &[&str], result: TypeDesc) {
+        let pins = ins
+            .iter()
+            .map(|n| input(n, ty.clone()))
+            .chain([PinDef::output("Result", result)])
+            .collect();
+        let op = format!("{func:?}");
+        self.node(
+            format!("math.{op}.{}", name(ty)),
+            &op,
+            &format!("Math|{}", name(ty)),
+            pins,
+            func,
+            ty,
+        );
+    }
+
+    fn custom(
+        &mut self,
+        key: &str,
+        func: MathFn,
+        ty: &TypeDesc,
+        category: &str,
+        pins: Vec<PinDef>,
+    ) {
+        let title = format!("{func:?}");
+        self.node(key.to_owned(), &title, category, pins, func, ty);
+    }
+}
+
+/// An input pin starting at the type's zero value.
+fn input(name: &str, ty: TypeDesc) -> PinDef {
+    let default = PropertyValue::default_for(&ty);
+    PinDef::input(name, ty).with_default(default)
+}
+
+fn components(ty: &TypeDesc) -> &'static [&'static str] {
+    match ty {
+        TypeDesc::Vec2 => &["X", "Y"],
+        TypeDesc::Vec3 => &["X", "Y", "Z"],
+        TypeDesc::Color => &["R", "G", "B", "A"],
+        _ => &["X", "Y", "Z", "W"],
+    }
+}
+
+pub(super) fn generated() -> Vec<NodeDef> {
+    use MathFn::*;
+    let mut g = Gen { out: Vec::new() };
+    let comparisons = [Equal, NotEqual, Less, LessEqual, Greater, GreaterEqual];
+
+    for ty in INTS.iter().chain(&FLOATS) {
+        for func in [Add, Subtract, Multiply, Divide, Modulo, Min, Max] {
+            g.math(func, ty, &["A", "B"], ty.clone());
+        }
+        for func in comparisons {
+            g.math(func, ty, &["A", "B"], TypeDesc::Bool);
+        }
+        g.math(Clamp, ty, &["Value", "Min", "Max"], ty.clone());
+        if !matches!(ty, TypeDesc::U32 | TypeDesc::U64) {
+            g.math(Abs, ty, &["Value"], ty.clone());
+            g.math(Negate, ty, &["Value"], ty.clone());
+        }
+    }
+    for ty in &FLOATS {
+        for func in [
+            Sin, Cos, Tan, Asin, Acos, Atan, Sqrt, Exp, Ln, Floor, Ceil, Round,
+        ] {
+            g.math(func, ty, &["Value"], ty.clone());
+        }
+        g.math(Atan2, ty, &["Y", "X"], ty.clone());
+        g.math(Pow, ty, &["Base", "Exponent"], ty.clone());
+        g.math(Lerp, ty, &["A", "B", "Alpha"], ty.clone());
+    }
+
+    let alpha = || input("Alpha", TypeDesc::F32);
+    for ty in VECTORS.iter().chain([&TypeDesc::Color]) {
+        let n = name(ty);
+        let category = format!("Math|{n}");
+        let is_color = matches!(ty, TypeDesc::Color);
+        let binary: &[MathFn] = if is_color {
+            &[Add, Multiply]
+        } else {
+            &[Add, Subtract, Multiply, Divide, Min, Max]
+        };
+        for &func in binary {
+            g.math(func, ty, &["A", "B"], ty.clone());
+        }
+        for func in [Equal, NotEqual] {
+            g.math(func, ty, &["A", "B"], TypeDesc::Bool);
+        }
+        g.custom(
+            &format!("math.Scale.{n}"),
+            Scale,
+            ty,
+            &category,
+            vec![
+                input("Value", ty.clone()),
+                PinDef::input("Scale", TypeDesc::F32).with_default(PropertyValue::F32(1.0)),
+                PinDef::output("Result", ty.clone()),
+            ],
+        );
+        g.custom(
+            &format!("math.Lerp.{n}"),
+            Lerp,
+            ty,
+            &category,
+            vec![
+                input("A", ty.clone()),
+                input("B", ty.clone()),
+                alpha(),
+                PinDef::output("Result", ty.clone()),
+            ],
+        );
+        let parts = components(ty);
+        let mut make: Vec<PinDef> = parts.iter().map(|p| input(p, TypeDesc::F32)).collect();
+        make.push(PinDef::output("Result", ty.clone()));
+        g.custom(&format!("math.Make.{n}"), Make, ty, &category, make);
+        let mut split = vec![input("Value", ty.clone())];
+        split.extend(parts.iter().map(|p| PinDef::output(p, TypeDesc::F32)));
+        g.custom(&format!("math.Break.{n}"), Break, ty, &category, split);
+        if is_color {
+            continue;
+        }
+        g.math(Negate, ty, &["Value"], ty.clone());
+        g.math(Normalize, ty, &["Value"], ty.clone());
+        g.math(Dot, ty, &["A", "B"], TypeDesc::F32);
+        g.math(Distance, ty, &["A", "B"], TypeDesc::F32);
+        g.math(Length, ty, &["Value"], TypeDesc::F32);
+        g.math(LengthSquared, ty, &["Value"], TypeDesc::F32);
+        if matches!(ty, TypeDesc::Vec3) {
+            g.math(Cross, ty, &["A", "B"], ty.clone());
+        }
+    }
+
+    let quat = TypeDesc::Quat;
+    let quat_category = "Math|quat";
+    g.math(Multiply, &quat, &["A", "B"], quat.clone());
+    g.math(Inverse, &quat, &["Value"], quat.clone());
+    g.math(Normalize, &quat, &["Value"], quat.clone());
+    g.math(Identity, &quat, &[], quat.clone());
+    for func in [Equal, NotEqual] {
+        g.math(func, &quat, &["A", "B"], TypeDesc::Bool);
+    }
+    g.custom(
+        "math.Slerp.quat",
+        Slerp,
+        &quat,
+        quat_category,
+        vec![
+            input("A", quat.clone()),
+            input("B", quat.clone()),
+            alpha(),
+            PinDef::output("Result", quat.clone()),
+        ],
+    );
+    g.custom(
+        "math.Rotate.quat",
+        Rotate,
+        &quat,
+        quat_category,
+        vec![
+            input("Rotation", quat.clone()),
+            input("Vector", TypeDesc::Vec3),
+            PinDef::output("Result", TypeDesc::Vec3),
+        ],
+    );
+    g.custom(
+        "math.FromAxisAngle.quat",
+        FromAxisAngle,
+        &quat,
+        quat_category,
+        vec![
+            PinDef::input("Axis", TypeDesc::Vec3)
+                .with_default(PropertyValue::Vec3([0.0, 1.0, 0.0])),
+            input("Angle", TypeDesc::F32),
+            PinDef::output("Result", quat.clone()),
+        ],
+    );
+    let parts = ["X", "Y", "Z", "W"];
+    let mut make: Vec<PinDef> = parts.iter().map(|p| input(p, TypeDesc::F32)).collect();
+    make.push(PinDef::output("Result", quat.clone()));
+    g.custom("math.Make.quat", Make, &quat, quat_category, make);
+    let mut split = vec![input("Value", quat.clone())];
+    split.extend(parts.iter().map(|p| PinDef::output(p, TypeDesc::F32)));
+    g.custom("math.Break.quat", Break, &quat, quat_category, split);
+
+    let mat = TypeDesc::Mat4;
+    let mat_category = "Math|mat4";
+    g.math(Multiply, &mat, &["A", "B"], mat.clone());
+    g.math(Inverse, &mat, &["Value"], mat.clone());
+    g.math(Identity, &mat, &[], mat.clone());
+    for func in [Equal, NotEqual] {
+        g.math(func, &mat, &["A", "B"], TypeDesc::Bool);
+    }
+    for (func, pin) in [(TransformPoint, "Point"), (TransformVector, "Vector")] {
+        g.custom(
+            &format!("math.{func:?}.mat4"),
+            func,
+            &mat,
+            mat_category,
+            vec![
+                input("Matrix", mat.clone()),
+                input(pin, TypeDesc::Vec3),
+                PinDef::output("Result", TypeDesc::Vec3),
+            ],
+        );
+    }
+    g.custom(
+        "math.Compose.mat4",
+        Compose,
+        &mat,
+        mat_category,
+        vec![
+            input("Translation", TypeDesc::Vec3),
+            input("Rotation", TypeDesc::Quat),
+            PinDef::input("Scale", TypeDesc::Vec3).with_default(PropertyValue::Vec3([1.0; 3])),
+            PinDef::output("Result", mat.clone()),
+        ],
+    );
+
+    let boolean = TypeDesc::Bool;
+    for func in [And, Or, Xor] {
+        g.custom(
+            &format!("logic.{func:?}"),
+            func,
+            &boolean,
+            "Math|bool",
+            vec![
+                input("A", boolean.clone()),
+                input("B", boolean.clone()),
+                PinDef::output("Result", boolean.clone()),
+            ],
+        );
+    }
+    g.custom(
+        "logic.Not",
+        Not,
+        &boolean,
+        "Math|bool",
+        vec![
+            input("Value", boolean.clone()),
+            PinDef::output("Result", boolean.clone()),
+        ],
+    );
+    for ty in [
+        TypeDesc::Bool,
+        TypeDesc::String,
+        TypeDesc::Entity,
+        TypeDesc::Asset,
+    ] {
+        for func in [Equal, NotEqual] {
+            g.math(func, &ty, &["A", "B"], TypeDesc::Bool);
+        }
+    }
+    let enum_pin = || {
+        PinKind::Wildcard(Wildcard {
+            group: 0,
+            array: false,
+            accepts: Accepts::Enum,
+        })
+    };
+    for func in [Equal, NotEqual] {
+        g.custom(
+            &format!("math.{func:?}.enum"),
+            func,
+            &TypeDesc::I32,
+            "Math|enum",
+            vec![
+                PinDef::new("A", PinDir::In, enum_pin()),
+                PinDef::new("B", PinDir::In, enum_pin()),
+                PinDef::output("Result", TypeDesc::Bool),
+            ],
+        );
+    }
+
+    let string = TypeDesc::String;
+    g.custom(
+        "string.Append",
+        Append,
+        &string,
+        "Math|string",
+        vec![
+            input("A", string.clone()),
+            input("B", string.clone()),
+            PinDef::output("Result", string.clone()),
+        ],
+    );
+    g.custom(
+        "string.Length",
+        StringLength,
+        &string,
+        "Math|string",
+        vec![
+            input("Value", string.clone()),
+            PinDef::output("Result", TypeDesc::I32),
+        ],
+    );
+    g.custom(
+        "string.Contains",
+        Contains,
+        &string,
+        "Math|string",
+        vec![
+            input("Text", string.clone()),
+            input("Part", string.clone()),
+            PinDef::output("Result", TypeDesc::Bool),
+        ],
+    );
+    for ty in INTS.iter().chain(&FLOATS).chain(&VECTORS).chain(&[
+        TypeDesc::Color,
+        TypeDesc::Quat,
+        TypeDesc::Bool,
+        TypeDesc::Entity,
+        TypeDesc::Asset,
+    ]) {
+        g.custom(
+            &format!("string.From.{}", name(ty)),
+            ToString,
+            ty,
+            "Math|string",
+            vec![
+                input("Value", ty.clone()),
+                PinDef::output("Result", string.clone()),
+            ],
+        );
+    }
+    g.custom(
+        "entity.IsValid",
+        IsValid,
+        &TypeDesc::Entity,
+        "Math|entity",
+        vec![
+            input("Value", TypeDesc::Entity),
+            PinDef::output("Result", TypeDesc::Bool),
+        ],
+    );
+
+    for from in INTS.iter().chain(&FLOATS) {
+        for to in INTS.iter().chain(&FLOATS) {
+            if from == to {
+                continue;
+            }
+            g.out.push(NodeDef {
+                key: format!("convert.{}.{}", name(from), name(to)),
+                title: format!("To {}", name(to)),
+                category: "Math|Conversions".to_owned(),
+                tooltip: None,
+                kind: NodeKind::Pure,
+                pins: vec![
+                    input("Value", from.clone()),
+                    PinDef::output("Result", to.clone()),
+                ],
+                op: NodeOp::Convert {
+                    from: from.clone(),
+                    to: to.clone(),
+                },
+            });
+        }
+    }
+    g.out
+}

@@ -25,7 +25,7 @@ after it reads and writes it:
   and `macros`. The crate is `ackee_graph`: no UI, no `unsafe`, builds for wasm.
 - **Nodes are data, not types.** A node is a stable `id` (unique within its event graph,
   function or macro, shared with comment boxes), a string `key` (`flow.Branch`,
-  `engine.Transform.SetLocalLocation`, `Pickup.Collect`), a canvas position, the values of
+  `set.Transform.translation`, `call.Pickup.Collect`), a canvas position, the values of
   unconnected pins by pin name, node `settings` (a Sequence's output count, a custom event's
   parameters) and an optional comment. Nothing in the file depends on the registry, so
   `GraphAsset::unknown_keys` reports nodes no registry knows as warnings while the asset keeps
@@ -73,3 +73,32 @@ after it reads and writes it:
   scenes.
 - **Cost:** the outline writer must be updated with each new field; a test compares its
   output with serde's for an asset that sets every field.
+
+## Addendum: node keys and the registry (Phase 10b)
+- **Keys name their source.** The first segment says where a node comes from, so a key never
+  depends on which modules happen to be loaded: `flow`, `math`, `logic`, `string`, `entity`,
+  `convert`, `latent`, `event` (built in); `function` and `macro` (the ends of a body);
+  `self` and `local` (the asset's own variables, functions, custom events, macros and locals);
+  `native` (engine functions); `get`, `set`, `call` and `on` followed by a component or
+  library name and a member (`call.keypad_rust.Keypad.CheckCode`). The member is always the
+  last segment, so qualified type names need no escaping. A short type name
+  (`call.Keypad.CheckCode`) resolves while exactly one module declares it; the editor writes
+  the qualified name.
+- **Pins by name, settings for shape.** Nodes whose pins vary (Sequence outputs, switch cases,
+  Select options, custom event parameters, input actions) take their shape from `settings`,
+  and name their pins after what they stand for (`then_2`, the case `5`, the enum value
+  `Sliding`), so reordering cases doesn't move links.
+- **Generated math.** Math, comparison, logic, string and conversion nodes are generated per
+  reflection v2 type (`math.Add.f32`, `math.Cross.vec3`, `convert.i32.f64`) rather than being
+  wildcards resolved later, so each has fixed pin types, a fixed default and one VM operation.
+  Enum equality is the one wildcard family.
+- **Descriptions in, definitions out.** The registry is filled from `FunctionDesc`,
+  `FieldDesc`, `EventDesc` and graph assets, not from the script host, so `ackee_graph` stays
+  below the host in the dependency graph and the editor can list nodes for modules it has
+  only described.
+- **Checks split by knowledge.** `validate` needs nothing; `check_nodes` needs the registry
+  (pins exist, directions and execution-versus-value agree, settings are valid, nodes sit
+  where they may); type compatibility, conversions and wildcard resolution belong to the
+  compiler.
+- **Networking nodes wait for ABI 1.6** (HasAuthority, IsLocallyControlled, RPC custom events,
+  RepNotify events), so their keys are reserved but not defined yet.

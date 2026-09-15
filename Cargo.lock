@@ -145,6 +145,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "ackee_graph"
+version = "0.1.0"
+dependencies = [
+ "ackee_reflect",
+ "ackee_scene",
+ "ackee_vfs",
+ "ron",
+ "serde",
+]
+
+[[package]]
 name = "ackee_macros"
 version = "0.1.0"
 dependencies = [

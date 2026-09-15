@@ -22,6 +22,7 @@
 - [Skeletal animation](animation.md)
 - [Ragdolls](ragdolls.md)
 - [Networking](networking.md)
+- [Visual scripting](visual-scripting.md)
 - [In-game UI](ui.md)
 
 # Tools

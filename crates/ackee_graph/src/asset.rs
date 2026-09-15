@@ -1,0 +1,918 @@
+//! The graph asset file format, `*.graph.ron`.
+//!
+//! A [`GraphAsset`] is a gameplay component, a library of functions, or a library of
+//! macros. It holds [`Variable`]s (reflection v2 properties), event graphs, functions and
+//! macros; each of those holds [`Node`]s, the [`Link`]s between their pins, and
+//! [`Comment`] boxes.
+//!
+//! Files are canonical: [`GraphAsset::to_ron`] writes nodes and comments sorted by id and
+//! links sorted by their ends, one node per line, so moving or editing a node changes one
+//! line of a diff. A node is a stable id, a string key and pin values; nothing about it
+//! depends on the node registry, so a node whose key no build knows survives loading and
+//! saving untouched (see [`GraphAsset::unknown_keys`]).
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::path::{Path, PathBuf};
+
+use ackee_reflect::{
+    FieldDesc, FieldFlags, FieldMeta, FunctionFlags, PropertyValue, Quantization, TypeDesc,
+};
+use ackee_scene::format::PropertyLiteral;
+use serde::{Deserialize, Serialize};
+
+use crate::types::{PinType, TypeError, TypeExpr};
+
+/// The format version this build reads and writes.
+pub const GRAPH_VERSION: u32 = 1;
+
+/// The file name suffix of graph assets.
+pub const GRAPH_EXTENSION: &str = ".graph.ron";
+
+/// Identifies a node or comment within one graph (an event graph, function or macro). Ids
+/// are never reused while the graph is edited, so undo, links and breakpoints can hold them.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+#[serde(transparent)]
+pub struct NodeId(pub u32);
+
+impl fmt::Display for NodeId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+/// What an asset defines.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum GraphKind {
+    /// A gameplay component type: variables, event graphs, functions and macros.
+    #[default]
+    Component,
+    /// Functions any graph can call, without variables or events.
+    FunctionLibrary,
+    /// Macros any graph can expand, and nothing else.
+    MacroLibrary,
+}
+
+/// A graph asset.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct GraphAsset {
+    pub version: u32,
+    pub kind: GraphKind,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub variables: Vec<Variable>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub event_graphs: Vec<EventGraph>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub functions: Vec<Function>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub macros: Vec<Macro>,
+}
+
+/// A flag on a graph variable, matching reflection v2's [`FieldFlags`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VariableFlag {
+    /// Sent from the server to clients.
+    Replicated,
+    /// Saved in save games even where the scene doesn't set it.
+    SaveGame,
+    /// Never saved, and not kept across hot reloads.
+    Transient,
+    /// Shown but not editable in the inspector.
+    ReadOnly,
+    /// Not shown in the inspector.
+    Hidden,
+}
+
+impl VariableFlag {
+    pub const fn field_flags(self) -> FieldFlags {
+        match self {
+            Self::Replicated => FieldFlags::REPLICATED,
+            Self::SaveGame => FieldFlags::SAVE_GAME,
+            Self::Transient => FieldFlags::TRANSIENT,
+            Self::ReadOnly => FieldFlags::EDIT_READ_ONLY,
+            Self::Hidden => FieldFlags::HIDDEN,
+        }
+    }
+}
+
+/// Replication quantization, `(min, max, bits)`.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct QuantizationDesc(pub f64, pub f64, pub u32);
+
+/// A property of a graph component, with the same types, flags and metadata as a
+/// reflected property of a C++ or Rust component.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Variable {
+    pub name: String,
+    #[serde(rename = "type")]
+    pub ty: TypeExpr,
+    /// The value new instances start with; the type's zero value when absent. Written like
+    /// a scene property.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default: Option<PropertyLiteral>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub flags: Vec<VariableFlag>,
+    /// The function that runs on clients when a replicated value arrives.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notify: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub range: Option<(f64, f64)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quantization: Option<QuantizationDesc>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tooltip: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<String>,
+}
+
+impl Variable {
+    /// A variable without a default, flags or metadata.
+    pub fn new(name: impl Into<String>, ty: TypeExpr) -> Self {
+        Self {
+            name: name.into(),
+            ty,
+            default: None,
+            flags: Vec::new(),
+            notify: None,
+            range: None,
+            step: None,
+            quantization: None,
+            tooltip: None,
+            category: None,
+        }
+    }
+
+    pub fn has_flag(&self, flag: VariableFlag) -> bool {
+        self.flags.contains(&flag)
+    }
+
+    /// The reflection metadata of the variable.
+    pub fn meta(&self) -> FieldMeta {
+        let mut flags = self
+            .flags
+            .iter()
+            .fold(FieldFlags::default(), |acc, f| acc | f.field_flags());
+        if self.notify.is_some() {
+            flags = flags | FieldFlags::REP_NOTIFY;
+        }
+        FieldMeta {
+            flags,
+            range: self.range,
+            step: self.step,
+            quantization: self
+                .quantization
+                .map(|QuantizationDesc(min, max, bits)| Quantization { min, max, bits }),
+            tooltip: self.tooltip.clone(),
+            category: self.category.clone(),
+            notify: self.notify.clone(),
+            label: None,
+            hint: None,
+        }
+    }
+
+    /// The variable as a reflected property (offset 0: the VM lays instances out).
+    pub fn field(&self, named: &dyn Fn(&str) -> Option<TypeDesc>) -> Result<FieldDesc, TypeError> {
+        Ok(FieldDesc {
+            name: self.name.clone(),
+            ty: self.ty.resolve(named)?,
+            offset: 0,
+            meta: self.meta(),
+        })
+    }
+
+    /// The value new instances start with, for the variable's resolved type `ty`. `None`
+    /// if the written default doesn't fit the type.
+    pub fn default_value(&self, ty: &TypeDesc) -> Option<PropertyValue> {
+        literal_value(self.default.as_ref(), ty)
+    }
+}
+
+/// A literal as a value of `ty`, or the type's zero value for no literal.
+pub(crate) fn literal_value(
+    literal: Option<&PropertyLiteral>,
+    ty: &TypeDesc,
+) -> Option<PropertyValue> {
+    match literal {
+        None => Some(PropertyValue::default_for(ty)),
+        Some(literal) => literal.to_value(ty),
+    }
+}
+
+/// An input or output of a function or macro.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Param {
+    pub name: String,
+    #[serde(rename = "type")]
+    pub ty: PinType,
+}
+
+impl Param {
+    pub fn new(name: impl Into<String>, ty: impl Into<PinType>) -> Self {
+        Self {
+            name: name.into(),
+            ty: ty.into(),
+        }
+    }
+}
+
+/// A variable that lives for one call of a function.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Local {
+    pub name: String,
+    #[serde(rename = "type")]
+    pub ty: TypeExpr,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default: Option<PropertyLiteral>,
+}
+
+/// A flag on a graph function, matching reflection v2's [`FunctionFlags`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FunctionFlag {
+    /// No side effects and no execution pins.
+    Pure,
+    /// Called by a client, runs on the server.
+    RpcServer,
+    /// Called by the server, runs on the owning client.
+    RpcClient,
+    /// Called by the server, runs on every relevant client.
+    RpcMulticast,
+    /// An RPC delivered reliably and in order.
+    Reliable,
+}
+
+impl FunctionFlag {
+    pub const fn function_flags(self) -> FunctionFlags {
+        match self {
+            Self::Pure => FunctionFlags::PURE,
+            Self::RpcServer => FunctionFlags::RPC_SERVER,
+            Self::RpcClient => FunctionFlags::RPC_CLIENT,
+            Self::RpcMulticast => FunctionFlags::RPC_MULTICAST,
+            Self::Reliable => FunctionFlags::RELIABLE,
+        }
+    }
+
+    pub const fn is_rpc(self) -> bool {
+        matches!(self, Self::RpcServer | Self::RpcClient | Self::RpcMulticast)
+    }
+}
+
+/// A node: a stable id, what it is (its registry key), where it sits, and the values of
+/// pins that nothing is connected to.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Node {
+    pub id: NodeId,
+    /// The node registry key: `flow.Branch`, `engine.Transform.SetLocalLocation`,
+    /// `Pickup.Collect`.
+    pub key: String,
+    /// Position on the canvas.
+    #[serde(default)]
+    pub pos: [f32; 2],
+    /// Values of unconnected input pins, by pin name, written like scene properties.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub pins: BTreeMap<String, PropertyLiteral>,
+    /// Node configuration beyond pin values: a Sequence's output count, a Switch's cases, a
+    /// custom event's name and parameters.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub settings: BTreeMap<String, PropertyLiteral>,
+    /// A note shown above the node.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comment: Option<String>,
+}
+
+impl Node {
+    pub fn new(id: NodeId, key: impl Into<String>, pos: [f32; 2]) -> Self {
+        Self {
+            id,
+            key: key.into(),
+            pos,
+            pins: BTreeMap::new(),
+            settings: BTreeMap::new(),
+            comment: None,
+        }
+    }
+}
+
+/// One end of a link: a node and one of its pins, by name.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct PinRef(pub NodeId, pub String);
+
+impl PinRef {
+    pub fn new(node: NodeId, pin: impl Into<String>) -> Self {
+        Self(node, pin.into())
+    }
+
+    pub const fn node(&self) -> NodeId {
+        self.0
+    }
+
+    pub fn pin(&self) -> &str {
+        &self.1
+    }
+}
+
+/// A wire from an output pin to an input pin (execution flows the same way).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Link {
+    pub from: PinRef,
+    pub to: PinRef,
+}
+
+impl Link {
+    pub fn new(from: PinRef, to: PinRef) -> Self {
+        Self { from, to }
+    }
+}
+
+/// A comment box drawn behind nodes. Comments share the id space of their graph's nodes.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Comment {
+    pub id: NodeId,
+    pub pos: [f32; 2],
+    pub size: [f32; 2],
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<[f32; 4]>,
+}
+
+/// An event graph: event nodes and what they do.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct EventGraph {
+    pub name: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub nodes: Vec<Node>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub links: Vec<Link>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub comments: Vec<Comment>,
+}
+
+/// A function: inputs, outputs, locals and a body graph that runs to completion.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Function {
+    pub name: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub inputs: Vec<Param>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub outputs: Vec<Param>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub flags: Vec<FunctionFlag>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub locals: Vec<Local>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tooltip: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub category: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub nodes: Vec<Node>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub links: Vec<Link>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub comments: Vec<Comment>,
+}
+
+impl Function {
+    pub fn has_flag(&self, flag: FunctionFlag) -> bool {
+        self.flags.contains(&flag)
+    }
+
+    pub fn function_flags(&self) -> FunctionFlags {
+        self.flags
+            .iter()
+            .fold(FunctionFlags::GRAPH_CALLABLE, |acc, f| {
+                acc | f.function_flags()
+            })
+    }
+}
+
+/// A macro: a graph expanded in place where it's used, with explicit execution pins.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Macro {
+    pub name: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub inputs: Vec<Param>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub outputs: Vec<Param>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tooltip: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub category: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub nodes: Vec<Node>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub links: Vec<Link>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub comments: Vec<Comment>,
+}
+
+/// The nodes, links and comments of an event graph, function or macro.
+pub trait GraphBody {
+    fn name(&self) -> &str;
+    fn nodes(&self) -> &[Node];
+    fn links(&self) -> &[Link];
+    fn comments(&self) -> &[Comment];
+    fn nodes_mut(&mut self) -> &mut Vec<Node>;
+    fn links_mut(&mut self) -> &mut Vec<Link>;
+    fn comments_mut(&mut self) -> &mut Vec<Comment>;
+
+    fn node(&self, id: NodeId) -> Option<&Node> {
+        self.nodes().iter().find(|n| n.id == id)
+    }
+
+    fn node_mut(&mut self, id: NodeId) -> Option<&mut Node> {
+        self.nodes_mut().iter_mut().find(|n| n.id == id)
+    }
+
+    /// An id no node or comment of the graph uses: one past the highest.
+    fn next_id(&self) -> NodeId {
+        let highest = self
+            .nodes()
+            .iter()
+            .map(|n| n.id)
+            .chain(self.comments().iter().map(|c| c.id))
+            .max();
+        highest.map_or(NodeId(1), |NodeId(id)| NodeId(id + 1))
+    }
+
+    /// Links that start at `pin` of `node`.
+    fn links_from<'a>(
+        &'a self,
+        node: NodeId,
+        pin: &'a str,
+    ) -> Box<dyn Iterator<Item = &'a Link> + 'a> {
+        Box::new(
+            self.links()
+                .iter()
+                .filter(move |l| l.from.0 == node && l.from.1 == pin),
+        )
+    }
+
+    /// Links that end at `pin` of `node`.
+    fn links_to<'a>(
+        &'a self,
+        node: NodeId,
+        pin: &'a str,
+    ) -> Box<dyn Iterator<Item = &'a Link> + 'a> {
+        Box::new(
+            self.links()
+                .iter()
+                .filter(move |l| l.to.0 == node && l.to.1 == pin),
+        )
+    }
+
+    /// Removes a node, and the links to and from it. Returns the node.
+    fn remove_node(&mut self, id: NodeId) -> Option<Node> {
+        let index = self.nodes().iter().position(|n| n.id == id)?;
+        self.links_mut().retain(|l| l.from.0 != id && l.to.0 != id);
+        Some(self.nodes_mut().remove(index))
+    }
+
+    /// Sorts nodes and comments by id and links by their ends, dropping duplicate links.
+    fn normalize(&mut self) {
+        self.nodes_mut().sort_by_key(|n| n.id);
+        self.comments_mut().sort_by_key(|c| c.id);
+        let links = self.links_mut();
+        links.sort();
+        links.dedup();
+    }
+}
+
+macro_rules! impl_graph_body {
+    ($($ty:ty),*) => {
+        $(
+            impl GraphBody for $ty {
+                fn name(&self) -> &str {
+                    &self.name
+                }
+                fn nodes(&self) -> &[Node] {
+                    &self.nodes
+                }
+                fn links(&self) -> &[Link] {
+                    &self.links
+                }
+                fn comments(&self) -> &[Comment] {
+                    &self.comments
+                }
+                fn nodes_mut(&mut self) -> &mut Vec<Node> {
+                    &mut self.nodes
+                }
+                fn links_mut(&mut self) -> &mut Vec<Link> {
+                    &mut self.links
+                }
+                fn comments_mut(&mut self) -> &mut Vec<Comment> {
+                    &mut self.comments
+                }
+            }
+        )*
+    };
+}
+
+impl_graph_body!(EventGraph, Function, Macro);
+
+/// Why an asset can't be read or written.
+#[derive(Debug)]
+pub enum GraphError {
+    Io {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+    Parse {
+        path: PathBuf,
+        message: String,
+    },
+    /// Written by a newer (or broken) build.
+    Version {
+        path: PathBuf,
+        found: u32,
+    },
+    Write {
+        path: PathBuf,
+        message: String,
+    },
+}
+
+impl fmt::Display for GraphError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Io { path, source } => write!(f, "cannot read `{}`: {source}", path.display()),
+            Self::Parse { path, message } => {
+                write!(f, "invalid graph file `{}`: {message}", path.display())
+            }
+            Self::Version { path, found } => write!(
+                f,
+                "graph file `{}` has version {found}; this build reads version {GRAPH_VERSION}",
+                path.display()
+            ),
+            Self::Write { path, message } => {
+                write!(f, "cannot write `{}`: {message}", path.display())
+            }
+        }
+    }
+}
+
+impl std::error::Error for GraphError {}
+
+/// Only the version, read before the rest so a newer file is refused by version instead of
+/// by whatever field it added.
+/// Writes the canonical layout. Items (variables, nodes, links...) go through ron one per
+/// line; the outline around them is written here so its shape never depends on nesting depth.
+#[derive(Default)]
+struct Writer {
+    text: String,
+    indent: usize,
+}
+
+impl Writer {
+    fn line(&mut self, content: &str) {
+        for _ in 0..self.indent {
+            self.text.push_str("    ");
+        }
+        self.text.push_str(content);
+        self.text.push('\n');
+    }
+
+    fn open(&mut self, content: &str) {
+        self.line(content);
+        self.indent += 1;
+    }
+
+    fn close(&mut self, content: &str) {
+        self.indent -= 1;
+        self.line(content);
+    }
+
+    fn value(&mut self, name: &str, value: &impl Serialize) {
+        self.line(&format!("{name}: {},", inline(value)));
+    }
+
+    fn option(&mut self, name: &str, value: &Option<impl Serialize>) {
+        if value.is_some() {
+            self.value(name, value);
+        }
+    }
+
+    fn inline_list<T: Serialize>(&mut self, name: &str, items: &[T]) {
+        if !items.is_empty() {
+            self.value(name, &items);
+        }
+    }
+
+    fn list<T: Serialize>(&mut self, name: &str, items: &[T]) {
+        if items.is_empty() {
+            return;
+        }
+        self.open(&format!("{name}: ["));
+        for item in items {
+            self.line(&format!("{},", inline(item)));
+        }
+        self.close("],");
+    }
+
+    fn structs<T>(&mut self, name: &str, items: &[T], mut fields: impl FnMut(&mut Self, &T)) {
+        if items.is_empty() {
+            return;
+        }
+        self.open(&format!("{name}: ["));
+        for item in items {
+            self.open("(");
+            fields(self, item);
+            self.close("),");
+        }
+        self.close("],");
+    }
+
+    fn body(&mut self, body: &dyn GraphBody) {
+        self.list("nodes", body.nodes());
+        self.list("links", body.links());
+        self.list("comments", body.comments());
+    }
+}
+
+/// A value on one line: `(id: 3, key: "flow.Branch", pos: (320.0, 80.0))`.
+fn inline(value: &impl Serialize) -> String {
+    let config = ron::ser::PrettyConfig::new()
+        .depth_limit(0)
+        .struct_names(false)
+        .new_line("\n");
+    ron::ser::to_string_pretty(value, config).expect("graph assets always serialize")
+}
+
+/// A missing version reads as 0.
+#[derive(Deserialize)]
+struct VersionProbe {
+    #[serde(default)]
+    version: u32,
+}
+
+impl GraphAsset {
+    pub fn new(kind: GraphKind) -> Self {
+        Self {
+            version: GRAPH_VERSION,
+            kind,
+            ..Self::default()
+        }
+    }
+
+    pub fn load(path: &Path) -> Result<Self, GraphError> {
+        let text = ackee_vfs::read_to_string(path).map_err(|source| GraphError::Io {
+            path: path.into(),
+            source,
+        })?;
+        Self::parse(&text, path)
+    }
+
+    /// Reads an asset (normalized, see [`GraphBody::normalize`]). `path` is for messages.
+    pub fn parse(text: &str, path: &Path) -> Result<Self, GraphError> {
+        let parse_error = |e: ron::error::SpannedError| GraphError::Parse {
+            path: path.into(),
+            message: e.to_string(),
+        };
+        let probe: VersionProbe = ron::from_str(text).map_err(parse_error)?;
+        match probe.version {
+            0 => {
+                return Err(GraphError::Parse {
+                    path: path.into(),
+                    message: "missing `version`".into(),
+                });
+            }
+            found if found != GRAPH_VERSION => {
+                return Err(GraphError::Version {
+                    path: path.into(),
+                    found,
+                });
+            }
+            _ => {}
+        }
+        let mut asset: Self = ron::from_str(text).map_err(parse_error)?;
+        asset.normalize();
+        Ok(asset)
+    }
+
+    /// The canonical text of the asset: normalized, with `\n` line ends, and one line per
+    /// variable, parameter, local, node, link and comment.
+    pub fn to_ron(&self) -> String {
+        let mut asset = self.clone();
+        asset.normalize();
+        let mut w = Writer::default();
+        w.open("(");
+        w.value("version", &asset.version);
+        w.value("kind", &asset.kind);
+        w.list("variables", &asset.variables);
+        w.structs("event_graphs", &asset.event_graphs, |w, graph| {
+            w.value("name", &graph.name);
+            w.body(graph);
+        });
+        w.structs("functions", &asset.functions, |w, function| {
+            w.value("name", &function.name);
+            w.list("inputs", &function.inputs);
+            w.list("outputs", &function.outputs);
+            w.inline_list("flags", &function.flags);
+            w.list("locals", &function.locals);
+            w.option("tooltip", &function.tooltip);
+            w.option("category", &function.category);
+            w.body(function);
+        });
+        w.structs("macros", &asset.macros, |w, def| {
+            w.value("name", &def.name);
+            w.list("inputs", &def.inputs);
+            w.list("outputs", &def.outputs);
+            w.option("tooltip", &def.tooltip);
+            w.option("category", &def.category);
+            w.body(def);
+        });
+        w.close(")");
+        w.text
+    }
+
+    pub fn save(&self, path: &Path) -> Result<(), GraphError> {
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        std::fs::write(path, self.to_ron()).map_err(|e| GraphError::Write {
+            path: path.into(),
+            message: e.to_string(),
+        })
+    }
+
+    /// Puts the asset in canonical order: every graph's nodes, comments and links sorted,
+    /// flags sorted without repeats. Variables, functions and macros keep their order.
+    pub fn normalize(&mut self) {
+        for variable in &mut self.variables {
+            variable.flags.sort();
+            variable.flags.dedup();
+        }
+        for function in &mut self.functions {
+            function.flags.sort();
+            function.flags.dedup();
+        }
+        self.for_each_body_mut(|body| body.normalize());
+    }
+
+    pub fn variable(&self, name: &str) -> Option<&Variable> {
+        self.variables.iter().find(|v| v.name == name)
+    }
+
+    pub fn function(&self, name: &str) -> Option<&Function> {
+        self.functions.iter().find(|f| f.name == name)
+    }
+
+    pub fn event_graph(&self, name: &str) -> Option<&EventGraph> {
+        self.event_graphs.iter().find(|g| g.name == name)
+    }
+
+    pub fn macro_def(&self, name: &str) -> Option<&Macro> {
+        self.macros.iter().find(|m| m.name == name)
+    }
+
+    /// Every event graph, function and macro, with the section that names it.
+    pub fn bodies(&self) -> Vec<(crate::Section, &dyn GraphBody)> {
+        use crate::Section;
+        let mut bodies: Vec<(Section, &dyn GraphBody)> = Vec::new();
+        for graph in &self.event_graphs {
+            bodies.push((Section::EventGraph(graph.name.clone()), graph));
+        }
+        for function in &self.functions {
+            bodies.push((Section::Function(function.name.clone()), function));
+        }
+        for def in &self.macros {
+            bodies.push((Section::Macro(def.name.clone()), def));
+        }
+        bodies
+    }
+
+    fn for_each_body_mut(&mut self, mut f: impl FnMut(&mut dyn GraphBody)) {
+        for graph in &mut self.event_graphs {
+            f(graph);
+        }
+        for function in &mut self.functions {
+            f(function);
+        }
+        for def in &mut self.macros {
+            f(def);
+        }
+    }
+
+    /// The node keys the asset uses, sorted, without repeats.
+    pub fn node_keys(&self) -> Vec<&str> {
+        let mut keys: Vec<&str> = self
+            .bodies()
+            .into_iter()
+            .flat_map(|(_, body)| body.nodes().iter().map(|n| n.key.as_str()))
+            .collect();
+        keys.sort_unstable();
+        keys.dedup();
+        keys
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ackee_reflect::PropertyType;
+
+    use super::*;
+
+    fn f32_type() -> TypeExpr {
+        TypeExpr::Simple(PropertyType::F32)
+    }
+
+    #[test]
+    fn bodies_hand_out_ids_and_remove_nodes_with_their_links() {
+        let mut graph = EventGraph {
+            name: "EventGraph".into(),
+            ..EventGraph::default()
+        };
+        assert_eq!(graph.next_id(), NodeId(1));
+        graph
+            .nodes
+            .push(Node::new(NodeId(4), "event.BeginPlay", [0.0, 0.0]));
+        graph
+            .nodes
+            .push(Node::new(NodeId(2), "flow.Branch", [200.0, 0.0]));
+        graph.comments.push(Comment {
+            id: NodeId(9),
+            pos: [0.0, 0.0],
+            size: [400.0, 200.0],
+            text: "Start".into(),
+            color: None,
+        });
+        assert_eq!(graph.next_id(), NodeId(10));
+        let link = Link::new(
+            PinRef::new(NodeId(4), "then"),
+            PinRef::new(NodeId(2), "exec"),
+        );
+        graph.links.push(link.clone());
+        graph.links.push(link.clone());
+        graph.normalize();
+        assert_eq!(graph.nodes[0].id, NodeId(2));
+        assert_eq!(graph.links.len(), 1);
+        assert_eq!(graph.links_from(NodeId(4), "then").count(), 1);
+        assert_eq!(graph.links_to(NodeId(2), "exec").count(), 1);
+        assert_eq!(graph.links_to(NodeId(2), "Condition").count(), 0);
+        assert_eq!(graph.remove_node(NodeId(2)).unwrap().key, "flow.Branch");
+        assert!(graph.links.is_empty());
+        assert!(graph.node(NodeId(2)).is_none());
+    }
+
+    #[test]
+    fn variables_become_reflected_fields() {
+        let mut health = Variable::new("health", f32_type());
+        health.default = Some(PropertyLiteral::Number(100.0));
+        health.flags = vec![VariableFlag::Replicated, VariableFlag::SaveGame];
+        health.notify = Some("OnHealth".into());
+        health.range = Some((0.0, 100.0));
+        health.quantization = Some(QuantizationDesc(0.0, 100.0, 10));
+        health.tooltip = Some("Hit points".into());
+        let field = health.field(&|_| None).unwrap();
+        assert_eq!(field.ty, TypeDesc::F32);
+        assert!(
+            field
+                .meta
+                .flags
+                .contains(FieldFlags::REPLICATED | FieldFlags::REP_NOTIFY | FieldFlags::SAVE_GAME)
+        );
+        assert!(!field.meta.flags.contains(FieldFlags::HIDDEN));
+        assert_eq!(field.meta.notify.as_deref(), Some("OnHealth"));
+        assert_eq!(field.meta.quantization.unwrap().bits, 10);
+        assert_eq!(field.meta.tooltip.as_deref(), Some("Hit points"));
+        assert_eq!(
+            health.default_value(&field.ty),
+            Some(PropertyValue::F32(100.0))
+        );
+        assert_eq!(
+            Variable::new("q", TypeExpr::Simple(PropertyType::Quat)).default_value(&TypeDesc::Quat),
+            Some(PropertyValue::Quat([0.0, 0.0, 0.0, 1.0]))
+        );
+        health.default = Some(PropertyLiteral::Text("full".into()));
+        assert_eq!(health.default_value(&TypeDesc::F32), None);
+    }
+
+    #[test]
+    fn function_flags_include_graph_callable() {
+        let function = Function {
+            name: "Fire".into(),
+            flags: vec![FunctionFlag::RpcServer, FunctionFlag::Reliable],
+            ..Function::default()
+        };
+        let flags = function.function_flags();
+        assert!(flags.contains(
+            FunctionFlags::GRAPH_CALLABLE | FunctionFlags::RPC_SERVER | FunctionFlags::RELIABLE
+        ));
+        assert!(!flags.contains(FunctionFlags::PURE));
+        assert!(function.has_flag(FunctionFlag::Reliable));
+    }
+}

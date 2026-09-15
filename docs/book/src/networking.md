@@ -146,9 +146,11 @@ entities it does not own see no input at all; its own entities read its input.
 To have its commands arrive just before the server needs them, a client runs its tick
 counter ahead of the server's by half the round trip plus a two-tick buffer. The server
 reports with every frame how far ahead the newest command reached, and the client corrects
-its lead: a tick or two off runs the simulation 5% faster or slower for a while; further
-off (right after joining, or after a hiccup) jumps, then waits for the jumped commands to
-arrive before trusting the reports again.
+its lead by their running average: a little off runs ticks up to 5% faster or slower (each
+tick still simulates its full length, so the client computes what the server does); far off
+(right after joining, or after a hiccup that lasts) jumps, then waits for the jumped
+commands to arrive before trusting the reports again. On a jittery link the client aims to
+keep a few more commands buffered.
 
 ## Prediction
 

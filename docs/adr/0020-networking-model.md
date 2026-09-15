@@ -71,8 +71,10 @@ authority. That leaves the well-trodden server-authoritative model with client p
   that knows which entity's callback is running. The client's tick counter runs ahead of
   the server's by half the round trip plus a two-tick buffer; the server's input
   acknowledgements report how far the newest command reached, and the client corrects
-  small errors by running up to 5% faster or slower (scaling its fixed step) and large
-  ones by a jump followed by a settle period, so latency does not make it oscillate.
+  small errors by running up to 5% faster or slower and large ones by a jump followed by a
+  settle period. Since the net arena tests, the clock steers by the smoothed reports in
+  proportion to the error and adds the measured jitter to its buffer, and a faster clock
+  runs ticks sooner rather than shorter, so a client simulates exactly the server's step.
 - **Prediction** (added with the prediction milestone): a client simulates the entities it
   owns that are marked `predict: Owner` ahead of the server, from its own commands, and
   records their replicated values after every tick. A snapshot's values for a predicted

@@ -322,7 +322,8 @@ pub struct ClientSession {
     sender: InputSender,
     clock: Option<ClientClock>,
     schema: InputSchema,
-    /// The fixed step from the settings; the clock scales it by up to 5%.
+    /// The fixed step from the settings (the clock runs steps up to 5% faster or slower,
+    /// each still this long).
     base_step: Duration,
     /// The replicated values of the predicted entities after each tick.
     prediction: PredictionHistory,
@@ -653,7 +654,7 @@ pub fn stop(world: &mut World) {
         session.session.flush();
         restore_bodies(world);
         if let Some(fixed) = world.resource_mut::<FixedTime>() {
-            fixed.set_step(session.base_step);
+            fixed.set_rate(1.0);
         }
         for (entity, (_, ours)) in session.smoothing {
             if ours {
@@ -1349,7 +1350,7 @@ fn client_receive(world: &mut World) {
             clock.feedback(ack);
             session.stats.input_acks += 1;
             if let Some(fixed) = world.resource_mut::<FixedTime>() {
-                fixed.set_step(session.base_step.div_f32(clock.rate()));
+                fixed.set_rate(clock.rate());
             }
         }
     }

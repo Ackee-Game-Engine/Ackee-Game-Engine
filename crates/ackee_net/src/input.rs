@@ -543,23 +543,36 @@ impl InputBuffer {
 pub struct ClientClock {
     /// The tick the client builds commands for and predicts.
     pub tick: u64,
-    /// How many ticks of commands the server should hold when a tick comes due.
+    /// How many ticks of commands the server should hold when a tick comes due: the default
+    /// plus the jitter seen in the server's reports.
     pub target_buffer: i32,
     rate: f32,
     /// After a jump, acknowledgements before this server tick still describe the old
     /// commands and are ignored.
     settle_until: Option<u64>,
+    /// The server's reports of the buffer, smoothed, and how much one differs from the one
+    /// before (the jitter, smoothed).
+    average: Option<f32>,
+    last_report: Option<f32>,
+    deviation: f32,
 }
 
 impl ClientClock {
     /// The most the simulation speeds up or slows down to correct its lead.
     pub const MAX_RATE_CHANGE: f32 = 0.05;
-    /// The buffer the server keeps: one to two ticks.
+    /// Rate change per tick of smoothed error.
+    pub const RATE_GAIN: f32 = 0.02;
+    /// The buffer the server keeps on a steady link: one to two ticks.
     pub const DEFAULT_BUFFER: i32 = 2;
-    /// Errors bigger than this many ticks are corrected by a jump, not a rate change.
+    /// The most the buffer grows to ride out jitter.
+    pub const MAX_BUFFER: i32 = 8;
+    /// Errors bigger than this many ticks, in the smoothed reports and the latest one, are
+    /// corrected by a jump, not a rate change.
     pub const JUMP_THRESHOLD: i32 = 3;
     /// Ticks of slack after a jump before acknowledgements count again (jitter).
     pub const SETTLE_MARGIN: u64 = 4;
+    /// How much of each report the smoothed buffer takes in.
+    const SMOOTHING: f32 = 0.1;
 
     /// Starts at the server's tick plus half the round trip (in ticks) plus the buffer.
     pub fn start(server_tick: u64, half_rtt_ticks: u64) -> Self {
@@ -568,6 +581,9 @@ impl ClientClock {
             target_buffer: Self::DEFAULT_BUFFER,
             rate: 1.0,
             settle_until: None,
+            average: None,
+            last_report: None,
+            deviation: 0.0,
         }
     }
 
@@ -577,9 +593,11 @@ impl ClientClock {
         self.tick
     }
 
-    /// Takes the server's word on the buffer. A small error (a tick or two) is corrected by
-    /// running faster or slower for a while; a big one (the first ack after joining, or a
-    /// hiccup) by jumping, since the commands in between are lost either way.
+    /// Takes the server's word on the buffer. Reports arrive a round trip late and jitter
+    /// makes them wander, so the clock steers by their running average: a small error runs
+    /// the simulation up to 5% faster or slower, in proportion; a big one (the first report
+    /// after joining, or a hiccup that lasts) jumps, since the commands in between are lost
+    /// either way. The buffer it aims for grows with the jitter.
     pub fn feedback(&mut self, ack: InputAck) {
         let Some(buffered) = ack.buffered else {
             return;
@@ -590,19 +608,34 @@ impl ClientClock {
             }
             self.settle_until = None;
         }
-        let error = self.target_buffer - buffered;
-        if error.abs() > Self::JUMP_THRESHOLD {
-            self.tick = (self.tick as i64 + i64::from(error)).max(0) as u64;
+        let report = buffered as f32;
+        if let Some(last) = self.last_report {
+            self.deviation += ((report - last).abs() - self.deviation) * Self::SMOOTHING;
+        }
+        self.last_report = Some(report);
+        let average = match self.average {
+            None => report,
+            Some(average) => average + (report - average) * Self::SMOOTHING,
+        };
+        self.average = Some(average);
+        self.target_buffer = (Self::DEFAULT_BUFFER as f32 + self.deviation)
+            .ceil()
+            .min(Self::MAX_BUFFER as f32) as i32;
+        let target = self.target_buffer as f32;
+        let error = target - average;
+        let latest = self.target_buffer - buffered;
+        if error.abs() > Self::JUMP_THRESHOLD as f32 && latest.abs() > Self::JUMP_THRESHOLD {
+            let jump = error.round() as i64;
+            self.tick = (self.tick as i64 + jump).max(0) as u64;
             self.rate = 1.0;
-            // The jumped commands reach the server about `error` ticks from now.
-            self.settle_until =
-                Some(ack.server_tick + u64::from(error.unsigned_abs()) + Self::SETTLE_MARGIN);
-        } else if error > 0 {
-            self.rate = 1.0 + Self::MAX_RATE_CHANGE;
-        } else if error < 0 {
-            self.rate = 1.0 - Self::MAX_RATE_CHANGE;
+            self.average = None;
+            // The jumped commands reach the server about `jump` ticks from now.
+            self.settle_until = Some(ack.server_tick + jump.unsigned_abs() + Self::SETTLE_MARGIN);
+        } else if error.abs() < 0.5 {
+            self.rate = 1.0;
         } else {
-            self.rate = 1.0;
+            self.rate = 1.0
+                + (error * Self::RATE_GAIN).clamp(-Self::MAX_RATE_CHANGE, Self::MAX_RATE_CHANGE);
         }
     }
 
@@ -796,22 +829,74 @@ mod tests {
             buffered: None,
         });
         assert_eq!(clock.rate(), 1.0, "nothing received yet says nothing");
-        clock.feedback(ack(101, 0));
-        assert!(clock.rate() > 1.0, "too few buffered: speed up");
-        clock.feedback(ack(102, 4));
+        clock.feedback(ack(101, 2));
+        assert_eq!(clock.rate(), 1.0, "on target");
+        // Steadily too few buffered: speed up, more the further off, never past 5%.
+        for tick in 102..140 {
+            clock.feedback(ack(tick, 0));
+        }
+        assert!(
+            clock.rate() > 1.03 && clock.rate() <= 1.05,
+            "{}",
+            clock.rate()
+        );
+        for tick in 140..200 {
+            clock.feedback(ack(tick, 4));
+        }
         assert!(clock.rate() < 1.0, "too many: slow down");
-        clock.feedback(ack(103, 2));
-        assert_eq!(clock.rate(), 1.0);
+        // A single wild report moves nothing much.
+        let rate = clock.rate();
+        clock.feedback(ack(200, -6));
+        assert_eq!(clock.tick, 108, "no jump for one report");
+        assert!((clock.rate() - rate).abs() <= 0.05);
+        let tick = clock.tick;
 
-        // Far behind (commands arrive after their ticks): jump ahead by the deficit, then
-        // ignore acknowledgements until the jumped commands can have arrived.
-        clock.feedback(ack(104, -6));
-        assert_eq!(clock.tick, 116);
+        // Far behind for a while (commands arrive after their ticks): jump ahead by the
+        // deficit, then ignore acknowledgements until the jumped commands can have arrived.
+        let mut server = 201;
+        while clock.tick == tick {
+            clock.feedback(ack(server, -6));
+            server += 1;
+            assert!(server < 260, "jumps eventually");
+        }
+        assert!(clock.tick >= tick + 3, "{} -> {}", tick, clock.tick);
         assert_eq!(clock.rate(), 1.0);
-        clock.feedback(ack(110, -6));
-        assert_eq!(clock.tick, 116, "still settling");
-        clock.feedback(ack(104 + 8 + ClientClock::SETTLE_MARGIN, 12));
-        assert_eq!(clock.tick, 106, "far ahead: jump back");
+        let jumped = clock.tick;
+        clock.feedback(ack(server, -6));
+        assert_eq!(clock.tick, jumped, "still settling");
+        clock.feedback(ack(server + 20, 14));
+        assert!(clock.tick < jumped, "far ahead after settling: jump back");
+    }
+
+    #[test]
+    fn jitter_grows_the_buffer_without_rocking_the_clock() {
+        let mut clock = ClientClock::start(0, 3);
+        let mut rates = Vec::new();
+        for tick in 0..600u64 {
+            // Reports wander two ticks either side of four.
+            let wander = [0, 2, -2, 1, -1][(tick % 5) as usize];
+            clock.feedback(InputAck {
+                server_tick: tick,
+                buffered: Some(4 + wander),
+            });
+            rates.push(clock.rate());
+        }
+        assert!(
+            clock.target_buffer > ClientClock::DEFAULT_BUFFER,
+            "{}",
+            clock.target_buffer
+        );
+        assert!(clock.target_buffer <= ClientClock::MAX_BUFFER);
+        assert_eq!(
+            clock.tick,
+            3 + ClientClock::DEFAULT_BUFFER as u64,
+            "no jumps"
+        );
+        let late = &rates[300..];
+        assert!(
+            late.iter().all(|r| (r - late[0]).abs() < 0.01),
+            "the rate holds steady"
+        );
     }
 
     #[test]

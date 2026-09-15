@@ -283,6 +283,17 @@ pub fn cook(options: &CookOptions) -> Result<(PackWriter, CookReport), String> {
                 terrain
                     .check_seams()
                     .map_err(|e| format!("`{name}`: {e}"))?;
+                check_references(
+                    &name,
+                    terrain
+                        .manifest
+                        .layers
+                        .iter()
+                        .flat_map(|layer| layer.texture_files())
+                        .flatten()
+                        .collect(),
+                )?;
+                check_terrain_texture_sizes(root, &name, &terrain.manifest)?;
                 (CookKind::Terrain, bytes, true)
             }
             "ron" if name.ends_with(".material.ron") => {
@@ -431,7 +442,55 @@ fn texture_usages(
     for file in &sprites {
         add(Some(file), sprite);
     }
+    // Terrain layer textures, from every terrain manifest.
+    for name in names
+        .iter()
+        .filter(|name| name.ends_with(ackee_terrain::MANIFEST_SUFFIX))
+    {
+        if let Ok(manifest) = ackee_terrain::TerrainManifest::load(&root.join(name)) {
+            for layer in &manifest.layers {
+                let [albedo_file, normal_file, orm_file] = layer.texture_files();
+                add(albedo_file, color);
+                add(normal_file, normal);
+                add(orm_file, data);
+            }
+        }
+    }
     usages
+}
+
+/// A terrain's layer textures of one kind share a texture array, so each must be the array's
+/// size or a power-of-two multiple of it.
+fn check_terrain_texture_sizes(
+    root: &Path,
+    name: &str,
+    manifest: &ackee_terrain::TerrainManifest,
+) -> Result<(), String> {
+    use ackee_terrain::material::{array_size, mip_offset};
+    for (index, kind) in ackee_terrain::TextureKind::ALL.into_iter().enumerate() {
+        let mut textures = Vec::new();
+        for layer in &manifest.layers {
+            if let Some(file) = layer.texture_files()[index] {
+                let texture = ackee_asset::load_texture(root.join(file))
+                    .map_err(|e| format!("`{name}`: {e}"))?;
+                textures.push((&layer.name, file, (texture.width(), texture.height())));
+            }
+        }
+        let sizes: Vec<(u32, u32)> = textures.iter().map(|(_, _, size)| *size).collect();
+        let Some((width, height)) = array_size(&sizes) else {
+            continue;
+        };
+        for (layer, file, size) in textures {
+            if mip_offset(size, (width, height)).is_none() {
+                let kind = kind.label();
+                return Err(format!(
+                    "`{name}`: layer `{layer}`'s {kind} texture `{file}` is {} × {}, but the terrain's {kind} textures are {width} × {height}; layer textures of one kind must be that size or a power-of-two multiple of it",
+                    size.0, size.1
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Files an entity loads: its glTF mesh, its material file or its material's texture maps,

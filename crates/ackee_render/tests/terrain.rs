@@ -1,20 +1,21 @@
-//! Terrain rendering: CDLOD geometry on both tiers, the crack test, holes, shadows and the
-//! screen-space passes.
+//! Terrain rendering: CDLOD geometry on both tiers, the crack test, holes, shadows, the
+//! screen-space passes, and layer materials (textures, height blending, normal maps, triplanar
+//! mapping and macro variation).
 //!
 //! Skips (passes with a message) when no GPU adapter is available, unless
 //! `ACKEE_REQUIRE_GPU=1` is set.
 
 use std::path::PathBuf;
 
-use ackee_asset::ImageData;
+use ackee_asset::{CookedTexture, ImageData, TextureData, TextureUsage};
 use ackee_core::math::{Vec3, Vec4};
 use ackee_ecs::World;
 use ackee_render::{
     AmbientOcclusion, AntiAliasing, Camera, DirectionalLight, RenderError, Renderer, TerrainDesc,
-    TerrainLayerLook, TerrainRenderer, Tier,
+    TerrainLayerLook, TerrainLayerTextures, TerrainRenderer, TerrainTextureMisfit, Tier,
 };
 use ackee_scene::Transform;
-use ackee_terrain::{TerrainAsset, TerrainLayer};
+use ackee_terrain::{TerrainAsset, TerrainLayer, TextureKind};
 
 const WIDTH: u32 = 320;
 const HEIGHT: u32 = 180;
@@ -58,7 +59,10 @@ fn place(
         layers: vec![TerrainLayerLook {
             albedo: [0.6, 0.6, 0.6],
             roughness: 0.9,
+            ..Default::default()
         }],
+        height_blend: 0.2,
+        macro_variation: 0.0,
         detail: 2.0,
         slots: 64,
     };
@@ -388,4 +392,477 @@ fn terrain_draws_into_the_pre_pass() {
         terrain > (WIDTH * HEIGHT) as usize / 2,
         "{terrain} terrain pixels"
     );
+}
+
+fn tiers(renderer: &Renderer) -> &'static [Tier] {
+    if renderer.info().tier == Tier::Full {
+        &[Tier::Full, Tier::Downlevel]
+    } else {
+        &[Tier::Downlevel]
+    }
+}
+
+fn solid(size: u32, texel: [u8; 4]) -> TextureData {
+    TextureData::Image(ImageData {
+        width: size,
+        height: size,
+        rgba8: texel.repeat((size * size) as usize),
+    })
+}
+
+/// A `size` × `size` checkerboard of `cell`-texel squares.
+fn checker(size: u32, cell: u32, dark: [u8; 4], light: [u8; 4]) -> TextureData {
+    let rgba8 = (0..size * size)
+        .flat_map(|i| {
+            let (x, y) = (i % size / cell, i / size / cell);
+            if (x + y) % 2 == 0 { dark } else { light }
+        })
+        .collect();
+    TextureData::Image(ImageData {
+        width: size,
+        height: size,
+        rgba8,
+    })
+}
+
+/// A flat 64 m, single-tile terrain whose every sample has `splat` weights, drawn with `looks`
+/// and `textures`, seen from 40 m straight above (screen right is +X, screen up −Z) under a
+/// sun shining along `sun`. Returns the frame.
+struct Flat<'a> {
+    looks: Vec<TerrainLayerLook>,
+    textures: Vec<TerrainLayerTextures<'a>>,
+    splat: [u8; 8],
+    /// Samples with a column below 128 get `left_splat` instead, when set.
+    left_splat: Option<[u8; 8]>,
+    height_blend: f32,
+    macro_variation: f32,
+    sun: Vec3,
+    world_size: f32,
+    height: f32,
+}
+
+impl Default for Flat<'_> {
+    fn default() -> Self {
+        Self {
+            looks: vec![TerrainLayerLook::default()],
+            textures: Vec::new(),
+            splat: [255, 0, 0, 0, 0, 0, 0, 0],
+            left_splat: None,
+            height_blend: 0.2,
+            macro_variation: 0.0,
+            sun: Vec3::NEG_Y,
+            world_size: 64.0,
+            height: 40.0,
+        }
+    }
+}
+
+impl Flat<'_> {
+    fn render(&self, renderer: &mut Renderer) -> (ImageData, Vec<TerrainTextureMisfit>) {
+        let layers = (0..self.looks.len())
+            .map(|i| TerrainLayer::new(format!("layer {i}")))
+            .collect();
+        let mut asset = TerrainAsset::from_heights((1, 1), layers, |_, _| 0);
+        for row in 0..257 {
+            for column in 0..257 {
+                let weights = match self.left_splat {
+                    Some(left) if column < 128 => left,
+                    _ => self.splat,
+                };
+                asset.tile_mut(0, 0).set_splat(column, row, weights);
+            }
+        }
+        let terrain = renderer.create_terrain(&TerrainDesc {
+            tiles: (1, 1),
+            world_size: self.world_size,
+            height_scale: 10.0,
+            layers: self.looks.clone(),
+            height_blend: self.height_blend,
+            macro_variation: self.macro_variation,
+            detail: 2.0,
+            slots: 1,
+        });
+        assert!(renderer.upload_terrain_tile(terrain, 0, 0, asset.tile(0, 0)));
+        let misfits = renderer.set_terrain_textures(terrain, &self.textures);
+        let mut world = World::new();
+        world.spawn_bundle((
+            Transform::from_xyz(0.0, self.height, 0.0).looking_at(Vec3::ZERO, Vec3::NEG_Z),
+            Camera {
+                clear_color: [0.0, 0.0, 0.0, 1.0],
+                far: 1000.0,
+                ..Default::default()
+            },
+        ));
+        world.spawn_bundle((
+            Transform::default().looking_to(self.sun, Vec3::Z),
+            DirectionalLight {
+                shadows: false,
+                ..Default::default()
+            },
+        ));
+        world.spawn_bundle((Transform::default(), TerrainRenderer { terrain }));
+        renderer.render_world(&world).unwrap();
+        let image = renderer.read_pixels().unwrap();
+        renderer.destroy_terrain(terrain);
+        (image, misfits)
+    }
+}
+
+fn luminance(pixel: [u8; 4]) -> i32 {
+    i32::from(pixel[0]) + i32::from(pixel[1]) + i32::from(pixel[2])
+}
+
+/// Painted layers show their own albedo textures, on both tiers.
+#[test]
+fn layer_textures_follow_the_painted_weights() {
+    let Some(mut renderer) = headless_renderer() else {
+        return;
+    };
+    let red = solid(16, [230, 30, 30, 255]);
+    let blue = solid(16, [30, 30, 230, 255]);
+    let flat = Flat {
+        looks: vec![TerrainLayerLook::default(); 2],
+        textures: vec![
+            TerrainLayerTextures {
+                albedo: Some(&red),
+                ..Default::default()
+            },
+            TerrainLayerTextures {
+                albedo: Some(&blue),
+                ..Default::default()
+            },
+        ],
+        left_splat: Some([255, 0, 0, 0, 0, 0, 0, 0]),
+        splat: [0, 255, 0, 0, 0, 0, 0, 0],
+        ..Default::default()
+    };
+    for &tier in tiers(&renderer) {
+        renderer.set_tier(tier).unwrap();
+        let (image, misfits) = flat.render(&mut renderer);
+        assert!(misfits.is_empty());
+        save(&image, &format!("terrain_layers_{tier:?}.png"));
+        let left = image.pixel(WIDTH / 4, HEIGHT / 2);
+        let right = image.pixel(3 * WIDTH / 4, HEIGHT / 2);
+        assert!(
+            left[0] > left[2] + 60,
+            "the red layer on the left on {tier:?}: {left:?}"
+        );
+        assert!(
+            right[2] > right[0] + 60,
+            "the blue layer on the right on {tier:?}: {right:?}"
+        );
+    }
+}
+
+/// Where two layers are painted half and half, the one whose height map is higher shows.
+#[test]
+fn height_maps_decide_which_layer_shows_where_they_blend() {
+    let Some(mut renderer) = headless_renderer() else {
+        return;
+    };
+    let tall_red = solid(16, [230, 30, 30, 255]);
+    let tall_blue = solid(16, [30, 30, 230, 255]);
+    let low_blue = solid(16, [30, 30, 230, 0]);
+    for &tier in tiers(&renderer) {
+        renderer.set_tier(tier).unwrap();
+        let blend = |blue: &TextureData, renderer: &mut Renderer| {
+            let flat = Flat {
+                looks: vec![TerrainLayerLook::default(); 2],
+                textures: vec![
+                    TerrainLayerTextures {
+                        albedo: Some(&tall_red),
+                        ..Default::default()
+                    },
+                    TerrainLayerTextures {
+                        albedo: Some(blue),
+                        ..Default::default()
+                    },
+                ],
+                splat: [128, 127, 0, 0, 0, 0, 0, 0],
+                ..Default::default()
+            };
+            flat.render(renderer).0.pixel(WIDTH / 2, HEIGHT / 2)
+        };
+        let even = blend(&tall_blue, &mut renderer);
+        assert!(
+            (i32::from(even[0]) - i32::from(even[2])).abs() < 40,
+            "equal heights mix evenly on {tier:?}: {even:?}"
+        );
+        let red = blend(&low_blue, &mut renderer);
+        assert!(
+            red[0] > red[2] + 80,
+            "the taller layer wins on {tier:?}: {red:?}"
+        );
+    }
+}
+
+/// A normal map's red channel tilts the ground toward +X and its green channel toward −Z (up
+/// the image), so a sun from that side lights it more.
+#[test]
+fn normal_maps_tilt_the_ground_toward_their_red_and_green_axes() {
+    let Some(mut renderer) = headless_renderer() else {
+        return;
+    };
+    let flat_normal = solid(16, [128, 128, 255, 255]);
+    let toward_x = solid(16, [230, 128, 255, 255]);
+    let toward_neg_z = solid(16, [128, 230, 255, 255]);
+    for &tier in tiers(&renderer) {
+        renderer.set_tier(tier).unwrap();
+        let mut brightness = |normal: &TextureData, sun: Vec3| {
+            let flat = Flat {
+                looks: vec![TerrainLayerLook {
+                    albedo: [0.5; 3],
+                    ..Default::default()
+                }],
+                textures: vec![TerrainLayerTextures {
+                    normal: Some(normal),
+                    ..Default::default()
+                }],
+                sun,
+                ..Default::default()
+            };
+            luminance(flat.render(&mut renderer).0.pixel(WIDTH / 2, HEIGHT / 2))
+        };
+        // Suns shining down and along −X (from +X), +X, +Z (from −Z) and −Z.
+        let from_pos_x = Vec3::new(-1.0, -1.0, 0.0);
+        let from_neg_x = Vec3::new(1.0, -1.0, 0.0);
+        let from_neg_z = Vec3::new(0.0, -1.0, 1.0);
+        let from_pos_z = Vec3::new(0.0, -1.0, -1.0);
+        let level = brightness(&flat_normal, from_pos_x);
+        let lit = brightness(&toward_x, from_pos_x);
+        let away = brightness(&toward_x, from_neg_x);
+        assert!(
+            lit > level + 15 && level > away + 15,
+            "red on {tier:?}: {away} < {level} < {lit}"
+        );
+        let lit = brightness(&toward_neg_z, from_neg_z);
+        let away = brightness(&toward_neg_z, from_pos_z);
+        assert!(lit > away + 30, "green on {tier:?}: {away} < {lit}");
+    }
+}
+
+/// A cliff is textured from the side: a checkerboard stays a checkerboard up the wall instead
+/// of smearing into streaks.
+#[test]
+fn steep_slopes_are_textured_from_the_side() {
+    let Some(mut renderer) = headless_renderer() else {
+        return;
+    };
+    // A 20 m wall at x = −2.25 m (columns 123 to 124) facing −X, flat ground elsewhere.
+    let asset = TerrainAsset::from_heights((1, 1), vec![TerrainLayer::new("rock")], |x, _| {
+        if (124..132).contains(&x) { 65535 } else { 0 }
+    });
+    let squares = checker(64, 8, [20, 20, 20, 255], [235, 235, 235, 255]);
+    for &tier in tiers(&renderer) {
+        renderer.set_tier(tier).unwrap();
+        let terrain = renderer.create_terrain(&TerrainDesc {
+            tiles: (1, 1),
+            world_size: 128.0,
+            height_scale: 20.0,
+            layers: vec![TerrainLayerLook {
+                // One-meter squares.
+                size: 8.0,
+                ..Default::default()
+            }],
+            height_blend: 0.2,
+            macro_variation: 0.0,
+            detail: 2.0,
+            slots: 1,
+        });
+        assert!(renderer.upload_terrain_tile(terrain, 0, 0, asset.tile(0, 0)));
+        renderer.set_terrain_textures(
+            terrain,
+            &[TerrainLayerTextures {
+                albedo: Some(&squares),
+                ..Default::default()
+            }],
+        );
+        let mut world = World::new();
+        world.spawn_bundle((
+            Transform::from_xyz(-12.0, 10.0, 0.0).looking_at(Vec3::new(0.0, 10.0, 0.0), Vec3::Y),
+            Camera::default(),
+        ));
+        world.spawn_bundle((
+            Transform::default().looking_to(Vec3::new(1.0, -0.3, 0.2), Vec3::Y),
+            DirectionalLight {
+                shadows: false,
+                ..Default::default()
+            },
+        ));
+        world.spawn_bundle((Transform::default(), TerrainRenderer { terrain }));
+        renderer.render_world(&world).unwrap();
+        let image = renderer.read_pixels().unwrap();
+        save(&image, &format!("terrain_cliff_{tier:?}.png"));
+        // Count dark-to-light changes up a column in the middle of the wall, against the
+        // column's own brightness range.
+        let column: Vec<i32> = (10..HEIGHT - 10)
+            .map(|y| luminance(image.pixel(WIDTH / 2, y)))
+            .collect();
+        let (low, high) = (*column.iter().min().unwrap(), *column.iter().max().unwrap());
+        assert!(
+            high - low > 150,
+            "the squares contrast on {tier:?}: {low} to {high}"
+        );
+        let (dark_below, light_above) = (low + (high - low) / 3, high - (high - low) / 3);
+        let mut changes = 0;
+        let mut light = None;
+        for &value in &column {
+            let now = if value > light_above {
+                Some(true)
+            } else if value < dark_below {
+                Some(false)
+            } else {
+                light
+            };
+            if light.is_some() && now != light {
+                changes += 1;
+            }
+            light = now;
+        }
+        assert!(
+            changes >= 6,
+            "{changes} square edges up the wall on {tier:?}"
+        );
+        renderer.destroy_terrain(terrain);
+    }
+}
+
+/// Cooked (block-compressed where the GPU allows) textures look like the images they were
+/// cooked from, and a texture whose size doesn't fit is reported and left out.
+#[test]
+fn cooked_layer_textures_render_like_their_images() {
+    let Some(mut renderer) = headless_renderer() else {
+        return;
+    };
+    let albedo = checker(64, 16, [200, 120, 40, 200], [90, 160, 60, 255]);
+    let normal = checker(64, 16, [160, 128, 255, 255], [100, 150, 255, 255]);
+    let orm = solid(64, [255, 180, 0, 255]);
+    let cook = |texture: &TextureData, usage: TextureUsage| {
+        TextureData::Cooked(CookedTexture::cook(&texture.image(), usage, true))
+    };
+    let usage = |color, normal, data| TextureUsage {
+        color,
+        normal,
+        data,
+        sprite: false,
+    };
+    let cooked_albedo = cook(&albedo, usage(true, false, false));
+    let cooked_normal = cook(&normal, usage(false, true, false));
+    let cooked_orm = cook(&orm, usage(false, false, true));
+    let odd = solid(20, [0, 0, 0, 255]);
+    for &tier in tiers(&renderer) {
+        renderer.set_tier(tier).unwrap();
+        let mut render = |textures: TerrainLayerTextures| {
+            Flat {
+                looks: vec![TerrainLayerLook::default(); 2],
+                textures: vec![
+                    textures,
+                    TerrainLayerTextures {
+                        albedo: Some(&odd),
+                        ..Default::default()
+                    },
+                ],
+                sun: Vec3::new(-0.4, -1.0, 0.3),
+                ..Default::default()
+            }
+            .render(&mut renderer)
+        };
+        let (plain, misfits) = render(TerrainLayerTextures {
+            albedo: Some(&albedo),
+            normal: Some(&normal),
+            orm: Some(&orm),
+        });
+        assert_eq!(
+            misfits,
+            [TerrainTextureMisfit {
+                layer: 1,
+                kind: TextureKind::Albedo,
+                size: (20, 20),
+                array_size: (64, 64),
+            }]
+        );
+        let (cooked, _) = render(TerrainLayerTextures {
+            albedo: Some(&cooked_albedo),
+            normal: Some(&cooked_normal),
+            orm: Some(&cooked_orm),
+        });
+        save(&cooked, &format!("terrain_cooked_{tier:?}.png"));
+        let difference: u64 = plain
+            .rgba8
+            .iter()
+            .zip(&cooked.rgba8)
+            .map(|(a, b)| u64::from(a.abs_diff(*b)))
+            .sum();
+        let mean = difference as f64 / plain.rgba8.len() as f64;
+        assert!(mean < 3.0, "cooked textures differ by {mean} on {tier:?}");
+    }
+
+    // The arrays stay compressed where the GPU supports BC.
+    let terrain = renderer.create_terrain(&TerrainDesc {
+        tiles: (1, 1),
+        world_size: 64.0,
+        height_scale: 1.0,
+        layers: vec![TerrainLayerLook::default()],
+        height_blend: 0.2,
+        macro_variation: 0.0,
+        detail: 2.0,
+        slots: 1,
+    });
+    renderer.set_terrain_textures(
+        terrain,
+        &[TerrainLayerTextures {
+            albedo: Some(&cooked_albedo),
+            normal: Some(&cooked_normal),
+            orm: None,
+        }],
+    );
+    let gpu = renderer.terrain(terrain).unwrap();
+    let (width, height, albedo_format, layers) = gpu.layer_array(TextureKind::Albedo);
+    assert_eq!((width, height, layers), (64, 64, 2));
+    let (_, _, normal_format, _) = gpu.layer_array(TextureKind::Normal);
+    let (orm_width, _, orm_format, _) = gpu.layer_array(TextureKind::Orm);
+    if renderer.caps().compressed_textures {
+        assert_eq!(albedo_format, wgpu::TextureFormat::Bc7RgbaUnormSrgb);
+        assert_eq!(normal_format, wgpu::TextureFormat::Bc5RgUnorm);
+    } else {
+        assert_eq!(albedo_format, wgpu::TextureFormat::Rgba8UnormSrgb);
+        assert_eq!(normal_format, wgpu::TextureFormat::Rgba8Unorm);
+    }
+    // No ORM textures: a small plain array.
+    assert_eq!(
+        (orm_width, orm_format),
+        (4, wgpu::TextureFormat::Rgba8Unorm)
+    );
+}
+
+/// Macro variation breaks up a uniform layer's brightness across the terrain.
+#[test]
+fn macro_variation_varies_brightness_across_the_terrain() {
+    let Some(mut renderer) = headless_renderer() else {
+        return;
+    };
+    let spread = |macro_variation: f32, renderer: &mut Renderer| {
+        let (image, _) = Flat {
+            looks: vec![TerrainLayerLook {
+                albedo: [0.5; 3],
+                ..Default::default()
+            }],
+            macro_variation,
+            world_size: 512.0,
+            height: 150.0,
+            ..Default::default()
+        }
+        .render(renderer);
+        save(&image, &format!("terrain_macro_{macro_variation}.png"));
+        let values: Vec<i32> = (20..HEIGHT - 20)
+            .step_by(8)
+            .flat_map(|y| (20..WIDTH - 20).step_by(8).map(move |x| (x, y)))
+            .map(|(x, y)| luminance(image.pixel(x, y)))
+            .collect();
+        values.iter().max().unwrap() - values.iter().min().unwrap()
+    };
+    let even = spread(0.0, &mut renderer);
+    let varied = spread(1.0, &mut renderer);
+    assert!(even < 8, "no variation: brightness spread {even}");
+    assert!(varied > 40, "full variation: brightness spread {varied}");
 }

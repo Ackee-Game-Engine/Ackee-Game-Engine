@@ -1,6 +1,6 @@
 //! Terrain in a game: a scene's terrain entity gets its component, gameplay reads it by name,
-//! saves keep it, cooking packs the manifest and tiles with matching content hashes, and a
-//! renderer draws it with its layers' colours.
+//! saves keep it, cooking packs the manifest, tiles and layer textures (checking their sizes),
+//! and a renderer draws it with its layers' textures.
 //!
 //! The drawing test skips (passes with a message) when no GPU adapter is available, unless
 //! `ACKEE_REQUIRE_GPU=1` is set.
@@ -11,7 +11,7 @@ use ackee_engine::cook::{CookKind, CookOptions, cook, cook_to_file};
 use ackee_engine::game::{capture_scene, clear_scene, load_scene_file};
 use ackee_engine::prelude::*;
 use ackee_engine::render::{RenderError, TerrainRenderer};
-use ackee_engine::terrain::{Terrain, TerrainAsset, TerrainLayer, tile_path};
+use ackee_engine::terrain::{Terrain, TerrainAsset, TerrainLayer, TextureKind, tile_path};
 use ackee_reflect::PropertyValue;
 
 const LEVEL: &str = r#"(
@@ -168,9 +168,20 @@ fn terrain_scenes_draw_their_terrain_with_layer_colours() {
     let dir = support::scratch("terrain", "draw");
     let level = dir.join("view.ron");
     std::fs::write(&level, VIEW).unwrap();
+    // A white texture tinted green, and a normal map that doesn't load.
+    std::fs::create_dir_all(dir.join("textures")).unwrap();
+    png(&dir.join("textures/grass.png"), 16, [255, 255, 255, 255]);
     let mut meadow = TerrainAsset::from_heights(
         (2, 2),
-        vec![TerrainLayer::new("grass").with_albedo([0.05, 0.5, 0.05])],
+        vec![
+            TerrainLayer::new("grass")
+                .with_albedo([0.05, 0.5, 0.05])
+                .with_textures(
+                    Some("textures/grass.png"),
+                    Some("textures/missing.png"),
+                    None,
+                ),
+        ],
         |x, z| ((x + z) % 64) as u16 * 100,
     );
     meadow
@@ -192,6 +203,11 @@ fn terrain_scenes_draw_their_terrain_with_layer_colours() {
     );
     renderer.render_world(&world).unwrap();
     assert!(renderer.stats().terrain_nodes > 0);
+    let (width, _, _, _) = renderer
+        .terrain(handle)
+        .unwrap()
+        .layer_array(TextureKind::Albedo);
+    assert_eq!(width, 16, "the albedo texture is uploaded");
     let pixel = renderer.read_pixels().unwrap().pixel(32, 32);
     assert!(
         pixel[1] > pixel[0] + 40 && pixel[1] > pixel[2] + 40,
@@ -214,4 +230,82 @@ fn terrain_scenes_draw_their_terrain_with_layer_colours() {
     let entities = load_scene_file(&mut world, &level).unwrap();
     assert!(world.get::<TerrainRenderer>(entities[2]).is_none());
     assert!(world.get::<Terrain>(entities[2]).is_some());
+}
+
+fn png(path: &std::path::Path, size: u32, texel: [u8; 4]) {
+    image::RgbaImage::from_pixel(size, size, image::Rgba(texel))
+        .save(path)
+        .unwrap();
+}
+
+#[test]
+fn terrain_layer_textures_cook_compressed_and_must_share_a_size() {
+    let dir = support::scratch("terrain", "textures");
+    std::fs::create_dir_all(dir.join("textures")).unwrap();
+    let level = dir.join("level.ron");
+    std::fs::write(&level, LEVEL).unwrap();
+    png(&dir.join("textures/grass.png"), 64, [60, 160, 50, 255]);
+    png(
+        &dir.join("textures/grass_normal.png"),
+        64,
+        [128, 128, 255, 255],
+    );
+    png(&dir.join("textures/sand.png"), 128, [200, 180, 120, 255]);
+    png(&dir.join("textures/odd.png"), 48, [0, 0, 0, 255]);
+    let manifest = dir.join("terrain/island.terrain.ron");
+    let mut terrain = island_terrain();
+    terrain.manifest.layers[0] = TerrainLayer::new("grass").with_textures(
+        Some("textures/grass.png"),
+        Some("textures/grass_normal.png"),
+        None,
+    );
+    terrain.manifest.layers[1] =
+        TerrainLayer::new("sand").with_textures(Some("textures/sand.png"), None, None);
+    terrain.save(&manifest).unwrap();
+
+    let options = CookOptions {
+        root: dir.clone(),
+        scene: Some(level.clone()),
+        input: None,
+        compress_textures: true,
+    };
+    let pack_path = dir.join("game.ackpak");
+    let report = cook_to_file(&options, &pack_path).unwrap();
+    assert_eq!(report.count(CookKind::Texture), 4);
+    let pack = ackee_vfs::Pack::open(&pack_path).unwrap();
+    for (name, encoding) in [
+        ("textures/grass.png", ackee_asset::TextureEncoding::Bc7),
+        (
+            "textures/grass_normal.png",
+            ackee_asset::TextureEncoding::Bc5,
+        ),
+        ("textures/sand.png", ackee_asset::TextureEncoding::Bc7),
+    ] {
+        let bytes = pack.read(name).unwrap().unwrap();
+        let texture = ackee_asset::decode_texture(std::path::Path::new(name), &bytes).unwrap();
+        match texture {
+            ackee_asset::TextureData::Cooked(cooked) => {
+                assert_eq!(cooked.encoding, encoding, "{name}")
+            }
+            other => panic!("`{name}` is not cooked: {other:?}"),
+        }
+    }
+
+    // A texture of another size (not a power-of-two multiple) or a missing one fails the cook.
+    terrain.manifest.layers[1].albedo_texture = Some("textures/odd.png".into());
+    terrain.save(&manifest).unwrap();
+    let error = cook(&options).unwrap_err();
+    assert!(
+        error.contains(
+            "layer `sand`'s albedo texture `textures/odd.png` is 48 × 48, but the terrain's albedo textures are 64 × 64"
+        ),
+        "{error}"
+    );
+    terrain.manifest.layers[1].albedo_texture = Some("textures/gone.png".into());
+    terrain.save(&manifest).unwrap();
+    let error = cook(&options).unwrap_err();
+    assert!(
+        error.contains("uses `textures/gone.png`, which does not exist"),
+        "{error}"
+    );
 }

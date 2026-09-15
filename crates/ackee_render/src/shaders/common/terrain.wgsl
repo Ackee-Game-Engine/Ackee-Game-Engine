@@ -14,8 +14,17 @@ struct Terrain {
     params: vec4<f32>,
     // xyz: the camera the level of detail is chosen from
     camera: vec4<f32>,
-    // Per splat layer: linear RGB albedo, w: roughness
-    layers: array<vec4<f32>, 8>,
+    // x: height blend depth, y: macro variation, z: distance where triplanar mapping ends on
+    // the Downlevel tier
+    material: vec4<f32>,
+    layers: array<TerrainLayer, 8>,
+};
+
+struct TerrainLayer {
+    // rgb: linear albedo multiplier, w: roughness multiplier
+    look: vec4<f32>,
+    // x: texture repeats per meter, y: normal scale
+    tiling: vec4<f32>,
 };
 
 @group(1) @binding(0) var<uniform> terrain: Terrain;
@@ -26,6 +35,13 @@ struct Terrain {
 // Two 257 × 257 layer weight maps per tile slot (layers 0-3, then 4-7).
 @group(1) @binding(3) var terrain_splat: texture_2d_array<f32>;
 @group(1) @binding(4) var terrain_sampler: sampler;
+// Per layer: sRGB albedo with height in alpha, tangent-space normal (xy), and occlusion,
+// roughness and metallic.
+@group(1) @binding(5) var terrain_albedo: texture_2d_array<f32>;
+@group(1) @binding(6) var terrain_normals: texture_2d_array<f32>;
+@group(1) @binding(7) var terrain_orm: texture_2d_array<f32>;
+// Repeating, mipmapped and anisotropic.
+@group(1) @binding(8) var terrain_layer_sampler: sampler;
 
 const TERRAIN_SAMPLES: i32 = 257;
 

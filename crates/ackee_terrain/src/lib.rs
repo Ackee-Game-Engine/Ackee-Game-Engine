@@ -15,6 +15,7 @@
 pub mod asset;
 pub mod lod;
 pub mod manifest;
+pub mod material;
 pub mod tile;
 
 use std::fmt;
@@ -25,7 +26,7 @@ use ackee_core::math::Vec3;
 pub use asset::{SaveReport, TerrainAsset, decode_tile, load_tile};
 pub use manifest::{
     MANIFEST_SUFFIX, MANIFEST_VERSION, MAX_TILES, TILE_EXTENSION, TerrainLayer, TerrainManifest,
-    tile_dir, tile_path,
+    TextureKind, tile_dir, tile_path,
 };
 pub use tile::{CELL_RESOLUTION, MAX_LAYERS, TileData, VERTEX_RESOLUTION};
 

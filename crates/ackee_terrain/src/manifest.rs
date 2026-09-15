@@ -5,8 +5,8 @@
 //!     version: 1,
 //!     tiles: (2, 2),
 //!     layers: [
-//!         (name: "grass", albedo: (0.2, 0.4, 0.1)),
-//!         (name: "rock"),
+//!         (name: "grass", size: 3.0, albedo_texture: Some("textures/grass.png")),
+//!         (name: "rock", albedo: (0.4, 0.38, 0.35)),
 //!     ],
 //!     hashes: [
 //!         "8f3a0c1d2e4b5a69",
@@ -19,6 +19,9 @@
 //! tile `(x, z)` in `island_tiles/<x>_<z>.tile`. `hashes` lists every tile's
 //! [`ackee_vfs::content_hash`] row by row (`z`, then `x`), so the manifest's own hash covers
 //! the whole terrain and matches the pack entries the tiles are cooked into.
+//!
+//! Layer textures are named relative to the asset directory, like material textures. Fields
+//! left at their defaults are not written.
 
 use std::path::{Path, PathBuf};
 
@@ -43,6 +46,14 @@ pub struct TerrainManifest {
     pub version: u32,
     /// Tiles along X and along Z.
     pub tiles: (u32, u32),
+    /// How far (in layer heights, 0 to 1) a layer's height map reaches into its neighbours
+    /// where they blend: small values give sharp, height-shaped transitions.
+    #[serde(default = "default_height_blend")]
+    pub height_blend: f32,
+    /// How strongly low-frequency noise varies the layers' brightness across the terrain
+    /// (0 to 1), to hide texture tiling from afar.
+    #[serde(default = "default_macro_variation")]
+    pub macro_variation: f32,
     /// Splat layers, in weight-channel order (up to eight).
     pub layers: Vec<TerrainLayer>,
     /// Each tile's content hash, row by row.
@@ -50,40 +61,117 @@ pub struct TerrainManifest {
     pub hashes: Vec<u64>,
 }
 
-/// A splat layer.
+/// A splat layer: how the ground looks where it is painted.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TerrainLayer {
     /// Unique within the terrain; gameplay code tells surfaces apart by it (footsteps).
     pub name: String,
-    /// Linear RGB albedo.
+    /// Linear RGB, multiplying the albedo texture (or the layer's colour without one).
     #[serde(default = "default_albedo")]
     pub albedo: [f32; 3],
-    #[serde(default = "default_roughness")]
+    /// Multiplies the roughness in the ORM texture's green channel.
+    #[serde(default = "one")]
     pub roughness: f32,
+    /// Scales the normal map's tilt.
+    #[serde(default = "one")]
+    pub normal_scale: f32,
+    /// Meters one texture repeat covers.
+    #[serde(default = "default_size")]
+    pub size: f32,
+    /// sRGB albedo; its alpha is the height layers blend by (opaque where there is none).
+    #[serde(default)]
+    pub albedo_texture: Option<String>,
+    /// Tangent-space normal map (green points up the image, as in glTF).
+    #[serde(default)]
+    pub normal_texture: Option<String>,
+    /// Occlusion (red), roughness (green) and metallic (blue).
+    #[serde(default)]
+    pub orm_texture: Option<String>,
 }
 
 fn default_albedo() -> [f32; 3] {
-    [0.5, 0.5, 0.5]
+    [1.0, 1.0, 1.0]
 }
 
-fn default_roughness() -> f32 {
-    0.9
+fn one() -> f32 {
+    1.0
+}
+
+fn default_size() -> f32 {
+    4.0
+}
+
+fn default_height_blend() -> f32 {
+    0.2
+}
+
+fn default_macro_variation() -> f32 {
+    0.25
 }
 
 impl TerrainLayer {
-    /// A grey layer.
+    /// A white, untextured layer.
     pub fn new(name: impl Into<String>) -> Self {
         Self {
             name: name.into(),
             albedo: default_albedo(),
-            roughness: default_roughness(),
+            roughness: one(),
+            normal_scale: one(),
+            size: default_size(),
+            albedo_texture: None,
+            normal_texture: None,
+            orm_texture: None,
         }
     }
 
     /// The layer with another albedo.
     pub fn with_albedo(self, albedo: [f32; 3]) -> Self {
         Self { albedo, ..self }
+    }
+
+    /// The layer with textures (albedo, normal, ORM), named relative to the asset directory.
+    pub fn with_textures(
+        self,
+        albedo: Option<&str>,
+        normal: Option<&str>,
+        orm: Option<&str>,
+    ) -> Self {
+        Self {
+            albedo_texture: albedo.map(str::to_owned),
+            normal_texture: normal.map(str::to_owned),
+            orm_texture: orm.map(str::to_owned),
+            ..self
+        }
+    }
+
+    /// The texture the layer names for each kind, in [`TextureKind::ALL`] order.
+    pub fn texture_files(&self) -> [Option<&str>; 3] {
+        [
+            self.albedo_texture.as_deref(),
+            self.normal_texture.as_deref(),
+            self.orm_texture.as_deref(),
+        ]
+    }
+}
+
+/// The kinds of texture a layer can have.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TextureKind {
+    Albedo,
+    Normal,
+    Orm,
+}
+
+impl TextureKind {
+    pub const ALL: [Self; 3] = [Self::Albedo, Self::Normal, Self::Orm];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Albedo => "albedo",
+            Self::Normal => "normal",
+            Self::Orm => "ORM",
+        }
     }
 }
 
@@ -98,6 +186,8 @@ impl TerrainManifest {
         Self {
             version: MANIFEST_VERSION,
             tiles,
+            height_blend: default_height_blend(),
+            macro_variation: default_macro_variation(),
             layers,
             hashes: vec![0; (tiles.0 * tiles.1) as usize],
         }
@@ -153,12 +243,47 @@ impl TerrainManifest {
                 self.layers.len()
             ));
         }
+        if !(self.height_blend > 0.0 && self.height_blend <= 1.0) {
+            return Err(format!(
+                "height_blend is above 0 and at most 1, not {}",
+                self.height_blend
+            ));
+        }
+        if !(0.0..=1.0).contains(&self.macro_variation) {
+            return Err(format!(
+                "macro_variation is between 0 and 1, not {}",
+                self.macro_variation
+            ));
+        }
         for (i, layer) in self.layers.iter().enumerate() {
             if layer.name.trim().is_empty() {
                 return Err(format!("layer {i} has no name"));
             }
             if self.layers[..i].iter().any(|l| l.name == layer.name) {
                 return Err(format!("two layers are named `{}`", layer.name));
+            }
+            let name = &layer.name;
+            if !(layer.size.is_finite() && layer.size > 0.0) {
+                return Err(format!(
+                    "layer `{name}` has size {}; textures need a positive size in meters",
+                    layer.size
+                ));
+            }
+            if layer.albedo.iter().any(|c| !(0.0..=1.0).contains(c))
+                || !(0.0..=1.0).contains(&layer.roughness)
+                || !(layer.normal_scale.is_finite() && layer.normal_scale >= 0.0)
+            {
+                return Err(format!(
+                    "layer `{name}`: albedo and roughness are between 0 and 1, and normal_scale is not negative"
+                ));
+            }
+            for (kind, file) in TextureKind::ALL.into_iter().zip(layer.texture_files()) {
+                if file.is_some_and(|file| file.trim().is_empty()) {
+                    return Err(format!(
+                        "layer `{name}` names an empty {} texture",
+                        kind.label()
+                    ));
+                }
             }
         }
         let expected = (x * z) as usize;
@@ -208,6 +333,18 @@ impl TerrainManifest {
             "    tiles: ({}, {}),\n",
             self.tiles.0, self.tiles.1
         ));
+        if self.height_blend != default_height_blend() {
+            out.push_str(&format!(
+                "    height_blend: {},\n",
+                ron_text(&self.height_blend)
+            ));
+        }
+        if self.macro_variation != default_macro_variation() {
+            out.push_str(&format!(
+                "    macro_variation: {},\n",
+                ron_text(&self.macro_variation)
+            ));
+        }
         out.push_str("    layers: [\n");
         for layer in &self.layers {
             let mut fields = format!("name: {}", ron_text(&layer.name));
@@ -215,8 +352,23 @@ impl TerrainManifest {
                 let [r, g, b] = layer.albedo.map(|c| ron_text(&c));
                 fields.push_str(&format!(", albedo: ({r}, {g}, {b})"));
             }
-            if layer.roughness != default_roughness() {
-                fields.push_str(&format!(", roughness: {}", ron_text(&layer.roughness)));
+            for (field, value, default) in [
+                ("roughness", layer.roughness, one()),
+                ("normal_scale", layer.normal_scale, one()),
+                ("size", layer.size, default_size()),
+            ] {
+                if value != default {
+                    fields.push_str(&format!(", {field}: {}", ron_text(&value)));
+                }
+            }
+            for (field, file) in [
+                ("albedo_texture", &layer.albedo_texture),
+                ("normal_texture", &layer.normal_texture),
+                ("orm_texture", &layer.orm_texture),
+            ] {
+                if let Some(file) = file {
+                    fields.push_str(&format!(", {field}: Some({})", ron_text(file)));
+                }
             }
             out.push_str(&format!("        ({fields}),\n"));
         }
@@ -311,21 +463,36 @@ mod tests {
         assert_eq!(back, manifest);
         assert_eq!(back.to_ron(), text);
 
-        // Layer looks are written only when they aren't the grey default.
+        // Looks are written only when they aren't the defaults.
         let mut manifest = manifest;
-        manifest.layers[0] = TerrainLayer::new("grass").with_albedo([0.25, 0.5, 0.125]);
+        manifest.height_blend = 0.5;
+        manifest.macro_variation = 0.0;
+        manifest.layers[0] = TerrainLayer::new("grass")
+            .with_albedo([0.25, 0.5, 0.125])
+            .with_textures(
+                Some("textures/grass.png"),
+                None,
+                Some("textures/grass_orm.png"),
+            );
         manifest.layers[1].roughness = 0.5;
+        manifest.layers[1].normal_scale = 2.0;
+        manifest.layers[1].size = 8.5;
         let text = manifest.to_ron();
         assert!(
-            text.contains("(name: \"grass\", albedo: (0.25, 0.5, 0.125)),\n"),
+            text.contains("    height_blend: 0.5,\n    macro_variation: 0.0,\n    layers: [\n"),
             "{text}"
         );
         assert!(
-            text.contains("\\\"cliff\\\"\", roughness: 0.5),\n"),
+            text.contains("(name: \"grass\", albedo: (0.25, 0.5, 0.125), albedo_texture: Some(\"textures/grass.png\"), orm_texture: Some(\"textures/grass_orm.png\")),\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains("\\\"cliff\\\"\", roughness: 0.5, normal_scale: 2.0, size: 8.5),\n"),
             "{text}"
         );
         let back = TerrainManifest::parse(&text, Path::new("t.terrain.ron")).unwrap();
         assert_eq!(back, manifest);
+        assert_eq!(back.to_ron(), text);
     }
 
     #[test]
@@ -371,6 +538,21 @@ mod tests {
                 .contains("extra")
         );
         assert!(error("(tiles: (1, 1))").contains("version"));
+        let one_layer = |layer: &str, top: &str| {
+            error(&format!(
+                "(version: 1, tiles: (1, 1), {top} layers: [(name: \"a\"{layer})], hashes: [\"0000000000000000\"])"
+            ))
+        };
+        assert!(one_layer(", size: 0.0", "").contains("layer `a` has size 0"));
+        assert!(one_layer(", albedo: (2.0, 0.0, 0.0)", "").contains("between 0 and 1"));
+        assert!(one_layer(", roughness: -1.0", "").contains("between 0 and 1"));
+        assert!(one_layer(", normal_scale: -1.0", "").contains("not negative"));
+        assert!(
+            one_layer(", normal_texture: Some(\"\")", "")
+                .contains("layer `a` names an empty normal texture")
+        );
+        assert!(one_layer("", "height_blend: 0.0,").contains("height_blend"));
+        assert!(one_layer("", "macro_variation: 1.5,").contains("macro_variation"));
     }
 
     #[test]

@@ -1398,8 +1398,27 @@ impl Renderer {
     /// Creates a terrain with no tiles uploaded yet. Draw it by giving an entity a
     /// [`crate::TerrainRenderer`].
     pub fn create_terrain(&mut self, desc: &crate::TerrainDesc) -> Handle<crate::GpuTerrain> {
-        let terrain = self.terrain.create(&self.device, desc);
+        let terrain = self.terrain.create(&self.device, &self.queue, desc);
         self.terrains.insert(terrain)
+    }
+
+    /// Sets a terrain's layer textures, one entry per splat layer (see
+    /// [`crate::TerrainLayerTextures`]). Cooked BC7 and BC5 textures stay compressed when the
+    /// GPU supports it. Returns the textures that were left out because their size doesn't
+    /// match the others of their kind.
+    pub fn set_terrain_textures(
+        &mut self,
+        terrain: Handle<crate::GpuTerrain>,
+        textures: &[crate::TerrainLayerTextures<'_>],
+    ) -> Vec<crate::TerrainTextureMisfit> {
+        let compressed = self.caps.compressed_textures;
+        match self.terrains.get_mut(terrain) {
+            Some(gpu) => {
+                self.terrain
+                    .set_textures(&self.device, &self.queue, gpu, textures, compressed)
+            }
+            None => Vec::new(),
+        }
     }
 
     /// Uploads (or replaces) tile `(x, z)` of a terrain. Returns false when every slot is

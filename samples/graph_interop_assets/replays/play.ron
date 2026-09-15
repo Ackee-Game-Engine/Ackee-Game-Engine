@@ -1,0 +1,12 @@
+// Scripted input for the graph interop parity test (frames at 60 Hz): three tries at the
+// code, a second apart. The third is right and the door opens.
+(
+    events: [
+        (frame: 20, key: Enter, down: true),
+        (frame: 22, key: Enter, down: false),
+        (frame: 50, key: Enter, down: true),
+        (frame: 52, key: Enter, down: false),
+        (frame: 80, key: Enter, down: true),
+        (frame: 82, key: Enter, down: false),
+    ],
+)

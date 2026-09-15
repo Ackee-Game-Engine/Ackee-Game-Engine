@@ -357,6 +357,79 @@ fn package_assembles_a_runnable_game() {
 }
 
 #[test]
+fn packages_carry_graph_modules() {
+    let dir = scratch("package_graphs");
+    let out_dir = dir.join("graph_interop");
+    let real_player = Path::new(env!("CARGO_BIN_EXE_ackee"))
+        .with_file_name(format!("ackee_player{}", std::env::consts::EXE_SUFFIX));
+    let player = if real_player.is_file() {
+        real_player.clone()
+    } else {
+        PathBuf::from(env!("CARGO_BIN_EXE_ackee"))
+    };
+    let out = Command::new(env!("CARGO_BIN_EXE_ackee"))
+        .args([
+            "package",
+            "samples/graph_interop_rust",
+            "--out",
+            out_dir.to_str().unwrap(),
+        ])
+        .current_dir(repo())
+        .env(
+            "CARGO_TARGET_DIR",
+            repo().join("target/ackee-test-modules/cli"),
+        )
+        .env("ACKEE_PLAYER", &player)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", text(&out));
+
+    // The graphs ship as loose files beside the pack, not inside it.
+    for graph in ["Door", "Easing"] {
+        let path = out_dir.join(format!("graphs/vault/{graph}.graph.ron"));
+        assert!(path.is_file(), "missing {}", path.display());
+    }
+    let pack = ackee_engine::vfs::Pack::open(out_dir.join("graph_interop_rust.ackpak")).unwrap();
+    assert!(pack.contains("level.ron"));
+    assert!(!pack.entries().any(|e| e.name.ends_with(".graph.ron")));
+    let config = std::fs::read_to_string(out_dir.join("game.toml")).unwrap();
+    assert!(
+        config.contains(
+            "[[game.graphs]]
+name = \"vault\"
+dir = \"graphs/vault\""
+        ),
+        "{config}"
+    );
+
+    if !real_player.is_file() {
+        eprintln!("skipping the packaged run: build ackee_player to include it");
+        return;
+    }
+    // The packaged game loads the graphs from game.toml and the door opens on the third try.
+    let exe = out_dir.join(format!(
+        "graph_interop_rust{}",
+        std::env::consts::EXE_SUFFIX
+    ));
+    let report = dir.join("report.json");
+    let run = Command::new(&exe)
+        .args(["--simulate", "--frames", "240", "--replay"])
+        .arg(repo().join("samples/graph_interop_assets/replays/play.ron"))
+        .arg("--report")
+        .arg(&report)
+        .arg("--save-dir")
+        .arg(dir.join("saves"))
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(run.status.success(), "{}", text(&run));
+    assert!(text(&run).contains("loaded vault (Graph"), "{}", text(&run));
+    let report = std::fs::read_to_string(report).unwrap();
+    assert!(report.contains("\"door_opened_on_try\": 3,"), "{report}");
+    assert!(report.contains("\"door_progress\": 1,"), "{report}");
+}
+
+#[test]
 fn deterministic_projects_need_a_deterministic_player() {
     let player = Path::new(env!("CARGO_BIN_EXE_ackee"))
         .with_file_name(format!("ackee_player{}", std::env::consts::EXE_SUFFIX));

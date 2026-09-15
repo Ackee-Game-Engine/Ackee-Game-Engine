@@ -7,6 +7,7 @@
 //!   blaster_rust(.exe)     the player, renamed after the project
 //!   blaster_rust.dll       the gameplay module, built in release mode
 //!   blaster_rust.ackpak    the cooked assets
+//!   graphs/<name>/         each graph module's `*.graph.ron` files, if the project has any
 //!   game.toml              how the player starts the game
 //! ```
 //!
@@ -142,12 +143,15 @@ pub fn package(project: &Project, player: &Player, out: &Path) -> Result<Package
         }
     };
 
+    let graphs = copy_graph_modules(project, out)?;
+
     let window = &project.manifest.window;
     let config = LauncherConfig {
         game: LauncherGame {
             name: name.clone(),
             modules,
             linked,
+            graphs,
             pack: Some(pack_file_name(project)),
             scene: scene_name,
             input: input_name,
@@ -206,6 +210,54 @@ pub fn add_server(
     std::fs::write(&path, config.to_toml())
         .map_err(|e| format!("cannot write `{}`: {e}", path.display()))?;
     Ok(executable)
+}
+
+/// Copies each graph module's `*.graph.ron` files (keeping subdirectories) to
+/// `out/graphs/<name>` and returns the launcher entries.
+fn copy_graph_modules(
+    project: &Project,
+    out: &Path,
+) -> Result<Vec<ackee_project::GraphModuleSection>, String> {
+    fn copy_graphs(from: &Path, to: &Path, count: &mut usize) -> Result<(), String> {
+        let entries = std::fs::read_dir(from)
+            .map_err(|e| format!("cannot read graph directory `{}`: {e}", from.display()))?;
+        let mut entries: Vec<_> = entries
+            .collect::<Result<_, _>>()
+            .map_err(|e| format!("cannot read graph directory `{}`: {e}", from.display()))?;
+        entries.sort_by_key(std::fs::DirEntry::file_name);
+        for entry in entries {
+            let path = entry.path();
+            let file_name = entry.file_name();
+            if path.is_dir() {
+                copy_graphs(&path, &to.join(&file_name), count)?;
+            } else if file_name
+                .to_string_lossy()
+                .ends_with(ackee_engine::graph::GRAPH_EXTENSION)
+            {
+                std::fs::create_dir_all(to)
+                    .map_err(|e| format!("cannot create `{}`: {e}", to.display()))?;
+                copy(&path, &to.join(&file_name))?;
+                *count += 1;
+            }
+        }
+        Ok(())
+    }
+
+    let mut graphs = Vec::new();
+    for (name, dir) in project.graph_modules() {
+        let target = format!("graphs/{name}");
+        let mut count = 0;
+        copy_graphs(&dir, &out.join(&target), &mut count)?;
+        if count == 0 {
+            return Err(format!(
+                "graph module `{name}` has no `*{}` files in `{}`",
+                ackee_engine::graph::GRAPH_EXTENSION,
+                dir.display()
+            ));
+        }
+        graphs.push(ackee_project::GraphModuleSection { name, dir: target });
+    }
+    Ok(graphs)
 }
 
 /// Creates `out`, clearing it if it holds a previous package. Refuses other non-empty directories.

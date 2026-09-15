@@ -2,6 +2,7 @@
 //!
 //! ```text
 //! ackee_player --module demo_rust.dll --scene samples/demo_assets/level.ron
+//!              [--graph name=dir]...   (graph modules, loaded after the modules)
 //!              [--input input.ron] [--replay replay.ron] [--record replay.ron]
 //!              [--report report.json] [--save-dir dir]
 //!              [--frames N] [--screenshot out.png | --simulate] [--no-hot-reload] [--mute]
@@ -46,7 +47,7 @@ pub struct StaticModule {
     pub init: ffi::AckeeModuleInitFn,
 }
 
-const USAGE: &str = "usage: ackee_player --module <path>... [--scene level.ron [--input input.ron]] [--pack game.ackpak] \
+const USAGE: &str = "usage: ackee_player --module <path>... [--graph name=dir]... [--scene level.ron [--input input.ron]] [--pack game.ackpak] \
                      [--component <Type|module.Type>]... [--replay r.ron] [--record r.ron] [--report r.json] \
                      [--save-dir dir] [--frames N] [--screenshot out.png | --simulate] [--no-hot-reload] [--mute] \
                      [--title T] [--window-size WxH] [--no-vsync] [--profile trace.json] [--project ackee.toml] [--physics-debug]
@@ -56,6 +57,8 @@ const USAGE: &str = "usage: ackee_player --module <path>... [--scene level.ron [
 #[derive(Debug, Default)]
 struct Args {
     modules: Vec<PathBuf>,
+    /// Graph modules by name, with their directories.
+    graphs: Vec<(String, PathBuf)>,
     components: Vec<String>,
     frames: Option<u64>,
     screenshot: Option<PathBuf>,
@@ -103,6 +106,11 @@ fn parse_args() -> Result<Args, String> {
         let mut value = |name: &str| it.next().ok_or_else(|| format!("{name} needs a value"));
         match arg.as_str() {
             "--module" => args.modules.push(value("--module")?.into()),
+            "--graph" => args
+                .graphs
+                .push(ackee_project::launcher::parse_graph_argument(&value(
+                    "--graph",
+                )?)?),
             "--component" => args.components.push(value("--component")?),
             "--frames" => {
                 args.frames = Some(
@@ -187,7 +195,7 @@ fn launcher_path(args: &Args) -> Option<PathBuf> {
     if let Some(path) = &args.game {
         return Some(path.clone());
     }
-    if !args.modules.is_empty() {
+    if !args.modules.is_empty() || !args.graphs.is_empty() {
         return None;
     }
     let beside = std::env::current_exe().ok()?.with_file_name(LAUNCHER_FILE);
@@ -205,8 +213,9 @@ fn apply_launcher(args: &mut Args, path: &Path) -> Result<(), String> {
     if !args.net_given {
         args.net = net_config(&config.net);
     }
-    if args.modules.is_empty() {
+    if args.modules.is_empty() && args.graphs.is_empty() {
         args.modules = config.game.modules.iter().map(|m| base.join(m)).collect();
+        args.graphs = graph_modules(&config, base);
     }
     if args.pack.is_none() {
         args.pack = config.game.pack.as_ref().map(|pack| base.join(pack));
@@ -233,6 +242,16 @@ fn apply_launcher(args: &mut Args, path: &Path) -> Result<(), String> {
     // Shipped games don't watch their files.
     args.hot_reload = false;
     Ok(())
+}
+
+/// A launcher file's graph modules, with directories relative to it.
+fn graph_modules(config: &LauncherConfig, base: &Path) -> Vec<(String, PathBuf)> {
+    config
+        .game
+        .graphs
+        .iter()
+        .map(|graph| (graph.name.clone(), base.join(&graph.dir)))
+        .collect()
 }
 
 /// Mounts a content pack at a directory named after it (which need not exist) and returns
@@ -375,7 +394,7 @@ fn run(static_modules: &[StaticModule]) -> Result<(), String> {
     if let Some(path) = launcher_path(&args) {
         apply_launcher(&mut args, &path)?;
     }
-    if args.modules.is_empty() && static_modules.is_empty() {
+    if args.modules.is_empty() && args.graphs.is_empty() && static_modules.is_empty() {
         return Err(format!("no gameplay modules given\n{USAGE}"));
     }
     if args.connect.is_some() && args.listen.is_some() {
@@ -411,6 +430,10 @@ fn run(static_modules: &[StaticModule]) -> Result<(), String> {
     }
     for module in &args.modules {
         app.load_module(module).map_err(|e| e.to_string())?;
+    }
+    for (name, dir) in &args.graphs {
+        app.load_graph_module(name, dir)
+            .map_err(|e| e.to_string())?;
     }
     let host = app
         .world()

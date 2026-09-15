@@ -106,6 +106,7 @@ pub fn simulate(
 ) -> GameReport {
     simulate_scene(
         module,
+        &[],
         &assets.join("level.ron"),
         Some(&assets.join("input.ron")),
         recording,
@@ -114,9 +115,11 @@ pub fn simulate(
     )
 }
 
-/// Runs a scene headless with recorded input; assets resolve relative to the scene.
+/// Runs a scene headless with recorded input, with a module and graph modules (name and
+/// directory); assets resolve relative to the scene.
 pub fn simulate_scene(
     module: &Path,
+    graphs: &[(String, PathBuf)],
     scene: &Path,
     input_map: Option<&Path>,
     recording: InputRecording,
@@ -125,6 +128,7 @@ pub fn simulate_scene(
 ) -> GameReport {
     simulate_scene_with_layers(
         module,
+        graphs,
         scene,
         input_map,
         Default::default(),
@@ -135,8 +139,10 @@ pub fn simulate_scene(
 }
 
 /// [`simulate_scene`] with a project's collision layers.
+#[allow(clippy::too_many_arguments)]
 pub fn simulate_scene_with_layers(
     module: &Path,
+    graphs: &[(String, PathBuf)],
     scene: &Path,
     input_map: Option<&Path>,
     physics_layers: ackee_engine::physics::CollisionLayers,
@@ -146,6 +152,10 @@ pub fn simulate_scene_with_layers(
 ) -> GameReport {
     let mut app = App::new();
     app.load_module(module).unwrap_or_else(|e| panic!("{e}"));
+    for (name, dir) in graphs {
+        app.load_graph_module(name, dir)
+            .unwrap_or_else(|e| panic!("{e}"));
+    }
     app.add_plugin(GamePlugin {
         assets: GameAssets {
             root: scene.parent().unwrap().to_owned(),

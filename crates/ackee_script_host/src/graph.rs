@@ -185,7 +185,7 @@ fn named_types(ty: &TypeDesc, out: &mut Vec<TypeDesc>) {
 
 /// A registry of everything graphs of module `module` can use: engine nodes, loaded
 /// components of other modules (graph components by their assets), and libraries.
-fn registry(host: &ScriptHost, world: &World, module: &str) -> NodeRegistry {
+pub(crate) fn registry(host: &ScriptHost, world: &World, module: &str) -> NodeRegistry {
     let mut registry = NodeRegistry::with_builtins();
     registry.add_natives(&host.native_functions());
     match world.resource::<EngineComponents>() {

@@ -48,6 +48,7 @@ fn samples_simulate_identically_in_cpp_and_rust() {
                 ackee_engine::physics::CollisionLayers::new(&layers.names, &layers.ignore).unwrap();
             let report = support::simulate_scene_with_layers(
                 &module,
+                &project.graph_modules(),
                 &scene,
                 input.as_deref(),
                 layers,

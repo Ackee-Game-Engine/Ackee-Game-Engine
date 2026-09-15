@@ -1178,3 +1178,74 @@ fn collision_layers_apply_live_and_save_to_the_project() {
     let y = ghost_height_after_play(&mut reopened);
     assert!((y - 0.5).abs() < 0.05, "collides again: {y}");
 }
+
+/// A project's `[[graphs]]` load after its module: the graph interop sample's door graph is a
+/// component type beside the Rust `Keypad`, and in play mode a code tried on the keypad opens
+/// the door.
+#[test]
+fn projects_load_their_graph_modules() {
+    use ackee_engine::ScriptHost;
+
+    let target = root().join("target/ackee-test-modules/graph_interop_rust");
+    let status = Command::new(env!("CARGO"))
+        .args(["build", "-p", "graph_interop_rust", "--target-dir"])
+        .arg(&target)
+        .current_dir(root())
+        .status()
+        .unwrap();
+    assert!(status.success(), "building graph_interop_rust failed");
+    let module = target.join("debug").join(format!(
+        "{}graph_interop_rust{}",
+        std::env::consts::DLL_PREFIX,
+        std::env::consts::DLL_SUFFIX
+    ));
+    let mut editor = Editor::new(
+        World::new(),
+        EditorOptions {
+            project: Some(root().join("samples/graph_interop_rust")),
+            modules: vec![module],
+            ..Default::default()
+        },
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    let types: Vec<(String, String)> = editor.component_types();
+    for (name, qualified) in [
+        ("Door", "vault.Door"),
+        ("Keypad", "graph_interop_rust.Keypad"),
+    ] {
+        assert!(
+            types.iter().any(|(n, q)| n == name && q == qualified),
+            "{types:?}"
+        );
+    }
+
+    editor.play();
+    let keypad = find(&editor, "Keypad");
+    editor.update(Duration::from_millis(16));
+    let call = |editor: &mut Editor, component: &str, function: &str, args: &[PropertyValue]| {
+        editor
+            .world_mut()
+            .resource_scope::<ScriptHost, _>(|world, host| {
+                host.call_function(world, keypad, component, function, args)
+            })
+            .unwrap_or_else(|e| panic!("{e}"))
+    };
+    assert_eq!(
+        call(
+            &mut editor,
+            "Keypad",
+            "check_code",
+            &[PropertyValue::I32(4213)]
+        ),
+        Some(PropertyValue::Bool(true))
+    );
+    for _ in 0..120 {
+        editor.update(Duration::from_millis(16));
+    }
+    assert_eq!(
+        call(&mut editor, "Door", "Progress", &[]),
+        Some(PropertyValue::F32(1.0)),
+        "the door graph handled code_accepted and opened"
+    );
+    editor.stop();
+}

@@ -1,4 +1,4 @@
-//! Gameplay modules (C++ or Rust) in an [`App`].
+//! Gameplay modules (C++, Rust or graphs) in an [`App`].
 
 use std::path::Path;
 
@@ -84,4 +84,31 @@ impl App {
         self.world_mut()
             .resource_scope::<ScriptHost, _>(|world, host| host.load_module(world, path))
     }
+
+    /// Loads a directory of graph assets as the module `name` (see [`load_graph_module`]).
+    pub fn load_graph_module(
+        &mut self,
+        name: &str,
+        dir: impl AsRef<Path>,
+    ) -> Result<ModuleId, ScriptError> {
+        load_graph_module(self.world_mut(), name, dir)
+    }
+}
+
+/// Loads a directory of graph assets as the module `name` into the world's [`ScriptHost`]
+/// (adding the host if needed). Graphs compile against the modules loaded so far and every
+/// engine component (the [`EngineComponents`](ackee_scene::EngineComponents) resource is
+/// added if missing), so load C++ and Rust modules first.
+pub fn load_graph_module(
+    world: &mut World,
+    name: &str,
+    dir: impl AsRef<Path>,
+) -> Result<ModuleId, ScriptError> {
+    if world.resource::<ScriptHost>().is_none() {
+        world.insert_resource(ScriptHost::new());
+    }
+    if world.resource::<ackee_scene::EngineComponents>().is_none() {
+        world.insert_resource(crate::engine_components::engine_components());
+    }
+    world.resource_scope::<ScriptHost, _>(|world, host| host.load_graph_module(world, name, dir))
 }

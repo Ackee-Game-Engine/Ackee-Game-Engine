@@ -1,9 +1,8 @@
 # Visual scripting
 
 > Phase 10 is in progress. So far this chapter covers the graph file format, the nodes
-> graphs can use, how graphs are compiled and run, and graph modules in the script host.
-> Loading graph modules from a project, the graph editor and the debugger come in later
-> milestones; the plan is in
+> graphs can use, how graphs are compiled and run, and graph modules in projects and
+> packaged games. The graph editor and the debugger come in later milestones; the plan is in
 > [the roadmap](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/ROADMAP.md).
 
 Graphs are a third way to write gameplay, next to C++ and Rust. A graph component is a
@@ -280,5 +279,29 @@ Graph components are components like any other:
   A graph that no longer compiles is reported, and the previous version keeps running.
 
 A graph module is compiled against the modules already loaded, so C++ and Rust modules load
-first. From Rust, `ScriptHost::load_graph_module(&mut world, "doors", "assets/graphs")` loads
-one; projects and packaged games will do it for you.
+first.
+
+## Graphs in a project
+
+A project lists its graph modules in `ackee.toml`, each with a module name and a directory
+relative to the project:
+
+```toml
+[[graphs]]
+name = "vault"
+dir = "../graph_interop_assets/graphs"
+```
+
+`ackee run` and `ackee edit` load them after the project's module, in the order listed, and
+`ackee package` copies their graph files into the package (as `graphs/vault/` beside the pack)
+and lists them in `game.toml`. The player and the dedicated server take them on the command
+line as `--graph vault=path/to/graphs`. From Rust, `app.load_graph_module("vault", dir)` (or
+`ackee_engine::load_graph_module(&mut world, "vault", dir)`) loads one.
+
+The graph interop sample (`samples/graph_interop_rust` and `samples/graph_interop_cpp`) is a
+small example: a native `Keypad` with a graph-callable `check_code` function and
+`code_accepted` / `code_rejected` events, and a `Door` graph beside it on the same entity. On
+Enter the graph calls `call.Keypad.check_code`; its `on.Keypad.code_accepted` handler turns
+the keypad's light green and starts raising the door, eased by the `Easing` function library's
+`SmoothStep`. The keypad calls the graph back through `call_function(entity, "Door",
+"Progress")` every frame. The same graphs run with either module and behave identically.

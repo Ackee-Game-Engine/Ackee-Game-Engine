@@ -39,6 +39,13 @@ simulate_frames = 480
 package = true
 
 [[sample]]
+name = "graph_interop"
+frames = 150
+replay = "graph_interop_assets/replays/play.ron"
+simulate_frames = 240
+package = true
+
+[[sample]]
 name = "net_arena"
 frames = 360
 replay = "net_arena_assets/replays/play.ron"

@@ -23,10 +23,13 @@
 //!   judge a client's shot against the world that client saw.
 //! - [`rpc`]: calls to gameplay functions flagged to run on another machine, and the rate
 //!   limit a server holds clients to.
+//! - [`fuzzing`]: every decoder a peer's bytes reach, as fuzz targets with valid seeds and a
+//!   mutation engine.
 //! - [`interpolation`]: per-entity pose buffers and the remote clock a client shows other
 //!   entities from, a little in the past, smoothly; [`Teleported`] marks a snap.
 
 pub mod config;
+pub mod fuzzing;
 pub mod ids;
 pub mod input;
 pub mod interpolation;

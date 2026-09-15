@@ -276,7 +276,8 @@ arguments arrive as the receiver's own entities.
 The server trusts nothing a client sends. It runs a client's call only if it is a `server`
 RPC on an entity that client owns, and only within a rate limit (20 calls a second, bursts
 of 40; `ServerSession::rpc_limit` changes it for clients that join afterwards). Everything
-else is dropped and counted in the session's `rpc_stats`. A client likewise runs only
+else is dropped, counted in the session's `rpc_stats`, and costs the client strike points
+(see [Security](#security)). A client likewise runs only
 `client` and `multicast` calls. Builds with different RPCs refuse to connect, like builds
 with different replicated fields.
 
@@ -436,6 +437,45 @@ assert_eq!(client.poll_event(), Some(SessionEvent::Joined(PeerId::SERVER)));
 
 The server counts simulation ticks (`advance_tick`, once per fixed step); a welcome tells
 the client where the clock stands.
+
+A server starts at most ten handshakes a second, in bursts of up to 32
+(`NetServer::set_handshake_limit` changes that). Connections beyond it are dropped straight
+away and reported as `Refused` with `Refusal::Busy`.
+
+## Security
+
+A server treats everything a client sends as hostile. Every message kind has a direction
+and a size limit (`ackee_net::wire::max_from_client` and `max_from_server`): clients send
+hellos, acknowledgements, input and RPCs, and nothing else, and none of them bigger than
+a correct client would. When a client sends something a correct client never sends, the
+server gives it strike points:
+
+| Offense | Points |
+|---------|--------|
+| A message over its kind's size limit | 20 |
+| A kind or channel clients do not use, or a message that does not decode | 10 |
+| An RPC it may not call (not a `server` RPC, or not its entity) | 1 |
+| An RPC over the rate limit | 0.25 |
+
+Points drain at ten a second. A client with more than `ServerSession::strike_limit` (50) is
+disconnected, and `SessionStats::kicked` counts it. A correct client never gets near: an
+occasional refused call happens when an entity despawns just as a player uses it, and a
+burst of calls over the rate limit costs little, but a sustained flood ends the connection.
+Engine code can add its own offenses to the same count with `ServerSession::strike`.
+A client drops messages from the server that break the limits too.
+
+Every decoder those bytes reach (handshake, snapshots, acknowledgements, input, spawns,
+despawns, ownership, RPCs) is fuzzed. `crates/ackee_net/tests/fuzz.rs` runs a mutation
+fuzzer on all of them with every test run, and `scripts/fuzz.sh` fuzzes for longer:
+
+```sh
+scripts/fuzz.sh            # ten minutes per decoder
+scripts/fuzz.sh 60 rpc     # one minute, the RPC decoder only
+```
+
+With `cargo-fuzz` and a nightly toolchain installed it runs the libFuzzer targets in
+`crates/ackee_net/fuzz`, seeded with valid messages; otherwise it runs the built-in fuzzer
+for the same time.
 
 ## Transports
 

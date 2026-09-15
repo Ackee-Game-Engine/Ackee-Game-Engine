@@ -188,6 +188,10 @@ impl<'a> BitReader<'a> {
 
     pub fn read_bytes(&mut self) -> Result<Vec<u8>, DecodeError> {
         let length = self.read_length()?;
+        // A length the message cannot hold is malformed: say so before allocating for it.
+        if length.saturating_mul(8) > self.remaining_bits() {
+            return Err(DecodeError::UnexpectedEnd);
+        }
         (0..length).map(|_| Ok(self.read_bits(8)? as u8)).collect()
     }
 

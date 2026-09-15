@@ -1,0 +1,82 @@
+# libFuzzer targets for every network decoder: `cargo +nightly fuzz run <target>` from
+# crates/ackee_net (needs cargo-fuzz), or `scripts/fuzz.sh`. Not a workspace member, so the
+# workspace builds without nightly or libFuzzer.
+[package]
+name = "ackee_net_fuzz"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.89"
+publish = false
+license = "MIT OR Apache-2.0"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+ackee_net = { path = "..", default-features = false }
+
+[workspace]
+
+[[bin]]
+name = "handshake"
+path = "fuzz_targets/handshake.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "snapshot"
+path = "fuzz_targets/snapshot.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ack"
+path = "fuzz_targets/ack.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "input"
+path = "fuzz_targets/input.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "input_ack"
+path = "fuzz_targets/input_ack.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "spawn"
+path = "fuzz_targets/spawn.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "despawn"
+path = "fuzz_targets/despawn.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ownership"
+path = "fuzz_targets/ownership.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "rpc"
+path = "fuzz_targets/rpc.rs"
+test = false
+doc = false
+bench = false

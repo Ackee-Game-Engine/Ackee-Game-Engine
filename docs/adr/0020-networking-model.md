@@ -122,5 +122,9 @@ authority. That leaves the well-trodden server-authoritative model with client p
   kept, and players on such links have to lead their targets.
 - **Cost:** the tick rate is global: a project that wants a faster server simulation pays for
   it on every client too.
-- **Not yet verified:** the handshake has no rate limit on connection attempts; the
-  security milestone adds one along with the message size and decoder fuzzing work.
+- **Security:** a server starts at most 10 handshakes a second (bursts of 32) and drops
+  connections beyond that unanswered, so a connection flood cannot hold every slot for the
+  handshake timeout. Every message kind has a direction and a size limit; a client that
+  sends what a correct client never sends is disconnected (ADR 0022).
+- **Not yet verified:** insecure servers (`host_udp`, the dedicated server) accept any
+  client that knows the protocol id; connect tokens exist but nothing hands them out yet.

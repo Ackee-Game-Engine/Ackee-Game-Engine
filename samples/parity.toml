@@ -37,3 +37,10 @@ frames = 300
 replay = "ragdoll_playground_assets/replays/play.ron"
 simulate_frames = 480
 package = true
+
+[[sample]]
+name = "graph_interop"
+frames = 150
+replay = "graph_interop_assets/replays/play.ron"
+simulate_frames = 240
+package = true

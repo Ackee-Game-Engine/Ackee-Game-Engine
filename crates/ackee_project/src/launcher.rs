@@ -85,6 +85,9 @@ pub struct LauncherGame {
     /// Names of modules linked into the player executable (`ackee package --static`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub linked: Vec<String>,
+    /// Graph modules, loaded after `modules` and `linked`; directories relative to the file.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub graphs: Vec<crate::GraphModuleSection>,
     /// Content pack; without one, `scene` and `input` are files relative to `game.toml`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pack: Option<String>,
@@ -116,9 +119,13 @@ impl Default for LauncherWindow {
 impl LauncherConfig {
     pub fn parse(text: &str) -> Result<Self, String> {
         let config: Self = toml::from_str(text).map_err(|e| e.to_string())?;
-        if config.game.modules.is_empty() && config.game.linked.is_empty() {
+        if config.game.modules.is_empty()
+            && config.game.linked.is_empty()
+            && config.game.graphs.is_empty()
+        {
             return Err("`game.modules` lists no gameplay modules".into());
         }
+        crate::validate_graph_modules(&config.game.graphs, None)?;
         if config.window.width == 0 || config.window.height == 0 {
             return Err("window width and height must be positive".into());
         }
@@ -153,6 +160,15 @@ impl LauncherConfig {
             &self.window.title
         }
     }
+}
+
+/// Parses a `--graph name=dir` command-line value.
+pub fn parse_graph_argument(text: &str) -> Result<(String, PathBuf), String> {
+    let (name, dir) = text
+        .split_once('=')
+        .filter(|(name, dir)| crate::is_identifier(name) && !dir.is_empty())
+        .ok_or_else(|| format!("--graph expects name=directory, got `{text}`"))?;
+    Ok((name.to_owned(), PathBuf::from(dir)))
 }
 
 /// Where a game keeps its save files: `%APPDATA%\<name>\saves` on Windows,
@@ -196,6 +212,7 @@ mod tests {
                 name: "blaster".into(),
                 modules: vec!["blaster.dll".into()],
                 linked: Vec::new(),
+                graphs: Vec::new(),
                 pack: Some("blaster.ackpak".into()),
                 scene: "level.ron".into(),
                 input: None,
@@ -261,6 +278,43 @@ mod tests {
                 .is_err()
         );
         assert!(LauncherConfig::parse("[game]\nname = \"g\"\n").is_err());
+
+        let mut graphs = config.clone();
+        graphs.game.graphs = vec![crate::GraphModuleSection {
+            name: "doors".into(),
+            dir: "graphs/doors".into(),
+        }];
+        let text = graphs.to_toml();
+        assert!(text.contains("[[game.graphs]]"), "{text}");
+        assert_eq!(LauncherConfig::parse(&text).unwrap(), graphs);
+        let graph_only = LauncherConfig::parse(
+            "[game]\nname = \"g\"\nscene = \"a.ron\"\n[[game.graphs]]\nname = \"g\"\ndir = \"graphs/g\"\n",
+        )
+        .unwrap();
+        assert_eq!(
+            graph_only.game.graphs.len(),
+            1,
+            "graphs alone are gameplay modules"
+        );
+        assert!(
+            LauncherConfig::parse(&text.replace("name = \"doors\"", "name = \"do-ors\"")).is_err(),
+            "graph module names are validated"
+        );
+    }
+
+    #[test]
+    fn graph_arguments() {
+        assert_eq!(
+            parse_graph_argument("doors=assets/graphs").unwrap(),
+            ("doors".to_owned(), PathBuf::from("assets/graphs"))
+        );
+        assert_eq!(
+            parse_graph_argument("d=C:/x=y").unwrap().1,
+            PathBuf::from("C:/x=y")
+        );
+        for bad in ["doors", "doors=", "=dir", "bad-name=dir"] {
+            assert!(parse_graph_argument(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

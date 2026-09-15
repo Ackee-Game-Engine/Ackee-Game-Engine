@@ -10,6 +10,7 @@ checks that they play and render identically.
 | Blaster (2D) | `samples/blaster_rust` | `samples/blaster_cpp` | Sprites and sprite animation, a 2D camera, particles, UI text and images, prefabs, seeded randomness, profiling scopes |
 | Night market (lights) | `samples/lights_rust` | `samples/lights_cpp` | 500 point and spot lights driven by gameplay code, clustered shading, spot shadows, image-based lighting from an HDR sky, baked light probes, ambient occlusion, TAA |
 | Ragdoll playground | `samples/ragdoll_playground_rust` | `samples/ragdoll_playground_cpp` | Powered ragdolls with hit reactions, knockdowns and get-ups, a rope bridge of revolute joints, a motorised prismatic elevator, a CCD bullet gallery, layer-masked bone raycasts |
+| Graph interop | `samples/graph_interop_rust` | `samples/graph_interop_cpp` | A native component used by visual scripts: graphs calling its function and handling its events, native code calling a graph function, a graph function library, graph modules in a project and a package |
 
 ## Demo
 
@@ -118,3 +119,23 @@ byte-identical screenshots and reports. With `package = true` it also packages b
 compares the packaged runs with the dynamic ones. `cargo test -p ackee_engine --test parity`
 simulates the samples that have a replay without a GPU. To add a sample, create
 `samples/<name>_cpp` and `samples/<name>_rust` and add it to the table; both checks pick it up.
+
+## Graph interop
+
+```bash
+target/debug/ackee run samples/graph_interop_rust
+```
+
+Press Enter to try a code on the vault's keypad. The first two tries are wrong; the third
+turns the keypad light green and the door slides up into the wall.
+
+The door is a graph, `samples/graph_interop_assets/graphs/Door.graph.ron`, in the graph
+module `vault` that both projects list under `[[graphs]]`. It sits on the keypad entity
+beside the native `Keypad` component and uses it the way C++ and Rust components use each
+other: it calls `check_code`, handles `code_accepted` and `code_rejected`, and exposes a
+`Progress` function that the keypad calls every frame. `Easing.graph.ron` is a function
+library the door uses for its motion.
+
+Components: `Keypad` (native) and `Door` (graph).
+Assets: `samples/graph_interop_assets`. The graphs ship as loose files beside the pack in a
+packaged build.

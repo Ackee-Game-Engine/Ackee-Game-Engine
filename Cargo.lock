@@ -129,6 +129,7 @@ dependencies = [
  "ackee_bake",
  "ackee_core",
  "ackee_ecs",
+ "ackee_graph",
  "ackee_net",
  "ackee_physics",
  "ackee_platform",
@@ -1627,6 +1628,13 @@ dependencies = [
  "presser",
  "thiserror 2.0.20",
  "windows",
+]
+
+[[package]]
+name = "graph_interop_rust"
+version = "0.1.0"
+dependencies = [
+ "ackee",
 ]
 
 [[package]]

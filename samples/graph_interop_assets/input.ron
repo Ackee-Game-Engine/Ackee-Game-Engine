@@ -1,0 +1,6 @@
+// Input map shared by graph_interop_rust and graph_interop_cpp.
+(
+    actions: {
+        "Enter": [Key(Enter), Key(NumpadEnter)],
+    },
+)

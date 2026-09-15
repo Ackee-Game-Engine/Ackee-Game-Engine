@@ -15,6 +15,10 @@ samples/blaster_rust/dist/blaster_rust/
   game.toml               how the player starts the game
 ```
 
+A project with graph modules (`[[graphs]]` in `ackee.toml`) also gets a `graphs/<name>/`
+folder per module with its `*.graph.ron` files, listed in `game.toml`. Graphs stay loose
+files beside the pack; `ackee cook` leaves them out of packs.
+
 Double-click the executable (or run it from a terminal) and the game starts: with no arguments,
 the player reads `game.toml` next to itself. Zip the folder and share it.
 

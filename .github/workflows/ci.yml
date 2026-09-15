@@ -92,6 +92,15 @@ jobs:
           done
           cmp lights_cpp.json lights_rust.json
           cmp lights_cpp.png lights_rust.png
+      - name: Graph interop (C++ and Rust Keypads under the same door graphs) plays identically
+        shell: bash
+        run: |
+          replay=samples/graph_interop_assets/replays/play.ron
+          for lang in cpp rust; do
+            target/debug/ackee run samples/graph_interop_$lang --mute --frames 150 --replay $replay --screenshot graph_interop_$lang.png --report graph_interop_$lang.json
+          done
+          cmp graph_interop_cpp.json graph_interop_rust.json
+          cmp graph_interop_cpp.png graph_interop_rust.png
       - name: Night market on the Downlevel tier through GL (Mesa llvmpipe)
         if: runner.os == 'Linux' && matrix.toolchain == 'stable'
         run: bash scripts/downlevel-gl.sh downlevel-gl
@@ -132,6 +141,8 @@ jobs:
             blaster_packaged.json
             lights_cpp.png
             lights_rust.png
+            graph_interop_cpp.png
+            graph_interop_rust.png
             downlevel-gl/lights_*.png
             editor.png
             editor_playing.png

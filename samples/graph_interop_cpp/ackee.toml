@@ -1,0 +1,15 @@
+[project]
+name = "graph_interop_cpp"
+language = "cpp"
+
+[game]
+scene = "../graph_interop_assets/level.ron"
+input = "../graph_interop_assets/input.ron"
+
+[window]
+title = "Ackee Graph Interop (C++)"
+
+# The door graphs, which use this module's Keypad.
+[[graphs]]
+name = "vault"
+dir = "../graph_interop_assets/graphs"

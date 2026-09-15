@@ -467,6 +467,8 @@ fn collect(
         let name = relative_name(root, &path);
         if file_name.starts_with('.') {
             skipped.push((name, "hidden"));
+        } else if file_name.ends_with(".graph.ron") {
+            skipped.push((name, "graphs ship as modules beside the pack"));
         } else if entry.file_type()?.is_dir() {
             if dir == root && file_name == "saves" {
                 skipped.push((name, "save games stay on disk"));

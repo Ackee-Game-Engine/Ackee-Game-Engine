@@ -37,6 +37,10 @@ compress_textures = true   # BC7/BC5 material textures in packs; false keeps RGB
 
 [demo]                     # projects without [game]: components for the demo cube
 components = ["Rotator"]
+
+[[graphs]]                 # graph modules, loaded after the project's module in this order
+name = "vault"             # module name; graph components are addressed as vault.File
+dir = "../graph_interop_assets/graphs"  # relative to this file
 ```
 
 The editor's Project Settings dialog rewrites `[game]`, `[physics.layers]` and `[window]` and
@@ -72,10 +76,16 @@ ignore = [["rock", "rock"]]
 [net]                                 # copied from ackee.toml, when it isn't the defaults
 tick_rate = 30
 snapshot_rate = 15
+
+[[game.graphs]]                       # the project's graph modules, copied beside the pack
+name = "vault"
+dir = "graphs/vault"                  # relative to game.toml
 ```
 
 Command-line options override the file. `ackee run` passes the project's layers and network
-settings with `--project path/to/ackee.toml`.
+settings with `--project path/to/ackee.toml`, and its graph modules with `--graph name=dir`.
+A launcher file needs at least one gameplay module: a library in `modules`, a `linked`
+module, or a graph module.
 
 ## `server.toml`
 

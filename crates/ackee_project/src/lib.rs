@@ -14,6 +14,11 @@
 //! width = 1280
 //! height = 720
 //! vsync = true
+//!
+//! # Graph modules, loaded after the project's module in this order.
+//! [[graphs]]
+//! name = "doors"
+//! dir = "../demo_assets/graphs"
 //! ```
 
 pub mod launcher;
@@ -54,6 +59,50 @@ pub struct Manifest {
     pub net: NetSection,
     #[serde(default)]
     pub cook: CookSection,
+    /// `[[graphs]]`: directories of graph assets loaded as modules after the project's
+    /// module, in order.
+    #[serde(default)]
+    pub graphs: Vec<GraphModuleSection>,
+}
+
+/// A directory of `*.graph.ron` files loaded as a module (`[[graphs]]` in `ackee.toml`,
+/// `[[game.graphs]]` in `game.toml`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GraphModuleSection {
+    /// Module name; graph component types are addressed as `name.File`.
+    pub name: String,
+    /// The directory, relative to the file that names it.
+    pub dir: String,
+}
+
+/// Checks graph module names: identifiers, unique, and not `project` (the project's own
+/// module name, when there is one).
+pub fn validate_graph_modules(
+    graphs: &[GraphModuleSection],
+    project: Option<&str>,
+) -> Result<(), String> {
+    for (index, graph) in graphs.iter().enumerate() {
+        if !is_identifier(&graph.name) {
+            return Err(format!(
+                "graph module name `{}` may only use letters, digits and `_`",
+                graph.name
+            ));
+        }
+        if project == Some(graph.name.as_str()) {
+            return Err(format!(
+                "graph module `{}` has the project's name; module names must differ",
+                graph.name
+            ));
+        }
+        if graphs[..index].iter().any(|other| other.name == graph.name) {
+            return Err(format!("graph module `{}` is listed twice", graph.name));
+        }
+        if graph.dir.is_empty() {
+            return Err(format!("graph module `{}` has no `dir`", graph.name));
+        }
+    }
+    Ok(())
 }
 
 /// How `ackee cook` and `ackee package` store assets.
@@ -251,6 +300,15 @@ impl Project {
             .map(|input| self.dir.join(input))
     }
 
+    /// The graph modules to load, by name, with their directories.
+    pub fn graph_modules(&self) -> Vec<(String, PathBuf)> {
+        self.manifest
+            .graphs
+            .iter()
+            .map(|graph| (graph.name.clone(), self.dir.join(&graph.dir)))
+            .collect()
+    }
+
     pub fn window_title(&self) -> String {
         self.manifest
             .window
@@ -287,6 +345,7 @@ impl Manifest {
             return Err("window width and height must be positive".into());
         }
         manifest.net.validate()?;
+        validate_graph_modules(&manifest.graphs, Some(&manifest.project.name))?;
         Ok(manifest)
     }
 }
@@ -510,6 +569,64 @@ mod tests {
         // Default window settings don't add a section that wasn't there.
         let plain = Manifest::parse(text).unwrap();
         assert!(!update_settings(text, &plain).unwrap().contains("[window]"));
+    }
+
+    #[test]
+    fn graph_modules_parse_and_validate() {
+        let base = "[project]\nname = \"g\"\nlanguage = \"rust\"\n";
+        assert!(Manifest::parse(base).unwrap().graphs.is_empty());
+
+        let text = format!(
+            "{base}[[graphs]]\nname = \"doors\"\ndir = \"../assets/graphs\"\n[[graphs]]\nname = \"ai\"\ndir = \"ai\"\n"
+        );
+        let manifest = Manifest::parse(&text).unwrap();
+        assert_eq!(
+            manifest.graphs,
+            [
+                GraphModuleSection {
+                    name: "doors".into(),
+                    dir: "../assets/graphs".into(),
+                },
+                GraphModuleSection {
+                    name: "ai".into(),
+                    dir: "ai".into(),
+                },
+            ]
+        );
+        let project = Project {
+            dir: PathBuf::from("/game"),
+            manifest: manifest.clone(),
+        };
+        assert_eq!(
+            project.graph_modules(),
+            [
+                (
+                    "doors".to_owned(),
+                    Path::new("/game").join("../assets/graphs")
+                ),
+                ("ai".to_owned(), Path::new("/game").join("ai")),
+            ]
+        );
+        // Saving settings keeps them.
+        let saved = update_settings(&text, &manifest).unwrap();
+        assert_eq!(Manifest::parse(&saved).unwrap(), manifest);
+
+        for (bad, needle) in [
+            ("[[graphs]]\nname = \"a-b\"\ndir = \"x\"\n", "letters"),
+            ("[[graphs]]\nname = \"g\"\ndir = \"x\"\n", "project's name"),
+            (
+                "[[graphs]]\nname = \"a\"\ndir = \"x\"\n[[graphs]]\nname = \"a\"\ndir = \"y\"\n",
+                "twice",
+            ),
+            ("[[graphs]]\nname = \"a\"\ndir = \"\"\n", "no `dir`"),
+        ] {
+            let error = Manifest::parse(&format!("{base}{bad}")).unwrap_err();
+            assert!(error.contains(needle), "{error}");
+        }
+        assert!(
+            Manifest::parse(&format!("{base}[[graphs]]\nname = \"a\"\n")).is_err(),
+            "the directory is required"
+        );
     }
 
     #[test]

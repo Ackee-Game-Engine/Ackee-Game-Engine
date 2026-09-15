@@ -30,12 +30,15 @@ mod scripting;
 pub use app::{App, AppExit, Plugin, Simulation};
 pub use error::EngineError;
 pub use schedule::{Schedule, Stage, SystemSpec, system};
-pub use scripting::{ModuleId, ReloadReport, ScriptError, ScriptHost, ScriptPlugin};
+pub use scripting::{
+    ModuleId, ReloadReport, ScriptError, ScriptHost, ScriptPlugin, load_graph_module,
+};
 
 pub use ackee_asset as asset;
 pub use ackee_audio as audio;
 pub use ackee_core as core;
 pub use ackee_ecs as ecs;
+pub use ackee_graph as graph;
 pub use ackee_net as net;
 pub use ackee_physics as physics;
 pub use ackee_platform as platform;

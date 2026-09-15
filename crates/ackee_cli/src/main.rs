@@ -218,6 +218,7 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
     let player = paths::player_executable()?;
     let mut command = std::process::Command::new(&player);
     command.arg("--module").arg(&module);
+    graph_arguments(&mut command, &project);
     let window = &project.manifest.window;
     command.args(["--title", &project.window_title()]).args([
         "--window-size",
@@ -289,6 +290,15 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
     }
 }
 
+/// `--graph name=dir` for each of the project's graph modules.
+fn graph_arguments(command: &mut std::process::Command, project: &Project) {
+    for (name, dir) in project.graph_modules() {
+        command
+            .arg("--graph")
+            .arg(format!("{name}={}", dir.display()));
+    }
+}
+
 /// `ackee run --server`: the project's scene in the dedicated server.
 fn run_server(project: &Project, module: &std::path::Path, parsed: &Parsed) -> Result<(), String> {
     let Some(game) = &project.manifest.game else {
@@ -299,9 +309,9 @@ fn run_server(project: &Project, module: &std::path::Path, parsed: &Parsed) -> R
     };
     let server = paths::server_executable()?;
     let mut command = std::process::Command::new(&server);
+    command.arg("--module").arg(module);
+    graph_arguments(&mut command, project);
     command
-        .arg("--module")
-        .arg(module)
         .arg("--scene")
         .arg(project.dir.join(&game.scene))
         .arg("--project")

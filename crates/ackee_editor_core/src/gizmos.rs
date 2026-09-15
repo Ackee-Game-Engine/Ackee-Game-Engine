@@ -35,6 +35,10 @@ pub enum GizmoShape {
     RagdollBone,
     /// A ragdoll joint's swing and twist limits.
     RagdollLimit,
+    /// A terrain brush's reach, following the ground.
+    TerrainBrush,
+    /// Where a terrain brush works at full strength (its hardness).
+    TerrainBrushInner,
 }
 
 /// A world-space line.

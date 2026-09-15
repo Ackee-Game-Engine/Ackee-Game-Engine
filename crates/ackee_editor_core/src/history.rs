@@ -59,6 +59,17 @@ pub enum Edit {
         before: Box<ackee_engine::graph::GraphAsset>,
         after: Box<ackee_engine::graph::GraphAsset>,
     },
+    /// Changes a rectangle of one terrain tile (a brush stroke's share of that tile, or an
+    /// import): heights, splat weights, holes and density inside `rect`, and the tile's trees
+    /// when the stroke changed them. `terrain` is the manifest's path in the asset directory.
+    /// The terrain changes in the editor's memory; saving the scene writes its changed tiles.
+    TerrainPatch {
+        terrain: PathBuf,
+        tile: (u32, u32),
+        rect: ackee_engine::terrain::TileRect,
+        before: crate::terrain::TerrainPatchData,
+        after: crate::terrain::TerrainPatchData,
+    },
     /// Several edits applied in order, undone as one step.
     Batch(Vec<Edit>),
 }
@@ -148,6 +159,19 @@ impl Edit {
                 before: after,
                 after: before,
             },
+            Self::TerrainPatch {
+                terrain,
+                tile,
+                rect,
+                before,
+                after,
+            } => Self::TerrainPatch {
+                terrain,
+                tile,
+                rect,
+                before: after,
+                after: before,
+            },
             Self::Batch(edits) => Self::Batch(edits.iter().rev().map(Self::inverse).collect()),
         }
     }
@@ -196,8 +220,8 @@ impl Edit {
             Self::Environment { after, .. } => scene.environment = after.clone(),
             Self::Globals { after, .. } => scene.globals.clone_from(after),
             // Files are written by the editor, which knows the asset directory; graph edits
-            // belong to their graph document.
-            Self::File { .. } | Self::Graph { .. } => {}
+            // belong to their graph document, and terrain patches to the editor's terrains.
+            Self::File { .. } | Self::Graph { .. } | Self::TerrainPatch { .. } => {}
             Self::Batch(edits) => {
                 for (done, edit) in edits.iter().enumerate() {
                     if let Err(error) = edit.apply(scene) {
@@ -224,6 +248,7 @@ impl Edit {
             Self::Globals { before, after } => before == after,
             Self::File { before, after, .. } => before == after,
             Self::Graph { before, after, .. } => before == after,
+            Self::TerrainPatch { before, after, .. } => before == after,
             Self::Insert { .. } | Self::Remove { .. } => false,
             Self::Batch(edits) => edits.iter().all(Self::is_noop),
         }

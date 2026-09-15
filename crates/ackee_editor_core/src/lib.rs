@@ -19,6 +19,7 @@ pub mod pie;
 pub mod prefab;
 pub mod ragdoll;
 mod sandbox;
+pub mod terrain;
 
 pub use camera::EditorCamera;
 pub use editor::{

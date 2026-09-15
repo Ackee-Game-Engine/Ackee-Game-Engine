@@ -12,6 +12,10 @@
 //!
 //! Tiles in reach are never evicted to make room for others; the reach should fit the budget.
 //! Reads beyond the budget wait until a tile out of reach can be evicted.
+//!
+//! An editor with unsaved changes gives the streamer
+//! [overrides](TerrainStreamer::set_tile_override): tiles that load from memory instead of
+//! their files (which the manifest's hashes may no longer match).
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -81,6 +85,8 @@ pub struct TerrainStreamer {
     pending: HashMap<(u32, u32), Pending<Result<TileData, TerrainError>>>,
     /// Tiles that failed to load (warned once; not retried).
     failed: HashSet<(u32, u32)>,
+    /// Tiles that load from memory instead of their files.
+    overrides: HashMap<(u32, u32), Arc<TileData>>,
     update: u64,
     reads_started: u64,
 }
@@ -109,6 +115,7 @@ impl TerrainStreamer {
             loaded: HashMap::new(),
             pending: HashMap::new(),
             failed: HashSet::new(),
+            overrides: HashMap::new(),
             update: 0,
             reads_started: 0,
         }
@@ -140,6 +147,28 @@ impl TerrainStreamer {
     /// A loaded tile, shared.
     pub fn tile_data(&self, x: u32, z: u32) -> Option<&Arc<TileData>> {
         self.loaded.get(&(x, z)).map(|tile| &tile.data)
+    }
+
+    /// Makes tile `(x, z)` load as `data` from now on instead of from its file (an editor's
+    /// unsaved edit). A loaded tile is replaced at once and a read in progress is ignored.
+    /// Returns whether the tile was loaded, so callers know to upload it again.
+    pub fn set_tile_override(&mut self, x: u32, z: u32, data: Arc<TileData>) -> bool {
+        let tile = (x, z);
+        self.failed.remove(&tile);
+        self.pending.remove(&tile);
+        self.overrides.insert(tile, data.clone());
+        match self.loaded.get_mut(&tile) {
+            Some(loaded) => {
+                loaded.data = data;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Whether tile `(x, z)` loads from an override.
+    pub fn has_tile_override(&self, x: u32, z: u32) -> bool {
+        self.overrides.contains_key(&(x, z))
     }
 
     /// Tile reads in progress.
@@ -208,6 +237,10 @@ impl TerrainStreamer {
             {
                 continue;
             }
+            if let Some(data) = self.overrides.get(tile).cloned() {
+                self.take_shared(*tile, data, &mut update);
+                continue;
+            }
             let result = match self.pending.remove(tile) {
                 Some(pending) => wait(pending),
                 None => {
@@ -233,6 +266,11 @@ impl TerrainStreamer {
                 || self.loaded.keys().any(|loaded| !in_reach.contains(loaded));
             if !room {
                 break;
+            }
+            // Overrides need no read.
+            if let Some(data) = self.overrides.get(tile).cloned() {
+                self.take_shared(*tile, data, &mut update);
+                continue;
             }
             let (path, hash) = (
                 crate::tile_path(&self.path, tile.0, tile.1),
@@ -286,22 +324,29 @@ impl TerrainStreamer {
         result: Result<TileData, TerrainError>,
         update: &mut StreamingUpdate,
     ) {
+        // An override set while the read ran wins.
+        if let Some(data) = self.overrides.get(&tile).cloned() {
+            self.take_shared(tile, data, update);
+            return;
+        }
         match result {
-            Ok(data) => {
-                self.loaded.insert(
-                    tile,
-                    Loaded {
-                        data: Arc::new(data),
-                        used: self.update,
-                    },
-                );
-                update.loaded.push(tile);
-            }
+            Ok(data) => self.take_shared(tile, Arc::new(data), update),
             Err(error) => {
                 ackee_core::log::warn!(%error, x = tile.0, z = tile.1, "cannot stream a terrain tile");
                 self.failed.insert(tile);
             }
         }
+    }
+
+    fn take_shared(&mut self, tile: (u32, u32), data: Arc<TileData>, update: &mut StreamingUpdate) {
+        self.loaded.insert(
+            tile,
+            Loaded {
+                data,
+                used: self.update,
+            },
+        );
+        update.loaded.push(tile);
     }
 
     /// Evicts tiles out of reach, least recently needed first, until the budget holds.

@@ -97,9 +97,12 @@ pub fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
         }
     }
 
-    let gizmo_used = gizmo(ui, editor, state, rect);
+    // Terrain brushes take the primary button over the terrain they edit.
+    let brushing = crate::terrain::viewport(ui, editor, state, &painter, rect, hovered);
+    let gizmo_used = !brushing && gizmo(ui, editor, state, rect);
 
     if hovered
+        && !brushing
         && !gizmo_used
         && state.navigation.is_none()
         && ui.input(|i| i.pointer.primary_clicked() && !i.modifiers.alt)
@@ -137,7 +140,7 @@ fn overlay_text(painter: &egui::Painter, rect: Rect, text: &str) {
     );
 }
 
-fn viewport_ray(camera: &EditorCamera, rect: Rect, pos: Pos2) -> Ray {
+pub(crate) fn viewport_ray(camera: &EditorCamera, rect: Rect, pos: Pos2) -> Ray {
     let uv = Vec2::new(
         (pos.x - rect.left()) / rect.width().max(1.0),
         (pos.y - rect.top()) / rect.height().max(1.0),
@@ -296,7 +299,12 @@ fn gizmo(ui: &egui::Ui, editor: &mut Editor, state: &mut UiState, rect: Rect) ->
 }
 
 /// Projects a world-space segment into the viewport, clipped against the near plane.
-fn project_segment(camera: &EditorCamera, rect: Rect, a: Vec3, b: Vec3) -> Option<(Pos2, Pos2)> {
+pub(crate) fn project_segment(
+    camera: &EditorCamera,
+    rect: Rect,
+    a: Vec3,
+    b: Vec3,
+) -> Option<(Pos2, Pos2)> {
     let view = camera.view();
     let (mut a, mut b) = (view.transform_point3(a), view.transform_point3(b));
     let near = -camera.near * 1.01;
@@ -401,7 +409,7 @@ fn draw_markers(painter: &egui::Painter, editor: &Editor, rect: Rect) {
 }
 
 /// The stroke for a gizmo line.
-fn gizmo_stroke(shape: GizmoShape) -> Stroke {
+pub(crate) fn gizmo_stroke(shape: GizmoShape) -> Stroke {
     match shape {
         GizmoShape::LightRange => Stroke::new(1.2, Color32::from_rgb(255, 214, 90)),
         GizmoShape::InnerCone => {
@@ -416,6 +424,10 @@ fn gizmo_stroke(shape: GizmoShape) -> Stroke {
         GizmoShape::RagdollBone => Stroke::new(1.2, Color32::from_rgb(230, 120, 230)),
         GizmoShape::RagdollLimit => {
             Stroke::new(1.0, Color32::from_rgba_unmultiplied(230, 120, 230, 150))
+        }
+        GizmoShape::TerrainBrush => Stroke::new(1.8, Color32::from_rgb(255, 255, 255)),
+        GizmoShape::TerrainBrushInner => {
+            Stroke::new(1.2, Color32::from_rgba_unmultiplied(255, 255, 255, 140))
         }
     }
 }

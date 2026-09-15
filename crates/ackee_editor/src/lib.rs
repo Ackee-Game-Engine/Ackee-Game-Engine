@@ -17,6 +17,7 @@ mod inspector;
 mod network;
 mod profiler;
 mod settings;
+mod terrain;
 mod viewport;
 mod window;
 

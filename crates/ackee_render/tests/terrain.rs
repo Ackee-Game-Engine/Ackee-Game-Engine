@@ -394,6 +394,104 @@ fn terrain_draws_into_the_pre_pass() {
     );
 }
 
+/// An editor's brush dab re-uploads only the rectangle it changed: the terrain then draws
+/// exactly as if the whole tile had been uploaded again, on both tiers.
+#[test]
+fn region_updates_draw_like_whole_uploads() {
+    let Some(mut renderer) = headless_renderer() else {
+        return;
+    };
+    let flat = TerrainAsset::from_heights((2, 1), vec![TerrainLayer::new("ground")], |_, _| 8000);
+    let mut edited = flat.clone();
+    // A mound, a hole and a painted patch inside one rectangle of tile (1, 0).
+    let rect = ackee_terrain::TileRect::from_corners(40, 60, 90, 120).unwrap();
+    let tile = edited.tile_mut(1, 0);
+    for row in rect.row..rect.row + rect.height {
+        for column in rect.column..rect.column + rect.width {
+            let d = ((column as f32 - 65.0).powi(2) + (row as f32 - 90.0).powi(2)).sqrt();
+            tile.set_height(
+                column,
+                row,
+                8000 + (20000.0 * (1.0 - d / 30.0).max(0.0)) as u16,
+            );
+            tile.set_splat(column, row, [0, 255, 0, 0, 0, 0, 0, 0]);
+        }
+    }
+    for row in 100..110 {
+        for column in 60..70 {
+            tile.set_hole(column, row, true);
+        }
+    }
+    let camera =
+        Transform::from_xyz(0.0, 90.0, -80.0).looking_at(Vec3::new(20.0, 10.0, 0.0), Vec3::Y);
+    let desc = TerrainDesc {
+        tiles: (2, 1),
+        world_size: 256.0,
+        height_scale: 60.0,
+        layers: vec![
+            TerrainLayerLook {
+                albedo: [0.6, 0.6, 0.6],
+                roughness: 0.9,
+                ..Default::default()
+            },
+            TerrainLayerLook {
+                albedo: [0.1, 0.5, 0.1],
+                roughness: 0.9,
+                ..Default::default()
+            },
+        ],
+        height_blend: 0.2,
+        macro_variation: 0.0,
+        detail: 2.0,
+        slots: 64,
+    };
+    for &tier in tiers(&renderer) {
+        renderer.set_tier(tier).unwrap();
+        let mut images = Vec::new();
+        // The flat terrain, the flat one with the region updated, and the edited one uploaded.
+        for (first, region) in [(&flat, false), (&flat, true), (&edited, false)] {
+            let terrain = renderer.create_terrain(&desc);
+            for (x, z) in first.manifest.tile_coords() {
+                assert!(renderer.upload_terrain_tile(terrain, x, z, first.tile(x, z)));
+            }
+            if region {
+                assert!(renderer.update_terrain_tile_region(
+                    terrain,
+                    1,
+                    0,
+                    edited.tile(1, 0),
+                    rect
+                ));
+            }
+            let mut world = world_with(camera);
+            world.spawn_bundle((Transform::default(), TerrainRenderer { terrain }));
+            renderer.render_world(&world).unwrap();
+            images.push(renderer.read_pixels().unwrap());
+            renderer.destroy_terrain(terrain);
+        }
+        save(&images[1], &format!("terrain_region_{tier:?}.png"));
+        assert!(
+            images[1].rgba8 == images[2].rgba8,
+            "a region update draws like a whole upload on {tier:?}"
+        );
+        let changed = images[0]
+            .rgba8
+            .iter()
+            .zip(&images[1].rgba8)
+            .filter(|(a, b)| a != b)
+            .count();
+        assert!(
+            changed > 400,
+            "the edit shows: {changed} bytes changed on {tier:?}"
+        );
+    }
+    let terrain = renderer.create_terrain(&desc);
+    assert!(
+        !renderer.update_terrain_tile_region(terrain, 0, 0, flat.tile(0, 0), rect),
+        "tiles that aren't uploaded can't be updated"
+    );
+}
+
 fn tiers(renderer: &Renderer) -> &'static [Tier] {
     if renderer.info().tier == Tier::Full {
         &[Tier::Full, Tier::Downlevel]

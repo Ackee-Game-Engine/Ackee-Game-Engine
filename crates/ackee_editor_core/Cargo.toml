@@ -12,8 +12,10 @@ publish = false
 ackee_bake.workspace = true
 ackee_engine.workspace = true
 ackee_project.workspace = true
+image.workspace = true
 ron.workspace = true
 serde.workspace = true
+zstd.workspace = true
 
 [lints]
 workspace = true

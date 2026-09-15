@@ -19,6 +19,7 @@
 //! | `get.<Type>.<field>`, `set.<Type>.<field>` | Fields of engine, C++, Rust and graph components |
 //! | `call.<Type>.<function>` | Graph-callable functions of components and function libraries |
 //! | `on.<Type>.<event>` | Events a component on the same entity announces |
+//! | `net.HasAuthority`, `net.IsLocallyControlled`, `net.IsServer` | Networking queries |
 //! | `macro.<Library>.<name>` | Macros of macro libraries |
 //!
 //! The registry is plain data filled from descriptions ([`FunctionDesc`], [`FieldDesc`],
@@ -207,6 +208,54 @@ pub enum LatentOp {
     Tween,
 }
 
+/// Where an RPC runs (reflection v2's `RPC_*` function flags).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RpcKind {
+    /// Called by the owning client, runs on the server.
+    Server,
+    /// Called by the server, runs on the owning client.
+    Client,
+    /// Called by the server, runs on every relevant client.
+    Multicast,
+}
+
+impl RpcKind {
+    pub fn parse(text: &str) -> Option<Self> {
+        Some(match text {
+            "server" => Self::Server,
+            "client" => Self::Client,
+            "multicast" => Self::Multicast,
+            _ => return None,
+        })
+    }
+
+    pub const fn function_flags(self) -> FunctionFlags {
+        match self {
+            Self::Server => FunctionFlags::RPC_SERVER,
+            Self::Client => FunctionFlags::RPC_CLIENT,
+            Self::Multicast => FunctionFlags::RPC_MULTICAST,
+        }
+    }
+
+    /// The RPC kind of function flags, if they have one.
+    pub fn of(flags: FunctionFlags) -> Option<Self> {
+        [Self::Server, Self::Client, Self::Multicast]
+            .into_iter()
+            .find(|k| flags.contains(k.function_flags()))
+    }
+}
+
+/// A question about networking the host answers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum NetQuery {
+    /// Whether this machine decides the target entity's state.
+    HasAuthority,
+    /// Whether this machine's player controls the target entity.
+    IsLocallyControlled,
+    /// Whether this machine is a server.
+    IsServer,
+}
+
 /// What starts an event graph's execution.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum EventOp {
@@ -224,6 +273,8 @@ pub enum EventOp {
     InputReleased(String),
     /// A custom event of this graph, called with `self.call.<name>`.
     Custom(String),
+    /// A new value of this replicated variable arrived (on clients).
+    RepNotify(String),
 }
 
 /// What a node does, for the compiler.
@@ -262,6 +313,15 @@ pub enum NodeOp {
     GetField {
         component: String,
         field: String,
+    },
+    /// A networking question: `Result` for pure queries, `Authority` / `Remote` for
+    /// `HasAuthority`.
+    Net(NetQuery),
+    /// An RPC-flagged function or custom event: the host sends it where its kind says it
+    /// runs. `component` is `None` for the graph's own.
+    CallRpc {
+        component: Option<String>,
+        function: String,
     },
     SetField {
         component: String,
@@ -410,6 +470,9 @@ pub struct ComponentDesc {
 pub struct CustomEvent {
     pub name: String,
     pub params: Vec<(String, TypeExpr)>,
+    /// Set for an RPC event, which the host sends where its kind says it runs.
+    pub rpc: Option<RpcKind>,
+    pub reliable: bool,
 }
 
 /// All nodes graphs can use in this build: the built-in nodes, plus whatever engine
@@ -621,9 +684,16 @@ impl NodeRegistry {
     }
 
     fn custom_event_desc(&self, event: &CustomEvent) -> Option<FunctionDesc> {
+        let mut flags = FunctionFlags::GRAPH_CALLABLE;
+        if let Some(rpc) = event.rpc {
+            flags = flags | rpc.function_flags();
+        }
+        if event.reliable {
+            flags = flags | FunctionFlags::RELIABLE;
+        }
         Some(FunctionDesc {
             name: event.name.clone(),
-            flags: FunctionFlags::GRAPH_CALLABLE,
+            flags,
             params: event
                 .params
                 .iter()
@@ -645,6 +715,7 @@ impl NodeRegistry {
         }
         let (family, rest) = node.key.split_once('.').ok_or(ResolveError::Unknown)?;
         match family {
+            "event" if rest == "RepNotify" => builtins::rep_notify(&node.settings, ctx),
             "flow" => builtins::flow(self, rest, &node.settings),
             "event" => builtins::event(self, rest, &node.settings),
             "function" => builtins::function_end(self, rest, ctx),
@@ -815,16 +886,24 @@ impl NodeRegistry {
                 function.name, component.name
             )));
         }
+        let op = if RpcKind::of(function.flags).is_some() {
+            NodeOp::CallRpc {
+                component: Some(component.name.clone()),
+                function: function.name.clone(),
+            }
+        } else {
+            NodeOp::CallComponent {
+                component: component.name.clone(),
+                function: function.name.clone(),
+            }
+        };
         Ok(self.function_node(
             format!("call.{rest}"),
             function.name.clone(),
             &format!("Components|{}", component.name),
             function,
             true,
-            NodeOp::CallComponent {
-                component: component.name.clone(),
-                function: function.name.clone(),
-            },
+            op,
         ))
     }
 
@@ -961,13 +1040,21 @@ impl NodeRegistry {
                         invalid(format!("a parameter type of `{name}` doesn't resolve"))
                     })?
                 };
+                let op = if RpcKind::of(desc.flags).is_some() {
+                    NodeOp::CallRpc {
+                        component: None,
+                        function: name.to_owned(),
+                    }
+                } else {
+                    NodeOp::CallSelf(name.to_owned())
+                };
                 Ok(self.function_node(
                     format!("self.{rest}"),
                     name.to_owned(),
                     "Functions",
                     &desc,
                     false,
-                    NodeOp::CallSelf(name.to_owned()),
+                    op,
                 ))
             }
             "macro" => {
@@ -1082,6 +1169,14 @@ impl NodeRegistry {
         for variable in &asset.variables {
             push(node(format!("self.get.{}", variable.name)));
             push(node(format!("self.set.{}", variable.name)));
+            if variable.has_flag(crate::asset::VariableFlag::Replicated) {
+                let mut n = node("event.RepNotify".to_owned());
+                n.settings.insert(
+                    "variable".into(),
+                    PropertyLiteral::Text(variable.name.clone()),
+                );
+                push(n);
+            }
         }
         for function in &asset.functions {
             push(node(format!("self.call.{}", function.name)));

@@ -6,9 +6,9 @@ use ackee_reflect::{PropertyValue, TypeDesc};
 use ackee_scene::format::PropertyLiteral;
 
 use super::{
-    Accepts, CustomEvent, EventOp, FlowOp, GraphContext, LatentOp, NodeDef, NodeKind, NodeOp,
-    NodeRegistry, PinDef, PinDir, PinKind, ResolveError, Wildcard, identifier_setting, invalid,
-    setting,
+    Accepts, CustomEvent, EventOp, FlowOp, GraphContext, LatentOp, NetQuery, NodeDef, NodeKind,
+    NodeOp, NodeRegistry, PinDef, PinDir, PinKind, ResolveError, RpcKind, Wildcard,
+    identifier_setting, invalid, setting,
 };
 use crate::types::{PinType, TypeExpr};
 
@@ -95,6 +95,38 @@ pub(super) fn fixed() -> Vec<NodeDef> {
             PinDef::output("Force", TypeDesc::Vec3),
         ],
         physics("ContactForce"),
+    ));
+
+    let target =
+        || PinDef::input("Target", TypeDesc::Entity).with_default(PropertyValue::Entity(0));
+    nodes.push(def(
+        "net.HasAuthority",
+        "Has Authority",
+        "Networking",
+        NodeKind::Impure,
+        vec![
+            PinDef::exec_in("exec"),
+            target(),
+            PinDef::exec_out("Authority"),
+            PinDef::exec_out("Remote"),
+        ],
+        NodeOp::Net(NetQuery::HasAuthority),
+    ));
+    nodes.push(def(
+        "net.IsLocallyControlled",
+        "Is Locally Controlled",
+        "Networking",
+        NodeKind::Pure,
+        vec![target(), PinDef::output("Result", TypeDesc::Bool)],
+        NodeOp::Net(NetQuery::IsLocallyControlled),
+    ));
+    nodes.push(def(
+        "net.IsServer",
+        "Is Server",
+        "Networking",
+        NodeKind::Pure,
+        vec![PinDef::output("Result", TypeDesc::Bool)],
+        NodeOp::Net(NetQuery::IsServer),
     ));
 
     let blend = PinKind::Wildcard(Wildcard {
@@ -502,7 +534,53 @@ pub(super) fn custom_event_settings(
         }
         Some(_) => return Err(invalid("the setting `params` must be a list")),
     }
-    Ok(CustomEvent { name, params })
+    let rpc = match settings.get("rpc") {
+        None => None,
+        Some(PropertyLiteral::Text(kind)) => Some(RpcKind::parse(kind).ok_or_else(|| {
+            invalid("the setting `rpc` must be `server`, `client` or `multicast`")
+        })?),
+        Some(_) => {
+            return Err(invalid(
+                "the setting `rpc` must be `server`, `client` or `multicast`",
+            ));
+        }
+    };
+    let reliable = setting(settings, "reliable", &TypeDesc::Bool, false, |v| match v {
+        PropertyValue::Bool(b) => Some(b),
+        _ => None,
+    })?;
+    if reliable && rpc.is_none() {
+        return Err(invalid("only RPC events are `reliable`"));
+    }
+    Ok(CustomEvent {
+        name,
+        params,
+        rpc,
+        reliable,
+    })
+}
+
+/// `event.RepNotify`, for the replicated variable its `variable` setting names.
+pub(super) fn rep_notify(
+    settings: &BTreeMap<String, PropertyLiteral>,
+    ctx: &GraphContext<'_>,
+) -> Result<NodeDef, ResolveError> {
+    let name = identifier_setting(settings, "variable")?;
+    let variable = ctx
+        .asset
+        .variable(&name)
+        .ok_or_else(|| invalid(format!("no variable `{name}` to notify about")))?;
+    if !variable.has_flag(crate::asset::VariableFlag::Replicated) {
+        return Err(invalid(format!("`{name}` is not replicated")));
+    }
+    Ok(def(
+        "event.RepNotify",
+        &format!("On {name} Replicated"),
+        "Events|Networking",
+        NodeKind::Entry,
+        vec![PinDef::exec_out("then")],
+        NodeOp::Event(EventOp::RepNotify(name)),
+    ))
 }
 
 pub(super) fn event(

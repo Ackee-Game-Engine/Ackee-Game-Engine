@@ -9,6 +9,8 @@
 //!              [--pack game.ackpak]    (scene and input are names inside the pack)
 //!              [--project ackee.toml]  (project settings: collision layers)
 //!              [--physics-debug]       (draw collider shapes and joints; F3 toggles)
+//!              [--connect host:port]   (join a server started with ackee_server or --listen)
+//!              [--listen addr:port]    (host the game: a listen server with a local player)
 //!
 //! ackee_player --module spinner_cpp.dll --component Spinner      (no scene: demo cube)
 //!
@@ -48,6 +50,7 @@ const USAGE: &str = "usage: ackee_player --module <path>... [--scene level.ron [
                      [--component <Type|module.Type>]... [--replay r.ron] [--record r.ron] [--report r.json] \
                      [--save-dir dir] [--frames N] [--screenshot out.png | --simulate] [--no-hot-reload] [--mute] \
                      [--title T] [--window-size WxH] [--no-vsync] [--profile trace.json] [--project ackee.toml] [--physics-debug]
+                     [--connect host:port | --listen addr:port]
        ackee_player [--game game.toml] [options]   (packaged game; default: game.toml next to the player)";
 
 #[derive(Debug, Default)]
@@ -79,8 +82,14 @@ struct Args {
     linked: Vec<String>,
     /// From `--project` or `game.toml`.
     physics_layers: ackee_project::PhysicsLayersSection,
-    /// From `--project` (`[net]` in `ackee.toml`).
+    /// From `--project` (`[net]` in `ackee.toml`) or `game.toml`.
     net: ackee_engine::net::NetConfig,
+    /// Whether `net` came from `--project`.
+    net_given: bool,
+    /// Join this server.
+    connect: Option<String>,
+    /// Host a listen server here.
+    listen: Option<std::net::SocketAddr>,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -136,6 +145,14 @@ fn parse_args() -> Result<Args, String> {
                     .map_err(|e| format!("invalid `{path}`: {e}"))?;
                 args.physics_layers = manifest.physics.layers;
                 args.net = net_config(&manifest.net);
+                args.net_given = true;
+            }
+            "--connect" => args.connect = Some(value("--connect")?),
+            "--listen" => {
+                let text = value("--listen")?;
+                args.listen = Some(text.parse().map_err(|_| {
+                    format!("--listen expects an address like 0.0.0.0:7777, got `{text}`")
+                })?);
             }
             "--require-deterministic" => args.require_deterministic = true,
             "--build-features" => args.build_features = true,
@@ -184,6 +201,9 @@ fn apply_launcher(args: &mut Args, path: &Path) -> Result<(), String> {
     args.linked.clone_from(&config.game.linked);
     if args.physics_layers.is_empty() {
         args.physics_layers = config.physics.layers.clone();
+    }
+    if !args.net_given {
+        args.net = net_config(&config.net);
     }
     if args.modules.is_empty() {
         args.modules = config.game.modules.iter().map(|m| base.join(m)).collect();
@@ -358,6 +378,21 @@ fn run(static_modules: &[StaticModule]) -> Result<(), String> {
     if args.modules.is_empty() && static_modules.is_empty() {
         return Err(format!("no gameplay modules given\n{USAGE}"));
     }
+    if args.connect.is_some() && args.listen.is_some() {
+        return Err("--connect and --listen can't be used together".into());
+    }
+    // Resolve the server's address now, so a bad name fails before a window opens.
+    let connect = args
+        .connect
+        .as_deref()
+        .map(|text| {
+            use std::net::ToSocketAddrs;
+            text.to_socket_addrs()
+                .ok()
+                .and_then(|mut addresses| addresses.next())
+                .ok_or_else(|| format!("--connect: cannot resolve `{text}` (expected host:port)"))
+        })
+        .transpose()?;
 
     if let Some(missing) = args
         .linked
@@ -480,6 +515,27 @@ fn run(static_modules: &[StaticModule]) -> Result<(), String> {
                     "--component is only used without --scene (scenes list their components)"
                         .into(),
                 );
+            }
+            // Networked play starts once the level has loaded (both sides need its ids).
+            if let Some(server) = connect {
+                app.add_startup_system(move |world| {
+                    match ackee_engine::netplay::join_udp(world, server) {
+                        Ok(id) => println!("connecting to {server} as client {id}"),
+                        Err(error) => eprintln!("error: {error}"),
+                    }
+                });
+            }
+            if let Some(listen) = args.listen {
+                app.add_startup_system(move |world| {
+                    match ackee_engine::netplay::host_udp(
+                        world,
+                        listen,
+                        ackee_engine::net::NetRole::ListenServer,
+                    ) {
+                        Ok(address) => println!("hosting on {address}"),
+                        Err(error) => eprintln!("error: {error}"),
+                    }
+                });
             }
         }
         None => {

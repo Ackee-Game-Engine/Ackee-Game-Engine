@@ -68,10 +68,25 @@ vsync = true
 [physics.layers]                      # copied from ackee.toml, when the project has layers
 names = ["ship", "rock"]
 ignore = [["rock", "rock"]]
+
+[net]                                 # copied from ackee.toml, when it isn't the defaults
+tick_rate = 30
+snapshot_rate = 15
 ```
 
-Command-line options override the file. `ackee run` passes the project's layers with
-`--project path/to/ackee.toml`.
+Command-line options override the file. `ackee run` passes the project's layers and network
+settings with `--project path/to/ackee.toml`.
+
+## `server.toml`
+
+Written by `ackee package --server` next to the dedicated server, which reads it when started
+without a module or scene, or with `--config path/to/server.toml`. It has the same `[game]`,
+`[physics]` and `[net]` sections as `game.toml`, and says where to listen:
+
+```toml
+[server]
+listen = "0.0.0.0:7777"               # the project's [net] port, on every interface
+```
 
 ## Rust projects
 

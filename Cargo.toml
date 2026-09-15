@@ -26,6 +26,7 @@ members = [
     "sdk/rust/ackee",
     "sdk/rust/ackee_macros",
     "runtime/ackee_player",
+    "runtime/ackee_server",
     "samples/spinner_rust",
     "samples/demo_rust",
     "samples/blaster_rust",

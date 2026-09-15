@@ -11,13 +11,16 @@
 //! ```
 //!
 //! With `--static` the module is linked into the executable instead (see
-//! [`crate::static_player`]), and there is no module library.
+//! [`crate::static_player`]), and there is no module library. With `--server` the directory
+//! also holds the dedicated server, `<name>_server(.exe)`, and its `server.toml`: the same
+//! game, listening on the project's `[net]` port on every interface.
 
 use std::path::{Path, PathBuf};
 
 use ackee_engine::cook::{CookKind, CookOptions, CookReport, cook_to_file};
 use ackee_project::launcher::{
-    LAUNCHER_FILE, LauncherConfig, LauncherGame, LauncherPhysics, LauncherWindow,
+    LAUNCHER_FILE, LauncherConfig, LauncherGame, LauncherPhysics, LauncherServer, LauncherWindow,
+    SERVER_LAUNCHER_FILE,
 };
 use ackee_project::{Project, normalize, relative_to};
 
@@ -158,6 +161,8 @@ pub fn package(project: &Project, player: &Player, out: &Path) -> Result<Package
         physics: LauncherPhysics {
             layers: project.manifest.physics.layers.clone(),
         },
+        net: project.manifest.net.clone(),
+        server: None,
     };
     let config_path = out.join(LAUNCHER_FILE);
     std::fs::write(&config_path, config.to_toml())
@@ -169,6 +174,38 @@ pub fn package(project: &Project, player: &Player, out: &Path) -> Result<Package
         pack,
         report,
     })
+}
+
+/// Adds the dedicated server to a package: `server` renamed after the game, and `server.toml`
+/// from the package's `game.toml` with a `[server]` section and no window. Returns the
+/// server's path.
+pub fn add_server(
+    project: &Project,
+    packaged: &Packaged,
+    server: &Path,
+) -> Result<PathBuf, String> {
+    let game = LauncherConfig::load(&packaged.dir.join(LAUNCHER_FILE))?;
+    if game.game.modules.is_empty() {
+        return Err(
+            "the dedicated server loads the module as a library; package without --static".into(),
+        );
+    }
+    let name = &project.manifest.project.name;
+    let executable = packaged
+        .dir
+        .join(format!("{name}_server{}", std::env::consts::EXE_SUFFIX));
+    copy(server, &executable)?;
+    let config = LauncherConfig {
+        window: LauncherWindow::default(),
+        server: Some(LauncherServer {
+            listen: format!("0.0.0.0:{}", project.manifest.net.port),
+        }),
+        ..game
+    };
+    let path = packaged.dir.join(SERVER_LAUNCHER_FILE);
+    std::fs::write(&path, config.to_toml())
+        .map_err(|e| format!("cannot write `{}`: {e}", path.display()))?;
+    Ok(executable)
 }
 
 /// Creates `out`, clearing it if it holds a previous package. Refuses other non-empty directories.

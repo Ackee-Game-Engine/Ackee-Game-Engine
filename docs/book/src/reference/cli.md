@@ -27,6 +27,8 @@ older editions are rejected before anything compiles.
 ```text
 ackee run [project-dir] [--frames N] [--screenshot out.png] [--no-hot-reload] [--mute]
           [--replay input.ron] [--record input.ron] [--report report.json] [--profile trace.json]
+          [--listen addr:port | --connect host:port]
+ackee run [project-dir] --server [--listen addr:port] [--frames N] [--report report.json]
 ```
 
 Builds, then plays the project's startup scene (or the demo cube, for projects without a
@@ -41,6 +43,9 @@ scene).
 | `--profile trace.json` | Record a Chrome trace ([Profiling](../profiling.md)) |
 | `--mute` | No audio output |
 | `--no-hot-reload` | Don't watch the module and assets |
+| `--listen addr:port` | Host the game: a listen server with a local player ([Networking](../networking.md#running-a-networked-game)) |
+| `--connect host:port` | Join a server |
+| `--server` | Run the scene in the dedicated server instead of the player: no window, on the project's `[net]` port unless `--listen` says otherwise |
 
 ## `ackee edit`
 
@@ -73,13 +78,15 @@ Cooks the asset directory into a content pack. Default output: `<project>/dist/<
 ## `ackee package`
 
 ```text
-ackee package [project-dir] [--out dir] [--static]
+ackee package [project-dir] [--out dir] [--static | --server]
 ```
 
 Cooks the assets, builds the module in release mode, and assembles the player, module, pack
 and `game.toml` in `<project>/dist/<name>/`. The output directory must be empty or hold a
 previous package. With `--static` the module is linked into a player built for the game
-instead of shipped as a library (no hot reload). See [Cooking and packaging](../packaging.md).
+instead of shipped as a library (no hot reload). With `--server` the folder also gets the
+dedicated server, `<name>_server`, and its `server.toml`. See
+[Cooking and packaging](../packaging.md).
 
 ## `ackee parity`
 
@@ -97,6 +104,7 @@ table says so) packaged builds.
 |---|---|
 | `ACKEE_ENGINE_ROOT` | The engine checkout that `ackee new` points projects at (default: the tree `ackee` was built from) |
 | `ACKEE_PLAYER` | The player `ackee run` and `ackee package` use (default: `ackee_player` next to `ackee`) |
+| `ACKEE_SERVER` | The dedicated server `ackee run --server` and `ackee package --server` use (default: `ackee_server` next to `ackee`) |
 | `CARGO_TARGET_DIR` | Honored when building Rust modules |
 
 ## The player
@@ -109,8 +117,12 @@ ackee_player --module <path>... [--scene level.ron [--input input.ron]] [--pack 
              [--frames N] [--screenshot out.png | --simulate] [--no-hot-reload] [--mute]
              [--title T] [--window-size WxH] [--no-vsync] [--profile trace.json]
              [--project ackee.toml] [--physics-debug]
+             [--listen addr:port | --connect host:port]
 ackee_player [--game game.toml] [options]
 ```
+
+`--listen` hosts the game once the level has loaded (a listen server with a local player);
+`--connect` joins a server under a random client id.
 
 `--physics-debug` starts with collider outlines and joints drawn over the game; **F3** toggles
 them in any running game.
@@ -118,3 +130,22 @@ them in any running game.
 `--simulate` runs without a window or GPU (physics, gameplay and audio bookkeeping only), which
 is how tests compare games quickly. With `--pack`, `--scene` and `--input` are names inside the
 pack.
+
+## The dedicated server
+
+`ackee_server` runs a scene-based game for its clients, with no window, renderer or audio;
+`ackee run --server` and packaged servers start it for you.
+
+```text
+ackee_server --module <path>... --scene level.ron [--input input.ron] [--pack game.ackpak]
+             [--project ackee.toml] [--listen addr:port] [--frames N]
+             [--report r.json] [--save-dir dir] [--quiet]
+ackee_server [--config server.toml]
+```
+
+It listens on `--listen` (default: every interface, on the `[net]` port), steps the game at the
+`[net]` tick rate in real time, and prints when clients join and leave (and a status line once a
+minute; `--quiet` turns both off). It runs until it's stopped, or for `--frames` frames; then it
+disconnects its clients and writes `--report`. Started without a module or scene, it reads
+`server.toml` next to itself.
+

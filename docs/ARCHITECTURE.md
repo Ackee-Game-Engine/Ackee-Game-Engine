@@ -49,7 +49,8 @@ Ackee is a modular 3D and 2D game engine written in Rust. Gameplay code lives in
 | `ackee_cli` | `ackee new / build / run / edit / bake / cook / package / parity` |
 | `sdk/rust/ackee`, `ackee_macros` | Rust SDK |
 | `sdk/cpp` | C++ SDK |
-| `runtime/ackee_player` | Standalone player; also the executable of packaged games |
+| `runtime/ackee_player` | Standalone player; also the executable of packaged games; `--listen` / `--connect` for networked play |
+| `runtime/ackee_server` | Dedicated server: a scene-based game headless in a real-time loop, served over UDP; also the server of packages made with `--server` |
 
 ## Key decisions
 Each decision has a matching record in [adr/](adr/).

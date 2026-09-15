@@ -18,10 +18,22 @@ samples/blaster_rust/dist/blaster_rust/
 Double-click the executable (or run it from a terminal) and the game starts: with no arguments,
 the player reads `game.toml` next to itself. Zip the folder and share it.
 
+For a networked game, `ackee package --server` adds the dedicated server to the same folder:
+
+```text
+  blaster_rust_server.exe the dedicated server, renamed after the project
+  server.toml             how the server starts: the same game, and where to listen
+```
+
+Run the server on a machine players can reach (it listens on the project's `[net]` port) and
+players join it with `blaster_rust --connect host:7777`. The server loads the same module
+and pack, so one folder serves both. `--server` can't be combined with `--static`: the server
+loads the module as a library.
+
 For shipping, use release builds of the tools, so the player itself is optimized:
 
 ```bash
-cargo build --release -p ackee_cli -p ackee_player
+cargo build --release -p ackee_cli -p ackee_player -p ackee_server
 ```
 
 ```bash

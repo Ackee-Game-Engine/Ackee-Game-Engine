@@ -4,10 +4,11 @@
 //! ackee new <name> [--lang cpp|rust] [--dir <parent>]
 //! ackee build [project-dir]
 //! ackee run [project-dir] [--frames N] [--screenshot out.png] [--no-hot-reload]
+//!           [--server | --listen addr:port | --connect host:port]
 //! ackee edit [project-dir] [--scene level.ron] [--screenshot out.png] [--select Name]
 //! ackee bake [project-dir] [--scene level.ron]
 //! ackee cook [project-dir] [--out game.ackpak]
-//! ackee package [project-dir] [--out dir] [--static]
+//! ackee package [project-dir] [--out dir] [--static | --server]
 //! ackee parity [name...] [--samples dir] [--out dir]
 //! ```
 
@@ -33,9 +34,13 @@ USAGE:
         Build the project's module. Rust projects must use edition 2024 or newer.
     ackee run [project-dir] [--frames N] [--screenshot out.png] [--no-hot-reload] [--mute]
               [--replay input.ron] [--record input.ron] [--report report.json]
-              [--profile trace.json]
+              [--profile trace.json] [--listen addr:port | --connect host:port]
         Build, then run the project's scene (or demo cube) in the player. While it
-        runs, `ackee build` in another terminal hot-reloads the change.
+        runs, `ackee build` in another terminal hot-reloads the change. --listen hosts
+        the game (a listen server with a local player), --connect joins a server.
+    ackee run [project-dir] --server [--listen addr:port] [--frames N] [--report report.json]
+        Build, then run the project's scene in the dedicated server (no window), on the
+        project's [net] port unless --listen says otherwise.
     ackee edit [project-dir] [--scene level.ron] [--mute]
                [--screenshot out.png [--size WxH] [--select Name] [--play frames]]
         Build, then open the project in the Ackee Editor. The editor's Build button
@@ -46,11 +51,13 @@ USAGE:
     ackee cook [project-dir] [--out game.ackpak]
         Cook the game's assets (everything in the startup scene's directory) into a
         content pack. Default output: <project>/dist/<name>.ackpak
-    ackee package [project-dir] [--out dir] [--static]
+    ackee package [project-dir] [--out dir] [--static | --server]
         Build the module in release mode, cook the assets and assemble a runnable game:
         the player (renamed after the project), the module, the pack and game.toml.
         With --static the module is linked into a player built for the game instead of
         shipped as a library (no hot reload; needed for the web and signed macOS builds).
+        With --server the package also gets the dedicated server (<name>_server) and its
+        server.toml, which listens on the project's [net] port.
         Default output: <project>/dist/<name>/
     ackee parity [sample...] [--samples samples] [--out target/parity]
         Run every sample in <samples>/parity.toml (or the named ones) in C++ and Rust
@@ -183,7 +190,7 @@ fn cmd_build(args: &[String]) -> Result<(), String> {
 fn cmd_run(args: &[String]) -> Result<(), String> {
     let parsed = parse(
         args,
-        &["--no-hot-reload", "--mute"],
+        &["--no-hot-reload", "--mute", "--server"],
         &[
             "--frames",
             "--screenshot",
@@ -191,11 +198,22 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
             "--record",
             "--report",
             "--profile",
+            "--listen",
+            "--connect",
         ],
     )?;
+    if parsed.has("--server") && parsed.value("--connect").is_some() {
+        return Err("--server and --connect can't be used together".into());
+    }
+    if parsed.value("--listen").is_some() && parsed.value("--connect").is_some() {
+        return Err("--listen and --connect can't be used together".into());
+    }
     let project = Project::load(&parsed.project_dir()?)?;
     let module = builder::build(&project)?;
     println!("built {}", module.display());
+    if parsed.has("--server") {
+        return run_server(&project, &module, &parsed);
+    }
 
     let player = paths::player_executable()?;
     let mut command = std::process::Command::new(&player);
@@ -211,8 +229,15 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
     if project.manifest.physics.deterministic {
         command.arg("--require-deterministic");
     }
-    if !project.manifest.physics.layers.is_empty() {
+    if !project.manifest.physics.layers.is_empty()
+        || project.manifest.net != ackee_project::NetSection::default()
+    {
         command.arg("--project").arg(project.manifest_path());
+    }
+    for option in ["--listen", "--connect"] {
+        if let Some(value) = parsed.value(option) {
+            command.args([option, value]);
+        }
     }
     if let Some(game) = &project.manifest.game {
         command.arg("--scene").arg(project.dir.join(&game.scene));
@@ -264,6 +289,52 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
     }
 }
 
+/// `ackee run --server`: the project's scene in the dedicated server.
+fn run_server(project: &Project, module: &std::path::Path, parsed: &Parsed) -> Result<(), String> {
+    let Some(game) = &project.manifest.game else {
+        return Err(format!(
+            "`{}` has no [game] scene; only scene-based games run on a server",
+            project.manifest_path().display()
+        ));
+    };
+    let server = paths::server_executable()?;
+    let mut command = std::process::Command::new(&server);
+    command
+        .arg("--module")
+        .arg(module)
+        .arg("--scene")
+        .arg(project.dir.join(&game.scene))
+        .arg("--project")
+        .arg(project.manifest_path());
+    if let Some(input) = &game.input {
+        command.arg("--input").arg(project.dir.join(input));
+    }
+    for option in ["--listen", "--frames", "--report"] {
+        if let Some(value) = parsed.value(option) {
+            command.args([option, value]);
+        }
+    }
+    for option in [
+        "--screenshot",
+        "--replay",
+        "--record",
+        "--profile",
+        "--mute",
+    ] {
+        if parsed.value(option).is_some() || parsed.has(option) {
+            return Err(format!("{option} doesn't apply to --server"));
+        }
+    }
+    let status = command
+        .status()
+        .map_err(|e| format!("failed to start {}: {e}", server.display()))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("server exited with {status}"))
+    }
+}
+
 fn cmd_bake(args: &[String]) -> Result<(), String> {
     let parsed = parse(args, &[], &["--scene"])?;
     let dir = parsed.project_dir()?;
@@ -312,7 +383,13 @@ fn cmd_cook(args: &[String]) -> Result<(), String> {
 }
 
 fn cmd_package(args: &[String]) -> Result<(), String> {
-    let parsed = parse(args, &["--static"], &["--out"])?;
+    let parsed = parse(args, &["--static", "--server"], &["--out"])?;
+    if parsed.has("--static") && parsed.has("--server") {
+        return Err(
+            "--server ships the module as a library for the server to load; it can't be combined with --static"
+                .into(),
+        );
+    }
     let project = Project::load(&parsed.project_dir()?)?;
     let out = match parsed.value("--out") {
         Some(out) => PathBuf::from(out),
@@ -332,6 +409,10 @@ fn cmd_package(args: &[String]) -> Result<(), String> {
     println!("packaged {}", packaged.dir.display());
     println!("  {}", package::summary(&packaged.report, &packaged.pack));
     println!("run it:  {}", packaged.executable.display());
+    if parsed.has("--server") {
+        let server = package::add_server(&project, &packaged, &paths::server_executable()?)?;
+        println!("server:  {}", server.display());
+    }
     if cfg!(debug_assertions) && matches!(player, package::Player::Stock(_)) {
         println!(
             "note: this is a debug build of the player; for shipping, build it with \

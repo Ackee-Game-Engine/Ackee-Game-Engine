@@ -79,6 +79,8 @@ struct Sample {
 pub struct PoseBuffer {
     samples: VecDeque<Sample>,
     teleported: bool,
+    /// Whether the last pose that arrived was flagged as a teleport.
+    last_flagged: bool,
 }
 
 impl PoseBuffer {
@@ -100,6 +102,29 @@ impl PoseBuffer {
         while self.samples.len() > BUFFER_SAMPLES {
             self.samples.pop_front();
         }
+    }
+
+    /// Whether `pose` at `tick` is further from the newest pose than anything moves smoothly
+    /// in that many ticks (`max_per_tick` metres each). Clients treat such a pose as a
+    /// teleport even when the snapshot that flagged it was lost.
+    pub fn jumped(&self, tick: u64, pose: &Pose, max_per_tick: f32) -> bool {
+        self.samples.back().is_some_and(|newest| {
+            let ticks = tick.saturating_sub(newest.tick).max(1) as f32;
+            newest.pose.translation.distance(pose.translation) > max_per_tick * ticks
+        })
+    }
+
+    /// Adds a pose from a snapshot. It is a teleport when the server flagged it and the pose
+    /// before was not flagged (a server repeats the flag until every client has seen it, so
+    /// only the first of a run counts), or when it is too far to have been reached smoothly
+    /// ([`jumped`](Self::jumped)).
+    pub fn arrive(&mut self, tick: u64, pose: Pose, flagged: bool, max_per_tick: f32) {
+        if self.samples.back().is_some_and(|s| tick <= s.tick) {
+            return;
+        }
+        let teleport = (flagged && !self.last_flagged) || self.jumped(tick, &pose, max_per_tick);
+        self.last_flagged = flagged;
+        self.push(tick, pose, teleport);
     }
 
     /// Whether a teleport arrived since the last call (which clears it).
@@ -326,5 +351,45 @@ mod tests {
             "an old tick does not move the estimate back"
         );
         assert!((clock.max_extrapolation_ticks() - 15.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_pose_too_far_away_counts_as_a_jump() {
+        let at = |x: f32| Pose {
+            translation: Vec3::new(x, 0.0, 0.0),
+            rotation: Quat::IDENTITY,
+            scale: Vec3::ONE,
+        };
+        let mut buffer = PoseBuffer::new();
+        assert!(!buffer.jumped(1, &at(100.0), 4.0), "nothing to jump from");
+        buffer.push(10, at(0.0), false);
+        assert!(
+            !buffer.jumped(12, &at(7.0), 4.0),
+            "two ticks allow eight metres"
+        );
+        assert!(buffer.jumped(12, &at(9.0), 4.0));
+        assert!(
+            buffer.jumped(10, &at(5.0), 4.0),
+            "the same tick counts as one"
+        );
+    }
+
+    #[test]
+    fn a_repeated_teleport_flag_snaps_once() {
+        let at = |x: f32| Pose {
+            translation: Vec3::new(x, 0.0, 0.0),
+            rotation: Quat::IDENTITY,
+            scale: Vec3::ONE,
+        };
+        let mut buffer = PoseBuffer::new();
+        buffer.arrive(1, at(0.0), false, 4.0);
+        buffer.arrive(3, at(20.0), true, 4.0);
+        assert!(buffer.take_teleport());
+        buffer.arrive(5, at(20.5), true, 4.0);
+        assert!(!buffer.take_teleport(), "the same teleport, flagged again");
+        assert_eq!(buffer.len(), 2, "and the poses since are kept");
+        buffer.arrive(7, at(21.0), false, 4.0);
+        buffer.arrive(9, at(-40.0), false, 4.0);
+        assert!(buffer.take_teleport(), "an unflagged jump still snaps");
     }
 }

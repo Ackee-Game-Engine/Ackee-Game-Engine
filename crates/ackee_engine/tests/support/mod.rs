@@ -9,6 +9,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Mutex, OnceLock};
 
+pub mod arena;
+
 use ackee_engine::game::{GameAssets, GamePlugin, GameReport, InputReplay};
 use ackee_engine::platform::InputRecording;
 use ackee_engine::prelude::*;

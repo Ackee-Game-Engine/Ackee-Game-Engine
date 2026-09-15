@@ -26,6 +26,16 @@ inline ackee::Vec3 forward(float yaw_degrees) {
     return {-std::sin(yaw), 0.0f, -std::cos(yaw)};
 }
 
+// `degrees` brought into [-180, 180), where the replicated yaw is quantized (the same steps
+// as Rust's rem_euclid).
+inline float wrap_degrees(float degrees) {
+    float r = std::fmod(degrees + 180.0f, 360.0f);
+    if (r < 0.0f) {
+        r += 360.0f;
+    }
+    return r - 180.0f;
+}
+
 // A rotation of `yaw_degrees` about +Y, built from its half-angle sine and cosine.
 inline ackee::Quat yaw_rotation(float yaw_degrees) {
     const float half = yaw_degrees * RADIANS_PER_DEGREE * 0.5f;

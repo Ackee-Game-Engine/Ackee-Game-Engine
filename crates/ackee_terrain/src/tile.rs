@@ -299,11 +299,12 @@ impl TileData {
                     layer: record[16],
                 };
                 let limit = CELL_RESOLUTION as f32;
-                if !(0.0..=limit).contains(&tree.column)
-                    || !(0.0..=limit).contains(&tree.row)
-                    || !tree.yaw.is_finite()
-                    || !(tree.scale.is_finite() && tree.scale > 0.0)
-                {
+                let valid = (0.0..=limit).contains(&tree.column)
+                    && (0.0..=limit).contains(&tree.row)
+                    && tree.yaw.is_finite()
+                    && tree.scale.is_finite()
+                    && tree.scale > 0.0;
+                if !valid {
                     return Err(format!("the terrain tile has a broken tree: {tree:?}"));
                 }
                 tree_list.push(tree);

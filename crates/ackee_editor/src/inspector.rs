@@ -11,8 +11,8 @@ use ackee_engine::scene::format::{
     AnimatorDesc, AxisMode, Camera2dDesc, CameraDesc, CharacterControllerDesc, ColliderDesc,
     CombineRule, DEFAULT_LAYER, EntityDesc, JointAxisDesc, JointDesc, JointKind, JointMotorDesc,
     JointSolver, LightDesc, LightProbesDesc, MaterialDesc, MeshDesc, ParticlesDesc, PointLightDesc,
-    RagdollDesc, RagdollModeDesc, ReplicatedDesc, RigidBodyDesc, ShapeDesc, SpotLightDesc,
-    SpriteDesc, TransformDesc,
+    RagdollDesc, RagdollModeDesc, RagdollNetworkDesc, ReplicatedDesc, RigidBodyDesc, ShapeDesc,
+    SpotLightDesc, SpriteDesc, TransformDesc,
 };
 use egui::{Color32, RichText, Ui};
 
@@ -678,6 +678,27 @@ fn ragdoll_ui(
         }
         ui.label("Strength");
         ui.add(egui::Slider::new(&mut ragdoll.strength, 0.0..=1.0));
+        ui.end_row();
+        ui.label("On clients").on_hover_text(
+            "Cosmetic: clients simulate their own from the server's hits and mode changes.              Replicated: clients show the server's pose.",
+        );
+        egui::ComboBox::from_id_salt("ragdoll_network")
+            .selected_text(match ragdoll.network {
+                RagdollNetworkDesc::Cosmetic => "Cosmetic",
+                RagdollNetworkDesc::Replicated => "Replicated",
+            })
+            .show_ui(ui, |ui| {
+                ui.selectable_value(
+                    &mut ragdoll.network,
+                    RagdollNetworkDesc::Cosmetic,
+                    "Cosmetic",
+                );
+                ui.selectable_value(
+                    &mut ragdoll.network,
+                    RagdollNetworkDesc::Replicated,
+                    "Replicated",
+                );
+            });
         ui.end_row();
         ui.label("Balance");
         ui.add(egui::Slider::new(&mut ragdoll.balance, 0.0..=1.0));

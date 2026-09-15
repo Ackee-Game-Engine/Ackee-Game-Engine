@@ -2,9 +2,9 @@
 
 > Phase 9 is in progress. This chapter grows with it; today it covers the simulation model,
 > the `[net]` settings, replicated entities, snapshots, input, prediction, interpolation,
-> RPCs, lag compensation, networking from gameplay code, joining a server, and the
-> transport layer. The plan for the rest (networked ragdolls, a dedicated server and
-> networked play in the editor) is in
+> RPCs, ragdolls, lag compensation, networking from gameplay code, joining a server, and the
+> transport layer, and running dedicated and listen servers. The plan for the rest
+> (networked play in the editor, security work and the net_arena sample) is in
 > [the roadmap](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/ROADMAP.md).
 
 Ackee's networking lives in the `ackee_net` crate. Gameplay code will not talk to it
@@ -327,6 +327,13 @@ health: i32,
 ACKEE_PROPERTY(std::int32_t, health, ackee::replicated, ackee::notify("on_health")) = 100;
 ```
 
+## Ragdolls
+
+Ragdolls on replicated entities replicate their mode and are either cosmetic (clients repeat
+the server's hits and mode changes and pull their root bone toward the server's) or
+replicated (clients show the server's pose, ten times a second). See
+[Ragdolls](ragdolls.md#networking).
+
 ## Lag compensation
 
 A player aims at what their screen shows, and their screen shows other entities a little in
@@ -361,6 +368,35 @@ delay, so on a link where that is longer, shots are judged against the oldest po
 and the player has to lead their target a little. The server's `lag_stats` count how many
 shots were rewound, how many hit the cap, and how far back the last one went. Ragdoll
 bones are not rewound yet.
+
+## Running a networked game
+
+From a project, `ackee run` starts a game in any role:
+
+```bash
+ackee run my_game --server                        # a dedicated server, no window
+ackee run my_game --listen 0.0.0.0:7777           # host and play
+ackee run my_game --connect 192.168.1.20:7777     # join
+```
+
+The dedicated server (`ackee_server`) runs the scene headless at the `[net]` tick rate in real
+time, prints who joins and leaves, and runs until it is stopped. `ackee package --server` ships
+it next to the game, with a `server.toml` that listens on the project's port (see
+[Cooking and packaging](packaging.md)); players join with `my_game --connect host:port`.
+
+Servers are insecure for now: anyone who can reach the port may connect, and the handshake
+admits only builds of the same game (the same replication, input and RPC schemas). Clients
+connect under a random id. Connect tokens, which `ackee_net` already supports, need a
+matchmaking or login service to hand them out, and the executables don't use them yet.
+
+From engine code the same two calls do it, after the level has loaded:
+
+```rust
+use ackee_engine::netplay::{host_udp, join_udp};
+
+let address = host_udp(world, "0.0.0.0:7777".parse()?, NetRole::DedicatedServer)?;
+let client_id = join_udp(world, "192.168.1.20:7777".parse()?)?;
+```
 
 ## Joining a server
 

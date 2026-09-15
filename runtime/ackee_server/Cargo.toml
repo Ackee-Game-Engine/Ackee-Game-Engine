@@ -1,0 +1,20 @@
+[package]
+name = "ackee_server"
+description = "Dedicated server executable that runs an Ackee game headless for its clients."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish = false
+
+[dependencies]
+ackee_engine.workspace = true
+ackee_project.workspace = true
+
+[features]
+# Cross-platform deterministic physics; needed by projects with `[physics] deterministic = true`.
+deterministic = ["ackee_engine/deterministic"]
+
+[lints]
+workspace = true

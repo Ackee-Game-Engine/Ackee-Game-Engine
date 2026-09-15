@@ -17,12 +17,23 @@
 //! ```
 //!
 //! `modules` and `pack` are relative to the file; `scene` and `input` are names inside the pack.
+//!
+//! A game with network settings also carries its `[net]` section, and `ackee package --server`
+//! writes `server.toml` beside it for the dedicated server: the same `[game]` and `[net]`
+//! sections, no `[window]`, and a `[server]` section with the address to listen on.
+//!
+//! ```toml
+//! [server]
+//! listen = "0.0.0.0:7777"
+//! ```
 
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
 pub const LAUNCHER_FILE: &str = "game.toml";
+/// The dedicated server's launcher file, beside the server executable.
+pub const SERVER_LAUNCHER_FILE: &str = "server.toml";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LauncherConfig {
@@ -31,6 +42,23 @@ pub struct LauncherConfig {
     pub window: LauncherWindow,
     #[serde(default, skip_serializing_if = "LauncherPhysics::is_empty")]
     pub physics: LauncherPhysics,
+    /// The project's `[net]` settings; left out when they are the defaults.
+    #[serde(default, skip_serializing_if = "is_default_net")]
+    pub net: crate::NetSection,
+    /// For the dedicated server only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server: Option<LauncherServer>,
+}
+
+fn is_default_net(net: &crate::NetSection) -> bool {
+    *net == crate::NetSection::default()
+}
+
+/// How a dedicated server started from `server.toml` listens.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LauncherServer {
+    /// The local address and port to listen on, such as `0.0.0.0:7777`.
+    pub listen: String,
 }
 
 /// The project's `[physics]` settings the player needs.
@@ -93,6 +121,13 @@ impl LauncherConfig {
         }
         if config.window.width == 0 || config.window.height == 0 {
             return Err("window width and height must be positive".into());
+        }
+        config.net.validate()?;
+        if let Some(server) = &config.server {
+            server
+                .listen
+                .parse::<std::net::SocketAddr>()
+                .map_err(|_| format!("`server.listen` is not an address: `{}`", server.listen))?;
         }
         Ok(config)
     }
@@ -170,11 +205,13 @@ mod tests {
                 ..Default::default()
             },
             physics: LauncherPhysics::default(),
+            net: crate::NetSection::default(),
+            server: None,
         };
         let text = config.to_toml();
         assert!(text.starts_with("# Written by"));
         assert!(
-            !text.contains("physics"),
+            !text.contains("physics") && !text.contains("[net]") && !text.contains("[server]"),
             "empty sections are left out: {text}"
         );
         assert_eq!(LauncherConfig::parse(&text).unwrap(), config);
@@ -188,6 +225,28 @@ mod tests {
         assert!(text.contains("[physics.layers]"), "{text}");
         assert_eq!(LauncherConfig::parse(&text).unwrap(), layered);
         assert_eq!(config.title(), "Ackee \"Blaster\"");
+
+        let mut server = config.clone();
+        server.net.tick_rate = 30;
+        server.net.snapshot_rate = 15;
+        server.server = Some(LauncherServer {
+            listen: "0.0.0.0:7777".into(),
+        });
+        let text = server.to_toml();
+        assert!(
+            text.contains("[net]") && text.contains("[server]"),
+            "{text}"
+        );
+        assert_eq!(LauncherConfig::parse(&text).unwrap(), server);
+        assert!(
+            LauncherConfig::parse(&text.replace("0.0.0.0:7777", "somewhere")).is_err(),
+            "the listen address must parse"
+        );
+        assert!(
+            LauncherConfig::parse(&text.replace("snapshot_rate = 15", "snapshot_rate = 90"))
+                .is_err(),
+            "the net settings are validated"
+        );
 
         let minimal = LauncherConfig::parse(
             "[game]\nname = \"g\"\nmodules = [\"g.so\"]\nscene = \"level.ron\"\n",

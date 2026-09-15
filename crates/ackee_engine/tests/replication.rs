@@ -386,7 +386,13 @@ fn ragdoll_modes_replicate() {
     let index = registry.index_of("Ragdoll").unwrap();
     let values = registry.read(&world, entity, index).unwrap();
     assert_eq!(values[1], PropertyValue::I32(1));
-    assert_eq!(values[2], PropertyValue::String(String::new()));
+    assert_eq!(
+        values[2],
+        PropertyValue::Array(Vec::new()),
+        "no pose captured"
+    );
+    assert_eq!(values[3], PropertyValue::Vec3([0.0; 3]));
+    assert_eq!(values[4], PropertyValue::String(String::new()));
 
     registry
         .write(&mut world, entity, index, 1, &PropertyValue::I32(3))
@@ -396,7 +402,7 @@ fn ragdoll_modes_replicate() {
             &mut world,
             entity,
             index,
-            2,
+            4,
             &PropertyValue::String("spine".into()),
         )
         .unwrap();

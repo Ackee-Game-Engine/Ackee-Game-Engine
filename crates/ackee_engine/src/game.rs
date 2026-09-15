@@ -1869,6 +1869,14 @@ fn ragdoll_component(
     ragdoll.balance = desc.balance;
     ragdoll.get_up_face_down_clip = desc.get_up_face_down_clip.clone();
     ragdoll.get_up_face_up_clip = desc.get_up_face_up_clip.clone();
+    ragdoll.network = match desc.network {
+        ackee_scene::format::RagdollNetworkDesc::Cosmetic => {
+            ackee_ragdoll::RagdollNetwork::Cosmetic
+        }
+        ackee_scene::format::RagdollNetworkDesc::Replicated => {
+            ackee_ragdoll::RagdollNetwork::Replicated
+        }
+    };
     let mode = match &desc.mode {
         RagdollModeDesc::Kinematic => RagdollMode::Kinematic,
         RagdollModeDesc::Dynamic => RagdollMode::Dynamic,
@@ -1878,6 +1886,8 @@ fn ragdoll_component(
         },
     };
     ragdoll.set_mode(mode, 0.0);
+    // How it starts is part of the scene, not something to send.
+    ragdoll.take_commands();
     Ok(ragdoll)
 }
 

@@ -13,6 +13,8 @@ An entity with a `terrain` component places one, centered on the entity:
         height_scale: 200.0,
         layer: "ground",
         friction: 0.8,
+        load_radius: 600.0,
+        tile_budget: 40,
     )),
 )
 ```
@@ -24,12 +26,14 @@ An entity with a `terrain` component places one, centered on the entity:
   entity's position up to `height_scale` above it.
 - `layer` and `friction`: the collision layer (`default` unless set) and friction (0.7) of
   the ground (see [Collisions](#collisions)).
+- `load_radius` and `tile_budget`: how far around cameras tiles stream in (500 m), and how many
+  tiles stay loaded at most (36) (see [Streaming](#streaming)).
 
 Only the entity's position applies: terrains are not rotated or scaled.
 
-> Streaming, foliage and the editor's terrain tools are being added through Phase 12 (see the
-> roadmap). So far, a terrain's data loads, cooks, renders with textured layers and collides,
-> and the component is available to gameplay code.
+> Foliage and the editor's terrain tools are being added through Phase 12 (see the roadmap).
+> So far, a terrain's data cooks, streams, renders with textured layers and collides, and the
+> component is available to gameplay code.
 
 ## Files
 A terrain is a manifest plus one file per tile, in a directory named after it:
@@ -131,8 +135,7 @@ it). The renderer draws nearby ground in full detail and distant ground coarser:
 - Both render tiers draw it the same way: heights are read in the vertex shader with
   `textureLoad`, which the Downlevel tier supports.
 
-The GPU holds up to 64 tiles of a terrain at once. Until streaming arrives, a larger terrain
-draws the 64 tiles nearest its center and logs a warning.
+The GPU holds up to 64 tiles of a terrain at once; streaming decides which (see below).
 
 Renderer code can draw terrains without scenes: `Renderer::create_terrain` makes a GPU
 terrain, `upload_terrain_tile` and `remove_terrain_tile` add and remove tiles, and a
@@ -165,6 +168,27 @@ The colliders split cells along the same diagonal as terrain queries, so a rayca
 a millimeter or two of `height_at`, and holes have no collider: bodies and rays fall through.
 Ray hits and contacts report the terrain entity. Gameplay code can change a streaming source's
 `collider_radius` by name at runtime.
+
+## Streaming
+A terrain doesn't load all at once. When its scene spawns, only the manifest loads; tiles
+stream in around the streaming sources every frame, and old ones are dropped:
+
+- Around cameras, tiles within `load_radius` load in the background, nearest first, a few at a
+  time, so the terrain appears ahead of the camera.
+- The tiles every source needs for collisions (its collider reach plus 16 m) load before the
+  frame's physics runs, even if the background reads are behind, so a character never walks
+  onto ground that hasn't loaded.
+- Once more than `tile_budget` tiles are loaded (each about 0.7 MB), the tiles that were needed
+  longest ago and are out of reach are dropped. Tiles in reach are never dropped, so pick a
+  budget that covers the camera's `load_radius`: with 250 m tiles, a 500 m radius needs about
+  25 tiles.
+- The renderer receives at most two new tiles a frame, nearest the camera first. The budget is
+  limited to the 64 tiles the GPU holds.
+- A dedicated server has no cameras, so it loads only the tiles under its players' colliders.
+- In the editor, terrain streams around the editor camera.
+
+Tiles stream from packs as well as loose files, and each is checked against its manifest's
+hash as it loads; a tile that fails to load is logged and left out.
 
 ## Heights, normals and layers
 `ackee_terrain::TerrainQuery` answers questions about the ground under a point, given in the

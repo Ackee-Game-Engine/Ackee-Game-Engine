@@ -56,6 +56,8 @@ fn scenes_place_terrains_and_cooking_packs_them() {
             height_scale: 80.0,
             layer: "default".into(),
             friction: 0.7,
+            load_radius: 500.0,
+            tile_budget: 36,
         })
     );
     let registry = ackee_engine::engine_components::engine_components();
@@ -198,12 +200,21 @@ fn terrain_scenes_draw_their_terrain_with_layer_colours() {
         .get::<TerrainRenderer>(entities[2])
         .expect("a renderer is present, so the terrain is drawn")
         .terrain;
+    // Tiles stream in around the camera, two uploads a frame.
+    let uploaded = |world: &World| {
+        world
+            .resource::<Renderer>()
+            .unwrap()
+            .terrain(handle)
+            .map(|t| t.tile_count())
+    };
+    assert_eq!(uploaded(&world), Some(0));
+    // The camera's colliders need all four tiles, so they load at once; two upload a frame.
+    ackee_engine::terrain_streaming::stream_terrain(&mut world);
+    assert_eq!(uploaded(&world), Some(2));
+    ackee_engine::terrain_streaming::stream_terrain(&mut world);
+    assert_eq!(uploaded(&world), Some(4), "every tile is uploaded");
     let mut renderer = world.remove_resource::<Renderer>().unwrap();
-    assert_eq!(
-        renderer.terrain(handle).map(|t| t.tile_count()),
-        Some(4),
-        "every tile is uploaded"
-    );
     renderer.render_world(&world).unwrap();
     assert!(renderer.stats().terrain_nodes > 0);
     let (width, _, _, _) = renderer
@@ -428,5 +439,94 @@ fn terrain_colliders_follow_streaming_sources() {
             .unwrap()
             .terrain_entities()
             .is_empty()
+    );
+}
+
+const STRIP: &str = r#"(
+    entities: [
+        (
+            name: Some("Strip"),
+            terrain: Some((asset: "terrain/strip.terrain.ron", world_size: 800.0, height_scale: 20.0, tile_budget: 4)),
+        ),
+        (
+            name: Some("Runner"),
+            transform: (translation: (-395.0, 6.0, 0.0)),
+            character_controller: Some(()),
+            collider: Some((shape: Capsule(half_height: 0.5, radius: 0.3))),
+        ),
+    ],
+)"#;
+
+/// A headless game streams only what physics needs: a character crossing an 8-tile strip in
+/// big steps always has a collider under it, and the loaded tiles stay within the budget.
+#[test]
+fn streamed_terrain_keeps_ground_under_a_moving_character() {
+    use ackee_engine::game::{GameAssets, GamePlugin};
+    use ackee_engine::physics::Physics;
+    use ackee_engine::terrain_streaming::TerrainStream;
+
+    let dir = support::scratch("terrain", "streaming");
+    let level = dir.join("strip.ron");
+    std::fs::write(&level, STRIP).unwrap();
+    // 8 × 1 tiles of 100 m, flat at 5 m.
+    TerrainAsset::from_heights((8, 1), vec![TerrainLayer::new("grass")], |_, _| 16384)
+        .save(&dir.join("terrain/strip.terrain.ron"))
+        .unwrap();
+    let mut app = App::new();
+    app.set_fixed_delta(Some(std::time::Duration::from_secs_f64(1.0 / 60.0)));
+    app.add_plugin(GamePlugin {
+        assets: GameAssets {
+            root: dir.clone(),
+            scene: level,
+            save_dir: dir.clone(),
+        },
+        input_map: None,
+        audio_output: false,
+        hot_reload: false,
+        physics_layers: Default::default(),
+        net: Default::default(),
+    });
+    let mut game = app.into_simulation().unwrap();
+    let strip = named(game.world(), "Strip");
+    let runner = named(game.world(), "Runner");
+    let mut most = 0;
+    let mut evicted_any = false;
+    for frame in 0..100 {
+        let x = -395.0 + frame as f32 * 7.9;
+        game.world_mut()
+            .get_mut::<Transform>(runner)
+            .unwrap()
+            .translation = Vec3::new(x, 6.0, 0.0);
+        game.step().unwrap();
+        let world = game.world();
+        let stream = &world.get::<TerrainStream>(strip).unwrap().0;
+        let loaded = stream.loaded_tiles();
+        assert!(loaded.len() <= 4, "{} tiles at frame {frame}", loaded.len());
+        most = most.max(loaded.len());
+        evicted_any |= !loaded.contains(&(0, 0));
+        // No camera: nothing ahead loads beyond what colliders need (80 m and the 16 m
+        // hysteresis). Tiles behind stay until the budget needs their room.
+        assert!(
+            loaded
+                .iter()
+                .all(|&(tx, _)| -400.0 + 100.0 * tx as f32 - x <= 96.0),
+            "{loaded:?} at x = {x}"
+        );
+        let position = world.get::<Transform>(runner).unwrap().translation;
+        let hit = world.resource::<Physics>().unwrap().raycast(
+            position + Vec3::Y,
+            Vec3::NEG_Y,
+            30.0,
+            Some(runner),
+        );
+        assert_eq!(
+            hit.map(|hit| hit.entity),
+            Some(strip),
+            "ground under the runner at x = {x} (frame {frame})"
+        );
+    }
+    assert!(
+        most >= 2 && evicted_any,
+        "most {most}, evicted {evicted_any}"
     );
 }

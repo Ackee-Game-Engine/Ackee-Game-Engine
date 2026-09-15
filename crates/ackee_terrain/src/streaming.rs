@@ -1,0 +1,384 @@
+//! Streaming: loading a terrain's tiles around where they are needed.
+//!
+//! A [`TerrainStreamer`] keeps a terrain's manifest and the tiles near its streaming sources.
+//! Each [`update`](TerrainStreamer::update) takes the sources (in the terrain entity's space)
+//! and:
+//! 1. takes in the tiles whose reads finished;
+//! 2. loads, right away, any missing tile a source *requires* (the tiles its colliders need),
+//!    so a character never stands where no ground has loaded;
+//! 3. starts reading the tiles within each source's *reach*, nearest first, in rings around
+//!    the sources, on the VFS workers, a few at a time;
+//! 4. evicts the least recently needed tiles once more than the budget are loaded.
+//!
+//! Tiles in reach are never evicted to make room for others; the reach should fit the budget.
+//! Reads beyond the budget wait until a tile out of reach can be evicted.
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use ackee_core::math::Vec3;
+use ackee_vfs::Pending;
+
+use crate::tile::ENCODED_SIZE;
+use crate::{TerrainError, TerrainLayout, TerrainManifest, TileData, TileSource, load_tile};
+
+/// How a terrain streams.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StreamingSettings {
+    /// Tiles loaded at most (each about [`TILE_MEMORY`] bytes).
+    pub tile_budget: usize,
+    /// Tile reads running at once.
+    pub max_pending_reads: usize,
+}
+
+impl Default for StreamingSettings {
+    fn default() -> Self {
+        Self {
+            tile_budget: 36,
+            max_pending_reads: 4,
+        }
+    }
+}
+
+/// The bytes a loaded tile takes.
+pub const TILE_MEMORY: usize = ENCODED_SIZE;
+
+/// Where tiles are needed, in the terrain entity's space.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StreamingRequest {
+    pub position: Vec3,
+    /// Tiles within this many meters (horizontally) load in the background.
+    pub reach: f32,
+    /// Tiles within this many meters must be loaded before the update returns (none when 0).
+    pub required: f32,
+}
+
+/// What an update changed.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StreamingUpdate {
+    /// Tiles loaded since the last update, nearest a source first.
+    pub loaded: Vec<(u32, u32)>,
+    /// Tiles evicted in this update.
+    pub evicted: Vec<(u32, u32)>,
+}
+
+#[derive(Debug)]
+struct Loaded {
+    data: Arc<TileData>,
+    /// The last update that needed the tile.
+    used: u64,
+}
+
+/// Streams one terrain's tiles.
+#[derive(Debug)]
+pub struct TerrainStreamer {
+    path: PathBuf,
+    manifest: TerrainManifest,
+    layout: TerrainLayout,
+    settings: StreamingSettings,
+    loaded: HashMap<(u32, u32), Loaded>,
+    pending: HashMap<(u32, u32), Pending<Result<TileData, TerrainError>>>,
+    /// Tiles that failed to load (warned once; not retried).
+    failed: HashSet<(u32, u32)>,
+    update: u64,
+    reads_started: u64,
+}
+
+impl TerrainStreamer {
+    /// A streamer for the terrain whose manifest is at `path`, placed by `layout` (whose tile
+    /// grid must match the manifest's). No tiles load until [`update`](Self::update).
+    pub fn new(
+        path: &Path,
+        manifest: TerrainManifest,
+        layout: TerrainLayout,
+        settings: StreamingSettings,
+    ) -> Self {
+        debug_assert_eq!(
+            manifest.tiles, layout.tiles,
+            "the layout and manifest differ"
+        );
+        Self {
+            path: path.to_owned(),
+            manifest,
+            layout,
+            settings: StreamingSettings {
+                tile_budget: settings.tile_budget.max(1),
+                max_pending_reads: settings.max_pending_reads.max(1),
+            },
+            loaded: HashMap::new(),
+            pending: HashMap::new(),
+            failed: HashSet::new(),
+            update: 0,
+            reads_started: 0,
+        }
+    }
+
+    pub fn manifest(&self) -> &TerrainManifest {
+        &self.manifest
+    }
+
+    pub fn layout(&self) -> &TerrainLayout {
+        &self.layout
+    }
+
+    pub fn settings(&self) -> StreamingSettings {
+        self.settings
+    }
+
+    /// The loaded tiles, sorted.
+    pub fn loaded_tiles(&self) -> Vec<(u32, u32)> {
+        let mut tiles: Vec<(u32, u32)> = self.loaded.keys().copied().collect();
+        tiles.sort_unstable();
+        tiles
+    }
+
+    pub fn is_loaded(&self, x: u32, z: u32) -> bool {
+        self.loaded.contains_key(&(x, z))
+    }
+
+    /// A loaded tile, shared.
+    pub fn tile_data(&self, x: u32, z: u32) -> Option<&Arc<TileData>> {
+        self.loaded.get(&(x, z)).map(|tile| &tile.data)
+    }
+
+    /// Tile reads in progress.
+    pub fn pending_reads(&self) -> usize {
+        self.pending.len()
+    }
+
+    /// Tile reads started since the streamer was made.
+    pub fn reads_started(&self) -> u64 {
+        self.reads_started
+    }
+
+    /// The bytes the loaded tiles take.
+    pub fn memory(&self) -> usize {
+        self.loaded.len() * TILE_MEMORY
+    }
+
+    /// Advances streaming for these requests. Blocks only to load tiles a request requires.
+    pub fn update(&mut self, requests: &[StreamingRequest]) -> StreamingUpdate {
+        self.update += 1;
+        let mut update = StreamingUpdate::default();
+        self.finish_reads(&mut update);
+
+        // Every tile in reach, with its distance to the nearest request.
+        let (width, depth) = self.layout.tiles;
+        let mut distances = vec![f32::INFINITY; (width * depth) as usize];
+        let mut required = HashSet::new();
+        for request in requests {
+            let reach = request.reach.max(request.required).max(0.0);
+            for (x, z) in tiles_near(&self.layout, request.position, reach) {
+                let distance = tile_distance(&self.layout, x, z, request.position);
+                let index = (z * width + x) as usize;
+                if distance <= reach {
+                    distances[index] = distances[index].min(distance);
+                }
+                if request.required > 0.0 && distance <= request.required {
+                    required.insert((x, z));
+                }
+            }
+        }
+        let mut wanted: Vec<(f32, (u32, u32))> = (0..depth)
+            .flat_map(|z| (0..width).map(move |x| (x, z)))
+            .filter_map(|(x, z)| {
+                let distance = distances[(z * width + x) as usize];
+                distance.is_finite().then_some((distance, (x, z)))
+            })
+            .collect();
+        // Nearest first; ties in row order, so the order is the same everywhere.
+        wanted.sort_by(|a, b| {
+            a.0.total_cmp(&b.0)
+                .then(a.1.1.cmp(&b.1.1))
+                .then(a.1.0.cmp(&b.1.0))
+        });
+        for (_, tile) in &wanted {
+            if let Some(loaded) = self.loaded.get_mut(tile) {
+                loaded.used = self.update;
+            }
+        }
+        let in_reach: HashSet<(u32, u32)> = wanted.iter().map(|(_, tile)| *tile).collect();
+
+        // Required tiles load now, nearest first.
+        for (_, tile) in &wanted {
+            if !required.contains(tile)
+                || self.loaded.contains_key(tile)
+                || self.failed.contains(tile)
+            {
+                continue;
+            }
+            let result = match self.pending.remove(tile) {
+                Some(pending) => wait(pending),
+                None => {
+                    self.reads_started += 1;
+                    load_tile(&self.path, &self.manifest, tile.0, tile.1)
+                }
+            };
+            self.take(*tile, result, &mut update);
+        }
+
+        // Background reads, nearest first, while there is room.
+        for (_, tile) in &wanted {
+            if self.pending.len() >= self.settings.max_pending_reads {
+                break;
+            }
+            if self.loaded.contains_key(tile)
+                || self.pending.contains_key(tile)
+                || self.failed.contains(tile)
+            {
+                continue;
+            }
+            let room = self.loaded.len() + self.pending.len() < self.settings.tile_budget
+                || self.loaded.keys().any(|loaded| !in_reach.contains(loaded));
+            if !room {
+                break;
+            }
+            let (path, hash) = (
+                crate::tile_path(&self.path, tile.0, tile.1),
+                self.manifest.hashes[self.manifest.tile_index(tile.0, tile.1)],
+            );
+            self.reads_started += 1;
+            let read = ackee_vfs::spawn_blocking(move || {
+                let bytes = ackee_vfs::read(&path).map_err(|source| TerrainError::Io {
+                    path: path.clone(),
+                    source,
+                })?;
+                crate::decode_tile(&path, hash, &bytes)
+            });
+            self.pending.insert(*tile, read);
+        }
+        self.evict(&in_reach, &mut update);
+        update
+    }
+
+    /// Blocks until every read in progress finishes (for tools, tests and loading screens).
+    pub fn finish_pending(&mut self) -> StreamingUpdate {
+        let mut update = StreamingUpdate::default();
+        let mut tiles: Vec<(u32, u32)> = self.pending.keys().copied().collect();
+        tiles.sort_unstable();
+        for tile in tiles {
+            if let Some(pending) = self.pending.remove(&tile) {
+                let result = wait(pending);
+                self.take(tile, result, &mut update);
+            }
+        }
+        update
+    }
+
+    fn finish_reads(&mut self, update: &mut StreamingUpdate) {
+        let mut done: Vec<((u32, u32), Result<TileData, TerrainError>)> = Vec::new();
+        for (tile, pending) in &mut self.pending {
+            if let Some(result) = pending.try_take() {
+                done.push((*tile, result));
+            }
+        }
+        done.sort_unstable_by_key(|(tile, _)| (tile.1, tile.0));
+        for (tile, result) in done {
+            self.pending.remove(&tile);
+            self.take(tile, result, update);
+        }
+    }
+
+    fn take(
+        &mut self,
+        tile: (u32, u32),
+        result: Result<TileData, TerrainError>,
+        update: &mut StreamingUpdate,
+    ) {
+        match result {
+            Ok(data) => {
+                self.loaded.insert(
+                    tile,
+                    Loaded {
+                        data: Arc::new(data),
+                        used: self.update,
+                    },
+                );
+                update.loaded.push(tile);
+            }
+            Err(error) => {
+                ackee_core::log::warn!(%error, x = tile.0, z = tile.1, "cannot stream a terrain tile");
+                self.failed.insert(tile);
+            }
+        }
+    }
+
+    /// Evicts tiles out of reach, least recently needed first, until the budget holds.
+    fn evict(&mut self, in_reach: &HashSet<(u32, u32)>, update: &mut StreamingUpdate) {
+        while self.loaded.len() > self.settings.tile_budget {
+            let Some(tile) = self
+                .loaded
+                .iter()
+                .filter(|(tile, _)| !in_reach.contains(tile))
+                .min_by_key(|(tile, loaded)| (loaded.used, tile.1, tile.0))
+                .map(|(tile, _)| *tile)
+            else {
+                break;
+            };
+            self.loaded.remove(&tile);
+            update.evicted.push(tile);
+        }
+    }
+}
+
+/// Waits for a read. On wasm32 reads finish on the calling thread, so they're already done.
+fn wait(pending: Pending<Result<TileData, TerrainError>>) -> Result<TileData, TerrainError> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        pending.wait()
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let mut pending = pending;
+        pending
+            .try_take()
+            .expect("reads finish before spawn_blocking returns on wasm32")
+    }
+}
+
+impl TileSource for TerrainStreamer {
+    fn tiles(&self) -> (u32, u32) {
+        self.layout.tiles
+    }
+
+    fn tile(&self, x: u32, z: u32) -> Option<&TileData> {
+        self.loaded.get(&(x, z)).map(|tile| &*tile.data)
+    }
+}
+
+/// The tiles whose squares might come within `reach` of `position` (a superset).
+fn tiles_near(
+    layout: &TerrainLayout,
+    position: Vec3,
+    reach: f32,
+) -> impl Iterator<Item = (u32, u32)> + use<> {
+    let size = layout.tile_size();
+    let [min_x, min_z] = layout.tile_min(0, 0);
+    let (width, depth) = layout.tiles;
+    let range = |at: f32, min: f32, tiles: u32| {
+        let first = ((at - reach - min) / size).floor();
+        let last = ((at + reach - min) / size).floor();
+        if last < 0.0 || first >= tiles as f32 || !first.is_finite() || !last.is_finite() {
+            0..0
+        } else {
+            first.max(0.0) as u32..(last as u32).min(tiles - 1) + 1
+        }
+    };
+    let columns = range(position.x, min_x, width);
+    let rows = range(position.z, min_z, depth);
+    rows.flat_map(move |z| columns.clone().map(move |x| (x, z)))
+}
+
+/// The horizontal distance from `position` to tile `(x, z)`'s square (0 inside it).
+pub fn tile_distance(layout: &TerrainLayout, x: u32, z: u32, position: Vec3) -> f32 {
+    let [tile_x, tile_z] = layout.tile_min(x, z);
+    let size = layout.tile_size();
+    let dx = (tile_x - position.x)
+        .max(position.x - (tile_x + size))
+        .max(0.0);
+    let dz = (tile_z - position.z)
+        .max(position.z - (tile_z + size))
+        .max(0.0);
+    (dx * dx + dz * dz).sqrt()
+}

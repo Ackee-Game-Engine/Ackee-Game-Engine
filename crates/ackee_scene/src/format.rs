@@ -538,6 +538,12 @@ pub struct TerrainDesc {
     pub layer: String,
     #[reflect(step = 0.05, range(0.0, 2.0))]
     pub friction: f32,
+    /// Around cameras, tiles within this many meters stream in.
+    #[reflect(step = 10.0, range(0.0, 100000.0))]
+    pub load_radius: f32,
+    /// Tiles loaded at once, at most (each about 0.7 MB, up to 64 on the GPU).
+    #[reflect(range(1.0, 64.0))]
+    pub tile_budget: u32,
 }
 
 impl Default for TerrainDesc {
@@ -548,6 +554,8 @@ impl Default for TerrainDesc {
             height_scale: 64.0,
             layer: DEFAULT_LAYER.to_owned(),
             friction: 0.7,
+            load_radius: 500.0,
+            tile_budget: 36,
         }
     }
 }

@@ -27,6 +27,7 @@ mod runner;
 pub mod schedule;
 mod scripting;
 pub mod terrain_physics;
+pub mod terrain_streaming;
 
 pub use app::{App, AppExit, Plugin, Simulation};
 pub use error::EngineError;

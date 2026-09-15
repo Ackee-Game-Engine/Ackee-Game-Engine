@@ -475,6 +475,14 @@ impl EditorApp {
         if world.resource::<Renderer>().is_none() {
             return;
         }
+        // The game schedule streams terrain around game cameras while playing; the scene
+        // camera isn't an entity, so terrain streams around it here.
+        if editing || !game_view {
+            ackee_engine::terrain_streaming::stream_terrain_with_views(
+                world,
+                &[scene_camera.0.translation],
+            );
+        }
         world.insert_resource(ackee_engine::game::PhysicsDebugDraw {
             enabled: physics_debug,
             mode: ackee_engine::physics::PhysicsDebugMode {

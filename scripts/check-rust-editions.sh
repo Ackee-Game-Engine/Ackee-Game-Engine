@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Fails if any package in a Cargo workspace uses a Rust edition older than 2024
-# or declares a rust-version below 1.89 (or none at all).
+# or declares a rust-version below 1.96 (or none at all).
 #
 # Usage: scripts/check-rust-editions.sh [path/to/Cargo.toml]
 # Requires: cargo, jq
@@ -16,17 +16,17 @@ offenders=$(
         .packages[]
         | select(
             (.edition | tonumber) < 2024
-            or ((.rust_version // "0") | split(".") | map(tonumber)) < [1, 89]
+            or ((.rust_version // "0") | split(".") | map(tonumber)) < [1, 96]
           )
         | "  \(.name): edition \(.edition), rust-version \(.rust_version // "unset")"
     '
 )
 
 if [[ -n "$offenders" ]]; then
-    echo "error: Ackee requires Rust edition 2024 or newer and rust-version >= 1.89." >&2
+    echo "error: Ackee requires Rust edition 2024 or newer and rust-version >= 1.96." >&2
     echo "The following packages do not meet this requirement:" >&2
     echo "$offenders" >&2
     exit 1
 fi
 
-echo "All packages use edition >= 2024 and rust-version >= 1.89."
+echo "All packages use edition >= 2024 and rust-version >= 1.96."

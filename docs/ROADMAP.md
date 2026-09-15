@@ -62,7 +62,7 @@ The demo is a small third-person physics game: move and jump, push crates, colle
 - [x] With the same recorded input, both reach the same score and positions: the parity test compares simulation reports, and CI also compares rendered screenshots (byte-identical on Windows).
 
 ## Phase 4: Editor. Milestone: "Ackee Editor"
-- [x] `ackee_editor_core` (no UI, Rust 1.89): scene documents, undo/redo with merged drags, entity-by-entity world sync, prefab overrides, picking, scene camera, asset classification, background builds, play-in-editor
+- [x] `ackee_editor_core` (no UI): scene documents, undo/redo with merged drags, entity-by-entity world sync, prefab overrides, picking, scene camera, asset classification, background builds, play-in-editor
 - [x] `ackee_editor` (egui 0.36, Rust 1.96): docked layout (egui_dock), menus, toolbar, shortcuts, dialogs
 - [x] Viewport: scene and game cameras, fly/orbit/pan/zoom, click to select, translate/rotate/scale gizmo (transform-gizmo-egui) with local/world and snapping, grid, selection bounds, camera and light markers, drag-and-drop placement of prefabs and models
 - [x] Hierarchy: create presets, select, rename, reorder, duplicate, delete, filter; prefab instances marked
@@ -118,7 +118,7 @@ Phase 5 left static linking of gameplay modules unfinished (packaged games still
 - **Append-only ABI:** functions are only appended to `AckeeApi`. The V1 descriptor structs (`AckeeModuleDesc`, `AckeeComponentInfo`, `AckeeFieldInfo`) have no size field, so they are frozen. New module data goes into extension tables gated by `abi_minor`. A module built against ABI 1.1 must keep loading (compatibility test).
 - **Render tiers:** every rendering feature states what it does on the **Full** tier (Vulkan / DX12 / Metal / WebGPU: compute and storage buffers) and on the **Downlevel** tier (WebGL2: no compute, no storage buffers). Runtime crates must pass `cargo check --target wasm32-unknown-unknown`.
 - **Determinism:** simulation features keep replays deterministic. With `[physics] deterministic = true` in `ackee.toml`, world hashes match across Windows, Linux, macOS and wasm.
-- **Toolchains:** new runtime crates use edition 2024 and MSRV 1.89. UI crates may require the editor toolchain (1.96).
+- **Toolchains:** crates use edition 2024 and the workspace MSRV (1.96 since Phase 10j; 1.89 for the runtime before that, with the editor on 1.96).
 
 ### Planned ABI minors
 Phases that run in parallel take the next free minor when they merge, so the numbers from 1.3 on are the intended order, not fixed.

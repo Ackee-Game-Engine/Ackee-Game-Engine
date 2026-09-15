@@ -154,7 +154,7 @@ The running game swaps in the new code. Properties you changed at runtime keep t
 ## Building
 
 Requirements:
-- Rust 1.89 or newer (installed with [rustup](https://rustup.rs)) for the engine, player and SDK. The editor needs Rust 1.96 or newer. On Windows, use the MSVC toolchain.
+- Rust 1.96 or newer (installed with [rustup](https://rustup.rs)) for the engine, editor, player and SDK. On Windows, use the MSVC toolchain.
 - C++ modules and the C++ SDK: CMake 3.28+ and one of MSVC 19.38+ (VS 2022 17.8), Clang 17+, or GCC 13+. `import ackee;` additionally needs Ninja (or VS 17.8+) and GCC 14+ on Linux.
 
 ```bash
@@ -179,7 +179,7 @@ cmake --build build/sdk
 ctest --test-dir build/sdk --output-on-failure
 ```
 
-Run the checks from the CI workflow locally (formatting, clippy on stable, 1.89 and 1.96, all tests with GPU and C++ tests required, C++/Rust replay parity for every sample in `samples/parity.toml`, the physics determinism hash, Miri, the book, the C++ SDK with MSVC and, through WSL, with GCC 13/14 and Clang 18, and a wasm32 check of the runtime crates); logs go to `target/ci-local/`. Pass step names to run only some of them:
+Run the checks from the CI workflow locally (formatting, clippy on stable and 1.96, all tests with GPU and C++ tests required, C++/Rust replay parity for every sample in `samples/parity.toml`, the physics determinism hash, Miri, the book, the C++ SDK with MSVC and, through WSL, with GCC 13/14 and Clang 18, and a wasm32 check of the runtime crates); logs go to `target/ci-local/`. Pass step names to run only some of them:
 ```bash
 scripts/ci-local.sh
 ```

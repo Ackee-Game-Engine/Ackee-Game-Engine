@@ -1,5 +1,6 @@
 //! Generates the binary assets of `samples/demo_assets`: a grid texture, three sounds and
-//! the animated robot model (also copied to `samples/ragdoll_playground_assets`).
+//! the animated robot model (also copied to `samples/ragdoll_playground_assets`, and with the
+//! pickup sound to `samples/net_arena_assets`).
 //!
 //! cargo run -p ackee_engine --example make_demo_assets
 
@@ -44,15 +45,23 @@ fn main() {
         .flat_map(|&freq| tone(freq, freq, 0.15, 0.45))
         .collect::<Vec<_>>();
 
-    for (name, samples) in [("pickup", pickup), ("jump", jump), ("win", win)] {
+    for (name, samples) in [("pickup", &pickup), ("jump", &jump), ("win", &win)] {
         let path = root.join(format!("sounds/{name}.wav"));
-        ackee_engine::audio::write_wav(&path, RATE, &samples).unwrap();
+        ackee_engine::audio::write_wav(&path, RATE, samples).unwrap();
         println!("wrote {}", path.display());
     }
+    let arena_pickup = root.join("../net_arena_assets/sounds/pickup.wav");
+    std::fs::create_dir_all(arena_pickup.parent().unwrap()).unwrap();
+    ackee_engine::audio::write_wav(&arena_pickup, RATE, &pickup).unwrap();
+    println!("wrote {}", arena_pickup.display());
     println!("wrote {}", texture.display());
 
     let gltf = robot::gltf();
-    for assets in ["demo_assets", "ragdoll_playground_assets"] {
+    for assets in [
+        "demo_assets",
+        "ragdoll_playground_assets",
+        "net_arena_assets",
+    ] {
         let model = root.join("..").join(assets).join("models/robot.gltf");
         std::fs::create_dir_all(model.parent().unwrap()).unwrap();
         std::fs::write(&model, &gltf).unwrap();

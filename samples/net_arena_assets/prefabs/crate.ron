@@ -1,0 +1,9 @@
+// A wooden crate: a one-metre dynamic box the server simulates and clients show interpolated.
+// Shots knock it about.
+(
+    mesh: Some(Cube),
+    material: Some((base_color: (0.62, 0.45, 0.27, 1.0), roughness: 0.85)),
+    rigid_body: Some((mass: Some(8.0))),
+    collider: Some((shape: Cuboid(half_extents: (0.5, 0.5, 0.5)), friction: 0.7, layer: "crate")),
+    replicated: Some(()),
+)

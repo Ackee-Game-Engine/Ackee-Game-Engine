@@ -187,6 +187,10 @@ impl Offense {
 /// Strike points a client may hold before the server disconnects it: a few bad messages, or
 /// a sustained RPC flood.
 pub const STRIKE_LIMIT: f32 = 50.0;
+/// Metres a replicated entity may move in one simulated tick before the server treats the
+/// move as a teleport: 240 m/s at 60 Hz, faster than anything gameplay moves smoothly.
+pub const TELEPORT_DISTANCE: f32 = 4.0;
+
 /// Strike points that drain from every client each second.
 pub const STRIKE_DECAY: f32 = 10.0;
 
@@ -224,6 +228,11 @@ pub struct ServerSession {
     kicked: HashSet<PeerId>,
     /// The strike points a client may hold ([`STRIKE_LIMIT`] by default).
     pub strike_limit: f32,
+    /// Where each replicated entity was after the last tick, to notice teleports.
+    positions: HashMap<Entity, Vec3>,
+    /// Metres a replicated entity may move in one tick before clients are told it teleported
+    /// ([`TELEPORT_DISTANCE`] by default).
+    pub teleport_distance: f32,
 }
 
 impl ServerSession {
@@ -521,6 +530,8 @@ pub fn start_server(
         strikes: HashMap::new(),
         kicked: HashSet::new(),
         strike_limit: STRIKE_LIMIT,
+        positions: HashMap::new(),
+        teleport_distance: TELEPORT_DISTANCE,
     });
     world.insert_resource(role);
     set_input_source(world, true);
@@ -694,6 +705,7 @@ pub fn net_tick(world: &mut World) {
         session.session.advance_tick();
         let (tick, tick_rate) = (session.session.tick(), session.session.config().tick_rate);
         lag::record(world);
+        detect_teleports(world);
         ragdoll::capture(world, tick, tick_rate);
         return;
     }
@@ -709,6 +721,37 @@ pub fn net_tick(world: &mut World) {
     };
     record_prediction(world, &registry, tick);
     world.insert_resource(registry);
+}
+
+/// Server, after a simulated tick: marks replicated entities that moved farther than
+/// [`ServerSession::teleport_distance`] since the last tick as [`Teleported`], so clients
+/// snap them instead of sliding them there (a respawn, say). Gameplay may still insert the
+/// marker itself for shorter jumps.
+fn detect_teleports(world: &mut World) {
+    let now: Vec<(Entity, Vec3)> = world
+        .query_ref::<(Entity, &Replicated)>()
+        .filter_map(|(entity, _)| Some((entity, world_transform(world, entity)?.translation)))
+        .collect();
+    let Some(session) = world.resource_mut::<ServerSession>() else {
+        return;
+    };
+    let limit = session.teleport_distance;
+    let mut jumped = Vec::new();
+    let mut positions = HashMap::with_capacity(now.len());
+    for (entity, position) in now {
+        if session
+            .positions
+            .get(&entity)
+            .is_some_and(|before| before.distance(position) > limit)
+        {
+            jumped.push(entity);
+        }
+        positions.insert(entity, position);
+    }
+    session.positions = positions;
+    for entity in jumped {
+        let _ = world.insert(entity, Teleported);
+    }
 }
 
 /// Post-update: a server sends spawns, despawns and this interval's snapshots; a client
@@ -1426,6 +1469,20 @@ fn apply_snapshot(world: &mut World, registry: &ReplicationRegistry, update: Sna
             .filter_map(|(e, id)| session.snapshots.values(*id).map(|v| (*e, v.clone())))
             .collect()
     };
+    // What the notify-flagged fields hold now, to announce what the correction changes.
+    let flagged_before: Vec<(Entity, usize, usize, Option<PropertyValue>)> = server_states
+        .iter()
+        .flat_map(|(entity, state)| {
+            state.iter().flat_map(move |(component, fields)| {
+                (0..fields.len()).map(move |field| (*entity, *component, field))
+            })
+        })
+        .filter(|(_, component, field)| is_rep_notify(registry, *component, *field))
+        .map(|(entity, component, field)| {
+            let value = field_value(world, registry, entity, component, field);
+            (entity, component, field, value)
+        })
+        .collect();
     for (entity, state) in &server_states {
         for (component, fields) in state {
             for (field, value) in fields.iter().enumerate() {
@@ -1462,6 +1519,17 @@ fn apply_snapshot(world: &mut World, registry: &ReplicationRegistry, update: Sna
             record_prediction(world, registry, t);
         }
     }
+
+    // A correction that changed a notify-flagged value (the server's word, not something the
+    // client predicted) announces it like any other replicated change.
+    let changed: Vec<(Entity, usize, usize)> = flagged_before
+        .into_iter()
+        .filter(|(entity, component, field, before)| {
+            *before != field_value(world, registry, *entity, *component, *field)
+        })
+        .map(|(entity, component, field, _)| (entity, component, field))
+        .collect();
+    notify_fields(world, registry, changed);
 
     // Hide the jump: keep showing the old place and fade towards the new one.
     let mut offsets = Vec::new();
@@ -1703,6 +1771,35 @@ fn apply_changes(world: &mut World, registry: &ReplicationRegistry, changes: &[F
             notify.push((entity, change.component, change.field));
         }
     }
+    notify_fields(world, registry, notify);
+}
+
+/// Whether a replicated field calls its component's notify function when it changes.
+fn is_rep_notify(registry: &ReplicationRegistry, component: usize, field: usize) -> bool {
+    registry
+        .component(component)
+        .and_then(|c| c.fields().get(field))
+        .is_some_and(|f| f.meta.flags.contains(FieldFlags::REP_NOTIFY))
+}
+
+fn field_value(
+    world: &World,
+    registry: &ReplicationRegistry,
+    entity: Entity,
+    component: usize,
+    field: usize,
+) -> Option<PropertyValue> {
+    registry
+        .read(world, entity, component)
+        .and_then(|values| values.get(field).cloned())
+}
+
+/// Calls the notify functions of fields whose replicated value changed, in order.
+fn notify_fields(
+    world: &mut World,
+    registry: &ReplicationRegistry,
+    notify: Vec<(Entity, usize, usize)>,
+) {
     if notify.is_empty() || world.resource::<ScriptHost>().is_none() {
         return;
     }

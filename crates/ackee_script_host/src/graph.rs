@@ -559,10 +559,7 @@ pub(crate) unsafe fn with_object<T>(
         // SAFETY: the field lies within the live object.
         let ptr = unsafe { object.add(field.offset) };
         // SAFETY: as above; the value has the field's type.
-        if !unsafe { holds(&field.ty, ptr, now) } {
-            // SAFETY: as above.
-            unsafe { store(&field.ty, ptr, now) };
-        }
+        unsafe { store(&field.ty, ptr, now) };
     }
     result
 }
@@ -614,7 +611,9 @@ unsafe fn holds(ty: &TypeDesc, ptr: *const u8, value: &Value) -> bool {
     }
 }
 
-/// Writes `value` to the field at `ptr`: scalars directly, everything else through reflection.
+/// Writes `value` to the field at `ptr` if it differs: scalars and vectors directly (writing the
+/// same bits again changes nothing, so they aren't compared first), everything else through
+/// reflection when [`holds`] says it changed.
 ///
 /// # Safety
 /// `ptr` must point at a live value of type `ty`.
@@ -637,7 +636,9 @@ unsafe fn store(ty: &TypeDesc, ptr: *mut u8, value: &Value) {
             | (TypeDesc::Quat, Value::Quat(v))
             | (TypeDesc::Color, Value::Color(v)) => ptr.cast::<[f32; 4]>().write_unaligned(*v),
             _ => {
-                let _ = ackee_reflect::write(ty, ptr, &PropertyValue::from(value));
+                if !holds(ty, ptr, value) {
+                    let _ = ackee_reflect::write(ty, ptr, &PropertyValue::from(value));
+                }
             }
         }
     }

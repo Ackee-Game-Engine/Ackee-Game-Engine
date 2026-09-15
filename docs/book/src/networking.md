@@ -146,6 +146,31 @@ its lead: a tick or two off runs the simulation 5% faster or slower for a while;
 off (right after joining, or after a hiccup) jumps, then waits for the jumped commands to
 arrive before trusting the reports again.
 
+## Prediction
+
+Waiting for the server before your own character moves would make every game feel
+laggy, so a client **predicts** the entities it owns that are marked `predict: Owner`: it
+simulates them itself, from its own input, ahead of the server (by the lead its clock
+keeps). Their bodies stay dynamic on the client; everything else is driven by snapshots.
+
+Each tick the client records what it predicted. When a snapshot for that tick arrives, the
+server's values are compared with the record (with tolerances that absorb quantization).
+When they agree, nothing happens. When they do not (the server saw a hit, a collision or
+another player the client could not know about), the client takes the server's state for
+that tick and re-simulates every tick since with the commands it sent, running only the
+predicted entities' `on_fixed_tick` and a physics step, up to 16 ticks. The result is the
+server's truth plus the client's newest input.
+
+The jump that would show on screen is hidden: the entity keeps being drawn where it was
+and slides to the corrected place over a tenth of a second (through its render transform,
+not its simulation transform). The client session's `prediction_stats` count checks,
+corrections, re-simulated ticks and snaps.
+
+A predicted rigid body that interacts with other bodies needs the whole physics world at
+the tick being restored; `predict_world` on the client session keeps a physics snapshot
+per tick and restores it before re-simulating. That is exact across machines only with
+deterministic physics (`[physics] deterministic = true`), and costs a snapshot a tick.
+
 ## Joining a server
 
 `ackee_net::session` turns a transport connection into a client of the game. A `NetClient`

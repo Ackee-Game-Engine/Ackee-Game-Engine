@@ -162,6 +162,8 @@ pub mod labels {
     pub const NET_TICK: &str = "net tick";
     /// Post-update, after transforms: sends snapshots and acknowledgements.
     pub const NET_SEND: &str = "net send";
+    /// Post-update, after transforms: fades a client's prediction corrections on screen.
+    pub const NET_SMOOTH: &str = "net smooth";
 }
 
 /// Adds the gameplay systems to a schedule. A frame then runs:
@@ -318,6 +320,12 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
             .label(ANIMATION),
         )
         .add_system(Stage::Update, system(prepare_ui_images).label(UI_IMAGES))
+        .add_system(
+            Stage::PostUpdate,
+            system(crate::netplay::net_smooth)
+                .label(NET_SMOOTH)
+                .after(TRANSFORMS),
+        )
         .add_system(
             Stage::PostUpdate,
             system(crate::netplay::net_send)

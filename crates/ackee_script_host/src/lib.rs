@@ -30,7 +30,7 @@ mod types;
 mod values;
 
 use std::alloc::Layout;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::ptr::NonNull;
 use std::time::{Duration, Instant, SystemTime};
@@ -783,7 +783,7 @@ impl ScriptHost {
     pub fn update(&mut self, world: &mut World, delta_seconds: f32) {
         self.elapsed += f64::from(delta_seconds);
         self.events.clear();
-        self.dispatch(world, delta_seconds, true, "on_tick", |vtable| {
+        self.dispatch(world, delta_seconds, true, None, "on_tick", |vtable| {
             vtable.on_tick
         });
     }
@@ -794,9 +794,32 @@ impl ScriptHost {
     /// `on_begin_play` always comes with an instance's first [`ScriptHost::update`], so an
     /// instance added this frame gets its first fixed tick in the next frame's steps.
     pub fn fixed_update(&mut self, world: &mut World, step_seconds: f32) {
-        self.dispatch(world, step_seconds, false, "on_fixed_tick", |vtable| {
-            vtable.on_fixed_tick
-        });
+        self.dispatch(
+            world,
+            step_seconds,
+            false,
+            None,
+            "on_fixed_tick",
+            |vtable| vtable.on_fixed_tick,
+        );
+    }
+
+    /// `on_fixed_tick` for the scripts of `entities` only: a networked client re-simulating
+    /// the entities it predicts.
+    pub fn fixed_update_entities(
+        &mut self,
+        world: &mut World,
+        step_seconds: f32,
+        entities: &HashSet<Entity>,
+    ) {
+        self.dispatch(
+            world,
+            step_seconds,
+            false,
+            Some(entities),
+            "on_fixed_tick",
+            |vtable| vtable.on_fixed_tick,
+        );
     }
 
     fn dispatch(
@@ -804,6 +827,7 @@ impl ScriptHost {
         world: &mut World,
         seconds: f32,
         begin_play: bool,
+        only: Option<&HashSet<Entity>>,
         callback_name: &str,
         callback: impl Fn(&slot::ScriptVTable) -> Option<ackee_script_api::AckeeTickFn>,
     ) {
@@ -820,6 +844,9 @@ impl ScriptHost {
             let _scope = ackee_core::profile::is_enabled()
                 .then(|| ackee_core::profile::scope(ty.qualified_name.clone()));
             for entity in world.entities_with(ty.component_id) {
+                if only.is_some_and(|only| !only.contains(&entity)) {
+                    continue;
+                }
                 let Some(slot_ptr) = world.get_mut_by_id(entity, ty.component_id) else {
                     continue;
                 };

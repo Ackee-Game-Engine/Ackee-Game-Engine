@@ -70,9 +70,20 @@ authority. That leaves the well-trodden server-authoritative model with client p
   acknowledgements report how far the newest command reached, and the client corrects
   small errors by running up to 5% faster or slower (scaling its fixed step) and large
   ones by a jump followed by a settle period, so latency does not make it oscillate.
-- **Planned, in the milestones that follow:** prediction of
-  the owner's entities with re-simulation from the last authoritative tick (at most 16
-  ticks); interpolation of everything else two snapshot intervals behind; RPCs on the Phase 6
+- **Prediction** (added with the prediction milestone): a client simulates the entities it
+  owns that are marked `predict: Owner` ahead of the server, from its own commands, and
+  records their replicated values after every tick. A snapshot's values for a predicted
+  entity are compared with the record for its tick, with tolerances that absorb
+  quantization. On a mismatch the client writes the server's state for that tick and
+  re-simulates the ticks since, replaying the commands it sent, by running `on_fixed_tick`
+  for the predicted entities only and a physics step, at most 16 ticks (further behind it
+  takes the server's state as it is). The visible jump is hidden by an offset between the
+  old and the corrected pose that decays over a tenth of a second, applied to the render
+  transform only. Predicted bodies stay dynamic on the client; an opt-in `predict_world`
+  keeps a whole physics snapshot per tick and restores it before re-simulating, which is
+  exact across machines only with deterministic physics. Ownership travels to clients in
+  its own reliable message, on join and on change.
+- **Planned, in the milestones that follow:** interpolation of everything else two snapshot intervals behind; RPCs on the Phase 6
   function registry with ownership checks and rate limits; and lag compensation from 250 ms
   of hitbox history.
 

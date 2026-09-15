@@ -27,6 +27,15 @@ pub fn player_executable() -> Result<PathBuf, String> {
     }
 }
 
+/// The dedicated server to run and package: `ACKEE_SERVER`, or `ackee_server` next to this
+/// executable.
+pub fn server_executable() -> Result<PathBuf, String> {
+    match std::env::var_os("ACKEE_SERVER") {
+        Some(path) => Ok(PathBuf::from(path)),
+        None => sibling_executable("ackee_server"),
+    }
+}
+
 /// An Ackee executable (`ackee_player`, `ackee_editor`) next to this one.
 pub fn sibling_executable(name: &str) -> Result<PathBuf, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;

@@ -323,6 +323,21 @@ impl Transport for UdpServer {
     }
 }
 
+/// The netcode protocol id Ackee games use: "ACKEE" and the session protocol version, so
+/// builds with another wire format never exchange packets. Which game is running is the
+/// handshake's business (its schema hash).
+pub const PROTOCOL_ID: u64 = 0x4143_4b45_4500_0000 | crate::session::PROTOCOL_VERSION as u64;
+
+/// A client id for an insecure connection: random, from 1 to 2³¹ − 1 (ids reach gameplay as
+/// 32-bit numbers).
+pub fn random_client_id() -> u64 {
+    use std::hash::{BuildHasher, Hasher};
+    let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
+    hasher.write_u128(unix_now().as_nanos());
+    hasher.write_u32(std::process::id());
+    (hasher.finish() % ((1 << 31) - 1)) + 1
+}
+
 /// The client end of a UDP transport.
 #[derive(Debug)]
 pub struct UdpClient {

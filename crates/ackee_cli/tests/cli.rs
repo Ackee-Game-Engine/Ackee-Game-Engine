@@ -295,6 +295,65 @@ fn package_assembles_a_runnable_game() {
     );
     let report = std::fs::read_to_string(report).unwrap();
     assert!(report.contains("\"score\": 110"), "{report}");
+
+    // With --server the package also carries the dedicated server, which starts from its
+    // server.toml alone.
+    let refused = Command::new(env!("CARGO_BIN_EXE_ackee"))
+        .args(["package", "samples/blaster_rust", "--static", "--server"])
+        .current_dir(repo())
+        .output()
+        .unwrap();
+    assert!(
+        !refused.status.success() && text(&refused).contains("--static"),
+        "{}",
+        text(&refused)
+    );
+    let real_server = bin_dir.join(format!("ackee_server{}", std::env::consts::EXE_SUFFIX));
+    if !real_server.is_file() {
+        eprintln!("skipping the packaged server: build ackee_server to include it");
+        return;
+    }
+    let out = Command::new(env!("CARGO_BIN_EXE_ackee"))
+        .args([
+            "package",
+            "samples/blaster_rust",
+            "--out",
+            out_dir.to_str().unwrap(),
+            "--server",
+        ])
+        .current_dir(repo())
+        .env(
+            "CARGO_TARGET_DIR",
+            repo().join("target/ackee-test-modules/cli"),
+        )
+        .env("ACKEE_PLAYER", &player)
+        .env("ACKEE_SERVER", &real_server)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", text(&out));
+    let server = out_dir.join(format!(
+        "blaster_rust_server{}",
+        std::env::consts::EXE_SUFFIX
+    ));
+    assert!(server.is_file(), "{}", text(&out));
+    let config = std::fs::read_to_string(out_dir.join("server.toml")).unwrap();
+    assert!(
+        config.contains("[server]") && config.contains("listen = \"0.0.0.0:7777\""),
+        "{config}"
+    );
+    let run = Command::new(&server)
+        .args(["--frames", "30", "--listen", "127.0.0.1:0"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    let output = text(&run);
+    assert!(run.status.success(), "{output}");
+    assert!(
+        output.contains("loaded blaster_rust")
+            && output.contains("listening on 127.0.0.1:")
+            && output.contains("stopped after 30 frames"),
+        "{output}"
+    );
 }
 
 #[test]

@@ -18,6 +18,7 @@
 //! instantiate the same thing.
 
 use std::collections::{HashMap, HashSet};
+use std::net::SocketAddr;
 use std::time::Duration;
 
 use ackee_core::FixedTime;
@@ -487,6 +488,37 @@ pub fn start_client(world: &mut World, transport: impl Transport + 'static) -> R
     set_input_source(world, true);
     rpc::set_function_router(world, true);
     Ok(())
+}
+
+/// Serves the current world over UDP at `bind` (port 0 picks a free one) as `role`, with the
+/// `[net]` settings' client limit. The server is insecure: anyone who can reach the port may
+/// connect, and the handshake admits only builds of the same game. Returns the address it
+/// is bound to.
+pub fn host_udp(world: &mut World, bind: SocketAddr, role: NetRole) -> Result<SocketAddr, String> {
+    use ackee_net::transport::udp::{PROTOCOL_ID, UdpServer, UdpServerConfig, unix_now};
+    let config = world.resource::<NetConfig>().cloned().unwrap_or_default();
+    let server = UdpServer::bind(UdpServerConfig {
+        max_clients: config.max_clients as usize,
+        now: unix_now(),
+        ..UdpServerConfig::new(bind, PROTOCOL_ID)
+    })
+    .map_err(|e| format!("cannot listen on {bind}: {e}"))?;
+    let address = server
+        .public_addr()
+        .ok_or_else(|| format!("the server bound to {bind} has no address"))?;
+    start_server(world, server, role)?;
+    Ok(address)
+}
+
+/// Connects the current world to a server started with [`host_udp`], under a random client
+/// id, which it returns.
+pub fn join_udp(world: &mut World, server: SocketAddr) -> Result<u64, String> {
+    use ackee_net::transport::udp::{PROTOCOL_ID, UdpClient, random_client_id, unix_now};
+    let id = random_client_id();
+    let client = UdpClient::connect_insecure(server, PROTOCOL_ID, id, unix_now())
+        .map_err(|e| format!("cannot connect to {server}: {e}"))?;
+    start_client(world, client)?;
+    Ok(id)
 }
 
 /// Ends whichever session runs and goes back to standalone play. Entities the server

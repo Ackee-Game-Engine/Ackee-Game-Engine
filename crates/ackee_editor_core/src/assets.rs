@@ -197,16 +197,31 @@ mod tests {
         let entries = list_directory(&root).unwrap();
         let summary: Vec<(&str, AssetKind)> =
             entries.iter().map(|e| (e.name.as_str(), e.kind)).collect();
+        // Folders first, in name order, then files. Play-in-editor may have left a
+        // `saves` folder behind, so look for the ones the sample ships rather than
+        // taking the first few.
+        let folders: Vec<&str> = summary
+            .iter()
+            .take_while(|(_, kind)| *kind == AssetKind::Folder)
+            .map(|(name, _)| *name)
+            .collect();
+        for expected in [
+            "materials",
+            "models",
+            "prefabs",
+            "replays",
+            "sounds",
+            "textures",
+        ] {
+            assert!(folders.contains(&expected), "{expected} in {folders:?}");
+        }
+        assert!(folders.is_sorted(), "{folders:?}");
         assert_eq!(
-            summary[..6],
-            [
-                ("materials", AssetKind::Folder),
-                ("models", AssetKind::Folder),
-                ("prefabs", AssetKind::Folder),
-                ("replays", AssetKind::Folder),
-                ("sounds", AssetKind::Folder),
-                ("textures", AssetKind::Folder),
-            ]
+            folders.len(),
+            summary
+                .iter()
+                .filter(|(_, k)| *k == AssetKind::Folder)
+                .count()
         );
         assert!(summary.contains(&("level.ron", AssetKind::Scene)));
         assert!(summary.contains(&("input.ron", AssetKind::InputMap)));

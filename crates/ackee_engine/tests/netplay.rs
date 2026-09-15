@@ -2,6 +2,10 @@
 //! one process. Level entities line up by id, dynamic entities arrive through spawn
 //! messages, snapshots keep clients at the server's state, and a lossy link still ends in
 //! the same place.
+//!
+//! Interpolation is off here (`interpolate: false`), so a client holds the exact pose of
+//! the snapshot it applied and replication can be checked value for value; the smoothing
+//! interpolation adds is in `net_interpolation.rs`.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -18,11 +22,11 @@ use ackee_engine::scene::{EngineRequests, Name, PrefabRequest};
 
 const LEVEL: &str = r#"(entities: [
     (id: Some(1), name: Some("Floor"), transform: (translation: (0.0, -0.5, 0.0)), collider: Some((shape: Cuboid(half_extents: (20.0, 0.5, 20.0))))),
-    (id: Some(2), name: Some("Crate"), transform: (translation: (0.0, 4.0, 0.0), rotation: (0.2, 0.3, 0.1)), rigid_body: Some(()), collider: Some(()), replicated: Some(())),
-    (id: Some(3), name: Some("Sign"), transform: (translation: (5.0, 1.0, 0.0)), replicated: Some((relevancy: Distance, distance: 10.0))),
+    (id: Some(2), name: Some("Crate"), transform: (translation: (0.0, 4.0, 0.0), rotation: (0.2, 0.3, 0.1)), rigid_body: Some(()), collider: Some(()), replicated: Some((interpolate: false))),
+    (id: Some(3), name: Some("Sign"), transform: (translation: (5.0, 1.0, 0.0)), replicated: Some((relevancy: Distance, distance: 10.0, interpolate: false))),
 ])"#;
 
-const BOX_PREFAB: &str = r#"(name: Some("Box"), rigid_body: Some(()), collider: Some(()), replicated: Some((priority: 2.0)))"#;
+const BOX_PREFAB: &str = r#"(name: Some("Box"), rigid_body: Some(()), collider: Some(()), replicated: Some((priority: 2.0, interpolate: false)))"#;
 
 const BOX_ID: NetId = NetId(ackee_engine::net::ALLOCATED_IDS_START);
 

@@ -83,7 +83,19 @@ authority. That leaves the well-trodden server-authoritative model with client p
   keeps a whole physics snapshot per tick and restores it before re-simulating, which is
   exact across machines only with deterministic physics. Ownership travels to clients in
   its own reliable message, on join and on change.
-- **Planned, in the milestones that follow:** interpolation of everything else two snapshot intervals behind; RPCs on the Phase 6
+- **Interpolation** (added with the interpolation milestone): every replicated entity a
+  client does not predict, marked `interpolate` (the default), is shown at a render tick
+  behind the client's estimate of the server's clock, not at the newest snapshot's tick.
+  The delay is two snapshot intervals plus twice the smoothed distance of arriving
+  snapshots from that estimate, so a jittery link is shown further back rather than made
+  to stutter. Each such entity keeps its last 32 poses by tick; between two it blends
+  (linear for position and scale, spherical for rotation), past the newest it carries the
+  last motion on for at most 250 ms, then holds. Snapshots feed the buffers instead of the
+  entity's transform; an entity that becomes predicted loses its buffer. A `Teleported`
+  marker on the server sets a flag in the transform's replicated fields for one snapshot:
+  clients drop the poses before it and snap, since blending through a teleport would show
+  the entity crossing ground it never touched.
+- **Planned, in the milestones that follow:** RPCs on the Phase 6
   function registry with ownership checks and rate limits; and lag compensation from 250 ms
   of hitbox history.
 
@@ -92,8 +104,10 @@ authority. That leaves the well-trodden server-authoritative model with client p
   express, and every machine runs the same fixed-step gameplay code.
 - **Good:** level entities cost no spawn traffic, and the same scene gives the same ids on
   every machine.
-- **Cost:** clients see remote entities in the past and their own player only as predicted;
-  the prediction and interpolation milestones exist to hide that.
+- **Cost:** clients see remote entities in the past and their own player only as predicted.
+  Prediction and interpolation hide the stutter, not the delay: an interpolated entity is
+  shown two snapshot intervals plus the jitter behind where the server has it, which lag
+  compensation has to account for when the server judges a shot.
 - **Cost:** the tick rate is global: a project that wants a faster server simulation pays for
   it on every client too.
 - **Not yet verified:** the handshake has no rate limit on connection attempts; the

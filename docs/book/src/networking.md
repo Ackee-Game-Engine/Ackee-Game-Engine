@@ -171,6 +171,39 @@ the tick being restored; `predict_world` on the client session keeps a physics s
 per tick and restores it before re-simulating. That is exact across machines only with
 deterministic physics (`[physics] deterministic = true`), and costs a snapshot a tick.
 
+## Interpolation
+
+Snapshots arrive thirty times a second, late and unevenly, while the game draws as fast as
+the screen allows. Moving a remote entity to each pose as it lands would make it stutter, so
+a client keeps each one's recent poses by server tick and draws it at a **render tick** that
+trails its estimate of the server's clock. The delay is two snapshot intervals plus twice the
+measured jitter, so there is nearly always a newer pose to move towards.
+
+Between two poses the entity blends: linearly for position and scale, the short way round
+for rotation. Past the newest pose it carries on with the last motion it had, for at most
+250 ms, then holds still until something arrives. This applies to every replicated entity
+with `interpolate: true` (the default) that the client does not predict; predicted entities
+are the client's own simulation, and `interpolate: false` puts an entity at the snapshot's
+pose the moment it lands, which suits anything that must not lag.
+
+A teleport is not something to slide through. When something on the server moves an entity
+somewhere it could not have walked, it adds the `Teleported` marker component; the next
+snapshot carries the flag in the transform, clients throw away the poses before it and snap
+there, and the server clears the mark once the snapshot has gone out.
+
+```rust
+// Engine-side Rust, sending a player to the other end of the level.
+world.get_mut::<Transform>(player).unwrap().translation = spawn_point;
+world.insert(player, Teleported);
+```
+
+The marker is an engine component today, so gameplay modules cannot add it by name yet;
+the networking ABI milestone gives both languages the call.
+
+The client session's `interpolation_stats` count how many frames were interpolated,
+extrapolated or held, and how many teleports arrived: interpolated should dominate, and a
+lot of holding means snapshots are not keeping up.
+
 ## Joining a server
 
 `ackee_net::session` turns a transport connection into a client of the game. A `NetClient`

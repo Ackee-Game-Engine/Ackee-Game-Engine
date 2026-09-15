@@ -30,3 +30,87 @@ pub const RAGDOLL: u8 = 12;
 pub fn kind(bytes: &[u8]) -> Option<u8> {
     bytes.first().copied()
 }
+
+/// The largest message of `kind` a server accepts from a client; `None` for kinds clients
+/// never send. A server treats anything else as misbehavior.
+///
+/// Every limit sits well above the largest message a correct client makes: a hello is
+/// 13 bytes, an acknowledgement at most 11, an input message with the most actions and axes
+/// an input map may have under 800, and an RPC at most [`crate::rpc::MAX_RPC_BYTES`].
+pub fn max_from_client(kind: u8) -> Option<usize> {
+    match kind {
+        HELLO => Some(64),
+        ACK => Some(32),
+        INPUT => Some(1024),
+        RPC => Some(crate::rpc::MAX_RPC_BYTES),
+        _ => None,
+    }
+}
+
+/// The largest message of `kind` a client accepts from a server; `None` for kinds servers
+/// never send.
+///
+/// Spawns carry every replicated field of an entity and a snapshot may exceed its budget
+/// for one large entity, so both may use the transport's whole
+/// [`MAX_MESSAGE_BYTES`](crate::MAX_MESSAGE_BYTES); the rest are small.
+pub fn max_from_server(kind: u8) -> Option<usize> {
+    match kind {
+        WELCOME | REFUSED => Some(64),
+        SPAWN | SNAPSHOT => Some(crate::MAX_MESSAGE_BYTES),
+        DESPAWN | OWNER | INPUT_ACK => Some(64),
+        RPC => Some(crate::rpc::MAX_RPC_BYTES),
+        RAGDOLL => Some(4096),
+        _ => None,
+    }
+}
+
+/// Whether a server accepts `bytes` from a client, by its kind and size.
+pub fn acceptable_from_client(bytes: &[u8]) -> bool {
+    kind(bytes)
+        .and_then(max_from_client)
+        .is_some_and(|max| bytes.len() <= max)
+}
+
+/// Whether a client accepts `bytes` from a server, by its kind and size.
+pub fn acceptable_from_server(bytes: &[u8]) -> bool {
+    kind(bytes)
+        .and_then(max_from_server)
+        .is_some_and(|max| bytes.len() <= max)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_kind_has_a_direction_and_a_limit() {
+        for kind in [HELLO, ACK, INPUT, RPC] {
+            assert!(max_from_client(kind).is_some(), "clients send {kind}");
+        }
+        for kind in [
+            WELCOME, REFUSED, SPAWN, DESPAWN, SNAPSHOT, INPUT_ACK, OWNER, RPC, RAGDOLL,
+        ] {
+            assert!(max_from_server(kind).is_some(), "servers send {kind}");
+        }
+        for kind in [0, 13, 200, 255, WELCOME, SPAWN, SNAPSHOT, OWNER, RAGDOLL] {
+            assert!(
+                max_from_client(kind).is_none(),
+                "clients do not send {kind}"
+            );
+        }
+        assert!(max_from_server(HELLO).is_none() && max_from_server(ACK).is_none());
+    }
+
+    #[test]
+    fn messages_are_judged_by_kind_and_size() {
+        assert!(acceptable_from_client(&[ACK, 1]));
+        assert!(!acceptable_from_client(&[]));
+        assert!(!acceptable_from_client(&[SNAPSHOT, 1]));
+        let mut rpc = vec![RPC; crate::rpc::MAX_RPC_BYTES];
+        assert!(acceptable_from_client(&rpc));
+        rpc.push(0);
+        assert!(!acceptable_from_client(&rpc));
+        assert!(acceptable_from_server(&rpc[..100]));
+        assert!(!acceptable_from_server(&[INPUT; 8]));
+    }
+}

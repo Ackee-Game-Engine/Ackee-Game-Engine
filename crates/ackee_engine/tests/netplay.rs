@@ -308,3 +308,128 @@ fn a_spawned_box_carries_its_prefab_components_and_values() {
     assert!(client.world().resource::<ClientSession>().is_none());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A session client over a raw transport, joined to `server`, that sends what a test says.
+fn raw_client(hub: &LoopbackHub, server: &Simulation) -> ackee_engine::net::NetClient {
+    let schema = server
+        .world()
+        .resource::<ServerSession>()
+        .unwrap()
+        .session
+        .schema_hash();
+    ackee_engine::net::NetClient::new(hub.client(), schema)
+}
+
+fn step_with_raw(games: &mut [&mut Simulation], raw: &mut [&mut ackee_engine::net::NetClient]) {
+    for client in raw.iter_mut() {
+        client.flush();
+    }
+    step_all(games);
+    for client in raw.iter_mut() {
+        client.update(Duration::from_secs_f64(1.0 / 60.0));
+    }
+}
+
+#[test]
+fn a_misbehaving_client_is_disconnected_and_the_rest_play_on() {
+    use ackee_engine::net::{Channel, PeerId, wire};
+    use ackee_engine::netplay::{Offense, STRIKE_LIMIT};
+
+    let dir = assets("strikes");
+    let hub = LoopbackHub::with_seed(9);
+    let mut server = game(&dir);
+    let mut good = game(&dir);
+    start_server(
+        server.world_mut(),
+        hub.server().unwrap(),
+        NetRole::DedicatedServer,
+    )
+    .unwrap();
+    start_client(good.world_mut(), hub.client()).unwrap();
+    let mut clumsy = raw_client(&hub, &server);
+    let mut hostile = raw_client(&hub, &server);
+    let mut huge = raw_client(&hub, &server);
+    for _ in 0..10 {
+        step_with_raw(
+            &mut [&mut server, &mut good],
+            &mut [&mut clumsy, &mut hostile, &mut huge],
+        );
+    }
+    for client in [&clumsy, &hostile, &huge] {
+        assert!(client.is_joined(), "{:?}", client.state());
+    }
+    let session = |server: &Simulation| {
+        let session = server.world().resource::<ServerSession>().unwrap();
+        (session.stats, session.session.clients().len())
+    };
+    assert_eq!(session(&server).1, 4);
+
+    // A few malformed messages cost points that drain away: the client stays.
+    let clumsy_id = clumsy.client_id().unwrap();
+    for _ in 0..3 {
+        let send = clumsy
+            .transport_mut()
+            .send(PeerId::SERVER, Channel::Unreliable, &[wire::ACK]);
+        send.unwrap();
+    }
+    step_with_raw(&mut [&mut server, &mut good], &mut [&mut clumsy]);
+    step_with_raw(&mut [&mut server, &mut good], &mut [&mut clumsy]);
+    let points = |server: &Simulation, peer| {
+        server
+            .world()
+            .resource::<ServerSession>()
+            .unwrap()
+            .strikes(peer)
+    };
+    let held = points(&server, clumsy_id);
+    assert!(
+        held > 2.0 * Offense::Malformed.points() && held <= 3.0 * Offense::Malformed.points(),
+        "{held}"
+    );
+    assert_eq!(session(&server).0.offenses, 3);
+    for _ in 0..240 {
+        step_with_raw(&mut [&mut server, &mut good], &mut [&mut clumsy]);
+    }
+    assert_eq!(points(&server, clumsy_id), 0.0, "the points drained");
+    assert!(clumsy.is_joined());
+
+    // Messages of kinds clients never send, and on channels they never use: disconnected.
+    let unexpected = (STRIKE_LIMIT / Offense::Unexpected.points()) as usize + 1;
+    for i in 0..unexpected {
+        let channel = if i % 2 == 0 {
+            Channel::Unreliable
+        } else {
+            Channel::ReliableUnordered
+        };
+        hostile
+            .transport_mut()
+            .send(PeerId::SERVER, channel, &[wire::SNAPSHOT, 1, 2, 3])
+            .unwrap();
+    }
+    // Messages over their kind's limit: disconnected sooner.
+    let rpc = vec![wire::RPC; wire::max_from_client(wire::RPC).unwrap() + 1];
+    for _ in 0..3 {
+        huge.transport_mut()
+            .send(PeerId::SERVER, Channel::ReliableOrdered, &rpc)
+            .unwrap();
+    }
+    for _ in 0..30 {
+        step_with_raw(
+            &mut [&mut server, &mut good],
+            &mut [&mut clumsy, &mut hostile, &mut huge],
+        );
+    }
+    let (stats, clients) = session(&server);
+    assert_eq!(stats.kicked, 2, "{stats:?}");
+    assert_eq!(clients, 2, "the good client and the clumsy one remain");
+    assert!(!hostile.is_joined(), "{:?}", hostile.state());
+    assert!(!huge.is_joined(), "{:?}", huge.state());
+    assert!(clumsy.is_joined());
+    let good_session = good.world().resource::<ClientSession>().unwrap();
+    assert!(good_session.session.is_joined());
+    assert_eq!(
+        good_session.stats.offenses, 0,
+        "the server sent nothing out of line"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

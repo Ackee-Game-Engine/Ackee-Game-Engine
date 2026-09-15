@@ -763,6 +763,23 @@ pub struct RagdollDesc {
     /// The clips a get-up plays when the character lies face down or face up.
     pub get_up_face_down_clip: String,
     pub get_up_face_up_clip: String,
+    /// How a replicated entity's ragdoll plays on clients.
+    #[serde(skip_serializing_if = "is_default_network")]
+    pub network: RagdollNetworkDesc,
+}
+
+fn is_default_network(network: &RagdollNetworkDesc) -> bool {
+    *network == RagdollNetworkDesc::Cosmetic
+}
+
+/// How a ragdoll plays in a networked game.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum RagdollNetworkDesc {
+    /// Clients simulate their own from the server's mode changes, impulses and get-ups.
+    #[default]
+    Cosmetic,
+    /// Clients show the server's pose (for ragdolls gameplay depends on).
+    Replicated,
 }
 
 impl Default for RagdollDesc {
@@ -775,6 +792,7 @@ impl Default for RagdollDesc {
             total_mass: None,
             get_up_face_down_clip: "GetUpFront".into(),
             get_up_face_up_clip: "GetUpBack".into(),
+            network: RagdollNetworkDesc::Cosmetic,
         }
     }
 }

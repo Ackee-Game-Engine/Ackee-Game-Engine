@@ -2,9 +2,9 @@
 
 > Phase 9 is in progress. This chapter grows with it; today it covers the simulation model,
 > the `[net]` settings, replicated entities, snapshots, input, prediction, interpolation,
-> RPCs, lag compensation, networking from gameplay code, joining a server, and the
-> transport layer. The plan for the rest (networked ragdolls, a dedicated server and
-> networked play in the editor) is in
+> RPCs, ragdolls, lag compensation, networking from gameplay code, joining a server, and the
+> transport layer. The plan for the rest (a dedicated server, networked play in the editor,
+> security work and the net_arena sample) is in
 > [the roadmap](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/ROADMAP.md).
 
 Ackee's networking lives in the `ackee_net` crate. Gameplay code will not talk to it
@@ -326,6 +326,13 @@ health: i32,
 ```cpp
 ACKEE_PROPERTY(std::int32_t, health, ackee::replicated, ackee::notify("on_health")) = 100;
 ```
+
+## Ragdolls
+
+Ragdolls on replicated entities replicate their mode and are either cosmetic (clients repeat
+the server's hits and mode changes and pull their root bone toward the server's) or
+replicated (clients show the server's pose, ten times a second). See
+[Ragdolls](ragdolls.md#networking).
 
 ## Lag compensation
 

@@ -23,6 +23,8 @@ pub const INPUT_ACK: u8 = 9;
 pub const OWNER: u8 = 10;
 /// A call to a gameplay function on another machine (reliable ordered or unreliable).
 pub const RPC: u8 = 11;
+/// Something gameplay did to a cosmetic ragdoll, for clients to repeat (reliable ordered).
+pub const RAGDOLL: u8 = 12;
 
 /// The kind of a message, if it has one.
 pub fn kind(bytes: &[u8]) -> Option<u8> {

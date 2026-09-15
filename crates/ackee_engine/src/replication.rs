@@ -12,7 +12,7 @@ use ackee_core::math::{Quat, Vec3};
 use ackee_ecs::{Entity, World};
 use ackee_net::{ReplicationRegistry, ReplicationSource, Teleported};
 use ackee_physics::{CharacterController, Physics, RigidBody};
-use ackee_ragdoll::{Ragdoll, RagdollMode};
+use ackee_ragdoll::{NetworkPose, Ragdoll, RagdollMode, RagdollNetwork};
 use ackee_reflect::{FieldDesc, FieldFlags, FieldMeta, PropertyValue, Quantization, TypeDesc};
 use ackee_render::animation::Animator;
 use ackee_scene::Transform;
@@ -358,8 +358,11 @@ impl ReplicationSource for AnimatorSource {
     }
 }
 
-/// A ragdoll's mode. Fields: `blend` (read-only), `mode` (0 kinematic, 1 dynamic, 2
-/// powered, 3 partial), `root_bone` (for partial).
+/// A ragdoll's mode and network pose. Fields: `blend` (read-only), `mode` (0 kinematic, 1
+/// dynamic, 2 powered, 3 partial), `pose` (every bone's rotation, for a replicated ragdoll
+/// that is not kinematic; empty otherwise), `root` (the root bone's position while not
+/// kinematic, for both kinds), `root_bone` (for partial). The server captures the pose
+/// `NETWORK_POSE_RATE` times a second, so it changes (and is sent) that often.
 #[derive(Debug)]
 struct RagdollSource;
 
@@ -367,6 +370,17 @@ impl RagdollSource {
     fn fields() -> Vec<FieldDesc> {
         vec![
             field("mode", TypeDesc::I32, None),
+            // Any quantization makes rotations smallest-three.
+            field(
+                "pose",
+                TypeDesc::Array(Box::new(TypeDesc::Quat)),
+                quantized(-1.0, 1.0, 10),
+            ),
+            field(
+                "root",
+                TypeDesc::Vec3,
+                quantized(-WORLD_EXTENT, WORLD_EXTENT, POSITION_BITS),
+            ),
             field("root_bone", TypeDesc::String, None),
             field("blend", TypeDesc::F32, quantized(0.0, 1.0, 8)),
         ]
@@ -396,9 +410,20 @@ impl ReplicationSource for RagdollSource {
 
     fn read(&self, world: &World, entity: Entity) -> Option<Vec<PropertyValue>> {
         let ragdoll = world.get::<Ragdoll>(entity)?;
+        let captured = ragdoll.captured_network_pose();
+        let pose = match (ragdoll.network, captured) {
+            (RagdollNetwork::Replicated, Some(pose)) => pose
+                .rotations
+                .iter()
+                .map(|r| PropertyValue::Quat(r.to_array()))
+                .collect(),
+            _ => Vec::new(),
+        };
         Some(vec![
             PropertyValue::F32(ragdoll.blend()),
             PropertyValue::I32(Self::mode_index(ragdoll.mode())),
+            PropertyValue::Array(pose),
+            vec3(captured.map_or(Vec3::ZERO, |p| p.root)),
             PropertyValue::String(Self::root_bone(ragdoll.mode()).to_owned()),
         ])
     }
@@ -431,9 +456,47 @@ impl ReplicationSource for RagdollSource {
                 };
                 if Self::mode_index(&mode) != Self::mode_index(ragdoll.mode()) {
                     ragdoll.set_mode(mode, CLIENT_CROSS_FADE);
+                    if index == 0 {
+                        ragdoll.set_root_target(None);
+                    }
                 }
             }
             2 => {
+                let PropertyValue::Array(items) = value else {
+                    return Err(format!("expected an array, got {}", value.kind().name()));
+                };
+                if items.is_empty() {
+                    ragdoll.set_network_pose(None);
+                    return Ok(());
+                }
+                if ragdoll.network != RagdollNetwork::Replicated {
+                    return Ok(());
+                }
+                let rotations = items
+                    .iter()
+                    .map(|item| match item {
+                        PropertyValue::Quat(q) => Ok(Quat::from_array(*q).normalize()),
+                        other => Err(format!("expected a Quat, got {}", other.kind().name())),
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                let root = ragdoll
+                    .network_target()
+                    .map(|target| target.root)
+                    .or_else(|| ragdoll.network_pose().map(|pose| pose.root))
+                    .unwrap_or(Vec3::ZERO);
+                ragdoll.set_network_pose(Some(NetworkPose { root, rotations }));
+            }
+            3 => {
+                let root = as_vec3(value)?;
+                if ragdoll.network == RagdollNetwork::Replicated {
+                    ragdoll.set_network_root(root);
+                } else if *ragdoll.mode() != RagdollMode::Kinematic && root != Vec3::ZERO {
+                    ragdoll.set_root_target(Some(root));
+                } else {
+                    ragdoll.set_root_target(None);
+                }
+            }
+            4 => {
                 let root_bone = as_str(value)?;
                 if let RagdollMode::Partial { root_bone: current } = ragdoll.mode()
                     && current != root_bone
@@ -446,7 +509,7 @@ impl ReplicationSource for RagdollSource {
                     );
                 }
             }
-            _ => return Err("Ragdoll has three fields".into()),
+            _ => return Err("Ragdoll has five fields".into()),
         }
         Ok(())
     }

@@ -1,6 +1,6 @@
 [package]
 name = "ackee_graph"
-description = "Visual scripting: graph assets (`*.graph.ron`), the node registry and the compiler to register bytecode; the VM follows in Phase 10."
+description = "Visual scripting: graph assets (`*.graph.ron`), the node registry, the compiler to register bytecode and the VM."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,8 +12,13 @@ publish = false
 ackee_reflect.workspace = true
 ackee_scene.workspace = true
 ackee_vfs.workspace = true
+glam.workspace = true
 ron.workspace = true
 serde.workspace = true
+
+[[bench]]
+name = "dispatch"
+harness = false
 
 [lints]
 workspace = true

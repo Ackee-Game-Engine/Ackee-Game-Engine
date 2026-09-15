@@ -1,6 +1,6 @@
 # ADR 0024: Graph execution: compiler and bytecode
 
-- **Status:** Accepted (compiler); the VM milestone completes it
+- **Status:** Accepted
 - **Date:** 2026-09-15
 
 ## Context
@@ -59,6 +59,34 @@ execution model that:
 - **The bytecode is data.** `CompiledGraph` holds variables with defaults, bodies (register types,
   instructions, one `Origin` per instruction), event entries, a constant pool and a name pool.
   `disassemble` prints it, which the compiler tests compare.
+
+## The VM (Phase 10d)
+- **Values.** `Value` holds numbers, vectors, rotations, colors, entities and enums inline and
+  shares text, arrays, structs and matrices behind `Arc`, so a register is 24 bytes and copying
+  between registers never copies contents.
+- **Program and instance.** A `Program` is a compiled graph with its constants converted and
+  its register defaults ready; an `Instance` is one component: variables, the registers of each
+  event graph, and suspended events. An event graph's registers move into the running frame and
+  back, so every register access is one indexed read.
+- **Hosts.** Everything outside the graph (engine functions, component functions and fields,
+  function libraries) goes through the `Host` trait, with entity bits and 0 for the graph's own
+  entity. The crate stays independent of the script host, and tests use recording hosts.
+- **Waiting.** `WaitSeconds` and `WaitTick` suspend the frame (program counter and local call
+  stack) with a resume condition on the instance clock; `tick` advances the clock and resumes
+  in suspension order. An event that reaches a wait the same event is already suspended at ends
+  there, which is Unreal's Delay behaviour and keeps a retriggered Tween from doubling.
+- **Failures.** Each `fire`, `call` and resumption gets 1,000,000 instructions. Running out, a
+  While loop's cap, nesting past 256 calls, an array index out of range, integer division by
+  zero and host errors end that event with a `RuntimeError` naming the node; what it did so far
+  stays, and the instance keeps working. Nothing in the VM panics on any compiled graph (the
+  random-graph tests run every graph that compiles).
+- **Math.** glam's operations (and its operation order) for vectors, rotations and matrices;
+  wrapping integers; Rust `as` conversions (floats saturate into integers, NaN becomes 0).
+- **Speed.** A two-operand numeric fast path, no allocation on math instructions, and unused
+  Set outputs not copied. The dispatch bench runs a 12-instruction Tick in about 105 ns on the
+  development machine. A switch interpreter pays a few nanoseconds per instruction; if the
+  engine-level comparison needs more, superinstructions for common pure chains are the next
+  step (still no JIT).
 
 ## Consequences
 - **Good:** the compiler is testable on its own (disassembly snapshots), and everything a graph

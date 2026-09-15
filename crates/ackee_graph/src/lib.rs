@@ -18,6 +18,9 @@
 //! - [`mod@compile`]: the compiler, from an asset to a [`CompiledGraph`] of register bytecode
 //!   ([`compile::bytecode`]) through macro expansion, typing with wildcard inference and
 //!   implicit conversions, and code generation, with diagnostics at node and pin.
+//! - [`vm`]: the register interpreter that runs a [`Program`] for an [`Instance`], reaching the
+//!   engine through a [`Host`], with suspended events, an instruction budget and
+//!   [`RuntimeError`]s that name the node.
 //!
 //! The crate has no UI and no `unsafe`, and builds for the web.
 
@@ -28,6 +31,7 @@ pub mod compile;
 pub mod diagnostic;
 pub mod registry;
 pub mod types;
+pub mod vm;
 
 mod validate;
 
@@ -45,3 +49,4 @@ pub use registry::{
     Wildcard, custom_events,
 };
 pub use types::{PinType, TypeError, TypeExpr, is_identifier};
+pub use vm::{Host, Instance, Program, RuntimeError, Value};

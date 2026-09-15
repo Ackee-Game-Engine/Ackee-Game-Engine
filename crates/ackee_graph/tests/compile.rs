@@ -89,8 +89,7 @@ fn pure_nodes_run_once_per_step_with_implicit_conversions() {
   6  LoadVar r1 <- count                              ; node 4
   7  Multiply.i32 r4 <- r1, r1                        ; node 6
   8  StoreVar count <- r4                             ; node 5
-  9  Copy r5 <- r4                                    ; node 5
- 10  Ret                                              ; node 5
+  9  Ret                                              ; node 5
 "#,
     );
     let graph = compile(&text).graph.unwrap();
@@ -384,8 +383,7 @@ fn tweens_blend_every_tick() {
  13  JumpIf r7 -> 5                                   ; node 2
  14  Ret                                              ; node 2
  15  StoreVar color <- r9                             ; node 4
- 16  Copy r10 <- r9                                   ; node 4
- 17  Ret                                              ; node 4
+ 16  Ret                                              ; node 4
 "#,
     );
 }
@@ -507,10 +505,9 @@ fn custom_events_components_and_libraries_are_called() {
   2  CallComponent keypad_rust.Keypad.CheckCode on entity 0v0 ("1234") -> (r1) ; node 4
   3  CallNative find_entity ("Door") -> (r2)          ; node 6
   4  SetField Transform.translation of r2 <- (0, 1, 0) ; node 5
-  5  Copy r3 <- (0, 1, 0)                             ; node 5
-  6  Ret                                              ; node 5
-  7  CallNative log (r4) -> ()                        ; node 8
-  8  Ret                                              ; node 8
+  5  Ret                                              ; node 5
+  6  CallNative log (r3) -> ()                        ; node 8
+  7  Ret                                              ; node 8
 "#,
     );
     let graph = compile(&text).graph.unwrap();

@@ -1,0 +1,670 @@
+//! Running compiled graphs: events, variables, flow control, functions, latent nodes, host
+//! calls, and the errors that stop an event.
+
+mod support;
+
+use std::collections::BTreeMap;
+
+use ackee_graph::vm::{self, Host, INSTRUCTION_BUDGET, Instance, Program, RuntimeErrorKind, Value};
+use ackee_graph::{EventOp, Section};
+use ackee_reflect::PropertyValue;
+use glam::{Quat, Vec3};
+
+/// Records what graphs ask of the engine.
+#[derive(Default)]
+struct Recorder {
+    log: Vec<String>,
+    fields: BTreeMap<(u64, String, String), Value>,
+    calls: Vec<String>,
+}
+
+impl Host for Recorder {
+    fn call_native(&mut self, name: &str, args: &[Value]) -> Result<Option<Value>, String> {
+        match name {
+            "log" => {
+                self.log.push(args[0].to_string());
+                Ok(None)
+            }
+            "find_entity" => Ok(Some(Value::Entity(42))),
+            "play_sound" => Err(format!("no sound `{}`", args[0])),
+            other => Err(format!("unknown native `{other}`")),
+        }
+    }
+
+    fn call_component(
+        &mut self,
+        target: u64,
+        component: &str,
+        function: &str,
+        args: &[Value],
+    ) -> Result<Vec<Value>, String> {
+        self.calls
+            .push(format!("{target}:{component}.{function}({})", args[0]));
+        Ok(vec![Value::Bool(args[0].as_str() == Some("1234"))])
+    }
+
+    fn call_library(&mut self, _: &str, _: &str, _: &[Value]) -> Result<Vec<Value>, String> {
+        Err("no libraries".into())
+    }
+
+    fn get_field(&mut self, target: u64, component: &str, field: &str) -> Result<Value, String> {
+        self.fields
+            .get(&(target, component.into(), field.into()))
+            .cloned()
+            .ok_or_else(|| format!("entity {target} has no {component}.{field}"))
+    }
+
+    fn set_field(
+        &mut self,
+        target: u64,
+        component: &str,
+        field: &str,
+        value: &Value,
+    ) -> Result<(), String> {
+        self.fields
+            .insert((target, component.into(), field.into()), value.clone());
+        Ok(())
+    }
+}
+
+fn asset(variables: &str, nodes: &str, links: &str, functions: &str) -> String {
+    format!(
+        r#"(
+    version: 1,
+    kind: Component,
+    variables: [{variables}],
+    event_graphs: [
+        (
+            name: "EventGraph",
+            nodes: [{nodes}],
+            links: [{links}],
+        ),
+    ],
+    functions: [{functions}],
+)"#
+    )
+}
+
+fn program(text: &str) -> Program {
+    let output = support::compile(text);
+    let graph = output
+        .graph
+        .unwrap_or_else(|| panic!("{:#?}", support::messages(&support::compile(text))));
+    Program::new(graph)
+}
+
+fn fire(
+    program: &Program,
+    instance: &mut Instance,
+    host: &mut Recorder,
+    op: EventOp,
+    args: &[Value],
+) {
+    let event = program
+        .event(&op)
+        .unwrap_or_else(|| panic!("no {op:?} event"));
+    vm::fire(program, instance, host, event, args).unwrap_or_else(|e| panic!("{e}"));
+}
+
+#[test]
+fn events_update_variables_across_runs() {
+    let text = asset(
+        r#"(name: "count", type: "i32"), (name: "wrapped", type: "i32")"#,
+        r#"
+        (id: 1, key: "event.Tick"),
+        (id: 2, key: "self.set.count"),
+        (id: 3, key: "math.Add.i32", pins: {"B": 1.0}),
+        (id: 4, key: "self.get.count"),
+        (id: 5, key: "flow.Branch"),
+        (id: 6, key: "math.GreaterEqual.i32", pins: {"B": 3.0}),
+        (id: 7, key: "self.set.count", pins: {"Value": 0.0}),
+        (id: 8, key: "self.set.wrapped"),
+        (id: 9, key: "math.Add.i32", pins: {"B": 1.0}),
+        (id: 10, key: "self.get.wrapped"),
+        "#,
+        r#"
+        (from: (1, "then"), to: (2, "exec")),
+        (from: (4, "Value"), to: (3, "A")),
+        (from: (3, "Result"), to: (2, "Value")),
+        (from: (2, "then"), to: (5, "exec")),
+        (from: (2, "Value"), to: (6, "A")),
+        (from: (6, "Result"), to: (5, "Condition")),
+        (from: (5, "True"), to: (7, "exec")),
+        (from: (7, "then"), to: (8, "exec")),
+        (from: (10, "Value"), to: (9, "A")),
+        (from: (9, "Result"), to: (8, "Value")),
+        "#,
+        "",
+    );
+    let program = program(&text);
+    let mut instance = program.instantiate();
+    let mut host = Recorder::default();
+    for _ in 0..7 {
+        fire(
+            &program,
+            &mut instance,
+            &mut host,
+            EventOp::Tick,
+            &[Value::F32(0.016)],
+        );
+    }
+    assert_eq!(instance.variable(&program, "count"), Some(&Value::I32(1)));
+    assert_eq!(instance.variable(&program, "wrapped"), Some(&Value::I32(2)));
+
+    instance
+        .set_variable(&program, "count", &PropertyValue::I32(2))
+        .unwrap();
+    fire(
+        &program,
+        &mut instance,
+        &mut host,
+        EventOp::Tick,
+        &[Value::F32(0.016)],
+    );
+    assert_eq!(instance.variable(&program, "count"), Some(&Value::I32(0)));
+    assert_eq!(instance.variable(&program, "wrapped"), Some(&Value::I32(3)));
+    assert!(
+        instance
+            .set_variable(&program, "count", &PropertyValue::Bool(true))
+            .is_err()
+    );
+}
+
+#[test]
+fn loops_functions_and_conversions_compute_values() {
+    let text = asset(
+        r#"(name: "sum", type: "i32"), (name: "names", type: "array<asset>", default: Some(["a.wav", "b.wav"]))"#,
+        r#"
+        (id: 1, key: "event.BeginPlay"),
+        (id: 2, key: "flow.ForLoop", pins: {"First": 1.0, "Last": 4.0}),
+        (id: 3, key: "self.set.sum"),
+        (id: 4, key: "math.Add.i32"),
+        (id: 5, key: "self.get.sum"),
+        (id: 6, key: "flow.ForEach"),
+        (id: 7, key: "self.get.names"),
+        (id: 8, key: "native.log"),
+        (id: 9, key: "native.log"),
+        (id: 10, key: "string.From.f32"),
+        (id: 11, key: "self.call.Scaled"),
+        "#,
+        r#"
+        (from: (1, "then"), to: (2, "exec")),
+        (from: (2, "LoopBody"), to: (3, "exec")),
+        (from: (5, "Value"), to: (4, "A")),
+        (from: (2, "Index"), to: (4, "B")),
+        (from: (4, "Result"), to: (3, "Value")),
+        (from: (2, "Completed"), to: (6, "exec")),
+        (from: (7, "Value"), to: (6, "Array")),
+        (from: (6, "LoopBody"), to: (8, "exec")),
+        (from: (6, "Element"), to: (8, "message")),
+        (from: (6, "Completed"), to: (9, "exec")),
+        (from: (5, "Value"), to: (11, "value")),
+        (from: (11, "result"), to: (10, "Value")),
+        (from: (10, "Result"), to: (9, "message")),
+        "#,
+        r#"(
+            name: "Scaled",
+            inputs: [
+                (name: "value", type: "f32"),
+            ],
+            outputs: [
+                (name: "result", type: "f32"),
+            ],
+            flags: [pure],
+            locals: [
+                (name: "factor", type: "f32", default: Some(1.5)),
+            ],
+            nodes: [
+                (id: 1, key: "function.Entry"),
+                (id: 2, key: "math.Multiply.f32"),
+                (id: 3, key: "local.get.factor"),
+                (id: 4, key: "function.Return"),
+            ],
+            links: [
+                (from: (1, "then"), to: (4, "exec")),
+                (from: (1, "value"), to: (2, "A")),
+                (from: (3, "Value"), to: (2, "B")),
+                (from: (2, "Result"), to: (4, "result")),
+            ],
+        )"#,
+    );
+    let program = program(&text);
+    let mut instance = program.instantiate();
+    let mut host = Recorder::default();
+    fire(&program, &mut instance, &mut host, EventOp::BeginPlay, &[]);
+    assert_eq!(instance.variable(&program, "sum"), Some(&Value::I32(10)));
+    // The i32 sum is widened to f32 for the function, which scales it by its local.
+    assert_eq!(host.log, ["a.wav", "b.wav", "15"]);
+
+    // Functions can be called by the host too.
+    let outputs = vm::call(
+        &program,
+        &mut instance,
+        &mut host,
+        "Scaled",
+        &[Value::F32(2.0)],
+    )
+    .unwrap();
+    assert_eq!(outputs, [Value::F32(3.0)]);
+    assert!(vm::call(&program, &mut instance, &mut host, "Nope", &[]).is_err());
+    assert!(vm::call(&program, &mut instance, &mut host, "Scaled", &[]).is_err());
+}
+
+#[test]
+fn delays_suspend_events_until_their_time() {
+    let text = asset(
+        "",
+        r#"
+        (id: 1, key: "event.BeginPlay"),
+        (id: 2, key: "native.log", pins: {"message": "start"}),
+        (id: 3, key: "latent.Delay", pins: {"Duration": 1.0}),
+        (id: 4, key: "native.log", pins: {"message": "later"}),
+        (id: 5, key: "latent.NextTick"),
+        (id: 6, key: "native.log", pins: {"message": "next tick"}),
+        "#,
+        r#"
+        (from: (1, "then"), to: (2, "exec")),
+        (from: (2, "then"), to: (3, "exec")),
+        (from: (3, "then"), to: (4, "exec")),
+        (from: (4, "then"), to: (5, "exec")),
+        (from: (5, "then"), to: (6, "exec")),
+        "#,
+        "",
+    );
+    let program = program(&text);
+    let mut instance = program.instantiate();
+    let mut host = Recorder::default();
+    fire(&program, &mut instance, &mut host, EventOp::BeginPlay, &[]);
+    assert_eq!(host.log, ["start"]);
+    assert_eq!(instance.suspended(), 1);
+
+    // A second run reaching the pending Delay ends there: no second "later".
+    fire(&program, &mut instance, &mut host, EventOp::BeginPlay, &[]);
+    assert_eq!(host.log, ["start", "start"]);
+    assert_eq!(instance.suspended(), 1);
+
+    assert!(vm::tick(&program, &mut instance, &mut host, 0.5).is_empty());
+    assert_eq!(host.log.len(), 2);
+    assert!(vm::tick(&program, &mut instance, &mut host, 0.5).is_empty());
+    assert_eq!(host.log, ["start", "start", "later"]);
+    // The NextTick waits for the tick after the one it suspended in.
+    assert_eq!(instance.suspended(), 1);
+    assert!(vm::tick(&program, &mut instance, &mut host, 0.016).is_empty());
+    assert_eq!(host.log, ["start", "start", "later", "next tick"]);
+    assert_eq!(instance.suspended(), 0);
+    assert!((instance.time() - 1.016).abs() < 1e-6);
+}
+
+#[test]
+fn tweens_blend_on_every_tick_and_finish_exactly() {
+    let text = asset(
+        r#"(name: "tint", type: "color"), (name: "turn", type: "quat")"#,
+        r#"
+        (id: 1, key: "event.BeginPlay"),
+        (id: 2, key: "latent.Tween", pins: {"Duration": 1.0, "From": [0.0, 0.0, 0.0, 0.0], "To": [1.0, 0.5, 0.0, 1.0]}),
+        (id: 3, key: "self.set.tint"),
+        (id: 4, key: "native.log", pins: {"message": "done"}),
+        "#,
+        r#"
+        (from: (1, "then"), to: (2, "exec")),
+        (from: (2, "Update"), to: (3, "exec")),
+        (from: (2, "Value"), to: (3, "Value")),
+        (from: (2, "Finished"), to: (4, "exec")),
+        "#,
+        "",
+    );
+    let program = program(&text);
+    let mut instance = program.instantiate();
+    let mut host = Recorder::default();
+    fire(&program, &mut instance, &mut host, EventOp::BeginPlay, &[]);
+    // Nothing changes until the first tick; colors start opaque black.
+    assert_eq!(
+        instance.variable(&program, "tint"),
+        Some(&Value::Color([0.0, 0.0, 0.0, 1.0]))
+    );
+    vm::tick(&program, &mut instance, &mut host, 0.25);
+    assert_eq!(
+        instance.variable(&program, "tint"),
+        Some(&Value::Color([0.25, 0.125, 0.0, 0.25]))
+    );
+    for _ in 0..3 {
+        vm::tick(&program, &mut instance, &mut host, 0.25);
+    }
+    assert_eq!(
+        instance.variable(&program, "tint"),
+        Some(&Value::Color([1.0, 0.5, 0.0, 1.0]))
+    );
+    assert_eq!(host.log, ["done"]);
+    assert_eq!(instance.suspended(), 0);
+}
+
+#[test]
+fn node_state_persists_between_events() {
+    let text = asset(
+        "",
+        r#"
+        (id: 1, key: "event.Tick"),
+        (id: 2, key: "flow.Sequence", settings: {"outputs": 3.0}),
+        (id: 3, key: "flow.DoOnce"),
+        (id: 4, key: "native.log", pins: {"message": "once"}),
+        (id: 5, key: "flow.FlipFlop"),
+        (id: 6, key: "native.log", pins: {"message": "A"}),
+        (id: 7, key: "native.log", pins: {"message": "B"}),
+        (id: 8, key: "flow.Gate", pins: {"StartClosed": true}),
+        (id: 9, key: "native.log", pins: {"message": "gate"}),
+        (id: 10, key: "event.BeginPlay"),
+        "#,
+        r#"
+        (from: (1, "then"), to: (2, "exec")),
+        (from: (2, "then_0"), to: (3, "exec")),
+        (from: (3, "Completed"), to: (4, "exec")),
+        (from: (2, "then_1"), to: (5, "exec")),
+        (from: (5, "A"), to: (6, "exec")),
+        (from: (5, "B"), to: (7, "exec")),
+        (from: (2, "then_2"), to: (8, "Enter")),
+        (from: (8, "Exit"), to: (9, "exec")),
+        (from: (10, "then"), to: (8, "Open")),
+        "#,
+        "",
+    );
+    let program = program(&text);
+    let mut instance = program.instantiate();
+    let mut host = Recorder::default();
+    let tick = |instance: &mut Instance, host: &mut Recorder| {
+        fire(&program, instance, host, EventOp::Tick, &[Value::F32(0.1)]);
+    };
+    tick(&mut instance, &mut host);
+    tick(&mut instance, &mut host);
+    fire(&program, &mut instance, &mut host, EventOp::BeginPlay, &[]);
+    tick(&mut instance, &mut host);
+    assert_eq!(host.log, ["once", "A", "B", "A", "gate"]);
+}
+
+#[test]
+fn custom_events_components_fields_switches_and_macros_run() {
+    let text = r#"(
+    version: 1,
+    kind: Component,
+    variables: [
+        (name: "mode", type: "DoorMode", default: Some("Sliding")),
+    ],
+    event_graphs: [
+        (
+            name: "EventGraph",
+            nodes: [
+                (id: 1, key: "event.BeginPlay"),
+                (id: 2, key: "self.call.Unlock", pins: {"code": "1234"}),
+                (id: 3, key: "event.Custom", settings: {"name": "Unlock", "params": [{"name": "code", "type": "string"}]}),
+                (id: 4, key: "call.Keypad.CheckCode"),
+                (id: 5, key: "flow.Branch"),
+                (id: 6, key: "set.Transform.translation", pins: {"Value": [0.0, 3.0, 0.0]}),
+                (id: 7, key: "native.find_entity", pins: {"name": "Door"}),
+                (id: 8, key: "flow.SwitchEnum.DoorMode"),
+                (id: 9, key: "self.get.mode"),
+                (id: 10, key: "self.macro.Twice", pins: {"Text": "sliding"}),
+                (id: 11, key: "native.log"),
+                (id: 12, key: "string.From.vec3"),
+                (id: 13, key: "get.Transform.translation"),
+            ],
+            links: [
+                (from: (1, "then"), to: (2, "exec")),
+                (from: (3, "then"), to: (4, "exec")),
+                (from: (3, "code"), to: (4, "Code")),
+                (from: (4, "then"), to: (5, "exec")),
+                (from: (4, "Result"), to: (5, "Condition")),
+                (from: (5, "True"), to: (6, "exec")),
+                (from: (7, "Result"), to: (6, "Target")),
+                (from: (6, "then"), to: (8, "exec")),
+                (from: (9, "Value"), to: (8, "Selection")),
+                (from: (8, "Sliding"), to: (10, "In")),
+                (from: (10, "Out"), to: (11, "exec")),
+                (from: (7, "Result"), to: (13, "Target")),
+                (from: (13, "Value"), to: (12, "Value")),
+                (from: (12, "Result"), to: (11, "message")),
+            ],
+        ),
+    ],
+    macros: [
+        (
+            name: "Twice",
+            inputs: [
+                (name: "In", type: "exec"),
+                (name: "Text", type: "string"),
+            ],
+            outputs: [
+                (name: "Out", type: "exec"),
+            ],
+            nodes: [
+                (id: 1, key: "macro.Entry"),
+                (id: 2, key: "native.log"),
+                (id: 3, key: "native.log"),
+                (id: 4, key: "macro.Exit"),
+            ],
+            links: [
+                (from: (1, "In"), to: (2, "exec")),
+                (from: (1, "Text"), to: (2, "message")),
+                (from: (2, "then"), to: (3, "exec")),
+                (from: (1, "Text"), to: (3, "message")),
+                (from: (3, "then"), to: (4, "Out")),
+            ],
+        ),
+    ],
+)"#;
+    let program = program(text);
+    let mut instance = program.instantiate();
+    let mut host = Recorder::default();
+    fire(&program, &mut instance, &mut host, EventOp::BeginPlay, &[]);
+    assert_eq!(host.calls, ["0:keypad_rust.Keypad.CheckCode(1234)"]);
+    assert_eq!(
+        host.fields[&(42, "Transform".to_owned(), "translation".to_owned())],
+        Value::Vec3([0.0, 3.0, 0.0])
+    );
+    assert_eq!(host.log, ["sliding", "sliding", "(0, 3, 0)"]);
+
+    // The same event with a wrong code stops at the Branch; another mode skips the macro.
+    let unlock = program.event(&EventOp::Custom("Unlock".into())).unwrap();
+    host.log.clear();
+    instance
+        .set_variable(&program, "mode", &PropertyValue::Enum(0))
+        .unwrap();
+    vm::fire(
+        &program,
+        &mut instance,
+        &mut host,
+        unlock,
+        &[Value::String("0000".into())],
+    )
+    .unwrap();
+    vm::fire(
+        &program,
+        &mut instance,
+        &mut host,
+        unlock,
+        &[Value::String("1234".into())],
+    )
+    .unwrap();
+    assert!(host.log.is_empty());
+    assert_eq!(host.calls.len(), 3);
+    assert!(vm::fire(&program, &mut instance, &mut host, unlock, &[]).is_err());
+}
+
+#[test]
+fn graph_math_matches_glam() {
+    let text = asset(
+        r#"(name: "out", type: "vec3"), (name: "angle", type: "f32", default: Some(0.7))"#,
+        r#"
+        (id: 1, key: "event.BeginPlay"),
+        (id: 2, key: "self.set.out"),
+        (id: 3, key: "math.Rotate.quat", pins: {"Vector": [1.0, 2.0, 3.0]}),
+        (id: 4, key: "math.FromAxisAngle.quat", pins: {"Axis": [0.3, 1.0, -0.2]}),
+        (id: 5, key: "self.get.angle"),
+        (id: 6, key: "math.Lerp.vec3", pins: {"B": [-4.0, 0.25, 8.0], "Alpha": 0.37}),
+        "#,
+        r#"
+        (from: (1, "then"), to: (2, "exec")),
+        (from: (5, "Value"), to: (4, "Angle")),
+        (from: (4, "Result"), to: (3, "Rotation")),
+        (from: (3, "Result"), to: (6, "A")),
+        (from: (6, "Result"), to: (2, "Value")),
+        "#,
+        "",
+    );
+    let program = program(&text);
+    let mut instance = program.instantiate();
+    fire(
+        &program,
+        &mut instance,
+        &mut Recorder::default(),
+        EventOp::BeginPlay,
+        &[],
+    );
+    let rotation = Quat::from_axis_angle(Vec3::new(0.3, 1.0, -0.2).normalize(), 0.7);
+    let expected = (rotation * Vec3::new(1.0, 2.0, 3.0)).lerp(Vec3::new(-4.0, 0.25, 8.0), 0.37);
+    assert_eq!(
+        instance.variable(&program, "out"),
+        Some(&Value::Vec3(expected.to_array()))
+    );
+}
+
+#[test]
+fn runtime_errors_stop_the_event_and_name_the_node() {
+    let text = asset(
+        r#"(name: "divisor", type: "i32"), (name: "reached", type: "bool")"#,
+        r#"
+        (id: 1, key: "event.BeginPlay"),
+        (id: 2, key: "self.set.divisor", pins: {"Value": 5.0}),
+        (id: 3, key: "self.set.reached", pins: {"Value": true}),
+        (id: 4, key: "math.Divide.i32", pins: {"A": 10.0}),
+        (id: 5, key: "self.get.divisor"),
+        (id: 6, key: "event.Tick"),
+        (id: 7, key: "flow.While", settings: {"max_iterations": 20.0}, pins: {"Condition": true}),
+        (id: 8, key: "event.EndPlay"),
+        (id: 9, key: "flow.While", settings: {"max_iterations": 4000000.0}, pins: {"Condition": true}),
+        (id: 10, key: "native.play_sound"),
+        (id: 11, key: "event.Custom", settings: {"name": "Deep"}),
+        (id: 12, key: "self.call.Deep"),
+        "#,
+        r#"
+        (from: (1, "then"), to: (3, "exec")),
+        (from: (5, "Value"), to: (4, "B")),
+        (from: (4, "Result"), to: (2, "Value")),
+        (from: (6, "then"), to: (7, "exec")),
+        (from: (8, "then"), to: (9, "exec")),
+        (from: (9, "LoopBody"), to: (10, "exec")),
+        (from: (11, "then"), to: (12, "exec")),
+        "#,
+        "",
+    )
+    .replace(
+        r#"(from: (1, "then"), to: (3, "exec")),"#,
+        r#"(from: (1, "then"), to: (2, "exec")),
+        (from: (2, "then"), to: (3, "exec")),"#,
+    )
+    .replace(r#"(id: 2, key: "self.set.divisor", pins: {"Value": 5.0}),"#, r#"(id: 2, key: "self.set.divisor"),"#);
+    let program = program(&text);
+    let mut instance = program.instantiate();
+    let mut host = Recorder::default();
+    let event = |op| program.event(&op).unwrap();
+
+    // `divisor` is 0: the division fails, and the event stops before `reached` is set.
+    let error = vm::fire(
+        &program,
+        &mut instance,
+        &mut host,
+        event(EventOp::BeginPlay),
+        &[],
+    )
+    .unwrap_err();
+    assert_eq!(
+        error.kind,
+        RuntimeErrorKind::Math("division by zero".into())
+    );
+    assert_eq!(error.section, Section::EventGraph("EventGraph".into()));
+    assert_eq!(
+        error.to_string(),
+        "event graph `EventGraph`, node 4: division by zero"
+    );
+    assert_eq!(
+        instance.variable(&program, "reached"),
+        Some(&Value::Bool(false))
+    );
+
+    // The instance is still fine: with a divisor, the event completes.
+    instance
+        .set_variable(&program, "divisor", &PropertyValue::I32(5))
+        .unwrap();
+    vm::fire(
+        &program,
+        &mut instance,
+        &mut host,
+        event(EventOp::BeginPlay),
+        &[],
+    )
+    .unwrap();
+    assert_eq!(instance.variable(&program, "divisor"), Some(&Value::I32(2)));
+    assert_eq!(
+        instance.variable(&program, "reached"),
+        Some(&Value::Bool(true))
+    );
+
+    let error = vm::fire(
+        &program,
+        &mut instance,
+        &mut host,
+        event(EventOp::Tick),
+        &[Value::F32(0.0)],
+    )
+    .unwrap_err();
+    assert_eq!(error.kind, RuntimeErrorKind::LoopLimit(20));
+    assert_eq!(
+        error.to_string(),
+        "event graph `EventGraph`, node 7: a While loop ran 20 times"
+    );
+
+    // A loop whose body fails reports the body's failure; one allowed to run millions of
+    // times runs out of budget.
+    let error = vm::fire(
+        &program,
+        &mut instance,
+        &mut host,
+        event(EventOp::EndPlay),
+        &[],
+    )
+    .unwrap_err();
+    assert_eq!(error.kind, RuntimeErrorKind::Host("no sound ``".into()));
+    assert_eq!(error.origin.node.0, 10);
+
+    let error = vm::fire(
+        &program,
+        &mut instance,
+        &mut host,
+        event(EventOp::Custom("Deep".into())),
+        &[],
+    )
+    .unwrap_err();
+    assert_eq!(error.kind, RuntimeErrorKind::CallDepth);
+
+    let busy = asset(
+        "",
+        r#"
+        (id: 1, key: "event.BeginPlay"),
+        (id: 2, key: "flow.While", settings: {"max_iterations": 4000000000.0}, pins: {"Condition": true}),
+        "#,
+        r#"(from: (1, "then"), to: (2, "exec"))"#,
+        "",
+    );
+    let busy = program_of(&busy);
+    let mut busy_instance = busy.instantiate();
+    let error = vm::fire(&busy, &mut busy_instance, &mut host, 0, &[]).unwrap_err();
+    assert_eq!(error.kind, RuntimeErrorKind::Budget);
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "event graph `EventGraph`, node 2: ran {INSTRUCTION_BUDGET} instructions without finishing"
+        )
+    );
+}
+
+fn program_of(text: &str) -> Program {
+    program(text)
+}

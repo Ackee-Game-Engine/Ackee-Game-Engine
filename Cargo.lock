@@ -151,6 +151,7 @@ dependencies = [
  "ackee_reflect",
  "ackee_scene",
  "ackee_vfs",
+ "glam 0.33.7",
  "ron",
  "serde",
 ]

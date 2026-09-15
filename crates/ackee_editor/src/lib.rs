@@ -4,12 +4,14 @@
 //! inspector (engine components and reflected C++/Rust gameplay properties), content
 //! browser, console and scene settings, plus play-in-editor (alone, or as a server with
 //! client worlds in their own viewports and a Network panel), undo/redo and project
-//! settings. Run it with `ackee edit <project>`.
+//! settings, and the graph editor for visual scripts (with the graph debugger). Run it with
+//! `ackee edit <project>`.
 
 mod app;
 mod console;
 mod content;
 mod gpu;
+mod graph;
 mod hierarchy;
 mod inspector;
 mod network;
@@ -21,6 +23,7 @@ mod window;
 use std::time::Duration;
 
 pub use app::{ClientView, EditorApp, GizmoKind, Tab, ViewCamera};
+pub use graph::{GraphTab, GraphTabs, View as GraphView};
 pub use window::run;
 
 use ackee_editor_core::{Editor, EditorOptions};

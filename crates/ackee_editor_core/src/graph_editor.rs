@@ -1,0 +1,1258 @@
+//! Editing graph assets without a user interface: a [`GraphDocument`] is one open
+//! `*.graph.ron` with its own undo history (of [`Edit::Graph`]s), and every change the graph
+//! editor makes goes through it: nodes, wires, pin values and settings, reroutes, comment
+//! boxes, copy and paste as RON, collapsing a selection into a function, variables,
+//! functions and event graphs, references, compiling, and searching the node registry.
+//!
+//! Operations that need to know what a node is take the [`NodeRegistry`] of the loaded game
+//! (`ScriptHost::graph_registry`); the graph's own variables, functions and macros come from
+//! the document itself.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+
+use ackee_engine::graph::compile::implicit_conversion;
+use ackee_engine::graph::{
+    CatalogEntry, Comment, Diagnostic, EventGraph, Function, GraphAsset, GraphBody, GraphContext,
+    GraphKind, Link, Node, NodeDef, NodeId, NodeKind, NodeRegistry, Param, PinDir, PinKind, PinRef,
+    PinType, PropertyLiteral, Section, TypeExpr, Variable,
+};
+use serde::{Deserialize, Serialize};
+
+use crate::history::{Edit, History};
+
+/// An open graph asset.
+#[derive(Debug)]
+pub struct GraphDocument {
+    path: PathBuf,
+    asset: GraphAsset,
+    history: History,
+    saved_state: u64,
+}
+
+/// What a reference search looks for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Reference {
+    Variable(String),
+    /// A function or custom event of the graph.
+    Function(String),
+    Macro(String),
+    /// Nodes whose key is exactly this (`native.log`, `call.Keypad.check_code`).
+    Key(String),
+}
+
+/// A node from the registry's catalog that matched a search.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SearchHit {
+    pub entry: CatalogEntry,
+    /// Higher is better.
+    pub score: i32,
+}
+
+/// Nodes, links and comments copied as text.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+struct Clipboard {
+    nodes: Vec<Node>,
+    links: Vec<Link>,
+    comments: Vec<Comment>,
+}
+
+fn body<'a>(asset: &'a GraphAsset, section: &Section) -> Result<&'a dyn GraphBody, String> {
+    let found: Option<&dyn GraphBody> = match section {
+        Section::EventGraph(name) => asset.event_graph(name).map(|b| b as &dyn GraphBody),
+        Section::Function(name) => asset.function(name).map(|b| b as &dyn GraphBody),
+        Section::Macro(name) => asset.macro_def(name).map(|b| b as &dyn GraphBody),
+        _ => None,
+    };
+    found.ok_or_else(|| format!("the graph has no {}", section_name(section)))
+}
+
+fn body_mut<'a>(
+    asset: &'a mut GraphAsset,
+    section: &Section,
+) -> Result<&'a mut dyn GraphBody, String> {
+    let found: Option<&mut dyn GraphBody> = match section {
+        Section::EventGraph(name) => asset
+            .event_graphs
+            .iter_mut()
+            .find(|b| &b.name == name)
+            .map(|b| b as &mut dyn GraphBody),
+        Section::Function(name) => asset
+            .functions
+            .iter_mut()
+            .find(|b| &b.name == name)
+            .map(|b| b as &mut dyn GraphBody),
+        Section::Macro(name) => asset
+            .macros
+            .iter_mut()
+            .find(|b| &b.name == name)
+            .map(|b| b as &mut dyn GraphBody),
+        _ => None,
+    };
+    found.ok_or_else(|| format!("the graph has no {}", section_name(section)))
+}
+
+/// How a section reads in messages: "event graph `EventGraph`".
+pub fn section_name(section: &Section) -> String {
+    match section {
+        Section::EventGraph(name) => format!("event graph `{name}`"),
+        Section::Function(name) => format!("function `{name}`"),
+        Section::Macro(name) => format!("macro `{name}`"),
+        Section::Variable(name) => format!("variable `{name}`"),
+        Section::Asset => "asset".into(),
+    }
+}
+
+/// Whether a value of pin kind `from` (an output) can feed pin kind `to` (an input).
+pub fn pins_connect(from: &PinKind, to: &PinKind) -> bool {
+    match (from, to) {
+        (PinKind::Exec, PinKind::Exec) => true,
+        (PinKind::Exec, _) | (_, PinKind::Exec) => false,
+        (PinKind::Wildcard(_), _) | (_, PinKind::Wildcard(_)) => true,
+        (PinKind::Value(a), PinKind::Value(b)) => a == b || implicit_conversion(a, b),
+    }
+}
+
+/// A fuzzy match of `query` in `text`: every query character in order, scoring runs of
+/// adjacent characters and word starts. `None` when some character is missing.
+pub fn fuzzy_score(query: &str, text: &str) -> Option<i32> {
+    let query: Vec<char> = query
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .flat_map(char::to_lowercase)
+        .collect();
+    if query.is_empty() {
+        return Some(0);
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let mut score = 0;
+    let mut at = 0;
+    let mut previous: Option<usize> = None;
+    for wanted in query {
+        let found =
+            (at..chars.len()).find(|&i| chars[i].to_lowercase().eq(std::iter::once(wanted)))?;
+        score += 1;
+        if previous.is_some_and(|p| p + 1 == found) {
+            score += 5;
+        }
+        let word_start = found == 0
+            || !chars[found - 1].is_alphanumeric()
+            || (chars[found].is_uppercase() && chars[found - 1].is_lowercase());
+        if word_start {
+            score += 3;
+        }
+        previous = Some(found);
+        at = found + 1;
+    }
+    Some(score * 10 - i32::try_from(chars.len()).unwrap_or(i32::MAX).min(200))
+}
+
+fn unique_name(taken: &BTreeSet<String>, base: &str) -> String {
+    if !taken.contains(base) {
+        return base.to_owned();
+    }
+    (2..)
+        .map(|n| format!("{base}_{n}"))
+        .find(|name| !taken.contains(name))
+        .expect("some suffix is free")
+}
+
+impl GraphDocument {
+    /// Opens a graph file.
+    pub fn open(path: &Path) -> Result<Self, String> {
+        let asset = GraphAsset::load(path).map_err(|e| e.to_string())?;
+        Ok(Self::with_asset(path, asset))
+    }
+
+    /// A document for an asset that isn't saved yet.
+    pub fn with_asset(path: &Path, asset: GraphAsset) -> Self {
+        let history = History::default();
+        let saved_state = history.state_id();
+        Self {
+            path: path.to_owned(),
+            asset,
+            history,
+            saved_state,
+        }
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn asset(&self) -> &GraphAsset {
+        &self.asset
+    }
+
+    pub fn history(&self) -> &History {
+        &self.history
+    }
+
+    pub fn is_dirty(&self) -> bool {
+        self.history.state_id() != self.saved_state
+    }
+
+    /// Writes the asset in its canonical form.
+    pub fn save(&mut self) -> Result<(), String> {
+        self.asset.save(&self.path).map_err(|e| e.to_string())?;
+        self.saved_state = self.history.state_id();
+        Ok(())
+    }
+
+    /// Ends a drag: the next change starts a new undo step.
+    pub fn end_interaction(&mut self) {
+        self.history.seal();
+    }
+
+    pub fn undo(&mut self) -> bool {
+        self.step(History::undo)
+    }
+
+    pub fn redo(&mut self) -> bool {
+        self.step(History::redo)
+    }
+
+    fn step(&mut self, pick: fn(&mut History) -> Option<Edit>) -> bool {
+        match pick(&mut self.history) {
+            Some(Edit::Graph { after, .. }) => {
+                self.asset = *after;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Changes a copy of the asset and records it as one undo step (merged with the last
+    /// one while `merge_key` matches). Nothing is recorded if `change` fails or changes
+    /// nothing.
+    pub fn edit<T>(
+        &mut self,
+        label: &str,
+        merge_key: Option<&str>,
+        change: impl FnOnce(&mut GraphAsset) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let mut after = self.asset.clone();
+        let result = change(&mut after)?;
+        if after != self.asset {
+            let before = std::mem::replace(&mut self.asset, after.clone());
+            self.history.push(
+                Edit::Graph {
+                    path: self.path.clone(),
+                    before: Box::new(before),
+                    after: Box::new(after),
+                },
+                label,
+                merge_key.map(str::to_owned),
+            );
+        }
+        Ok(result)
+    }
+
+    // ----- Reading -----------------------------------------------------------------------
+
+    /// What a node is, according to the registry and this graph.
+    pub fn resolve(
+        &self,
+        registry: &NodeRegistry,
+        section: &Section,
+        node: NodeId,
+    ) -> Option<NodeDef> {
+        let node = body(&self.asset, section).ok()?.node(node)?;
+        registry
+            .resolve(node, &GraphContext::new(&self.asset, section))
+            .ok()
+    }
+
+    /// Every problem the compiler finds, errors first.
+    pub fn compile(&self, registry: &NodeRegistry) -> Vec<Diagnostic> {
+        let mut diagnostics = self.asset.compile(registry).diagnostics;
+        diagnostics.sort_by_key(|d| !d.is_error());
+        diagnostics
+    }
+
+    /// Nodes that use a variable, function, macro or node key.
+    pub fn find_references(&self, reference: &Reference) -> Vec<(Section, NodeId)> {
+        let keys: Vec<String> = match reference {
+            Reference::Variable(name) => {
+                vec![format!("self.get.{name}"), format!("self.set.{name}")]
+            }
+            Reference::Function(name) => vec![format!("self.call.{name}")],
+            Reference::Macro(name) => vec![format!("self.macro.{name}")],
+            Reference::Key(key) => vec![key.clone()],
+        };
+        let mut found = Vec::new();
+        for (section, body) in self.asset.bodies() {
+            for node in body.nodes() {
+                let by_setting = match reference {
+                    Reference::Variable(name) => {
+                        node.key == "event.RepNotify"
+                            && node.settings.get("variable")
+                                == Some(&PropertyLiteral::Text(name.clone()))
+                    }
+                    _ => false,
+                };
+                if by_setting || keys.contains(&node.key) {
+                    found.push((section.clone(), node.id));
+                }
+            }
+        }
+        found
+    }
+
+    /// Nodes the registry offers for `section`, best matches of `query` first. With a pin
+    /// to connect (the kind of a dragged wire's pin, and which way it points), only nodes
+    /// with a pin that connects to it.
+    pub fn search(
+        &self,
+        registry: &NodeRegistry,
+        section: &Section,
+        query: &str,
+        connect_to: Option<(PinDir, &PinKind)>,
+    ) -> Vec<SearchHit> {
+        let ctx = GraphContext::new(&self.asset, section);
+        let mut hits: Vec<SearchHit> = registry
+            .catalog(&ctx)
+            .into_iter()
+            .filter_map(|entry| {
+                let score = [
+                    fuzzy_score(query, &entry.title).map(|s| s + 20),
+                    fuzzy_score(query, &entry.key),
+                    fuzzy_score(query, &format!("{} {}", entry.category, entry.title)),
+                ]
+                .into_iter()
+                .flatten()
+                .max()?;
+                if let Some((dir, kind)) = connect_to {
+                    let mut node = Node::new(NodeId(0), entry.key.clone(), [0.0, 0.0]);
+                    node.settings.clone_from(&entry.settings);
+                    let def = registry.resolve(&node, &ctx).ok()?;
+                    compatible_pin(&def, dir, kind)?;
+                }
+                Some(SearchHit { entry, score })
+            })
+            .collect();
+        hits.sort_by(|a, b| b.score.cmp(&a.score).then(a.entry.key.cmp(&b.entry.key)));
+        hits
+    }
+
+    // ----- Nodes and wires ---------------------------------------------------------------
+
+    /// Adds a node and returns its id.
+    pub fn add_node(
+        &mut self,
+        section: &Section,
+        key: &str,
+        pos: [f32; 2],
+        settings: BTreeMap<String, PropertyLiteral>,
+    ) -> Result<NodeId, String> {
+        self.edit("Add Node", None, |asset| {
+            let body = body_mut(asset, section)?;
+            let id = body.next_id();
+            let mut node = Node::new(id, key, pos);
+            node.settings = settings;
+            body.nodes_mut().push(node);
+            Ok(id)
+        })
+    }
+
+    /// Removes nodes and comments (and the wires of the nodes).
+    pub fn remove(&mut self, section: &Section, ids: &[NodeId]) -> Result<(), String> {
+        self.edit("Delete", None, |asset| {
+            let body = body_mut(asset, section)?;
+            for &id in ids {
+                body.remove_node(id);
+                body.comments_mut().retain(|c| c.id != id);
+            }
+            Ok(())
+        })
+    }
+
+    /// Moves nodes and comments; consecutive moves of a drag are one undo step.
+    pub fn move_items(
+        &mut self,
+        section: &Section,
+        ids: &[NodeId],
+        delta: [f32; 2],
+    ) -> Result<(), String> {
+        self.edit("Move", Some("move"), |asset| {
+            let body = body_mut(asset, section)?;
+            for node in body.nodes_mut().iter_mut().filter(|n| ids.contains(&n.id)) {
+                node.pos = [node.pos[0] + delta[0], node.pos[1] + delta[1]];
+            }
+            for comment in body
+                .comments_mut()
+                .iter_mut()
+                .filter(|c| ids.contains(&c.id))
+            {
+                comment.pos = [comment.pos[0] + delta[0], comment.pos[1] + delta[1]];
+            }
+            Ok(())
+        })
+    }
+
+    /// Wires two pins (in either order). A value input and an execution output hold one
+    /// wire, so connecting replaces theirs; a value input's literal is dropped.
+    pub fn connect(
+        &mut self,
+        registry: &NodeRegistry,
+        section: &Section,
+        a: PinRef,
+        b: PinRef,
+    ) -> Result<(), String> {
+        let link = self.checked_link(registry, section, a, b)?;
+        self.edit("Connect", None, |asset| {
+            add_link(body_mut(asset, section)?, link, registry, section)
+        })
+    }
+
+    fn checked_link(
+        &self,
+        registry: &NodeRegistry,
+        section: &Section,
+        a: PinRef,
+        b: PinRef,
+    ) -> Result<(Link, bool), String> {
+        // Pins are named per direction (a Set node has an input and an output `Value`), so
+        // look at both and take the pair that runs from an output to an input.
+        let pins_of = |pin: &PinRef| {
+            let def = self
+                .resolve(registry, section, pin.node())
+                .ok_or_else(|| format!("node {} is unknown", pin.node()))?;
+            let pins: Vec<_> = def
+                .pins
+                .iter()
+                .filter(|p| p.name == pin.pin())
+                .cloned()
+                .collect();
+            if pins.is_empty() {
+                return Err(format!("`{}` has no pin `{}`", def.title, pin.pin()));
+            }
+            Ok(pins)
+        };
+        let (pas, pbs) = (pins_of(&a)?, pins_of(&b)?);
+        if a.node() == b.node() {
+            return Err("a node can't be wired to itself".into());
+        }
+        let pick = |from: &[ackee_engine::graph::PinDef], to: &[ackee_engine::graph::PinDef]| {
+            let out = from.iter().find(|p| p.dir == PinDir::Out)?;
+            let input = to.iter().find(|p| p.dir == PinDir::In)?;
+            Some((out.clone(), input.clone()))
+        };
+        let (from, to, from_pin, to_pin) = if let Some((fp, tp)) = pick(&pas, &pbs) {
+            (a, b, fp, tp)
+        } else if let Some((fp, tp)) = pick(&pbs, &pas) {
+            (b, a, fp, tp)
+        } else {
+            return Err("wires go from an output to an input".into());
+        };
+        if !pins_connect(&from_pin.kind, &to_pin.kind) {
+            return Err(format!(
+                "`{}` ({}) can't connect to `{}` ({})",
+                from_pin.name, from_pin.kind, to_pin.name, to_pin.kind
+            ));
+        }
+        Ok((Link::new(from, to), from_pin.kind.is_exec()))
+    }
+
+    /// Removes every wire at a pin.
+    pub fn disconnect(&mut self, section: &Section, pin: &PinRef) -> Result<(), String> {
+        self.edit("Disconnect", None, |asset| {
+            body_mut(asset, section)?
+                .links_mut()
+                .retain(|l| &l.from != pin && &l.to != pin);
+            Ok(())
+        })
+    }
+
+    /// Removes one wire.
+    pub fn remove_link(&mut self, section: &Section, link: &Link) -> Result<(), String> {
+        self.edit("Disconnect", None, |asset| {
+            body_mut(asset, section)?.links_mut().retain(|l| l != link);
+            Ok(())
+        })
+    }
+
+    /// Adds a node and wires it to the pin `from` (an input or output, as `dir` says)
+    /// through the new node's first pin that connects.
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_connected_node(
+        &mut self,
+        registry: &NodeRegistry,
+        section: &Section,
+        from: &PinRef,
+        dir: PinDir,
+        key: &str,
+        settings: BTreeMap<String, PropertyLiteral>,
+        pos: [f32; 2],
+    ) -> Result<NodeId, String> {
+        let def = self
+            .resolve(registry, section, from.node())
+            .ok_or("the wire's node is unknown")?;
+        let pin = pin_def(&def, from.pin(), dir)
+            .ok_or("the wire's pin is unknown")?
+            .clone();
+        self.edit("Add Node", None, |asset| {
+            let ctx_asset = asset.clone();
+            let body = body_mut(asset, section)?;
+            let id = body.next_id();
+            let mut node = Node::new(id, key, pos);
+            node.settings = settings;
+            let new_def = registry
+                .resolve(&node, &GraphContext::new(&ctx_asset, section))
+                .map_err(|e| format!("`{key}`: {e:?}"))?;
+            let target = compatible_pin(&new_def, pin.dir, &pin.kind)
+                .ok_or_else(|| format!("`{}` has no pin that connects", new_def.title))?;
+            body.nodes_mut().push(node);
+            let link = match pin.dir {
+                PinDir::Out => Link::new(from.clone(), PinRef::new(id, target)),
+                PinDir::In => Link::new(PinRef::new(id, target), from.clone()),
+            };
+            add_link(body, (link, pin.kind.is_exec()), registry, section)?;
+            Ok(id)
+        })
+    }
+
+    /// Sets (or clears, with `None`) the value of an unconnected input pin.
+    pub fn set_pin_value(
+        &mut self,
+        section: &Section,
+        node: NodeId,
+        pin: &str,
+        value: Option<PropertyLiteral>,
+    ) -> Result<(), String> {
+        let key = format!("pin {node} {pin}");
+        self.edit("Set Pin Value", Some(&key), |asset| {
+            let node = body_mut(asset, section)?
+                .node_mut(node)
+                .ok_or("no such node")?;
+            match value {
+                Some(value) => {
+                    node.pins.insert(pin.to_owned(), value);
+                }
+                None => {
+                    node.pins.remove(pin);
+                }
+            }
+            Ok(())
+        })
+    }
+
+    /// Sets (or clears) a node setting, such as a Sequence's `outputs`.
+    pub fn set_setting(
+        &mut self,
+        section: &Section,
+        node: NodeId,
+        setting: &str,
+        value: Option<PropertyLiteral>,
+    ) -> Result<(), String> {
+        let key = format!("setting {node} {setting}");
+        self.edit("Set Node Setting", Some(&key), |asset| {
+            let node = body_mut(asset, section)?
+                .node_mut(node)
+                .ok_or("no such node")?;
+            match value {
+                Some(value) => {
+                    node.settings.insert(setting.to_owned(), value);
+                }
+                None => {
+                    node.settings.remove(setting);
+                }
+            }
+            Ok(())
+        })
+    }
+
+    /// Sets a node's note.
+    pub fn set_node_comment(
+        &mut self,
+        section: &Section,
+        node: NodeId,
+        comment: Option<String>,
+    ) -> Result<(), String> {
+        self.edit("Set Node Comment", Some("node comment"), |asset| {
+            body_mut(asset, section)?
+                .node_mut(node)
+                .ok_or("no such node")?
+                .comment = comment;
+            Ok(())
+        })
+    }
+
+    /// Splits a wire with a reroute node at `pos`.
+    pub fn insert_reroute(
+        &mut self,
+        registry: &NodeRegistry,
+        section: &Section,
+        link: &Link,
+        pos: [f32; 2],
+    ) -> Result<NodeId, String> {
+        let exec = self
+            .resolve(registry, section, link.from.node())
+            .and_then(|def| pin_def(&def, link.from.pin(), PinDir::Out).map(|p| p.kind.is_exec()))
+            .ok_or("the wire's source is unknown")?;
+        self.edit("Add Reroute", None, |asset| {
+            let body = body_mut(asset, section)?;
+            let index = body
+                .links()
+                .iter()
+                .position(|l| l == link)
+                .ok_or("no such wire")?;
+            let id = body.next_id();
+            let mut node = Node::new(id, "flow.Reroute", pos);
+            if exec {
+                node.settings
+                    .insert("exec".into(), PropertyLiteral::Bool(true));
+            }
+            body.nodes_mut().push(node);
+            let links = body.links_mut();
+            let old = links.remove(index);
+            links.push(Link::new(old.from, PinRef::new(id, "In")));
+            links.push(Link::new(PinRef::new(id, "Out"), old.to));
+            Ok(id)
+        })
+    }
+
+    // ----- Comment boxes -----------------------------------------------------------------
+
+    pub fn add_comment_box(
+        &mut self,
+        section: &Section,
+        pos: [f32; 2],
+        size: [f32; 2],
+        text: &str,
+    ) -> Result<NodeId, String> {
+        self.edit("Add Comment", None, |asset| {
+            let body = body_mut(asset, section)?;
+            let id = body.next_id();
+            body.comments_mut().push(Comment {
+                id,
+                pos,
+                size,
+                text: text.to_owned(),
+                color: None,
+            });
+            Ok(id)
+        })
+    }
+
+    /// A comment box around nodes, with a margin.
+    pub fn comment_selection(
+        &mut self,
+        section: &Section,
+        ids: &[NodeId],
+        text: &str,
+    ) -> Result<NodeId, String> {
+        let body = body(&self.asset, section)?;
+        let positions: Vec<[f32; 2]> = body
+            .nodes()
+            .iter()
+            .filter(|n| ids.contains(&n.id))
+            .map(|n| n.pos)
+            .collect();
+        if positions.is_empty() {
+            return Err("select nodes to comment".into());
+        }
+        let min = positions
+            .iter()
+            .fold([f32::MAX; 2], |m, p| [m[0].min(p[0]), m[1].min(p[1])]);
+        let max = positions
+            .iter()
+            .fold([f32::MIN; 2], |m, p| [m[0].max(p[0]), m[1].max(p[1])]);
+        const MARGIN: f32 = 60.0;
+        const NODE: [f32; 2] = [220.0, 120.0];
+        self.add_comment_box(
+            section,
+            [min[0] - MARGIN, min[1] - MARGIN],
+            [
+                max[0] - min[0] + NODE[0] + 2.0 * MARGIN,
+                max[1] - min[1] + NODE[1] + 2.0 * MARGIN,
+            ],
+            text,
+        )
+    }
+
+    pub fn update_comment_box(
+        &mut self,
+        section: &Section,
+        id: NodeId,
+        change: impl FnOnce(&mut Comment),
+    ) -> Result<(), String> {
+        let key = format!("comment {id}");
+        self.edit("Edit Comment", Some(&key), |asset| {
+            let comment = body_mut(asset, section)?
+                .comments_mut()
+                .iter_mut()
+                .find(|c| c.id == id)
+                .ok_or("no such comment")?;
+            change(comment);
+            Ok(())
+        })
+    }
+
+    // ----- Copy and paste ----------------------------------------------------------------
+
+    /// The selected nodes and comments, with the wires between them, as RON text.
+    pub fn copy(&self, section: &Section, ids: &[NodeId]) -> Result<String, String> {
+        let body = body(&self.asset, section)?;
+        let clipboard = Clipboard {
+            nodes: body
+                .nodes()
+                .iter()
+                .filter(|n| ids.contains(&n.id))
+                .cloned()
+                .collect(),
+            links: body
+                .links()
+                .iter()
+                .filter(|l| ids.contains(&l.from.node()) && ids.contains(&l.to.node()))
+                .cloned()
+                .collect(),
+            comments: body
+                .comments()
+                .iter()
+                .filter(|c| ids.contains(&c.id))
+                .cloned()
+                .collect(),
+        };
+        if clipboard.nodes.is_empty() && clipboard.comments.is_empty() {
+            return Err("nothing selected".into());
+        }
+        ron::ser::to_string_pretty(&clipboard, ron::ser::PrettyConfig::default())
+            .map_err(|e| e.to_string())
+    }
+
+    /// Pastes copied text with its top-left corner at `at`, with fresh ids. Returns the new
+    /// nodes' and comments' ids.
+    pub fn paste(
+        &mut self,
+        section: &Section,
+        text: &str,
+        at: [f32; 2],
+    ) -> Result<Vec<NodeId>, String> {
+        let clipboard: Clipboard =
+            ron::from_str(text).map_err(|e| format!("the clipboard holds no graph nodes: {e}"))?;
+        self.edit("Paste", None, |asset| {
+            let body = body_mut(asset, section)?;
+            let origin = clipboard
+                .nodes
+                .iter()
+                .map(|n| n.pos)
+                .chain(clipboard.comments.iter().map(|c| c.pos))
+                .fold([f32::MAX; 2], |m, p| [m[0].min(p[0]), m[1].min(p[1])]);
+            let offset = [at[0] - origin[0], at[1] - origin[1]];
+            let mut next = body.next_id().0;
+            let mut ids = BTreeMap::new();
+            let mut fresh = || {
+                let id = NodeId(next);
+                next += 1;
+                id
+            };
+            let mut added = Vec::new();
+            for mut node in clipboard.nodes {
+                let id = fresh();
+                ids.insert(node.id, id);
+                node.id = id;
+                node.pos = [node.pos[0] + offset[0], node.pos[1] + offset[1]];
+                added.push(id);
+                body.nodes_mut().push(node);
+            }
+            for mut comment in clipboard.comments {
+                comment.id = fresh();
+                comment.pos = [comment.pos[0] + offset[0], comment.pos[1] + offset[1]];
+                added.push(comment.id);
+                body.comments_mut().push(comment);
+            }
+            for link in clipboard.links {
+                if let (Some(&from), Some(&to)) =
+                    (ids.get(&link.from.node()), ids.get(&link.to.node()))
+                {
+                    body.links_mut().push(Link::new(
+                        PinRef::new(from, link.from.pin()),
+                        PinRef::new(to, link.to.pin()),
+                    ));
+                }
+            }
+            Ok(added)
+        })
+    }
+
+    // ----- Collapsing into a function ----------------------------------------------------
+
+    /// Moves the selected nodes into a new function `name` and puts a call to it in their
+    /// place. Wires crossing the selection become the function's inputs and outputs: at most
+    /// one execution wire in and one out, and a value input or output for each outside pin
+    /// feeding the selection and each selected pin read outside. A selection without
+    /// execution wires becomes a pure function.
+    pub fn collapse_to_function(
+        &mut self,
+        registry: &NodeRegistry,
+        section: &Section,
+        ids: &[NodeId],
+        name: &str,
+    ) -> Result<NodeId, String> {
+        if !matches!(section, Section::EventGraph(_) | Section::Function(_)) {
+            return Err("only event graphs and functions can be collapsed".into());
+        }
+        if !ackee_engine::graph::is_identifier(name)
+            || self.asset.function(name).is_some()
+            || self.asset.macro_def(name).is_some()
+        {
+            return Err(format!("`{name}` isn't a free function name"));
+        }
+        let source = body(&self.asset, section)?;
+        let selected: BTreeSet<NodeId> = ids
+            .iter()
+            .copied()
+            .filter(|id| source.node(*id).is_some())
+            .collect();
+        if selected.is_empty() {
+            return Err("select nodes to collapse".into());
+        }
+        let mut defs = BTreeMap::new();
+        for id in source.nodes().iter().map(|n| n.id) {
+            if let Some(def) = self.resolve(registry, section, id) {
+                defs.insert(id, def);
+            }
+        }
+        for id in &selected {
+            let def = defs
+                .get(id)
+                .ok_or_else(|| format!("node {id} is unknown"))?;
+            match def.kind {
+                NodeKind::Entry => {
+                    return Err(format!("`{}` can't move into a function", def.title));
+                }
+                NodeKind::Latent => {
+                    return Err(format!("`{}` waits, and functions can't", def.title));
+                }
+                _ => {}
+            }
+        }
+        let pin_kind = |pin: &PinRef, dir: PinDir| {
+            defs.get(&pin.node())
+                .and_then(|d| pin_def(d, pin.pin(), dir))
+                .map(|p| p.kind.clone())
+        };
+        let inside = |pin: &PinRef| selected.contains(&pin.node());
+        let links = source.links().to_vec();
+        let crossing_in: Vec<&Link> = links
+            .iter()
+            .filter(|l| !inside(&l.from) && inside(&l.to))
+            .collect();
+        let crossing_out: Vec<&Link> = links
+            .iter()
+            .filter(|l| inside(&l.from) && !inside(&l.to))
+            .collect();
+        let is_exec = |link: &Link| pin_kind(&link.from, PinDir::Out).is_some_and(|k| k.is_exec());
+
+        let exec_in: BTreeSet<&PinRef> = crossing_in
+            .iter()
+            .filter(|l| is_exec(l))
+            .map(|l| &l.to)
+            .collect();
+        let exec_out: BTreeSet<&PinRef> = crossing_out
+            .iter()
+            .filter(|l| is_exec(l))
+            .map(|l| &l.from)
+            .collect();
+        if exec_in.len() > 1 {
+            return Err("the selection has more than one execution wire in".into());
+        }
+        if exec_out.len() > 1 {
+            return Err("the selection has more than one execution wire out".into());
+        }
+        let value_type = |a: &PinRef, b: &PinRef| -> Result<TypeExpr, String> {
+            for (pin, dir) in [(a, PinDir::Out), (b, PinDir::In)] {
+                if let Some(PinKind::Value(ty)) = pin_kind(pin, dir) {
+                    return Ok(TypeExpr::from_desc(&ty));
+                }
+            }
+            Err(format!(
+                "the type of the wire into `{}` isn't known; connect a typed pin first",
+                b.pin()
+            ))
+        };
+        // One function input per outside pin that feeds the selection.
+        let mut taken = BTreeSet::new();
+        let mut inputs: Vec<(PinRef, Param)> = Vec::new();
+        for link in crossing_in.iter().filter(|l| !is_exec(l)) {
+            if inputs.iter().any(|(from, _)| from == &link.from) {
+                continue;
+            }
+            let param = unique_name(&taken, link.to.pin());
+            taken.insert(param.clone());
+            inputs.push((
+                link.from.clone(),
+                Param::new(param, PinType::Value(value_type(&link.from, &link.to)?)),
+            ));
+        }
+        // One function output per selected pin read outside.
+        let mut taken = BTreeSet::new();
+        let mut outputs: Vec<(PinRef, Param)> = Vec::new();
+        for link in crossing_out.iter().filter(|l| !is_exec(l)) {
+            if outputs.iter().any(|(from, _)| from == &link.from) {
+                continue;
+            }
+            let param = unique_name(&taken, link.from.pin());
+            taken.insert(param.clone());
+            outputs.push((
+                link.from.clone(),
+                Param::new(param, PinType::Value(value_type(&link.from, &link.to)?)),
+            ));
+        }
+        let has_exec = selected
+            .iter()
+            .any(|id| defs[id].pins.iter().any(|p| p.kind.is_exec()));
+        if has_exec && exec_out.is_empty() && !outputs.is_empty() {
+            return Err("the selection's outputs need an execution wire out to be returned".into());
+        }
+
+        let nodes: Vec<Node> = source
+            .nodes()
+            .iter()
+            .filter(|n| selected.contains(&n.id))
+            .cloned()
+            .collect();
+        let min = nodes.iter().fold([f32::MAX; 2], |m, n| {
+            [m[0].min(n.pos[0]), m[1].min(n.pos[1])]
+        });
+        let max = nodes.iter().fold([f32::MIN; 2], |m, n| {
+            [m[0].max(n.pos[0]), m[1].max(n.pos[1])]
+        });
+        let highest = selected.iter().map(|id| id.0).max().unwrap_or(0);
+        let entry = NodeId(highest + 1);
+        let ret = NodeId(highest + 2);
+
+        let mut function = Function {
+            name: name.to_owned(),
+            inputs: inputs.iter().map(|(_, p)| p.clone()).collect(),
+            outputs: outputs.iter().map(|(_, p)| p.clone()).collect(),
+            ..Function::default()
+        };
+        if !has_exec {
+            function.flags.push(ackee_engine::graph::FunctionFlag::Pure);
+        }
+        function.nodes = nodes;
+        function
+            .nodes
+            .push(Node::new(entry, "function.Entry", [min[0] - 300.0, min[1]]));
+        let needs_return = !has_exec || !exec_out.is_empty() || !outputs.is_empty();
+        if needs_return {
+            function
+                .nodes
+                .push(Node::new(ret, "function.Return", [max[0] + 300.0, min[1]]));
+        }
+        function.links = links
+            .iter()
+            .filter(|l| inside(&l.from) && inside(&l.to))
+            .cloned()
+            .collect();
+        if let Some(target) = exec_in.first() {
+            function
+                .links
+                .push(Link::new(PinRef::new(entry, "then"), (*target).clone()));
+        } else if !has_exec {
+            function.links.push(Link::new(
+                PinRef::new(entry, "then"),
+                PinRef::new(ret, "exec"),
+            ));
+        }
+        if let Some(source_pin) = exec_out.first() {
+            function
+                .links
+                .push(Link::new((*source_pin).clone(), PinRef::new(ret, "exec")));
+        }
+        for (outside, param) in &inputs {
+            for link in crossing_in.iter().filter(|l| &l.from == outside) {
+                function
+                    .links
+                    .push(Link::new(PinRef::new(entry, &param.name), link.to.clone()));
+            }
+        }
+        for (inner, param) in &outputs {
+            function
+                .links
+                .push(Link::new(inner.clone(), PinRef::new(ret, &param.name)));
+        }
+
+        let call_key = format!("self.call.{name}");
+        self.edit("Collapse to Function", None, |asset| {
+            asset.functions.push(function);
+            let body = body_mut(asset, section)?;
+            let call = body.next_id();
+            body.links_mut()
+                .retain(|l| !inside(&l.from) && !inside(&l.to));
+            body.nodes_mut().retain(|n| !selected.contains(&n.id));
+            body.nodes_mut().push(Node::new(
+                call,
+                call_key.as_str(),
+                [(min[0] + max[0]) / 2.0, (min[1] + max[1]) / 2.0],
+            ));
+            let links = body.links_mut();
+            for link in crossing_in.iter().filter(|l| is_exec(l)) {
+                links.push(Link::new(link.from.clone(), PinRef::new(call, "exec")));
+            }
+            for link in crossing_out.iter().filter(|l| is_exec(l)) {
+                links.push(Link::new(PinRef::new(call, "then"), link.to.clone()));
+            }
+            for (outside, param) in &inputs {
+                links.push(Link::new(outside.clone(), PinRef::new(call, &param.name)));
+            }
+            for (inner, param) in &outputs {
+                for link in crossing_out.iter().filter(|l| &l.from == inner) {
+                    links.push(Link::new(PinRef::new(call, &param.name), link.to.clone()));
+                }
+            }
+            Ok(call)
+        })
+    }
+
+    // ----- Variables, functions and event graphs -----------------------------------------
+
+    pub fn add_variable(&mut self, name: &str, ty: TypeExpr) -> Result<(), String> {
+        check_name(&self.asset, name)?;
+        self.edit("Add Variable", None, |asset| {
+            asset.variables.push(Variable::new(name, ty));
+            Ok(())
+        })
+    }
+
+    /// Replaces a variable's description (type, default, flags, metadata); its name stays.
+    pub fn set_variable(
+        &mut self,
+        name: &str,
+        change: impl FnOnce(&mut Variable),
+    ) -> Result<(), String> {
+        let key = format!("variable {name}");
+        self.edit("Edit Variable", Some(&key), |asset| {
+            let variable = asset
+                .variables
+                .iter_mut()
+                .find(|v| v.name == name)
+                .ok_or_else(|| format!("no variable `{name}`"))?;
+            change(variable);
+            variable.name = name.to_owned();
+            Ok(())
+        })
+    }
+
+    /// Renames a variable and every node that uses it.
+    pub fn rename_variable(&mut self, old: &str, new: &str) -> Result<(), String> {
+        check_name(&self.asset, new)?;
+        self.edit("Rename Variable", None, |asset| {
+            asset
+                .variables
+                .iter_mut()
+                .find(|v| v.name == old)
+                .ok_or_else(|| format!("no variable `{old}`"))?
+                .name = new.to_owned();
+            rename_keys(
+                asset,
+                &[
+                    (format!("self.get.{old}"), format!("self.get.{new}")),
+                    (format!("self.set.{old}"), format!("self.set.{new}")),
+                ],
+            );
+            for_each_node(asset, |node| {
+                if node.key == "event.RepNotify"
+                    && node.settings.get("variable") == Some(&PropertyLiteral::Text(old.to_owned()))
+                {
+                    node.settings
+                        .insert("variable".into(), PropertyLiteral::Text(new.to_owned()));
+                }
+            });
+            Ok(())
+        })
+    }
+
+    /// Removes a variable nothing uses.
+    pub fn remove_variable(&mut self, name: &str) -> Result<(), String> {
+        let uses = self
+            .find_references(&Reference::Variable(name.to_owned()))
+            .len();
+        if uses > 0 {
+            return Err(format!("`{name}` is used by {uses} node(s)"));
+        }
+        self.edit("Delete Variable", None, |asset| {
+            let before = asset.variables.len();
+            asset.variables.retain(|v| v.name != name);
+            if asset.variables.len() == before {
+                return Err(format!("no variable `{name}`"));
+            }
+            Ok(())
+        })
+    }
+
+    /// Adds a function with an entry node, and returns its section.
+    pub fn add_function(&mut self, name: &str) -> Result<Section, String> {
+        check_name(&self.asset, name)?;
+        if self.asset.kind == GraphKind::MacroLibrary {
+            return Err("a macro library holds only macros".into());
+        }
+        self.edit("Add Function", None, |asset| {
+            asset.functions.push(Function {
+                name: name.to_owned(),
+                nodes: vec![Node::new(NodeId(1), "function.Entry", [0.0, 0.0])],
+                ..Function::default()
+            });
+            Ok(Section::Function(name.to_owned()))
+        })
+    }
+
+    /// Replaces a function's inputs, outputs and flags.
+    pub fn set_function_signature(
+        &mut self,
+        name: &str,
+        change: impl FnOnce(&mut Function),
+    ) -> Result<(), String> {
+        let key = format!("function {name}");
+        self.edit("Edit Function", Some(&key), |asset| {
+            let function = asset
+                .functions
+                .iter_mut()
+                .find(|f| f.name == name)
+                .ok_or_else(|| format!("no function `{name}`"))?;
+            let (nodes, links, comments) = (
+                function.nodes.clone(),
+                function.links.clone(),
+                function.comments.clone(),
+            );
+            change(function);
+            function.name = name.to_owned();
+            (function.nodes, function.links, function.comments) = (nodes, links, comments);
+            Ok(())
+        })
+    }
+
+    /// Renames a function and every call to it (and variables notifying it).
+    pub fn rename_function(&mut self, old: &str, new: &str) -> Result<(), String> {
+        check_name(&self.asset, new)?;
+        self.edit("Rename Function", None, |asset| {
+            asset
+                .functions
+                .iter_mut()
+                .find(|f| f.name == old)
+                .ok_or_else(|| format!("no function `{old}`"))?
+                .name = new.to_owned();
+            rename_keys(
+                asset,
+                &[(format!("self.call.{old}"), format!("self.call.{new}"))],
+            );
+            for variable in &mut asset.variables {
+                if variable.notify.as_deref() == Some(old) {
+                    variable.notify = Some(new.to_owned());
+                }
+            }
+            Ok(())
+        })
+    }
+
+    /// Removes a function nothing calls.
+    pub fn remove_function(&mut self, name: &str) -> Result<(), String> {
+        let uses = self
+            .find_references(&Reference::Function(name.to_owned()))
+            .len();
+        if uses > 0 {
+            return Err(format!("`{name}` is called by {uses} node(s)"));
+        }
+        self.edit("Delete Function", None, |asset| {
+            let before = asset.functions.len();
+            asset.functions.retain(|f| f.name != name);
+            if asset.functions.len() == before {
+                return Err(format!("no function `{name}`"));
+            }
+            Ok(())
+        })
+    }
+
+    pub fn add_event_graph(&mut self, name: &str) -> Result<Section, String> {
+        if self.asset.kind != GraphKind::Component {
+            return Err("only components have event graphs".into());
+        }
+        if self.asset.event_graph(name).is_some() {
+            return Err(format!("there is already an event graph `{name}`"));
+        }
+        self.edit("Add Event Graph", None, |asset| {
+            asset.event_graphs.push(EventGraph {
+                name: name.to_owned(),
+                ..EventGraph::default()
+            });
+            Ok(Section::EventGraph(name.to_owned()))
+        })
+    }
+}
+
+/// A free name for a variable or function of the graph.
+fn check_name(asset: &GraphAsset, name: &str) -> Result<(), String> {
+    if !ackee_engine::graph::is_identifier(name) {
+        return Err(format!("`{name}` may only use letters, digits and `_`"));
+    }
+    if asset.variable(name).is_some()
+        || asset.function(name).is_some()
+        || asset.macro_def(name).is_some()
+    {
+        return Err(format!("the graph already has something named `{name}`"));
+    }
+    Ok(())
+}
+
+fn for_each_node(asset: &mut GraphAsset, mut f: impl FnMut(&mut Node)) {
+    let bodies = asset
+        .event_graphs
+        .iter_mut()
+        .map(|b| &mut b.nodes)
+        .chain(asset.functions.iter_mut().map(|b| &mut b.nodes))
+        .chain(asset.macros.iter_mut().map(|b| &mut b.nodes));
+    for nodes in bodies {
+        nodes.iter_mut().for_each(&mut f);
+    }
+}
+
+fn rename_keys(asset: &mut GraphAsset, renames: &[(String, String)]) {
+    for_each_node(asset, |node| {
+        if let Some((_, new)) = renames.iter().find(|(old, _)| *old == node.key) {
+            node.key.clone_from(new);
+        }
+    });
+}
+
+/// Adds a checked link, replacing the wire of a value input or an execution output.
+fn add_link(
+    body: &mut dyn GraphBody,
+    (link, exec): (Link, bool),
+    _registry: &NodeRegistry,
+    _section: &Section,
+) -> Result<(), String> {
+    let links = body.links_mut();
+    if exec {
+        links.retain(|l| l.from != link.from);
+    } else {
+        links.retain(|l| l.to != link.to);
+    }
+    links.push(link.clone());
+    if !exec && let Some(node) = body.node_mut(link.to.node()) {
+        node.pins.remove(link.to.pin());
+    }
+    Ok(())
+}
+
+/// A pin of `def` by name and direction (inputs and outputs may share a name).
+pub fn pin_def<'a>(
+    def: &'a NodeDef,
+    name: &str,
+    dir: PinDir,
+) -> Option<&'a ackee_engine::graph::PinDef> {
+    def.pins.iter().find(|p| p.name == name && p.dir == dir)
+}
+
+/// The first pin of `def` that a wire from a pin of `kind` pointing `dir` connects to.
+pub fn compatible_pin(def: &NodeDef, dir: PinDir, kind: &PinKind) -> Option<String> {
+    def.pins
+        .iter()
+        .find(|p| match dir {
+            PinDir::Out => p.dir == PinDir::In && pins_connect(kind, &p.kind),
+            PinDir::In => p.dir == PinDir::Out && pins_connect(&p.kind, kind),
+        })
+        .map(|p| p.name.clone())
+}

@@ -13,7 +13,7 @@ use ackee_editor_core::EditorOptions;
 
 const USAGE: &str = "usage: ackee_editor [--project dir] [--scene level.ron] [--module game.dll]... \
                      [--input input.ron] [--mute] \
-                     [--screenshot out.png [--size WxH] [--frames N] [--select Name] [--play frames]]";
+                     [--screenshot out.png [--size WxH] [--frames N] [--select Name] [--play frames] [--graph file.graph.ron]...]";
 
 #[derive(Debug, Default)]
 struct Args {
@@ -23,6 +23,8 @@ struct Args {
     frames: Option<u32>,
     select: Option<String>,
     play: Option<u32>,
+    /// Graph files to open in graph tabs (for screenshots).
+    graphs: Vec<PathBuf>,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -62,6 +64,7 @@ fn parse_args() -> Result<Args, String> {
                 );
             }
             "--select" => args.select = Some(value("--select")?),
+            "--graph" => args.graphs.push(value("--graph")?.into()),
             "--play" => {
                 args.play = Some(
                     value("--play")?
@@ -87,6 +90,7 @@ fn run() -> Result<(), String> {
     args.options.audio = false;
     let select = args.select.clone();
     let play = args.play;
+    let graphs = args.graphs.clone();
     let image = ackee_editor::screenshot(
         args.options,
         args.size,
@@ -110,6 +114,9 @@ fn run() -> Result<(), String> {
             if play.is_some() {
                 app.toggle_play();
                 app.ui.view = ViewCamera::Game;
+            }
+            for graph in &graphs {
+                app.open_graph(graph);
             }
         },
     )?;

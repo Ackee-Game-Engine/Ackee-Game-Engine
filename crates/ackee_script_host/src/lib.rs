@@ -110,6 +110,17 @@ pub struct ScriptHost {
     event_handlers: Vec<(String, EventHandler)>,
     /// Debounce before reloading a changed file, so a linker can finish writing it.
     pub reload_settle_time: Duration,
+    /// Answers the input API per entity before the local input map does (networking).
+    input_source: Option<Box<dyn EntityInputSource>>,
+}
+
+/// Input for a script's entity from somewhere other than this machine's devices: on a
+/// server, the commands of the client that owns the entity. `None` means "ask the local
+/// input map", as for entities nobody remote controls.
+pub trait EntityInputSource: Send + Sync + std::fmt::Debug {
+    fn action_down(&self, world: &World, entity: Entity, action: &str) -> Option<bool>;
+    fn action_pressed(&self, world: &World, entity: Entity, action: &str) -> Option<bool>;
+    fn axis(&self, world: &World, entity: Entity, axis: &str) -> Option<f32>;
 }
 
 // SAFETY: type records are only accessed through `&self`/`&mut self` of the host
@@ -162,7 +173,18 @@ impl ScriptHost {
             events: Vec::new(),
             event_handlers: Vec::new(),
             reload_settle_time: Duration::from_millis(300),
+            input_source: None,
         }
+    }
+
+    /// Routes the input API through `source` first (see [`EntityInputSource`]); `None`
+    /// goes back to the local input map alone.
+    pub fn set_input_source(&mut self, source: Option<Box<dyn EntityInputSource>>) {
+        self.input_source = source;
+    }
+
+    pub fn input_source(&self) -> Option<&dyn EntityInputSource> {
+        self.input_source.as_deref()
     }
 
     pub fn modules(&self) -> impl Iterator<Item = (ModuleId, &ModuleInfo)> {

@@ -124,6 +124,28 @@ simulates itself). `ackee_engine::netplay` wires all of this into the game sched
 and `net send` systems do the rest every frame. Tests and tools that run several worlds
 in one process step them by hand with `App::into_simulation`.
 
+## Input
+
+A client sends the server what its player does, one **command** per tick: the input map's
+networked actions (held and pressed bits) and axes (see [input](input.md)), plus the view's
+yaw and pitch (the `LocalView` resource, which gameplay or the camera keeps up to date).
+Every packet carries the last eight commands, so a lost packet costs nothing unless eight
+in a row go missing. The server keeps each client's commands by tick and, when it
+simulates a tick, uses that tick's command or repeats the last one it had (held actions
+and axes carry over, presses do not).
+
+On the server, a script's `action_down`, `action_pressed` and `axis` calls answer from the
+command of the client that owns the entity the script runs on; entities the server owns
+read the server's own input (a listen server's local player). On a client, scripts on
+entities it does not own see no input at all; its own entities read its input.
+
+To have its commands arrive just before the server needs them, a client runs its tick
+counter ahead of the server's by half the round trip plus a two-tick buffer. The server
+reports with every frame how far ahead the newest command reached, and the client corrects
+its lead: a tick or two off runs the simulation 5% faster or slower for a while; further
+off (right after joining, or after a hiccup) jumps, then waits for the jumped commands to
+arrive before trusting the reports again.
+
 ## Joining a server
 
 `ackee_net::session` turns a transport connection into a client of the game. A `NetClient`

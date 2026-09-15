@@ -59,7 +59,18 @@ authority. That leaves the well-trodden server-authoritative model with client p
   so the delta stays consistent. Spawns and despawns of entities that were not in the
   level go on the reliable ordered channel with their tick, prefab, owner and values. On
   clients, the server's dynamic bodies become kinematic so snapshots drive them.
-- **Planned, in the milestones that follow:** per-tick input commands with a small jitter buffer; prediction of
+- **Input** (added with the input milestone): a client builds one command per tick from
+  the input map's `networked` actions and axes and its view, keeps the last eight and sends
+  them all in every packet on the unreliable channel; the server buffers each client's
+  commands by tick and, simulating a tick, takes that tick's command or repeats the last
+  (held state carries over, presses do not). The script input API answers from the owning
+  client's command for scripts on that client's entities, through a hook in the script host
+  that knows which entity's callback is running. The client's tick counter runs ahead of
+  the server's by half the round trip plus a two-tick buffer; the server's input
+  acknowledgements report how far the newest command reached, and the client corrects
+  small errors by running up to 5% faster or slower (scaling its fixed step) and large
+  ones by a jump followed by a settle period, so latency does not make it oscillate.
+- **Planned, in the milestones that follow:** prediction of
   the owner's entities with re-simulation from the last authoritative tick (at most 16
   ticks); interpolation of everything else two snapshot intervals behind; RPCs on the Phase 6
   function registry with ownership checks and rate limits; and lag compensation from 250 ms

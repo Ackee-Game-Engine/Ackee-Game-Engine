@@ -155,6 +155,9 @@ pub mod labels {
     pub const TRANSFORMS: &str = "transforms";
     /// Pre-update: reads the network (a server admits clients, a client applies snapshots).
     pub const NET_RECEIVE: &str = "net receive";
+    /// Fixed update, before scripts: a client builds this tick's input command, a server
+    /// picks each client's command for the tick.
+    pub const NET_INPUT: &str = "net input";
     /// Fixed update, after physics: a server counts the tick.
     pub const NET_TICK: &str = "net tick";
     /// Post-update, after transforms: sends snapshots and acknowledgements.
@@ -204,6 +207,13 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
         .add_system(
             Stage::FixedUpdate,
             system(ackee_scene::hierarchy::capture_interpolation).label(INTERPOLATION),
+        )
+        .add_system(
+            Stage::FixedUpdate,
+            system(crate::netplay::net_input)
+                .label(NET_INPUT)
+                .after(INTERPOLATION)
+                .before(SCRIPTS_FIXED),
         )
         .add_system(
             Stage::FixedUpdate,

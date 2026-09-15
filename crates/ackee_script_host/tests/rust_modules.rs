@@ -36,6 +36,7 @@ fn loads_module_and_runs_lifecycle() {
         [
             "probe_rust.Despawner",
             "probe_rust.Inventory",
+            "probe_rust.Mover",
             "probe_rust.Probe",
             "probe_rust.Puppet",
             "probe_rust.Rig",
@@ -288,6 +289,7 @@ fn hot_reload_swaps_code_and_preserves_properties() {
         [
             "probe_rust.Added",
             "probe_rust.Inventory",
+            "probe_rust.Mover",
             "probe_rust.Probe",
             "probe_rust.Puppet",
             "probe_rust.Rig",

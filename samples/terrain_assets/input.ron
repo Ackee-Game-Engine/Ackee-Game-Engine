@@ -1,0 +1,11 @@
+// Input map shared by terrain_rust and terrain_cpp.
+(
+    actions: {
+        "Jump": [Key(Space)],
+    },
+    axes: {
+        "MoveForward": (negative: [Key(KeyS), Key(ArrowDown)], positive: [Key(KeyW), Key(ArrowUp)]),
+        "MoveRight": (negative: [Key(KeyA), Key(ArrowLeft)], positive: [Key(KeyD), Key(ArrowRight)]),
+        "CameraOrbit": (negative: [Key(KeyQ)], positive: [Key(KeyE)]),
+    },
+)

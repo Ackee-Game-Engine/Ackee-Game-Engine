@@ -1,6 +1,6 @@
 //! Generates the binary assets of `samples/demo_assets`: a grid texture, three sounds and
-//! the animated robot model (also copied to `samples/ragdoll_playground_assets`, and with the
-//! pickup sound to `samples/net_arena_assets`).
+//! the animated robot model (also copied to `samples/ragdoll_playground_assets` and
+//! `samples/terrain_assets`, and with the pickup sound to `samples/net_arena_assets`).
 //!
 //! cargo run -p ackee_engine --example make_demo_assets
 
@@ -61,6 +61,7 @@ fn main() {
         "demo_assets",
         "ragdoll_playground_assets",
         "net_arena_assets",
+        "terrain_assets",
     ] {
         let model = root.join("..").join(assets).join("models/robot.gltf");
         std::fs::create_dir_all(model.parent().unwrap()).unwrap();

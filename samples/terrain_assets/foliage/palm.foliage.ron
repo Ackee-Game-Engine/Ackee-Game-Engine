@@ -1,0 +1,17 @@
+// Palms painted on the island's tiles, each with a capsule collider to walk into.
+(
+    version: 1,
+    lods: [
+        (mesh: "models/palm.gltf", distance: 90.0),
+        (mesh: "models/palm_far.gltf", distance: 240.0),
+    ],
+    scale: (0.9, 1.25),
+    random_yaw: true,
+    max_tilt: 7.0,
+    align_to_ground: 0.25,
+    slope: (0.0, 26.0),
+    cull_distance: 450.0,
+    wind: (strength: 0.06, frequency: 0.5),
+    shadows: true,
+    collider: Some((radius: 0.35, height: 5.4)),
+)

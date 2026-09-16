@@ -1,0 +1,67 @@
+// The island, shared by samples/terrain_rust and samples/terrain_cpp.
+//
+// The terrain is 2 × 2 km of 8 × 8 tiles, 140 m from its base to its highest sample, centered
+// on the Island entity at the origin — so a height in this file is a height on the terrain.
+// The sea is a plane at 12 m, the height the terrain's beaches meet. The heights below come
+// from the generator's survey
+// (cargo run --release -p ackee_engine --example make_terrain_assets -- --survey).
+(
+    globals: { "steps": 0.0, "rolls": 0.0, "surface": 0.0, "camera_yaw": 0.0 },
+    entities: [
+        // ----- Environment -------------------------------------------------------------------
+        (
+            name: Some("Sun"),
+            transform: (rotation: (-42.0, 24.0, 0.0)),
+            directional_light: Some((color: (1.0, 0.96, 0.88), intensity: 1.3, ambient: (0.22, 0.27, 0.34))),
+        ),
+        (
+            name: Some("Camera"),
+            transform: (translation: (0.0, 19.0, 890.0), look_at: Some((0.0, 15.0, 866.0))),
+            camera: Some((fov_degrees: 65.0, far: 2400.0, clear_color: (0.55, 0.72, 0.9, 1.0))),
+            components: [(type: "IslandCamera")],
+        ),
+        (
+            name: Some("Hud"),
+            components: [(type: "IslandHud")],
+        ),
+
+        // ----- The island --------------------------------------------------------------------
+        (
+            name: Some("Island"),
+            terrain: Some((
+                asset: "terrain/island.terrain.ron",
+                world_size: 2000.0,
+                height_scale: 140.0,
+                friction: 0.9,
+                load_radius: 400.0,
+                tile_budget: 24,
+            )),
+        ),
+        (
+            name: Some("Sea"),
+            transform: (translation: (0.0, 12.0, 0.0), scale: (2400.0, 1.0, 2400.0)),
+            mesh: Some(Plane(uv_repeat: 1.0)),
+            material: Some((template: Transparent, base_color: (0.06, 0.29, 0.42, 0.78), roughness: 0.08, metallic: 0.1)),
+        ),
+
+        // ----- The walker, on the sand where the beach meets the grass -------------------------
+        (
+            name: Some("Walker"),
+            transform: (translation: (0.0, 13.4, 878.0)),
+            // The same skinned robot the demo uses, with Idle and Walk clips.
+            mesh: Some(Gltf("models/robot.gltf")),
+            animator: Some((clip: Some("Idle"))),
+            collider: Some((shape: Capsule(half_height: 0.5, radius: 0.4))),
+            character_controller: Some((step_height: 0.4, max_slope_degrees: 52.0, snap_to_ground: 0.4)),
+            components: [(type: "Walker")],
+        ),
+
+        // ----- Boulders on the slope above the beach -------------------------------------------
+        (prefab: Some("prefabs/boulder.ron"), name: Some("Boulder1"), transform: (translation: (-12.0, 24.1, 805.0))),
+        (prefab: Some("prefabs/boulder.ron"), name: Some("Boulder2"), transform: (translation: (-4.0, 24.1, 805.0))),
+        (prefab: Some("prefabs/boulder.ron"), name: Some("Boulder3"), transform: (translation: (4.0, 24.1, 805.0))),
+        (prefab: Some("prefabs/boulder.ron"), name: Some("Boulder4"), transform: (translation: (12.0, 24.1, 805.0))),
+        (prefab: Some("prefabs/boulder.ron"), name: Some("Boulder5"), transform: (translation: (-8.0, 22.3, 818.0))),
+        (prefab: Some("prefabs/boulder.ron"), name: Some("Boulder6"), transform: (translation: (8.0, 22.3, 818.0))),
+    ],
+)

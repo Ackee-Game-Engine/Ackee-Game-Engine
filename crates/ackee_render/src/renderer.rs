@@ -19,6 +19,7 @@ use crate::components::{
     Camera, Camera2d, DirectionalLight, MAX_DIRECTIONAL_LIGHTS, MAX_JOINTS, MeshRenderer,
     PointLight, SkinnedMeshRenderer, SpotLight, Sprite,
 };
+use crate::ddgi::{ProbeSettings, ProbeShaders, ProbeSnapshot, ProbeVolumes};
 use crate::error::RenderError;
 use crate::gpu_scene::{
     Aabb, Batch, DrawItem, Frustum, OBJECT_CHUNK, ObjectBuffers, ObjectUniform, RenderStats, batch,
@@ -620,6 +621,9 @@ pub struct Renderer {
     voxels: Option<VoxelClipmap>,
     /// Whether mesh buffers are bound as storage buffers (the voxelizer reads them there).
     mesh_storage: bool,
+    /// The probes that trace the clipmap for dynamic indirect light. `None` wherever the
+    /// clipmap is.
+    probes: Option<ProbeVolumes>,
 }
 
 impl Drop for Renderer {
@@ -956,6 +960,20 @@ impl Renderer {
                 cache,
             )
         });
+        let probes =
+            voxels
+                .as_ref()
+                .zip(frame_layout_full.as_ref())
+                .map(|(clipmap, frame_layout)| {
+                    ProbeVolumes::new(
+                        &device,
+                        &shaders.probes(),
+                        frame_layout,
+                        clipmap.textures(),
+                        clipmap.frame_buffer(),
+                        cache,
+                    )
+                });
         let terrain_pipelines = terrain.build_pipelines(
             &device,
             &terrain_inputs(
@@ -1092,6 +1110,7 @@ impl Renderer {
             foliage_sets: Pool::new(),
             voxels,
             mesh_storage,
+            probes,
         };
         renderer.white_texture = renderer.upload_texture(&ImageData {
             width: 1,
@@ -1255,13 +1274,49 @@ impl Renderer {
         }
     }
 
+    /// Whether the probes trace the clipmap, and how far apart they sit.
+    pub fn probe_settings(&self) -> ProbeSettings {
+        self.probes
+            .as_ref()
+            .map_or_else(ProbeSettings::default, ProbeVolumes::settings)
+    }
+
+    /// Sets the probe grid. It takes effect next frame, and turning it on builds the voxel
+    /// clipmap too, since that is what the probes trace.
+    pub fn set_probe_settings(&mut self, settings: ProbeSettings) {
+        if let Some(probes) = &mut self.probes {
+            probes.set_settings(settings);
+        }
+    }
+
+    /// Whether frames update the probes: this GPU can (the Full tier's compute passes) and
+    /// [`ProbeSettings::enabled`] asked for it.
+    pub fn has_probes(&self) -> bool {
+        self.probes
+            .as_ref()
+            .is_some_and(|probes| self.has_voxel_clipmap() && probes.settings().enabled)
+    }
+
+    /// Reads a cascade of probes' irradiance maps back, as the last frame left them (blocks on
+    /// the GPU).
+    pub fn read_probes(&self, cascade: usize) -> Option<ProbeSnapshot> {
+        let probes = self.probes.as_ref().filter(|_| self.has_probes())?;
+        (cascade < crate::ddgi::PROBE_CASCADES)
+            .then(|| probes.snapshot(&self.device, &self.queue, cascade))
+    }
+
     /// Whether frames build the voxel clipmap: this GPU can (the Full tier's compute passes)
     /// and either [`VoxelSettings::enabled`] or the Voxels debug view asked for it.
     pub fn has_voxel_clipmap(&self) -> bool {
         self.voxels.as_ref().is_some_and(|voxels| {
-            self.caps.compute_shaders
-                && self.caps.storage_buffers
-                && (voxels.settings().enabled || self.debug_view == DebugView::Voxels)
+            let wanted = voxels.settings().enabled
+                || self.debug_view == DebugView::Voxels
+                // The probes trace the clipmap, so asking for them asks for it.
+                || self
+                    .probes
+                    .as_ref()
+                    .is_some_and(|probes| probes.settings().enabled);
+            self.caps.compute_shaders && self.caps.storage_buffers && wanted
         })
     }
 
@@ -1360,6 +1415,12 @@ impl Renderer {
             )),
             (_, false) => None,
         };
+        if let (Some(probes), Some(frame_layout)) = (
+            &mut self.probes,
+            self.frame_layout_full.as_ref().filter(|_| full),
+        ) {
+            probes.rebuild_pipelines(&self.device, &shaders.probes(), frame_layout, cache);
+        }
         if let Some(voxels) = &mut self.voxels {
             voxels.rebuild_pipelines(
                 &self.device,
@@ -2673,6 +2734,7 @@ impl Renderer {
         // Meshes to voxelize: opaque ones wherever they are, since indirect light comes from
         // what the camera can't see as much as from what it can.
         let voxelize = self.has_voxel_clipmap();
+        let trace_probes = self.has_probes();
         let mut voxel_objects: Vec<VoxelObject> = Vec::new();
         let mut culled = 0;
         let entries = visible
@@ -3014,6 +3076,9 @@ impl Renderer {
                 })
             })
             .collect();
+        if let Some(probes) = self.probes.as_mut().filter(|_| trace_probes) {
+            probes.prepare(&self.queue, camera_position);
+        }
         if let Some(clipmap) = self.voxels.as_mut().filter(|_| voxelize) {
             clipmap.prepare(
                 &self.device,
@@ -3076,6 +3141,7 @@ impl Renderer {
             ref foliage,
             ref foliage_sets,
             ref voxels,
+            ref probes,
             ..
         } = *self;
 
@@ -3188,6 +3254,16 @@ impl Renderer {
             });
             imported
         });
+        // The probes trace the clipmap, so they follow it; their atlases outlive the frame
+        // (each update blends into the last one), so they are imported like the clipmap.
+        if let (Some(volumes), Some(clipmap)) =
+            (probes.as_ref().filter(|_| trace_probes), voxel_clipmap)
+        {
+            let atlas = graph.import("probe irradiance", volumes.view());
+            graph.add_pass("probe update", &[clipmap], &[atlas], |ctx| {
+                volumes.record(ctx.encoder, frame_bind_group);
+            });
+        }
         let overdraw = self.debug_view == DebugView::Overdraw;
         let mut forward_reads = vec![shadow_map, local_shadow_maps, light_clusters];
         if let Some(compute) = particle_compute {
@@ -3831,6 +3907,8 @@ struct BuiltShaders {
     foliage_shadow: String,
     foliage_motion: String,
     foliage_cull: String,
+    probe_rays: String,
+    probe_blend: String,
     voxel_clear: String,
     voxel_scene: String,
     voxel_terrain: String,
@@ -3871,6 +3949,8 @@ impl BuiltShaders {
             foliage_motion: sources.build("foliage_motion.wgsl", defines)?,
             foliage_cull: sources.build("foliage_cull.wgsl", defines)?,
             lit_particles: sources.build("lit_particles.wgsl", defines)?,
+            probe_rays: sources.build("probe_rays.wgsl", defines)?,
+            probe_blend: sources.build("probe_blend.wgsl", defines)?,
             voxel_clear: sources.build("voxel_clear.wgsl", defines)?,
             voxel_scene: sources.build("voxel_scene.wgsl", defines)?,
             voxel_terrain: sources.build("voxel_terrain.wgsl", defines)?,
@@ -3894,6 +3974,13 @@ impl BuiltShaders {
         ClusterShaders {
             bounds: &self.cluster_bounds,
             cull: &self.cluster_cull,
+        }
+    }
+
+    fn probes(&self) -> ProbeShaders<'_> {
+        ProbeShaders {
+            rays: &self.probe_rays,
+            blend: &self.probe_blend,
         }
     }
 

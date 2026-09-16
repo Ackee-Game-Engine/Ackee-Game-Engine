@@ -15,6 +15,7 @@ pub mod animation;
 mod caps;
 pub mod clustered;
 mod components;
+pub mod ddgi;
 pub mod debug_lines;
 mod environment;
 mod error;
@@ -60,6 +61,10 @@ pub use terrain::{
     TerrainTextureMisfit,
 };
 
+pub use ddgi::{
+    PROBE_CASCADES, PROBE_COUNTS, PROBE_IRRADIANCE_SIZE, PROBE_RAYS, PROBE_UPDATE_FRACTION,
+    ProbeCascade, ProbeSettings, ProbeSnapshot,
+};
 pub use voxel::{
     VOXEL_CASCADES, VOXEL_RESOLUTION, VOXELS_PER_CASCADE, VoxelCascade, VoxelSettings,
     VoxelSnapshot,

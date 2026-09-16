@@ -232,6 +232,19 @@ Three things it leaves out for now: characters and other skinned meshes aren't v
 and trees aren't either, and a surface's color comes from its material's base color (or a
 terrain layer's), not from its texture.
 
+### Probes that follow the light
+
+Above the clipmap sits a grid of probes, two nested boxes of 16 x 8 x 16 of them around the
+camera, a metre apart in the finer one. Each probe traces 128 rays through the voxels and keeps
+what it found: how much light arrives from every direction, and how far away the walls in each
+direction are. An eighth of the probes redo that every frame, so the whole grid keeps up with a
+door opening or the sun moving within eight frames, and each probe's answer settles over the
+frames it updates in.
+
+Nothing reads them yet — that is the next piece of work — so your scene looks the same as
+before. They are already deterministic: replaying the same frames gives the same probes, which
+is what keeps the C++ and Rust builds of a game identical.
+
 WebGL2-class GPUs have no compute shaders and build no clipmap; they stay on baked lighting.
 
 ## Ambient occlusion and anti-aliasing

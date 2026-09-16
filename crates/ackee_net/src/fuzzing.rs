@@ -8,7 +8,7 @@
 //! [`mutate`] derives new inputs from them.
 //!
 //! Two drivers use this: `crates/ackee_net/fuzz` (libFuzzer targets for `cargo fuzz`, with
-//! seed corpora from the `fuzz_seeds` example) and `tests/fuzz.rs`, which runs every target
+//! seed corpora from the `net_fuzz_seeds` example) and `tests/fuzz.rs`, which runs every target
 //! on mutated seeds as part of the test suite, or for as long as `ACKEE_FUZZ_SECONDS` says.
 //! `scripts/fuzz.sh` runs whichever is available.
 

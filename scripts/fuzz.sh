@@ -38,11 +38,11 @@ have_libfuzzer() {
         && cargo +nightly --version >/dev/null 2>&1
 }
 
-# libfuzzer <crate> <target...>
+# libfuzzer <crate> <seed corpus example> <target...>
 libfuzzer() {
-    local crate="$1"
-    shift
-    cargo run --quiet -p "$crate" --example fuzz_seeds -- "crates/$crate/fuzz/corpus"
+    local crate="$1" seeds="$2"
+    shift 2
+    cargo run --quiet -p "$crate" --example "$seeds" -- "crates/$crate/fuzz/corpus"
     for target in "$@"; do
         echo "== $target: libFuzzer for ${seconds}s"
         (cd "crates/$crate" && cargo +nightly fuzz run "$target" "fuzz/corpus/$target" -- \
@@ -59,8 +59,8 @@ builtin() {
 }
 
 if have_libfuzzer; then
-    [[ ${#net_targets[@]} -eq 0 ]] || libfuzzer ackee_net "${net_targets[@]}"
-    [[ ${#graph_targets[@]} -eq 0 ]] || libfuzzer ackee_graph "${graph_targets[@]}"
+    [[ ${#net_targets[@]} -eq 0 ]] || libfuzzer ackee_net net_fuzz_seeds "${net_targets[@]}"
+    [[ ${#graph_targets[@]} -eq 0 ]] || libfuzzer ackee_graph graph_fuzz_seeds "${graph_targets[@]}"
 else
     echo "cargo-fuzz or nightly not found: using the built-in fuzzers" >&2
     [[ ${#net_targets[@]} -eq 0 ]] \

@@ -1,5 +1,5 @@
 //! Writes a valid message of every kind as seed corpora for the libFuzzer targets:
-//! `cargo run -p ackee_net --example fuzz_seeds -- crates/ackee_net/fuzz/corpus`.
+//! `cargo run -p ackee_net --example net_fuzz_seeds -- crates/ackee_net/fuzz/corpus`.
 
 use std::path::PathBuf;
 

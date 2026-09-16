@@ -1798,7 +1798,8 @@ fn resolve_entity(
 
 /// Applies an instance on top of a prefab template.
 ///
-/// - `name`, `mesh`, `material`, `camera`, light and physics settings: the instance wins when set.
+/// - `name` and every optional section (mesh, material, camera, lights, physics, ragdoll,
+///   replication and the rest): the instance wins when set.
 /// - Transform: the instance's placement, with scales multiplied.
 /// - Components: the template's, with the instance's property overrides merged by type;
 ///   component types only on the instance are appended.
@@ -1837,7 +1838,9 @@ pub fn merge_prefab(template: EntityDesc, instance: &EntityDesc) -> EntityDesc {
         sprite,
         camera_2d,
         particles,
-        animator
+        animator,
+        ragdoll,
+        replicated
     );
     for component in &instance.components {
         match merged
@@ -2341,6 +2344,46 @@ mod tests {
         }
         assert_eq!(ids, [4, 5, 6, 1099511627777]);
         assert!(!scene.assign_missing_ids());
+    }
+
+    #[test]
+    fn instances_override_ragdoll_and_replication() {
+        let template = EntityDesc {
+            name: Some("Robot".into()),
+            mesh: Some(MeshDesc::Gltf("models/robot.gltf".into())),
+            ..Default::default()
+        };
+        let instance = EntityDesc {
+            ragdoll: Some(RagdollDesc {
+                mode: RagdollModeDesc::Dynamic,
+                network: RagdollNetworkDesc::Replicated,
+                ..Default::default()
+            }),
+            replicated: Some(ReplicatedDesc {
+                relevancy: RelevancyDesc::Distance,
+                predict: PredictDesc::Owner,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let merged = merge_prefab(template.clone(), &instance);
+        assert_eq!(
+            merged.ragdoll, instance.ragdoll,
+            "the instance's ragdoll wins"
+        );
+        assert_eq!(
+            merged.replicated, instance.replicated,
+            "the instance's replication wins"
+        );
+        assert_eq!(
+            merged.mesh, template.mesh,
+            "untouched sections are inherited"
+        );
+
+        // The other direction: an instance that says nothing inherits both sections.
+        let inherited = merge_prefab(instance.clone(), &EntityDesc::default());
+        assert_eq!(inherited.ragdoll, instance.ragdoll);
+        assert_eq!(inherited.replicated, instance.replicated);
     }
 
     #[test]

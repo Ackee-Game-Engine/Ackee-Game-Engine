@@ -1,0 +1,15 @@
+[project]
+name = "character_cpp"
+language = "cpp"
+
+[game]
+scene = "../character_assets/level.ron"
+input = "../character_assets/input.ron"
+
+[window]
+title = "Ackee Character Studio (C++)"
+
+[cook]
+# The packaged run has to render exactly like the loose files for the parity check, and
+# block compression is lossy.
+compress_textures = false

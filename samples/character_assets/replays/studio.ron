@@ -1,0 +1,25 @@
+// Scripted input for the character studio's parity test (frames at 60 Hz): turn the camera by
+// hand, pull the dolly in and out, switch to the portrait framing and back, and cycle through
+// the greeting and the walk before settling on the idle again.
+(
+    events: [
+        (frame: 20, key: KeyD, down: true),
+        (frame: 70, key: KeyD, down: false),
+        (frame: 90, key: KeyW, down: true),
+        (frame: 130, key: KeyW, down: false),
+        (frame: 150, key: Digit2, down: true),
+        (frame: 152, key: Digit2, down: false),
+        (frame: 200, key: KeyF, down: true),
+        (frame: 202, key: KeyF, down: false),
+        (frame: 260, key: KeyA, down: true),
+        (frame: 320, key: KeyA, down: false),
+        (frame: 340, key: KeyF, down: true),
+        (frame: 342, key: KeyF, down: false),
+        (frame: 380, key: Digit3, down: true),
+        (frame: 382, key: Digit3, down: false),
+        (frame: 420, key: KeyS, down: true),
+        (frame: 470, key: KeyS, down: false),
+        (frame: 560, key: Digit1, down: true),
+        (frame: 562, key: Digit1, down: false),
+    ],
+)

@@ -1,0 +1,67 @@
+// The character studio, shared by samples/character_rust and samples/character_cpp. Asset
+// paths are relative to this directory.
+//
+// One figure on a studio floor, lit the way a portrait is lit: a large soft key box high on
+// one side, a wider and dimmer fill on the other and a cool rim light behind, all of them in
+// the environment image (sky/studio.hdr) that also provides the ambient light, with a spot
+// light at each box so that the same three sources cast the shadows.
+(
+    environment: (
+        skybox: Some("sky/studio.hdr"),
+        exposure: 1.0,
+        bloom_threshold: 1.9,
+        bloom_intensity: 0.18,
+        ambient_occlusion: Some((radius: 0.35, intensity: 1.15)),
+        anti_aliasing: Taa,
+        seed: 11,
+    ),
+    entities: [
+        (
+            name: Some("Camera"),
+            transform: (translation: (0.95, 1.46, -2.55), look_at: Some((0.0, 1.26, 0.0))),
+            camera: Some((fov_degrees: 38.0, near: 0.05, far: 60.0)),
+            components: [(type: "StudioCamera", properties: {
+                "radius": 3.05,
+                "height": 1.25,
+                "target_height": 0.95,
+                "start_degrees": 22.0,
+                "degrees_per_second": 9.0,
+            })],
+        ),
+
+        // ----- The three-point rig ---------------------------------------------------------
+        (
+            name: Some("Key light"),
+            transform: (translation: (-1.59, 2.14, -1.77), look_at: Some((0.0, 1.36, 0.0))),
+            spot_light: Some((color: (1.0, 0.96, 0.90), intensity: 7200.0, range: 14.0, inner_degrees: 20.0, outer_degrees: 44.0, shadows: true)),
+        ),
+        (
+            name: Some("Fill light"),
+            transform: (translation: (2.17, 2.00, -1.69), look_at: Some((0.0, 1.22, 0.0))),
+            spot_light: Some((color: (0.86, 0.90, 1.0), intensity: 900.0, range: 14.0, inner_degrees: 30.0, outer_degrees: 60.0)),
+        ),
+        (
+            name: Some("Rim light"),
+            transform: (translation: (1.04, 2.16, 1.81), look_at: Some((0.0, 1.50, 0.0))),
+            spot_light: Some((color: (0.82, 0.88, 1.0), intensity: 3400.0, range: 14.0, inner_degrees: 16.0, outer_degrees: 38.0, shadows: true)),
+        ),
+
+        // ----- The set ---------------------------------------------------------------------
+        (
+            name: Some("Floor"),
+            transform: (scale: (24.0, 1.0, 24.0)),
+            mesh: Some(Plane(uv_repeat: 1.0)),
+            material: Some((base_color: (0.055, 0.056, 0.060, 1.0), roughness: 0.42)),
+        ),
+
+        // ----- The character ----------------------------------------------------------------
+        (
+            name: Some("Character"),
+            transform: (translation: (0.0, 0.0, 0.0)),
+            mesh: Some(Gltf("models/character.glb")),
+            material: Some((asset: Some("materials/character.material.ron"))),
+            animator: Some((clip: Some("Idle"))),
+            components: [(type: "CharacterStage", properties: { "walk_radius": 1.15 })],
+        ),
+    ],
+)

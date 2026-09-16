@@ -36,6 +36,7 @@ members = [
     "samples/net_arena_rust",
     "samples/graph_interop_rust",
     "samples/terrain_rust",
+    "samples/character_rust",
     "crates/ackee_script_host/test_modules/probe_rust",
     "crates/ackee_script_host/test_modules/probe_abi_1_1",
 ]

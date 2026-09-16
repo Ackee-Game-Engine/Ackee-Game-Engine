@@ -1,0 +1,19 @@
+// The character's skin, clothes, hair and eyes are one material: the maps baked by
+// `cargo run --release -p ackee_engine --example make_character_assets` carry the difference
+// between them, texel by texel.
+//
+// Masked, because the base colour's alpha cuts the hairline, the eyebrows and the lashes out
+// of the cards and the hair shell they are drawn on. The metallic and roughness factors are 1
+// so that the map decides both: skin around 0.55, the cornea 0.14, cotton 0.78, denim 0.84.
+(
+    template: Masked,
+    base_color: (1.0, 1.0, 1.0, 1.0),
+    texture: Some("textures/character_base_colour.png"),
+    normal_map: Some("textures/character_normal.png"),
+    metallic_roughness_map: Some("textures/character_metallic_roughness.png"),
+    occlusion_map: Some("textures/character_occlusion.png"),
+    metallic: 1.0,
+    roughness: 1.0,
+    normal_scale: 1.0,
+    alpha_cutoff: 0.5,
+)

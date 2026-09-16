@@ -1,0 +1,13 @@
+// Input map shared by character_rust and character_cpp.
+(
+    actions: {
+        "Portrait": [Key(KeyF)],
+        "Idle": [Key(Digit1)],
+        "Greet": [Key(Digit2)],
+        "Walk": [Key(Digit3)],
+    },
+    axes: {
+        "Orbit": (negative: [Key(KeyA), Key(ArrowLeft)], positive: [Key(KeyD), Key(ArrowRight)]),
+        "Dolly": (negative: [Key(KeyS), Key(ArrowDown)], positive: [Key(KeyW), Key(ArrowUp)]),
+    },
+)

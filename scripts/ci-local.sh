@@ -168,8 +168,11 @@ step_downlevel_gl() {
     fi
     local distro=${ACKEE_WSL_DISTRO:-Ubuntu}
     local wsl_root wsl_out
+    # Their own directory, as on Linux: these samples share their names with the ones the
+    # parity step renders, and flattening them into $out would overwrite those.
+    mkdir -p "$out/downlevel-gl"
     wsl_root=$(MSYS_NO_PATHCONV=1 wsl.exe -d "$distro" -- wslpath -a "$(cygpath -m "$root")" | tr -d '\r')
-    wsl_out=$(MSYS_NO_PATHCONV=1 wsl.exe -d "$distro" -- wslpath -a "$(cygpath -m "$out")" | tr -d '\r')
+    wsl_out=$(MSYS_NO_PATHCONV=1 wsl.exe -d "$distro" -- wslpath -a "$(cygpath -m "$out/downlevel-gl")" | tr -d '\r')
     if [[ -z $wsl_root ]]; then
         echo "WSL distribution '$distro' is not available (set ACKEE_WSL_DISTRO)"
         return 1

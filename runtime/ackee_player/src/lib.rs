@@ -7,6 +7,7 @@
 //!              [--report report.json] [--save-dir dir]
 //!              [--frames N] [--screenshot out.png | --simulate] [--no-hot-reload] [--mute]
 //!              [--title T] [--window-size WxH] [--no-vsync] [--profile trace.json]
+//!              [--headless-size WxH] [--frame-times WARMUP]   (with --screenshot)
 //!              [--pack game.ackpak]    (scene and input are names inside the pack)
 //!              [--project ackee.toml]  (project settings: collision layers)
 //!              [--physics-debug]       (draw collider shapes and joints; F3 toggles)
@@ -51,6 +52,7 @@ const USAGE: &str = "usage: ackee_player --module <path>... [--graph name=dir]..
                      [--component <Type|module.Type>]... [--replay r.ron] [--record r.ron] [--report r.json] \
                      [--save-dir dir] [--frames N] [--screenshot out.png | --simulate] [--no-hot-reload] [--mute] \
                      [--title T] [--window-size WxH] [--no-vsync] [--profile trace.json] [--project ackee.toml] [--physics-debug]
+                     [--headless-size WxH] [--frame-times WARMUP]   (with --screenshot)
                      [--connect host:port | --listen addr:port]
        ackee_player [--game game.toml] [options]   (packaged game; default: game.toml next to the player)";
 
@@ -73,6 +75,10 @@ struct Args {
     mute: bool,
     title: Option<String>,
     window_size: Option<(u32, u32)>,
+    /// The offscreen size a `--screenshot` run renders at (default 1280 x 720).
+    headless_size: Option<(u32, u32)>,
+    /// Time every headless frame, leaving this many warm-up frames out of the summary.
+    frame_times: Option<u64>,
     vsync: bool,
     profile: Option<PathBuf>,
     pack: Option<PathBuf>,
@@ -132,13 +138,25 @@ fn parse_args() -> Result<Args, String> {
             "--title" => args.title = Some(value("--title")?),
             "--window-size" => {
                 let text = value("--window-size")?;
-                args.window_size = text
-                    .split_once('x')
-                    .and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)))
-                    .filter(|&(w, h)| w > 0 && h > 0);
+                args.window_size = parse_size(&text);
                 if args.window_size.is_none() {
                     return Err(format!("--window-size expects WIDTHxHEIGHT, got `{text}`"));
                 }
+            }
+            "--headless-size" => {
+                let text = value("--headless-size")?;
+                args.headless_size = parse_size(&text);
+                if args.headless_size.is_none() {
+                    return Err(format!(
+                        "--headless-size expects WIDTHxHEIGHT, got `{text}`"
+                    ));
+                }
+            }
+            "--frame-times" => {
+                args.frame_times =
+                    Some(value("--frame-times")?.parse().map_err(|_| {
+                        "--frame-times needs a number of warm-up frames".to_string()
+                    })?);
             }
             "--no-vsync" => args.vsync = false,
             "--physics-debug" => args.physics_debug = true,
@@ -347,6 +365,44 @@ fn spawn_demo_scene(world: &mut World, components: &[String]) {
     });
 }
 
+/// `WIDTHxHEIGHT`, if both are positive numbers.
+fn parse_size(text: &str) -> Option<(u32, u32)> {
+    text.split_once('x')
+        .and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)))
+        .filter(|&(w, h): &(u32, u32)| w > 0 && h > 0)
+}
+
+/// Prints what `--frame-times` measured: how long each headless frame took with the GPU
+/// waited for, past the warm-up frames.
+fn report_frame_times(times: &[std::time::Duration], warmup: u64, width: u32, height: u32) {
+    let timed = match times.len() as u64 > warmup {
+        true => &times[warmup as usize..],
+        false => {
+            println!(
+                "only {} frames ran, all of them warm-up: raise --frames above --frame-times",
+                times.len()
+            );
+            return;
+        }
+    };
+    let mut sorted = timed.to_vec();
+    sorted.sort_unstable();
+    let ms = |d: std::time::Duration| d.as_secs_f64() * 1000.0;
+    let mean = ms(sorted.iter().sum::<std::time::Duration>()) / sorted.len() as f64;
+    let at = |p: f64| ms(sorted[((sorted.len() - 1) as f64 * p).round() as usize]);
+    println!(
+        "{width}x{height}, {} frames after {warmup} warm-up",
+        sorted.len()
+    );
+    println!(
+        "mean {mean:.2} ms ({:.0} fps), median {:.2} ms, 99th percentile {:.2} ms, worst {:.2} ms",
+        1000.0 / mean,
+        at(0.5),
+        at(0.99),
+        ms(*sorted.last().expect("a timed frame")),
+    );
+}
+
 fn window_config(args: &Args, default_title: String) -> WindowConfig {
     let defaults = WindowConfig::default();
     let (width, height) = args
@@ -399,6 +455,17 @@ fn run(static_modules: &[StaticModule]) -> Result<(), String> {
     }
     if args.connect.is_some() && args.listen.is_some() {
         return Err("--connect and --listen can't be used together".into());
+    }
+    // Both only mean anything for the offscreen render a screenshot run does.
+    if args.screenshot.is_none() {
+        for (given, name) in [
+            (args.headless_size.is_some(), "--headless-size"),
+            (args.frame_times.is_some(), "--frame-times"),
+        ] {
+            if given {
+                return Err(format!("{name} needs --screenshot"));
+            }
+        }
     }
     // Resolve the server's address now, so a bad name fails before a window opens.
     let connect = args
@@ -615,9 +682,21 @@ fn run(static_modules: &[StaticModule]) -> Result<(), String> {
     }
     match args.screenshot {
         Some(path) => {
-            let image = app
-                .run_headless(1280, 720, args.frames.unwrap_or(60))
-                .map_err(|e| e.to_string())?;
+            let (width, height) = args.headless_size.unwrap_or((1280, 720));
+            let frames = args.frames.unwrap_or(60);
+            let image = match args.frame_times {
+                Some(warmup) => {
+                    let mut times = Vec::with_capacity(frames as usize);
+                    let image = app
+                        .run_headless_timed(width, height, frames, &mut times)
+                        .map_err(|e| e.to_string())?;
+                    report_frame_times(&times, warmup, width, height);
+                    image
+                }
+                None => app
+                    .run_headless(width, height, frames)
+                    .map_err(|e| e.to_string())?,
+            };
             image
                 .save_png(&path)
                 .map_err(|e| format!("failed to save {}: {e}", path.display()))?;

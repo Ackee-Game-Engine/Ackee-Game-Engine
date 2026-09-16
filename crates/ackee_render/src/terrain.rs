@@ -596,14 +596,19 @@ impl TerrainGpu {
         let heights = array(
             "ackee terrain heights",
             VERTEX_RESOLUTION,
-            slots,
+            array_layers(slots),
             HEIGHT_FORMAT,
         );
-        let holes = array("ackee terrain holes", CELL_RESOLUTION, slots, HOLE_FORMAT);
+        let holes = array(
+            "ackee terrain holes",
+            CELL_RESOLUTION,
+            array_layers(slots),
+            HOLE_FORMAT,
+        );
         let splat = array(
             "ackee terrain splat",
             VERTEX_RESOLUTION,
-            slots * 2,
+            array_layers(slots * 2),
             SPLAT_FORMAT,
         );
         let uniform = device.create_buffer(&wgpu::BufferDescriptor {
@@ -947,10 +952,26 @@ fn create_instance_buffer(device: &wgpu::Device, capacity: u64) -> wgpu::Buffer 
     })
 }
 
-/// Layers in a terrain's texture arrays: one per splat layer, and at least two (see
-/// [`TerrainGpu::create`]).
+/// Layers in a terrain's texture arrays: one per splat layer, at least two (see
+/// [`TerrainGpu::create`]) and never a count [`array_layers`] rejects.
 fn layer_count(desc: &TerrainDesc) -> usize {
-    desc.layers.len().clamp(2, MAX_LAYERS)
+    array_layers(desc.layers.len().clamp(2, MAX_LAYERS) as u32) as usize
+}
+
+/// The layers to give a square texture array, so wgpu's GL backend doesn't take it for a cube
+/// map.
+///
+/// When the GLES backend creates a texture it has only the descriptor to go on, and a square
+/// 2D texture with a multiple of six layers is cube compatible, so it makes a cube map array.
+/// The 2D array view the shader then asks for binds the wrong target, wgpu-hal logs that its
+/// heuristics assumed a cube array, and the terrain doesn't draw at all. One layer more than
+/// asked for costs that layer's memory and keeps every array a plain 2D array on every
+/// backend.
+fn array_layers(layers: u32) -> u32 {
+    match layers.is_multiple_of(6) {
+        true => layers + 1,
+        false => layers,
+    }
 }
 
 /// A texture array's contents, built on the CPU.
@@ -1321,6 +1342,26 @@ pub(crate) fn remove_tile(terrain: &mut GpuTerrain, x: u32, z: u32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The terrain's texture arrays must never look cube compatible to wgpu's GL backend,
+    /// which would bind them as cube map arrays and leave the terrain undrawn. The island
+    /// sample's 24 tile slots (and the 48 splat layers that follow) are exactly that case.
+    #[test]
+    fn texture_arrays_never_have_a_cube_compatible_layer_count() {
+        for layers in 1..200u32 {
+            let given = array_layers(layers);
+            assert!(given >= layers, "{layers} layers became {given}");
+            assert!(
+                !given.is_multiple_of(6),
+                "{layers} layers became {given}, which wgpu takes for a cube map"
+            );
+        }
+        assert_eq!(array_layers(24), 25);
+        assert_eq!(array_layers(48), 49);
+        // Counts that are already fine are left alone, so nothing else changes size.
+        assert_eq!(array_layers(4), 4);
+        assert_eq!(array_layers(64), 64);
+    }
 
     #[test]
     fn the_grid_splits_cells_like_physics_and_has_skirts() {

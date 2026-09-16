@@ -3,7 +3,8 @@
 //! ```text
 //! ackee new <name> [--lang cpp|rust] [--dir <parent>]
 //! ackee build [project-dir]
-//! ackee run [project-dir] [--frames N] [--screenshot out.png] [--no-hot-reload]
+//! ackee run [project-dir] [--frames N] [--screenshot out.png [--headless-size WxH]
+//!           [--frame-times WARMUP]] [--no-hot-reload]
 //!           [--server | --listen addr:port | --connect host:port]
 //! ackee edit [project-dir] [--scene level.ron] [--screenshot out.png] [--select Name]
 //! ackee bake [project-dir] [--scene level.ron]
@@ -33,6 +34,8 @@ USAGE:
     ackee build [project-dir]
         Build the project's module. Rust projects must use edition 2024 or newer.
     ackee run [project-dir] [--frames N] [--screenshot out.png] [--no-hot-reload] [--mute]
+              [--release]                                    (a release module, no hot reload)
+              [--headless-size WxH] [--frame-times WARMUP]   (with --screenshot)
               [--replay input.ron] [--record input.ron] [--report report.json]
               [--profile trace.json] [--listen addr:port | --connect host:port]
         Build, then run the project's scene (or demo cube) in the player. While it
@@ -197,10 +200,12 @@ fn cmd_build(args: &[String]) -> Result<(), String> {
 fn cmd_run(args: &[String]) -> Result<(), String> {
     let parsed = parse(
         args,
-        &["--no-hot-reload", "--mute", "--server"],
+        &["--no-hot-reload", "--mute", "--server", "--release"],
         &[
             "--frames",
             "--screenshot",
+            "--headless-size",
+            "--frame-times",
             "--replay",
             "--record",
             "--report",
@@ -216,7 +221,13 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
         return Err("--listen and --connect can't be used together".into());
     }
     let project = Project::load(&parsed.project_dir()?)?;
-    let module = builder::build(&project)?;
+    // A release module for measurements and demos; a debug one for development, where hot
+    // reload wants a fast build.
+    let profile = match parsed.has("--release") {
+        true => builder::Profile::Release,
+        false => builder::Profile::Debug,
+    };
+    let module = builder::build_profile(&project, profile)?;
     if let Some(module) = &module {
         println!("built {}", module.display());
     }
@@ -275,7 +286,14 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
     if let Some(screenshot) = parsed.value("--screenshot") {
         command.args(["--screenshot", screenshot]);
     }
-    for option in ["--replay", "--record", "--report", "--profile"] {
+    for option in [
+        "--headless-size",
+        "--frame-times",
+        "--replay",
+        "--record",
+        "--report",
+        "--profile",
+    ] {
         if let Some(value) = parsed.value(option) {
             command.args([option, value]);
         }
@@ -283,7 +301,7 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
     if parsed.has("--mute") {
         command.arg("--mute");
     }
-    if parsed.has("--no-hot-reload") {
+    if parsed.has("--no-hot-reload") || parsed.has("--release") {
         command.arg("--no-hot-reload");
     } else if module.is_some() {
         println!(

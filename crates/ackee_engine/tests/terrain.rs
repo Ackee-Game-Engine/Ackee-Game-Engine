@@ -8,6 +8,8 @@
 
 mod support;
 
+use support::named;
+
 use ackee_engine::cook::{CookKind, CookOptions, cook, cook_to_file};
 use ackee_engine::game::{capture_scene, clear_scene, load_scene_file};
 use ackee_engine::prelude::*;
@@ -343,14 +345,6 @@ const FIELD: &str = r#"(
         ),
     ],
 )"#;
-
-fn named(world: &World, name: &str) -> Entity {
-    world
-        .query_ref::<(Entity, &ackee_engine::scene::Name)>()
-        .find(|(_, n)| n.0 == name)
-        .map(|(e, _)| e)
-        .unwrap_or_else(|| panic!("no entity named {name}"))
-}
 
 /// Tiles near streaming sources (and under dynamic bodies) get colliders in a headless game,
 /// lose them once out of reach (past the hysteresis), and go with their terrain.

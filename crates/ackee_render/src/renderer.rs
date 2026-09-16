@@ -1622,6 +1622,15 @@ impl Renderer {
         &self.queue
     }
 
+    /// Blocks until the GPU has finished everything submitted so far. Frame times only cover
+    /// the GPU's work if each frame waits for it; games otherwise leave it to catch up.
+    pub fn wait_for_gpu(&self) -> Result<(), RenderError> {
+        self.device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .map_err(|source| RenderError::GpuWait(source.to_string()))?;
+        Ok(())
+    }
+
     /// The offscreen color target (sRGB RGBA8, sampleable), or `None` for window renderers.
     pub fn target_view(&self) -> Option<&wgpu::TextureView> {
         match &self.target {

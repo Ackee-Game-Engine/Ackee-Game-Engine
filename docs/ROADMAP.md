@@ -8,7 +8,7 @@ Language baselines apply to every phase: **C++20 or newer** and **Rust edition 2
 - [x] C++20+ SDK stub: headers, `import ackee;` module, CMake package, C++17 rejection test
 - [x] CI: Rust on Windows and Linux (1.89 and stable), edition guard, C++ matrix (MSVC / Clang 18 / GCC 13–14 × C++20 / 23 / 26)
 - [x] Toolchain installed locally; Rust (1.89 and stable) and the C++ SDK (MSVC, C++20/23, modules) pass locally
-- [ ] Push to GitHub and get CI green (the Linux GCC/Clang jobs have not run yet)
+- [ ] CI green on GitHub (the repository is on GitHub, but GitHub Actions is off for it, so the Linux GCC/Clang jobs have not run yet)
 
 **Done when:** `cargo build`, `cargo clippy -D warnings` and `cargo test` pass; CI is green; the edition guard rejects an edition 2021 crate; C++17 builds are rejected.
 
@@ -90,8 +90,8 @@ The demo is a small third-person physics game: move and jump, push crates, colle
 - [x] Asset cooking and packaging: `ackee_vfs` content packs, cooked glTF models, scene/prefab/input validation, `ackee cook`, `ackee package`, `game.toml` launcher, per-user save directories ([ADR 0006](adr/0006-content-packs.md))
 - [x] Sample: Ackee Blaster, a 2D arcade game in `samples/blaster_rust` and `samples/blaster_cpp`
 - [x] Documentation site: the Ackee book (mdBook, `docs/book`), built in CI, published to GitHub Pages on demand
-- [ ] Rust static-link mode for shipping builds (deferred: packaged games load release modules through the C ABI)
-- [ ] Gamepads (gilrs), retained-mode UI widgets, GPU particles
+- [x] Rust static-link mode for shipping builds (deferred here; done in Phase 6, [ADR 0016](adr/0016-static-module-linking.md))
+- [ ] Gamepads (gilrs), retained-mode UI widgets (GPU particles were done in Phase 7)
 - [ ] Verified on Linux (CI)
 
 **Done when:**
@@ -128,22 +128,22 @@ Phases that run in parallel take the next free minor when they merge, so the num
 | 1.2 | 5 (done) | Mouse, seeded random numbers, UI, particles, sprite and skeletal animation, profiling scopes |
 | 1.3 | 6 (done) | Module extension tables (ADR 0011), `on_fixed_tick`, fixed tick and step length, local transforms and parenting |
 | 1.4 | 6 (done) | Reflection v2 (ADR 0012): string, array, enum, struct, entity, asset and matrix properties with metadata; function and event tables; `call_function`, `event_emit`, `component_get_field` / `component_set_field`; engine-allocated strings and arrays |
-| 1.5 | 8 | Forces, torques, impulses at a point, angular velocity, shape casts, layer-masked queries, joint motors |
-| 1.6 | 8 | Ragdoll control: modes, state, impulses on bones, strength, bone transforms, getting up, rays naming the bone hit |
-| 1.7 | 9 | Network roles, authority and ownership, `net_spawn`, RPC calls, `on_rep_notify`, client connection callbacks (per-connection input needed no ABI change) |
-| 1.8 | 12 | Terrain height, normal and layer queries (Phase 10's `ACKEE_LANGUAGE_GRAPH` is informational and needed no minor) |
+| 1.5 | 8 (done) | Forces, torques, impulses at a point, angular velocity, shape casts, layer-masked queries, joint motors |
+| 1.6 | 8 (done) | Ragdoll control: modes, state, impulses on bones, strength, bone transforms, getting up, rays naming the bone hit |
+| 1.7 | 9 (done) | Network roles, authority and ownership, `net_spawn`, RPC calls, `on_rep_notify`, client connection callbacks (per-connection input needed no ABI change) |
+| 1.8 | 12 (done) | Terrain height, normal and layer queries (Phase 10's `ACKEE_LANGUAGE_GRAPH` is informational and needed no minor) |
 | later | 11 (deferred) | Platform queries, save-store access |
 
 ### Dependencies
 ```mermaid
 graph TD
-  P5["5 Ship a game (done)<br/>packs, packaging, skeletal animation, particles, UI"] --> P6["6 Solid Ground<br/>hierarchy, reflection v2, schedule, render graph, physics snapshots"]
-  P6 --> P7["7 Lights On<br/>clustered lighting, CSM, IBL, baked GI"]
-  P6 --> P8["8 Ragdoll Playground<br/>joints, layers, CCD, ragdolls"]
+  P5["5 Ship a game (done)<br/>packs, packaging, skeletal animation, particles, UI"] --> P6["6 Solid Ground (done)<br/>hierarchy, reflection v2, schedule, render graph, physics snapshots"]
+  P6 --> P7["7 Lights On (done)<br/>clustered lighting, CSM, IBL, baked GI"]
+  P6 --> P8["8 Ragdoll Playground (done)<br/>joints, layers, CCD, ragdolls"]
   P5 -->|skeletal animation| P8
-  P6 --> P9["9 Net Arena<br/>replication"]
+  P6 --> P9["9 Net Arena (done)<br/>replication"]
   P8 -.->|networked ragdolls, rewind| P9
-  P6 --> P10["10 Graphs<br/>visual scripting"]
+  P6 --> P10["10 Graphs (done)<br/>visual scripting"]
   P9 -.->|RPC nodes, replicated variables| P10
   P7 --> P12["12 Open World<br/>terrain"]
   P8 -->|heightfields| P12
@@ -338,7 +338,7 @@ Internal work that networking, graphs, ragdolls, terrain and web would otherwise
 **Risks:** WebGL2 uniform-block size limits and float render targets (`EXT_color_buffer_float`); shader permutations multiplying (keep defines per tier, not per feature); keeping TAA deterministic; slow software GPUs in CI (render tests use 640×360).
 
 ## Phase 8: Advanced physics and ragdolls. Milestone: "Ragdoll Playground"
-This phase stays on rapier3d and extends `crates/ackee_physics`, which today has no joints, one collider per body and three shapes.
+This phase stays on rapier3d and extends `crates/ackee_physics`, which at the start had no joints, one collider per body and three shapes.
 
 **Builds on Phase 5:** skeletal animation: `Skeleton`, `JointPose`, `AnimationClip` in `crates/ackee_asset/src/animation.rs`, and `Animator` / `SkinnedMeshRenderer` in `crates/ackee_render`, with at most 64 joints.
 
@@ -792,7 +792,7 @@ Each is written as an ADR in `docs/adr/` when its phase starts. Phase 5 used 000
 | Phase | Decision record | Summary |
 |---|---|---|
 | 6 | Transform hierarchy (ADR 0009) | Local `Transform` plus computed `GlobalTransform`; V1.1 transform ABI keeps world-space meaning; nested scene children. |
-| 6 | Static-link module mode | Completes what ADR 0006 deferred: modules registered with `ScriptHost::register_static`, a generated player per game, no hot reload; required on the web. |
+| 6 | Static-link module mode (ADR 0016) | Completes what ADR 0006 deferred: modules registered with `ScriptHost::register_static`, a generated player per game, no hot reload; required on the web. |
 | 6 | Asynchronous VFS sources | A `Source` trait behind `ackee_vfs` mounts (pack, directory, HTTP), `read_async`, and no `std::fs` fallback on wasm. |
 | 6 | Reflection v2 and ABI extension tables (ADR 0011, ADR 0012) | Freeze V1 descriptor structs; trailing `ext` pointer gated by `abi_minor >= 3`; host-allocated strings and arrays. |
 | 6 | Function and event registry (ADR 0012) | `AckeeFunctionInfo` / `AckeeEventInfo` with `AckeeValue` arguments; one registry for natives, graphs, RPCs and `call_function`. |
@@ -810,9 +810,9 @@ Each is written as an ADR in `docs/adr/` when its phase starts. Phase 5 used 000
 | 9 | Networking model (ADR 0020) | Server-authoritative ticks, acked-baseline deltas, owner prediction with re-simulation, interpolation, lag compensation. |
 | 9 | Transport (ADR 0019) | renet2 behind a narrow `Transport` trait (custom fallback); WebTransport and WebSocket for browsers; loopback plus condition simulator. |
 | 9 | Replication schema (ADR 0021) and RPCs (ADR 0022) | Schema from reflection flags and quantization, hash checked on connect; RPC kinds, ownership checks, rate limits. |
-| 10 | Visual scripting execution | Bytecode VM in the host as the third module language; no JIT; instruction budgets; native export later. |
+| 10 | Visual scripting execution (ADR 0024) | Bytecode VM in the host as the third module language; no JIT; instruction budgets; native export later. |
 | 10 | Graph asset format (ADR 0023) | RON with stable node ids and string keys; sorted output; unknown keys become warnings. |
-| 10 | Graph editor widget | Custom egui widget (or `egui-snarl`); debugger state kept out of assets. |
+| 10 | Graph editor widget (ADR 0027) | Custom egui widget (or `egui-snarl`); debugger state kept out of assets. |
 | 12 | Terrain (ADR 0028) | CDLOD with geomorphing, Downlevel-safe vertex texture fetch, 257² tiles, per-tile heightfields, ring streaming, procedural grass. |
 | 13 | Dynamic GI | DDGI probes traced through a compute voxel clipmap; hardware RT optional; Downlevel uses baked GI. |
 | 11 (deferred) | Web platform | wasm-bindgen, single-threaded, async init, IndexedDB saves, WebGPU→WebGL2 tier selection. |

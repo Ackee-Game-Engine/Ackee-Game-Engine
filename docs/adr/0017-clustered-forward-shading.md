@@ -64,4 +64,5 @@ Clustered forward shading (`crates/ackee_render/src/clustered/`).
   cull shader. A mismatch would appear as a boundary cluster missing a light at its edge, where the
   light's range window is already near zero.
 - **Later:** spot and point shadows (the shadow atlas) and GPU particles lit by clusters reuse the
-  same lists.
+  same lists. (*Update:* both landed later in Phase 7: spot and point shadow maps render in
+  the `spot and point shadows` pass, and `lit_particles.wgsl` walks the same cluster lists.)

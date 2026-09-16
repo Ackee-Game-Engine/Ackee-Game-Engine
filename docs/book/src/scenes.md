@@ -65,7 +65,9 @@ Every field is optional.
 | `particles` | [Particles](particles.md) |
 | `animator` | [Skeletal animation](animation.md) |
 | `replicated` | [Networking](networking.md) |
-| `rigid_body`, `collider`, `character_controller` | [Physics](physics.md) |
+| `rigid_body`, `collider`, `joint`, `character_controller` | [Physics](physics.md) |
+| `ragdoll` | [Ragdolls](ragdolls.md) |
+| `terrain`, `streaming_source` | [Terrain](terrain.md) |
 | `components` | Gameplay components: `(type: "Name", properties: { "field": value })` |
 | `children` | Child entities, whose transforms are relative to this one |
 

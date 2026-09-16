@@ -87,7 +87,7 @@ Two problems stand out.
 - **Good:** the probe components `Inventory` (Rust) and `CppInventory` (C++) produce the same
   transcript line for line: descriptions, defaults, writes, scene round trips, calls, events and
   field access. They also call each other.
-- **Good:** a module frozen at ABI 1.1 still loads and runs (`test_modules/probe_abi_1_1`).
+- **Good:** a module frozen at ABI 1.1 still loads and runs (`crates/ackee_script_host/test_modules/probe_abi_1_1`).
 - **Good:** networking and graphs can build on the same descriptions and entry points instead of
   inventing their own.
 - **Cost:**

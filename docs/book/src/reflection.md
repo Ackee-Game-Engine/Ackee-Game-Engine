@@ -2,8 +2,8 @@
 
 Reflected properties are what the engine can see of a component: the inspector shows them,
 scenes and saves store them, and hot reload keeps their values. Functions and events let the
-engine, other components (in either language) and, later, visual scripts and networking call
-into a component by name.
+engine, other components (in either language), visual scripts and networking call into a
+component by name.
 
 ## Property types
 
@@ -98,7 +98,7 @@ ACKEE_REGISTER(Inventory);
 | `hidden` | `ackee::hidden` | Not shown |
 | `transient` | `ackee::transient` | Not saved and not kept across hot reloads |
 | `save_game` | `ackee::save_game` | Saved in save games |
-| `replicated` | `ackee::replicated` | Sent to clients (networking, Phase 9) |
+| `replicated` | `ackee::replicated` | Sent to clients (networking) |
 | `notify = f` | `ackee::notify("f")` | Replicated; calls the function `f` when a new value arrives |
 | `quantize(min, max, bits)` | `ackee::quantize(min, max, bits)` | Packing for replication |
 
@@ -186,7 +186,9 @@ fields) this way while one of its callbacks is running; call the method directly
 | `Sprite` | `color`, `size`, `anchor`, `layer`, `flip_x`, `flip_y` |
 | `ParticleEmitter` | `emitting`, `rate`, `lifetime`, `speed`, `direction`, `spread_degrees`, `gravity`, `drag`, `size`, `color_start`, `color_end` |
 | `Animator` | `speed`, `playing` |
-| `RigidBody`, `Collider`, `CharacterController` | Their scene settings; read-only |
+| `Replicated` | `relevancy`, `distance`, `priority`, `interpolate`, `predict` |
+| `StreamingSource` | `collider_radius` |
+| `RigidBody`, `Collider`, `CharacterController`, `Terrain` | Their scene settings; read-only |
 
 ```rust
 if let Some(OwnedValue::Value(Value::Vec3(p))) = ctx.field(door, "Transform", "translation") {

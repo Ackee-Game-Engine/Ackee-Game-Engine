@@ -117,7 +117,9 @@ authority. That leaves the well-trodden server-authoritative model with client p
   casts see those bodies at the call's tick, blended between recorded ticks and clamped to
   the history; the caller's own body, the simulation and other queries stay in the present.
   Engine code and input-driven shots use `raycast_as_seen_by` with the tick of the command
-  being simulated. The message changes raised the protocol version to 2.
+  being simulated. The message changes raised the protocol version to 2 (since then 3 with
+  the input changes above and 4 with the terrain hash, ADR 0028; `PROTOCOL_VERSION` in
+  `ackee_net::session`).
 
 ## Consequences
 - **Good:** one simulation, one truth; cheating is limited to what a client's input can

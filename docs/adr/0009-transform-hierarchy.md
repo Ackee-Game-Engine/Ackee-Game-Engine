@@ -23,7 +23,7 @@ If every entity gained a `GlobalTransform`, all archetypes would change. Games w
 - **Composition.**
   - Translation, rotation and scale compose separately, like the transforms themselves: `parent.mul_transform(child)`, inverted by `relative`. Non-uniform scale on a rotated parent therefore doesn't shear children, as in most game engines.
   - Rendering uses `GlobalTransform` when present and the local `Transform` otherwise.
-- **Physics.** Bodies simulate in world space. A parented body is created from its world transform, and written back as the local transform that puts it at the simulated pose. Collider offsets and compound bodies come in Phase 8.
+- **Physics.** Bodies simulate in world space. A parented body is created from its world transform, and written back as the local transform that puts it at the simulated pose. Collider offsets and compound bodies come in Phase 8. *Update: compound bodies are built through the hierarchy: an entity with a `Collider` but no `RigidBody` adds its shape to the nearest ancestor body at its offset from it (`ackee_physics`).*
 - **Scripting (ABI 1.3).**
   - `get_transform` / `set_transform` keep world-space meaning, so existing modules keep working unchanged.
   - New calls: `get_local_transform`, `set_local_transform`, `get_parent`, `set_parent` (with keep-world-transform), `child_count`, `child_at`.
@@ -35,4 +35,4 @@ If every entity gained a `GlobalTransform`, all archetypes would change. Games w
 - **Good:** parenting works from both SDKs, in physics and in rendering.
 - **Cost:** `world_transform` walks the parent chain (depth-proportional). That is fine for gameplay queries; the renderer uses the propagated `GlobalTransform`.
 - **Cost:** code that despawns with `World::despawn` directly leaves children with a dead parent. They are treated as roots; use `hierarchy::detach` or the script host.
-- **Not done:** the editor's tree view, multi-selection and drag-to-reparent are still to come in Phase 6. Until then the editor shows top-level entities.
+- **Not done:** the editor's tree view, multi-selection and drag-to-reparent are still to come in Phase 6. Until then the editor shows top-level entities. *Update (Phase 6b, 2026-09-13): done; the editor hierarchy panel (`ackee_editor::hierarchy`) has multi-selection and drag-to-reparent (`Editor::reparent`).*

@@ -59,6 +59,7 @@ arguments, or with `--game path/to/game.toml`.
 [game]
 name = "blaster_rust"                 # names the save directory
 modules = ["blaster_rust.dll"]        # relative to game.toml
+linked = ["blaster_rust"]             # with --static instead: modules linked into the player
 pack = "blaster_rust.ackpak"          # optional; relative to game.toml
 scene = "level.ron"                   # a name in the pack (or a file, without a pack)
 input = "input.ron"
@@ -101,11 +102,11 @@ listen = "0.0.0.0:7777"               # the project's [net] port, on every inter
 ## Rust projects
 
 `Cargo.toml` builds a `cdylib` that depends on the `ackee` SDK crate, with `edition = "2024"`
-or newer:
+or newer (and `rust-version = "1.96"`, the engine's minimum):
 
 ```toml
 [lib]
-crate-type = ["cdylib"]
+crate-type = ["cdylib", "rlib"]   # rlib too, so `ackee package --static` can link the module in
 
 [dependencies]
 ackee = { path = "<engine>/sdk/rust/ackee" }

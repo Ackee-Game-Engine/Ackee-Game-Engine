@@ -32,7 +32,11 @@ written against the frozen 1.1 layouts (`test_modules/probe_abi_1_1`) checks thi
 The data a module hands back (its description, components and fields) can't grow the same way,
 because the module owns those arrays. Their 1.2 layout is frozen. Since 1.3 the module
 description ends with a pointer to extension tables that record their own sizes, and new module
-data (such as `on_fixed_tick`) goes there. The SDKs fill them in for you.
+data (such as `on_fixed_tick`) goes there. There are three: `AckeeModuleExt` (per module: the
+component extensions, enums and structs), `AckeeComponentExt` (per component: `on_fixed_tick`,
+the field extensions, functions, events and the 1.7 network callbacks) and `AckeeFieldExt` (per
+property: flags, element and type names, ranges and other metadata). The SDKs fill them in for
+you.
 
 Since 1.4 those tables also carry property metadata, enums, structs, functions and events, and
 properties can be strings and arrays. Their contents live in buffers from the engine's allocator
@@ -51,8 +55,9 @@ Function arguments and results cross the boundary as `AckeeValue`, a tagged unio
 | 1.7 | Networking: role, authority, ownership and handing entities over, networked prefab spawns, RPC calls; `on_rep_notify`, `on_client_connected` and `on_client_disconnected` callbacks |
 | 1.8 | Terrain: the height, normal and dominant splat layer (with its name) of the ground under a point |
 
-Rust modules additionally record the edition and compiler they were built with; the engine
-refuses modules older than edition 2024.
+Every module also records the language standard (`__cplusplus`, or the Rust edition) and the
+compiler it was built with; the engine refuses C++ modules older than C++20, and Rust modules
+older than edition 2024 or built by a rustc older than 1.96.
 
 ## The header
 
@@ -67,6 +72,6 @@ To add an engine function:
    module, and cover it in the SDK tests.
 
 See [ADR 0001](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0001-c-abi-over-cxx.md),
-[ADR 0004](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0004-script-object-model.md)
+[ADR 0004](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0004-script-object-model.md),
 [ADR 0011](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0011-abi-extension-tables.md)
 and [ADR 0012](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0012-reflection-v2.md).

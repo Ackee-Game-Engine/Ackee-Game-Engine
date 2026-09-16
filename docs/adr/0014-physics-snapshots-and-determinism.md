@@ -54,4 +54,6 @@ no SIMD differences), which makes the simulation slower.
 - **Not yet verified:**
   - The reference hash has only been computed on Windows (x86-64, MSVC). Linux and macOS runs
     must match it before the cross-platform claim holds. The test fails loudly if they don't.
-  - `ackee_physics` on wasm32 is not yet checked.
+  - `ackee_physics` on wasm32 is not yet checked. *Update: `scripts/ci-local.sh wasm-check` now
+    runs `cargo check --target wasm32-unknown-unknown -p ackee_physics --features deterministic`;
+    the reference hash itself is still only computed on x86-64 Windows.*

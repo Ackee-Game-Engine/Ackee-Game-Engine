@@ -1,6 +1,6 @@
 # ADR 0011: Growing the module description through sized extension tables
 
-- **Status:** Accepted
+- **Status:** Accepted (ABI 1.4 added enum, struct, field-metadata, function and event tables through this mechanism; see [ADR 0012](0012-reflection-v2.md))
 - **Date:** 2026-09-13
 
 ## Context

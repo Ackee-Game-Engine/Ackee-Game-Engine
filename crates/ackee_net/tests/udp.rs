@@ -390,3 +390,46 @@ fn conditioned_sockets_keep_reliable_messages_whole_and_in_order() {
     );
     assert!(up > COUNT as usize / 2, "most arrived ({up} of {COUNT})");
 }
+
+/// A server that also listens for browser clients still serves native ones, and says where the
+/// browser endpoint is. The browser half of this needs a browser: the Playwright job in CI
+/// drives it, and what is checked here is that the extra socket changes nothing for UDP.
+#[cfg(feature = "web-server")]
+#[test]
+fn a_server_listening_for_browsers_still_takes_native_clients() {
+    use ackee_net::transport::udp::{NATIVE_SOCKET_ID, WEBSOCKET_SOCKET_ID};
+
+    let now = unix_now();
+    let mut server = UdpServer::bind(UdpServerConfig {
+        now,
+        websocket: Some(local()),
+        ..UdpServerConfig::new(local(), PROTOCOL)
+    })
+    .unwrap();
+
+    // Two endpoints: UDP for native clients and a TCP port for browsers, both bound.
+    let addr = server.public_addr().unwrap();
+    let websocket = server.websocket_addr().expect("a websocket address");
+    assert_ne!(addr.port(), 0);
+    assert_ne!(websocket.port(), 0);
+    assert_ne!(addr, websocket);
+    assert_eq!((NATIVE_SOCKET_ID, WEBSOCKET_SOCKET_ID), (0, 1));
+
+    // A native client joins the same session it would have joined without the extra socket.
+    let mut clients = [UdpClient::connect_insecure(addr, PROTOCOL, 5, now).unwrap()];
+    connect_all(&mut server, &mut clients);
+    assert_eq!(server.peers(), vec![PeerId(5)]);
+    clients[0]
+        .send(
+            PeerId::SERVER,
+            Channel::ReliableOrdered,
+            b"hello from a socket",
+        )
+        .unwrap();
+    let mut got = None;
+    run_until(&mut server, &mut clients, 200, |server, _| {
+        got = server.receive(PeerId(5), Channel::ReliableOrdered);
+        got.is_some()
+    });
+    assert_eq!(got.as_deref(), Some(&b"hello from a socket"[..]));
+}

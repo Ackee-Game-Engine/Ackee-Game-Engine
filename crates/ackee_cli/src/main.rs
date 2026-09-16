@@ -8,7 +8,8 @@
 //! ackee edit [project-dir] [--scene level.ron] [--screenshot out.png] [--select Name]
 //! ackee bake [project-dir] [--scene level.ron]
 //! ackee cook [project-dir] [--out game.ackpak]
-//! ackee package [project-dir] [--out dir] [--static | --server] [--target macos]
+//! ackee package [project-dir] [--out dir] [--static | --server] [--target macos|web]
+//! ackee serve [project-dir] [--out dir] [--port N] [--no-watch]
 //! ackee parity [name...] [--samples dir] [--out dir]
 //! ```
 
@@ -17,8 +18,10 @@ mod macos_app;
 mod package;
 mod parity;
 mod paths;
+mod serve;
 mod static_player;
 mod templates;
+mod web_package;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -66,6 +69,10 @@ USAGE:
         bundle with the hardened runtime, ready for notarization; --entitlements adds an
         entitlements file to that signature. Bundling runs on macOS only.
         Default output: <project>/dist/<name>/
+    ackee serve [project-dir] [--out dir] [--port N] [--host addr] [--no-watch] [--no-optimize]
+        Package the project for the web and serve it at http://127.0.0.1:8000/, with the
+        media types a wasm page needs. Re-packages when a source file changes unless
+        --no-watch. Default output: <project>/dist/<name>-web/
     ackee parity [sample...] [--samples samples] [--out target/parity]
         Run every sample in <samples>/parity.toml (or the named ones) in C++ and Rust
         with the same input and check that screenshots and reports are identical, for
@@ -96,6 +103,7 @@ fn run(args: &[String]) -> Result<(), String> {
         "bake" => cmd_bake(rest),
         "cook" => cmd_cook(rest),
         "package" => cmd_package(rest),
+        "serve" => cmd_serve(rest),
         "parity" => cmd_parity(rest),
         "--version" | "-V" => {
             println!("ackee {}", env!("CARGO_PKG_VERSION"));
@@ -421,7 +429,7 @@ fn cmd_cook(args: &[String]) -> Result<(), String> {
 fn cmd_package(args: &[String]) -> Result<(), String> {
     let parsed = parse(
         args,
-        &["--static", "--server", "--universal"],
+        &["--static", "--server", "--universal", "--no-optimize"],
         &["--out", "--target", "--sign", "--entitlements"],
     )?;
     if parsed.has("--static") && parsed.has("--server") {
@@ -433,9 +441,10 @@ fn cmd_package(args: &[String]) -> Result<(), String> {
     let target = match parsed.value("--target") {
         None | Some("native") | Some("host") => PackageTarget::Native,
         Some("macos") | Some("mac") => PackageTarget::Macos,
+        Some("web") | Some("wasm") => PackageTarget::Web,
         Some(other) => {
             return Err(format!(
-                "unknown package target `{other}` (expected `native` or `macos`)"
+                "unknown package target `{other}` (expected `native`, `macos` or `web`)"
             ));
         }
     };
@@ -443,6 +452,16 @@ fn cmd_package(args: &[String]) -> Result<(), String> {
         if parsed.has(option) && target != PackageTarget::Macos {
             return Err(format!("{option} only applies to `--target macos`"));
         }
+    }
+    if parsed.has("--no-optimize") && target != PackageTarget::Web {
+        return Err("--no-optimize only applies to `--target web`".into());
+    }
+    if target == PackageTarget::Web && (parsed.has("--server") || parsed.has("--static")) {
+        return Err(
+            "a web build always links its module in and has no dedicated server; package it \
+             with `--target web` alone"
+                .into(),
+        );
     }
     if target == PackageTarget::Macos && !cfg!(target_os = "macos") {
         return Err(
@@ -461,9 +480,12 @@ fn cmd_package(args: &[String]) -> Result<(), String> {
     let project = Project::load(&parsed.project_dir()?)?;
     let out = match parsed.value("--out") {
         Some(out) => PathBuf::from(out),
-        None => package::default_dist(&project).join(&project.manifest.project.name),
+        None => package::default_dist(&project).join(web_aware_name(&project, target)),
     };
-    let player = if parsed.has("--static") {
+    let player = if target == PackageTarget::Web {
+        // The player is the wasm binary built below; the package needs a placeholder for now.
+        package::Player::Stock(paths::player_executable()?)
+    } else if parsed.has("--static") {
         // Built for the game, with deterministic physics when the project asks for it.
         if parsed.has("--universal") {
             package::Player::Universal(MACOS_ARCHITECTURES.to_vec())
@@ -486,6 +508,21 @@ fn cmd_package(args: &[String]) -> Result<(), String> {
     }
     match target {
         PackageTarget::Native => println!("run it:  {}", packaged.executable.display()),
+        PackageTarget::Web => {
+            web_package::build(
+                &project,
+                &packaged,
+                &web_package::WebOptions {
+                    no_optimize: parsed.has("--no-optimize"),
+                },
+            )?;
+            println!("  web build in {}", packaged.dir.display());
+            println!(
+                "run it:  ackee serve {} --out {}",
+                project.dir.display(),
+                packaged.dir.display()
+            );
+        }
         PackageTarget::Macos => {
             let options = macos_app::BundleOptions {
                 sign: parsed.value("--sign").map(str::to_owned),
@@ -518,6 +555,63 @@ enum PackageTarget {
     Native,
     /// The same, wrapped in a macOS `.app` bundle.
     Macos,
+    /// A page: wasm, its glue, the pack and an index.html.
+    Web,
+}
+
+/// The default output directory's name, which a web build marks so it doesn't collide with a
+/// native one in the same `dist`.
+fn web_aware_name(project: &Project, target: PackageTarget) -> String {
+    let name = &project.manifest.project.name;
+    match target {
+        PackageTarget::Web => format!("{name}-web"),
+        _ => name.clone(),
+    }
+}
+
+fn cmd_serve(args: &[String]) -> Result<(), String> {
+    let parsed = parse(
+        args,
+        &["--no-watch", "--no-optimize"],
+        &["--out", "--port", "--host"],
+    )?;
+    let project = Project::load(&parsed.project_dir()?)?;
+    let out = match parsed.value("--out") {
+        Some(out) => PathBuf::from(out),
+        None => package::default_dist(&project).join(web_aware_name(&project, PackageTarget::Web)),
+    };
+    let port: u16 = parsed
+        .value("--port")
+        .unwrap_or("8000")
+        .parse()
+        .map_err(|_| "--port needs a port number".to_string())?;
+    let host = parsed.value("--host").unwrap_or("127.0.0.1");
+    let address = format!("{host}:{port}")
+        .parse()
+        .map_err(|_| format!("`{host}:{port}` is not an address to listen on"))?;
+
+    let options = web_package::WebOptions {
+        no_optimize: parsed.has("--no-optimize"),
+    };
+    let package_web = {
+        let project = project.clone();
+        let out = out.clone();
+        let options = options.clone();
+        move || -> Result<(), String> {
+            let player = paths::player_executable()?;
+            let packaged = package::package(&project, &package::Player::Stock(player), &out)?;
+            web_package::build(&project, &packaged, &options)?;
+            println!("  {}", package::summary(&packaged.report, &packaged.pack));
+            Ok(())
+        }
+    };
+    package_web()?;
+    serve::run(&serve::Options {
+        dir: out,
+        address,
+        watch: (!parsed.has("--no-watch")).then(|| project.dir.clone()),
+        rebuild: Box::new(package_web),
+    })
 }
 
 /// The two architectures a universal2 Mac binary holds.

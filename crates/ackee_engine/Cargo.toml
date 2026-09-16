@@ -28,6 +28,8 @@ pollster.workspace = true
 winit.workspace = true
 
 [features]
+# Accept browser clients over WebSocket alongside native ones (the dedicated server).
+web-server = ["ackee_net/web-server"]
 # Cross-platform deterministic physics (see ackee_physics).
 deterministic = ["ackee_physics/deterministic"]
 

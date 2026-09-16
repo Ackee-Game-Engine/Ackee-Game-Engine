@@ -4,13 +4,24 @@
 //! the kira manager, so the resource itself is `Send + Sync`. When no audio device is
 //! available (CI, headless runs) or [`Audio::silent`] is used, sounds are recorded
 //! but not played.
+//!
+//! A browser has neither threads nor audio before the player has touched the page, so a web
+//! build mixes on the main thread and starts on the first gesture; see [`web`].
 
+#[cfg(not(target_arch = "wasm32"))]
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::Sender;
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::mpsc::{Receiver, channel};
 
+use kira::Decibels;
 use kira::sound::static_sound::StaticSoundData;
-use kira::{AudioManager, AudioManagerSettings, Decibels, DefaultBackend};
+#[cfg(not(target_arch = "wasm32"))]
+use kira::{AudioManager, AudioManagerSettings, DefaultBackend};
+
+#[cfg(target_arch = "wasm32")]
+mod web;
 
 /// A sound that was requested, in order (useful for tests and replays).
 #[derive(Debug, Clone, PartialEq)]
@@ -19,6 +30,8 @@ pub struct PlayedSound {
     pub volume: f32,
 }
 
+/// A web build never sends one of these: it has no audio thread, and mixes in place.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 enum Command {
     Play { path: PathBuf, volume: f32 },
     Shutdown,
@@ -28,6 +41,9 @@ pub struct Audio {
     sender: Option<Sender<Command>>,
     thread: Option<std::thread::JoinHandle<()>>,
     played: Vec<PlayedSound>,
+    /// The browser's output, which has no thread to live on.
+    #[cfg(target_arch = "wasm32")]
+    web: Option<web::WebAudio>,
 }
 
 impl std::fmt::Debug for Audio {
@@ -41,6 +57,21 @@ impl std::fmt::Debug for Audio {
 
 impl Audio {
     /// Starts audio output on the default device, falling back to silent if unavailable.
+    ///
+    /// In a browser this only arranges for output to start at the first user gesture; until
+    /// then sounds are recorded and not heard.
+    #[cfg(target_arch = "wasm32")]
+    pub fn new() -> Self {
+        Self {
+            sender: None,
+            thread: None,
+            played: Vec::new(),
+            web: Some(web::WebAudio::waiting()),
+        }
+    }
+
+    /// Starts audio output on the default device, falling back to silent if unavailable.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn new() -> Self {
         let (sender, receiver) = channel();
         let (ready_send, ready_recv) = channel();
@@ -69,12 +100,31 @@ impl Audio {
             sender: None,
             thread: None,
             played: Vec::new(),
+            #[cfg(target_arch = "wasm32")]
+            web: None,
         }
     }
 
     /// Whether sounds reach an audio device.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn has_output(&self) -> bool {
         self.sender.is_some()
+    }
+
+    /// Whether sounds reach an audio device. In a browser this is false until the first user
+    /// gesture lets the page start audio.
+    #[cfg(target_arch = "wasm32")]
+    pub fn has_output(&self) -> bool {
+        self.web.as_ref().is_some_and(web::WebAudio::started)
+    }
+
+    /// Starts browser audio once the page has seen a user gesture. The engine calls this every
+    /// frame; it does nothing anywhere else.
+    pub fn poll_unlock(&mut self) {
+        #[cfg(target_arch = "wasm32")]
+        if let Some(web) = &mut self.web {
+            web.poll_unlock();
+        }
     }
 
     /// Plays a sound file (WAV). `volume` is linear (1.0 = unchanged).
@@ -84,6 +134,10 @@ impl Audio {
             path: path.clone(),
             volume,
         });
+        #[cfg(target_arch = "wasm32")]
+        if let Some(web) = &mut self.web {
+            web.play(&path, volume);
+        }
         if let Some(sender) = &self.sender {
             let _ = sender.send(Command::Play { path, volume });
         }
@@ -111,6 +165,7 @@ impl Drop for Audio {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn audio_thread(commands: Receiver<Command>, ready: Sender<bool>) {
     let mut manager = match AudioManager::<DefaultBackend>::new(AudioManagerSettings::default()) {
         Ok(manager) => manager,
@@ -148,12 +203,12 @@ fn audio_thread(commands: Receiver<Command>, ready: Sender<bool>) {
 }
 
 /// Decodes a sound from a mounted pack or the disk.
-fn load_sound(path: &Path) -> Result<StaticSoundData, String> {
+pub(crate) fn load_sound(path: &Path) -> Result<StaticSoundData, String> {
     let bytes = ackee_vfs::read(path).map_err(|e| e.to_string())?;
     StaticSoundData::from_cursor(std::io::Cursor::new(bytes)).map_err(|e| e.to_string())
 }
 
-fn linear_to_decibels(volume: f32) -> Decibels {
+pub(crate) fn linear_to_decibels(volume: f32) -> Decibels {
     if volume <= 0.0 {
         Decibels::SILENCE
     } else {

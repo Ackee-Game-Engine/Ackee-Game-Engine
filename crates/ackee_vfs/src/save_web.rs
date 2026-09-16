@@ -150,7 +150,9 @@ mod imp {
         let on_error = Closure::<dyn FnMut()>::new(move || finish(false));
         request.set_onsuccess(Some(on_success.as_ref().unchecked_ref()));
         request.set_onerror(Some(on_error.as_ref().unchecked_ref()));
-        let result = receiver.await.map_err(|_| "the request was dropped".to_string())?;
+        let result = receiver
+            .await
+            .map_err(|_| "the request was dropped".to_string())?;
         // The closures must outlive the request.
         drop(on_success);
         drop(on_error);
@@ -173,7 +175,9 @@ mod imp {
                 let Ok(request) = target.dyn_into::<web_sys::IdbOpenDbRequest>() else {
                     return;
                 };
-                let Ok(db) = request.result().and_then(|db| db.dyn_into::<web_sys::IdbDatabase>())
+                let Ok(db) = request
+                    .result()
+                    .and_then(|db| db.dyn_into::<web_sys::IdbDatabase>())
                 else {
                     return;
                 };
@@ -198,9 +202,18 @@ mod imp {
         let store = transaction
             .object_store(STORE)
             .map_err(|_| "cannot read the saves".to_string())?;
-        let keys = request(store.get_all_keys().map_err(|_| "cannot list the saves".to_string())?)
-            .await?;
-        let values = request(store.get_all().map_err(|_| "cannot read the saves".to_string())?).await?;
+        let keys = request(
+            store
+                .get_all_keys()
+                .map_err(|_| "cannot list the saves".to_string())?,
+        )
+        .await?;
+        let values = request(
+            store
+                .get_all()
+                .map_err(|_| "cannot read the saves".to_string())?,
+        )
+        .await?;
         let keys = js_sys::Array::from(&keys);
         let values = js_sys::Array::from(&values);
         let mut slots = BTreeMap::new();

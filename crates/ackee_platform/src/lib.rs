@@ -23,6 +23,11 @@ pub struct WindowConfig {
     /// Wait for the display's refresh when presenting.
     pub vsync: bool,
     pub resizable: bool,
+    /// The canvas to draw on. A browser has no window to open: the page owns the element, and
+    /// the game is given one to draw in. Without it winit creates its own canvas and appends
+    /// it to the body.
+    #[cfg(target_arch = "wasm32")]
+    pub canvas: Option<web_sys::HtmlCanvasElement>,
 }
 
 impl Default for WindowConfig {
@@ -33,6 +38,8 @@ impl Default for WindowConfig {
             height: 720,
             vsync: true,
             resizable: true,
+            #[cfg(target_arch = "wasm32")]
+            canvas: None,
         }
     }
 }

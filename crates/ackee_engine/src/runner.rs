@@ -115,6 +115,17 @@ impl ApplicationHandler for Runner {
             .with_title(config.title.clone())
             .with_inner_size(LogicalSize::new(config.width, config.height))
             .with_resizable(config.resizable);
+        // In a browser the window is the page's canvas, and the game has to keep the keys it
+        // uses (space, the arrows) from scrolling the page.
+        #[cfg(target_arch = "wasm32")]
+        let attributes = {
+            use winit::platform::web::WindowAttributesExtWebSys;
+            attributes
+                .with_canvas(config.canvas.clone())
+                // winit never adds a canvas of its own to the page unless asked to.
+                .with_append(config.canvas.is_none())
+                .with_prevent_default(true)
+        };
         let window = match event_loop.create_window(attributes) {
             Ok(window) => Arc::new(window),
             Err(e) => return self.fail(event_loop, EngineError::Window(e)),

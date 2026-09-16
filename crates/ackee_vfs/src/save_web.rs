@@ -228,6 +228,10 @@ mod imp {
     }
 
     /// Writes or removes one slot, in its own transaction.
+    ///
+    /// The database is opened again for each write rather than kept: a `SaveStore` is shared as
+    /// `Arc<dyn SaveStore>` and so must be `Send + Sync`, which an `IdbDatabase` is not. Opening
+    /// an already-open database is cheap, and saves happen at human speed.
     async fn write_one(database: &str, slot: &str, bytes: Option<Vec<u8>>) -> Result<(), String> {
         let db = open_database(database).await?;
         let transaction = db

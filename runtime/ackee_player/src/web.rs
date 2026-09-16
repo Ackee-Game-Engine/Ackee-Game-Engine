@@ -100,9 +100,15 @@ async fn run(static_modules: &'static [StaticModule], options: WebOptions) -> Re
         unsafe { app.register_static_module(module.name, module.init) }
             .map_err(|e| e.to_string())?;
     }
-    for (name, dir) in crate::graph_modules(&config, &root) {
-        app.load_graph_module(&name, &dir)
-            .map_err(|e| e.to_string())?;
+    if !config.game.graphs.is_empty() {
+        // A graph module is a directory the host enumerates with `read_dir`, and a page has
+        // none. `ackee package --target web` refuses such a project, so this only catches a
+        // hand-written `game.toml`.
+        return Err(
+            "this game has graph modules, which the web player cannot load yet: they are read \
+             from a directory"
+                .into(),
+        );
     }
 
     let layers = &config.physics.layers;

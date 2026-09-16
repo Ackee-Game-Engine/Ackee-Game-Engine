@@ -501,6 +501,32 @@ fn non_send_resources() {
     assert!(world.non_send_mut::<Rc<i32>>().is_none());
 }
 
+/// Platform resources are ordinary resources here and thread-bound ones on the web, and the
+/// accessors are the same either way. This is how the renderer is stored: wgpu's handles are
+/// `Rc`-based in a single-threaded web build and cannot be `Send`.
+#[test]
+fn platform_resources_are_reachable_through_their_own_accessors() {
+    let mut world = World::new();
+    assert!(world.platform_resource::<Counter>().is_none());
+    world.insert_platform_resource(Counter(1));
+    assert_eq!(world.platform_resource::<Counter>().unwrap().0, 1);
+    world.platform_resource_mut::<Counter>().unwrap().0 += 1;
+
+    // The scope takes it out, so the rest of the world stays reachable while it is held.
+    let value = world.platform_resource_scope::<Counter, _>(|world, counter| {
+        assert!(world.platform_resource::<Counter>().is_none());
+        world.spawn_bundle(Position(counter.0 as f32, 0.0));
+        counter.0
+    });
+    assert_eq!(value, 2);
+    assert_eq!(world.platform_resource::<Counter>().unwrap().0, 2);
+    assert_eq!(world.remove_platform_resource::<Counter>().unwrap().0, 2);
+    assert!(world.platform_resource::<Counter>().is_none());
+}
+
+#[derive(Debug)]
+struct Counter(u32);
+
 #[test]
 fn many_entities_stress() {
     let mut world = World::new();

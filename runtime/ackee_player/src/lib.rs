@@ -307,7 +307,7 @@ fn spawn_demo_scene(world: &mut World, components: &[String]) {
     let path = assets_dir().join("cube.gltf");
     let model = load_gltf(&path).unwrap_or_else(|e| panic!("{e}"));
     let renderer = world
-        .resource_mut::<Renderer>()
+        .platform_resource_mut::<Renderer>()
         .expect("renderer exists during startup");
     let textures: Vec<_> = model
         .images

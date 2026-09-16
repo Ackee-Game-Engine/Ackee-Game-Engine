@@ -22,8 +22,8 @@ files beside the pack; `ackee cook` leaves them out of packs.
 Double-click the executable (or run it from a terminal) and the game starts: with no arguments,
 the player reads `game.toml` next to itself. Zip the folder and share it.
 
-To ship to a Mac, see [macOS and the web](platforms.md): `--target macos` wraps this folder in
-a `.app` bundle.
+To ship to a Mac or a browser, see [macOS and the web](platforms.md): `--target macos` wraps
+this folder in a `.app` bundle and `--target web` turns it into a page.
 
 For a networked game, `ackee package --server` adds the dedicated server to the same folder:
 
@@ -139,7 +139,8 @@ packs first and falls back to the disk, so gameplay code uses the same relative 
 
 Save games are written to a per-user directory: `%APPDATA%\<name>\saves` on Windows,
 `~/Library/Application Support/<name>/saves` on macOS and `$XDG_DATA_HOME/<name>/saves`
-(usually `~/.local/share/<name>/saves`) on Linux.
+(usually `~/.local/share/<name>/saves`) on Linux. A web build has no such directory and keeps
+saves in IndexedDB instead; see [macOS and the web](platforms.md).
 
 You can run any pack directly with the player:
 

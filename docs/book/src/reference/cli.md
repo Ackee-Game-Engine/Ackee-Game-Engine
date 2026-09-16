@@ -80,6 +80,7 @@ Cooks the asset directory into a content pack. Default output: `<project>/dist/<
 ```text
 ackee package [project-dir] [--out dir] [--static | --server]
               [--target macos [--universal] [--sign <identity>] [--entitlements <file>]]
+              [--target web [--no-optimize]]
 ```
 
 Cooks the assets, builds the module in release mode, and assembles the player, module, pack
@@ -89,11 +90,24 @@ instead of shipped as a library (no hot reload). With `--server` the folder also
 dedicated server, `<name>_server`, and its `server.toml`. See
 [Cooking and packaging](../packaging.md).
 
-`--target macos` wraps the game in a `<window title>.app` bundle, described in
-[macOS and the web](../platforms.md); it runs on macOS only. `--sign` signs the bundle with the
-hardened runtime (and refuses a game that loads its module as a library, which that runtime
-would not start), `--entitlements` adds an entitlements file to that signature, and
+`--target macos` wraps the game in a `<window title>.app` bundle and `--target web` builds it
+into a page in `<project>/dist/<name>-web/`; both are described in
+[macOS and the web](../platforms.md). Bundling runs on macOS only. `--sign` signs the bundle
+with the hardened runtime (and refuses a game that loads its module as a library, which that
+runtime would not start), `--entitlements` adds an entitlements file to that signature, and
 `--universal` builds both Mac architectures and joins them with `lipo` (needs `--static`).
+`--no-optimize` skips `wasm-opt` for a faster web build.
+
+## `ackee serve`
+
+```text
+ackee serve [project-dir] [--out dir] [--port N] [--host addr] [--no-watch] [--no-optimize]
+```
+
+Packages the project for the web and serves it at `http://127.0.0.1:8000/` with the media types
+a wasm page needs, re-packaging when a source file changes. A web build cannot be opened from
+the file system, so this is how you try one locally. It serves one directory to one machine and
+is not meant to face a network.
 
 ## `ackee parity`
 
@@ -113,6 +127,7 @@ table says so) packaged builds.
 | `ACKEE_PLAYER` | The player `ackee run` and `ackee package` use (default: `ackee_player` next to `ackee`) |
 | `ACKEE_SERVER` | The dedicated server `ackee run --server` and `ackee package --server` use (default: `ackee_server` next to `ackee`) |
 | `CARGO_TARGET_DIR` | Honored when building Rust modules |
+| `ACKEE_RENDER_TIER` | `full` or `downlevel`, forcing a rendering tier (a web build uses `?tier=` in the page's URL instead) |
 
 ## The player
 

@@ -203,6 +203,36 @@ jobs:
             editor_macos.png
             app.png
 
+  web:
+    name: Web (wasm32, packaged page)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust and the wasm target
+        run: rustup toolchain install stable --profile minimal --target wasm32-unknown-unknown
+      - name: Install ALSA headers (the native CLI and player, which package the web build)
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: web
+      - name: Read the wasm-bindgen version the engine builds against
+        id: wasm_bindgen
+        run: |
+          version=$(sed -n '/^name = "wasm-bindgen"$/{n;s/version = "\(.*\)"/\1/p;q;}' Cargo.lock)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - uses: taiki-e/install-action@v2
+        with:
+          # The CLI and the crate must agree: mismatched glue loads and then throws.
+          tool: wasm-bindgen-cli@${{ steps.wasm_bindgen.outputs.version }},wasm-opt,brotli
+      - name: The runtime crates build for wasm32
+        run: bash scripts/ci-local.sh wasm-check
+      - name: A sample packages for the web, within the size budget
+        run: bash scripts/ci-local.sh web-build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web-build
+          path: target/ci-local/web/
+
   docs:
     name: Documentation book (mdBook)
     runs-on: ubuntu-24.04

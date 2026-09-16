@@ -1,8 +1,7 @@
 # macOS and the web
 
-The same project ships to a Mac as an application bundle and, when the web half of this phase
-lands, to a browser as a page. Both are `ackee package` with a `--target`, and neither changes
-your gameplay code.
+The same project ships to a Mac as an application bundle and to a browser as a page. Both are
+`ackee package` with a `--target`, and neither changes your gameplay code.
 
 ## macOS
 
@@ -72,5 +71,74 @@ your module ad hoc each time it loads one. `ackee build` in another terminal rel
 
 ## The web
 
-Shipping to a browser is the other half of this phase and lands with it; this chapter gains a
-web section then.
+```bash
+target/debug/ackee package my_game --target web
+target/debug/ackee serve my_game
+```
+
+```text
+my_game/dist/my_game-web/
+  index.html            a full-window canvas and the script that starts the game
+  my_game.js            the wasm-bindgen glue
+  my_game_bg.wasm       the engine, your module and the player in one binary
+  my_game.ackpak        the cooked assets, streamed by the page
+  game.toml
+```
+
+`ackee serve` packages the project and serves it at <http://127.0.0.1:8000/>, re-packaging when
+a source file changes (`--no-watch` turns that off, `--port` and `--host` move it). A web build
+cannot be opened from the file system: modules, `fetch` and WebGPU all need an origin.
+
+You need two things installed once:
+
+```bash
+rustup target add wasm32-unknown-unknown
+cargo install wasm-bindgen-cli --version <the version ackee prints>
+```
+
+The wasm-bindgen CLI must match the version the engine builds against. `ackee` prints the exact
+version if the tool is missing or mismatched — a mismatch is the usual cause of a page that
+loads and then throws. `wasm-opt` (from binaryen) is used when it is on the `PATH` and skipped
+with a note when it is not.
+
+### What differs in a browser
+
+- **Modules are linked in.** A web build is always what `--static` does natively. Rust projects
+  package today. C++ modules need the wasi-sdk toolchain, and graph modules are read from a
+  directory, which a page doesn't have; `ackee package --target web` refuses both and says why.
+- **Saves go to IndexedDB**, one database per game. In a private window, or with site data
+  blocked, the game still runs and saves last as long as the tab; the console says so.
+- **The pack is downloaded** before the game starts, and the page's loading text shows how far
+  along it is.
+- **Audio starts at the first click or key press.** Browsers do not let a page make noise before
+  the player has interacted with it, so anything played before then is silent.
+- **The mouse is captured when the canvas is clicked**, which is the only moment a browser lets
+  a page ask. Escape gives it back.
+- **The editor does not run in a browser.** Build and edit natively, ship the page.
+
+### Tiers
+
+The web has two rendering tiers, and the page picks one:
+
+| URL | Tier | What it means |
+|---|---|---|
+| (none) | whatever the browser has | WebGPU means Full, otherwise WebGL2 means Downlevel |
+| `?tier=webgpu` | Full | compute shaders, storage buffers, clustered lighting on the GPU |
+| `?tier=webgl2` | Downlevel | no compute, CPU-binned lights, baked GI |
+
+`?tier=webgl2` is how you check that your game still looks right on the lower tier without
+finding a machine that has only WebGL2.
+
+### Networking from a page
+
+A browser cannot open a UDP socket, so a web build connects over **WebTransport** where the
+browser has it and falls back to **WebSocket** where it does not (Safari today). Run the
+dedicated server with both endpoints:
+
+```bash
+my_game_server --listen 0.0.0.0:7777 --listen-web 0.0.0.0:7778
+```
+
+Native and browser players join the same session, with the same tick and the same ids. WebSocket
+is a fallback rather than an equal: it is ordered and reliable, so a lost packet holds up the
+ones behind it and an "unreliable" channel stops being unreliable.

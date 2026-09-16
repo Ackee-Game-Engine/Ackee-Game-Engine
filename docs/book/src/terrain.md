@@ -31,6 +31,11 @@ An entity with a `terrain` component places one, centered on the entity:
 
 Only the entity's position applies: terrains are not rotated or scaled.
 
+The [island sample](samples.md#island) (`samples/terrain_rust` and `samples/terrain_cpp`) is
+all of this chapter at once: a 2 × 2 km terrain of 8 × 8 tiles, four painted layers, grass and
+palms, height field collisions under a walking character, and footsteps chosen by the ground
+underfoot.
+
 ## Editing terrain
 The editor's **Terrain** panel (beside the inspector) creates terrains and edits the selected
 one:

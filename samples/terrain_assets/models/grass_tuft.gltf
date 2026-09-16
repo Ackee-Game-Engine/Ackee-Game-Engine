@@ -1,0 +1,14 @@
+{
+  "asset": { "version": "2.0", "generator": "Ackee make_terrain_assets" },
+  "scene": 0,
+  "scenes": [{ "nodes": [0] }],
+  "nodes": [{ "name": "grass_tuft", "mesh": 0 }],
+  "meshes": [{ "name": "grass_tuft", "primitives": [{ "attributes": { "POSITION": 0, "NORMAL": 1, "TEXCOORD_0": 2 }, "indices": 3, "material": 0 }] }],
+  "materials": [{ "name": "grass_tuft", "doubleSided": true, "pbrMetallicRoughness": { "baseColorTexture": { "index": 0 }, "metallicFactor": 0.0, "roughnessFactor": 0.85 } }],
+  "textures": [{ "source": 0, "sampler": 0 }],
+  "samplers": [{ "magFilter": 9728, "minFilter": 9728 }],
+  "images": [{ "uri": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAQAAAABCAYAAAD5PA/NAAAAHElEQVR4AQERAO7/AHpcPv9AgDr/aJxI/5KeVP9FHwjbzdTHiwAAAABJRU5ErkJggg==" }],
+  "accessors": [{"bufferView":0,"componentType":5126,"count":24,"type":"VEC3","min":[-0.0641,0,-0.1116],"max":[0.12,0.42,0.1057]},{"bufferView":1,"componentType":5126,"count":24,"type":"VEC3"},{"bufferView":2,"componentType":5126,"count":24,"type":"VEC2"},{"bufferView":3,"componentType":5125,"count":24,"type":"SCALAR"}],
+  "bufferViews": [{"buffer":0,"byteOffset":0,"byteLength":288,"target":34962},{"buffer":0,"byteOffset":288,"byteLength":288,"target":34962},{"buffer":0,"byteOffset":576,"byteLength":192,"target":34962},{"buffer":0,"byteOffset":768,"byteLength":96,"target":34963}],
+  "buffers": [{ "byteLength": 864, "uri": "data:application/octet-stream;base64,AAAAAAAAAACuR+G8AAAAgAAAAACuR+E8j8L1PT0K1z4CK4c7AAAAAAAAAACuR+G8j8L1PT0K1z4CK4c7j8L1PT0K1z4CK4e7vXbCPAAAAACjdmM8vXbCvAAAAACjdmO8BV2DvXsUrj6e4M89vXbCPAAAAACjdmM8BV2DvXsUrj6e4M89oI5pvXsUrj5EaNg91WTOvAAAAACBlTQ81WTOPAAAAACBlTS8bIU1vVyPwj78iuS91WTOvAAAAACBlTQ8bIU1vVyPwj78iuS98npUvVyPwj5gxd29NjaOvAAAAAAvuK68NjaOPAAAAAAvuK48ne/DPSlcjz6PlpS9NjaOvAAAAAAvuK68ne/DPSlcjz6PlpS9JUW5PSlcjz4tsaG9byZ2v0CojD4AAACAbyZ2v0CojD4AAACAbyZ2v0CojD4AAACAbyZ2vz+ojD4AAAAAbyZ2vz+ojD4AAAAAbyZ2vz+ojD4AAAAAx77zPmdnqj4uYlC/x77zPmdnqj4uYlC/x77zPmdnqj4uYlC/u77zPmFnqj4zYlC/u77zPmFnqj4zYlC/u77zPmFnqj4zYlC/EK/DPuUtmj7gpl8/EK/DPuUtmj7gpl8/EK/DPuUtmj7gpl8/JK/DPuItmj7cpl8/JK/DPuItmj7cpl8/JK/DPuItmj7cpl8/0302v8mvyT6riRQ/0302v8mvyT6riRQ/0302v8mvyT6riRQ/0X02v7+vyT60iRQ/0X02v7+vyT60iRQ/0X02v7+vyT60iRQ/AAAgPwAAAD8AACA/AAAAPwAAID8AAAA/AAAgPwAAAD8AACA/AAAAPwAAID8AAAA/AAAgPwAAAD8AACA/AAAAPwAAID8AAAA/AAAgPwAAAD8AACA/AAAAPwAAID8AAAA/AABgPwAAAD8AAGA/AAAAPwAAYD8AAAA/AABgPwAAAD8AAGA/AAAAPwAAYD8AAAA/AAAgPwAAAD8AACA/AAAAPwAAID8AAAA/AAAgPwAAAD8AACA/AAAAPwAAID8AAAA/AAAAAAEAAAACAAAAAwAAAAQAAAAFAAAABgAAAAcAAAAIAAAACQAAAAoAAAALAAAADAAAAA0AAAAOAAAADwAAABAAAAARAAAAEgAAABMAAAAUAAAAFQAAABYAAAAXAAAA" }]
+}

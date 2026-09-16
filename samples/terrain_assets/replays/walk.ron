@@ -1,0 +1,15 @@
+// A walk up the beach: north off the sand onto the grass, a turn of the camera back toward the
+// sea, a step to the side and a jump. Frames are 60 Hz; `ackee parity` takes its screenshot at
+// frame 300 and the engine's test simulates 480.
+(
+    events: [
+        (frame: 12, key: KeyW, down: true),
+        (frame: 150, key: KeyE, down: true),
+        (frame: 258, key: KeyE, down: false),
+        (frame: 330, key: KeyD, down: true),
+        (frame: 380, key: KeyD, down: false),
+        (frame: 400, key: Space, down: true),
+        (frame: 408, key: Space, down: false),
+        (frame: 470, key: KeyW, down: false),
+    ],
+)

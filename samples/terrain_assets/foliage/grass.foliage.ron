@@ -1,0 +1,17 @@
+// Grass on the island's meadows: scattered from the density map, never stored.
+(
+    version: 1,
+    lods: [
+        (mesh: "models/grass_tuft.gltf", distance: 30.0),
+        (mesh: "models/grass_tuft_far.gltf", distance: 60.0),
+    ],
+    density: 3.0,
+    scale: (0.7, 1.35),
+    random_yaw: true,
+    max_tilt: 14.0,
+    align_to_ground: 0.6,
+    slope: (0.0, 34.0),
+    height: Some((14.0, 92.0)),
+    cull_distance: 75.0,
+    wind: (strength: 0.18, frequency: 0.9),
+)

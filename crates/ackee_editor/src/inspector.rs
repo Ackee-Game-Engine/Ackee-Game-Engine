@@ -12,7 +12,7 @@ use ackee_engine::scene::format::{
     CombineRule, DEFAULT_LAYER, EntityDesc, JointAxisDesc, JointDesc, JointKind, JointMotorDesc,
     JointSolver, LightDesc, LightProbesDesc, MaterialDesc, MeshDesc, ParticlesDesc, PointLightDesc,
     RagdollDesc, RagdollModeDesc, RagdollNetworkDesc, ReplicatedDesc, RigidBodyDesc, ShapeDesc,
-    SpotLightDesc, SpriteDesc, TerrainDesc, TransformDesc,
+    SpotLightDesc, SpriteDesc, StreamingSourceDesc, TerrainDesc, TransformDesc,
 };
 use egui::{Color32, RichText, Ui};
 
@@ -107,6 +107,13 @@ pub fn show(ui: &mut Ui, editor: &mut Editor, state: &mut UiState) {
                     &mut desc.terrain,
                     !inherited(|t| t.terrain.is_some()),
                     |ui, terrain| reflected_ui(ui, "terrain", terrain, editor.asset_root()),
+                );
+                optional(
+                    ui,
+                    "Streaming Source",
+                    &mut desc.streaming_source,
+                    !inherited(|t| t.streaming_source.is_some()),
+                    |ui, source| reflected_ui(ui, "streaming source", source, editor.asset_root()),
                 );
                 optional(
                     ui,
@@ -1650,7 +1657,7 @@ fn add_component_menu(
     ui.menu_button("Add Component", |ui| {
         ui.label(RichText::new("Engine").weak());
         type AddComponent = fn(&mut EntityDesc);
-        let engine: [(&str, bool, AddComponent); 17] = [
+        let engine: [(&str, bool, AddComponent); 18] = [
             ("Mesh", desc.mesh.is_some(), |d| {
                 d.mesh = Some(MeshDesc::Cube)
             }),
@@ -1674,6 +1681,9 @@ fn add_component_menu(
             }),
             ("Terrain", desc.terrain.is_some(), |d| {
                 d.terrain = Some(TerrainDesc::default())
+            }),
+            ("Streaming Source", desc.streaming_source.is_some(), |d| {
+                d.streaming_source = Some(StreamingSourceDesc::default())
             }),
             ("Rigid Body", desc.rigid_body.is_some(), |d| {
                 d.rigid_body = Some(RigidBodyDesc::default())

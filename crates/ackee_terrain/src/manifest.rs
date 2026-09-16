@@ -28,6 +28,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::TerrainError;
+use crate::foliage::GrassLayer;
 use crate::tile::MAX_LAYERS;
 
 /// The manifest format version this build reads and writes.
@@ -56,6 +57,12 @@ pub struct TerrainManifest {
     pub macro_variation: f32,
     /// Splat layers, in weight-channel order (up to eight).
     pub layers: Vec<TerrainLayer>,
+    /// Grass scattered over the foliage density map (see [`crate::foliage`]).
+    #[serde(default)]
+    pub grass: Vec<GrassLayer>,
+    /// The `*.foliage.ron` files painted trees use, by their tiles' tree layer index.
+    #[serde(default)]
+    pub trees: Vec<String>,
     /// Each tile's content hash, row by row.
     #[serde(with = "hex_hashes")]
     pub hashes: Vec<u64>,
@@ -188,6 +195,8 @@ impl TerrainManifest {
             tiles,
             height_blend: default_height_blend(),
             macro_variation: default_macro_variation(),
+            grass: Vec::new(),
+            trees: Vec::new(),
             layers,
             hashes: vec![0; (tiles.0 * tiles.1) as usize],
         }
@@ -286,6 +295,27 @@ impl TerrainManifest {
                 }
             }
         }
+        for (i, grass) in self.grass.iter().enumerate() {
+            if grass.foliage.trim().is_empty() {
+                return Err(format!("grass layer {i} names no foliage"));
+            }
+            if let Some(layer) = &grass.layer
+                && self.layer_index(layer).is_none()
+            {
+                return Err(format!(
+                    "grass layer {i} grows on splat layer `{layer}`, which the terrain doesn't have"
+                ));
+            }
+        }
+        if self.trees.len() > 256 {
+            return Err(format!(
+                "a terrain has at most 256 tree layers, not {}",
+                self.trees.len()
+            ));
+        }
+        if let Some(i) = self.trees.iter().position(|t| t.trim().is_empty()) {
+            return Err(format!("tree layer {i} names no foliage"));
+        }
         let expected = (x * z) as usize;
         if self.hashes.len() != expected {
             return Err(format!(
@@ -373,6 +403,24 @@ impl TerrainManifest {
             out.push_str(&format!("        ({fields}),\n"));
         }
         out.push_str("    ],\n");
+        if !self.grass.is_empty() {
+            out.push_str("    grass: [\n");
+            for grass in &self.grass {
+                let mut fields = format!("foliage: {}", ron_text(&grass.foliage));
+                if let Some(layer) = &grass.layer {
+                    fields.push_str(&format!(", layer: Some({})", ron_text(layer)));
+                }
+                out.push_str(&format!("        ({fields}),\n"));
+            }
+            out.push_str("    ],\n");
+        }
+        if !self.trees.is_empty() {
+            out.push_str("    trees: [\n");
+            for tree in &self.trees {
+                out.push_str(&format!("        {},\n", ron_text(tree)));
+            }
+            out.push_str("    ],\n");
+        }
         out.push_str("    hashes: [\n");
         for hash in &self.hashes {
             out.push_str(&format!("        \"{hash:016x}\",\n"));
@@ -493,6 +541,33 @@ mod tests {
         let back = TerrainManifest::parse(&text, Path::new("t.terrain.ron")).unwrap();
         assert_eq!(back, manifest);
         assert_eq!(back.to_ron(), text);
+
+        // Foliage lists come after the layers, when there are any.
+        manifest.grass = vec![
+            GrassLayer {
+                foliage: "foliage/grass.foliage.ron".into(),
+                layer: Some("grass".into()),
+            },
+            GrassLayer {
+                foliage: "foliage/flowers.foliage.ron".into(),
+                layer: None,
+            },
+        ];
+        manifest.trees = vec!["foliage/pine.foliage.ron".into()];
+        let text = manifest.to_ron();
+        assert!(
+            text.contains("    grass: [\n        (foliage: \"foliage/grass.foliage.ron\", layer: Some(\"grass\")),\n        (foliage: \"foliage/flowers.foliage.ron\"),\n    ],\n    trees: [\n        \"foliage/pine.foliage.ron\",\n    ],\n    hashes: ["),
+            "{text}"
+        );
+        let back = TerrainManifest::parse(&text, Path::new("t.terrain.ron")).unwrap();
+        assert_eq!(back, manifest);
+        manifest.grass[0].layer = Some("moss".into());
+        assert!(
+            manifest
+                .validate()
+                .unwrap_err()
+                .contains("splat layer `moss`, which the terrain doesn't have")
+        );
     }
 
     #[test]

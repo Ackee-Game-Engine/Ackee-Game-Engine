@@ -37,7 +37,9 @@ couldn't:
   - `ackee_scene` registers `Transform` and `Name`. `ackee_engine::engine_components` adds
     `Camera`, `Camera2d`, `DirectionalLight`, `Sprite`, `ParticleEmitter` and `Animator`.
     `RigidBody`, `Collider` and `CharacterController` are read-only, because rapier owns their
-    state once they exist.
+    state once they exist. *Update: `PointLight` and `SpotLight`
+    (Phase 7e), `Replicated` (Phase 9) and `StreamingSource` (Phase 12) were added since, and
+    `Terrain` is read-only like the physics components.*
   - Each runtime component is mirrored by a small reflected struct of the fields that make sense
     at runtime (a camera's field of view in degrees, not the GPU handles).
   - `component_get_field` and `component_set_field` fall back to this registry when no gameplay

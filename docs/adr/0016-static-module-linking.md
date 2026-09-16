@@ -66,4 +66,5 @@ parity guarantees don't carry over to shipped games.
   - Several C++ modules in one executable.
   - Linked GCC and Clang builds (untested without a Linux machine; the build script links
     `stdc++`, or `c++` on Apple targets).
-  - The web player, which will use this.
+  - The web player, which will use this. (*Update:* the web player and macOS builds, Phase 11,
+    were deferred; static linking stays in use for `ackee package --static` and `ackee parity`.)

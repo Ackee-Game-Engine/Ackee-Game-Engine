@@ -1,0 +1,10 @@
+// A boulder: a dynamic ball that rolls down the island's slopes.
+(
+    name: Some("Boulder"),
+    transform: (scale: (1.2, 1.2, 1.2)),
+    mesh: Some(Sphere),
+    material: Some((base_color: (0.24, 0.23, 0.22, 1.0), roughness: 0.9)),
+    rigid_body: Some(()),
+    collider: Some((shape: Ball(radius: 0.6), friction: 0.6, restitution: 0.15)),
+    components: [(type: "Boulder")],
+)

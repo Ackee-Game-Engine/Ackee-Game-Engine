@@ -5,7 +5,7 @@
 
 A 3D and 2D game engine written in Rust, inspired by Unity and Unreal. Write gameplay code in **C++** or **Rust**, whichever you prefer.
 
-> **Status:** Phase 12 (terrain) is in progress: tiled terrain data with content hashes, height, normal and layer queries that match physics, and cooking have landed. macOS and Web (Phase 11) are deferred while development focuses on Windows. Phase 9 (networking) is done: the transport layer (loopback with simulated network conditions, and UDP with connect tokens and encryption), server-authoritative replication with delta snapshots, networked input, client prediction, interpolation, RPCs, lag compensation, networked ragdolls, the networking ABI, a dedicated server and networked play in the editor for gameplay code in both languages, message limits, fuzzed decoders and disconnection of misbehaving clients, and the net arena sample with tests of a bad link, mixed-language servers and clients, and bandwidth have landed. Phase 10 (visual scripting) is done too: graph assets, a fuzzed compiler and a VM within 10× of native gameplay code, and graphs as a third gameplay language that projects load and package, including games written in graphs alone edited in the editor's graph editor with a debugger. Two sample games (a 3D demo and a 2D arcade game), a night market lighting showcase, a ragdoll playground, a networked arena and a graph interop sample run with identical gameplay in C++ and Rust, edit in the Ackee Editor, and package into standalone game folders. See [docs/ROADMAP.md](docs/ROADMAP.md).
+> **Status:** Phase 12 (terrain) is in progress: tiled terrain data with content hashes and cooking, CDLOD rendering with textured splat layers on both render tiers, physics height fields, streaming, grass and trees, height/normal/layer queries for gameplay code (scripting API 1.8), the editor's sculpting, painting and heightmap tools, the terrain hash in the network connect check, and the island sample in both languages have landed. macOS and Web (Phase 11) are deferred while development focuses on Windows. Phase 9 (networking) is done: the transport layer (loopback with simulated network conditions, and UDP with connect tokens and encryption), server-authoritative replication with delta snapshots, networked input, client prediction, interpolation, RPCs, lag compensation, networked ragdolls, the networking ABI, a dedicated server and networked play in the editor for gameplay code in both languages, message limits, fuzzed decoders and disconnection of misbehaving clients, and the net arena sample with tests of a bad link, mixed-language servers and clients, and bandwidth have landed. Phase 10 (visual scripting) is done too: graph assets, a fuzzed compiler and a VM within 10× of native gameplay code, and graphs as a third gameplay language that projects load and package, including games written in graphs alone edited in the editor's graph editor with a debugger. Two sample games (a 3D demo and a 2D arcade game), a night market lighting showcase, a ragdoll playground, a networked arena, a graph interop sample and an island run with identical gameplay in C++ and Rust, edit in the Ackee Editor, and package into standalone game folders. See [docs/ROADMAP.md](docs/ROADMAP.md).
 
 **Documentation:** [the Ackee book](docs/book/src/SUMMARY.md) (build it with `mdbook build docs/book`, or run the *Publish the book* workflow to put it on GitHub Pages).
 
@@ -33,6 +33,8 @@ Each sample is the same game written twice, and CI checks that both versions pla
 **The net arena** (networking): [samples/net_arena_cpp](samples/net_arena_cpp/src) and [samples/net_arena_rust](samples/net_arena_rust/src/lib.rs), sharing [samples/net_arena_assets](samples/net_arena_assets/level.ron). Up to 16 players over the network with predicted movement, lag-compensated hitscan, a replicated score, RepNotify pickups, interpolated crates and ragdoll deaths; a C++ server takes Rust clients.
 
 **OrchestrateLang showcase** (scripting layer): [samples/orchestrate_showcase_rust](samples/orchestrate_showcase_rust/scripts/main.orch), with [samples/orchestrate_showcase_assets](samples/orchestrate_showcase_assets/level.ron). An [OrchestrateLang](docs/book/src/orchestratelang.md) director over a Rust beacon, with a quest log in Python; needs the `orchestrate` compiler.
+
+**The island** (terrain): [samples/terrain_cpp](samples/terrain_cpp/src) and [samples/terrain_rust](samples/terrain_rust/src/lib.rs), sharing [samples/terrain_assets](samples/terrain_assets/level.ron). A 2 × 2 km streamed heightfield island with four splat layers, grass and palms, footsteps chosen by the ground underfoot and boulders rolling down the hill.
 
 **Graph interop** (visual scripting): [samples/graph_interop_cpp](samples/graph_interop_cpp/src) and [samples/graph_interop_rust](samples/graph_interop_rust/src/lib.rs), sharing the door graphs in [samples/graph_interop_assets](samples/graph_interop_assets/graphs). A native keypad that graphs call and listen to, and that calls the graph back.
 
@@ -150,6 +152,7 @@ The running game swaps in the new code. Properties you changed at runtime keep t
 | `sdk/rust/` | Rust SDK and proc macros |
 | `sdk/cpp/` | C++20+ SDK (headers, optional `import ackee;` module, CMake package) |
 | `runtime/ackee_player/` | Standalone game player |
+| `runtime/ackee_server/` | Dedicated server for networked games |
 | `samples/` | Samples and demos, each in both Rust and C++ |
 | `docs/` | The Ackee book (`docs/book`), architecture, roadmap, and decision records |
 
@@ -187,4 +190,4 @@ scripts/ci-local.sh
 ```
 
 ## License
-Dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option.
+Proprietary. Copyright (c) 2026 Ackee Engine. All rights reserved. See [LICENSE](LICENSE).

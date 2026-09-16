@@ -27,6 +27,8 @@ pub enum Tab {
     Profiler,
     /// Networked play settings and stats.
     Network,
+    /// Terrain creation, brushes and heightmaps.
+    Terrain,
     /// A client world's view in networked play (opened by Play, closed by Stop).
     Client(u8),
     /// A graph open in the graph editor, by its id in `UiState::graphs`.
@@ -35,7 +37,7 @@ pub enum Tab {
 
 impl Tab {
     /// The panels the Window menu opens (client views come and go with networked play).
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Viewport,
         Self::Hierarchy,
         Self::Inspector,
@@ -44,6 +46,7 @@ impl Tab {
         Self::Scene,
         Self::Profiler,
         Self::Network,
+        Self::Terrain,
     ];
 
     pub fn title(self) -> &'static str {
@@ -56,6 +59,7 @@ impl Tab {
             Self::Scene => "Scene Settings",
             Self::Profiler => "Profiler",
             Self::Network => "Network",
+            Self::Terrain => "Terrain",
             Self::Client(_) => "Client",
             Self::Graph(_) => "Graph",
         }
@@ -68,7 +72,8 @@ pub fn default_layout() -> DockState<Tab> {
     let mut dock = DockState::new(vec![Tab::Viewport]);
     let surface = dock.main_surface_mut();
     let [center, _left] = surface.split_left(NodeIndex::root(), 0.18, vec![Tab::Hierarchy]);
-    let [center, _right] = surface.split_right(center, 0.74, vec![Tab::Inspector, Tab::Scene]);
+    let [center, _right] =
+        surface.split_right(center, 0.74, vec![Tab::Inspector, Tab::Scene, Tab::Terrain]);
     let [_viewport, _bottom] =
         surface.split_below(center, 0.7, vec![Tab::Content, Tab::Console, Tab::Profiler]);
     dock
@@ -168,6 +173,8 @@ pub struct UiState {
     pub ragdoll_preview: Option<RagdollPreview>,
     /// The ragdoll panel's copy of the selection's asset file: entity, file, asset.
     pub ragdoll_panel: Option<(Entity, PathBuf, ackee_engine::ragdoll::RagdollAsset)>,
+    /// The terrain panel's brush and forms; brushes paint in the viewport while it's on.
+    pub terrain: crate::terrain::TerrainPanel,
     /// The viewport's size in physical pixels, measured while drawing the UI.
     pub viewport_pixels: Option<[u32; 2]>,
     /// The viewport's rectangle in window pixels: left, top, width, height.
@@ -259,6 +266,7 @@ impl EditorApp {
                 collider_handles: false,
                 ragdoll_preview: None,
                 ragdoll_panel: None,
+                terrain: Default::default(),
                 viewport_pixels: None,
                 viewport_rect: None,
                 viewport_texture: None,
@@ -474,6 +482,18 @@ impl EditorApp {
         let world = self.editor.world_mut();
         if world.resource::<Renderer>().is_none() {
             return;
+        }
+        // The game schedule streams terrain around game cameras while playing; the scene
+        // camera isn't an entity, so terrain streams around it here.
+        if editing || !game_view {
+            ackee_engine::terrain_streaming::stream_terrain_with_views(
+                world,
+                &[scene_camera.0.translation],
+            );
+            ackee_engine::terrain_foliage::update_terrain_foliage_with_views(
+                world,
+                &[scene_camera.0.translation],
+            );
         }
         world.insert_resource(ackee_engine::game::PhysicsDebugDraw {
             enabled: physics_debug,
@@ -1363,6 +1383,7 @@ impl TabViewer for Panels<'_> {
             Tab::Scene => crate::settings::scene_settings(ui, self.editor, self.ui),
             Tab::Profiler => crate::profiler::show(ui, self.ui),
             Tab::Network => crate::network::panel(ui, self.editor, self.ui),
+            Tab::Terrain => crate::terrain::panel(ui, self.editor, self.ui),
             Tab::Client(index) => {
                 crate::network::client_view(ui, self.editor, self.ui, usize::from(*index))
             }

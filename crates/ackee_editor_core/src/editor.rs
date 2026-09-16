@@ -366,12 +366,12 @@ fn remap_selection(old: &Node, new: &Node, selection: &mut [Entity]) {
 
 /// The editor's state. The UI reads it and calls its methods; it has no UI of its own.
 pub struct Editor {
-    world: World,
+    pub(crate) world: World,
     project: Option<Project>,
     document: SceneFile,
     path: Option<PathBuf>,
     asset_root: PathBuf,
-    history: History,
+    pub(crate) history: History,
     saved_state: u64,
     /// Edit mode: the resolved document's entities.
     nodes: Vec<Node>,
@@ -402,6 +402,10 @@ pub struct Editor {
     graph_debug: crate::graph_debug::GraphDebug,
     /// The graph run the debugger paused play at.
     graph_pause: Option<ackee_engine::script_host::GraphPause>,
+    /// Terrains being edited, by manifest path in the asset directory.
+    pub(crate) terrains: HashMap<PathBuf, crate::terrain::TerrainDocument>,
+    /// The terrain brush stroke in progress.
+    pub(crate) terrain_stroke: Option<crate::terrain::TerrainStroke>,
 }
 
 impl std::fmt::Debug for Editor {
@@ -497,6 +501,8 @@ impl Editor {
                 instance: None,
             },
             graph_pause: None,
+            terrains: HashMap::new(),
+            terrain_stroke: None,
         };
         match scene_path {
             Some(path) => editor.open_scene(&path)?,
@@ -925,6 +931,9 @@ impl Editor {
         // Every authored entity gets an id, so properties can refer to it. Older scenes
         // gain them on their next save.
         self.document.assign_missing_ids();
+        // Unsaved terrain edits go with the document.
+        self.terrain_stroke = None;
+        self.terrains.clear();
         self.history.clear();
         self.saved_state = self.history.state_id();
         self.selection.clear();
@@ -1018,6 +1027,7 @@ impl Editor {
             let entity = world.spawn();
             attach_entity_tree(&mut world, entity, desc, &self.asset_root);
         }
+        crate::terrain::override_edited_tiles(&self.terrains, &self.asset_root, &mut world);
         finish_entity_refs(&mut world);
         let registry = ackee_engine::replication::build_registry(&world);
         world.insert_resource(registry);
@@ -1146,6 +1156,8 @@ impl Editor {
             .path
             .clone()
             .ok_or("this scene has no file yet; use Save As")?;
+        self.finish_terrain_stroke();
+        self.save_terrains()?;
         self.document.save(&path).map_err(|e| e.to_string())?;
         self.saved_state = self.history.state_id();
         ackee_engine::core::log::info!(path = %path.display(), "saved scene");
@@ -1165,6 +1177,8 @@ impl Editor {
             format!("{file_name}.ron")
         };
         let path = self.asset_root.join(file_name);
+        self.finish_terrain_stroke();
+        self.save_terrains()?;
         self.document.save(&path).map_err(|e| e.to_string())?;
         self.path = Some(path.clone());
         self.saved_state = self.history.state_id();
@@ -1193,6 +1207,13 @@ impl Editor {
     ) -> Node {
         let entity = self.world.spawn();
         attach_entity_tree(&mut self.world, entity, resolved, &self.asset_root);
+        if resolved.terrain.is_some() {
+            crate::terrain::override_edited_tiles(
+                &self.terrains,
+                &self.asset_root,
+                &mut self.world,
+            );
+        }
         // References to this entity (or from it) that were waiting can be set now.
         resolve_entity_refs(&mut self.world);
         if let Some((parent, index)) = parent
@@ -1222,6 +1243,7 @@ impl Editor {
                 (entity, resolved)
             })
             .collect();
+        crate::terrain::override_edited_tiles(&self.terrains, &self.asset_root, &mut self.world);
         finish_entity_refs(&mut self.world);
         spawned
     }
@@ -1277,6 +1299,16 @@ impl Editor {
         }
         if let Edit::Graph { .. } = edit {
             return Err("graph edits belong to a graph document".into());
+        }
+        if let Edit::TerrainPatch {
+            terrain,
+            tile,
+            rect,
+            after,
+            ..
+        } = edit
+        {
+            return self.apply_terrain_patch(terrain, *tile, *rect, after);
         }
         if let Edit::File { path, after, .. } = edit {
             let full = self.asset_root.join(path);
@@ -1346,8 +1378,8 @@ impl Editor {
                 }
             }
             Edit::Batch(_) => unreachable!("batches are applied edit by edit"),
-            Edit::File { .. } | Edit::Graph { .. } => {
-                unreachable!("file and graph edits don't reach the world")
+            Edit::File { .. } | Edit::Graph { .. } | Edit::TerrainPatch { .. } => {
+                unreachable!("file, graph and terrain edits don't reach the world here")
             }
         }
     }
@@ -1507,11 +1539,13 @@ impl Editor {
 
     /// Ends the current interaction (such as a drag): later edits start a new undo step.
     pub fn end_interaction(&mut self) {
+        self.finish_terrain_stroke();
         self.history.seal();
     }
 
     pub fn undo(&mut self) -> Result<(), String> {
         self.require_editing()?;
+        self.finish_terrain_stroke();
         if let Some(edit) = self.history.undo() {
             self.apply_edit(&edit)?;
         }
@@ -1520,6 +1554,7 @@ impl Editor {
 
     pub fn redo(&mut self) -> Result<(), String> {
         self.require_editing()?;
+        self.finish_terrain_stroke();
         if let Some(edit) = self.history.redo() {
             self.apply_edit(&edit)?;
         }
@@ -2469,6 +2504,7 @@ impl Editor {
             PlayState::Paused => self.state = PlayState::Playing,
             PlayState::Playing => {}
             PlayState::Editing => {
+                self.finish_terrain_stroke();
                 self.history.seal();
                 let selected: Vec<Vec<usize>> = self
                     .selection

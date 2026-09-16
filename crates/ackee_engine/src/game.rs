@@ -126,6 +126,10 @@ pub mod labels {
     pub const INPUT_REPLAY: &str = "input replay";
     /// Pre-update: starts the physics frame (clears contact events).
     pub const PHYSICS_FRAME: &str = "physics frame";
+    /// Pre-update: streams terrain tiles around the streaming sources and uploads a few.
+    pub const TERRAIN_STREAMING: &str = "terrain streaming";
+    /// Pre-update: grows terrain foliage around the views (after streaming).
+    pub const TERRAIN_FOLIAGE: &str = "terrain foliage";
     /// Fixed update: records transforms of `Interpolated` entities.
     pub const INTERPOLATION: &str = "interpolation";
     /// Fixed update: gameplay `on_fixed_tick` callbacks.
@@ -134,6 +138,8 @@ pub mod labels {
     pub const ANIMATION_FIXED: &str = "animation fixed";
     /// Fixed update: builds ragdolls and drives their bodies from the animation.
     pub const RAGDOLL_DRIVE: &str = "ragdoll drive";
+    /// Fixed update: gives terrain tiles near streaming sources colliders (before physics).
+    pub const TERRAIN_COLLIDERS: &str = "terrain colliders";
     /// Fixed update: one physics step.
     pub const PHYSICS: &str = "physics";
     /// Fixed update: reads ragdoll bodies back into their animators.
@@ -217,6 +223,18 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
             .label(PHYSICS_FRAME),
         )
         .add_system(
+            Stage::PreUpdate,
+            system(crate::terrain_streaming::stream_terrain)
+                .label(TERRAIN_STREAMING)
+                .after(PHYSICS_FRAME),
+        )
+        .add_system(
+            Stage::PreUpdate,
+            system(crate::terrain_foliage::update_terrain_foliage)
+                .label(TERRAIN_FOLIAGE)
+                .after(TERRAIN_STREAMING),
+        )
+        .add_system(
             Stage::FixedUpdate,
             system(ackee_scene::hierarchy::capture_interpolation).label(INTERPOLATION),
         )
@@ -255,6 +273,13 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
         .add_system(
             Stage::FixedUpdate,
             system(ackee_ragdoll::drive_ragdolls).label(RAGDOLL_DRIVE),
+        )
+        .add_system(
+            Stage::FixedUpdate,
+            system(crate::terrain_physics::update_terrain_colliders)
+                .label(TERRAIN_COLLIDERS)
+                .after(RAGDOLL_DRIVE)
+                .before(PHYSICS),
         )
         .add_system(
             Stage::FixedUpdate,
@@ -1021,6 +1046,17 @@ pub fn despawn_entity(world: &mut World, entity: Entity) -> bool {
         {
             renderer.destroy_terrain(terrain.terrain);
         }
+        if let Some(foliage) = world.get::<ackee_render::FoliageRenderer>(member).copied()
+            && let Some(renderer) = world.resource_mut::<Renderer>()
+        {
+            renderer.destroy_foliage(foliage.foliage);
+        }
+        if let Some(foliage) = world.get_mut::<crate::terrain_foliage::TerrainFoliage>(member) {
+            let materials = std::mem::take(&mut foliage.materials);
+            for material in materials {
+                release_material(world, material);
+            }
+        }
         let material = world
             .get::<MeshRenderer>(member)
             .map(|r| r.material)
@@ -1132,9 +1168,48 @@ pub fn attach_entity(world: &mut World, entity: Entity, desc: &EntityDesc, asset
             asset: asset_root.join(&terrain.asset),
             world_size: terrain.world_size,
             height_scale: terrain.height_scale,
+            layer: terrain.layer.clone(),
+            friction: terrain.friction,
+            load_radius: terrain.load_radius,
+            tile_budget: terrain.tile_budget,
         };
-        attach_terrain_renderer(world, entity, &terrain, asset_root);
+        // The manifest now; tiles stream in around the sources (headless servers too, for
+        // physics).
+        match ackee_terrain::TerrainManifest::load(&terrain.asset) {
+            Ok(manifest) => {
+                attach_terrain_renderer(world, entity, &terrain, &manifest, asset_root);
+                // Foliage layers load on headless worlds too: their trees collide.
+                let mut foliage =
+                    crate::terrain_foliage::load_foliage_layers(&manifest, asset_root);
+                crate::terrain_foliage::create_foliage_renderer(
+                    world,
+                    entity,
+                    &mut foliage,
+                    |world, mesh| foliage_lod(world, asset_root, mesh),
+                );
+                let _ = world.insert(entity, foliage);
+                let layout = terrain.layout(&manifest);
+                let settings = ackee_terrain::StreamingSettings {
+                    // Every loaded tile fits on the GPU.
+                    tile_budget: (terrain.tile_budget as usize)
+                        .min(ackee_render::terrain::MAX_TERRAIN_SLOTS as usize),
+                    ..Default::default()
+                };
+                let streamer =
+                    ackee_terrain::TerrainStreamer::new(&terrain.asset, manifest, layout, settings);
+                let _ = world.insert(entity, crate::terrain_streaming::TerrainStream(streamer));
+            }
+            Err(error) => ackee_core::log::warn!(%error, "cannot load the terrain"),
+        }
         let _ = world.insert(entity, terrain);
+    }
+    if let Some(source) = desc.streaming_source {
+        let _ = world.insert(
+            entity,
+            ackee_terrain::StreamingSource {
+                collider_radius: source.collider_radius,
+            },
+        );
     }
     if let Some(body) = desc.rigid_body {
         let _ = world.insert(entity, RigidBody(body));
@@ -1674,25 +1749,18 @@ fn load_texture(world: &mut World, path: &Path) -> Option<Handle<GpuTexture>> {
 /// How many level-0 terrain nodes away the finest terrain detail reaches.
 pub const TERRAIN_DETAIL: f32 = 3.0;
 
-/// Loads a terrain and uploads its tiles for drawing (the tiles nearest its center when there
-/// are more than the GPU holds) and its layer textures. Headless worlds skip it.
+/// Creates a terrain's GPU state with its layer textures; streaming uploads the tiles.
+/// Headless worlds skip it.
 fn attach_terrain_renderer(
     world: &mut World,
     entity: Entity,
     terrain: &ackee_terrain::Terrain,
+    manifest: &ackee_terrain::TerrainManifest,
     asset_root: &Path,
 ) {
     if world.resource::<Renderer>().is_none() {
         return;
     }
-    let asset = match ackee_terrain::TerrainAsset::load(&terrain.asset) {
-        Ok(asset) => asset,
-        Err(error) => {
-            ackee_core::log::warn!(%error, "cannot load the terrain");
-            return;
-        }
-    };
-    let manifest = &asset.manifest;
     // Layer textures are named relative to the asset directory; one that doesn't load is
     // drawn plain.
     let loaded: Vec<[Option<ackee_asset::TextureData>; 3]> = manifest
@@ -1730,7 +1798,9 @@ fn attach_terrain_renderer(
         height_blend: manifest.height_blend,
         macro_variation: manifest.macro_variation,
         detail: TERRAIN_DETAIL,
-        slots: ackee_render::terrain::MAX_TERRAIN_SLOTS,
+        slots: terrain
+            .tile_budget
+            .clamp(1, ackee_render::terrain::MAX_TERRAIN_SLOTS),
     };
     let handle = renderer.create_terrain(&desc);
     if loaded.iter().flatten().any(Option::is_some) {
@@ -1752,24 +1822,44 @@ fn attach_terrain_renderer(
             );
         }
     }
-    let mut tiles: Vec<(u32, u32)> = asset.manifest.tile_coords().collect();
-    tiles.sort_by(|a, b| {
-        let distance = |(x, z): (u32, u32)| {
-            let [cx, cz] = layout.tile_center(x, z);
-            cx * cx + cz * cz
-        };
-        distance(*a).total_cmp(&distance(*b))
-    });
-    for (x, z) in tiles {
-        if !renderer.upload_terrain_tile(handle, x, z, asset.tile(x, z)) {
-            ackee_core::log::warn!(
-                path = %terrain.asset.display(),
-                "the terrain has more tiles than the GPU holds; the farthest are not drawn"
-            );
-            break;
-        }
-    }
     let _ = world.insert(entity, TerrainRenderer { terrain: handle });
+}
+
+/// A foliage level's mesh and material: a glTF file's first primitive and its material,
+/// shared with other users of the file.
+fn foliage_lod(
+    world: &mut World,
+    asset_root: &Path,
+    mesh: &str,
+) -> Option<(Handle<GpuMesh>, Handle<Material>)> {
+    world.resource::<Renderer>()?;
+    if world.resource::<RenderAssetCache>().is_none() {
+        world.insert_resource(RenderAssetCache::default());
+    }
+    let mut cache = world
+        .remove_resource::<RenderAssetCache>()
+        .expect("inserted above");
+    let renderer = world.resource_mut::<Renderer>().expect("checked above");
+    let desc = MeshDesc::Gltf(mesh.to_owned());
+    let key = format!("{desc:?}");
+    let path = asset_root.join(mesh);
+    let handle = match cache.meshes.get(&key) {
+        Some(handle) => Some(*handle),
+        None => load_model(&mut cache, &path)
+            .map(|model| model.primitives[0].mesh.clone())
+            .map(|data| {
+                let handle = renderer.upload_mesh(&data);
+                cache.meshes.insert(key, handle);
+                cache.model_meshes.insert(path.clone(), handle);
+                handle
+            }),
+    };
+    let result = handle.map(|mesh| {
+        let material = shared_material(&mut cache, renderer, asset_root, None, Some(&path));
+        (mesh, material)
+    });
+    world.insert_resource(cache);
+    result
 }
 
 fn attach_mesh(

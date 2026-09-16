@@ -1,8 +1,8 @@
 # Visual scripting
 
-> Phase 10 is in progress. So far this chapter covers the graph file format, the nodes
+> Phase 10 is done (the stretch `ackee graph export` is open). This chapter covers the graph file format, the nodes
 > graphs can use, how graphs are compiled and run, graph modules in projects and packaged
-> games, games written in graphs alone, the graph editor and the debugger. The graph editor and the debugger come in later milestones; the plan is in
+> games, games written in graphs alone, the graph editor and the debugger; the plan is in
 > [the roadmap](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/ROADMAP.md).
 
 Graphs are a third way to write gameplay, next to C++ and Rust. A graph component is a

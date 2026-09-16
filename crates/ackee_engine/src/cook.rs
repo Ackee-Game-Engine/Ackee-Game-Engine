@@ -18,7 +18,9 @@
 //!   use get their hull computed once and stored next to them as `<model>.hull`.
 //! - Terrain manifests (`*.terrain.ron`) are loaded with every tile, which checks each tile
 //!   against the content hash the manifest records (the same hash its pack entry gets) and that
-//!   neighbouring tiles share their edges. Tiles (`.tile`) are checked and stored.
+//!   neighbouring tiles share their edges. Tiles (`.tile`) are checked and stored. The
+//!   foliage files the manifest names must exist.
+//! - Foliage layers (`*.foliage.ron`) are parsed, and the meshes they name must exist.
 //! - `saves/`, hidden files and unknown file types are left out.
 //!
 //! A packaged player mounts the pack with [`ackee_vfs::mount`] at the directory the scene
@@ -60,6 +62,7 @@ pub enum CookKind {
     Material,
     PhysicsMaterial,
     Ragdoll,
+    Foliage,
     Terrain,
     TerrainTile,
     InputMap,
@@ -81,6 +84,7 @@ impl CookKind {
             Self::Material => "material",
             Self::PhysicsMaterial => "physics material",
             Self::Ragdoll => "ragdoll",
+            Self::Foliage => "foliage",
             Self::Terrain => "terrain",
             Self::TerrainTile => "terrain tile",
             Self::InputMap => "input map",
@@ -274,6 +278,13 @@ pub fn cook(options: &CookOptions) -> Result<(PackWriter, CookReport), String> {
                 ackee_ragdoll::RagdollAsset::parse(text, &path).map_err(|e| e.to_string())?;
                 (CookKind::Ragdoll, bytes, true)
             }
+            "ron" if name.ends_with(ackee_terrain::FOLIAGE_SUFFIX) => {
+                let text = utf8(&name, &bytes)?;
+                let layer =
+                    ackee_terrain::FoliageLayer::parse(text, &path).map_err(|e| e.to_string())?;
+                check_references(&name, layer.mesh_files().collect())?;
+                (CookKind::Foliage, bytes, true)
+            }
             "ron" if name.ends_with(ackee_terrain::MANIFEST_SUFFIX) => {
                 // Loading reads every tile (beside the manifest, so inside the asset directory)
                 // and checks it against the hash the manifest records, which is also the hash
@@ -294,6 +305,16 @@ pub fn cook(options: &CookOptions) -> Result<(PackWriter, CookReport), String> {
                         .collect(),
                 )?;
                 check_terrain_texture_sizes(root, &name, &terrain.manifest)?;
+                check_references(
+                    &name,
+                    terrain
+                        .manifest
+                        .grass
+                        .iter()
+                        .map(|grass| grass.foliage.as_str())
+                        .chain(terrain.manifest.trees.iter().map(String::as_str))
+                        .collect(),
+                )?;
                 (CookKind::Terrain, bytes, true)
             }
             "ron" if name.ends_with(".material.ron") => {

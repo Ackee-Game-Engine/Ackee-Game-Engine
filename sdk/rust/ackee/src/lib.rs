@@ -44,6 +44,7 @@ mod net;
 mod physics;
 mod ragdoll;
 mod reflect;
+mod terrain;
 mod transform;
 
 use std::ffi::CStr;
@@ -61,6 +62,7 @@ pub use reflect::{
     AArray, AString, ArgValue, ArrayElement, AssetPath, FunctionArg, FunctionReturn, Property,
     Value,
 };
+pub use terrain::TerrainLayer;
 pub use transform::Transform;
 
 /// Raw C ABI types, for advanced use.
@@ -73,7 +75,8 @@ pub mod prelude {
     pub use crate::{
         AArray, AString, Align, AssetPath, Behaviour, CharacterMove, Color, Component, Context,
         Entity, JointAxis, Key, LayerMask, LogLevel, Mat4, MouseButton, NetMode, NetOwner, Quat,
-        RagdollMode, RayHit, Rect, Shape, ShapeHit, Transform, Value, Vec2, Vec3, Vec4,
+        RagdollMode, RayHit, Rect, Shape, ShapeHit, TerrainLayer, Transform, Value, Vec2, Vec3,
+        Vec4,
     };
 }
 

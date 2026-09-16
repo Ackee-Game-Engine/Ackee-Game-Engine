@@ -26,11 +26,12 @@ authority. That leaves the well-trodden server-authoritative model with client p
   240, 1 ≤ `max_clients` ≤ 1024), and handed to the engine as `NetConfig`, which the game
   plugin installs as a resource and uses to set the fixed step.
 - **Joining.** A connection becomes a client through a handshake on the reliable ordered
-  channel: the client's *hello* carries the protocol version and the replication schema
-  hash of its build; the server answers with a *welcome* (the client's id, the current tick,
-  the rates) or a *refusal* (another protocol, another schema, a full server, or a message
-  that was not a hello), and drops a refused client once the refusal has had a quarter
-  second to arrive. A client that says nothing for five seconds is dropped. `NetServer` and
+  channel: the client's *hello* carries the protocol version, the replication schema hash of
+  its build and the hash of the terrain it loaded (Phase 12i; see
+  [ADR 0028](0028-terrain.md)); the server answers with a *welcome* (the client's id, the
+  current tick, the rates) or a *refusal* (another protocol, another schema, another terrain,
+  a full server, or a message that was not a hello), and drops a refused client once the
+  refusal has had a quarter second to arrive. A client that says nothing for five seconds is dropped. `NetServer` and
   `NetClient` (`ackee_net::session`) do this over any transport and report `SessionEvent`s;
   after the handshake the channels belong to the layers above.
 - **Identity.** Entities are named on the wire by a `NetId(u32)`. Level entities with an
@@ -116,7 +117,9 @@ authority. That leaves the well-trodden server-authoritative model with client p
   casts see those bodies at the call's tick, blended between recorded ticks and clamped to
   the history; the caller's own body, the simulation and other queries stay in the present.
   Engine code and input-driven shots use `raycast_as_seen_by` with the tick of the command
-  being simulated. The message changes raised the protocol version to 2.
+  being simulated. The message changes raised the protocol version to 2 (since then 3 with
+  the input changes above and 4 with the terrain hash, ADR 0028; `PROTOCOL_VERSION` in
+  `ackee_net::session`).
 
 ## Consequences
 - **Good:** one simulation, one truth; cheating is limited to what a client's input can

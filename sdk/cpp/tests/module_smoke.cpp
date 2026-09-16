@@ -32,7 +32,7 @@ public:
 };
 
 int main() {
-    constexpr ackee::ApiVersion host{.major = 1, .minor = 8};
+    constexpr ackee::ApiVersion host{.major = 1, .minor = 9};
     static_assert(ackee::api_version != host);
     static_assert(ackee::api_version < host);
 

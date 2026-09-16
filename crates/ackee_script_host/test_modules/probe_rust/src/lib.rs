@@ -801,11 +801,56 @@ impl Behaviour for Netter {
     }
 }
 
+/// Terrain queries from gameplay code (ABI 1.8). `CppSurveyor` in the C++ probe does exactly
+/// the same.
+#[derive(Component, Debug, Default)]
+pub struct Surveyor {
+    /// What `survey` found under its point; zeros, -1 and an empty name without ground.
+    #[property]
+    found: bool,
+    #[property]
+    height: f32,
+    #[property]
+    normal_x: f32,
+    #[property]
+    normal_y: f32,
+    #[property]
+    normal_z: f32,
+    #[property]
+    layer: i32,
+    #[property]
+    layer_name: AString,
+}
+
+#[ackee::functions]
+impl Surveyor {
+    #[function]
+    fn survey(&mut self, ctx: &mut Context<'_>, x: f32, z: f32) {
+        let height = ctx.terrain_height_at(x, z);
+        self.found = height.is_some();
+        self.height = height.unwrap_or(0.0);
+        let normal = ctx.terrain_normal_at(x, z).unwrap_or(Vec3::ZERO);
+        (self.normal_x, self.normal_y, self.normal_z) = (normal.x, normal.y, normal.z);
+        match ctx.terrain_layer_at(x, z) {
+            Some(layer) => {
+                self.layer = layer.index as i32;
+                self.layer_name.set(&layer.name);
+            }
+            None => {
+                self.layer = -1;
+                self.layer_name.set("");
+            }
+        }
+    }
+}
+
+impl Behaviour for Surveyor {}
+
 #[cfg(not(probe_variant_b))]
 ackee::module!(
     "probe_rust",
     [
-        Probe, Despawner, Rig, Inventory, Thruster, Puppet, Mover, Netter
+        Probe, Despawner, Rig, Inventory, Thruster, Puppet, Mover, Netter, Surveyor
     ]
 );
 
@@ -813,6 +858,6 @@ ackee::module!(
 ackee::module!(
     "probe_rust",
     [
-        Probe, Added, Rig, Inventory, Thruster, Puppet, Mover, Netter
+        Probe, Added, Rig, Inventory, Thruster, Puppet, Mover, Netter, Surveyor
     ]
 );

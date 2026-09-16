@@ -37,6 +37,7 @@ members = [
     "samples/net_arena_rust",
     "samples/graph_interop_rust",
     "samples/orchestrate_showcase_rust",
+    "samples/terrain_rust",
     "crates/ackee_script_host/test_modules/probe_rust",
     "crates/ackee_script_host/test_modules/probe_abi_1_1",
 ]
@@ -46,7 +47,7 @@ version = "0.1.0"
 # Ackee supports Rust edition 2024 or newer only. Do not lower this.
 edition = "2024"
 rust-version = "1.96"
-license = "MIT OR Apache-2.0"
+license = "LicenseRef-Proprietary"
 authors = ["Ackee Engine contributors"]
 
 [workspace.dependencies]
@@ -101,6 +102,8 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["fmt"] }
 wgpu = "30.0"
 winit = "0.30.13"
+# Terrain edits in the editor's undo history are stored compressed.
+zstd = "0.13"
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

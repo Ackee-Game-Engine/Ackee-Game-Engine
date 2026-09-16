@@ -1,7 +1,8 @@
 //! Message kinds: the first byte of every message a session or the layers above it send,
 //! so a receiver knows what it is looking at. One namespace for every channel.
 
-/// A client's first message: protocol version and schema hash (reliable ordered).
+/// A client's first message: protocol version, schema hash and terrain hash (reliable
+/// ordered).
 pub const HELLO: u8 = 1;
 /// The server's answer to a hello it accepts (reliable ordered).
 pub const WELCOME: u8 = 2;
@@ -35,7 +36,7 @@ pub fn kind(bytes: &[u8]) -> Option<u8> {
 /// never send. A server treats anything else as misbehavior.
 ///
 /// Every limit sits well above the largest message a correct client makes: a hello is
-/// 13 bytes, an acknowledgement at most 11, an input message with the most actions and axes
+/// 21 bytes, an acknowledgement at most 11, an input message with the most actions and axes
 /// an input map may have under 800, and an RPC at most [`crate::rpc::MAX_RPC_BYTES`].
 pub fn max_from_client(kind: u8) -> Option<usize> {
     match kind {

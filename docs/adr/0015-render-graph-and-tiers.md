@@ -37,6 +37,10 @@ Reloading shaders meant restarting the program.
 - **Current passes:** `shadow pass` (when shadows are on and there is geometry), `forward pass`
   (opaque and skinned meshes, sprites, particles), `post-processing`, `ui`. The depth buffer is
   the first transient.
+  - *Update (Phase 7 and 12):* the graph now also carries `light cull`, `shadow cascades`,
+    `spot and point shadows` (which together replaced `shadow pass`), `particle simulation`,
+    `depth and motion`, `ambient occlusion`, `temporal anti-aliasing` and `debug lines`
+    (`crates/ackee_render/src/renderer.rs`).
 - **Tiers (`RenderCaps`, `Tier`).**
   - `Full` needs compute shaders, at least 8 storage buffers per stage with vertex storage,
     and a non-GL backend.
@@ -75,8 +79,12 @@ Reloading shaders meant restarting the program.
   function destructures the renderer. The graph is rebuilt every frame (a handful of small
   allocations).
 - **Not yet:**
-  - Buffers are not graph resources.
+  - Buffers are not graph resources. (*Update:* ADR 0017 added *declared* resources,
+    `RenderGraph::declare`, so compute passes that write buffers take part in ordering and
+    culling.)
   - Culling is by visible output only.
   - The pass order is not optimized.
   - Downlevel is only exercised by forcing it on a capable GPU; a real WebGL2 run comes with the
-    web player (Phase 11).
+    web player (Phase 11). (*Update:* the web player was deferred; Downlevel now also runs on
+    wgpu's GL backend under Mesa llvmpipe through `scripts/downlevel-gl.sh`, which requires
+    identical C++ and Rust screenshots.)

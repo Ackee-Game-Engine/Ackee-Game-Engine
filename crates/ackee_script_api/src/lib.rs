@@ -33,7 +33,8 @@
 //! and since 1.5 the API has the full physics set: forces, torques, impulses at a point,
 //! angular velocity, layer masks, shape casts and joints. 1.6 adds ragdoll control, and 1.7
 //! networking: roles, authority and ownership, networked spawns, RPC calls, and the
-//! `on_rep_notify`, `on_client_connected` and `on_client_disconnected` callbacks.
+//! `on_rep_notify`, `on_client_connected` and `on_client_disconnected` callbacks. 1.8 adds
+//! terrain queries: the height, normal and dominant layer of the ground under a point.
 
 #![allow(non_camel_case_types)]
 
@@ -42,7 +43,7 @@ use std::ffi::{c_char, c_void};
 /// Major ABI version. Bumped only for breaking changes.
 pub const ACKEE_API_VERSION_MAJOR: u32 = 1;
 /// Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-pub const ACKEE_API_VERSION_MINOR: u32 = 7;
+pub const ACKEE_API_VERSION_MINOR: u32 = 8;
 
 /// First minor version whose [`AckeeModuleDesc`] has the `ext` field.
 pub const ACKEE_MODULE_EXT_MINOR: u32 = 3;
@@ -1210,6 +1211,30 @@ pub struct AckeeApi {
         arg_count: u32,
         out_run_here: *mut bool,
     ) -> AckeeStatus,
+
+    // ----- ABI 1.8 --------------------------------------------------------------------------
+    // Terrain. Queries take a world position's X and Z and answer from the terrains' loaded
+    // tiles; off every terrain, over a hole or on a tile that hasn't streamed in, there is no
+    // answer. Where terrains overlap, the highest ground answers.
+    /// The world height of the ground under (`x`, `z`): the height a ray straight down hits.
+    /// False when there is no ground.
+    pub terrain_height_at:
+        unsafe extern "C" fn(host: *mut c_void, x: f32, z: f32, out: *mut f32) -> bool,
+    /// The upward unit normal of the ground under (`x`, `z`).
+    pub terrain_normal_at:
+        unsafe extern "C" fn(host: *mut c_void, x: f32, z: f32, out: *mut AckeeVec3) -> bool,
+    /// The splat layer with the most weight under (`x`, `z`) (for footstep sounds, say): its
+    /// index in the terrain's manifest, or -1 without ground. Copies up to `capacity` bytes of
+    /// the layer's UTF-8 name to `out_name` and writes its full length to `out_name_length`;
+    /// either may be null.
+    pub terrain_layer_at: unsafe extern "C" fn(
+        host: *mut c_void,
+        x: f32,
+        z: f32,
+        out_name: *mut c_char,
+        capacity: usize,
+        out_name_length: *mut usize,
+    ) -> i32,
 }
 
 /// Result of [`AckeeApi::move_character`].

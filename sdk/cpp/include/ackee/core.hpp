@@ -215,6 +215,13 @@ enum class NetMode : std::uint32_t {
 /// The owner id of the server, for `net_set_owner` and `net_spawn`; clients have ids from 1.
 inline constexpr std::uint32_t net_server = ACKEE_NET_SERVER;
 
+/// The splat layer painted most under a point (ABI 1.8): its index in the terrain's manifest
+/// and its name, for choosing footstep sounds, say.
+struct TerrainLayer {
+    std::uint32_t index;
+    std::string name;
+};
+
 /// Result of `Component::ragdoll_state`.
 struct RagdollState {
     RagdollMode mode;
@@ -746,6 +753,43 @@ protected:
             return std::nullopt;
         }
         return Value{out};
+    }
+
+    // ----- ABI 1.8: terrain ---------------------------------------------------------------
+
+    /// The world height of the terrain's ground under world (`x`, `z`): the height a ray
+    /// straight down hits. Nothing off the terrain, over holes or on tiles that haven't loaded.
+    [[nodiscard]] std::optional<float> terrain_height_at(float x, float z) const {
+        float out = 0.0f;
+        if (!api().terrain_height_at(context().host, x, z, &out)) {
+            return std::nullopt;
+        }
+        return out;
+    }
+    /// The upward unit normal of the terrain's ground under world (`x`, `z`).
+    [[nodiscard]] std::optional<Vec3> terrain_normal_at(float x, float z) const {
+        AckeeVec3 out{};
+        if (!api().terrain_normal_at(context().host, x, z, &out)) {
+            return std::nullopt;
+        }
+        return Vec3{out.x, out.y, out.z};
+    }
+    /// The splat layer with the most weight under world (`x`, `z`).
+    [[nodiscard]] std::optional<TerrainLayer> terrain_layer_at(float x, float z) const {
+        char buffer[64];
+        std::size_t length = 0;
+        const std::int32_t index = api().terrain_layer_at(context().host, x, z, buffer, sizeof buffer, &length);
+        if (index < 0) {
+            return std::nullopt;
+        }
+        std::string name;
+        if (length <= sizeof buffer) {
+            name.assign(buffer, length);
+        } else {
+            name.resize(length);
+            api().terrain_layer_at(context().host, x, z, name.data(), length, nullptr);
+        }
+        return TerrainLayer{static_cast<std::uint32_t>(index), std::move(name)};
     }
 
     // ----- ABI 1.7: networking ------------------------------------------------------------

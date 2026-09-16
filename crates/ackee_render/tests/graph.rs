@@ -174,10 +174,12 @@ fn shaders_reload_from_disk_and_bad_edits_keep_the_old_shaders() {
     );
     assert!(!renderer.poll_shader_changes(), "nothing changed yet");
 
-    // Make every lit surface pure green; the next poll picks it up.
+    // Make every lit surface pure green (in the shading `forward.wgsl` includes); the next poll
+    // picks it up.
     let forward = dir.join("forward.wgsl");
+    let shading = dir.join("common/forward_shading.wgsl");
     edit(
-        &forward,
+        &shading,
         "let color = direct * PI + ambient + material.emissive.rgb * emissive_map;",
         "let color = vec3<f32>(0.0, 0.5, 0.0);",
         Duration::from_secs(2),
@@ -192,7 +194,7 @@ fn shaders_reload_from_disk_and_bad_edits_keep_the_old_shaders() {
 
     // A WGSL error is reported and rendering keeps the green shader.
     edit(
-        &forward,
+        &shading,
         "let color = vec3<f32>(0.0, 0.5, 0.0);",
         "let color = oops;",
         Duration::from_secs(4),

@@ -24,6 +24,7 @@ mod api_net;
 mod api_physics;
 mod api_ragdoll;
 mod api_reflect;
+mod api_terrain;
 mod error;
 mod graph;
 mod module;
@@ -48,6 +49,7 @@ use ackee_reflect::{
 use ackee_script_api::{ACKEE_OK, AckeeEntity, AckeeInvokeFn, AckeeValue};
 
 pub use ackee_script_api as ffi;
+pub use api_terrain::{TerrainSample, terrain_sample};
 pub use error::ScriptError;
 pub use module::{Language, ModuleInfo};
 

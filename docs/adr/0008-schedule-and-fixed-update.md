@@ -32,6 +32,7 @@ Two constraints limit what can change:
   - **FixedUpdate:** interpolation snapshot; script `on_fixed_tick`; one physics step (`Physics::step_fixed`).
   - **Update:** scripts (`on_begin_play` / `on_tick`, module hot reload); engine requests; animation and particles; UI images; asset hot reload.
   - **PostUpdate:** transform propagation (ADR 0009).
+  - *Update (2026-09-15): later phases added labelled systems to the same stages (see `game::labels`): terrain streaming and foliage and net receive/interpolate in `PreUpdate`; net input, fixed-step animation, ragdoll drive, terrain colliders, ragdoll read-back and net tick in `FixedUpdate`; net ids and scene hot reload in `Update`; net send and net smooth in `PostUpdate`.*
 - **Scripts.**
   - `on_fixed_tick` comes through the first ABI extension table (ADR 0011).
   - It only runs for objects that have begun play, and `on_begin_play` still comes with the first frame update. Rust cannot tell whether a trait method was overridden, so every Rust component exports the callback. If a fixed tick also started play, every existing game would begin play before physics instead of after.

@@ -101,6 +101,10 @@ pub const BUILTIN_SHADERS: &[(&str, &str)] = &[
         "voxel_resolve.wgsl",
         include_str!("shaders/voxel_resolve.wgsl"),
     ),
+    (
+        "voxel_inject.wgsl",
+        include_str!("shaders/voxel_inject.wgsl"),
+    ),
     ("voxel_debug.wgsl", include_str!("shaders/voxel_debug.wgsl")),
 ];
 

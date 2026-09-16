@@ -11,8 +11,8 @@ use ackee_asset::{ImageData, MeshData};
 use ackee_core::math::Vec3;
 use ackee_ecs::World;
 use ackee_render::{
-    Camera, DebugView, DirectionalLight, MaterialDesc, MeshRenderer, RenderError, Renderer, Tier,
-    VOXEL_RESOLUTION, VoxelSettings, VoxelSnapshot,
+    Camera, DebugView, DirectionalLight, MaterialDesc, MeshRenderer, PointLight, RenderError,
+    Renderer, Tier, VOXEL_RESOLUTION, VoxelSettings, VoxelSnapshot,
 };
 use ackee_scene::Transform;
 
@@ -36,9 +36,15 @@ fn save(image: &ImageData, name: &str) {
     }
 }
 
-/// A red room: a 12 m floor, a green cube on it, and a camera above the middle looking down.
-/// The camera sits at the origin's height so the finest cascade holds all of it.
+/// The room below, lit from over the shoulder.
 fn room(renderer: &mut Renderer) -> World {
+    room_lit(renderer, Vec3::new(-0.3, -1.0, -0.5))
+}
+
+/// A red room: a 12 m floor, a green cube on it, a sun travelling `sunlight`, and a camera
+/// 6 m down the room looking at the cube. The camera sits low, so the finest cascade holds
+/// the floor around it.
+fn room_lit(renderer: &mut Renderer, sunlight: Vec3) -> World {
     renderer.set_voxel_settings(VoxelSettings {
         enabled: true,
         ..Default::default()
@@ -52,7 +58,7 @@ fn room(renderer: &mut Renderer) -> World {
         },
     ));
     world.spawn_bundle((
-        Transform::default().looking_to(Vec3::new(-0.3, -1.0, -0.5), Vec3::Y),
+        Transform::default().looking_to(sunlight, Vec3::Y),
         DirectionalLight::default(),
     ));
     let floor = renderer.upload_mesh(&MeshData::plane(12.0, 1.0));
@@ -255,5 +261,133 @@ fn voxels_are_only_read_where_the_cascades_hold_them() {
     assert_eq!(
         renderer.caps().tier == Tier::Full,
         renderer.has_voxel_clipmap()
+    );
+}
+
+fn brightness(radiance: [f32; 3]) -> f32 {
+    radiance[0] + radiance[1] + radiance[2]
+}
+
+#[test]
+fn the_sun_lights_the_voxels_it_reaches_and_leaves_the_shadowed_ones_dark() {
+    let Some(mut renderer) = headless_renderer() else {
+        return;
+    };
+    // Almost straight down, so the cube's shadow falls on the floor right under it.
+    let world = room_lit(&mut renderer, Vec3::new(0.01, -1.0, 0.0));
+    let Some(clipmap) = voxelize(&mut renderer, &world) else {
+        return;
+    };
+    let open = clipmap.light_at(Vec3::new(4.0, 0.0, 0.0));
+    let shadowed = clipmap.light_at(Vec3::new(0.0, 0.0, 0.0));
+    assert!(brightness(open) > 0.05, "the open floor is lit: {open:?}");
+    assert!(
+        brightness(shadowed) < brightness(open) * 0.25,
+        "the floor under the cube is in its shadow: {shadowed:?} against {open:?}"
+    );
+    // A Lambertian surface sends back its albedo over pi of what arrives, so the light
+    // leaving the red floor is red whatever colour the sun is.
+    assert!(
+        open[0] > open[1] * 4.0 && open[0] > open[2] * 4.0,
+        "the floor's bounce is red: {open:?}"
+    );
+    // The cube's top faces the sun; its sides only catch it edge on.
+    let top = clipmap.light_at(Vec3::new(0.0, 2.0, 0.0));
+    let side = clipmap.light_at(Vec3::new(1.0, 1.0, 0.0));
+    assert!(
+        brightness(top) > brightness(side) * 4.0,
+        "the cube's top {top:?} against its side {side:?}"
+    );
+    assert!(top[1] > top[0] * 4.0, "the cube's bounce is green: {top:?}");
+    // Empty voxels carry no light at all.
+    assert_eq!(clipmap.light_at(Vec3::new(4.0, 3.0, 0.0)), [0.0; 3]);
+}
+
+#[test]
+fn an_emissive_surface_carries_its_own_light() {
+    let Some(mut renderer) = headless_renderer() else {
+        return;
+    };
+    // The sun points away from the floor and there is nothing else, so whatever the clipmap
+    // holds is the material's own light.
+    let mut world = room_lit(&mut renderer, Vec3::Y);
+    let glow = renderer.create_material(MaterialDesc {
+        base_color: [0.0, 0.0, 0.0, 1.0],
+        emissive: [0.0, 4.0, 0.0],
+        ..Default::default()
+    });
+    let plate = renderer.upload_mesh(&MeshData::plane(2.0, 1.0));
+    world.spawn_bundle((
+        Transform::from_xyz(4.0, 1.0, 0.0),
+        MeshRenderer {
+            mesh: plate,
+            material: glow,
+        },
+    ));
+    let Some(clipmap) = voxelize(&mut renderer, &world) else {
+        return;
+    };
+    let lit = clipmap.light_at(Vec3::new(4.0, 1.0, 0.0));
+    // The emissive light packs as RGBE with a byte of mantissa, so 4.0 comes back within 1%.
+    assert!((lit[1] - 4.0).abs() < 0.05, "{lit:?}");
+    assert_eq!([lit[0], lit[2]], [0.0, 0.0], "{lit:?}");
+    // The floor, facing away from the sun and emitting nothing, is black.
+    assert_eq!(clipmap.light_at(Vec3::new(-4.0, 0.0, 0.0)), [0.0; 3]);
+}
+
+#[test]
+fn a_point_light_reaches_the_voxels_within_its_range() {
+    let Some(mut renderer) = headless_renderer() else {
+        return;
+    };
+    let mut world = room_lit(&mut renderer, Vec3::Y);
+    world.spawn_bundle((
+        Transform::from_xyz(-4.0, 1.0, 0.0),
+        PointLight {
+            color: [1.0, 1.0, 1.0],
+            intensity: 2000.0,
+            range: 5.0,
+            shadows: false,
+        },
+    ));
+    let Some(clipmap) = voxelize(&mut renderer, &world) else {
+        return;
+    };
+    let under = clipmap.light_at(Vec3::new(-4.0, 0.0, 0.0));
+    let beyond = clipmap.light_at(Vec3::new(4.0, 0.0, 0.0));
+    assert!(brightness(under) > 0.05, "under the lamp: {under:?}");
+    assert_eq!(beyond, [0.0; 3], "past its range: {beyond:?}");
+}
+
+#[test]
+fn the_debug_view_follows_the_light_and_not_just_the_albedo() {
+    let Some(mut renderer) = headless_renderer() else {
+        return;
+    };
+    renderer.set_debug_view(DebugView::Voxels);
+    let lit = room(&mut renderer);
+    renderer.render_world(&lit).unwrap();
+    let daylight = renderer.read_pixels().unwrap();
+    // The same room with the sun pointing up: the voxels are all still there, but dark.
+    let dark = room_lit(&mut renderer, Vec3::Y);
+    renderer.render_world(&dark).unwrap();
+    let night = renderer.read_pixels().unwrap();
+    save(&night, "debug_voxels_dark.png");
+    if !renderer.has_voxel_clipmap() {
+        return;
+    }
+    let total = |image: &ImageData| -> u64 {
+        (0..WIDTH * HEIGHT)
+            .map(|i| {
+                let pixel = image.pixel(i % WIDTH, i / WIDTH);
+                u64::from(pixel[0]) + u64::from(pixel[1]) + u64::from(pixel[2])
+            })
+            .sum()
+    };
+    assert!(
+        total(&night) * 4 < total(&daylight),
+        "the view darkens without the sun: {} against {}",
+        total(&night),
+        total(&daylight)
     );
 }

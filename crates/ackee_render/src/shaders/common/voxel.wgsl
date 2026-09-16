@@ -89,3 +89,67 @@ fn unpack_voxel_emissive(packed: u32) -> vec3<f32> {
     );
     return mantissa * scale;
 }
+
+// What a ray marched through the clipmap met.
+struct VoxelHit {
+    // The light leaving the voxel it met.
+    radiance: vec3<f32>,
+    // How far along the ray that was, or the whole range when it met nothing.
+    distance: f32,
+    // Whether it met anything at all.
+    hit: bool,
+    // Whether it left the clipmap rather than running out of range or steps, so the caller
+    // knows the sky is what the ray would go on to see.
+    escaped: bool,
+};
+
+// The finest cascade a position falls in, or -1 outside all of them.
+fn voxel_cascade_at(frame: VoxelFrame, position: vec3<f32>) -> i32 {
+    for (var cascade = 0u; cascade < VOXEL_CASCADES; cascade++) {
+        let coord = (position - frame.cascades[cascade].xyz) / frame.cascades[cascade].w;
+        if all(coord >= vec3<f32>(0.0)) && all(coord < vec3<f32>(f32(VOXEL_RESOLUTION))) {
+            return i32(cascade);
+        }
+    }
+    return -1;
+}
+
+// Marches from `origin` along `direction` (normalized) for `range` meters, stepping half the
+// voxel the ray is in, so a surface one voxel thick is always sampled at least twice.
+//
+// The caller starts the ray off whatever surface it came from — a voxel along the normal is
+// enough — since the voxel a probe or a fragment sits in holds that surface.
+fn voxel_trace(
+    frame: VoxelFrame,
+    albedo_texture: texture_3d<f32>,
+    radiance_texture: texture_3d<f32>,
+    origin: vec3<f32>,
+    direction: vec3<f32>,
+    range: f32,
+    max_steps: i32,
+) -> VoxelHit {
+    var result = VoxelHit(vec3<f32>(0.0), range, false, false);
+    var travelled = 0.0;
+    for (var step = 0; step < max_steps; step++) {
+        let position = origin + direction * travelled;
+        let cascade = voxel_cascade_at(frame, position);
+        if cascade < 0 {
+            result.escaped = true;
+            return result;
+        }
+        let size = frame.cascades[cascade].w;
+        let coord = vec3<u32>((position - frame.cascades[cascade].xyz) / size);
+        let texel = vec3<i32>(voxel_texel(u32(cascade), coord));
+        if textureLoad(albedo_texture, texel, 0).a > 0.5 {
+            result.radiance = textureLoad(radiance_texture, texel, 0).rgb;
+            result.distance = travelled;
+            result.hit = true;
+            return result;
+        }
+        travelled += size * 0.5;
+        if travelled > range {
+            return result;
+        }
+    }
+    return result;
+}

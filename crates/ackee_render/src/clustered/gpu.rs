@@ -22,12 +22,25 @@ const INDEX_TEXTURE_WIDTH: u32 = 4096;
 /// (Downlevel), the spot and point shadow matrices and maps, and image-based lighting (the
 /// prefiltered specular cube map, the BRDF lookup table and their sampler), the light probe
 /// volume, and screen-space ambient occlusion.
+///
+/// On the Full tier every entry is visible to compute as well, for the voxel clipmap's
+/// injection pass. That puts three storage buffers (the lights and the two cluster lists) on
+/// the compute stage of any pipeline layout this group is part of, out of the four
+/// `Limits::downlevel_defaults` allows — so a compute pass lighting from this group has one
+/// storage buffer left for itself.
 pub(crate) fn frame_layout(device: &wgpu::Device, full: bool) -> wgpu::BindGroupLayout {
-    let fragment = wgpu::ShaderStages::FRAGMENT;
+    // The Full tier lights the voxel clipmap from this group in a compute pass
+    // (`voxel_inject.wgsl`), so its entries are visible there too. The Downlevel tier has no
+    // compute at all, and its GL backend rejects the flag.
+    let fragment = if full {
+        wgpu::ShaderStages::FRAGMENT | wgpu::ShaderStages::COMPUTE
+    } else {
+        wgpu::ShaderStages::FRAGMENT
+    };
     let buffer = |binding, ty| wgpu::BindGroupLayoutEntry {
         binding,
         visibility: if binding == 0 {
-            wgpu::ShaderStages::VERTEX_FRAGMENT
+            wgpu::ShaderStages::VERTEX_FRAGMENT | (fragment & wgpu::ShaderStages::COMPUTE)
         } else {
             fragment
         },

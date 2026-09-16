@@ -12,8 +12,12 @@
 //!    and cascade the object reaches, a thread per triangle, writing with `atomicMax`. Two
 //!    surfaces in one voxel therefore always leave the same one behind, whatever order the
 //!    threads run in, and two runs of a frame voxelize identically.
-//! 3. **Resolve** unpacks the buffers into three 3D textures the tracing passes sample. The
-//!    cascades stack along Z, so one texture serves all of them.
+//! 3. **Resolve** unpacks the buffer into the albedo and normal 3D textures. The cascades
+//!    stack along Z, so one texture serves all of them.
+//! 4. **Inject** ([`voxel_inject.wgsl`](../shaders/voxel_inject.wgsl)) lights every voxel that
+//!    holds a surface like a Lambertian patch of it — the main light through its shadow
+//!    cascades, every point and spot light in range, and what the surface emits — and writes
+//!    the radiance leaving it. That is what rays marched through the clipmap read.
 //!
 //! The Full tier only: the passes need compute shaders and storage buffers. Skinned meshes and
 //! textured albedo aren't voxelized yet — a material's base color factor stands for its
@@ -126,6 +130,8 @@ pub struct VoxelSnapshot {
     /// One RGBA per voxel, x fastest then y then z. The fourth channel is 255 where a surface
     /// wrote the voxel and 0 where none did.
     pub albedo: Vec<[u8; 4]>,
+    /// The light leaving each voxel, in the same order.
+    pub radiance: Vec<[f32; 3]>,
 }
 
 impl VoxelSnapshot {
@@ -153,6 +159,21 @@ impl VoxelSnapshot {
             coord.y as u32,
             coord.z as u32,
         ])
+    }
+
+    /// The light leaving a voxel, or black outside the cascade.
+    pub fn radiance_at(&self, [x, y, z]: [u32; 3]) -> [f32; 3] {
+        if x >= VOXEL_RESOLUTION || y >= VOXEL_RESOLUTION || z >= VOXEL_RESOLUTION {
+            return [0.0; 3];
+        }
+        let index = (x + y * VOXEL_RESOLUTION + z * VOXEL_RESOLUTION * VOXEL_RESOLUTION) as usize;
+        self.radiance[index]
+    }
+
+    /// The light leaving the voxel a world position falls in, black outside the cascade.
+    pub fn light_at(&self, position: Vec3) -> [f32; 3] {
+        self.coord_of(position)
+            .map_or([0.0; 3], |coord| self.radiance_at(coord))
     }
 
     /// How many voxels hold a surface.
@@ -186,6 +207,7 @@ pub(crate) struct VoxelShaders<'a> {
     pub clear: &'a str,
     pub scene: &'a str,
     pub resolve: &'a str,
+    pub inject: &'a str,
     pub debug: &'a str,
 }
 
@@ -212,6 +234,8 @@ struct Layouts {
     clear: wgpu::BindGroupLayout,
     scene: wgpu::BindGroupLayout,
     resolve: wgpu::BindGroupLayout,
+    /// Group 1 of the injection pass; group 0 is the renderer's frame bind group.
+    inject: wgpu::BindGroupLayout,
     debug: wgpu::BindGroupLayout,
 }
 
@@ -219,6 +243,9 @@ struct Pipelines {
     clear: wgpu::ComputePipeline,
     scene: wgpu::ComputePipeline,
     resolve: wgpu::ComputePipeline,
+    /// `None` while the renderer is on the Downlevel tier, whose frame bind group the
+    /// injection shader isn't built against (and which runs no compute anyway).
+    inject: Option<wgpu::ComputePipeline>,
     debug: wgpu::RenderPipeline,
 }
 
@@ -231,15 +258,17 @@ pub(crate) struct VoxelClipmap {
     /// The packed albedo, normals and emissive light the voxelize pass writes with atomics,
     /// one channel after the other in one buffer (a compute stage binds four at most).
     packed: wgpu::Buffer,
-    /// The resolved albedo, the one cascade snapshots read back. The normal and emissive
-    /// textures stay alive in the bind groups that use them.
+    /// The resolved albedo and the injected radiance, which cascade snapshots read back. The
+    /// normal texture stays alive in the bind groups that use it.
     albedo: wgpu::Texture,
+    radiance: wgpu::Texture,
     /// The resolved albedo, normals and emissive light.
     views: [wgpu::TextureView; 3],
     layouts: Layouts,
     pipelines: Pipelines,
     clear_group: wgpu::BindGroup,
     resolve_group: wgpu::BindGroup,
+    inject_group: wgpu::BindGroup,
     debug_group: wgpu::BindGroup,
     /// This frame's voxelize dispatches: a mesh's bind group, its object entry's offset into
     /// [`Self::objects`], and the workgroups its triangles need.
@@ -247,9 +276,12 @@ pub(crate) struct VoxelClipmap {
 }
 
 impl VoxelClipmap {
+    /// `frame_layout` is the renderer's frame bind group layout for the current tier, or
+    /// `None` on the Downlevel tier, which builds no injection pipeline.
     pub fn new(
         device: &wgpu::Device,
         shaders: &VoxelShaders<'_>,
+        frame_layout: Option<&wgpu::BindGroupLayout>,
         cache: Option<&wgpu::PipelineCache>,
     ) -> Self {
         let voxels = (VOXELS_PER_CASCADE * VOXEL_CASCADES) as u64;
@@ -291,10 +323,12 @@ impl VoxelClipmap {
         };
         let albedo = texture("albedo", wgpu::TextureFormat::Rgba8Unorm);
         let normal = texture("normals", wgpu::TextureFormat::Rgba8Snorm);
-        let emissive = texture("emissive", wgpu::TextureFormat::Rgba16Float);
-        let views = [&albedo, &normal, &emissive].map(|t| t.create_view(&Default::default()));
+        // The light leaving each voxel. The emissive light a surface carries stays packed in
+        // the buffer: the injection pass is the only reader, and it adds it here.
+        let radiance = texture("radiance", wgpu::TextureFormat::Rgba16Float);
+        let views = [&albedo, &normal, &radiance].map(|t| t.create_view(&Default::default()));
         let layouts = Layouts::new(device);
-        let pipelines = Pipelines::new(device, &layouts, shaders, cache);
+        let pipelines = Pipelines::new(device, &layouts, shaders, frame_layout, cache);
         let clear_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("ackee voxel clear"),
             layout: &layouts.clear,
@@ -303,18 +337,49 @@ impl VoxelClipmap {
                 resource: packed.as_entire_binding(),
             }],
         });
-        let mut resolve_entries = vec![wgpu::BindGroupEntry {
-            binding: 0,
-            resource: packed.as_entire_binding(),
-        }];
-        resolve_entries.extend((0..3).map(|i| wgpu::BindGroupEntry {
-            binding: 1 + i as u32,
-            resource: wgpu::BindingResource::TextureView(&views[i]),
-        }));
         let resolve_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("ackee voxel resolve"),
             layout: &layouts.resolve,
-            entries: &resolve_entries,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: packed.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&views[0]),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(&views[1]),
+                },
+            ],
+        });
+        let inject_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("ackee voxel light"),
+            layout: &layouts.inject,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: frame.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: packed.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(&views[0]),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(&views[1]),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::TextureView(&views[2]),
+                },
+            ],
         });
         let debug_group = debug_bind_group(device, &layouts.debug, &frame, &views);
         Self {
@@ -324,11 +389,13 @@ impl VoxelClipmap {
             objects,
             packed,
             albedo,
+            radiance,
             views,
             layouts,
             pipelines,
             clear_group,
             resolve_group,
+            inject_group,
             debug_group,
             dispatches: Vec::new(),
         }
@@ -354,9 +421,10 @@ impl VoxelClipmap {
         &mut self,
         device: &wgpu::Device,
         shaders: &VoxelShaders<'_>,
+        frame_layout: Option<&wgpu::BindGroupLayout>,
         cache: Option<&wgpu::PipelineCache>,
     ) {
-        self.pipelines = Pipelines::new(device, &self.layouts, shaders, cache);
+        self.pipelines = Pipelines::new(device, &self.layouts, shaders, frame_layout, cache);
     }
 
     /// Places the cascades around the camera and works out what to voxelize. Objects are taken
@@ -460,9 +528,10 @@ impl VoxelClipmap {
         }
     }
 
-    /// Records the clear, voxelize and resolve passes. Runs even with nothing to voxelize, so
-    /// that the clipmap holds this frame's scene and not the last one's.
-    pub fn record(&self, encoder: &mut wgpu::CommandEncoder) {
+    /// Records the clear, voxelize, resolve and injection passes. Runs even with nothing to
+    /// voxelize, so that the clipmap holds this frame's scene and not the last one's.
+    /// `frame` is the renderer's frame bind group, which the injection pass lights from.
+    pub fn record(&self, encoder: &mut wgpu::CommandEncoder, frame: &wgpu::BindGroup) {
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("ackee voxel clear"),
@@ -491,6 +560,17 @@ impl VoxelClipmap {
             });
             pass.set_pipeline(&self.pipelines.resolve);
             pass.set_bind_group(0, &self.resolve_group, &[]);
+            let groups = VOXEL_RESOLUTION.div_ceil(4);
+            pass.dispatch_workgroups(groups, groups, groups * VOXEL_CASCADES as u32);
+        }
+        if let Some(inject) = &self.pipelines.inject {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("ackee voxel light"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(inject);
+            pass.set_bind_group(0, frame, &[]);
+            pass.set_bind_group(1, &self.inject_group, &[]);
             let groups = VOXEL_RESOLUTION.div_ceil(4);
             pass.dispatch_workgroups(groups, groups, groups * VOXEL_CASCADES as u32);
         }
@@ -526,48 +606,62 @@ impl VoxelClipmap {
         queue: &wgpu::Queue,
         cascade: usize,
     ) -> VoxelSnapshot {
-        let bytes = (VOXELS_PER_CASCADE * 4) as u64;
-        let staging = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("ackee voxel readback"),
-            size: bytes,
-            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let mut encoder = device.create_command_encoder(&Default::default());
-        encoder.copy_texture_to_buffer(
-            wgpu::TexelCopyTextureInfo {
-                texture: &self.albedo,
-                mip_level: 0,
-                origin: wgpu::Origin3d {
-                    x: 0,
-                    y: 0,
-                    z: cascade as u32 * VOXEL_RESOLUTION,
+        let read = |texture: &wgpu::Texture, texel: u32| -> Vec<u8> {
+            let staging = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("ackee voxel readback"),
+                size: (VOXELS_PER_CASCADE * texel as usize) as u64,
+                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            let mut encoder = device.create_command_encoder(&Default::default());
+            encoder.copy_texture_to_buffer(
+                wgpu::TexelCopyTextureInfo {
+                    texture,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d {
+                        x: 0,
+                        y: 0,
+                        z: cascade as u32 * VOXEL_RESOLUTION,
+                    },
+                    aspect: wgpu::TextureAspect::All,
                 },
-                aspect: wgpu::TextureAspect::All,
-            },
-            wgpu::TexelCopyBufferInfo {
-                buffer: &staging,
-                layout: wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(VOXEL_RESOLUTION * 4),
-                    rows_per_image: Some(VOXEL_RESOLUTION),
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &staging,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(VOXEL_RESOLUTION * texel),
+                        rows_per_image: Some(VOXEL_RESOLUTION),
+                    },
                 },
-            },
-            wgpu::Extent3d {
-                width: VOXEL_RESOLUTION,
-                height: VOXEL_RESOLUTION,
-                depth_or_array_layers: VOXEL_RESOLUTION,
-            },
-        );
-        queue.submit([encoder.finish()]);
-        staging.map_async(wgpu::MapMode::Read, .., |_| {});
-        device
-            .poll(wgpu::PollType::wait_indefinitely())
-            .expect("the device polls");
-        let data = staging.get_mapped_range(..).expect("mapped").to_vec();
+                wgpu::Extent3d {
+                    width: VOXEL_RESOLUTION,
+                    height: VOXEL_RESOLUTION,
+                    depth_or_array_layers: VOXEL_RESOLUTION,
+                },
+            );
+            queue.submit([encoder.finish()]);
+            staging.map_async(wgpu::MapMode::Read, .., |_| {});
+            device
+                .poll(wgpu::PollType::wait_indefinitely())
+                .expect("the device polls");
+            staging.get_mapped_range(..).expect("mapped").to_vec()
+        };
+        let albedo = read(&self.albedo, 4);
+        let radiance = read(&self.radiance, 8);
         VoxelSnapshot {
             cascade: self.cascades[cascade],
-            albedo: data.as_chunks::<4>().0.to_vec(),
+            albedo: albedo.as_chunks::<4>().0.to_vec(),
+            radiance: radiance
+                .as_chunks::<8>()
+                .0
+                .iter()
+                .map(|texel| {
+                    [0, 1, 2].map(|channel| {
+                        let at = channel * 2;
+                        from_half(u16::from_le_bytes([texel[at], texel[at + 1]]))
+                    })
+                })
+                .collect(),
         }
     }
 }
@@ -575,6 +669,21 @@ impl VoxelClipmap {
 /// The cascades around a camera, from the finest to the coarsest.
 fn cascades_around(camera: Vec3, settings: VoxelSettings) -> [VoxelCascade; VOXEL_CASCADES] {
     std::array::from_fn(|cascade| VoxelCascade::around(camera, settings.voxel_size_of(cascade)))
+}
+
+/// A half float as an `f32` (the radiance texture is `Rgba16Float`).
+fn from_half(bits: u16) -> f32 {
+    let sign = f32::from_bits(u32::from(bits & 0x8000) << 16);
+    let exponent = i32::from((bits >> 10) & 0x1f);
+    let mantissa = f32::from(bits & 0x3ff);
+    let magnitude = match exponent {
+        // Subnormals, and zero.
+        0 => mantissa * 2f32.powi(-24),
+        // Infinities and NaNs, which the injection pass never writes.
+        31 => f32::INFINITY,
+        _ => (1.0 + mantissa / 1024.0) * 2f32.powi(exponent - 15),
+    };
+    magnitude.copysign(sign)
 }
 
 /// A mesh's bounds in world space.
@@ -592,18 +701,23 @@ fn debug_bind_group(
     frame: &wgpu::Buffer,
     views: &[wgpu::TextureView; 3],
 ) -> wgpu::BindGroup {
-    let mut entries = vec![wgpu::BindGroupEntry {
-        binding: 0,
-        resource: frame.as_entire_binding(),
-    }];
-    entries.extend((0..3).map(|i| wgpu::BindGroupEntry {
-        binding: 1 + i as u32,
-        resource: wgpu::BindingResource::TextureView(&views[i]),
-    }));
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("ackee voxel debug"),
         layout,
-        entries: &entries,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: frame.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::TextureView(&views[0]),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: wgpu::BindingResource::TextureView(&views[2]),
+            },
+        ],
     })
 }
 
@@ -627,6 +741,16 @@ impl Layouts {
                 ty: wgpu::BufferBindingType::Uniform,
                 has_dynamic_offset: dynamic,
                 min_binding_size: wgpu::BufferSize::new(size),
+            },
+            count: None,
+        };
+        let sampled_texture = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: compute,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::D3,
+                multisampled: false,
             },
             count: None,
         };
@@ -664,7 +788,16 @@ impl Layouts {
                     storage(0, true),
                     storage_texture(1, wgpu::TextureFormat::Rgba8Unorm),
                     storage_texture(2, wgpu::TextureFormat::Rgba8Snorm),
-                    storage_texture(3, wgpu::TextureFormat::Rgba16Float),
+                ],
+            ),
+            inject: layout(
+                "ackee voxel light",
+                &[
+                    uniform(0, false, size_of::<FrameUniform>() as u64),
+                    storage(1, true),
+                    sampled_texture(2),
+                    sampled_texture(3),
+                    storage_texture(4, wgpu::TextureFormat::Rgba16Float),
                 ],
             ),
             debug: layout("ackee voxel debug", &{
@@ -691,9 +824,9 @@ impl Layouts {
                         },
                         count: None,
                     },
+                    // The albedo says where a surface is, the radiance what it sends back.
                     texture(1),
                     texture(2),
-                    texture(3),
                 ]
             }),
         }
@@ -705,6 +838,7 @@ impl Pipelines {
         device: &wgpu::Device,
         layouts: &Layouts,
         shaders: &VoxelShaders<'_>,
+        frame_layout: Option<&wgpu::BindGroupLayout>,
         cache: Option<&wgpu::PipelineCache>,
     ) -> Self {
         let module = |label, source: &str| {
@@ -713,10 +847,12 @@ impl Pipelines {
                 source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(source)),
             })
         };
-        let compute = |label, source: &str, entry, layout: &wgpu::BindGroupLayout| {
+        let compute = |label, source: &str, entry, groups: &[&wgpu::BindGroupLayout]| {
+            let bind_group_layouts: Vec<Option<&wgpu::BindGroupLayout>> =
+                groups.iter().map(|layout| Some(*layout)).collect();
             let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some(label),
-                bind_group_layouts: &[Some(layout)],
+                bind_group_layouts: &bind_group_layouts,
                 immediate_size: 0,
             });
             device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
@@ -739,20 +875,30 @@ impl Pipelines {
                 "ackee voxel clear",
                 shaders.clear,
                 "cs_clear",
-                &layouts.clear,
+                &[&layouts.clear],
             ),
             scene: compute(
                 "ackee voxelize",
                 shaders.scene,
                 "cs_voxelize",
-                &layouts.scene,
+                &[&layouts.scene],
             ),
             resolve: compute(
                 "ackee voxel resolve",
                 shaders.resolve,
                 "cs_resolve",
-                &layouts.resolve,
+                &[&layouts.resolve],
             ),
+            // The injection shader is built for the tier whose frame bind group it lights
+            // from, so it waits for the Full tier's layout.
+            inject: frame_layout.map(|frame| {
+                compute(
+                    "ackee voxel light",
+                    shaders.inject,
+                    "cs_inject",
+                    &[frame, &layouts.inject],
+                )
+            }),
             debug: device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("ackee voxel debug"),
                 layout: Some(&debug_layout),

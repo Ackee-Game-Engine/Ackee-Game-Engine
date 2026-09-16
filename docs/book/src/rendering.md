@@ -215,15 +215,16 @@ the engine turns the scene around the camera into voxels, which the lighting pas
 far more cheaply than triangles.
 
 Three grids of 64 x 64 x 64 voxels sit around the camera, each four times coarser and four
-times wider than the last: 16, 64 and 256 meters across by default. Each voxel keeps the
-albedo, the normal and the light emitted by a surface passing through it. Nothing traces them
+times wider than the last: 16, 64 and 256 meters across by default. Each voxel keeps the albedo
+and the normal of a surface passing through it, and then the light leaving it — the sun through
+its shadows, every lamp in range, and whatever the material emits. Nothing traces that light
 yet, so nothing changes in your scene.
 
-Pick **Voxels** in the editor's view menu to see them: the renderer marches a ray per pixel
-through the clipmap and tints each voxel by the grid it came from — red for the finest, then
-green and blue — which shows both the scene the lighting will trace and where each grid ends.
-The clipmap is only built while something needs it, so choosing another view costs nothing
-again.
+Pick **Voxels** in the editor's view menu to see it: the renderer marches a ray per pixel
+through the clipmap and draws the light in the voxel it meets, tinted by the grid it came from
+— red for the finest, then green and blue — which shows the scene the lighting will trace, how
+it is lit, and where each grid ends. Turn the sun down and the view darkens with it. The
+clipmap is only built while something needs it, so choosing another view costs nothing again.
 
 Two things it leaves out for now: characters and other skinned meshes aren't voxelized, and a
 surface's color comes from its material's base color, not from its texture.

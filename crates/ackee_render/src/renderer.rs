@@ -919,7 +919,14 @@ impl Renderer {
         // The clipmap follows the adapter, not the tier, so that forcing the Downlevel tier
         // and back doesn't have to rebuild it (or the mesh buffers it reads).
         let mesh_storage = caps.compute_shaders && caps.storage_buffers;
-        let voxels = mesh_storage.then(|| VoxelClipmap::new(&device, &shaders.voxels(), cache));
+        let voxels = mesh_storage.then(|| {
+            VoxelClipmap::new(
+                &device,
+                &shaders.voxels(),
+                frame_layout_full.as_ref(),
+                cache,
+            )
+        });
         let gpu_timer = crate::gpu_timing::GpuTimer::new(&device, &queue);
 
         let frame_buffer = device.create_buffer(&wgpu::BufferDescriptor {
@@ -1348,7 +1355,12 @@ impl Renderer {
             (_, false) => None,
         };
         if let Some(voxels) = &mut self.voxels {
-            voxels.rebuild_pipelines(&self.device, &shaders.voxels(), cache);
+            voxels.rebuild_pipelines(
+                &self.device,
+                &shaders.voxels(),
+                self.frame_layout_full.as_ref().filter(|_| full),
+                cache,
+            );
         }
         let ui = crate::ui::UiRenderer::new(&self.device, self.color_format, &shaders.ui, cache);
         self.debug_lines.rebuild_pipelines(
@@ -3129,8 +3141,11 @@ impl Renderer {
         // for a cascade, and the passes past this milestone will).
         let voxel_clipmap = voxels.as_ref().filter(|_| voxelize).map(|clipmap| {
             let imported = graph.import("voxel clipmap", clipmap.view());
-            graph.add_pass("voxelize", &[], &[imported], |ctx| {
-                clipmap.record(ctx.encoder);
+            // Lighting the voxels reads the shadow maps and the frame's cluster lists, so the
+            // passes that fill those come first.
+            let reads = [shadow_map, local_shadow_maps, light_clusters];
+            graph.add_pass("voxelize", &reads, &[imported], |ctx| {
+                clipmap.record(ctx.encoder, frame_bind_group);
             });
             imported
         });
@@ -3780,6 +3795,7 @@ struct BuiltShaders {
     voxel_clear: String,
     voxel_scene: String,
     voxel_resolve: String,
+    voxel_inject: String,
     voxel_debug: String,
     /// Built with `DEPTH_PACKED`: the pre-pass depth goes into 8-bit channels.
     packed_depth: bool,
@@ -3818,6 +3834,7 @@ impl BuiltShaders {
             voxel_clear: sources.build("voxel_clear.wgsl", defines)?,
             voxel_scene: sources.build("voxel_scene.wgsl", defines)?,
             voxel_resolve: sources.build("voxel_resolve.wgsl", defines)?,
+            voxel_inject: sources.build("voxel_inject.wgsl", defines)?,
             voxel_debug: sources.build("voxel_debug.wgsl", defines)?,
             packed_depth,
         })
@@ -3844,6 +3861,7 @@ impl BuiltShaders {
             clear: &self.voxel_clear,
             scene: &self.voxel_scene,
             resolve: &self.voxel_resolve,
+            inject: &self.voxel_inject,
             debug: &self.voxel_debug,
         }
     }

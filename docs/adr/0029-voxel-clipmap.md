@@ -37,13 +37,16 @@ for it (`crates/ackee_render/src/voxel.rs`, `shaders/voxel_*.wgsl`).
 - Every cascade is centered on the camera and its corner snapped to its own voxel size, so a
   voxel keeps covering the same piece of the world while the camera moves and what it holds
   does not shimmer from frame to frame.
-- A voxel holds albedo with an opacity, a normal, and the light the surface emits.
-  `VoxelSettings::enabled` is off by default, so a game that traces nothing pays nothing.
+- A voxel holds albedo with an opacity, a normal, the light the surface emits, and — once the
+  injection pass below has run — the light leaving it. `VoxelSettings::enabled` is off by
+  default, so a game that traces nothing pays nothing.
 
 ### Filling it
-- **Clear, voxelize, resolve**, three compute passes. The voxelize pass runs once per object
-  and cascade the object's bounds reach, a thread per triangle, reading the mesh's vertex and
-  index buffers as storage buffers (they gain `STORAGE` usage where the adapter supports it).
+Four compute passes a frame: **clear**, **voxelize**, **resolve** and the **inject** below.
+
+- The voxelize pass runs once per object and cascade the object's bounds reach, a thread per
+  triangle, reading the mesh's vertex and index buffers as storage buffers (they gain
+  `STORAGE` usage where the adapter supports it).
 - A triangle rasterizes along the axis it faces most. Its footprint on the other two is walked
   column by column, with the edge tests dilated by half a voxel so that it covers every column
   it touches at all, and it fills the voxels its plane passes through over each column — at
@@ -58,10 +61,43 @@ for it (`crates/ackee_render/src/voxel.rs`, `shaders/voxel_*.wgsl`).
   the maximum keeps the brightest surface. The three channels share one storage buffer, one
   after the other: a compute stage may bind only four storage buffers, and the voxelize pass
   already needs the vertices and the indices.
-- The resolve pass unpacks the buffer into three 3D textures the tracing passes sample:
-  `Rgba8Unorm` albedo and opacity, `Rgba8Snorm` normals, `Rgba16Float` emissive light. The
-  cascades stack along Z in each, so one texture serves all of them; a trace clamps its Z
+- The resolve pass unpacks the buffer into an `Rgba8Unorm` albedo-and-opacity texture and an
+  `Rgba8Snorm` normal texture; the third, `Rgba16Float`, is the radiance the next pass writes.
+  The cascades stack along Z in each, so one texture serves all of them; a trace clamps its Z
   within the cascade it is in, and hardware filtering never crosses the seam between two.
+
+### Lighting it
+- A fourth compute pass lights every voxel that holds a surface, as a Lambertian patch of it:
+  the main light through the shadow cascades, the extra directional lights, and every point and
+  spot light whose range reaches it, with the same falloff, cone and shadow the forward shader
+  uses. It writes `irradiance * albedo / PI + emissive` into an `Rgba16Float` radiance texture,
+  which is what a ray marched through the clipmap reads.
+- The emissive texture the resolve pass used to write is gone: the injection pass is its only
+  reader and takes it out of the packed buffer, so the clipmap still holds three textures.
+- No specular light: a voxel stands for a patch of surface seen from every direction at once,
+  and the diffuse part is what bounced light is made of. No sky either — a ray that leaves the
+  clipmap without meeting anything samples the sky itself, and adding it here as well would
+  count it twice.
+- The pass lights from the renderer's frame bind group, so the Full tier's frame layout is
+  visible to compute as well. That puts its three storage buffers (the lights and the two
+  cluster lists) on the compute stage of any pipeline layout it is part of, out of the four
+  `Limits::downlevel_defaults` allows; the injection pass has one left, which is the packed
+  buffer. The Downlevel layout stays fragment-only.
+- A voxel behind the camera falls outside every shadow cascade and is lit unshadowed. The
+  cascades only reach 80 m ahead in any case, and the alternative — shadow views of their own
+  for the clipmap — is a phase's worth of work for bounced light.
+- The clusters are no help for the local lights: they cover what the camera sees, and a voxel
+  behind it still bounces light. Each occupied voxel therefore walks the frame's light list
+  with a squared-distance rejection first. That is fine for a room or a lantern-lit street; a
+  scene with hundreds of lights wants a cull in voxel space, which is not written yet.
+
+### Marching it
+`voxel_trace` in `common/voxel.wgsl` steps a ray by half the voxel of whichever cascade it is
+in — so a surface one voxel thick is always sampled at least twice — and returns the radiance
+it met, how far along, and whether it left the clipmap (the caller can then fall back to the
+sky) or ran out of range. The caller starts the ray a voxel off the surface it came from, since
+the voxel a probe or fragment sits in holds that surface. The `Voxels` debug view uses it now;
+the DDGI probes will.
 
 ### What it costs and what it leaves out
 - 9.4 MB of packed buffers and 12.6 MB of textures per renderer, and nothing when the

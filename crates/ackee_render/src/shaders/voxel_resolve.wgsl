@@ -1,12 +1,13 @@
-// voxel_resolve: unpacks the clipmap's atomic buffer into the 3D textures the tracing passes
-// sample. The cascades stack along Z, so one texture serves all of them.
+// voxel_resolve: unpacks the clipmap's atomic buffer into the albedo and normal textures the
+// injection and tracing passes read. The cascades stack along Z, so one texture serves all of
+// them. The emissive light a surface carries stays packed in the buffer: the injection pass is
+// the only thing that reads it, and it adds it to the radiance it writes.
 
 #include "common/voxel.wgsl"
 
 @group(0) @binding(0) var<storage, read> voxels: array<u32>;
 @group(0) @binding(1) var albedo_texture: texture_storage_3d<rgba8unorm, write>;
 @group(0) @binding(2) var normal_texture: texture_storage_3d<rgba8snorm, write>;
-@group(0) @binding(3) var emissive_texture: texture_storage_3d<rgba16float, write>;
 
 @compute @workgroup_size(4, 4, 4)
 fn cs_resolve(@builtin(global_invocation_id) id: vec3<u32>) {
@@ -21,8 +22,6 @@ fn cs_resolve(@builtin(global_invocation_id) id: vec3<u32>) {
     // none did.
     let albedo = unpack_voxel_albedo(voxels[voxel_channel(VOXEL_ALBEDO, voxel)]);
     let normal = unpack_voxel_normal(voxels[voxel_channel(VOXEL_NORMAL, voxel)]);
-    let emissive = unpack_voxel_emissive(voxels[voxel_channel(VOXEL_EMISSIVE, voxel)]);
     textureStore(albedo_texture, texel, albedo);
     textureStore(normal_texture, texel, vec4<f32>(normal, 0.0));
-    textureStore(emissive_texture, texel, vec4<f32>(emissive, 0.0));
 }

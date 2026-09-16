@@ -34,6 +34,8 @@ Each sample is the same game written twice, and CI checks that both versions pla
 
 **The island** (terrain): [samples/terrain_cpp](samples/terrain_cpp/src) and [samples/terrain_rust](samples/terrain_rust/src/lib.rs), sharing [samples/terrain_assets](samples/terrain_assets/level.ron). A 2 × 2 km streamed heightfield island with four splat layers, grass and palms, footsteps chosen by the ground underfoot and boulders rolling down the hill.
 
+**The character studio** (characters): [samples/character_cpp](samples/character_cpp/src) and [samples/character_rust](samples/character_rust/src/lib.rs), sharing [samples/character_assets](samples/character_assets/level.ron). A procedural skinned figure — body, face, hair and clothes, with baked colour, normal, roughness and occlusion maps — turning under a three-point studio rig with image-based lighting, shadows, ambient occlusion and TAA.
+
 **Graph interop** (visual scripting): [samples/graph_interop_cpp](samples/graph_interop_cpp/src) and [samples/graph_interop_rust](samples/graph_interop_rust/src/lib.rs), sharing the door graphs in [samples/graph_interop_assets](samples/graph_interop_assets/graphs). A native keypad that graphs call and listen to, and that calls the graph back.
 
 ![The night market sample](docs/book/src/images/night_market.png)

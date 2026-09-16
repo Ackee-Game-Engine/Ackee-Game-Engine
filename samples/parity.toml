@@ -58,3 +58,10 @@ frames = 300
 replay = "terrain_assets/replays/walk.ron"
 simulate_frames = 480
 package = true
+
+[[sample]]
+name = "character"
+frames = 300
+replay = "character_assets/replays/studio.ron"
+simulate_frames = 600
+package = true

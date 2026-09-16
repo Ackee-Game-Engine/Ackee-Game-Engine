@@ -15,18 +15,37 @@ ackee_reflect.workspace = true
 ackee_scene.workspace = true
 renet2.workspace = true
 renet2_netcode = { workspace = true, optional = true }
+tokio = { version = "1", optional = true, features = ["rt-multi-thread"] }
 tracing.workspace = true
 
 # renet2's netcode encryption seeds itself from the system random number generator, which on
 # wasm32 is the browser's `crypto.getRandomValues`. getrandom only reaches for it when asked.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 getrandom = { version = "0.2", features = ["js"] }
+js-sys = "0.3"
+# renet2's browser sockets take URLs; the same crate they parse, so they agree on what is valid.
+url = "2.5"
+wasm-bindgen = "0.2"
+web-sys = { version = "0.3", features = ["Location", "Window"] }
 
 [features]
 default = ["udp"]
 # The native UDP transport: connect tokens and encryption through renet2's netcode
 # implementation. Off for the web player, which uses WebTransport or WebSocket instead.
 udp = ["dep:renet2_netcode"]
+# Accept browser clients over WebSocket, in the same session as native ones. Native only.
+web-server = [
+    "udp",
+    "dep:tokio",
+    "renet2_netcode/ws_server_transport",
+]
+# The browser transports: WebTransport, and WebSocket where a browser has no WebTransport.
+# Only meaningful in a wasm32 build.
+web = [
+    "dep:renet2_netcode",
+    "renet2_netcode/ws_client_transport",
+    "renet2_netcode/wt_client_transport",
+]
 
 [lints]
 workspace = true

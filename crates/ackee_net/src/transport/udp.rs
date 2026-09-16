@@ -153,6 +153,13 @@ pub struct UdpServerConfig {
     pub seed: u64,
     /// The current time, see [`unix_now`].
     pub now: Duration,
+    /// Also listen for browser clients over WebSocket, at this address (port 0 picks a free
+    /// one). Needs the `web-server` feature.
+    ///
+    /// The same netcode server serves both: a browser client and a native one join the same
+    /// session, with the same tokens and the same protocol id. The socket a client arrives on
+    /// is [`WEBSOCKET_SOCKET_ID`], which its connect token names.
+    pub websocket: Option<SocketAddr>,
 }
 
 impl UdpServerConfig {
@@ -167,12 +174,48 @@ impl UdpServerConfig {
             conditions: NetworkConditions::PERFECT,
             seed: 0,
             now: unix_now(),
+            websocket: None,
         }
     }
 }
 
+/// The socket a native client arrives on.
+pub const NATIVE_SOCKET_ID: u8 = 0;
+/// The socket a browser client arrives on when the server is listening for WebSockets.
+pub const WEBSOCKET_SOCKET_ID: u8 = 1;
+
 fn netcode_io(e: renet2_netcode::NetcodeError) -> TransportError {
     TransportError::Io(io::Error::other(e.to_string()))
+}
+
+/// Binds the WebSocket listener browser clients connect to, on a tokio runtime of its own.
+///
+/// The listener is asynchronous where the rest of the server is not, so it gets its own small
+/// runtime; the server owns it, and dropping the server stops accepting. Two threads is enough
+/// for accepting connections and moving their frames -- the game itself never runs on them.
+#[cfg(feature = "web-server")]
+fn websocket_socket(
+    listen: SocketAddr,
+    max_clients: usize,
+) -> Result<
+    (
+        renet2_netcode::BoxedSocket,
+        SocketAddr,
+        tokio::runtime::Runtime,
+    ),
+    TransportError,
+> {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .thread_name("ackee-websocket")
+        .build()
+        .map_err(|e| TransportError::Io(io::Error::other(e.to_string())))?;
+    let config = renet2_netcode::WebSocketServerConfig::new(listen, max_clients);
+    let socket = renet2_netcode::WebSocketServer::new(config, runtime.handle().clone())
+        .map_err(|e| TransportError::Io(io::Error::other(e.to_string())))?;
+    let addr = socket.addr().map_err(TransportError::Io)?;
+    Ok((renet2_netcode::BoxedSocket::new(socket), addr, runtime))
 }
 
 /// The server end of a UDP transport.
@@ -182,20 +225,29 @@ pub struct UdpServer {
     netcode: NetcodeServerTransport,
     key: Option<PrivateKey>,
     protocol_id: u64,
+    /// Where browser clients connect, when this server listens for them.
+    websocket_addr: Option<SocketAddr>,
+    /// The tokio runtime the WebSocket listener runs on. Dropping it stops the listener, so
+    /// the server owns it for as long as it is listening.
+    #[cfg(feature = "web-server")]
+    _runtime: Option<tokio::runtime::Runtime>,
 }
 
 impl UdpServer {
-    /// Binds the socket and starts listening.
+    /// Binds the socket (and the WebSocket listener, if the config asks for one) and starts
+    /// listening.
     pub fn bind(config: UdpServerConfig) -> Result<Self, TransportError> {
         let socket = UdpSocket::bind(config.bind)?;
         let local = socket.local_addr()?;
         let public = if config.public_addresses.is_empty() {
             vec![local]
         } else {
-            config.public_addresses
+            config.public_addresses.clone()
         };
         let native = NativeSocket::new(socket).map_err(netcode_io)?;
-        let setup = ServerSetupConfig {
+        // Only a server that also listens for browsers adds to these.
+        #[cfg_attr(not(feature = "web-server"), allow(unused_mut))]
+        let mut setup = ServerSetupConfig {
             current_time: config.now,
             max_clients: config.max_clients,
             protocol_id: config.protocol_id,
@@ -205,18 +257,58 @@ impl UdpServer {
                 None => ServerAuthentication::Unsecure,
             },
         };
-        let netcode = if config.conditions.is_perfect() {
-            NetcodeServerTransport::new(setup, native)?
+
+        let native: renet2_netcode::BoxedSocket = if config.conditions.is_perfect() {
+            renet2_netcode::BoxedSocket::new(native)
         } else {
-            let socket = ConditionedSocket::new(native, config.conditions, config.seed);
-            NetcodeServerTransport::new(setup, socket)?
+            renet2_netcode::BoxedSocket::new(ConditionedSocket::new(
+                native,
+                config.conditions,
+                config.seed,
+            ))
         };
+        #[cfg_attr(not(feature = "web-server"), allow(unused_mut))]
+        let mut sockets = vec![native];
+
+        #[cfg(feature = "web-server")]
+        let mut runtime = None;
+        #[cfg_attr(not(feature = "web-server"), allow(unused_mut))]
+        let mut websocket_addr = None;
+        if let Some(listen) = config.websocket {
+            #[cfg(not(feature = "web-server"))]
+            {
+                let _ = listen;
+                return Err(TransportError::Token(
+                    "this build cannot listen for browser clients; build ackee_net with the \
+                     `web-server` feature"
+                        .into(),
+                ));
+            }
+            #[cfg(feature = "web-server")]
+            {
+                let (socket, addr, tokio) = websocket_socket(listen, config.max_clients)?;
+                setup.socket_addresses.push(vec![addr]);
+                sockets.push(socket);
+                websocket_addr = Some(addr);
+                runtime = Some(tokio);
+            }
+        }
+
+        let netcode = NetcodeServerTransport::new_with_sockets(setup, sockets)?;
         Ok(Self {
             core: ServerCore::new(),
             netcode,
             key: config.key,
             protocol_id: config.protocol_id,
+            websocket_addr,
+            #[cfg(feature = "web-server")]
+            _runtime: runtime,
         })
+    }
+
+    /// Where browser clients connect, when this server listens for them.
+    pub fn websocket_addr(&self) -> Option<SocketAddr> {
+        self.websocket_addr
     }
 
     /// The address clients connect to.

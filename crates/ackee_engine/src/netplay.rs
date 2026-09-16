@@ -616,19 +616,46 @@ pub fn start_client(world: &mut World, transport: impl Transport + 'static) -> R
 /// is bound to.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn host_udp(world: &mut World, bind: SocketAddr, role: NetRole) -> Result<SocketAddr, String> {
+    Ok(host(world, bind, None, role)?.udp)
+}
+
+/// Where a hosted game can be reached.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HostAddresses {
+    /// Where native clients connect.
+    pub udp: SocketAddr,
+    /// Where browser clients connect, when the server was asked to listen for them.
+    pub websocket: Option<SocketAddr>,
+}
+
+/// Serves the current world as [`host_udp`] does, and additionally listens for browser clients
+/// over WebSocket at `websocket` when one is given (needs `ackee_net`'s `web-server` feature).
+///
+/// Both kinds of client join the same session: same tick, same snapshots, same ids.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn host(
+    world: &mut World,
+    bind: SocketAddr,
+    websocket: Option<SocketAddr>,
+    role: NetRole,
+) -> Result<HostAddresses, String> {
     use ackee_net::transport::udp::{PROTOCOL_ID, UdpServer, UdpServerConfig, unix_now};
     let config = world.resource::<NetConfig>().cloned().unwrap_or_default();
     let server = UdpServer::bind(UdpServerConfig {
         max_clients: config.max_clients as usize,
         now: unix_now(),
+        websocket,
         ..UdpServerConfig::new(bind, PROTOCOL_ID)
     })
     .map_err(|e| format!("cannot listen on {bind}: {e}"))?;
-    let address = server
-        .public_addr()
-        .ok_or_else(|| format!("the server bound to {bind} has no address"))?;
+    let addresses = HostAddresses {
+        udp: server
+            .public_addr()
+            .ok_or_else(|| format!("the server bound to {bind} has no address"))?,
+        websocket: server.websocket_addr(),
+    };
     start_server(world, server, role)?;
-    Ok(address)
+    Ok(addresses)
 }
 
 /// Connects the current world to a server started with [`host_udp`], under a random client

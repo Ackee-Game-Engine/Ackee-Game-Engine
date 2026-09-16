@@ -2,12 +2,17 @@
 //!
 //! ```text
 //! ackee_server --module game.dll --scene level.ron [--input input.ron] [--pack game.ackpak]
-//!              [--graph name=dir]... [--project ackee.toml] [--listen 0.0.0.0:7777] [--frames N]
+//!              [--graph name=dir]... [--project ackee.toml] [--listen 0.0.0.0:7777]
+//!              [--listen-web 0.0.0.0:7778] [--frames N]
 //!              [--report report.json] [--save-dir dir] [--quiet]
 //!
 //! ackee_server [--config server.toml]   (a packaged server; with no arguments it reads
 //!                                        `server.toml` next to its executable)
 //! ```
+//!
+//! `--listen-web` additionally accepts browser clients over WebSocket, into the same session:
+//! a page cannot open a UDP socket, so a web build of the game connects there instead. Both
+//! kinds of client see the same tick and the same snapshots.
 //!
 //! There is no window, renderer or audio: gameplay modules, physics and networking run in a
 //! real-time loop at the project's `[net] tick_rate`, one fixed step per frame. It runs until
@@ -21,13 +26,13 @@ use std::time::{Duration, Instant};
 
 use ackee_engine::game::{GameAssets, GamePlugin, GameReport};
 use ackee_engine::net::{NetConfig, NetRole, PeerId};
-use ackee_engine::netplay::{ServerSession, host_udp, stop};
+use ackee_engine::netplay::{ServerSession, host, stop};
 use ackee_engine::prelude::*;
 use ackee_engine::vfs;
 use ackee_project::launcher::{LauncherConfig, SERVER_LAUNCHER_FILE};
 
 const USAGE: &str = "usage: ackee_server --module <path>... [--graph name=dir]... --scene level.ron [--input input.ron] [--pack game.ackpak] \
-                     [--project ackee.toml] [--listen addr:port] [--frames N] [--report r.json] [--save-dir dir] [--quiet]
+                     [--project ackee.toml] [--listen addr:port] [--listen-web addr:port] [--frames N] [--report r.json] [--save-dir dir] [--quiet]
        ackee_server [--config server.toml]   (packaged server; default: server.toml next to the server)";
 
 /// How often the status line is printed while nothing changes.
@@ -45,6 +50,8 @@ struct Args {
     pack: Option<PathBuf>,
     config: Option<PathBuf>,
     listen: Option<SocketAddr>,
+    /// Where browser clients connect, over WebSocket.
+    listen_web: Option<SocketAddr>,
     frames: Option<u64>,
     report: Option<PathBuf>,
     save_dir: Option<PathBuf>,
@@ -69,6 +76,12 @@ fn parse_args() -> Result<Args, String> {
             "--input" => args.input = Some(value("--input")?.into()),
             "--pack" => args.pack = Some(value("--pack")?.into()),
             "--config" => args.config = Some(value("--config")?.into()),
+            "--listen-web" => {
+                let text = value("--listen-web")?;
+                args.listen_web = Some(text.parse().map_err(|_| {
+                    format!("--listen-web expects an address like 0.0.0.0:7778, got `{text}`")
+                })?);
+            }
             "--listen" => {
                 let text = value("--listen")?;
                 args.listen = Some(text.parse().map_err(|_| {
@@ -255,11 +268,19 @@ fn run() -> Result<(), String> {
         net: net.clone(),
     });
     let mut simulation = app.into_simulation().map_err(|e| e.to_string())?;
-    let address = host_udp(simulation.world_mut(), listen, NetRole::DedicatedServer)?;
+    let addresses = host(
+        simulation.world_mut(),
+        listen,
+        args.listen_web,
+        NetRole::DedicatedServer,
+    )?;
     println!(
-        "listening on {address} ({} ticks a second, up to {} clients)",
-        net.tick_rate, net.max_clients
+        "listening on {} ({} ticks a second, up to {} clients)",
+        addresses.udp, net.tick_rate, net.max_clients
     );
+    if let Some(websocket) = addresses.websocket {
+        println!("browser clients: ws://{websocket}");
+    }
 
     let started = Instant::now();
     let mut next = started;

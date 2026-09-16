@@ -12,11 +12,12 @@
 //! - [`udp`] (feature `udp`, native only): UDP with connect tokens and encryption in the
 //!   style of netcode.io, through renet2's netcode implementation. [`udp::ConditionedSocket`]
 //!   applies the same conditions to a real socket.
+//! - [`web`] (feature `web`, wasm32 only): the same netcode connection from a page, over
+//!   WebTransport where the browser has it and WebSocket where it does not.
 //!
 //! Both build on renet2 for the channels: it slices messages into packets of at most
 //! [`PACKET_PAYLOAD_BYTES`], acknowledges, resends and orders them. The trait keeps renet2
 //! out of the rest of the engine, so a custom implementation stays possible (ADR 0019).
-//! Browser transports (WebTransport, WebSocket) come in Phase 11.
 //!
 //! [`NetworkConditions`]: conditioned::NetworkConditions
 
@@ -25,6 +26,8 @@ mod endpoint;
 pub mod loopback;
 #[cfg(feature = "udp")]
 pub mod udp;
+#[cfg(all(feature = "web", target_arch = "wasm32"))]
+pub mod web;
 
 use std::fmt;
 use std::time::Duration;

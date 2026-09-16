@@ -87,8 +87,10 @@ const _: () = {
     assert!(size_of::<Color>() == 16);
     assert!(size_of::<Entity>() == 8);
     assert!(size_of::<bool>() == 1);
-    assert!(size_of::<AString>() == 16);
-    assert!(size_of::<AArray<u32>>() == 16);
+    // A pointer and two 32-bit counts: 16 bytes where pointers are 64-bit, 12 on wasm32.
+    // Host and module share one binary on the web, so both agree on whichever it is.
+    assert!(size_of::<AString>() == size_of::<usize>() + 8);
+    assert!(size_of::<AArray<u32>>() == size_of::<usize>() + 8);
 };
 
 fn api() -> &'static AckeeApi {

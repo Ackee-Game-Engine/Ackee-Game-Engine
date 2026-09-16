@@ -216,6 +216,116 @@ fn repo() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
+/// The module paths `ackee build` printed, in the order it built them.
+fn built_modules(out: &Output) -> Vec<String> {
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|line| line.strip_prefix("built "))
+        .map(|path| path.trim().to_owned())
+        .collect()
+}
+
+/// The OrchestrateLang compiler, if it is installed (`ACKEE_ORCHESTRATE` or the `PATH`).
+fn orchestrate_compiler() -> Option<PathBuf> {
+    if let Some(path) = std::env::var_os("ACKEE_ORCHESTRATE") {
+        return Some(PathBuf::from(path));
+    }
+    let name = format!("orchestrate{}", std::env::consts::EXE_SUFFIX);
+    std::env::split_paths(&std::env::var_os("PATH")?)
+        .map(|dir| dir.join(&name))
+        .find(|path| path.is_file())
+}
+
+#[test]
+fn orchestrate_projects_and_layers_build_into_modules() {
+    if orchestrate_compiler().is_none() {
+        assert!(
+            std::env::var_os("ACKEE_REQUIRE_ORCHESTRATE").is_none(),
+            "the OrchestrateLang compiler is required"
+        );
+        eprintln!("skipping: the OrchestrateLang compiler `orchestrate` was not found");
+        return;
+    }
+    let dir = scratch("orchestrate");
+
+    // A project written in OrchestrateLang: its program is the project's module.
+    let out = ackee(&["new", "hello_orch", "--lang", "orchestrate"], &dir);
+    assert!(out.status.success(), "{}", text(&out));
+    let project = dir.join("hello_orch");
+    for file in ["ackee.toml", "scripts/main.orch", ".gitignore"] {
+        assert!(project.join(file).is_file(), "missing {file}");
+    }
+    let out = ackee(&["build", "hello_orch"], &dir);
+    assert!(out.status.success(), "{}", text(&out));
+    let built = built_modules(&out);
+    assert_eq!(built.len(), 1, "{}", text(&out));
+    assert!(
+        Path::new(&built[0]).is_file() && built[0].contains("hello_orch"),
+        "{built:?}"
+    );
+    // The entry is merged with the engine prelude beside it, and both are generated files.
+    assert!(project.join("scripts/.main.ackee.orch").is_file());
+    let merged = std::fs::read_to_string(project.join("scripts/.main.ackee.orch")).unwrap();
+    assert!(merged.contains("host engine {"), "the prelude is appended");
+    assert!(
+        merged.starts_with("// hello_orch:"),
+        "the program comes first, so its line numbers don't move"
+    );
+
+    // A layer on a Rust project: a second module, `<project>_orch`.
+    let out = ackee(&["new", "hosted", "--lang", "rust"], &dir);
+    assert!(out.status.success(), "{}", text(&out));
+    let hosted = dir.join("hosted");
+    let manifest = std::fs::read_to_string(hosted.join("ackee.toml")).unwrap();
+    std::fs::write(
+        hosted.join("ackee.toml"),
+        format!("{manifest}\n[orchestrate]\nentry = \"scripts/main.orch\"\n"),
+    )
+    .unwrap();
+    std::fs::create_dir_all(hosted.join("scripts")).unwrap();
+    std::fs::write(
+        hosted.join("scripts/main.orch"),
+        "on_tick(dt: float) {\n    engine.set_global(\"ticks\", engine.global(\"ticks\") + 1.0)\n}\n\norchestrator main() {}\n",
+    )
+    .unwrap();
+    let out = ackee(&["build", "hosted"], &dir);
+    assert!(out.status.success(), "{}", text(&out));
+    let layered = built_modules(&out);
+    assert_eq!(layered.len(), 2, "the module and its layer: {}", text(&out));
+    assert!(layered[1].contains("hosted_orch"), "{layered:?}");
+    assert!(Path::new(&layered[1]).is_file(), "{layered:?}");
+
+    // OrchestrateLang modules can't be linked into a player yet.
+    let out = ackee(&["package", "hosted", "--static"], &dir);
+    assert!(!out.status.success());
+    assert!(
+        text(&out).contains("can't be linked into a player"),
+        "{}",
+        text(&out)
+    );
+
+    // The program runs, and survives a hot reload: the component is destroyed and recreated,
+    // and its program starts again on the next tick (the old library stays loaded).
+    let mut app = ackee_engine::App::new();
+    let module = app.load_module(&built[0]).expect("the module loads");
+    let entity = app.world_mut().spawn();
+    app.world_mut()
+        .resource_scope::<ackee_engine::script_host::ScriptHost, _>(|world, host| {
+            host.add_script(world, entity, "hello_orch.Orchestrator")
+                .expect("the Orchestrator is a component of the module");
+            for _ in 0..3 {
+                host.update(world, 1.0 / 60.0);
+            }
+            let report = host
+                .reload_module(world, module)
+                .expect("the module reloads");
+            assert_eq!(report.instances_migrated, 1, "the Orchestrator comes back");
+            for _ in 0..3 {
+                host.update(world, 1.0 / 60.0);
+            }
+        });
+}
+
 #[test]
 fn cook_packs_a_games_assets() {
     let dir = scratch("cook");

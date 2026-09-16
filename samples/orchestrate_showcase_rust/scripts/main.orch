@@ -1,0 +1,41 @@
+// The showcase's scripting layer, in OrchestrateLang. It runs in the Orchestrator component on
+// the Director entity, coordinating the Rust Beacon and a Python quest log.
+
+// Python, through a landline serverlet (Python 3.10 or newer). It may set the status line.
+serverlet Quests via python(source: "quests.py") {
+    grant call engine.set_status
+    on complete(pulses: int) -> int
+}
+
+let quests = start Quests()
+
+on_start {
+    print("director: started on entity " + to_string(engine.self_entity()))
+}
+
+// Pulses the beacon every second, or when the Pulse action is pressed, and hands each new pulse
+// to the Python quest log.
+on_tick(dt: float) {
+    let beacon = engine.find_entity("Beacon")
+    let timer = engine.global("director_timer") + dt
+    let pressed = engine.action_pressed("Pulse")
+    if timer >= 1.0 || pressed {
+        timer = 0.0
+        let pulsed = engine.call(beacon, "Beacon", "pulse")
+    }
+    engine.set_global("director_timer", timer)
+
+    let pulses = engine.get_int(beacon, "Beacon", "pulses")
+    if to_float(pulses) > engine.global("pulses_reported") {
+        engine.set_global("pulses_reported", to_float(pulses))
+        let completed = quests.complete(pulses)
+        engine.set_global("quests_completed", to_float(completed))
+    }
+}
+
+// The Rust beacon also reports each pulse by calling the Orchestrator's `send`.
+on message(name: string, payload: string) {
+    print("director: " + name + " " + payload)
+}
+
+orchestrator main() {}

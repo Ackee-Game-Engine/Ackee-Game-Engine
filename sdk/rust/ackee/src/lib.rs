@@ -122,7 +122,15 @@ pub trait Behaviour: Component {
 /// `static-link` feature, for linking the module into a player executable.
 #[macro_export]
 macro_rules! module {
+    // Modules generated from OrchestrateLang programs (`ackee_orchestrate::module!`) report
+    // their own language.
+    ($name:literal, [$($component:ty),* $(,)?], language = orchestrate $(,)?) => {
+        $crate::module!(@language $crate::ffi::ACKEE_LANGUAGE_ORCHESTRATE, $name, [$($component),*]);
+    };
     ($name:literal, [$($component:ty),* $(,)?]) => {
+        $crate::module!(@language $crate::ffi::ACKEE_LANGUAGE_RUST, $name, [$($component),*]);
+    };
+    (@language $language:expr, $name:literal, [$($component:ty),*]) => {
         $crate::__entry_point! {
         /// Entry point called by the Ackee engine after loading this module.
         ///
@@ -139,6 +147,7 @@ macro_rules! module {
                     $crate::__private::ModuleDesc::new(
                         ::core::concat!($name, "\0"),
                         $crate::__private::module_edition!(),
+                        $language,
                         ::std::vec![$($crate::__private::component_entry::<$component>(
                             <$component>::__ackee_functions(),
                         )),*],
@@ -367,9 +376,12 @@ pub mod __private {
     }
 
     impl ModuleDesc {
+        /// `language` is `ACKEE_LANGUAGE_RUST`, or `ACKEE_LANGUAGE_ORCHESTRATE` for modules
+        /// generated from OrchestrateLang programs.
         pub fn new(
             name_with_nul: &'static str,
             edition: u32,
+            language: u32,
             entries: Vec<ComponentEntry>,
         ) -> Self {
             let toolchain = concat!(env!("ACKEE_RUSTC_VERSION"), "\0");
@@ -395,7 +407,7 @@ pub mod __private {
                 abi_major: ACKEE_API_VERSION_MAJOR,
                 abi_minor: ACKEE_API_VERSION_MINOR,
                 name: name_with_nul.as_ptr().cast(),
-                language: ACKEE_LANGUAGE_RUST,
+                language,
                 language_version: edition,
                 toolchain: toolchain.as_ptr().cast(),
                 components: components.as_ptr(),

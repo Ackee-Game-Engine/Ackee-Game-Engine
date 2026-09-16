@@ -7,7 +7,7 @@ Every project has one at its root.
 ```toml
 [project]
 name = "blaster_rust"      # letters, digits and _; component types are addressed as name.Type
-language = "rust"          # "cpp", "rust", or "graph" (graphs only: no module library)
+language = "rust"          # "cpp", "rust", "graph" (graphs only: no module library) or "orchestrate"
 
 [game]                     # a scene-based game
 scene = "../blaster_assets/level.ron"   # relative to this file
@@ -41,7 +41,14 @@ components = ["Rotator"]
 [[graphs]]                 # graph modules, loaded after the project's module in this order
 name = "vault"             # module name; graph components are addressed as vault.File
 dir = "../graph_interop_assets/graphs"  # relative to this file
+
+[orchestrate]              # an OrchestrateLang program; see the OrchestrateLang chapter
+entry = "scripts/main.orch"  # relative to this file (the default)
 ```
+
+In an `orchestrate` project, `[orchestrate]` is the project's module and may be left out. In any
+other project it is a scripting layer built into a second module, `<name>_orch`, loaded after
+the project's module and before the graph modules.
 
 The editor's Project Settings dialog rewrites `[game]`, `[physics.layers]` and `[window]` and
 keeps everything else, including comments.
@@ -58,7 +65,7 @@ arguments, or with `--game path/to/game.toml`.
 ```toml
 [game]
 name = "blaster_rust"                 # names the save directory
-modules = ["blaster_rust.dll"]        # relative to game.toml
+modules = ["blaster_rust.dll"]        # relative to game.toml, in load order (an OrchestrateLang layer second)
 pack = "blaster_rust.ackpak"          # optional; relative to game.toml
 scene = "level.ron"                   # a name in the pack (or a file, without a pack)
 input = "input.ron"

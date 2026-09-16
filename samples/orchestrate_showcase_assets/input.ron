@@ -1,0 +1,6 @@
+// Input map for samples/orchestrate_showcase_rust.
+(
+    actions: {
+        "Pulse": [Key(Space)],
+    },
+)

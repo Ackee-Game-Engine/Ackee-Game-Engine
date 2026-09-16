@@ -32,6 +32,8 @@ Each sample is the same game written twice, and CI checks that both versions pla
 
 **The net arena** (networking): [samples/net_arena_cpp](samples/net_arena_cpp/src) and [samples/net_arena_rust](samples/net_arena_rust/src/lib.rs), sharing [samples/net_arena_assets](samples/net_arena_assets/level.ron). Up to 16 players over the network with predicted movement, lag-compensated hitscan, a replicated score, RepNotify pickups, interpolated crates and ragdoll deaths; a C++ server takes Rust clients.
 
+**OrchestrateLang showcase** (scripting layer): [samples/orchestrate_showcase_rust](samples/orchestrate_showcase_rust/scripts/main.orch), with [samples/orchestrate_showcase_assets](samples/orchestrate_showcase_assets/level.ron). An [OrchestrateLang](docs/book/src/orchestratelang.md) director over a Rust beacon, with a quest log in Python; needs the `orchestrate` compiler.
+
 **Graph interop** (visual scripting): [samples/graph_interop_cpp](samples/graph_interop_cpp/src) and [samples/graph_interop_rust](samples/graph_interop_rust/src/lib.rs), sharing the door graphs in [samples/graph_interop_assets](samples/graph_interop_assets/graphs). A native keypad that graphs call and listen to, and that calls the graph back.
 
 ![The night market sample](docs/book/src/images/night_market.png)

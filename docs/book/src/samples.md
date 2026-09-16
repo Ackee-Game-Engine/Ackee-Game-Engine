@@ -183,3 +183,30 @@ library the door uses for its motion.
 Components: `Keypad` (native) and `Door` (graph).
 Assets: `samples/graph_interop_assets`. The graphs ship as loose files beside the pack in a
 packaged build.
+
+## OrchestrateLang showcase
+
+```bash
+target/debug/ackee run samples/orchestrate_showcase_rust
+```
+
+Needs the [OrchestrateLang](orchestratelang.md) compiler (`orchestrate` on the `PATH`, or
+`ACKEE_ORCHESTRATE`), and Python 3.10 or newer for the quest log.
+
+A beacon hops and glows once a second, and whenever you press Space. Three languages share the
+work:
+
+- **OrchestrateLang** (`samples/orchestrate_showcase_rust/scripts/main.orch`) runs the show from
+  the scene's `Director` entity: it keeps the timer, reads the Pulse action, and calls the
+  beacon's `pulse` function.
+- **Rust** (`src/lib.rs`) is the `Beacon` component: it hops, emits a `pulsed` event, and reports
+  each pulse back with the Orchestrator's `send` function.
+- **Python** (`scripts/quests.py`), a landline serverlet the program starts, completes a quest
+  every third pulse and writes the total to the status line through a granted `engine` function.
+
+The project is a Rust project with an `[orchestrate]` section, so `ackee build` makes two
+modules: `orchestrate_showcase_rust` and `orchestrate_showcase_rust_orch`.
+
+Components: `Beacon` (Rust) and `Orchestrator` (OrchestrateLang).
+Assets: `samples/orchestrate_showcase_assets`. This sample isn't in `parity.toml`: it has no
+C++ twin, and its Python landline runs outside the engine's deterministic replays.

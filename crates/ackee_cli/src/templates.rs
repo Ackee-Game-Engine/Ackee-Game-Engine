@@ -26,7 +26,7 @@ pub fn create(
     let engine = forward_slashes(engine_root);
     let files: Vec<(&str, String)> = match language {
         Language::Rust => vec![
-            ("ackee.toml", manifest(name, "rust")),
+            ("ackee.toml", manifest(name, "rust", "Rotator")),
             (
                 "Cargo.toml",
                 RUST_CARGO
@@ -37,7 +37,7 @@ pub fn create(
             (".gitignore", "/target/\n/build-static/\n/dist/\n".into()),
         ],
         Language::Cpp => vec![
-            ("ackee.toml", manifest(name, "cpp")),
+            ("ackee.toml", manifest(name, "cpp", "Rotator")),
             (
                 "CMakeLists.txt",
                 CPP_CMAKE
@@ -55,11 +55,28 @@ pub fn create(
                 "ackee.toml",
                 format!(
                     "{}\n# The graph module holding this project's components.\n[[graphs]]\nname = \"{name}\"\ndir = \"graphs\"\n",
-                    manifest(name, "graph")
+                    manifest(name, "graph", "Rotator")
                 ),
             ),
             ("graphs/Rotator.graph.ron", GRAPH_ROTATOR.into()),
             (".gitignore", "/dist/\n/.ackee/\n".into()),
+        ],
+        Language::Orchestrate => vec![
+            (
+                "ackee.toml",
+                format!(
+                    "{}\n# The OrchestrateLang program `ackee build` compiles into this project's module.\n[orchestrate]\nentry = \"scripts/main.orch\"\n",
+                    manifest(name, "orchestrate", "Orchestrator")
+                ),
+            ),
+            (
+                "scripts/main.orch",
+                ORCHESTRATE_MAIN.replace("{name}", name),
+            ),
+            (
+                ".gitignore",
+                "/dist/\n/.ackee/\n/scripts/.orch_cache/\n/scripts/.*.ackee.orch\n".into(),
+            ),
         ],
     };
     for (relative, contents) in files {
@@ -71,14 +88,50 @@ pub fn create(
     Ok(dir)
 }
 
-fn manifest(name: &str, language: &str) -> String {
+fn manifest(name: &str, language: &str, component: &str) -> String {
     format!(
         "[project]\nname = \"{name}\"\nlanguage = \"{language}\"\n\n\
          # Components `ackee run` attaches to a demo cube. Add a [game] section naming a scene\n\
          # to make a scene-based game (see \"Your first component\" in the Ackee book).\n\
-         [demo]\ncomponents = [\"Rotator\"]\n"
+         [demo]\ncomponents = [\"{component}\"]\n"
     )
 }
+
+const ORCHESTRATE_MAIN: &str = r#"// {name}: an Ackee Game Engine project written in OrchestrateLang.
+//
+// `ackee run` attaches this program's Orchestrator component to a demo cube. Edit this file,
+// run `ackee build`, and a running game reloads it. The `engine` functions and the `Vec3`
+// struct come from the engine's prelude (see "OrchestrateLang" in the Ackee book).
+
+on_start {
+    print("{name} started on entity " + to_string(engine.self_entity()))
+}
+
+// Raises the cube and drops it back down, forever.
+on_tick(dt: float) {
+    let me = engine.self_entity()
+    let position = engine.position(me)
+    let height = position.y + dt * 0.5
+    if height > 1.0 {
+        height = 0.0
+    }
+    engine.set_position(me, Vec3 { x: position.x, y: height, z: position.z })
+}
+
+// C++, Rust and graph components talk to this program by calling the Orchestrator's `send`.
+on message(name: string, payload: string) {
+    print("message: " + name)
+}
+
+// Python code runs in a landline serverlet (Python 3.10 or newer), for example:
+//
+// serverlet Quests via python(source: "quests.py") {
+//     grant call engine.set_status
+//     on complete(quest: int) -> int
+// }
+
+orchestrator main() {}
+"#;
 
 const RUST_CARGO: &str = r#"[package]
 name = "{name}"

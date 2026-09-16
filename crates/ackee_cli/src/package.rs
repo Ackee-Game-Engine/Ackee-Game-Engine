@@ -5,7 +5,8 @@
 //! ```text
 //! dist/blaster_rust/
 //!   blaster_rust(.exe)     the player, renamed after the project
-//!   blaster_rust.dll       the gameplay module, built in release mode
+//!   blaster_rust.dll       the gameplay module, built in release mode (and the OrchestrateLang
+//!                          module, `<name>_orch`, for a project with an [orchestrate] layer)
 //!   blaster_rust.ackpak    the cooked assets
 //!   graphs/<name>/         each graph module's `*.graph.ron` files, if the project has any
 //!   game.toml              how the player starts the game
@@ -99,6 +100,12 @@ pub fn package(project: &Project, player: &Player, out: &Path) -> Result<Package
     {
         return Err("a graph project has no module to link in; package it without --static".into());
     }
+    if matches!(player, Player::Static) && project.orchestrate_module().is_some() {
+        return Err(
+            "OrchestrateLang modules can't be linked into a player yet; package without --static"
+                .into(),
+        );
+    }
     let files = game_files(project)?;
     let name = &project.manifest.project.name;
     let scene_name = relative_to(&files.scene, &files.root).expect("the scene is in its directory");
@@ -132,19 +139,17 @@ pub fn package(project: &Project, player: &Player, out: &Path) -> Result<Package
     let executable = out.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
     let (modules, linked) = match player {
         Player::Stock(player) => {
-            let modules = match builder::build_profile(project, Profile::Release)? {
-                Some(module) => {
-                    let module_file = module
-                        .file_name()
-                        .ok_or("the module path has no file name")?
-                        .to_string_lossy()
-                        .into_owned();
-                    copy(&module, &out.join(&module_file))?;
-                    vec![module_file]
-                }
-                // A graph project's gameplay is its graphs, copied below.
-                None => Vec::new(),
-            };
+            // A graph project's gameplay is its graphs, copied below.
+            let mut modules = Vec::new();
+            for module in builder::build_profile(project, Profile::Release)? {
+                let module_file = module
+                    .file_name()
+                    .ok_or("the module path has no file name")?
+                    .to_string_lossy()
+                    .into_owned();
+                copy(&module, &out.join(&module_file))?;
+                modules.push(module_file);
+            }
             copy(player, &executable)?;
             (modules, Vec::new())
         }

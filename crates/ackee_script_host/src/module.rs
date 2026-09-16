@@ -24,6 +24,8 @@ pub enum Language {
     Rust,
     /// A graph module: visual scripts the host compiles and runs.
     Graph,
+    /// A Rust module `ackee build` generated from an OrchestrateLang program.
+    Orchestrate,
 }
 
 impl fmt::Display for Language {
@@ -32,6 +34,7 @@ impl fmt::Display for Language {
             Self::Cpp => "C++",
             Self::Rust => "Rust",
             Self::Graph => "Graph",
+            Self::Orchestrate => "OrchestrateLang",
         })
     }
 }
@@ -54,6 +57,7 @@ impl ModuleInfo {
             Language::Cpp => format!("C++{}", cpp_standard_name(self.language_version)),
             Language::Rust => format!("Rust {}", self.language_version),
             Language::Graph => format!("Graph (format {})", self.language_version),
+            Language::Orchestrate => format!("OrchestrateLang (Rust {})", self.language_version),
         }
     }
 }
@@ -315,6 +319,7 @@ unsafe fn parse_desc(path: &Path, desc: &AckeeModuleDesc) -> Result<ModuleDef, S
     let language = match desc.language {
         ACKEE_LANGUAGE_CPP => Language::Cpp,
         ACKEE_LANGUAGE_RUST => Language::Rust,
+        ACKEE_LANGUAGE_ORCHESTRATE => Language::Orchestrate,
         other => return Err(invalid(format!("unknown language id {other}"))),
     };
     match language {
@@ -325,14 +330,15 @@ unsafe fn parse_desc(path: &Path, desc: &AckeeModuleDesc) -> Result<ModuleDef, S
                 required: "C++20".into(),
             });
         }
-        Language::Rust if desc.language_version < MIN_RUST_EDITION => {
+        // OrchestrateLang modules are Rust modules generated with the Rust SDK.
+        Language::Rust | Language::Orchestrate if desc.language_version < MIN_RUST_EDITION => {
             return Err(ScriptError::LanguageTooOld {
                 path: path.to_owned(),
                 found: format!("Rust edition {}", desc.language_version),
                 required: "Rust edition 2024".into(),
             });
         }
-        Language::Rust => match parse_rustc_version(&toolchain) {
+        Language::Rust | Language::Orchestrate => match parse_rustc_version(&toolchain) {
             Some(version) if version >= MIN_RUSTC => {}
             _ => {
                 return Err(ScriptError::LanguageTooOld {

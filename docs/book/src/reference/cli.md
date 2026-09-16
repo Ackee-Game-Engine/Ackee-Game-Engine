@@ -6,11 +6,12 @@ directory (default: the current directory).
 ## `ackee new`
 
 ```text
-ackee new <name> [--lang cpp|rust] [--dir <parent-dir>]
+ackee new <name> [--lang cpp|rust|graph|orchestrate] [--dir <parent-dir>]
 ```
 
-Creates a project with one `Rotator` component. The default language is C++. Names may use
-letters, digits and `_`.
+Creates a project with one `Rotator` component (for `orchestrate`, a program in
+`scripts/main.orch` run by the `Orchestrator` component). The default language is C++. Names may
+use letters, digits and `_`.
 
 ## `ackee build`
 
@@ -20,7 +21,9 @@ ackee build [project-dir]
 
 Builds the gameplay module (Cargo for Rust, CMake for C++) in debug mode and prints its path. A
 running game or editor hot-reloads the result. Rust projects must use edition 2024 or newer;
-older editions are rejected before anything compiles.
+older editions are rejected before anything compiles. A project with an OrchestrateLang program
+(`language = "orchestrate"` or an `[orchestrate]` section) also compiles it with the
+`orchestrate` compiler and builds its module; every module built is printed.
 
 ## `ackee run`
 
@@ -105,7 +108,8 @@ table says so) packaged builds.
 | `ACKEE_ENGINE_ROOT` | The engine checkout that `ackee new` points projects at (default: the tree `ackee` was built from) |
 | `ACKEE_PLAYER` | The player `ackee run` and `ackee package` use (default: `ackee_player` next to `ackee`) |
 | `ACKEE_SERVER` | The dedicated server `ackee run --server` and `ackee package --server` use (default: `ackee_server` next to `ackee`) |
-| `CARGO_TARGET_DIR` | Honored when building Rust modules |
+| `ACKEE_ORCHESTRATE` | The OrchestrateLang compiler `ackee build` uses (default: `orchestrate` on the `PATH`) |
+| `CARGO_TARGET_DIR` | Honored when building Rust and OrchestrateLang modules |
 
 ## The player
 

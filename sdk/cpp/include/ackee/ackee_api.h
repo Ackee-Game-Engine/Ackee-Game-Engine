@@ -28,6 +28,10 @@
 // Graph modules (visual scripts). The host loads them itself; no module reports this id.
 #define ACKEE_LANGUAGE_GRAPH 3
 
+// Modules generated from OrchestrateLang programs by `ackee build`: Rust modules that report
+// their Rust edition as the language version.
+#define ACKEE_LANGUAGE_ORCHESTRATE 4
+
 #define ACKEE_LOG_TRACE 0
 
 #define ACKEE_LOG_DEBUG 1
@@ -979,7 +983,7 @@ typedef struct {
     uint32_t abi_minor;
     // NUL-terminated module name; component types are addressed as `module.Type`.
     const char *name;
-    // `ACKEE_LANGUAGE_CPP` or `ACKEE_LANGUAGE_RUST`.
+    // `ACKEE_LANGUAGE_CPP`, `ACKEE_LANGUAGE_RUST` or `ACKEE_LANGUAGE_ORCHESTRATE`.
     uint32_t language;
     // C++: the `__cplusplus` value (e.g. 202002). Rust: the edition (e.g. 2024).
     uint32_t language_version;

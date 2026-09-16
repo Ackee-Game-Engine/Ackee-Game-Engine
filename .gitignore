@@ -23,5 +23,8 @@ samples/*/saves/
 samples/*/build-release/
 samples/*/dist/
 samples/*/build-static/
-# The editor's per-user project file (graph breakpoints).
+# The editor's per-user project file (graph breakpoints), and generated OrchestrateLang modules.
 .ackee/
+# OrchestrateLang's compile cache, and entry files merged with the engine prelude.
+.orch_cache/
+.*.ackee.orch

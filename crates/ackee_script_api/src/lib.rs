@@ -65,6 +65,9 @@ pub const ACKEE_LANGUAGE_CPP: u32 = 1;
 pub const ACKEE_LANGUAGE_RUST: u32 = 2;
 /// Graph modules (visual scripts). The host loads them itself; no module reports this id.
 pub const ACKEE_LANGUAGE_GRAPH: u32 = 3;
+/// Modules generated from OrchestrateLang programs by `ackee build`: Rust modules that report
+/// their Rust edition as the language version.
+pub const ACKEE_LANGUAGE_ORCHESTRATE: u32 = 4;
 
 pub const ACKEE_LOG_TRACE: u32 = 0;
 pub const ACKEE_LOG_DEBUG: u32 = 1;
@@ -579,7 +582,7 @@ pub struct AckeeModuleDesc {
     pub abi_minor: u32,
     /// NUL-terminated module name; component types are addressed as `module.Type`.
     pub name: *const c_char,
-    /// `ACKEE_LANGUAGE_CPP` or `ACKEE_LANGUAGE_RUST`.
+    /// `ACKEE_LANGUAGE_CPP`, `ACKEE_LANGUAGE_RUST` or `ACKEE_LANGUAGE_ORCHESTRATE`.
     pub language: u32,
     /// C++: the `__cplusplus` value (e.g. 202002). Rust: the edition (e.g. 2024).
     pub language_version: u32,

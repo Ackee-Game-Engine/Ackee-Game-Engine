@@ -1,0 +1,45 @@
+
+// ---------------------------------------------------------------------------------------
+// Ackee Game Engine prelude. `ackee build` appends this to the entry file of every
+// OrchestrateLang module; don't declare these names yourself.
+// ---------------------------------------------------------------------------------------
+
+struct Vec3 { x: float, y: float, z: float }
+
+// The engine, for the Orchestrator component running this program. Entities are `int`
+// (0 means none). Landline serverlets may be granted any of these with `grant call engine.<name>`.
+host engine {
+    fn self_entity() -> int
+    fn find_entity(name: string) -> int
+    fn entity_name(entity: int) -> string
+    fn is_alive(entity: int) -> bool
+    fn despawn(entity: int) -> bool
+    fn spawn_prefab(path: string, position: Vec3) -> int
+    fn position(entity: int) -> Vec3
+    fn set_position(entity: int, position: Vec3) -> bool
+    fn call(entity: int, component: string, function: string) -> bool
+    fn call_float(entity: int, component: string, function: string, argument: float) -> float
+    fn get_float(entity: int, component: string, field: string) -> float
+    fn set_float(entity: int, component: string, field: string, value: float) -> bool
+    fn get_int(entity: int, component: string, field: string) -> int
+    fn set_int(entity: int, component: string, field: string, value: int) -> bool
+    fn get_bool(entity: int, component: string, field: string) -> bool
+    fn set_bool(entity: int, component: string, field: string, value: bool) -> bool
+    fn get_text(entity: int, component: string, field: string) -> string
+    fn set_text(entity: int, component: string, field: string, value: string) -> bool
+    fn action_pressed(action: string) -> bool
+    fn action_down(action: string) -> bool
+    fn axis(name: string) -> float
+    fn play_sound(path: string, volume: float)
+    fn set_status(text: string)
+    fn global(name: string) -> float
+    fn set_global(name: string, value: float)
+    fn elapsed() -> float
+    fn broadcast(name: string, payload: string)
+    fn is_server() -> bool
+    fn has_authority(entity: int) -> bool
+}
+
+// Messages sent to the Orchestrator component (its `send` function) from C++, Rust or graphs.
+on message(name: string, payload: string) {
+}

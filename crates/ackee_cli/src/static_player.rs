@@ -27,6 +27,12 @@ pub fn build(project: &Project) -> Result<PathBuf, String> {
     if project.manifest.project.language == Language::Graph {
         return Err("a graph project has no module to link in; package it without --static".into());
     }
+    if project.orchestrate_module().is_some() {
+        return Err(
+            "OrchestrateLang modules can't be linked into a player yet; package without --static"
+                .into(),
+        );
+    }
     let engine = engine_root()?;
     let name = &project.manifest.project.name;
     let dir = project.dir.join("build-static");
@@ -95,7 +101,7 @@ pub fn build(project: &Project) -> Result<PathBuf, String> {
                 )),
             )
         }
-        Language::Graph => unreachable!("refused above"),
+        Language::Graph | Language::Orchestrate => unreachable!("refused above"),
     };
 
     let manifest = format!(

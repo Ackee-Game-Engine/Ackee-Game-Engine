@@ -1,7 +1,7 @@
 //! The `ackee` command-line tool.
 //!
 //! ```text
-//! ackee new <name> [--lang cpp|rust] [--dir <parent>]
+//! ackee new <name> [--lang cpp|rust|graph|orchestrate] [--dir <parent>]
 //! ackee build [project-dir]
 //! ackee run [project-dir] [--frames N] [--screenshot out.png] [--no-hot-reload]
 //!           [--server | --listen addr:port | --connect host:port]
@@ -13,6 +13,7 @@
 //! ```
 
 mod builder;
+mod orchestrate;
 mod package;
 mod parity;
 mod paths;
@@ -28,10 +29,12 @@ const USAGE: &str = "\
 ackee — Ackee Engine command-line tool
 
 USAGE:
-    ackee new <name> [--lang cpp|rust] [--dir <parent-dir>]
-        Create a gameplay module project (default language: cpp).
+    ackee new <name> [--lang cpp|rust|graph|orchestrate] [--dir <parent-dir>]
+        Create a gameplay project (default language: cpp).
     ackee build [project-dir]
-        Build the project's module. Rust projects must use edition 2024 or newer.
+        Build the project's module, and its [orchestrate] OrchestrateLang program (needs the
+        `orchestrate` compiler on the PATH, or ACKEE_ORCHESTRATE). Rust projects must use
+        edition 2024 or newer.
     ackee run [project-dir] [--frames N] [--screenshot out.png] [--no-hot-reload] [--mute]
               [--replay input.ron] [--record input.ron] [--report report.json]
               [--profile trace.json] [--listen addr:port | --connect host:port]
@@ -160,9 +163,10 @@ fn cmd_new(args: &[String]) -> Result<(), String> {
         "cpp" | "c++" => Language::Cpp,
         "rust" | "rs" => Language::Rust,
         "graph" => Language::Graph,
+        "orchestrate" | "orch" => Language::Orchestrate,
         other => {
             return Err(format!(
-                "unknown language `{other}` (expected `cpp`, `rust` or `graph`)"
+                "unknown language `{other}` (expected `cpp`, `rust`, `graph` or `orchestrate`)"
             ));
         }
     };
@@ -183,13 +187,16 @@ fn cmd_new(args: &[String]) -> Result<(), String> {
 fn cmd_build(args: &[String]) -> Result<(), String> {
     let parsed = parse(args, &[], &[])?;
     let project = Project::load(&parsed.project_dir()?)?;
-    match builder::build(&project)? {
-        Some(module) => println!("built {}", module.display()),
-        None => println!(
+    let modules = builder::build(&project)?;
+    for module in &modules {
+        println!("built {}", module.display());
+    }
+    if project.manifest.project.language == Language::Graph {
+        println!(
             "checked {} graph module(s) of {}",
             project.manifest.graphs.len(),
             project.dir.display()
-        ),
+        );
     }
     Ok(())
 }
@@ -216,17 +223,17 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
         return Err("--listen and --connect can't be used together".into());
     }
     let project = Project::load(&parsed.project_dir()?)?;
-    let module = builder::build(&project)?;
-    if let Some(module) = &module {
+    let modules = builder::build(&project)?;
+    for module in &modules {
         println!("built {}", module.display());
     }
     if parsed.has("--server") {
-        return run_server(&project, module.as_deref(), &parsed);
+        return run_server(&project, &modules, &parsed);
     }
 
     let player = paths::player_executable()?;
     let mut command = std::process::Command::new(&player);
-    if let Some(module) = &module {
+    for module in &modules {
         command.arg("--module").arg(module);
     }
     graph_arguments(&mut command, &project);
@@ -265,9 +272,14 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
         .into_iter()
         .flatten()
     {
-        command
-            .arg("--component")
-            .arg(format!("{}.{component}", project.manifest.project.name));
+        // `Type` is the project module's; `module.Type` names another (an OrchestrateLang
+        // layer's `<project>_orch.Orchestrator`).
+        let component = if component.contains('.') {
+            component.clone()
+        } else {
+            format!("{}.{component}", project.manifest.project.name)
+        };
+        command.arg("--component").arg(component);
     }
     if let Some(frames) = parsed.value("--frames") {
         command.args(["--frames", frames]);
@@ -285,7 +297,7 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
     }
     if parsed.has("--no-hot-reload") {
         command.arg("--no-hot-reload");
-    } else if module.is_some() {
+    } else if !modules.is_empty() {
         println!(
             "hot reload is on: run `ackee build {}` after editing to update the game",
             project.dir.display()
@@ -313,11 +325,7 @@ fn graph_arguments(command: &mut std::process::Command, project: &Project) {
 }
 
 /// `ackee run --server`: the project's scene in the dedicated server.
-fn run_server(
-    project: &Project,
-    module: Option<&std::path::Path>,
-    parsed: &Parsed,
-) -> Result<(), String> {
+fn run_server(project: &Project, modules: &[PathBuf], parsed: &Parsed) -> Result<(), String> {
     let Some(game) = &project.manifest.game else {
         return Err(format!(
             "`{}` has no [game] scene; only scene-based games run on a server",
@@ -326,7 +334,7 @@ fn run_server(
     };
     let server = paths::server_executable()?;
     let mut command = std::process::Command::new(&server);
-    if let Some(module) = module {
+    for module in modules {
         command.arg("--module").arg(module);
     }
     graph_arguments(&mut command, project);
@@ -498,12 +506,12 @@ fn cmd_edit(args: &[String]) -> Result<(), String> {
         ],
     )?;
     let project = Project::load(&parsed.project_dir()?)?;
-    let module = builder::build(&project)?;
+    let modules = builder::build(&project)?;
 
     let editor = paths::sibling_executable("ackee_editor")?;
     let mut command = std::process::Command::new(&editor);
     command.arg("--project").arg(&project.dir);
-    if let Some(module) = &module {
+    for module in &modules {
         println!("built {}", module.display());
         command.arg("--module").arg(module);
     }

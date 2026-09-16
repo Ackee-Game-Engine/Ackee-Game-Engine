@@ -1,8 +1,9 @@
-//! Building projects: Cargo for Rust, CMake for C++. Graph projects have no library; building
-//! one compiles its graph modules to report their errors.
+//! Building projects: Cargo for Rust, CMake for C++, and the OrchestrateLang compiler then Cargo
+//! for OrchestrateLang programs (see [`crate::orchestrate`]). Graph projects have no library;
+//! building one compiles its graph modules to report their errors.
 
 use std::io::{BufRead, BufReader};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use serde::Deserialize;
@@ -19,24 +20,38 @@ pub enum Profile {
     Release,
 }
 
-/// Builds the project and returns the path of its module library (`None` for a graph
-/// project, whose graphs are checked instead).
-pub fn build(project: &Project) -> Result<Option<PathBuf>, String> {
+/// Builds the project and returns its module libraries, in load order: the project's module
+/// (none for a graph project, whose graphs are checked instead), then its OrchestrateLang
+/// layer if it has one.
+pub fn build(project: &Project) -> Result<Vec<PathBuf>, String> {
     build_profile(project, Profile::Debug)
 }
 
-pub fn build_profile(project: &Project, profile: Profile) -> Result<Option<PathBuf>, String> {
+pub fn build_profile(project: &Project, profile: Profile) -> Result<Vec<PathBuf>, String> {
+    let mut modules = Vec::new();
     match project.manifest.project.language {
-        Language::Rust => build_rust(project, profile).map(Some),
-        Language::Cpp => build_cpp(project, profile).map(Some),
-        Language::Graph => check_graphs(project).map(|()| None),
+        Language::Rust => modules.push(build_rust(project, profile)?),
+        Language::Cpp => modules.push(build_cpp(project, profile)?),
+        // The OrchestrateLang module is the project's module; built below.
+        Language::Graph | Language::Orchestrate => {}
     }
+    if project.orchestrate_module().is_some() {
+        modules.push(crate::orchestrate::build(project, profile)?);
+    }
+    if project.manifest.project.language == Language::Graph {
+        check_graphs(project, &modules)?;
+    }
+    Ok(modules)
 }
 
-/// Loads a graph project's graph modules the way the player does, failing with every
-/// compile error.
-pub fn check_graphs(project: &Project) -> Result<(), String> {
+/// Loads a graph project's graph modules the way the player does (after `modules`), failing
+/// with every compile error.
+pub fn check_graphs(project: &Project, modules: &[PathBuf]) -> Result<(), String> {
     let mut app = ackee_engine::App::new();
+    for module in modules {
+        app.load_module(module)
+            .map_err(|e| format!("module `{}`: {e}", module.display()))?;
+    }
     for (name, dir) in project.graph_modules() {
         app.load_graph_module(&name, &dir)
             .map_err(|e| format!("graph module `{name}`: {e}"))?;
@@ -127,7 +142,12 @@ struct CargoTarget {
 
 fn build_rust(project: &Project, profile: Profile) -> Result<PathBuf, String> {
     check_rust_edition(project)?;
-    let manifest = project.dir.join("Cargo.toml");
+    build_cargo_module(&project.dir.join("Cargo.toml"), profile)
+}
+
+/// Builds the Cargo package at `manifest` (a normalized path) and returns its `cdylib`.
+pub fn build_cargo_module(manifest: &Path, profile: Profile) -> Result<PathBuf, String> {
+    let manifest = normalize(manifest).map_err(|e| format!("`{}`: {e}", manifest.display()))?;
     let mut command = cargo();
     command.args(["build", "--message-format=json-render-diagnostics"]);
     if profile == Profile::Release {

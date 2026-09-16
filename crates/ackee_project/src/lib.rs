@@ -19,6 +19,11 @@
 //! [[graphs]]
 //! name = "doors"
 //! dir = "../demo_assets/graphs"
+//!
+//! # An OrchestrateLang scripting layer: `ackee build` compiles it into the module
+//! # `demo_rust_orch`, loaded after the project's module and before the graph modules.
+//! [orchestrate]
+//! entry = "scripts/main.orch"
 //! ```
 
 pub mod launcher;
@@ -35,6 +40,9 @@ pub enum Language {
     Rust,
     /// Gameplay in graphs alone: no module library, just `[[graphs]]`.
     Graph,
+    /// Gameplay in OrchestrateLang: `ackee build` compiles the `[orchestrate]` entry into the
+    /// project's module.
+    Orchestrate,
 }
 
 impl Language {
@@ -43,6 +51,7 @@ impl Language {
             Self::Cpp => "C++",
             Self::Rust => "Rust",
             Self::Graph => "Graph",
+            Self::Orchestrate => "OrchestrateLang",
         }
     }
 }
@@ -66,7 +75,39 @@ pub struct Manifest {
     /// module, in order.
     #[serde(default)]
     pub graphs: Vec<GraphModuleSection>,
+    /// `[orchestrate]`: the project's OrchestrateLang program. In an `orchestrate` project it
+    /// is the project's module (the section may be left out to use the default entry); in any
+    /// other project it is a scripting layer built into a second module.
+    pub orchestrate: Option<OrchestrateSection>,
 }
+
+/// An OrchestrateLang program (`[orchestrate]` in `ackee.toml`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OrchestrateSection {
+    /// The entry file, relative to the project directory.
+    #[serde(default = "OrchestrateSection::default_entry")]
+    pub entry: String,
+}
+
+impl OrchestrateSection {
+    pub const DEFAULT_ENTRY: &str = "scripts/main.orch";
+
+    fn default_entry() -> String {
+        Self::DEFAULT_ENTRY.into()
+    }
+}
+
+impl Default for OrchestrateSection {
+    fn default() -> Self {
+        Self {
+            entry: Self::default_entry(),
+        }
+    }
+}
+
+/// The suffix of the module an OrchestrateLang layer builds into (`<project>_orch`).
+pub const ORCHESTRATE_LAYER_SUFFIX: &str = "_orch";
 
 /// A directory of `*.graph.ron` files loaded as a module (`[[graphs]]` in `ackee.toml`,
 /// `[[game.graphs]]` in `game.toml`).
@@ -312,6 +353,19 @@ impl Project {
             .collect()
     }
 
+    /// The OrchestrateLang module to build, if any: its module name and entry file. It is the
+    /// project's module in an `orchestrate` project, and `<project>_orch` for a layer.
+    pub fn orchestrate_module(&self) -> Option<(String, PathBuf)> {
+        let name = &self.manifest.project.name;
+        let (module, section) = match (&self.manifest.project.language, &self.manifest.orchestrate)
+        {
+            (Language::Orchestrate, section) => (name.clone(), section.clone().unwrap_or_default()),
+            (_, Some(section)) => (format!("{name}{ORCHESTRATE_LAYER_SUFFIX}"), section.clone()),
+            (_, None) => return None,
+        };
+        Some((module, self.dir.join(section.entry)))
+    }
+
     pub fn window_title(&self) -> String {
         self.manifest
             .window
@@ -356,6 +410,22 @@ impl Manifest {
             validate_graph_modules(&manifest.graphs, None)?;
         } else {
             validate_graph_modules(&manifest.graphs, Some(&manifest.project.name))?;
+        }
+        if let Some(section) = &manifest.orchestrate
+            && !section.entry.ends_with(".orch")
+        {
+            return Err(format!(
+                "[orchestrate] entry `{}` must name an `.orch` file",
+                section.entry
+            ));
+        }
+        if manifest.orchestrate.is_some() && manifest.project.language != Language::Orchestrate {
+            let layer = format!("{}{ORCHESTRATE_LAYER_SUFFIX}", manifest.project.name);
+            if manifest.graphs.iter().any(|graph| graph.name == layer) {
+                return Err(format!(
+                    "graph module `{layer}` has the name of the project's OrchestrateLang module; module names must differ"
+                ));
+            }
         }
         Ok(manifest)
     }
@@ -649,6 +719,62 @@ mod tests {
         assert_eq!(only.project.language, Language::Graph);
         let error = Manifest::parse(graph).unwrap_err();
         assert!(error.contains("[[graphs]]"), "{error}");
+    }
+
+    #[test]
+    fn orchestrate_projects_and_layers_parse_and_validate() {
+        // An OrchestrateLang project may leave the section out and use the default entry.
+        let standalone =
+            Manifest::parse("[project]\nname = \"quests\"\nlanguage = \"orchestrate\"\n").unwrap();
+        assert_eq!(standalone.project.language, Language::Orchestrate);
+        assert_eq!(Language::Orchestrate.display_name(), "OrchestrateLang");
+        let project = Project {
+            dir: PathBuf::from("/game"),
+            manifest: standalone,
+        };
+        assert_eq!(
+            project.orchestrate_module(),
+            Some((
+                "quests".to_owned(),
+                Path::new("/game").join(OrchestrateSection::DEFAULT_ENTRY)
+            ))
+        );
+
+        // In any other project the section is a layer built into `<project>_orch`.
+        let layer = Manifest::parse(
+            "[project]\nname = \"arena\"\nlanguage = \"rust\"\n[orchestrate]\nentry = \"logic/game.orch\"\n",
+        )
+        .unwrap();
+        let project = Project {
+            dir: PathBuf::from("/game"),
+            manifest: layer,
+        };
+        assert_eq!(
+            project.orchestrate_module(),
+            Some((
+                "arena_orch".to_owned(),
+                Path::new("/game").join("logic/game.orch")
+            ))
+        );
+        let plain = Manifest::parse("[project]\nname = \"arena\"\nlanguage = \"cpp\"\n").unwrap();
+        let project = Project {
+            dir: PathBuf::from("/game"),
+            manifest: plain,
+        };
+        assert_eq!(project.orchestrate_module(), None);
+
+        let base = "[project]\nname = \"arena\"\nlanguage = \"rust\"\n";
+        for (bad, needle) in [
+            ("[orchestrate]\nentry = \"main.txt\"\n", "`.orch` file"),
+            ("[orchestrate]\nfile = \"main.orch\"\n", "unknown field"),
+            (
+                "[orchestrate]\n[[graphs]]\nname = \"arena_orch\"\ndir = \"graphs\"\n",
+                "OrchestrateLang module",
+            ),
+        ] {
+            let error = Manifest::parse(&format!("{base}{bad}")).unwrap_err();
+            assert!(error.contains(needle), "{error}");
+        }
     }
 
     #[test]

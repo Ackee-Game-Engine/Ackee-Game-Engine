@@ -26,6 +26,7 @@ members = [
     "crates/ackee_cli",
     "sdk/rust/ackee",
     "sdk/rust/ackee_macros",
+    "sdk/rust/ackee_orchestrate",
     "runtime/ackee_player",
     "runtime/ackee_server",
     "samples/spinner_rust",
@@ -35,6 +36,7 @@ members = [
     "samples/ragdoll_playground_rust",
     "samples/net_arena_rust",
     "samples/graph_interop_rust",
+    "samples/orchestrate_showcase_rust",
     "crates/ackee_script_host/test_modules/probe_rust",
     "crates/ackee_script_host/test_modules/probe_abi_1_1",
 ]
@@ -71,6 +73,7 @@ ackee_project = { path = "crates/ackee_project" }
 ackee_editor_core = { path = "crates/ackee_editor_core" }
 ackee = { path = "sdk/rust/ackee" }
 ackee_macros = { path = "sdk/rust/ackee_macros" }
+ackee_orchestrate = { path = "sdk/rust/ackee_orchestrate" }
 
 # Third-party
 bevy_mikktspace = "1.0"

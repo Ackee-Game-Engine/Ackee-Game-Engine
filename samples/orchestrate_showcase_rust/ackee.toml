@@ -1,0 +1,15 @@
+[project]
+name = "orchestrate_showcase_rust"
+language = "rust"
+
+[game]
+scene = "../orchestrate_showcase_assets/level.ron"
+input = "../orchestrate_showcase_assets/input.ron"
+
+[window]
+title = "Ackee OrchestrateLang Showcase (Rust)"
+
+# The OrchestrateLang layer: `ackee build` compiles it into the module
+# `orchestrate_showcase_rust_orch`, whose Orchestrator component sits on the scene's Director.
+[orchestrate]
+entry = "scripts/main.orch"

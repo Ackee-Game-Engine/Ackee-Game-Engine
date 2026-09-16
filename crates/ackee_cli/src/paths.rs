@@ -36,6 +36,25 @@ pub fn server_executable() -> Result<PathBuf, String> {
     }
 }
 
+/// The OrchestrateLang compiler: `ACKEE_ORCHESTRATE`, or `orchestrate` on the `PATH`.
+pub fn orchestrate_executable() -> Result<PathBuf, String> {
+    if let Some(path) = std::env::var_os("ACKEE_ORCHESTRATE") {
+        return Ok(PathBuf::from(path));
+    }
+    let name = format!("orchestrate{}", std::env::consts::EXE_SUFFIX);
+    std::env::var_os("PATH")
+        .and_then(|paths| {
+            std::env::split_paths(&paths)
+                .map(|dir| dir.join(&name))
+                .find(|path| path.is_file())
+        })
+        .ok_or_else(|| {
+            "the OrchestrateLang compiler `orchestrate` is not on the PATH; install it \
+             (`cargo install --path <OrchestrateLang checkout>`) or set ACKEE_ORCHESTRATE"
+                .into()
+        })
+}
+
 /// An Ackee executable (`ackee_player`, `ackee_editor`) next to this one.
 pub fn sibling_executable(name: &str) -> Result<PathBuf, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;

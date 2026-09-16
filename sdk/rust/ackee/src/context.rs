@@ -74,6 +74,20 @@ impl Entity {
     pub fn generation(self) -> u32 {
         self.0.generation
     }
+
+    /// The id as one number: the generation in the high 32 bits and the index in the low 32,
+    /// as the engine encodes entity properties. Live entities never encode to 0.
+    pub fn to_bits(self) -> u64 {
+        (u64::from(self.0.generation) << 32) | u64::from(self.0.index)
+    }
+
+    /// The entity [`Entity::to_bits`] encoded.
+    pub fn from_bits(bits: u64) -> Self {
+        Self(AckeeEntity {
+            index: bits as u32,
+            generation: (bits >> 32) as u32,
+        })
+    }
 }
 
 /// The engine, as seen from inside a callback.
@@ -95,6 +109,13 @@ impl<'a> Context<'a> {
     #[doc(hidden)]
     pub unsafe fn from_raw(raw: &'a AckeeContext) -> Self {
         Self { raw }
+    }
+
+    /// The engine's context for this callback, for helpers that rebuild a `Context` with
+    /// [`Context::from_raw`] later in the same callback.
+    #[doc(hidden)]
+    pub fn as_raw(&self) -> &'a AckeeContext {
+        self.raw
     }
 
     pub(crate) fn api(&self) -> &AckeeApi {

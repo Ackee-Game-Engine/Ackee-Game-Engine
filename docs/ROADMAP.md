@@ -657,6 +657,20 @@ Blueprint-style graphs become a third gameplay language next to C++ and Rust. Th
 
 **Risks:** scope creep (ship a limited first node set); node-editor widget effort; pausing the single-threaded editor at a breakpoint; float parity in the VM; merge conflicts in graph files.
 
+## Scripting layer: OrchestrateLang
+OrchestrateLang (github.com/Immanuel-Fowler/OrchestrateLang), a language that compiles to Rust, joins as a scripting layer over C++, Rust and graph projects and as a gameplay language of its own, running Python through its landline serverlets. Outside the numbered phases; it depends on Phase 10's multi-module projects only.
+
+- [x] **Projects:** `language = "orchestrate"`, and `[orchestrate] entry` in any project for a layer module `<project>_orch` (loaded after the project's module, before graph modules). `ackee new --lang orchestrate`.
+- [x] **Build:** the engine prelude merged with the entry, `orchestrate build --lib`, and a generated module crate built with Cargo; `ackee build`, `run`, `run --server`, `edit` and `package` handle several modules. `ACKEE_ORCHESTRATE` names the compiler. `--static` refuses OrchestrateLang modules.
+- [x] **Runtime** (`sdk/rust/ackee_orchestrate`, ADR 0029): the `Orchestrator` component with a current-thread runtime per instance, the `host engine` functions over the Rust SDK, `send` / `message` for C++, Rust and graphs, `ACKEE_LANGUAGE_ORCHESTRATE`, and library pinning so hot reload never unloads code Tokio may still use.
+- [x] **Sample:** `samples/orchestrate_showcase_rust` and `samples/orchestrate_showcase_assets`: a Rust `Beacon`, an OrchestrateLang director that pulses it and hears back, and a Python quest log that sets the status line.
+- [ ] **Later:** `--static` linking, typed ticks, saving program state, bundling Python with packages, web builds, and starting one Orchestrator per game without an entity.
+
+**Done when:**
+- [x] `ackee_project`, `ackee_orchestrate` and `ackee_cli` unit tests cover the manifest, the session lifecycle, context handling, the prelude and the generated crate.
+- [x] `crates/ackee_cli/tests/cli.rs` builds an OrchestrateLang project and a layer project, checks the merged entry and refuses `--static` (skipped without `orchestrate`, required with `ACKEE_REQUIRE_ORCHESTRATE=1`).
+- [ ] CI installs the OrchestrateLang compiler and runs those tests, and the showcase sample runs headless in CI.
+
 ## Phase 12: Terrain. Milestone: "Open World" ← *current*
 - [x] **Terrain data** (`crates/ackee_terrain`)
   - A `Terrain { asset, world_size, height_scale }` component.
@@ -799,6 +813,7 @@ Each is written as an ADR in `docs/adr/` when its phase starts. Phase 5 used 000
 | 10 | Visual scripting execution | Bytecode VM in the host as the third module language; no JIT; instruction budgets; native export later. |
 | 10 | Graph asset format (ADR 0023) | RON with stable node ids and string keys; sorted output; unknown keys become warnings. |
 | 10 | Graph editor widget | Custom egui widget (or `egui-snarl`); debugger state kept out of assets. |
+| — | OrchestrateLang modules (ADR 0029) | Programs built into Rust modules with an `Orchestrator` component, a prelude-declared engine API, `send` / `message` interop, library pinning for hot reload. |
 | 12 | Terrain (ADR 0028) | CDLOD with geomorphing, Downlevel-safe vertex texture fetch, 257² tiles, per-tile heightfields, ring streaming, procedural grass. |
 | 13 | Dynamic GI | DDGI probes traced through a compute voxel clipmap; hardware RT optional; Downlevel uses baked GI. |
 | 11 (deferred) | Web platform | wasm-bindgen, single-threaded, async init, IndexedDB saves, WebGPU→WebGL2 tier selection. |

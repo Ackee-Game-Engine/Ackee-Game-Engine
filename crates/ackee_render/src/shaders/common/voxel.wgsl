@@ -101,6 +101,8 @@ struct VoxelHit {
     // Whether it left the clipmap rather than running out of range or steps, so the caller
     // knows the sky is what the ray would go on to see.
     escaped: bool,
+    // The texel it met, for a caller that wants the voxel's normal as well.
+    texel: vec3<i32>,
 };
 
 // The finest cascade a position falls in, or -1 outside all of them.
@@ -128,7 +130,7 @@ fn voxel_trace(
     range: f32,
     max_steps: i32,
 ) -> VoxelHit {
-    var result = VoxelHit(vec3<f32>(0.0), range, false, false);
+    var result = VoxelHit(vec3<f32>(0.0), range, false, false, vec3<i32>(0));
     var travelled = 0.0;
     for (var step = 0; step < max_steps; step++) {
         let position = origin + direction * travelled;
@@ -144,6 +146,7 @@ fn voxel_trace(
             result.radiance = textureLoad(radiance_texture, texel, 0).rgb;
             result.distance = travelled;
             result.hit = true;
+            result.texel = texel;
             return result;
         }
         travelled += size * 0.5;

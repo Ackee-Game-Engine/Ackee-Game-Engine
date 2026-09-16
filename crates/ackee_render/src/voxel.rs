@@ -248,7 +248,7 @@ pub(crate) struct VoxelShaders<'a> {
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
-struct FrameUniform {
+pub(crate) struct FrameUniform {
     inverse_view_proj: [[f32; 4]; 4],
     camera: [f32; 4],
     sun: [f32; 4],
@@ -492,6 +492,16 @@ impl VoxelClipmap {
     /// as work whether or not this frame traces the clipmap.
     pub fn view(&self) -> &wgpu::TextureView {
         &self.views[0]
+    }
+
+    /// The resolved albedo, normals and radiance, for a pass that traces the clipmap.
+    pub fn textures(&self) -> [&wgpu::TextureView; 3] {
+        [&self.views[0], &self.views[1], &self.views[2]]
+    }
+
+    /// The uniform holding where the cascades sit, which a tracing pass needs as well.
+    pub fn frame_buffer(&self) -> &wgpu::Buffer {
+        &self.frame
     }
 
     pub fn settings(&self) -> VoxelSettings {
@@ -841,7 +851,7 @@ fn cascades_around(camera: Vec3, settings: VoxelSettings) -> [VoxelCascade; VOXE
 }
 
 /// A half float as an `f32` (the radiance texture is `Rgba16Float`).
-fn from_half(bits: u16) -> f32 {
+pub(crate) fn from_half(bits: u16) -> f32 {
     let sign = f32::from_bits(u32::from(bits & 0x8000) << 16);
     let exponent = i32::from((bits >> 10) & 0x1f);
     let mantissa = f32::from(bits & 0x3ff);

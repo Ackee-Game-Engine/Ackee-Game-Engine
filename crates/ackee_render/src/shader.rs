@@ -47,6 +47,10 @@ pub const BUILTIN_SHADERS: &[(&str, &str)] = &[
         include_str!("shaders/common/voxel.wgsl"),
     ),
     (
+        "common/probes.wgsl",
+        include_str!("shaders/common/probes.wgsl"),
+    ),
+    (
         "clustered/common.wgsl",
         include_str!("shaders/clustered/common.wgsl"),
     ),
@@ -95,6 +99,8 @@ pub const BUILTIN_SHADERS: &[(&str, &str)] = &[
         "foliage_cull.wgsl",
         include_str!("shaders/foliage_cull.wgsl"),
     ),
+    ("probe_rays.wgsl", include_str!("shaders/probe_rays.wgsl")),
+    ("probe_blend.wgsl", include_str!("shaders/probe_blend.wgsl")),
     ("voxel_clear.wgsl", include_str!("shaders/voxel_clear.wgsl")),
     ("voxel_scene.wgsl", include_str!("shaders/voxel_scene.wgsl")),
     (

@@ -14,6 +14,8 @@ mod gpu;
 mod graph;
 mod hierarchy;
 mod inspector;
+#[cfg(target_os = "macos")]
+mod macos;
 mod network;
 mod profiler;
 mod settings;
@@ -25,6 +27,21 @@ use std::time::Duration;
 pub use app::{ClientView, EditorApp, GizmoKind, Tab, ViewCamera};
 pub use graph::{GraphTab, GraphTabs, View as GraphView};
 pub use window::run;
+
+/// The shortcut prefix this platform's users expect: `Cmd` on macOS, `Ctrl` elsewhere.
+///
+/// The shortcuts themselves are egui's `Modifiers::COMMAND`, which already means the Cmd key
+/// on macOS; this is only for the labels next to menu entries and in hover text.
+pub const COMMAND_KEY: &str = if cfg!(target_os = "macos") {
+    "Cmd"
+} else {
+    "Ctrl"
+};
+
+/// A shortcut label such as `Ctrl+S` or `Cmd+Shift+Z`, written with this platform's command key.
+pub fn shortcut_label(keys: &str) -> String {
+    format!("{COMMAND_KEY}+{keys}")
+}
 
 use ackee_editor_core::{Editor, EditorOptions};
 use ackee_engine::asset::ImageData;

@@ -845,7 +845,10 @@ impl EditorApp {
             });
             ui.separator();
             if ui
-                .add_enabled(editing, egui::Button::new("Save").shortcut_text("Ctrl+S"))
+                .add_enabled(
+                    editing,
+                    egui::Button::new("Save").shortcut_text(crate::shortcut_label("S")),
+                )
                 .clicked()
             {
                 self.save();
@@ -853,7 +856,7 @@ impl EditorApp {
             if ui
                 .add_enabled(
                     editing,
-                    egui::Button::new("Save As...").shortcut_text("Ctrl+Shift+S"),
+                    egui::Button::new("Save As...").shortcut_text(crate::shortcut_label("Shift+S")),
                 )
                 .clicked()
             {
@@ -874,7 +877,7 @@ impl EditorApp {
                 .add_enabled(
                     editing && undo.is_some(),
                     egui::Button::new(undo.unwrap_or_else(|| "Undo".into()))
-                        .shortcut_text("Ctrl+Z"),
+                        .shortcut_text(crate::shortcut_label("Z")),
                 )
                 .clicked()
             {
@@ -890,7 +893,7 @@ impl EditorApp {
                 .add_enabled(
                     editing && redo.is_some(),
                     egui::Button::new(redo.unwrap_or_else(|| "Redo".into()))
-                        .shortcut_text("Ctrl+Y"),
+                        .shortcut_text(crate::shortcut_label("Y")),
                 )
                 .clicked()
             {
@@ -902,7 +905,7 @@ impl EditorApp {
             if ui
                 .add_enabled(
                     editing && selection.is_some(),
-                    egui::Button::new("Duplicate").shortcut_text("Ctrl+D"),
+                    egui::Button::new("Duplicate").shortcut_text(crate::shortcut_label("D")),
                 )
                 .clicked()
             {
@@ -1057,7 +1060,7 @@ impl EditorApp {
                     ))
                     .color(play_color),
                 )
-                .on_hover_text("Play the scene in the editor (Ctrl+P)")
+                .on_hover_text(format!("Play the scene in the editor ({})", crate::shortcut_label("P")))
                 .clicked()
             {
                 self.toggle_play();
@@ -1101,7 +1104,10 @@ impl EditorApp {
             ui.toggle_value(&mut self.ui.gizmo_local, "Local")
                 .on_hover_text("Use the entity's axes instead of the world's");
             ui.toggle_value(&mut self.ui.snapping, "Snap")
-                .on_hover_text("Snap to 0.5 m, 15 degrees and 0.1 scale steps (or hold Ctrl)");
+                .on_hover_text(format!(
+            "Snap to 0.5 m, 15 degrees and 0.1 scale steps (or hold {})",
+            crate::COMMAND_KEY
+        ));
 
             ui.separator();
             ui.label("View:");

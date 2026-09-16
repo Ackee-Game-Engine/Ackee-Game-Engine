@@ -69,7 +69,11 @@ fn header(ui: &mut egui::Ui, tab: &mut GraphTab, registry: &NodeRegistry) {
         }
     });
     ui.horizontal(|ui| {
-        if ui.button("Save").on_hover_text("Ctrl+S").clicked() {
+        if ui
+            .button("Save")
+            .on_hover_text(crate::shortcut_label("S"))
+            .clicked()
+        {
             let result = tab.doc.save();
             tab.report(result, "Saved");
         }

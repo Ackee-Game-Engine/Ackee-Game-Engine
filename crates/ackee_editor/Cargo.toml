@@ -23,5 +23,12 @@ transform-gizmo-egui = "0.11"
 wgpu.workspace = true
 winit.workspace = true
 
+# The native macOS application menu (winit leaves the menu bar empty). These are the same
+# crates winit already builds on the Mac, so they cost no extra dependencies.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSMenu", "NSMenuItem", "NSResponder"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString"] }
+
 [lints]
 workspace = true

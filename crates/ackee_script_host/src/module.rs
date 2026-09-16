@@ -283,8 +283,44 @@ fn shadow_copy(path: &Path) -> Result<PathBuf, ScriptError> {
         path: path.to_owned(),
         source,
     })?;
+    resign(&shadow);
     Ok(shadow)
 }
+
+/// Re-signs a shadow copy ad hoc on macOS.
+///
+/// arm64 code must be signed to be mapped, and a signature covers the file's path-independent
+/// contents only: copying a dylib that the linker signed ad hoc leaves a signature dyld accepts,
+/// but a module rebuilt while its copy is loaded, or one copied by a tool that rewrote it, can
+/// arrive with a stale or missing one. Signing every copy ad hoc (`codesign -s - -f`) costs
+/// milliseconds and keeps hot reload working on Apple Silicon.
+///
+/// A failure is not fatal: the load below reports what dyld says, which is a better message than
+/// anything this could invent, and on Intel the library loads unsigned anyway.
+#[cfg(target_os = "macos")]
+fn resign(shadow: &Path) {
+    let output = std::process::Command::new("codesign")
+        .args(["-s", "-", "-f"])
+        .arg(shadow)
+        .output();
+    match output {
+        Ok(output) if output.status.success() => {}
+        Ok(output) => ackee_core::log::warn!(
+            path = %shadow.display(),
+            status = %output.status,
+            stderr = %String::from_utf8_lossy(&output.stderr).trim(),
+            "codesign failed on the module copy; loading it may fail"
+        ),
+        Err(error) => ackee_core::log::warn!(
+            path = %shadow.display(),
+            %error,
+            "cannot run codesign; loading the module copy may fail"
+        ),
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn resign(_shadow: &Path) {}
 
 /// # Safety
 /// Every pointer in `desc` must be null or valid as documented in `ackee_script_api`.

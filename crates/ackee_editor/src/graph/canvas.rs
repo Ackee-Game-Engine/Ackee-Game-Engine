@@ -993,7 +993,7 @@ fn context_menu(
     if ui
         .add_enabled(
             clipboard.is_some(),
-            egui::Button::new("Paste").shortcut_text("Ctrl+V"),
+            egui::Button::new("Paste").shortcut_text(crate::shortcut_label("V")),
         )
         .clicked()
     {
@@ -1007,7 +1007,7 @@ fn context_menu(
     }
     ui.separator();
     if ui
-        .add(egui::Button::new("Copy").shortcut_text("Ctrl+C"))
+        .add(egui::Button::new("Copy").shortcut_text(crate::shortcut_label("C")))
         .clicked()
     {
         copy_selection(tab, ui, clipboard);

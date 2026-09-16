@@ -63,6 +63,9 @@ impl Shell {
                 .create_window(attributes)
                 .map_err(|e| e.to_string())?,
         );
+        // The NSApplication exists once there is a window; give it the menus macOS owns.
+        #[cfg(target_os = "macos")]
+        crate::macos::install_menu_bar();
         ackee_engine::render::set_pipeline_cache_directory(
             ackee_project::launcher::user_cache_dir("ackee")
                 .map(|dir| dir.join("pipelines").join("editor")),

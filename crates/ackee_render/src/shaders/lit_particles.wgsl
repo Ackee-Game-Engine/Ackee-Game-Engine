@@ -85,5 +85,6 @@ fn fs_lit_particle(in: VertexOut) -> @location(0) vec4<f32> {
     } else {
         ambient = frame.ambient_color.rgb * (0.6 + 0.4 * n.y) * albedo;
     }
+    ambient = dynamic_ambient(ambient, position, n, v, albedo, 0.0, 1.0, f0);
     return vec4<f32>(direct * PI + ambient, texel.a);
 }

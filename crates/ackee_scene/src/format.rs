@@ -64,6 +64,11 @@ pub struct EnvironmentDesc {
     /// How edges are smoothed.
     #[serde(skip_serializing_if = "is_default")]
     pub anti_aliasing: AntiAliasingDesc,
+    /// Indirect light that follows the scene as it changes, from probes tracing a voxel
+    /// clipmap around the camera. Off by default, and ignored on WebGL2-class GPUs, which
+    /// keep their baked light probe volumes.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub dynamic_gi: bool,
     /// Seed for gameplay random numbers and particles, so runs repeat exactly.
     pub seed: u32,
 }
@@ -110,6 +115,7 @@ impl Default for EnvironmentDesc {
             tonemapping: true,
             ambient_occlusion: None,
             anti_aliasing: AntiAliasingDesc::None,
+            dynamic_gi: false,
             seed: 1,
         }
     }

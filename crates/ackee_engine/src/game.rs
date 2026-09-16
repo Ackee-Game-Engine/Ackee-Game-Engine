@@ -904,6 +904,13 @@ fn apply_environment_in(world: &mut World, environment: EnvironmentDesc, asset_r
         if renderer.post_settings() != settings {
             renderer.set_post_settings(settings);
         }
+        let probes = ackee_render::ProbeSettings {
+            enabled: environment.dynamic_gi,
+            ..renderer.probe_settings()
+        };
+        if renderer.probe_settings() != probes {
+            renderer.set_probe_settings(probes);
+        }
     }
     if let Some(physics) = world.resource_mut::<Physics>() {
         physics.set_gravity(Vec3::from(environment.gravity));

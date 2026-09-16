@@ -249,8 +249,22 @@ Pick **Probes** in the editor's view menu to watch it happen: every probe is a s
 shaded with the light it holds, over a dim view of the voxels, and the ones that gave up are
 dark grey dots.
 
-Nothing reads them yet — that is the next piece of work — so your scene looks the same as
-before. They are already deterministic: replaying the same frames gives the same probes, which
+### Turning it on
+
+```ron
+environment: (dynamic_gi: true),
+```
+
+Surfaces then take their indirect light from the probes wherever the probes reach: a red wall
+tints the floor beside it, a room brightens when a door opens onto a lit one, and the whole
+thing follows the sun. Light from the next room stays in the next room — each probe knows how
+far away the walls around it are, and a probe on the other side of one is weighed out.
+
+Outside the grid, and on WebGL2-class GPUs, shading falls back to exactly what it did before:
+the baked light probe volume, then the sky, then the ambient color. Nothing about a scene that
+leaves `dynamic_gi` off changes at all.
+
+It is deterministic: replaying the same frames gives the same probes and the same image, which
 is what keeps the C++ and Rust builds of a game identical.
 
 WebGL2-class GPUs have no compute shaders and build no clipmap; they stay on baked lighting.

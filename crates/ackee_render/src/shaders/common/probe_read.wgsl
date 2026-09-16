@@ -1,39 +1,43 @@
-// Draft for 13f: appended to crates/ackee_render/src/shaders/common/probes.wgsl, and read by
-// common/lighting.wgsl under #ifdef TIER_FULL. The bindings live in the frame bind group, so
-// the file names them the way lighting.wgsl names its own.
-//
-//   @group(0) @binding(13) var<uniform> probe_frame: ProbeFrame;
-//   @group(0) @binding(14) var probe_irradiance_atlas: texture_2d<f32>;
-//   @group(0) @binding(15) var probe_distance_atlas: texture_2d<f32>;
-//   @group(0) @binding(16) var probe_state: texture_2d<f32>;
-// and the environment sampler (binding 10) does the filtering.
+// Reading the dynamic probes while shading (ddgi.rs). Included by common/lighting.wgsl after
+// it declares the bindings, since they live in the frame bind group, and only on the Full
+// tier: the Downlevel tier has no probes to read.
 
-// Weights below this are squared, so a probe that barely counts doesn't tint the result.
+// Weights below this are crushed, so a probe that barely counts doesn't tint the result.
 const PROBE_CRUSH: f32 = 0.2;
 
-// Where in an atlas a probe's direction lands, in texture coordinates, through the tile's
-// border, so a bilinear sample wraps the octahedral map instead of reaching into the next
-// probe's tile.
-fn probe_atlas_uv(cascade: u32, probe: vec3<u32>, direction: vec3<f32>, size: u32, atlas: vec2<f32>) -> vec2<f32> {
+// Where a probe's direction lands in an atlas, in texture coordinates, through the tile's
+// border — which is what the border is for: a bilinear sample near an edge wraps the
+// octahedral map instead of reaching into the next probe's tile.
+fn probe_atlas_uv(
+    cascade: u32,
+    probe: vec3<u32>,
+    direction: vec3<f32>,
+    size: u32,
+    atlas: vec2<f32>,
+) -> vec2<f32> {
     let texel = octahedral_uv(direction) * f32(size);
     let start = vec2<f32>(probe_tile(cascade, probe, size));
     return (start + clamp(texel, vec2<f32>(0.0), vec2<f32>(f32(size)))) / atlas;
 }
 
-// The indirect light arriving at a surface, and how much of it the probes actually cover
-// (0 outside the grids, which is what the fallback chain blends against).
+// The indirect light arriving at a surface from the probes (rgb), and how much of it they
+// cover (a): 0 outside the grids, which is what the ambient paths fall back through.
 fn ddgi_irradiance(position: vec3<f32>, n: vec3<f32>, v: vec3<f32>) -> vec4<f32> {
-    // The finest cascade that holds the biased point.
+    if probe_frame.params.y == 0u {
+        return vec4<f32>(0.0);
+    }
+    // The finest cascade that holds the sample point. It sits off the surface and a little
+    // toward the eye: a surface reads the probe it is lying against otherwise, and shadows
+    // itself.
     var cascade = PROBE_CASCADES;
     var grid = vec3<f32>(0.0);
     var biased = position;
+    let last = vec3<f32>(PROBE_COUNTS) - vec3<f32>(1.0);
     for (var c = 0u; c < PROBE_CASCADES; c++) {
         let spacing = probe_frame.cascades[c].w;
-        // Off the surface, and a little toward the eye: a surface reads the probe it lies
-        // against otherwise, and shadows itself.
         let point = position + n * (0.2 * spacing) + v * (0.6 * spacing);
         let at = (point - probe_frame.cascades[c].xyz) / spacing;
-        if all(at >= vec3<f32>(0.0)) && all(at <= vec3<f32>(PROBE_COUNTS) - vec3<f32>(1.0)) {
+        if all(at >= vec3<f32>(0.0)) && all(at <= last) {
             cascade = c;
             grid = at;
             biased = point;
@@ -53,20 +57,23 @@ fn ddgi_irradiance(position: vec3<f32>, n: vec3<f32>, v: vec3<f32>) -> vec4<f32>
     for (var corner = 0u; corner < 8u; corner++) {
         let offset = vec3<u32>(corner & 1u, (corner >> 1u) & 1u, (corner >> 2u) & 1u);
         let probe = min(base + offset, vec3<u32>(PROBE_COUNTS) - vec3<u32>(1u));
-        let state = textureLoad(probe_state, vec2<i32>(probe_state_texel(cascade, probe)), 0);
-        if state.w < 0.5 {
+        let placed = textureLoad(probe_state, vec2<i32>(probe_state_texel(cascade, probe)), 0);
+        // A probe inside geometry has nothing to say.
+        if placed.w < 0.5 {
             continue;
         }
-        let centre = probe_frame.cascades[cascade].xyz + vec3<f32>(probe) * spacing + state.xyz;
+        let centre = probe_frame.cascades[cascade].xyz + vec3<f32>(probe) * spacing + placed.xyz;
         let to_probe = centre - biased;
         let distance = length(to_probe);
         let direction = to_probe / max(distance, 1e-4);
-        // Trilinear, and a wrap-around cosine so probes behind the surface count for little.
+        // Trilinear by the cell, and a wrap-around cosine so probes behind the surface count
+        // for little without cutting off sharply.
         let trilinear = mix(vec3<f32>(1.0) - f, f, vec3<f32>(offset));
         var weight = trilinear.x * trilinear.y * trilinear.z;
         let wrap = (dot(direction, n) + 1.0) * 0.5;
         weight *= wrap * wrap + 0.2;
-        // Chebyshev: how likely it is that this probe is on the same side of the wall.
+        // Chebyshev: how likely it is that this probe is on the same side of the wall. This is
+        // what the distance moments are for, and what keeps a lit room out of the dark one.
         let moments = textureSampleLevel(
             probe_distance_atlas,
             environment_sampler,
@@ -77,7 +84,7 @@ fn ddgi_irradiance(position: vec3<f32>, n: vec3<f32>, v: vec3<f32>) -> vec4<f32>
             let variance = abs(moments.x * moments.x - moments.y);
             let over = distance - moments.x;
             let chebyshev = variance / (variance + over * over);
-            weight *= max(chebyshev * chebyshev * chebyshev, 0.0);
+            weight *= chebyshev * chebyshev * chebyshev;
         }
         if weight < PROBE_CRUSH {
             weight *= weight * weight / (PROBE_CRUSH * PROBE_CRUSH);
@@ -94,10 +101,15 @@ fn ddgi_irradiance(position: vec3<f32>, n: vec3<f32>, v: vec3<f32>) -> vec4<f32>
     if weights <= 1e-6 {
         return vec4<f32>(0.0);
     }
-    // Coverage fades out over the outermost cell of the coarsest cascade, so walking out of
-    // the grid doesn't pop.
-    let last = vec3<f32>(PROBE_COUNTS) - vec3<f32>(1.0);
-    let edge = min(min(grid.x, last.x - grid.x), min(min(grid.y, last.y - grid.y), min(grid.z, last.z - grid.z)));
-    let coverage = select(1.0, clamp(edge, 0.0, 1.0), cascade == PROBE_CASCADES - 1u);
-    return vec4<f32>(total / weights, coverage);
+    // Coverage fades over the outermost cell of the coarsest cascade, so walking out of the
+    // grid doesn't pop.
+    let edge = min(
+        min(grid.x, last.x - grid.x),
+        min(min(grid.y, last.y - grid.y), min(grid.z, last.z - grid.z)),
+    );
+    var coverage = 1.0;
+    if cascade == PROBE_CASCADES - 1u {
+        coverage = clamp(edge, 0.0, 1.0);
+    }
+    return vec4<f32>(max(total / weights, vec3<f32>(0.0)), coverage);
 }

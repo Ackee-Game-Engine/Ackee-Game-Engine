@@ -313,3 +313,154 @@ fn the_probes_debug_view_draws_them_over_the_voxels() {
     assert!(total(&view) > 0);
     assert!(total(&view) < total(&lit));
 }
+
+/// The room seen from a corner, so the floor between the camera and the wall fills the lower
+/// half of the frame. `probes` says whether the dynamic probes are on.
+fn bounce_scene(renderer: &mut Renderer, probes: bool) -> World {
+    let mut world = room(renderer, [0.8, 0.02, 0.02, 1.0]);
+    // Sunlight nearly along the floor: the wall's face takes almost all of it and the floor
+    // almost none, so what the floor shows is mostly what bounced off the wall.
+    let (sun, _) = world
+        .query::<(&mut Transform, &DirectionalLight)>()
+        .next()
+        .expect("a sun");
+    *sun = Transform::default().looking_to(Vec3::new(-1.0, -0.12, 0.0), Vec3::Y);
+    renderer.set_probe_settings(ProbeSettings {
+        enabled: probes,
+        spacing: 1.0,
+    });
+    let (camera, _) = world
+        .query::<(&mut Transform, &Camera)>()
+        .next()
+        .expect("a camera");
+    *camera = Transform::from_xyz(2.0, 2.0, 4.0).looking_at(Vec3::new(-3.0, 0.0, 0.0), Vec3::Y);
+    world
+}
+
+/// The floor in the lower middle of the frame, where the wall's bounce lands.
+fn floor_pixel(image: &ackee_asset::ImageData) -> [u8; 4] {
+    image.pixel(70, 100)
+}
+
+#[test]
+fn the_wall_bounces_its_colour_onto_the_floor() {
+    let Some(mut renderer) = headless_renderer() else {
+        return;
+    };
+    // Without the probes first: this is the scene exactly as it rendered before this
+    // milestone.
+    let plain = bounce_scene(&mut renderer, false);
+    renderer.render_world(&plain).unwrap();
+    let before = renderer.read_pixels().unwrap();
+    let lit = bounce_scene(&mut renderer, true);
+    for _ in 0..24 {
+        renderer.render_world(&lit).unwrap();
+    }
+    let after = renderer.read_pixels().unwrap();
+    if !renderer.has_probes() {
+        assert_eq!(
+            after.rgba8, before.rgba8,
+            "without the Full tier the probes change nothing"
+        );
+        return;
+    }
+    if let Some(dir) = std::env::var_os("ACKEE_TEST_OUTPUT") {
+        let dir = std::path::PathBuf::from(dir);
+        before.save_png(dir.join("gi_off.png")).unwrap();
+        after.save_png(dir.join("gi_on.png")).unwrap();
+    }
+    let (off, on) = (floor_pixel(&before), floor_pixel(&after));
+    assert!(
+        on[0] > off[0],
+        "the floor picks up light from the wall: {off:?} to {on:?}"
+    );
+    assert!(
+        i32::from(on[0]) - i32::from(off[0]) > i32::from(on[2]) - i32::from(off[2]),
+        "and what it picks up is red: {off:?} to {on:?}"
+    );
+    // Turning them off again gives back exactly the frame we started with.
+    let plain = bounce_scene(&mut renderer, false);
+    renderer.render_world(&plain).unwrap();
+    assert_eq!(renderer.read_pixels().unwrap().rgba8, before.rgba8);
+}
+
+#[test]
+fn light_does_not_leak_through_a_wall() {
+    let Some(mut renderer) = headless_renderer() else {
+        return;
+    };
+    // A long room split by a wall: the sun lights one side, the camera looks at the other.
+    renderer.set_voxel_settings(VoxelSettings {
+        enabled: true,
+        ..Default::default()
+    });
+    renderer.set_probe_settings(ProbeSettings {
+        enabled: true,
+        spacing: 1.0,
+    });
+    let mut world = World::new();
+    world.spawn_bundle((
+        Transform::from_xyz(4.0, 2.0, 5.0).looking_at(Vec3::new(3.0, 0.0, 0.0), Vec3::Y),
+        Camera {
+            far: 200.0,
+            ..Default::default()
+        },
+    ));
+    world.spawn_bundle((
+        // Straight down the far side of the wall, which shades the near side entirely.
+        Transform::default().looking_to(Vec3::new(0.0, -1.0, 0.01), Vec3::Y),
+        DirectionalLight {
+            ambient: [0.005; 3],
+            ..Default::default()
+        },
+    ));
+    let floor = renderer.upload_mesh(&MeshData::plane(24.0, 1.0));
+    let wall = renderer.upload_mesh(&MeshData::cube(1.0));
+    let white = renderer.create_material(MaterialDesc {
+        base_color: [0.9, 0.9, 0.9, 1.0],
+        ..Default::default()
+    });
+    world.spawn_bundle((
+        Transform::default(),
+        MeshRenderer {
+            mesh: floor,
+            material: white,
+        },
+    ));
+    // A wall 12 m long, 6 m high and 1 m thick, standing on the floor at x = 0.
+    world.spawn_bundle((
+        Transform::from_xyz(0.0, 3.0, 0.0).with_scale(Vec3::new(1.0, 6.0, 12.0)),
+        MeshRenderer {
+            mesh: wall,
+            material: white,
+        },
+    ));
+    // A roof over the camera's side only, so the only way light could reach it is through the
+    // wall or around it.
+    world.spawn_bundle((
+        Transform::from_xyz(4.0, 6.0, 0.0).with_scale(Vec3::new(8.0, 1.0, 12.0)),
+        MeshRenderer {
+            mesh: wall,
+            material: white,
+        },
+    ));
+    for _ in 0..24 {
+        renderer.render_world(&world).unwrap();
+    }
+    let image = renderer.read_pixels().unwrap();
+    if let Some(dir) = std::env::var_os("ACKEE_TEST_OUTPUT") {
+        image
+            .save_png(std::path::PathBuf::from(dir).join("gi_leak.png"))
+            .unwrap();
+    }
+    if !renderer.has_probes() {
+        return;
+    }
+    // The covered side of the wall stays dark: the probes on the lit side are bright, and the
+    // Chebyshev test against the distance moments is what stops them lighting this one.
+    let shaded = image.pixel(80, 100);
+    assert!(
+        shaded.iter().take(3).all(|&channel| channel < 60),
+        "the shaded side of the wall stays dark: {shaded:?}"
+    );
+}

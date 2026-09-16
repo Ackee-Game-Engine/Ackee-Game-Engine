@@ -1010,6 +1010,7 @@ impl Renderer {
             frame_layout,
             FrameResources {
                 frame: &frame_buffer,
+                probes: probes.as_ref().map(ProbeVolumes::frame_resources),
                 shadows: &shadow_maps,
                 shadow_sampler: &shadow_sampler,
                 local_shadow_matrices: &local_shadow_matrices,
@@ -1223,6 +1224,13 @@ impl Renderer {
             frame_layout,
             FrameResources {
                 frame: &self.frame_buffer,
+                // The Downlevel layout has no probe bindings, so the group must not carry
+                // them either.
+                probes: self
+                    .probes
+                    .as_ref()
+                    .filter(|_| full)
+                    .map(ProbeVolumes::frame_resources),
                 shadows: &self.shadow_maps,
                 shadow_sampler: &self.shadow_sampler,
                 local_shadow_matrices: &self.local_shadow_matrices,
@@ -1531,6 +1539,11 @@ impl Renderer {
                 frame_layout,
                 FrameResources {
                     frame: &self.frame_buffer,
+                    probes: self
+                        .probes
+                        .as_ref()
+                        .filter(|_| full)
+                        .map(ProbeVolumes::frame_resources),
                     shadows: &shadow_maps,
                     shadow_sampler: &self.shadow_sampler,
                     local_shadow_matrices: &self.local_shadow_matrices,
@@ -3082,8 +3095,10 @@ impl Renderer {
                 })
             })
             .collect();
-        if let Some(probes) = self.probes.as_mut().filter(|_| trace_probes) {
-            probes.prepare(&self.queue, camera_position);
+        // The probes' uniform is written whether or not they trace, since the shading reads
+        // the flag in it: a frame that stops tracing stops reading them too.
+        if let Some(probes) = self.probes.as_mut() {
+            probes.prepare(&self.queue, camera_position, trace_probes);
         }
         if let Some(clipmap) = self.voxels.as_mut().filter(|_| voxelize) {
             clipmap.prepare(

@@ -613,6 +613,7 @@ pub fn start_client(world: &mut World, transport: impl Transport + 'static) -> R
 /// `[net]` settings' client limit. The server is insecure: anyone who can reach the port may
 /// connect, and the handshake admits only builds of the same game. Returns the address it
 /// is bound to.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn host_udp(world: &mut World, bind: SocketAddr, role: NetRole) -> Result<SocketAddr, String> {
     use ackee_net::transport::udp::{PROTOCOL_ID, UdpServer, UdpServerConfig, unix_now};
     let config = world.resource::<NetConfig>().cloned().unwrap_or_default();
@@ -631,6 +632,7 @@ pub fn host_udp(world: &mut World, bind: SocketAddr, role: NetRole) -> Result<So
 
 /// Connects the current world to a server started with [`host_udp`], under a random client
 /// id, which it returns.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn join_udp(world: &mut World, server: SocketAddr) -> Result<u64, String> {
     use ackee_net::transport::udp::{PROTOCOL_ID, UdpClient, random_client_id, unix_now};
     let id = random_client_id();

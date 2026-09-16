@@ -33,7 +33,7 @@ pub mod shadows;
 pub mod terrain;
 pub mod ui;
 
-pub use caps::{RenderCaps, Tier};
+pub use caps::{RenderCaps, Tier, request_tier};
 pub use components::{
     Camera, Camera2d, DirectionalLight, MAX_DIRECTIONAL_LIGHTS, MAX_JOINTS, MeshRenderer,
     PointLight, SkinnedMeshRenderer, SpotLight, Sprite,
@@ -47,7 +47,7 @@ pub use post::{AmbientOcclusion, AntiAliasing, PostSettings};
 pub use renderer::{DebugView, MaterialTemplate};
 pub use renderer::{
     GpuMesh, GpuTexture, Material, MaterialDesc, MaterialTexture, Readback, Renderer, RendererInfo,
-    TextureOptions, read_texture, read_texture_async,
+    TextureOptions, read_texture, read_texture_async, request_backends,
 };
 pub use terrain::{
     GpuTerrain, TerrainDesc, TerrainLayerLook, TerrainLayerTextures, TerrainRenderer,

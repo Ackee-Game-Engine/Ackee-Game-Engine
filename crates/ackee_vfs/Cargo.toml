@@ -9,7 +9,33 @@ authors.workspace = true
 publish = false
 
 [dependencies]
+ackee_core.workspace = true
 lz4_flex = { version = "0.14", default-features = false, features = ["std"] }
+
+# The web player's sources: the pack over HTTP and saves in IndexedDB.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+futures-channel = "0.3"
+js-sys = "0.3"
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = [
+    "DomException",
+    "DomStringList",
+    "Headers",
+    "IdbDatabase",
+    "IdbFactory",
+    "IdbObjectStore",
+    "IdbOpenDbRequest",
+    "IdbRequest",
+    "IdbTransaction",
+    "IdbTransactionMode",
+    "IdbVersionChangeEvent",
+    "ReadableStream",
+    "ReadableStreamDefaultReader",
+    "Request",
+    "Response",
+    "Window",
+] }
 
 [features]
 default = ["disk"]

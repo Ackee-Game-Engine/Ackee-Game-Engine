@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use ackee_reflect::{EventDesc, FieldDesc, FunctionDesc};
 use ackee_script_api::*;
+#[cfg(feature = "dynamic-modules")]
 use libloading::Library;
 
 use crate::error::ScriptError;
@@ -84,8 +85,12 @@ pub(crate) struct ModuleDef {
 }
 
 /// A loaded shadow copy of a module library, or nothing for a statically linked module.
+///
+/// A build without `dynamic-modules` (the web player) only ever holds the second kind.
 pub(crate) struct LoadedLibrary {
+    #[cfg(feature = "dynamic-modules")]
     library: Option<Library>,
+    #[cfg(feature = "dynamic-modules")]
     shadow_path: PathBuf,
 }
 
@@ -93,7 +98,9 @@ impl LoadedLibrary {
     /// The "library" of a module linked into the executable.
     pub(crate) fn linked() -> Self {
         Self {
+            #[cfg(feature = "dynamic-modules")]
             library: None,
+            #[cfg(feature = "dynamic-modules")]
             shadow_path: PathBuf::new(),
         }
     }
@@ -105,9 +112,15 @@ impl LoadedLibrary {
 
     /// Keeps the library loaded for the rest of the process.
     pub(crate) fn leak(mut self) {
+        #[cfg(feature = "dynamic-modules")]
         std::mem::forget(self.library.take());
+        let _ = &mut self;
     }
 
+    #[cfg(not(feature = "dynamic-modules"))]
+    fn close(&mut self) {}
+
+    #[cfg(feature = "dynamic-modules")]
     fn close(&mut self) {
         if let Some(library) = self.library.take() {
             if let Err(error) = library.close() {
@@ -124,8 +137,20 @@ impl Drop for LoadedLibrary {
     }
 }
 
+/// This build links its modules in, so there is nothing to load from a file.
+#[cfg(not(feature = "dynamic-modules"))]
+pub(crate) fn load(
+    path: &Path,
+    _api: &'static AckeeApi,
+) -> Result<(LoadedLibrary, ModuleDef), ScriptError> {
+    Err(ScriptError::DynamicModulesUnsupported {
+        path: path.to_owned(),
+    })
+}
+
 /// Copies the library to a unique temporary path (so the original can be rebuilt while
 /// loaded), loads it, and validates what `ackee_module_init` returns.
+#[cfg(feature = "dynamic-modules")]
 pub(crate) fn load(
     path: &Path,
     api: &'static AckeeApi,
@@ -257,6 +282,7 @@ unsafe fn read_component_exts(
     Ok(out)
 }
 
+#[cfg(feature = "dynamic-modules")]
 fn shadow_copy(path: &Path) -> Result<PathBuf, ScriptError> {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let dir = std::env::temp_dir().join("ackee-modules");
@@ -297,7 +323,7 @@ fn shadow_copy(path: &Path) -> Result<PathBuf, ScriptError> {
 ///
 /// A failure is not fatal: the load below reports what dyld says, which is a better message than
 /// anything this could invent, and on Intel the library loads unsigned anyway.
-#[cfg(target_os = "macos")]
+#[cfg(all(feature = "dynamic-modules", target_os = "macos"))]
 fn resign(shadow: &Path) {
     let output = std::process::Command::new("codesign")
         .args(["-s", "-", "-f"])
@@ -319,7 +345,7 @@ fn resign(shadow: &Path) {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(feature = "dynamic-modules", not(target_os = "macos")))]
 fn resign(_shadow: &Path) {}
 
 /// # Safety

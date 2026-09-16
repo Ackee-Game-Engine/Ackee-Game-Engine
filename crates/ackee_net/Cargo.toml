@@ -17,10 +17,15 @@ renet2.workspace = true
 renet2_netcode = { workspace = true, optional = true }
 tracing.workspace = true
 
+# renet2's netcode encryption seeds itself from the system random number generator, which on
+# wasm32 is the browser's `crypto.getRandomValues`. getrandom only reaches for it when asked.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+getrandom = { version = "0.2", features = ["js"] }
+
 [features]
 default = ["udp"]
 # The native UDP transport: connect tokens and encryption through renet2's netcode
-# implementation. Off for the web player, which gets WebTransport and WebSocket in Phase 11.
+# implementation. Off for the web player, which uses WebTransport or WebSocket instead.
 udp = ["dep:renet2_netcode"]
 
 [lints]

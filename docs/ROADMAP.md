@@ -100,7 +100,7 @@ The demo is a small third-person physics game: move and jump, push crates, colle
 - [x] The book covers getting started, every engine feature in both languages, the tools and the file formats.
 
 ## Beyond Phase 5: plan overview
-Phases 6–13 turn the former stretch list into scheduled work: networking and replication, visual scripting, terrain, clustered lighting and GI, plus advanced physics and ragdolls. macOS and Web (Phase 11) is deferred while development focuses on Windows; its plan is kept at the end of the roadmap.
+Phases 6–18 turn the former stretch list into scheduled work: networking and replication, visual scripting, terrain, clustered lighting and GI, advanced physics and ragdolls, an MCP server for AI assistants, parallel execution, ray-traced reflections, mesh shaders and virtual geometry. macOS and Web (Phase 11) is deferred while development focuses on Windows; its plan is kept at the end of the roadmap.
 
 They build on what Phase 5 shipped:
 - skeletal animation (`Animator` with cross-fades, GPU skinning up to 64 joints)
@@ -117,7 +117,9 @@ Phase 5 left static linking of gameplay modules unfinished (packaged games still
 - **Both languages:** every sample ships as `samples/<name>_rust` and `samples/<name>_cpp` (plus `samples/<name>_assets`), with a parity test built on a shared harness. The test compares simulation reports; CI also compares screenshots, byte-identical on the same machine.
 - **Append-only ABI:** functions are only appended to `AckeeApi`. The V1 descriptor structs (`AckeeModuleDesc`, `AckeeComponentInfo`, `AckeeFieldInfo`) have no size field, so they are frozen. New module data goes into extension tables gated by `abi_minor`. A module built against ABI 1.1 must keep loading (compatibility test).
 - **Render tiers:** every rendering feature states what it does on the **Full** tier (Vulkan / DX12 / Metal / WebGPU: compute and storage buffers) and on the **Downlevel** tier (WebGL2: no compute, no storage buffers). Runtime crates must pass `cargo check --target wasm32-unknown-unknown`.
-- **Determinism:** simulation features keep replays deterministic. With `[physics] deterministic = true` in `ackee.toml`, world hashes match across Windows, Linux, macOS and wasm.
+- **Render capabilities:** ray queries (Phase 16) and mesh shaders (Phase 17) are capability axes in `RenderCaps` on top of Full (like compressed textures), never a third tier. A feature that needs one states what it does on Full without it and on Downlevel, and Downlevel output stays byte-identical. `ACKEE_RAY_TRACING=off` and `ACKEE_MESH_SHADERS=off` force the fallbacks for tests.
+- **Determinism:** simulation features keep replays deterministic, with any thread count: `ACKEE_THREADS=1` gives the same reports, hashes and screenshots as the default (Phase 15). With `[physics] deterministic = true` in `ackee.toml`, world hashes match across Windows, Linux, macOS and wasm.
+- **Tools:** anything the editor can do headless is reachable through the MCP server (Phase 14) with the same undo history, and every tool has a scripted-session test.
 - **Toolchains:** crates use edition 2024 and the workspace MSRV (1.96 since Phase 10j; 1.89 for the runtime before that, with the editor on 1.96).
 
 ### Planned ABI minors
@@ -132,6 +134,7 @@ Phases that run in parallel take the next free minor when they merge, so the num
 | 1.6 | 8 (done) | Ragdoll control: modes, state, impulses on bones, strength, bone transforms, getting up, rays naming the bone hit |
 | 1.7 | 9 (done) | Network roles, authority and ownership, `net_spawn`, RPC calls, `on_rep_notify`, client connection callbacks (per-connection input needed no ABI change) |
 | 1.8 | 12 (done) | Terrain height, normal and layer queries (Phase 10's `ACKEE_LANGUAGE_GRAPH` is informational and needed no minor) |
+| 1.9 | 15 | Parallel component flag in the component extension table: callbacks that may run off the main thread (Phases 14, 16, 17 and 18 need no minor) |
 | later | 11 (deferred) | Platform queries, save-store access |
 
 ### Dependencies
@@ -153,8 +156,23 @@ graph TD
   P9 -.-> P11
   P10 -.-> P11
   P12 -.->|browser checks| P11
+  P10 --> P14["14 Assistant<br/>MCP server"]
+  P9 -.->|play-in-editor control| P14
+  P12 -.->|terrain tools| P14
+  P6 --> P15["15 All Cores<br/>parallel schedule, render thread"]
+  P13 --> P16["16 Mirror Finish<br/>ray-traced reflections"]
+  P7 --> P16
+  P7 --> P17["17 Meshlets<br/>GPU-driven geometry, mesh shaders"]
+  P12 -.->|foliage's compute culling| P17
+  P15 -.->|parallel cooking, extraction| P17
+  P17 --> P18["18 Virtual Geometry<br/>cluster LOD, streaming, visibility buffer"]
+  P12 -.->|tile streaming| P18
+  P16 -.->|rays against clusters| P18
+  P15 -.-> P18
 ```
 After Phase 6 there are three parallel tracks: rendering (7), physics then networking (8 → 9), and visual scripting (10). Dashed edges are soft: the phase can start first and adds the linked items when the other phase lands. Terrain and dynamic GI follow the rendering track. macOS and Web (11) is deferred: it comes after everything it would check, and picks up the browser-tier checks of terrain and GI when it starts.
+
+After Phase 13 the plan runs in numeric order: the MCP server (14) needs only the headless editor and the graph editor; the scheduler (15) is engine-wide and stands on its own; ray-traced reflections (16) take Phase 13's screen-space reflections as their fallback; mesh shaders (17) and virtual geometry (18) close the geometry track, sharing the geometry arena that 16 introduces (or 17, if it lands first).
 
 ## Phase 6: Engine foundations v2. Milestone: "Solid Ground"
 Internal work that networking, graphs, ragdolls, terrain and web would otherwise each redo on their own.
@@ -722,7 +740,7 @@ Builds on Phase 7's baked GI. On the Full tier, lighting updates live as lights,
   - Each probe stores octahedral irradiance (8×8) and distance moments (16×16) in atlases, with Chebyshev visibility tests to reduce light leaking.
   - Probes are classified and relocated out of geometry. An eighth of the probes update each frame with 64–144 rays each, with the ray rotation seeded by frame index so results are deterministic.
 - [ ] **Scene representation for rays:** a voxel clipmap (3 cascades × 64³ holding albedo, emissive and normal) voxelized in compute. Direct light from the clustered lights is injected into it, and terrain is added as a heightfield. Rays are marched through it in compute.
-- [ ] **Optional hardware ray tracing:** DDGI rays use wgpu ray queries on adapters that support them (Vulkan, DX12, Metal).
+- [ ] **Hardware ray tracing:** moved to Phase 16 (its "DDGI rays through hardware ray tracing" item), which owns the acceleration structures; this phase traces the voxel clipmap only.
 - [ ] **Integration:** shading falls back from DDGI to the baked probe volume to IBL and spherical harmonics. Downlevel stays on baked GI.
 - [ ] **Reflections:** screen-space reflections on Full, falling back to reflection probes, with specular occlusion from GTAO.
 - [ ] **Editor:** probe and voxel debug views, GI settings, and "Bake from DDGI" to produce a baked volume for the Downlevel tier.
@@ -734,6 +752,174 @@ Builds on Phase 7's baked GI. On the Full tier, lighting updates live as lights,
 - [ ] GI costs at most 3 ms at 1080p on the RTX 4070 (recorded in `docs/perf.md`).
 
 **Risks:** compute performance on weaker GPUs; voxel light leaking and temporal stability; tuning effort.
+
+## Phase 14: MCP server. Milestone: "Assistant"
+AI assistants (Claude Code and any other Model Context Protocol client) get a first-class way to work on an Ackee project. `ackee mcp` serves the protocol over stdio and wraps the headless editor core, the CLI, the player and the reflection registry, so an assistant can read and edit scenes and assets, write gameplay in C++, Rust or graphs, build and hot-reload it, run replays, take screenshots, read profiles and logs, and drive a running editor or game.
+
+**Builds on:** the headless `ackee_editor_core::Editor` (Phase 4; it needs no GPU, and its tests already run play mode, physics, scripts, bake, terrain and graph breakpoints without one), reflection v2 and the function registry (Phase 6), the graph editor and debugger (Phase 10), the CLI and the editor's `BuildJob` (Phase 5), the profiler and the console's `LogBuffer`, terrain tools (Phase 12) and play-in-editor networking (Phase 9). Nothing in the tree speaks JSON-RPC today: the only JSON is hand-written (`GameReport::to_json`, the Chrome trace) plus `serde_json` in the CLI for cargo's output, and there is no socket into a running editor or player.
+
+- [ ] **Protocol core** (`crates/ackee_mcp`, no `unsafe`)
+  - JSON-RPC 2.0 over newline-delimited stdio; MCP `initialize` with protocol-version negotiation (pinned to the version current when the phase starts), `ping`, `tools/list`, `tools/call` (JSON Schema inputs, structured content, `isError` results, image content for screenshots), `resources/list`, `resources/read`, `resources/templates/list`, `prompts/list`, `prompts/get`, `notifications/progress`, `notifications/cancelled`, and `logging/setLevel` with log notifications fed from `LogBuffer`.
+  - A `ToolSet` trait: each engine area registers its tools and resources through one description table that generates the schema, the `tools/list` entry and the book's reference, so the three can't drift.
+  - A reader thread and a single dispatcher thread, since the editor core is not `Send`. `serde_json` becomes a workspace dependency; no async runtime.
+  - `ackee mcp [project] [--scene <file>] [--allow <list>]` in the CLI.
+  - Tests: `crates/ackee_mcp/tests/protocol.rs` runs a scripted client through the handshake, every method, malformed input and cancellation; a fuzz target for the decoder joins `ackee_net`'s and `ackee_graph`'s in `scripts/fuzz.sh`.
+- [ ] **Project and asset tools**
+  - `project.info` (manifest, language, scene, modules, graph modules, layers, net), `project.set_settings` (through `update_settings`, comments kept), `assets.list` (the content browser's listing and classification), `assets.read`, `assets.write` (RON assets are parsed with their own `parse` before they're written: scenes, prefabs, materials, physics materials, ragdolls, foliage, terrain manifests, input maps).
+  - `scene.open`, `scene.hierarchy` (paged), `scene.entity` (description, world transform and `ComponentView`s with reflected properties and metadata), `scene.create`, `create_in`, `instantiate`, `duplicate`, `delete`, `rename`, `reorder`, `reparent`, `set_transform`, `set_property`, `reset_property`, `add_component`, `remove_component`, `assign_material`, `assign_texture`, `set_environment`, `set_globals`, `scene.undo`, `redo`, `history`, `scene.save`, `save_as`, and `terrain.*` (create, dab, stroke, import and export heightmaps). Everything goes through `Editor`, so undo, prefab overrides, unique names and validation come for free.
+  - Resources: `ackee://project/manifest`, `ackee://scene/current`, `ackee://assets/<path>`, `ackee://reflection/components` (engine components and every loaded type's fields, functions and events), `ackee://reflection/natives`, `ackee://docs/<chapter>` (the book's chapters, embedded), `ackee://logs`.
+  - Tests: `crates/ackee_mcp/tests/sessions.rs` edits the demo scene through tools and compares the saved file with the editor's own save byte for byte.
+- [ ] **Scripting tools: C++, Rust and graphs**
+  - `code.scaffold_component` writes a component with properties, functions and events in the project's language and registers it (`ACKEE_REGISTER` or `ackee::module!`), from the CLI's templates; `code.list`, `read`, `write` and `delete` are limited to the project's source tree (path checks, no symlinks out).
+  - `code.build` runs `ackee build` through `BuildJob`, streams its output as progress, and returns cargo's JSON and MSVC/GCC/Clang diagnostics parsed into file, line, severity and message; `code.reload` hot-reloads the module into the open session and returns the `ReloadReport`.
+  - `api.reference` lists every ABI function with its Rust and C++ SDK names and the book's gameplay-API text.
+  - Graphs, over `GraphDocument`: `graph.open` and `create` (component, function library, macro library), `graph.catalog` and `search` (the registry's catalog, fuzzy-matched and filtered by a pin), `add_node`, `add_connected_node`, `connect`, `disconnect`, `remove`, `move`, `set_pin_value`, `set_setting`, `comment`, `add_variable`, `set_variable`, `rename_variable`, `remove_variable`, `add_function`, `set_function_signature`, `add_event_graph`, `copy` and `paste` (RON), `collapse_to_function`, `graph.compile` (diagnostics naming section, node and pin), `graph.undo`, `redo`, `save`.
+  - Prompts: "add a gameplay component", "write a graph" and "port this component to the other language", carrying the parity rules (sines and cosines, no quaternion-vector rotation, the shared `looking_at`).
+  - Tests: sessions that scaffold, write, build and place the demo's `Pickup` in Rust, in C++ and as a graph.
+- [ ] **Run, test and profile tools**
+  - `game.run`: a headless run in a child `ackee_player` with frames, an optional replay, a screenshot returned as PNG image content at a requested size, and the report; `input.write_recording` builds an `InputRecording` from frame and key events so the assistant can author replays; `game.screenshot`.
+  - `test.parity` (`ackee parity --samples`), `test.cargo` (`cargo test -p <crate> <filter>`, summarized), `profile.capture` (N frames with the profiler on: per-scope totals, the top scopes, and the Chrome trace written to a file), `render.stats`, `logs.read` and `clear`, `cook`, `package`, `bake`. Long-running tools stream progress and honor cancellation.
+  - Tests: a session runs the demo replay for 300 frames and gets the same report as `crates/ackee_engine/tests/parity.rs`.
+- [ ] **Live editor and game control**
+  - `ackee edit --mcp` and `ackee run --mcp` listen on a localhost TCP socket with a random token written to `<project>/.ackee/mcp.json` (git-ignored); `ackee mcp --attach [project]` bridges stdio to it, so clients keep speaking stdio. Requests are queued and run on the editor thread between frames (`Editor::update`), never blocking the UI.
+  - The same tools run against the live session, plus `editor.select`, `frame_selection`, `frame_all`, `editor.pick` (a ray or a viewport point), `editor.camera` (get and set the scene camera), `editor.play`, `pause`, `step`, `stop`, `editor.screenshot` (the viewport's offscreen texture or the game camera), `editor.net_play` (play-in-editor mode, clients, conditions and stats), `graph.breakpoint`, `step`, `pin_value` and `trace`.
+  - Player tools: `game.state` (a live `GameReport`), `game.get_property`, `set_property`, `game.call_function`, `game.events` (subscribe and drain), `game.pause`, `step`, `game.save`, `load`.
+  - Assistant edits go through `perform` with an "assistant" label, so they sit in the History panel and undo with Ctrl+Z; the editor shows a connected indicator and a read-only or edit toggle.
+- [ ] **Safety and limits:** `[mcp] allow = ["read", "edit", "code", "build", "run", "live"]` in `ackee.toml` (everything but `live` by default; an attached session starts read-only until the editor's toggle allows edits), path sandboxing to the project, no shell tool, response budgets (screenshots downscaled to a maximum side, hierarchies and logs paged), token files per project, every call logged to the console.
+- [ ] **Docs, integration and recorded sessions:** book chapter "AI assistants" (setup for Claude Code, Claude Desktop and Cursor with the `.mcp.json` snippet `{"command": "ackee", "args": ["mcp", "."]}`, the tool list generated from the description table, the permission model); `ackee new` writes `.mcp.json`; `ackee mcp` in the CLI reference; an ADR; the crate in `docs/ARCHITECTURE.md`. `samples/assistant_sessions/` holds the recorded JSON-RPC sessions of the items above as fixtures the tests replay.
+
+**Done when:**
+- [ ] `crates/ackee_mcp/tests/protocol.rs` passes: the handshake, every method, malformed requests answered with JSON-RPC errors and never a crash; the decoder fuzz target survives a ten-minute run.
+- [ ] Through tools alone, a session creates a project in each language, scaffolds and writes the demo's `Pickup`, builds it, places it, runs 300 frames of the demo replay and gets reports identical across C++, Rust and graphs (three-way parity through the server).
+- [ ] Scene edits through the server save files byte-identical to the editor's own saves, and each edit is one undo step.
+- [ ] Claude Code connects with the documented `.mcp.json` and lists the tools; in an attached editor an assistant edit shows in the History panel and undoes with Ctrl+Z (`crates/ackee_editor/tests/mcp.rs`, with a synthetic client).
+- [ ] Every tool except build, run, profile, cook, package and bake answers within 100 ms on the demo project; the long ones stream progress.
+
+**Risks:** the protocol specification changing (negotiate the version; keep one description table); hand-written JSON Schema drifting from the handlers (a test compares `tools/list` with what the handlers parse); the editor's single thread (queue requests, never block); exposing secrets or paths outside the project (sandbox and tokens); large responses (budgets).
+
+## Phase 15: Multi-threaded scheduler. Milestone: "All Cores"
+The engine has been single-threaded by decision since [ADR 0008](adr/0008-schedule-and-fixed-update.md). This phase makes stages run non-conflicting systems in parallel, gives hot systems parallel iteration, moves physics, cooking and render submission onto worker threads, and lets modules opt component callbacks into parallel dispatch.
+
+**Builds on:** the schedule (ADR 0008), change ticks and command queues ([ADR 0010](adr/0010-ecs-filters-change-ticks-commands.md)), the VFS worker pool, the profiler (which already records a thread id and depth per scope), and rayon from `ackee_bake`. Today a system is a `Box<dyn FnMut(&mut World)>` with a label and `before`/`after` names and nothing about what it touches; `World` is not `Sync` only because of the non-Send resource map, which nothing uses; the command queue is already `Send`; and `ScriptHost`, `Physics`, `Renderer` and `Audio` are ordinary `Send + Sync` resources.
+
+- [ ] **Thread pool** (`ackee_core::tasks`)
+  - One rayon `ThreadPool` per process, sized by `ACKEE_THREADS`, `[engine] threads` in `ackee.toml`, or `available_parallelism() - 1` (at least 1), threads named `ackee-worker-N`; `scope`, `par_chunks` and `install`.
+  - rayon is a `cfg(not(target_arch = "wasm32"))` dependency of `ackee_core`; on wasm32 every call runs inline, so `wasm-check` stays green. The VFS I/O pool stays separate: blocking reads must not occupy compute workers.
+  - The editor's Profiler tab and the Chrome traces show one track per thread. `ackee_server --threads`; the player and the editor read the project setting.
+- [ ] **Declared access in the ECS** (`crates/ackee_ecs`)
+  - `Access` becomes public and covers resources; a `SystemAccess` builder: `reads::<T>()`, `writes::<T>()`, `resource::<R>()`, `resource_mut::<R>()`, `commands()`, `exclusive()`.
+  - `World` becomes `Sync`: the non-Send map moves behind a main-thread cell that records its owning thread and panics on access from another.
+  - A `SystemWorld` view hands a parallel system typed queries and resources within its declaration; in debug builds every query and resource fetch is checked against the declaration, so an undeclared access panics with the system's label.
+  - Each system in a stage is assigned its `this_run` tick before the stage starts, in sorted order, so change ticks don't depend on timing.
+  - `QueryIter::split` and `par_for_each(chunk_size)` split by archetype and row range on the pool and collect per chunk in order. Miri still passes.
+- [ ] **Parallel stage execution** (`crates/ackee_engine/src/schedule.rs`)
+  - Systems with declared access run on the pool. The sort keeps `before`/`after` and adds an edge for every conflicting pair in insertion order (the earlier one runs first), so a serial run and a parallel run agree on everything observable. Systems without a declaration are exclusive barriers, so every existing system keeps working.
+  - Per-system command queues, merged in run order at the end of the stage. `Schedule::run_order` reports the layers; `Schedule::describe()` dumps the graph for the book; `ACKEE_THREADS=1` runs the same schedule serially.
+  - The existing tests capture `Rc<RefCell<..>>` and are rewritten with `Arc<Mutex<..>>`. New tests: conflicting systems never overlap and independent ones do (a shared counter with a sleep), ticks and `Changed<T>` behave as they do serially, commands apply in run order, and duplicate labels are rejected (today the first match wins silently, and `ScriptPlugin` registers duplicates).
+- [ ] **Access declarations for every engine system:** each label in `game::labels` declares what it touches; systems that reach the renderer declare `resource_mut::<Renderer>()`; scripts, physics and engine requests stay exclusive for now. Expected concurrency: `interpolation` with `net input`, `animation fixed` with `terrain colliders`, `animation and particles` with `ui images` and `net ids`, `net smooth` with `net send`. Parity reports, screenshots and the determinism hash are unchanged.
+- [ ] **Parallel iteration in hot systems:** animators, particle emitters, sprite animators, `propagate_transforms` per root subtree (inserting through commands instead of mid-walk), the renderer's draw-list culling and per-view shadow culling (parallel cull, then the existing stable sort), Downlevel cluster binning, Downlevel foliage culling, and terrain LOD selection per tile. Output order stays deterministic (collect per chunk, concatenate), so screenshots are byte-identical.
+- [ ] **Parallel physics:** rapier3d's `parallel` feature on the engine pool. A test compares `Physics::world_hash` after 3600 ticks on 1 and 8 threads; if the parallel solver isn't bit-stable, `[physics] deterministic` and replays force the serial solver, and this item records that.
+- [ ] **Parallel script dispatch, ABI 1.9**
+  - `AckeeComponentExt` gains `flags` with `ACKEE_COMPONENT_PARALLEL`, read when `abi_minor >= 9`; Rust `#[component(parallel)]`, C++ `ACKEE_REGISTER(Type, ackee::parallel)`.
+  - For a parallel type, the host runs `on_tick` and `on_fixed_tick` over its entities in row chunks on the pool, with a `HostState` per worker whose API is the parallel-safe subset: reads of the own entity's transform, components, input, time, random numbers, terrain and physics queries; writes to the own entity's transform and fields; engine requests (spawn, despawn, sounds, status text, events, log) queued per worker and merged in entity order afterwards. Other calls return the default and log once per type.
+  - Serial types run as today, after the parallel ones; graph components stay serial.
+  - Tests: the probe modules' `Parallel` component in both languages gives identical reports on 1 and N threads; a refused call is logged; hot reload of a parallel type keeps its properties.
+- [ ] **Render extraction and a render thread**
+  - `render_world` splits into `extract(&World) -> FramePacket` (draw items, lights, cameras, UI, particles, terrain and foliage requests) and `draw(&FramePacket)`. This step changes no pixels.
+  - In the windowed player the render thread draws frame N's packet while the main thread simulates N + 1 (`[window] pipelined_rendering`, on by default). `Renderer` splits into a `Send + Sync` assets part (meshes, textures, materials, terrain and foliage uploads) the main thread keeps in the world, and a frame part owned by the render thread; uploads keep going through the queue from any thread.
+  - Headless runs, the editor and tests stay synchronous, so screenshots are byte-identical and replays frame-exact. The profiler gains a render-thread track; GPU timings are unchanged.
+- [ ] **Cooking and tools on the pool:** `ackee cook` cooks files in parallel with deterministic output order; `ackee_bake` moves onto the shared pool; the editor's background jobs use it. Book chapter "Threads" (which systems run where, declaring access, the parallel component flag, the environment variables); an ADR for the parallel schedule; `docs/ARCHITECTURE.md` §7 and ADRs 0008 and 0010 updated.
+
+**Done when:**
+- [ ] `crates/ackee_engine/tests/schedule.rs`: independent systems overlap and conflicting ones don't; the parallel and serial run orders agree on every observable (ticks, commands, `Changed`).
+- [ ] Every parity sample gives byte-identical reports and screenshots with `ACKEE_THREADS=1` and with the default count, dynamic and packaged (`ackee parity` runs both ways in `scripts/ci-local.sh parity`).
+- [ ] The determinism reference hash is unchanged, and equal on 1 and 8 threads with parallel physics (or the serial solver is forced under `deterministic`, recorded here).
+- [ ] `crates/ackee_engine/examples/many_entities.rs` (10,000 animated meshes, 2,000 particle emitters, 5,000 parallel script components): the frame's CPU time on the Ryzen 5 7600 drops by at least 2.5× against `ACKEE_THREADS=1`, and the windowed player's frame time with pipelined rendering drops by the render submission cost; both in `docs/perf.md`.
+- [ ] Miri passes on `ackee_ecs` with the new cell types; `wasm-check` stays green.
+- [ ] A C++ and a Rust parallel component produce identical reports on any thread count (script host tests).
+
+**Risks:** undeclared access slipping through in release builds (the checks are debug-only); rapier's parallel solver and determinism; the renderer split touching a 4,000-line file (extraction first, the thread second); parallel callbacks in C++ modules that use statics; profiler scope order no longer matching execution order.
+
+## Phase 16: Hardware ray-traced reflections. Milestone: "Mirror Finish"
+Specular light today is the prefiltered sky, dimmed by the probes; Phase 13 adds screen-space reflections and reflection probes. This phase adds a ray-traced path on GPUs with ray queries, filling what screen space can't see, and provides the acceleration structures Phase 13's DDGI and Phase 18 can trace.
+
+**Builds on:** the frame graph and tiers ([ADR 0015](adr/0015-render-graph-and-tiers.md)), the depth and motion pre-pass and TAA's history (Phase 7), image-based lighting and probes ([ADR 0018](adr/0018-baked-gi-and-ibl.md)), Phase 13's SSR and reflection probes, and wgpu 30's `EXPERIMENTAL_RAY_QUERY` (Vulkan, DX12 with raytracing tier 1.1, Metal), whose WGSL needs `enable wgpu_ray_query;`, acceleration-structure limits raised at device creation, and mesh buffers usable as BLAS input, none of which the renderer does today.
+
+- [ ] **Ray-query capability**
+  - `request_device` also asks for `EXPERIMENTAL_RAY_QUERY` (with `EXTENDED_ACCELERATION_STRUCTURE_VERTEX_FORMATS`, `TEXTURE_BINDING_ARRAY`, `SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING` and `PARTIALLY_BOUND_BINDING_ARRAY` where the adapter has them) and copies the adapter's acceleration-structure limits. `RenderCaps::ray_query` needs Full plus the features; DX12 needs DXC, so the Windows player ships `wgpu/static-dxc`.
+  - `ACKEE_RAY_TRACING=off` and `Renderer::set_ray_tracing(false)` force the fallback. The shader preprocessor hoists `enable` directives from included files to the top of the module and defines `RAY_QUERY`. `RendererInfo` and the editor's status bar report the capability.
+  - Smoke test: a compute shader traces one ray at one triangle and returns its distance, on Vulkan and D3D12.
+- [ ] **Geometry arena and bindless materials** (shared with Phase 17)
+  - On capable devices every mesh's vertices and indices are also appended to one storage arena (`GeometryArena`: free-list ranges, `BLAS_INPUT | STORAGE` usage, grown by reallocation), and every material's uniform goes into a material table with its textures in a partially bound `binding_array<texture_2d<f32>>`.
+  - `GpuMesh` records its arena range; `replace_mesh`, `replace_texture` and `remove_material` keep the arena and table current. Nothing draws differently yet.
+- [ ] **Acceleration structures:** a BLAS per static mesh built lazily from the arena (`PREFER_FAST_TRACE`) and rebuilt on hot reload; a TLAS per frame (`PREFER_FAST_BUILD`) from every `MeshRenderer` within `ray_distance` (250 m by default), culled by the camera or not, each instance's custom index pointing into a ray-object buffer (arena offsets, material, object); built in a `build acceleration structures` graph pass declared before the reflection pass. `RenderStats` gains `ray_instances` and `blas_builds`.
+- [ ] **Ray scene shading library** (`common/ray_scene.wgsl`): `ray_hit_surface(instance, primitive, barycentrics)` reads the arena for the normal, tangent and UVs, samples the hit material's maps at a mip chosen by the ray cone, and returns the same `Surface` the forward shader shades; `shade_hit` lights it with the main light plus a shadow ray, the extra directional lights, the clustered lights only when the hit is inside the view frustum, and probe or IBL ambient light through `common/lighting.wgsl`. A hit's motion comes from its object's previous matrix, for the denoiser.
+- [ ] **The reflections pass**
+  - The depth and motion pre-pass gains an octahedral normal and roughness target (`Rgba8Unorm`).
+  - A compute pass `ray-traced reflections`, at half resolution by default or full, traces one VNDF-sampled GGX ray per pixel per frame along a Halton sequence indexed by frame, so runs repeat; roughness above `max_roughness` (0.8) and transparent surfaces are skipped. Hits shade through the library; misses return the sky at roughness 0.
+  - A denoiser: temporal reprojection through the hit point's motion (`Rgba16Float` history, rejected on disocclusion, variance-clamped), then an à-trous spatial filter with a roughness-scaled radius and depth and normal edge stops.
+  - The result replaces the prefiltered specular term (`prefiltered * (f0 * brdf.x + brdf.y)`) in `environment_light` and `probe_ambient` when reflections are on; Phase 13's SSR fills skipped pixels, and probes and the sky fill the rest. Debug views `Reflections` (the raw result) and `ReflectionRays` (hit distance).
+- [ ] **Dynamic geometry in the ray scene:** skinned meshes get a compute skinning pass into the arena and a BLAS refit (`ALLOW_UPDATE`) each frame; terrain tiles get a coarse BLAS (65² per tile) rebuilt when streamed in or edited; foliage trees join the TLAS as instances of their last LOD; grass, sprites and particles stay out. Budgets: 65,536 TLAS instances and `ray_distance`.
+- [ ] **DDGI rays through hardware ray tracing** (the item moved from Phase 13): the probe update dispatch traces the TLAS instead of marching the voxel clipmap when the capability is on, and Phase 13's convergence test runs both ways against the bake reference.
+- [ ] **Settings, editor and sample**
+  - `EnvironmentDesc::reflections: Option<ReflectionsDesc { mode: Auto | ScreenSpace | RayTraced, resolution: Half | Full, max_roughness, distance }>` (`Auto` is ray traced where available, else SSR), `PostSettings::reflections`, the editor's Settings grid, `RenderStats::rays`.
+  - `samples/showroom_rust`, `samples/showroom_cpp`, `samples/showroom_assets`: a showroom with a wet floor whose roughness map animates (`Puddles`), a chrome sphere, mirrors facing each other (one bounce, documented), the demo robot walking (`Patrol`) and an orbiting camera, with every gameplay effect visible in the reflections; in `samples/parity.toml` with a replay. Book chapter "Reflections", an ADR for the ray scene, `docs/ARCHITECTURE.md` §10.
+
+**Done when:**
+- [ ] `crates/ackee_render/tests/ray_tracing.rs`: the smoke test passes; a red cube behind the camera shows in a mirror floor at the reflected position on Vulkan and D3D12; a rough floor under a uniform sky converges to the prefiltered IBL within a mean error of 2 after 32 frames; with `ACKEE_RAY_TRACING=off` the frame equals the Phase 13 SSR frame byte for byte; Downlevel frames are unchanged.
+- [ ] `crates/ackee_render/tests/graph.rs`'s tier test becomes "the tiers render the same frame with reflections off".
+- [ ] The showroom passes parity (reports and screenshots) with ray tracing on, dynamic and packaged.
+- [ ] Reflections at half resolution cost at most 2.5 ms at 1080p on the RTX 4070 in the showroom and in the lights sample, TLAS build included (`docs/perf.md`).
+
+**Risks:** wgpu's experimental ray-tracing API changing on upgrade (pin 30, re-check the feature names); DX12 needing DXC; denoiser quality on thin geometry; bindless arrays on older drivers; traversal order differing between drivers (parity is same-machine only).
+
+## Phase 17: Mesh shaders. Milestone: "Meshlets"
+Static geometry is culled per object on the CPU and drawn as instanced batches; only foliage culls on the GPU. This phase moves every static `MeshRenderer` onto a GPU-driven meshlet pipeline with per-meshlet frustum, cone and occlusion culling, drawn by task and mesh shaders where the GPU has them and by compute-built indirect draws on every other Full GPU. Skinned meshes, sprites, particles, terrain, foliage and transparent materials stay on the vertex path.
+
+**Builds on:** the GPU scene and indirect draws (Phase 7), foliage's compute culling into per-LOD indirect draws (Phase 12), the geometry arena (Phase 16, or introduced here if this phase lands first), and wgpu 30's `EXPERIMENTAL_MESH_SHADER` (`@task` and `@mesh` entry points behind `enable wgpu_mesh_shader;`, `create_mesh_pipeline`, `draw_mesh_tasks_indirect`; naga compiles them for Vulkan first).
+
+- [ ] **Meshlet cooking** (`ackee_asset::meshlets`): a pure-Rust builder (the binned-SAH partitioner moves from `ackee_bake::bvh` into `ackee_core::spatial`) splits each mesh into meshlets of at most 64 vertices and 124 triangles with local `u8` indices, a bounding sphere and a normal cone; cooked models become version 5 and carry them; loose glTF files build them at import. Tests: every triangle exactly once, bounds contain their vertices, cones are valid, output is byte-identical across runs and thread counts.
+- [ ] **Capabilities and the arena:** `RenderCaps::gpu_driven` (compute, storage and indirect on Full) and `RenderCaps::mesh_shaders` (`EXPERIMENTAL_MESH_SHADER` with the recommended minimum limits; Vulkan first, D3D12 and Metal when naga's writers pass the tests); `ACKEE_MESH_SHADERS=off`; the meshlet tables (vertex indices, triangles, descriptors) appended to the geometry arena beside the vertices; `GpuMesh` gains its meshlet range.
+- [ ] **Compute culling path:** each frame an instance list of every static draw (object, mesh, material, pipeline key) is uploaded; `instance cull` (frustum) then `meshlet cull` (frustum, normal cone, and occlusion from the item below) append the visible (object, meshlet) pairs into per-pipeline-and-material buckets and write their indirect arguments; one `draw_indirect` per bucket, whose vertex shader fetches each vertex through the meshlet's triangle table by `vertex_index`. Opaque and masked materials only. `RenderStats` gains `meshlets` and `meshlets_culled`.
+- [ ] **Mesh shader path:** a task shader per 32 meshlets of an instance tests bounds and cones and launches mesh workgroups; the mesh shader emits the same `VertexOut` as `forward_shading.wgsl`, so `fs_main`, `fs_masked` and the shadow and motion fragment stages are shared; mesh pipelines per `PipelineKey` for the forward, shadow and motion passes, built through the pipeline cache and `create_shader_module_trusted`; `draw_mesh_tasks_indirect` from the instance cull. Shader hot reload covers them.
+- [ ] **Occlusion culling:** a hierarchical depth pyramid (`hzb` compute pass) built from the previous frame's depth; two-phase drawing: objects visible last frame draw first, the pyramid is rebuilt from that depth, then the remaining meshlets are tested and drawn into the same targets. Both culling paths use it. `RenderStats::meshlets_occluded`.
+- [ ] **Shadow and pre-pass views:** the cascade and local shadow views and the depth and motion pre-pass run the same culling per view (cones off for masked and double-sided materials), replacing the per-view CPU caster culling for static meshes.
+- [ ] **Editor and debug:** debug views `Meshlets` (a colour per meshlet) and `Occlusion` (what the pyramid culled); `ackee cook` reports meshlet counts; the inspector's Mesh section shows them; the Profiler's GPU passes time the new passes as usual.
+- [ ] **Sample:** `samples/warehouse_rust`, `samples/warehouse_cpp`, `samples/warehouse_assets`: a warehouse of 20,000 instances of a few hundred generated props (a deterministic generator like `make_terrain_assets`) with aisles that occlude each other, `Conveyor` belts moving crates, a `Forklift` on a replay, and a fly-through camera; in `samples/parity.toml`. Book chapter "GPU-driven rendering", an ADR, `docs/ARCHITECTURE.md` §10.
+
+**Done when:**
+- [ ] `crates/ackee_render/tests/meshlets.rs`: the compute path and the mesh-shader path each render the demo, the lights sample, the island and the warehouse's opaque geometry within a mean error of 1 of the vertex path with identical visible-object counts, on Vulkan and D3D12; Downlevel is byte-identical to before; `ACKEE_MESH_SHADERS=off` selects the compute path.
+- [ ] In the warehouse fly-through at least 60% of meshlets are culled by frustum, cone and occlusion together, and no visible meshlet is dropped (a render with culling off matches within the same error).
+- [ ] 20,000 instances (50 M triangles) render at 1080p in at most 8 ms on the RTX 4070, and the mesh-shader path is no slower than the compute path (`docs/perf.md`).
+- [ ] The warehouse passes parity, dynamic and packaged.
+
+**Risks:** naga's mesh-shader output outside Vulkan; wgpu's experimental API on upgrade; llvmpipe can't run mesh shaders (the Downlevel CI job is unaffected); two culling paths to keep identical; vertex-fetch shaders costing more than fixed-function vertex input on some GPUs.
+
+## Phase 18: Virtual geometry. Milestone: "Virtual Geometry"
+Phase 17 still draws every triangle of a mesh. This phase lets a scene hold source meshes of millions of triangles: at cook time meshlets are grouped, simplified and re-split into a cluster DAG whose error grows monotonically toward the root; at run time the GPU picks the cut of the DAG whose screen error stays under a pixel, streams the cluster pages it needs, rasterizes large clusters with Phase 17's pipeline and small ones with a compute rasterizer into a visibility buffer, and shades each pixel once.
+
+**Builds on:** meshlets, the arena and occlusion (Phase 17), terrain's tile streaming through the VFS workers (Phase 12), the thread pool (Phase 15) for cooking, the ray scene (Phase 16), and the versioned binary asset pattern (`ACKMODEL`, `ACKTTILE`).
+
+- [ ] **Simplification and the cluster DAG** (cooking, `crates/ackee_geometry`, no `unsafe`, builds for wasm)
+  - A quadric edge-collapse simplifier that locks group boundaries. DAG building groups four to eight adjacent clusters by shared edges, simplifies the group to half its triangles, re-splits it into clusters, and records error = max(children, simplification), so the error is monotonic, until one cluster remains.
+  - `*.ackgeo` (`ACKVGEO` version 1): cluster descriptors (bounds, own and parent error, page, material), pages of about 128 KiB, and a page table.
+  - Models opt in with `MeshDesc::Virtual(path)` or `virtual = true` in a `<model>.model.ron` settings file; `ackee cook` builds them, cached by content hash and in parallel on the pool.
+  - Tests on generated manifold meshes: level 0 covers every source triangle, errors are monotonic, any consistent cut of the DAG is watertight; output is byte-identical across runs and thread counts.
+- [ ] **Runtime data and page streaming:** `ackee_render::virtual_geometry` keeps resident pages in one GPU buffer with a page table; `VirtualMeshRenderer { asset, material }`; a `PageStreamer` (asynchronous VFS reads, a budget, least-recently-needed eviction) fed by a GPU request buffer read back a frame later (the `gpu_timing.rs` readback pattern); root pages load synchronously at spawn so replays stay frame-exact. Cooking packs pages as separate LZ4 entries. `RenderStats` gains `vg_pages_resident` and `vg_pages_requested`.
+- [ ] **GPU cluster selection:** per view, `instance cull`, then a DAG traversal in compute (one dispatch per DAG level, expanding nodes whose parent error projects above `[rendering] virtual_geometry_error`, 1 px by default, and whose children are resident, otherwise drawing the node itself), then the occlusion test against the depth pyramid, then two bins by screen size (hardware raster, software raster). A CPU mirror of the traversal (as `clustered/cpu.rs` mirrors the light cull) checks in tests that the cut is consistent and equals the GPU's list.
+- [ ] **Visibility buffer rasterization:** large clusters go through Phase 17's paths writing an `R32Uint` visibility id (cluster and triangle) and depth; small clusters are rasterized by a compute pass, one workgroup per cluster, with `atomicMax` on a 64-bit packed depth and id where `SHADER_INT64_ATOMIC_MIN_MAX` exists and otherwise in two passes (a depth atomic, then an id write where the depth matches, ties broken by cluster id so results are deterministic). The merged depth feeds ambient occlusion, TAA, transparent forward geometry and debug lines.
+- [ ] **Material resolve:** a `visibility resolve` pass writes each pixel's material index; for each material used this frame (a GPU-built list, drawn indirectly), a fullscreen pass loads the id, fetches the triangle's vertices from the arena, reconstructs barycentrics and their derivatives analytically, builds the `Surface` and calls the same `shade_lit` as the forward path (refactored to take a `Surface`, so the vertex path is unchanged). Motion vectors come from the previous instance matrix. Shadows: cluster selection per cascade at a coarser error, rasterized depth-only into the cascade layers.
+- [ ] **Integration:** ray tracing (Phase 16) builds a BLAS from the DAG cut at 1 cm error when a model loads; editor picking, physics `TriMesh` and `ConvexHull` colliders and `ackee_bake` use a cooked proxy cut (`<model>.proxy`); Downlevel draws the coarsest resident cut through the vertex path by distance, so scenes with virtual meshes still render there.
+- [ ] **Editor and tools:** `ackee cook` reports cluster counts and DAG depth; an inspector section for virtual meshes (asset, material, error override); debug views `Clusters`, `ClusterLevel` and `Pages`; the content browser kind `VirtualMesh`; page budget and error settings in Project Settings; the MCP asset tools know the kind.
+- [ ] **Sample:** `samples/gallery_rust`, `samples/gallery_cpp`, `samples/gallery_assets`: a gallery of generated statues (noise-displaced spheres and fractal pedestals, 2–5 M triangles each and 100 M in total) streamed from the pack, a `Curator` walking on a replay, a `Turntable` and a `Spotlight` sweep; in `samples/parity.toml`. Book chapter "Virtual geometry", an ADR, `docs/ARCHITECTURE.md`.
+
+**Done when:**
+- [ ] The builder's invariants and the watertight-cut test pass, and cooking the gallery twice gives byte-identical files.
+- [ ] `crates/ackee_render/tests/virtual_geometry.rs`: a virtual mesh at level 0 shades within a mean error of 1 of the same mesh on the forward path; flying from 100 m to 1 m, consecutive frames differ by less than a threshold (no pops); a fly-through never draws a cluster whose page is missing (the resident parent stands in) and the request loop settles within 4 frames; the Downlevel proxy path renders.
+- [ ] The gallery renders at 1080p in at most 8 ms on the RTX 4070 with at most 512 MiB of resident pages (`docs/perf.md`).
+- [ ] The gallery passes parity, dynamic and packaged.
+
+**Risks:** the largest phase of the roadmap; simplifier quality on thin features and UV seams; texture level selection without hardware derivatives in the resolve pass; 64-bit atomics availability; page thrash; cook time for large meshes (cache by hash); memory.
 
 ## Deferred: Phase 11, macOS and Web. Milestone: "Everywhere"
 **Deferred (September 2026):** development is focused on Windows for now, so this phase is out of the sequence: Phase 12 follows Phase 10 directly, and nothing after it depends on this phase. It keeps its number so that the ADRs, branches and notes that mention Phase 11 stay right, and its plan is kept as written so it can be picked up later. Until then, the Downlevel tier is verified natively (the `wasm-check` job and the Full / Downlevel rule stay, since they cost little), and the web-tier checks that Phases 12 and 13 used to list are gathered at the end of this section.
@@ -814,11 +1000,16 @@ Each is written as an ADR in `docs/adr/` when its phase starts. Phase 5 used 000
 | 10 | Graph asset format (ADR 0023) | RON with stable node ids and string keys; sorted output; unknown keys become warnings. |
 | 10 | Graph editor widget (ADR 0027) | Custom egui widget (or `egui-snarl`); debugger state kept out of assets. |
 | 12 | Terrain (ADR 0028) | CDLOD with geomorphing, Downlevel-safe vertex texture fetch, 257² tiles, per-tile heightfields, ring streaming, procedural grass. |
-| 13 | Dynamic GI | DDGI probes traced through a compute voxel clipmap; hardware RT optional; Downlevel uses baked GI. |
+| 13 | Dynamic GI | DDGI probes traced through a compute voxel clipmap; hardware RT comes with Phase 16; Downlevel uses baked GI. |
+| 14 | MCP server | JSON-RPC 2.0 over stdio, hand-written on `serde_json` with no async runtime; tools over the headless editor core with its undo history; one description table for schemas and docs; live attach through a localhost token socket bridged by `ackee mcp --attach`. |
+| 15 | Parallel schedule | Systems declare their access; conflicting pairs keep insertion order, the rest run on a rayon pool; exclusive by default; per-system command queues merged in run order; a main-thread cell for non-Send resources; the parallel component flag (ABI 1.9); render extraction then a render thread. |
+| 16 | Ray scene and reflections | A geometry arena and bindless material table; a BLAS per mesh and a TLAS per frame; one GGX ray per pixel at half resolution, denoised, replacing the prefiltered specular term; SSR, probes and the sky as fallbacks. |
+| 17 | GPU-driven geometry and mesh shaders | Meshlets cooked into models; compute culling into indirect draws on every Full GPU and task/mesh pipelines where supported, sharing the fragment stages; depth-pyramid occlusion; the vertex path stays for skinned, transparent and Downlevel. |
+| 18 | Virtual geometry | A cluster DAG with monotonic error from a quadric simplifier; page streaming driven by GPU requests; GPU cut selection; hardware and software rasterization into a visibility buffer; one material resolve pass through the same shading code. |
 | 11 (deferred) | Web platform | wasm-bindgen, single-threaded, async init, IndexedDB saves, WebGPU→WebGL2 tier selection. |
 | 11 (deferred) | C++ modules on the web | wasi-sdk objects statically linked into the Rust wasm. Rejected: Emscripten (toolchain friction with wgpu) and side modules (separate memory breaks the pointer-based ABI). |
 | 11 (deferred) | macOS packaging and signing | `.app` bundles, ad-hoc signing for dev hot reload, Developer ID plus notarization for shipping. |
 | all | Parity and golden-image policy | Byte-identical C++ vs Rust (and graphs) on the same machine; SSIM tolerance across platforms and tiers; performance budgets measured by hand. |
 
 ## Future and stretch
-Multi-threaded system scheduler, hardware ray-traced reflections, mesh shaders and virtual geometry, mobile targets, exporting graphs to native code, and a restricted C++→Rust conversion tool for porting math and utility code.
+Mobile targets, exporting graphs to native code, a restricted C++→Rust conversion tool for porting math and utility code, and an MCP transport over streamable HTTP for assistants on other machines.

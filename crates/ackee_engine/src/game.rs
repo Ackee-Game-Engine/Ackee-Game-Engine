@@ -633,6 +633,10 @@ pub fn process_requests(world: &mut World) {
             emitter.burst(count);
         }
     }
+    if let Some(audio) = world.resource_mut::<Audio>() {
+        // In a browser, output starts at the first user gesture and not before.
+        audio.poll_unlock();
+    }
     for (path, volume) in requests.sounds {
         if let Some(audio) = world.resource_mut::<Audio>() {
             audio.play(assets.root.join(path), volume);

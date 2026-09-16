@@ -26,9 +26,9 @@ use std::sync::{Arc, RwLock};
 pub use pack::{Pack, PackEntry, PackWriter, content_hash};
 #[cfg(feature = "disk")]
 pub use save::DirectorySaveStore;
+pub use save::{MemorySaveStore, SaveStore, SharedSaveStore, slot_file_name};
 #[cfg(target_arch = "wasm32")]
 pub use save_web::IndexedDbSaveStore;
-pub use save::{MemorySaveStore, SaveStore, SharedSaveStore, slot_file_name};
 pub use task::{Pending, spawn_blocking};
 
 /// Where mounted files come from. Names are relative, with `/` separators.

@@ -13,5 +13,10 @@ ackee_vfs.workspace = true
 ackee_core.workspace = true
 kira.workspace = true
 
+# Browser audio runs on the main thread and waits for a user gesture to start.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "0.2"
+web-sys = { version = "0.3", features = ["Document", "EventTarget", "Window"] }
+
 [lints]
 workspace = true

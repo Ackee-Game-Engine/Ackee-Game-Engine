@@ -36,6 +36,9 @@ use ackee_project::launcher::{LauncherConfig, user_cache_dir, user_save_dir};
 
 pub use ackee_engine::script_host::ffi;
 
+#[cfg(target_arch = "wasm32")]
+pub mod web;
+
 /// A gameplay module linked into the executable instead of loaded from a library.
 #[derive(Debug, Clone, Copy)]
 pub struct StaticModule {
@@ -172,7 +175,7 @@ fn parse_args() -> Result<Args, String> {
 }
 
 /// The runtime's network settings from a project's `[net]` section.
-fn net_config(section: &ackee_project::NetSection) -> ackee_engine::net::NetConfig {
+pub(crate) fn net_config(section: &ackee_project::NetSection) -> ackee_engine::net::NetConfig {
     ackee_engine::net::NetConfig {
         tick_rate: section.tick_rate,
         snapshot_rate: section.snapshot_rate,
@@ -245,7 +248,7 @@ fn apply_launcher(args: &mut Args, path: &Path) -> Result<(), String> {
 }
 
 /// A launcher file's graph modules, with directories relative to it.
-fn graph_modules(config: &LauncherConfig, base: &Path) -> Vec<(String, PathBuf)> {
+pub(crate) fn graph_modules(config: &LauncherConfig, base: &Path) -> Vec<(String, PathBuf)> {
     config
         .game
         .graphs
@@ -401,6 +404,8 @@ fn run(static_modules: &[StaticModule]) -> Result<(), String> {
         return Err("--connect and --listen can't be used together".into());
     }
     // Resolve the server's address now, so a bad name fails before a window opens.
+    // Only the native build dials a server from the command line.
+    #[cfg_attr(target_arch = "wasm32", allow(unused_variables))]
     let connect = args
         .connect
         .as_deref()
@@ -539,7 +544,9 @@ fn run(static_modules: &[StaticModule]) -> Result<(), String> {
                         .into(),
                 );
             }
-            // Networked play starts once the level has loaded (both sides need its ids).
+            // Networked play starts once the level has loaded (both sides need its ids). The
+            // UDP transport is native; a web build joins over WebTransport or WebSocket.
+            #[cfg(not(target_arch = "wasm32"))]
             if let Some(server) = connect {
                 app.add_startup_system(move |world| {
                     match ackee_engine::netplay::join_udp(world, server) {
@@ -548,6 +555,7 @@ fn run(static_modules: &[StaticModule]) -> Result<(), String> {
                     }
                 });
             }
+            #[cfg(not(target_arch = "wasm32"))]
             if let Some(listen) = args.listen {
                 app.add_startup_system(move |world| {
                     match ackee_engine::netplay::host_udp(

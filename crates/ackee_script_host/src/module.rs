@@ -2,7 +2,10 @@
 
 use std::alloc::Layout;
 use std::fmt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(feature = "dynamic-modules")]
+use std::path::PathBuf;
+#[cfg(feature = "dynamic-modules")]
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use ackee_reflect::{EventDesc, FieldDesc, FunctionDesc};

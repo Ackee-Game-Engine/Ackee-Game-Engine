@@ -158,7 +158,11 @@ pub async fn fetch(url: &str, progress: &Progress) -> Result<Vec<u8>, String> {
 fn error_text(value: &wasm_bindgen::JsValue) -> String {
     value
         .as_string()
-        .or_else(|| js_sys::Reflect::get(value, &"message".into()).ok()?.as_string())
+        .or_else(|| {
+            js_sys::Reflect::get(value, &"message".into())
+                .ok()?
+                .as_string()
+        })
         .unwrap_or_else(|| "network error".into())
 }
 

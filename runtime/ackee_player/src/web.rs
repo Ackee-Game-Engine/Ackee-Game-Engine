@@ -60,17 +60,14 @@ pub fn start(static_modules: &'static [StaticModule], options: WebOptions) {
     });
 }
 
-async fn run(
-    static_modules: &'static [StaticModule],
-    options: WebOptions,
-) -> Result<(), String> {
+async fn run(static_modules: &'static [StaticModule], options: WebOptions) -> Result<(), String> {
     let tier = requested_tier();
     apply_tier(tier);
 
     let progress = Arc::new(vfs::http::Progress::default());
     let config = vfs::http::fetch(&options.game, &progress).await?;
-    let config = String::from_utf8(config)
-        .map_err(|_| format!("`{}` is not UTF-8 text", options.game))?;
+    let config =
+        String::from_utf8(config).map_err(|_| format!("`{}` is not UTF-8 text", options.game))?;
     let config = LauncherConfig::parse(&config)?;
 
     // The pack is the game: show how much of it has arrived while it downloads.
@@ -88,7 +85,10 @@ async fn run(
         // A game without a pack reads loose files from the page's origin, which is only
         // useful while developing; every packaged web build has one.
         None => {
-            return Err("this game has no content pack; package it with `ackee package --target web`".into());
+            return Err(
+                "this game has no content pack; package it with `ackee package --target web`"
+                    .into(),
+            );
         }
     }
     hide_loading(&options.loading_id);
@@ -101,7 +101,8 @@ async fn run(
             .map_err(|e| e.to_string())?;
     }
     for (name, dir) in crate::graph_modules(&config, &root) {
-        app.load_graph_module(&name, &dir).map_err(|e| e.to_string())?;
+        app.load_graph_module(&name, &dir)
+            .map_err(|e| e.to_string())?;
     }
 
     let layers = &config.physics.layers;
@@ -115,6 +116,7 @@ async fn run(
         height: size.1,
         vsync: config.window.vsync,
         resizable: true,
+        canvas: Some(canvas.clone()),
     })
     .add_plugin(ackee_engine::game::GamePlugin {
         assets: ackee_engine::game::GameAssets {
@@ -129,8 +131,10 @@ async fn run(
         physics_layers,
         net: crate::net_config(&config.net),
     });
-    app.world_mut().insert_resource(ackee_engine::game::Saves(saves));
-    ackee_engine::platform::web::attach_canvas(&mut app, canvas);
+    app.world_mut()
+        .insert_resource(ackee_engine::game::Saves(saves));
+    // A browser only gives a game the mouse after the player asks for it.
+    lock_pointer_on_click(&canvas);
     app.run().map_err(|e| e.to_string())
 }
 
@@ -155,7 +159,10 @@ fn apply_tier(tier: Option<String>) {
             ackee_engine::render::request_backends(Some(wgpu::Backends::BROWSER_WEBGPU));
         }
         Some(other) => {
-            ackee_engine::core::log::warn!(tier = other, "unknown ?tier= (expected webgpu or webgl2)");
+            ackee_engine::core::log::warn!(
+                tier = other,
+                "unknown ?tier= (expected webgpu or webgl2)"
+            );
         }
         None => {}
     }
@@ -205,12 +212,37 @@ fn canvas(id: &str) -> Result<web_sys::HtmlCanvasElement, String> {
 fn canvas_size(canvas: &web_sys::HtmlCanvasElement) -> (u32, u32) {
     let scale = web_sys::window().map_or(1.0, |window| window.device_pixel_ratio());
     let rect = canvas.get_bounding_client_rect();
-    let width = if rect.width() > 0.0 { rect.width() } else { 1280.0 };
-    let height = if rect.height() > 0.0 { rect.height() } else { 720.0 };
+    let width = if rect.width() > 0.0 {
+        rect.width()
+    } else {
+        1280.0
+    };
+    let height = if rect.height() > 0.0 {
+        rect.height()
+    } else {
+        720.0
+    };
     (
         ((width * scale).round() as u32).max(1),
         ((height * scale).round() as u32).max(1),
     )
+}
+
+/// Captures the mouse when the canvas is clicked, which is the only moment a browser lets a
+/// page ask. Escape gives it back, and the browser says so; the game sees the difference as
+/// cursor movement that no longer stops at the edge of the canvas.
+fn lock_pointer_on_click(canvas: &web_sys::HtmlCanvasElement) {
+    let target = canvas.clone();
+    let on_click = wasm_bindgen::prelude::Closure::<dyn FnMut()>::new(move || {
+        target.request_pointer_lock();
+    });
+    if canvas
+        .add_event_listener_with_callback("click", on_click.as_ref().unchecked_ref())
+        .is_ok()
+    {
+        // The listener lives as long as the page does.
+        on_click.forget();
+    }
 }
 
 /// Follows a download in the page's loading element, until it finishes.

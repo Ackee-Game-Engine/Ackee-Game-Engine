@@ -12,9 +12,11 @@ use ackee_core::math::Vec3;
 use ackee_ecs::World;
 use ackee_render::{
     Camera, DebugView, DirectionalLight, MaterialDesc, MeshRenderer, PointLight, RenderError,
-    Renderer, Tier, VOXEL_RESOLUTION, VoxelSettings, VoxelSnapshot,
+    Renderer, TerrainDesc, TerrainLayerLook, TerrainRenderer, Tier, VOXEL_RESOLUTION,
+    VoxelSettings, VoxelSnapshot,
 };
 use ackee_scene::Transform;
+use ackee_terrain::{TerrainAsset, TerrainLayer};
 
 const WIDTH: u32 = 160;
 const HEIGHT: u32 = 120;
@@ -390,4 +392,144 @@ fn the_debug_view_follows_the_light_and_not_just_the_albedo() {
         total(&night),
         total(&daylight)
     );
+}
+
+/// A terrain of `tiles` 64 m tiles whose samples come from `heights`, placed at the origin and
+/// reaching 100 m up, with a camera 1 m above the ground at `look`.
+fn ground(renderer: &mut Renderer, tiles: (u32, u32), heights: impl Fn(u32, u32) -> u16) -> World {
+    renderer.set_voxel_settings(VoxelSettings {
+        enabled: true,
+        ..Default::default()
+    });
+    let asset = TerrainAsset::from_heights(tiles, vec![TerrainLayer::new("ground")], heights);
+    let mut world = World::new();
+    world.spawn_bundle((
+        Transform::from_xyz(0.0, 11.0, 0.0).looking_to(Vec3::NEG_Z, Vec3::Y),
+        Camera {
+            far: 500.0,
+            ..Default::default()
+        },
+    ));
+    world.spawn_bundle((
+        // Straight down, so a flat terrain's voxels are lit and a slope's are shaded by angle.
+        Transform::default().looking_to(Vec3::new(0.01, -1.0, 0.0), Vec3::Y),
+        DirectionalLight::default(),
+    ));
+    let desc = TerrainDesc {
+        tiles,
+        world_size: 64.0 * tiles.0 as f32,
+        height_scale: 100.0,
+        layers: vec![TerrainLayerLook {
+            albedo: [0.1, 0.2, 0.8],
+            roughness: 0.9,
+            ..Default::default()
+        }],
+        height_blend: 0.2,
+        macro_variation: 0.0,
+        detail: 2.0,
+        slots: 16,
+    };
+    let terrain = renderer.create_terrain(&desc);
+    for (x, z) in asset.manifest.tile_coords() {
+        assert!(renderer.upload_terrain_tile(terrain, x, z, asset.tile(x, z)));
+    }
+    world.spawn_bundle((Transform::default(), TerrainRenderer { terrain }));
+    world
+}
+
+/// 10 m of a 100 m height scale.
+const TEN_METERS: u16 = 6553;
+
+#[test]
+fn a_flat_terrain_fills_one_voxel_under_every_column() {
+    let Some(mut renderer) = headless_renderer() else {
+        return;
+    };
+    let world = ground(&mut renderer, (1, 1), |_, _| TEN_METERS);
+    let Some(clipmap) = voxelize(&mut renderer, &world) else {
+        return;
+    };
+    let height = f32::from(TEN_METERS) / 65535.0 * 100.0;
+    // The cascade is 16 m across around a camera 1 m up, so it holds all 64 x 64 of its
+    // columns of ground and exactly one voxel in each.
+    assert_eq!(clipmap.filled_count(), 64 * 64);
+    for (x, z) in [(0.0, 0.0), (5.0, -5.0), (-7.0, 3.0)] {
+        let on_the_ground = Vec3::new(x, height, z);
+        assert!(clipmap.filled(on_the_ground), "the ground at {x}, {z}");
+        assert!(!clipmap.filled(on_the_ground + Vec3::Y * 0.5));
+        assert!(!clipmap.filled(on_the_ground - Vec3::Y * 0.5));
+    }
+    // The layer's albedo, and the sun straight overhead lighting it.
+    let voxel = clipmap.at(clipmap.coord_of(Vec3::new(0.0, height, 0.0)).unwrap());
+    assert!(voxel[2] > voxel[0] * 3 && voxel[3] == 255, "{voxel:?}");
+    let lit = clipmap.light_at(Vec3::new(0.0, height, 0.0));
+    assert!(lit[2] > lit[0] * 3.0 && lit[2] > 0.01, "{lit:?}");
+}
+
+#[test]
+fn a_slope_puts_its_voxels_along_the_hill() {
+    let Some(mut renderer) = headless_renderer() else {
+        return;
+    };
+    // A ramp along X: a metre of height every 8 m, through the middle of the tile.
+    let world = ground(&mut renderer, (1, 1), |column, _| {
+        TEN_METERS + (column as f32 * 0.25 / 8.0 / 100.0 * 65535.0) as u16
+    });
+    let Some(clipmap) = voxelize(&mut renderer, &world) else {
+        return;
+    };
+    // Still one voxel per column, and the ground rises from one side to the other.
+    assert_eq!(clipmap.filled_count(), 64 * 64);
+    let height_at = |x: f32| -> Option<f32> {
+        // Any height inside the cascade will do; the column is what matters.
+        let coord = clipmap.coord_of(Vec3::new(x, 11.0, 0.0))?;
+        (0..64)
+            .find(|&y| clipmap.at([coord[0], y, coord[2]])[3] > 0)
+            .map(|y| clipmap.cascade.origin.y + (y as f32 + 0.5) * clipmap.cascade.voxel_size)
+    };
+    let west = height_at(-6.0).expect("ground to the west");
+    let east = height_at(6.0).expect("ground to the east");
+    assert!(
+        east - west > 1.0 && east - west < 2.0,
+        "12 m along a 1-in-8 ramp is about 1.5 m: {west} to {east}"
+    );
+}
+
+#[test]
+fn a_hole_in_the_ground_leaves_its_voxels_empty() {
+    let Some(mut renderer) = headless_renderer() else {
+        return;
+    };
+    renderer.set_voxel_settings(VoxelSettings {
+        enabled: true,
+        ..Default::default()
+    });
+    let mut asset =
+        TerrainAsset::from_heights((1, 1), vec![TerrainLayer::new("ground")], |_, _| TEN_METERS);
+    // The tile is 64 m of 256 cells, and the camera stands over its middle: a 40-cell hole
+    // there is 10 m across, well inside the finest cascade.
+    for row in 108..148 {
+        for column in 108..148 {
+            asset.tile_mut(0, 0).set_hole(column, row, true);
+        }
+    }
+    let mut world = ground(&mut renderer, (1, 1), |_, _| TEN_METERS);
+    let terrain = world
+        .query::<&TerrainRenderer>()
+        .next()
+        .expect("a terrain")
+        .terrain;
+    assert!(renderer.upload_terrain_tile(terrain, 0, 0, asset.tile(0, 0)));
+    let Some(clipmap) = voxelize(&mut renderer, &world) else {
+        return;
+    };
+    let height = f32::from(TEN_METERS) / 65535.0 * 100.0;
+    assert!(
+        !clipmap.filled(Vec3::new(0.0, height, 0.0)),
+        "over the hole"
+    );
+    assert!(clipmap.filled(Vec3::new(7.0, height, 0.0)), "beside it");
+    // 40 cells of 0.25 m are 10 m, which is 40 of the cascade's columns.
+    let missing = 64 * 64 - clipmap.filled_count();
+    assert!((1000..1700).contains(&missing), "{missing} columns empty");
 }

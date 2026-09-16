@@ -157,6 +157,18 @@ impl GpuTerrain {
         self.tiles.contains_key(&(x, z))
     }
 
+    /// Every uploaded tile and the texture slot it sits in, in tile order (the map they come
+    /// from has none, and the clipmap's dispatches should not depend on it).
+    pub(crate) fn tile_slots(&self) -> Vec<crate::voxel::TileSlot> {
+        let mut tiles: Vec<crate::voxel::TileSlot> = self
+            .tiles
+            .iter()
+            .map(|(&tile, &(slot, _))| (tile, slot))
+            .collect();
+        tiles.sort_unstable();
+        tiles
+    }
+
     pub fn desc(&self) -> &TerrainDesc {
         &self.desc
     }
@@ -327,8 +339,18 @@ pub(crate) struct TerrainPipelineInputs<'a> {
 }
 
 impl TerrainGpu {
-    pub fn new(device: &wgpu::Device) -> Self {
+    /// `compute` makes the terrain bind group visible to compute shaders as well, for the
+    /// voxel clipmap's ground pass (the Full tier; the Downlevel tier has no compute at all,
+    /// and its GL backend rejects the flag).
+    pub fn new(device: &wgpu::Device, compute: bool) -> Self {
         use wgpu::util::DeviceExt;
+        let with_compute = |stages: wgpu::ShaderStages| {
+            if compute {
+                stages | wgpu::ShaderStages::COMPUTE
+            } else {
+                stages
+            }
+        };
         let texture = |binding, sample_type, visibility| wgpu::BindGroupLayoutEntry {
             binding,
             visibility,
@@ -344,7 +366,7 @@ impl TerrainGpu {
             entries: &[
                 wgpu::BindGroupLayoutEntry {
                     binding: 0,
-                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    visibility: with_compute(wgpu::ShaderStages::VERTEX_FRAGMENT),
                     ty: wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Uniform,
                         has_dynamic_offset: false,
@@ -355,42 +377,42 @@ impl TerrainGpu {
                 texture(
                     1,
                     wgpu::TextureSampleType::Uint,
-                    wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    with_compute(wgpu::ShaderStages::VERTEX_FRAGMENT),
                 ),
                 texture(
                     2,
                     wgpu::TextureSampleType::Uint,
-                    wgpu::ShaderStages::FRAGMENT,
+                    with_compute(wgpu::ShaderStages::FRAGMENT),
                 ),
                 texture(
                     3,
                     wgpu::TextureSampleType::Float { filterable: true },
-                    wgpu::ShaderStages::FRAGMENT,
+                    with_compute(wgpu::ShaderStages::FRAGMENT),
                 ),
                 wgpu::BindGroupLayoutEntry {
                     binding: 4,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    visibility: with_compute(wgpu::ShaderStages::FRAGMENT),
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
                 texture(
                     5,
                     wgpu::TextureSampleType::Float { filterable: true },
-                    wgpu::ShaderStages::FRAGMENT,
+                    with_compute(wgpu::ShaderStages::FRAGMENT),
                 ),
                 texture(
                     6,
                     wgpu::TextureSampleType::Float { filterable: true },
-                    wgpu::ShaderStages::FRAGMENT,
+                    with_compute(wgpu::ShaderStages::FRAGMENT),
                 ),
                 texture(
                     7,
                     wgpu::TextureSampleType::Float { filterable: true },
-                    wgpu::ShaderStages::FRAGMENT,
+                    with_compute(wgpu::ShaderStages::FRAGMENT),
                 ),
                 wgpu::BindGroupLayoutEntry {
                     binding: 8,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    visibility: with_compute(wgpu::ShaderStages::FRAGMENT),
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },

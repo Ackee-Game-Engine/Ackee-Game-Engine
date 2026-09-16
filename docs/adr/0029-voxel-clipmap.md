@@ -66,6 +66,29 @@ Four compute passes a frame: **clear**, **voxelize**, **resolve** and the **inje
   The cascades stack along Z in each, so one texture serves all of them; a trace clamps its Z
   within the cascade it is in, and hardware filtering never crosses the seam between two.
 
+### The ground
+Terrain never reaches the mesh voxelizer: it has no vertex buffer, only height samples in a
+texture array that the vertex shader displaces one shared grid with. It gets a pass of its own
+(`voxel_terrain.wgsl`), which is also far cheaper, because a height field has exactly one
+surface per column.
+
+- One dispatch per terrain tile and cascade whose footprints overlap, over the columns of the
+  overlap — at most 64 x 64 threads, since a cascade is 64 columns across. A thread is a voxel
+  column: it finds its cell in the tile, skips holes, reads the height, and writes the voxel
+  the surface falls in with the splat-weighted albedo of the terrain's layers and the normal of
+  the cell's bilinear patch.
+- It reads all of that through the terrain renderer's own bind group, which it keeps at group 1
+  exactly as the terrain shaders do, so the height, hole, normal and splat helpers in
+  `common/terrain.wgsl` are the same code the ground is drawn with. That layout is visible to
+  compute on the Full tier, like the frame layout.
+- Writes go through the same `atomicMax` packing, into the same buffer, between the mesh pass
+  and the resolve pass, so ground and meshes settle a shared voxel the same way.
+- **Layer textures are left out**, as material textures are on the mesh path: a voxel takes the
+  splat-weighted mix of the layers' albedo factors. The layer textures tile at a metre or two
+  and a voxel is a quarter of one; the average is what bounced light wants anyway.
+- Foliage is not in the clipmap: grass and trees are drawn by `ackee_render::foliage`, outside
+  the draw list the voxelizer walks.
+
 ### Lighting it
 - A fourth compute pass lights every voxel that holds a surface, as a Lambertian patch of it:
   the main light through the shadow cascades, the extra directional lights, and every point and
@@ -83,6 +106,10 @@ Four compute passes a frame: **clear**, **voxelize**, **resolve** and the **inje
   cluster lists) on the compute stage of any pipeline layout it is part of, out of the four
   `Limits::downlevel_defaults` allows; the injection pass has one left, which is the packed
   buffer. The Downlevel layout stays fragment-only.
+- A voxel is shaded from its middle stepped one voxel along its normal. The surface it stands
+  for lies somewhere inside it, and shading from the middle puts the sample under the ground
+  about half the time, which the shadow maps then report as shadowed — a flat terrain came out
+  black before this.
 - A voxel behind the camera falls outside every shadow cascade and is lit unshadowed. The
   cascades only reach 80 m ahead in any case, and the alternative — shadow views of their own
   for the clipmap — is a phase's worth of work for bounced light.

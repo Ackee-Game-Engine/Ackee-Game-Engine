@@ -1,5 +1,5 @@
 //! Writes the fuzz targets' seed inputs as corpora for the libFuzzer targets:
-//! `cargo run -p ackee_graph --example fuzz_seeds -- crates/ackee_graph/fuzz/corpus`.
+//! `cargo run -p ackee_graph --example graph_fuzz_seeds -- crates/ackee_graph/fuzz/corpus`.
 
 use std::path::PathBuf;
 

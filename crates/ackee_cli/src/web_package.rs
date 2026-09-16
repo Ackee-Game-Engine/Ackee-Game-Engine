@@ -44,15 +44,31 @@ pub struct WebOptions {
 pub fn build(project: &Project, packaged: &Packaged, options: &WebOptions) -> Result<(), String> {
     let name = &project.manifest.project.name;
     match project.manifest.project.language {
-        Language::Rust | Language::Graph => {}
+        Language::Rust => {}
         Language::Cpp => {
             return Err(
                 "C++ gameplay modules cannot be built for the web yet: that needs the wasi-sdk \
                  toolchain to compile them to wasm objects and link them into the player. A Rust \
-                 or graph project packages for the web today."
+                 project packages for the web today."
                     .into(),
             );
         }
+        Language::Graph => {
+            return Err(
+                "graph projects cannot be packaged for the web yet: a graph module is a \
+                 directory the host reads with `read_dir`, and a page has no directory to read. \
+                 The graphs would have to be listed in `game.toml` and loaded through the \
+                 virtual file system first."
+                    .into(),
+            );
+        }
+    }
+    if !project.manifest.graphs.is_empty() {
+        return Err(
+            "a project with `[[graphs]]` cannot be packaged for the web yet, for the same \
+             reason: graph modules are read from a directory, which a page does not have"
+                .into(),
+        );
     }
 
     // The native player and module have no place in a web build.
@@ -112,10 +128,7 @@ fn generate_crate(project: &Project) -> Result<PathBuf, String> {
          wasm-bindgen = \"{WASM_BINDGEN_VERSION}\"\n",
         forward_slashes(&engine.join("runtime/ackee_player"))
     );
-    // A graph project's gameplay is its graphs, which the player loads from the pack.
-    let modules = if project.manifest.project.language == Language::Graph {
-        String::from("&[]")
-    } else {
+    let modules = {
         let package = crate::builder::rust_package_name(project)?;
         dependencies.push_str(&format!(
             "{package} = {{ path = \"{}\" }}\n\

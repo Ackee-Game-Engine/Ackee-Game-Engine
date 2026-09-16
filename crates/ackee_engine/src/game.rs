@@ -376,7 +376,7 @@ pub fn draw_physics_debug(world: &mut World) -> usize {
     else {
         return 0;
     };
-    if world.resource::<Renderer>().is_none() {
+    if world.platform_resource::<Renderer>().is_none() {
         return 0;
     }
     let Some(physics) = world.resource_mut::<Physics>() else {
@@ -385,7 +385,7 @@ pub fn draw_physics_debug(world: &mut World) -> usize {
     let lines = physics.debug_lines(settings.mode);
     let count = lines.len();
     world
-        .resource_mut::<Renderer>()
+        .platform_resource_mut::<Renderer>()
         .expect("checked above")
         .draw_debug_lines(lines.into_iter().map(|line| ackee_render::DebugLine {
             from: line.from,
@@ -580,7 +580,7 @@ pub fn prepare_ui_images(world: &mut World) {
             _ => None,
         })
         .collect();
-    if paths.is_empty() || world.resource::<Renderer>().is_none() {
+    if paths.is_empty() || world.platform_resource::<Renderer>().is_none() {
         return;
     }
     let root = world
@@ -606,7 +606,7 @@ pub fn prepare_ui_images(world: &mut World) {
 
 /// Clears the UI commands drawn this frame and records the screen size in UI units.
 pub fn end_ui_frame(world: &mut World) {
-    let size = world.resource::<Renderer>().map(Renderer::size);
+    let size = world.platform_resource::<Renderer>().map(Renderer::size);
     if let Some(canvas) = world.resource_mut::<UiCanvas>() {
         canvas.commands.clear();
         if let Some((width, height)) = size {
@@ -878,7 +878,7 @@ fn apply_environment_in(world: &mut World, environment: EnvironmentDesc, asset_r
         environment.sky_intensity,
         asset_root,
     );
-    if let Some(renderer) = world.resource_mut::<Renderer>() {
+    if let Some(renderer) = world.platform_resource_mut::<Renderer>() {
         let settings = ackee_render::PostSettings {
             exposure: environment.exposure,
             bloom_threshold: environment.bloom_threshold,
@@ -915,7 +915,7 @@ pub struct LoadedSky(pub Option<String>);
 /// Loads the scene's sky into the renderer for the skybox and image-based lighting, or
 /// removes it.
 fn apply_sky(world: &mut World, skybox: Option<&str>, intensity: f32, asset_root: &Path) {
-    if world.resource::<Renderer>().is_none() {
+    if world.platform_resource::<Renderer>().is_none() {
         return;
     }
     let loaded = world.resource::<LoadedSky>().and_then(|l| l.0.as_deref());
@@ -931,13 +931,13 @@ fn apply_sky(world: &mut World, skybox: Option<&str>, intensity: f32, asset_root
                 },
             );
         world
-            .resource_mut::<Renderer>()
+            .platform_resource_mut::<Renderer>()
             .expect("checked above")
             .set_environment(environment.as_ref());
         world.insert_resource(LoadedSky(skybox.map(str::to_owned)));
     }
     world
-        .resource_mut::<Renderer>()
+        .platform_resource_mut::<Renderer>()
         .expect("checked above")
         .set_environment_intensity(intensity);
 }
@@ -962,7 +962,7 @@ pub struct LoadedLightProbes {
 /// loaded). `force` loads it even when the same file is already loaded. A missing file leaves
 /// the scene without probes and logs a hint to bake.
 pub fn load_light_probes(world: &mut World, path: &Path, force: bool) {
-    if world.resource::<Renderer>().is_none() {
+    if world.platform_resource::<Renderer>().is_none() {
         return;
     }
     let modified = std::fs::metadata(path).and_then(|m| m.modified()).ok();
@@ -981,7 +981,7 @@ pub fn load_light_probes(world: &mut World, path: &Path, force: bool) {
         }
     };
     world
-        .resource_mut::<Renderer>()
+        .platform_resource_mut::<Renderer>()
         .expect("checked above")
         .set_light_probes(volume.as_ref());
     world.insert_resource(loaded);
@@ -1032,12 +1032,12 @@ pub fn despawn_entity(world: &mut World, entity: Entity) -> bool {
     for &member in family.iter().rev() {
         if world.get::<LightProbes>(member).is_some() {
             world.remove_resource::<LoadedLightProbes>();
-            if let Some(renderer) = world.resource_mut::<Renderer>() {
+            if let Some(renderer) = world.platform_resource_mut::<Renderer>() {
                 renderer.set_light_probes(None);
             }
         }
         if let Some(terrain) = world.get::<TerrainRenderer>(member).copied()
-            && let Some(renderer) = world.resource_mut::<Renderer>()
+            && let Some(renderer) = world.platform_resource_mut::<Renderer>()
         {
             renderer.destroy_terrain(terrain.terrain);
         }
@@ -1075,7 +1075,7 @@ fn release_material(world: &mut World, material: Handle<Material>) {
             cache.materials.remove(&key);
         }
     }
-    if free && let Some(renderer) = world.resource_mut::<Renderer>() {
+    if free && let Some(renderer) = world.platform_resource_mut::<Renderer>() {
         renderer.remove_material(material);
     }
 }
@@ -1491,7 +1491,7 @@ fn reload_changed_shaders(world: &mut World) {
     let first = world
         .resource_mut::<AssetWatch>()
         .is_some_and(|watch| !std::mem::replace(&mut watch.shaders_watched, true));
-    let Some(renderer) = world.resource_mut::<Renderer>() else {
+    let Some(renderer) = world.platform_resource_mut::<Renderer>() else {
         return;
     };
     if first {
@@ -1546,7 +1546,7 @@ pub fn reload_changed_render_assets(world: &mut World) {
 
     let (Some(mut cache), true) = (
         world.remove_resource::<RenderAssetCache>(),
-        world.resource::<Renderer>().is_some(),
+        world.platform_resource::<Renderer>().is_some(),
     ) else {
         return;
     };
@@ -1559,7 +1559,9 @@ pub fn reload_changed_render_assets(world: &mut World) {
         })
         .map(|(path, _)| path.clone())
         .collect();
-    let renderer = world.resource_mut::<Renderer>().expect("checked above");
+    let renderer = world
+        .platform_resource_mut::<Renderer>()
+        .expect("checked above");
     for path in changed {
         let handles: Vec<Handle<GpuTexture>> = cache
             .textures
@@ -1661,7 +1663,7 @@ fn mesh_desc_path(mesh: &MeshDesc) -> Option<&str> {
 
 /// Loads (once) and uploads an image file. `None` without a renderer or if loading fails.
 fn load_texture(world: &mut World, path: &Path) -> Option<Handle<GpuTexture>> {
-    world.resource::<Renderer>()?;
+    world.platform_resource::<Renderer>()?;
     if world.resource::<RenderAssetCache>().is_none() {
         world.insert_resource(RenderAssetCache::default());
     }
@@ -1674,7 +1676,7 @@ fn load_texture(world: &mut World, path: &Path) -> Option<Handle<GpuTexture>> {
     match ackee_asset::load_image(path) {
         Ok(image) => {
             let handle = world
-                .resource_mut::<Renderer>()
+                .platform_resource_mut::<Renderer>()
                 .expect("checked above")
                 .upload_texture(&image);
             let cache = world
@@ -1702,7 +1704,7 @@ fn attach_terrain_renderer(
     terrain: &ackee_terrain::Terrain,
     asset_root: &Path,
 ) {
-    if world.resource::<Renderer>().is_none() {
+    if world.platform_resource::<Renderer>().is_none() {
         return;
     }
     let asset = match ackee_terrain::TerrainAsset::load(&terrain.asset) {
@@ -1729,7 +1731,7 @@ fn attach_terrain_renderer(
             })
         })
         .collect();
-    let Some(renderer) = world.resource_mut::<Renderer>() else {
+    let Some(renderer) = world.platform_resource_mut::<Renderer>() else {
         return;
     };
     let layout = terrain.layout(manifest);
@@ -1800,7 +1802,7 @@ fn attach_mesh(
     asset_root: &Path,
 ) {
     let mesh = mesh_desc;
-    if world.resource::<Renderer>().is_none() {
+    if world.platform_resource::<Renderer>().is_none() {
         // Headless simulation: nothing to draw, but a skinned model's animator and ragdoll
         // still run, so replays and parity tests play out as they do on screen.
         attach_headless_animator(world, entity, mesh, desc, asset_root);
@@ -1812,7 +1814,9 @@ fn attach_mesh(
     let mut cache = world
         .remove_resource::<RenderAssetCache>()
         .expect("inserted above");
-    let renderer = world.resource_mut::<Renderer>().expect("checked above");
+    let renderer = world
+        .platform_resource_mut::<Renderer>()
+        .expect("checked above");
 
     let key = format!("{mesh:?}");
     let mesh_handle = match cache.meshes.get(&key) {

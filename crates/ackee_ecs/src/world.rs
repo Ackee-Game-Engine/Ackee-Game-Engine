@@ -456,6 +456,96 @@ impl World {
         result
     }
 
+    // ----- Platform resources -------------------------------------------------------------
+
+    /// Inserts a resource that is thread-bound on some platforms and not on others.
+    ///
+    /// GPU handles are the case this exists for: on native targets wgpu's are `Send + Sync` and
+    /// belong with every other resource, while a single-threaded web build's are `Rc`-based and
+    /// cannot leave the thread they were made on. Rather than weaken the bound everywhere, or
+    /// mark those handles `Send` on the web and hope (ADR 0010), the engine stores them through
+    /// these four methods: an ordinary resource where the platform allows it, a non-`Send` one
+    /// where it does not.
+    ///
+    /// Code that runs on both platforms must reach such a resource through
+    /// [`World::platform_resource`] and its siblings, never through [`World::resource`].
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn insert_platform_resource<R: Send + Sync + 'static>(&mut self, resource: R) {
+        self.insert_resource(resource);
+    }
+
+    /// See [`World::insert_platform_resource`].
+    #[cfg(target_arch = "wasm32")]
+    pub fn insert_platform_resource<R: 'static>(&mut self, resource: R) {
+        self.insert_non_send(resource);
+    }
+
+    /// A resource inserted with [`World::insert_platform_resource`].
+    pub fn platform_resource<R: 'static>(&self) -> Option<&R> {
+        #[cfg(not(target_arch = "wasm32"))]
+        return self
+            .resources
+            .get(&TypeId::of::<R>())
+            .and_then(|r| r.downcast_ref());
+        #[cfg(target_arch = "wasm32")]
+        return self.non_send();
+    }
+
+    /// A resource inserted with [`World::insert_platform_resource`], mutably.
+    pub fn platform_resource_mut<R: 'static>(&mut self) -> Option<&mut R> {
+        #[cfg(not(target_arch = "wasm32"))]
+        return self
+            .resources
+            .get_mut(&TypeId::of::<R>())
+            .and_then(|r| r.downcast_mut());
+        #[cfg(target_arch = "wasm32")]
+        return self.non_send_mut();
+    }
+
+    /// Like [`World::resource_scope`], for a resource inserted with
+    /// [`World::insert_platform_resource`]: the resource is taken out for the call, so systems
+    /// can touch the rest of the world while holding it.
+    ///
+    /// Panics if the resource doesn't exist.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn platform_resource_scope<R: Send + Sync + 'static, U>(
+        &mut self,
+        f: impl FnOnce(&mut World, &mut R) -> U,
+    ) -> U {
+        let mut resource = self.take_platform_resource::<R>();
+        let result = f(self, &mut resource);
+        self.insert_platform_resource(resource);
+        result
+    }
+
+    /// See [`World::platform_resource_scope`].
+    #[cfg(target_arch = "wasm32")]
+    pub fn platform_resource_scope<R: 'static, U>(
+        &mut self,
+        f: impl FnOnce(&mut World, &mut R) -> U,
+    ) -> U {
+        let mut resource = self.take_platform_resource::<R>();
+        let result = f(self, &mut resource);
+        self.insert_platform_resource(resource);
+        result
+    }
+
+    fn take_platform_resource<R: 'static>(&mut self) -> R {
+        self.remove_platform_resource::<R>()
+            .unwrap_or_else(|| panic!("resource {} does not exist", std::any::type_name::<R>()))
+    }
+
+    /// Takes a resource inserted with [`World::insert_platform_resource`] out of the world.
+    pub fn remove_platform_resource<R: 'static>(&mut self) -> Option<R> {
+        #[cfg(not(target_arch = "wasm32"))]
+        return self.resources.remove(&TypeId::of::<R>()).map(|old| {
+            *old.downcast::<R>()
+                .expect("resource map is keyed by TypeId")
+        });
+        #[cfg(target_arch = "wasm32")]
+        return self.remove_non_send();
+    }
+
     // ----- Non-Send resources -------------------------------------------------------------
 
     /// Inserts a resource that must stay on this thread (e.g. GPU or audio handles on

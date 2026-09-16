@@ -619,7 +619,8 @@ pub fn host_udp(world: &mut World, bind: SocketAddr, role: NetRole) -> Result<So
     Ok(host(world, bind, None, role)?.udp)
 }
 
-/// Where a hosted game can be reached.
+/// Where a hosted game can be reached. Hosting is native: a page cannot listen.
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HostAddresses {
     /// Where native clients connect.

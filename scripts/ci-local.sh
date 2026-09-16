@@ -20,8 +20,10 @@
 #                 default compiler elsewhere), warnings as errors, with ctest
 #   cpp-sdk-linux the C++ SDK with GCC 13, GCC 14 and Clang 18 in C++20/23/26
 #                 (scripts/cpp-sdk-matrix.sh; through WSL on Windows)
-#   wasm-check    `cargo check --target wasm32-unknown-unknown` for the runtime crates the web
-#                 player needs (with and without deterministic physics)
+#   wasm-check    `cargo check --target wasm32-unknown-unknown` for the web player and the
+#                 runtime crates it needs (with and without deterministic physics)
+#   web-build     packages a sample for the web (needs wasm-bindgen-cli) and checks the binary
+#                 against the 15 MB raw / 5 MB brotli budget
 #   downlevel-gl  the lights sample in C++ and Rust on the Downlevel tier through wgpu's GL
 #                 backend and Mesa llvmpipe (scripts/downlevel-gl.sh; through WSL on Windows)
 #
@@ -45,7 +47,7 @@ export CARGO_PROFILE_DEV_DEBUG=line-tables-only
 export ACKEE_REQUIRE_GPU=1
 export ACKEE_REQUIRE_CPP=1
 
-all_steps=(editions fmt clippy clippy-msrv test test-msrv parity determinism miri book cpp-sdk cpp-sdk-linux wasm-check downlevel-gl)
+all_steps=(editions fmt clippy clippy-msrv test test-msrv parity determinism miri book cpp-sdk cpp-sdk-linux wasm-check web-build downlevel-gl)
 steps=("$@")
 if [[ ${#steps[@]} -eq 0 ]]; then
     steps=("${all_steps[@]}")
@@ -130,13 +132,55 @@ step_wasm_check() {
         echo "the wasm32-unknown-unknown target is not installed: rustup target add wasm32-unknown-unknown"
         return 1
     fi
-    cargo check --target wasm32-unknown-unknown \
-        -p ackee_core -p ackee_ecs -p ackee_reflect -p ackee_scene -p ackee_physics \
-        -p ackee_render -p ackee_asset -p ackee_ragdoll -p ackee_terrain
+    # The whole player, which pulls in every runtime crate the web needs.
+    cargo check --target wasm32-unknown-unknown -p ackee_player
     cargo check --target wasm32-unknown-unknown -p ackee_physics --features deterministic
     cargo check --target wasm32-unknown-unknown -p ackee_vfs --no-default-features
-    cargo check --target wasm32-unknown-unknown -p ackee_net --no-default-features
-    cargo check --target wasm32-unknown-unknown -p ackee_graph
+    # The browser transports, which replace the UDP one.
+    cargo check --target wasm32-unknown-unknown -p ackee_net --no-default-features --features web
+    cargo check --target wasm32-unknown-unknown -p ackee_terrain -p ackee_ragdoll -p ackee_bake
+}
+
+# Packages a sample for the web end to end (cargo, wasm-bindgen, the page) and checks the
+# binary against the size budget: 15 MB raw and 5 MB brotli-compressed.
+step_web_build() {
+    set -e
+    local sample=${ACKEE_WEB_SAMPLE:-samples/blaster_rust}
+    local name
+    name=$(basename "$sample")
+    if ! command -v wasm-bindgen >/dev/null; then
+        local version
+        version=$(sed -n '/^name = "wasm-bindgen"$/{n;s/version = "\(.*\)"/\1/p;q;}' Cargo.lock)
+        echo "wasm-bindgen is not installed: cargo install wasm-bindgen-cli --version $version"
+        return 1
+    fi
+    cargo build -p ackee_cli -p ackee_player
+    local dist="$out/web/$name"
+    rm -rf "$dist"
+    "$(exe target/debug/ackee)" package "$sample" --target web --out "$dist"
+
+    local wasm="$dist/${name}_bg.wasm"
+    local raw
+    raw=$(wc -c < "$wasm")
+    echo "  $wasm: $((raw / 1024)) KB raw"
+    if (( raw > 15 * 1024 * 1024 )); then
+        echo "the web binary is over the 15 MB budget"
+        return 1
+    fi
+    if command -v brotli >/dev/null; then
+        local compressed
+        compressed=$(brotli -q 11 -c "$wasm" | wc -c)
+        echo "  $((compressed / 1024)) KB brotli"
+        if (( compressed > 5 * 1024 * 1024 )); then
+            echo "the web binary is over the 5 MB compressed budget"
+            return 1
+        fi
+    else
+        echo "  (install brotli to check the compressed budget)"
+    fi
+    for file in index.html "$name.js" "$name.ackpak" game.toml; do
+        [[ -f "$dist/$file" ]] || { echo "the web build has no $file"; return 1; }
+    done
 }
 
 # The Linux C++ compilers from CI (GCC 13, GCC 14 and Clang 18, C++20 to C++26) through
@@ -247,7 +291,7 @@ for step in "${steps[@]}"; do
         results+=("FAIL  $step ($(($(date +%s) - started))s, see $log)")
         failed=1
     fi
-    echo "${results[-1]}"
+    echo "${results[${#results[@]} - 1]}"
 done
 
 echo

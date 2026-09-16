@@ -98,7 +98,7 @@ impl Runner {
         // The window may have been resized while the renderer was being created.
         let size = window.inner_size();
         renderer.resize(size.width, size.height);
-        self.app.world.insert_resource(renderer);
+        self.app.world.insert_platform_resource(renderer);
         self.app.run_startup();
         window.request_redraw();
         self.window = Some(window);
@@ -150,7 +150,7 @@ impl ApplicationHandler for Runner {
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::Resized(size) => {
-                if let Some(renderer) = self.app.world.resource_mut::<Renderer>() {
+                if let Some(renderer) = self.app.world.platform_resource_mut::<Renderer>() {
                     renderer.resize(size.width, size.height);
                 }
             }

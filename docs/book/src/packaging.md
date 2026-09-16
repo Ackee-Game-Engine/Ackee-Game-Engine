@@ -22,6 +22,9 @@ files beside the pack; `ackee cook` leaves them out of packs.
 Double-click the executable (or run it from a terminal) and the game starts: with no arguments,
 the player reads `game.toml` next to itself. Zip the folder and share it.
 
+To ship to a Mac or a browser, see [macOS and the web](platforms.md): `--target macos` wraps
+this folder in a `.app` bundle and `--target web` turns it into a page.
+
 For a networked game, `ackee package --server` adds the dedicated server to the same folder:
 
 ```text
@@ -54,8 +57,9 @@ target/debug/ackee package samples/blaster_cpp --static
 ```
 
 With `--static` there is no module library: the gameplay code is linked into an executable
-built for the game. The web player needs this (browsers can't load libraries), and it's the
-simpler choice for signed macOS builds. Hot reload is off for linked modules.
+built for the game. The web player needs this (browsers can't load libraries), and a signed
+macOS build requires it, because the hardened runtime refuses to load a separately signed
+module. Hot reload is off for linked modules.
 
 ```text
 samples/blaster_cpp/dist/blaster_cpp/
@@ -133,8 +137,10 @@ map, texture, model or sound, goes through Ackee's virtual file system. It looks
 packs first and falls back to the disk, so gameplay code uses the same relative paths
 (`"prefabs/laser.ron"`) in development and in the shipped game.
 
-Save games are written to a per-user directory: `%APPDATA%\<name>\saves` on Windows and
-`$XDG_DATA_HOME/<name>/saves` (usually `~/.local/share/<name>/saves`) on Linux.
+Save games are written to a per-user directory: `%APPDATA%\<name>\saves` on Windows,
+`~/Library/Application Support/<name>/saves` on macOS and `$XDG_DATA_HOME/<name>/saves`
+(usually `~/.local/share/<name>/saves`) on Linux. A web build has no such directory and keeps
+saves in IndexedDB instead; see [macOS and the web](platforms.md).
 
 You can run any pack directly with the player:
 

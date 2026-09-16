@@ -20,13 +20,5 @@ pollster.workspace = true
 tracing.workspace = true
 wgpu.workspace = true
 
-# The browser runs the engine on one thread (no SharedArrayBuffer), where wgpu's handles are
-# Rc-based and so neither Send nor Sync. This feature marks them as both, which is sound only
-# because nothing in a web build moves them between threads -- there is no other thread. It is
-# what lets GPU resources live in the world beside every other resource, instead of the engine
-# growing a second kind of resource storage for one platform.
-[target.'cfg(target_arch = "wasm32")'.dependencies]
-wgpu = { workspace = true, features = ["fragile-send-sync-non-atomic-wasm"] }
-
 [lints]
 workspace = true

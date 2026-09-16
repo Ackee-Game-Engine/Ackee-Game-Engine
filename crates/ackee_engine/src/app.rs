@@ -151,7 +151,7 @@ impl App {
         let renderer = pollster::block_on(Renderer::headless(width, height))?;
         self.fixed_delta
             .get_or_insert(Duration::from_secs_f64(1.0 / 60.0));
-        self.world.insert_resource(renderer);
+        self.world.insert_platform_resource(renderer);
         self.run_startup();
         for _ in 0..frames {
             self.frame()?;
@@ -161,7 +161,7 @@ impl App {
         }
         let image = self
             .world
-            .resource::<Renderer>()
+            .platform_resource::<Renderer>()
             .expect("renderer resource exists")
             .read_pixels()?;
         self.run_shutdown();
@@ -222,10 +222,12 @@ impl App {
 
         self.schedule.run(&mut self.world);
 
-        if self.world.resource::<Renderer>().is_some() {
+        if self.world.platform_resource::<Renderer>().is_some() {
             ackee_core::profile_scope!("render");
             self.world
-                .resource_scope::<Renderer, _>(|world, renderer| renderer.render_world(world))?;
+                .platform_resource_scope::<Renderer, _>(|world, renderer| {
+                    renderer.render_world(world)
+                })?;
         }
         drop(frame_scope);
         ackee_core::profile::end_frame();

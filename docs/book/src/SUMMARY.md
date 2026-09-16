@@ -32,6 +32,7 @@
 - [Hot reload](hot-reload.md)
 - [Profiling](profiling.md)
 - [Cooking and packaging](packaging.md)
+- [macOS and the web](platforms.md)
 
 # Reference
 

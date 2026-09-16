@@ -207,6 +207,29 @@ objects are lit by the probes too.
 - Direct light and shadows still come from the lights at runtime; the probes add the bounced
   light and the sky's light.
 
+### The voxel clipmap
+
+Baked probes cannot follow a door opening or the sun moving, so the Full tier is growing
+lighting that updates while the game runs. The first piece is in: every frame that asks for it,
+the engine turns the scene around the camera into voxels, which the lighting passes can trace
+far more cheaply than triangles.
+
+Three grids of 64 x 64 x 64 voxels sit around the camera, each four times coarser and four
+times wider than the last: 16, 64 and 256 meters across by default. Each voxel keeps the
+albedo, the normal and the light emitted by a surface passing through it. Nothing traces them
+yet, so nothing changes in your scene.
+
+Pick **Voxels** in the editor's view menu to see them: the renderer marches a ray per pixel
+through the clipmap and tints each voxel by the grid it came from — red for the finest, then
+green and blue — which shows both the scene the lighting will trace and where each grid ends.
+The clipmap is only built while something needs it, so choosing another view costs nothing
+again.
+
+Two things it leaves out for now: characters and other skinned meshes aren't voxelized, and a
+surface's color comes from its material's base color, not from its texture.
+
+WebGL2-class GPUs have no compute shaders and build no clipmap; they stay on baked lighting.
+
 ## Ambient occlusion and anti-aliasing
 
 Both are off by default and set in the scene's `environment`:

@@ -33,6 +33,7 @@ pub mod shader;
 pub mod shadows;
 pub mod terrain;
 pub mod ui;
+pub mod voxel;
 
 pub use caps::{RenderCaps, Tier};
 pub use components::{
@@ -57,6 +58,11 @@ pub use renderer::{
 pub use terrain::{
     GpuTerrain, TerrainDesc, TerrainLayerLook, TerrainLayerTextures, TerrainRenderer,
     TerrainTextureMisfit,
+};
+
+pub use voxel::{
+    VOXEL_CASCADES, VOXEL_RESOLUTION, VOXELS_PER_CASCADE, VoxelCascade, VoxelSettings,
+    VoxelSnapshot,
 };
 
 /// Re-exported so applications can pass wgpu surface targets without a direct dependency.

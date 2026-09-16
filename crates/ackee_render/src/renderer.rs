@@ -32,6 +32,9 @@ use crate::shader::{ShaderError, ShaderSources};
 use crate::shadows::{
     CASCADE_SIZE, LOCAL_SHADOW_LAYERS_PER_LIGHT, LOCAL_SHADOW_SIZE, MAX_SHADOW_VIEWS, ShadowMaps,
 };
+use crate::voxel::{
+    VoxelClipmap, VoxelObject, VoxelSettings, VoxelShaders, VoxelSnapshot, VoxelView,
+};
 pub use ackee_scene::format::MaterialTemplate;
 
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
@@ -303,16 +306,21 @@ pub enum DebugView {
     Cascades,
     /// How many times each pixel is drawn, brighter for more.
     Overdraw,
+    /// The voxel clipmap the dynamic global illumination traces, marched a ray per pixel and
+    /// tinted by the cascade each voxel came from. Needs the Full tier; without it the scene
+    /// is drawn as usual.
+    Voxels,
 }
 
 impl DebugView {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::None,
         Self::Albedo,
         Self::Normals,
         Self::LightClusters,
         Self::Cascades,
         Self::Overdraw,
+        Self::Voxels,
     ];
 
     pub fn label(self) -> &'static str {
@@ -323,12 +331,17 @@ impl DebugView {
             Self::LightClusters => "Light clusters",
             Self::Cascades => "Shadow cascades",
             Self::Overdraw => "Overdraw",
+            Self::Voxels => "Voxels",
         }
     }
 
-    /// The shader's code for this view.
+    /// The shader's code for this view. The voxel view is a pass of its own over the finished
+    /// scene, so the forward shader draws that frame normally.
     fn code(self) -> u32 {
-        self as u32
+        match self {
+            Self::Voxels => 0,
+            other => other as u32,
+        }
     }
 }
 
@@ -601,6 +614,11 @@ pub struct Renderer {
     terrains: Pool<crate::terrain::GpuTerrain>,
     foliage: crate::foliage::FoliageGpu,
     foliage_sets: Pool<crate::foliage::GpuFoliage>,
+    /// The scene as voxels around the camera, for dynamic global illumination. `None` where
+    /// the GPU has no compute shaders or storage buffers, whatever tier is set.
+    voxels: Option<VoxelClipmap>,
+    /// Whether mesh buffers are bound as storage buffers (the voxelizer reads them there).
+    mesh_storage: bool,
 }
 
 impl Drop for Renderer {
@@ -898,6 +916,10 @@ impl Renderer {
         let particle_compute = caps
             .compute_shaders
             .then(|| ParticleCompute::new(&device, &shaders.particles, cache));
+        // The clipmap follows the adapter, not the tier, so that forcing the Downlevel tier
+        // and back doesn't have to rebuild it (or the mesh buffers it reads).
+        let mesh_storage = caps.compute_shaders && caps.storage_buffers;
+        let voxels = mesh_storage.then(|| VoxelClipmap::new(&device, &shaders.voxels(), cache));
         let gpu_timer = crate::gpu_timing::GpuTimer::new(&device, &queue);
 
         let frame_buffer = device.create_buffer(&wgpu::BufferDescriptor {
@@ -1055,6 +1077,8 @@ impl Renderer {
             terrains: Pool::new(),
             foliage,
             foliage_sets: Pool::new(),
+            voxels,
+            mesh_storage,
         };
         renderer.white_texture = renderer.upload_texture(&ImageData {
             width: 1,
@@ -1204,6 +1228,38 @@ impl Renderer {
 
     /// Shows a debug view instead of the lit scene (or the scene again with
     /// [`DebugView::None`]). Debug views skip bloom and tonemapping, so their colors are exact.
+    /// How finely the voxel clipmap holds the scene.
+    pub fn voxel_settings(&self) -> VoxelSettings {
+        self.voxels
+            .as_ref()
+            .map_or_else(VoxelSettings::default, VoxelClipmap::settings)
+    }
+
+    /// Sets how finely the voxel clipmap holds the scene. It takes effect next frame.
+    pub fn set_voxel_settings(&mut self, settings: VoxelSettings) {
+        if let Some(voxels) = &mut self.voxels {
+            voxels.set_settings(settings);
+        }
+    }
+
+    /// Whether frames build the voxel clipmap: this GPU can (the Full tier's compute passes)
+    /// and either [`VoxelSettings::enabled`] or the Voxels debug view asked for it.
+    pub fn has_voxel_clipmap(&self) -> bool {
+        self.voxels.as_ref().is_some_and(|voxels| {
+            self.caps.compute_shaders
+                && self.caps.storage_buffers
+                && (voxels.settings().enabled || self.debug_view == DebugView::Voxels)
+        })
+    }
+
+    /// Reads a cascade of the voxel clipmap back, as the last frame left it (blocks on the
+    /// GPU). `None` without a clipmap, or past [`VOXEL_CASCADES`](crate::VOXEL_CASCADES).
+    pub fn read_voxels(&self, cascade: usize) -> Option<VoxelSnapshot> {
+        let voxels = self.voxels.as_ref().filter(|_| self.has_voxel_clipmap())?;
+        (cascade < crate::voxel::VOXEL_CASCADES)
+            .then(|| voxels.snapshot(&self.device, &self.queue, cascade))
+    }
+
     pub fn set_debug_view(&mut self, view: DebugView) {
         if view == self.debug_view {
             return;
@@ -1291,6 +1347,9 @@ impl Renderer {
             )),
             (_, false) => None,
         };
+        if let Some(voxels) = &mut self.voxels {
+            voxels.rebuild_pipelines(&self.device, &shaders.voxels(), cache);
+        }
         let ui = crate::ui::UiRenderer::new(&self.device, self.color_format, &shaders.ui, cache);
         self.debug_lines.rebuild_pipelines(
             &self.device,
@@ -1712,14 +1771,14 @@ impl Renderer {
             .create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("ackee mesh vertices"),
                 contents: bytemuck::cast_slice(&vertices),
-                usage: wgpu::BufferUsages::VERTEX,
+                usage: mesh_usage(wgpu::BufferUsages::VERTEX, self.mesh_storage),
             });
         let index_buffer = self
             .device
             .create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("ackee mesh indices"),
                 contents: bytemuck::cast_slice(&mesh.indices),
-                usage: wgpu::BufferUsages::INDEX,
+                usage: mesh_usage(wgpu::BufferUsages::INDEX, self.mesh_storage),
             });
         let index_count = u32::try_from(mesh.indices.len()).expect("mesh has too many indices");
         let skin_buffer = mesh.is_skinned().then(|| {
@@ -2590,6 +2649,10 @@ impl Renderer {
         let mut transparent = Vec::new();
         // Opaque meshes (with their bounds) that may cast shadows into some shadow view.
         let mut shadow_candidates: Vec<(Draw, Aabb)> = Vec::new();
+        // Meshes to voxelize: opaque ones wherever they are, since indirect light comes from
+        // what the camera can't see as much as from what it can.
+        let voxelize = self.has_voxel_clipmap();
+        let mut voxel_objects: Vec<VoxelObject> = Vec::new();
         let mut culled = 0;
         let entries = visible
             .iter()
@@ -2616,6 +2679,17 @@ impl Renderer {
                 skin_offset: skin.map(|i| (i as u64 * self.skin_stride) as u32),
             };
             let transparent_template = desc.template == MaterialTemplate::Transparent;
+            // Skinned meshes stand still in the clipmap: the voxelizer reads a mesh's vertices
+            // as they were uploaded, without its joints.
+            if voxelize && !transparent_template && skin.is_none() {
+                voxel_objects.push(VoxelObject {
+                    mesh,
+                    model: *model,
+                    bounds,
+                    base_color: desc.base_color,
+                    emissive: desc.emissive,
+                });
+            }
             if skin.is_some() || camera_frustum.intersects(model, &bounds) {
                 if transparent_template {
                     let distance = model.w_axis.truncate().distance_squared(camera.position);
@@ -2890,6 +2964,19 @@ impl Renderer {
                 .unwrap_or_default(),
             None => Default::default(),
         };
+        if let Some(clipmap) = self.voxels.as_mut().filter(|_| voxelize) {
+            clipmap.prepare(
+                &self.device,
+                &self.queue,
+                VoxelView {
+                    camera: camera_position,
+                    inverse_view_proj: view_proj.inverse(),
+                    sun: light_transform.forward(),
+                },
+                &voxel_objects,
+                &self.meshes,
+            );
+        }
         let size = (self.width, self.height);
         let depth_desc = TextureDesc {
             label: "ackee depth",
@@ -2937,6 +3024,7 @@ impl Renderer {
             ref terrains,
             ref foliage,
             ref foliage_sets,
+            ref voxels,
             ..
         } = *self;
 
@@ -3036,6 +3124,16 @@ impl Renderer {
                 }
             });
         }
+        // The clipmap outlives the frame: it is imported rather than declared, so that the
+        // voxelize passes run even when nothing this frame reads it (the game may still ask
+        // for a cascade, and the passes past this milestone will).
+        let voxel_clipmap = voxels.as_ref().filter(|_| voxelize).map(|clipmap| {
+            let imported = graph.import("voxel clipmap", clipmap.view());
+            graph.add_pass("voxelize", &[], &[imported], |ctx| {
+                clipmap.record(ctx.encoder);
+            });
+            imported
+        });
         let overdraw = self.debug_view == DebugView::Overdraw;
         let mut forward_reads = vec![shadow_map, local_shadow_maps, light_clusters];
         if let Some(compute) = particle_compute {
@@ -3257,6 +3355,18 @@ impl Renderer {
                     screen_space.run_taa(device, ctx.encoder, &post.hdr_view);
                 },
             );
+        }
+        // The Voxels debug view replaces the finished scene, after anti-aliasing so that it
+        // doesn't blend into a history of the scene it replaced.
+        if let (Some(clipmap), Some(imported)) = (
+            voxels
+                .as_ref()
+                .filter(|_| voxelize && self.debug_view == DebugView::Voxels),
+            voxel_clipmap,
+        ) {
+            graph.add_pass("voxel debug", &[imported, hdr], &[hdr], |ctx| {
+                clipmap.draw_debug(ctx.encoder, &post.hdr_view);
+            });
         }
         graph.add_pass("post-processing", &[hdr], &[output], |ctx| {
             let target = ctx.view(output);
@@ -3667,6 +3777,10 @@ struct BuiltShaders {
     foliage_shadow: String,
     foliage_motion: String,
     foliage_cull: String,
+    voxel_clear: String,
+    voxel_scene: String,
+    voxel_resolve: String,
+    voxel_debug: String,
     /// Built with `DEPTH_PACKED`: the pre-pass depth goes into 8-bit channels.
     packed_depth: bool,
 }
@@ -3701,6 +3815,10 @@ impl BuiltShaders {
             foliage_motion: sources.build("foliage_motion.wgsl", defines)?,
             foliage_cull: sources.build("foliage_cull.wgsl", defines)?,
             lit_particles: sources.build("lit_particles.wgsl", defines)?,
+            voxel_clear: sources.build("voxel_clear.wgsl", defines)?,
+            voxel_scene: sources.build("voxel_scene.wgsl", defines)?,
+            voxel_resolve: sources.build("voxel_resolve.wgsl", defines)?,
+            voxel_debug: sources.build("voxel_debug.wgsl", defines)?,
             packed_depth,
         })
     }
@@ -3719,6 +3837,24 @@ impl BuiltShaders {
             bounds: &self.cluster_bounds,
             cull: &self.cluster_cull,
         }
+    }
+
+    fn voxels(&self) -> VoxelShaders<'_> {
+        VoxelShaders {
+            clear: &self.voxel_clear,
+            scene: &self.voxel_scene,
+            resolve: &self.voxel_resolve,
+            debug: &self.voxel_debug,
+        }
+    }
+}
+
+/// A mesh buffer's usages: also a storage buffer where the voxelizer can read it.
+fn mesh_usage(usage: wgpu::BufferUsages, storage: bool) -> wgpu::BufferUsages {
+    if storage {
+        usage | wgpu::BufferUsages::STORAGE
+    } else {
+        usage
     }
 }
 

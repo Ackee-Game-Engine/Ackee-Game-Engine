@@ -14,7 +14,7 @@ ackee_audio.workspace = true
 ackee_core.workspace = true
 ackee_ecs.workspace = true
 ackee_graph.workspace = true
-ackee_net.workspace = true
+ackee_net = { workspace = true, default-features = false }
 ackee_physics.workspace = true
 ackee_ragdoll.workspace = true
 ackee_terrain.workspace = true
@@ -39,3 +39,9 @@ ackee_bake.workspace = true
 ackee_project.workspace = true
 image.workspace = true
 pollster.workspace = true
+
+# The UDP transport and loadable gameplay modules are native-only: the web player connects over
+# WebTransport or WebSocket, and links its modules in.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+ackee_net = { workspace = true, features = ["udp"] }
+ackee_script_host = { workspace = true, features = ["dynamic-modules"] }

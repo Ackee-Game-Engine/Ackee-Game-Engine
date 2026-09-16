@@ -688,7 +688,11 @@ impl Renderer {
 
     /// A wgpu instance configured from the environment (`WGPU_BACKEND` and friends).
     pub fn create_instance() -> wgpu::Instance {
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env())
+        let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
+        if let Some(backends) = requested_backends() {
+            descriptor.backends = backends;
+        }
+        wgpu::Instance::new(descriptor)
     }
 
     fn build(
@@ -3855,4 +3859,19 @@ fn newest_modification(dir: &std::path::Path) -> Option<std::time::SystemTime> {
         }
     }
     newest
+}
+
+/// Backends the next instance may use, when something other than the environment chooses: the
+/// web player, which asks for WebGL2 when the page says `?tier=webgl2`.
+static REQUESTED_BACKENDS: std::sync::RwLock<Option<wgpu::Backends>> =
+    std::sync::RwLock::new(None);
+
+/// Restricts which backends [`Renderer::create_instance`] may use. Call it before the renderer
+/// is created; `None` puts the choice back in wgpu's (and `WGPU_BACKEND`'s) hands.
+pub fn request_backends(backends: Option<wgpu::Backends>) {
+    *REQUESTED_BACKENDS.write().unwrap_or_else(|e| e.into_inner()) = backends;
+}
+
+fn requested_backends() -> Option<wgpu::Backends> {
+    *REQUESTED_BACKENDS.read().unwrap_or_else(|e| e.into_inner())
 }

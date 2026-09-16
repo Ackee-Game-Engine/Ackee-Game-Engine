@@ -12,7 +12,7 @@ publish = false
 ackee_core.workspace = true
 ackee_ecs.workspace = true
 ackee_graph.workspace = true
-ackee_net.workspace = true
+ackee_net = { workspace = true, default-features = false }
 ackee_physics.workspace = true
 ackee_platform.workspace = true
 ackee_ragdoll.workspace = true
@@ -20,7 +20,7 @@ ackee_reflect.workspace = true
 ackee_render.workspace = true
 ackee_scene.workspace = true
 ackee_script_api.workspace = true
-libloading.workspace = true
+libloading = { workspace = true, optional = true }
 
 [dev-dependencies]
 # The native component of the dispatch bench.
@@ -35,3 +35,13 @@ harness = false
 
 [lints]
 workspace = true
+
+# The UDP transport is native-only; the web player connects over WebTransport or WebSocket.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+ackee_net = { workspace = true, features = ["udp"] }
+
+[features]
+default = ["dynamic-modules"]
+# Load gameplay modules from library files, and hot-reload them when they change. Off for the
+# web player, which links its modules into the wasm binary (`register_static`).
+dynamic-modules = ["dep:libloading"]

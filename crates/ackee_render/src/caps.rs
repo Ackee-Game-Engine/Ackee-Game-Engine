@@ -6,7 +6,34 @@
 //!   uniform buffers and textures. wgpu's GL backend, WebGL2 and old mobile GPUs.
 //!
 //! Features state what they do on each tier. `ACKEE_RENDER_TIER=downlevel` forces the
-//! Downlevel tier on a capable GPU, for testing.
+//! Downlevel tier on a capable GPU, for testing. A browser has no environment to read, so the
+//! web player calls [`request_tier`] with what `?tier=` said before creating the renderer.
+
+/// The tier asked for, when something other than the environment asks: the web player, from
+/// the page's `?tier=` parameter.
+static REQUESTED_TIER: std::sync::RwLock<Option<String>> = std::sync::RwLock::new(None);
+
+/// Asks for a tier by name (`full`, `downlevel`), overriding `ACKEE_RENDER_TIER`.
+///
+/// Call it before the renderer is created; it has no effect afterwards.
+pub fn request_tier(tier: Option<&str>) {
+    *REQUESTED_TIER.write().unwrap_or_else(|e| e.into_inner()) = tier.map(str::to_owned);
+}
+
+/// What the tier was asked to be: [`request_tier`], then `ACKEE_RENDER_TIER`.
+fn requested_tier() -> Option<String> {
+    if let Some(tier) = REQUESTED_TIER
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+    {
+        return Some(tier);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    return std::env::var("ACKEE_RENDER_TIER").ok();
+    #[cfg(target_arch = "wasm32")]
+    return None;
+}
 
 /// A rendering capability tier.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -53,9 +80,9 @@ impl RenderCaps {
     /// Storage buffers per shader stage the Full tier relies on (WebGPU guarantees 8).
     const FULL_STORAGE_BUFFERS: u32 = 8;
 
-    /// The capabilities of an adapter, honouring `ACKEE_RENDER_TIER`.
+    /// The capabilities of an adapter, honouring [`request_tier`] and `ACKEE_RENDER_TIER`.
     pub fn detect(adapter: &wgpu::Adapter) -> Self {
-        let requested = std::env::var("ACKEE_RENDER_TIER").ok();
+        let requested = requested_tier();
         let float_targets = adapter
             .get_texture_format_features(wgpu::TextureFormat::R32Float)
             .allowed_usages

@@ -33,20 +33,38 @@ struct Runner {
     shown_status: String,
 }
 
-pub(crate) fn run_windowed(app: App) -> Result<(), EngineError> {
-    let event_loop = EventLoop::new().map_err(EngineError::EventLoop)?;
-    let mut runner = Runner {
+fn new_runner(app: App) -> Runner {
+    Runner {
         app,
         window: None,
         pending: None,
         error: None,
         shown_status: String::new(),
-    };
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn run_windowed(app: App) -> Result<(), EngineError> {
+    let event_loop = EventLoop::new().map_err(EngineError::EventLoop)?;
+    let mut runner = new_runner(app);
     event_loop
         .run_app(&mut runner)
         .map_err(EngineError::EventLoop)?;
     runner.app.run_shutdown();
     runner.error.map_or(Ok(()), Err)
+}
+
+/// A browser's event loop belongs to the page and cannot be blocked on: `spawn_app` hands the
+/// runner over and returns at once, and the game runs from then on in the page's callbacks.
+/// Nothing after this call runs while the game is running, so there is no result to give back
+/// and no shutdown to run -- the tab closing is the shutdown.
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn run_windowed(app: App) -> Result<(), EngineError> {
+    use winit::platform::web::EventLoopExtWebSys;
+
+    let event_loop = EventLoop::new().map_err(EngineError::EventLoop)?;
+    event_loop.spawn_app(new_runner(app));
+    Ok(())
 }
 
 impl Runner {

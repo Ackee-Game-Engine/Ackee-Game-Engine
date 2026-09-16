@@ -6,6 +6,10 @@ pub enum ScriptError {
     ModuleNotFound(PathBuf),
     /// Statically linked modules can't be reloaded or unloaded.
     StaticModule(String),
+    /// This build has no dynamic loading: the web player links its modules in.
+    DynamicModulesUnsupported {
+        path: PathBuf,
+    },
     Io {
         path: PathBuf,
         source: std::io::Error,
@@ -110,6 +114,12 @@ impl fmt::Display for ScriptError {
             Self::StaticModule(name) => write!(
                 f,
                 "`{name}` is linked into the executable and can't be reloaded"
+            ),
+            Self::DynamicModulesUnsupported { path } => write!(
+                f,
+                "cannot load `{}`: this build links its gameplay modules in (the web has no \
+                 dynamic loading); build the module into the player instead",
+                path.display()
             ),
             Self::InitFailed { path } => {
                 write!(f, "`ackee_module_init` in `{}` failed", path.display())

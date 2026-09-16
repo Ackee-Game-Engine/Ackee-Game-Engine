@@ -9,8 +9,14 @@
 //! The disk fallback is the `disk` feature (on by default). Builds without it, such as the
 //! web player, only see mounted sources.
 
+#[cfg(target_arch = "wasm32")]
+pub mod http;
 pub mod pack;
 pub mod save;
+/// Saves in the browser. The store itself only exists on wasm32; the type is here so native
+/// builds of the engine can name it in documentation and tests.
+#[cfg(target_arch = "wasm32")]
+pub mod save_web;
 pub mod task;
 
 use std::io;
@@ -20,6 +26,8 @@ use std::sync::{Arc, RwLock};
 pub use pack::{Pack, PackEntry, PackWriter, content_hash};
 #[cfg(feature = "disk")]
 pub use save::DirectorySaveStore;
+#[cfg(target_arch = "wasm32")]
+pub use save_web::IndexedDbSaveStore;
 pub use save::{MemorySaveStore, SaveStore, SharedSaveStore, slot_file_name};
 pub use task::{Pending, spawn_blocking};
 

@@ -60,12 +60,14 @@ ackee_scene = { path = "crates/ackee_scene" }
 ackee_physics = { path = "crates/ackee_physics" }
 ackee_ragdoll = { path = "crates/ackee_ragdoll" }
 ackee_terrain = { path = "crates/ackee_terrain" }
-ackee_net = { path = "crates/ackee_net" }
+# The UDP transport is opted into per target: native builds add it, the web does not.
+ackee_net = { path = "crates/ackee_net", default-features = false }
 ackee_graph = { path = "crates/ackee_graph" }
 ackee_audio = { path = "crates/ackee_audio" }
 ackee_vfs = { path = "crates/ackee_vfs" }
 ackee_script_api = { path = "crates/ackee_script_api" }
-ackee_script_host = { path = "crates/ackee_script_host" }
+# Loadable modules are opted into per target, like the UDP transport above.
+ackee_script_host = { path = "crates/ackee_script_host", default-features = false }
 ackee_engine = { path = "crates/ackee_engine" }
 ackee_project = { path = "crates/ackee_project" }
 ackee_editor_core = { path = "crates/ackee_editor_core" }

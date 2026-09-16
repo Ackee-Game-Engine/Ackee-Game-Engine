@@ -16,6 +16,8 @@ path = "src/main.rs"
 ackee_bake.workspace = true
 ackee_engine.workspace = true
 ackee_project.workspace = true
+# The macOS app icon (`.icns`) is resampled from a PNG.
+image.workspace = true
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 

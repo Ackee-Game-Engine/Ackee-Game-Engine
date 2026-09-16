@@ -32,7 +32,7 @@ use std::process::ExitCode;
 
 use ackee_engine::prelude::*;
 use ackee_engine::vfs;
-use ackee_project::launcher::{LAUNCHER_FILE, LauncherConfig, user_cache_dir, user_save_dir};
+use ackee_project::launcher::{LauncherConfig, user_cache_dir, user_save_dir};
 
 pub use ackee_engine::script_host::ffi;
 
@@ -190,7 +190,8 @@ fn build_features() -> Vec<&'static str> {
     features
 }
 
-/// The launcher file to use: `--game`, or `game.toml` beside the player when no modules are given.
+/// The launcher file to use: `--game`, or the `game.toml` that belongs to this player when no
+/// modules are given -- beside it, or in `Contents/Resources` inside a macOS `.app`.
 fn launcher_path(args: &Args) -> Option<PathBuf> {
     if let Some(path) = &args.game {
         return Some(path.clone());
@@ -198,8 +199,7 @@ fn launcher_path(args: &Args) -> Option<PathBuf> {
     if !args.modules.is_empty() || !args.graphs.is_empty() {
         return None;
     }
-    let beside = std::env::current_exe().ok()?.with_file_name(LAUNCHER_FILE);
-    beside.is_file().then_some(beside)
+    ackee_project::launcher::launcher_beside(&std::env::current_exe().ok()?)
 }
 
 /// Fills in everything the command line didn't set from a packaged game's `game.toml`.

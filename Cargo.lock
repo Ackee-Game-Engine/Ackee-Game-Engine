@@ -74,6 +74,7 @@ dependencies = [
  "ackee_bake",
  "ackee_engine",
  "ackee_project",
+ "image",
  "serde",
  "serde_json",
 ]

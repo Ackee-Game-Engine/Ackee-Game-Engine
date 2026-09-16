@@ -91,10 +91,12 @@ pub enum Player {
     Stock(PathBuf),
     /// A player built with the module linked in.
     Static,
+    /// The same, built for each of these targets and joined into one universal binary.
+    Universal(Vec<&'static str>),
 }
 
 pub fn package(project: &Project, player: &Player, out: &Path) -> Result<Packaged, String> {
-    if matches!(player, Player::Static)
+    if !matches!(player, Player::Stock(_))
         && project.manifest.project.language == ackee_project::Language::Graph
     {
         return Err("a graph project has no module to link in; package it without --static".into());
@@ -150,6 +152,14 @@ pub fn package(project: &Project, player: &Player, out: &Path) -> Result<Package
         }
         Player::Static => {
             copy(&crate::static_player::build(project)?, &executable)?;
+            (Vec::new(), vec![name.clone()])
+        }
+        Player::Universal(targets) => {
+            let mut slices = Vec::new();
+            for target in targets {
+                slices.push(crate::static_player::build_for(project, Some(target))?);
+            }
+            crate::macos_app::lipo(&slices, &executable)?;
             (Vec::new(), vec![name.clone()])
         }
     };
@@ -275,7 +285,7 @@ fn copy_graph_modules(
 fn prepare_output(out: &Path) -> Result<(), String> {
     if out.is_dir() {
         let mut entries = std::fs::read_dir(out).map_err(|e| e.to_string())?;
-        if out.join(LAUNCHER_FILE).is_file() {
+        if holds_a_package(out)? {
             std::fs::remove_dir_all(out)
                 .map_err(|e| format!("cannot clear `{}`: {e}", out.display()))?;
         } else if entries.next().is_some() {
@@ -286,6 +296,28 @@ fn prepare_output(out: &Path) -> Result<(), String> {
         }
     }
     std::fs::create_dir_all(out).map_err(|e| format!("cannot create `{}`: {e}", out.display()))
+}
+
+/// Whether `out` holds a package this one may replace: `game.toml` beside the player, or a
+/// `.app` bundle with `game.toml` in its resources.
+fn holds_a_package(out: &Path) -> Result<bool, String> {
+    if out.join(LAUNCHER_FILE).is_file() {
+        return Ok(true);
+    }
+    let entries =
+        std::fs::read_dir(out).map_err(|e| format!("cannot read `{}`: {e}", out.display()))?;
+    for entry in entries {
+        let path = entry.map_err(|e| e.to_string())?.path();
+        if path.extension().is_some_and(|e| e == "app")
+            && path
+                .join("Contents/Resources")
+                .join(LAUNCHER_FILE)
+                .is_file()
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 fn copy(from: &Path, to: &Path) -> Result<(), String> {

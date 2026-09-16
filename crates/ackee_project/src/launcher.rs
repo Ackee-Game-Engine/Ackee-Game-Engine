@@ -162,6 +162,33 @@ impl LauncherConfig {
     }
 }
 
+/// Where a player finds its `game.toml`: beside the executable, or, for a player inside a
+/// macOS `.app`, in `Contents/Resources` (the executable is in `Contents/MacOS`, and a bundle
+/// keeps everything that is not the executable in `Resources`).
+///
+/// Returns the first of those that exists.
+pub fn launcher_beside(executable: &Path) -> Option<PathBuf> {
+    let beside = executable.with_file_name(LAUNCHER_FILE);
+    if beside.is_file() {
+        return Some(beside);
+    }
+    let bundled = bundle_resources(executable)?.join(LAUNCHER_FILE);
+    bundled.is_file().then_some(bundled)
+}
+
+/// `Contents/Resources` for an executable at `<app>/Contents/MacOS/<name>`.
+pub fn bundle_resources(executable: &Path) -> Option<PathBuf> {
+    let macos = executable.parent()?;
+    if macos.file_name()? != "MacOS" {
+        return None;
+    }
+    let contents = macos.parent()?;
+    if contents.file_name()? != "Contents" {
+        return None;
+    }
+    Some(contents.join("Resources"))
+}
+
 /// Parses a `--graph name=dir` command-line value.
 pub fn parse_graph_argument(text: &str) -> Result<(String, PathBuf), String> {
     let (name, dir) = text
@@ -324,6 +351,18 @@ mod tests {
         for bad in ["doors", "doors=", "=dir", "bad-name=dir"] {
             assert!(parse_graph_argument(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_bundled_player_finds_its_config_in_resources() {
+        let app = Path::new("/Applications/Blaster.app");
+        assert_eq!(
+            bundle_resources(&app.join("Contents/MacOS/blaster")),
+            Some(app.join("Contents/Resources"))
+        );
+        // Anything that is not a bundle layout has no Resources directory.
+        assert_eq!(bundle_resources(Path::new("/games/blaster/blaster")), None);
+        assert_eq!(bundle_resources(Path::new("blaster")), None);
     }
 
     #[test]

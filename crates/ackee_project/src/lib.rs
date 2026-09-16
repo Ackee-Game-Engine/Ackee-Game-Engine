@@ -62,6 +62,8 @@ pub struct Manifest {
     pub net: NetSection,
     #[serde(default)]
     pub cook: CookSection,
+    #[serde(default)]
+    pub macos: MacosSection,
     /// `[[graphs]]`: directories of graph assets loaded as modules after the project's
     /// module, in order.
     #[serde(default)]
@@ -106,6 +108,54 @@ pub fn validate_graph_modules(
         }
     }
     Ok(())
+}
+
+/// What `ackee package --target macos` writes into the `.app` bundle's `Info.plist`.
+///
+/// Everything here has a default, so a project that never ships on a Mac needs no `[macos]`
+/// section. The bundle identifier is the one field worth setting before a signed release: it
+/// names the app to macOS (and to the notary service), and `com.ackee.<name>` is a placeholder,
+/// not a name the project owns.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct MacosSection {
+    /// `CFBundleIdentifier`, such as `com.example.blaster`. Defaults to `com.ackee.<name>`.
+    pub bundle_id: Option<String>,
+    /// `CFBundleShortVersionString`, the version users see.
+    pub version: String,
+    /// `LSApplicationCategoryType`.
+    pub category: String,
+    /// `LSMinimumSystemVersion`: the oldest macOS this build runs on.
+    pub minimum_system_version: String,
+    /// A square PNG for the app icon, relative to the project. Defaults to the Ackee mark.
+    pub icon: Option<String>,
+}
+
+impl Default for MacosSection {
+    fn default() -> Self {
+        Self {
+            bundle_id: None,
+            version: "0.1.0".into(),
+            category: "public.app-category.games".into(),
+            // Apple Silicon's first release; the engine has never supported anything older.
+            minimum_system_version: "11.0".into(),
+            icon: None,
+        }
+    }
+}
+
+impl MacosSection {
+    /// The bundle identifier, or `com.ackee.<name>` with everything a reverse-DNS name cannot
+    /// hold replaced by `-`.
+    pub fn bundle_id(&self, project_name: &str) -> String {
+        self.bundle_id.clone().unwrap_or_else(|| {
+            let name: String = project_name
+                .chars()
+                .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+                .collect();
+            format!("com.ackee.{name}")
+        })
+    }
 }
 
 /// How `ackee cook` and `ackee package` store assets.

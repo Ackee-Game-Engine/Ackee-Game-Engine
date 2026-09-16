@@ -22,8 +22,14 @@ use ackee_project::{Language, Project};
 use crate::builder;
 use crate::paths::{engine_root, forward_slashes};
 
-/// Builds the project's static player and returns the executable.
+/// Builds the project's static player for the host and returns the executable.
 pub fn build(project: &Project) -> Result<PathBuf, String> {
+    build_for(project, None)
+}
+
+/// Builds the project's static player, for `target` when one is given (`aarch64-apple-darwin`
+/// and `x86_64-apple-darwin`, for the two halves of a universal build).
+pub fn build_for(project: &Project, target: Option<&str>) -> Result<PathBuf, String> {
     if project.manifest.project.language == Language::Graph {
         return Err("a graph project has no module to link in; package it without --static".into());
     }
@@ -132,19 +138,34 @@ pub fn build(project: &Project) -> Result<PathBuf, String> {
     }
 
     let target_dir = engine.join("target/ackee-static");
-    let status = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
+    let mut command = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
+    command
         .args(["build", "--release", "--manifest-path"])
         .arg(crate_dir.join("Cargo.toml"))
         .arg("--target-dir")
-        .arg(&target_dir)
+        .arg(&target_dir);
+    if let Some(target) = target {
+        command.args(["--target", target]);
+    }
+    let status = command
         .status()
         .map_err(|e| format!("failed to run cargo: {e}"))?;
     if !status.success() {
-        return Err("building the static player failed".into());
+        return Err(match target {
+            Some(target) => format!(
+                "building the static player for {target} failed (is the target installed? \
+                 `rustup target add {target}`)"
+            ),
+            None => "building the static player failed".into(),
+        });
     }
-    let executable = target_dir
-        .join("release")
-        .join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+    // Cargo puts a cross build under its target triple.
+    let executable = match target {
+        Some(target) => target_dir.join(target),
+        None => target_dir.clone(),
+    }
+    .join("release")
+    .join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
     if executable.is_file() {
         Ok(executable)
     } else {

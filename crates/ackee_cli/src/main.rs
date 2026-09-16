@@ -8,11 +8,12 @@
 //! ackee edit [project-dir] [--scene level.ron] [--screenshot out.png] [--select Name]
 //! ackee bake [project-dir] [--scene level.ron]
 //! ackee cook [project-dir] [--out game.ackpak]
-//! ackee package [project-dir] [--out dir] [--static | --server]
+//! ackee package [project-dir] [--out dir] [--static | --server] [--target macos]
 //! ackee parity [name...] [--samples dir] [--out dir]
 //! ```
 
 mod builder;
+mod macos_app;
 mod package;
 mod parity;
 mod paths;
@@ -52,12 +53,18 @@ USAGE:
         Cook the game's assets (everything in the startup scene's directory) into a
         content pack. Default output: <project>/dist/<name>.ackpak
     ackee package [project-dir] [--out dir] [--static | --server]
+                  [--target macos [--universal] [--sign <identity>] [--entitlements <file>]]
         Build the module in release mode, cook the assets and assemble a runnable game:
         the player (renamed after the project), the module, the pack and game.toml.
         With --static the module is linked into a player built for the game instead of
         shipped as a library (no hot reload; needed for the web and signed macOS builds).
         With --server the package also gets the dedicated server (<name>_server) and its
         server.toml, which listens on the project's [net] port.
+        With --target macos the game is wrapped in a <title>.app bundle (Info.plist, icon,
+        and game.toml and the pack under Contents/Resources). --universal builds it for
+        Apple Silicon and Intel and joins them with lipo (needs --static). --sign signs the
+        bundle with the hardened runtime, ready for notarization; --entitlements adds an
+        entitlements file to that signature. Bundling runs on macOS only.
         Default output: <project>/dist/<name>/
     ackee parity [sample...] [--samples samples] [--out target/parity]
         Run every sample in <samples>/parity.toml (or the named ones) in C++ and Rust
@@ -412,10 +419,42 @@ fn cmd_cook(args: &[String]) -> Result<(), String> {
 }
 
 fn cmd_package(args: &[String]) -> Result<(), String> {
-    let parsed = parse(args, &["--static", "--server"], &["--out"])?;
+    let parsed = parse(
+        args,
+        &["--static", "--server", "--universal"],
+        &["--out", "--target", "--sign", "--entitlements"],
+    )?;
     if parsed.has("--static") && parsed.has("--server") {
         return Err(
             "--server ships the module as a library for the server to load; it can't be combined with --static"
+                .into(),
+        );
+    }
+    let target = match parsed.value("--target") {
+        None | Some("native") | Some("host") => PackageTarget::Native,
+        Some("macos") | Some("mac") => PackageTarget::Macos,
+        Some(other) => {
+            return Err(format!(
+                "unknown package target `{other}` (expected `native` or `macos`)"
+            ));
+        }
+    };
+    for option in ["--universal", "--sign", "--entitlements"] {
+        if parsed.has(option) && target != PackageTarget::Macos {
+            return Err(format!("{option} only applies to `--target macos`"));
+        }
+    }
+    if target == PackageTarget::Macos && !cfg!(target_os = "macos") {
+        return Err(
+            "`--target macos` builds and signs a .app bundle with the Xcode command-line tools; \
+             run it on a Mac"
+                .into(),
+        );
+    }
+    if parsed.has("--universal") && !parsed.has("--static") {
+        return Err(
+            "--universal builds the player for both Mac architectures, which needs the player \
+             built for this game; add --static"
                 .into(),
         );
     }
@@ -426,7 +465,11 @@ fn cmd_package(args: &[String]) -> Result<(), String> {
     };
     let player = if parsed.has("--static") {
         // Built for the game, with deterministic physics when the project asks for it.
-        package::Player::Static
+        if parsed.has("--universal") {
+            package::Player::Universal(MACOS_ARCHITECTURES.to_vec())
+        } else {
+            package::Player::Static
+        }
     } else {
         let player = paths::player_executable()?;
         if project.manifest.physics.deterministic {
@@ -437,10 +480,27 @@ fn cmd_package(args: &[String]) -> Result<(), String> {
     let packaged = package::package(&project, &player, &out)?;
     println!("packaged {}", packaged.dir.display());
     println!("  {}", package::summary(&packaged.report, &packaged.pack));
-    println!("run it:  {}", packaged.executable.display());
     if parsed.has("--server") {
         let server = package::add_server(&project, &packaged, &paths::server_executable()?)?;
         println!("server:  {}", server.display());
+    }
+    match target {
+        PackageTarget::Native => println!("run it:  {}", packaged.executable.display()),
+        PackageTarget::Macos => {
+            let options = macos_app::BundleOptions {
+                sign: parsed.value("--sign").map(str::to_owned),
+                entitlements: parsed.value("--entitlements").map(PathBuf::from),
+            };
+            let app = macos_app::bundle(&project, &packaged, &options)?;
+            println!("bundled  {}", app.display());
+            if options.sign.is_none() {
+                println!(
+                    "note: unsigned. Sign it with `--sign <identity>` (and notarize it) before \
+                     handing it to anyone else, or macOS will refuse to open it."
+                );
+            }
+            println!("run it:  open {}", app.display());
+        }
     }
     if cfg!(debug_assertions) && matches!(player, package::Player::Stock(_)) {
         println!(
@@ -450,6 +510,18 @@ fn cmd_package(args: &[String]) -> Result<(), String> {
     }
     Ok(())
 }
+
+/// What `ackee package` builds for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PackageTarget {
+    /// A directory holding the player and the game, for the host platform.
+    Native,
+    /// The same, wrapped in a macOS `.app` bundle.
+    Macos,
+}
+
+/// The two architectures a universal2 Mac binary holds.
+const MACOS_ARCHITECTURES: [&str; 2] = ["aarch64-apple-darwin", "x86_64-apple-darwin"];
 
 /// Fails unless `player` was built with deterministic physics.
 fn require_deterministic_player(player: &std::path::Path) -> Result<(), String> {

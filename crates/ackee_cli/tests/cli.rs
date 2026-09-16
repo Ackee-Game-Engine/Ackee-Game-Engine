@@ -452,6 +452,179 @@ fn package_assembles_a_runnable_game() {
     );
 }
 
+/// `--target macos` wraps the package in a `.app` the player can start from.
+#[cfg(target_os = "macos")]
+#[test]
+fn packages_for_macos_are_app_bundles() {
+    let dir = scratch("package-macos");
+    let out_dir = dir.join("blaster");
+
+    let bin_dir = Path::new(env!("CARGO_BIN_EXE_ackee"))
+        .parent()
+        .unwrap()
+        .to_owned();
+    let real_player = bin_dir.join("ackee_player");
+    let player = if real_player.is_file() {
+        real_player.clone()
+    } else {
+        PathBuf::from(env!("CARGO_BIN_EXE_ackee"))
+    };
+    let out = Command::new(env!("CARGO_BIN_EXE_ackee"))
+        .args([
+            "package",
+            "samples/blaster_rust",
+            "--target",
+            "macos",
+            "--out",
+            out_dir.to_str().unwrap(),
+        ])
+        .current_dir(repo())
+        .env(
+            "CARGO_TARGET_DIR",
+            repo().join("target/ackee-test-modules/cli"),
+        )
+        .env("ACKEE_PLAYER", &player)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", text(&out));
+
+    // The bundle is named after the window title, and holds the whole game.
+    let app = out_dir.join("Ackee Blaster (Rust).app");
+    let contents = app.join("Contents");
+    for file in [
+        contents.join("Info.plist"),
+        contents.join("PkgInfo"),
+        contents.join("MacOS/blaster_rust"),
+        contents.join("Resources/game.toml"),
+        contents.join("Resources/blaster_rust.ackpak"),
+        contents.join("Resources/AppIcon.icns"),
+    ] {
+        assert!(file.is_file(), "missing {}\n{}", file.display(), text(&out));
+    }
+    // Nothing is left beside the bundle.
+    assert_eq!(
+        std::fs::read_dir(&out_dir).unwrap().count(),
+        1,
+        "the package was not moved into the bundle"
+    );
+
+    let plist = std::fs::read_to_string(contents.join("Info.plist")).unwrap();
+    for entry in [
+        "<string>blaster_rust</string>",
+        "<string>com.ackee.blaster-rust</string>",
+        "<key>NSHighResolutionCapable</key>",
+        "<key>LSMinimumSystemVersion</key>",
+    ] {
+        assert!(plist.contains(entry), "{entry} missing from\n{plist}");
+    }
+    assert!(
+        std::fs::read(contents.join("Resources/AppIcon.icns")).unwrap()[..4] == *b"icns",
+        "the icon is not an icns file"
+    );
+
+    // Signing a game whose module is a library is refused: the hardened runtime would not let
+    // the player load it, and that only shows up after shipping.
+    let sign = |entitlements: Option<&Path>| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_ackee"));
+        command
+            .args([
+                "package",
+                "samples/blaster_rust",
+                "--target",
+                "macos",
+                "--sign",
+                "-",
+                "--out",
+                out_dir.to_str().unwrap(),
+            ])
+            .current_dir(repo())
+            .env(
+                "CARGO_TARGET_DIR",
+                repo().join("target/ackee-test-modules/cli"),
+            )
+            .env("ACKEE_PLAYER", &player);
+        if let Some(entitlements) = entitlements {
+            command.arg("--entitlements").arg(entitlements);
+        }
+        command.output().unwrap()
+    };
+    let refused = sign(None);
+    assert!(
+        !refused.status.success() && text(&refused).contains("--static"),
+        "{}",
+        text(&refused)
+    );
+
+    // With the entitlement that turns library validation off, it signs, and the signature holds.
+    let entitlements = dir.join("entitlements.plist");
+    std::fs::write(
+        &entitlements,
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+         <plist version=\"1.0\"><dict>\n\
+         <key>com.apple.security.cs.disable-library-validation</key><true/>\n\
+         </dict></plist>\n",
+    )
+    .unwrap();
+    let signed = sign(Some(&entitlements));
+    assert!(signed.status.success(), "{}", text(&signed));
+    let verify = Command::new("codesign")
+        .args(["--verify", "--strict"])
+        .arg(&app)
+        .output()
+        .unwrap();
+    assert!(
+        verify.status.success(),
+        "codesign --verify: {}",
+        String::from_utf8_lossy(&verify.stderr)
+    );
+
+    if !real_player.is_file() {
+        eprintln!("skipping the bundled run: build ackee_player to include it");
+        return;
+    }
+    // The player inside the bundle finds game.toml in Contents/Resources on its own.
+    let report = dir.join("report.json");
+    let run = Command::new(contents.join("MacOS/blaster_rust"))
+        .args(["--simulate", "--frames", "900", "--replay"])
+        .arg(repo().join("samples/blaster_assets/replays/play.ron"))
+        .arg("--report")
+        .arg(&report)
+        .arg("--save-dir")
+        .arg(dir.join("saves"))
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(run.status.success(), "{}", text(&run));
+    let report = std::fs::read_to_string(report).unwrap();
+    assert!(report.contains("\"score\": 110"), "{report}");
+}
+
+/// The options that only make sense for a Mac bundle are refused elsewhere.
+#[test]
+fn macos_package_options_are_checked() {
+    let dir = scratch("package-macos-options");
+    let out = ackee(&["package", "--sign", "-"], &dir);
+    assert!(
+        !out.status.success() && text(&out).contains("--sign only applies"),
+        "{}",
+        text(&out)
+    );
+    let out = ackee(&["package", "--target", "ios"], &dir);
+    assert!(
+        !out.status.success() && text(&out).contains("unknown package target"),
+        "{}",
+        text(&out)
+    );
+    let out = ackee(&["package", "--target", "macos", "--universal"], &dir);
+    let message = text(&out);
+    assert!(!out.status.success(), "{message}");
+    if cfg!(target_os = "macos") {
+        assert!(message.contains("add --static"), "{message}");
+    } else {
+        assert!(message.contains("run it on a Mac"), "{message}");
+    }
+}
+
 #[test]
 fn packages_carry_graph_modules() {
     let dir = scratch("package_graphs");

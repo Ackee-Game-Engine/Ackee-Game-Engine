@@ -38,7 +38,7 @@ tile's content hash, and they are drawn with CDLOD.
 - **Tiles** sit beside the manifest: `island.terrain.ron` keeps tile `(x, z)` in
   `island_tiles/<x>_<z>.tile`. Nothing lists the files, so a manifest cannot point outside its
   directory.
-- **Tile file** `ACKTTILE` version 1, 1.47 MB before LZ4:
+- **Tile file** `ACKTTILE` version 1, 0.73 MB before LZ4 (`tile::ENCODED_SIZE`):
   - 257 × 257 little-endian `u16` heights;
   - two RGBA8 splat maps of 257 × 257 texels (layers 0–3 and 4–7);
   - a hole mask with one bit per cell (256 × 256);

@@ -11,7 +11,7 @@ Developers should be able to write gameplay in C++ without learning Rust, and Ru
 
 ## Decision
 Use option 3.
-- The engine exposes an `extern "C"` function table (`AckeeApiV1`) defined in `ackee_script_api`, and cbindgen generates `ackee_api.h` from it.
+- The engine exposes an `extern "C"` function table (`AckeeApi`, versioned by its `abi_major`, `abi_minor` and `struct_size` fields) defined in `ackee_script_api`, and cbindgen generates `ackee_api.h` from it.
 - The C++ SDK (C++20+) and the Rust SDK (edition 2024+) wrap this ABI in idiomatic APIs.
 - Only handles, POD structs and function pointers cross the boundary.
 - Panics and exceptions are caught on their own side of the boundary.
@@ -20,5 +20,5 @@ Use option 3.
 - **Good:** hot reload for both languages; engine and game build independently; a module built as C++20, 23 or 26 loads into the same engine.
 - **Good:** easier bindings for other languages later.
 - **Cost:** every engine feature exposed to gameplay needs a C function plus wrappers in both SDKs. We reduce this with codegen (cbindgen, macros).
-- **Cost:** an indirect call per API call in dylib mode. Rust static mode avoids it for shipping builds.
+- **Cost:** an indirect call per API call in dylib mode. Rust static mode avoids it for shipping builds (ADR 0016).
 - A restricted C++→Rust conversion tool remains possible later as a separate, optional utility.

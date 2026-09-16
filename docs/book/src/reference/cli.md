@@ -1,15 +1,16 @@
 # Command-line tool
 
-`ackee` builds, runs, edits, bakes, cooks and packages projects. Every command takes an optional project
-directory (default: the current directory).
+`ackee` builds, runs, edits, bakes, cooks and packages projects. Every command that works on a
+project takes an optional project directory (default: the current directory).
 
 ## `ackee new`
 
 ```text
-ackee new <name> [--lang cpp|rust] [--dir <parent-dir>]
+ackee new <name> [--lang cpp|rust|graph] [--dir <parent-dir>]
 ```
 
-Creates a project with one `Rotator` component. The default language is C++. Names may use
+Creates a project with one `Rotator` component. The default language is C++; `graph` makes a
+project with no module library, whose `Rotator` is a graph under `graphs/`. Names may use
 letters, digits and `_`.
 
 ## `ackee build`
@@ -20,7 +21,8 @@ ackee build [project-dir]
 
 Builds the gameplay module (Cargo for Rust, CMake for C++) in debug mode and prints its path. A
 running game or editor hot-reloads the result. Rust projects must use edition 2024 or newer;
-older editions are rejected before anything compiles.
+older editions are rejected before anything compiles. A graph project has no module to build:
+its graph modules are compiled to report their errors instead.
 
 ## `ackee run`
 
@@ -50,12 +52,13 @@ scene).
 ## `ackee edit`
 
 ```text
-ackee edit [project-dir] [--scene level.ron] [--mute]
-           [--screenshot out.png [--size WxH] [--select Name] [--play frames]]
+ackee edit [project-dir] [--scene level.ron] [--mute] [--frames N]
+           [--screenshot out.png [--size WxH] [--select Name] [--play frames] [--graph file.graph.ron]]
 ```
 
 Builds, then opens the project in the editor. With `--screenshot`, it renders the editor
-headless and exits.
+headless and exits (`--graph` opens a graph file in a graph tab first); `--frames` quits after
+N frames.
 
 ## `ackee bake`
 
@@ -84,9 +87,11 @@ ackee package [project-dir] [--out dir] [--static | --server]
 Cooks the assets, builds the module in release mode, and assembles the player, module, pack
 and `game.toml` in `<project>/dist/<name>/`. The output directory must be empty or hold a
 previous package. With `--static` the module is linked into a player built for the game
-instead of shipped as a library (no hot reload). With `--server` the folder also gets the
-dedicated server, `<name>_server`, and its `server.toml`. See
-[Cooking and packaging](../packaging.md).
+instead of shipped as a library (no hot reload; not for graph projects, which have no module).
+With `--server` the folder also gets the dedicated server, `<name>_server`, and its
+`server.toml`; it can't be combined with `--static`, because the server loads the module as a
+library. Projects with `[physics] deterministic = true` need a player built with the
+`deterministic` feature. See [Cooking and packaging](../packaging.md).
 
 ## `ackee parity`
 
@@ -94,17 +99,19 @@ dedicated server, `<name>_server`, and its `server.toml`. See
 ackee parity [sample...] [--samples samples] [--out target/parity]
 ```
 
-Runs every sample in `<samples>/parity.toml` (or the named ones) in C++ and Rust with the same
-input and checks that their screenshots and reports are identical, for dynamic and (where the
-table says so) packaged builds.
+Runs every sample in `<samples>/parity.toml` (or the named ones) in C++ and Rust (and as
+graphs, where the table says so) with the same input and checks that their screenshots and
+reports are identical, for dynamic and (where the table says so) packaged and statically linked
+builds.
 
 ## Environment variables
 
 | Variable | |
 |---|---|
-| `ACKEE_ENGINE_ROOT` | The engine checkout that `ackee new` points projects at (default: the tree `ackee` was built from) |
+| `ACKEE_ENGINE_ROOT` | The engine checkout that `ackee new` points projects at and `ackee package --static` builds against (default: the tree `ackee` was built from) |
 | `ACKEE_PLAYER` | The player `ackee run` and `ackee package` use (default: `ackee_player` next to `ackee`) |
 | `ACKEE_SERVER` | The dedicated server `ackee run --server` and `ackee package --server` use (default: `ackee_server` next to `ackee`) |
+| `CARGO` | The Cargo executable used to build Rust modules and static players (default: `cargo`) |
 | `CARGO_TARGET_DIR` | Honored when building Rust modules |
 
 ## The player
@@ -112,14 +119,22 @@ table says so) packaged builds.
 `ackee_player` runs games; `ackee run` and packaged games start it for you.
 
 ```text
-ackee_player --module <path>... [--scene level.ron [--input input.ron]] [--pack game.ackpak]
+ackee_player --module <path>... [--graph name=dir]... [--scene level.ron [--input input.ron]]
+             [--pack game.ackpak] [--component <Type|module.Type>]...
              [--replay r.ron] [--record r.ron] [--report r.json] [--save-dir dir]
              [--frames N] [--screenshot out.png | --simulate] [--no-hot-reload] [--mute]
              [--title T] [--window-size WxH] [--no-vsync] [--profile trace.json]
-             [--project ackee.toml] [--physics-debug]
+             [--project ackee.toml] [--physics-debug] [--require-deterministic]
              [--listen addr:port | --connect host:port]
 ackee_player [--game game.toml] [options]
+ackee_player --build-features
 ```
+
+`--graph name=dir` loads a graph module after the module libraries. `--component` names the
+components of the demo cube and is only used without `--scene`. `--require-deterministic`
+refuses to run unless the player was built with deterministic physics (`ackee run` passes it
+for projects that ask for it), and `--build-features` prints the Cargo features it was built
+with.
 
 `--listen` hosts the game once the level has loaded (a listen server with a local player);
 `--connect` joins a server under a random client id.
@@ -137,8 +152,8 @@ pack.
 `ackee run --server` and packaged servers start it for you.
 
 ```text
-ackee_server --module <path>... --scene level.ron [--input input.ron] [--pack game.ackpak]
-             [--project ackee.toml] [--listen addr:port] [--frames N]
+ackee_server --module <path>... [--graph name=dir]... --scene level.ron [--input input.ron]
+             [--pack game.ackpak] [--project ackee.toml] [--listen addr:port] [--frames N]
              [--report r.json] [--save-dir dir] [--quiet]
 ackee_server [--config server.toml]
 ```

@@ -383,7 +383,7 @@ let hash = physics.world_hash();         // fingerprint of every body's pose and
 ```
 
 Re-simulating from a snapshot is bit-exact on the same build. For results that match across
-Windows, Linux and macOS (lockstep games, and predicted networking later), ask for
+Windows, Linux and macOS (lockstep games, and predicted networking with `predict_world`), ask for
 deterministic physics in `ackee.toml`:
 
 ```toml

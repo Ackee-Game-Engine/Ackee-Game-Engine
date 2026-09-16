@@ -1,6 +1,6 @@
 # Networking
 
-> Phase 9 is in progress. This chapter grows with it; today it covers the simulation model,
+> Phase 9 is done (the nightly fuzz run waits for a nightly CI). This chapter covers the simulation model,
 > the `[net]` settings, replicated entities, snapshots, input, prediction, interpolation,
 > RPCs, ragdolls, lag compensation, networking from gameplay code, joining a server, and the
 > transport layer, running dedicated and listen servers, networked play in the editor and
@@ -120,8 +120,7 @@ instantiates the same prefab under the server's id. Despawns travel the same way
 entities need none of this: both sides derive their ids from the scene.
 
 On a client, the server's dynamic bodies become kinematic so snapshots move them instead
-of the client's own physics (prediction, later in Phase 9, exempts what the client
-simulates itself). `ackee_engine::netplay` wires all of this into the game schedule:
+of the client's own physics (prediction exempts what the client simulates itself). `ackee_engine::netplay` wires all of this into the game schedule:
 `start_server` and `start_client` install a session, and the `net receive`, `net tick`
 and `net send` systems do the rest every frame. Tests and tools that run several worlds
 in one process step them by hand with `App::into_simulation`.
@@ -445,7 +444,7 @@ use std::time::Duration;
 use ackee_net::{LoopbackHub, NetClient, NetConfig, NetServer, PeerId, SessionEvent};
 
 let hub = LoopbackHub::new();
-let schema_hash = 0x1234; // from the replication registry, in a later milestone
+let schema_hash = 0x1234; // from the replication registry (`ReplicationRegistry::schema_hash`)
 let mut server = NetServer::new(hub.server().unwrap(), NetConfig::default(), schema_hash);
 let mut client = NetClient::new(hub.client(), schema_hash);
 for _ in 0..3 {

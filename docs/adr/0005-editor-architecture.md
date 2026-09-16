@@ -23,7 +23,7 @@ The only immediate-mode UI stack that works with our renderer (wgpu 30) is egui 
 - **Good:** game developers keep the Rust 1.89 minimum; only people building the editor from source need 1.96.
 - **Cost:** a respawn per structural edit (materials are freed with the entity, so repeated edits don't leak GPU memory).
 - **Cost:** scenes saved by the editor are re-serialized; comments in hand-written scene files are not preserved. Default values are omitted to keep files readable.
-- **Limits for now:** single selection; flat hierarchy (the scene format has no parenting yet); the editor grid is drawn without depth testing.
+- **Limits for now:** single selection; flat hierarchy (the scene format has no parenting yet); the editor grid is drawn without depth testing. *Update (Phase 6b, 2026-09-13): multi-selection, a hierarchy tree and drag-to-reparent (`Editor::reparent`) came with ADR 0009.*
 
 ## Addendum: one Rust minimum (Phase 10j)
 The engine's minimum Rust is now 1.96 everywhere: the runtime, the SDK, samples, `ackee new`

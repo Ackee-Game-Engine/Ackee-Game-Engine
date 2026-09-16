@@ -177,6 +177,7 @@ frames = 600                                # frames before the screenshot and r
 replay = "blaster_assets/replays/play.ron"  # recorded input
 simulate_frames = 900                       # headless simulation in the engine's tests
 package = true                              # also compare packaged builds
+static = true                               # and builds with the module linked in
 ```
 
 ```bash

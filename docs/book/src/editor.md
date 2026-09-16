@@ -57,16 +57,16 @@ either language.
     prefab, so they can't be edited, moved or deleted on their own; children you add to an
     instance are saved on the instance.
 - **Inspector:** edits every engine component (transform, mesh, material, camera, directional,
-  point and spot light, light probes, rigid body, collider, character controller, sprite,
-  2D camera, particles, animator) and gameplay
+  point and spot light, light probes, terrain, streaming source, rigid body, collider, joint,
+  character controller, replicated, sprite, 2D camera, particles, animator, ragdoll) and gameplay
   component properties, with a language badge for each component. Prefab instances show
-  overridden values, which you can reset. **Add Component** adds any of them.
+  overridden values, which you can reset. **Add Component** adds any of them except a joint.
   - Engine components are drawn from their reflected fields (ranges become sliders, colors
     color pickers, asset paths drop targets).
   - To set an entity property, drag an entity from the hierarchy onto the field. Copies made with
     Duplicate point at each other's copies.
-- **Scene Settings:** the environment (sky and sky intensity, exposure, bloom, tonemapping,
-  anti-aliasing, ambient occlusion, gravity, random seed) and globals.
+- **Scene Settings:** the environment (sky and sky intensity, exposure, bloom, anti-aliasing,
+  ambient occlusion, gravity) and globals.
 - **Content Browser:** the asset directory. Open scenes, place prefabs and models, and drag
   textures onto material or sprite texture fields.
 - **Console:** the engine log and build output.

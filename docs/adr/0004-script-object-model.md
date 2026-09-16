@@ -1,13 +1,13 @@
 # ADR 0004: Heap-allocated script objects with reflected hot reload
 
-- **Status:** Accepted
+- **Status:** Accepted (the V1 property model, plain `(name, type, offset)` triples, was extended by [ADR 0012](0012-reflection-v2.md))
 - **Date:** 2026-09-12
 
 ## Context
 Gameplay components from C++ and Rust modules live on ECS entities. The ECS moves component bytes when archetypes change (ADR 0002). Many ordinary C++ classes cannot survive being moved with `memcpy`: polymorphic classes are fine in practice, but libstdc++'s `std::string` points into itself. Hot reload also has to replace an object's code (and possibly its layout) while the entity keeps its identity.
 
 ## Decision
-- Script objects are allocated by the engine on the heap (size and alignment from the module description) and constructed in place by module code. The ECS stores a `ScriptSlot { object, type, begun }`, which is safe to move.
+- Script objects are allocated by the engine on the heap (size and alignment from the module description) and constructed in place by module code. The ECS stores a `ScriptSlot { object, ty, begun }` (`crates/ackee_script_host/src/slot.rs`), which is safe to move.
 - Type records are owned by the host, never freed or moved, and hold the function pointers of the currently loaded code. A reload swaps the pointers.
 - Properties are reflected as `(name, type, offset)` triples. Only plain types are supported in V1 (bool, integers, floats, Vec3, Quat).
 - A reload captures properties, destroys old objects, unloads the old library, constructs new objects, and restores properties by name and type. Values still equal to the old default take the new default (Unreal-style default propagation). Non-reflected members are reinitialized.

@@ -63,5 +63,5 @@ WebTransport and WebSocket sockets behind the same interface for later. It compi
   stack: chacha20poly1305). Their APIs are not exposed, so replacing them is contained.
 - **Cost:** with a fixed 300 ms resend interval, a lost reliable message costs up to that
   much; the interval will become adaptive if the snapshot tests show it matters.
-- **Not yet:** browser sockets (Phase 11), and a per-connection bandwidth limit (the
-  snapshot milestone sets a per-packet byte budget above the transport instead).
+- **Not yet:** browser sockets (Phase 11, since deferred), and a per-connection bandwidth
+  limit (the snapshot milestone sets a per-packet byte budget above the transport instead).

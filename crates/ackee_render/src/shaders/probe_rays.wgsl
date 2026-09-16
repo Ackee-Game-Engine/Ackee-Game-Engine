@@ -16,6 +16,8 @@
 
 @group(2) @binding(0) var<uniform> probes: ProbeFrame;
 @group(2) @binding(1) var rays: texture_storage_2d<rgba16float, write>;
+// Where each probe moved to at its last update, and whether it counts at all.
+@group(2) @binding(2) var state: texture_2d<f32>;
 
 @compute @workgroup_size(64)
 fn cs_rays(@builtin(global_invocation_id) id: vec3<u32>) {
@@ -28,7 +30,8 @@ fn cs_rays(@builtin(global_invocation_id) id: vec3<u32>) {
     let cascade = flat / PROBES_PER_CASCADE;
     let probe = probe_at(flat % PROBES_PER_CASCADE);
     let spacing = probes.cascades[cascade].w;
-    let origin = probe_position(probes, cascade, probe);
+    let moved = textureLoad(state, vec2<i32>(probe_state_texel(cascade, probe)), 0).xyz;
+    let origin = probe_position(probes, cascade, probe) + moved;
     let direction = probe_ray_direction(id.x, PROBE_RAYS, probe_ray_rotation(probes.params.x));
     // A probe sits in open space, but the voxel it is in may hold a surface all the same, so
     // the ray starts a voxel along its own direction.

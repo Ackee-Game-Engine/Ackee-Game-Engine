@@ -60,6 +60,15 @@ fn probe_tile(cascade: u32, probe: vec3<u32>, size: u32) -> vec2<u32> {
     return vec2<u32>(across, down) * bordered + vec2<u32>(1u);
 }
 
+// Where a probe's state sits in the state texture: one texel a probe, laid out as the atlases
+// tile their probes.
+fn probe_state_texel(cascade: u32, probe: vec3<u32>) -> vec2<u32> {
+    return vec2<u32>(
+        probe.x + probe.y * PROBE_COUNTS.x,
+        probe.z + cascade * PROBE_COUNTS.z,
+    );
+}
+
 // The probe a flat index names.
 fn probe_at(index: u32) -> vec3<u32> {
     return vec3<u32>(

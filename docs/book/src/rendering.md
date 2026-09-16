@@ -241,6 +241,14 @@ direction are. An eighth of the probes redo that every frame, so the whole grid 
 door opening or the sun moving within eight frames, and each probe's answer settles over the
 frames it updates in.
 
+A probe that lands inside a wall or under the floor would only ever see the inside of the
+world, so each one also works out where it should sit: it steps out of whatever it is buried
+in, by up to half the spacing, and stops counting until it finds itself in the open again.
+
+Pick **Probes** in the editor's view menu to watch it happen: every probe is a small ball
+shaded with the light it holds, over a dim view of the voxels, and the ones that gave up are
+dark grey dots.
+
 Nothing reads them yet — that is the next piece of work — so your scene looks the same as
 before. They are already deterministic: replaying the same frames gives the same probes, which
 is what keeps the C++ and Rust builds of a game identical.

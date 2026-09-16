@@ -312,10 +312,14 @@ pub enum DebugView {
     /// tinted by the cascade each voxel came from. Needs the Full tier; without it the scene
     /// is drawn as usual.
     Voxels,
+    /// The dynamic probes as balls shaded with the light they hold, over a dim view of the
+    /// voxels they traced. Probes that gave up (inside geometry) are dark grey. Needs the
+    /// Full tier and the probes turned on.
+    Probes,
 }
 
 impl DebugView {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::None,
         Self::Albedo,
         Self::Normals,
@@ -323,6 +327,7 @@ impl DebugView {
         Self::Cascades,
         Self::Overdraw,
         Self::Voxels,
+        Self::Probes,
     ];
 
     pub fn label(self) -> &'static str {
@@ -334,6 +339,7 @@ impl DebugView {
             Self::Cascades => "Shadow cascades",
             Self::Overdraw => "Overdraw",
             Self::Voxels => "Voxels",
+            Self::Probes => "Probes",
         }
     }
 
@@ -341,7 +347,7 @@ impl DebugView {
     /// scene, so the forward shader draws that frame normally.
     fn code(self) -> u32 {
         match self {
-            Self::Voxels => 0,
+            Self::Voxels | Self::Probes => 0,
             other => other as u32,
         }
     }
@@ -3256,14 +3262,17 @@ impl Renderer {
         });
         // The probes trace the clipmap, so they follow it; their atlases outlive the frame
         // (each update blends into the last one), so they are imported like the clipmap.
-        if let (Some(volumes), Some(clipmap)) =
-            (probes.as_ref().filter(|_| trace_probes), voxel_clipmap)
-        {
-            let atlas = graph.import("probe irradiance", volumes.view());
-            graph.add_pass("probe update", &[clipmap], &[atlas], |ctx| {
-                volumes.record(ctx.encoder, frame_bind_group);
+        let probe_atlas = probes
+            .as_ref()
+            .filter(|_| trace_probes)
+            .zip(voxel_clipmap)
+            .map(|(volumes, clipmap)| {
+                let atlas = graph.import("probe irradiance", volumes.view());
+                graph.add_pass("probe update", &[clipmap], &[atlas], |ctx| {
+                    volumes.record(ctx.encoder, frame_bind_group);
+                });
+                atlas
             });
-        }
         let overdraw = self.debug_view == DebugView::Overdraw;
         let mut forward_reads = vec![shadow_map, local_shadow_maps, light_clusters];
         if let Some(compute) = particle_compute {
@@ -3485,6 +3494,16 @@ impl Renderer {
                     screen_space.run_taa(device, ctx.encoder, &post.hdr_view);
                 },
             );
+        }
+        if let (Some(volumes), Some(atlas)) = (
+            probes
+                .as_ref()
+                .filter(|_| trace_probes && self.debug_view == DebugView::Probes),
+            probe_atlas,
+        ) {
+            graph.add_pass("probe debug", &[atlas, hdr], &[hdr], |ctx| {
+                volumes.draw_debug(ctx.encoder, &post.hdr_view);
+            });
         }
         // The Voxels debug view replaces the finished scene, after anti-aliasing so that it
         // doesn't blend into a history of the scene it replaced.
@@ -3909,6 +3928,8 @@ struct BuiltShaders {
     foliage_cull: String,
     probe_rays: String,
     probe_blend: String,
+    probe_classify: String,
+    probe_debug: String,
     voxel_clear: String,
     voxel_scene: String,
     voxel_terrain: String,
@@ -3951,6 +3972,8 @@ impl BuiltShaders {
             lit_particles: sources.build("lit_particles.wgsl", defines)?,
             probe_rays: sources.build("probe_rays.wgsl", defines)?,
             probe_blend: sources.build("probe_blend.wgsl", defines)?,
+            probe_classify: sources.build("probe_classify.wgsl", defines)?,
+            probe_debug: sources.build("probe_debug.wgsl", defines)?,
             voxel_clear: sources.build("voxel_clear.wgsl", defines)?,
             voxel_scene: sources.build("voxel_scene.wgsl", defines)?,
             voxel_terrain: sources.build("voxel_terrain.wgsl", defines)?,
@@ -3981,6 +4004,8 @@ impl BuiltShaders {
         ProbeShaders {
             rays: &self.probe_rays,
             blend: &self.probe_blend,
+            classify: &self.probe_classify,
+            debug: &self.probe_debug,
         }
     }
 

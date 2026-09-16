@@ -508,7 +508,8 @@ impl EntityInputSource for NetInputSource {
 
 /// Starts serving the current world over `transport` as `role` (a server role). The
 /// level's entities must already be loaded: everything with a network id now counts as
-/// part of the level.
+/// part of the level, and the terrain it holds is the terrain clients must bring
+/// ([`terrain_hash`](crate::terrain_streaming::terrain_hash)).
 pub fn start_server(
     world: &mut World,
     transport: impl Transport + 'static,
@@ -534,8 +535,10 @@ pub fn start_server(
         .unwrap_or_default();
     let schema = input_schema(world);
     let rpcs = rpc::rpc_schema(world);
+    let terrain_hash = crate::terrain_streaming::terrain_hash(world);
     world.insert_resource(ServerSession {
-        session: NetServer::new(transport, config, schema_hash ^ schema.hash() ^ rpcs.hash()),
+        session: NetServer::new(transport, config, schema_hash ^ schema.hash() ^ rpcs.hash())
+            .with_terrain_hash(terrain_hash),
         snapshots: Snapshotter::new(),
         level,
         dynamic: HashMap::new(),
@@ -565,7 +568,8 @@ pub fn start_server(
 }
 
 /// Connects the current world to a server over `transport`. The level must be loaded (the
-/// same one the server runs), so level entities line up by id.
+/// same one the server runs), so level entities line up by id and the terrain the handshake
+/// sends is the one this machine will walk on.
 pub fn start_client(world: &mut World, transport: impl Transport + 'static) -> Result<(), String> {
     if world.resource::<ServerSession>().is_some() || world.resource::<ClientSession>().is_some() {
         return Err("a session is already running".into());
@@ -581,8 +585,10 @@ pub fn start_client(world: &mut World, transport: impl Transport + 'static) -> R
         .resource::<NetConfig>()
         .map_or(Duration::from_secs_f64(1.0 / 60.0), NetConfig::tick_step);
     let rpcs = rpc::rpc_schema(world);
+    let terrain_hash = crate::terrain_streaming::terrain_hash(world);
     world.insert_resource(ClientSession {
-        session: NetClient::new(transport, schema_hash ^ schema.hash() ^ rpcs.hash()),
+        session: NetClient::new(transport, schema_hash ^ schema.hash() ^ rpcs.hash())
+            .with_terrain_hash(terrain_hash),
         snapshots: SnapshotClient::new(),
         server_tick: None,
         dynamic: HashSet::new(),

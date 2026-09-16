@@ -326,6 +326,26 @@ tile's content hash, and they are drawn with CDLOD.
 - The scene view's brush outline follows the ground (two rings of line segments); a projected
   decal on the terrain itself would need a render pass the editor doesn't have yet.
 
+### Networking (Phase 12i, `ackee_engine::terrain_streaming::terrain_hash`)
+- Terrain is not replicated: each machine walks on the tiles it loaded. Ground the two
+  disagree about puts players through it or above it, and no snapshot corrects that, so the
+  terrain is part of the connect check ([ADR 0020](0020-networking-model.md)). The *hello*
+  carries a terrain hash beside the schema hash (the protocol version is 4), and a server
+  refuses a client whose hash differs with `Refusal::Terrain { server, client }`, which names
+  both so a log or a launcher can show them.
+- `terrain_hash(world)` folds, in sorted order so entity order cannot change it, one hash per
+  `Terrain` entity over that terrain's manifest content hash (the grid, the layers and every
+  tile's heights, splat, holes, density and trees) and the level's `world_size`,
+  `height_scale`, `layer` and `friction`. A terrain whose manifest did not load contributes
+  its fields alone; a world without terrain hashes to 0, which is what `NetServer::new` and
+  `NetClient::new` start from, so games without terrain are unaffected.
+- Left out: the asset path, which is absolute and differs between installs of the same game,
+  and `load_radius` and `tile_budget`, which only say how much a machine keeps in memory. So
+  the same terrain installed elsewhere, or streamed with a smaller budget, still connects.
+- The hash is taken when the session starts, which is after the level has loaded. Terrain
+  edited while a session runs (the editor's brushes) is not re-checked: play-in-editor is
+  one machine, and a dedicated server does not edit its ground.
+
 ## Consequences
 - The 257-sample tile size is fixed by the format version. Other sizes would need a new version,
   and every tool, the renderer and physics would have to handle them.

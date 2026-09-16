@@ -1,7 +1,7 @@
 //! Terrain in a game: a scene's terrain entity gets its component, gameplay reads it by name,
 //! saves keep it, cooking packs the manifest, tiles and layer textures (checking their sizes),
-//! a renderer draws it with its layers' textures, and physics gives tiles near streaming
-//! sources colliders.
+//! a renderer draws it with its layers' textures, physics gives tiles near streaming sources
+//! colliders, and the network handshake compares the terrain both machines loaded.
 //!
 //! The drawing test skips (passes with a message) when no GPU adapter is available, unless
 //! `ACKEE_REQUIRE_GPU=1` is set.
@@ -862,4 +862,122 @@ fn terrain_height_at_agrees_with_physics_raycasts() {
     }
     assert!(holes > 0, "some points fall in the hole");
     eprintln!("worst difference {worst} m, {holes} points over the hole");
+}
+
+/// The terrain half of the connect check: a server serves the island it loaded, and only
+/// clients standing on the same ground join. Another install directory is fine — the hash
+/// follows the terrain's content, not its path — but an edited tile, another placement or no
+/// terrain at all is refused, with both hashes to compare.
+#[test]
+fn clients_join_only_with_the_servers_terrain() {
+    use ackee_engine::Simulation;
+    use ackee_engine::game::{GameAssets, GamePlugin};
+    use ackee_engine::net::{ClientState, LeaveReason, LoopbackHub, NetRole, Refusal};
+    use ackee_engine::netplay::{ClientSession, ServerSession, start_client, start_server};
+    use ackee_engine::terrain_streaming::terrain_hash;
+
+    const HIGHER: &str = r#"(
+    entities: [
+        (
+            name: Some("Island"),
+            transform: (translation: (0.0, -2.0, 0.0)),
+            terrain: Some((asset: "terrain/island.terrain.ron", world_size: 500.0, height_scale: 90.0)),
+        ),
+    ],
+)"#;
+    const NO_TERRAIN: &str = r#"(entities: [(name: Some("Island"))])"#;
+
+    // Installs of the same game: the server's, one exactly like it, one whose terrain has an
+    // edited tile, one whose terrain stands 10 m taller, and one without terrain.
+    let install = |name: &str, level_text: &str, edit: bool| {
+        let dir = support::scratch("terrain", &format!("net_{name}"));
+        std::fs::write(dir.join("level.ron"), level_text).unwrap();
+        let mut terrain = island_terrain();
+        if edit {
+            terrain.tile_mut(0, 0).set_height(12, 34, 60_000);
+        }
+        terrain
+            .save(&dir.join("terrain/island.terrain.ron"))
+            .unwrap();
+        let mut app = App::new();
+        app.add_plugin(GamePlugin {
+            assets: GameAssets {
+                root: dir.clone(),
+                scene: dir.join("level.ron"),
+                save_dir: dir.join("saves"),
+            },
+            input_map: None,
+            audio_output: false,
+            hot_reload: false,
+            physics_layers: Default::default(),
+            net: Default::default(),
+        });
+        app.into_simulation().unwrap()
+    };
+
+    let mut server = install("server", LEVEL, false);
+    let mut same = install("same", LEVEL, false);
+    let mut edited = install("edited", LEVEL, true);
+    let mut higher = install("higher", HIGHER, false);
+    let mut plain = install("plain", NO_TERRAIN, false);
+
+    // The hash follows the terrain's content and where the level puts it, not the install.
+    let island = terrain_hash(server.world());
+    assert_ne!(island, 0);
+    assert_eq!(terrain_hash(same.world()), island, "another directory");
+    assert_ne!(terrain_hash(edited.world()), island, "an edited tile");
+    assert_ne!(terrain_hash(higher.world()), island, "another height scale");
+    assert_eq!(terrain_hash(plain.world()), 0, "no terrain");
+
+    let hub = LoopbackHub::new();
+    start_server(
+        server.world_mut(),
+        hub.server().unwrap(),
+        NetRole::DedicatedServer,
+    )
+    .unwrap();
+    for client in [&mut same, &mut edited, &mut higher, &mut plain] {
+        start_client(client.world_mut(), hub.client()).unwrap();
+    }
+    for _ in 0..5 {
+        for game in [&mut server, &mut same, &mut edited, &mut higher, &mut plain] {
+            game.step().unwrap();
+        }
+    }
+
+    let state = |game: &Simulation| {
+        game.world()
+            .resource::<ClientSession>()
+            .unwrap()
+            .session
+            .state()
+            .clone()
+    };
+    assert!(
+        matches!(state(&same), ClientState::Joined { .. }),
+        "{:?}",
+        state(&same)
+    );
+    for (game, name) in [(&edited, "edited"), (&higher, "higher"), (&plain, "plain")] {
+        let refusal = match state(game) {
+            ClientState::Ended(LeaveReason::Refused(refusal)) => refusal,
+            other => panic!("{name}: {other:?}"),
+        };
+        let Refusal::Terrain { server, client } = refusal else {
+            panic!("{name}: {refusal:?}");
+        };
+        assert_eq!(server, island, "{name}");
+        assert_eq!(client, terrain_hash(game.world()), "{name}");
+    }
+    assert_eq!(
+        server
+            .world()
+            .resource::<ServerSession>()
+            .unwrap()
+            .session
+            .clients()
+            .len(),
+        1,
+        "only the matching client joined"
+    );
 }

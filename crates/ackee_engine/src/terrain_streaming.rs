@@ -25,6 +25,54 @@ pub const MAX_TILE_UPLOADS_PER_FRAME: usize = 2;
 
 pub use ackee_terrain::TerrainStream;
 
+/// The hash of the ground this world stands on: the terrain half of the network handshake
+/// ([`crate::netplay::start_server`] and [`start_client`](crate::netplay::start_client) pass
+/// it, and a client whose hash differs is refused).
+///
+/// Every [`Terrain`] entity contributes the content hash of its manifest — which covers the
+/// tile grid, the layers and every tile's heights, splat, holes, density and trees — together
+/// with the fields that decide where that data ends up in the world (`world_size`,
+/// `height_scale`) and how it collides (`layer`, `friction`). Left out are:
+///
+/// - the asset path, which is absolute and so differs between installs while the terrain it
+///   names is the same;
+/// - `load_radius` and `tile_budget`, which only say how much a machine keeps in memory, so a
+///   client may stream more or less than the server.
+///
+/// A terrain whose manifest did not load contributes its fields alone, which no loaded
+/// terrain can equal. Terrains fold in sorted order, so the hash does not depend on the order
+/// the entities come in, and a world without terrain hashes to 0.
+pub fn terrain_hash(world: &World) -> u64 {
+    let mut terrains: Vec<u64> = world
+        .query_ref::<(Entity, &Terrain)>()
+        .map(|(entity, terrain)| {
+            let mut bytes = Vec::with_capacity(32);
+            bytes.extend_from_slice(&terrain.world_size.to_le_bytes());
+            bytes.extend_from_slice(&terrain.height_scale.to_le_bytes());
+            bytes.extend_from_slice(&terrain.friction.to_le_bytes());
+            bytes.extend_from_slice(terrain.layer.as_bytes());
+            bytes.push(0);
+            match world.get::<TerrainStream>(entity) {
+                Some(stream) => {
+                    bytes.push(1);
+                    bytes.extend_from_slice(&stream.0.manifest().content_hash().to_le_bytes());
+                }
+                None => bytes.push(0),
+            }
+            ackee_vfs::content_hash(&bytes)
+        })
+        .collect();
+    if terrains.is_empty() {
+        return 0;
+    }
+    terrains.sort_unstable();
+    let bytes: Vec<u8> = terrains
+        .iter()
+        .flat_map(|hash| hash.to_le_bytes())
+        .collect();
+    ackee_vfs::content_hash(&bytes)
+}
+
 /// Streams every terrain for this frame's sources (see the module docs).
 pub fn stream_terrain(world: &mut World) {
     stream_terrain_with_views(world, &[]);

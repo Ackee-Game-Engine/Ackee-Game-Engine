@@ -1,12 +1,13 @@
 //! Sessions: a server and its clients above a [`Transport`], with the handshake that turns
 //! a connection into a client of the game.
 //!
-//! A client sends a *hello* as soon as its transport connects: the protocol version and the
-//! replication schema hash of its build. The server answers with a *welcome* (the client's
-//! id, the current tick and the rates it runs at) or a *refusal* (another protocol, another
-//! schema, no room, or a hello it could not read), and drops a refused client once the
-//! refusal has had time to arrive. A client that never says hello is dropped after
-//! [`HANDSHAKE_TIMEOUT`]. Both sides report what happened as [`SessionEvent`]s.
+//! A client sends a *hello* as soon as its transport connects: the protocol version, the
+//! replication schema hash of its build and the hash of the terrain it loaded. The server
+//! answers with a *welcome* (the client's id, the current tick and the rates it runs at) or a
+//! *refusal* (another protocol, another schema, another terrain, no room, or a hello it could
+//! not read), and drops a refused client once the refusal has had time to arrive. A client
+//! that never says hello is dropped after [`HANDSHAKE_TIMEOUT`]. Both sides report what
+//! happened as [`SessionEvent`]s.
 //!
 //! A server starts at most [`HANDSHAKE_RATE`] handshakes a second (up to
 //! [`HANDSHAKE_BURST`] at once); connections beyond that are dropped straight away as
@@ -24,7 +25,7 @@ use crate::rpc::RateLimiter;
 use crate::transport::{Channel, DisconnectReason, PeerId, Transport, TransportEvent};
 
 /// The version of everything on the wire. Bumped when a message changes shape.
-pub const PROTOCOL_VERSION: u32 = 3;
+pub const PROTOCOL_VERSION: u32 = 4;
 
 /// How long a server waits for a client's hello.
 pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -44,6 +45,10 @@ pub enum Refusal {
     Protocol { server: u32, client: u32 },
     /// The builds replicate different fields.
     Schema { server: u64, client: u64 },
+    /// The machines hold different terrain: another height, another painted layer, an edit
+    /// one of them has not got. Ground the two sides disagree about would put players
+    /// through it or above it, so they may not play together.
+    Terrain { server: u64, client: u64 },
     /// The server has as many clients as it takes.
     Full { max_clients: u32 },
     /// The client's first message was not a hello.
@@ -64,6 +69,9 @@ impl fmt::Display for Refusal {
                 f,
                 "replication schema {client:016x} (the server has {server:016x})"
             ),
+            Refusal::Terrain { server, client } => {
+                write!(f, "terrain {client:016x} (the server has {server:016x})")
+            }
             Refusal::Full { max_clients } => {
                 write!(f, "the server is full ({max_clients} clients)")
             }
@@ -96,6 +104,7 @@ enum Handshake {
     Hello {
         protocol: u32,
         schema_hash: u64,
+        terrain_hash: u64,
     },
     Welcome {
         client_id: u64,
@@ -115,10 +124,12 @@ impl Handshake {
             Handshake::Hello {
                 protocol,
                 schema_hash,
+                terrain_hash,
             } => {
                 bytes.push(HELLO);
                 bytes.extend_from_slice(&protocol.to_le_bytes());
                 bytes.extend_from_slice(&schema_hash.to_le_bytes());
+                bytes.extend_from_slice(&terrain_hash.to_le_bytes());
             }
             Handshake::Welcome {
                 client_id,
@@ -143,6 +154,7 @@ impl Handshake {
                     Refusal::BadHello => (3, 0, 0),
                     Refusal::NoHello => (4, 0, 0),
                     Refusal::Busy => (5, 0, 0),
+                    Refusal::Terrain { server, client } => (6, server, client),
                 };
                 bytes.push(code);
                 bytes.extend_from_slice(&a.to_le_bytes());
@@ -158,6 +170,7 @@ impl Handshake {
             HELLO => Handshake::Hello {
                 protocol: reader.u32()?,
                 schema_hash: reader.u64()?,
+                terrain_hash: reader.u64()?,
             },
             WELCOME => Handshake::Welcome {
                 client_id: reader.u64()?,
@@ -185,6 +198,10 @@ impl Handshake {
                     3 if a == 0 && b == 0 => Refusal::BadHello,
                     4 if a == 0 && b == 0 => Refusal::NoHello,
                     5 if a == 0 && b == 0 => Refusal::Busy,
+                    6 => Refusal::Terrain {
+                        server: a,
+                        client: b,
+                    },
                     _ => return None,
                 })
             }
@@ -200,6 +217,7 @@ pub(crate) fn handshake_seeds() -> Vec<Vec<u8>> {
         Handshake::Hello {
             protocol: PROTOCOL_VERSION,
             schema_hash: 0x0123_4567_89ab_cdef,
+            terrain_hash: 0xfedc_ba98_7654_3210,
         },
         Handshake::Welcome {
             client_id: 7,
@@ -212,6 +230,10 @@ pub(crate) fn handshake_seeds() -> Vec<Vec<u8>> {
             client: 2,
         }),
         Handshake::Refused(Refusal::Full { max_clients: 16 }),
+        Handshake::Refused(Refusal::Terrain {
+            server: 3,
+            client: 4,
+        }),
     ]
     .iter()
     .map(Handshake::encode)
@@ -265,6 +287,7 @@ pub struct NetServer {
     transport: Box<dyn Transport>,
     config: NetConfig,
     schema_hash: u64,
+    terrain_hash: u64,
     peers: HashMap<PeerId, PeerState>,
     events: VecDeque<SessionEvent>,
     tick: u64,
@@ -273,17 +296,29 @@ pub struct NetServer {
 
 impl NetServer {
     /// A server over `transport` (already listening) whose clients must replicate the same
-    /// schema (`schema_hash`).
+    /// schema (`schema_hash`). Terrain is unchecked until
+    /// [`with_terrain_hash`](Self::with_terrain_hash); a level without terrain leaves it 0 on
+    /// both sides.
     pub fn new(transport: impl Transport + 'static, config: NetConfig, schema_hash: u64) -> Self {
         Self {
             transport: Box::new(transport),
             config,
             schema_hash,
+            terrain_hash: 0,
             peers: HashMap::new(),
             events: VecDeque::new(),
             tick: 0,
             handshakes: RateLimiter::new(HANDSHAKE_RATE, HANDSHAKE_BURST),
         }
+    }
+
+    /// Admits only clients whose terrain hashes to `terrain_hash` as well. The engine passes
+    /// the hash of the level's terrain, so a client with edited or stale ground is turned
+    /// away instead of falling through it.
+    #[must_use]
+    pub fn with_terrain_hash(mut self, terrain_hash: u64) -> Self {
+        self.terrain_hash = terrain_hash;
+        self
     }
 
     pub fn config(&self) -> &NetConfig {
@@ -292,6 +327,11 @@ impl NetServer {
 
     pub fn schema_hash(&self) -> u64 {
         self.schema_hash
+    }
+
+    /// The terrain hash clients must bring.
+    pub fn terrain_hash(&self) -> u64 {
+        self.terrain_hash
     }
 
     /// How many handshakes the server starts: `rate` a second, up to `burst` at once
@@ -408,7 +448,8 @@ impl NetServer {
             Some(Handshake::Hello {
                 protocol,
                 schema_hash,
-            }) => self.check(protocol, schema_hash),
+                terrain_hash,
+            }) => self.check(protocol, schema_hash, terrain_hash),
             _ => Err(Refusal::BadHello),
         };
         match outcome {
@@ -445,7 +486,7 @@ impl NetServer {
         }
     }
 
-    fn check(&self, protocol: u32, schema_hash: u64) -> Result<(), Refusal> {
+    fn check(&self, protocol: u32, schema_hash: u64, terrain_hash: u64) -> Result<(), Refusal> {
         if protocol != PROTOCOL_VERSION {
             return Err(Refusal::Protocol {
                 server: PROTOCOL_VERSION,
@@ -456,6 +497,12 @@ impl NetServer {
             return Err(Refusal::Schema {
                 server: self.schema_hash,
                 client: schema_hash,
+            });
+        }
+        if terrain_hash != self.terrain_hash {
+            return Err(Refusal::Terrain {
+                server: self.terrain_hash,
+                client: terrain_hash,
             });
         }
         let joined = self
@@ -518,6 +565,7 @@ pub enum LeaveReason {
 pub struct NetClient {
     transport: Box<dyn Transport>,
     schema_hash: u64,
+    terrain_hash: u64,
     protocol: u32,
     state: ClientState,
     events: VecDeque<SessionEvent>,
@@ -539,10 +587,24 @@ impl NetClient {
         Self {
             transport: Box::new(transport),
             schema_hash,
+            terrain_hash: 0,
             protocol,
             state: ClientState::Connecting,
             events: VecDeque::new(),
         }
+    }
+
+    /// Tells the server the hash of the terrain this client loaded. Servers whose terrain
+    /// hashes to something else refuse the hello ([`Refusal::Terrain`]).
+    #[must_use]
+    pub fn with_terrain_hash(mut self, terrain_hash: u64) -> Self {
+        self.terrain_hash = terrain_hash;
+        self
+    }
+
+    /// The terrain hash this client says hello with.
+    pub fn terrain_hash(&self) -> u64 {
+        self.terrain_hash
     }
 
     pub fn state(&self) -> &ClientState {
@@ -579,6 +641,7 @@ impl NetClient {
                         let hello = Handshake::Hello {
                             protocol: self.protocol,
                             schema_hash: self.schema_hash,
+                            terrain_hash: self.terrain_hash,
                         };
                         if let Err(error) = self.transport.send(
                             PeerId::SERVER,
@@ -672,6 +735,7 @@ mod tests {
             Handshake::Hello {
                 protocol: 1,
                 schema_hash: 0xDEAD_BEEF_0000_0001,
+                terrain_hash: 0x0000_0002_FEED_FACE,
             },
             Handshake::Welcome {
                 client_id: 7,
@@ -686,6 +750,10 @@ mod tests {
             Handshake::Refused(Refusal::Schema {
                 server: 1,
                 client: 2,
+            }),
+            Handshake::Refused(Refusal::Terrain {
+                server: 0xAAAA,
+                client: 0,
             }),
             Handshake::Refused(Refusal::Full { max_clients: 16 }),
             Handshake::Refused(Refusal::BadHello),
@@ -730,6 +798,14 @@ mod tests {
             Refusal::Full { max_clients: 4 }
                 .to_string()
                 .contains("4 clients")
+        );
+        assert_eq!(
+            Refusal::Terrain {
+                server: 0x00ab,
+                client: 0
+            }
+            .to_string(),
+            "terrain 0000000000000000 (the server has 00000000000000ab)"
         );
     }
 }

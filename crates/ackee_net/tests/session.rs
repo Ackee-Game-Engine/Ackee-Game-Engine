@@ -1,6 +1,6 @@
 //! Sessions over the loopback: joining through the handshake, refusals (protocol, schema,
-//! full server, no or bad hello), leaving both ways, ticks, and the channels staying free
-//! for the layers above.
+//! terrain, full server, no or bad hello), leaving both ways, ticks, and the channels staying
+//! free for the layers above.
 
 use std::time::Duration;
 
@@ -12,6 +12,7 @@ use ackee_net::{
 
 const TICK: Duration = Duration::from_millis(16);
 const SCHEMA: u64 = 0x5EED_1234_ABCD_0001;
+const TERRAIN: u64 = 0x1515_0000_9999_ABCD;
 
 /// The end of one frame and the start of the next for every end.
 fn step(server: &mut NetServer, clients: &mut [NetClient]) {
@@ -213,6 +214,63 @@ fn another_schema_or_protocol_is_refused() {
     assert!(client_events(&mut clients[0]).is_empty());
     assert!(client_events(&mut clients[1]).is_empty());
     assert_eq!(server.transport().peers(), vec![PeerId(3)]);
+}
+
+/// A server standing on one terrain takes only clients standing on the same one: another
+/// hash, and no terrain at all, are both refused with the two hashes to compare.
+#[test]
+fn another_terrain_is_refused() {
+    let hub = LoopbackHub::new();
+    let mut island = NetServer::new(hub.server().unwrap(), NetConfig::default(), SCHEMA)
+        .with_terrain_hash(TERRAIN);
+    assert_eq!(island.terrain_hash(), TERRAIN);
+    let mut clients = vec![
+        NetClient::new(hub.client(), SCHEMA).with_terrain_hash(TERRAIN + 1),
+        NetClient::new(hub.client(), SCHEMA),
+        NetClient::new(hub.client(), SCHEMA).with_terrain_hash(TERRAIN),
+    ];
+    assert_eq!(clients[1].terrain_hash(), 0, "no terrain by default");
+    steps(&mut island, &mut clients, 3);
+
+    let edited = Refusal::Terrain {
+        server: TERRAIN,
+        client: TERRAIN + 1,
+    };
+    let none = Refusal::Terrain {
+        server: TERRAIN,
+        client: 0,
+    };
+    assert_eq!(
+        server_events(&mut island),
+        vec![
+            SessionEvent::Joined(PeerId(3)),
+            SessionEvent::Refused {
+                peer: PeerId(1),
+                refusal: edited.clone()
+            },
+            SessionEvent::Refused {
+                peer: PeerId(2),
+                refusal: none.clone()
+            },
+        ]
+    );
+    assert_eq!(
+        *clients[0].state(),
+        ClientState::Ended(LeaveReason::Refused(edited))
+    );
+    assert_eq!(
+        *clients[1].state(),
+        ClientState::Ended(LeaveReason::Refused(none))
+    );
+    assert!(clients[2].is_joined());
+    assert_eq!(island.clients(), vec![PeerId(3)]);
+
+    // Everything else equal, a terrainless server still takes a terrainless client.
+    let hub = LoopbackHub::new();
+    let mut plain = server(&hub, NetConfig::default());
+    let mut clients = vec![NetClient::new(hub.client(), SCHEMA)];
+    steps(&mut plain, &mut clients, 3);
+    assert!(clients[0].is_joined());
 }
 
 #[test]

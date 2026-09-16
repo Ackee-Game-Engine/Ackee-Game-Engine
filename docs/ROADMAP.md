@@ -100,7 +100,7 @@ The demo is a small third-person physics game: move and jump, push crates, colle
 - [x] The book covers getting started, every engine feature in both languages, the tools and the file formats.
 
 ## Beyond Phase 5: plan overview
-Phases 6–13 turn the former stretch list into scheduled work: networking and replication, visual scripting, terrain, clustered lighting and GI, plus advanced physics and ragdolls. macOS and Web (Phase 11) is deferred while development focuses on Windows; its plan is kept at the end of the roadmap.
+Phases 6–13 turn the former stretch list into scheduled work: networking and replication, visual scripting, terrain, clustered lighting and GI, plus advanced physics and ragdolls. macOS and Web (Phase 11) was deferred while development focused on Windows and has been picked up; its macOS half has landed and its section is kept at the end of the roadmap.
 
 They build on what Phase 5 shipped:
 - skeletal animation (`Animator` with cross-fades, GPU skinning up to 64 joints)
@@ -132,7 +132,7 @@ Phases that run in parallel take the next free minor when they merge, so the num
 | 1.6 | 8 | Ragdoll control: modes, state, impulses on bones, strength, bone transforms, getting up, rays naming the bone hit |
 | 1.7 | 9 | Network roles, authority and ownership, `net_spawn`, RPC calls, `on_rep_notify`, client connection callbacks (per-connection input needed no ABI change) |
 | 1.8 | 12 | Terrain height, normal and layer queries (Phase 10's `ACKEE_LANGUAGE_GRAPH` is informational and needed no minor) |
-| later | 11 (deferred) | Platform queries, save-store access |
+| later | 11 (in progress) | Platform queries, save-store access (the `SaveStore` trait shipped with the macOS half; the ABI functions have not) |
 
 ### Dependencies
 ```mermaid
@@ -149,12 +149,12 @@ graph TD
   P8 -->|heightfields| P12
   P7 --> P13["13 Global Illumination<br/>DDGI"]
   P12 --> P13
-  P7 -.-> P11["11 Everywhere (deferred)<br/>macOS and Web"]
+  P7 -.-> P11["11 Everywhere (in progress)<br/>macOS and Web"]
   P9 -.-> P11
   P10 -.-> P11
   P12 -.->|browser checks| P11
 ```
-After Phase 6 there are three parallel tracks: rendering (7), physics then networking (8 → 9), and visual scripting (10). Dashed edges are soft: the phase can start first and adds the linked items when the other phase lands. Terrain and dynamic GI follow the rendering track. macOS and Web (11) is deferred: it comes after everything it would check, and picks up the browser-tier checks of terrain and GI when it starts.
+After Phase 6 there are three parallel tracks: rendering (7), physics then networking (8 → 9), and visual scripting (10). Dashed edges are soft: the phase can start first and adds the linked items when the other phase lands. Terrain and dynamic GI follow the rendering track. macOS and Web (11) came after everything it would check and now runs beside Phase 12; it picks up the browser-tier checks of terrain and GI as those land.
 
 ## Phase 6: Engine foundations v2. Milestone: "Solid Ground"
 Internal work that networking, graphs, ragdolls, terrain and web would otherwise each redo on their own.
@@ -721,20 +721,26 @@ Builds on Phase 7's baked GI. On the Full tier, lighting updates live as lights,
 
 **Risks:** compute performance on weaker GPUs; voxel light leaking and temporal stability; tuning effort.
 
-## Deferred: Phase 11, macOS and Web. Milestone: "Everywhere"
-**Deferred (September 2026):** development is focused on Windows for now, so this phase is out of the sequence: Phase 12 follows Phase 10 directly, and nothing after it depends on this phase. It keeps its number so that the ADRs, branches and notes that mention Phase 11 stay right, and its plan is kept as written so it can be picked up later. Until then, the Downlevel tier is verified natively (the `wasm-check` job and the Full / Downlevel rule stay, since they cost little), and the web-tier checks that Phases 12 and 13 used to list are gathered at the end of this section.
+## Phase 11: macOS and Web. Milestone: "Everywhere" ← *macOS shipped, web in progress*
+**Picked up (September 2026)** after being deferred while development focused on Windows. The macOS half has landed; the web half follows. It keeps its number, so the ADRs, branches and notes that mention Phase 11 stay right. Until the web half lands the Downlevel tier is verified natively (the `wasm-check` job and the Full / Downlevel rule stay, since they cost little), and the web-tier checks that Phases 12 and 13 used to list are gathered at the end of this section.
 
 The Web target has two tiers: **WebGPU** runs the Full feature set, and **WebGL2** runs Downlevel (CPU-binned clustered lights, baked GI, no compute).
 
-- [ ] **macOS runtime**
+- [x] **macOS runtime**
   - Shadow-copied `.dylib`s are re-signed ad hoc (`codesign -s - -f`) so hot reload works on Apple Silicon.
   - Retina scale factor, Cmd shortcuts in the editor, a native app menu.
-- [ ] **macOS packaging:** `ackee package --target macos`
+  - **Shipped** ([ADR 0029](adr/0029-macos-and-web.md)): `ackee_script_host`'s `shadow_copy` re-signs every copy before loading it (`codesign -s - -f`), warning rather than failing so the load below reports dyld's own message. The editor installs the two menus macOS owns and winit leaves empty — the application menu (About, Hide, Hide Others, Show All, Quit) and the Window menu, with `setWindowsMenu` keeping the window list — through `objc2-app-kit`, the crates winit already builds on the Mac. The editor's own commands stay in its egui menu bar; their shortcuts were already egui's `COMMAND` modifier, which is Cmd here, and `ackee_editor::COMMAND_KEY` / `shortcut_label` label them "Cmd+S" on a Mac and "Ctrl+S" elsewhere. Retina needed no change: the player sizes its surface in physical pixels and draws the in-game UI in `UI_HEIGHT` units (the cursor is converted to the same units), and `egui_winit` tracks the editor window's scale factor.
+  - **Tests:** the macOS CI job runs the workspace tests, the spinner and demo through Metal, and an editor screenshot, all of which load a re-signed module copy. Signing is covered by the packaging tests below.
+- [x] **macOS packaging:** `ackee package --target macos`
   - The Phase 5 package layout (player, module, `<project>.ackpak`, `game.toml`) wrapped in a `.app` bundle: Info.plist, `.icns`, pack and `game.toml` under `Contents/Resources`. Optional universal2 build via `lipo`.
   - Saves go to `~/Library/Application Support/<game>`, next to the existing `%APPDATA%` and `$XDG_DATA_HOME` locations.
   - Shipped builds link modules statically (Phase 6), so the hardened runtime needs no library-validation exceptions.
   - `--sign <identity> --entitlements <file>`; notarization with `notarytool` is documented, with the user supplying credentials.
-- [ ] **macOS CI:** editor screenshot test, C++ SDK builds with Apple Clang (C++20/23, modules off) and Homebrew LLVM 18 (modules on), and a `.app` smoke run.
+  - **Shipped** ([ADR 0029](adr/0029-macos-and-web.md)): `ackee package --target macos` assembles the package as usual and moves it into `<window title>.app`: the player in `Contents/MacOS`, everything else (`game.toml`, the pack, `graphs/`, the module library, `AppIcon.icns`) in `Contents/Resources`, plus `Info.plist` (identifier, version, category, `LSMinimumSystemVersion`, `NSHighResolutionCapable`) and `PkgInfo`. `launcher::launcher_beside` teaches the player to find its `game.toml` next to itself or in `../Resources`, so a bundled player starts on its own. The `.icns` is written by the CLI from a PNG (the `ic07`-and-later types hold PNGs as they are), so packaging needs no Apple tooling. `[macos]` in `ackee.toml` carries `bundle_id` (default `com.ackee.<name>`), `version`, `category`, `minimum_system_version` and `icon`, all defaulted. `--sign <identity>` signs nested libraries first and the bundle last (not `--deep`, which is for verifying) with the hardened runtime and a secure timestamp; `--entitlements` adds a file to that signature, and the notarytool steps are in `crates/ackee_cli/src/macos_app.rs`. Signing a game that loads its module as a library is refused, because the hardened runtime's library validation would fail the load after shipping: the way out is `--static`, or an entitlements file granting `com.apple.security.cs.disable-library-validation`. `--universal` builds the static player for `aarch64-apple-darwin` and `x86_64-apple-darwin` and joins them with `lipo`. `user_save_dir` and `user_cache_dir` return `~/Library/Application Support/<game>/saves` and `~/Library/Caches/<game>` on macOS. Packaging over a previous bundle works: a directory holding a `.app` with a `game.toml` in it counts as a package to replace.
+  - **Tests:** `crates/ackee_cli/tests/cli.rs` (macOS only) packages blaster as a bundle and checks its layout, `Info.plist` entries and `.icns` magic, that nothing is left beside the bundle, that signing a loadable module is refused, that signing succeeds with the disable-library-validation entitlement and `codesign --verify --strict` accepts the result, and that the bundled player plays the recorded session to the same score. A second test checks the option rules (`--sign` outside `--target macos`, an unknown target, `--universal` without `--static`). `ackee_project` unit tests cover the bundle-resources lookup and the macOS save directory. The macOS CI job packages blaster twice, plain and bundled, and requires byte-identical reports and screenshots; the universal build was checked by hand (`lipo -archs` reports `x86_64 arm64`).
+- [x] **macOS CI:** editor screenshot test, C++ SDK builds with Apple Clang (C++20/23, modules off) and Homebrew LLVM 18 (modules on), and a `.app` smoke run.
+  - **Shipped:** a `macos` job on `macos-15` runs the workspace tests, renders the spinner and the demo through Metal, takes an editor screenshot, and packages blaster twice — plain and bundled — requiring byte-identical reports and screenshots and a valid `Info.plist`. `scripts/ci-local.sh` also works on the bash macOS ships (3.2), where a negative array subscript is an error rather than the last element.
+  - [ ] The Apple Clang and Homebrew LLVM C++ SDK matrix is not in the job yet.
 - [ ] **Web player** (`runtime/ackee_player/src/web.rs`)
   - `wasm32-unknown-unknown` with wasm-bindgen, started through winit's `spawn_app`.
   - Canvas sizing and DPI, pointer lock, fullscreen, pausing when the tab is hidden.
@@ -759,7 +765,7 @@ The Web target has two tiers: **WebGPU** runs the Full feature set, and **WebGL2
   - Playwright tests in `tests/web/` load builds with `?replay=<file>&frames=360&report=1` in headless Chrome on both tiers and collect the report JSON and a canvas PNG.
 
 **Done when:**
-- [ ] The macOS job is green: Rust tests, Metal rendering, spinner and demo parity (C++ vs Rust), editor screenshots, and the `.app` smoke run.
+- [ ] The macOS job is green: Rust tests, Metal rendering, spinner and demo parity (C++ vs Rust), editor screenshots, and the `.app` smoke run. *(Every step was run by hand on an M2 except the C++ parity, which needs CMake; the job itself has not run on GitHub's runners yet.)*
 - [ ] Web builds of spinner, demo and demo_graph (both Rust and C++) pass Playwright parity on the WebGPU and WebGL2 tiers, and in deterministic mode the web demo report equals the native one.
 - [ ] The lights sample renders on both web tiers within their light budgets.
 - [ ] A browser net_arena client (Rust and C++ builds) plays a scripted match against a native `ackee_server` in CI.
@@ -803,7 +809,7 @@ Each is written as an ADR in `docs/adr/` when its phase starts. Phase 5 used 000
 | 13 | Dynamic GI | DDGI probes traced through a compute voxel clipmap; hardware RT optional; Downlevel uses baked GI. |
 | 11 (deferred) | Web platform | wasm-bindgen, single-threaded, async init, IndexedDB saves, WebGPU→WebGL2 tier selection. |
 | 11 (deferred) | C++ modules on the web | wasi-sdk objects statically linked into the Rust wasm. Rejected: Emscripten (toolchain friction with wgpu) and side modules (separate memory breaks the pointer-based ABI). |
-| 11 (deferred) | macOS packaging and signing | `.app` bundles, ad-hoc signing for dev hot reload, Developer ID plus notarization for shipping. |
+| 11 | macOS packaging and signing (ADR 0029) | `.app` bundles, ad-hoc signing for dev hot reload, Developer ID plus notarization for shipping. |
 | all | Parity and golden-image policy | Byte-identical C++ vs Rust (and graphs) on the same machine; SSIM tolerance across platforms and tiers; performance budgets measured by hand. |
 
 ## Future and stretch

@@ -79,6 +79,7 @@ Cooks the asset directory into a content pack. Default output: `<project>/dist/<
 
 ```text
 ackee package [project-dir] [--out dir] [--static | --server]
+              [--target macos [--universal] [--sign <identity>] [--entitlements <file>]]
 ```
 
 Cooks the assets, builds the module in release mode, and assembles the player, module, pack
@@ -87,6 +88,12 @@ previous package. With `--static` the module is linked into a player built for t
 instead of shipped as a library (no hot reload). With `--server` the folder also gets the
 dedicated server, `<name>_server`, and its `server.toml`. See
 [Cooking and packaging](../packaging.md).
+
+`--target macos` wraps the game in a `<window title>.app` bundle, described in
+[macOS and the web](../platforms.md); it runs on macOS only. `--sign` signs the bundle with the
+hardened runtime (and refuses a game that loads its module as a library, which that runtime
+would not start), `--entitlements` adds an entitlements file to that signature, and
+`--universal` builds both Mac architectures and joins them with `lipo` (needs `--static`).
 
 ## `ackee parity`
 

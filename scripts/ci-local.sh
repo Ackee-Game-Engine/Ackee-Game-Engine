@@ -247,7 +247,7 @@ for step in "${steps[@]}"; do
         results+=("FAIL  $step ($(($(date +%s) - started))s, see $log)")
         failed=1
     fi
-    echo "${results[-1]}"
+    echo "${results[${#results[@]} - 1]}"
 done
 
 echo

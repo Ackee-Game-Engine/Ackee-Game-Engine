@@ -151,6 +151,58 @@ jobs:
             editor_rust.png
             editor_cpp.png
 
+  macos:
+    name: macOS (Metal, .app bundle)
+    runs-on: macos-15
+    env:
+      ACKEE_REQUIRE_GPU: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust
+        # rust-toolchain.toml pins stable for the whole workspace; the MSRV has its own job.
+        run: rustup toolchain install stable --profile minimal
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: macos
+      - name: Test
+        run: cargo test --workspace --no-fail-fast
+        env:
+          ACKEE_TEST_OUTPUT: ${{ github.workspace }}
+      - name: Spinner in Rust renders (Metal, headless)
+        run: |
+          cargo build -p ackee_cli -p ackee_player
+          target/debug/ackee run samples/spinner_rust --frames 45 --screenshot spinner_macos.png
+      - name: Demo plays the recorded route (Metal)
+        run: |
+          target/debug/ackee run samples/demo_rust --mute --frames 240 \
+            --replay samples/demo_assets/replays/collect.ron \
+            --screenshot demo_macos.png --report demo_macos.json
+      - name: The editor opens a project (headless screenshot)
+        run: |
+          cargo build -p ackee_editor
+          target/debug/ackee edit samples/demo_rust --screenshot editor_macos.png --select Player
+      - name: A packaged .app runs, and matches the plain package
+        run: |
+          target/debug/ackee package samples/blaster_rust --out dist/blaster_plain
+          target/debug/ackee package samples/blaster_rust --target macos --out dist/blaster_app
+          replay=$PWD/samples/blaster_assets/replays/play.ron
+          dist/blaster_plain/blaster_rust --mute --frames 600 --replay "$replay" \
+            --save-dir "$PWD/saves-plain" --screenshot plain.png --report plain.json
+          "dist/blaster_app/Ackee Blaster (Rust).app/Contents/MacOS/blaster_rust" \
+            --mute --frames 600 --replay "$replay" --save-dir "$PWD/saves-app" \
+            --screenshot app.png --report app.json
+          cmp plain.json app.json
+          cmp plain.png app.png
+          plutil -lint "dist/blaster_app/Ackee Blaster (Rust).app/Contents/Info.plist"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: screenshots-macos
+          path: |
+            spinner_macos.png
+            demo_macos.png
+            editor_macos.png
+            app.png
+
   docs:
     name: Documentation book (mdBook)
     runs-on: ubuntu-24.04

@@ -690,7 +690,7 @@ Blueprint-style graphs become a third gameplay language next to C++ and Rust. Th
 
 **Risks:** scope creep (ship a limited first node set); node-editor widget effort; pausing the single-threaded editor at a breakpoint; float parity in the VM; merge conflicts in graph files.
 
-## Phase 12: Terrain. Milestone: "Open World" ← *current*
+## Phase 12: Terrain. Milestone: "Open World" ← *done*
 - [x] **Terrain data** (`crates/ackee_terrain`)
   - A `Terrain { asset, world_size, height_scale }` component.
   - A `*.terrain.ron` manifest plus per-tile binaries: 257×257 16-bit heights, two RGBA8 splat maps (up to 8 layers), a hole mask and a foliage density map.
@@ -738,16 +738,16 @@ Blueprint-style graphs become a third gameplay language next to C++ and Rust. Th
   - **Tests:** `crates/ackee_engine/tests/terrain_sample.rs`: the replay walks off the sand onto the grass with a footstep for each and none of the rock half a kilometer inland; two minutes of walking inland crosses the beach, the meadows and the cap with all three footsteps, 328 of them, and never runs out of ground under the character; the boulders roll downhill and stay above the sea; and C++ and Rust walk 1,800 frames to the same report. `tests/parity.rs` and `ackee parity` compare the two languages' screenshots and reports.
 
 **Done when:**
-- [ ] The terrain sample passes parity (report and screenshots) in CI on both render tiers. (Playwright parity in the browser waits for the deferred macOS and Web phase.)
+- [x] The terrain sample passes parity (report and screenshots) in CI on both render tiers. (Playwright parity in the browser waits for the deferred macOS and Web phase.) On the Full tier, `ackee parity` runs the island in C++ and Rust through the replay, loose and packaged, and `.github/workflows/ci.yml` has the same step for the runners (verified here on lavapipe too: 29 s for 300 frames); on the Downlevel tier, `scripts/downlevel-gl.sh` (now a list of samples, not just the lights) runs it through wgpu's GL backend on Mesa llvmpipe and compares report and screenshot. `samples/parity.toml` covers the sample's packaged runs, and `crates/ackee_engine/tests/parity.rs` its headless simulation. Running the island on GL found the terrain missing there: wgpu's GL backend makes a cube map array out of a square texture array with a multiple of six layers, which the island's 24 tile slots and 48 splat layers were, so `ackee_render::terrain` now keeps every array's layer count off multiples of six (`texture_arrays_never_have_a_cube_compatible_layer_count`).
 - [x] Crack test: a flat terrain over a red clear colour, rendered from 50 camera positions across LOD and tile boundaries, shows no red below the horizon. (`flat_terrain_has_no_cracks` in `crates/ackee_render/tests/terrain.rs`, on both tiers.)
 - [x] `terrain_height_at` agrees with a physics raycast within 1 cm at 10,000 random points. (`terrain_height_at_agrees_with_physics_raycasts` in `crates/ackee_engine/tests/terrain.rs`: the host's `terrain_sample` against streamed height field colliders in a headless game, holes included.)
-- [ ] A 4 km fly-through stays within the tile memory budget and the character never lacks a collider underneath.
+- [x] A 4 km fly-through stays within the tile memory budget and the character never lacks a collider underneath. (`a_4_km_fly_through_stays_within_the_budget_with_ground_underneath` in `crates/ackee_engine/tests/terrain_sample.rs`: a camera crosses the island's diagonal and comes back at 10 m a frame with a character under it; the streamer holds at most the terrain's 24 tiles and their bytes throughout — 46 of the 64 tiles load and 22 are evicted again — and a downward raycast hits the island's height field on every one of the 401 frames. `a_4_km_flight_stays_within_the_budget_with_ground_underneath` in `crates/ackee_terrain/tests/streaming.rs` does the same against the streamer alone.)
 - [x] Sculpt, paint and undo pass `ackee_editor_core` tests, and saving then reloading gives byte-identical files. (`crates/ackee_editor_core/tests/terrain.rs`: `sculpting_across_tile_edges_is_one_undo_step`, `painting_layers_holes_grass_and_trees` and `saving_writes_changed_tiles_and_reloads_byte_identical`.)
-- [ ] The sample renders in 16.6 ms or less per frame at 1080p with foliage on the RTX 4070 (recorded in `docs/perf.md`).
+- [x] The sample renders in 16.6 ms or less per frame at 1080p with foliage on the RTX 4070 (recorded in [`docs/perf.md`](perf.md)): 1.22 ms on the beach and 1.71 ms in the meadows on Vulkan, a tenth of the budget, with D3D12, the Downlevel tier and GL alongside. The player renders headless at any size with `--headless-size WxH` and times frames with `--frame-times WARMUP` (each frame waited for on the GPU), and `ackee run --release` builds the gameplay module the way a shipped game does.
 
 **Risks:** height precision and texture-format limits on the Downlevel tier; hitches while streaming; foliage draw counts on Downlevel; the amount of editor tool work.
 
-## Phase 13: Dynamic global illumination. Milestone: "Global Illumination"
+## Phase 13: Dynamic global illumination. Milestone: "Global Illumination" ← *current*
 Builds on Phase 7's baked GI. On the Full tier, lighting updates live as lights, doors and time of day change.
 
 - [ ] **DDGI probe volumes** (dynamic diffuse global illumination)

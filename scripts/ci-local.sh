@@ -22,8 +22,9 @@
 #                 (scripts/cpp-sdk-matrix.sh; through WSL on Windows)
 #   wasm-check    `cargo check --target wasm32-unknown-unknown` for the runtime crates the web
 #                 player needs (with and without deterministic physics)
-#   downlevel-gl  the lights sample in C++ and Rust on the Downlevel tier through wgpu's GL
-#                 backend and Mesa llvmpipe (scripts/downlevel-gl.sh; through WSL on Windows)
+#   downlevel-gl  the lights and terrain samples in C++ and Rust on the Downlevel tier through
+#                 wgpu's GL backend and Mesa llvmpipe (scripts/downlevel-gl.sh; through WSL on
+#                 Windows)
 #
 # Logs and screenshots go to target/ci-local/ (override with ACKEE_CI_OUT). The script
 # runs every requested step and exits non-zero if any failed.
@@ -157,9 +158,9 @@ step_cpp_sdk_linux() {
     MSYS_NO_PATHCONV=1 wsl.exe -d "$distro" -- bash "$wsl_root/scripts/cpp-sdk-matrix.sh" | tr -d '\r'
 }
 
-# The lights sample on llvmpipe (scripts/downlevel-gl.sh): natively on Linux, in WSL on Windows,
-# where it builds into its own target directory on the Linux filesystem (`ACKEE_WSL_TARGET`,
-# default ~/ackee-ci-target) instead of sharing Windows' build output.
+# The Downlevel-tier samples on llvmpipe (scripts/downlevel-gl.sh): natively on Linux, in WSL on
+# Windows, where they build into their own target directory on the Linux filesystem
+# (`ACKEE_WSL_TARGET`, default ~/ackee-ci-target) instead of sharing Windows' build output.
 step_downlevel_gl() {
     if ! is_windows; then
         bash scripts/downlevel-gl.sh "$out/downlevel-gl"
@@ -175,7 +176,7 @@ step_downlevel_gl() {
     fi
     local target=${ACKEE_WSL_TARGET:-'$HOME/ackee-ci-target'}
     MSYS_NO_PATHCONV=1 wsl.exe -d "$distro" -- bash -lc \
-        "export CARGO_TARGET_DIR=\"$target\" CARGO_PROFILE_DEV_DEBUG=line-tables-only && cd '$wsl_root' && bash scripts/downlevel-gl.sh /tmp/ackee-downlevel-gl && cp /tmp/ackee-downlevel-gl/lights_* '$wsl_out/'" |
+        "export CARGO_TARGET_DIR=\"$target\" CARGO_PROFILE_DEV_DEBUG=line-tables-only && cd '$wsl_root' && bash scripts/downlevel-gl.sh /tmp/ackee-downlevel-gl && find /tmp/ackee-downlevel-gl -maxdepth 1 \( -name '*.png' -o -name '*.json' \) -exec cp -t '$wsl_out/' {} +" |
         tr -d '\r'
 }
 

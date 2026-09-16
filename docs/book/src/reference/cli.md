@@ -28,6 +28,7 @@ its graph modules are compiled to report their errors instead.
 
 ```text
 ackee run [project-dir] [--frames N] [--screenshot out.png] [--no-hot-reload] [--mute]
+          [--release] [--headless-size WxH] [--frame-times WARMUP]
           [--replay input.ron] [--record input.ron] [--report report.json] [--profile trace.json]
           [--listen addr:port | --connect host:port]
 ackee run [project-dir] --server [--listen addr:port] [--frames N] [--report report.json]
@@ -40,6 +41,9 @@ scene).
 |---|---|
 | `--frames N` | Quit after N frames |
 | `--screenshot out.png` | Render headless (no window) and save the last frame |
+| `--headless-size WxH` | The size a `--screenshot` run renders at (default 1280x720) |
+| `--frame-times WARMUP` | Time every headless frame past the first WARMUP and print mean, median, 99th percentile and worst. Each frame waits for the GPU to finish, so the times cover its work too |
+| `--release` | Build the gameplay module in release, like a shipped game, and don't hot reload |
 | `--replay` / `--record` | Play back or record keyboard input ([Input](../input.md)) |
 | `--report report.json` | Write globals, entity positions and sounds played when the game exits |
 | `--profile trace.json` | Record a Chrome trace ([Profiling](../profiling.md)) |
@@ -124,6 +128,7 @@ ackee_player --module <path>... [--graph name=dir]... [--scene level.ron [--inpu
              [--replay r.ron] [--record r.ron] [--report r.json] [--save-dir dir]
              [--frames N] [--screenshot out.png | --simulate] [--no-hot-reload] [--mute]
              [--title T] [--window-size WxH] [--no-vsync] [--profile trace.json]
+             [--headless-size WxH] [--frame-times WARMUP]   (with --screenshot)
              [--project ackee.toml] [--physics-debug] [--require-deterministic]
              [--listen addr:port | --connect host:port]
 ackee_player [--game game.toml] [options]
@@ -145,6 +150,11 @@ them in any running game.
 `--simulate` runs without a window or GPU (physics, gameplay and audio bookkeeping only), which
 is how tests compare games quickly. With `--pack`, `--scene` and `--input` are names inside the
 pack.
+
+`--screenshot` renders offscreen at 1280x720, or at `--headless-size WxH`; `--window-size` is
+for windows only, so a packaged game's configured size doesn't change what a screenshot run
+renders. `--frame-times WARMUP` also times each of those frames, waiting for the GPU before it
+does, and prints a summary — how `docs/perf.md` measures whole samples.
 
 ## The dedicated server
 

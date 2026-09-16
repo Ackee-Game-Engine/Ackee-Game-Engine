@@ -1,0 +1,10 @@
+// A walk straight inland: north off the beach, across the meadows and up onto the rock cap in
+// the middle of the island, without turning. Frames are 60 Hz. `docs/perf.md` times the frames
+// around 3600 (the meadows, where the grass is thickest) and the engine's test
+// (crates/ackee_engine/tests/terrain_sample.rs) walks the same line for 7500 frames.
+(
+    events: [
+        (frame: 12, key: KeyW, down: true),
+        (frame: 7400, key: KeyW, down: false),
+    ],
+)

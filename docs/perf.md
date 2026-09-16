@@ -69,3 +69,57 @@ misses the native components don't pay, and the ratio reaches 10×. The VM is ab
 component's cost; the rest is the host's work around it (synchronizing variables with the
 component's memory and the callback context). Superinstructions for common instruction pairs and
 keeping an instance's registers next to its variables are the next steps if the margin matters.
+
+## The island at 1080p with foliage (Phase 12)
+
+Target: the terrain sample renders at 1920×1080 with its foliage on in 16.6 ms a frame or less
+(60 fps) on the reference RTX 4070.
+
+```bash
+cargo build --release -p ackee_cli -p ackee_player
+# The beach, where the sample and `ackee parity` start.
+target/release/ackee run samples/terrain_rust --release --mute --headless-size 1920x1080 \
+    --replay samples/terrain_assets/replays/walk.ron --frames 720 --frame-times 120 \
+    --screenshot beach.png
+# The meadows half a kilometer inland, the sample's thickest grass and trees.
+target/release/ackee run samples/terrain_rust --release --mute --headless-size 1920x1080 \
+    --replay samples/terrain_assets/replays/inland.ron --frames 4000 --frame-times 3600 \
+    --screenshot meadows.png
+```
+
+`--headless-size` renders offscreen at that size and `--frame-times N` times every frame past
+the first `N`, waiting for the GPU to finish each one, so the times include all GPU work but no
+presentation or vsync. `--release` builds the gameplay module the way a shipped game does.
+`WGPU_BACKEND` picks the backend and `ACKEE_RENDER_TIER=downlevel` the Downlevel tier.
+
+Both views run the 2 × 2 km island with CDLOD terrain, splat-blended layers, streamed tiles,
+grass and painted palms, a shadowed sun and the sea. The beach looks out over the water from
+the sand; the meadows look across grass and trees to the rock cap (see the screenshots the
+commands save).
+
+Measured 2026-09-16 on Windows 11 with an NVIDIA GeForce RTX 4070 and a release build, timing
+400 frames in the meadows and 600 on the beach:
+
+| Backend | Tier | View | Mean | Median | 99th percentile | Mean fps |
+|---|---|---|---|---|---|---|
+| Vulkan | Full | Beach | 1.22 ms | 1.17 ms | 2.38 ms | 818 |
+| Vulkan | Full | Meadows | 1.71 ms | 1.70 ms | 2.03 ms | 584 |
+| D3D12 | Full | Beach | 1.38 ms | 1.33 ms | 2.11 ms | 726 |
+| D3D12 | Full | Meadows | 1.54 ms | 1.52 ms | 1.92 ms | 648 |
+| Vulkan | Downlevel | Beach | 1.06 ms | 1.01 ms | 1.54 ms | 941 |
+| Vulkan | Downlevel | Meadows | 1.45 ms | 1.42 ms | 1.78 ms | 690 |
+| GL | Downlevel | Beach | 4.32 ms | 3.97 ms | 15.12 ms | 232 |
+| GL | Downlevel | Meadows | 4.57 ms | 4.33 ms | 6.49 ms | 219 |
+
+The target is met with a wide margin: the heaviest view costs 1.7 ms a frame on Vulkan, a tenth
+of the budget. Foliage is what the meadows add over the beach — half a millisecond for the
+grass and palms and their shadows, since both are instanced and culled per view. The Downlevel
+tier is a little cheaper than Full (four splat layers instead of eight, triplanar mapping only at
+the nearest LOD, and the simpler screen-space passes).
+
+The GL numbers use the native NVIDIA driver, not a software rasterizer, and are three times the
+Vulkan ones: still inside the budget on the mean and the median, but with a long tail on the
+beach whose worst frames (18 ms) go over it. The tail is not the terrain
+streaming in — it is just as long once the walker has stopped and no tiles are loading — and has
+not been tracked down; the Downlevel tier's reference backend is Vulkan, and GL is its fallback
+for machines without one.

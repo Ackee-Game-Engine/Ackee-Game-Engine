@@ -143,10 +143,35 @@ impl App {
     ///
     /// Uses a fixed 1/60 s time step unless [`App::set_fixed_delta`] set another.
     pub fn run_headless(
+        self,
+        width: u32,
+        height: u32,
+        frames: u64,
+    ) -> Result<ImageData, EngineError> {
+        self.headless(width, height, frames, None)
+    }
+
+    /// [`run_headless`](App::run_headless) that also records how long each frame took.
+    ///
+    /// Every frame waits for the GPU to finish before it is timed, so the times cover the
+    /// GPU's work as well as the CPU's — which a plain headless run does not do, leaving the
+    /// GPU a frame or two behind. Frames the app exits before are not timed.
+    pub fn run_headless_timed(
+        self,
+        width: u32,
+        height: u32,
+        frames: u64,
+        times: &mut Vec<Duration>,
+    ) -> Result<ImageData, EngineError> {
+        self.headless(width, height, frames, Some(times))
+    }
+
+    fn headless(
         mut self,
         width: u32,
         height: u32,
         frames: u64,
+        mut times: Option<&mut Vec<Duration>>,
     ) -> Result<ImageData, EngineError> {
         let renderer = pollster::block_on(Renderer::headless(width, height))?;
         self.fixed_delta
@@ -154,7 +179,15 @@ impl App {
         self.world.insert_resource(renderer);
         self.run_startup();
         for _ in 0..frames {
+            let started = std::time::Instant::now();
             self.frame()?;
+            if let Some(times) = times.as_deref_mut() {
+                self.world
+                    .resource::<Renderer>()
+                    .expect("renderer resource exists")
+                    .wait_for_gpu()?;
+                times.push(started.elapsed());
+            }
             if self.world.resource::<AppExit>().is_some() {
                 break;
             }

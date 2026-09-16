@@ -57,8 +57,12 @@ fn cs_inject(@builtin(global_invocation_id) id: vec3<u32>) {
     let cascade = id.z / VOXEL_RESOLUTION;
     let coord = vec3<u32>(id.x, id.y, id.z % VOXEL_RESOLUTION);
     let placement = voxel_frame.cascades[cascade];
-    let position = placement.xyz + (vec3<f32>(coord) + vec3<f32>(0.5)) * placement.w;
     let normal = textureLoad(normal_texture, texel, 0).xyz;
+    // The surface a voxel stands for lies somewhere inside it, so shading from the voxel's
+    // middle would often sit just under the ground and shadow itself. Step a voxel out along
+    // the normal, which is well inside the shadow maps' own tolerance.
+    let position = placement.xyz + (vec3<f32>(coord) + vec3<f32>(0.5)) * placement.w
+        + normal * placement.w;
 
     // The main light. A voxel behind the camera falls outside every shadow cascade and is lit
     // without a shadow; the cascades only reach 80 m ahead in any case.

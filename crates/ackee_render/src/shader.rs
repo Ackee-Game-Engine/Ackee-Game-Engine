@@ -98,6 +98,10 @@ pub const BUILTIN_SHADERS: &[(&str, &str)] = &[
     ("voxel_clear.wgsl", include_str!("shaders/voxel_clear.wgsl")),
     ("voxel_scene.wgsl", include_str!("shaders/voxel_scene.wgsl")),
     (
+        "voxel_terrain.wgsl",
+        include_str!("shaders/voxel_terrain.wgsl"),
+    ),
+    (
         "voxel_resolve.wgsl",
         include_str!("shaders/voxel_resolve.wgsl"),
     ),

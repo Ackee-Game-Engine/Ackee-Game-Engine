@@ -33,7 +33,8 @@ use crate::shadows::{
     CASCADE_SIZE, LOCAL_SHADOW_LAYERS_PER_LIGHT, LOCAL_SHADOW_SIZE, MAX_SHADOW_VIEWS, ShadowMaps,
 };
 use crate::voxel::{
-    VoxelClipmap, VoxelObject, VoxelSettings, VoxelShaders, VoxelSnapshot, VoxelView,
+    VoxelClipmap, VoxelGround, VoxelObject, VoxelPipelineLayouts, VoxelSettings, VoxelShaders,
+    VoxelSnapshot, VoxelView,
 };
 pub use ackee_scene::format::MaterialTemplate;
 
@@ -919,14 +920,6 @@ impl Renderer {
         // The clipmap follows the adapter, not the tier, so that forcing the Downlevel tier
         // and back doesn't have to rebuild it (or the mesh buffers it reads).
         let mesh_storage = caps.compute_shaders && caps.storage_buffers;
-        let voxels = mesh_storage.then(|| {
-            VoxelClipmap::new(
-                &device,
-                &shaders.voxels(),
-                frame_layout_full.as_ref(),
-                cache,
-            )
-        });
         let gpu_timer = crate::gpu_timing::GpuTimer::new(&device, &queue);
 
         let frame_buffer = device.create_buffer(&wgpu::BufferDescriptor {
@@ -949,7 +942,20 @@ impl Renderer {
             &motion_vertex_layouts(),
             cache,
         );
-        let mut terrain = crate::terrain::TerrainGpu::new(&device);
+        let mut terrain = crate::terrain::TerrainGpu::new(&device, mesh_storage);
+        // After the terrain renderer: the clipmap's ground pass reads height samples through
+        // a terrain's own bind group.
+        let voxels = mesh_storage.then(|| {
+            VoxelClipmap::new(
+                &device,
+                &shaders.voxels(),
+                VoxelPipelineLayouts {
+                    frame: frame_layout_full.as_ref(),
+                    terrain: Some(&terrain.layout),
+                },
+                cache,
+            )
+        });
         let terrain_pipelines = terrain.build_pipelines(
             &device,
             &terrain_inputs(
@@ -1358,7 +1364,10 @@ impl Renderer {
             voxels.rebuild_pipelines(
                 &self.device,
                 &shaders.voxels(),
-                self.frame_layout_full.as_ref().filter(|_| full),
+                VoxelPipelineLayouts {
+                    frame: self.frame_layout_full.as_ref().filter(|_| full),
+                    terrain: Some(&self.terrain.layout),
+                },
                 cache,
             );
         }
@@ -2976,6 +2985,35 @@ impl Renderer {
                 .unwrap_or_default(),
             None => Default::default(),
         };
+        // The terrain's ground goes into the clipmap from its height samples, not from the
+        // draw list: it has no vertex buffer for the voxelizer to read.
+        let voxel_tiles: Vec<(usize, Vec<crate::voxel::TileSlot>)> = match voxelize {
+            true => content
+                .terrains
+                .iter()
+                .enumerate()
+                .filter_map(|(index, &(_, handle))| {
+                    Some((index, self.terrains.get(handle)?.tile_slots()))
+                })
+                .collect(),
+            false => Vec::new(),
+        };
+        let voxel_grounds: Vec<VoxelGround<'_>> = voxel_tiles
+            .iter()
+            .filter_map(|(index, tiles)| {
+                let (origin, handle) = content.terrains[*index];
+                let terrain = self.terrains.get(handle)?;
+                let layout = terrain.desc().layout();
+                let [min_x, min_z] = layout.tile_min(0, 0);
+                Some(VoxelGround {
+                    bind_group: &terrain.bind_group,
+                    origin: ackee_core::math::Vec2::new(origin.x + min_x, origin.z + min_z),
+                    tile_size: layout.tile_size(),
+                    heights: (origin.y, origin.y + layout.height_scale),
+                    tiles,
+                })
+            })
+            .collect();
         if let Some(clipmap) = self.voxels.as_mut().filter(|_| voxelize) {
             clipmap.prepare(
                 &self.device,
@@ -2986,6 +3024,7 @@ impl Renderer {
                     sun: light_transform.forward(),
                 },
                 &voxel_objects,
+                &voxel_grounds,
                 &self.meshes,
             );
         }
@@ -3794,6 +3833,7 @@ struct BuiltShaders {
     foliage_cull: String,
     voxel_clear: String,
     voxel_scene: String,
+    voxel_terrain: String,
     voxel_resolve: String,
     voxel_inject: String,
     voxel_debug: String,
@@ -3833,6 +3873,7 @@ impl BuiltShaders {
             lit_particles: sources.build("lit_particles.wgsl", defines)?,
             voxel_clear: sources.build("voxel_clear.wgsl", defines)?,
             voxel_scene: sources.build("voxel_scene.wgsl", defines)?,
+            voxel_terrain: sources.build("voxel_terrain.wgsl", defines)?,
             voxel_resolve: sources.build("voxel_resolve.wgsl", defines)?,
             voxel_inject: sources.build("voxel_inject.wgsl", defines)?,
             voxel_debug: sources.build("voxel_debug.wgsl", defines)?,
@@ -3860,6 +3901,7 @@ impl BuiltShaders {
         VoxelShaders {
             clear: &self.voxel_clear,
             scene: &self.voxel_scene,
+            terrain: &self.voxel_terrain,
             resolve: &self.voxel_resolve,
             inject: &self.voxel_inject,
             debug: &self.voxel_debug,

@@ -226,8 +226,11 @@ through the clipmap and draws the light in the voxel it meets, tinted by the gri
 it is lit, and where each grid ends. Turn the sun down and the view darkens with it. The
 clipmap is only built while something needs it, so choosing another view costs nothing again.
 
-Two things it leaves out for now: characters and other skinned meshes aren't voxelized, and a
-surface's color comes from its material's base color, not from its texture.
+The ground is in it too, straight from the terrain's height samples, holes and painted layers.
+
+Three things it leaves out for now: characters and other skinned meshes aren't voxelized, grass
+and trees aren't either, and a surface's color comes from its material's base color (or a
+terrain layer's), not from its texture.
 
 WebGL2-class GPUs have no compute shaders and build no clipmap; they stay on baked lighting.
 

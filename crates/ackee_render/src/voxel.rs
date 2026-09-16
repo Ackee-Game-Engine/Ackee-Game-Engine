@@ -26,7 +26,7 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 
-use ackee_core::math::{Mat4, Vec3};
+use ackee_core::math::{Mat4, Vec2, Vec3};
 use ackee_core::{Handle, Pool};
 use bytemuck::{Pod, Zeroable};
 
@@ -46,6 +46,10 @@ const CASCADE_RATIO: f32 = 4.0;
 /// Voxelize dispatches in a frame at most (objects times the cascades they reach). Objects
 /// past it are left out of the clipmap rather than growing the buffer mid-frame.
 const MAX_DISPATCHES: usize = 768;
+/// Ground dispatches in a frame at most (terrain tiles times the cascades they reach).
+const MAX_GROUND_DISPATCHES: usize = 512;
+/// Columns a ground workgroup covers along each axis (`@workgroup_size(8, 8)`).
+const GROUND_COLUMNS_PER_GROUP: u32 = 8;
 /// Bytes per object entry in the dynamic-offset uniform buffer. A multiple of every device's
 /// `min_uniform_buffer_offset_alignment`.
 const OBJECT_STRIDE: u64 = 256;
@@ -191,6 +195,25 @@ pub(crate) struct VoxelView {
     pub sun: Vec3,
 }
 
+/// A terrain tile's place in the grid and the texture slot it is uploaded to.
+pub(crate) type TileSlot = ((u32, u32), u32);
+
+/// A terrain's ground to put in the clipmap: its tiles are height samples in a texture array,
+/// not a mesh, so they get a pass of their own.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct VoxelGround<'a> {
+    /// The terrain's bind group (group 1 of `common/terrain.wgsl`).
+    pub bind_group: &'a wgpu::BindGroup,
+    /// The (-X, -Z) corner of tile (0, 0) in world space.
+    pub origin: Vec2,
+    pub tile_size: f32,
+    /// The lowest and highest world height the terrain can reach, so a cascade above or below
+    /// it is skipped without looking at a tile.
+    pub heights: (f32, f32),
+    /// Every uploaded tile: its place in the grid and its texture slot.
+    pub tiles: &'a [TileSlot],
+}
+
 /// An object to voxelize: a mesh, where it is, and the surface it stands for.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct VoxelObject {
@@ -202,10 +225,22 @@ pub(crate) struct VoxelObject {
     pub emissive: [f32; 3],
 }
 
+/// The bind group layouts the clipmap's pipelines borrow from the rest of the renderer.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct VoxelPipelineLayouts<'a> {
+    /// The frame bind group layout of the current tier, which the injection pass lights from.
+    /// `None` on the Downlevel tier, whose frame group the injection shader isn't built
+    /// against (and which runs no compute anyway).
+    pub frame: Option<&'a wgpu::BindGroupLayout>,
+    /// Every terrain's bind group layout, which the ground pass reads height samples through.
+    pub terrain: Option<&'a wgpu::BindGroupLayout>,
+}
+
 /// The compute and debug shaders' preprocessed sources.
 pub(crate) struct VoxelShaders<'a> {
     pub clear: &'a str,
     pub scene: &'a str,
+    pub terrain: &'a str,
     pub resolve: &'a str,
     pub inject: &'a str,
     pub debug: &'a str,
@@ -218,6 +253,18 @@ struct FrameUniform {
     camera: [f32; 4],
     sun: [f32; 4],
     cascades: [[f32; 4]; VOXEL_CASCADES],
+}
+
+/// One ground dispatch: the columns of one cascade that one tile covers.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct GroundUniform {
+    /// xy: the first column, zw: how many columns
+    columns: [u32; 4],
+    /// x: the cascade, y: the tile's texture slot
+    into: [u32; 4],
+    /// xy: the tile's (-X, -Z) corner in world space
+    tile: [f32; 4],
 }
 
 #[repr(C)]
@@ -234,6 +281,8 @@ struct Layouts {
     clear: wgpu::BindGroupLayout,
     scene: wgpu::BindGroupLayout,
     resolve: wgpu::BindGroupLayout,
+    /// Group 2 of the ground pass; group 1 is a terrain's own bind group.
+    ground: wgpu::BindGroupLayout,
     /// Group 1 of the injection pass; group 0 is the renderer's frame bind group.
     inject: wgpu::BindGroupLayout,
     debug: wgpu::BindGroupLayout,
@@ -242,6 +291,9 @@ struct Layouts {
 struct Pipelines {
     clear: wgpu::ComputePipeline,
     scene: wgpu::ComputePipeline,
+    /// `None` until a terrain exists to build it against (its bind group layout belongs to
+    /// the terrain renderer).
+    terrain: Option<wgpu::ComputePipeline>,
     resolve: wgpu::ComputePipeline,
     /// `None` while the renderer is on the Downlevel tier, whose frame bind group the
     /// injection shader isn't built against (and which runs no compute anyway).
@@ -273,15 +325,19 @@ pub(crate) struct VoxelClipmap {
     /// This frame's voxelize dispatches: a mesh's bind group, its object entry's offset into
     /// [`Self::objects`], and the workgroups its triangles need.
     dispatches: Vec<(wgpu::BindGroup, u32, u32)>,
+    /// This frame's ground dispatches: a terrain's bind group, its entry's offset into
+    /// [`Self::grounds`], and the workgroups its columns need.
+    ground_dispatches: Vec<(wgpu::BindGroup, u32, [u32; 2])>,
+    grounds: wgpu::Buffer,
+    ground_group: wgpu::BindGroup,
 }
 
 impl VoxelClipmap {
-    /// `frame_layout` is the renderer's frame bind group layout for the current tier, or
-    /// `None` on the Downlevel tier, which builds no injection pipeline.
+    /// `layouts` carries the bind group layouts the clipmap's passes borrow from elsewhere.
     pub fn new(
         device: &wgpu::Device,
         shaders: &VoxelShaders<'_>,
-        frame_layout: Option<&wgpu::BindGroupLayout>,
+        layouts: VoxelPipelineLayouts<'_>,
         cache: Option<&wgpu::PipelineCache>,
     ) -> Self {
         let voxels = (VOXELS_PER_CASCADE * VOXEL_CASCADES) as u64;
@@ -300,6 +356,12 @@ impl VoxelClipmap {
         let objects = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("ackee voxel objects"),
             size: MAX_DISPATCHES as u64 * OBJECT_STRIDE,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let grounds = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("ackee voxel ground patches"),
+            size: MAX_GROUND_DISPATCHES as u64 * OBJECT_STRIDE,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -327,11 +389,11 @@ impl VoxelClipmap {
         // the buffer: the injection pass is the only reader, and it adds it here.
         let radiance = texture("radiance", wgpu::TextureFormat::Rgba16Float);
         let views = [&albedo, &normal, &radiance].map(|t| t.create_view(&Default::default()));
-        let layouts = Layouts::new(device);
-        let pipelines = Pipelines::new(device, &layouts, shaders, frame_layout, cache);
+        let own = Layouts::new(device);
+        let pipelines = Pipelines::new(device, &own, shaders, layouts, cache);
         let clear_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("ackee voxel clear"),
-            layout: &layouts.clear,
+            layout: &own.clear,
             entries: &[wgpu::BindGroupEntry {
                 binding: 0,
                 resource: packed.as_entire_binding(),
@@ -339,7 +401,7 @@ impl VoxelClipmap {
         });
         let resolve_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("ackee voxel resolve"),
-            layout: &layouts.resolve,
+            layout: &own.resolve,
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
@@ -357,7 +419,7 @@ impl VoxelClipmap {
         });
         let inject_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("ackee voxel light"),
-            layout: &layouts.inject,
+            layout: &own.inject,
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
@@ -381,7 +443,29 @@ impl VoxelClipmap {
                 },
             ],
         });
-        let debug_group = debug_bind_group(device, &layouts.debug, &frame, &views);
+        let ground_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("ackee voxel ground"),
+            layout: &own.ground,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: frame.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                        buffer: &grounds,
+                        offset: 0,
+                        size: wgpu::BufferSize::new(size_of::<GroundUniform>() as u64),
+                    }),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: packed.as_entire_binding(),
+                },
+            ],
+        });
+        let debug_group = debug_bind_group(device, &own.debug, &frame, &views);
         Self {
             settings: VoxelSettings::default(),
             cascades: cascades_around(Vec3::ZERO, VoxelSettings::default()),
@@ -391,13 +475,16 @@ impl VoxelClipmap {
             albedo,
             radiance,
             views,
-            layouts,
+            layouts: own,
             pipelines,
             clear_group,
             resolve_group,
             inject_group,
             debug_group,
             dispatches: Vec::new(),
+            ground_dispatches: Vec::new(),
+            grounds,
+            ground_group,
         }
     }
 
@@ -421,10 +508,10 @@ impl VoxelClipmap {
         &mut self,
         device: &wgpu::Device,
         shaders: &VoxelShaders<'_>,
-        frame_layout: Option<&wgpu::BindGroupLayout>,
+        layouts: VoxelPipelineLayouts<'_>,
         cache: Option<&wgpu::PipelineCache>,
     ) {
-        self.pipelines = Pipelines::new(device, &self.layouts, shaders, frame_layout, cache);
+        self.pipelines = Pipelines::new(device, &self.layouts, shaders, layouts, cache);
     }
 
     /// Places the cascades around the camera and works out what to voxelize. Objects are taken
@@ -435,6 +522,7 @@ impl VoxelClipmap {
         queue: &wgpu::Queue,
         view: VoxelView,
         objects: &[VoxelObject],
+        grounds: &[VoxelGround<'_>],
         meshes: &Pool<GpuMesh>,
     ) {
         let VoxelView {
@@ -526,10 +614,74 @@ impl VoxelClipmap {
         if !entries.is_empty() {
             queue.write_buffer(&self.objects, 0, &entries);
         }
+        self.prepare_ground(queue, grounds);
     }
 
-    /// Records the clear, voxelize, resolve and injection passes. Runs even with nothing to
-    /// voxelize, so that the clipmap holds this frame's scene and not the last one's.
+    /// The ground dispatches of a frame: a tile of a terrain against the columns of a cascade
+    /// it covers, at most [`MAX_GROUND_DISPATCHES`] of them.
+    fn prepare_ground(&mut self, queue: &wgpu::Queue, grounds: &[VoxelGround<'_>]) {
+        self.ground_dispatches.clear();
+        if self.pipelines.terrain.is_none() {
+            return;
+        }
+        let mut entries: Vec<u8> = Vec::new();
+        let last = VOXEL_RESOLUTION as f32;
+        for (cascade, placement) in self.cascades.iter().enumerate() {
+            let end = placement.end();
+            for ground in grounds {
+                // A cascade wholly above or below the terrain holds none of it.
+                if ground.heights.1 < placement.origin.y || ground.heights.0 > end.y {
+                    continue;
+                }
+                for &((x, z), slot) in ground.tiles {
+                    let tile = ground.origin + Vec2::new(x as f32, z as f32) * ground.tile_size;
+                    let first = ((tile - Vec2::new(placement.origin.x, placement.origin.z))
+                        / placement.voxel_size)
+                        .floor()
+                        .max(Vec2::ZERO);
+                    let past = ((tile + Vec2::splat(ground.tile_size)
+                        - Vec2::new(placement.origin.x, placement.origin.z))
+                        / placement.voxel_size)
+                        .ceil()
+                        .min(Vec2::splat(last));
+                    let columns = past - first;
+                    if columns.x < 1.0
+                        || columns.y < 1.0
+                        || self.ground_dispatches.len() >= MAX_GROUND_DISPATCHES
+                    {
+                        continue;
+                    }
+                    let offset = (self.ground_dispatches.len() as u64 * OBJECT_STRIDE) as u32;
+                    entries.resize(offset as usize, 0);
+                    entries.extend_from_slice(bytemuck::bytes_of(&GroundUniform {
+                        columns: [
+                            first.x as u32,
+                            first.y as u32,
+                            columns.x as u32,
+                            columns.y as u32,
+                        ],
+                        into: [cascade as u32, slot, 0, 0],
+                        tile: [tile.x, tile.y, 0.0, 0.0],
+                    }));
+                    self.ground_dispatches.push((
+                        ground.bind_group.clone(),
+                        offset,
+                        [
+                            (columns.x as u32).div_ceil(GROUND_COLUMNS_PER_GROUP),
+                            (columns.y as u32).div_ceil(GROUND_COLUMNS_PER_GROUP),
+                        ],
+                    ));
+                }
+            }
+        }
+        if !entries.is_empty() {
+            queue.write_buffer(&self.grounds, 0, &entries);
+        }
+    }
+
+    /// Records the clear, voxelize, ground, resolve and injection passes. Runs even with
+    /// nothing to voxelize, so that the clipmap holds this frame's scene and not the last
+    /// one's.
     /// `frame` is the renderer's frame bind group, which the injection pass lights from.
     pub fn record(&self, encoder: &mut wgpu::CommandEncoder, frame: &wgpu::BindGroup) {
         {
@@ -551,6 +703,23 @@ impl VoxelClipmap {
             for (group, offset, workgroups) in &self.dispatches {
                 pass.set_bind_group(0, group, &[*offset]);
                 pass.dispatch_workgroups(*workgroups, 1, 1);
+            }
+        }
+        if let Some(terrain) = self
+            .pipelines
+            .terrain
+            .as_ref()
+            .filter(|_| !self.ground_dispatches.is_empty())
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("ackee voxel ground"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(terrain);
+            for (group, offset, workgroups) in &self.ground_dispatches {
+                pass.set_bind_group(1, group, &[]);
+                pass.set_bind_group(2, &self.ground_group, &[*offset]);
+                pass.dispatch_workgroups(workgroups[0], workgroups[1], 1);
             }
         }
         {
@@ -790,6 +959,14 @@ impl Layouts {
                     storage_texture(2, wgpu::TextureFormat::Rgba8Snorm),
                 ],
             ),
+            ground: layout(
+                "ackee voxel ground",
+                &[
+                    uniform(0, false, size_of::<FrameUniform>() as u64),
+                    uniform(1, true, size_of::<GroundUniform>() as u64),
+                    storage(2, false),
+                ],
+            ),
             inject: layout(
                 "ackee voxel light",
                 &[
@@ -838,7 +1015,7 @@ impl Pipelines {
         device: &wgpu::Device,
         layouts: &Layouts,
         shaders: &VoxelShaders<'_>,
-        frame_layout: Option<&wgpu::BindGroupLayout>,
+        borrowed: VoxelPipelineLayouts<'_>,
         cache: Option<&wgpu::PipelineCache>,
     ) -> Self {
         let module = |label, source: &str| {
@@ -847,9 +1024,9 @@ impl Pipelines {
                 source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(source)),
             })
         };
-        let compute = |label, source: &str, entry, groups: &[&wgpu::BindGroupLayout]| {
-            let bind_group_layouts: Vec<Option<&wgpu::BindGroupLayout>> =
-                groups.iter().map(|layout| Some(*layout)).collect();
+        // A `None` group is one the shader leaves empty, as the ground pass does with group 0.
+        let compute = |label, source: &str, entry, groups: &[Option<&wgpu::BindGroupLayout>]| {
+            let bind_group_layouts = groups.to_vec();
             let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some(label),
                 bind_group_layouts: &bind_group_layouts,
@@ -875,28 +1052,38 @@ impl Pipelines {
                 "ackee voxel clear",
                 shaders.clear,
                 "cs_clear",
-                &[&layouts.clear],
+                &[Some(&layouts.clear)],
             ),
             scene: compute(
                 "ackee voxelize",
                 shaders.scene,
                 "cs_voxelize",
-                &[&layouts.scene],
+                &[Some(&layouts.scene)],
             ),
             resolve: compute(
                 "ackee voxel resolve",
                 shaders.resolve,
                 "cs_resolve",
-                &[&layouts.resolve],
+                &[Some(&layouts.resolve)],
             ),
             // The injection shader is built for the tier whose frame bind group it lights
             // from, so it waits for the Full tier's layout.
-            inject: frame_layout.map(|frame| {
+            inject: borrowed.frame.map(|frame| {
                 compute(
                     "ackee voxel light",
                     shaders.inject,
                     "cs_inject",
-                    &[frame, &layouts.inject],
+                    &[Some(frame), Some(&layouts.inject)],
+                )
+            }),
+            // The ground shader reads a terrain's heights through the terrain renderer's own
+            // bind group, which it keeps at group 1; group 0 goes unused.
+            terrain: borrowed.terrain.map(|terrain| {
+                compute(
+                    "ackee voxel ground",
+                    shaders.terrain,
+                    "cs_terrain",
+                    &[None, Some(terrain), Some(&layouts.ground)],
                 )
             }),
             debug: device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {

@@ -8,8 +8,8 @@ use ackee_asset::MeshData;
 use ackee_core::math::Vec3;
 use ackee_ecs::World;
 use ackee_render::{
-    Camera, DirectionalLight, MaterialDesc, MeshRenderer, PROBE_UPDATE_FRACTION, ProbeSettings,
-    ProbeSnapshot, RenderError, Renderer, VoxelSettings,
+    Camera, DebugView, DirectionalLight, MaterialDesc, MeshRenderer, PROBE_UPDATE_FRACTION,
+    ProbeSettings, ProbeSnapshot, RenderError, Renderer, VoxelSettings,
 };
 use ackee_scene::Transform;
 
@@ -205,4 +205,111 @@ fn nothing_traces_until_the_probes_are_asked_for() {
     assert_eq!(renderer.has_probes(), renderer.has_voxel_clipmap());
     renderer.set_probe_settings(ProbeSettings::default());
     assert!(!renderer.has_probes());
+}
+
+#[test]
+fn a_probe_inside_geometry_stops_counting() {
+    let Some(mut renderer) = headless_renderer() else {
+        return;
+    };
+    let world = room(&mut renderer, [0.8, 0.02, 0.02, 1.0]);
+    let Some(probes) = trace(&mut renderer, &world, 16) else {
+        return;
+    };
+    // The wall is a 6 m cube at (-6, 3, 0); a probe in the middle of it sees only back faces.
+    let buried = nearest(&probes, Vec3::new(-6.0, 3.0, 0.0));
+    assert!(
+        !probes.is_live(buried),
+        "a probe inside the wall counts for nothing"
+    );
+    // The room around it is open, and its probes are live.
+    for position in [
+        Vec3::new(2.0, 1.0, 0.0),
+        Vec3::new(0.0, 2.0, 3.0),
+        Vec3::new(-1.0, 1.0, -3.0),
+    ] {
+        let probe = nearest(&probes, position);
+        assert!(probes.is_live(probe), "the open room at {position}");
+    }
+    // The grid reaches three metres below the floor, and a probe under it sees the floor's
+    // underside whichever way it looks, so those layers are dead and the rest are not.
+    let under_the_floor = nearest(&probes, Vec3::new(2.0, -2.0, 2.0));
+    assert!(!probes.is_live(under_the_floor), "below the floor");
+    let live = probes.live.iter().filter(|live| **live).count();
+    assert!(live > probes.live.len() / 2, "{live} probes live");
+}
+
+#[test]
+fn probes_step_away_from_what_is_too_close_and_stay_in_their_cell() {
+    let Some(mut renderer) = headless_renderer() else {
+        return;
+    };
+    let world = room(&mut renderer, [0.8, 0.02, 0.02, 1.0]);
+    let Some(probes) = trace(&mut renderer, &world, 32) else {
+        return;
+    };
+    let room_for = probes.cascade.spacing * ackee_render::PROBE_MAX_OFFSET;
+    // No probe ever leaves its own cell, whatever it ran into.
+    for offset in &probes.offsets {
+        assert!(
+            offset.length() <= room_for + 1e-3,
+            "{offset} is more than {room_for} from its grid position"
+        );
+    }
+    // A probe sitting on the floor has it right underneath, and steps up off it.
+    let on_the_floor = nearest(&probes, Vec3::new(3.0, 0.0, 3.0));
+    let moved = probes.offsets[ProbeSnapshot::index(on_the_floor)];
+    assert!(
+        moved.length() > 1e-3 && moved.y > 0.0,
+        "a probe on the floor steps up: {moved}"
+    );
+    assert!(probes.is_live(on_the_floor));
+    // A probe out in the open has nothing to avoid and keeps its place.
+    let open = nearest(&probes, Vec3::new(3.0, 3.0, 3.0));
+    assert!(
+        probes.offsets[ProbeSnapshot::index(open)].length() < 0.05,
+        "a probe in the open stays where the grid put it: {}",
+        probes.offsets[ProbeSnapshot::index(open)]
+    );
+    // What a probe traces comes from where it moved to.
+    assert_eq!(
+        probes.position(on_the_floor),
+        probes.cascade.probe(on_the_floor) + moved
+    );
+}
+
+#[test]
+fn the_probes_debug_view_draws_them_over_the_voxels() {
+    let Some(mut renderer) = headless_renderer() else {
+        return;
+    };
+    let world = room(&mut renderer, [0.8, 0.02, 0.02, 1.0]);
+    renderer.render_world(&world).unwrap();
+    let lit = renderer.read_pixels().unwrap();
+    renderer.set_debug_view(DebugView::Probes);
+    for _ in 0..16 {
+        renderer.render_world(&world).unwrap();
+    }
+    let view = renderer.read_pixels().unwrap();
+    if let Some(dir) = std::env::var_os("ACKEE_TEST_OUTPUT") {
+        view.save_png(std::path::PathBuf::from(dir).join("debug_probes.png"))
+            .unwrap();
+    }
+    if !renderer.has_probes() {
+        assert_eq!(view.rgba8, lit.rgba8, "without probes the scene is lit");
+        return;
+    }
+    assert_ne!(view.rgba8, lit.rgba8);
+    // The probes are balls of light over a dim room: plenty of pixels carry something, and
+    // the image is darker overall than the lit scene it replaced.
+    let total = |image: &ackee_asset::ImageData| -> u64 {
+        (0..160 * 120)
+            .map(|i| {
+                let pixel = image.pixel(i % 160, i / 160);
+                u64::from(pixel[0]) + u64::from(pixel[1]) + u64::from(pixel[2])
+            })
+            .sum()
+    };
+    assert!(total(&view) > 0);
+    assert!(total(&view) < total(&lit));
 }

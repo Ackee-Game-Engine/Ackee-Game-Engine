@@ -62,8 +62,8 @@ pub use terrain::{
 };
 
 pub use ddgi::{
-    PROBE_CASCADES, PROBE_COUNTS, PROBE_IRRADIANCE_SIZE, PROBE_RAYS, PROBE_UPDATE_FRACTION,
-    ProbeCascade, ProbeSettings, ProbeSnapshot,
+    PROBE_CASCADES, PROBE_COUNTS, PROBE_IRRADIANCE_SIZE, PROBE_MAX_OFFSET, PROBE_RAYS,
+    PROBE_UPDATE_FRACTION, ProbeCascade, ProbeSettings, ProbeSnapshot,
 };
 pub use voxel::{
     VOXEL_CASCADES, VOXEL_RESOLUTION, VOXELS_PER_CASCADE, VoxelCascade, VoxelSettings,

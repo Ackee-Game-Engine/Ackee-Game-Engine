@@ -101,6 +101,11 @@ pub const BUILTIN_SHADERS: &[(&str, &str)] = &[
     ),
     ("probe_rays.wgsl", include_str!("shaders/probe_rays.wgsl")),
     ("probe_blend.wgsl", include_str!("shaders/probe_blend.wgsl")),
+    (
+        "probe_classify.wgsl",
+        include_str!("shaders/probe_classify.wgsl"),
+    ),
+    ("probe_debug.wgsl", include_str!("shaders/probe_debug.wgsl")),
     ("voxel_clear.wgsl", include_str!("shaders/voxel_clear.wgsl")),
     ("voxel_scene.wgsl", include_str!("shaders/voxel_scene.wgsl")),
     (

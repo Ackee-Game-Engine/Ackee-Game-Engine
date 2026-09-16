@@ -17,6 +17,10 @@
 //! 2. **Blend** ([`probe_blend.wgsl`](../shaders/probe_blend.wgsl)) gathers the rays into each
 //!    texel of the probe's maps, weighted by the cosine with the texel's direction, and blends
 //!    the result into what the atlas already holds.
+//! 3. **Classify** ([`probe_classify.wgsl`](../shaders/probe_classify.wgsl)) reads the same
+//!    rays once more and decides where the probe should sit and whether it counts: a probe
+//!    whose rays mostly meet back faces is inside geometry and stops contributing, and one
+//!    with a surface too close steps away from it. The next update traces from there.
 //!
 //! Which probes update is `index % 8 == frame % 8`, so every probe is refreshed within eight
 //! frames and the choice is a pure function of the frame counter — nothing here depends on
@@ -42,6 +46,9 @@ pub const PROBE_DISTANCE_SIZE: u32 = 16;
 pub const PROBE_RAYS: u32 = 128;
 /// One probe in this many updates each frame.
 pub const PROBE_UPDATE_FRACTION: u32 = 8;
+/// How far a probe may move from its grid position, as a share of the spacing. Must match
+/// `probe_classify.wgsl`.
+pub const PROBE_MAX_OFFSET: f32 = 0.45;
 /// How much coarser each cascade is than the one before it.
 const CASCADE_RATIO: f32 = 4.0;
 /// Probes that update in a frame.
@@ -124,6 +131,11 @@ pub struct ProbeSnapshot {
     /// Every probe's octahedral irradiance map, `PROBE_IRRADIANCE_SIZE`² texels each, probes
     /// in x, then y, then z order.
     pub irradiance: Vec<[f32; 3]>,
+    /// Per probe, in the same order: how far it moved from its grid position, in meters.
+    pub offsets: Vec<Vec3>,
+    /// Per probe: whether it is out in the open, and so counts. A probe inside geometry sees
+    /// nothing but the inside of the world.
+    pub live: Vec<bool>,
 }
 
 impl ProbeSnapshot {
@@ -141,6 +153,16 @@ impl ProbeSnapshot {
         let row = (uv.y as u32).min(size - 1);
         self.irradiance
             [Self::index(probe) * (size * size) as usize + (row * size + column) as usize]
+    }
+
+    /// Where a probe ended up: its grid position plus what the classification moved it by.
+    pub fn position(&self, probe: [u32; 3]) -> Vec3 {
+        self.cascade.probe(probe) + self.offsets[Self::index(probe)]
+    }
+
+    /// Whether a probe is out in the open.
+    pub fn is_live(&self, probe: [u32; 3]) -> bool {
+        self.live[Self::index(probe)]
     }
 
     /// The average light a probe sees, over its whole map.
@@ -177,6 +199,8 @@ fn octahedral_uv(direction: Vec3) -> ackee_core::math::Vec2 {
 pub(crate) struct ProbeShaders<'a> {
     pub rays: &'a str,
     pub blend: &'a str,
+    pub classify: &'a str,
+    pub debug: &'a str,
 }
 
 #[repr(C)]
@@ -193,14 +217,19 @@ struct Layouts {
     clipmap: wgpu::BindGroupLayout,
     /// Group 2 of the ray pass.
     rays: wgpu::BindGroupLayout,
-    /// The blend pass's only group, one bind group per atlas.
+    /// The blend pass's only group, one bind group per atlas, and the classify pass's, which
+    /// has the same shape: a uniform, the rays, a history texture and a target.
     blend: wgpu::BindGroupLayout,
+    /// The debug view's only group: the clipmap behind the probes, and the probes.
+    debug: wgpu::BindGroupLayout,
 }
 
 struct Pipelines {
     rays: wgpu::ComputePipeline,
     irradiance: wgpu::ComputePipeline,
     distance: wgpu::ComputePipeline,
+    classify: wgpu::ComputePipeline,
+    debug: wgpu::RenderPipeline,
 }
 
 /// An atlas and the copy of it a frame blends against.
@@ -208,6 +237,9 @@ struct Atlas {
     texture: wgpu::Texture,
     view: wgpu::TextureView,
     history: wgpu::Texture,
+    /// The copy the passes read. Other passes bind it too: the rays read where the probes
+    /// moved to at their last update.
+    history_view: wgpu::TextureView,
     group: wgpu::BindGroup,
     size: wgpu::Extent3d,
 }
@@ -219,10 +251,12 @@ pub(crate) struct ProbeVolumes {
     frame: wgpu::Buffer,
     irradiance: Atlas,
     distance: Atlas,
+    state: Atlas,
     layouts: Layouts,
     pipelines: Pipelines,
     clipmap_group: wgpu::BindGroup,
     rays_group: wgpu::BindGroup,
+    debug_group: wgpu::BindGroup,
     /// How many frames have been traced, which picks the probes and turns the rays.
     frames: u32,
 }
@@ -263,14 +297,16 @@ impl ProbeVolumes {
             device,
             &layouts.blend,
             (&frame, &rays_view),
-            PROBE_IRRADIANCE_SIZE,
+            atlas_size(PROBE_IRRADIANCE_SIZE),
         );
         let distance = Atlas::new(
             device,
             &layouts.blend,
             (&frame, &rays_view),
-            PROBE_DISTANCE_SIZE,
+            atlas_size(PROBE_DISTANCE_SIZE),
         );
+        // One texel a probe: where it moved to, and whether it counts.
+        let state = Atlas::new(device, &layouts.blend, (&frame, &rays_view), state_size());
         let clipmap_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("ackee probe clipmap"),
             layout: &layouts.clipmap,
@@ -305,6 +341,40 @@ impl ProbeVolumes {
                     binding: 1,
                     resource: wgpu::BindingResource::TextureView(&rays_view),
                 },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(&state.history_view),
+                },
+            ],
+        });
+        let debug_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("ackee probe debug"),
+            layout: &layouts.debug,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: clipmap_frame.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(clipmap[0]),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(clipmap[2]),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: frame.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::TextureView(&irradiance.view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: wgpu::BindingResource::TextureView(&state.view),
+                },
             ],
         });
         Self {
@@ -313,10 +383,12 @@ impl ProbeVolumes {
             frame,
             irradiance,
             distance,
+            state,
             layouts,
             pipelines,
             clipmap_group,
             rays_group,
+            debug_group,
             frames: 0,
         }
     }
@@ -367,7 +439,7 @@ impl ProbeVolumes {
     pub fn record(&self, encoder: &mut wgpu::CommandEncoder, frame: &wgpu::BindGroup) {
         // The blend passes read the value a probe already had, so each atlas keeps a copy of
         // itself from before this frame. A probe that isn't updating is simply left alone.
-        for atlas in [&self.irradiance, &self.distance] {
+        for atlas in [&self.irradiance, &self.distance, &self.state] {
             encoder.copy_texture_to_texture(
                 atlas.texture.as_image_copy(),
                 atlas.history.as_image_copy(),
@@ -397,6 +469,38 @@ impl ProbeVolumes {
             pass.set_bind_group(0, &self.distance.group, &[]);
             pass.dispatch_workgroups(UPDATING, 1, 1);
         }
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("ackee probe classify"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&self.pipelines.classify);
+            pass.set_bind_group(0, &self.state.group, &[]);
+            pass.dispatch_workgroups(UPDATING.div_ceil(RAYS_PER_GROUP), 1, 1);
+        }
+    }
+
+    /// Draws the Probes debug view over `target`.
+    pub fn draw_debug(&self, encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView) {
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("ackee probe debug"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: target,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_pipeline(&self.pipelines.debug);
+        pass.set_bind_group(0, &self.debug_group, &[]);
+        pass.draw(0..3, 0..1);
     }
 
     /// Reads a cascade's irradiance maps back (blocks on the GPU).
@@ -406,59 +510,77 @@ impl ProbeVolumes {
         queue: &wgpu::Queue,
         cascade: usize,
     ) -> ProbeSnapshot {
-        let size = PROBE_IRRADIANCE_SIZE;
-        let atlas = &self.irradiance;
-        let width = atlas.size.width;
-        let bytes_per_row = width * 8;
-        let staging = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("ackee probe readback"),
-            size: u64::from(bytes_per_row * atlas.size.height),
-            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let mut encoder = device.create_command_encoder(&Default::default());
-        encoder.copy_texture_to_buffer(
-            atlas.texture.as_image_copy(),
-            wgpu::TexelCopyBufferInfo {
-                buffer: &staging,
-                layout: wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(bytes_per_row),
-                    rows_per_image: Some(atlas.size.height),
+        // Every texture here is Rgba16Float, so a row is four halves a texel.
+        let read = |texture: &wgpu::Texture, size: wgpu::Extent3d| -> Vec<[f32; 4]> {
+            let bytes_per_row = size.width * 8;
+            let staging = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("ackee probe readback"),
+                size: u64::from(bytes_per_row * size.height),
+                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            let mut encoder = device.create_command_encoder(&Default::default());
+            encoder.copy_texture_to_buffer(
+                texture.as_image_copy(),
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &staging,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(bytes_per_row),
+                        rows_per_image: Some(size.height),
+                    },
                 },
-            },
-            atlas.size,
-        );
-        queue.submit([encoder.finish()]);
-        staging.map_async(wgpu::MapMode::Read, .., |_| {});
-        device
-            .poll(wgpu::PollType::wait_indefinitely())
-            .expect("the device polls");
-        let data = staging.get_mapped_range(..).expect("mapped").to_vec();
-        let texel = |x: u32, y: u32| -> [f32; 3] {
-            let at = (y * bytes_per_row + x * 8) as usize;
-            [0, 1, 2].map(|channel| {
-                let at = at + channel * 2;
-                crate::voxel::from_half(u16::from_le_bytes([data[at], data[at + 1]]))
-            })
+                size,
+            );
+            queue.submit([encoder.finish()]);
+            staging.map_async(wgpu::MapMode::Read, .., |_| {});
+            device
+                .poll(wgpu::PollType::wait_indefinitely())
+                .expect("the device polls");
+            let data = staging.get_mapped_range(..).expect("mapped").to_vec();
+            data.as_chunks::<8>()
+                .0
+                .iter()
+                .map(|texel| {
+                    [0, 1, 2, 3].map(|channel| {
+                        let at = channel * 2;
+                        crate::voxel::from_half(u16::from_le_bytes([texel[at], texel[at + 1]]))
+                    })
+                })
+                .collect()
         };
+        let size = PROBE_IRRADIANCE_SIZE;
+        let atlas = read(&self.irradiance.texture, self.irradiance.size);
+        let state = read(&self.state.texture, self.state.size);
+        let width = self.irradiance.size.width as usize;
         // Probe by probe, the interior of each tile.
         let mut irradiance = Vec::with_capacity(PROBES_PER_CASCADE * (size * size) as usize);
+        let mut offsets = Vec::with_capacity(PROBES_PER_CASCADE);
+        let mut live = Vec::with_capacity(PROBES_PER_CASCADE);
         for z in 0..PROBE_COUNTS[2] {
             for y in 0..PROBE_COUNTS[1] {
                 for x in 0..PROBE_COUNTS[0] {
                     let [start_x, start_y] = tile_start(cascade, [x, y, z], size);
                     for row in 0..size {
                         for column in 0..size {
-                            irradiance.push(texel(start_x + column, start_y + row));
+                            let at = (start_y + row) as usize * width + (start_x + column) as usize;
+                            let texel = atlas[at];
+                            irradiance.push([texel[0], texel[1], texel[2]]);
                         }
                     }
+                    let at = (z + cascade as u32 * PROBE_COUNTS[2]) as usize
+                        * self.state.size.width as usize
+                        + (x + y * PROBE_COUNTS[0]) as usize;
+                    offsets.push(Vec3::from_slice(&state[at][..3]));
+                    live.push(state[at][3] > 0.5);
                 }
             }
         }
         ProbeSnapshot {
             cascade: self.cascades[cascade],
             irradiance,
+            offsets,
+            live,
         }
     }
 }
@@ -471,6 +593,15 @@ fn tile_start(cascade: usize, [x, y, z]: [u32; 3], size: u32) -> [u32; 2] {
         (x + y * PROBE_COUNTS[0]) * bordered + 1,
         (z + cascade as u32 * PROBE_COUNTS[2]) * bordered + 1,
     ]
+}
+
+/// The size of the state texture: one texel a probe, laid out as the atlases tile theirs.
+fn state_size() -> wgpu::Extent3d {
+    wgpu::Extent3d {
+        width: PROBE_COUNTS[0] * PROBE_COUNTS[1],
+        height: PROBE_COUNTS[2] * PROBE_CASCADES as u32,
+        depth_or_array_layers: 1,
+    }
 }
 
 /// The whole size of an atlas with `size` texels a probe.
@@ -488,13 +619,14 @@ fn cascades_around(camera: Vec3, settings: ProbeSettings) -> [ProbeCascade; PROB
 }
 
 impl Atlas {
+    /// A texture the probe passes write and read the last frame's copy of, with the bind
+    /// group that does both.
     fn new(
         device: &wgpu::Device,
         layout: &wgpu::BindGroupLayout,
         (frame, rays): (&wgpu::Buffer, &wgpu::TextureView),
-        probe_size: u32,
+        size: wgpu::Extent3d,
     ) -> Self {
-        let size = atlas_size(probe_size);
         let texture = |label, usage| {
             device.create_texture(&wgpu::TextureDescriptor {
                 label: Some(label),
@@ -516,6 +648,7 @@ impl Atlas {
             "ackee probe atlas history",
             U::TEXTURE_BINDING | U::COPY_DST,
         );
+        let history_view = history.create_view(&Default::default());
         Self {
             view: atlas.create_view(&Default::default()),
             group: device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -533,9 +666,7 @@ impl Atlas {
                     },
                     wgpu::BindGroupEntry {
                         binding: 2,
-                        resource: wgpu::BindingResource::TextureView(
-                            &history.create_view(&Default::default()),
-                        ),
+                        resource: wgpu::BindingResource::TextureView(&history_view),
                     },
                     wgpu::BindGroupEntry {
                         binding: 3,
@@ -547,6 +678,7 @@ impl Atlas {
             }),
             texture: atlas,
             history,
+            history_view,
             size,
         }
     }
@@ -608,6 +740,7 @@ impl Layouts {
                 &[
                     uniform(0, size_of::<FrameUniform>() as u64),
                     storage_texture(1),
+                    texture(2, d2),
                 ],
             ),
             blend: layout(
@@ -619,6 +752,20 @@ impl Layouts {
                     storage_texture(3),
                 ],
             ),
+            debug: layout("ackee probe debug", &{
+                let fragment = |entry: wgpu::BindGroupLayoutEntry| wgpu::BindGroupLayoutEntry {
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ..entry
+                };
+                [
+                    fragment(uniform(0, size_of::<crate::voxel::FrameUniform>() as u64)),
+                    fragment(texture(1, d3)),
+                    fragment(texture(2, d3)),
+                    fragment(uniform(3, size_of::<FrameUniform>() as u64)),
+                    fragment(texture(4, d2)),
+                    fragment(texture(5, d2)),
+                ]
+            }),
         }
     }
 }
@@ -673,6 +820,46 @@ impl Pipelines {
                 "cs_distance",
                 &[Some(&layouts.blend)],
             ),
+            classify: compute(
+                "ackee probe classify",
+                shaders.classify,
+                "cs_classify",
+                &[Some(&layouts.blend)],
+            ),
+            debug: {
+                let label = "ackee probe debug";
+                let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                    label: Some(label),
+                    source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(shaders.debug)),
+                });
+                let pipeline_layout =
+                    device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                        label: Some(label),
+                        bind_group_layouts: &[Some(&layouts.debug)],
+                        immediate_size: 0,
+                    });
+                device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some(label),
+                    layout: Some(&pipeline_layout),
+                    vertex: wgpu::VertexState {
+                        module: &module,
+                        entry_point: Some("vs_fullscreen"),
+                        compilation_options: Default::default(),
+                        buffers: &[],
+                    },
+                    primitive: Default::default(),
+                    depth_stencil: None,
+                    multisample: Default::default(),
+                    fragment: Some(wgpu::FragmentState {
+                        module: &module,
+                        entry_point: Some("fs_probes"),
+                        compilation_options: Default::default(),
+                        targets: &[Some(crate::post::HDR_FORMAT.into())],
+                    }),
+                    multiview_mask: None,
+                    cache,
+                })
+            },
         }
     }
 }

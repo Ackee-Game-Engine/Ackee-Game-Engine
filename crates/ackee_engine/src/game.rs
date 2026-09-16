@@ -51,20 +51,23 @@ pub struct GameAssets {
 }
 
 impl GameAssets {
+    /// The file a save slot goes in, for a game whose saves are files.
     pub fn save_path(&self, slot: &str) -> PathBuf {
-        let slot: String = slot
-            .chars()
-            .map(|c| {
-                if c.is_ascii_alphanumeric() || c == '_' {
-                    c
-                } else {
-                    '_'
-                }
-            })
-            .collect();
-        self.save_dir.join(format!("{slot}.ron"))
+        self.save_dir.join(ackee_vfs::slot_file_name(slot, ".ron"))
+    }
+
+    /// Where this game's saves go by default: files under [`GameAssets::save_dir`].
+    pub fn save_store(&self) -> ackee_vfs::SharedSaveStore {
+        std::sync::Arc::new(ackee_vfs::DirectorySaveStore::new(&self.save_dir))
     }
 }
+
+/// The save store the game uses, if it is not the directory in [`GameAssets`].
+///
+/// The web player inserts this with an IndexedDB store, since a browser has no save directory;
+/// tests that must not write files insert a `MemorySaveStore`.
+#[derive(Debug, Clone)]
+pub struct Saves(pub ackee_vfs::SharedSaveStore);
 
 /// The status line set by gameplay code (shown in the window title).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -674,27 +677,40 @@ pub fn process_requests(world: &mut World) {
         ackee_core::log::info!(status = %text, "status");
         world.insert_resource(StatusText(text));
     }
-    if let Some(slot) = requests.save {
-        let path = assets.save_path(&slot);
-        match capture_scene(world).save(&path) {
-            Ok(()) => ackee_core::log::info!(path = %path.display(), "game saved"),
-            Err(error) => ackee_core::log::error!(%error, "save failed"),
-        }
-    }
-    if let Some(slot) = requests.load {
-        let path = assets.save_path(&slot);
-        match SceneFile::load(&path) {
-            Ok(scene) => {
-                clear_scene(world);
-                if let Err(error) = spawn_scene(world, &scene, &assets.root) {
-                    ackee_core::log::error!(%error, "load failed");
-                } else {
-                    ackee_core::log::info!(path = %path.display(), "game loaded");
-                }
+    if requests.save.is_some() || requests.load.is_some() {
+        // Saves go through a store, not a path: the web player keeps them in IndexedDB.
+        let store = match world.resource::<Saves>() {
+            Some(saves) => saves.0.clone(),
+            None => assets.save_store(),
+        };
+        if let Some(slot) = requests.save {
+            match store.write(&slot, capture_scene(world).to_ron().as_bytes()) {
+                Ok(()) => ackee_core::log::info!(slot = %slot, "game saved"),
+                Err(error) => ackee_core::log::error!(%error, slot = %slot, "save failed"),
             }
-            Err(error) => ackee_core::log::error!(%error, "load failed"),
+        }
+        if let Some(slot) = requests.load {
+            match load_save(&*store, &slot) {
+                Ok(scene) => {
+                    clear_scene(world);
+                    if let Err(error) = spawn_scene(world, &scene, &assets.root) {
+                        ackee_core::log::error!(%error, slot = %slot, "load failed");
+                    } else {
+                        ackee_core::log::info!(slot = %slot, "game loaded");
+                    }
+                }
+                Err(error) => ackee_core::log::error!(%error, slot = %slot, "load failed"),
+            }
         }
     }
+}
+
+/// Reads a save slot and parses the scene in it.
+fn load_save(store: &dyn ackee_vfs::SaveStore, slot: &str) -> Result<SceneFile, String> {
+    let bytes = store.read(slot).map_err(|e| e.to_string())?;
+    let text = String::from_utf8(bytes).map_err(|_| "the save is not UTF-8 text".to_string())?;
+    // The slot name stands in for a path in parse errors; a store need not have files.
+    SceneFile::parse(&text, Path::new(slot)).map_err(|e| e.to_string())
 }
 
 /// Loads a scene file (resolving prefabs relative to it) and spawns it.

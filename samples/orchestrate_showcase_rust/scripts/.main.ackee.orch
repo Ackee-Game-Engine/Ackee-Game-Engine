@@ -1,0 +1,86 @@
+// The showcase's scripting layer, in OrchestrateLang. It runs in the Orchestrator component on
+// the Director entity, coordinating the Rust Beacon and a Python quest log.
+
+// Python, through a landline serverlet (Python 3.10 or newer). It may set the status line.
+serverlet Quests via python(source: "quests.py") {
+    grant call engine.set_status
+    on complete(pulses: int) -> int
+}
+
+let quests = start Quests()
+
+on_start {
+    print("director: started on entity " + to_string(engine.self_entity()))
+}
+
+// Pulses the beacon every second, or when the Pulse action is pressed, and hands each new pulse
+// to the Python quest log.
+on_tick(dt: float) {
+    let beacon = engine.find_entity("Beacon")
+    let timer = engine.global("director_timer") + dt
+    let pressed = engine.action_pressed("Pulse")
+    if timer >= 1.0 || pressed {
+        timer = 0.0
+        let pulsed = engine.call(beacon, "Beacon", "pulse")
+    }
+    engine.set_global("director_timer", timer)
+
+    let pulses = engine.get_int(beacon, "Beacon", "pulses")
+    if to_float(pulses) > engine.global("pulses_reported") {
+        engine.set_global("pulses_reported", to_float(pulses))
+        let completed = quests.complete(pulses)
+        engine.set_global("quests_completed", to_float(completed))
+    }
+}
+
+// The Rust beacon also reports each pulse by calling the Orchestrator's `send`.
+on message(name: string, payload: string) {
+    print("director: " + name + " " + payload)
+}
+
+orchestrator main() {}
+
+// ---------------------------------------------------------------------------------------
+// Ackee Game Engine prelude. `ackee build` appends this to the entry file of every
+// OrchestrateLang module; don't declare these names yourself.
+// ---------------------------------------------------------------------------------------
+
+struct Vec3 { x: float, y: float, z: float }
+
+// The engine, for the Orchestrator component running this program. Entities are `int`
+// (0 means none). Landline serverlets may be granted any of these with `grant call engine.<name>`.
+host engine {
+    fn self_entity() -> int
+    fn find_entity(name: string) -> int
+    fn entity_name(entity: int) -> string
+    fn is_alive(entity: int) -> bool
+    fn despawn(entity: int) -> bool
+    fn spawn_prefab(path: string, position: Vec3) -> int
+    fn position(entity: int) -> Vec3
+    fn set_position(entity: int, position: Vec3) -> bool
+    fn call(entity: int, component: string, function: string) -> bool
+    fn call_float(entity: int, component: string, function: string, argument: float) -> float
+    fn get_float(entity: int, component: string, field: string) -> float
+    fn set_float(entity: int, component: string, field: string, value: float) -> bool
+    fn get_int(entity: int, component: string, field: string) -> int
+    fn set_int(entity: int, component: string, field: string, value: int) -> bool
+    fn get_bool(entity: int, component: string, field: string) -> bool
+    fn set_bool(entity: int, component: string, field: string, value: bool) -> bool
+    fn get_text(entity: int, component: string, field: string) -> string
+    fn set_text(entity: int, component: string, field: string, value: string) -> bool
+    fn action_pressed(action: string) -> bool
+    fn action_down(action: string) -> bool
+    fn axis(name: string) -> float
+    fn play_sound(path: string, volume: float)
+    fn set_status(text: string)
+    fn global(name: string) -> float
+    fn set_global(name: string, value: float)
+    fn elapsed() -> float
+    fn broadcast(name: string, payload: string)
+    fn is_server() -> bool
+    fn has_authority(entity: int) -> bool
+}
+
+// Messages sent to the Orchestrator component (its `send` function) from C++, Rust or graphs.
+on message(name: string, payload: string) {
+}

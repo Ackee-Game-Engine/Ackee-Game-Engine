@@ -172,10 +172,16 @@ pub fn parse_graph_argument(text: &str) -> Result<(String, PathBuf), String> {
 }
 
 /// Where a game keeps its save files: `%APPDATA%\<name>\saves` on Windows,
-/// `$XDG_DATA_HOME/<name>/saves` (or `~/.local/share/<name>/saves`) elsewhere.
+/// `~/Library/Application Support/<name>/saves` on macOS, and `$XDG_DATA_HOME/<name>/saves`
+/// (or `~/.local/share/<name>/saves`) elsewhere.
+///
+/// The web player has no save directory; it stores saves in IndexedDB instead (ADR 0022).
 pub fn user_save_dir(name: &str) -> Option<PathBuf> {
     let base = if cfg!(windows) {
         std::env::var_os("APPDATA").map(PathBuf::from)
+    } else if cfg!(target_os = "macos") {
+        // Mac apps keep per-user data here, not under an XDG directory.
+        std::env::var_os("HOME").map(|home| PathBuf::from(home).join("Library/Application Support"))
     } else {
         std::env::var_os("XDG_DATA_HOME")
             .filter(|dir| !dir.is_empty())
@@ -188,10 +194,13 @@ pub fn user_save_dir(name: &str) -> Option<PathBuf> {
 }
 
 /// Where the engine keeps rebuildable caches (compiled pipelines): `%LOCALAPPDATA%\<name>` on
-/// Windows, `$XDG_CACHE_HOME/<name>` (or `~/.cache/<name>`) elsewhere.
+/// Windows, `~/Library/Caches/<name>` on macOS, and `$XDG_CACHE_HOME/<name>` (or
+/// `~/.cache/<name>`) elsewhere.
 pub fn user_cache_dir(name: &str) -> Option<PathBuf> {
     let base = if cfg!(windows) {
         std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
+    } else if cfg!(target_os = "macos") {
+        std::env::var_os("HOME").map(|home| PathBuf::from(home).join("Library/Caches"))
     } else {
         std::env::var_os("XDG_CACHE_HOME")
             .filter(|dir| !dir.is_empty())
@@ -321,6 +330,16 @@ mod tests {
     fn save_dirs_are_per_game() {
         if let Some(dir) = user_save_dir("my_game") {
             assert!(dir.ends_with(Path::new("my_game").join("saves")));
+            if cfg!(target_os = "macos") {
+                assert!(
+                    dir.starts_with(
+                        PathBuf::from(std::env::var_os("HOME").expect("a Mac has a HOME"))
+                            .join("Library/Application Support")
+                    ),
+                    "{}",
+                    dir.display()
+                );
+            }
         }
     }
 }

@@ -51,3 +51,10 @@ name = "net_arena"
 frames = 360
 replay = "net_arena_assets/replays/play.ron"
 simulate_frames = 600
+
+[[sample]]
+name = "terrain"
+frames = 300
+replay = "terrain_assets/replays/walk.ron"
+simulate_frames = 480
+package = true

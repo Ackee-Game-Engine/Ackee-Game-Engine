@@ -3,9 +3,10 @@
 
 mod support;
 
-use std::io::{BufRead, BufReader, Write};
+use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use ackee_mcp::bridge::{Endpoint, Host};
 use ackee_mcp::{Cancellations, Outbox, Permission, Server, ServerInfo};
@@ -266,13 +267,68 @@ fn serve(project: &std::path::Path) -> (Host, Server) {
     (host, server)
 }
 
-/// Connects the way `ackee mcp --attach` does, with the token from the file.
-fn connect(endpoint: &Endpoint) -> TcpStream {
-    let mut stream =
-        TcpStream::connect(("127.0.0.1", endpoint.port)).expect("the host is listening");
-    writeln!(stream, "{}", endpoint.token).expect("the host reads the token");
-    stream.flush().expect("the host reads the token");
-    stream
+fn timed_out(error: &std::io::Error) -> bool {
+    matches!(
+        error.kind(),
+        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+    )
+}
+
+/// A client on the socket, the way `ackee mcp --attach` is one.
+///
+/// The host answers on the thread that owns the editor, so a test has to keep polling it
+/// while it waits for a reply. What it must *not* do is wait for a poll to report work and
+/// then block on a read: a poll that handles a notification does work and writes nothing,
+/// and the read would then wait for an answer nobody is going to send. So this reads with a
+/// timeout and polls between attempts, and gives up on a deadline rather than hanging.
+struct Client {
+    stream: TcpStream,
+    /// Bytes read but not yet handed out as a whole line.
+    pending: Vec<u8>,
+}
+
+impl Client {
+    /// Connects and shows the token from `.ackee/mcp.json`, as the relay does.
+    fn attach(endpoint: &Endpoint) -> Self {
+        let mut stream =
+            TcpStream::connect(("127.0.0.1", endpoint.port)).expect("the host is listening");
+        writeln!(stream, "{}", endpoint.token).expect("the host reads the token");
+        stream.flush().expect("the host reads the token");
+        stream
+            .set_read_timeout(Some(Duration::from_millis(20)))
+            .expect("a read timeout");
+        Self {
+            stream,
+            pending: Vec::new(),
+        }
+    }
+
+    fn send(&mut self, message: Value) {
+        writeln!(self.stream, "{message}").expect("the host is reading");
+        self.stream.flush().expect("the host is reading");
+    }
+
+    /// The next whole message, polling the host while it waits for one.
+    fn recv(&mut self, host: &mut Host, server: &mut Server) -> Value {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            if let Some(at) = self.pending.iter().position(|byte| *byte == b'\n') {
+                let line: Vec<u8> = self.pending.drain(..=at).collect();
+                let text = String::from_utf8_lossy(&line).trim().to_string();
+                return serde_json::from_str(&text)
+                    .unwrap_or_else(|error| panic!("the host wrote `{text}`: {error}"));
+            }
+            host.poll(server);
+            let mut buffer = [0u8; 4096];
+            match self.stream.read(&mut buffer) {
+                Ok(0) => panic!("the host closed the connection"),
+                Ok(read) => self.pending.extend_from_slice(&buffer[..read]),
+                Err(error) if timed_out(&error) => {}
+                Err(error) => panic!("cannot read from the host: {error}"),
+            }
+            assert!(Instant::now() < deadline, "the host never answered");
+        }
+    }
 }
 
 #[test]
@@ -288,70 +344,39 @@ fn a_client_attaches_with_the_token_and_is_answered_between_polls() {
     assert_eq!(written.port, endpoint.port);
     assert_eq!(written.kind, "editor");
 
-    let stream = connect(&endpoint);
-    let mut reader = BufReader::new(stream.try_clone().expect("a reader"));
-    let mut writer = stream;
+    let mut client = Client::attach(&endpoint);
     host.poll(&mut server);
     assert!(host.is_connected());
 
-    let mut call = |writer: &mut TcpStream, line: &str, host: &mut Host, server: &mut Server| {
-        writeln!(writer, "{line}").expect("the host is reading");
-        writer.flush().expect("the host is reading");
-        // Nothing is answered until the thread that owns the editor polls.
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-        loop {
-            if host.poll(server) > 0 {
-                break;
-            }
-            assert!(std::time::Instant::now() < deadline, "no answer came");
-            std::thread::sleep(std::time::Duration::from_millis(2));
-        }
-        let mut reply = String::new();
-        reader.read_line(&mut reply).expect("an answer");
-        serde_json::from_str::<Value>(&reply).expect("the answer is JSON")
-    };
-
-    let answer = call(
-        &mut writer,
-        &json!({
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "initialize",
-            "params": { "protocolVersion": ackee_mcp::PROTOCOL_VERSION, "capabilities": {} },
-        })
-        .to_string(),
-        &mut host,
-        &mut server,
-    );
+    client.send(json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": { "protocolVersion": ackee_mcp::PROTOCOL_VERSION, "capabilities": {} },
+    }));
+    let answer = client.recv(&mut host, &mut server);
+    assert_eq!(answer["id"], 1);
     assert_eq!(
         answer["result"]["protocolVersion"],
         ackee_mcp::PROTOCOL_VERSION
     );
 
-    writeln!(
-        writer,
-        "{}",
-        json!({ "jsonrpc": "2.0", "method": "notifications/initialized" })
-    )
-    .unwrap();
-    let answer = call(
-        &mut writer,
-        &json!({
-            "jsonrpc": "2.0",
-            "id": 2,
-            "method": "tools/call",
-            "params": { "name": "project.info", "arguments": {} },
-        })
-        .to_string(),
-        &mut host,
-        &mut server,
-    );
-    assert!(
-        answer["result"]["structuredContent"]["name"] == "assistant_demo",
+    // A notification is answered with nothing, so the next answer is the call's.
+    client.send(json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
+    client.send(json!({
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "tools/call",
+        "params": { "name": "project.info", "arguments": {} },
+    }));
+    let answer = client.recv(&mut host, &mut server);
+    assert_eq!(answer["id"], 2);
+    assert_eq!(
+        answer["result"]["structuredContent"]["name"], "assistant_demo",
         "{answer}"
     );
 
-    // Closing the file keeps the socket, but closing the host removes the file.
+    // Closing the host takes the file with it.
     host.close();
     assert!(!dir.join(ackee_mcp::bridge::TOKEN_FILE).exists());
 }
@@ -363,24 +388,46 @@ fn the_wrong_token_and_a_second_client_are_turned_away() {
     ackee_mcp::tools::add_all(&mut server, session, None);
     let endpoint = host.endpoint().clone();
 
+    /// Reads the one line a refused client is sent before its connection goes.
+    fn refusal(mut stream: TcpStream, host: &mut Host, server: &mut Server) -> String {
+        stream
+            .set_read_timeout(Some(Duration::from_millis(20)))
+            .expect("a read timeout");
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let mut text = String::new();
+        loop {
+            host.poll(server);
+            let mut buffer = [0u8; 512];
+            match stream.read(&mut buffer) {
+                Ok(0) => break,
+                Ok(read) => text.push_str(&String::from_utf8_lossy(&buffer[..read])),
+                Err(error) if timed_out(&error) => {}
+                Err(error) => panic!("cannot read the refusal: {error}"),
+            }
+            if text.contains('\n') {
+                break;
+            }
+            assert!(Instant::now() < deadline, "no refusal came");
+        }
+        text
+    }
+
     let mut wrong = TcpStream::connect(("127.0.0.1", endpoint.port)).expect("it listens");
-    writeln!(wrong, "not-the-token").unwrap();
-    wrong.flush().unwrap();
-    host.poll(&mut server);
-    let mut reply = String::new();
-    BufReader::new(&wrong).read_line(&mut reply).unwrap();
+    writeln!(wrong, "not-the-token").expect("it takes the greeting");
+    wrong.flush().expect("it takes the greeting");
+    let reply = refusal(wrong, &mut host, &mut server);
     assert!(reply.contains("wrong token"), "{reply}");
     assert!(!host.is_connected());
 
-    let _first = connect(&endpoint);
+    let _first = Client::attach(&endpoint);
     host.poll(&mut server);
     assert!(host.is_connected());
 
-    let second = connect(&endpoint);
-    host.poll(&mut server);
-    let mut reply = String::new();
-    BufReader::new(&second).read_line(&mut reply).unwrap();
+    let second = Client::attach(&endpoint);
+    let reply = refusal(second.stream, &mut host, &mut server);
     assert!(reply.contains("already attached"), "{reply}");
+    // The first client is still the one attached.
+    assert!(host.is_connected());
 }
 
 // ----- The table ---------------------------------------------------------------------------------

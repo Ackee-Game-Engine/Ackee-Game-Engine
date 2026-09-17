@@ -40,7 +40,9 @@ pub const TOOLS: &[ToolDesc] = &[
                   the parity tests compare: the frame count, the scene's globals, every \
                   named entity's position, the sounds played and each ragdoll's pose hash. \
                   With a replay it is deterministic, so two runs of the same replay report \
-                  the same numbers. `game.screenshot` is the one that draws.",
+                  the same numbers. A project with no `[game]` scene runs the demo cube and \
+                  writes no report; the answer says so. `game.screenshot` is the one that \
+                  draws.",
         permission: Permission::Run,
         params: &[
             Param::optional(
@@ -446,10 +448,24 @@ impl Plan<'_> {
             command.arg("--record").arg(self.asset(record)?);
         }
         let (ok, lines) = stream(command, ctx)?;
+        let report = read_report(&report_path);
         Ok(ToolOutput::json(compact([
             ("ok", json!(ok)),
             ("frames", json!(frames)),
-            ("report", read_report(&report_path)),
+            ("report", report.clone()),
+            (
+                // A missing report is normal for a demo-cube project, and saying nothing
+                // would leave a client wondering which of the two happened.
+                "note",
+                if report.is_null() {
+                    json!(
+                        "no report was written: the player writes one for a scene-based game \
+                         (`[game] scene` in ackee.toml), not for the demo cube"
+                    )
+                } else {
+                    Value::Null
+                },
+            ),
             (
                 "output",
                 if args.bool("output", false)? {

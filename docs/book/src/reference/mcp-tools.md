@@ -1114,7 +1114,7 @@ Returns: the path written.
 
 Runs the project headless for a number of frames and returns its report.
 
-The run is a simulation: no window, no GPU, no sound. The report is what the parity tests compare: the frame count, the scene's globals, every named entity's position, the sounds played and each ragdoll's pose hash. With a replay it is deterministic, so two runs of the same replay report the same numbers. `game.screenshot` is the one that draws.
+The run is a simulation: no window, no GPU, no sound. The report is what the parity tests compare: the frame count, the scene's globals, every named entity's position, the sounds played and each ragdoll's pose hash. With a replay it is deterministic, so two runs of the same replay report the same numbers. A project with no `[game]` scene runs the demo cube and writes no report; the answer says so. `game.screenshot` is the one that draws.
 
 Permission: `run`. Streams progress and can be cancelled
 

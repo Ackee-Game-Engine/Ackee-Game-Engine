@@ -800,6 +800,24 @@ fn mcp_scaffolds_a_component_and_builds_it() {
     let out = ackee(&["new", "pickup_demo", "--lang", "rust"], &dir);
     assert!(out.status.success(), "{}", text(&out));
     let project = dir.join("pickup_demo");
+    // A scene-based game, so `game.run` has a scene to report on: the player writes a
+    // report for one of those, not for the demo cube.
+    std::fs::write(
+        project.join("level.ron"),
+        "(entities: [(name: Some(\"Spinner\"), mesh: Some(Cube), components: [(type: \"Rotator\")])])",
+    )
+    .unwrap();
+    let manifest = std::fs::read_to_string(project.join("ackee.toml")).unwrap();
+    std::fs::write(
+        project.join("ackee.toml"),
+        format!(
+            "{manifest}
+[game]
+scene = \"level.ron\"
+"
+        ),
+    )
+    .unwrap();
 
     let mut child = Command::new(env!("CARGO_BIN_EXE_ackee"))
         .args(["mcp", project.to_str().unwrap()])
@@ -866,7 +884,14 @@ fn mcp_scaffolds_a_component_and_builds_it() {
     if player.is_file() {
         assert!(ran.contains(r#""ok":true"#), "{ran}");
         assert!(ran.contains(r#""frames":5"#), "{ran}");
-        assert!(ran.contains(r#""globals""#), "the report came back: {ran}");
+        assert!(
+            ran.contains(r#""positions""#),
+            "the report came back: {ran}"
+        );
+        assert!(
+            ran.contains("Spinner"),
+            "the scene's entity is in it: {ran}"
+        );
     } else {
         eprintln!("skipping the headless run: build ackee_player to include it");
         assert!(ran.contains(r#""ok":false"#), "{ran}");

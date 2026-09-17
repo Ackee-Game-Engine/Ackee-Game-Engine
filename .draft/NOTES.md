@@ -17,16 +17,23 @@ concurrency only where the engine can prove two systems cannot see each other.
 | 15b | Declared access in the ECS: `Access` public, `SystemAccess`, `World: Sync`, `SystemWorld` | `ackee_ecs` |
 | 15c | `QueryIter::split` and `par_for_each` | `ackee_ecs` |
 | 15d | Parallel stage execution | `ackee_engine/src/schedule.rs` |
-| 15e | Access declarations for every engine system | `ackee_engine/src/game.rs` |
-| 15f | Parallel iteration in hot systems | engine, render, terrain |
-| 15g | Parallel physics | `ackee_physics` |
-| 15h | Parallel script dispatch, ABI 1.9 | `ackee_script_api`, `ackee_script_host`, both SDKs |
-| 15i | Render extraction and the render thread | `ackee_render`, `ackee_player` |
-| 15j | Cooking and tools on the pool, book chapter, ADR | `ackee_cli`, `ackee_bake`, docs |
+| 15e | Access declarations: the systems that are ready | `ackee_scene`, `ackee_engine`, `ackee_net` |
+| 15f | Access declarations: the three `net` systems | `ackee_engine/src/netplay.rs` |
+| 15g | Parallel iteration in hot systems | engine, render, terrain |
+| 15h | Parallel physics | `ackee_physics` |
+| 15i | Parallel script dispatch, ABI 1.9 | `ackee_script_api`, `ackee_script_host`, both SDKs |
+| 15j | Render extraction and the render thread | `ackee_render`, `ackee_player` |
+| 15k | Cooking and tools on the pool, book chapter, ADR | `ackee_cli`, `ackee_bake`, docs |
 
-15a-15d are the spine: nothing else can land without them. 15i is the one that touches
+15a-15d are the spine: nothing else can land without them. 15j is the one that touches
 `renderer.rs` (4,545 lines, every 13x milestone rewrote part of it), so it goes last, when
 Phase 13's own renderer churn is behind us.
+
+15e and 15f were one item in the roadmap. They are split because they are different kinds of
+work: 15e annotates systems that already fit the model, 15f restructures three that do not
+(see "Some of the named systems are not annotations" below). Splitting them keeps the
+`interpolation` / `net input` pair the roadmap expects as a stated goal of 15f rather than a
+silent omission from 15e.
 
 ## 15a: the pool
 
@@ -154,3 +161,31 @@ exact pattern is in the tree today. The rule that works: settle the serial order
 `before` / `after` alone, then take conflict edges **along that order**. Same result wherever
 the roadmap's rule applies, no cycles anywhere else. `docs/ROADMAP.md` should say so when 15
 is written up.
+
+---
+
+## What 15e turned up
+
+The declarations are in and checked, and **no two of them share a layer yet**. Every system the
+roadmap expected to pair has an exclusive one between it and its partner:
+
+| Expected pair | What is in the way |
+|---|---|
+| `interpolation` ‖ `net input` | `net input` is exclusive — 15f |
+| `animation fixed` ‖ `terrain colliders` | `ragdoll drive` sits between them and writes both `Animator` and the physics world |
+| `animation and particles` ‖ `ui images` ‖ `net ids` | both of the others are still exclusive |
+
+`ui images` inserts a resource (`UiTextures`) and `net ids` inserts a component, and neither is
+allowed while other systems hold views — a resource map that rehashes under a live borrow is
+exactly the race the declarations exist to stop. Both need their insert hoisted (a `UiTextures`
+inserted at startup; net ids assigned through commands) before they can be declared, and the
+second changes when an id becomes visible, so it wants the parity suite.
+
+`animation fixed` ‖ `terrain colliders` needs `terrain colliders` moved **before** `ragdoll
+drive`, which reorders two mutations of the physics world and can move the determinism hash.
+Not a change to make on the way past. `crates/ackee_engine/tests/schedule_layers.rs` records
+the current layout so that whoever does it sees the test fail and knows why.
+
+So the first real concurrency lands in 15f, not 15e. That is worth saying plainly in the phase
+write-up rather than implying 15e speeds anything up: what 15e buys is that six systems now
+state what they touch and are checked against it every time the stage runs.

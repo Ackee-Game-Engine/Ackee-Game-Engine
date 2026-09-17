@@ -324,6 +324,46 @@ impl<'w> SystemWorld<'w> {
             })
     }
 
+    /// Borrows a declared resource **and** the rest of the view at the same time.
+    ///
+    /// `resource_mut` borrows the whole view, so a system cannot hold a resource while it walks
+    /// components — which is exactly what the systems that drive physics or a network session
+    /// do. This hands out both: the declaration already says nothing else touches either, so
+    /// the two are disjoint. The view `body` gets can no longer reach the resource itself, so
+    /// it cannot alias the reference beside it.
+    ///
+    /// Unlike [`World::resource_scope`], the resource stays in the world: nothing is removed,
+    /// so the world's shape does not change and other systems in the layer are undisturbed.
+    ///
+    /// Returns `None`, without calling `body`, if the world has no such resource.
+    pub fn with_resource_mut<R: Send + Sync + 'static, U>(
+        &mut self,
+        body: impl FnOnce(&mut R, &mut SystemWorld<'_>) -> U,
+    ) -> Option<U> {
+        let type_id = TypeId::of::<R>();
+        debug_assert!(
+            self.access.allows_resource_write(type_id),
+            "system `{}` writes resource `{}` without declaring it: add \
+             `.resource_mut::<{1}>()` to its access",
+            self.label,
+            std::any::type_name::<R>(),
+        );
+        let cell = self.world.resource_cell(type_id)?;
+        // SAFETY: this view is allowed to write the resource and nothing else may touch it
+        // while the view exists; `without` takes it out of the inner view's reach, so the
+        // reference below is the only one for as long as `body` runs.
+        let resource = unsafe { cell.get_unchecked() }.downcast_mut::<R>()?;
+        let mut without = self.access.clone();
+        without.forget_resource(type_id);
+        // SAFETY: the inner view is this view minus the resource, over the same world, so it
+        // reaches strictly less than this one is entitled to.
+        let mut inner = unsafe { SystemWorld::new(self.world, &without, self.label, self.ticks) };
+        let result = body(resource, &mut inner);
+        let mut queued = inner.take_commands();
+        self.commands.append(&mut queued);
+        Some(result)
+    }
+
     /// Number of live entities. Structural reads like this are always allowed: the world's
     /// shape cannot change while a stage runs.
     pub fn entity_count(&self) -> usize {
@@ -337,8 +377,7 @@ impl<'w> SystemWorld<'w> {
 
     /// One entity's component.
     ///
-    /// Panics in a debug build if the system did not declare it. There is no `get_mut`: a
-    /// parallel system writes through a query, or defers the change to its command queue.
+    /// Panics in a debug build if the system did not declare it.
     pub fn get<T: Component>(&self, entity: crate::Entity) -> Option<&T> {
         #[cfg(debug_assertions)]
         {
@@ -352,6 +391,30 @@ impl<'w> SystemWorld<'w> {
             );
         }
         self.world.get::<T>(entity)
+    }
+
+    /// One entity's component, for writing, stamped as changed at this system's tick.
+    ///
+    /// Panics in a debug build if the system declared it only as a read, or not at all.
+    /// Adding or removing a component is structural and still goes through
+    /// [`commands`](Self::commands).
+    pub fn get_mut<T: Component>(&mut self, entity: crate::Entity) -> Option<&mut T> {
+        let id = self.world.component_id::<T>()?;
+        debug_assert!(
+            self.access.allows_write(id),
+            "system `{}` writes component `{}` without declaring it: add \
+             `.writes::<{1}>()` to its access",
+            self.label,
+            std::any::type_name::<T>(),
+        );
+        // SAFETY: the declaration says this view writes `T`, and the schedule runs no other
+        // system that touches `T` at the same time, so this is the only reference to the value.
+        let ptr = unsafe {
+            self.world
+                .get_mut_by_id_shared(entity, id, self.ticks.this_run)
+        }?;
+        // SAFETY: the pointer refers to a live `T` in the column for `T`.
+        Some(unsafe { ptr.cast::<T>().as_mut() })
     }
 
     /// Compares a query's own access with the declaration, and panics naming both the system
@@ -389,6 +452,127 @@ impl<'w> SystemWorld<'w> {
                 self.access,
             );
         }
+    }
+}
+
+/// What a system's code can be written against: the whole [`World`], or a [`SystemWorld`] view
+/// of it.
+///
+/// An engine system is one function taking `&mut impl WorldView`. The schedule then decides how
+/// to run it — alone with the world, or in a layer with a view that checks its declaration —
+/// without the system being written twice. The trait is deliberately small: it is what a system
+/// can do *without changing the world's shape*. Spawning, despawning, and adding or removing a
+/// component are structural and go through [`commands`](WorldView::commands), which the stage
+/// applies once every system has finished.
+pub trait WorldView {
+    fn query<Q: QueryData>(&mut self) -> QueryIter<'_, Q>;
+    fn query_filtered<Q: QueryData, F: QueryFilter>(&mut self) -> QueryIter<'_, Q, F>;
+    fn resource<R: Send + Sync + 'static>(&self) -> Option<&R>;
+    fn resource_mut<R: Send + Sync + 'static>(&mut self) -> Option<&mut R>;
+
+    /// Borrows a resource and the rest of the view at once; see
+    /// [`SystemWorld::with_resource_mut`].
+    ///
+    /// On a whole `World` the resource is taken out for the call and put back afterwards (as
+    /// [`World::resource_scope`] does), so it is not reachable through the view either way.
+    fn with_resource_mut<R: Send + Sync + 'static, U>(
+        &mut self,
+        body: impl FnOnce(&mut R, &mut SystemWorld<'_>) -> U,
+    ) -> Option<U>;
+
+    fn commands(&mut self) -> &mut CommandQueue;
+    fn entity_count(&self) -> usize;
+    fn is_alive(&self, entity: crate::Entity) -> bool;
+    fn get<T: Component>(&self, entity: crate::Entity) -> Option<&T>;
+    fn get_mut<T: Component>(&mut self, entity: crate::Entity) -> Option<&mut T>;
+}
+
+impl WorldView for SystemWorld<'_> {
+    fn query<Q: QueryData>(&mut self) -> QueryIter<'_, Q> {
+        SystemWorld::query(self)
+    }
+    fn query_filtered<Q: QueryData, F: QueryFilter>(&mut self) -> QueryIter<'_, Q, F> {
+        SystemWorld::query_filtered(self)
+    }
+    fn resource<R: Send + Sync + 'static>(&self) -> Option<&R> {
+        SystemWorld::resource(self)
+    }
+    fn resource_mut<R: Send + Sync + 'static>(&mut self) -> Option<&mut R> {
+        SystemWorld::resource_mut(self)
+    }
+    fn with_resource_mut<R: Send + Sync + 'static, U>(
+        &mut self,
+        body: impl FnOnce(&mut R, &mut SystemWorld<'_>) -> U,
+    ) -> Option<U> {
+        SystemWorld::with_resource_mut(self, body)
+    }
+    fn commands(&mut self) -> &mut CommandQueue {
+        SystemWorld::commands(self)
+    }
+    fn entity_count(&self) -> usize {
+        SystemWorld::entity_count(self)
+    }
+    fn is_alive(&self, entity: crate::Entity) -> bool {
+        SystemWorld::is_alive(self, entity)
+    }
+    fn get<T: Component>(&self, entity: crate::Entity) -> Option<&T> {
+        SystemWorld::get(self, entity)
+    }
+    fn get_mut<T: Component>(&mut self, entity: crate::Entity) -> Option<&mut T> {
+        SystemWorld::get_mut(self, entity)
+    }
+}
+
+impl WorldView for World {
+    fn query<Q: QueryData>(&mut self) -> QueryIter<'_, Q> {
+        World::query(self)
+    }
+    fn query_filtered<Q: QueryData, F: QueryFilter>(&mut self) -> QueryIter<'_, Q, F> {
+        World::query_filtered(self)
+    }
+    fn resource<R: Send + Sync + 'static>(&self) -> Option<&R> {
+        World::resource(self)
+    }
+    fn resource_mut<R: Send + Sync + 'static>(&mut self) -> Option<&mut R> {
+        World::resource_mut(self)
+    }
+    fn with_resource_mut<R: Send + Sync + 'static, U>(
+        &mut self,
+        body: impl FnOnce(&mut R, &mut SystemWorld<'_>) -> U,
+    ) -> Option<U> {
+        // The world can reach everything, so the view handed to `body` is an exclusive one and
+        // would hand the resource out a second time. Take it out for the call, exactly as
+        // `World::resource_scope` does, and put it back afterwards.
+        let mut resource = self.remove_resource::<R>()?;
+        let access = Access::exclusive();
+        let ticks = Ticks {
+            last_run: self.last_change_tick(),
+            this_run: self.change_tick(),
+        };
+        // SAFETY: `&mut self` for the whole call, so nothing else can touch the world, and the
+        // resource is not in it to be reached twice.
+        let mut inner = unsafe { SystemWorld::new(self, &access, "world", ticks) };
+        let result = body(&mut resource, &mut inner);
+        let mut queued = inner.take_commands();
+        drop(inner);
+        self.commands().append(&mut queued);
+        self.insert_resource(resource);
+        Some(result)
+    }
+    fn commands(&mut self) -> &mut CommandQueue {
+        World::commands(self)
+    }
+    fn entity_count(&self) -> usize {
+        World::entity_count(self)
+    }
+    fn is_alive(&self, entity: crate::Entity) -> bool {
+        World::is_alive(self, entity)
+    }
+    fn get<T: Component>(&self, entity: crate::Entity) -> Option<&T> {
+        World::get(self, entity)
+    }
+    fn get_mut<T: Component>(&mut self, entity: crate::Entity) -> Option<&mut T> {
+        World::get_mut(self, entity)
     }
 }
 
@@ -538,6 +722,126 @@ mod tests {
         assert_eq!(world.entity_count(), 2);
         queued.apply(&mut world);
         assert_eq!(world.entity_count(), 1);
+    }
+
+    #[test]
+    fn get_mut_writes_one_entity_and_stamps_it_changed() {
+        let mut world = world();
+        let entity = world
+            .query_ref::<(crate::Entity, &Health)>()
+            .next()
+            .unwrap()
+            .0;
+        world.clear_trackers();
+        let access = SystemAccess::new().writes::<Health>().resolve(&mut world);
+        {
+            let mut view = world.system_view(&access, "healer");
+            view.get_mut::<Health>(entity).unwrap().0 = 99;
+        }
+        assert_eq!(world.get::<Health>(entity).unwrap().0, 99);
+        assert_eq!(
+            world
+                .query_ref_filtered::<crate::Entity, crate::Changed<Health>>()
+                .count(),
+            1,
+            "the write was stamped with the system's tick"
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "without declaring it")]
+    fn get_mut_on_an_undeclared_component_panics() {
+        let mut world = world();
+        let entity = world
+            .query_ref::<(crate::Entity, &Health)>()
+            .next()
+            .unwrap()
+            .0;
+        let access = SystemAccess::new().reads::<Health>().resolve(&mut world);
+        let mut view = world.system_view(&access, "healer");
+        let _ = view.get_mut::<Health>(entity);
+    }
+
+    #[test]
+    fn a_resource_and_the_components_can_be_held_at_once() {
+        struct Tally {
+            total: i32,
+            seen: usize,
+        }
+
+        let mut world = world();
+        let access = SystemAccess::new()
+            .reads::<Health>()
+            .writes::<Position>()
+            .resource_mut::<Tally>()
+            .resolve(&mut world);
+        world.insert_resource(Tally { total: 0, seen: 0 });
+
+        let mut view = world.system_view(&access, "tally");
+        let ran = view.with_resource_mut(|tally: &mut Tally, view| {
+            // The resource is held while the components are walked, which is the shape
+            // `resource_mut` alone cannot express.
+            for (health, position) in view.query::<(&Health, &mut Position)>() {
+                tally.total += health.0;
+                tally.seen += 1;
+                position.0 += 1.0;
+            }
+            tally.total
+        });
+        assert_eq!(ran, Some(30));
+        drop(view);
+
+        assert_eq!(world.resource::<Tally>().unwrap().seen, 2);
+        let positions: Vec<f32> = world.query_ref::<&Position>().map(|p| p.0).collect();
+        assert_eq!(positions, [1.0, 6.0]);
+    }
+
+    #[test]
+    fn with_resource_mut_on_a_world_puts_the_resource_back() {
+        struct Tally(i32);
+        let mut world = world();
+        world.insert_resource(Tally(0));
+        let total = WorldView::with_resource_mut(&mut world, |tally: &mut Tally, view| {
+            for health in view.query::<&Health>() {
+                tally.0 += health.0;
+            }
+            tally.0
+        });
+        assert_eq!(total, Some(30));
+        assert_eq!(world.resource::<Tally>().unwrap().0, 30);
+    }
+
+    #[test]
+    fn one_function_serves_a_world_and_a_view() {
+        // This is how an engine system is written: once, against the trait.
+        fn heal(world: &mut impl WorldView, amount: i32) {
+            for health in world.query::<&mut Health>() {
+                health.0 += amount;
+            }
+        }
+
+        let mut world = world();
+        heal(&mut world, 5);
+        assert_eq!(
+            world
+                .query_ref::<&Health>()
+                .map(|h| h.0)
+                .collect::<Vec<_>>(),
+            [15, 25]
+        );
+
+        let access = SystemAccess::new().writes::<Health>().resolve(&mut world);
+        {
+            let mut view = world.system_view(&access, "heal");
+            heal(&mut view, 5);
+        }
+        assert_eq!(
+            world
+                .query_ref::<&Health>()
+                .map(|h| h.0)
+                .collect::<Vec<_>>(),
+            [20, 30]
+        );
     }
 
     #[test]

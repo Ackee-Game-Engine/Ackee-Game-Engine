@@ -551,6 +551,28 @@ impl World {
 
     // ----- Parallel systems ----------------------------------------------------------
 
+    /// Pointer to a component value for writing, reached through a shared borrow of the world
+    /// and stamped as changed at `tick`.
+    ///
+    /// # Safety
+    /// The caller must hold exclusive access to component `id` on `entity` — which is what a
+    /// [`SystemWorld`] whose declaration writes the component has.
+    pub(crate) unsafe fn get_mut_by_id_shared(
+        &self,
+        entity: Entity,
+        id: ComponentId,
+        tick: u64,
+    ) -> Option<NonNull<u8>> {
+        let location = self.entities.location(entity)?;
+        let column = self.archetypes[location.archetype.index()].column(id)?;
+        // SAFETY: the row is in bounds for this column, and the ticks are `UnsafeCell`s, so
+        // the caller's exclusive access to the component is enough to stamp this one.
+        unsafe {
+            (*column.ticks_ptr().add(location.row).as_ptr()).changed = tick;
+        }
+        Some(column.get_ptr(location.row))
+    }
+
     /// A view of this world limited to `access`, for a system that declared what it touches.
     ///
     /// Takes `&mut self` because one view at a time is all a single caller can safely make;

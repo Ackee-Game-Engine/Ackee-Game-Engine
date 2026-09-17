@@ -5,7 +5,7 @@ use std::sync::Arc;
 use crate::{MAX_JOINTS, SkinnedMeshRenderer, Sprite};
 use ackee_asset::animation::{AnimationClip, JointMask, JointPose, Skeleton};
 use ackee_core::math::Mat4;
-use ackee_ecs::{Component, World};
+use ackee_ecs::{Component, WorldView};
 use ackee_scene::format::SpriteAnimationDesc;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -381,7 +381,7 @@ impl Animator {
 /// Advances and samples every frame-driven animator (fixed-step ones were sampled by
 /// [`update_animations_fixed`]), and writes every animator's joint matrices into its skinned
 /// mesh.
-pub fn update_animations(world: &mut World, delta: f32) {
+pub fn update_animations(world: &mut impl WorldView, delta: f32) {
     for animator in world.query::<&mut Animator>() {
         if !animator.fixed_step {
             animator.advance(delta);
@@ -395,7 +395,7 @@ pub fn update_animations(world: &mut World, delta: f32) {
 
 /// Advances and samples every fixed-step animator by one fixed step of `step` seconds. Runs
 /// in the fixed update before physics, so [`Animator::pose`] is this step's pose there.
-pub fn update_animations_fixed(world: &mut World, step: f32) {
+pub fn update_animations_fixed(world: &mut impl WorldView, step: f32) {
     for animator in world.query::<&mut Animator>() {
         if animator.fixed_step {
             animator.advance(step);
@@ -488,7 +488,7 @@ pub fn frame_uv(sheet: [u32; 2], frame: u32) -> [f32; 4] {
 }
 
 /// Advances sprite animations and updates the sprites' texture regions.
-pub fn update_sprite_animations(world: &mut World, delta: f32) {
+pub fn update_sprite_animations(world: &mut impl WorldView, delta: f32) {
     for (animator, sprite) in world.query::<(&mut SpriteAnimator, &mut Sprite)>() {
         animator.update(delta);
         sprite.uv_rect = animator.uv_rect();
@@ -498,6 +498,7 @@ pub fn update_sprite_animations(world: &mut World, delta: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ackee_ecs::World;
     use ackee_asset::animation::{Channel, Joint, Keyframes};
     use ackee_core::math::{Quat, Vec3};
 

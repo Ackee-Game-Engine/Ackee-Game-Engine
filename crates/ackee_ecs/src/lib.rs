@@ -49,5 +49,5 @@ pub use query::{
     Access, Added, Changed, QueryChunk, QueryData, QueryFilter, QueryIter, ReadOnlyQueryData, With,
     Without,
 };
-pub use system::{SystemAccess, SystemWorld};
+pub use system::{SystemAccess, SystemWorld, WorldView};
 pub use world::World;

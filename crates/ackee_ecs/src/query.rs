@@ -116,6 +116,13 @@ impl Access {
         component || resource
     }
 
+    /// Drops a resource from this access, for a view that has handed that resource out
+    /// separately and must not reach it again (see `SystemWorld::with_resource_mut`).
+    pub fn forget_resource(&mut self, resource: TypeId) {
+        self.resource_reads.retain(|r| *r != resource);
+        self.resource_writes.retain(|r| *r != resource);
+    }
+
     /// Every component read, in the order it was declared (duplicates included).
     pub fn reads(&self) -> impl Iterator<Item = ComponentId> + '_ {
         self.reads.iter().copied()

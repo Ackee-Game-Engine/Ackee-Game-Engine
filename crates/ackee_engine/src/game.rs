@@ -8,7 +8,7 @@ use ackee_asset::{AlphaMode, ColorSpace, MaterialData, MeshData, ModelData, Text
 use ackee_audio::Audio;
 use ackee_core::math::Vec3;
 use ackee_core::{FixedTime, Handle, Time};
-use ackee_ecs::{Entity, World};
+use ackee_ecs::{Entity, SystemAccess, World, WorldView};
 use ackee_physics::{
     CharacterController, Collider, ColliderMesh, Joint, MeshGeometry, Physics, PhysicsMaterialDesc,
     RigidBody, ShapeDesc,
@@ -37,7 +37,7 @@ use ackee_render::shader::ShaderSources;
 use ackee_script_host::ScriptHost;
 
 use crate::app::{App, Plugin};
-use crate::schedule::{Schedule, Stage, system};
+use crate::schedule::{Schedule, Stage, parallel_system, system};
 
 /// Where the current game's files live.
 #[derive(Debug, Clone)]
@@ -236,7 +236,16 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
         )
         .add_system(
             Stage::FixedUpdate,
-            system(ackee_scene::hierarchy::capture_interpolation).label(INTERPOLATION),
+            parallel_system(
+                SystemAccess::new()
+                    .reads::<Transform>()
+                    .reads::<ackee_scene::Parent>()
+                    .writes::<ackee_scene::hierarchy::Interpolated>(),
+                |view: &mut ackee_ecs::SystemWorld<'_>| {
+                    ackee_scene::hierarchy::capture_interpolation(view);
+                },
+            )
+            .label(INTERPOLATION),
         )
         .add_system(
             Stage::FixedUpdate,
@@ -262,12 +271,17 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
         )
         .add_system(
             Stage::FixedUpdate,
-            system(|world: &mut World| {
-                let step = world
-                    .resource::<FixedTime>()
-                    .map_or(0.0, FixedTime::step_secs);
-                crate::animation::update_animations_fixed(world, step);
-            })
+            parallel_system(
+                SystemAccess::new()
+                    .writes::<ackee_render::animation::Animator>()
+                    .resource::<FixedTime>(),
+                |view: &mut ackee_ecs::SystemWorld<'_>| {
+                    let step = view
+                        .resource::<FixedTime>()
+                        .map_or(0.0, FixedTime::step_secs);
+                    crate::animation::update_animations_fixed(view, step);
+                },
+            )
             .label(ANIMATION_FIXED),
         )
         .add_system(
@@ -276,10 +290,15 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
         )
         .add_system(
             Stage::FixedUpdate,
-            system(crate::terrain_physics::update_terrain_colliders)
-                .label(TERRAIN_COLLIDERS)
-                .after(RAGDOLL_DRIVE)
-                .before(PHYSICS),
+            parallel_system(
+                crate::terrain_physics::terrain_collider_access(),
+                |view: &mut ackee_ecs::SystemWorld<'_>| {
+                    crate::terrain_physics::update_terrain_colliders(view);
+                },
+            )
+            .label(TERRAIN_COLLIDERS)
+            .after(RAGDOLL_DRIVE)
+            .before(PHYSICS),
         )
         .add_system(
             Stage::FixedUpdate,
@@ -346,12 +365,24 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
         )
         .add_system(
             Stage::Update,
-            system(|world: &mut World| {
-                let seconds = world.resource::<Time>().map_or(0.0, Time::delta_secs);
-                crate::animation::update_animations(world, seconds);
-                crate::animation::update_sprite_animations(world, seconds);
-                update_particles(world, seconds);
-            })
+            parallel_system(
+                SystemAccess::new()
+                    .writes::<ackee_render::animation::Animator>()
+                    .writes::<ackee_render::SkinnedMeshRenderer>()
+                    .writes::<ackee_render::animation::SpriteAnimator>()
+                    .writes::<ackee_render::Sprite>()
+                    .writes::<ParticleEmitter>()
+                    .reads::<Transform>()
+                    .reads::<ackee_scene::Parent>()
+                    .resource::<Time>()
+                    .commands(),
+                |view: &mut ackee_ecs::SystemWorld<'_>| {
+                    let seconds = view.resource::<Time>().map_or(0.0, Time::delta_secs);
+                    crate::animation::update_animations(view, seconds);
+                    crate::animation::update_sprite_animations(view, seconds);
+                    update_particles(view, seconds);
+                },
+            )
             .label(ANIMATION),
         )
         .add_system(Stage::Update, system(prepare_ui_images).label(UI_IMAGES))
@@ -563,14 +594,21 @@ pub fn apply_input_replay(world: &mut World) {
 }
 
 /// Advances particle emitters and removes finished ones marked `despawn_when_done`.
-pub fn update_particles(world: &mut World, delta: f32) {
+pub fn update_particles(
+    world: &mut (impl WorldView + ackee_scene::hierarchy::Hierarchy),
+    delta: f32,
+) {
     let mut finished = Vec::new();
-    // Emitters in hierarchies emit from their world transform.
-    let parented: HashMap<Entity, Transform> = world
-        .query_ref_filtered::<Entity, (
+    // Emitters in hierarchies emit from their world transform. Composing one reads the
+    // transforms of the parents, which the query never yields, so it runs in its own pass.
+    let in_hierarchy: Vec<Entity> = world
+        .query_filtered::<Entity, (
             ackee_ecs::With<ParticleEmitter>,
             ackee_ecs::With<ackee_scene::Parent>,
         )>()
+        .collect();
+    let parented: HashMap<Entity, Transform> = in_hierarchy
+        .into_iter()
         .filter_map(|e| Some((e, ackee_scene::hierarchy::world_transform(world, e)?)))
         .collect();
     for (entity, transform, emitter) in world.query::<(Entity, &Transform, &mut ParticleEmitter)>()
@@ -580,12 +618,16 @@ pub fn update_particles(world: &mut World, delta: f32) {
             finished.push(entity);
         }
     }
+    // Despawning is structural, so it is queued: the stage applies it once every system has
+    // finished, still within this stage and still before anything renders.
     for entity in finished {
-        if world.resource::<ScriptHost>().is_some() {
-            world.resource_scope::<ScriptHost, _>(|world, host| host.despawn(world, entity));
-        } else {
-            despawn_entity(world, entity);
-        }
+        world.commands().push(move |world: &mut World| {
+            if world.resource::<ScriptHost>().is_some() {
+                world.resource_scope::<ScriptHost, _>(|world, host| host.despawn(world, entity));
+            } else {
+                despawn_entity(world, entity);
+            }
+        });
     }
 }
 

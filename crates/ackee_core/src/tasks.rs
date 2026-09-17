@@ -230,7 +230,13 @@ mod imp {
     /// `None` when the engine is running on one thread, and then there is no pool to speak of.
     fn pool() -> Option<&'static ThreadPool> {
         POOL.get_or_init(|| {
-            let threads = *SIZE.get_or_init(resolve_thread_count);
+            // See `install`: rayon's registry is not compatible with strict provenance, so a
+            // Miri run stays on one thread and checks the work rather than the pool.
+            let threads = if cfg!(miri) {
+                1
+            } else {
+                *SIZE.get_or_init(resolve_thread_count)
+            };
             if threads <= 1 {
                 return None;
             }
@@ -313,7 +319,16 @@ mod imp {
     }
 
     pub fn install<R: Send>(body: impl FnOnce() -> R + Send) -> R {
-        match pool().or_else(lone_pool) {
+        // Under Miri the work runs inline. rayon's registry casts integers to pointers, which
+        // `-Zmiri-strict-provenance` refuses, so entering a pool would abort the run before it
+        // checked anything of ours. What Miri is here to check — provenance in this crate and
+        // in `ackee_ecs` — does not depend on which thread the work ran on.
+        let pool = if cfg!(miri) {
+            None
+        } else {
+            pool().or_else(lone_pool)
+        };
+        match pool {
             Some(pool) => pool.install(body),
             None => body(),
         }

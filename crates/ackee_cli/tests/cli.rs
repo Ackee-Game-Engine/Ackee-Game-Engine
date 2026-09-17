@@ -843,6 +843,23 @@ fn mcp_scaffolds_a_component_and_builds_it() {
     );
     assert!(built.contains(r#""errors":0"#), "{built}");
 
+    // With the module built, the game runs headless and reports what happened. The run
+    // needs the player beside the tool, which a plain `cargo test` may not have built.
+    let player = Path::new(env!("CARGO_BIN_EXE_ackee"))
+        .with_file_name(format!("ackee_player{}", std::env::consts::EXE_SUFFIX));
+    let ran = answer(
+        &mut stdin,
+        r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"game.run","arguments":{"frames":5,"output":true}}}"#,
+    );
+    if player.is_file() {
+        assert!(ran.contains(r#""ok":true"#), "{ran}");
+        assert!(ran.contains(r#""frames":5"#), "{ran}");
+        assert!(ran.contains(r#""globals""#), "the report came back: {ran}");
+    } else {
+        eprintln!("skipping the headless run: build ackee_player to include it");
+        assert!(ran.contains(r#""ok":false"#), "{ran}");
+    }
+
     // A component that does not compile comes back with the file and line.
     std::fs::write(
         project.join("src/pickup.rs"),

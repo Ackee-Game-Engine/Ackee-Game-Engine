@@ -3,7 +3,8 @@
 //! ```text
 //! ackee new <name> [--lang cpp|rust] [--dir <parent>]
 //! ackee build [project-dir]
-//! ackee run [project-dir] [--frames N] [--screenshot out.png [--headless-size WxH]
+//! ackee run [project-dir] [--frames N] [--simulate]
+//!           [--screenshot out.png [--headless-size WxH]
 //!           [--frame-times WARMUP]] [--no-hot-reload]
 //!           [--server | --listen addr:port | --connect host:port]
 //! ackee edit [project-dir] [--scene level.ron] [--screenshot out.png] [--select Name]
@@ -35,13 +36,15 @@ USAGE:
         Create a gameplay module project (default language: cpp).
     ackee build [project-dir]
         Build the project's module. Rust projects must use edition 2024 or newer.
-    ackee run [project-dir] [--frames N] [--screenshot out.png] [--no-hot-reload] [--mute]
+    ackee run [project-dir] [--frames N] [--screenshot out.png] [--simulate]
+              [--no-hot-reload] [--mute]
               [--release]                                    (a release module, no hot reload)
               [--headless-size WxH] [--frame-times WARMUP]   (with --screenshot)
               [--replay input.ron] [--record input.ron] [--report report.json]
               [--profile trace.json] [--listen addr:port | --connect host:port]
         Build, then run the project's scene (or demo cube) in the player. While it
-        runs, `ackee build` in another terminal hot-reloads the change. --listen hosts
+        runs, `ackee build` in another terminal hot-reloads the change. --simulate runs
+        it without a window or a GPU, which is what an automated run wants. --listen hosts
         the game (a listen server with a local player), --connect joins a server.
     ackee run [project-dir] --server [--listen addr:port] [--frames N] [--report report.json]
         Build, then run the project's scene in the dedicated server (no window), on the
@@ -208,7 +211,13 @@ fn cmd_build(args: &[String]) -> Result<(), String> {
 fn cmd_run(args: &[String]) -> Result<(), String> {
     let parsed = parse(
         args,
-        &["--no-hot-reload", "--mute", "--server", "--release"],
+        &[
+            "--no-hot-reload",
+            "--mute",
+            "--server",
+            "--release",
+            "--simulate",
+        ],
         &[
             "--frames",
             "--screenshot",
@@ -305,6 +314,9 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
         if let Some(value) = parsed.value(option) {
             command.args([option, value]);
         }
+    }
+    if parsed.has("--simulate") {
+        command.arg("--simulate");
     }
     if parsed.has("--mute") {
         command.arg("--mute");
@@ -551,6 +563,9 @@ fn cmd_edit(args: &[String]) -> Result<(), String> {
         if let Some(value) = parsed.value(option) {
             command.args([option, value]);
         }
+    }
+    if parsed.has("--simulate") {
+        command.arg("--simulate");
     }
     if parsed.has("--mute") {
         command.arg("--mute");

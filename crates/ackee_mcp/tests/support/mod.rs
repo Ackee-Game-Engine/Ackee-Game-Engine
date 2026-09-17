@@ -11,10 +11,17 @@ use ackee_mcp::desc::Permission;
 use ackee_mcp::session::{Session, SessionOptions, Shared};
 use ackee_mcp::testing::Harness;
 use ackee_mcp::tools::{
-    assets::AssetTools, code::CodeTools, graph::GraphTools, project::ProjectTools,
+    assets::AssetTools, code::CodeTools, graph::GraphTools, project::ProjectTools, run::RunTools,
     scene::SceneTools, terrain::TerrainTools,
 };
 use serde_json::Value;
+
+/// The log buffer the harness's `logs.*` tools read, so a test can put lines in it.
+pub fn logs() -> ackee_core::log::LogBuffer {
+    static LOGS: std::sync::OnceLock<ackee_core::log::LogBuffer> = std::sync::OnceLock::new();
+    LOGS.get_or_init(|| ackee_core::log::LogBuffer::new(256))
+        .clone()
+}
 
 pub fn root() -> PathBuf {
     ackee_project::normalize(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")).unwrap()
@@ -133,6 +140,7 @@ pub fn harness_with(name: &str, modules: Vec<PathBuf>) -> (PathBuf, Shared, Harn
             Box::new(TerrainTools::new(session.clone())),
             Box::new(CodeTools::new(session.clone())),
             Box::new(GraphTools::new(session.clone())),
+            Box::new(RunTools::new(session.clone()).with_logs(Some(logs()))),
         ],
         Permission::ALL.to_vec(),
     );

@@ -1230,11 +1230,7 @@ fn describe(
     section: Option<&Section>,
 ) -> Result<Value, ToolError> {
     let asset = document.asset();
-    let variables: Vec<Value> = asset
-        .variables
-        .iter()
-        .map(variable_value)
-        .collect();
+    let variables: Vec<Value> = asset.variables.iter().map(variable_value).collect();
     let body = match section {
         None => Value::Null,
         Some(section) => body_json(document, section)?,

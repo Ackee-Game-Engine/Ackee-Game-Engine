@@ -311,6 +311,81 @@ fn bake_fills_light_probe_volumes() {
     );
 }
 
+/// A packaged game carries the D3D12 shader compiler when this installation has one, because
+/// without it a card that can trace rays reports that it cannot, and the game quietly ships
+/// with screen-space reflections instead. Both libraries or neither: `dxcompiler.dll` compiles
+/// the shader and `dxil.dll` signs it, and D3D12 refuses an unsigned shader anywhere Developer
+/// Mode is off — which is every machine a game ships to.
+#[test]
+#[cfg(windows)]
+fn packages_carry_the_d3d12_shader_compiler() {
+    let dir = scratch("package-dxc");
+    let out_dir = dir.join("blaster");
+    let dxc_dir = dir.join("dxc");
+    std::fs::create_dir_all(&dxc_dir).unwrap();
+
+    let bin_dir = Path::new(env!("CARGO_BIN_EXE_ackee"))
+        .parent()
+        .unwrap()
+        .to_owned();
+    let real_player = bin_dir.join(format!("ackee_player{}", std::env::consts::EXE_SUFFIX));
+    let player = if real_player.is_file() {
+        real_player
+    } else {
+        PathBuf::from(env!("CARGO_BIN_EXE_ackee"))
+    };
+    let package = || {
+        Command::new(env!("CARGO_BIN_EXE_ackee"))
+            .args([
+                "package",
+                "samples/blaster_rust",
+                "--out",
+                out_dir.to_str().unwrap(),
+            ])
+            .current_dir(repo())
+            .env(
+                "CARGO_TARGET_DIR",
+                repo().join("target/ackee-test-modules/cli-dxc"),
+            )
+            .env("ACKEE_PLAYER", &player)
+            .env("ACKEE_DXC_DIR", &dxc_dir)
+            .output()
+            .unwrap()
+    };
+
+    // An installation without them packages a game without them, and says nothing is wrong:
+    // the game runs, and its reflections take the screen-space path on D3D12.
+    let out = package();
+    assert!(out.status.success(), "{}", text(&out));
+    for file in ["dxcompiler.dll", "dxil.dll"] {
+        assert!(!out_dir.join(file).exists(), "{file} came from nowhere",);
+    }
+
+    // Half an installation is no installation: signing needs `dxil.dll`, so one on its own
+    // would ship a game that compiles a shader D3D12 then refuses.
+    std::fs::write(dxc_dir.join("dxcompiler.dll"), b"stub").unwrap();
+    let out = package();
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(
+        !out_dir.join("dxcompiler.dll").exists(),
+        "a compiler with nothing to sign with was packaged anyway"
+    );
+
+    // With both, and the notice whose display the SDK licence asks for, all three travel.
+    std::fs::write(dxc_dir.join("dxil.dll"), b"stub").unwrap();
+    std::fs::write(dxc_dir.join("DXC-LICENSE.txt"), b"terms").unwrap();
+    let out = package();
+    assert!(out.status.success(), "{}", text(&out));
+    for file in ["dxcompiler.dll", "dxil.dll", "DXC-LICENSE.txt"] {
+        assert!(out_dir.join(file).is_file(), "missing {file}");
+    }
+    assert!(
+        text(&out).contains("D3D12 shader compiler"),
+        "the package said nothing about it: {}",
+        text(&out)
+    );
+}
+
 #[test]
 fn package_assembles_a_runnable_game() {
     let dir = scratch("package");

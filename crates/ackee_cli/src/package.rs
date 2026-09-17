@@ -9,6 +9,8 @@
 //!   blaster_rust.ackpak    the cooked assets
 //!   graphs/<name>/         each graph module's `*.graph.ron` files, if the project has any
 //!   game.toml              how the player starts the game
+//!   dxcompiler.dll         Windows only, when this installation has them: the shader
+//!   dxil.dll               compiler D3D12 needs to trace rays (see [`dxc`])
 //! ```
 //!
 //! With `--static` the module is linked into the executable instead (see
@@ -81,6 +83,8 @@ pub struct Packaged {
     pub executable: PathBuf,
     pub pack: PathBuf,
     pub report: CookReport,
+    /// The DXC libraries copied in beside the player, if any (see [`dxc`]).
+    pub dxc: Vec<PathBuf>,
 }
 
 /// Builds, cooks and assembles the game in `out`, which must be empty or a previous package.
@@ -154,6 +158,7 @@ pub fn package(project: &Project, player: &Player, out: &Path) -> Result<Package
         }
     };
 
+    let dxc = dxc(out)?;
     let graphs = copy_graph_modules(project, out)?;
 
     let window = &project.manifest.window;
@@ -188,7 +193,54 @@ pub fn package(project: &Project, player: &Player, out: &Path) -> Result<Package
         executable,
         pack,
         report,
+        dxc,
     })
+}
+
+/// The notice `scripts/fetch-dxc.ps1` writes beside the DXC libraries, naming the terms they
+/// are redistributed under.
+const DXC_NOTICE: &str = "DXC-LICENSE.txt";
+
+/// Whether the game's startup scene asks for reflections, which is what makes a missing DXC
+/// worth mentioning. An unreadable scene answers `false`: this decides a note, not a build,
+/// and cooking has already reported anything really wrong with it.
+pub fn wants_reflections(project: &Project) -> bool {
+    let Ok(files) = game_files(project) else {
+        return false;
+    };
+    ackee_engine::scene::format::SceneFile::load(&files.scene)
+        .is_ok_and(|scene| scene.environment.reflections.is_some())
+}
+
+/// Copies `dxcompiler.dll` and `dxil.dll` into a package, so the game traces rays on D3D12
+/// rather than falling back to the screen-space reflections.
+///
+/// They come from the Windows SDK (`scripts/fetch-dxc.ps1` puts them beside `ackee_player`),
+/// whose licence lists both by name as redistributable with a Classic Windows application.
+/// An installation without them packages a game without them: the player then says at startup
+/// why it is not tracing, and everything else is the same.
+fn dxc(out: &Path) -> Result<Vec<PathBuf>, String> {
+    let Some(libraries) = crate::paths::dxc_libraries() else {
+        return Ok(Vec::new());
+    };
+    let mut copied = Vec::new();
+    for library in &libraries {
+        let name = library
+            .file_name()
+            .ok_or("the DXC library path has no file name")?;
+        let to = out.join(name);
+        copy(library, &to)?;
+        copied.push(to);
+    }
+    // The notice travels with them: displaying it is one of the SDK licence's conditions for
+    // redistributing these files, and the game is what reaches a player, not this checkout.
+    let notice = libraries[0].with_file_name(DXC_NOTICE);
+    if notice.is_file() {
+        let to = out.join(DXC_NOTICE);
+        copy(&notice, &to)?;
+        copied.push(to);
+    }
+    Ok(copied)
 }
 
 /// Adds the dedicated server to a package: `server` renamed after the game, and `server.toml`

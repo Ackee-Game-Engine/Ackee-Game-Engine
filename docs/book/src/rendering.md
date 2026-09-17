@@ -461,15 +461,39 @@ is no Metal implementation yet.
 
 D3D12 has one catch worth knowing about: ray queries are Shader Model 6.5, and wgpu compiles
 HLSL with FXC — which stops at Shader Model 5.1 — unless DXC is there to be found. So on D3D12 a
-card that has the hardware reports the capability *missing* until you give it a compiler. Two
-ways to do that:
+card that has the hardware reports the capability *missing* until you give it a compiler.
 
-Put `dxcompiler.dll` and `dxil.dll` next to the executable. They come from
-[DirectXShaderCompiler releases](https://github.com/microsoft/DirectXShaderCompiler/releases)
-(v1.8.2502 or newer), and wgpu loads them by itself.
+The compiler is two files, `dxcompiler.dll` and `dxil.dll`, which live next to the executable;
+wgpu finds them there by itself. **`ackee package` copies them into the game for you** when the
+Ackee you package with has them, so a shipped game traces on D3D12 the same way the editor
+does. `ackee package` says which way it went:
 
-When ray tracing is off on a card that looks like it should trace, the log says which of these
-is missing:
+```
+run it:  dist/my_game/my_game.exe
+  with the D3D12 shader compiler (dxcompiler.dll, dxil.dll)
+```
+
+and tells you when a game that asked for reflections is going out without one.
+
+**Both files or neither.** `dxcompiler.dll` compiles the shader and `dxil.dll` signs it, and
+D3D12 refuses an unsigned shader on any machine without Windows Developer Mode. Your machine
+probably has Developer Mode on, so shipping the compiler alone appears to work everywhere you
+test it and fails everywhere it lands.
+
+**Where they come from.** `scripts/fetch-dxc.ps1` copies them out of the Windows SDK:
+
+```sh
+pwsh scripts/fetch-dxc.ps1 -Destination target/release
+```
+
+Not from the [DirectXShaderCompiler releases](https://github.com/microsoft/DirectXShaderCompiler/releases)
+on GitHub, whose licence has no distributable-code grant and forbids redistribution. The
+Windows SDK lists both files by name as redistributable with a Classic Windows application,
+for x64 and x86 — not arm64, so Windows on ARM takes the screen-space path — and the script
+writes a `DXC-LICENSE.txt` next to them that `ackee package` carries into the game.
+
+When ray tracing is off on a card that looks like it should trace, the log says what is
+missing:
 
 ```
 INFO ackee_render::renderer: ray tracing is off; reflections take the screen-space path

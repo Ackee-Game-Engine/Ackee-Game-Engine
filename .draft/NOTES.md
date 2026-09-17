@@ -334,3 +334,144 @@ lands inside its own frame. It passes.
 someone would look. `reads_all()` was not added: it would buy nothing today, because `net send`
 and `net smooth` both write `ClientSession` and conflict however either is declared. It earns
 its place the first time something reads by descriptor *and* has a plausible partner.
+
+---
+
+# 15g-15k drafts: the rest of the phase
+
+Drafted after 15f, with 15a-15f verified by CI. Nothing here is compiled. These are sketched
+together because they share one question — *what is still a barrier, and what does removing it
+cost* — and because 15j is large enough that the ones before it should be shaped around it.
+
+## 15g: parallel iteration in hot systems
+
+Everything declared so far walks its query serially inside a layer. 15c built `split`,
+`par_for_each` and `par_map` and nothing uses them yet. This milestone spends them.
+
+The roadmap's list, with what each actually needs:
+
+| System | Shape | Notes |
+|---|---|---|
+| animators | `query::<&mut Animator>` | straight `par_for_each`; sampling is per-entity and touches nothing shared |
+| sprite animators | `query::<(&mut SpriteAnimator, &mut Sprite)>` | same |
+| particle emitters | `query::<(Entity, &Transform, &mut ParticleEmitter)>` | the emitter's RNG must be seeded from the chunk offset, not from a walk counter, or two thread counts diverge |
+| `propagate_transforms` | per root subtree | the hard one, below |
+| draw-list culling | `renderer.rs` | `par_map` then the existing stable sort; the sort is what keeps it byte-identical |
+| per-view shadow culling | `renderer.rs` | one task per view, then per-view chunks |
+| Downlevel cluster binning, Downlevel foliage culling, terrain LOD per tile | | same pattern, all Downlevel-only paths that CI covers through `downlevel-gl` |
+
+**`propagate_transforms` is the one to think about.** Today it is a single explicit stack over
+roots and orphans, and mid-walk it does `world.insert(entity, GlobalTransform(global))` for
+entities that have none — a structural change *inside* the traversal, which is why the roadmap
+says "inserting through commands instead of mid-walk". Splitting it per root subtree is correct
+only because subtrees are disjoint; the insert has to be queued, which means an entity that
+gains a `GlobalTransform` this frame gets it at the end of the stage rather than during the
+walk. `PostUpdate` ends right after, and `net smooth` (which reads `GlobalTransform`) runs
+*after* transforms — so this changes what `net smooth` sees on the first frame of a new
+hierarchy entity. That needs a test before it needs an implementation.
+
+Cheap first cut: parallelise the three animation walks and the draw-list cull, leave
+`propagate_transforms` alone, and measure. If the transform walk is not hot, it does not earn
+the risk.
+
+**Done when:** `many_entities` shows a real drop (the roadmap wants 2.5x overall by the end of
+the phase, but that number belongs to 15j — this milestone should record its own), and every
+parity screenshot is unchanged.
+
+## 15h: parallel physics
+
+`rapier3d` exposes a `parallel` feature (confirmed in its manifest); `ackee_physics` currently
+takes only `debug-render`, and `deterministic` maps to `rapier3d/enhanced-determinism`.
+
+The whole milestone is one question: **is rapier's parallel solver bit-stable?** The roadmap
+already says what to do if not — `[physics] deterministic` and replays force the serial solver,
+and the item records that. So:
+
+1. Add the feature, run it on the engine pool through `tasks::install` so rapier's rayon calls
+   land on our threads rather than its global pool.
+2. `Physics::world_hash` after 3600 ticks on 1 and 8 threads. This is the test that decides the
+   milestone, and it should be written first.
+3. If they differ: gate the parallel solver off whenever `deterministic` is set or a replay is
+   running, and write the finding into `docs/ROADMAP.md` rather than leaving it in a commit.
+
+Note the determinism CI step pins `0x11cf10ecc8fda705` and has not moved across 15a-15f. If it
+moves here, that is the answer, not a bug to chase.
+
+## 15i: parallel script dispatch, ABI 1.9
+
+The ABI is at minor 8 (`ACKEE_API_VERSION_MINOR`), extensions are read when
+`abi_minor >= ACKEE_MODULE_EXT_MINOR`, and `AckeeComponentExt` already grows by ABI version
+with `// ----- ABI 1.x ---` sections — so adding a `flags` field at the end and reading it when
+`abi_minor >= 9` is the established pattern, not new ground.
+
+- `ACKEE_COMPONENT_PARALLEL` in `flags`; `#[component(parallel)]` in the Rust SDK,
+  `ACKEE_REGISTER(Type, ackee::parallel)` in C++.
+- For a parallel type the host runs `on_tick` / `on_fixed_tick` over its entities in row
+  chunks, each worker with its own `HostState` whose API is the parallel-safe subset: reads of
+  the own entity, writes to the own entity's transform and fields, queries; engine requests
+  (spawn, despawn, sounds, events, log) **queued per worker and merged in entity order**, which
+  is the same trick as the stage's per-system command queues.
+- Anything else returns the default and logs once per type. "Once per type" matters — a refused
+  call inside a per-entity tick would otherwise flood.
+- Serial types run as today, after the parallel ones. Graph components stay serial.
+
+**The risk the roadmap names is real:** a C++ module with a `static` in `on_tick` races the
+moment its type opts in. The flag is per type and opt-in, and the book has to say why in the
+same breath as how.
+
+**Tests:** the probe modules gain a `Parallel` component in both languages; identical reports
+on 1 and N threads; a refused call logged; hot reload of a parallel type keeps its properties.
+This milestone is where `cpp-sdk` and `cpp-sdk-linux` stop being skippable CI steps.
+
+## 15j: render extraction and the render thread
+
+The big one, and the reason it is last. `renderer.rs` is 4,545 lines and every 13x milestone
+rewrote part of it.
+
+Two steps, and **they must be separate commits**:
+
+1. **`extract(&World) -> FramePacket` / `draw(&FramePacket)`.** This step changes no pixels and
+   is verifiable on its own: parity screenshots must be byte-identical before and after. In our
+   favour, `render_world(&mut self, world: &World)` already takes the world by shared
+   reference, so extraction has no new borrow to invent — it is a matter of moving what the
+   draw path reads out of the world and into a packet.
+2. **The render thread.** Frame N draws while the main thread simulates N+1, behind
+   `[window] pipelined_rendering` (on by default). `Renderer` splits into a `Send + Sync` assets
+   half (meshes, textures, materials, terrain and foliage uploads) that stays in the world, and
+   a frame half owned by the render thread. Headless runs, the editor and tests stay
+   synchronous — which is what keeps screenshots byte-identical and replays frame-exact, and
+   which means CI's `parity` step does not exercise the threaded path at all. Something else
+   has to: a windowed smoke test, or a pipelined headless mode used by one test.
+
+**Watch for:** uploads go through the queue from any thread, so the assets half has to be
+genuinely `Sync` rather than "`Sync` because nothing calls it yet". And the profiler gains a
+render-thread track, which the editor panel already handles since 15a groups by thread.
+
+## 15k: cooking, tools, and the writing up
+
+- `ackee cook` cooks in parallel with deterministic output order — `cook.rs` has a plain
+  `for (name, path) in files` loop, so this is `tasks::par_map` over the file list and writing
+  the results in the original order.
+- `ackee_bake` moves off its own `into_par_iter` onto the shared pool (`tasks::install` around
+  the existing call is enough — rayon's nested calls then use our threads).
+- The editor's background jobs use the pool.
+- Book chapter "Threads": which systems run where, how to declare access, the parallel component
+  flag, `ACKEE_THREADS` and `[engine] threads`. **Generate the systems table from
+  `Schedule::describe`** rather than writing it by hand, or it is stale within a milestone.
+- An ADR for the parallel schedule, and `docs/ARCHITECTURE.md` section 7 plus ADRs 0008 and 0010
+  updated — 0008 is the "single-threaded by decision" record and needs superseding language,
+  not deletion.
+
+## What the phase's "done when" still needs
+
+Reading the roadmap's list against where we are:
+
+- `ACKEE_THREADS=1` vs default, every parity sample, dynamic and packaged — **needs
+  `scripts/ci-local.sh` to run parity both ways.** It does not today. That is a change to the CI
+  script, and it belongs in whichever milestone first makes the thread count matter for a
+  sample (15g).
+- The 2.5x on `many_entities` — that example does not exist yet
+  (`crates/ackee_engine/examples/many_entities.rs`). It should be written early, in 15g, so
+  every later milestone can be measured against it rather than argued about.
+- Miri and `wasm-check` staying green — both already pass and are cheap; keep them in the
+  necessary set for any milestone touching `ackee_core`, `ackee_ecs` or the pool.

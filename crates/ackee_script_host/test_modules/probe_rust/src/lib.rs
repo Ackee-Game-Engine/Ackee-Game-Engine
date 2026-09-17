@@ -84,6 +84,42 @@ impl Behaviour for Despawner {
     }
 }
 
+/// Exercises ABI 1.9: a type whose ticks run on several threads at once. Must behave exactly
+/// like `CppParallel` in `probe_cpp`, and give the same report on any thread count.
+#[derive(Component, Debug, Default)]
+#[component(parallel)]
+pub struct Parallel {
+    /// Counted by this entity's own tick only, so the total across entities is the tick count
+    /// however the chunks were split.
+    #[property]
+    ticks: i32,
+    #[property]
+    fixed_ticks: i32,
+    /// Set from the entity's own transform, which a parallel tick may read when it is a root.
+    #[property]
+    own_y: f32,
+    /// Set when a call the parallel subset refuses returned its default.
+    #[property]
+    refused: bool,
+}
+
+impl Behaviour for Parallel {
+    fn on_tick(&mut self, ctx: &mut Context<'_>, _delta: f32) {
+        self.ticks += 1;
+        self.own_y = ctx.transform().translation.y;
+        // Spawning changes the world's shape, so a parallel tick may not: the call returns a
+        // default and the host logs it once for the type.
+        let spawned = ctx.spawn();
+        if !ctx.is_alive(spawned) {
+            self.refused = true;
+        }
+    }
+
+    fn on_fixed_tick(&mut self, _ctx: &mut Context<'_>, _step: f32) {
+        self.fixed_ticks += 1;
+    }
+}
+
 #[derive(Component, Debug, Default)]
 pub struct Added {
     #[property]
@@ -850,7 +886,7 @@ impl Behaviour for Surveyor {}
 ackee::module!(
     "probe_rust",
     [
-        Probe, Despawner, Rig, Inventory, Thruster, Puppet, Mover, Netter, Surveyor
+        Probe, Despawner, Rig, Inventory, Thruster, Puppet, Mover, Netter, Surveyor, Parallel
     ]
 );
 
@@ -858,6 +894,6 @@ ackee::module!(
 ackee::module!(
     "probe_rust",
     [
-        Probe, Added, Rig, Inventory, Thruster, Puppet, Mover, Netter, Surveyor
+        Probe, Added, Rig, Inventory, Thruster, Puppet, Mover, Netter, Surveyor, Parallel
     ]
 );

@@ -76,6 +76,8 @@ pub(crate) struct ComponentDef {
     pub(crate) vtable: ScriptVTable,
     /// Set for graph components, which the host builds and runs itself.
     pub(crate) graph: Option<std::sync::Arc<crate::graph::GraphRuntime>>,
+    /// ABI 1.9: the type's ticks may run on several threads at once, one entity per call.
+    pub(crate) parallel: bool,
 }
 
 pub(crate) struct ModuleDef {
@@ -235,6 +237,7 @@ unsafe fn read_module_ext(ext: *const AckeeModuleExt) -> Option<AckeeModuleExt> 
 unsafe fn read_component_exts(
     ext: Option<&AckeeModuleExt>,
     component_count: usize,
+    abi_minor: u32,
 ) -> Result<Vec<AckeeComponentExt>, String> {
     // SAFETY: all-zero bytes are a valid extension entry (no callbacks, empty tables).
     let empty: AckeeComponentExt = unsafe { std::mem::zeroed() };
@@ -253,6 +256,11 @@ unsafe fn read_component_exts(
         // SAFETY: the table has `component_count` entries of `entry_size` bytes, each read
         // up to what both sides know.
         *entry = unsafe { read_prefix(table.cast::<u8>().add(index * entry_size), entry_size) };
+        // A module built before 1.9 has no `flags`: `read_prefix` leaves the zeroed default,
+        // and this makes that explicit rather than relying on the size it declared.
+        if abi_minor < ACKEE_COMPONENT_FLAGS_MINOR {
+            entry.flags = 0;
+        }
     }
     Ok(out)
 }
@@ -362,8 +370,8 @@ unsafe fn parse_desc(path: &Path, desc: &AckeeModuleDesc) -> Result<ModuleDef, S
         None
     };
     // SAFETY: forwarded from the caller.
-    let exts =
-        unsafe { read_component_exts(ext.as_ref(), raw_components.len()) }.map_err(invalid)?;
+    let exts = unsafe { read_component_exts(ext.as_ref(), raw_components.len(), desc.abi_minor) }
+        .map_err(invalid)?;
     let mut types = match &ext {
         // SAFETY: forwarded from the caller.
         Some(ext) => unsafe { ModuleTypes::read(ext) }.map_err(invalid)?,
@@ -461,6 +469,7 @@ unsafe fn parse_component(
             on_client_disconnected: ext.on_client_disconnected,
         },
         graph: None,
+        parallel: ext.flags & ACKEE_COMPONENT_PARALLEL != 0,
     })
 }
 
@@ -544,7 +553,7 @@ mod tests {
             ..zeroed_module
         };
         // SAFETY: valid tables for two components.
-        let read = unsafe { read_component_exts(Some(&ext), 2) }.unwrap();
+        let read = unsafe { read_component_exts(Some(&ext), 2, ACKEE_API_VERSION_MINOR) }.unwrap();
         assert!(read[0].on_fixed_tick.is_some());
         assert_eq!(read[0].function_count, 7);
         assert!(read[0].on_client_connected.is_some());
@@ -556,7 +565,7 @@ mod tests {
             ..ext
         };
         // SAFETY: the entries are larger than the size claimed.
-        let read = unsafe { read_component_exts(Some(&v13), 1) }.unwrap();
+        let read = unsafe { read_component_exts(Some(&v13), 1, ACKEE_API_VERSION_MINOR) }.unwrap();
         assert!(read[0].on_fixed_tick.is_some());
         assert_eq!(read[0].function_count, 0, "not read past the recorded size");
 
@@ -566,7 +575,7 @@ mod tests {
             ..ext
         };
         // SAFETY: the entries are larger than the size claimed.
-        let read = unsafe { read_component_exts(Some(&v16), 1) }.unwrap();
+        let read = unsafe { read_component_exts(Some(&v16), 1, ACKEE_API_VERSION_MINOR) }.unwrap();
         assert_eq!(read[0].function_count, 7);
         assert!(read[0].on_client_connected.is_none() && read[0].on_rep_notify.is_none());
 
@@ -579,7 +588,8 @@ mod tests {
         let short = unsafe { read_module_ext(&short) }.unwrap();
         assert!(short.component_ext.is_null());
         // SAFETY: as above.
-        let read = unsafe { read_component_exts(Some(&short), 2) }.unwrap();
+        let read =
+            unsafe { read_component_exts(Some(&short), 2, ACKEE_API_VERSION_MINOR) }.unwrap();
         assert!(read.iter().all(|e| e.on_fixed_tick.is_none()));
         // SAFETY: null means no extension.
         assert!(unsafe { read_module_ext(std::ptr::null()) }.is_none());

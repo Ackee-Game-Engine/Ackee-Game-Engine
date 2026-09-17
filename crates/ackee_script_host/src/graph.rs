@@ -483,6 +483,8 @@ fn component_def(
             input_actions,
             callables,
         })),
+        // Graph components stay serial: the VM keeps state the host does not own.
+        parallel: false,
     }
 }
 

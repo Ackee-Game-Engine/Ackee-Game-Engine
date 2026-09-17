@@ -132,6 +132,9 @@ pub struct ScriptHost {
     graph_assets: HashMap<String, (String, ackee_graph::GraphAsset)>,
     /// Delivered events some graph handles, run at the start of the next update.
     graph_events: Vec<ScriptEvent>,
+    /// Parallel types already warned about reaching outside the subset, so the message is
+    /// once per type rather than once per entity per frame.
+    warned_parallel: std::collections::HashSet<String>,
 }
 
 /// Input for a script's entity from somewhere other than this machine's devices: on a
@@ -218,6 +221,41 @@ impl Drop for ScriptHost {
     }
 }
 
+/// Rows per chunk when a parallel type's ticks are split across the pool. A script tick is
+/// usually small, so the chunks are large enough that the split costs less than the work.
+const PARALLEL_TICK_CHUNK: usize = 64;
+
+/// One entity's object, waiting to be ticked.
+#[derive(Clone, Copy)]
+struct TickTarget {
+    entity: Entity,
+    object: *mut u8,
+}
+
+// SAFETY: an object belongs to exactly one entity and an entity to exactly one chunk, so
+// handing a target to that chunk's worker hands over access no other worker has. The objects
+// are only ever reached through their own callbacks, which the parallel subset confines to
+// their own entity.
+unsafe impl Send for TickTarget {}
+// SAFETY: see the `Send` impl; a shared reference yields the same pointer, which only the
+// owning chunk uses.
+unsafe impl Sync for TickTarget {}
+
+/// What every worker of one parallel dispatch shares: the world they read, the host they look
+/// types up in, and the type being ticked.
+#[derive(Clone, Copy)]
+struct ParallelTick {
+    world: *mut World,
+    host: *const ScriptHost,
+    ty: *const slot::ScriptType,
+}
+
+// SAFETY: the world is only reached through callbacks confined to their own entity, and the
+// host and type records are read-only for the duration of the dispatch.
+unsafe impl Send for ParallelTick {}
+// SAFETY: see the `Send` impl.
+unsafe impl Sync for ParallelTick {}
+
 impl ScriptHost {
     pub fn new() -> Self {
         Self {
@@ -233,6 +271,7 @@ impl ScriptHost {
             graph_libraries: HashMap::new(),
             graph_assets: HashMap::new(),
             graph_events: Vec::new(),
+            warned_parallel: std::collections::HashSet::new(),
         }
     }
 
@@ -600,6 +639,7 @@ impl ScriptHost {
             events: component.events.clone(),
             vtable: Some(component.vtable),
             graph: component.graph.clone(),
+            parallel: component.parallel,
         });
         let index = self.types.len();
         self.types.push(NonNull::from(Box::leak(record)));
@@ -1063,6 +1103,14 @@ impl ScriptHost {
     /// Applies what callbacks requested: despawns, then event delivery.
     fn finish(&mut self, world: &mut World, mut state: HostState) {
         let events = std::mem::take(&mut state.events);
+        for name in state.take_refusals() {
+            if self.warned_parallel.insert(name.clone()) {
+                ackee_core::log::warn!(
+                    component = %name,
+                    "a parallel component reached for something a parallel tick may not do                      (another entity, or a change to the world's shape); the call returned its                      default. Remove `parallel` from the type, or move the work into a request."
+                );
+            }
+        }
         for entity in state.take_despawns() {
             self.despawn(world, entity);
         }
@@ -1338,11 +1386,21 @@ impl ScriptHost {
     ) {
         let mut state = HostState::new(self);
 
+        // The serial pass runs first and, for a type flagged `ACKEE_COMPONENT_PARALLEL`, runs
+        // only its `on_begin_play` — constructing an instance can change the world's shape, so
+        // it cannot happen on a worker. The parallel pass then ticks everything that has begun,
+        // including instances that began a moment ago, so a parallel type gets its begin-play
+        // and its first tick in the same frame, exactly as a serial one does.
         for &ty_ptr in &self.types {
             // SAFETY: type records are never freed and not mutated during update.
             let ty = unsafe { ty_ptr.as_ref() };
             let Some(vtable) = ty.vtable else { continue };
-            let tick = callback(&vtable);
+            let ticks_in_parallel = ty.parallel && ty.graph.is_none();
+            let tick = if ticks_in_parallel {
+                None
+            } else {
+                callback(&vtable)
+            };
             if tick.is_none() && !begin_play && ty.graph.is_none() {
                 continue;
             }
@@ -1407,7 +1465,100 @@ impl ScriptHost {
             }
         }
 
+        // The parallel types' ticks, in chunks across the pool.
+        for &ty_ptr in &self.types {
+            // SAFETY: type records are never freed and not mutated during update.
+            let ty = unsafe { ty_ptr.as_ref() };
+            if !ty.parallel || ty.graph.is_some() {
+                continue;
+            }
+            let Some(vtable) = ty.vtable else { continue };
+            let Some(tick) = callback(&vtable) else {
+                continue;
+            };
+            self.dispatch_parallel(world, &mut state, ty, seconds, only, callback_name, tick);
+        }
+
         self.finish(world, state);
+    }
+
+    /// Runs one parallel type's ticks in row chunks across the engine's workers.
+    ///
+    /// Each worker gets its own [`HostState`], so what a callback queues — despawns, events,
+    /// refusals — is its own; the chunks come back in order and are merged into the caller's
+    /// state in entity order, which is the order a serial run would have produced.
+    ///
+    /// `on_begin_play` is *not* run here. An instance's first tick comes with its begin-play,
+    /// which constructs and can insert, so a type's new instances are left to the serial pass
+    /// and pick up their parallel ticks from the next frame.
+    #[allow(clippy::too_many_arguments)]
+    fn dispatch_parallel(
+        &self,
+        world: &mut World,
+        state: &mut HostState,
+        ty: &slot::ScriptType,
+        seconds: f32,
+        only: Option<&HashSet<Entity>>,
+        callback_name: &str,
+        tick: ackee_script_api::AckeeTickFn,
+    ) {
+        let entities: Vec<Entity> = world
+            .entities_with(ty.component_id)
+            .into_iter()
+            .filter(|e| only.is_none_or(|only| only.contains(e)))
+            .collect();
+        if entities.is_empty() {
+            return;
+        }
+        let _scope = ackee_core::profile::is_enabled()
+            .then(|| ackee_core::profile::scope(ty.qualified_name.clone()));
+
+        // Instances that have not begun play yet are left to the serial pass.
+        let ready: Vec<TickTarget> = entities
+            .into_iter()
+            .filter_map(|entity| {
+                let slot_ptr = world.get_mut_by_id(entity, ty.component_id)?;
+                let slot_ptr = slot_ptr.cast::<ScriptSlot>().as_ptr();
+                // SAFETY: the component is a live `ScriptSlot`.
+                let (object, begun) = unsafe { ((*slot_ptr).object, (*slot_ptr).begun) };
+                (!object.is_null() && begun).then_some(TickTarget { entity, object })
+            })
+            .collect();
+        if ready.is_empty() {
+            return;
+        }
+
+        let shared = ParallelTick {
+            world,
+            host: self,
+            ty,
+        };
+        let name = ty.qualified_name.as_str();
+        let chunks = ackee_core::tasks::par_chunks(&ready, PARALLEL_TICK_CHUNK, |_, chunk| {
+            // Naming the whole value is not redundant: a closure captures a struct's *fields*
+            // one by one, which would capture the bare raw pointers and lose the `Send` and
+            // `Sync` that `ParallelTick` carries deliberately.
+            #[allow(clippy::redundant_locals)]
+            let shared = shared;
+            // SAFETY: every callback of a parallel type may touch only its own entity — the
+            // engine API refuses anything else (see `HostState::parallel`) — so the workers'
+            // reaches into the world are disjoint, and nothing here changes its shape.
+            let mut worker = unsafe { HostState::for_chunk(&*shared.host, shared.world, name) };
+            for entry in chunk {
+                let (entity, object) = (entry.entity, entry.object);
+                let status = worker.call_object_raw(entity, object, |ctx| {
+                    // SAFETY: the object is a live object of this type and `ctx` is valid.
+                    unsafe { tick(object.cast(), ctx, seconds) }
+                });
+                // SAFETY: type records are never freed or moved.
+                report_failure(status, callback_name, unsafe { &*shared.ty }, entity);
+            }
+            worker.into_queues()
+        });
+
+        for (despawns, events, refused) in chunks {
+            state.merge_from_chunk(despawns, events, refused);
+        }
     }
 
     /// Calls `on_end_play` for the scripts of the entity and its descendants (if they

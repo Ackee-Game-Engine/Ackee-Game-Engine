@@ -3,7 +3,7 @@
 //! ```text
 //! ackee_server --module game.dll --scene level.ron [--input input.ron] [--pack game.ackpak]
 //!              [--graph name=dir]... [--project ackee.toml] [--listen 0.0.0.0:7777] [--frames N]
-//!              [--report report.json] [--save-dir dir] [--quiet]
+//!              [--report report.json] [--save-dir dir] [--threads N] [--quiet]
 //!
 //! ackee_server [--config server.toml]   (a packaged server; with no arguments it reads
 //!                                        `server.toml` next to its executable)
@@ -27,7 +27,7 @@ use ackee_engine::vfs;
 use ackee_project::launcher::{LauncherConfig, SERVER_LAUNCHER_FILE};
 
 const USAGE: &str = "usage: ackee_server --module <path>... [--graph name=dir]... --scene level.ron [--input input.ron] [--pack game.ackpak] \
-                     [--project ackee.toml] [--listen addr:port] [--frames N] [--report r.json] [--save-dir dir] [--quiet]
+                     [--project ackee.toml] [--listen addr:port] [--frames N] [--report r.json] [--save-dir dir] [--threads N] [--quiet]
        ackee_server [--config server.toml]   (packaged server; default: server.toml next to the server)";
 
 /// How often the status line is printed while nothing changes.
@@ -49,6 +49,8 @@ struct Args {
     report: Option<PathBuf>,
     save_dir: Option<PathBuf>,
     quiet: bool,
+    /// Worker threads for the engine pool; `None` leaves the pool to size itself.
+    threads: Option<usize>,
     physics_layers: ackee_project::PhysicsLayersSection,
     net: Option<ackee_project::NetSection>,
 }
@@ -84,6 +86,13 @@ fn parse_args() -> Result<Args, String> {
             }
             "--report" => args.report = Some(value("--report")?.into()),
             "--save-dir" => args.save_dir = Some(value("--save-dir")?.into()),
+            "--threads" => {
+                args.threads = Some(
+                    value("--threads")?
+                        .parse()
+                        .map_err(|_| "--threads needs a number".to_string())?,
+                );
+            }
             "--quiet" => args.quiet = true,
             "--project" => {
                 let path = value("--project")?;
@@ -93,6 +102,9 @@ fn parse_args() -> Result<Args, String> {
                     .map_err(|e| format!("invalid `{path}`: {e}"))?;
                 args.physics_layers = manifest.physics.layers;
                 args.net = Some(manifest.net);
+                if args.threads.is_none() {
+                    args.threads = manifest.engine.threads;
+                }
             }
             "--help" | "-h" => return Err(USAGE.into()),
             other => return Err(format!("unknown argument `{other}`\n{USAGE}")),
@@ -196,6 +208,10 @@ fn run() -> Result<(), String> {
     let mut args = parse_args()?;
     if let Some(path) = config_path(&args) {
         apply_config(&mut args, &path)?;
+    }
+    ackee_engine::core::profile::name_thread("main");
+    if let Some(threads) = args.threads {
+        ackee_engine::core::tasks::configure(threads).map_err(|e| e.to_string())?;
     }
     let Some(scene) = args.scene.clone() else {
         return Err(format!("no scene given\n{USAGE}"));

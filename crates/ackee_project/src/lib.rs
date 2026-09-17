@@ -57,6 +57,8 @@ pub struct Manifest {
     #[serde(default)]
     pub window: WindowSection,
     #[serde(default)]
+    pub engine: EngineSection,
+    #[serde(default)]
     pub physics: PhysicsSection,
     #[serde(default)]
     pub net: NetSection,
@@ -123,6 +125,22 @@ impl Default for CookSection {
             compress_textures: true,
         }
     }
+}
+
+/// `[engine]`: engine-wide settings that are not about one subsystem.
+///
+/// ```toml
+/// [engine]
+/// threads = 8  # worker threads; omitted, the engine uses available parallelism minus one
+/// ```
+///
+/// `ACKEE_THREADS` overrides this, and `threads = 1` runs the engine single-threaded (no
+/// pool at all), which is what the parity and determinism tests compare against.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EngineSection {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub threads: Option<usize>,
 }
 
 /// Simulation settings.

@@ -83,6 +83,7 @@ name = "ackee_core"
 version = "0.1.0"
 dependencies = [
  "glam 0.33.7",
+ "rayon",
  "tracing",
  "tracing-subscriber",
  "web-time",

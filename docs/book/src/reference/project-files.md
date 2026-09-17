@@ -19,6 +19,10 @@ width = 1280
 height = 720
 vsync = true
 
+[engine]
+threads = 8                # engine worker threads; omitted, available parallelism minus one.
+                           # ACKEE_THREADS overrides it; 1 runs the engine single-threaded.
+
 [physics]
 deterministic = false      # cross-platform deterministic physics (needs a matching player)
 

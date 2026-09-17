@@ -83,6 +83,16 @@ fn run() -> Result<(), String> {
     let log = ackee_engine::core::log::init_with_capture(2000)
         .unwrap_or_else(|| ackee_engine::core::log::LogBuffer::new(2000));
     let mut args = parse_args()?;
+    ackee_engine::core::profile::name_thread("main");
+    // The pool is sized before anything can touch it; a bad setting is a warning, not a
+    // reason to refuse to open the editor.
+    if let Some(dir) = &args.options.project
+        && let Ok(project) = ackee_project::Project::load(dir)
+        && let Some(threads) = project.manifest.engine.threads
+        && let Err(error) = ackee_engine::core::tasks::configure(threads)
+    {
+        eprintln!("warning: {error}");
+    }
     let Some(path) = args.screenshot.take() else {
         return ackee_editor::run(args.options, log, args.frames.map(u64::from));
     };

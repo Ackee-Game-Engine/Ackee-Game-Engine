@@ -7,6 +7,12 @@
 //! - **Ambient occlusion** (`ao.wgsl`): half resolution, then a depth-aware blur. Full tier:
 //!   GTAO with 2 slices of 4 steps each side. Downlevel tier: a 6-sample SSAO. The forward pass
 //!   multiplies its ambient light by the result.
+//! - **Reflections** (`ssr.wgsl`): half resolution, before the forward pass. A pixel
+//!   reconstructs its position and normal from depth, marches the depth buffer along the
+//!   mirror direction, and reads the *previous* frame's colour where it hit, reprojected with
+//!   this frame's motion vectors. The forward shader blends the result into its own specular,
+//!   which is the only way a forward renderer can reflect without counting the environment
+//!   twice.
 //! - **TAA** (`taa.wgsl`): the camera is jittered along an 8-point Halton (2, 3) sequence, and
 //!   each frame is blended into its reprojected, YCoCg-clipped history. Both tiers resolve the
 //!   same way.
@@ -22,6 +28,8 @@ use crate::gpu_scene::{OBJECT_CHUNK, ObjectBuffers};
 
 pub(crate) const VELOCITY_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg16Float;
 const AO_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
+/// Reflections keep a colour and how much it is to be believed.
+const REFLECTION_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 /// The pre-pass depth as a color target that both tiers can read texel by texel.
 const DEPTH_COPY_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
@@ -58,6 +66,15 @@ struct AoParams {
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
+struct SsrParams {
+    inverse_projection: [[f32; 4]; 4],
+    projection: [[f32; 4]; 4],
+    settings: [f32; 4],
+    texel: [f32; 4],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
 struct TaaParams {
     reprojection: [[f32; 4]; 4],
     settings: [f32; 4],
@@ -76,6 +93,7 @@ pub(crate) struct MotionHistory {
 pub(crate) struct ScreenShaders<'a> {
     pub motion: &'a str,
     pub ao: &'a str,
+    pub ssr: &'a str,
     pub taa: &'a str,
     /// The shaders pack depth into 8-bit channels (`DEPTH_PACKED`).
     pub packed_depth: bool,
@@ -100,10 +118,16 @@ struct Targets {
     ao: wgpu::TextureView,
     output: wgpu::TextureView,
     history: wgpu::TextureView,
+    /// The reflections this frame traced, and the finished colour of the last one they read.
+    reflections: wgpu::TextureView,
+    previous_colour: wgpu::Texture,
+    previous_colour_view: wgpu::TextureView,
     ao_params: wgpu::Buffer,
+    ssr_params: wgpu::Buffer,
     taa_params: wgpu::Buffer,
     ao_group: wgpu::BindGroup,
     blur_group: wgpu::BindGroup,
+    ssr_group: wgpu::BindGroup,
 }
 
 pub(crate) struct ScreenSpace {
@@ -114,11 +138,13 @@ pub(crate) struct ScreenSpace {
     skin_layout: wgpu::BindGroupLayout,
     ao_layout: wgpu::BindGroupLayout,
     blur_layout: wgpu::BindGroupLayout,
+    ssr_layout: wgpu::BindGroupLayout,
     taa_layout: wgpu::BindGroupLayout,
     /// `[opaque, masked]` × `[static, skinned]`.
     motion: [[wgpu::RenderPipeline; 2]; 2],
     ao: wgpu::RenderPipeline,
     blur: wgpu::RenderPipeline,
+    ssr: wgpu::RenderPipeline,
     taa: wgpu::RenderPipeline,
     sampler: wgpu::Sampler,
     view_buffer: wgpu::Buffer,
@@ -131,6 +157,10 @@ pub(crate) struct ScreenSpace {
     targets: Option<Targets>,
     /// 1x1 white: the ambient occlusion forward shading sees when it is off.
     white: wgpu::TextureView,
+    /// 1x1 transparent black: the reflections forward shading sees when they are off.
+    no_reflections: wgpu::TextureView,
+    /// Whether the previous frame's colour is there to be read.
+    colour_valid: bool,
     /// Bumped when the targets are recreated (the frame bind group holds the AO view).
     pub generation: u64,
     pub history: MotionHistory,
@@ -208,6 +238,21 @@ impl ScreenSpace {
                 texture(2, float),
             ],
         });
+        let ssr_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("ackee reflections layout"),
+            entries: &[
+                buffer_entry(0, uniform, false, fragment),
+                texture(1, depth),
+                texture(2, float),
+                texture(3, float),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: fragment,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
         let taa_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("ackee taa layout"),
             entries: &[
@@ -268,6 +313,35 @@ impl ScreenSpace {
                 depth_or_array_layers: 1,
             },
         );
+        // What the forward shader reads where reflections are off: no colour, no confidence.
+        let empty = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("ackee no reflections"),
+            size: wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: REFLECTION_FORMAT,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        queue.write_texture(
+            empty.as_image_copy(),
+            &[0; 8],
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(8),
+                rows_per_image: None,
+            },
+            wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+        );
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("ackee history sampler"),
             mag_filter: wgpu::FilterMode::Linear,
@@ -278,7 +352,7 @@ impl ScreenSpace {
             device,
             shaders,
             [&view_layout, material_layout, &object_layout, &skin_layout],
-            [&ao_layout, &blur_layout, &taa_layout],
+            [&ao_layout, &blur_layout, &ssr_layout, &taa_layout],
             vertex,
             cache,
         );
@@ -297,10 +371,12 @@ impl ScreenSpace {
             skin_layout,
             ao_layout,
             blur_layout,
+            ssr_layout,
             taa_layout,
             motion: pipelines.motion,
             ao: pipelines.ao,
             blur: pipelines.blur,
+            ssr: pipelines.ssr,
             taa: pipelines.taa,
             sampler,
             view_buffer,
@@ -309,6 +385,8 @@ impl ScreenSpace {
             previous_skins: None,
             targets: None,
             white: white.create_view(&Default::default()),
+            no_reflections: empty.create_view(&Default::default()),
+            colour_valid: false,
             generation: 0,
             history: MotionHistory::default(),
             history_valid: false,
@@ -339,7 +417,12 @@ impl ScreenSpace {
                 &self.object_layout,
                 &self.skin_layout,
             ],
-            [&self.ao_layout, &self.blur_layout, &self.taa_layout],
+            [
+                &self.ao_layout,
+                &self.blur_layout,
+                &self.ssr_layout,
+                &self.taa_layout,
+            ],
             vertex,
             cache,
         );
@@ -448,8 +531,59 @@ impl ScreenSpace {
                 mapped_at_creation: false,
             })
         };
+        let reflections = texture(
+            "ackee reflections",
+            half_width,
+            half_height,
+            REFLECTION_FORMAT,
+            U::RENDER_ATTACHMENT | U::TEXTURE_BINDING,
+        );
+        // The finished colour of the previous frame, which the reflections read: a forward
+        // renderer has nothing else to reflect.
+        let previous_colour = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("ackee previous colour"),
+            size: wgpu::Extent3d {
+                width: width.max(1),
+                height: height.max(1),
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: crate::post::HDR_FORMAT,
+            usage: U::TEXTURE_BINDING | U::COPY_DST,
+            view_formats: &[],
+        });
         let ao_params = uniform("ackee ao params", size_of::<AoParams>() as u64);
+        let ssr_params = uniform("ackee reflection params", size_of::<SsrParams>() as u64);
         let taa_params = uniform("ackee taa params", size_of::<TaaParams>() as u64);
+        let previous_colour_view = previous_colour.create_view(&Default::default());
+        let ssr_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("ackee reflections"),
+            layout: &self.ssr_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: ssr_params.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&depth),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(&previous_colour_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(&velocity),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                },
+            ],
+        });
         let ao_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("ackee ao"),
             layout: &self.ao_layout,
@@ -492,14 +626,93 @@ impl ScreenSpace {
             ao,
             output,
             history,
+            reflections,
+            previous_colour,
+            previous_colour_view,
             ao_params,
+            ssr_params,
             taa_params,
             ao_group,
             blur_group,
+            ssr_group,
         });
         self.history_valid = false;
+        self.colour_valid = false;
         self.generation += 1;
         true
+    }
+
+    /// The reflections the forward pass blends into its specular; nothing when they are off.
+    pub fn reflection_view(&self, enabled: bool) -> &wgpu::TextureView {
+        match (&self.targets, enabled) {
+            (Some(targets), true) => &targets.reflections,
+            _ => &self.no_reflections,
+        }
+    }
+
+    /// Writes the reflection parameters, and says whether the pass is worth running: it reads
+    /// the previous frame, so the first frame after a resize has nothing to read.
+    pub fn prepare_reflections(
+        &self,
+        queue: &wgpu::Queue,
+        projection: &Mat4,
+        settings: crate::post::Reflections,
+    ) {
+        let targets = self.targets.as_ref().expect("targets are created first");
+        let params = SsrParams {
+            inverse_projection: projection.inverse().to_cols_array_2d(),
+            projection: projection.to_cols_array_2d(),
+            settings: [
+                settings.steps.clamp(8, 256) as f32,
+                settings.thickness.max(0.01),
+                settings.reach.max(0.1),
+                f32::from(u8::from(self.colour_valid)),
+            ],
+            texel: [
+                1.0 / targets.width.div_ceil(2) as f32,
+                1.0 / targets.height.div_ceil(2) as f32,
+                targets.width as f32,
+                targets.height as f32,
+            ],
+        };
+        queue.write_buffer(&targets.ssr_params, 0, bytemuck::bytes_of(&params));
+    }
+
+    /// Traces the reflections from the depth pre-pass and the previous frame's colour.
+    pub fn run_reflections(&self, encoder: &mut wgpu::CommandEncoder) {
+        let targets = self.targets.as_ref().expect("targets are created first");
+        fullscreen(encoder, &targets.reflections, &self.ssr, &targets.ssr_group);
+    }
+
+    /// The copy of the previous frame the reflections read, which the frame graph imports so
+    /// that the pass filling it counts as work.
+    pub fn previous_colour_view(&self) -> &wgpu::TextureView {
+        match &self.targets {
+            Some(targets) => &targets.previous_colour_view,
+            None => &self.no_reflections,
+        }
+    }
+
+    /// Whether the previous frame's colour has been kept, so reflections can read it.
+    pub fn set_colour_valid(&mut self) {
+        self.colour_valid = self.targets.is_some();
+    }
+
+    /// Keeps the lit frame for the next one's reflections to read. Call `set_colour_valid`
+    /// once the commands are submitted.
+    pub fn keep_colour(&self, encoder: &mut wgpu::CommandEncoder, hdr: &wgpu::Texture) {
+        let Some(targets) = self.targets.as_ref() else {
+            return;
+        };
+        encoder.copy_texture_to_texture(
+            hdr.as_image_copy(),
+            targets.previous_colour.as_image_copy(),
+            wgpu::Extent3d {
+                width: targets.width,
+                height: targets.height,
+                depth_or_array_layers: 1,
+            },
+        );
     }
 
     /// The ambient occlusion the forward pass multiplies ambient light by.
@@ -811,6 +1024,7 @@ struct Pipelines {
     motion: [[wgpu::RenderPipeline; 2]; 2],
     ao: wgpu::RenderPipeline,
     blur: wgpu::RenderPipeline,
+    ssr: wgpu::RenderPipeline,
     taa: wgpu::RenderPipeline,
 }
 
@@ -819,7 +1033,7 @@ impl Pipelines {
         device: &wgpu::Device,
         shaders: &ScreenShaders<'_>,
         [view, material, object, skin]: [&wgpu::BindGroupLayout; 4],
-        [ao_layout, blur_layout, taa_layout]: [&wgpu::BindGroupLayout; 3],
+        [ao_layout, blur_layout, ssr_layout, taa_layout]: [&wgpu::BindGroupLayout; 4],
         vertex: &MotionVertexLayouts<'_>,
         cache: Option<&wgpu::PipelineCache>,
     ) -> Self {
@@ -831,6 +1045,7 @@ impl Pipelines {
         };
         let motion_shader = module("ackee motion shader", shaders.motion);
         let ao_shader = module("ackee ao shader", shaders.ao);
+        let ssr_shader = module("ackee reflections shader", shaders.ssr);
         let taa_shader = module("ackee taa shader", shaders.taa);
         let attributes = [vertex.position, vertex.uv, vertex.uv1];
         let motion_pipeline = |masked: bool, skinned: bool| {
@@ -949,6 +1164,13 @@ impl Pipelines {
                 blur_layout,
                 "fs_blur",
                 AO_FORMAT,
+            ),
+            ssr: fullscreen_pipeline(
+                "ackee reflections",
+                &ssr_shader,
+                ssr_layout,
+                "fs_reflect",
+                REFLECTION_FORMAT,
             ),
             taa: fullscreen_pipeline(
                 "ackee taa",

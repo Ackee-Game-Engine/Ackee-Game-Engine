@@ -29,6 +29,34 @@ pub struct AmbientOcclusion {
     pub intensity: f32,
 }
 
+/// Screen-space reflections: smooth surfaces mirror what is already on the screen, with the
+/// prefiltered environment behind wherever the screen has nothing to show. The Full tier only.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Reflections {
+    /// How far a reflected ray may travel, in meters.
+    pub reach: f32,
+    /// How thick a surface is taken to be when a ray passes behind it, in meters. Too little
+    /// and rays slip behind things; too much and they stop at the first thing near them.
+    pub thickness: f32,
+    /// Steps along a ray. More is further and finer, and costs proportionally.
+    pub steps: u32,
+    /// Roughness at which a surface stops taking the traced reflection and keeps only the
+    /// environment's. A screen-space trace is a mirror ray, so rough surfaces would need it
+    /// blurred, which this doesn't do.
+    pub max_roughness: f32,
+}
+
+impl Default for Reflections {
+    fn default() -> Self {
+        Self {
+            reach: 25.0,
+            thickness: 0.35,
+            steps: 96,
+            max_roughness: 0.4,
+        }
+    }
+}
+
 impl Default for AmbientOcclusion {
     fn default() -> Self {
         Self {
@@ -50,6 +78,8 @@ pub struct PostSettings {
     pub anti_aliasing: AntiAliasing,
     /// Off by default. GTAO at half resolution on the Full tier, a reduced SSAO on Downlevel.
     pub ambient_occlusion: Option<AmbientOcclusion>,
+    /// Off by default, and ignored on the Downlevel tier.
+    pub reflections: Option<Reflections>,
 }
 
 impl Default for PostSettings {
@@ -61,6 +91,7 @@ impl Default for PostSettings {
             tonemapping: true,
             anti_aliasing: AntiAliasing::None,
             ambient_occlusion: None,
+            reflections: None,
         }
     }
 }
@@ -96,6 +127,8 @@ pub(crate) struct PostProcess {
     /// FXAA: the composite goes here, then FXAA writes the output.
     fxaa_pass: Option<(wgpu::TextureView, Pass)>,
     pub(crate) hdr_view: wgpu::TextureView,
+    /// The same texture, for the copy the reflections read next frame.
+    pub(crate) hdr_texture: Option<wgpu::Texture>,
     /// A debug view is showing: no bloom, exposure or tonemapping, so its colors are exact.
     pub(crate) debug: bool,
     mips: Vec<wgpu::TextureView>,
@@ -245,6 +278,7 @@ impl PostProcess {
             output_format,
             fxaa_pass: None,
             hdr_view: placeholder,
+            hdr_texture: None,
             debug: false,
             mips: Vec::new(),
             down_passes: Vec::new(),
@@ -257,7 +291,9 @@ impl PostProcess {
     }
 
     pub(crate) fn resize(&mut self, device: &wgpu::Device, width: u32, height: u32) {
-        self.hdr_view = create_target(device, width, height, "ackee hdr scene");
+        let hdr = create_texture(device, width, height, "ackee hdr scene");
+        self.hdr_view = hdr.create_view(&Default::default());
+        self.hdr_texture = Some(hdr);
         self.mips.clear();
         let (mut w, mut h) = (width, height);
         while self.mips.len() < MAX_BLOOM_MIPS && w > 8 && h > 8 {
@@ -485,24 +521,28 @@ fn texture_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
 }
 
 fn create_target(device: &wgpu::Device, width: u32, height: u32, label: &str) -> wgpu::TextureView {
-    device
-        .create_texture(&wgpu::TextureDescriptor {
-            label: Some(label),
-            size: wgpu::Extent3d {
-                width: width.max(1),
-                height: height.max(1),
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: HDR_FORMAT,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+    create_texture(device, width, height, label).create_view(&Default::default())
+}
+
+fn create_texture(device: &wgpu::Device, width: u32, height: u32, label: &str) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size: wgpu::Extent3d {
+            width: width.max(1),
+            height: height.max(1),
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: HDR_FORMAT,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
                 | wgpu::TextureUsages::TEXTURE_BINDING
-                | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-        })
-        .create_view(&Default::default())
+                | wgpu::TextureUsages::COPY_DST
+                // The reflections keep a copy of the lit frame to march next frame.
+                | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    })
 }
 
 fn uniform(device: &wgpu::Device, params: Params) -> wgpu::Buffer {

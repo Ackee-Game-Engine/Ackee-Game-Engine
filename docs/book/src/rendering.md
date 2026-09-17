@@ -269,6 +269,25 @@ is what keeps the C++ and Rust builds of a game identical.
 
 WebGL2-class GPUs have no compute shaders and build no clipmap; they stay on baked lighting.
 
+### Reflections
+
+```ron
+environment: (reflections: true),
+```
+
+Smooth surfaces then mirror what is on the screen: a polished floor shows the thing standing on
+it, a wet road shows the car. The engine traces those reflections against the depth of the
+frame it is about to draw and the colours of the one before it, so what they show is one frame
+old — which is what screen-space reflections always are.
+
+They are only ever part of the answer. A ray that leaves the screen, finds nothing, or points
+back at the camera has nothing to show, and the surface falls back to the sky's reflection, as
+it did before. Rough surfaces take less of the traced reflection and past a point take none:
+the trace follows a mirror direction, and the engine does not blur it for rough materials.
+Ambient occlusion, if you have it on, also dims the sky's reflection in creases.
+
+WebGL2-class GPUs don't trace reflections.
+
 ## Ambient occlusion and anti-aliasing
 
 Both are off by default and set in the scene's `environment`:

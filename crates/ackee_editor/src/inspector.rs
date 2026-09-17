@@ -6,6 +6,7 @@ use ackee_editor_core::{ComponentView, Editor, PropertyRow};
 use ackee_engine::ecs::Entity;
 use std::path::Path;
 
+use ackee_engine::asset::{MeshData, load_gltf};
 use ackee_engine::reflect::{FieldDesc, FieldFlags, FieldMeta, PropertyValue, Reflect, TypeDesc};
 use ackee_engine::scene::format::{
     AnimatorDesc, AxisMode, Camera2dDesc, CameraDesc, CharacterControllerDesc, ColliderDesc,
@@ -396,6 +397,19 @@ fn mesh_ui(ui: &mut Ui, mesh: &mut MeshDesc, asset_root: &std::path::Path) {
             }
             MeshDesc::Cube | MeshDesc::Sphere => {}
         }
+        // What the GPU-driven path will cull this mesh in. A mesh with none — one whose file
+        // is missing, or that turns out to be skinned — draws through the vertex path instead,
+        // and saying so here is the difference between "slow" and "not on that path at all".
+        ui.label("Meshlets");
+        match meshlet_summary(mesh, asset_root) {
+            Some((meshlets, triangles)) => {
+                ui.label(format!("{meshlets} ({triangles} triangles)"));
+            }
+            None => {
+                ui.label(RichText::new("none (vertex path)").weak());
+            }
+        }
+        ui.end_row();
     });
     if selected != current {
         *mesh = match selected {
@@ -409,6 +423,49 @@ fn mesh_ui(ui: &mut Ui, mesh: &mut MeshDesc, asset_root: &std::path::Path) {
             _ => MeshDesc::Gltf(String::new()),
         };
     }
+}
+
+/// The meshlets a described mesh is cut into, and its triangles, or `None` for one that has
+/// none: a skinned mesh, or a model that will not load.
+///
+/// Cutting a mesh is fast but not free, and the inspector redraws many times a second, so the
+/// answer is kept. The key is the description, which is what decides the mesh — the same key
+/// the engine's own render cache uses.
+fn meshlet_summary(mesh: &MeshDesc, asset_root: &Path) -> Option<(usize, usize)> {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+
+    thread_local! {
+        static CACHE: RefCell<HashMap<String, Option<(usize, usize)>>> =
+            RefCell::new(HashMap::new());
+    }
+    let key = format!("{mesh:?}");
+    CACHE.with(|cache| {
+        if let Some(known) = cache.borrow().get(&key) {
+            return *known;
+        }
+        let data = match mesh {
+            MeshDesc::Cube => Some(MeshData::cube(1.0)),
+            MeshDesc::Sphere => Some(MeshData::sphere(0.5, 32, 16)),
+            MeshDesc::Plane { uv_repeat } => Some(MeshData::plane(1.0, *uv_repeat)),
+            MeshDesc::Capsule {
+                radius,
+                half_height,
+            } => Some(MeshData::capsule(*radius, *half_height, 24, 8)),
+            MeshDesc::Gltf(path) if !path.is_empty() => load_gltf(asset_root.join(path))
+                .ok()
+                .and_then(|model| model.primitives.first().map(|p| p.mesh.clone())),
+            MeshDesc::Gltf(_) => None,
+        };
+        let summary = data.and_then(|mut data| {
+            data.build_meshlets();
+            data.meshlets
+                .as_ref()
+                .map(|meshlets| (meshlets.meshlets.len(), meshlets.triangle_count()))
+        });
+        cache.borrow_mut().insert(key, summary);
+        summary
+    })
 }
 
 /// A path field that accepts drops from the content browser.

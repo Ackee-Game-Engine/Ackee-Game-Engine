@@ -350,23 +350,44 @@ fn copy(from: &Path, to: &Path) -> Result<(), String> {
     })
 }
 
-/// "24 files (1 model, 5 textures, 4 sounds): 1.2 MB -> 0.9 MB in <pack>"
+/// "24 files (1 model, 5 textures, 4 sounds; 312 meshlets, 37k triangles):
+/// 1.2 MB -> 0.9 MB in <pack>"
+///
+/// The meshlet counts are what the GPU-driven path will have to cull, and they are only here
+/// when there are any: a pack of nothing but skinned models has none, and saying "0 meshlets"
+/// would read as a fault rather than as a fact about the assets.
 pub fn summary(report: &CookReport, pack: &Path) -> String {
     let packed = std::fs::metadata(pack).map_or(0, |m| m.len());
     let count = |kind, singular: &str| {
         let n = report.count(kind);
         format!("{n} {singular}{}", if n == 1 { "" } else { "s" })
     };
+    let (meshlets, triangles) = report.meshlets();
+    let clusters = if meshlets > 0 {
+        format!("; {meshlets} meshlets, {} triangles", thousands(triangles))
+    } else {
+        String::new()
+    };
     format!(
-        "{} files ({}, {}, {}): {} -> {} in {}",
+        "{} files ({}, {}, {}{}): {} -> {} in {}",
         report.files.len(),
         count(CookKind::Model, "model"),
         count(CookKind::Texture, "texture"),
         count(CookKind::Sound, "sound"),
+        clusters,
         megabytes(report.source_bytes()),
         megabytes(packed),
         pack.display()
     )
+}
+
+/// A count in thousands past ten thousand, which is where the exact number stops being read.
+fn thousands(count: u32) -> String {
+    if count >= 10_000 {
+        format!("{}k", count / 1000)
+    } else {
+        count.to_string()
+    }
 }
 
 fn megabytes(bytes: u64) -> String {

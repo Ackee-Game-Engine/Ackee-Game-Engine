@@ -1307,7 +1307,7 @@ impl EditorApp {
                 })
                 .response
                 .on_hover_text(
-                    "Albedo, normals, how many lights shade each cluster, shadow cascades,                      overdraw, the voxel clipmap, the dynamic probes, or the traced reflections                      and how far their rays went",
+                    "Albedo, normals, how many lights shade each cluster, shadow cascades,                      overdraw, the voxel clipmap, the dynamic probes, the traced reflections                      and how far their rays went, the meshlets the GPU draws, or what the                      depth pyramid culled",
                 );
             ui.toggle_value(&mut self.ui.physics_debug, "Physics")
                 .on_hover_text("Draw collider shapes, joints and contacts");

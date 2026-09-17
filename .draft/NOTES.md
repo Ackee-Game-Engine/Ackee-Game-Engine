@@ -189,3 +189,114 @@ the current layout so that whoever does it sees the test fail and knows why.
 So the first real concurrency lands in 15f, not 15e. That is worth saying plainly in the phase
 write-up rather than implying 15e speeds anything up: what 15e buys is that six systems now
 state what they touch and are checked against it every time the stage runs.
+
+---
+
+# 15f draft: the three net systems
+
+Drafted while 15a-15e's CI waits for the machine. Nothing here is compiled.
+
+`net input`, `net smooth` and `net send` were left out of 15e because each takes the world
+whole. Reading them properly, they are three *different* problems, and only one of them is
+hard.
+
+## `net input` is not a rewrite at all — 15e already fixed it
+
+It looks structural: the client branch does `remove_resource::<ClientSession>()`, works, then
+`insert_resource(session)`. But nothing observes the session's absence. The removal is there
+for one reason: it needs `&mut ClientSession` **and** `&mut World` at the same time, to call
+`apply_tick_replay`, which mutates `Input`. That is exactly the borrow that
+`SystemWorld::with_resource_mut` was added for in 15e.
+
+    world.with_resource_mut::<ClientSession, _>(|session, view| {
+        ...
+        apply_tick_replay(view, tick);
+        ...
+    });
+
+`apply_tick_replay` nests the same shape one level down (`TickInputReplay` held while `Input`
+is written), which works because the inner view is a `SystemWorld` too. Both keep their
+early-return-when-absent behaviour, because `with_resource_mut` returns `None` without calling
+the body when the world has no such resource.
+
+**What it declares: resources only.** `ServerSession`, `ClientSession`, `TickInputReplay` and
+`Input` written; `InputMap` and `LocalView` read. No components at all.
+
+That is the interesting part. `interpolation` declares components only (`Transform`, `Parent`,
+`Interpolated`). The two cannot conflict, and they are adjacent in `FixedUpdate` with nothing
+between them. **`interpolation` ‖ `net input` is the roadmap's expected pair, and it falls out
+of 15f for free** — the first two engine systems that actually run at the same time.
+
+## `net smooth` is structural, and the deferral is safe
+
+It genuinely inserts and removes a component: `GlobalTransform` on smoothed entities, as a
+render-time override, plus the `had` / `ours` bookkeeping that remembers whether the smoothing
+owns that component so it can take it away again. Adding a component moves the entity between
+archetypes, which a declared system may not do while a layer runs, so both go through the
+command queue and land when the stage applies them.
+
+The question is who would notice the delay. Between `net smooth` and the end of `PostUpdate`
+there is only `net send`, and **`net send` never reads `GlobalTransform`** — it replicates
+`NetId`, `Replicated`, `PrefabSource` and the registry's component values. The renderer runs
+after the schedule, and therefore after commands. So the override still reaches the frame it
+was computed for, and nothing in between sees a different world.
+
+One thing to get right: `had` is read *before* the insert is queued, and `ours` is set from it.
+Under deferral the read still happens at the same point in the same frame, so the bookkeeping
+is unchanged — but a second pass over the same entity **within one frame** would now see the
+stale `has::<GlobalTransform>`. There isn't one today (each entity appears once in
+`session.smoothing`), and a test should pin that rather than leave it to inspection.
+
+## `net send` cannot declare what it reads
+
+This is the real one, and it is not about borrows. `server_send` walks the
+`ReplicationRegistry` and reads **whatever component types the registry was built from** —
+decided at runtime, from the scene and the loaded modules. A `SystemAccess` is a static list of
+types. There is no list to write.
+
+Three ways out, in order of how much I like them:
+
+1. **`SystemAccess::reads_all()`** — an access that allows reading any component and conflicts
+   with any writer, but not with another reader. Honest about what replication does, keeps the
+   checking meaningful for everything else, and is a small addition to `Access` (a flag beside
+   `exclusive`, with `allows_read` returning true and `conflicts_with` treating it as a read of
+   everything). Replication is not the only thing that will want it — reflection-driven
+   inspectors and the save system read by descriptor too.
+2. Have the registry publish its component ids and resolve them into the `Access` when the
+   stage sorts. More precise, but the registry can change when a module hot-reloads, and the
+   access is resolved once — a reload would silently widen what the system reads past what it
+   declared. Rejectable on that ground alone.
+3. Leave `net send` exclusive. Costs nothing today (see below) and is where it starts.
+
+## The roadmap's other expected pair is not reachable
+
+`net smooth` ‖ `net send` cannot happen however `net send` is declared: both write
+`ClientSession` (smoothing bookkeeping on one side, ack and input encoding plus `stats` on the
+other). Conflicts are decided statically from the declarations, so the fact that the two
+branches are never both live on one host does not help. This is the same shape as `animation
+fixed` ‖ `terrain colliders` in 15e — the roadmap's expected pairs were written before anyone
+looked at what the systems share.
+
+So 15f should promise exactly one pair, and say so.
+
+## Order of work
+
+1. `net input` through `with_resource_mut`, plus `apply_tick_replay` on `&mut impl WorldView`.
+   Declare it, and assert in `tests/schedule_layers.rs` that it shares a layer with
+   `interpolation`.
+2. `net smooth`: the two structural calls through `commands()`, declaration, and a test that a
+   smoothed entity's `GlobalTransform` is right by the time the frame renders.
+3. `net send`: `reads_all()` if it earns its place, otherwise leave it exclusive and record why
+   here. The three remaining net systems (`net receive`, `net interpolate`, `net tick`) are the
+   same family and are **not** in this milestone; `net interpolate` writes `Transform` on remote
+   entities and removes `GlobalTransform` too, so it will want the same treatment.
+
+## Watch for
+
+- `net_smooth` re-fetches `ClientSession` after the component pass purely to put the entries
+  back. With `with_resource_mut` the session is held throughout and that second fetch goes
+  away — which also removes the window where the two fetches could disagree.
+- The parity samples include a networked one (`net_arena`). Anything here that changes when a
+  `GlobalTransform` appears will show up there before it shows up in reasoning.
+- `ragdoll::discard_commands` inside `client_send` writes `Ragdoll`, so `net send`'s
+  declaration is not resources-only even before the replication reads.

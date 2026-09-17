@@ -498,9 +498,9 @@ pub fn update_sprite_animations(world: &mut impl WorldView, delta: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ackee_ecs::World;
     use ackee_asset::animation::{Channel, Joint, Keyframes};
     use ackee_core::math::{Quat, Vec3};
+    use ackee_ecs::World;
 
     fn animator() -> Animator {
         // A root with a child at (0, 1, 0): the child follows the root's slides and spins.

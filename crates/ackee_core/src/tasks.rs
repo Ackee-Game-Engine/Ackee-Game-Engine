@@ -162,6 +162,20 @@ pub fn par_chunks_mut<T>(
     imp::par_chunks_mut(items, chunk.max(1), body);
 }
 
+/// Maps over `items` in parallel, one call per item, and returns the results **in the order
+/// the items were given**, not the order they finished.
+///
+/// This is how a walk that was serial becomes parallel without changing what it produces: the
+/// caller splits its work into a `Vec` in the order a serial run would have done it, and gets
+/// its results back in that order.
+pub fn par_map<T, R>(items: Vec<T>, body: impl Fn(T) -> R + Send + Sync) -> Vec<R>
+where
+    T: Send,
+    R: Send,
+{
+    imp::par_map(items, body)
+}
+
 /// A scope tasks can be spawned into; see [`scope`].
 ///
 /// `'scope` is what spawned tasks may borrow; the second lifetime is the scope's own and is
@@ -276,6 +290,17 @@ mod imp {
         }
     }
 
+    pub fn par_map<T, R>(items: Vec<T>, body: impl Fn(T) -> R + Send + Sync) -> Vec<R>
+    where
+        T: Send,
+        R: Send,
+    {
+        match pool() {
+            Some(pool) => pool.install(|| items.into_par_iter().map(body).collect()),
+            None => items.into_iter().map(body).collect(),
+        }
+    }
+
     pub fn par_chunks<T, R>(
         items: &[T],
         chunk: usize,
@@ -364,6 +389,14 @@ mod imp {
         body()
     }
 
+    pub fn par_map<T, R>(items: Vec<T>, body: impl Fn(T) -> R + Send + Sync) -> Vec<R>
+    where
+        T: Send,
+        R: Send,
+    {
+        items.into_iter().map(body).collect()
+    }
+
     pub fn par_chunks<T, R>(
         items: &[T],
         chunk: usize,
@@ -434,6 +467,13 @@ mod tests {
             }
         });
         assert_eq!(done.load(Ordering::Relaxed), 32);
+    }
+
+    #[test]
+    fn par_map_keeps_the_order_it_was_given() {
+        let items: Vec<usize> = (0..500).collect();
+        let doubled = par_map(items.clone(), |n| n * 2);
+        assert_eq!(doubled, items.iter().map(|n| n * 2).collect::<Vec<_>>());
     }
 
     #[test]

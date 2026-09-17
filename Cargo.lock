@@ -92,6 +92,9 @@ dependencies = [
 [[package]]
 name = "ackee_ecs"
 version = "0.1.0"
+dependencies = [
+ "ackee_core",
+]
 
 [[package]]
 name = "ackee_editor"

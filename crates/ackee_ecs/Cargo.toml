@@ -8,5 +8,9 @@ license.workspace = true
 authors.workspace = true
 publish = false
 
+[dependencies]
+# The worker pool that `QueryIter::par_for_each` walks chunks on.
+ackee_core.workspace = true
+
 [lints]
 workspace = true

@@ -46,7 +46,8 @@ pub use component::{Component, ComponentDescriptor, ComponentId, Components};
 pub use entity::Entity;
 pub use error::EcsError;
 pub use query::{
-    Access, Added, Changed, QueryData, QueryFilter, QueryIter, ReadOnlyQueryData, With, Without,
+    Access, Added, Changed, QueryChunk, QueryData, QueryFilter, QueryIter, ReadOnlyQueryData, With,
+    Without,
 };
 pub use system::{SystemAccess, SystemWorld};
 pub use world::World;

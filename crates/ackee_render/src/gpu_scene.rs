@@ -180,9 +180,14 @@ pub struct RenderStats {
     pub foliage_shadow_instances: u32,
     /// Meshes in this frame's top-level acceleration structure (0 when nothing traced).
     pub ray_instances: u32,
-    /// Bottom-level acceleration structures built this frame: one per mesh the first time it
-    /// is traced, and again whenever the geometry arena moves under it.
+    /// Bottom-level acceleration structures built or refitted this frame: one per mesh the
+    /// first time it is traced and again whenever the geometry arena moves under it, one per
+    /// skinned character every frame, and one per terrain tile as it streams in or is edited.
     pub blas_builds: u32,
+    /// Skinned characters posed into the geometry arena for the ray scene.
+    pub ray_skinned: u32,
+    /// Terrain tiles in the ray scene.
+    pub ray_terrain_tiles: u32,
 }
 
 /// Where per-object data lives on the GPU.

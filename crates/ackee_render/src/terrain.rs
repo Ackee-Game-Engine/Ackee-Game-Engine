@@ -145,6 +145,11 @@ pub struct GpuTerrain {
     /// Uploaded tiles: their slot and node bounds.
     tiles: HashMap<(u32, u32), (u32, TileBounds)>,
     free: Vec<u32>,
+    /// Bumped whenever a tile's heights are written, so what is built from them (the ray
+    /// scene's grids) can tell a tile that has changed from one that has not.
+    versions: HashMap<(u32, u32), u64>,
+    /// The next version to hand out; monotonic across the terrain.
+    version: u64,
 }
 
 impl GpuTerrain {
@@ -155,6 +160,19 @@ impl GpuTerrain {
 
     pub fn has_tile(&self, x: u32, z: u32) -> bool {
         self.tiles.contains_key(&(x, z))
+    }
+
+    /// How many times this tile's heights have been written, counted across the terrain. A
+    /// tile that has streamed out and back is a new version, since its slot may be another
+    /// tile's by then.
+    pub(crate) fn tile_version(&self, x: u32, z: u32) -> u64 {
+        self.versions.get(&(x, z)).copied().unwrap_or_default()
+    }
+
+    /// Records that a tile's heights have changed.
+    fn bump_version(&mut self, x: u32, z: u32) {
+        self.version += 1;
+        self.versions.insert((x, z), self.version);
     }
 
     /// Every uploaded tile and the texture slot it sits in, in tile order (the map they come
@@ -662,6 +680,8 @@ impl TerrainGpu {
             bind_group,
             tiles: HashMap::new(),
             free: (0..slots).rev().collect(),
+            versions: HashMap::new(),
+            version: 0,
         }
     }
 
@@ -1272,6 +1292,7 @@ pub(crate) fn upload_tile(
         );
     }
     terrain.tiles.insert((x, z), (slot, TileBounds::new(tile)));
+    terrain.bump_version(x, z);
     true
 }
 
@@ -1350,6 +1371,7 @@ pub(crate) fn update_tile_region(
         write(&terrain.splat, slot * 2 + map as u32, rect, &splat, 4);
     }
     *bounds = TileBounds::new(tile);
+    terrain.bump_version(x, z);
     true
 }
 
@@ -1358,6 +1380,8 @@ pub(crate) fn remove_tile(terrain: &mut GpuTerrain, x: u32, z: u32) -> bool {
     match terrain.tiles.remove(&(x, z)) {
         Some((slot, _)) => {
             terrain.free.push(slot);
+            // The slot is another tile's now, so anything built from this one is stale.
+            terrain.bump_version(x, z);
             true
         }
         None => false,

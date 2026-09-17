@@ -67,6 +67,12 @@ impl GpuMesh {
         self.arena
     }
 
+    /// The joint indices and weights, for skinned meshes. The ray scene reads them as a
+    /// storage buffer to pose its own copy of the mesh.
+    pub(crate) fn skin_buffer(&self) -> Option<&wgpu::Buffer> {
+        self.skin_buffer.as_ref()
+    }
+
     pub(crate) fn vertex_buffer(&self) -> &wgpu::Buffer {
         &self.vertex_buffer
     }
@@ -693,6 +699,13 @@ pub struct Renderer {
     ray_reflections: Option<crate::ray_reflections::RayReflections>,
     /// Whether frames trace, on a device that can (see [`Renderer::set_ray_tracing`]).
     ray_tracing: bool,
+    /// What a traced hit on the ground shades as. Terrain is drawn from up to eight layers
+    /// blended by a splat map, which a ray has no cheap way to read, so a reflection of the
+    /// ground is a plain rough surface — right about where the light goes, wrong about the
+    /// colour of the grass.
+    terrain_ray_material: Handle<Material>,
+    /// Counts frames, for ageing what the ray scene keeps between them.
+    frame_number: u64,
     /// The geometry arena, the material table and the acceleration structures over them.
     /// `None` where the device has no ray queries, whatever tier is set — like the clipmap it
     /// follows the adapter, so that toggling the tier doesn't have to refill it.
@@ -1059,7 +1072,8 @@ impl Renderer {
                 });
         // The ray scene follows the device, not the tier, like the clipmap above it: forcing
         // the Downlevel tier and back must not have to refill the arena.
-        let ray_scene = (caps.ray_query && caps.bindless_materials).then(|| RayScene::new(&device));
+        let ray_scene = (caps.ray_query && caps.bindless_materials)
+            .then(|| RayScene::new(&device, &shaders.ray_scene(), &terrain.layout, cache));
         let ray_reflections = ray_scene.as_ref().map(|scene| {
             crate::ray_reflections::RayReflections::new(
                 &device,
@@ -1232,6 +1246,8 @@ impl Renderer {
             ray_scene,
             ray_reflections,
             ray_tracing: caps.ray_query,
+            terrain_ray_material: Handle::from_raw_parts(0, 0),
+            frame_number: 0,
             material_table_dirty: true,
         };
         renderer.white_texture = renderer.upload_texture(&ImageData {
@@ -1248,6 +1264,13 @@ impl Renderer {
             TextureOptions::DATA,
         );
         renderer.soft_dot = renderer.upload_texture(&crate::overlay::soft_dot_image());
+        if renderer.ray_scene.is_some() {
+            renderer.terrain_ray_material = renderer.create_material(MaterialDesc {
+                base_color: [0.32, 0.31, 0.29, 1.0],
+                roughness: 0.95,
+                ..Default::default()
+            });
+        }
         renderer
     }
 
@@ -1759,6 +1782,18 @@ impl Renderer {
             self.ray_reflections = ray_reflections;
             self.frame_textures = FrameTextures::default();
         }
+        // The ray scene's own compute passes follow the same shaders, so editing `ray_skin.wgsl`
+        // or `ray_terrain.wgsl` while the game runs reaches the GPU too.
+        if self.caps.ray_query
+            && let Some(scene) = self.ray_scene.as_mut()
+        {
+            scene.rebuild_pipelines(
+                &self.device,
+                &shaders.ray_scene(),
+                &self.terrain.layout,
+                cache,
+            );
+        }
         if let Some((clusters, shadow_maps)) = clusters {
             self.frame_bind_group = clusters.frame_bind_group(
                 &self.device,
@@ -2135,7 +2170,8 @@ impl Renderer {
                 .create_buffer_init(&wgpu::util::BufferInitDescriptor {
                     label: Some("ackee mesh skin"),
                     contents: bytemuck::cast_slice(&skin),
-                    usage: wgpu::BufferUsages::VERTEX,
+                    // The ray scene's skinning pass reads the same weights as a storage buffer.
+                    usage: mesh_usage(wgpu::BufferUsages::VERTEX, self.ray_scene.is_some()),
                 })
         });
         self.meshes.insert(GpuMesh {
@@ -3080,11 +3116,12 @@ impl Renderer {
         let voxelize = self.has_voxel_clipmap();
         let trace_probes = self.has_probes();
         let mut voxel_objects: Vec<VoxelObject> = Vec::new();
-        // Meshes to trace: opaque and masked ones within the ray distance, in or out of view,
-        // since a mirror shows what the camera can't. Skinned meshes stand still in the arena
-        // the way they do in the clipmap, so they stay out until the skinning pass lands.
+        // Geometry to trace: opaque and masked meshes within the ray distance, in view or not,
+        // since a mirror shows what the camera can't. Skinned meshes are posed into arena
+        // copies of their own, so they go on a list of their own.
         let ray_distance = reflections.map_or(0.0, |r| r.distance.max(0.0));
         let mut ray_instances: Vec<RayInstance> = Vec::new();
+        let mut ray_skinned: Vec<crate::ray_scene::RaySkinned> = Vec::new();
         let mut culled = 0;
         let entries = visible
             .iter()
@@ -3124,10 +3161,9 @@ impl Renderer {
             }
             if ray_traced
                 && !transparent_template
-                && skin.is_none()
                 && within_ray_distance(model, &bounds, camera.position, ray_distance)
             {
-                ray_instances.push(RayInstance {
+                let instance = RayInstance {
                     mesh,
                     material,
                     model: *model,
@@ -3137,7 +3173,21 @@ impl Renderer {
                         .unwrap_or(*model),
                     masked: desc.template == MaterialTemplate::Masked,
                     double_sided: desc.double_sided,
-                });
+                };
+                match (skin, entity) {
+                    // A skinned mesh is posed into an arena copy of its own, keyed by entity:
+                    // two characters sharing a mesh are in different poses. One without an
+                    // entity has nothing to key that on and stays out.
+                    (Some(index), Some(entity)) => {
+                        ray_skinned.push(crate::ray_scene::RaySkinned {
+                            entity,
+                            instance,
+                            skin_offset: index as u64 * self.skin_stride,
+                        });
+                    }
+                    (Some(_), None) => {}
+                    (None, _) => ray_instances.push(instance),
+                }
             }
             if skin.is_some() || camera_frustum.intersects(model, &bounds) {
                 if transparent_template {
@@ -3346,6 +3396,8 @@ impl Renderer {
             // Filled in below, once the ray scene has been laid out for the frame.
             ray_instances: 0,
             blas_builds: 0,
+            ray_skinned: 0,
+            ray_terrain_tiles: 0,
         };
 
         let (sprite_vertices, sprite_batches) = crate::overlay::build_sprites(&mut content.sprites);
@@ -3476,26 +3528,99 @@ impl Renderer {
                 &self.meshes,
             );
         }
-        // The ray scene: the material table where it has moved, a BLAS per mesh that needs
-        // one, and this frame's TLAS instances. Only in a frame that traces.
+        // Foliage: the trees of every layer that casts shadows, as ordinary instances of their
+        // coarsest level of detail. They stand still in the ray scene the way they do in the
+        // clipmap — the wind is a vertex-shader effect and the arena holds the mesh as it was
+        // uploaded — so a reflected tree does not sway.
+        if ray_traced {
+            for handle in &content.foliage {
+                let Some(foliage) = self.foliage_sets.get(*handle) else {
+                    continue;
+                };
+                for (mesh, material, model) in foliage.ray_instances(camera.position, ray_distance)
+                {
+                    let desc = self
+                        .materials
+                        .get(material)
+                        .map_or(MaterialDesc::default(), |m| *m.desc());
+                    ray_instances.push(RayInstance {
+                        mesh,
+                        material,
+                        model,
+                        previous_model: model,
+                        masked: desc.template == MaterialTemplate::Masked,
+                        double_sided: desc.double_sided,
+                    });
+                }
+            }
+        }
+        // The ground a ray can meet: the tiles resident within the ray distance, each with the
+        // version its heights were last written at, so an edited tile is rebuilt and a still
+        // one is left alone.
+        let mut ray_terrain: Vec<crate::ray_scene::RayTerrainTile> = Vec::new();
+        if ray_traced {
+            for &(origin, handle) in &content.terrains {
+                let Some(terrain) = self.terrains.get(handle) else {
+                    continue;
+                };
+                let layout = terrain.desc().layout();
+                let size = layout.tile_size();
+                // A tile is a square of `size`, so its centre within the ray distance plus its
+                // half-diagonal is near enough for a ray to reach some corner of it.
+                let reach = ray_distance + size * std::f32::consts::SQRT_2 * 0.5;
+                for ((x, z), slot) in terrain.tile_slots() {
+                    let [min_x, min_z] = layout.tile_min(x, z);
+                    let corner = Vec3::new(origin.x + min_x, origin.y, origin.z + min_z);
+                    let centre = corner + Vec3::new(size * 0.5, 0.0, size * 0.5);
+                    let flat = Vec3::new(
+                        centre.x - camera.position.x,
+                        0.0,
+                        centre.z - camera.position.z,
+                    );
+                    if flat.length() > reach {
+                        continue;
+                    }
+                    ray_terrain.push(crate::ray_scene::RayTerrainTile {
+                        key: (handle.to_bits(), x, z),
+                        bind_group: terrain.bind_group.clone(),
+                        origin: corner,
+                        cell: layout.cell_size(),
+                        slot,
+                        version: terrain.tile_version(x, z),
+                        material: self.terrain_ray_material,
+                    });
+                }
+            }
+        }
+        // The ray scene: the material table where it has moved, a structure per mesh, per posed
+        // character and per tile, and this frame's TLAS instances. Only in a frame that traces.
         let ray_build = match self.ray_scene.as_mut().filter(|_| ray_traced) {
             Some(scene) => {
                 let build = scene.prepare(
                     &self.device,
                     &self.queue,
-                    &self.meshes,
-                    &self.materials,
-                    &self.textures,
-                    self.material_table_dirty,
-                    &ray_instances,
+                    &crate::ray_scene::RayFrame {
+                        meshes: &self.meshes,
+                        materials: &self.materials,
+                        textures: &self.textures,
+                        table_stale: self.material_table_dirty,
+                        instances: &ray_instances,
+                        skinned: &ray_skinned,
+                        terrain: &ray_terrain,
+                        skin_buffer: &self.skin_buffer,
+                        frame: self.frame_number,
+                    },
                 );
                 self.material_table_dirty = false;
                 Some(build)
             }
             None => None,
         };
+        self.frame_number = self.frame_number.wrapping_add(1);
         self.stats.ray_instances = ray_build.map_or(0, |build| build.instances);
         self.stats.blas_builds = ray_build.map_or(0, |build| build.blas_builds);
+        self.stats.ray_skinned = ray_build.map_or(0, |build| build.skinned);
+        self.stats.ray_terrain_tiles = ray_build.map_or(0, |build| build.terrain_tiles);
         // The texture views the bindless array binds, and this frame's trace parameters.
         let ray_textures: Vec<&wgpu::TextureView> = match self.ray_scene.as_ref() {
             Some(scene) if ray_traced => scene.materials().texture_views(
@@ -4521,6 +4646,8 @@ struct BuiltShaders {
     /// `enable wgpu_ray_query;`, which a device without the feature refuses to compile.
     ray_reflections: Option<String>,
     ray_denoise: Option<String>,
+    ray_skin: Option<String>,
+    ray_terrain: Option<String>,
     /// Built with `DEPTH_PACKED`: the pre-pass depth goes into 8-bit channels.
     packed_depth: bool,
 }
@@ -4578,6 +4705,14 @@ impl BuiltShaders {
                 .ray_query
                 .then(|| sources.build("ray_denoise.wgsl", defines))
                 .transpose()?,
+            ray_skin: caps
+                .ray_query
+                .then(|| sources.build("ray_skin.wgsl", defines))
+                .transpose()?,
+            ray_terrain: caps
+                .ray_query
+                .then(|| sources.build("ray_terrain.wgsl", defines))
+                .transpose()?,
             packed_depth,
         })
     }
@@ -4602,6 +4737,20 @@ impl BuiltShaders {
                 .expect("built where ray queries are"),
             denoise: self
                 .ray_denoise
+                .as_deref()
+                .expect("built where ray queries are"),
+        }
+    }
+
+    /// The ray scene's own compute shaders, built under the same condition as the rest.
+    fn ray_scene(&self) -> crate::ray_scene::RaySceneShaders<'_> {
+        crate::ray_scene::RaySceneShaders {
+            skin: self
+                .ray_skin
+                .as_deref()
+                .expect("built where ray queries are"),
+            terrain: self
+                .ray_terrain
                 .as_deref()
                 .expect("built where ray queries are"),
         }

@@ -157,6 +157,53 @@ impl GpuFoliage {
     pub fn instance_count(&self) -> usize {
         self.patches.values().map(|p| p.instances.len()).sum()
     }
+
+    /// The instances that join the ray scene: the coarsest level of detail of every layer that
+    /// casts shadows, within `distance` of `camera`, with the transform each one stands at.
+    ///
+    /// Shadows are the line between a tree and a blade of grass here. A layer nobody bothered
+    /// to shadow is small enough that its reflection would be a smear of noise for the price of
+    /// a structure per patch, and the wind it sways in is a vertex-shader effect the arena has
+    /// no copy of — so grass reflects as ground, which is roughly what it looks like anyway.
+    /// The coarsest level is deliberate too: a reflection at a distance is exactly the case a
+    /// level of detail was made for.
+    pub(crate) fn ray_instances(
+        &self,
+        camera: Vec3,
+        distance: f32,
+    ) -> Vec<(Handle<GpuMesh>, Handle<Material>, Mat4)> {
+        let mut out = Vec::new();
+        // Patches are a hash map, which has no order; the ray scene's indices must not depend
+        // on one, so they are sorted by key.
+        let mut keys: Vec<u64> = self.patches.keys().copied().collect();
+        keys.sort_unstable();
+        for key in keys {
+            let patch = &self.patches[&key];
+            let Some(layer) = self.desc.layers.get(patch.layer).filter(|l| l.shadows) else {
+                continue;
+            };
+            let Some(lod) = layer.lods.last() else {
+                continue;
+            };
+            if patch.center.distance(camera) > distance + patch.radius {
+                continue;
+            }
+            for instance in &patch.instances {
+                let base = Vec3::from_slice(&instance.placement[..3]);
+                if base.distance(camera) > distance {
+                    continue;
+                }
+                let scale = instance.placement[3];
+                let rotation = Quat::from_array(instance.rotation);
+                out.push((
+                    lod.mesh,
+                    lod.material,
+                    Mat4::from_scale_rotation_translation(Vec3::splat(scale), rotation, base),
+                ));
+            }
+        }
+        out
+    }
 }
 
 /// How a frame draws one layer's level of detail.

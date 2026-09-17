@@ -553,3 +553,214 @@ fn the_debug_views_show_the_rays_and_what_they_found() {
         "off to the side the mirror shows no cube: {elsewhere:?} against {middle:?}"
     );
 }
+
+/// A skinned character joins the ray scene through a posed copy of its own in the arena: it
+/// reflects where it is standing, not where its bind pose was, and moving it moves its
+/// reflection.
+#[test]
+fn a_skinned_character_reflects_in_the_pose_it_is_in() {
+    use ackee_asset::load_gltf;
+    use ackee_render::SkinnedMeshRenderer;
+
+    let Some(mut renderer) = traced_renderer(WIDTH, HEIGHT) else {
+        return;
+    };
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../samples/demo_assets/models/robot.gltf");
+    let model = load_gltf(path).unwrap();
+    let skeleton = model.skeleton.clone().unwrap();
+    let clip = model.animations.iter().find(|c| c.name == "Wave").unwrap();
+
+    let mesh = renderer.upload_mesh(&model.primitives[0].mesh);
+    let bright = renderer.create_material(MaterialDesc {
+        base_color: [0.9, 0.6, 0.2, 1.0],
+        emissive: [4.0, 2.0, 0.0],
+        ..Default::default()
+    });
+    let plane = renderer.upload_mesh(&MeshData::plane(40.0, 1.0));
+    let mirror = renderer.create_material(MaterialDesc {
+        base_color: [0.9, 0.9, 0.9, 1.0],
+        metallic: 1.0,
+        roughness: 0.05,
+        ..Default::default()
+    });
+    let mut world = World::new();
+    world.spawn_bundle((
+        Transform::from_xyz(0.0, 1.0, 4.0).looking_at(Vec3::new(0.0, 1.0, -4.0), Vec3::Y),
+        Camera {
+            far: 100.0,
+            clear_color: [0.0, 0.0, 0.0, 1.0],
+            ..Default::default()
+        },
+    ));
+    world.spawn_bundle((
+        Transform::default().looking_to(Vec3::new(-0.2, -1.0, -0.3), Vec3::Y),
+        DirectionalLight::default(),
+    ));
+    world.spawn_bundle((
+        Transform {
+            translation: Vec3::new(0.0, 1.0, -4.0),
+            rotation: Quat::from_rotation_x(std::f32::consts::FRAC_PI_2),
+            ..Default::default()
+        },
+        MeshRenderer {
+            mesh: plane,
+            material: mirror,
+        },
+    ));
+    // Behind the camera, so only a traced ray can find it.
+    let robot = world.spawn_bundle((
+        Transform::from_xyz(0.0, 0.0, 8.0),
+        SkinnedMeshRenderer {
+            mesh,
+            material: bright,
+            joints: skeleton.palette(&skeleton.rest_pose()),
+        },
+    ));
+    renderer.set_post_settings(traced(true));
+    let standing = render(&mut renderer, &world, 8);
+    save(&standing, "ray_skinned_standing.png");
+    assert_eq!(
+        renderer.stats().ray_skinned,
+        1,
+        "the character was posed into the arena"
+    );
+    let middle = floor_pixel(&standing);
+    assert!(
+        middle[0] > 40 && middle[0] > middle[2] + 20,
+        "the mirror shows the character behind the camera: {middle:?}"
+    );
+
+    // The same character, mid-wave: the pose reaches the arena, so the reflection changes.
+    let mut pose = skeleton.rest_pose();
+    clip.sample(0.4, &mut pose);
+    let posed = skeleton.palette(&pose);
+    world
+        .get_mut::<SkinnedMeshRenderer>(robot)
+        .unwrap()
+        .joints
+        .clone_from(&posed);
+    let waving = render(&mut renderer, &world, 8);
+    save(&waving, "ray_skinned_waving.png");
+    let differing = standing
+        .rgba8
+        .chunks(4)
+        .zip(waving.rgba8.chunks(4))
+        .filter(|(a, b)| a != b)
+        .count();
+    assert!(
+        differing > 50,
+        "the reflection follows the pose, but only {differing} pixels changed"
+    );
+
+    // And when the character despawns, its arena copy goes with it.
+    world.despawn(robot);
+    render(&mut renderer, &world, 2);
+    assert_eq!(renderer.stats().ray_skinned, 0);
+}
+
+/// Terrain joins the ray scene as a grid per resident tile, so a mirror shows the ground
+/// behind the camera, and editing a tile's heights rebuilds its structure rather than leaving
+/// a reflection of the old shape.
+#[test]
+fn terrain_tiles_join_the_ray_scene_and_follow_their_edits() {
+    use ackee_render::{TerrainDesc, TerrainLayerLook, TerrainRenderer};
+    use ackee_terrain::{TerrainAsset, TerrainLayer};
+
+    let Some(mut renderer) = traced_renderer(WIDTH, HEIGHT) else {
+        return;
+    };
+    // One 64 m tile of flat ground at 20 m, under a mirror wall the camera looks at.
+    let mut asset =
+        TerrainAsset::from_heights((1, 1), vec![TerrainLayer::new("ground")], |_, _| 13107);
+    let terrain = renderer.create_terrain(&TerrainDesc {
+        tiles: asset.manifest.tiles,
+        world_size: 64.0,
+        height_scale: 100.0,
+        layers: vec![TerrainLayerLook {
+            albedo: [0.6, 0.6, 0.6],
+            roughness: 0.9,
+            ..Default::default()
+        }],
+        height_blend: 0.2,
+        macro_variation: 0.0,
+        detail: 2.0,
+        slots: 4,
+    });
+    assert!(renderer.upload_terrain_tile(terrain, 0, 0, asset.tile(0, 0)));
+
+    let mut world = World::new();
+    world.spawn_bundle((
+        Transform::from_xyz(0.0, 26.0, 10.0).looking_at(Vec3::new(0.0, 26.0, -10.0), Vec3::Y),
+        Camera {
+            far: 200.0,
+            clear_color: [0.0, 0.0, 0.0, 1.0],
+            ..Default::default()
+        },
+    ));
+    world.spawn_bundle((
+        Transform::default().looking_to(Vec3::new(-0.2, -1.0, -0.3), Vec3::Y),
+        DirectionalLight::default(),
+    ));
+    world.spawn_bundle((
+        Transform::from_xyz(-32.0, 0.0, -32.0),
+        TerrainRenderer { terrain },
+    ));
+    let plane = renderer.upload_mesh(&MeshData::plane(60.0, 1.0));
+    let mirror = renderer.create_material(MaterialDesc {
+        base_color: [0.9, 0.9, 0.9, 1.0],
+        metallic: 1.0,
+        roughness: 0.05,
+        ..Default::default()
+    });
+    world.spawn_bundle((
+        Transform {
+            translation: Vec3::new(0.0, 26.0, -10.0),
+            rotation: Quat::from_rotation_x(std::f32::consts::FRAC_PI_2),
+            ..Default::default()
+        },
+        MeshRenderer {
+            mesh: plane,
+            material: mirror,
+        },
+    ));
+
+    renderer.set_post_settings(traced(true));
+    let flat = render(&mut renderer, &world, 6);
+    save(&flat, "ray_terrain_flat.png");
+    assert_eq!(renderer.stats().ray_terrain_tiles, 1, "the resident tile");
+    assert_eq!(
+        renderer.stats().blas_builds,
+        0,
+        "nothing new to build once the mirror and the tile are done"
+    );
+
+    // Raise a patch of the ground. The tile's version moves, so its grid is written again and
+    // its structure rebuilt.
+    let rect = ackee_terrain::TileRect::from_corners(32, 32, 224, 224).unwrap();
+    let tile = asset.tile_mut(0, 0);
+    for row in rect.row..rect.row + rect.height {
+        for column in rect.column..rect.column + rect.width {
+            tile.set_height(column, row, 39321);
+        }
+    }
+    assert!(renderer.update_terrain_tile_region(terrain, 0, 0, asset.tile(0, 0), rect));
+    renderer.render_world(&world).unwrap();
+    assert_eq!(
+        renderer.stats().blas_builds,
+        1,
+        "the edited tile was rebuilt, and nothing else"
+    );
+    let raised = render(&mut renderer, &world, 6);
+    save(&raised, "ray_terrain_raised.png");
+    let differing = flat
+        .rgba8
+        .chunks(4)
+        .zip(raised.rgba8.chunks(4))
+        .filter(|(a, b)| a != b)
+        .count();
+    assert!(
+        differing > 100,
+        "the reflected ground followed the edit, but only {differing} pixels changed"
+    );
+}

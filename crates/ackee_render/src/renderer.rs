@@ -699,11 +699,6 @@ pub struct Renderer {
     ray_reflections: Option<crate::ray_reflections::RayReflections>,
     /// Whether frames trace, on a device that can (see [`Renderer::set_ray_tracing`]).
     ray_tracing: bool,
-    /// What a traced hit on the ground shades as. Terrain is drawn from up to eight layers
-    /// blended by a splat map, which a ray has no cheap way to read, so a reflection of the
-    /// ground is a plain rough surface — right about where the light goes, wrong about the
-    /// colour of the grass.
-    terrain_ray_material: Handle<Material>,
     /// Counts frames, for ageing what the ray scene keeps between them.
     frame_number: u64,
     /// The geometry arena, the material table and the acceleration structures over them.
@@ -1248,7 +1243,6 @@ impl Renderer {
             ray_scene,
             ray_reflections,
             ray_tracing: caps.ray_query,
-            terrain_ray_material: Handle::from_raw_parts(0, 0),
             frame_number: 0,
             material_table_dirty: true,
         };
@@ -1266,13 +1260,6 @@ impl Renderer {
             TextureOptions::DATA,
         );
         renderer.soft_dot = renderer.upload_texture(&crate::overlay::soft_dot_image());
-        if renderer.ray_scene.is_some() {
-            renderer.terrain_ray_material = renderer.create_material(MaterialDesc {
-                base_color: [0.32, 0.31, 0.29, 1.0],
-                roughness: 0.95,
-                ..Default::default()
-            });
-        }
         renderer
     }
 
@@ -3621,7 +3608,6 @@ impl Renderer {
                         cell: layout.cell_size(),
                         slot,
                         version: terrain.tile_version(x, z),
-                        material: self.terrain_ray_material,
                     });
                 }
             }

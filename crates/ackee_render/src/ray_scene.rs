@@ -333,6 +333,22 @@ pub(crate) struct RayMaterial {
 pub(crate) const NO_TEXTURE: u32 = u32::MAX;
 
 impl RayMaterial {
+    /// What a traced hit on the ground shades as. Terrain is drawn from up to eight layers
+    /// blended by a splat map, which a ray has no cheap way to read, so a reflection of the
+    /// ground is one plain rough surface: right about where the light goes, wrong about the
+    /// colour of the grass.
+    fn terrain() -> Self {
+        Self {
+            base_color: [0.32, 0.31, 0.29, 1.0],
+            emissive: [0.0, 0.0, 0.0, 0.5],
+            params: [0.0, 0.95, 1.0, 1.0],
+            textures: [NO_TEXTURE; 4],
+            extra: [NO_TEXTURE, 0, 0, 0],
+        }
+    }
+}
+
+impl RayMaterial {
     /// The table entry for a material, with `texture_slot` resolving a map to its place in the
     /// bindless array (`None` where the texture is gone or past the array).
     pub fn new(
@@ -382,6 +398,10 @@ pub(crate) struct MaterialTable {
     capacity: u32,
     /// Textures the array can hold on this device.
     texture_capacity: u32,
+    /// The entry a traced terrain hit shades as, one past the materials the game made. It is
+    /// not one of them: a proxy in the renderer's own pool would show up in
+    /// `Renderer::material_count` and in every scene's material budget.
+    terrain_slot: u32,
     /// Bumped when the buffer is reallocated or the texture array changes length.
     generation: u64,
     /// Texture slots the last upload bound, so the bind group is rebuilt only when they move.
@@ -401,6 +421,7 @@ impl MaterialTable {
             buffer: create_material_buffer(device, 64),
             capacity: 64,
             texture_capacity,
+            terrain_slot: 0,
             generation: 0,
             texture_slots: 0,
             warned: false,
@@ -414,6 +435,11 @@ impl MaterialTable {
     /// Textures the array can hold on this device.
     pub fn texture_capacity(&self) -> u32 {
         self.texture_capacity
+    }
+
+    /// The table entry a traced terrain hit shades as. Valid after the first [`Self::upload`].
+    pub fn terrain_slot(&self) -> u32 {
+        self.terrain_slot
     }
 
     /// The texture views the array binds: the pool's live slots, with a fallback in the holes
@@ -443,22 +469,23 @@ impl MaterialTable {
         textures: &Pool<GpuTexture>,
     ) {
         let material_slots = slot_count(materials);
+        // One past them is the ground's.
+        self.terrain_slot = material_slots;
+        let entry_count = material_slots + 1;
         let texture_slots = slot_count(textures).min(self.texture_capacity);
         if texture_slots != self.texture_slots {
             self.texture_slots = texture_slots;
             self.generation += 1;
         }
-        if material_slots > self.capacity {
-            self.capacity = material_slots.next_power_of_two();
+        if entry_count > self.capacity {
+            self.capacity = entry_count.next_power_of_two();
             self.buffer = create_material_buffer(device, self.capacity);
             self.generation += 1;
         }
-        if material_slots == 0 {
-            return;
-        }
         let capacity = self.texture_capacity;
         let mut over = false;
-        let mut entries = vec![RayMaterial::zeroed(); material_slots as usize];
+        let mut entries = vec![RayMaterial::zeroed(); entry_count as usize];
+        entries[material_slots as usize] = RayMaterial::terrain();
         for (handle, material) in materials.iter() {
             entries[handle.index() as usize] = RayMaterial::new(material, |map| {
                 if !textures.contains(map.texture) {
@@ -566,8 +593,6 @@ pub(crate) struct RayTerrainTile {
     pub slot: u32,
     /// Bumped whenever the tile's heights change, which is what rebuilds its structure.
     pub version: u64,
-    /// What a traced hit on the ground shades as.
-    pub material: Handle<Material>,
 }
 
 /// Height samples across a terrain tile (`TERRAIN_SAMPLES` in `common/terrain.wgsl`).
@@ -913,7 +938,7 @@ impl RayScene {
                 blas: mesh.blas.clone(),
                 vertex_offset: mesh.range.vertex_offset,
                 index_offset: mesh.range.index_offset,
-                material: instance.material,
+                material: instance.material.index(),
                 model: instance.model,
                 previous_model: instance.previous_model,
                 masked: instance.masked,
@@ -937,7 +962,7 @@ impl RayScene {
                 // The indices are the source mesh's: skinning moves vertices and never
                 // re-topologises.
                 index_offset: source.index_offset,
-                material: skinned.instance.material,
+                material: skinned.instance.material.index(),
                 model: skinned.instance.model,
                 previous_model: skinned.instance.previous_model,
                 masked: skinned.instance.masked,
@@ -953,7 +978,7 @@ impl RayScene {
                 blas: grid.blas.clone(),
                 vertex_offset: grid.vertices.vertex_offset,
                 index_offset: indices.index_offset,
-                material: tile.material,
+                material: self.materials.terrain_slot(),
                 // The grid is already in world space, so the instance carries no transform.
                 model: Mat4::IDENTITY,
                 previous_model: Mat4::IDENTITY,
@@ -1000,7 +1025,7 @@ impl RayScene {
             objects.push(RayObject {
                 vertex_offset: placement.vertex_offset,
                 index_offset: placement.index_offset,
-                material: placement.material.index(),
+                material: placement.material,
                 flags,
                 previous_model: placement.previous_model.to_cols_array_2d(),
             });
@@ -1359,7 +1384,8 @@ struct Placement {
     blas: wgpu::Blas,
     vertex_offset: u32,
     index_offset: u32,
-    material: Handle<Material>,
+    /// The material's entry in the table, which for the ground is the table's own.
+    material: u32,
     model: Mat4,
     previous_model: Mat4,
     masked: bool,

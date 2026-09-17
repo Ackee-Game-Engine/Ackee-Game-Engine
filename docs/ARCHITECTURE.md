@@ -47,7 +47,8 @@ Ackee is a modular 3D and 2D game engine written in Rust. Gameplay code lives in
 | `ackee_project` | `ackee.toml` project files and `game.toml` launcher files, shared by the CLI, player and editor |
 | `ackee_editor_core` | Editor logic without UI: scene documents, undo/redo, world sync, picking, play-in-editor |
 | `ackee_editor` | The egui editor application (`ackee_editor`, started by `ackee edit`) |
-| `ackee_cli` | `ackee new / build / run / edit / bake / cook / package / parity` |
+| `ackee_mcp` | The Model Context Protocol server (`ackee mcp`): JSON-RPC 2.0 over stdio, the description table each engine area registers its tools and resources through, and the reader/dispatcher pair that runs them |
+| `ackee_cli` | `ackee new / build / run / edit / bake / cook / package / parity / mcp` |
 | `sdk/rust/ackee`, `ackee_macros` | Rust SDK |
 | `sdk/cpp` | C++ SDK |
 | `runtime/ackee_player` | Standalone player; also the executable of packaged games; `--listen` / `--connect` for networked play |

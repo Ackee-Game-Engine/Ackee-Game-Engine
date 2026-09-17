@@ -1,0 +1,17 @@
+[package]
+name = "ackee_mcp"
+description = "The Model Context Protocol server: JSON-RPC 2.0 over stdio, the tool description table and the engine's tool sets."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish = false
+
+[dependencies]
+ackee_core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

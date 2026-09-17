@@ -684,3 +684,86 @@ fn run_gives_the_player_the_projects_collision_layers() {
     assert!(!out.status.success());
     assert!(text(&out).contains("[physics.layers]"), "{}", text(&out));
 }
+
+/// Speaks the protocol to `ackee mcp` over a pipe: the handshake, a listing, an unknown
+/// method and a clean end when stdin closes.
+#[test]
+fn mcp_serves_the_protocol_over_stdio() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::Stdio;
+
+    let dir = scratch("mcp");
+    let out = ackee(&["new", "assistant_demo", "--lang", "rust"], &dir);
+    assert!(out.status.success(), "{}", text(&out));
+    let project = dir.join("assistant_demo");
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_ackee"))
+        .args(["mcp", project.to_str().unwrap(), "--allow", "read"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("ackee mcp starts");
+    let mut stdin = child.stdin.take().expect("stdin");
+    let mut stdout = BufReader::new(child.stdout.take().expect("stdout"));
+
+    fn send(stdin: &mut std::process::ChildStdin, line: &str) {
+        writeln!(stdin, "{line}").expect("the server is reading");
+        stdin.flush().expect("the server is reading");
+    }
+    let mut answer = |stdin: &mut std::process::ChildStdin, line: &str| {
+        send(stdin, line);
+        let mut reply = String::new();
+        stdout.read_line(&mut reply).expect("the server answers");
+        reply
+    };
+
+    let initialized = answer(
+        &mut stdin,
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{}}}"#,
+    );
+    assert!(
+        initialized.contains(r#""protocolVersion":"2025-06-18""#),
+        "{initialized}"
+    );
+    assert!(initialized.contains("assistant_demo"), "{initialized}");
+    assert!(initialized.contains(r#""name":"ackee""#), "{initialized}");
+
+    send(
+        &mut stdin,
+        r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+    );
+    let listed = answer(
+        &mut stdin,
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#,
+    );
+    assert!(listed.contains(r#""tools":[]"#), "{listed}");
+
+    let unknown = answer(&mut stdin, r#"{"jsonrpc":"2.0","id":3,"method":"nope"}"#);
+    assert!(unknown.contains("-32601"), "{unknown}");
+    let malformed = answer(&mut stdin, "{");
+    assert!(malformed.contains("-32700"), "{malformed}");
+
+    // Closing stdin ends the server.
+    drop(stdin);
+    let status = child.wait().expect("ackee mcp stops");
+    assert!(status.success());
+}
+
+#[test]
+fn mcp_refuses_a_permission_it_does_not_know_and_a_directory_that_is_not_a_project() {
+    let dir = scratch("mcp_bad");
+    let out = ackee(&["new", "picky", "--lang", "rust"], &dir);
+    assert!(out.status.success(), "{}", text(&out));
+
+    let out = ackee(&["mcp", "picky", "--allow", "read,fly"], &dir);
+    assert!(!out.status.success());
+    assert!(
+        text(&out).contains("`fly` is not a permission"),
+        "{}",
+        text(&out)
+    );
+
+    let out = ackee(&["mcp", "nowhere"], &dir);
+    assert!(!out.status.success());
+}

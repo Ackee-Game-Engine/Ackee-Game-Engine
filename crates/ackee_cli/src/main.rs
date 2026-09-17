@@ -11,9 +11,11 @@
 //! ackee cook [project-dir] [--out game.ackpak]
 //! ackee package [project-dir] [--out dir] [--static | --server]
 //! ackee parity [name...] [--samples dir] [--out dir]
+//! ackee mcp [project-dir] [--scene level.ron] [--allow read,edit,code,build,run,live]
 //! ```
 
 mod builder;
+mod mcp;
 mod package;
 mod parity;
 mod paths;
@@ -66,6 +68,11 @@ USAGE:
         Run every sample in <samples>/parity.toml (or the named ones) in C++ and Rust
         with the same input and check that screenshots and reports are identical, for
         dynamic and (where the table says so) packaged builds.
+    ackee mcp [project-dir] [--scene level.ron] [--allow read,edit,code,build,run,live]
+        Serve the Model Context Protocol on stdin and stdout, so an assistant (Claude
+        Code, Claude Desktop, Cursor) can work on the project: read and edit scenes and
+        assets, write gameplay, build it, run replays and read logs. --allow replaces the
+        permissions the server is given (the default is everything but `live`).
     ackee --version";
 
 fn main() -> ExitCode {
@@ -93,6 +100,7 @@ fn run(args: &[String]) -> Result<(), String> {
         "cook" => cmd_cook(rest),
         "package" => cmd_package(rest),
         "parity" => cmd_parity(rest),
+        "mcp" => cmd_mcp(rest),
         "--version" | "-V" => {
             println!("ackee {}", env!("CARGO_PKG_VERSION"));
             Ok(())
@@ -380,6 +388,12 @@ fn run_server(
     } else {
         Err(format!("server exited with {status}"))
     }
+}
+
+fn cmd_mcp(args: &[String]) -> Result<(), String> {
+    let parsed = parse(args, &[], &["--scene", "--allow"])?;
+    let dir = parsed.project_dir()?;
+    mcp::run(&dir, parsed.value("--scene"), parsed.value("--allow"))
 }
 
 fn cmd_bake(args: &[String]) -> Result<(), String> {

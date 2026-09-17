@@ -133,9 +133,10 @@ its own structures into.
 queries are Shader Model 6.5 and wgpu compiles HLSL with FXC unless DXC is there to be found;
 FXC stops at Shader Model 5.1, so an adapter with raytracing tier 1.1 reports the feature
 missing and the backend gets the blame for the compiler's limit. Shipping `dxcompiler.dll` and
-`dxil.dll` beside the binary is enough — wgpu's default `Dx12Compiler::Auto` loads them and
-falls back to FXC — and the `static-dxc` feature links DXC in instead, at the cost of needing
-Visual Studio's ATL component to build. Metal has no implementation. The check is the adapter's
+`dxil.dll` beside the binary is enough: wgpu's default `Dx12Compiler::Auto` loads them and
+falls back to FXC. (wgpu can also link DXC statically, which would save shipping the two files;
+that wants Visual Studio's ATL component to build and is not done here.) Metal has no
+implementation. The check is the adapter's
 own answer rather than a backend list, so none of this is a special case; what the engine adds
 is `RenderCaps::why_no_ray_query`, because "this card cannot trace" and "this build cannot
 compile the shader" are the same silence otherwise.

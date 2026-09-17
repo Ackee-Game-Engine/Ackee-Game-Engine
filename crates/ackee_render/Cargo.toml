@@ -8,12 +8,6 @@ license.workspace = true
 authors.workspace = true
 publish = false
 
-[features]
-# Link DXC into the binary instead of loading `dxcompiler.dll` beside it, which is what lets
-# D3D12 report ray queries (Shader Model 6.5). Off by default: it needs Visual Studio's ATL
-# component to link, which a plain "Desktop development with C++" install does not have.
-static-dxc = ["wgpu/static-dxc"]
-
 [dependencies]
 ackee_asset.workspace = true
 ackee_core.workspace = true

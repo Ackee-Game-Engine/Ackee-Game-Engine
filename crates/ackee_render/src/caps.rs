@@ -119,7 +119,7 @@ impl RenderCaps {
         if backend == wgpu::Backend::Dx12 {
             return Some(concat!(
                 "the D3D12 backend needs DXC for Shader Model 6.5: put dxcompiler.dll ",
-                "and dxil.dll beside the executable, or build with the `static-dxc` feature",
+                "and dxil.dll beside the executable",
             ));
         }
         Some("the adapter does not offer ray queries")
@@ -307,7 +307,7 @@ mod tests {
 
         let dx12 = why(none, wgpu::Backend::Dx12, false).expect("D3D12 has an explanation");
         assert!(dx12.contains("dxcompiler.dll"), "it names the file: {dx12}");
-        assert!(dx12.contains("static-dxc"), "and the other way: {dx12}");
+        assert!(dx12.contains("dxil.dll"), "and the other one: {dx12}");
 
         // Vulkan has no such excuse, and a forced fallback is not the adapter's doing.
         let vulkan = why(none, wgpu::Backend::Vulkan, false).expect("an explanation");

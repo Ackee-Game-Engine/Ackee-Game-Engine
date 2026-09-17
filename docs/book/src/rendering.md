@@ -464,11 +464,9 @@ HLSL with FXC — which stops at Shader Model 5.1 — unless DXC is there to be 
 card that has the hardware reports the capability *missing* until you give it a compiler. Two
 ways to do that:
 
-- Put `dxcompiler.dll` and `dxil.dll` next to the executable. They come from
-  [DirectXShaderCompiler releases](https://github.com/microsoft/DirectXShaderCompiler/releases)
-  (v1.8.2502 or newer), and wgpu loads them by itself.
-- Or build with the `static-dxc` feature, which links DXC in and needs no loose files. It needs
-  Visual Studio's ATL component installed to build.
+Put `dxcompiler.dll` and `dxil.dll` next to the executable. They come from
+[DirectXShaderCompiler releases](https://github.com/microsoft/DirectXShaderCompiler/releases)
+(v1.8.2502 or newer), and wgpu loads them by itself.
 
 When ray tracing is off on a card that looks like it should trace, the log says which of these
 is missing:

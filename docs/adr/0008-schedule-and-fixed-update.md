@@ -12,7 +12,7 @@ Some systems must run before or after engine systems without knowing their posit
 
 Two constraints limit what can change:
 - Existing games, replays and C++/Rust parity reports must not change.
-- The engine is single-threaded, and will stay so until the multi-threaded scheduler on the roadmap.
+- The engine is single-threaded, and will stay so until the multi-threaded scheduler on the roadmap. *(Superseded: [ADR 0032](0032-parallel-schedule.md) is that scheduler. Stages now run systems that have declared what they touch beside one another. The stage's serial order — the one this ADR describes — is still what the stage means, and `ACKEE_THREADS=1` still runs exactly it.)*
 
 ## Decision
 - **Stages.** A frame runs `PreUpdate`, then `FixedUpdate` zero or more times, then `Update`, then `PostUpdate`; rendering follows. `ackee_engine::schedule::Schedule` owns the systems, and both the `App` and the editor's play mode run one.

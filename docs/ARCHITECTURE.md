@@ -25,14 +25,14 @@ Ackee is a modular 3D and 2D game engine written in Rust. Gameplay code lives in
 ## Crates
 | Crate | Responsibility |
 |---|---|
-| `ackee_core` | Math (glam), logging (tracing), time, generational handles, errors, the frame profiler |
+| `ackee_core` | Math (glam), logging (tracing), time, generational handles, errors, the frame profiler, the engine's worker pool (`tasks`) |
 | `ackee_ecs` | Archetype ECS with runtime-registered component types |
 | `ackee_reflect` | Type descriptors (fields, offsets, types and metadata), values, engine-allocated strings and arrays, function and event descriptions shared by both languages, `Reflect` for engine types, and the binary value encoding |
 | `ackee_reflect_derive` | `#[derive(Reflect)]` for engine types |
 | `ackee_platform` | Window, input devices, input action maps |
 | `ackee_render` | wgpu renderer: GPU scene, PBR material templates, clustered lights, cascaded and local shadows, image-based lighting and light probes, screen-space ambient occlusion and TAA, skinned meshes, sprites, particles, post-processing, in-game UI |
 | `ackee_asset` | glTF (meshes, materials, skins, animation clips) and image import, cooked models, textures, environments and light probe volumes |
-| `ackee_bake` | Light baking: a deterministic CPU path tracer (BVH, rayon) that fills light probe volumes |
+| `ackee_bake` | Light baking: a deterministic CPU path tracer (BVH) that fills light probe volumes on the engine's pool |
 | `ackee_vfs` | Virtual file system: mounted sources (`.ackpak` packs, directories) over the disk, blocking and asynchronous reads, a small I/O worker pool |
 | `ackee_scene` | Transforms, scene/prefab serialization, stable scene ids, the reflected engine component registry, UI draw commands, seeded random numbers |
 | `ackee_physics` | rapier3d integration |
@@ -126,7 +126,7 @@ When a module file changes (debounced, so the linker can finish writing):
 3. Point the type records at the new code and unload the old library. Types that disappeared are removed from their entities; new types are registered.
 4. Construct new objects and restore properties by name and type. Properties that still held the old default take the new default instead, so editing a default in source updates the running game, while values changed at runtime are kept.
 
-### 7. Frame loop ([ADR 0008](adr/0008-schedule-and-fixed-update.md))
+### 7. Frame loop ([ADR 0008](adr/0008-schedule-and-fixed-update.md), [ADR 0032](adr/0032-parallel-schedule.md))
 A `Schedule` runs four stages every frame. `FixedUpdate` runs once per whole step accumulated in the `FixedTime` resource: 60 Hz by default, at most 8 steps a frame. Systems keep the order they were added unless they name systems to run `before` or `after`.
 
 `game::add_game_systems` registers gameplay (labels in `game::labels`):
@@ -134,6 +134,8 @@ A `Schedule` runs four stages every frame. `FixedUpdate` runs once per whole ste
 - **FixedUpdate:** interpolation snapshot, then network input, then scripts' `on_fixed_tick`, then fixed-step animation sampling, then the ragdoll drive, then terrain colliders, then one physics step, then the ragdoll read-back, then the network tick.
 - **Update:** scripts' `on_begin_play` and `on_tick`, then engine requests made by scripts (sounds, prefab spawns, particle bursts, status text, save/load), then network ids, then skeletal animation, sprite animation and particles, then UI images, then texture and model hot reload.
 - **PostUpdate:** transform propagation, then network smoothing and send.
+
+A system that declares what it touches (`SystemAccess`) gets a `SystemWorld` view instead of the whole world, and the stage runs it beside any system its declaration proves it cannot see; anything undeclared is exclusive and runs alone. The stage's **serial order** — the one above — is still what it means: change ticks are handed out in that order before the stage starts, and each parallel system's commands are merged in it. `ACKEE_THREADS=1` runs the same schedule inline on one thread. `cargo run -p ackee_engine --example describe_schedule` prints the layers and every declaration; the book's [Threads](book/src/threads.md) chapter covers the rest.
 
 `GamePlugin` adds these (plus scene-file reload) to an `App`, and the editor runs a `game_schedule` in play mode. Rendering follows. With a frame time equal to the fixed step, as in replays, a frame is exactly one physics step followed by the scripts. Entities with `Interpolated` are drawn blended between their last two fixed-step transforms.
 

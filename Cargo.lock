@@ -62,6 +62,7 @@ name = "ackee_bake"
 version = "0.1.0"
 dependencies = [
  "ackee_asset",
+ "ackee_core",
  "ackee_scene",
  "glam 0.33.7",
  "rayon",

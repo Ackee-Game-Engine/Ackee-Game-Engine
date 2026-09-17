@@ -40,6 +40,7 @@ dependencies = [
 name = "ackee_asset"
 version = "0.1.0"
 dependencies = [
+ "ackee_core",
  "ackee_vfs",
  "bevy_mikktspace",
  "block_compression",
@@ -288,6 +289,7 @@ dependencies = [
  "ackee_terrain",
  "bytemuck",
  "fontdue",
+ "naga",
  "pollster",
  "tracing",
  "wgpu",

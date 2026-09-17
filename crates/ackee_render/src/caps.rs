@@ -12,6 +12,12 @@
 //! Full, like compressed textures. A feature that uses it says what it does on Full without it
 //! and on Downlevel, and the Downlevel output is unchanged either way. `ACKEE_RAY_TRACING=off`
 //! forces the fallbacks on a GPU that has ray queries, for tests.
+//!
+//! Mesh shaders are the same kind of axis. [`RenderCaps::gpu_driven`] says the GPU can cull
+//! meshlets in a compute pass and draw them through indirect arguments it wrote itself, which
+//! every Full GPU can; [`RenderCaps::mesh_shaders`] says it can also do it with task and mesh
+//! shaders, which skips the indirect arguments where it exists and draws the same frame where
+//! it does not. `ACKEE_MESH_SHADERS=off` takes the second away, leaving the compute path.
 
 /// A rendering capability tier.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -59,6 +65,17 @@ pub struct RenderCaps {
     /// Material textures can be bound as one partially bound array indexed non-uniformly, so a
     /// traced hit can read the material it landed on. Needs the Full tier.
     pub bindless_materials: bool,
+    /// Static meshes are culled per meshlet in compute passes and drawn through indirect
+    /// arguments the GPU wrote, instead of being culled per object on the CPU. Compute
+    /// shaders, storage buffers and indirect draws, which is what the Full tier is — so this
+    /// is on wherever Full is, and is its own field so the meshlet paths read as what they
+    /// need rather than as the name of a tier.
+    pub gpu_driven: bool,
+    /// Meshlets can be drawn by task and mesh shaders (`EXPERIMENTAL_MESH_SHADER`) rather than
+    /// by a compute cull writing indirect arguments. Needs [`RenderCaps::gpu_driven`], the
+    /// feature, and limits at least as high as wgpu's recommended minimums.
+    /// `ACKEE_MESH_SHADERS=off` clears it.
+    pub mesh_shaders: bool,
 }
 
 impl RenderCaps {
@@ -71,6 +88,11 @@ impl RenderCaps {
     /// not required here.
     pub const RAY_QUERY_FEATURES: wgpu::Features = wgpu::Features::EXPERIMENTAL_RAY_QUERY;
 
+    /// What an adapter must have for [`RenderCaps::mesh_shaders`]. Task and mesh shaders are
+    /// one feature in wgpu; multiview and point output are separate ones the engine does not
+    /// use.
+    pub const MESH_SHADER_FEATURES: wgpu::Features = wgpu::Features::EXPERIMENTAL_MESH_SHADER;
+
     /// What an adapter must have for [`RenderCaps::bindless_materials`]: an array of textures
     /// in a binding, indexed by a value that differs between the lanes of a wave, with holes
     /// where a material has no map of that kind.
@@ -81,11 +103,70 @@ impl RenderCaps {
     /// Whether `ACKEE_RAY_TRACING` asks for the fallbacks. Anything but `off`, `0` or `false`
     /// leaves ray tracing to the adapter.
     pub fn ray_tracing_forced_off() -> bool {
-        std::env::var("ACKEE_RAY_TRACING")
-            .ok()
-            .is_some_and(|value| {
-                matches!(value.to_ascii_lowercase().as_str(), "off" | "0" | "false")
-            })
+        forced_off("ACKEE_RAY_TRACING")
+    }
+
+    /// Whether `ACKEE_MESH_SHADERS` asks for the compute culling path on a GPU that has mesh
+    /// shaders. The two paths draw the same frame, which is how the tests compare them on one
+    /// machine.
+    pub fn mesh_shaders_forced_off() -> bool {
+        forced_off("ACKEE_MESH_SHADERS")
+    }
+
+    /// Whether some limits reach what a mesh pipeline needs: wgpu's recommended minimums,
+    /// which are the lowest values any desktop implementation offers. A GPU with the feature
+    /// but smaller limits (the Intel Macs cap a mesh workgroup low enough that mesh shaders
+    /// stop being worth it) takes the compute path, at the cost of a little throughput.
+    pub fn mesh_shader_limits(limits: &wgpu::Limits) -> bool {
+        let wanted =
+            wgpu::Limits::downlevel_defaults().using_recommended_minimum_mesh_shader_values();
+        // Only the mesh-shader limits; the rest of `wanted` is the baseline the device is
+        // already created against.
+        [
+            (
+                wanted.max_task_workgroup_total_count,
+                limits.max_task_workgroup_total_count,
+            ),
+            (
+                wanted.max_task_workgroups_per_dimension,
+                limits.max_task_workgroups_per_dimension,
+            ),
+            (
+                wanted.max_mesh_workgroup_total_count,
+                limits.max_mesh_workgroup_total_count,
+            ),
+            (
+                wanted.max_mesh_workgroups_per_dimension,
+                limits.max_mesh_workgroups_per_dimension,
+            ),
+            (
+                wanted.max_task_invocations_per_workgroup,
+                limits.max_task_invocations_per_workgroup,
+            ),
+            (
+                wanted.max_task_invocations_per_dimension,
+                limits.max_task_invocations_per_dimension,
+            ),
+            (
+                wanted.max_mesh_invocations_per_workgroup,
+                limits.max_mesh_invocations_per_workgroup,
+            ),
+            (
+                wanted.max_mesh_invocations_per_dimension,
+                limits.max_mesh_invocations_per_dimension,
+            ),
+            (wanted.max_task_payload_size, limits.max_task_payload_size),
+            (
+                wanted.max_mesh_output_vertices,
+                limits.max_mesh_output_vertices,
+            ),
+            (
+                wanted.max_mesh_output_primitives,
+                limits.max_mesh_output_primitives,
+            ),
+        ]
+        .iter()
+        .all(|&(wanted, have)| have >= wanted)
     }
 
     /// Why an adapter that looks like it should trace does not, or `None` when there is
@@ -143,6 +224,7 @@ impl RenderCaps {
         Self {
             float_render_targets: float_targets,
             ray_query: detected.ray_query && !forced_off,
+            mesh_shaders: detected.mesh_shaders && !Self::mesh_shaders_forced_off(),
             ..detected
         }
     }
@@ -202,8 +284,26 @@ impl RenderCaps {
             // adds D3D12 or Metal turns this on with no change here.
             ray_query: full && features.contains(Self::RAY_QUERY_FEATURES),
             bindless_materials: full && features.contains(Self::BINDLESS_FEATURES),
+            // The Full tier is compute, storage buffers and indirect draws, which is exactly
+            // what a GPU-driven path needs. Spelled out rather than written as `full` so a
+            // later change to the tier has to say what it means for meshlets.
+            gpu_driven: full && compute_shaders && storage_buffers && indirect_draws,
+            mesh_shaders: full
+                && compute_shaders
+                && storage_buffers
+                && indirect_draws
+                && features.contains(Self::MESH_SHADER_FEATURES)
+                && Self::mesh_shader_limits(limits),
         }
     }
+}
+
+/// Whether an environment variable asks for a capability's fallback. Anything but `off`, `0`
+/// or `false` leaves the answer to the adapter.
+fn forced_off(name: &str) -> bool {
+    std::env::var(name)
+        .ok()
+        .is_some_and(|value| matches!(value.to_ascii_lowercase().as_str(), "off" | "0" | "false"))
 }
 
 #[cfg(test)]
@@ -289,6 +389,57 @@ mod tests {
         // It is an axis on top of Full, so forcing Downlevel takes it away with everything else.
         let forced = caps(ray, Some("downlevel"));
         assert!(!forced.ray_query && !forced.bindless_materials);
+    }
+
+    /// Mesh shaders need the feature *and* limits that make a mesh pipeline worth compiling,
+    /// and the GPU-driven path underneath them needs neither.
+    #[test]
+    fn mesh_shaders_are_an_axis_on_top_of_the_gpu_driven_path() {
+        let downlevel = wgpu::DownlevelCapabilities::default();
+        let webgl = wgpu::DownlevelCapabilities {
+            flags: wgpu::DownlevelFlags::empty(),
+            ..Default::default()
+        };
+        let big = wgpu::Limits::default().using_recommended_minimum_mesh_shader_values();
+        let plain = wgpu::Limits::default();
+        let mesh = RenderCaps::MESH_SHADER_FEATURES;
+        let caps = |downlevel, limits, features, requested| {
+            RenderCaps::from_parts(
+                downlevel,
+                limits,
+                features,
+                wgpu::Backend::Vulkan,
+                requested,
+            )
+        };
+
+        // Every Full GPU drives itself; mesh shaders want the feature as well.
+        let full = caps(&downlevel, &plain, wgpu::Features::empty(), None);
+        assert!(full.gpu_driven && !full.mesh_shaders);
+        let with_mesh = caps(&downlevel, &big, mesh, None);
+        assert!(with_mesh.gpu_driven && with_mesh.mesh_shaders);
+
+        // The feature without the limits is a GPU the compute path has to carry.
+        assert!(!caps(&downlevel, &plain, mesh, None).mesh_shaders);
+        assert!(!RenderCaps::mesh_shader_limits(&plain));
+        assert!(RenderCaps::mesh_shader_limits(&big));
+        // One limit short of the minimum is short of it.
+        let short = wgpu::Limits {
+            max_mesh_output_vertices: 64,
+            ..big.clone()
+        };
+        assert!(!RenderCaps::mesh_shader_limits(&short));
+
+        // Both are axes on top of Full: Downlevel has neither, forced or detected.
+        let forced = caps(&downlevel, &big, mesh, Some("downlevel"));
+        assert!(!forced.gpu_driven && !forced.mesh_shaders);
+        let webgl2 = caps(
+            &webgl,
+            &wgpu::Limits::downlevel_webgl2_defaults(),
+            mesh,
+            None,
+        );
+        assert!(!webgl2.gpu_driven && !webgl2.mesh_shaders);
     }
 
     /// A D3D12 adapter without ray queries is usually a missing compiler rather than a card

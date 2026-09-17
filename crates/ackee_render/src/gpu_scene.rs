@@ -168,6 +168,19 @@ pub struct RenderStats {
     pub gpu_particles: bool,
     /// Debug line segments drawn.
     pub debug_lines: u32,
+    /// Whether the frame's static meshes were culled and drawn by the GPU (the meshlet path).
+    pub gpu_driven: bool,
+    /// Whether task and mesh shaders drew them, rather than a compute cull writing indirect
+    /// arguments. The two draw the same frame; this says which one did.
+    pub mesh_shader_draws: bool,
+    /// Meshlets the frame offered the GPU, over every static draw.
+    pub meshlets: u32,
+    /// Meshlets the GPU dropped: outside the view, facing away, or behind something.
+    /// Counted on the GPU and read back a frame or two late, so it is a number from a recent
+    /// frame rather than this one.
+    pub meshlets_culled: u32,
+    /// Of those, the ones the depth pyramid dropped.
+    pub meshlets_occluded: u32,
     /// Terrain quadtree nodes drawn in the forward pass.
     pub terrain_nodes: u32,
     /// Terrain nodes drawn into the shadow cascades, summed over the cascades.

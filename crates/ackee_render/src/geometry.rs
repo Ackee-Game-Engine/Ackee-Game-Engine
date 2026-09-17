@@ -1,0 +1,483 @@
+//! The geometry arena: every static mesh's vertices, indices and meshlets in a handful of
+//! storage buffers, so a pass that has no draw to hang a binding off can still read them.
+//!
+//! Two features need this and want the same bytes. A ray comes back with an instance, a
+//! primitive and two barycentrics, and has to find the triangle from those numbers alone
+//! ([`crate::ray_scene`]). A meshlet cull comes back with an object and a meshlet index, and
+//! has to find the meshlet's vertices the same way ([`crate::meshlets`]). Keeping one copy for
+//! both is the whole point: a scene that traces *and* drives itself would otherwise hold every
+//! mesh three times over.
+//!
+//! The arena is five regions with a free list each:
+//!
+//! - **vertices**, [`ARENA_VERTEX_FLOATS`] floats each, in the layout `Vertex` in
+//!   `renderer.rs` declares. A BLAS is built straight out of this region, which is why it is
+//!   floats rather than a struct: a WGSL struct of the engine's 56-byte vertex would be padded
+//!   to 64 and stop matching the buffer.
+//! - **indices**, one `u32` each, mesh-local, so a BLAS built from a range passes
+//!   `first_vertex` and the shader adds it back.
+//! - **meshlet descriptors**, one [`crate::meshlets::MeshletGpu`] each.
+//! - **meshlet vertices**, one `u32` each: the mesh-local vertex index a meshlet's local index
+//!   resolves to.
+//! - **meshlet triangles**, one `u32` per four local indices, packed a byte each.
+//!
+//! A mesh keeps the ranges it was given ([`ArenaRange`], [`MeshletRange`]) and goes on drawing
+//! from its own vertex and index buffers: the arena is a second copy, for the passes that
+//! cannot bind one.
+//!
+//! Ranges come from free lists, so replacing a mesh reuses the space the old one had. Growing
+//! a region reallocates it, which bumps [`GeometryArena::generation`] — every bind group and
+//! every acceleration structure built against the old buffer is then stale.
+
+/// Floats per arena vertex. Must match `Vertex` in `renderer.rs` and `ray_vertex` in
+/// `common/ray_scene.wgsl`: position (3), normal (3), uv (2), tangent (4), uv1 (2).
+pub(crate) const ARENA_VERTEX_FLOATS: u32 = 14;
+/// Bytes per arena vertex, which is also the BLAS vertex stride.
+pub(crate) const ARENA_VERTEX_STRIDE: u64 = ARENA_VERTEX_FLOATS as u64 * 4;
+
+/// Vertices the arena starts with, and the smallest it grows by.
+const ARENA_MIN_VERTICES: u32 = 4096;
+/// Indices the arena starts with.
+const ARENA_MIN_INDICES: u32 = 8192;
+
+/// Where a mesh sits in the [`GeometryArena`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ArenaRange {
+    /// First vertex, counted in vertices.
+    pub vertex_offset: u32,
+    pub vertex_count: u32,
+    /// First index, counted in indices. The values stored are mesh-local, so a BLAS built from
+    /// this range passes `first_vertex: vertex_offset` and the shader adds it back by hand.
+    pub index_offset: u32,
+    pub index_count: u32,
+}
+
+/// A free run of slots, counted in elements.
+#[derive(Debug, Clone, Copy)]
+struct Run {
+    start: u32,
+    len: u32,
+}
+
+/// Which elements of a region are in use: everything below `used` except the runs in `free`.
+#[derive(Debug, Default)]
+struct FreeList {
+    /// The first element past everything handed out.
+    used: u32,
+    /// Holes below `used`, sorted by start and never touching each other.
+    free: Vec<Run>,
+}
+
+impl FreeList {
+    /// A run of `count` elements, from a hole if one fits and otherwise past `used`. First
+    /// fit: the list is short (it only grows when a mesh is replaced by a smaller one), and
+    /// first fit keeps the order the arena was filled in, so a rebuild is deterministic.
+    fn allocate(&mut self, count: u32) -> u32 {
+        if count == 0 {
+            return 0;
+        }
+        if let Some(index) = self.free.iter().position(|run| run.len >= count) {
+            let run = self.free[index];
+            if run.len == count {
+                self.free.remove(index);
+            } else {
+                self.free[index] = Run {
+                    start: run.start + count,
+                    len: run.len - count,
+                };
+            }
+            return run.start;
+        }
+        let start = self.used;
+        self.used += count;
+        start
+    }
+
+    /// Gives a run back, merging it with the runs on either side.
+    fn free(&mut self, start: u32, count: u32) {
+        if count == 0 {
+            return;
+        }
+        // A run at the very end lowers the used mark instead of joining the list, together
+        // with any holes it now touches, so an arena filled and emptied goes back to empty.
+        if start + count == self.used {
+            self.used = start;
+            while let Some(index) = self
+                .free
+                .iter()
+                .position(|run| run.start + run.len == self.used)
+            {
+                self.used = self.free.remove(index).start;
+            }
+            return;
+        }
+        let index = self.free.partition_point(|run| run.start < start);
+        self.free.insert(index, Run { start, len: count });
+        // Merge with the next run, then with the previous one.
+        if index + 1 < self.free.len()
+            && self.free[index].start + self.free[index].len == self.free[index + 1].start
+        {
+            self.free[index].len += self.free[index + 1].len;
+            self.free.remove(index + 1);
+        }
+        if index > 0
+            && self.free[index - 1].start + self.free[index - 1].len == self.free[index].start
+        {
+            self.free[index - 1].len += self.free[index].len;
+            self.free.remove(index);
+        }
+    }
+}
+
+/// A growable buffer of fixed-size elements with a free list.
+#[derive(Debug)]
+struct Region {
+    buffer: wgpu::Buffer,
+    element_size: u64,
+    /// Elements the buffer holds.
+    capacity: u32,
+    slots: FreeList,
+    label: &'static str,
+}
+
+impl Region {
+    fn new(device: &wgpu::Device, label: &'static str, element_size: u64, capacity: u32) -> Self {
+        Self {
+            buffer: create_arena_buffer(device, label, element_size * u64::from(capacity)),
+            element_size,
+            capacity,
+            slots: FreeList::default(),
+            label,
+        }
+    }
+
+    /// A run of `count` elements, growing the buffer when the free list has to reach past it.
+    /// Returns the offset and whether the buffer was reallocated.
+    fn allocate(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, count: u32) -> (u32, bool) {
+        let start = self.slots.allocate(count);
+        if start + count <= self.capacity {
+            return (start, false);
+        }
+        self.grow(device, queue, (start + count).next_power_of_two());
+        (start, true)
+    }
+
+    /// Reallocates to `capacity` elements, copying what is there.
+    fn grow(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, capacity: u32) {
+        let bigger =
+            create_arena_buffer(device, self.label, self.element_size * u64::from(capacity));
+        // The whole old buffer: `slots.used` already counts the run this growth is for, which
+        // has not been written yet.
+        let kept = self.buffer.size().min(bigger.size());
+        if kept > 0 {
+            let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("ackee arena growth"),
+            });
+            encoder.copy_buffer_to_buffer(&self.buffer, 0, &bigger, 0, kept);
+            queue.submit([encoder.finish()]);
+        }
+        self.buffer = bigger;
+        self.capacity = capacity;
+    }
+
+    /// Gives a run of `count` elements at `start` back to the free list.
+    fn free(&mut self, start: u32, count: u32) {
+        self.slots.free(start, count);
+    }
+
+    fn write(&self, queue: &wgpu::Queue, offset: u32, bytes: &[u8]) {
+        if !bytes.is_empty() {
+            queue.write_buffer(&self.buffer, u64::from(offset) * self.element_size, bytes);
+        }
+    }
+}
+
+fn create_arena_buffer(device: &wgpu::Device, label: &'static str, size: u64) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some(label),
+        size: size.max(4),
+        usage: wgpu::BufferUsages::STORAGE
+            | wgpu::BufferUsages::BLAS_INPUT
+            | wgpu::BufferUsages::COPY_DST
+            | wgpu::BufferUsages::COPY_SRC,
+        mapped_at_creation: false,
+    })
+}
+
+/// Every mesh's vertices and indices in two storage buffers a ray can read.
+#[derive(Debug)]
+pub(crate) struct GeometryArena {
+    vertices: Region,
+    indices: Region,
+    /// One [`crate::meshlets::MeshletGpu`] per entry.
+    meshlets: Region,
+    /// One arena vertex index per entry.
+    meshlet_vertices: Region,
+    /// Four local triangle indices per entry, a byte each.
+    meshlet_triangles: Region,
+    /// Bumped whenever a buffer is reallocated, so the bind group and every BLAS built from
+    /// the old buffer are rebuilt.
+    generation: u64,
+}
+
+impl GeometryArena {
+    pub fn new(device: &wgpu::Device) -> Self {
+        Self {
+            vertices: Region::new(
+                device,
+                "ackee arena vertices",
+                4,
+                ARENA_MIN_VERTICES * ARENA_VERTEX_FLOATS,
+            ),
+            indices: Region::new(device, "ackee arena indices", 4, ARENA_MIN_INDICES),
+            meshlets: Region::new(
+                device,
+                "ackee arena meshlets",
+                size_of::<crate::meshlets::MeshletGpu>() as u64,
+                ARENA_MIN_MESHLETS,
+            ),
+            meshlet_vertices: Region::new(
+                device,
+                "ackee arena meshlet vertices",
+                4,
+                ARENA_MIN_MESHLETS * 32,
+            ),
+            meshlet_triangles: Region::new(
+                device,
+                "ackee arena meshlet triangles",
+                4,
+                ARENA_MIN_MESHLETS * 32,
+            ),
+            generation: 0,
+        }
+    }
+
+    pub fn vertex_buffer(&self) -> &wgpu::Buffer {
+        &self.vertices.buffer
+    }
+
+    pub fn index_buffer(&self) -> &wgpu::Buffer {
+        &self.indices.buffer
+    }
+
+    /// Bumped when either buffer is reallocated: bind groups and BLASes made before it are
+    /// stale.
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// Space for `source.vertex_count` vertices, for something that fills them on the GPU: a
+    /// skinned mesh's pose or a terrain tile's grid. The indices come from `source`, which is
+    /// what makes a posed mesh share its topology with the one it was posed from.
+    pub fn reserve(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        source: &ArenaRange,
+    ) -> ArenaRange {
+        let floats = source.vertex_count * ARENA_VERTEX_FLOATS;
+        let (float_offset, grew) = self.vertices.allocate(device, queue, floats);
+        if grew {
+            self.generation += 1;
+        }
+        ArenaRange {
+            vertex_offset: float_offset / ARENA_VERTEX_FLOATS,
+            vertex_count: source.vertex_count,
+            index_offset: source.index_offset,
+            index_count: source.index_count,
+        }
+    }
+
+    /// Appends a mesh. `vertices` is [`ARENA_VERTEX_FLOATS`] floats per vertex and `indices`
+    /// are mesh-local.
+    pub fn insert(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        vertices: &[u8],
+        indices: &[u32],
+    ) -> ArenaRange {
+        let floats = u32::try_from(vertices.len() / 4).expect("mesh has too many vertices");
+        let vertex_count = floats / ARENA_VERTEX_FLOATS;
+        let index_count = u32::try_from(indices.len()).expect("mesh has too many indices");
+        let (float_offset, grew_vertices) = self.vertices.allocate(device, queue, floats);
+        let (index_offset, grew_indices) = self.indices.allocate(device, queue, index_count);
+        if grew_vertices || grew_indices {
+            self.generation += 1;
+        }
+        self.vertices.write(queue, float_offset, vertices);
+        self.indices
+            .write(queue, index_offset, bytemuck::cast_slice(indices));
+        ArenaRange {
+            vertex_offset: float_offset / ARENA_VERTEX_FLOATS,
+            vertex_count,
+            index_offset,
+            index_count,
+        }
+    }
+
+    /// Gives a mesh's space back (a replaced mesh; nothing else frees one).
+    pub fn remove(&mut self, range: ArenaRange) {
+        self.vertices.free(
+            range.vertex_offset * ARENA_VERTEX_FLOATS,
+            range.vertex_count * ARENA_VERTEX_FLOATS,
+        );
+        self.indices.free(range.index_offset, range.index_count);
+    }
+}
+
+/// Where a mesh's meshlets sit in the arena, or nothing for a mesh that has none: a skinned
+/// one, which stays on the vertex path, or one uploaded before the arena existed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct MeshletRange {
+    /// First descriptor, counted in descriptors.
+    pub offset: u32,
+    pub count: u32,
+    /// First entry of the mesh's run in the meshlet vertex table, counted in entries. The
+    /// descriptors' own `vertex_offset` is relative to this, so a mesh's table is written once
+    /// and never patched.
+    pub vertex_offset: u32,
+    pub vertex_count: u32,
+    /// First word of the mesh's run in the triangle table, counted in words (four local
+    /// indices each).
+    pub triangle_offset: u32,
+    pub triangle_words: u32,
+}
+
+/// Meshlet descriptors the arena starts with.
+const ARENA_MIN_MESHLETS: u32 = 1024;
+
+impl GeometryArena {
+    pub fn meshlet_buffer(&self) -> &wgpu::Buffer {
+        &self.meshlets.buffer
+    }
+
+    pub fn meshlet_vertex_buffer(&self) -> &wgpu::Buffer {
+        &self.meshlet_vertices.buffer
+    }
+
+    pub fn meshlet_triangle_buffer(&self) -> &wgpu::Buffer {
+        &self.meshlet_triangles.buffer
+    }
+
+    /// Appends a mesh's meshlets: the descriptors, the vertex table and the triangle table.
+    ///
+    /// The descriptors are written with their offsets already shifted into the arena, so a
+    /// shader reads a meshlet's tables without knowing which mesh it came from. The triangle
+    /// table is padded to a whole word per mesh, which the cooked data already is.
+    pub fn insert_meshlets(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        data: &ackee_asset::meshlets::MeshletData,
+        mesh: &ArenaRange,
+    ) -> MeshletRange {
+        let count = u32::try_from(data.meshlets.len()).expect("a mesh has few enough meshlets");
+        let vertex_count = u32::try_from(data.vertices.len()).expect("few enough entries");
+        let mut triangles = data.triangles.clone();
+        while !triangles.len().is_multiple_of(4) {
+            triangles.push(0);
+        }
+        let triangle_words = u32::try_from(triangles.len() / 4).expect("few enough words");
+
+        let (offset, grew_meshlets) = self.meshlets.allocate(device, queue, count);
+        let (vertex_offset, grew_vertices) =
+            self.meshlet_vertices.allocate(device, queue, vertex_count);
+        let (triangle_offset, grew_triangles) =
+            self.meshlet_triangles
+                .allocate(device, queue, triangle_words);
+        if grew_meshlets || grew_vertices || grew_triangles {
+            self.generation += 1;
+        }
+
+        let descriptors: Vec<crate::meshlets::MeshletGpu> = data
+            .meshlets
+            .iter()
+            .map(|m| crate::meshlets::MeshletGpu {
+                center: m.center,
+                radius: m.radius,
+                cone_axis: m.cone_axis,
+                cone_cutoff: m.cone_cutoff,
+                // Shifted into the arena here, so the shader adds nothing back. The mesh's own
+                // vertices are found through `mesh.vertex_offset` for the same reason.
+                vertex_offset: vertex_offset + m.vertex_offset,
+                triangle_offset: triangle_offset * 4 + m.triangle_offset,
+                vertex_count: m.vertex_count,
+                triangle_count: m.triangle_count,
+            })
+            .collect();
+        // The mesh's own vertex table entries are mesh-local; shift them to the arena.
+        let table: Vec<u32> = data
+            .vertices
+            .iter()
+            .map(|&v| v + mesh.vertex_offset)
+            .collect();
+        self.meshlets
+            .write(queue, offset, bytemuck::cast_slice(&descriptors));
+        self.meshlet_vertices
+            .write(queue, vertex_offset, bytemuck::cast_slice(&table));
+        self.meshlet_triangles
+            .write(queue, triangle_offset, &triangles);
+        MeshletRange {
+            offset,
+            count,
+            vertex_offset,
+            vertex_count,
+            triangle_offset,
+            triangle_words,
+        }
+    }
+
+    /// Gives a mesh's meshlet tables back (a replaced mesh; nothing else frees one).
+    pub fn remove_meshlets(&mut self, range: MeshletRange) {
+        self.meshlets.free(range.offset, range.count);
+        self.meshlet_vertices
+            .free(range.vertex_offset, range.vertex_count);
+        self.meshlet_triangles
+            .free(range.triangle_offset, range.triangle_words);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The free list is the part of the arena a mistake in would be hardest to see: a run
+    /// handed out twice shows up as one mesh wearing another's triangles, and only in a
+    /// reflection. It needs no GPU, so it is tested on its own.
+    #[test]
+    fn the_free_list_reuses_and_merges_runs() {
+        let mut slots = FreeList::default();
+        // Three runs in order.
+        assert_eq!(slots.allocate(10), 0);
+        assert_eq!(slots.allocate(10), 10);
+        assert_eq!(slots.allocate(10), 20);
+        assert_eq!(slots.used, 30);
+
+        // Freeing the middle one leaves a hole the next fitting request takes.
+        slots.free(10, 10);
+        assert_eq!(slots.allocate(4), 10);
+        assert_eq!(slots.allocate(6), 14, "the rest of the hole");
+        assert_eq!(slots.used, 30, "nothing new was needed");
+
+        // Two neighbouring holes become one big enough for a run neither could hold.
+        slots.free(10, 4);
+        slots.free(14, 6);
+        assert_eq!(slots.free.len(), 1, "the holes merged");
+        assert_eq!(slots.allocate(10), 10);
+
+        // A run at the end gives its space back rather than joining the list, and takes the
+        // holes it now touches with it.
+        slots.free(10, 10);
+        slots.free(20, 10);
+        assert_eq!(slots.used, 10);
+        assert!(slots.free.is_empty());
+
+        // A run that fits nowhere goes past the mark, leaving the hole behind it.
+        slots.free(0, 4);
+        assert_eq!(slots.allocate(8), 10);
+        assert_eq!(slots.allocate(4), 0, "the hole is still there");
+        assert_eq!(slots.allocate(0), 0, "an empty run asks for nothing");
+        assert_eq!(slots.used, 18);
+    }
+}

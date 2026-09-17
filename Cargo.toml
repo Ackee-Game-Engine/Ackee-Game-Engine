@@ -105,6 +105,8 @@ toml = "1.1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["fmt"] }
 wgpu = "30.0"
+# wgpu's shader compiler, so the built-in WGSL can be checked without a GPU.
+naga = { version = "30.0", features = ["wgsl-in"] }
 winit = "0.30.13"
 # Terrain edits in the editor's undo history are stored compressed.
 zstd = "0.13"

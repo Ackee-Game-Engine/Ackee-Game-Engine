@@ -9,6 +9,7 @@
 // metallic-roughness sample in what used to be a depth-only pass, so the material is bound for
 // every draw here rather than for the masked ones alone.
 
+#define SKINNING
 #include "common/object.wgsl"
 #include "common/material.wgsl"
 #include "common/depth.wgsl"

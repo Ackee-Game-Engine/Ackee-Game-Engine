@@ -50,6 +50,10 @@ pub const BUILTIN_SHADERS: &[(&str, &str)] = &[
         include_str!("shaders/common/foliage.wgsl"),
     ),
     (
+        "common/meshlet.wgsl",
+        include_str!("shaders/common/meshlet.wgsl"),
+    ),
+    (
         "common/voxel.wgsl",
         include_str!("shaders/common/voxel.wgsl"),
     ),
@@ -118,6 +122,14 @@ pub const BUILTIN_SHADERS: &[(&str, &str)] = &[
     (
         "foliage_cull.wgsl",
         include_str!("shaders/foliage_cull.wgsl"),
+    ),
+    (
+        "meshlet_cull.wgsl",
+        include_str!("shaders/meshlet_cull.wgsl"),
+    ),
+    (
+        "meshlet_draw.wgsl",
+        include_str!("shaders/meshlet_draw.wgsl"),
     ),
     ("probe_rays.wgsl", include_str!("shaders/probe_rays.wgsl")),
     ("probe_blend.wgsl", include_str!("shaders/probe_blend.wgsl")),

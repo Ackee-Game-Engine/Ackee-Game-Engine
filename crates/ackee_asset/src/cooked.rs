@@ -12,11 +12,12 @@ use glam::{Mat4, Quat, Vec3};
 use crate::animation::{AnimationClip, Channel, Joint, JointPose, Keyframes, Skeleton};
 use crate::cooked_texture::{CookedTexture, TextureData, TextureEncoding, TextureUsage};
 use crate::mesh::{AlphaMode, ImageData, MaterialData, MeshData, ModelData, Primitive, TextureRef};
+use crate::meshlets::{Meshlet, MeshletData};
 
 pub const MODEL_MAGIC: &[u8; 8] = b"ACKMODEL";
 /// Version 2 added tangents, the second UV set and the material maps; version 3 cooked
-/// images; version 4 alpha modes and double-sided materials.
-pub const MODEL_VERSION: u32 = 4;
+/// images; version 4 alpha modes and double-sided materials; version 5 meshlets.
+pub const MODEL_VERSION: u32 = 5;
 
 pub const TEXTURE_MAGIC: &[u8; 8] = b"ACKTEXTR";
 pub const TEXTURE_VERSION: u32 = 1;
@@ -322,6 +323,7 @@ pub fn encode_model(model: &ModelData) -> Vec<u8> {
         mesh.joints.iter().flatten().for_each(|&j| w.u16(j));
         w.len(mesh.weights.len());
         mesh.weights.iter().for_each(|v| w.f32s(v));
+        w.meshlets(mesh.meshlets.as_ref());
         w.opt_index(primitive.material);
         primitive.transform.iter().for_each(|column| w.f32s(column));
     }
@@ -445,6 +447,7 @@ pub fn decode_model(bytes: &[u8]) -> Result<ModelData, String> {
             indices: r.vec(|r| r.u32())?,
             joints: r.vec(|r| Ok([r.u16()?, r.u16()?, r.u16()?, r.u16()?]))?,
             weights: r.vec(|r| r.f32s())?,
+            meshlets: r.meshlets()?,
         };
         let material = r.opt_index()?;
         let transform = [r.f32s()?, r.f32s()?, r.f32s()?, r.f32s()?];
@@ -540,6 +543,30 @@ impl Writer {
             self.str(s);
         }
     }
+    /// A mesh's meshlets, or a zero where it has none (a skinned mesh, or one with no
+    /// triangles). The tables are written as they are; the descriptors' offsets are into them.
+    fn meshlets(&mut self, meshlets: Option<&MeshletData>) {
+        let Some(data) = meshlets else {
+            self.u8(0);
+            return;
+        };
+        self.u8(1);
+        self.len(data.meshlets.len());
+        for m in &data.meshlets {
+            self.u32(m.vertex_offset);
+            self.u32(m.vertex_count);
+            self.u32(m.triangle_offset);
+            self.u32(m.triangle_count);
+            self.f32s(&m.center);
+            self.f32(m.radius);
+            self.f32s(&m.cone_axis);
+            self.f32(m.cone_cutoff);
+        }
+        self.len(data.vertices.len());
+        data.vertices.iter().for_each(|&v| self.u32(v));
+        self.bytes(&data.triangles);
+    }
+
     /// `None` is stored as `u32::MAX`.
     fn opt_index(&mut self, index: Option<usize>) {
         self.u32(index.map_or(u32::MAX, |i| u32::try_from(i).expect("index fits u32")));
@@ -633,6 +660,47 @@ impl<'a> Reader<'a> {
         texture.validate()?;
         Ok(texture)
     }
+    /// A mesh's meshlets, written by [`Writer::meshlets`]. Every run is checked against the
+    /// tables it points into, so a corrupt file is a load error rather than a read past the
+    /// end of a buffer on the GPU.
+    fn meshlets(&mut self) -> Result<Option<MeshletData>, String> {
+        if self.u8()? == 0 {
+            return Ok(None);
+        }
+        let meshlets = self.vec(|r| {
+            Ok(Meshlet {
+                vertex_offset: r.u32()?,
+                vertex_count: r.u32()?,
+                triangle_offset: r.u32()?,
+                triangle_count: r.u32()?,
+                center: r.f32s()?,
+                radius: r.f32()?,
+                cone_axis: r.f32s()?,
+                cone_cutoff: r.f32()?,
+            })
+        })?;
+        let vertices = self.vec(|r| r.u32())?;
+        let triangles = self.bytes()?.to_vec();
+        let data = MeshletData {
+            meshlets,
+            vertices,
+            triangles,
+        };
+        for m in &data.meshlets {
+            let vertex_end = m.vertex_offset as usize + m.vertex_count as usize;
+            let triangle_end = m.triangle_offset as usize + m.triangle_count as usize * 3;
+            if vertex_end > data.vertices.len() || triangle_end > data.triangles.len() {
+                return Err("a meshlet points outside its tables".into());
+            }
+            if m.vertex_count as usize > crate::meshlets::MESHLET_MAX_VERTICES
+                || m.triangle_count as usize > crate::meshlets::MESHLET_MAX_TRIANGLES
+            {
+                return Err("a meshlet is larger than the limits allow".into());
+            }
+        }
+        Ok(Some(data))
+    }
+
     fn opt_texture(&mut self) -> Result<Option<TextureRef>, String> {
         let image = self.opt_index()?;
         let uv_set = self.u32()?;
@@ -691,7 +759,13 @@ mod tests {
                     transform: Mat4::from_translation(Vec3::new(1.0, 2.0, 3.0)).to_cols_array_2d(),
                 },
                 Primitive {
-                    mesh: MeshData::plane(2.0, 1.0),
+                    // Unskinned, so it carries meshlets: one primitive of the sample has
+                    // them and the other has none, and both round-trip.
+                    mesh: {
+                        let mut plane = MeshData::plane(2.0, 1.0);
+                        plane.build_meshlets();
+                        plane
+                    },
                     material: None,
                     transform: Mat4::IDENTITY.to_cols_array_2d(),
                 },
@@ -795,6 +869,46 @@ mod tests {
             decode_model(&encode_model(&ModelData::default())).unwrap(),
             ModelData::default()
         );
+    }
+
+    /// Meshlets survive cooking, and a file whose tables don't line up is refused rather than
+    /// handed to the GPU to read past the end of.
+    #[test]
+    fn meshlets_round_trip_and_bad_tables_are_refused() {
+        let model = sample();
+        let decoded = decode_model(&encode_model(&model)).unwrap();
+        let meshlets = decoded.primitives[1]
+            .mesh
+            .meshlets
+            .as_ref()
+            .expect("the plane carries meshlets");
+        assert_eq!(
+            meshlets,
+            model.primitives[1].mesh.meshlets.as_ref().unwrap()
+        );
+        assert!(decoded.primitives[0].mesh.meshlets.is_none(), "skinned");
+
+        let mut broken = model.clone();
+        broken.primitives[1]
+            .mesh
+            .meshlets
+            .as_mut()
+            .unwrap()
+            .meshlets[0]
+            .vertex_count = 8_000;
+        let error = decode_model(&encode_model(&broken)).unwrap_err();
+        assert!(error.contains("meshlet"), "{error}");
+
+        let mut past_the_end = model.clone();
+        past_the_end.primitives[1]
+            .mesh
+            .meshlets
+            .as_mut()
+            .unwrap()
+            .meshlets[0]
+            .vertex_offset = 9;
+        let error = decode_model(&encode_model(&past_the_end)).unwrap_err();
+        assert!(error.contains("outside its tables"), "{error}");
     }
 
     #[test]

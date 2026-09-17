@@ -148,17 +148,22 @@ fn visit_node(
                 _ => (Vec::new(), Vec::new()),
             };
             let skinned = !joints.is_empty();
+            let mut mesh = MeshData {
+                positions,
+                normals,
+                tangents,
+                uvs,
+                uvs1,
+                indices,
+                joints,
+                weights,
+                meshlets: None,
+            };
+            // Loose files build their meshlets here; cooked models carry the ones cooking
+            // built, so a game that ships cooked assets never pays for this at load.
+            mesh.build_meshlets();
             model.primitives.push(Primitive {
-                mesh: MeshData {
-                    positions,
-                    normals,
-                    tangents,
-                    uvs,
-                    uvs1,
-                    indices,
-                    joints,
-                    weights,
-                },
+                mesh,
                 material: primitive.material().index(),
                 // Skinned vertices are positioned by the skeleton, not the node.
                 transform: if skinned { IDENTITY } else { transform },

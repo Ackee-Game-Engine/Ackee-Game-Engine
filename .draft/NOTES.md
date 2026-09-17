@@ -475,3 +475,69 @@ Reading the roadmap's list against where we are:
   every later milestone can be measured against it rather than argued about.
 - Miri and `wasm-check` staying green — both already pass and are cheap; keep them in the
   necessary set for any milestone touching `ackee_core`, `ackee_ecs` or the pool.
+
+## What 15j turned up: the render thread needs a decision, not just work
+
+The extraction landed and is verified byte-identical. The render thread is **not** done, and
+this is what the work on it found.
+
+### `Renderer` is already `Send`
+
+A probe (`assert_send::<Renderer>()`) compiles. wgpu 30's `Device`, `Queue` and
+`Surface<'static>` are all `Send + Sync`, and nothing else in the struct is not. So the
+roadmap's premise — that `Renderer` has to be split into a `Send + Sync` assets half and a
+frame half before anything can move — is **not** what blocks a render thread. The whole
+renderer can cross threads today.
+
+### What actually blocks it: the renderer is a world resource, 67 call sites deep
+
+`App::step` already does the right shape:
+
+    self.world.resource_scope::<Renderer, _>(|world, renderer| renderer.render_world(world))
+
+`resource_scope` takes the resource *out* of the world and puts it back, so handing it to a
+thread instead is a two-line change. The problem is what happens in between.
+
+For frame N's draw to overlap frame N+1's simulation, the renderer must be **absent from the
+world while the schedule runs**. But the schedule uploads to it: `ui images` loads textures,
+`asset hot reload` reloads meshes and textures, terrain streaming and foliage upload tiles,
+particles allocate buffers. Those 67 `resource::<Renderer>()` / `resource_mut::<Renderer>()`
+sites would see `None` for the whole frame.
+
+Wait for it back before the schedule and send it after, and the renderer is never absent —
+but then nothing overlaps, and the pipelining is a no-op.
+
+So the split the roadmap asks for is necessary after all, for a different reason than it gives:
+not because `Renderer` cannot move, but because **the world needs an upload-facing half that
+stays behind**. The line to cut along is the one the call sites already draw:
+
+- **stays in the world** — meshes, textures, materials, terrain and foliage uploads, the
+  handle pools they hand out, `size()`, the caps. Everything the 67 sites touch.
+- **goes to the thread** — the surface, the encoder, the pipelines, the passes, the per-frame
+  targets and the GPU timer.
+
+Both halves need the `Device` and `Queue`, which are `Send + Sync` and can simply be shared
+through an `Arc`. That is the piece of good news: the split does not have to divide the GPU
+handles, only the state built on them.
+
+### The other half: the packet still borrows
+
+`FramePacket` borrows the skinned mesh renderers, the particle emitters and the UI canvas. A
+thread needs it owned, which means cloning per frame: the joint matrices (10,000 characters ×
+30 `Mat4` is 19 MB a frame — too much to clone naively, so the skinning palettes want to be
+uploaded during extraction and referenced by handle instead), the live particles, and the UI
+command list.
+
+**Deliberately not done yet.** Owning the packet costs those clones every frame and buys
+nothing until there is a thread to send it to, so adding it now would be a straight regression
+on `many_entities` for an unused capability.
+
+### What should happen next
+
+One commit that cuts `Renderer` in two along the line above, with the `Device` and `Queue`
+shared and **no thread yet** — verifiable the same way the extraction was, by parity being
+byte-identical. Then the thread, behind `[window] pipelined_rendering`, with headless, the
+editor and the tests staying synchronous.
+
+That first commit is the large one, and it is the one that touches `renderer.rs` everywhere. It
+should not be rushed in beside other work.

@@ -10,10 +10,6 @@ use std::path::{Path, PathBuf};
 use ackee_mcp::desc::Permission;
 use ackee_mcp::session::{Session, SessionOptions, Shared};
 use ackee_mcp::testing::Harness;
-use ackee_mcp::tools::{
-    assets::AssetTools, code::CodeTools, graph::GraphTools, project::ProjectTools, run::RunTools,
-    scene::SceneTools, terrain::TerrainTools,
-};
 use serde_json::Value;
 
 /// The log buffer the harness's `logs.*` tools read, so a test can put lines in it.
@@ -132,16 +128,10 @@ pub fn harness(name: &str) -> (PathBuf, Shared, Harness) {
 /// The same, with gameplay modules loaded.
 pub fn harness_with(name: &str, modules: Vec<PathBuf>) -> (PathBuf, Shared, Harness) {
     let (dir, session) = session_with(name, modules);
-    let mut harness = Harness::with_sets(
-        vec![
-            Box::new(ProjectTools::new(session.clone())),
-            Box::new(AssetTools::new(session.clone())),
-            Box::new(SceneTools::new(session.clone())),
-            Box::new(TerrainTools::new(session.clone())),
-            Box::new(CodeTools::new(session.clone())),
-            Box::new(GraphTools::new(session.clone())),
-            Box::new(RunTools::new(session.clone()).with_logs(Some(logs()))),
-        ],
+    let mut harness = Harness::sets(
+        |server| {
+            ackee_mcp::tools::add_all(server, session.clone(), Some(logs()));
+        },
         Permission::ALL.to_vec(),
     );
     harness.initialize();

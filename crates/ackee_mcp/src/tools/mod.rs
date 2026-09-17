@@ -6,12 +6,37 @@
 pub mod assets;
 pub mod code;
 pub mod graph;
+pub mod live;
 pub mod project;
 pub mod run;
 pub mod scene;
 pub mod terrain;
 
 use serde_json::{Map, Value, json};
+
+use crate::session::Shared;
+
+/// Registers every engine area with a server, in the order a client should meet them.
+///
+/// `ackee mcp`, `ackee edit --mcp` and `ackee run --mcp` all serve the same tools; what
+/// differs is the session behind them and what the permissions allow.
+pub fn add_all(
+    server: &mut crate::server::Server,
+    session: Shared,
+    logs: Option<ackee_core::log::LogBuffer>,
+) {
+    server
+        .add(Box::new(project::ProjectTools::new(session.clone())))
+        .add(Box::new(assets::AssetTools::new(session.clone())))
+        .add(Box::new(scene::SceneTools::new(session.clone())))
+        .add(Box::new(terrain::TerrainTools::new(session.clone())))
+        .add(Box::new(code::CodeTools::new(session.clone())))
+        .add(Box::new(graph::GraphTools::new(session.clone())))
+        .add(Box::new(
+            run::RunTools::new(session.clone()).with_logs(logs),
+        ))
+        .add(Box::new(live::LiveTools::new(session)));
+}
 
 use crate::toolset::ToolError;
 

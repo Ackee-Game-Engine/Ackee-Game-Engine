@@ -338,7 +338,14 @@ impl Harness {
         Self::with_sets(vec![set], allow)
     }
 
-    /// A server with several areas registered, the way `ackee mcp` builds one.
+    /// A server whose areas are registered by `register`, the way `ackee mcp` builds one.
+    pub fn sets(register: impl FnOnce(&mut Server), allow: Vec<Permission>) -> Self {
+        let mut harness = Self::with_sets(Vec::new(), allow);
+        register(&mut harness.server);
+        harness
+    }
+
+    /// A server with several areas registered.
     pub fn with_sets(sets: Vec<Box<dyn ToolSet>>, allow: Vec<Permission>) -> Self {
         let recorder = Recorder::default();
         let cancellations = Arc::new(Cancellations::default());

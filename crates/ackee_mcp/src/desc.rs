@@ -73,6 +73,31 @@ impl Permission {
     }
 }
 
+/// Reads `read,edit,...` into permissions, naming the first word that is not one.
+///
+/// `ackee mcp --allow`, `ackee edit --mcp --allow` and `[mcp] allow` in `ackee.toml` all go
+/// through this, so they take the same words.
+pub fn parse_allowed(list: &str) -> Result<Vec<Permission>, String> {
+    let mut allowed = Vec::new();
+    for word in list
+        .split(',')
+        .map(str::trim)
+        .filter(|word| !word.is_empty())
+    {
+        let permission = Permission::parse(word).ok_or_else(|| {
+            let names: Vec<&str> = Permission::ALL.iter().map(|p| p.as_str()).collect();
+            format!(
+                "`{word}` is not a permission; they are {}",
+                names.join(", ")
+            )
+        })?;
+        if !allowed.contains(&permission) {
+            allowed.push(permission);
+        }
+    }
+    Ok(allowed)
+}
+
 /// The type of one parameter, as both a JSON Schema fragment and a check on what arrives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ParamType {

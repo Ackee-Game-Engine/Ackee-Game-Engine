@@ -27,9 +27,14 @@ pub struct SessionOptions {
     pub modules: Vec<PathBuf>,
 }
 
-/// A project open in a headless editor.
+/// A project open in an editor.
+///
+/// The editor is usually the session's own, opened headless. A live session
+/// ([`Session::detached`]) has none of its own: the editor belongs to the running editor or
+/// player, which lends it for as long as one round of calls takes and takes it back after.
+/// Tools only ever run inside such a round, so they see an editor either way.
 pub struct Session {
-    editor: Editor,
+    editor: Option<Editor>,
     /// The normalized project directory: the sandbox every path is checked against.
     root: PathBuf,
 }
@@ -38,7 +43,7 @@ impl std::fmt::Debug for Session {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Session")
             .field("root", &self.root)
-            .field("scene", &self.editor.scene_path())
+            .field("live", &self.editor.is_none())
             .finish()
     }
 }
@@ -64,19 +69,54 @@ impl Session {
                 ..EditorOptions::default()
             },
         )?;
-        Ok(Self { editor, root })
+        Ok(Self {
+            editor: Some(editor),
+            root,
+        })
     }
 
     pub fn shared(self) -> Shared {
         Rc::new(RefCell::new(self))
     }
 
+    /// A session with no editor of its own: one is lent to it per round of calls.
+    pub fn detached(project: &Path) -> Result<Self, String> {
+        let project = Project::load(project)?;
+        Ok(Self {
+            editor: None,
+            root: project.dir,
+        })
+    }
+
+    /// Hands the session an editor for the round of calls that follows.
+    pub fn lend(&mut self, editor: Editor) {
+        self.editor = Some(editor);
+    }
+
+    /// Takes the editor back. `None` for a session that owns its own.
+    pub fn reclaim(&mut self) -> Option<Editor> {
+        self.editor.take()
+    }
+
+    /// Whether a call could run right now.
+    pub fn has_editor(&self) -> bool {
+        self.editor.is_some()
+    }
+
+    /// The editor the tools work on.
+    ///
+    /// A live session only runs tools while its editor is lent to it, so this is never
+    /// reached without one.
     pub fn editor(&self) -> &Editor {
-        &self.editor
+        self.editor
+            .as_ref()
+            .expect("a session runs tools only while it holds an editor")
     }
 
     pub fn editor_mut(&mut self) -> &mut Editor {
-        &mut self.editor
+        self.editor
+            .as_mut()
+            .expect("a session runs tools only while it holds an editor")
     }
 
     /// The project directory. Nothing a tool touches lies outside it.
@@ -86,17 +126,17 @@ impl Session {
 
     /// Where the open scene's assets live: the directory `assets.*` paths are relative to.
     pub fn asset_root(&self) -> &Path {
-        self.editor.asset_root()
+        self.editor().asset_root()
     }
 
     pub fn project(&self) -> Result<&Project, ToolError> {
-        self.editor
+        self.editor()
             .project()
             .ok_or_else(|| ToolError::new("no project is open"))
     }
 
     pub fn project_mut(&mut self) -> Result<&mut Project, ToolError> {
-        self.editor
+        self.editor_mut()
             .project_mut()
             .ok_or_else(|| ToolError::new("no project is open"))
     }

@@ -120,6 +120,20 @@ impl Server {
         &self.outbox
     }
 
+    /// Points the server at another transport. A live host calls this when a client
+    /// connects, because each connection is its own pipe.
+    pub fn set_outbox(&mut self, outbox: Outbox) -> &mut Self {
+        self.outbox = outbox;
+        self
+    }
+
+    /// Puts the handshake back to the start, so the next client does its own `initialize`.
+    pub fn restart(&mut self) -> &mut Self {
+        self.state = State::New;
+        self.version = PROTOCOL_VERSION;
+        self
+    }
+
     /// The level the client asked for, or `None` while it has asked for nothing.
     pub fn log_level(&self) -> Option<LogLevel> {
         self.logs.level()

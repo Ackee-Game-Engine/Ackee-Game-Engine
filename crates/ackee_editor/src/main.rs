@@ -25,6 +25,10 @@ struct Args {
     play: Option<u32>,
     /// Graph files to open in graph tabs (for screenshots).
     graphs: Vec<PathBuf>,
+    /// Serve the Model Context Protocol on a localhost socket.
+    mcp: bool,
+    /// What an attached assistant may do.
+    allow: Option<String>,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -45,6 +49,8 @@ fn parse_args() -> Result<Args, String> {
             "--module" => args.options.modules.push(value("--module")?.into()),
             "--input" => args.options.input_map = Some(value("--input")?.into()),
             "--mute" => args.options.audio = false,
+            "--mcp" => args.mcp = true,
+            "--allow" => args.allow = Some(value("--allow")?),
             "--screenshot" => args.screenshot = Some(value("--screenshot")?.into()),
             "--size" => {
                 let text = value("--size")?;
@@ -84,7 +90,14 @@ fn run() -> Result<(), String> {
         .unwrap_or_else(|| ackee_engine::core::log::LogBuffer::new(2000));
     let mut args = parse_args()?;
     let Some(path) = args.screenshot.take() else {
-        return ackee_editor::run(args.options, log, args.frames.map(u64::from));
+        let mcp = args
+            .mcp
+            .then(|| match &args.allow {
+                Some(list) => ackee_mcp::desc::parse_allowed(list),
+                None => Ok(ackee_mcp::Permission::DEFAULT.to_vec()),
+            })
+            .transpose()?;
+        return ackee_editor::run_with_mcp(args.options, log, args.frames.map(u64::from), mcp);
     };
 
     args.options.audio = false;

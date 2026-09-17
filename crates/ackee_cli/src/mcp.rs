@@ -9,36 +9,15 @@ use std::path::Path;
 use ackee_engine::core::log;
 use ackee_mcp::desc::Permission;
 use ackee_mcp::session::{Session, SessionOptions};
-use ackee_mcp::tools::{
-    assets::AssetTools, code::CodeTools, graph::GraphTools, project::ProjectTools, run::RunTools,
-    scene::SceneTools, terrain::TerrainTools,
-};
 use ackee_mcp::{Cancellations, Outbox, Server, ServerInfo, serve};
 use ackee_project::Project;
 
 /// How many log lines the server keeps for `logging/setLevel` and `logs.read`.
 const LOG_LINES: usize = 2048;
 
-/// Reads `--allow read,edit,...`, naming the first word that is not a permission.
+/// Reads `--allow read,edit,...`. One parser for every way the permissions are named.
 pub fn parse_allow(list: &str) -> Result<Vec<Permission>, String> {
-    let mut allowed = Vec::new();
-    for word in list
-        .split(',')
-        .map(str::trim)
-        .filter(|word| !word.is_empty())
-    {
-        let permission = Permission::parse(word).ok_or_else(|| {
-            let names: Vec<&str> = Permission::ALL.iter().map(|p| p.as_str()).collect();
-            format!(
-                "`{word}` is not a permission; --allow takes {}",
-                names.join(", ")
-            )
-        })?;
-        if !allowed.contains(&permission) {
-            allowed.push(permission);
-        }
-    }
-    Ok(allowed)
+    ackee_mcp::desc::parse_allowed(list)
 }
 
 /// What the client is told about the project it is connected to.
@@ -84,18 +63,18 @@ pub fn server(
         outbox,
         std::sync::Arc::new(Cancellations::default()),
     );
+    ackee_mcp::tools::add_all(&mut server, session, logs.clone());
     server
-        .add(Box::new(ProjectTools::new(session.clone())))
-        .add(Box::new(AssetTools::new(session.clone())))
-        .add(Box::new(SceneTools::new(session.clone())))
-        .add(Box::new(TerrainTools::new(session.clone())))
-        .add(Box::new(CodeTools::new(session.clone())))
-        .add(Box::new(GraphTools::new(session.clone())))
-        .add(Box::new(RunTools::new(session).with_logs(logs.clone())))
         .set_allowed(allow)
         .set_log_pump(ackee_mcp::logging::LogPump::new(logs));
-    // Phase 14g adds the live editor and game tools.
     Ok(server)
+}
+
+/// Passes this process's stdin and stdout to a running editor or player, so a client that
+/// speaks stdio can drive a window.
+pub fn attach(dir: &Path) -> Result<(), String> {
+    let project = ackee_project::Project::load(dir)?;
+    ackee_mcp::bridge::attach(&project.dir)
 }
 
 /// Serves the protocol on stdin and stdout until the client closes its end.

@@ -8,11 +8,13 @@
 //!           [--frame-times WARMUP]] [--no-hot-reload]
 //!           [--server | --listen addr:port | --connect host:port]
 //! ackee edit [project-dir] [--scene level.ron] [--screenshot out.png] [--select Name]
+//!            [--mcp [--allow <list>]]
 //! ackee bake [project-dir] [--scene level.ron]
 //! ackee cook [project-dir] [--out game.ackpak]
 //! ackee package [project-dir] [--out dir] [--static | --server]
 //! ackee parity [name...] [--samples dir] [--out dir]
 //! ackee mcp [project-dir] [--scene level.ron] [--allow read,edit,code,build,run,live]
+//! ackee mcp --attach [project-dir]
 //! ```
 
 mod builder;
@@ -49,10 +51,12 @@ USAGE:
     ackee run [project-dir] --server [--listen addr:port] [--frames N] [--report report.json]
         Build, then run the project's scene in the dedicated server (no window), on the
         project's [net] port unless --listen says otherwise.
-    ackee edit [project-dir] [--scene level.ron] [--mute]
+    ackee edit [project-dir] [--scene level.ron] [--mute] [--mcp [--allow list]]
                [--screenshot out.png [--size WxH] [--select Name] [--play frames]]
         Build, then open the project in the Ackee Editor. The editor's Build button
-        rebuilds and hot-reloads the gameplay module.
+        rebuilds and hot-reloads the gameplay module. With --mcp the editor also listens
+        on a localhost socket (written to <project>/.ackee/mcp.json) that
+        `ackee mcp --attach` bridges an assistant to.
     ackee bake [project-dir] [--scene level.ron]
         Bake the light probe volumes of the startup scene (or --scene, relative to the
         project): trace the scene's light at every probe and write each volume's file.
@@ -76,6 +80,10 @@ USAGE:
         Code, Claude Desktop, Cursor) can work on the project: read and edit scenes and
         assets, write gameplay, build it, run replays and read logs. --allow replaces the
         permissions the server is given (the default is everything but `live`).
+    ackee mcp --attach [project-dir]
+        The same, but against the editor already open on the project (`ackee edit --mcp`):
+        this passes stdin and stdout to it, so the assistant drives the window someone is
+        looking at.
     ackee --version";
 
 fn main() -> ExitCode {
@@ -403,8 +411,18 @@ fn run_server(
 }
 
 fn cmd_mcp(args: &[String]) -> Result<(), String> {
-    let parsed = parse(args, &[], &["--scene", "--allow"])?;
+    let parsed = parse(args, &["--attach"], &["--scene", "--allow"])?;
     let dir = parsed.project_dir()?;
+    if parsed.has("--attach") {
+        for option in ["--scene", "--allow"] {
+            if parsed.value(option).is_some() {
+                return Err(format!(
+                    "{option} belongs to the editor or player, not --attach"
+                ));
+            }
+        }
+        return mcp::attach(&dir);
+    }
     mcp::run(&dir, parsed.value("--scene"), parsed.value("--allow"))
 }
 
@@ -530,7 +548,7 @@ fn cmd_parity(args: &[String]) -> Result<(), String> {
 fn cmd_edit(args: &[String]) -> Result<(), String> {
     let parsed = parse(
         args,
-        &["--mute"],
+        &["--mute", "--mcp"],
         &[
             "--scene",
             "--screenshot",
@@ -539,6 +557,7 @@ fn cmd_edit(args: &[String]) -> Result<(), String> {
             "--play",
             "--frames",
             "--graph",
+            "--allow",
         ],
     )?;
     let project = Project::load(&parsed.project_dir()?)?;
@@ -559,13 +578,18 @@ fn cmd_edit(args: &[String]) -> Result<(), String> {
         "--play",
         "--frames",
         "--graph",
+        "--allow",
     ] {
         if let Some(value) = parsed.value(option) {
             command.args([option, value]);
         }
     }
-    if parsed.has("--simulate") {
-        command.arg("--simulate");
+    if parsed.has("--mcp") {
+        // Checked here so a bad list is refused before the window opens.
+        if let Some(list) = parsed.value("--allow") {
+            mcp::parse_allow(list)?;
+        }
+        command.arg("--mcp");
     }
     if parsed.has("--mute") {
         command.arg("--mute");

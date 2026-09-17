@@ -17,6 +17,8 @@
 //! - [`progress`]: writing messages out, `notifications/progress` and cancellation. The
 //!   reader records a cancelled id at once, so a long call can see it while it runs.
 //! - [`logging`]: `logging/setLevel` and log notifications fed from the engine's `LogBuffer`.
+//! - [`bridge`]: the socket a running editor or player listens on, the token file that
+//!   says where to find it, and the relay `ackee mcp --attach` runs between stdio and it.
 //! - [`session`] and [`paths`]: the project open in a headless editor that every area's
 //!   tools share, and the sandbox that keeps their paths inside it.
 //! - [`tools`]: the engine's own tool sets, one module per area.
@@ -29,6 +31,7 @@
 #![forbid(unsafe_code)]
 
 pub mod base64;
+pub mod bridge;
 pub mod desc;
 pub mod diagnostics;
 pub mod fuzzing;

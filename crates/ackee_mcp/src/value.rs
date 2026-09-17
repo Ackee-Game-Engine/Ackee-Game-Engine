@@ -6,6 +6,7 @@
 //! reports, never the runtime bits behind it.
 
 use ackee_engine::reflect::{FieldMeta, PropertyValue, TypeDesc};
+use ackee_engine::scene::format::PropertyLiteral;
 use serde_json::{Map, Value, json};
 
 use crate::toolset::ToolError;
@@ -179,6 +180,60 @@ pub fn to_json_typed(value: &PropertyValue, ty: &TypeDesc, entities: &dyn Entiti
         }
         _ => to_json(value, entities),
     }
+}
+
+/// A scene or graph literal as JSON: the untyped form a pin value, a variable's default or
+/// a node setting is written in.
+pub fn literal_json(literal: &PropertyLiteral) -> Value {
+    match literal {
+        PropertyLiteral::Bool(value) => json!(value),
+        PropertyLiteral::Number(value) => json!(value),
+        PropertyLiteral::Text(value) => json!(value),
+        PropertyLiteral::Vector(values) => json!(values),
+        PropertyLiteral::List(values) => {
+            json!(values.iter().map(literal_json).collect::<Vec<_>>())
+        }
+        PropertyLiteral::Map(entries) => {
+            let mut object = Map::new();
+            for (key, value) in entries {
+                object.insert(key.clone(), literal_json(value));
+            }
+            Value::Object(object)
+        }
+    }
+}
+
+/// The other way. An array of numbers becomes a vector, which is how a `Vec3` pin is
+/// written; anything else becomes a list.
+pub fn literal_from_json(value: &Value) -> Result<PropertyLiteral, ToolError> {
+    Ok(match value {
+        Value::Bool(value) => PropertyLiteral::Bool(*value),
+        Value::Number(number) => {
+            PropertyLiteral::Number(number.as_f64().ok_or_else(|| {
+                ToolError::new(format!("`{number}` is not a number a graph holds"))
+            })?)
+        }
+        Value::String(text) => PropertyLiteral::Text(text.clone()),
+        Value::Array(values) => {
+            let numbers: Option<Vec<f64>> = values.iter().map(Value::as_f64).collect();
+            match numbers {
+                Some(numbers) if !numbers.is_empty() => PropertyLiteral::Vector(numbers),
+                _ => PropertyLiteral::List(
+                    values
+                        .iter()
+                        .map(literal_from_json)
+                        .collect::<Result<_, _>>()?,
+                ),
+            }
+        }
+        Value::Object(entries) => PropertyLiteral::Map(
+            entries
+                .iter()
+                .map(|(key, value)| Ok((key.clone(), literal_from_json(value)?)))
+                .collect::<Result<_, ToolError>>()?,
+        ),
+        Value::Null => return Err(ToolError::new("a value cannot be null")),
+    })
 }
 
 /// Reads a value of `ty` from JSON, naming what was wrong with it.

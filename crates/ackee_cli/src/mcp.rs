@@ -10,8 +10,8 @@ use ackee_engine::core::log;
 use ackee_mcp::desc::Permission;
 use ackee_mcp::session::{Session, SessionOptions};
 use ackee_mcp::tools::{
-    assets::AssetTools, code::CodeTools, project::ProjectTools, scene::SceneTools,
-    terrain::TerrainTools,
+    assets::AssetTools, code::CodeTools, graph::GraphTools, project::ProjectTools,
+    scene::SceneTools, terrain::TerrainTools,
 };
 use ackee_mcp::{Cancellations, Outbox, Server, ServerInfo, serve};
 use ackee_project::Project;
@@ -89,10 +89,11 @@ pub fn server(
         .add(Box::new(AssetTools::new(session.clone())))
         .add(Box::new(SceneTools::new(session.clone())))
         .add(Box::new(TerrainTools::new(session.clone())))
-        .add(Box::new(CodeTools::new(session)))
+        .add(Box::new(CodeTools::new(session.clone())))
+        .add(Box::new(GraphTools::new(session)))
         .set_allowed(allow)
         .set_log_pump(ackee_mcp::logging::LogPump::new(logs));
-    // Phase 14e onwards adds the graph, run and live tool sets.
+    // Phase 14f onwards adds the run and live tool sets.
     Ok(server)
 }
 

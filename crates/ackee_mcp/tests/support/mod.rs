@@ -11,8 +11,8 @@ use ackee_mcp::desc::Permission;
 use ackee_mcp::session::{Session, SessionOptions, Shared};
 use ackee_mcp::testing::Harness;
 use ackee_mcp::tools::{
-    assets::AssetTools, code::CodeTools, project::ProjectTools, scene::SceneTools,
-    terrain::TerrainTools,
+    assets::AssetTools, code::CodeTools, graph::GraphTools, project::ProjectTools,
+    scene::SceneTools, terrain::TerrainTools,
 };
 use serde_json::Value;
 
@@ -132,6 +132,7 @@ pub fn harness_with(name: &str, modules: Vec<PathBuf>) -> (PathBuf, Shared, Harn
             Box::new(SceneTools::new(session.clone())),
             Box::new(TerrainTools::new(session.clone())),
             Box::new(CodeTools::new(session.clone())),
+            Box::new(GraphTools::new(session.clone())),
         ],
         Permission::ALL.to_vec(),
     );

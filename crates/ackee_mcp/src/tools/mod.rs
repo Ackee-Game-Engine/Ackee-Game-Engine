@@ -5,6 +5,7 @@
 
 pub mod assets;
 pub mod code;
+pub mod graph;
 pub mod project;
 pub mod scene;
 pub mod terrain;

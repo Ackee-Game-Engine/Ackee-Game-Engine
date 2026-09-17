@@ -214,6 +214,20 @@ pub(crate) struct MeshletRenderer {
     draw_info_stride: u64,
     draw_info_capacity: u32,
 
+    /// The depth pyramid the occlusion test reads, and the pipeline that builds it. `None`
+    /// until a frame has a depth pre-pass to build one from.
+    pyramid: Option<DepthPyramid>,
+    hzb: wgpu::ComputePipeline,
+    hzb_top: wgpu::ComputePipeline,
+    /// The group that fills level 0 from the pre-pass depth, and the depth targets'
+    /// generation it was made for.
+    hzb_top_group: Option<(u64, wgpu::BindGroup)>,
+    hzb_layout: wgpu::BindGroupLayout,
+    /// One entry per pyramid level, bound with a dynamic offset.
+    hzb_uniform: wgpu::Buffer,
+    hzb_stride: u64,
+    /// Bumped whenever the pyramid is remade.
+    pyramid_generation: u64,
     /// A 1x1 texture to bind where there is no depth pyramid yet, so the layout is the same
     /// whether occlusion culling is running or not.
     empty_pyramid: wgpu::TextureView,
@@ -243,7 +257,131 @@ enum ReadbackState {
 /// The shader modules the meshlet path is built from.
 pub(crate) struct MeshletShaders<'a> {
     pub cull: &'a wgpu::ShaderModule,
+    pub hzb: &'a wgpu::ShaderModule,
 }
+
+/// The depth pyramid the occlusion test reads: the pre-pass depth, and then a chain of levels
+/// each holding the *furthest* depth of the four texels below it (`hzb.wgsl`).
+///
+/// Erring further is what makes it safe. A meshlet is called hidden only when even the deepest
+/// thing already drawn over its rectangle is in front of it, so a level that rounded the other
+/// way would claim things are hidden that are not — which is the one mistake an occlusion test
+/// must never make.
+#[derive(Debug)]
+pub(crate) struct DepthPyramid {
+    /// Kept so the views below outlive nothing.
+    _texture: wgpu::Texture,
+    /// Every level, for the cull's `textureLoad`.
+    view: wgpu::TextureView,
+    /// One view per level, as the reduction's source and destination.
+    levels: Vec<wgpu::TextureView>,
+    /// A bind group per level past the first, reading the level below it.
+    groups: Vec<wgpu::BindGroup>,
+    size: (u32, u32),
+    /// What the depths it holds were rendered with, and whether it holds any yet.
+    view_proj: Mat4,
+    filled: bool,
+}
+
+impl DepthPyramid {
+    /// The pyramid for a screen of this size, or `None` when it is already the right one.
+    fn resize(
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        uniform: &wgpu::Buffer,
+        width: u32,
+        height: u32,
+    ) -> Self {
+        let size = (width.max(1), height.max(1));
+        let levels = 32 - size.0.max(size.1).leading_zeros();
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("ackee depth pyramid"),
+            size: wgpu::Extent3d {
+                width: size.0,
+                height: size.1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: levels,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: PYRAMID_FORMAT,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::STORAGE_BINDING
+                | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let level_views: Vec<wgpu::TextureView> = (0..levels)
+            .map(|level| {
+                texture.create_view(&wgpu::TextureViewDescriptor {
+                    label: Some("ackee depth pyramid level"),
+                    base_mip_level: level,
+                    mip_level_count: Some(1),
+                    ..Default::default()
+                })
+            })
+            .collect();
+        let groups = (1..levels as usize)
+            .map(|level| {
+                device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("ackee depth pyramid level"),
+                    layout,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: wgpu::BindingResource::TextureView(&level_views[level - 1]),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::TextureView(&level_views[level]),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                                buffer: uniform,
+                                offset: 0,
+                                size: wgpu::BufferSize::new(16),
+                            }),
+                        },
+                    ],
+                })
+            })
+            .collect();
+        Self {
+            view: texture.create_view(&Default::default()),
+            _texture: texture,
+            levels: level_views,
+            groups,
+            size,
+            view_proj: Mat4::IDENTITY,
+            filled: false,
+        }
+    }
+
+    /// How many levels it has.
+    fn level_count(&self) -> u32 {
+        self.levels.len() as u32
+    }
+
+    /// Its size and levels, and what it was last rendered with.
+    fn shape(&self) -> MeshletPyramid {
+        MeshletPyramid {
+            size: [self.size.0 as f32, self.size.1 as f32],
+            levels: self.level_count(),
+            view_proj: self.view_proj,
+        }
+    }
+
+    /// What a cull pass is told about it, or `None` until a frame has filled it: reading a
+    /// pyramid nothing has written is reading whatever the texture was allocated over, which
+    /// would cull by chance.
+    fn view(&self) -> Option<MeshletPyramid> {
+        self.filled.then(|| self.shape())
+    }
+}
+
+/// The pyramid's format. A depth a cull compares against is the clip-space one the pre-pass
+/// already writes as a colour, so this is what that target is.
+const PYRAMID_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
 
 impl MeshletRenderer {
     pub fn new(
@@ -286,7 +424,43 @@ impl MeshletRenderer {
                 cache,
             })
         };
+        let hzb_layout = hzb_layout(device);
+        let hzb_stride = 16u64.div_ceil(alignment) * alignment;
         Self {
+            hzb: device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some("ackee depth pyramid"),
+                layout: Some(
+                    &device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                        label: Some("ackee depth pyramid"),
+                        bind_group_layouts: &[Some(&hzb_layout)],
+                        immediate_size: 0,
+                    }),
+                ),
+                module: shaders.hzb,
+                entry_point: Some("cs_hzb"),
+                compilation_options: Default::default(),
+                cache,
+            }),
+            hzb_top: device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some("ackee depth pyramid top"),
+                layout: Some(
+                    &device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                        label: Some("ackee depth pyramid"),
+                        bind_group_layouts: &[Some(&hzb_layout)],
+                        immediate_size: 0,
+                    }),
+                ),
+                module: shaders.hzb,
+                entry_point: Some("cs_hzb_top"),
+                compilation_options: Default::default(),
+                cache,
+            }),
+            hzb_top_group: None,
+            hzb_layout,
+            hzb_uniform: uniform_buffer(device, "ackee depth pyramid levels", hzb_stride * 16),
+            hzb_stride,
+            pyramid: None,
+            pyramid_generation: 0,
             instance_cull: pipeline("cs_instance_cull", "ackee instance cull"),
             meshlet_cull: pipeline("cs_meshlet_cull", "ackee meshlet cull"),
             deferred_cull: pipeline("cs_meshlet_deferred", "ackee deferred meshlet cull"),
@@ -357,7 +531,7 @@ impl MeshletRenderer {
         queue: &wgpu::Queue,
         draws: &[MeshletDraw],
         buckets: u32,
-        view: &MeshletView<'_>,
+        view: &MeshletView,
     ) -> MeshletFrame {
         self.poll_counts(device);
         if draws.is_empty() || buckets == 0 {
@@ -437,33 +611,43 @@ impl MeshletRenderer {
         queue.write_buffer(&self.control, 0, bytemuck::cast_slice(&control));
 
         let instance_count = instances.len() as u32;
-        let (pyramid_size, pyramid_levels) = view
-            .pyramid
-            .map_or(([0.0, 0.0], 0.0), |p| (p.size, p.levels as f32));
-        let uniform = |bucket_offset: u32, pyramid_view_proj: &Mat4| CullUniform {
+        // Phase one tests against the pyramid as the *previous* frame left it, and only once a
+        // frame has left one. Phase two tests against the one this frame rebuilds between the
+        // two, which is why a meshlet the first test rejected is not simply gone.
+        let held = self.pyramid.as_ref().and_then(DepthPyramid::view);
+        let rebuilt = view.occlusion.then(|| {
+            self.pyramid.as_ref().map(|pyramid| MeshletPyramid {
+                view_proj: view.view_proj,
+                ..pyramid.shape()
+            })
+        });
+        let uniform = |bucket_offset: u32, against: Option<MeshletPyramid>| CullUniform {
             planes: view.frustum.planes().map(|p| p.to_array()),
             camera: [view.camera.x, view.camera.y, view.camera.z, 0.0],
             counts: [
                 instance_count,
                 u32::from(view.cone_culling),
                 instance_count,
-                u32::from(view.pyramid.is_some()),
+                u32::from(against.is_some()),
             ],
-            pyramid: [pyramid_size[0], pyramid_size[1], pyramid_levels, 0.0],
+            pyramid: against.map_or([0.0; 4], |p| [p.size[0], p.size[1], p.levels as f32, 0.0]),
             flags: [bucket_offset, u32::from(view.show_occluded), 0, 0],
-            pyramid_view_proj: pyramid_view_proj.to_cols_array_2d(),
+            pyramid_view_proj: against
+                .map_or(view.view_proj, |p| p.view_proj)
+                .to_cols_array_2d(),
         };
-        let previous = view.pyramid.map_or(view.view_proj, |p| p.view_proj);
-        queue.write_buffer(
-            &self.cull_uniform,
-            0,
-            bytemuck::bytes_of(&uniform(0, &previous)),
-        );
+        queue.write_buffer(&self.cull_uniform, 0, bytemuck::bytes_of(&uniform(0, held)));
         queue.write_buffer(
             &self.cull_uniform,
             self.cull_stride,
-            bytemuck::bytes_of(&uniform(buckets, &view.view_proj)),
+            bytemuck::bytes_of(&uniform(buckets, rebuilt.flatten())),
         );
+        // What the pyramid holds once this frame's build pass has run, for the frames after
+        // it. Recorded here rather than there, so the build pass itself touches nothing.
+        if let Some(pyramid) = self.pyramid.as_mut().filter(|_| view.occlusion) {
+            pyramid.view_proj = view.view_proj;
+            pyramid.filled = true;
+        }
         MeshletFrame {
             buckets,
             meshlets,
@@ -532,14 +716,13 @@ impl MeshletRenderer {
         device: &wgpu::Device,
         arena: &GeometryArena,
         objects: &crate::gpu_scene::ObjectBuffers,
-        pyramid: Option<&wgpu::TextureView>,
-        pyramid_generation: u64,
     ) {
+        let pyramid = self.pyramid.as_ref().map(|p| &p.view);
         let wanted = BuiltFor {
             arena_generation: arena.generation(),
             objects_generation: objects.generation(),
             buffers: self.built_for.buffers,
-            pyramid: pyramid_generation,
+            pyramid: self.pyramid_generation,
         };
         if self.cull_group.is_some() && self.built_for == wanted {
             return;
@@ -653,6 +836,103 @@ impl MeshletRenderer {
         pass.dispatch_workgroups_indirect(&self.control, 0);
     }
 
+    /// Makes sure the pyramid matches the screen, and writes each level's size.
+    ///
+    /// Remaking it loses what it held, which is last frame's depth: the frame that follows
+    /// culls nothing by occlusion and the one after it is back to normal. A resize is a
+    /// stutter already.
+    pub fn ensure_pyramid(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        size: (u32, u32),
+        depth: &wgpu::TextureView,
+        depth_generation: u64,
+    ) {
+        let size = (size.0.max(1), size.1.max(1));
+        let same = self.pyramid.as_ref().is_some_and(|p| p.size == size);
+        if same
+            && self
+                .hzb_top_group
+                .as_ref()
+                .is_some_and(|(generation, _)| *generation == depth_generation)
+        {
+            return;
+        }
+        if same {
+            self.hzb_top_group = Some((depth_generation, self.top_group(device, depth)));
+            return;
+        }
+        self.pyramid_generation += 1;
+        let pyramid =
+            DepthPyramid::resize(device, &self.hzb_layout, &self.hzb_uniform, size.0, size.1);
+        let mut sizes = vec![0u8; pyramid.levels.len() * self.hzb_stride as usize];
+        for level in 0..pyramid.levels.len() {
+            let (width, height) = ((size.0 >> level).max(1), (size.1 >> level).max(1));
+            let at = level * self.hzb_stride as usize;
+            sizes[at..at + 16].copy_from_slice(bytemuck::cast_slice(&[width, height, 0u32, 0u32]));
+        }
+        queue.write_buffer(&self.hzb_uniform, 0, &sizes);
+        self.pyramid = Some(pyramid);
+        self.hzb_top_group = Some((depth_generation, self.top_group(device, depth)));
+        self.cull_group = None;
+    }
+
+    /// The group that reads the pre-pass depth and writes the pyramid's level 0.
+    fn top_group(&self, device: &wgpu::Device, depth: &wgpu::TextureView) -> wgpu::BindGroup {
+        let pyramid = self.pyramid.as_ref().expect("made just above");
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("ackee depth pyramid top"),
+            layout: &self.hzb_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(depth),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&pyramid.levels[0]),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                        buffer: &self.hzb_uniform,
+                        offset: 0,
+                        size: wgpu::BufferSize::new(16),
+                    }),
+                },
+            ],
+        })
+    }
+
+    /// What this frame's culling should be told about the pyramid.
+    /// Rebuilds the pyramid from this frame's pre-pass depth. What it was rendered with was
+    /// recorded by [`MeshletRenderer::prepare`], which is also what told the deferred pass to
+    /// project into it — so this records GPU work and touches nothing else.
+    pub fn record_pyramid(&self, encoder: &mut wgpu::CommandEncoder) {
+        let (Some(pyramid), Some((_, top))) = (self.pyramid.as_ref(), self.hzb_top_group.as_ref())
+        else {
+            return;
+        };
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("ackee depth pyramid"),
+            timestamp_writes: None,
+        });
+        // Level 0 is the pre-pass depth as it is: the same clip-space values a cull projects
+        // into. Every level above it is the furthest of the four below.
+        pass.set_pipeline(&self.hzb_top);
+        pass.set_bind_group(0, top, &[0]);
+        pass.dispatch_workgroups(pyramid.size.0.div_ceil(8), pyramid.size.1.div_ceil(8), 1);
+        pass.set_pipeline(&self.hzb);
+        for level in 1..pyramid.levels.len() {
+            let offset = u32::try_from(level as u64 * self.hzb_stride).expect("small");
+            pass.set_bind_group(0, &pyramid.groups[level - 1], &[offset]);
+            let width = (pyramid.size.0 >> level).max(1);
+            let height = (pyramid.size.1 >> level).max(1);
+            pass.dispatch_workgroups(width.div_ceil(8), height.div_ceil(8), 1);
+        }
+    }
+
     /// Records the deferred pass: the meshlets the depth pyramid rejected, tested again now
     /// that it holds this frame's own depth.
     pub fn record_deferred(&self, encoder: &mut wgpu::CommandEncoder, frame: &MeshletFrame) {
@@ -735,14 +1015,16 @@ impl MeshletRenderer {
 
 /// What a culling pass is told about the view it is culling for.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct MeshletView<'a> {
+pub(crate) struct MeshletView {
     pub frustum: Frustum,
     pub view_proj: Mat4,
     pub camera: Vec3,
     /// Off for a shadow view, whose "camera" is a direction rather than a point.
     pub cone_culling: bool,
-    /// The depth pyramid to test against, and what it was rendered with.
-    pub pyramid: Option<&'a MeshletPyramid>,
+    /// Whether this frame rebuilds the depth pyramid, which is what lets the deferred pass
+    /// recover a meshlet the first pass thought was hidden. Off without a depth pre-pass to
+    /// build one from, and then the frustum and the cones cull alone.
+    pub occlusion: bool,
     /// Draw what the pyramid culled instead of what it kept (the Occlusion debug view).
     pub show_occluded: bool,
 }
@@ -834,6 +1116,45 @@ fn cull_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
                     sample_type: wgpu::TextureSampleType::Float { filterable: false },
                     view_dimension: wgpu::TextureViewDimension::D2,
                     multisampled: false,
+                },
+                count: None,
+            },
+        ],
+    })
+}
+
+/// The reduction's bindings: the level below, the level being written, and its size.
+fn hzb_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("ackee depth pyramid"),
+        entries: &[
+            wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::COMPUTE,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 1,
+                visibility: wgpu::ShaderStages::COMPUTE,
+                ty: wgpu::BindingType::StorageTexture {
+                    access: wgpu::StorageTextureAccess::WriteOnly,
+                    format: PYRAMID_FORMAT,
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 2,
+                visibility: wgpu::ShaderStages::COMPUTE,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: true,
+                    min_binding_size: None,
                 },
                 count: None,
             },

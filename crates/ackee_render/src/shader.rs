@@ -123,6 +123,7 @@ pub const BUILTIN_SHADERS: &[(&str, &str)] = &[
         "foliage_cull.wgsl",
         include_str!("shaders/foliage_cull.wgsl"),
     ),
+    ("hzb.wgsl", include_str!("shaders/hzb.wgsl")),
     (
         "meshlet_cull.wgsl",
         include_str!("shaders/meshlet_cull.wgsl"),

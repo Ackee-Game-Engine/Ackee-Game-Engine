@@ -87,6 +87,16 @@ fn debug_color(in: VertexOut, albedo: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
             // a cluster is readable rather than a flat sticker.
             return mix(vec3<f32>(0.15), rgb, 0.85) * (0.4 + 0.6 * luminance(albedo));
         }
+        case 11u: {
+            // What the depth pyramid culled. In this view the meshlet path draws only the
+            // clusters it found hidden, so anything that came through it is work the occlusion
+            // test saved: red over the surface's own brightness. Everything else — terrain,
+            // foliage, whatever is still on the vertex path — is dimmed, as the backdrop.
+            if in.meshlet == MESHLET_NONE {
+                return albedo * 0.2;
+            }
+            return vec3<f32>(1.0, 0.15, 0.1) * (0.4 + 0.6 * luminance(albedo));
+        }
         default: {
             return albedo;
         }

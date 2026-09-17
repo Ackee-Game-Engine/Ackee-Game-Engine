@@ -365,10 +365,18 @@ pub enum DebugView {
     /// distance. Black also where nothing was traced, which the [`DebugView::Reflections`]
     /// view tells apart.
     ReflectionRays,
+    /// A colour per meshlet, so the clusters the GPU culls and draws are visible as clusters.
+    /// Anything still on the vertex path — foliage, terrain, skinned and transparent meshes —
+    /// keeps its own colour, which is what makes the two tell apart. Needs the Full tier.
+    Meshlets,
+    /// What the depth pyramid culled: only the meshlets it found hidden are drawn, so the
+    /// scene shows the work the occlusion test saved. Needs the Full tier and a frame with a
+    /// depth pre-pass, which is what the pyramid is built from.
+    Occlusion,
 }
 
 impl DebugView {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 12] = [
         Self::None,
         Self::Albedo,
         Self::Normals,
@@ -379,6 +387,8 @@ impl DebugView {
         Self::Probes,
         Self::Reflections,
         Self::ReflectionRays,
+        Self::Meshlets,
+        Self::Occlusion,
     ];
 
     pub fn label(self) -> &'static str {
@@ -393,6 +403,8 @@ impl DebugView {
             Self::Probes => "Probes",
             Self::Reflections => "Traced reflections",
             Self::ReflectionRays => "Reflection ray distance",
+            Self::Meshlets => "Meshlets",
+            Self::Occlusion => "Occlusion culled",
         }
     }
 
@@ -1040,14 +1052,26 @@ impl Renderer {
         let cache = pipeline_cache.as_ref().map(|file| &file.cache);
         // Before the pipelines: the meshlet draws bind its tables as group 3, so their layout
         // has to exist before a pipeline layout can name it.
-        let meshlet_cull_shader = shaders.meshlet_cull.as_ref().map(|source| {
-            device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("ackee meshlet cull shader"),
-                source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(source)),
-            })
-        });
-        let meshlets = meshlet_cull_shader.as_ref().map(|cull| {
-            MeshletRenderer::new(&device, &crate::meshlets::MeshletShaders { cull }, cache)
+        let meshlet_modules = |device: &wgpu::Device| {
+            let module = |label, source: &Option<String>| {
+                source.as_ref().map(|source| {
+                    device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                        label: Some(label),
+                        source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(source)),
+                    })
+                })
+            };
+            let cull = module("ackee meshlet cull shader", &shaders.meshlet_cull);
+            let hzb = module("ackee depth pyramid shader", &shaders.meshlet_hzb);
+            cull.zip(hzb)
+        };
+        let meshlet_shaders = meshlet_modules(&device);
+        let meshlets = meshlet_shaders.as_ref().map(|(cull, hzb)| {
+            MeshletRenderer::new(
+                &device,
+                &crate::meshlets::MeshletShaders { cull, hzb },
+                cache,
+            )
         });
         let scene = create_scene_pipelines(
             &device,
@@ -1687,16 +1711,26 @@ impl Renderer {
             (Some(layout), true) => layout,
             _ => &self.frame_layout_downlevel,
         };
-        if let (Some(meshlets), Some(source)) = (self.meshlets.as_mut(), &shaders.meshlet_cull) {
-            let cull = self
-                .device
-                .create_shader_module(wgpu::ShaderModuleDescriptor {
-                    label: Some("ackee meshlet cull shader"),
-                    source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(source)),
-                });
+        if let (Some(meshlets), Some(cull), Some(hzb)) = (
+            self.meshlets.as_mut(),
+            shaders.meshlet_cull.as_ref(),
+            shaders.meshlet_hzb.as_ref(),
+        ) {
+            let module = |label, source| {
+                self.device
+                    .create_shader_module(wgpu::ShaderModuleDescriptor {
+                        label: Some(label),
+                        source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(source)),
+                    })
+            };
+            let cull = module("ackee meshlet cull shader", cull);
+            let hzb = module("ackee depth pyramid shader", hzb);
             meshlets.rebuild_pipelines(
                 &self.device,
-                &crate::meshlets::MeshletShaders { cull: &cull },
+                &crate::meshlets::MeshletShaders {
+                    cull: &cull,
+                    hzb: &hzb,
+                },
                 cache,
             );
         }
@@ -3592,27 +3626,43 @@ impl Renderer {
         // The GPU-driven path: this frame's draws, their buckets, and the parameters the
         // culling passes read. The pyramid, where there is one, holds the previous frame's
         // depth; the deferred pass later in the frame is what makes that safe.
+        // Occlusion culling needs a depth pyramid, which is built from the depth and motion
+        // pre-pass: that pass draws every static mesh, so the pyramid it gives is this frame's
+        // whole opaque depth rather than a phase of it. Without the pre-pass — no temporal
+        // filter, no ambient occlusion, no reflections — the frustum and the cones cull alone.
+        let occlusion = pre_pass && self.caps.float_render_targets;
         self.meshlet_frame = match self.meshlets.as_mut() {
-            Some(meshlets) => meshlets.prepare(
-                &self.device,
-                &self.queue,
-                &meshlet_draws,
-                meshlet_buckets.len() as u32,
-                &MeshletView {
-                    frustum: camera_frustum,
-                    view_proj,
-                    camera: camera.position,
-                    cone_culling: true,
-                    pyramid: None,
-                    show_occluded: false,
-                },
-            ),
+            Some(meshlets) => {
+                if occlusion {
+                    meshlets.ensure_pyramid(
+                        &self.device,
+                        &self.queue,
+                        (self.width, self.height),
+                        self.screen_space.depth_view(),
+                        self.screen_space.generation,
+                    );
+                }
+                meshlets.prepare(
+                    &self.device,
+                    &self.queue,
+                    &meshlet_draws,
+                    meshlet_buckets.len() as u32,
+                    &MeshletView {
+                        frustum: camera_frustum,
+                        view_proj,
+                        camera: camera.position,
+                        cone_culling: true,
+                        occlusion,
+                        show_occluded: self.debug_view == DebugView::Occlusion,
+                    },
+                )
+            }
             None => MeshletFrame::default(),
         };
         self.meshlet_buckets = meshlet_buckets;
         let meshlet_counts = self.meshlets.as_ref().map(MeshletRenderer::counts);
         if let (Some(meshlets), Some(arena)) = (self.meshlets.as_mut(), self.geometry.as_ref()) {
-            meshlets.ensure_groups(&self.device, arena, &self.objects, None, 0);
+            meshlets.ensure_groups(&self.device, arena, &self.objects);
         }
         let foliage_frame = self.foliage.prepare(
             &self.device,
@@ -3973,17 +4023,15 @@ impl Renderer {
         let mut graph = RenderGraph::new();
         // The GPU-driven cull, before anything that draws: it writes the arguments the forward
         // pass's meshlet draws are issued with.
-        let meshlet_cull =
-            meshlets
-                .as_ref()
-                .filter(|_| !meshlet_frame.is_empty())
-                .map(|meshlets| {
-                    let visible = graph.declare("visible meshlets");
-                    graph.add_pass("meshlet cull", &[], &[visible], |ctx| {
-                        meshlets.record_cull(ctx.encoder, meshlet_frame);
-                    });
-                    visible
-                });
+        let meshlets = meshlets.as_ref().filter(|_| !meshlet_frame.is_empty());
+        let mut recovered_meshlets = None;
+        let visible_meshlets = meshlets.map(|meshlets| {
+            let visible = graph.declare("visible meshlets");
+            graph.add_pass("meshlet cull", &[], &[visible], move |ctx| {
+                meshlets.record_cull(ctx.encoder, meshlet_frame);
+            });
+            visible
+        });
         let shadow_map = graph.import("cascade shadow maps", &shadow_maps.cascade_array);
         let local_shadow_maps =
             graph.import("spot and point shadow maps", &shadow_maps.local_array);
@@ -4297,8 +4345,31 @@ impl Renderer {
                 });
                 forward_reads.push(ao);
             }
+            // The depth pyramid, from the depth the pre-pass has just drawn — which is every
+            // static mesh, so it is this frame's whole opaque depth rather than a phase of it.
+            // Then the meshlets the first cull thought were hidden, tested against it: what is
+            // still hidden is gone, and what is not joins its bucket in time for the forward
+            // pass. Without this second look, a wall the camera has just come round would take
+            // a frame to appear.
+            if let Some(meshlets) = meshlets.filter(|_| occlusion) {
+                let pyramid = graph.declare("depth pyramid");
+                graph.add_pass("depth pyramid", &[scene_depth], &[pyramid], move |ctx| {
+                    meshlets.record_pyramid(ctx.encoder);
+                });
+                let recovered = graph.declare("recovered meshlets");
+                graph.add_pass(
+                    "deferred meshlet cull",
+                    &[pyramid],
+                    &[recovered],
+                    move |ctx| {
+                        meshlets.record_deferred(ctx.encoder, meshlet_frame);
+                    },
+                );
+                recovered_meshlets = Some(recovered);
+            }
         }
-        forward_reads.extend(meshlet_cull);
+        forward_reads.extend(visible_meshlets);
+        forward_reads.extend(recovered_meshlets);
         graph.add_pass("forward pass", &forward_reads, &[hdr, depth], |ctx| {
             let (color, depth) = (ctx.view(hdr), ctx.view(depth));
             let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -5025,6 +5096,7 @@ struct BuiltShaders {
     /// The GPU-driven meshlet shaders, built only where the device drives itself.
     meshlet_cull: Option<String>,
     meshlet_draw: Option<String>,
+    meshlet_hzb: Option<String>,
     /// Built with `DEPTH_PACKED`: the pre-pass depth goes into 8-bit channels.
     packed_depth: bool,
 }
@@ -5101,6 +5173,10 @@ impl BuiltShaders {
             meshlet_draw: caps
                 .gpu_driven
                 .then(|| sources.build("meshlet_draw.wgsl", defines))
+                .transpose()?,
+            meshlet_hzb: caps
+                .gpu_driven
+                .then(|| sources.build("hzb.wgsl", defines))
                 .transpose()?,
             packed_depth,
         })

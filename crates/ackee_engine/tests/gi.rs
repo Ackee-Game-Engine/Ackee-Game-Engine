@@ -85,8 +85,14 @@ const FRAMES: usize = 128;
 /// The regions the two sides are compared in, as cells of the volume above.
 const REGIONS: [(&str, &[[u32; 3]]); 5] = [
     ("the middle", &[[1, 1, 1], [2, 1, 1], [1, 1, 2], [2, 1, 2]]),
-    ("under the ceiling", &[[1, 2, 1], [2, 2, 1], [1, 2, 2], [2, 2, 2]]),
-    ("over the floor", &[[1, 0, 1], [2, 0, 1], [1, 0, 2], [2, 0, 2]]),
+    (
+        "under the ceiling",
+        &[[1, 2, 1], [2, 2, 1], [1, 2, 2], [2, 2, 2]],
+    ),
+    (
+        "over the floor",
+        &[[1, 0, 1], [2, 0, 1], [1, 0, 2], [2, 0, 2]],
+    ),
     ("by the red wall", &[[0, 1, 1], [0, 1, 2]]),
     ("by the green wall", &[[3, 1, 1], [3, 1, 2]]),
 ];

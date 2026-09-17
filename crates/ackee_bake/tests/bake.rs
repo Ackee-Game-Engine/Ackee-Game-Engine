@@ -385,5 +385,9 @@ fn a_bounce_is_as_bright_as_the_shader_would_draw_it() {
     // Half the reflectance, half the light.
     lit.materials[0] = grey(0.5);
     let dimmer = bake_probe(&lit, Vec3::new(0.0, 1.0, 0.0), 10.0, 0, settings(8192, 0));
-    assert!(close(dimmer.irradiance(Vec3::NEG_Y).x, expected * 0.5, 0.01));
+    assert!(close(
+        dimmer.irradiance(Vec3::NEG_Y).x,
+        expected * 0.5,
+        0.01
+    ));
 }

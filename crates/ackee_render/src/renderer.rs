@@ -488,7 +488,7 @@ type ShadowBatchKey = (
 );
 
 /// The camera values a frame is drawn with.
-struct FrameCamera {
+pub(crate) struct FrameCamera {
     view_proj: Mat4,
     projection: Mat4,
     near: f32,
@@ -502,9 +502,23 @@ struct FrameCamera {
     clear_color: [f64; 4],
 }
 
+/// Everything one frame draws, read out of the world by [`Renderer::extract`] and handed to
+/// [`Renderer::draw`].
+///
+/// Splitting the frame in two at this line is what lets the draw run somewhere other than
+/// where the world was read: `extract` touches the world and no GPU state, `draw` touches GPU
+/// state and never the world.
+pub(crate) struct FramePacket<'w> {
+    pub(crate) camera: FrameCamera,
+    /// The light that casts the shadows and gives the ambient light.
+    pub(crate) light_transform: Transform,
+    pub(crate) light: DirectionalLight,
+    pub(crate) content: FrameContent<'w>,
+}
+
 /// Everything drawn in a frame, gathered from the world.
 #[derive(Default)]
-struct FrameContent<'w> {
+pub(crate) struct FrameContent<'w> {
     meshes: Vec<(Option<Entity>, Mat4, MeshRenderer)>,
     skinned: Vec<(Option<Entity>, Mat4, &'w SkinnedMeshRenderer)>,
     sprites: Vec<(Mat4, Sprite)>,
@@ -2266,6 +2280,22 @@ impl Renderer {
         world: &World,
         camera: Option<(Transform, Camera)>,
     ) -> Result<(), RenderError> {
+        let packet = self.extract(world, camera);
+        self.draw(
+            &packet.camera,
+            &packet.light_transform,
+            &packet.light,
+            packet.content,
+        )
+    }
+
+    /// Reads one frame out of the world. Touches no GPU state, so it can run while the GPU is
+    /// still busy with the frame before it.
+    pub(crate) fn extract<'w>(
+        &self,
+        world: &'w World,
+        camera: Option<(Transform, Camera)>,
+    ) -> FramePacket<'w> {
         let alpha = interpolation_alpha(world);
         // The main light casts the shadows and gives the ambient light: the first with
         // shadows, or else the first.
@@ -2403,7 +2433,12 @@ impl Renderer {
                     ui_textures: world.resource::<crate::ui::UiTextures>(),
                     ..Default::default()
                 };
-                return self.draw(&view, &light_transform, &light, content);
+                return FramePacket {
+                    camera: view,
+                    light_transform,
+                    light,
+                    content,
+                };
             }
         };
 
@@ -2469,7 +2504,12 @@ impl Renderer {
                 })
                 .collect(),
         };
-        self.draw(&view, &light_transform, &light, content)
+        FramePacket {
+            camera: view,
+            light_transform,
+            light,
+            content,
+        }
     }
 
     fn overlay_texture_view(&self, texture: OverlayTexture) -> &wgpu::TextureView {

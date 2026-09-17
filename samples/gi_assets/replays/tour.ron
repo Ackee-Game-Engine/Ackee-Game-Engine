@@ -1,0 +1,12 @@
+// The door opens at frame 90 and stays open while the sun swings across it, then shuts again
+// at 480. Frames are 60 Hz; `ackee parity` takes its screenshot at frame 420, with the door
+// open and the probes long settled, and the engine's test simulates 540 so the shutting is in
+// the report too.
+(
+    events: [
+        (frame: 90, key: KeyE, down: true),
+        (frame: 96, key: KeyE, down: false),
+        (frame: 480, key: KeyE, down: true),
+        (frame: 486, key: KeyE, down: false),
+    ],
+)

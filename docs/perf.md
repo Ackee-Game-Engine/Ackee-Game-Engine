@@ -123,3 +123,59 @@ beach whose worst frames (18 ms) go over it. The tail is not the terrain
 streaming in — it is just as long once the walker has stopped and no tiles are loading — and has
 not been tracked down; the Downlevel tier's reference backend is Vulkan, and GL is its fallback
 for machines without one.
+
+## Dynamic global illumination at 1080p (Phase 13)
+
+Target: dynamic GI costs at most 3 ms a frame at 1920×1080 on the reference RTX 4070.
+
+```bash
+cargo build --release -p ackee_cli -p ackee_player
+target/release/ackee run samples/gi_rust --release --mute --headless-size 1920x1080 \
+    --replay samples/gi_assets/replays/tour.ron --frames 900 --frame-times 600 \
+    --screenshot gi.png
+# The same run with a profile, for the per-pass times below.
+target/release/ackee run samples/gi_rust --release --mute --headless-size 1920x1080 \
+    --replay samples/gi_assets/replays/tour.ron --frames 300 --profile gi.json \
+    --screenshot gi.png
+```
+
+The Cornell box sample runs its tour: the door opens at frame 90 and shuts at 480, the sun turns
+through the doorway, and the room is lit by the voxel clipmap, the DDGI probes, a reflection
+probe and screen-space reflections throughout.
+
+Measured 2026-09-16 on Windows 11 with an NVIDIA GeForce RTX 4070, Vulkan, the Full tier and a
+release build, timing 300 frames after 600 of warm-up. Rebuild the player first: an older
+`target/release/ackee_player` will happily run today's scene with yesterday's shaders, and the
+frame times (and pictures) it gives are that build's.
+
+| Scene | Mean | Median | 99th percentile |
+|---|---|---|---|
+| Dynamic GI and reflections on (as the sample ships) | 4.41 ms | 4.37 ms | 4.88 ms |
+| Dynamic GI on, reflections off | 4.27 ms | 4.20 ms | 5.00 ms |
+| Both off (baked probes only) | 1.22 ms | 1.20 ms | 1.38 ms |
+
+The GPU passes, per frame, from the profile:
+
+| Pass | Cost | |
+|---|---|---|
+| voxelize | 2.10 ms | clear, voxelize, terrain, resolve and inject, 3 cascades of 64³ |
+| probe update | 0.26 ms | 64 probes × 128 rays, blended into both atlases |
+| reflections | 0.14 ms | the screen-space trace at half resolution |
+| keep colour | 0.03 ms | the copy the next frame's trace reads |
+| reflection probes | 0.02 ms | one cube face traced from the clipmap |
+| **the phase's own passes** | **2.56 ms** | |
+| forward pass | 0.72 ms | |
+| ambient occlusion | 0.30 ms | |
+| everything else | 0.25 ms | post, depth and motion, shadows, culling, ui |
+
+**The target is met at the passes, and just missed end to end.** The GI passes cost 2.56 ms of
+GPU time, inside the 3 ms budget. Turning them off takes the whole frame from 4.41 ms to
+1.22 ms, which makes them 3.19 ms as a player would feel them: the extra 0.6 ms is the CPU-side
+encoding of ten more passes a frame, not shading.
+
+Almost all of it is one pass. The clipmap rebuilds all three cascades every frame — 786,000
+voxels cleared, written and lit — whether or not anything in them moved, and that is 2.1 ms of
+the 2.56. It is also the one cost in the phase that does not care about the resolution: at
+1080p the whole rest of the frame is 1.2 ms. Updating the coarser cascades every second or
+fourth frame is the obvious next move (they cover 64 m and 256 m, where a frame changes least),
+and it is left to the ray-tracing phase, which revisits how the scene is kept for tracing.

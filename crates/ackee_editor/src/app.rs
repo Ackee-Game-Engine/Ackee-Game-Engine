@@ -406,6 +406,19 @@ impl EditorApp {
         }
     }
 
+    /// Fills the scene's light probe volumes from the dynamic probes as they stand, so the
+    /// Downlevel tier sees the same light. Instant, where the path tracer takes seconds.
+    pub fn bake_from_dynamic_gi(&mut self) {
+        match self.editor.bake_from_dynamic_gi() {
+            Ok(written) => self.ui.notify(format!(
+                "Baked {} light probe volume{} from the dynamic probes",
+                written.len(),
+                if written.len() == 1 { "" } else { "s" }
+            )),
+            Err(error) => self.ui.notify(&error),
+        }
+    }
+
     /// Bakes the scene's light probe volumes in the background.
     pub fn bake_lighting(&mut self) {
         if self.ui.bake.is_some() {
@@ -1014,6 +1027,15 @@ impl EditorApp {
                 .clicked()
             {
                 self.bake_lighting();
+            }
+            if ui
+                .add_enabled(!baking, egui::Button::new("Bake from Dynamic GI"))
+                .on_hover_text(
+                    "Fill the scene's light probe volumes from the probes the viewport is                      already tracing, so WebGL2-class GPUs see the same light",
+                )
+                .clicked()
+            {
+                self.bake_from_dynamic_gi();
             }
             if ui
                 .add_enabled(has_project, egui::Button::new("Project Settings..."))

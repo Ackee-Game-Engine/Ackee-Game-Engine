@@ -10,16 +10,7 @@ use support::{failed, harness, ok, text};
 
 /// Every tool the engine offers, in one list.
 fn all_tools() -> Vec<&'static ToolDesc> {
-    ackee_mcp::tools::project::TOOLS
-        .iter()
-        .chain(ackee_mcp::tools::assets::TOOLS)
-        .chain(ackee_mcp::tools::scene::TOOLS)
-        .chain(ackee_mcp::tools::terrain::TOOLS)
-        .chain(ackee_mcp::tools::code::TOOLS)
-        .chain(ackee_mcp::tools::graph::TOOLS)
-        .chain(ackee_mcp::tools::run::TOOLS)
-        .chain(ackee_mcp::tools::live::TOOLS)
-        .collect()
+    ackee_mcp::tools::all()
 }
 
 #[test]

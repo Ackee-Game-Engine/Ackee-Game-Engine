@@ -1,0 +1,41 @@
+{
+  "name": "explore a project",
+  "about": "What an assistant does before it changes anything: find out what the project is, what it holds, and what gameplay code can reach.",
+  "steps": [
+    {
+      "call": "project.info",
+      "arguments": {},
+      "expect": { "name": "assistant_demo", "language": "Rust" }
+    },
+    {
+      "call": "assets.list",
+      "arguments": { "kind": "Scene" },
+      "expect": { "path": "" }
+    },
+    {
+      "call": "assets.read",
+      "arguments": { "path": "level.ron", "max_bytes": 512 },
+      "expect": { "kind": "Scene", "encoding": "text", "truncated": true }
+    },
+    {
+      "call": "scene.hierarchy",
+      "arguments": { "limit": 5 },
+      "expect": { "nextOffset": 5 }
+    },
+    {
+      "call": "api.reference",
+      "arguments": { "what": "natives", "search": "branch" },
+      "expect": {}
+    },
+    {
+      "call": "code.list",
+      "arguments": { "limit": 10 },
+      "expect": {}
+    },
+    {
+      "call": "logs.read",
+      "arguments": { "limit": 20 },
+      "expect": {}
+    }
+  ]
+}

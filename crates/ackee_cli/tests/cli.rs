@@ -73,7 +73,13 @@ fn new_rust_project_builds_a_module() {
     let dir = scratch("rust");
     let out = ackee(&["new", "hello_rust", "--lang", "rust"], &dir);
     assert!(out.status.success(), "{}", text(&out));
-    for file in ["ackee.toml", "Cargo.toml", "src/lib.rs", ".gitignore"] {
+    for file in [
+        "ackee.toml",
+        "Cargo.toml",
+        "src/lib.rs",
+        ".gitignore",
+        ".mcp.json",
+    ] {
         assert!(
             dir.join("hello_rust").join(file).is_file(),
             "missing {file}"
@@ -96,7 +102,12 @@ fn new_graph_project_checks_packages_and_runs_its_graphs() {
     let out = ackee(&["new", "hello_graph", "--lang", "graph"], &dir);
     assert!(out.status.success(), "{}", text(&out));
     let project = dir.join("hello_graph");
-    for file in ["ackee.toml", "graphs/Rotator.graph.ron", ".gitignore"] {
+    for file in [
+        "ackee.toml",
+        "graphs/Rotator.graph.ron",
+        ".gitignore",
+        ".mcp.json",
+    ] {
         assert!(project.join(file).is_file(), "missing {file}");
     }
 
@@ -200,6 +211,7 @@ fn new_cpp_project_builds_a_module() {
     let out = ackee(&["new", "hello_cpp"], &dir);
     assert!(out.status.success(), "{}", text(&out));
     assert!(dir.join("hello_cpp/CMakeLists.txt").is_file());
+    assert!(dir.join("hello_cpp/.mcp.json").is_file());
     let out = ackee(&["build", "hello_cpp"], &dir);
     assert!(out.status.success(), "{}", text(&out));
     let module = dir
@@ -880,6 +892,24 @@ fn mcp_scaffolds_a_component_and_builds_it() {
     drop(stdin);
     let status = child.wait().expect("ackee mcp stops");
     assert!(status.success());
+}
+
+/// The `.mcp.json` `ackee new` writes is the one an assistant picks up.
+#[test]
+fn new_projects_carry_an_mcp_config() {
+    let dir = scratch("mcp_config");
+    let out = ackee(&["new", "configured", "--lang", "rust"], &dir);
+    assert!(out.status.success(), "{}", text(&out));
+    let config = std::fs::read_to_string(dir.join("configured/.mcp.json")).unwrap();
+    let value: serde_json::Value = serde_json::from_str(&config).expect("it is JSON");
+    assert_eq!(value["mcpServers"]["ackee"]["command"], "ackee");
+    assert_eq!(
+        value["mcpServers"]["ackee"]["args"],
+        serde_json::json!(["mcp", "."])
+    );
+    // The socket a live editor writes is not checked in.
+    let ignored = std::fs::read_to_string(dir.join("configured/.gitignore")).unwrap();
+    assert!(ignored.contains("/.ackee/"), "{ignored}");
 }
 
 /// `[mcp] allow` in `ackee.toml` decides what a server offers, and `--allow` replaces it.

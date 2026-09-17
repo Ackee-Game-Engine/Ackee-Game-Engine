@@ -262,5 +262,44 @@ Phase 13 lights scenes as they change, on the Full tier. So far:
 - **Dynamic probes ([ADR 0030](adr/0030-ddgi.md)):** `ackee_render::ddgi` keeps two cascades of 16 × 8 × 16 probes around the camera, snapped to their own spacing, each holding an 8² octahedral irradiance map and a 16² map of distance moments in an atlas (one `Rgba16Float` format for both, tiles bordered so bilinear sampling wraps). A frame updates an eighth of them — `index % 8 == frame % 8` — in two compute passes: 128 rays a probe marched through the clipmap with `voxel_trace` (a ray that escapes takes the sky's spherical harmonics; one that meets a back face comes back with a negative distance), then a workgroup per probe gathering the rays into each texel by the cosine with its direction and blending into the atlas with 0.97 hysteresis. Ray directions are a spherical Fibonacci set turned by a rotation hashed from the frame counter, so nothing depends on timing and two runs agree. A third pass keeps one texel a probe — where it moved to and whether it counts — by reading the same rays: a back face within half a spacing means the probe is inside that surface, so it steps *through* the way the ray went; a front face that close pushes it back; with nothing near the offset decays, and it is always clamped to 0.45 of the spacing so a probe never leaves its cell. It is marked live or dead afterwards, by whether more than a quarter of its rays met back faces, so a probe that climbs out of a floor is live again at its next update. `DebugView::Probes` draws them as balls shaded with the light they hold over a dim march of the voxels. `common/probe_read.wgsl` (in the frame bind group at bindings 13–16, Full tier only) reads the atlases while shading: the sample point is biased off the surface, the cell's eight probes are weighted trilinearly, by a wrap-around cosine, by the probe's live flag and by a Chebyshev test against the distance moments, and coverage fades at the edge of the coarsest cascade. `dynamic_ambient` blends that over the baked-probe, image-based and hemisphere paths at every shading site, diffuse only, and hands the ambient back untouched where the probes don't reach — so a scene without them renders exactly as before. Scenes turn it on with `environment: (dynamic_gi: true)`.
 - **Screen-space reflections ([ADR 0031](adr/0031-screen-space-reflections.md)):** `ssr.wgsl` runs at half resolution between the pre-pass and the forward pass, because a forward renderer has nowhere to composite reflections afterwards. A pixel reconstructs its position and normal from depth (as `ao.wgsl` does), marches the depth buffer along the mirror direction with a thickness test and a binary refinement, and reads the *previous* frame's colour at the hit, moved back by this frame's motion vector; the confidence falls to 0 off the screen, on a miss, and as the ray turns back toward the camera. `ambient_specular` blends it over the environment's reflection by roughness, up to `max_roughness`, and dims that fallback by a specular occlusion from the GTAO pass. `PostSettings::reflections`, or `environment: (reflections: true)`; Full tier only.
 
+### 20. The MCP server ([ADR 0032](adr/0032-mcp-server.md))
+Phase 14 lets an assistant work on a project the way a person does. `ackee_mcp` speaks
+JSON-RPC 2.0 over newline-delimited stdio (`ackee mcp`) or a localhost socket
+(`ackee edit --mcp`, bridged by `ackee mcp --attach`), with a reader thread and one
+dispatcher: the editor core is not `Send`, so a single thread owns everything and there is no
+async runtime. A cancellation is recorded by the reader the moment it arrives, so a long call
+sees it while it runs, and a cancelled call is left unanswered as the protocol asks.
+
+- **One editing model.** Tools never touch the world: every area works on a `Session` — a
+  project open in an `ackee_editor_core::Editor` — and every change goes through
+  `Editor::perform`. Undo, prefab overrides, unique names and the document's own validation
+  come for free, an assistant's edit is one step in the History panel, and what a session
+  saves is byte for byte what the editor writes. Entities are addressed by their scene id and
+  re-read from it after every edit, because applying an edit rebuilds the world.
+- **One description table.** Each area writes its tools down once as a
+  `&'static [ToolDesc]`, and that generates the JSON Schema in `tools/list`, the arguments a
+  handler may read (`Args` refuses an undeclared name) and the book's reference page
+  (`docs/book/src/reference/mcp-tools.md`, written by an example and checked by a test).
+  `Server::unread_arguments` catches the other direction.
+- **The areas.** `project`, `assets`, `scene`, `terrain`, `code` (scaffolding a component in
+  Rust, C++ or as a graph from one description, and building it, with the compiler's
+  diagnostics parsed into file, line, severity and message), `graph` (the editor's own
+  `GraphDocument`, so wiring is checked against the node registry), `game`/`test`/`profile`/
+  `build` (running the game headless through `ackee run --simulate`, screenshots, replays,
+  parity, traces, cooking and packaging), `editor` and the live half of `game` (selection,
+  camera, play mode, the running game's properties, functions, events and saves, and the
+  graph debugger), and `logs`.
+- **A window is not a pipe.** `ackee edit --mcp` listens on localhost and writes the port and
+  a fresh token to `<project>/.ackee/mcp.json`; `ackee mcp --attach` relays bytes between
+  stdio and that socket without reading the protocol. The editor answers between frames,
+  lending its `Editor` to the session for that round (`EditorSlot`, which derefs to `Editor`
+  so the editor's own code is unchanged). One client at a time. The standalone player is not
+  served — its tools would work on a `World`, which a `ToolSet` cannot borrow — so `game.run`
+  and friends run it headless instead.
+- **What it may do.** `[mcp] allow` in `ackee.toml` (everything but `live` by default);
+  paths sandboxed to the project and its asset root; no tool that runs a command of the
+  client's choosing; a response budget and paged listings; and every call logged, so the
+  editor's console shows what an assistant did.
+
 ## Main third-party crates
 In use: glam, winit, wgpu, gltf, image, rapier3d, kira, serde, ron, toml / toml_edit, libloading, cbindgen, tracing, bytemuck, fontdue (UI text), lz4_flex (content packs), zstd (terrain edits in the editor's undo history), syn/quote (SDK macros), egui / egui-wgpu / egui-winit / egui_dock / transform-gizmo-egui (editor), bevy_mikktspace (tangents), block_compression (BC5/BC7 textures), rayon (light baking), web-time, pollster, renet2 / renet2_netcode (network channels, connect tokens and encryption). Planned: gilrs (gamepads).

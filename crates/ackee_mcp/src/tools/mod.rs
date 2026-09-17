@@ -40,6 +40,23 @@ pub fn add_all(
 
 use crate::toolset::ToolError;
 
+/// Every tool the engine offers, in the order the areas are registered.
+///
+/// The book's reference and the table's own tests read this, so a new area that is added to
+/// [`add_all`] and not to this shows up as a tool the book does not document.
+pub fn all() -> Vec<&'static crate::desc::ToolDesc> {
+    project::TOOLS
+        .iter()
+        .chain(assets::TOOLS)
+        .chain(scene::TOOLS)
+        .chain(terrain::TOOLS)
+        .chain(code::TOOLS)
+        .chain(graph::TOOLS)
+        .chain(run::TOOLS)
+        .chain(live::TOOLS)
+        .collect()
+}
+
 /// Turns a `Result<_, String>` from the editor into a tool failure.
 pub fn failed<T>(result: Result<T, String>) -> Result<T, ToolError> {
     result.map_err(ToolError::new)

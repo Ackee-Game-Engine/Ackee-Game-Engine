@@ -29,26 +29,78 @@ pub struct AmbientOcclusion {
     pub intensity: f32,
 }
 
-/// Screen-space reflections: smooth surfaces mirror what is already on the screen, with the
-/// prefiltered environment behind wherever the screen has nothing to show. The Full tier only.
+/// How reflections are traced.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum ReflectionMode {
+    /// Ray traced where the GPU has ray queries ([`crate::RenderCaps::ray_query`]), and
+    /// screen space everywhere else. What a scene asks for unless it says otherwise.
+    #[default]
+    Auto,
+    /// Always the screen-space trace, even on a GPU that could trace the scene.
+    ScreenSpace,
+    /// Ray traced. On a GPU without ray queries this is the screen-space trace with a warning,
+    /// since a scene must still render.
+    RayTraced,
+}
+
+/// How much of the screen the ray-traced reflections are traced at.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum ReflectionResolution {
+    /// A ray per 2×2 pixels, denoised back up. The default: the cost is a quarter and the
+    /// denoiser is what decides the quality either way.
+    #[default]
+    Half,
+    /// A ray per pixel.
+    Full,
+}
+
+impl ReflectionResolution {
+    /// Pixels per traced ray across and down.
+    pub fn scale(self) -> u32 {
+        match self {
+            Self::Half => 2,
+            Self::Full => 1,
+        }
+    }
+}
+
+/// Reflections on smooth surfaces, over the reflection probes and the sky. The Full tier only.
+///
+/// Screen space (Phase 13) marches the depth buffer and reads the previous frame's colour,
+/// which can only show what is already on screen. Ray traced (Phase 16) traces the scene's
+/// acceleration structures, which shows what isn't — behind the camera, off the edge of the
+/// frame, behind the surface — at the cost of building those structures. Where both are on,
+/// the traced result comes first and the screen-space one fills the pixels it skipped.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Reflections {
-    /// How far a reflected ray may travel, in meters.
+    /// Screen space or ray traced.
+    pub mode: ReflectionMode,
+    /// Ray traced: rays per pixel.
+    pub resolution: ReflectionResolution,
+    /// Ray traced: how far a ray travels, and how far from the camera a mesh joins the ray
+    /// scene, in meters.
+    pub distance: f32,
+    /// Screen space: how far a reflected ray may travel, in meters.
     pub reach: f32,
-    /// How thick a surface is taken to be when a ray passes behind it, in meters. Too little
-    /// and rays slip behind things; too much and they stop at the first thing near them.
+    /// Screen space: how thick a surface is taken to be when a ray passes behind it, in
+    /// meters. Too little and rays slip behind things; too much and they stop at the first
+    /// thing near them.
     pub thickness: f32,
-    /// Steps along a ray. More is further and finer, and costs proportionally.
+    /// Screen space: steps along a ray. More is further and finer, and costs proportionally.
     pub steps: u32,
     /// Roughness at which a surface stops taking the traced reflection and keeps only the
-    /// environment's. A screen-space trace is a mirror ray, so rough surfaces would need it
-    /// blurred, which this doesn't do.
+    /// environment's. The screen-space trace is a mirror ray with nothing to blur it, so it
+    /// stops early; the ray-traced one samples the GGX lobe and its denoiser widens with
+    /// roughness, so it carries further. [`Reflections::cut`] picks the one in force.
     pub max_roughness: f32,
 }
 
 impl Default for Reflections {
     fn default() -> Self {
         Self {
+            mode: ReflectionMode::Auto,
+            resolution: ReflectionResolution::Half,
+            distance: 250.0,
             reach: 25.0,
             thickness: 0.35,
             steps: 96,
@@ -56,6 +108,22 @@ impl Default for Reflections {
         }
     }
 }
+
+impl Reflections {
+    /// The roughness a surface stops taking the trace at, which is further out when the scene
+    /// itself is traced.
+    pub fn cut(&self, ray_traced: bool) -> f32 {
+        if ray_traced {
+            self.max_roughness.max(RAY_TRACED_MAX_ROUGHNESS)
+        } else {
+            self.max_roughness
+        }
+    }
+}
+
+/// The roughness ray-traced reflections reach to at least. Past it a GGX lobe is wide enough
+/// that the probes and the prefiltered sky say the same thing for a fraction of the cost.
+pub const RAY_TRACED_MAX_ROUGHNESS: f32 = 0.8;
 
 impl Default for AmbientOcclusion {
     fn default() -> Self {

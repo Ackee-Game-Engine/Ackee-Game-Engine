@@ -62,6 +62,10 @@ pub const BUILTIN_SHADERS: &[(&str, &str)] = &[
         include_str!("shaders/common/probe_read.wgsl"),
     ),
     (
+        "common/octahedral.wgsl",
+        include_str!("shaders/common/octahedral.wgsl"),
+    ),
+    (
         "clustered/common.wgsl",
         include_str!("shaders/clustered/common.wgsl"),
     ),
@@ -137,6 +141,15 @@ pub const BUILTIN_SHADERS: &[(&str, &str)] = &[
         include_str!("shaders/voxel_inject.wgsl"),
     ),
     ("voxel_debug.wgsl", include_str!("shaders/voxel_debug.wgsl")),
+    (
+        "common/ray_scene.wgsl",
+        include_str!("shaders/common/ray_scene.wgsl"),
+    ),
+    (
+        "ray_reflections.wgsl",
+        include_str!("shaders/ray_reflections.wgsl"),
+    ),
+    ("ray_denoise.wgsl", include_str!("shaders/ray_denoise.wgsl")),
 ];
 
 /// A preprocessing error, with the file and line it happened at.

@@ -35,8 +35,12 @@ struct Frame {
     probe_min: vec4<f32>,
     probe_cell: vec4<f32>,
     probe_counts: vec4<u32>,
-    // x: 1 / width, y: 1 / height, z: 1 when screen-space ambient occlusion is on
+    // x: 1 / width, y: 1 / height, z: 1 when screen-space ambient occlusion is on,
+    // w: the roughness past which the screen-space trace stops counting (0 when off)
     screen: vec4<f32>,
+    // x: the roughness past which the ray-traced reflections stop counting (0 when they are
+    // off), y: 1 / the traced width, z: 1 / the traced height
+    reflections: vec4<f32>,
     // x: the debug view (DebugView in renderer.rs; 0 draws the scene)
     debug: vec4<u32>,
 };
@@ -148,6 +152,14 @@ struct ReflectionProbeBoxes {
 
 @group(0) @binding(17) var<uniform> reflection_probes: ReflectionProbeBoxes;
 @group(0) @binding(18) var reflection_cubes: texture_cube_array<f32>;
+#ifdef RAY_QUERY
+// The ray-traced reflections (ray_reflections.rs), denoised, at the traced resolution: the
+// radiance arriving in the surface's GGX lobe, and how far the ray went (0 where none did).
+// 1x1 empty in a frame that traced nothing, which reads as no confidence everywhere. Unlike
+// the rest of this group the binding follows the capability, not the tier: a WebGPU-class GPU
+// is promised sixteen sampled textures a stage and the terrain shader already uses them all.
+@group(0) @binding(19) var traced_reflections: texture_2d<f32>;
+#endif
 #endif
 
 fn screen_occlusion(frag_coord: vec4<f32>) -> f32 {
@@ -364,7 +376,37 @@ fn ambient_specular(frag_coord: vec4<f32>, position: vec3<f32>, n: vec3<f32>, v:
     // hides most of its reflection too, and the more so the smoother the surface. Only the
     // fallback is dimmed -- a traced reflection has already seen whatever was in the way.
     let occluded = specular_occlusion(frag_coord, n, v, roughness);
-    return screen_reflection(reflected * occluded, frag_coord, n, v, roughness, f0);
+    // The fallback chain, nearest answer first: what a ray of this frame actually found, then
+    // what the screen can show, then the probes and the sky already folded into `reflected`.
+    let traced = traced_reflection(reflected * occluded, frag_coord, n, v, roughness, f0);
+    return screen_reflection(traced, frag_coord, n, v, roughness, f0);
+}
+
+// What a ray-traced reflection found, over whatever the probes and the sky gave. The traced
+// texture holds the radiance arriving in the surface's lobe, so it goes through the same
+// split-sum BRDF the prefiltered environment does and *replaces* that term rather than adding
+// to it. Where nothing was traced -- the pixel was sky, or too rough, or reflections are off
+// -- this hands `environment` straight back and the screen-space trace gets its turn.
+fn traced_reflection(environment: vec3<f32>, frag_coord: vec4<f32>, n: vec3<f32>, v: vec3<f32>, roughness: f32, f0: vec3<f32>) -> vec3<f32> {
+#ifdef RAY_QUERY
+    let cut = frame.reflections.x;
+    if cut <= 0.0 || roughness >= cut {
+        return environment;
+    }
+    let uv = frag_coord.xy * frame.reflections.yz;
+    let traced = textureSampleLevel(traced_reflections, environment_sampler, uv, 0.0);
+    if traced.a <= 0.0 {
+        return environment;
+    }
+    let n_dot_v = max(dot(n, v), 1e-4);
+    let brdf = textureSampleLevel(brdf_lut, environment_sampler, vec2<f32>(n_dot_v, roughness), 0.0).rg;
+    // Fades out over the last fifth of the range, so the change of method at the cut is not a
+    // line across a floor.
+    let fade = clamp((cut - roughness) / (0.2 * cut), 0.0, 1.0);
+    return mix(environment, traced.rgb * (f0 * brdf.x + brdf.y), fade);
+#else
+    return environment;
+#endif
 }
 
 // How much of the surroundings' specular a surface still sees, from the screen-space ambient

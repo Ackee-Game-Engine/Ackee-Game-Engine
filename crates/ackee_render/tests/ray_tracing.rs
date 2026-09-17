@@ -6,8 +6,20 @@
 //! everything but the Vulkan backend — and say so, since the fallback paths they compare
 //! against are tested elsewhere.
 
-use ackee_render::{RenderCaps, RenderError, Renderer};
+use std::path::PathBuf;
+
+use ackee_asset::{ImageData, MeshData};
+use ackee_core::math::{Quat, Vec3};
+use ackee_ecs::World;
+use ackee_render::{
+    Camera, DirectionalLight, MaterialDesc, MeshRenderer, PostSettings, ReflectionMode,
+    Reflections, RenderCaps, RenderError, Renderer,
+};
+use ackee_scene::Transform;
 use wgpu::util::DeviceExt;
+
+const WIDTH: u32 = 192;
+const HEIGHT: u32 = 144;
 
 fn headless_renderer(width: u32, height: u32) -> Option<Renderer> {
     match pollster::block_on(Renderer::headless(width, height)) {
@@ -58,17 +70,19 @@ fn the_capability_is_reported_and_can_be_turned_off() {
         "a traced hit reads its material through the bindless table"
     );
 
+    // The switch is on top of the capability: the device still has ray queries, frames just
+    // stop using them.
     renderer.set_ray_tracing(false).unwrap();
-    assert!(!renderer.ray_tracing() && !renderer.caps().ray_query);
-    assert!(!renderer.info().ray_query);
+    assert!(!renderer.ray_tracing() && !renderer.info().ray_query);
+    assert!(renderer.caps().ray_query, "the device has not changed");
     renderer.set_ray_tracing(true).unwrap();
     assert!(renderer.ray_tracing());
 
     // Forcing the Downlevel tier takes ray queries with it; coming back restores them.
     renderer.set_tier(ackee_render::Tier::Downlevel).unwrap();
-    assert!(!renderer.caps().ray_query && !renderer.info().ray_query);
+    assert!(!renderer.caps().ray_query && !renderer.ray_tracing());
     renderer.set_tier(ackee_render::Tier::Full).unwrap();
-    assert!(renderer.caps().ray_query && renderer.info().ray_query);
+    assert!(renderer.caps().ray_query && renderer.ray_tracing());
 }
 
 /// The smoke test the phase rests on: one triangle in a BLAS, one instance in a TLAS, and a
@@ -278,4 +292,264 @@ fn the_environment_variable_forces_the_fallback() {
     assert!(!read_with(Some("on")));
     assert!(!read_with(Some("1")));
     assert!(!read_with(None));
+}
+
+fn save(image: &ImageData, name: &str) {
+    if let Some(dir) = std::env::var_os("ACKEE_TEST_OUTPUT") {
+        image.save_png(PathBuf::from(dir).join(name)).unwrap();
+    }
+}
+
+fn traced(on: bool) -> PostSettings {
+    PostSettings {
+        bloom_intensity: 0.0,
+        reflections: on.then(|| Reflections {
+            mode: ReflectionMode::RayTraced,
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
+}
+
+/// A mirror wall facing the camera, with a bright red cube *behind* the camera. Screen space
+/// cannot show the cube — it was never drawn — and there is nothing red in the sky, so red in
+/// the wall came from a ray that left the frame.
+fn cube_behind_the_camera(renderer: &mut Renderer) -> World {
+    let mut world = World::new();
+    world.spawn_bundle((
+        Transform::from_xyz(0.0, 2.0, 6.0).looking_at(Vec3::new(0.0, 2.0, -6.0), Vec3::Y),
+        Camera {
+            far: 100.0,
+            ..Default::default()
+        },
+    ));
+    world.spawn_bundle((
+        Transform::default().looking_to(Vec3::new(-0.2, -1.0, -0.3), Vec3::Y),
+        DirectionalLight::default(),
+    ));
+    let plane = renderer.upload_mesh(&MeshData::plane(40.0, 1.0));
+    let cube = renderer.upload_mesh(&MeshData::cube(3.0));
+    let mirror = renderer.create_material(MaterialDesc {
+        base_color: [0.9, 0.9, 0.9, 1.0],
+        metallic: 1.0,
+        roughness: 0.05,
+        ..Default::default()
+    });
+    let red = renderer.create_material(MaterialDesc {
+        base_color: [0.9, 0.05, 0.05, 1.0],
+        emissive: [8.0, 0.0, 0.0],
+        ..Default::default()
+    });
+    // The plane's normal is +Y; a quarter turn about X stands it up facing the camera.
+    world.spawn_bundle((
+        Transform {
+            translation: Vec3::new(0.0, 2.0, -6.0),
+            rotation: Quat::from_rotation_x(std::f32::consts::FRAC_PI_2),
+            ..Default::default()
+        },
+        MeshRenderer {
+            mesh: plane,
+            material: mirror,
+        },
+    ));
+    // Behind the camera, which stands at z = 6 looking down -Z.
+    world.spawn_bundle((
+        Transform::from_xyz(0.0, 2.0, 11.0),
+        MeshRenderer {
+            mesh: cube,
+            material: red,
+        },
+    ));
+    world
+}
+
+/// Renders `frames` frames: the denoiser accumulates, so one frame is a noisy answer.
+fn render(renderer: &mut Renderer, world: &World, frames: u32) -> ImageData {
+    for _ in 0..frames {
+        renderer.render_world(world).unwrap();
+    }
+    renderer.read_pixels().unwrap()
+}
+
+/// The middle of the frame, where the mirror shows what is straight behind the camera.
+fn floor_pixel(image: &ImageData) -> [u8; 4] {
+    image.pixel(WIDTH / 2, HEIGHT / 2)
+}
+
+/// The phase's point: a ray leaves the frame and comes back with what is behind the camera,
+/// which no screen-space trace can do.
+#[test]
+fn a_mirror_shows_what_stands_behind_the_camera() {
+    let Some(mut renderer) = traced_renderer(WIDTH, HEIGHT) else {
+        return;
+    };
+    let world = cube_behind_the_camera(&mut renderer);
+
+    renderer.set_post_settings(traced(false));
+    let plain = render(&mut renderer, &world, 2);
+    renderer.set_post_settings(traced(true));
+    let mirrored = render(&mut renderer, &world, 8);
+    save(&plain, "ray_reflections_off.png");
+    save(&mirrored, "ray_reflections_on.png");
+
+    let before = floor_pixel(&plain);
+    let after = floor_pixel(&mirrored);
+    eprintln!("floor without reflections {before:?}, with {after:?}");
+    assert!(
+        i32::from(after[0]) > i32::from(before[0]) + 20,
+        "the floor should redden where the cube behind the camera reflects: {before:?} -> \
+         {after:?}"
+    );
+    assert!(
+        after[0] > after[2] + 20,
+        "and redden rather than brighten: {after:?}"
+    );
+}
+
+/// The frame's stats say what was built: an instance per mesh in range, a BLAS the first time
+/// each mesh is traced and none after.
+#[test]
+fn the_acceleration_structures_are_built_once_per_mesh() {
+    let Some(mut renderer) = traced_renderer(WIDTH, HEIGHT) else {
+        return;
+    };
+    let world = cube_behind_the_camera(&mut renderer);
+
+    renderer.set_post_settings(traced(false));
+    renderer.render_world(&world).unwrap();
+    assert_eq!(
+        (renderer.stats().ray_instances, renderer.stats().blas_builds),
+        (0, 0),
+        "a frame that traces nothing builds nothing"
+    );
+
+    renderer.set_post_settings(traced(true));
+    renderer.render_world(&world).unwrap();
+    let first = renderer.stats();
+    assert_eq!(first.ray_instances, 2, "the floor and the cube");
+    assert_eq!(first.blas_builds, 2, "one per mesh, the first time");
+    renderer.render_world(&world).unwrap();
+    let second = renderer.stats();
+    assert_eq!(second.ray_instances, 2, "the TLAS is rebuilt every frame");
+    assert_eq!(second.blas_builds, 0, "the BLASes are not");
+}
+
+/// The fallback the whole capability rests on: with ray tracing off, a frame is the Phase 13
+/// screen-space frame, byte for byte.
+#[test]
+fn turning_ray_tracing_off_gives_the_screen_space_frame() {
+    let Some(mut renderer) = traced_renderer(WIDTH, HEIGHT) else {
+        return;
+    };
+    let world = cube_behind_the_camera(&mut renderer);
+    let screen_space = PostSettings {
+        bloom_intensity: 0.0,
+        reflections: Some(Reflections {
+            mode: ReflectionMode::ScreenSpace,
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+
+    renderer.set_post_settings(screen_space);
+    let asked_for_screen_space = render(&mut renderer, &world, 3);
+
+    // `Auto` with the device's ray tracing turned off is the same thing: the fallback is the
+    // screen-space trace, not a black frame or a different one.
+    renderer.set_ray_tracing(false).unwrap();
+    renderer.set_post_settings(PostSettings {
+        reflections: Some(Reflections::default()),
+        ..screen_space
+    });
+    let forced_off = render(&mut renderer, &world, 3);
+    save(&asked_for_screen_space, "ray_off_screen_space.png");
+    save(&forced_off, "ray_off_auto.png");
+    let differing = forced_off
+        .rgba8
+        .chunks(4)
+        .zip(asked_for_screen_space.rgba8.chunks(4))
+        .filter(|(a, b)| a != b)
+        .count();
+    assert_eq!(
+        differing, 0,
+        "`Auto` without ray queries is the screen-space frame, but {differing} pixels differ"
+    );
+
+    renderer.set_ray_tracing(true).unwrap();
+    assert_eq!(renderer.stats().ray_instances, 0, "nothing traced");
+}
+
+/// Two runs of the same frames trace the same rays: the Halton sequence is indexed by the
+/// frame counter, never by a clock.
+#[test]
+fn the_same_frames_trace_the_same_way_twice() {
+    let Some(mut renderer) = traced_renderer(WIDTH, HEIGHT) else {
+        return;
+    };
+    let world = cube_behind_the_camera(&mut renderer);
+    renderer.set_post_settings(traced(true));
+    let first = render(&mut renderer, &world, 6);
+
+    let Some(mut second_renderer) = traced_renderer(WIDTH, HEIGHT) else {
+        return;
+    };
+    let second_world = cube_behind_the_camera(&mut second_renderer);
+    second_renderer.set_post_settings(traced(true));
+    let second = render(&mut second_renderer, &second_world, 6);
+    save(&first, "ray_repeat_first.png");
+    save(&second, "ray_repeat_second.png");
+    let differing = first
+        .rgba8
+        .chunks(4)
+        .zip(second.rgba8.chunks(4))
+        .filter(|(a, b)| a != b)
+        .count();
+    assert_eq!(differing, 0, "{differing} pixels differ between two runs");
+}
+
+/// The debug views: the reflections on their own, and how far their rays went. Both turn the
+/// trace on for the frame they are shown in, so inspecting one does not mean editing the scene.
+#[test]
+fn the_debug_views_show_the_rays_and_what_they_found() {
+    let Some(mut renderer) = traced_renderer(WIDTH, HEIGHT) else {
+        return;
+    };
+    let world = cube_behind_the_camera(&mut renderer);
+    renderer.set_post_settings(PostSettings {
+        bloom_intensity: 0.0,
+        // Deliberately off: the views ask for the trace themselves.
+        reflections: None,
+        tonemapping: false,
+        ..Default::default()
+    });
+
+    renderer.set_debug_view(ackee_render::DebugView::Reflections);
+    let radiance = render(&mut renderer, &world, 4);
+    save(&radiance, "ray_debug_reflections.png");
+    let middle = floor_pixel(&radiance);
+    assert!(
+        middle[0] > middle[2] + 40,
+        "the mirror's reflection is the red cube: {middle:?}"
+    );
+
+    renderer.set_debug_view(ackee_render::DebugView::ReflectionRays);
+    let distance = render(&mut renderer, &world, 4);
+    save(&distance, "ray_debug_ray_distance.png");
+    let travelled = floor_pixel(&distance);
+    assert!(
+        travelled[0] == travelled[1] && travelled[1] == travelled[2],
+        "ray distance is grey: {travelled:?}"
+    );
+    assert!(
+        travelled[0] > 200,
+        "the cube is ~17 m away in a 250 m range, so nearly white: {travelled:?}"
+    );
+
+    // Away from the cube the same mirror reflects the empty room behind the camera, which is
+    // grey ambient rather than red: the view is showing the rays and not a tint.
+    let elsewhere = radiance.pixel(WIDTH / 12, HEIGHT / 2);
+    assert!(
+        elsewhere[0] < middle[0] / 2,
+        "off to the side the mirror shows no cube: {elsewhere:?} against {middle:?}"
+    );
 }

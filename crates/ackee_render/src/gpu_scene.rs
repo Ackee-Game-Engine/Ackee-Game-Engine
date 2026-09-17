@@ -178,6 +178,11 @@ pub struct RenderStats {
     pub foliage_instances: u32,
     /// Foliage instances drawn into the shadow cascades, summed over the cascades.
     pub foliage_shadow_instances: u32,
+    /// Meshes in this frame's top-level acceleration structure (0 when nothing traced).
+    pub ray_instances: u32,
+    /// Bottom-level acceleration structures built this frame: one per mesh the first time it
+    /// is traced, and again whenever the geometry arena moves under it.
+    pub blas_builds: u32,
 }
 
 /// Where per-object data lives on the GPU.

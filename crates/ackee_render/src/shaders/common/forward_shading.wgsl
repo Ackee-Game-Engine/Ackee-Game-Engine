@@ -46,6 +46,20 @@ fn debug_color(in: VertexOut, albedo: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
             let shade = 0.35 + 0.65 * luminance(albedo);
             return tints[cascade] * shade;
         }
+#ifdef RAY_QUERY
+        case 8u: {
+            // The denoised reflections on their own, black where nothing was traced.
+            return textureSampleLevel(traced_reflections, environment_sampler, in.clip_position.xy * frame.reflections.yz, 0.0).rgb;
+        }
+        case 9u: {
+            // How far each ray went: white at the surface, black at the ray distance.
+            let traced = textureSampleLevel(traced_reflections, environment_sampler, in.clip_position.xy * frame.reflections.yz, 0.0);
+            if traced.a <= 0.0 {
+                return vec3<f32>(0.0);
+            }
+            return vec3<f32>(clamp(1.0 - traced.a / max(frame.reflections.w, 1e-3), 0.0, 1.0));
+        }
+#endif
         default: {
             return albedo;
         }

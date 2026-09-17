@@ -3,6 +3,7 @@
 
 #include "common/terrain.wgsl"
 #include "common/depth.wgsl"
+#include "common/octahedral.wgsl"
 
 struct MotionView {
     view_proj: mat4x4<f32>,
@@ -36,6 +37,8 @@ fn vs_terrain_motion(v: TerrainVertex) -> MotionOut {
 struct MotionTargets {
     @location(0) velocity: vec4<f32>,
     @location(1) depth: vec4<f32>,
+    // rg: the octahedral normal, b: the roughness.
+    @location(2) normal: vec4<f32>,
 };
 
 @fragment
@@ -47,5 +50,10 @@ fn fs_terrain_motion(in: MotionOut) -> MotionTargets {
     let motion = in.current.xy / in.current.w - in.previous.xy / in.previous.w;
     out.velocity = vec4<f32>(motion, 0.0, 1.0);
     out.depth = pack_depth(in.clip_position.z);
+    // The height field's normal, and a roughness of 1: blending the layers' roughness maps is
+    // the forward pass's work and would double the cost of a pre-pass that exists for depth.
+    // Ground therefore sits past the reflection cut and keeps the probes and the sky, which is
+    // what it had before this target existed.
+    out.normal = vec4<f32>(octahedral_encode(terrain_normal(in.slot, in.cell)), 1.0, 1.0);
     return out;
 }

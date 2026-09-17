@@ -28,6 +28,7 @@ use crate::graph::{RenderGraph, TextureDesc, TexturePool};
 use crate::overlay::{Overlay, OverlayTexture, ViewUniform};
 use crate::particles::{ParticleCompute, ParticleEmitter};
 use crate::post::AntiAliasing;
+use crate::ray_scene::{ArenaRange, MAX_BINDLESS_TEXTURES, RayInstance, RayScene};
 use crate::reflection_probes::{PlacedProbe, ReflectionProbes, ReflectionShaders};
 use crate::screen_space::{MotionVertexLayouts, MotionView, ScreenShaders, ScreenSpace};
 use crate::shader::{ShaderError, ShaderSources};
@@ -42,10 +43,6 @@ pub use ackee_scene::format::MaterialTemplate;
 
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const OFFSCREEN_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
-/// Textures in the bindless material table. A material holds five maps, so this is 819
-/// materials with maps of their own — well past what a scene the ray scene covers will hold,
-/// and small enough that drivers which report a huge array don't get asked for one.
-pub(crate) const MAX_BINDLESS_TEXTURES: u32 = 4096;
 /// The shadowed area of orthographic cameras is centered this far in front of them.
 const SHADOW_FOCUS_DISTANCE: f32 = 10.0;
 
@@ -59,9 +56,17 @@ pub struct GpuMesh {
     skin_buffer: Option<wgpu::Buffer>,
     /// Local-space bounds, for frustum culling.
     bounds: Aabb,
+    /// Where the mesh's second copy sits in the geometry arena, on a device that traces.
+    arena: Option<ArenaRange>,
 }
 
 impl GpuMesh {
+    /// Where the mesh sits in the geometry arena: what its BLAS is built from and what a hit
+    /// reads its normals, tangents and UVs through. `None` without ray queries.
+    pub(crate) fn arena(&self) -> Option<ArenaRange> {
+        self.arena
+    }
+
     pub(crate) fn vertex_buffer(&self) -> &wgpu::Buffer {
         &self.vertex_buffer
     }
@@ -86,6 +91,12 @@ pub struct GpuTexture {
     _texture: wgpu::Texture,
     view: wgpu::TextureView,
     options: TextureOptions,
+}
+
+impl GpuTexture {
+    pub(crate) fn view(&self) -> &wgpu::TextureView {
+        &self.view
+    }
 }
 
 /// How [`Renderer::upload_texture_with`] stores an image.
@@ -296,6 +307,9 @@ struct FrameUniform {
     /// x: 1 / width, y: 1 / height, z: 1 when screen-space ambient occlusion is on,
     /// w: the roughness past which screen-space reflections stop counting (0 when off)
     screen: [f32; 4],
+    /// x: the roughness past which the ray-traced reflections stop counting (0 when they are
+    /// off), y and z: one over the traced width and height, in pixels of the frame
+    reflections: [f32; 4],
     /// x: the debug view
     debug: [u32; 4],
 }
@@ -325,10 +339,18 @@ pub enum DebugView {
     /// voxels they traced. Probes that gave up (inside geometry) are dark grey. Needs the
     /// Full tier and the probes turned on.
     Probes,
+    /// The denoised ray-traced reflections on their own, without the surface's own colour or
+    /// the split-sum BRDF: what the rays found. Black where none were traced. Needs a GPU with
+    /// ray queries and reflections turned on.
+    Reflections,
+    /// How far each reflection ray travelled, from white at the surface to black at the ray
+    /// distance. Black also where nothing was traced, which the [`DebugView::Reflections`]
+    /// view tells apart.
+    ReflectionRays,
 }
 
 impl DebugView {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 10] = [
         Self::None,
         Self::Albedo,
         Self::Normals,
@@ -337,6 +359,8 @@ impl DebugView {
         Self::Overdraw,
         Self::Voxels,
         Self::Probes,
+        Self::Reflections,
+        Self::ReflectionRays,
     ];
 
     pub fn label(self) -> &'static str {
@@ -349,6 +373,8 @@ impl DebugView {
             Self::Overdraw => "Overdraw",
             Self::Voxels => "Voxels",
             Self::Probes => "Probes",
+            Self::Reflections => "Traced reflections",
+            Self::ReflectionRays => "Reflection ray distance",
         }
     }
 
@@ -359,6 +385,12 @@ impl DebugView {
             Self::Voxels | Self::Probes => 0,
             other => other as u32,
         }
+    }
+
+    /// Whether this view shows the traced reflections, which asks for them to be traced even
+    /// where a surface would have skipped them.
+    fn shows_reflections(self) -> bool {
+        matches!(self, Self::Reflections | Self::ReflectionRays)
     }
 }
 
@@ -539,6 +571,20 @@ enum Target {
     },
 }
 
+/// What the frame bind group's screen-space and traced textures were made for: rebuilt when
+/// any of it changes, since the group holds views rather than looking them up.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct FrameTextures {
+    ambient_occlusion: bool,
+    /// Whether the screen-space reflections' target is bound rather than the 1x1 empty one.
+    reflections: bool,
+    /// The screen-space targets' generation.
+    screen_generation: u64,
+    traced_reflections: bool,
+    /// The traced reflections' targets' generation.
+    ray_generation: u64,
+}
+
 /// Owns the GPU device and all GPU resources, and draws the scene.
 pub struct Renderer {
     adapter: wgpu::Adapter,
@@ -607,10 +653,8 @@ pub struct Renderer {
     light_probes: crate::probes::LightProbesGpu,
     /// The depth and motion pre-pass, ambient occlusion and TAA.
     screen_space: ScreenSpace,
-    /// Whether the frame bind group holds the ambient occlusion target, and its generation.
-    /// Whether the frame bind group holds the ambient occlusion target and the reflections,
-    /// and the generation of the targets they came from.
-    frame_ao: (bool, bool, u64),
+    /// What the frame bind group's screen-space and traced textures were last made for.
+    frame_textures: FrameTextures,
 
     skin_layout: wgpu::BindGroupLayout,
     skin_buffer: wgpu::Buffer,
@@ -645,6 +689,16 @@ pub struct Renderer {
     probes: Option<ProbeVolumes>,
     /// The reflection probes' cube maps, traced from the same clipmap.
     reflection_probes: Option<ReflectionProbes>,
+    /// The passes that trace and denoise the reflections. `None` wherever the ray scene is.
+    ray_reflections: Option<crate::ray_reflections::RayReflections>,
+    /// Whether frames trace, on a device that can (see [`Renderer::set_ray_tracing`]).
+    ray_tracing: bool,
+    /// The geometry arena, the material table and the acceleration structures over them.
+    /// `None` where the device has no ray queries, whatever tier is set — like the clipmap it
+    /// follows the adapter, so that toggling the tier doesn't have to refill it.
+    ray_scene: Option<RayScene>,
+    /// Whether the material table is behind the pools (a material or texture changed).
+    material_table_dirty: bool,
 }
 
 impl Drop for Renderer {
@@ -811,8 +865,9 @@ impl Renderer {
             },
             count: None,
         };
-        let frame_layout_full = (caps.tier == Tier::Full).then(|| frame_layout(&device, true));
-        let frame_layout_downlevel = frame_layout(&device, false);
+        let frame_layout_full =
+            (caps.tier == Tier::Full).then(|| frame_layout(&device, true, caps.ray_query));
+        let frame_layout_downlevel = frame_layout(&device, false, false);
         let frame_layout = frame_layout_full
             .as_ref()
             .unwrap_or(&frame_layout_downlevel);
@@ -1002,6 +1057,22 @@ impl Renderer {
                         cache,
                     )
                 });
+        // The ray scene follows the device, not the tier, like the clipmap above it: forcing
+        // the Downlevel tier and back must not have to refill the arena.
+        let ray_scene = (caps.ray_query && caps.bindless_materials).then(|| RayScene::new(&device));
+        let ray_reflections = ray_scene.as_ref().map(|scene| {
+            crate::ray_reflections::RayReflections::new(
+                &device,
+                &queue,
+                &shaders.ray(),
+                frame_layout_full
+                    .as_ref()
+                    .expect("ray queries need the Full tier"),
+                scene.materials().texture_capacity(),
+                shaders.packed_depth,
+                cache,
+            )
+        });
         // The reflection probes trace the same clipmap, so they follow the same gate.
         let reflection_probes = voxels.as_ref().filter(|_| probes.is_some()).map(|clipmap| {
             ReflectionProbes::new(
@@ -1036,7 +1107,7 @@ impl Renderer {
             ),
         );
         foliage.set_pipelines(foliage_pipelines);
-        let frame_ao = (false, false, 0);
+        let frame_textures = FrameTextures::default();
         let frame_bind_group = clusters.frame_bind_group(
             &device,
             frame_layout,
@@ -1051,8 +1122,11 @@ impl Renderer {
                 local_shadow_matrices: &local_shadow_matrices,
                 environment: &environment,
                 light_probes: &light_probes.view,
-                ambient_occlusion: screen_space.ao_view(frame_ao.0),
-                reflections: screen_space.reflection_view(frame_ao.1),
+                ambient_occlusion: screen_space.ao_view(frame_textures.ambient_occlusion),
+                reflections: screen_space.reflection_view(frame_textures.reflections),
+                traced_reflections: ray_reflections
+                    .as_ref()
+                    .map(|traced| traced.resolved_view(frame_textures.traced_reflections)),
             },
         );
 
@@ -1107,7 +1181,7 @@ impl Renderer {
             environment,
             light_probes,
             screen_space,
-            frame_ao,
+            frame_textures,
             adapter,
             device,
             queue,
@@ -1155,6 +1229,10 @@ impl Renderer {
             mesh_storage,
             probes,
             reflection_probes,
+            ray_scene,
+            ray_reflections,
+            ray_tracing: caps.ray_query,
+            material_table_dirty: true,
         };
         renderer.white_texture = renderer.upload_texture(&ImageData {
             width: 1,
@@ -1212,7 +1290,7 @@ impl Renderer {
             return Err(error);
         }
         self.info.tier = tier;
-        self.info.ray_query = self.caps.ray_query;
+        self.info.ray_query = self.ray_tracing();
         Ok(())
     }
 
@@ -1225,22 +1303,18 @@ impl Renderer {
         if enabled && !self.detected_caps.ray_query {
             return Err("this GPU has no ray queries".into());
         }
-        if self.caps.ray_query == enabled {
-            return Ok(());
-        }
-        let previous = self.caps;
-        self.caps.ray_query = enabled;
-        if let Err(error) = self.reload_shaders() {
-            self.caps = previous;
-            return Err(error);
-        }
+        // The capability itself does not move: the bind group layouts and the shaders were
+        // built for a device that traces, and go on holding the bindings whether or not a
+        // frame uses them. What moves is whether frames trace.
+        self.ray_tracing = enabled;
         self.info.ray_query = enabled;
         Ok(())
     }
 
-    /// Whether this frame's reflections and probe rays trace the acceleration structures.
+    /// Whether frames trace the acceleration structures. The device's own capability is
+    /// [`RenderCaps::ray_query`]; this is the switch on top of it.
     pub fn ray_tracing(&self) -> bool {
-        self.caps.ray_query
+        self.ray_tracing && self.caps.ray_query
     }
 
     /// Renders as if the GPU had no renderable 32-bit float textures (`false`), packing the
@@ -1309,10 +1383,28 @@ impl Renderer {
                 local_shadow_matrices: &self.local_shadow_matrices,
                 environment: &self.environment,
                 light_probes: &self.light_probes.view,
-                ambient_occlusion: self.screen_space.ao_view(self.frame_ao.0),
-                reflections: self.screen_space.reflection_view(self.frame_ao.1),
+                ambient_occlusion: self
+                    .screen_space
+                    .ao_view(self.frame_textures.ambient_occlusion),
+                reflections: self
+                    .screen_space
+                    .reflection_view(self.frame_textures.reflections),
+                traced_reflections: self.traced_reflections_view(),
             },
         );
+    }
+
+    /// The traced reflections the frame bind group binds: the denoised target on a device that
+    /// traces, a 1x1 empty one there when this frame did not, and nothing at all — the binding
+    /// is not in the layout — on a device without ray queries.
+    fn traced_reflections_view(&self) -> Option<&wgpu::TextureView> {
+        // The layout carries binding 19 only where it was built with the capability, which is
+        // the Full tier on a device that traces: forcing the Downlevel tier swaps in a layout
+        // without it, and a group holding one entry too many is a validation error.
+        self.ray_reflections
+            .as_ref()
+            .filter(|_| self.caps.tier == Tier::Full && self.detected_caps.ray_query)
+            .map(|traced| traced.resolved_view(self.frame_textures.traced_reflections))
     }
 
     /// Multiplies the environment's sky and lighting (1 by default).
@@ -1404,6 +1496,32 @@ impl Renderer {
 
     /// Whether frames build the voxel clipmap: this GPU can (the Full tier's compute passes)
     /// and either [`VoxelSettings::enabled`] or the Voxels debug view asked for it.
+    /// Whether this frame's reflections trace the scene rather than the screen. `Auto` traces
+    /// wherever the device can; `RayTraced` on a device that can't says so once and falls back,
+    /// because a scene has to render either way.
+    fn ray_traced_reflections(&self, reflections: Option<crate::post::Reflections>) -> bool {
+        let Some(reflections) = reflections else {
+            return false;
+        };
+        match reflections.mode {
+            crate::post::ReflectionMode::ScreenSpace => false,
+            crate::post::ReflectionMode::Auto => self.ray_scene.is_some() && self.ray_tracing(),
+            crate::post::ReflectionMode::RayTraced => {
+                let traced = self.ray_scene.is_some() && self.ray_tracing();
+                if !traced {
+                    static ONCE: std::sync::Once = std::sync::Once::new();
+                    ONCE.call_once(|| {
+                        tracing::warn!(
+                            "the scene asks for ray-traced reflections and this GPU has no ray \
+                             queries; the screen-space trace stands in"
+                        );
+                    });
+                }
+                traced
+            }
+        }
+    }
+
     pub fn has_voxel_clipmap(&self) -> bool {
         self.voxels.as_ref().is_some_and(|voxels| {
             let wanted = voxels.settings().enabled
@@ -1565,6 +1683,24 @@ impl Renderer {
             );
             None
         };
+        // The ray passes are rebuilt from scratch: they have no state beyond their targets,
+        // their layouts follow the depth copy's format, and this is also how editing
+        // `ray_reflections.wgsl` while the game runs reaches the GPU.
+        let ray_reflections =
+            self.ray_scene
+                .as_ref()
+                .filter(|_| self.caps.ray_query)
+                .map(|scene| {
+                    crate::ray_reflections::RayReflections::new(
+                        &self.device,
+                        &self.queue,
+                        &shaders.ray(),
+                        frame_layout,
+                        scene.materials().texture_capacity(),
+                        shaders.packed_depth,
+                        cache,
+                    )
+                });
         let terrain_pipelines = self.terrain.build_pipelines(
             &self.device,
             &terrain_inputs(
@@ -1617,7 +1753,11 @@ impl Renderer {
         }
         if let Some(screen_space) = screen_space {
             self.screen_space = screen_space;
-            self.frame_ao = (false, false, 0);
+            self.frame_textures = FrameTextures::default();
+        }
+        if ray_reflections.is_some() {
+            self.ray_reflections = ray_reflections;
+            self.frame_textures = FrameTextures::default();
         }
         if let Some((clusters, shadow_maps)) = clusters {
             self.frame_bind_group = clusters.frame_bind_group(
@@ -1640,8 +1780,13 @@ impl Renderer {
                     local_shadow_matrices: &self.local_shadow_matrices,
                     environment: &self.environment,
                     light_probes: &self.light_probes.view,
-                    ambient_occlusion: self.screen_space.ao_view(self.frame_ao.0),
-                    reflections: self.screen_space.reflection_view(self.frame_ao.1),
+                    ambient_occlusion: self
+                        .screen_space
+                        .ao_view(self.frame_textures.ambient_occlusion),
+                    reflections: self
+                        .screen_space
+                        .reflection_view(self.frame_textures.reflections),
+                    traced_reflections: self.traced_reflections_view(),
                 },
             );
             self.clusters = clusters;
@@ -1926,6 +2071,11 @@ impl Renderer {
         if settings.anti_aliasing != self.post.settings.anti_aliasing {
             self.screen_space.reset_history();
         }
+        if settings.reflections != self.post.settings.reflections
+            && let Some(traced) = self.ray_reflections.as_mut()
+        {
+            traced.reset_history();
+        }
         self.post.settings = settings;
         self.post.resize(&self.device, self.width, self.height);
     }
@@ -1994,6 +2144,16 @@ impl Renderer {
             index_count,
             skin_buffer,
             bounds: Aabb::from_points(mesh.positions.iter().copied()),
+            // A second copy in the arena, which is what a BLAS is built from. The mesh goes on
+            // drawing from its own buffers: the arena is for rays, not for draws.
+            arena: self.ray_scene.as_mut().map(|scene| {
+                scene.arena_mut().insert(
+                    &self.device,
+                    &self.queue,
+                    bytemuck::cast_slice(&vertices),
+                    &mesh.indices,
+                )
+            }),
         })
     }
 
@@ -2122,6 +2282,8 @@ impl Renderer {
             data,
         );
         let view = texture.create_view(&Default::default());
+        // A new texture may be the one that lengthens the bindless array.
+        self.material_table_dirty = true;
         self.textures.insert(GpuTexture {
             _texture: texture,
             view,
@@ -2143,6 +2305,7 @@ impl Renderer {
     /// Creates a material. Stale texture handles sample as if the map were missing.
     pub fn create_material(&mut self, desc: MaterialDesc) -> Handle<Material> {
         let material = self.build_material(desc);
+        self.material_table_dirty = true;
         self.materials.insert(material)
     }
 
@@ -2154,6 +2317,7 @@ impl Renderer {
         }
         let rebuilt = self.build_material(desc);
         *self.materials.get_mut(handle).expect("checked above") = rebuilt;
+        self.material_table_dirty = true;
         true
     }
 
@@ -2164,7 +2328,11 @@ impl Renderer {
 
     /// Frees a material. Entities still referencing it are skipped when drawing.
     pub fn remove_material(&mut self, handle: Handle<Material>) -> bool {
-        self.materials.remove(handle).is_some()
+        let removed = self.materials.remove(handle).is_some();
+        // The table keeps a slot per material handle, so a freed one is zeroed rather than
+        // shifting every material after it: entries must stay where the handles point.
+        self.material_table_dirty |= removed;
+        removed
     }
 
     pub fn material_count(&self) -> usize {
@@ -2255,7 +2423,18 @@ impl Renderer {
         }
         let uploaded = self.upload_mesh(mesh);
         let new_mesh = self.meshes.remove(uploaded).expect("just uploaded");
-        *self.meshes.get_mut(handle).expect("checked above") = new_mesh;
+        let replaced = std::mem::replace(
+            self.meshes.get_mut(handle).expect("checked above"),
+            new_mesh,
+        );
+        if let Some(scene) = self.ray_scene.as_mut() {
+            // The old arena range goes back to the free list (the new mesh already took one),
+            // and the BLAS built from it is now a BLAS of the wrong mesh.
+            if let Some(range) = replaced.arena {
+                scene.arena_mut().remove(range);
+            }
+            scene.invalidate_mesh(handle);
+        }
         true
     }
 
@@ -2281,6 +2460,8 @@ impl Renderer {
                 .get_mut(material_handle)
                 .expect("iterated above") = rebuilt;
         }
+        // The texture kept its slot, but the view behind it is a different texture now.
+        self.material_table_dirty = true;
         true
     }
 
@@ -2705,6 +2886,13 @@ impl Renderer {
         // Reflections read the depth pre-pass, so asking for them asks for it.
         let reflections = settings
             .reflections
+            // The reflection debug views turn the trace on for the frame they are shown in, the
+            // way the voxel view turns the clipmap on: inspecting them should not mean editing
+            // the scene first.
+            .or_else(|| {
+                (self.debug_view.shows_reflections() && self.ray_tracing())
+                    .then(crate::post::Reflections::default)
+            })
             .filter(|_| self.caps.tier == Tier::Full && camera.perspective);
         let pre_pass = taa || ambient_occlusion.is_some() || reflections.is_some();
         if pre_pass {
@@ -2714,13 +2902,26 @@ impl Renderer {
         if !taa && self.screen_space.history.view_proj.is_some() {
             self.screen_space.reset_history();
         }
-        let frame_ao = (
-            ambient_occlusion.is_some(),
-            reflections.is_some(),
-            self.screen_space.generation,
-        );
-        if frame_ao != self.frame_ao {
-            self.frame_ao = frame_ao;
+        // The ray-traced pass needs the pre-pass's depth and normals, so it asks for the
+        // pre-pass the way the screen-space one does.
+        let ray_traced = self.ray_traced_reflections(reflections);
+        if ray_traced {
+            let scale = reflections.map_or(2, |settings| settings.resolution.scale());
+            let traced = self
+                .ray_reflections
+                .as_mut()
+                .expect("ray tracing needs the reflection passes");
+            traced.ensure_targets(&self.device, self.width, self.height, scale);
+        }
+        let frame_textures = FrameTextures {
+            ambient_occlusion: ambient_occlusion.is_some(),
+            reflections: reflections.is_some(),
+            screen_generation: self.screen_space.generation,
+            traced_reflections: ray_traced,
+            ray_generation: self.ray_reflections.as_ref().map_or(0, |t| t.generation),
+        };
+        if frame_textures != self.frame_textures {
+            self.frame_textures = frame_textures;
             self.rebuild_frame_bind_group();
         }
         let draw_view_proj = if taa {
@@ -2779,6 +2980,17 @@ impl Renderer {
                 f32::from(u8::from(ambient_occlusion.is_some())),
                 reflections.map_or(0.0, |r| r.max_roughness.max(0.0)),
             ],
+            // The traced texture is at the traced resolution, so a fragment's pixel scales by
+            // the frame's size; sampling it bilinearly is what fills in between the rays.
+            reflections: match reflections.filter(|_| ray_traced) {
+                Some(settings) => [
+                    settings.cut(true),
+                    1.0 / self.width as f32,
+                    1.0 / self.height as f32,
+                    settings.distance.max(0.1),
+                ],
+                None => [0.0; 4],
+            },
             sh: self.environment.sh,
             environment: [
                 self.environment.shading_intensity(),
@@ -2868,6 +3080,11 @@ impl Renderer {
         let voxelize = self.has_voxel_clipmap();
         let trace_probes = self.has_probes();
         let mut voxel_objects: Vec<VoxelObject> = Vec::new();
+        // Meshes to trace: opaque and masked ones within the ray distance, in or out of view,
+        // since a mirror shows what the camera can't. Skinned meshes stand still in the arena
+        // the way they do in the clipmap, so they stay out until the skinning pass lands.
+        let ray_distance = reflections.map_or(0.0, |r| r.distance.max(0.0));
+        let mut ray_instances: Vec<RayInstance> = Vec::new();
         let mut culled = 0;
         let entries = visible
             .iter()
@@ -2903,6 +3120,23 @@ impl Renderer {
                     bounds,
                     base_color: desc.base_color,
                     emissive: desc.emissive,
+                });
+            }
+            if ray_traced
+                && !transparent_template
+                && skin.is_none()
+                && within_ray_distance(model, &bounds, camera.position, ray_distance)
+            {
+                ray_instances.push(RayInstance {
+                    mesh,
+                    material,
+                    model: *model,
+                    previous_model: entity
+                        .and_then(|e| self.screen_space.history.models.get(&e))
+                        .copied()
+                        .unwrap_or(*model),
+                    masked: desc.template == MaterialTemplate::Masked,
+                    double_sided: desc.double_sided,
                 });
             }
             if skin.is_some() || camera_frustum.intersects(model, &bounds) {
@@ -3109,6 +3343,9 @@ impl Renderer {
                 .sum(),
             gpu_particles: self.particle_compute.is_some(),
             debug_lines: 0,
+            // Filled in below, once the ray scene has been laid out for the frame.
+            ray_instances: 0,
+            blas_builds: 0,
         };
 
         let (sprite_vertices, sprite_batches) = crate::overlay::build_sprites(&mut content.sprites);
@@ -3239,6 +3476,49 @@ impl Renderer {
                 &self.meshes,
             );
         }
+        // The ray scene: the material table where it has moved, a BLAS per mesh that needs
+        // one, and this frame's TLAS instances. Only in a frame that traces.
+        let ray_build = match self.ray_scene.as_mut().filter(|_| ray_traced) {
+            Some(scene) => {
+                let build = scene.prepare(
+                    &self.device,
+                    &self.queue,
+                    &self.meshes,
+                    &self.materials,
+                    &self.textures,
+                    self.material_table_dirty,
+                    &ray_instances,
+                );
+                self.material_table_dirty = false;
+                Some(build)
+            }
+            None => None,
+        };
+        self.stats.ray_instances = ray_build.map_or(0, |build| build.instances);
+        self.stats.blas_builds = ray_build.map_or(0, |build| build.blas_builds);
+        // The texture views the bindless array binds, and this frame's trace parameters.
+        let ray_textures: Vec<&wgpu::TextureView> = match self.ray_scene.as_ref() {
+            Some(scene) if ray_traced => scene.materials().texture_views(
+                &self.textures,
+                &self
+                    .textures
+                    .get(self.white_texture)
+                    .expect("uploaded first")
+                    .view,
+            ),
+            _ => Vec::new(),
+        };
+        if let Some(traced) = self.ray_reflections.as_mut().filter(|_| ray_traced) {
+            let settings = reflections.expect("tracing implies reflections");
+            traced.prepare(
+                &self.queue,
+                crate::ray_reflections::ReflectionFrame {
+                    view_proj,
+                    distance: settings.distance,
+                    max_roughness: settings.cut(true),
+                },
+            );
+        }
         let size = (self.width, self.height);
         let depth_desc = TextureDesc {
             label: "ackee depth",
@@ -3289,6 +3569,8 @@ impl Renderer {
             ref voxels,
             ref probes,
             ref reflection_probes,
+            ref ray_scene,
+            ref ray_reflections,
             ..
         } = *self;
 
@@ -3439,16 +3721,17 @@ impl Renderer {
             (
                 graph.import("scene depth", screen_space.depth_view()),
                 graph.import("motion vectors", screen_space.velocity_view()),
+                graph.import("normals and roughness", screen_space.normal_view()),
             )
         });
-        if let Some((scene_depth, velocity)) = motion_targets {
+        if let Some((scene_depth, velocity, normals)) = motion_targets {
             let motion_batches = &forward_batches;
             let terrain_draws = &terrain_draws;
             let foliage_frame = &foliage_frame;
             graph.add_pass(
                 "depth and motion",
                 &[],
-                &[scene_depth, velocity],
+                &[scene_depth, velocity, normals],
                 move |ctx| {
                     let target = |view, clear| {
                         Some(wgpu::RenderPassColorAttachment {
@@ -3466,6 +3749,7 @@ impl Renderer {
                         color_attachments: &[
                             target(ctx.view(velocity), wgpu::Color::TRANSPARENT),
                             target(ctx.view(scene_depth), wgpu::Color::WHITE),
+                            target(ctx.view(normals), wgpu::Color::TRANSPARENT),
                         ],
                         depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                             view: screen_space.depth_buffer_view(),
@@ -3487,10 +3771,10 @@ impl Renderer {
                         let masked = key.template == MaterialTemplate::Masked;
                         pass.set_pipeline(screen_space.motion_pipeline(masked, key.skinned));
                         pass.set_bind_group(0, &screen_space.view_group, &[]);
-                        if masked {
-                            let material = materials.get(material).expect("filtered above");
-                            pass.set_bind_group(1, &material.bind_group, &[]);
-                        }
+                        // Every draw, not only the masked ones: the normal and roughness
+                        // target reads the material's maps.
+                        let material = materials.get(material).expect("filtered above");
+                        pass.set_bind_group(1, &material.bind_group, &[]);
                         let (group, offsets, instance) =
                             screen_space.object_group(objects, b.first);
                         pass.set_bind_group(2, group, &offsets);
@@ -3523,6 +3807,40 @@ impl Renderer {
                     );
                 },
             );
+            // The acceleration structures the reflection pass traces. They outlive the frame
+            // (a BLAS is built once), so the resource is declared rather than a texture; the
+            // pass is kept because the traced reflections read it.
+            if let (Some(scene), Some(traced_pass)) = (
+                ray_scene.as_ref().filter(|_| ray_traced),
+                ray_reflections.as_ref().filter(|_| ray_traced),
+            ) {
+                let structures = graph.declare("ray scene");
+                graph.add_pass(
+                    "build acceleration structures",
+                    &[],
+                    &[structures],
+                    move |ctx| scene.record(ctx.encoder),
+                );
+                let target = graph.import("traced reflections", traced_pass.resolved_view(true));
+                let ray_textures = &ray_textures;
+                graph.add_pass(
+                    "ray-traced reflections",
+                    &[structures, scene_depth, normals],
+                    &[target],
+                    move |ctx| {
+                        traced_pass.record(
+                            device,
+                            ctx.encoder,
+                            scene,
+                            ray_textures,
+                            frame_bind_group,
+                            screen_space.depth_view(),
+                            screen_space.normal_view(),
+                        );
+                    },
+                );
+                forward_reads.push(target);
+            }
             if reflections.is_some() {
                 let traced = graph.import("reflections", screen_space.reflection_view(true));
                 // Before the forward pass, which blends them into its own specular: a forward
@@ -3647,7 +3965,7 @@ impl Renderer {
                 }
             }
         });
-        if let (true, Some((scene_depth, velocity))) = (taa, motion_targets) {
+        if let (true, Some((scene_depth, velocity, _))) = (taa, motion_targets) {
             graph.add_pass(
                 "temporal anti-aliasing",
                 &[hdr, scene_depth, velocity],
@@ -3744,6 +4062,15 @@ impl Renderer {
             // The copy above is in this frame's commands, so from here on there is a previous
             // frame to march.
             self.screen_space.set_colour_valid();
+        }
+        if let Some(traced) = self.ray_reflections.as_mut() {
+            if ray_traced {
+                traced.set_history_valid();
+            } else {
+                // A frame that traced nothing leaves a history of another camera and another
+                // scene; the next one that traces starts over rather than reprojecting it.
+                traced.reset_history();
+            }
         }
         Ok(())
     }
@@ -4017,6 +4344,19 @@ async fn request_device(
         limits.max_binding_array_elements_per_shader_stage = adapter_limits
             .max_binding_array_elements_per_shader_stage
             .min(MAX_BINDLESS_TEXTURES);
+        // The trace binds the frame's three cluster buffers and the ray scene's four at once,
+        // which is past the downlevel default of four. Eight is what the Full tier's own
+        // detection already insists the adapter has ([`RenderCaps::FULL_STORAGE_BUFFERS`]).
+        limits.max_storage_buffers_per_shader_stage = limits
+            .max_storage_buffers_per_shader_stage
+            .max(adapter_limits.max_storage_buffers_per_shader_stage.min(8));
+        // The traced reflections are a seventeenth sampled texture in the frame bind group,
+        // and WebGPU-class GPUs are promised sixteen. That promise is what the Full tier is
+        // written to; ray queries exist only past it, on desktop Vulkan, where the adapter has
+        // far more, so the limit is raised here and nowhere else.
+        limits.max_sampled_textures_per_shader_stage = limits
+            .max_sampled_textures_per_shader_stage
+            .max(adapter_limits.max_sampled_textures_per_shader_stage.min(24));
     }
     // wgpu gates its `EXPERIMENTAL_*` features behind a token the caller constructs unsafely,
     // as an acknowledgement that the implementation may still have soundness bugs. Ray queries
@@ -4035,6 +4375,23 @@ async fn request_device(
         })
         .await
         .map_err(RenderError::RequestDevice)
+}
+
+/// Whether a mesh at `model` with local `bounds` comes within `distance` of `camera`. The
+/// test is on the bounding sphere of the transformed box, so a long wall still joins the ray
+/// scene while one end of it is in range.
+fn within_ray_distance(model: &Mat4, bounds: &Aabb, camera: Vec3, distance: f32) -> bool {
+    let centre = (bounds.min + bounds.max) * 0.5;
+    let extents = (bounds.max - bounds.min) * 0.5;
+    let world_centre = model.transform_point3(centre);
+    // The scale the model puts on each axis, so a scaled mesh keeps its real size.
+    let scale = Vec3::new(
+        model.x_axis.truncate().length(),
+        model.y_axis.truncate().length(),
+        model.z_axis.truncate().length(),
+    );
+    let radius = (extents * scale).length();
+    world_centre.distance(camera) <= distance + radius
 }
 
 /// How far rendering is between the last two fixed steps (only used for `Interpolated`).
@@ -4101,7 +4458,9 @@ fn motion_vertex_layouts() -> MotionVertexLayouts<'static> {
     MotionVertexLayouts {
         vertex_stride: size_of::<Vertex>() as u64,
         position: VERTEX_ATTRIBUTES[0],
+        normal: VERTEX_ATTRIBUTES[1],
         uv: VERTEX_ATTRIBUTES[2],
+        tangent: VERTEX_ATTRIBUTES[3],
         uv1: VERTEX_ATTRIBUTES[4],
         skin: wgpu::VertexBufferLayout {
             array_stride: size_of::<SkinVertex>() as u64,
@@ -4158,6 +4517,10 @@ struct BuiltShaders {
     voxel_resolve: String,
     voxel_inject: String,
     voxel_debug: String,
+    /// The ray-tracing shaders, built only where the device has ray queries: they ask for
+    /// `enable wgpu_ray_query;`, which a device without the feature refuses to compile.
+    ray_reflections: Option<String>,
+    ray_denoise: Option<String>,
     /// Built with `DEPTH_PACKED`: the pre-pass depth goes into 8-bit channels.
     packed_depth: bool,
 }
@@ -4207,6 +4570,14 @@ impl BuiltShaders {
             voxel_resolve: sources.build("voxel_resolve.wgsl", defines)?,
             voxel_inject: sources.build("voxel_inject.wgsl", defines)?,
             voxel_debug: sources.build("voxel_debug.wgsl", defines)?,
+            ray_reflections: caps
+                .ray_query
+                .then(|| sources.build("ray_reflections.wgsl", defines))
+                .transpose()?,
+            ray_denoise: caps
+                .ray_query
+                .then(|| sources.build("ray_denoise.wgsl", defines))
+                .transpose()?,
             packed_depth,
         })
     }
@@ -4218,6 +4589,21 @@ impl BuiltShaders {
             ssr: &self.ssr,
             taa: &self.taa,
             packed_depth: self.packed_depth,
+        }
+    }
+
+    /// The ray-tracing shaders. Only called where [`RenderCaps::ray_query`] is on, which is
+    /// the same condition that built them.
+    fn ray(&self) -> crate::ray_reflections::RayShaders<'_> {
+        crate::ray_reflections::RayShaders {
+            reflections: self
+                .ray_reflections
+                .as_deref()
+                .expect("built where ray queries are"),
+            denoise: self
+                .ray_denoise
+                .as_deref()
+                .expect("built where ray queries are"),
         }
     }
 
@@ -4290,6 +4676,7 @@ fn foliage_inputs<'a>(
         hdr_format: crate::post::HDR_FORMAT,
         depth_format: DEPTH_FORMAT,
         velocity_format: crate::screen_space::VELOCITY_FORMAT,
+        normal_format: crate::screen_space::NORMAL_FORMAT,
         depth_copy_format: screen_space.depth_copy_format(),
         cache,
     }
@@ -4313,6 +4700,7 @@ fn terrain_inputs<'a>(
         hdr_format: crate::post::HDR_FORMAT,
         depth_format: DEPTH_FORMAT,
         velocity_format: crate::screen_space::VELOCITY_FORMAT,
+        normal_format: crate::screen_space::NORMAL_FORMAT,
         depth_copy_format: screen_space.depth_copy_format(),
         cache,
     }

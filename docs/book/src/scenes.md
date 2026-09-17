@@ -42,6 +42,8 @@ game's *asset directory*. Keep everything the game loads inside it: that directo
 | `anti_aliasing` | `None` | `Fxaa` or `Taa` smooth jagged edges ([Rendering](rendering.md#ambient-occlusion-and-anti-aliasing)) |
 | `dynamic_gi` | `false` | Indirect light that follows the scene as it changes ([Rendering](rendering.md#turning-it-on)). Ignored on WebGL2-class GPUs |
 | `reflections` | `false` | Smooth surfaces mirror what is on the screen ([Rendering](rendering.md#reflections)). Ignored on WebGL2-class GPUs |
+
+An entity can also carry `reflection_probe: Some((size: (10.0, 6.0, 10.0), blend: 1.0))`: smooth surfaces in that box reflect the room around the probe rather than the sky ([Rendering](rendering.md#reflection-probes)).
 | `gravity` | `(0.0, -9.81, 0.0)` | Physics gravity |
 | `seed` | `1` | Seed of the gameplay random generator |
 

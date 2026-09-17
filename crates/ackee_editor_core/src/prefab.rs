@@ -94,6 +94,7 @@ pub fn instance_overrides(template: &EntityDesc, prefab: &str, edited: &EntityDe
         point_light: differs(&template.point_light, &edited.point_light),
         spot_light: differs(&template.spot_light, &edited.spot_light),
         light_probes: differs(&template.light_probes, &edited.light_probes),
+        reflection_probe: differs(&template.reflection_probe, &edited.reflection_probe),
         terrain: differs(&template.terrain, &edited.terrain),
         streaming_source: differs(&template.streaming_source, &edited.streaming_source),
         rigid_body: differs(&template.rigid_body, &edited.rigid_body),

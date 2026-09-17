@@ -9,8 +9,8 @@
 @group(0) @binding(1) var voxel_albedo: texture_3d<f32>;
 @group(0) @binding(2) var voxel_radiance: texture_3d<f32>;
 @group(0) @binding(3) var<uniform> probes: ProbeFrame;
+// The irradiance atlas, whose lower rows carry where each probe moved to and whether it counts.
 @group(0) @binding(4) var irradiance: texture_2d<f32>;
-@group(0) @binding(5) var state: texture_2d<f32>;
 
 // A probe's ball, as a share of the spacing.
 const PROBE_RADIUS: f32 = 0.12;
@@ -57,7 +57,7 @@ fn fs_probes(in: VertexOutput) -> @location(0) vec4<f32> {
         let grid = clamp(round((position - placement.xyz) / spacing), vec3<f32>(0.0), counts);
         let probe = vec3<u32>(grid);
         let at = vec2<i32>(probe_state_texel(0u, probe));
-        let moved = textureLoad(state, at, 0);
+        let moved = textureLoad(irradiance, at, 0);
         let centre = placement.xyz + grid * spacing + moved.xyz;
         // The probe the camera is standing in would otherwise fill the screen.
         let to_camera = centre - voxel_frame.camera.xyz;

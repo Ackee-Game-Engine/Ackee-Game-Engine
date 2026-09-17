@@ -64,6 +64,34 @@ there too), and `environment: (reflections: true)` in a scene. Off by default. T
 tier never traces: it has no pre-pass budget to spare and its frame layout has no binding for
 the result.
 
+## Reflection probes
+The fallback behind the screen-space trace is not the sky for long. A probe is a box in the
+scene with a cube map at its centre, and where one covers a surface it stands in for the sky:
+indoors the sky is simply the wrong answer, and a ray that leaves the frame should not fall
+back to a skybox the room cannot see.
+
+- **The cube map is traced, not captured.** The usual way to fill a probe is to render the
+  scene six times from where it stands — six cameras, six passes, the forward pipeline
+  reentered, and a result that is only as fresh as its capture. The voxel clipmap is already
+  the scene around the camera with the light in it, and `voxel_trace` marches it, so a face is
+  32 × 32 rays (about 6,000 for a whole probe, against the 65,000 the DDGI probes already
+  trace each frame) and it *follows the scene*. The resolution is the voxels', not the
+  triangles'; behind a screen-space trace that is the right trade.
+- One face of one probe is retraced a frame, round robin, so the cost is flat however many
+  probes a scene has. A probe traces all six the first time it appears, or a scene would open
+  with black mirrors.
+- The mip chain is a box filter of the level above, not the GGX prefilter the sky's cube map
+  gets on the CPU. At a voxel's resolution, behind a screen-space trace, the difference is not
+  what anyone will notice.
+- **Parallax:** the reflection ray is intersected with the probe's box and the cube map is read
+  toward that point, not toward infinity — otherwise a mirror on a wall shows the room from the
+  probe's position rather than its own.
+- The smallest box containing a surface wins, so a probe inside another nests the way a level
+  expects; a probe fades out over the last `blend` metres inside its box, and where its own
+  rays met nothing (the face's alpha) the sky shows through instead of a hole.
+- `reflection_probe: Some((size: (10, 6, 10), blend: 1.0))` on an entity. It needs the scene's
+  `dynamic_gi` on, since the cube map is traced from the clipmap that setting builds.
+
 ## Consequences
 - **One frame of latency**, which is what screen-space reflections always have, and a copy of
   the HDR target (8 MB at 1080p) each frame they are on.

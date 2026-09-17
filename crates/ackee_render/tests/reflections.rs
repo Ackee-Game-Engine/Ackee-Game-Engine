@@ -10,8 +10,8 @@ use ackee_asset::{ImageData, MeshData};
 use ackee_core::math::Vec3;
 use ackee_ecs::World;
 use ackee_render::{
-    Camera, DirectionalLight, MaterialDesc, MeshRenderer, PostSettings, Reflections, RenderError,
-    Renderer, Tier,
+    Camera, DirectionalLight, MaterialDesc, MeshRenderer, PostSettings, ProbeSettings, Reflections,
+    RenderError, Renderer, Tier, VoxelSettings,
 };
 use ackee_scene::Transform;
 
@@ -180,4 +180,134 @@ fn the_same_frames_reflect_the_same_way_twice() {
     let world = hall(&mut other, 0.05);
     other.set_post_settings(settings(true));
     assert_eq!(render(&mut other, &world).rgba8, first.rgba8);
+}
+
+/// A closed red room with a polished floor, a reflection probe in the middle of it, and a
+/// camera looking down at the floor. Nothing is on screen to reflect but the walls, so what
+/// the floor shows can only come from the probe.
+fn red_room(renderer: &mut Renderer, probe: bool) -> World {
+    renderer.set_voxel_settings(VoxelSettings {
+        enabled: true,
+        ..Default::default()
+    });
+    renderer.set_probe_settings(ProbeSettings {
+        enabled: true,
+        spacing: 1.0,
+    });
+    let mut world = World::new();
+    world.spawn_bundle((
+        Transform::from_xyz(0.0, 2.0, 0.5).looking_at(Vec3::new(0.0, 0.0, -1.5), Vec3::Y),
+        Camera {
+            far: 100.0,
+            ..Default::default()
+        },
+    ));
+    world.spawn_bundle((
+        Transform::default().looking_to(Vec3::new(0.2, -1.0, 0.1), Vec3::Y),
+        DirectionalLight {
+            ambient: [0.01; 3],
+            ..Default::default()
+        },
+    ));
+    let mirror = renderer.upload_mesh(&MeshData::plane(8.0, 1.0));
+    let wall = renderer.upload_mesh(&MeshData::cube(1.0));
+    let polished = renderer.create_material(MaterialDesc {
+        base_color: [0.9, 0.9, 0.9, 1.0],
+        metallic: 1.0,
+        roughness: 0.1,
+        ..Default::default()
+    });
+    let red = renderer.create_material(MaterialDesc {
+        base_color: [0.9, 0.05, 0.05, 1.0],
+        ..Default::default()
+    });
+    world.spawn_bundle((
+        Transform::default(),
+        MeshRenderer {
+            mesh: mirror,
+            material: polished,
+        },
+    ));
+    // Four red walls, 8 m around and 4 m up, open to the sky so the room is lit at all.
+    for (position, scale) in [
+        (Vec3::new(-4.0, 2.0, 0.0), Vec3::new(0.5, 4.0, 8.0)),
+        (Vec3::new(4.0, 2.0, 0.0), Vec3::new(0.5, 4.0, 8.0)),
+        (Vec3::new(0.0, 2.0, -4.0), Vec3::new(8.0, 4.0, 0.5)),
+        (Vec3::new(0.0, 2.0, 4.0), Vec3::new(8.0, 4.0, 0.5)),
+    ] {
+        world.spawn_bundle((
+            Transform::from_translation(position).with_scale(scale),
+            MeshRenderer {
+                mesh: wall,
+                material: red,
+            },
+        ));
+    }
+    if probe {
+        world.spawn_bundle((
+            Transform::from_xyz(0.0, 2.0, 0.0),
+            ackee_render::ReflectionProbe {
+                half_extents: Vec3::new(4.0, 2.5, 4.0),
+                blend: 0.5,
+            },
+        ));
+    }
+    world
+}
+
+#[test]
+fn a_reflection_probe_shows_the_room_where_the_screen_cannot() {
+    let Some(mut renderer) = headless_renderer() else {
+        return;
+    };
+    // Screen-space reflections off: what the floor shows can then only be the probe's.
+    renderer.set_post_settings(settings(false));
+    let plain = red_room(&mut renderer, false);
+    for _ in 0..24 {
+        renderer.render_world(&plain).unwrap();
+    }
+    let without = renderer.read_pixels().unwrap();
+    let probed = red_room(&mut renderer, true);
+    for _ in 0..24 {
+        renderer.render_world(&probed).unwrap();
+    }
+    let with = renderer.read_pixels().unwrap();
+    save(&without, "reflection_probe_off.png");
+    save(&with, "reflection_probe_on.png");
+    if renderer.caps().tier != Tier::Full {
+        assert_eq!(
+            with.rgba8, without.rgba8,
+            "the Downlevel tier has no probes"
+        );
+        return;
+    }
+    // The floor in the middle of the frame, which the walls stand around.
+    let (off, on) = (without.pixel(80, 70), with.pixel(80, 70));
+    assert!(
+        i32::from(on[0]) - i32::from(on[2]) > i32::from(off[0]) - i32::from(off[2]),
+        "the probe puts the room's red into the floor: {off:?} to {on:?}"
+    );
+    // And the probe's own cube map leans red across the four faces that look at walls -- only
+    // a lean, since each of them also sees the white floor below it and the sky above, and
+    // the wall the sun doesn't reach bounces almost nothing.
+    let mut sides = [0.0f32; 3];
+    // The cube's faces are +X, -X, +Y, -Y, +Z, -Z, so the walls are 0, 1, 4 and 5.
+    for face in [0, 1, 4, 5] {
+        let colour = renderer.read_reflection_probe(0, face).expect("a probe");
+        assert!(
+            colour[3] > 0.5,
+            "face {face} mostly met something: {colour:?}"
+        );
+        for (channel, value) in sides.iter_mut().enumerate() {
+            *value += colour[channel];
+        }
+    }
+    assert!(
+        sides[0] > sides[1] * 1.2 && sides[0] > sides[2] * 1.2,
+        "the probe's walls are red: {sides:?}"
+    );
+    // The room is open to the sky, so the face looking up met nothing at all -- which is how
+    // the shading knows to show the sky there rather than a hole.
+    let up = renderer.read_reflection_probe(0, 2).expect("a probe");
+    assert_eq!(up, [0.0; 4], "the face looking at the sky is empty");
 }

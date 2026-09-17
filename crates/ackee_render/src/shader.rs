@@ -81,6 +81,10 @@ pub const BUILTIN_SHADERS: &[(&str, &str)] = &[
     ("motion.wgsl", include_str!("shaders/motion.wgsl")),
     ("ao.wgsl", include_str!("shaders/ao.wgsl")),
     ("ssr.wgsl", include_str!("shaders/ssr.wgsl")),
+    (
+        "reflection_probe.wgsl",
+        include_str!("shaders/reflection_probe.wgsl"),
+    ),
     ("taa.wgsl", include_str!("shaders/taa.wgsl")),
     ("terrain.wgsl", include_str!("shaders/terrain.wgsl")),
     (

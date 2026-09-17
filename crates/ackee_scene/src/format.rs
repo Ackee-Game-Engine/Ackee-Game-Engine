@@ -160,6 +160,9 @@ pub struct EntityDesc {
     /// Baked indirect light for the area around the entity (see `ackee bake`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub light_probes: Option<LightProbesDesc>,
+    /// What smooth surfaces around the entity reflect (see the rendering chapter).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reflection_probe: Option<ReflectionProbeDesc>,
     /// Tiled heightmap ground centered on the entity (see the terrain chapter).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub terrain: Option<TerrainDesc>,
@@ -491,6 +494,30 @@ impl Default for LightDesc {
             intensity: 3.0,
             ambient: [0.08, 0.09, 0.12],
             shadows: true,
+        }
+    }
+}
+
+/// A reflection probe centered on the entity: smooth surfaces inside its box mirror a cube map
+/// traced from the entity's position, wherever a screen-space reflection has nothing to show.
+/// The Full tier only, and only while the scene's `dynamic_gi` is on -- the cube map is traced
+/// from the voxel clipmap that setting builds.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Reflect)]
+#[serde(default)]
+pub struct ReflectionProbeDesc {
+    /// Size of the box it answers for, in meters.
+    #[reflect(step = 0.5)]
+    pub size: [f32; 3],
+    /// How far inside the box's edge it fades into whatever is behind it, in meters.
+    #[reflect(step = 0.1, range(0.0, 50.0))]
+    pub blend: f32,
+}
+
+impl Default for ReflectionProbeDesc {
+    fn default() -> Self {
+        Self {
+            size: [10.0, 6.0, 10.0],
+            blend: 1.0,
         }
     }
 }
@@ -1840,6 +1867,7 @@ pub fn merge_prefab(template: EntityDesc, instance: &EntityDesc) -> EntityDesc {
         point_light,
         spot_light,
         light_probes,
+        reflection_probe,
         terrain,
         streaming_source,
         rigid_body,

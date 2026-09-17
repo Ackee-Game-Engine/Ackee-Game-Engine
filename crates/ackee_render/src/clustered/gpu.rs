@@ -166,9 +166,20 @@ pub(crate) fn frame_layout(device: &wgpu::Device, full: bool) -> wgpu::BindGroup
             buffer(13, wgpu::BufferBindingType::Uniform),
             atlas(14),
             atlas(15),
-            atlas(16),
             // The screen-space reflections, which the same tier gate covers.
-            atlas(17),
+            atlas(16),
+            // The reflection probes: their boxes, and their cube maps.
+            buffer(17, wgpu::BufferBindingType::Uniform),
+            wgpu::BindGroupLayoutEntry {
+                binding: 18,
+                visibility: fragment,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::CubeArray,
+                    multisampled: false,
+                },
+                count: None,
+            },
         ]);
     }
     device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -186,7 +197,7 @@ pub(crate) struct FrameResources<'a> {
     pub frame: &'a wgpu::Buffer,
     /// The dynamic probes' uniform and their irradiance, distance and state textures (the
     /// Full tier only; `None` leaves bindings 13 to 16 out, as the Downlevel layout does).
-    pub probes: Option<(&'a wgpu::Buffer, [&'a wgpu::TextureView; 3])>,
+    pub probes: Option<(&'a wgpu::Buffer, [&'a wgpu::TextureView; 2])>,
     pub shadows: &'a crate::shadows::ShadowMaps,
     pub shadow_sampler: &'a wgpu::Sampler,
     pub local_shadow_matrices: &'a wgpu::Buffer,
@@ -196,6 +207,8 @@ pub(crate) struct FrameResources<'a> {
     /// The screen-space reflections the forward shader blends into its specular (1x1 empty
     /// when they are off). Bound only with the Full tier's layout, like the probes.
     pub reflections: &'a wgpu::TextureView,
+    /// The reflection probes' boxes and cube maps, bound with the same layout.
+    pub reflection_probes: Option<(&'a wgpu::Buffer, &'a wgpu::TextureView)>,
 }
 
 /// The compute shaders' preprocessed sources.
@@ -420,6 +433,7 @@ impl ClusterData {
             light_probes,
             ambient_occlusion,
             reflections,
+            reflection_probes,
         } = resources;
         let views;
         let cluster_entries: [wgpu::BindingResource<'_>; 3] = match self {
@@ -497,9 +511,20 @@ impl ClusterData {
         ];
         if probes.is_some() {
             entries.push(wgpu::BindGroupEntry {
-                binding: 17,
+                binding: 16,
                 resource: wgpu::BindingResource::TextureView(reflections),
             });
+            let (boxes, cubes) = reflection_probes.expect("the Full tier has reflection probes");
+            entries.extend([
+                wgpu::BindGroupEntry {
+                    binding: 17,
+                    resource: boxes.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 18,
+                    resource: wgpu::BindingResource::TextureView(cubes),
+                },
+            ]);
         }
         if let Some((probe_frame, atlases)) = probes {
             entries.push(wgpu::BindGroupEntry {

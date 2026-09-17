@@ -2013,6 +2013,62 @@ impl Editor {
         crate::bake::BakeJob::spawn(self.document.clone(), self.asset_root().to_owned())
     }
 
+    /// Bakes the scene's light probe volumes from the dynamic probes as they stand, instead
+    /// of tracing the scene on the CPU: milliseconds rather than seconds, and it captures the
+    /// light that is actually in the room. The files it writes are the ones `ackee bake`
+    /// writes, so the Downlevel tier -- which has no clipmap and no probes -- reads them
+    /// without knowing the difference.
+    ///
+    /// Returns what it wrote, or why it could not: the viewport has to be tracing the probes
+    /// (the scene's `dynamic_gi`, on a GPU with the Full tier) and the scene has to have a
+    /// light probe volume to fill.
+    pub fn bake_from_dynamic_gi(&mut self) -> Result<Vec<PathBuf>, String> {
+        let Some(renderer) = self.world.resource::<ackee_engine::render::Renderer>() else {
+            return Err("no renderer".into());
+        };
+        let Some(probes) = renderer.read_probes(0) else {
+            return Err(
+                "the dynamic probes are not running: turn on Dynamic GI, on a GPU that has the                  full tier"
+                    .into(),
+            );
+        };
+        let root = self.asset_root().to_owned();
+        let volumes: Vec<_> = self
+            .document
+            .entities
+            .iter()
+            .filter_map(|entity| {
+                let desc = entity.light_probes.as_ref()?;
+                let centre = Vec3::from(entity.transform.translation);
+                let half = Vec3::from(desc.size) * 0.5;
+                let counts = ackee_engine::asset::probes::ProbeVolumeData::counts_for(
+                    desc.size,
+                    desc.spacing,
+                );
+                Some((root.join(&desc.file), centre - half, centre + half, counts))
+            })
+            .collect();
+        if volumes.is_empty() {
+            return Err("the scene has no light probe volume to bake into".into());
+        }
+        let mut written = Vec::new();
+        for (path, min, max, counts) in volumes {
+            let data = probes.bake_volume(min, max, counts);
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| format!("cannot create `{}`: {e}", parent.display()))?;
+            }
+            std::fs::write(
+                &path,
+                ackee_engine::asset::cooked::encode_light_probes(&data),
+            )
+            .map_err(|e| format!("cannot write `{}`: {e}", path.display()))?;
+            written.push(path);
+        }
+        self.reload_light_probes();
+        Ok(written)
+    }
+
     /// Loads freshly baked light probe files into the renderer.
     pub fn reload_light_probes(&mut self) {
         ackee_engine::game::reload_light_probes(&mut self.world);

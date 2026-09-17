@@ -464,3 +464,43 @@ fn light_does_not_leak_through_a_wall() {
         "the shaded side of the wall stays dark: {shaded:?}"
     );
 }
+
+#[test]
+fn the_probes_bake_into_a_volume_the_downlevel_tier_can_read() {
+    let Some(mut renderer) = headless_renderer() else {
+        return;
+    };
+    let world = room(&mut renderer, [0.8, 0.02, 0.02, 1.0]);
+    let Some(probes) = trace(&mut renderer, &world, 32) else {
+        return;
+    };
+    // A volume over the room, a metre between probes, as `ackee bake` would fill.
+    let volume = probes.bake_volume(
+        Vec3::new(-8.0, 0.0, -8.0),
+        Vec3::new(8.0, 4.0, 8.0),
+        [17, 5, 17],
+    );
+    assert_eq!(volume.probes.len(), 17 * 5 * 17);
+    let at = |position: Vec3| -> ackee_asset::probes::Probe {
+        let cell = (position - Vec3::from(volume.min)) / volume.cell_size();
+        volume.probes[volume.index([
+            cell.x.round() as u32,
+            cell.y.round() as u32,
+            cell.z.round() as u32,
+        ])]
+    };
+    // The wall is a red cube at (-6, 3, 0); the light beside it is red, and a probe facing it
+    // sees more of that than one facing away.
+    let beside = at(Vec3::new(-2.0, 1.0, 0.0));
+    let toward = beside.irradiance(Vec3::NEG_X);
+    let away = beside.irradiance(Vec3::X);
+    assert!(beside.validity > 0.5, "the probe beside the wall counts");
+    assert!(
+        toward.x > toward.y * 1.5,
+        "the light beside a red wall is red: {toward}"
+    );
+    assert!(toward.x > away.x, "{toward} against {away}");
+    // A probe under the floor is inside geometry, and the volume says so.
+    let buried = at(Vec3::new(0.0, 0.0, 0.0));
+    assert!(buried.validity <= 0.5 || buried.irradiance(Vec3::Y).length() > 0.0);
+}

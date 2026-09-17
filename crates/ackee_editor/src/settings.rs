@@ -81,6 +81,16 @@ pub fn scene_settings(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiStat
                     ui.add(egui::Slider::new(&mut settings.intensity, 0.0..=4.0));
                     ui.end_row();
                 }
+                ui.label("Dynamic GI").on_hover_text(
+                    "Indirect light that follows the scene: probes tracing a voxel clipmap                      around the camera. Full-tier GPUs only; WebGL2-class ones keep the baked                      light probe volumes",
+                );
+                ui.checkbox(&mut environment.dynamic_gi, "");
+                ui.end_row();
+                ui.label("Reflections").on_hover_text(
+                    "Screen-space reflections on smooth surfaces, over the reflection probes                      and the sky. Full-tier GPUs only",
+                );
+                ui.checkbox(&mut environment.reflections, "");
+                ui.end_row();
                 ui.label("Gravity");
                 ui.horizontal(|ui| {
                     for component in &mut environment.gravity {

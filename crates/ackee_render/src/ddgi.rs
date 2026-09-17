@@ -28,6 +28,7 @@
 
 use std::borrow::Cow;
 
+use ackee_asset::probes::ProbeVolumeData;
 use ackee_core::math::Vec3;
 use bytemuck::{Pod, Zeroable};
 
@@ -165,6 +166,123 @@ impl ProbeSnapshot {
         self.live[Self::index(probe)]
     }
 
+    /// Turns what the probes hold into a baked light probe volume, so the Downlevel tier --
+    /// which has no clipmap and no probes -- can be lit by the same light. Every probe of the
+    /// volume gathers the live dynamic probes around it, trilinearly, and each octahedral map
+    /// is projected onto the L1 spherical harmonics the baked format stores.
+    ///
+    /// This is the editor's "Bake from DDGI": milliseconds, against seconds for the CPU path
+    /// tracer, and it bakes the light as it stands rather than as the tracer imagines it.
+    pub fn bake_volume(&self, min: Vec3, max: Vec3, counts: [u32; 3]) -> ProbeVolumeData {
+        let size = Vec3::new(
+            (counts[0] - 1).max(1) as f32,
+            (counts[1] - 1).max(1) as f32,
+            (counts[2] - 1).max(1) as f32,
+        );
+        let cell = (max - min) / size;
+        let probes = (0..counts[0] * counts[1] * counts[2])
+            .map(|index| {
+                let at = [
+                    index % counts[0],
+                    (index / counts[0]) % counts[1],
+                    index / (counts[0] * counts[1]),
+                ];
+                let position = min + Vec3::new(at[0] as f32, at[1] as f32, at[2] as f32) * cell;
+                self.baked_probe(position)
+            })
+            .collect();
+        ProbeVolumeData {
+            min: min.to_array(),
+            max: max.to_array(),
+            counts,
+            probes,
+        }
+    }
+
+    /// One baked probe: the dynamic probes around `position`, weighted trilinearly and by
+    /// whether they count at all, with their octahedral maps projected onto L1.
+    fn baked_probe(&self, position: Vec3) -> ackee_asset::probes::Probe {
+        let last = Vec3::new(
+            (PROBE_COUNTS[0] - 1) as f32,
+            (PROBE_COUNTS[1] - 1) as f32,
+            (PROBE_COUNTS[2] - 1) as f32,
+        );
+        let grid =
+            ((position - self.cascade.origin) / self.cascade.spacing).clamp(Vec3::ZERO, last);
+        let base = grid.floor();
+        let f = grid - base;
+        let mut sh = [Vec3::ZERO; 4];
+        let mut weights = 0.0;
+        let mut live = 0.0;
+        for corner in 0..8u32 {
+            let offset = Vec3::new(
+                (corner & 1) as f32,
+                ((corner >> 1) & 1) as f32,
+                ((corner >> 2) & 1) as f32,
+            );
+            let at = (base + offset).min(last);
+            let probe = [at.x as u32, at.y as u32, at.z as u32];
+            let trilinear = (Vec3::ONE - f) * (Vec3::ONE - offset) + f * offset;
+            let weight = trilinear.x * trilinear.y * trilinear.z;
+            if weight <= 0.0 {
+                continue;
+            }
+            live += weight * f32::from(u8::from(self.is_live(probe)));
+            if !self.is_live(probe) {
+                continue;
+            }
+            for (coefficient, value) in sh.iter_mut().zip(self.probe_harmonics(probe)) {
+                *coefficient += value * weight;
+            }
+            weights += weight;
+        }
+        if weights > 1e-6 {
+            for coefficient in &mut sh {
+                *coefficient /= weights;
+            }
+        }
+        ackee_asset::probes::Probe {
+            sh: sh.map(|coefficient| coefficient.to_array()),
+            // The dynamic probes keep their distances in an atlas of their own, which this
+            // doesn't read; a large mean distance leaves the baked volume's visibility test
+            // neutral rather than guessing.
+            distance: self.cascade.spacing * PROBE_COUNTS[0] as f32,
+            validity: f32::from(u8::from(live > 0.5)),
+        }
+    }
+
+    /// A probe's octahedral map projected onto the L1 spherical harmonics, in the order the
+    /// baked format stores (constant, y, z, x).
+    fn probe_harmonics(&self, probe: [u32; 3]) -> [Vec3; 4] {
+        let size = PROBE_IRRADIANCE_SIZE;
+        let texels = (size * size) as usize;
+        let start = Self::index(probe) * texels;
+        let mut sh = [Vec3::ZERO; 4];
+        for texel in 0..texels {
+            let x = texel as u32 % size;
+            let y = texel as u32 / size;
+            let uv = (ackee_core::math::Vec2::new(x as f32, y as f32)
+                + ackee_core::math::Vec2::splat(0.5))
+                / size as f32;
+            let direction = octahedral_direction(uv);
+            let value = Vec3::from(self.irradiance[start + texel]);
+            // Y00 and Y1m, the same basis `ackee_asset::environment::sh_basis` uses.
+            let basis = [
+                0.282_095_f32,
+                0.488_603 * direction.y,
+                0.488_603 * direction.z,
+                0.488_603 * direction.x,
+            ];
+            for (coefficient, b) in sh.iter_mut().zip(basis) {
+                *coefficient += value * b;
+            }
+        }
+        // The map already holds irradiance over pi as a function of the normal, so this is a
+        // plain projection: no cosine convolution, which is what the path tracer's bands do.
+        let weight = 4.0 * std::f32::consts::PI / texels as f32;
+        sh.map(|coefficient| coefficient * weight)
+    }
+
     /// The average light a probe sees, over its whole map.
     pub fn average(&self, probe: [u32; 3]) -> [f32; 3] {
         let size = (PROBE_IRRADIANCE_SIZE * PROBE_IRRADIANCE_SIZE) as usize;
@@ -177,6 +295,21 @@ impl ProbeSnapshot {
         }
         total.map(|c| c / size as f32)
     }
+}
+
+/// The direction a point on an octahedral map looks along. Mirrors `octahedral_direction` in
+/// `common/probes.wgsl`.
+fn octahedral_direction(uv: ackee_core::math::Vec2) -> Vec3 {
+    let p = uv * 2.0 - ackee_core::math::Vec2::splat(1.0);
+    let mut direction = Vec3::new(p.x, p.y, 1.0 - p.x.abs() - p.y.abs());
+    if direction.z < 0.0 {
+        direction = Vec3::new(
+            (1.0 - direction.y.abs()) * direction.x.signum(),
+            (1.0 - direction.x.abs()) * direction.y.signum(),
+            direction.z,
+        );
+    }
+    direction.normalize_or_zero()
 }
 
 /// Where a direction lands on an octahedral map, in [0, 1]. Mirrors `octahedral_uv` in

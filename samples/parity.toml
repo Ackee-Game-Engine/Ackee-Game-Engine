@@ -33,6 +33,15 @@ frames = 180
 package = true
 
 [[sample]]
+name = "gi"
+# The probes need a few dozen frames to settle after the door opens at frame 90; the
+# screenshot at 420 is well past that.
+frames = 420
+replay = "gi_assets/replays/tour.ron"
+simulate_frames = 540
+package = true
+
+[[sample]]
 name = "ragdoll_playground"
 frames = 300
 replay = "ragdoll_playground_assets/replays/play.ron"

@@ -161,7 +161,10 @@ fn trace_path(
         if material.albedo == Vec3::ZERO {
             break;
         }
-        radiance += throughput * material.albedo * scene.direct_light(position, normal);
+        // What a Lambertian surface sends back: what arrives, times what it reflects, over
+        // pi -- the same `albedo / PI` the forward shader uses, so a baked probe and a lit
+        // pixel agree about how bright a bounce is.
+        radiance += throughput * material.albedo * scene.direct_light(position, normal) / PI;
         if depth == bounces {
             break;
         }

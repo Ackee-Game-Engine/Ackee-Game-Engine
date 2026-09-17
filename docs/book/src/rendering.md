@@ -286,6 +286,40 @@ it did before. Rough surfaces take less of the traced reflection and past a poin
 the trace follows a mirror direction, and the engine does not blur it for rough materials.
 Ambient occlusion, if you have it on, also dims the sky's reflection in creases.
 
+### Reflection probes
+
+A screen-space reflection can only show what is already on the screen. Indoors, what is left —
+the sky — is the wrong answer: a mirror in a room should show the room. Put a reflection probe
+in it:
+
+```ron
+(
+    name: Some("Hall probe"),
+    transform: (translation: (0.0, 2.0, 0.0)),
+    reflection_probe: Some((size: (10.0, 6.0, 10.0), blend: 1.0)),
+),
+```
+
+Smooth surfaces inside the box then reflect a cube map traced from the probe's position, and it
+keeps up with the scene: turn the lights down and the reflections dim with them. The probe
+fades out over the last `blend` metres inside its box, so walking out of one doesn't pop, and
+where the probe saw nothing at all — through a window, say — the sky shows through.
+
+Probes nest: the smallest box containing a surface is the one it uses, so a small probe in a
+corner overrides the big one covering the hall.
+
+It needs `dynamic_gi: true` in the same scene, since the cube map is traced from the voxels
+that setting builds.
+
+### Giving WebGL2-class GPUs the same light
+
+They have none of this: no voxels, no probes, no reflections. What they do have is the baked
+light probe volume from [Baked lighting](#baked-lighting) — so once a scene looks right with
+dynamic GI, press **Bake from Dynamic GI** in the editor. It fills the scene's light probe
+volumes from the probes the viewport is already tracing and writes the same files `ackee bake`
+writes, in milliseconds rather than the path tracer's seconds, capturing the light that is
+actually in the room rather than tracing it again.
+
 WebGL2-class GPUs don't trace reflections.
 
 ## Ambient occlusion and anti-aliasing

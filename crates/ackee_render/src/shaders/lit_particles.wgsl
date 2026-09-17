@@ -81,7 +81,7 @@ fn fs_lit_particle(in: VertexOut) -> @location(0) vec4<f32> {
     if frame.probe_min.w > 0.0 {
         ambient = probe_ambient(in.clip_position, position, n, v, albedo, 0.0, 1.0, f0);
     } else if frame.environment.x > 0.0 {
-        ambient = environment_light(in.clip_position, n, v, albedo, 0.0, 1.0, f0);
+        ambient = environment_light(in.clip_position, position, n, v, albedo, 0.0, 1.0, f0);
     } else {
         ambient = frame.ambient_color.rgb * (0.6 + 0.4 * n.y) * albedo;
     }

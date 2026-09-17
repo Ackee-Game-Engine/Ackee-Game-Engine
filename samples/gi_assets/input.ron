@@ -1,0 +1,7 @@
+// Input map shared by gi_rust and gi_cpp.
+(
+    actions: {
+        "Door": [Key(KeyE), Key(Space)],
+    },
+    axes: {},
+)

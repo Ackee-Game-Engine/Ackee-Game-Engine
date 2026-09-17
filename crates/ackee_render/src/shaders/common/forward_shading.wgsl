@@ -105,11 +105,11 @@ fn shade_lit(in: VertexOut, front_facing: bool, screen_ao: f32) -> vec4<f32> {
     if frame.probe_min.w > 0.0 {
         ambient = probe_ambient(in.clip_position, in.world_position, n, v, albedo.rgb, metallic, roughness, f0);
     } else if frame.environment.x > 0.0 {
-        ambient = environment_light(in.clip_position, n, v, albedo.rgb, metallic, roughness, f0);
+        ambient = environment_light(in.clip_position, in.world_position, n, v, albedo.rgb, metallic, roughness, f0);
     } else {
         let sky = 0.6 + 0.4 * n.y;
         ambient = frame.ambient_color.rgb * sky * albedo.rgb * (1.0 - 0.5 * metallic)
-            + ambient_specular(in.clip_position, n, v, roughness, f0);
+            + ambient_specular(in.clip_position, in.world_position, n, v, roughness, f0);
     }
     // The dynamic probes, where they reach, over whichever of those answered.
     ambient = dynamic_ambient(ambient, in.clip_position, in.world_position, n, v, albedo.rgb, metallic, roughness, f0) * occlusion;

@@ -168,7 +168,7 @@ fn light_bounces_off_colored_walls() {
     assert!(toward_wall.x > away.x, "{toward_wall} vs {away}");
     let from_below = probe.irradiance(Vec3::NEG_Y);
     assert!(
-        from_below.y > 1.0 && from_below.y > probe.irradiance(Vec3::Y).y,
+        from_below.y > 0.3 && from_below.y > probe.irradiance(Vec3::Y).y,
         "the sunlit floor lights the probe from below: {from_below}"
     );
 
@@ -356,11 +356,34 @@ fn the_demos_shadowed_area_receives_bounced_light() {
     let mean = bounced.iter().sum::<f32>() / bounced.len() as f32;
     let brightest = bounced.iter().copied().fold(0.0, f32::max);
     assert!(
-        mean > 0.08 * sunlight && brightest > 0.15 * sunlight,
+        mean > 0.03 * sunlight && brightest > 0.05 * sunlight,
         "bounced light in the shade {bounced:?} against direct sunlight {sunlight}"
     );
     // The most comes from the sunlit floor beyond the shadow (-Z), the least from the platform
     // side, which faces away from the sun.
     assert_eq!(brightest, probe.irradiance(Vec3::NEG_Z).x);
     assert!(probe.irradiance(Vec3::Z).x < 0.5 * brightest);
+}
+
+/// A surface sends back what the renderer would draw on it: a white floor under a sun of
+/// radiance 1 leaves at 1 / pi, and a probe above it sees exactly that below.
+#[test]
+fn a_bounce_is_as_bright_as_the_shader_would_draw_it() {
+    let mut lit = scene(
+        quad(Vec3::ZERO, Vec3::Y, 200.0, 0).to_vec(),
+        vec![grey(1.0)],
+        Sky::None,
+    );
+    lit.directional.push(DirectionalLight {
+        direction: Vec3::NEG_Y,
+        radiance: Vec3::ONE,
+    });
+    let probe = bake_probe(&lit, Vec3::new(0.0, 1.0, 0.0), 10.0, 0, settings(8192, 0));
+    let below = probe.irradiance(Vec3::NEG_Y).x;
+    let expected = 1.0 / std::f32::consts::PI;
+    assert!(close(below, expected, 0.01), "{below} vs {expected}");
+    // Half the reflectance, half the light.
+    lit.materials[0] = grey(0.5);
+    let dimmer = bake_probe(&lit, Vec3::new(0.0, 1.0, 0.0), 10.0, 0, settings(8192, 0));
+    assert!(close(dimmer.irradiance(Vec3::NEG_Y).x, expected * 0.5, 0.01));
 }

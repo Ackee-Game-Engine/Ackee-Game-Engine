@@ -18,6 +18,10 @@ use crate::{PROTOCOL_VERSION, SUPPORTED_PROTOCOL_VERSIONS};
 /// How many entries one page of a listing holds.
 const PAGE: usize = 200;
 
+/// How large an answer may be, in bytes of JSON. A screenshot at the largest size a tool
+/// will take fits; a listing that does not is a listing that should have been paged.
+pub const DEFAULT_BUDGET: usize = 4 * 1024 * 1024;
+
 /// What the server calls itself in the handshake.
 #[derive(Debug, Clone)]
 pub struct ServerInfo {
@@ -63,6 +67,8 @@ pub struct Server {
     /// Which of each tool's declared arguments a handler has read, so a test can catch a
     /// parameter clients are told about that nothing ever looks at.
     read: BTreeMap<&'static str, BTreeSet<&'static str>>,
+    /// The largest answer a call may produce.
+    budget: usize,
 }
 
 impl std::fmt::Debug for Server {
@@ -91,6 +97,7 @@ impl Server {
             state: State::New,
             version: PROTOCOL_VERSION,
             read: BTreeMap::new(),
+            budget: DEFAULT_BUDGET,
         }
     }
 
@@ -124,6 +131,13 @@ impl Server {
     /// connects, because each connection is its own pipe.
     pub fn set_outbox(&mut self, outbox: Outbox) -> &mut Self {
         self.outbox = outbox;
+        self
+    }
+
+    /// Sets how large an answer may be. A call whose result is larger is turned away with
+    /// a message rather than sent, so one call cannot fill a client's context.
+    pub fn set_budget(&mut self, bytes: usize) -> &mut Self {
+        self.budget = bytes.max(1024);
         self
     }
 
@@ -294,7 +308,20 @@ impl Server {
             return None;
         }
         Some(match answer {
-            Ok(output) => jsonrpc::response(id, output.to_value()),
+            Ok(output) => {
+                let value = output.to_value();
+                match oversized(&value, self.budget) {
+                    Some(size) => jsonrpc::response(
+                        id,
+                        tool_error(&ToolError::new(format!(
+                            "the answer is {size} bytes, over this server's {} byte budget: \
+                             ask for less (`limit`, `offset`, `max_bytes`, a smaller `size`)",
+                            self.budget
+                        ))),
+                    ),
+                    None => jsonrpc::response(id, value),
+                }
+            }
             // A tool that failed is a result, not a protocol error: the assistant is meant
             // to read the message. Only a malformed call is an error.
             Err(Failure::Rpc(error)) => jsonrpc::error_response(Some(id), &error),
@@ -329,6 +356,9 @@ impl Server {
             .and_then(Value::as_object)
             .and_then(|meta| meta.get("progressToken"))
             .cloned();
+        // Every call is logged, so the editor's console (and `logs.read`) shows what an
+        // assistant did and in what order.
+        ackee_core::log::info!(tool = name, "mcp call");
         let ctx = CallCtx::new(&self.outbox, &self.cancellations, id.clone(), token);
         let output = self.sets[index].call(desc, &args, &ctx);
         self.read
@@ -443,6 +473,12 @@ fn tool_error(error: &ToolError) -> Value {
     }
     result.insert("isError".into(), json!(true));
     Value::Object(result)
+}
+
+/// How large an answer is, when that is over the budget.
+fn oversized(value: &Value, budget: usize) -> Option<usize> {
+    let size = serde_json::to_vec(value).map(|bytes| bytes.len()).ok()?;
+    (size > budget).then_some(size)
 }
 
 /// One page of a listing. The cursor is the index to resume from, as a decimal string.

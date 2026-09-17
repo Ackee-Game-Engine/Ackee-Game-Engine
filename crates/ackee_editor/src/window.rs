@@ -35,8 +35,9 @@ struct Shell {
     log: LogBuffer,
     running: Option<Running>,
     error: Option<String>,
-    /// What an attached assistant may do, when `ackee edit --mcp` asked for one.
-    mcp: Option<Vec<ackee_mcp::Permission>>,
+    /// Set when `ackee edit --mcp` asked for a socket; the inner list replaces the
+    /// project's `[mcp] allow`.
+    mcp: Option<Option<Vec<ackee_mcp::Permission>>>,
 }
 
 /// Opens the editor window and runs until it is closed (or for `frame_limit` frames).
@@ -49,7 +50,7 @@ pub fn run_with_mcp(
     options: EditorOptions,
     log: LogBuffer,
     frame_limit: Option<u64>,
-    mcp: Option<Vec<ackee_mcp::Permission>>,
+    mcp: Option<Option<Vec<ackee_mcp::Permission>>>,
 ) -> Result<(), String> {
     let event_loop = EventLoop::new().map_err(|e| e.to_string())?;
     let mut shell = Shell {

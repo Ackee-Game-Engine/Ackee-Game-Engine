@@ -90,11 +90,15 @@ fn run() -> Result<(), String> {
         .unwrap_or_else(|| ackee_engine::core::log::LogBuffer::new(2000));
     let mut args = parse_args()?;
     let Some(path) = args.screenshot.take() else {
+        // `--mcp` asks for the socket; `--allow` replaces what the project's `[mcp]`
+        // section says, and leaving it out keeps that.
         let mcp = args
             .mcp
-            .then(|| match &args.allow {
-                Some(list) => ackee_mcp::desc::parse_allowed(list),
-                None => Ok(ackee_mcp::Permission::DEFAULT.to_vec()),
+            .then(|| {
+                args.allow
+                    .as_deref()
+                    .map(ackee_mcp::desc::parse_allowed)
+                    .transpose()
             })
             .transpose()?;
         return ackee_editor::run_with_mcp(args.options, log, args.frames.map(u64::from), mcp);

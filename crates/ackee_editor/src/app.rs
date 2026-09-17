@@ -285,6 +285,9 @@ struct Assistant {
     host: ackee_mcp::bridge::Host,
     server: ackee_mcp::Server,
     session: ackee_mcp::session::Shared,
+    /// What the project and the command line allow, which the toggle narrows.
+    granted: Vec<ackee_mcp::Permission>,
+    editing: bool,
 }
 
 impl std::fmt::Debug for Assistant {
@@ -436,12 +439,17 @@ impl EditorApp {
     ///
     /// The server runs on this thread, between frames, so a call never sees a half-drawn
     /// frame and the window never waits for one.
-    pub fn serve_mcp(&mut self, allow: Vec<ackee_mcp::Permission>) -> Result<u16, String> {
+    pub fn serve_mcp(&mut self, allow: Option<Vec<ackee_mcp::Permission>>) -> Result<u16, String> {
         let project = self
             .editor
             .project()
-            .map(|project| project.dir.clone())
             .ok_or("no project is open, so there is nothing to serve")?;
+        // `--allow` replaces `[mcp] allow`, which replaces the default.
+        let allow = match allow {
+            Some(allow) => allow,
+            None => ackee_mcp::desc::parse_allowed(&project.manifest.mcp.allow_list())?,
+        };
+        let project = project.dir.clone();
         let session = ackee_mcp::Session::detached(&project)?.shared();
         let cancellations = std::sync::Arc::new(ackee_mcp::Cancellations::default());
         let host = ackee_mcp::bridge::Host::bind(&project, "editor", cancellations.clone())?;
@@ -460,11 +468,13 @@ impl EditorApp {
             cancellations,
         );
         ackee_mcp::tools::add_all(&mut server, session.clone(), Some(self.ui.log.clone()));
-        server.set_allowed(allow);
+        server.set_allowed(allow.clone());
         self.assistant = Some(Assistant {
             host,
             server,
             session,
+            granted: allow,
+            editing: true,
         });
         ackee_engine::core::log::info!(port, "an assistant can attach with `ackee mcp --attach`");
         Ok(port)
@@ -475,6 +485,28 @@ impl EditorApp {
         self.assistant
             .as_ref()
             .is_some_and(|assistant| assistant.host.is_connected())
+    }
+
+    /// Whether an attached assistant may change anything, or only look.
+    pub fn assistant_editing(&self) -> bool {
+        self.assistant
+            .as_ref()
+            .is_some_and(|assistant| assistant.editing)
+    }
+
+    /// Narrows an attached assistant to reading, or gives it back what the project allows.
+    /// This is the editor's own switch: nothing a client sends can widen it.
+    pub fn set_assistant_editing(&mut self, editing: bool) {
+        let Some(assistant) = self.assistant.as_mut() else {
+            return;
+        };
+        assistant.editing = editing;
+        let allow = if editing {
+            assistant.granted.clone()
+        } else {
+            vec![ackee_mcp::Permission::Read]
+        };
+        assistant.server.set_allowed(allow);
     }
 
     /// Answers whatever an attached assistant has asked, with the editor lent to it.

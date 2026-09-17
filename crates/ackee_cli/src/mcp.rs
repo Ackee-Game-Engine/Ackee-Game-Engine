@@ -42,11 +42,13 @@ fn instructions(project: &Project, scene: Option<&Path>) -> String {
 pub fn server(
     dir: &Path,
     scene: Option<&str>,
-    allow: Vec<Permission>,
+    allow: Option<&str>,
     outbox: Outbox,
     logs: Option<ackee_engine::core::log::LogBuffer>,
 ) -> Result<Server, String> {
     let project = Project::load(dir)?;
+    // `--allow` replaces `[mcp] allow`, which replaces the default.
+    let allow = parse_allow(allow.unwrap_or(&project.manifest.mcp.allow_list()))?;
     let session = Session::open(SessionOptions {
         project: project.dir.clone(),
         scene: scene.map(str::to_string),
@@ -79,10 +81,6 @@ pub fn attach(dir: &Path) -> Result<(), String> {
 
 /// Serves the protocol on stdin and stdout until the client closes its end.
 pub fn run(dir: &Path, scene: Option<&str>, allow: Option<&str>) -> Result<(), String> {
-    let allow = match allow {
-        Some(list) => parse_allow(list)?,
-        None => Permission::DEFAULT.to_vec(),
-    };
     // Anything printed to stdout from here on would be read as a protocol message.
     let logs = log::init_with_capture_to_stderr(LOG_LINES);
     let outbox = Outbox::new(Box::new(std::io::stdout()));

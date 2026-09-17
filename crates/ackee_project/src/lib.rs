@@ -62,6 +62,8 @@ pub struct Manifest {
     pub net: NetSection,
     #[serde(default)]
     pub cook: CookSection,
+    #[serde(default)]
+    pub mcp: McpSection,
     /// `[[graphs]]`: directories of graph assets loaded as modules after the project's
     /// module, in order.
     #[serde(default)]
@@ -213,6 +215,41 @@ impl NetSection {
             ));
         }
         Ok(())
+    }
+}
+
+/// `[mcp]`: what an assistant connected through `ackee mcp` may do in this project.
+///
+/// ```toml
+/// [mcp]
+/// allow = ["read", "edit", "code", "build", "run"]
+/// ```
+///
+/// `read` looks at the project, `edit` changes scenes and assets, `code` reads and writes
+/// the source tree, `build` runs the compiler and the packager, `run` runs the game, and
+/// `live` drives an editor someone has open. The default is everything but `live`, so a
+/// server never takes hold of a window unless the project says it may. `--allow` on the
+/// command line replaces whatever this says.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct McpSection {
+    pub allow: Vec<String>,
+}
+
+impl Default for McpSection {
+    fn default() -> Self {
+        Self {
+            allow: ["read", "edit", "code", "build", "run"]
+                .map(str::to_string)
+                .to_vec(),
+        }
+    }
+}
+
+impl McpSection {
+    /// The permissions as written, as one comma-separated list.
+    pub fn allow_list(&self) -> String {
+        self.allow.join(",")
     }
 }
 

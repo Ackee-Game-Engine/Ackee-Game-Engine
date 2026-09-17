@@ -881,3 +881,68 @@ fn mcp_scaffolds_a_component_and_builds_it() {
     let status = child.wait().expect("ackee mcp stops");
     assert!(status.success());
 }
+
+/// `[mcp] allow` in `ackee.toml` decides what a server offers, and `--allow` replaces it.
+#[test]
+fn mcp_takes_its_permissions_from_the_project() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::Stdio;
+
+    let dir = scratch("mcp_allow");
+    let out = ackee(&["new", "picky_demo", "--lang", "rust"], &dir);
+    assert!(out.status.success(), "{}", text(&out));
+    let project = dir.join("picky_demo");
+    let manifest = std::fs::read_to_string(project.join("ackee.toml")).unwrap();
+    std::fs::write(
+        project.join("ackee.toml"),
+        format!("{manifest}\n[mcp]\nallow = [\"read\"]\n"),
+    )
+    .unwrap();
+
+    let listed = |extra: &[&str]| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_ackee"))
+            .args(["mcp", project.to_str().unwrap()])
+            .args(extra)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("ackee mcp starts");
+        let mut stdin = child.stdin.take().expect("stdin");
+        let mut stdout = BufReader::new(child.stdout.take().expect("stdout"));
+        for line in [
+            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{}}}"#,
+            r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#,
+        ] {
+            writeln!(stdin, "{line}").unwrap();
+        }
+        stdin.flush().unwrap();
+        let reply = loop {
+            let mut line = String::new();
+            stdout.read_line(&mut line).expect("an answer");
+            assert!(!line.is_empty(), "the server stopped");
+            if line.contains("\"id\":2") {
+                break line;
+            }
+        };
+        drop(stdin);
+        let _ = child.wait();
+        reply
+    };
+
+    // The project says `read`, so nothing that writes is offered.
+    let read_only = listed(&[]);
+    assert!(read_only.contains("project.info"), "{read_only}");
+    assert!(!read_only.contains("assets.write"), "{read_only}");
+    assert!(!read_only.contains("code.build"), "{read_only}");
+
+    // `--allow` replaces what the project said.
+    let wider = listed(&["--allow", "read,edit"]);
+    assert!(wider.contains("assets.write"), "{wider}");
+    assert!(!wider.contains("code.build"), "{wider}");
+    // `live` is never on by default, and has to be asked for.
+    assert!(!wider.contains("editor.play"), "{wider}");
+    let live = listed(&["--allow", "read,live"]);
+    assert!(live.contains("editor.play"), "{live}");
+}

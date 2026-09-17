@@ -764,3 +764,93 @@ fn terrain_tiles_join_the_ray_scene_and_follow_their_edits() {
         "the reflected ground followed the edit, but only {differing} pixels changed"
     );
 }
+
+/// Under a sky of one colour there is nothing for a ray to find that the prefiltered
+/// environment does not already say, so the traced frame has to settle on the frame without it.
+/// That is the fallback chain's own consistency check: if the trace and the environment
+/// disagreed here, every reflection in the engine would be a step brighter or darker than the
+/// surface it sits on.
+#[test]
+fn a_rough_floor_under_a_uniform_sky_converges_on_the_prefiltered_environment() {
+    use ackee_asset::environment::{Environment, EnvironmentSettings, HdrImage};
+
+    let Some(mut renderer) = traced_renderer(WIDTH, HEIGHT) else {
+        return;
+    };
+    // A sky of one radiance in every direction, so the prefiltered cube is that value at every
+    // mip and a ray that leaves the floor finds the same value whichever way it went.
+    let (width, height) = (64u32, 32u32);
+    let sky = Environment::from_equirectangular(
+        &HdrImage {
+            width,
+            height,
+            rgb: vec![[0.6, 0.65, 0.8]; (width * height) as usize],
+        },
+        EnvironmentSettings {
+            skybox_size: 32,
+            specular_size: 32,
+            specular_mips: 5,
+            samples: 64,
+        },
+    );
+    renderer.set_environment(Some(&sky));
+
+    // A floor rough enough to need the denoiser's blur and smooth enough to be traced, with no
+    // light but the sky: the direct term would hide the difference this is looking for.
+    let plane = renderer.upload_mesh(&MeshData::plane(60.0, 1.0));
+    let floor = renderer.create_material(MaterialDesc {
+        base_color: [0.5, 0.5, 0.5, 1.0],
+        metallic: 0.0,
+        roughness: 0.25,
+        ..Default::default()
+    });
+    let mut world = World::new();
+    world.spawn_bundle((
+        Transform::from_xyz(0.0, 1.2, 4.0).looking_at(Vec3::new(0.0, 0.0, -2.0), Vec3::Y),
+        Camera {
+            far: 100.0,
+            ..Default::default()
+        },
+    ));
+    world.spawn_bundle((
+        Transform::default(),
+        MeshRenderer {
+            mesh: plane,
+            material: floor,
+        },
+    ));
+
+    let screen_space = PostSettings {
+        bloom_intensity: 0.0,
+        reflections: None,
+        ..Default::default()
+    };
+    renderer.set_post_settings(screen_space);
+    let plain = render(&mut renderer, &world, 2);
+    renderer.set_post_settings(traced(true));
+    let converged = render(&mut renderer, &world, 32);
+    save(&plain, "ray_uniform_sky_plain.png");
+    save(&converged, "ray_uniform_sky_traced.png");
+
+    // The mean error over the frame, in 8-bit levels. The floor fills most of it; the sky above
+    // it is the same in both, so it only makes the average kinder, and the bound is tight
+    // enough that it could not hide a floor that was wrong.
+    let total: u32 = plain
+        .rgba8
+        .chunks(4)
+        .zip(converged.rgba8.chunks(4))
+        .map(|(a, b)| {
+            a[..3]
+                .iter()
+                .zip(&b[..3])
+                .map(|(x, y)| u32::from(x.abs_diff(*y)))
+                .sum::<u32>()
+        })
+        .sum();
+    let mean = total as f32 / (plain.rgba8.len() / 4 * 3) as f32;
+    eprintln!("mean error after 32 frames: {mean:.3} levels");
+    assert!(
+        mean < 2.0,
+        "the traced floor settles on the prefiltered environment, but is {mean:.3} levels off"
+    );
+}

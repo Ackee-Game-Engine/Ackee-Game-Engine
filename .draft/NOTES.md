@@ -106,3 +106,51 @@ startup.
   `ACKEE_COMPONENT_PARALLEL`. The flag is opt-in per type and the book says why.
 - Profiler scope order stops matching execution order once threads interleave. Scopes carry
   a thread id already; the panel has to group by it rather than assume one track.
+
+---
+
+## What 15a-15d turned up, for 15e onwards
+
+The spine is in and green. Three things the plan above did not know:
+
+### `SystemWorld` has no `get_mut`, and several engine systems want one
+
+Every method on the view takes `&mut self`, so a system cannot hold a resource borrow across
+a component pass. `net_smooth` does exactly that (it holds `&mut ClientSession` while walking
+`Transform`), and `capture_interpolation` wants to walk parents per row while writing
+`Interpolated`. Two ways out, and 15e has to pick one before it converts anything:
+
+- **`get_mut` on the view**, marking the change tick through the column's tick cells (they are
+  already `UnsafeCell`s, and `ticks_ptr` already reaches them from a shared borrow). Cheap, and
+  unblocks the per-entity systems.
+- **Copy out, pass, write back** — which is what `net_smooth` already does for its entries.
+  No new API, more churn per system.
+
+Probably both: `get_mut` for the hierarchy walkers, copy-out for the session systems.
+
+### Some of the named systems are not annotations, they are rewrites
+
+`net_input` calls `world.remove_resource::<ClientSession>()` and puts it back — a structural
+change to the resource map, which a declared system may not make while others run. Converting
+it means either keeping the session in place (and reworking `apply_tick_replay` to borrow
+rather than own) or leaving `net input` exclusive and losing the `interpolation` ‖ `net input`
+pair the roadmap expects. The honest order is: convert `interpolation`, `animation fixed`,
+`terrain colliders`, `animation and particles`, `ui images` and `net ids` first, and treat the
+three `net` systems as their own piece of work.
+
+### `world_transform` needs a reader that is not `&World`
+
+It walks parents through `World::get`. Rather than duplicating the walk for the view, make it
+generic over a small trait (`transform(entity)`, `parent(entity)`) implemented for both
+`World` and `SystemWorld`. Everything in `ackee_scene::hierarchy` that a parallel system wants
+goes through that.
+
+### The layer rule had to change from what the roadmap says
+
+The roadmap says conflict edges are added "in insertion order". That is right only while every
+system is exclusive. With `c.before(a)` and `a` inserted first, an insertion-order conflict
+edge `a -> c` contradicts the explicit `c -> a` and the sort panics on a cycle — and that
+exact pattern is in the tree today. The rule that works: settle the serial order from
+`before` / `after` alone, then take conflict edges **along that order**. Same result wherever
+the roadmap's rule applies, no cycles anywhere else. `docs/ROADMAP.md` should say so when 15
+is written up.

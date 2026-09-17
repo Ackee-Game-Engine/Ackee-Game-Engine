@@ -500,6 +500,16 @@ fn cmd_package(args: &[String]) -> Result<(), String> {
     println!("packaged {}", packaged.dir.display());
     println!("  {}", package::summary(&packaged.report, &packaged.pack));
     println!("run it:  {}", packaged.executable.display());
+    // Say which way the reflections will go, while there is still a chance to change it: a
+    // game that quietly took the screen-space path on every player's machine is the failure
+    // this line exists to prevent.
+    if !packaged.dxc.is_empty() {
+        println!("  with the D3D12 shader compiler (dxcompiler.dll, dxil.dll)");
+    } else if cfg!(windows) && package::wants_reflections(&project) {
+        println!(
+            "note: no dxcompiler.dll/dxil.dll beside this `ackee`, so the game will not trace              rays on D3D12 and its reflections will use the screen-space path.              `scripts/fetch-dxc.ps1` copies them from the Windows SDK."
+        );
+    }
     if parsed.has("--server") {
         let server = package::add_server(&project, &packaged, &paths::server_executable()?)?;
         println!("server:  {}", server.display());

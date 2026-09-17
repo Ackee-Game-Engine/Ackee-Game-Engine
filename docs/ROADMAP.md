@@ -1132,5 +1132,45 @@ Each is written as an ADR in `docs/adr/` when its phase starts. Phase 5 used 000
 | 11 (deferred) | macOS packaging and signing | `.app` bundles, ad-hoc signing for dev hot reload, Developer ID plus notarization for shipping. |
 | all | Parity and golden-image policy | Byte-identical C++ vs Rust (and graphs) on the same machine; SSIM tolerance across platforms and tiers; performance budgets measured by hand. |
 
+## Before a public release: what the engine redistributes
+
+Not a phase and not optional. Ackee ships other people's binaries inside the games it packages,
+and each one comes with conditions that have to be met by the engine's own licence and release
+process rather than by code. Nothing here blocks development; all of it blocks shipping Ackee
+to people outside this repository.
+
+- [ ] **The Microsoft DirectX shader compiler.** `ackee package` copies `dxcompiler.dll` and
+  `dxil.dll` into every Windows game (Phase 16, [ADR 0033](adr/0033-ray-scene.md)), taken from the Windows SDK by `scripts/fetch-dxc.ps1`.
+  They are redistributable under the SDK licence's "Distributable Code" section, which names
+  both files on [its REDIST list](https://aka.ms/WindowsSDKRedistList) — **but the grant has
+  conditions, and two of them reach our own paperwork:**
+  - *Flow-down terms.* "Require distributors and external end users to agree to terms that
+    protect it at least as much as this agreement." Games made with Ackee are distributed by
+    their authors, so Ackee's `LICENSE` has to carry terms covering these files and bind the
+    people who ship games on to them. It does not today; that is the debt.
+  - *Indemnity.* "Indemnify, defend, and hold harmless Microsoft from any claims, including
+    attorneys fees, related to the distribution or use of your programs." Accepted the moment
+    a packaged game leaves this machine, and worth being accepted knowingly.
+  - The mechanical conditions are already met and only need to stay met: significant primary
+    functionality (an engine), no altered Microsoft notices, no Microsoft trademarks in the
+    name, and `DXC-LICENSE.txt` shipped beside the libraries. Two limits belong to the list
+    rather than to us — **x64 and x86 only** (`Redist\D3Drm64` exists on disk and is not
+    listed, so `fetch-dxc.ps1` refuses it and Windows on ARM takes the screen-space path) and
+    **Classic Windows applications only**, which rules these files out of any future MSIX or
+    UWP packaging target.
+  - Not from the [DirectXShaderCompiler releases](https://github.com/microsoft/DirectXShaderCompiler/releases)
+    on GitHub, whose `LICENSE-MS.txt` has no distributable-code grant, forbids distribution
+    outright, and declares itself pre-release with a 30-day term. Same files, same version,
+    terms that do not allow this. Worth writing down because the GitHub download is the obvious
+    place to look and the wrong one.
+- [ ] **Everything else the engine bundles**, audited once rather than discovered later: the
+  Hack font in the UI ([ADR 0007](adr/0007-immediate-mode-ui.md)), the sample assets (all
+  free-licence, see the samples chapter), and the Rust and C++ dependency trees, whose licences
+  a release should enumerate rather than assume. A `THIRD-PARTY-NOTICES` file generated from
+  the lockfile is the usual shape.
+
+A lawyer should read this section before the first public release. None of it is legal advice;
+it is a list of clauses that were read in the licence files and the obligations they create.
+
 ## Future and stretch
 Mobile targets, exporting graphs to native code, a restricted C++→Rust conversion tool for porting math and utility code, an MCP transport over streamable HTTP for assistants on other machines, water surfaces (rivers, lakes, ocean waves), full-body motion capture, and crowd simulation.

@@ -50,6 +50,29 @@ pub fn sibling_executable(name: &str) -> Result<PathBuf, String> {
     }
 }
 
+/// The two libraries a packaged game needs for ray tracing on D3D12, if this installation has
+/// them: `dxcompiler.dll` and `dxil.dll`, from `ACKEE_DXC_DIR` or beside this executable.
+///
+/// Ray queries are Shader Model 6.5, and wgpu compiles HLSL with FXC — which stops at 5.1 —
+/// unless DXC is beside the binary to be found. A game without them still runs; its
+/// reflections take the screen-space path on D3D12, and the player says so at startup.
+///
+/// Both or neither: `dxcompiler.dll` alone compiles the shader but cannot sign it, and D3D12
+/// refuses unsigned shaders on any machine without Windows Developer Mode — which is every
+/// machine a game ships to.
+pub fn dxc_libraries() -> Option<[PathBuf; 2]> {
+    if !cfg!(windows) {
+        return None;
+    }
+    let dir = match std::env::var_os("ACKEE_DXC_DIR") {
+        Some(dir) => PathBuf::from(dir),
+        None => std::env::current_exe().ok()?.parent()?.to_path_buf(),
+    };
+    let compiler = dir.join("dxcompiler.dll");
+    let signer = dir.join("dxil.dll");
+    (compiler.is_file() && signer.is_file()).then_some([compiler, signer])
+}
+
 pub use ackee_project::normalize;
 
 /// Path with forward slashes, for embedding in TOML and CMake files.

@@ -125,14 +125,20 @@ its own structures into.
 - *Seventeen sampled textures.* The traced reflections are a seventeenth entry in the frame bind
   group, and a WebGPU-class GPU is promised sixteen. The binding follows the capability rather
   than the tier, and the device raises its sampled-texture and storage-buffer limits where ray
-  queries exist — which today is desktop Vulkan, where the adapter has far more.
+  queries exist — which is a desktop card on Vulkan or D3D12, where the adapter has far more.
 - *Parity is same-machine only.* The traversal order inside a structure is the driver's
   business, and two drivers may commit different hits at a shared edge.
 
-**Portability.** wgpu 30 implements ray queries on Vulkan alone: its D3D12 backend reports the
-feature as missing even on an adapter whose hardware has raytracing tier 1.1, and there is no
-Metal implementation. The check is the adapter's own answer rather than a backend list, so a
-later wgpu that adds either turns this on with no change here.
+**Portability.** Vulkan and D3D12 both trace. wgpu 30's D3D12 backend implements DXR, but ray
+queries are Shader Model 6.5 and wgpu compiles HLSL with FXC unless DXC is there to be found;
+FXC stops at Shader Model 5.1, so an adapter with raytracing tier 1.1 reports the feature
+missing and the backend gets the blame for the compiler's limit. Shipping `dxcompiler.dll` and
+`dxil.dll` beside the binary is enough — wgpu's default `Dx12Compiler::Auto` loads them and
+falls back to FXC — and the `static-dxc` feature links DXC in instead, at the cost of needing
+Visual Studio's ATL component to build. Metal has no implementation. The check is the adapter's
+own answer rather than a backend list, so none of this is a special case; what the engine adds
+is `RenderCaps::why_no_ray_query`, because "this card cannot trace" and "this build cannot
+compile the shader" are the same silence otherwise.
 
 ## Alternatives considered
 

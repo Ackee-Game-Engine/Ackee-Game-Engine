@@ -859,6 +859,16 @@ impl Renderer {
             ray_query = caps.ray_query,
             "renderer initialized"
         );
+        // Say why, on a Full-tier card that ought to trace. A missing DXC looks exactly like a
+        // backend that cannot do it at all, and the difference is a file next to the binary.
+        if let Some(reason) =
+            RenderCaps::why_no_ray_query(&adapter).filter(|_| caps.tier == Tier::Full)
+        {
+            tracing::info!(
+                reason,
+                "ray tracing is off; reflections take the screen-space path"
+            );
+        }
         let shader_sources = ShaderSources::Builtin;
         let shaders =
             BuiltShaders::build(&shader_sources, &caps).expect("the built-in shaders preprocess");

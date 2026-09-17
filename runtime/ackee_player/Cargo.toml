@@ -15,6 +15,9 @@ ackee_project.workspace = true
 [features]
 # Cross-platform deterministic physics; needed by projects with `[physics] deterministic = true`.
 deterministic = ["ackee_engine/deterministic"]
+# Link DXC in so D3D12 reports ray queries, instead of loading `dxcompiler.dll`
+# beside the binary. Needs Visual Studio's ATL component to link.
+static-dxc = ["ackee_engine/static-dxc"]
 
 [lints]
 workspace = true

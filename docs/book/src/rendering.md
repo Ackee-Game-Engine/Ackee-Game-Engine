@@ -456,10 +456,30 @@ To run a session as though it did not:
 ACKEE_RAY_TRACING=off ackee run my_game
 ```
 
-**Which GPUs.** wgpu 30 implements ray queries on Vulkan alone. A desktop card with hardware ray
-tracing reports the capability through its Vulkan adapter and not through D3D12, and there is no
-Metal implementation yet; the engine asks the adapter rather than checking a list of backends,
-so a later wgpu that adds either turns this on with nothing to change.
+**Which GPUs.** A desktop card with hardware ray tracing traces on both Vulkan and D3D12. There
+is no Metal implementation yet.
+
+D3D12 has one catch worth knowing about: ray queries are Shader Model 6.5, and wgpu compiles
+HLSL with FXC — which stops at Shader Model 5.1 — unless DXC is there to be found. So on D3D12 a
+card that has the hardware reports the capability *missing* until you give it a compiler. Two
+ways to do that:
+
+- Put `dxcompiler.dll` and `dxil.dll` next to the executable. They come from
+  [DirectXShaderCompiler releases](https://github.com/microsoft/DirectXShaderCompiler/releases)
+  (v1.8.2502 or newer), and wgpu loads them by itself.
+- Or build with the `static-dxc` feature, which links DXC in and needs no loose files. It needs
+  Visual Studio's ATL component installed to build.
+
+When ray tracing is off on a card that looks like it should trace, the log says which of these
+is missing:
+
+```
+INFO ackee_render::renderer: ray tracing is off; reflections take the screen-space path
+  reason="the D3D12 backend needs DXC for Shader Model 6.5: ..."
+```
+
+Vulkan needs none of this. The engine asks the adapter rather than checking a list of backends,
+so nothing here is a special case.
 
 ## Editing engine shaders
 

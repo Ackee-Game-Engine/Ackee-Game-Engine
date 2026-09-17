@@ -53,8 +53,8 @@ pub struct RenderCaps {
     /// channels instead. Independent of the tier.
     pub float_render_targets: bool,
     /// Shaders can trace acceleration structures (`EXPERIMENTAL_RAY_QUERY`). Needs the Full
-    /// tier, and in wgpu 30 the Vulkan backend, which is the only one that implements the
-    /// feature. `ACKEE_RAY_TRACING=off` clears it.
+    /// tier and an adapter that offers the feature; see [`RenderCaps::why_no_ray_query`] for
+    /// what to do when a card that should have it does not. `ACKEE_RAY_TRACING=off` clears it.
     pub ray_query: bool,
     /// Material textures can be bound as one partially bound array indexed non-uniformly, so a
     /// traced hit can read the material it landed on. Needs the Full tier.
@@ -86,6 +86,43 @@ impl RenderCaps {
             .is_some_and(|value| {
                 matches!(value.to_ascii_lowercase().as_str(), "off" | "0" | "false")
             })
+    }
+
+    /// Why an adapter that looks like it should trace does not, or `None` when there is
+    /// nothing to explain.
+    ///
+    /// Worth a sentence because the answer is not where anyone looks for it. wgpu's D3D12
+    /// backend implements ray queries through DXR, but the feature is Shader Model 6.5 and
+    /// wgpu compiles HLSL with FXC unless DXC is there to be found, and FXC stops at Shader
+    /// Model 5.1. So a card with hardware raytracing reports the feature missing, and the
+    /// backend gets the blame for the compiler's limit.
+    pub fn why_no_ray_query(adapter: &wgpu::Adapter) -> Option<&'static str> {
+        Self::why_no_ray_query_from_parts(
+            adapter.features(),
+            adapter.get_info().backend,
+            Self::ray_tracing_forced_off(),
+        )
+    }
+
+    /// [`Self::why_no_ray_query`] over its parts, so it can be tested without a GPU.
+    pub fn why_no_ray_query_from_parts(
+        features: wgpu::Features,
+        backend: wgpu::Backend,
+        forced_off: bool,
+    ) -> Option<&'static str> {
+        if forced_off {
+            return Some("ACKEE_RAY_TRACING asks for the fallback");
+        }
+        if features.contains(Self::RAY_QUERY_FEATURES) {
+            return None;
+        }
+        if backend == wgpu::Backend::Dx12 {
+            return Some(concat!(
+                "the D3D12 backend needs DXC for Shader Model 6.5: put dxcompiler.dll ",
+                "and dxil.dll beside the executable, or build with the `static-dxc` feature",
+            ));
+        }
+        Some("the adapter does not offer ray queries")
     }
 
     /// The capabilities of an adapter, honouring `ACKEE_RENDER_TIER` and `ACKEE_RAY_TRACING`.
@@ -252,5 +289,30 @@ mod tests {
         // It is an axis on top of Full, so forcing Downlevel takes it away with everything else.
         let forced = caps(ray, Some("downlevel"));
         assert!(!forced.ray_query && !forced.bindless_materials);
+    }
+
+    /// A D3D12 adapter without ray queries is usually a missing compiler rather than a card
+    /// that cannot trace, and the message has to say so: FXC stops at Shader Model 5.1 and
+    /// ray queries are 6.5, so wgpu reports the feature missing on hardware that has it.
+    #[test]
+    fn a_dx12_adapter_without_ray_queries_is_told_about_dxc() {
+        let why = |features, backend, forced| {
+            RenderCaps::why_no_ray_query_from_parts(features, backend, forced)
+        };
+        let ray = RenderCaps::RAY_QUERY_FEATURES;
+        let none = wgpu::Features::empty();
+
+        assert_eq!(why(ray, wgpu::Backend::Dx12, false), None, "nothing to say");
+        assert_eq!(why(ray, wgpu::Backend::Vulkan, false), None);
+
+        let dx12 = why(none, wgpu::Backend::Dx12, false).expect("D3D12 has an explanation");
+        assert!(dx12.contains("dxcompiler.dll"), "it names the file: {dx12}");
+        assert!(dx12.contains("static-dxc"), "and the other way: {dx12}");
+
+        // Vulkan has no such excuse, and a forced fallback is not the adapter's doing.
+        let vulkan = why(none, wgpu::Backend::Vulkan, false).expect("an explanation");
+        assert!(!vulkan.contains("dxcompiler.dll"), "{vulkan}");
+        let forced = why(ray, wgpu::Backend::Dx12, true).expect("an explanation");
+        assert!(forced.contains("ACKEE_RAY_TRACING"), "{forced}");
     }
 }

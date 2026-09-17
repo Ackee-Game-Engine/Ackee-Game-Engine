@@ -279,13 +279,15 @@ fn fs_terrain(in: TerrainOut) -> @location(0) vec4<f32> {
     }
     var ambient: vec3<f32>;
     if frame.probe_min.w > 0.0 {
-        ambient = probe_ambient(position, n, v, albedo, metallic, roughness, f0) * occlusion;
+        ambient = probe_ambient(position, n, v, albedo, metallic, roughness, f0);
     } else if frame.environment.x > 0.0 {
-        ambient = environment_light(n, v, albedo, metallic, roughness, f0) * occlusion;
+        ambient = environment_light(n, v, albedo, metallic, roughness, f0);
     } else {
         let sky = 0.6 + 0.4 * n.y;
-        ambient = (frame.ambient_color.rgb * sky * albedo * (1.0 - 0.5 * metallic)
-            + frame.ambient_color.rgb * f0 * 0.5) * occlusion;
+        ambient = frame.ambient_color.rgb * sky * albedo * (1.0 - 0.5 * metallic)
+            + frame.ambient_color.rgb * f0 * 0.5;
     }
+    // The dynamic probes, where they reach, over whichever of those answered.
+    ambient = dynamic_ambient(ambient, position, n, v, albedo, metallic, roughness, f0) * occlusion;
     return vec4<f32>(direct * PI + ambient, 1.0);
 }

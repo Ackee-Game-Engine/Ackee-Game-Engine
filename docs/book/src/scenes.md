@@ -40,6 +40,7 @@ game's *asset directory*. Keep everything the game loads inside it: that directo
 | `tonemapping` | `true` | ACES tonemapping; `false` keeps exact colors (useful for 2D) |
 | `ambient_occlusion` | none | `Some((radius: 0.5, intensity: 1.0))` darkens creases and contact areas ([Rendering](rendering.md#ambient-occlusion-and-anti-aliasing)) |
 | `anti_aliasing` | `None` | `Fxaa` or `Taa` smooth jagged edges ([Rendering](rendering.md#ambient-occlusion-and-anti-aliasing)) |
+| `dynamic_gi` | `false` | Indirect light that follows the scene as it changes ([Rendering](rendering.md#turning-it-on)). Ignored on WebGL2-class GPUs |
 | `gravity` | `(0.0, -9.81, 0.0)` | Physics gravity |
 | `seed` | `1` | Seed of the gameplay random generator |
 

@@ -407,6 +407,15 @@ impl ProbeVolumes {
         &self.irradiance.view
     }
 
+    /// What the shading reads: where the cascades sit and whether the probes are on, then the
+    /// irradiance and distance atlases and the texel a probe that places it.
+    pub fn frame_resources(&self) -> (&wgpu::Buffer, [&wgpu::TextureView; 3]) {
+        (
+            &self.frame,
+            [&self.irradiance.view, &self.distance.view, &self.state.view],
+        )
+    }
+
     pub fn rebuild_pipelines(
         &mut self,
         device: &wgpu::Device,
@@ -418,8 +427,9 @@ impl ProbeVolumes {
     }
 
     /// Places the cascades around the camera and counts the frame, which picks the probes
-    /// that update and turns their rays.
-    pub fn prepare(&mut self, queue: &wgpu::Queue, camera: Vec3) {
+    /// that update and turns their rays. `tracing` says whether this frame updates them at
+    /// all: the shading reads that flag, so a frame that stops tracing stops reading too.
+    pub fn prepare(&mut self, queue: &wgpu::Queue, camera: Vec3, tracing: bool) {
         self.cascades = cascades_around(camera, self.settings);
         queue.write_buffer(
             &self.frame,
@@ -428,10 +438,12 @@ impl ProbeVolumes {
                 cascades: self
                     .cascades
                     .map(|c| [c.origin.x, c.origin.y, c.origin.z, c.spacing]),
-                params: [self.frames, 0, 0, 0],
+                params: [self.frames, u32::from(tracing), 0, 0],
             }),
         );
-        self.frames = self.frames.wrapping_add(1);
+        if tracing {
+            self.frames = self.frames.wrapping_add(1);
+        }
     }
 
     /// Records the ray and blend passes. `frame` is the renderer's frame bind group, which the

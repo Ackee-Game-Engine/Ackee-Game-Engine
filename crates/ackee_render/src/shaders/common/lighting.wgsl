@@ -121,6 +121,16 @@ struct LocalShadowMatrices {
 // Screen-space ambient occlusion at half resolution (screen_space.rs); 1x1 white when off.
 @group(0) @binding(12) var ambient_occlusion_texture: texture_2d<f32>;
 
+#ifdef TIER_FULL
+// The dynamic probes (ddgi.rs): where their cascades sit, the two atlases they keep and the
+// texel a probe that says where it moved to and whether it counts. 1x1 placeholders when the
+// probes are off, which read as no coverage.
+@group(0) @binding(13) var<uniform> probe_frame: ProbeFrame;
+@group(0) @binding(14) var probe_irradiance_atlas: texture_2d<f32>;
+@group(0) @binding(15) var probe_distance_atlas: texture_2d<f32>;
+@group(0) @binding(16) var probe_state: texture_2d<f32>;
+#endif
+
 fn screen_occlusion(frag_coord: vec4<f32>) -> f32 {
     return textureSampleLevel(ambient_occlusion_texture, environment_sampler, frag_coord.xy * frame.screen.xy, 0.0).r;
 }
@@ -138,6 +148,11 @@ fn cluster_of(frag_coord: vec4<f32>, world_position: vec3<f32>) -> u32 {
 @group(0) @binding(0) var<uniform> frame: Frame;
 @group(0) @binding(1) var shadow_map: texture_depth_2d_array;
 @group(0) @binding(2) var shadow_sampler: sampler_comparison;
+
+#ifdef TIER_FULL
+#include "common/probes.wgsl"
+#include "common/probe_read.wgsl"
+#endif
 
 const PI: f32 = 3.14159265;
 
@@ -307,6 +322,50 @@ fn environment_light(n: vec3<f32>, v: vec3<f32>, albedo: vec3<f32>, metallic: f3
 
 fn luminance(c: vec3<f32>) -> f32 {
     return dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
+}
+
+// The specular the surroundings reflect, from the environment or, without one, the ambient
+// hemisphere. Every ambient path uses this one.
+fn ambient_specular(n: vec3<f32>, v: vec3<f32>, roughness: f32, f0: vec3<f32>) -> vec3<f32> {
+    if frame.environment.x <= 0.0 {
+        return frame.ambient_color.rgb * f0 * 0.5;
+    }
+    let n_dot_v = max(dot(n, v), 1e-4);
+    let prefiltered = textureSampleLevel(environment_specular, environment_sampler, reflect(-v, n), roughness * frame.environment.y).rgb;
+    let brdf = textureSampleLevel(brdf_lut, environment_sampler, vec2<f32>(n_dot_v, roughness), 0.0).rg;
+    return prefiltered * (f0 * brdf.x + brdf.y) * frame.environment.x;
+}
+
+// The light the sky sends a surface, or the hemisphere's without an environment.
+fn ambient_sky(n: vec3<f32>) -> vec3<f32> {
+    if frame.environment.x <= 0.0 {
+        return frame.ambient_color.rgb * (0.6 + 0.4 * n.y);
+    }
+    return max(sh_irradiance(n), vec3<f32>(0.0)) * frame.environment.x;
+}
+
+// Blends the dynamic probes' light over whatever ambient light the other paths worked out,
+// wherever the probes reach. Only the diffuse part is theirs: a probe says what arrives at a
+// point, not what a mirror would show. Where they don't reach -- and on the Downlevel tier,
+// which has none -- this hands `ambient` straight back, so a scene without them renders
+// exactly as it did.
+fn dynamic_ambient(ambient: vec3<f32>, position: vec3<f32>, n: vec3<f32>, v: vec3<f32>, albedo: vec3<f32>, metallic: f32, roughness: f32, f0: vec3<f32>) -> vec3<f32> {
+#ifdef TIER_FULL
+    let probes = ddgi_irradiance(position, n, v);
+    if probes.a <= 0.0 {
+        return ambient;
+    }
+    let n_dot_v = max(dot(n, v), 1e-4);
+    let fresnel = f0 + (max(vec3<f32>(1.0 - roughness), f0) - f0) * pow(1.0 - n_dot_v, 5.0);
+    let diffuse = probes.rgb * albedo * (vec3<f32>(1.0) - fresnel) * (1.0 - metallic);
+    // The specular is dimmed where the probes see less light than the open sky, as the baked
+    // volume's is.
+    let sky = ambient_sky(n);
+    let occluded = clamp(luminance(probes.rgb) / max(luminance(sky), 1e-4), 0.0, 1.0);
+    return mix(ambient, diffuse + ambient_specular(n, v, roughness, f0) * occluded, probes.a);
+#else
+    return ambient;
+#endif
 }
 
 // One corner probe of the fragment's cell: its irradiance / PI times its weight, and the weight.

@@ -149,6 +149,26 @@ pub(crate) fn frame_layout(device: &wgpu::Device, full: bool) -> wgpu::BindGroup
             count: None,
         },
     ]);
+    if full {
+        // The dynamic probes: where their cascades sit, their two atlases, and the texel a
+        // probe that says where it moved to and whether it counts.
+        let atlas = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: fragment,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        };
+        entries.extend([
+            buffer(13, wgpu::BufferBindingType::Uniform),
+            atlas(14),
+            atlas(15),
+            atlas(16),
+        ]);
+    }
     device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some(if full {
             "ackee frame layout (full)"
@@ -162,6 +182,9 @@ pub(crate) fn frame_layout(device: &wgpu::Device, full: bool) -> wgpu::BindGroup
 /// The frame bind group's resources besides the lights and cluster lists.
 pub(crate) struct FrameResources<'a> {
     pub frame: &'a wgpu::Buffer,
+    /// The dynamic probes' uniform and their irradiance, distance and state textures (the
+    /// Full tier only; `None` leaves bindings 13 to 16 out, as the Downlevel layout does).
+    pub probes: Option<(&'a wgpu::Buffer, [&'a wgpu::TextureView; 3])>,
     pub shadows: &'a crate::shadows::ShadowMaps,
     pub shadow_sampler: &'a wgpu::Sampler,
     pub local_shadow_matrices: &'a wgpu::Buffer,
@@ -384,6 +407,7 @@ impl ClusterData {
     ) -> wgpu::BindGroup {
         let FrameResources {
             frame,
+            probes,
             shadows,
             shadow_sampler,
             local_shadow_matrices,
@@ -411,63 +435,79 @@ impl ClusterData {
             }
         };
         let [lights, ranges, indices] = cluster_entries;
+        let mut entries = vec![
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: frame.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::TextureView(&shadows.cascade_array),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: wgpu::BindingResource::Sampler(shadow_sampler),
+            },
+            wgpu::BindGroupEntry {
+                binding: 3,
+                resource: lights,
+            },
+            wgpu::BindGroupEntry {
+                binding: 4,
+                resource: ranges,
+            },
+            wgpu::BindGroupEntry {
+                binding: 5,
+                resource: indices,
+            },
+            wgpu::BindGroupEntry {
+                binding: 6,
+                resource: local_shadow_matrices.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 7,
+                resource: wgpu::BindingResource::TextureView(&shadows.local_array),
+            },
+            wgpu::BindGroupEntry {
+                binding: 8,
+                resource: wgpu::BindingResource::TextureView(&environment.specular),
+            },
+            wgpu::BindGroupEntry {
+                binding: 9,
+                resource: wgpu::BindingResource::TextureView(&environment.brdf_lut),
+            },
+            wgpu::BindGroupEntry {
+                binding: 10,
+                resource: wgpu::BindingResource::Sampler(&environment.sampler),
+            },
+            wgpu::BindGroupEntry {
+                binding: 11,
+                resource: wgpu::BindingResource::TextureView(light_probes),
+            },
+            wgpu::BindGroupEntry {
+                binding: 12,
+                resource: wgpu::BindingResource::TextureView(ambient_occlusion),
+            },
+        ];
+        if let Some((probe_frame, atlases)) = probes {
+            entries.push(wgpu::BindGroupEntry {
+                binding: 13,
+                resource: probe_frame.as_entire_binding(),
+            });
+            entries.extend(
+                atlases
+                    .iter()
+                    .enumerate()
+                    .map(|(i, view)| wgpu::BindGroupEntry {
+                        binding: 14 + i as u32,
+                        resource: wgpu::BindingResource::TextureView(view),
+                    }),
+            );
+        }
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("ackee frame bind group"),
             layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: frame.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&shadows.cascade_array),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::Sampler(shadow_sampler),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: lights,
-                },
-                wgpu::BindGroupEntry {
-                    binding: 4,
-                    resource: ranges,
-                },
-                wgpu::BindGroupEntry {
-                    binding: 5,
-                    resource: indices,
-                },
-                wgpu::BindGroupEntry {
-                    binding: 6,
-                    resource: local_shadow_matrices.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 7,
-                    resource: wgpu::BindingResource::TextureView(&shadows.local_array),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 8,
-                    resource: wgpu::BindingResource::TextureView(&environment.specular),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 9,
-                    resource: wgpu::BindingResource::TextureView(&environment.brdf_lut),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 10,
-                    resource: wgpu::BindingResource::Sampler(&environment.sampler),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 11,
-                    resource: wgpu::BindingResource::TextureView(light_probes),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 12,
-                    resource: wgpu::BindingResource::TextureView(ambient_occlusion),
-                },
-            ],
+            entries: &entries,
         })
     }
 

@@ -1,5 +1,6 @@
 //! Typed queries over archetypes, with optional filters.
 
+use std::any::TypeId;
 use std::fmt;
 use std::marker::PhantomData;
 use std::ptr::NonNull;
@@ -9,20 +10,130 @@ use crate::change::{ComponentTicks, Ticks};
 use crate::component::{Component, ComponentId, Components};
 use crate::entity::Entity;
 
-/// Which components a query reads and writes, used to reject aliasing queries.
-#[derive(Debug, Default)]
+/// What a query or a system reads and writes: components by id, resources by type.
+///
+/// A query builds one to reject aliasing within itself (`(&mut A, &A)`). A system declares one
+/// through [`SystemAccess`](crate::SystemAccess), and the schedule compares declarations to
+/// decide which systems may run at the same time.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Access {
     reads: Vec<ComponentId>,
     writes: Vec<ComponentId>,
+    resource_reads: Vec<TypeId>,
+    resource_writes: Vec<TypeId>,
+    /// Queues commands. Each system has its own queue, merged in run order, so this never
+    /// makes two systems conflict.
+    commands: bool,
+    /// Takes the world whole: conflicts with everything, including another exclusive system.
+    exclusive: bool,
 }
 
 impl Access {
-    fn read(&mut self, id: ComponentId) {
+    /// An access that conflicts with every other, which is what an undeclared system gets.
+    pub fn exclusive() -> Self {
+        Self {
+            exclusive: true,
+            ..Self::default()
+        }
+    }
+
+    /// Records a read. Duplicates are kept: `assert_no_conflicts` uses them to catch a query
+    /// that names the same component twice.
+    pub fn read(&mut self, id: ComponentId) {
         self.reads.push(id);
     }
 
-    fn write(&mut self, id: ComponentId) {
+    pub fn write(&mut self, id: ComponentId) {
         self.writes.push(id);
+    }
+
+    pub fn resource_read(&mut self, resource: TypeId) {
+        if !self.resource_reads.contains(&resource) {
+            self.resource_reads.push(resource);
+        }
+    }
+
+    pub fn resource_write(&mut self, resource: TypeId) {
+        if !self.resource_writes.contains(&resource) {
+            self.resource_writes.push(resource);
+        }
+    }
+
+    pub fn set_commands(&mut self) {
+        self.commands = true;
+    }
+
+    pub fn set_exclusive(&mut self) {
+        self.exclusive = true;
+    }
+
+    pub fn is_exclusive(&self) -> bool {
+        self.exclusive
+    }
+
+    pub fn uses_commands(&self) -> bool {
+        self.commands
+    }
+
+    /// May a holder of this access read component `id`? Writing it allows reading it.
+    pub fn allows_read(&self, id: ComponentId) -> bool {
+        self.exclusive || self.reads.contains(&id) || self.writes.contains(&id)
+    }
+
+    pub fn allows_write(&self, id: ComponentId) -> bool {
+        self.exclusive || self.writes.contains(&id)
+    }
+
+    pub fn allows_resource_read(&self, resource: TypeId) -> bool {
+        self.exclusive
+            || self.resource_reads.contains(&resource)
+            || self.resource_writes.contains(&resource)
+    }
+
+    pub fn allows_resource_write(&self, resource: TypeId) -> bool {
+        self.exclusive || self.resource_writes.contains(&resource)
+    }
+
+    /// Whether two systems holding these accesses could see each other, and so must not run at
+    /// the same time: either is exclusive, or one writes what the other touches.
+    pub fn conflicts_with(&self, other: &Access) -> bool {
+        if self.exclusive || other.exclusive {
+            return true;
+        }
+        let component = self
+            .writes
+            .iter()
+            .any(|w| other.writes.contains(w) || other.reads.contains(w))
+            || other.writes.iter().any(|w| self.reads.contains(w));
+        let resource = self
+            .resource_writes
+            .iter()
+            .any(|w| other.resource_writes.contains(w) || other.resource_reads.contains(w))
+            || other
+                .resource_writes
+                .iter()
+                .any(|w| self.resource_reads.contains(w));
+        component || resource
+    }
+
+    /// Every component read, in the order it was declared (duplicates included).
+    pub fn reads(&self) -> impl Iterator<Item = ComponentId> + '_ {
+        self.reads.iter().copied()
+    }
+
+    /// Every component written, in the order it was declared.
+    pub fn writes(&self) -> impl Iterator<Item = ComponentId> + '_ {
+        self.writes.iter().copied()
+    }
+
+    /// Every resource read, by type.
+    pub fn resource_reads(&self) -> impl Iterator<Item = TypeId> + '_ {
+        self.resource_reads.iter().copied()
+    }
+
+    /// Every resource written, by type.
+    pub fn resource_writes(&self) -> impl Iterator<Item = TypeId> + '_ {
+        self.resource_writes.iter().copied()
     }
 
     /// Panics if a component is written twice, or written and read.
@@ -275,6 +386,12 @@ pub unsafe trait QueryFilter {
 
     /// Returns `None` if the filter can never match.
     fn init_state(components: &Components) -> Option<Self::State>;
+
+    /// Reports what the filter reads per row. Shape-only filters (`With`, `Without`) read
+    /// nothing; the tick filters read the component's change ticks, which a system running
+    /// beside one that writes that component would race, so they report a read.
+    fn update_access(state: Self::State, access: &mut Access);
+
     fn matches(state: Self::State, archetype: &Archetype) -> bool;
 
     /// # Safety
@@ -294,6 +411,7 @@ unsafe impl QueryFilter for () {
     fn init_state(_: &Components) -> Option<()> {
         Some(())
     }
+    fn update_access(_: (), _: &mut Access) {}
     fn matches(_: (), _: &Archetype) -> bool {
         true
     }
@@ -314,6 +432,7 @@ unsafe impl<T: Component> QueryFilter for With<T> {
     fn init_state(components: &Components) -> Option<ComponentId> {
         components.id_of::<T>()
     }
+    fn update_access(_: ComponentId, _: &mut Access) {}
     fn matches(state: ComponentId, archetype: &Archetype) -> bool {
         archetype.has(state)
     }
@@ -334,6 +453,7 @@ unsafe impl<T: Component> QueryFilter for Without<T> {
     fn init_state(components: &Components) -> Option<Option<ComponentId>> {
         Some(components.id_of::<T>())
     }
+    fn update_access(_: Option<ComponentId>, _: &mut Access) {}
     fn matches(state: Option<ComponentId>, archetype: &Archetype) -> bool {
         state.is_none_or(|id| !archetype.has(id))
     }
@@ -362,6 +482,9 @@ unsafe impl<T: Component> QueryFilter for Added<T> {
     fn init_state(components: &Components) -> Option<ComponentId> {
         components.id_of::<T>()
     }
+    fn update_access(state: ComponentId, access: &mut Access) {
+        access.read(state);
+    }
     fn matches(state: ComponentId, archetype: &Archetype) -> bool {
         archetype.has(state)
     }
@@ -389,6 +512,9 @@ unsafe impl<T: Component> QueryFilter for Changed<T> {
     fn init_state(components: &Components) -> Option<ComponentId> {
         components.id_of::<T>()
     }
+    fn update_access(state: ComponentId, access: &mut Access) {
+        access.read(state);
+    }
     fn matches(state: ComponentId, archetype: &Archetype) -> bool {
         archetype.has(state)
     }
@@ -415,6 +541,10 @@ macro_rules! impl_filter_for_tuple {
 
             fn init_state(components: &Components) -> Option<Self::State> {
                 Some(($($name::init_state(components)?,)*))
+            }
+            fn update_access(state: Self::State, access: &mut Access) {
+                let ($($name,)*) = state;
+                $($name::update_access($name, access);)*
             }
             fn matches(state: Self::State, archetype: &Archetype) -> bool {
                 let ($($name,)*) = state;

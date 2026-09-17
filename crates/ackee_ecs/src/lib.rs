@@ -34,6 +34,7 @@ mod component;
 mod entity;
 mod error;
 mod query;
+mod system;
 mod world;
 
 pub use archetype::{Archetype, ArchetypeId};
@@ -47,4 +48,5 @@ pub use error::EcsError;
 pub use query::{
     Access, Added, Changed, QueryData, QueryFilter, QueryIter, ReadOnlyQueryData, With, Without,
 };
+pub use system::{SystemAccess, SystemWorld};
 pub use world::World;

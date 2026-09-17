@@ -545,3 +545,31 @@ fn resources_and_scope() {
     assert_eq!(world.remove_resource::<Gravity>(), Some(Gravity(3.2)));
     assert_eq!(world.resource::<Gravity>(), None);
 }
+
+#[test]
+fn non_send_resources_belong_to_the_worlds_own_thread() {
+    struct Handle(u32);
+
+    let mut world = World::new();
+    world.insert_non_send(Handle(7));
+    assert_eq!(world.non_send::<Handle>().unwrap().0, 7);
+
+    // The world is `Sync`, so a worker may hold `&World` — but reaching a non-Send resource
+    // from there panics instead of racing.
+    let refused = std::thread::scope(|scope| {
+        scope
+            .spawn(|| {
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    world.non_send::<Handle>().is_some()
+                }))
+            })
+            .join()
+            .expect("the worker joins")
+    });
+    assert!(
+        refused.is_err(),
+        "a non-Send resource was reachable off-thread"
+    );
+    // The world is unharmed on its own thread.
+    assert_eq!(world.non_send::<Handle>().unwrap().0, 7);
+}

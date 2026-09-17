@@ -31,6 +31,7 @@
 - [The editor](editor.md)
 - [Hot reload](hot-reload.md)
 - [Profiling](profiling.md)
+- [Threads](threads.md)
 - [Cooking and packaging](packaging.md)
 - [AI assistants](assistants.md)
 

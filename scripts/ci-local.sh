@@ -113,6 +113,33 @@ step_parity() {
 
     "$ackee" edit samples/demo_rust --screenshot "$out/editor_rust.png" --select Player
     "$ackee" edit samples/demo_cpp --screenshot "$out/editor_cpp.png" --select GameManager
+
+    # Phase 15: the same samples on one thread, and every report and screenshot compared with
+    # the run above. The engine is allowed to use as many cores as it likes; it is not allowed
+    # to produce a different frame because of it.
+    local single="$out/threads-1"
+    rm -rf "$single"
+    mkdir -p "$single"
+    ACKEE_THREADS=1 "$ackee" parity --out "$single"
+
+    local differed=0
+    local name
+    for file in "$single"/*.json "$single"/*.png; do
+        [[ -e "$file" ]] || continue
+        name=$(basename "$file")
+        if [[ ! -e "$out/$name" ]]; then
+            echo "only the single-threaded run produced $name"
+            differed=1
+        elif ! cmp -s "$file" "$out/$name"; then
+            echo "$name differs between ACKEE_THREADS=1 and $(nproc 2>/dev/null || echo many) threads"
+            differed=1
+        fi
+    done
+    if [[ $differed -ne 0 ]]; then
+        echo "the thread count changed the output; see $single"
+        return 1
+    fi
+    echo "every parity report and screenshot is identical on 1 thread and on many"
 }
 
 # The reference hash in crates/ackee_physics/tests/determinism.rs must match on every

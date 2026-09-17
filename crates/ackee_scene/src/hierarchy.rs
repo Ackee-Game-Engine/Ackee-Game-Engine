@@ -14,7 +14,7 @@
 //! children.
 
 use ackee_core::math::Vec3;
-use ackee_ecs::{Component, Entity, With, Without, World};
+use ackee_ecs::{Component, Entity, With, Without, World, WorldView};
 
 use crate::Transform;
 
@@ -130,16 +130,47 @@ pub fn with_descendants(world: &World, entity: Entity) -> Vec<Entity> {
     out
 }
 
+/// What composing a world transform needs: an entity's local transform and its parent.
+///
+/// Implemented for the whole [`World`] and for a
+/// [`SystemWorld`](ackee_ecs::SystemWorld) view, so a system that walks hierarchies is written
+/// once and runs either way. A view must declare `reads::<Transform>()` and
+/// `reads::<Parent>()`.
+pub trait Hierarchy {
+    fn local_transform(&self, entity: Entity) -> Option<&Transform>;
+    fn parent_of(&self, entity: Entity) -> Option<Entity>;
+}
+
+impl Hierarchy for World {
+    fn local_transform(&self, entity: Entity) -> Option<&Transform> {
+        self.get::<Transform>(entity)
+    }
+    fn parent_of(&self, entity: Entity) -> Option<Entity> {
+        parent(self, entity)
+    }
+}
+
+impl Hierarchy for ackee_ecs::SystemWorld<'_> {
+    fn local_transform(&self, entity: Entity) -> Option<&Transform> {
+        self.get::<Transform>(entity)
+    }
+    fn parent_of(&self, entity: Entity) -> Option<Entity> {
+        self.get::<Parent>(entity)
+            .map(|p| p.0)
+            .filter(|&p| self.is_alive(p))
+    }
+}
+
 /// The entity's transform in world space, composed through its parents.
 ///
 /// For an entity without a parent this is exactly its `Transform`.
-pub fn world_transform(world: &World, entity: Entity) -> Option<Transform> {
-    let local = *world.get::<Transform>(entity)?;
+pub fn world_transform(world: &impl Hierarchy, entity: Entity) -> Option<Transform> {
+    let local = *world.local_transform(entity)?;
     let mut result = local;
     let mut current = entity;
     let mut depth = 0;
-    while let Some(p) = parent(world, current) {
-        let Some(parent_local) = world.get::<Transform>(p) else {
+    while let Some(p) = world.parent_of(current) {
+        let Some(parent_local) = world.local_transform(p) else {
             break;
         };
         result = parent_local.mul_transform(&result);
@@ -332,12 +363,17 @@ impl Component for Interpolated {}
 
 /// Records the world transform of every [`Interpolated`] entity; run at the start of each
 /// fixed step.
-pub fn capture_interpolation(world: &mut World) {
+pub fn capture_interpolation(world: &mut (impl WorldView + Hierarchy)) {
     let entities: Vec<Entity> = world
-        .query_ref_filtered::<Entity, With<Interpolated>>()
+        .query_filtered::<Entity, With<Interpolated>>()
         .collect();
-    for entity in entities {
-        let current = world_transform(world, entity);
+    // Two passes: the walk up the parents reads transforms of entities the query never
+    // yielded, so it cannot run while a `&mut Interpolated` is held.
+    let captured: Vec<Option<Transform>> = entities
+        .iter()
+        .map(|&entity| world_transform(world, entity))
+        .collect();
+    for (&entity, current) in entities.iter().zip(captured) {
         if let Some(i) = world.get_mut::<Interpolated>(entity) {
             i.previous = current;
         }

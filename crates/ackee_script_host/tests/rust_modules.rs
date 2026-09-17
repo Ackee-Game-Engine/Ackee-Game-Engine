@@ -38,6 +38,7 @@ fn loads_module_and_runs_lifecycle() {
             "probe_rust.Inventory",
             "probe_rust.Mover",
             "probe_rust.Netter",
+            "probe_rust.Parallel",
             "probe_rust.Probe",
             "probe_rust.Puppet",
             "probe_rust.Rig",
@@ -313,6 +314,7 @@ fn hot_reload_swaps_code_and_preserves_properties() {
             "probe_rust.Inventory",
             "probe_rust.Mover",
             "probe_rust.Netter",
+            "probe_rust.Parallel",
             "probe_rust.Probe",
             "probe_rust.Puppet",
             "probe_rust.Rig",
@@ -443,4 +445,88 @@ fn loading_errors_are_reported() {
         Err(ScriptError::DuplicateModuleName { .. })
     ));
     host.unload_all(&mut world);
+}
+
+const PARALLEL: &str = "probe_rust.Parallel";
+
+/// Phase 15i: a type flagged `ACKEE_COMPONENT_PARALLEL` ticks its entities across the pool and
+/// must produce exactly what the serial path would have, on any thread count.
+///
+/// The pool's size is fixed for the life of a process, so the two runs are separate processes:
+/// this re-runs its own test binary with `ACKEE_THREADS` set and compares what it printed.
+#[test]
+fn a_parallel_component_reports_the_same_on_any_thread_count() {
+    if std::env::var("ACKEE_PARALLEL_CHILD").is_ok() {
+        let path = common::probe_rust("a");
+        let mut world = World::new();
+        let mut host = ScriptHost::new();
+        host.load_module(&mut world, &path).unwrap();
+
+        let entities: Vec<_> = (0..200)
+            .map(|i| {
+                let entity = world.spawn_bundle(Transform::from_xyz(0.0, i as f32, 0.0));
+                host.add_script(&mut world, entity, PARALLEL).unwrap();
+                entity
+            })
+            .collect();
+
+        // The first update begins play (serially); the ticks after it run in chunks.
+        for _ in 0..5 {
+            host.update(&mut world, 0.016);
+            host.fixed_update(&mut world, 0.016);
+        }
+
+        let mut report = String::new();
+        for (i, &entity) in entities.iter().enumerate() {
+            let get = |name: &str| host.get_property(&world, entity, PARALLEL, name);
+            report.push_str(&format!(
+                "{i}:{:?}/{:?}/{:?}/{:?} ",
+                get("ticks"),
+                get("fixed_ticks"),
+                get("own_y"),
+                get("refused"),
+            ));
+        }
+        println!("REPORT {report}");
+        return;
+    }
+
+    let exe = std::env::current_exe().expect("the test binary's path");
+    let report_with = |threads: &str| -> String {
+        let output = std::process::Command::new(&exe)
+            .args([
+                "a_parallel_component_reports_the_same_on_any_thread_count",
+                "--exact",
+                "--nocapture",
+            ])
+            .env("ACKEE_PARALLEL_CHILD", "1")
+            .env("ACKEE_THREADS", threads)
+            .output()
+            .expect("running this test binary again");
+        assert!(
+            output.status.success(),
+            "the {threads}-thread run failed:
+{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .find_map(|line| line.strip_prefix("REPORT ").map(str::to_owned))
+            .unwrap_or_else(|| panic!("the {threads}-thread run printed no report"))
+    };
+
+    let one = report_with("1");
+    let many = report_with("8");
+    assert_eq!(one, many, "the report depends on the thread count");
+    // Every entity ticked the same number of times, read its own transform, and had the call
+    // the parallel subset refuses returned as a default.
+    assert!(one.contains("I32(5)"), "five ticks each: {one}");
+    assert!(
+        one.contains("Bool(true)"),
+        "the refused spawn was reported: {one}"
+    );
+    assert!(
+        one.contains("F32(7.0)"),
+        "each read its own transform: {one}"
+    );
 }

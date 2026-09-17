@@ -62,6 +62,7 @@ name = "ackee_bake"
 version = "0.1.0"
 dependencies = [
  "ackee_asset",
+ "ackee_core",
  "ackee_scene",
  "glam 0.33.7",
  "rayon",
@@ -84,6 +85,7 @@ name = "ackee_core"
 version = "0.1.0"
 dependencies = [
  "glam 0.33.7",
+ "rayon",
  "tracing",
  "tracing-subscriber",
  "web-time",
@@ -92,6 +94,9 @@ dependencies = [
 [[package]]
 name = "ackee_ecs"
 version = "0.1.0"
+dependencies = [
+ "ackee_core",
+]
 
 [[package]]
 name = "ackee_editor"
@@ -2898,6 +2903,7 @@ dependencies = [
  "num-derive",
  "num-traits",
  "ordered-float",
+ "rayon",
  "rstar",
  "simba",
  "slab",
@@ -3198,6 +3204,7 @@ dependencies = [
  "num-traits",
  "parry3d",
  "profiling",
+ "rayon",
  "serde",
  "simba",
  "static_assertions",

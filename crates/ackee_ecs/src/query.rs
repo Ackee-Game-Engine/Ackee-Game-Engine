@@ -1,5 +1,6 @@
 //! Typed queries over archetypes, with optional filters.
 
+use std::any::TypeId;
 use std::fmt;
 use std::marker::PhantomData;
 use std::ptr::NonNull;
@@ -9,20 +10,137 @@ use crate::change::{ComponentTicks, Ticks};
 use crate::component::{Component, ComponentId, Components};
 use crate::entity::Entity;
 
-/// Which components a query reads and writes, used to reject aliasing queries.
-#[derive(Debug, Default)]
+/// What a query or a system reads and writes: components by id, resources by type.
+///
+/// A query builds one to reject aliasing within itself (`(&mut A, &A)`). A system declares one
+/// through [`SystemAccess`](crate::SystemAccess), and the schedule compares declarations to
+/// decide which systems may run at the same time.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Access {
     reads: Vec<ComponentId>,
     writes: Vec<ComponentId>,
+    resource_reads: Vec<TypeId>,
+    resource_writes: Vec<TypeId>,
+    /// Queues commands. Each system has its own queue, merged in run order, so this never
+    /// makes two systems conflict.
+    commands: bool,
+    /// Takes the world whole: conflicts with everything, including another exclusive system.
+    exclusive: bool,
 }
 
 impl Access {
-    fn read(&mut self, id: ComponentId) {
+    /// An access that conflicts with every other, which is what an undeclared system gets.
+    pub fn exclusive() -> Self {
+        Self {
+            exclusive: true,
+            ..Self::default()
+        }
+    }
+
+    /// Records a read. Duplicates are kept: `assert_no_conflicts` uses them to catch a query
+    /// that names the same component twice.
+    pub fn read(&mut self, id: ComponentId) {
         self.reads.push(id);
     }
 
-    fn write(&mut self, id: ComponentId) {
+    pub fn write(&mut self, id: ComponentId) {
         self.writes.push(id);
+    }
+
+    pub fn resource_read(&mut self, resource: TypeId) {
+        if !self.resource_reads.contains(&resource) {
+            self.resource_reads.push(resource);
+        }
+    }
+
+    pub fn resource_write(&mut self, resource: TypeId) {
+        if !self.resource_writes.contains(&resource) {
+            self.resource_writes.push(resource);
+        }
+    }
+
+    pub fn set_commands(&mut self) {
+        self.commands = true;
+    }
+
+    pub fn set_exclusive(&mut self) {
+        self.exclusive = true;
+    }
+
+    pub fn is_exclusive(&self) -> bool {
+        self.exclusive
+    }
+
+    pub fn uses_commands(&self) -> bool {
+        self.commands
+    }
+
+    /// May a holder of this access read component `id`? Writing it allows reading it.
+    pub fn allows_read(&self, id: ComponentId) -> bool {
+        self.exclusive || self.reads.contains(&id) || self.writes.contains(&id)
+    }
+
+    pub fn allows_write(&self, id: ComponentId) -> bool {
+        self.exclusive || self.writes.contains(&id)
+    }
+
+    pub fn allows_resource_read(&self, resource: TypeId) -> bool {
+        self.exclusive
+            || self.resource_reads.contains(&resource)
+            || self.resource_writes.contains(&resource)
+    }
+
+    pub fn allows_resource_write(&self, resource: TypeId) -> bool {
+        self.exclusive || self.resource_writes.contains(&resource)
+    }
+
+    /// Whether two systems holding these accesses could see each other, and so must not run at
+    /// the same time: either is exclusive, or one writes what the other touches.
+    pub fn conflicts_with(&self, other: &Access) -> bool {
+        if self.exclusive || other.exclusive {
+            return true;
+        }
+        let component = self
+            .writes
+            .iter()
+            .any(|w| other.writes.contains(w) || other.reads.contains(w))
+            || other.writes.iter().any(|w| self.reads.contains(w));
+        let resource = self
+            .resource_writes
+            .iter()
+            .any(|w| other.resource_writes.contains(w) || other.resource_reads.contains(w))
+            || other
+                .resource_writes
+                .iter()
+                .any(|w| self.resource_reads.contains(w));
+        component || resource
+    }
+
+    /// Drops a resource from this access, for a view that has handed that resource out
+    /// separately and must not reach it again (see `SystemWorld::with_resource_mut`).
+    pub fn forget_resource(&mut self, resource: TypeId) {
+        self.resource_reads.retain(|r| *r != resource);
+        self.resource_writes.retain(|r| *r != resource);
+    }
+
+    /// Every component read, in the order it was declared (duplicates included).
+    pub fn reads(&self) -> impl Iterator<Item = ComponentId> + '_ {
+        self.reads.iter().copied()
+    }
+
+    /// Every component written, in the order it was declared.
+    pub fn writes(&self) -> impl Iterator<Item = ComponentId> + '_ {
+        self.writes.iter().copied()
+    }
+
+    /// Every resource read, by type.
+    pub fn resource_reads(&self) -> impl Iterator<Item = TypeId> + '_ {
+        self.resource_reads.iter().copied()
+    }
+
+    /// Every resource written, by type.
+    pub fn resource_writes(&self) -> impl Iterator<Item = TypeId> + '_ {
+        self.resource_writes.iter().copied()
     }
 
     /// Panics if a component is written twice, or written and read.
@@ -275,6 +393,12 @@ pub unsafe trait QueryFilter {
 
     /// Returns `None` if the filter can never match.
     fn init_state(components: &Components) -> Option<Self::State>;
+
+    /// Reports what the filter reads per row. Shape-only filters (`With`, `Without`) read
+    /// nothing; the tick filters read the component's change ticks, which a system running
+    /// beside one that writes that component would race, so they report a read.
+    fn update_access(state: Self::State, access: &mut Access);
+
     fn matches(state: Self::State, archetype: &Archetype) -> bool;
 
     /// # Safety
@@ -294,6 +418,7 @@ unsafe impl QueryFilter for () {
     fn init_state(_: &Components) -> Option<()> {
         Some(())
     }
+    fn update_access(_: (), _: &mut Access) {}
     fn matches(_: (), _: &Archetype) -> bool {
         true
     }
@@ -314,6 +439,7 @@ unsafe impl<T: Component> QueryFilter for With<T> {
     fn init_state(components: &Components) -> Option<ComponentId> {
         components.id_of::<T>()
     }
+    fn update_access(_: ComponentId, _: &mut Access) {}
     fn matches(state: ComponentId, archetype: &Archetype) -> bool {
         archetype.has(state)
     }
@@ -334,6 +460,7 @@ unsafe impl<T: Component> QueryFilter for Without<T> {
     fn init_state(components: &Components) -> Option<Option<ComponentId>> {
         Some(components.id_of::<T>())
     }
+    fn update_access(_: Option<ComponentId>, _: &mut Access) {}
     fn matches(state: Option<ComponentId>, archetype: &Archetype) -> bool {
         state.is_none_or(|id| !archetype.has(id))
     }
@@ -362,6 +489,9 @@ unsafe impl<T: Component> QueryFilter for Added<T> {
     fn init_state(components: &Components) -> Option<ComponentId> {
         components.id_of::<T>()
     }
+    fn update_access(state: ComponentId, access: &mut Access) {
+        access.read(state);
+    }
     fn matches(state: ComponentId, archetype: &Archetype) -> bool {
         archetype.has(state)
     }
@@ -389,6 +519,9 @@ unsafe impl<T: Component> QueryFilter for Changed<T> {
     fn init_state(components: &Components) -> Option<ComponentId> {
         components.id_of::<T>()
     }
+    fn update_access(state: ComponentId, access: &mut Access) {
+        access.read(state);
+    }
     fn matches(state: ComponentId, archetype: &Archetype) -> bool {
         archetype.has(state)
     }
@@ -415,6 +548,10 @@ macro_rules! impl_filter_for_tuple {
 
             fn init_state(components: &Components) -> Option<Self::State> {
                 Some(($($name::init_state(components)?,)*))
+            }
+            fn update_access(state: Self::State, access: &mut Access) {
+                let ($($name,)*) = state;
+                $($name::update_access($name, access);)*
             }
             fn matches(state: Self::State, archetype: &Archetype) -> bool {
                 let ($($name,)*) = state;
@@ -488,6 +625,171 @@ impl<'w, Q: QueryData, F: QueryFilter> QueryIter<'w, Q, F> {
             row: 0,
             _marker: PhantomData,
         }
+    }
+}
+
+impl<'w, Q: QueryData, F: QueryFilter> QueryIter<'w, Q, F> {
+    /// Cuts the walk into chunks of at most `chunk_size` rows, for walking in parallel.
+    ///
+    /// A chunk never spans two archetypes, so it is a contiguous run of one table, and the
+    /// chunks come back in exactly the order a serial walk would have visited them. Collect
+    /// per chunk and concatenate and the result is what the serial walk would have built —
+    /// which is what keeps screenshots byte-identical between thread counts.
+    ///
+    /// Panics if the walk has already started: split first, then iterate the chunks.
+    pub fn split(self, chunk_size: usize) -> Vec<QueryChunk<'w, Q, F>> {
+        assert!(
+            self.current.is_none() && self.next_archetype == 0 && self.row == 0,
+            "split a query before iterating it, not part way through"
+        );
+        let chunk_size = chunk_size.max(1);
+        let mut chunks = Vec::new();
+        let Some((state, filter_state)) = self.state else {
+            return chunks;
+        };
+        let mut offset = 0;
+        for archetype in self.archetypes {
+            if archetype.len() == 0
+                || !Q::matches(state, archetype)
+                || !F::matches(filter_state, archetype)
+            {
+                continue;
+            }
+            let len = archetype.len();
+            let mut start = 0;
+            while start < len {
+                let end = (start + chunk_size).min(len);
+                chunks.push(QueryChunk {
+                    archetype,
+                    state,
+                    filter_state,
+                    ticks: self.ticks,
+                    row: start,
+                    end,
+                    offset: offset + start,
+                    fetched: None,
+                    _marker: PhantomData,
+                });
+                start = end;
+            }
+            offset += len;
+        }
+        chunks
+    }
+
+    /// Walks the query in parallel, `body` once per chunk of at most `chunk_size` rows.
+    ///
+    /// Nothing is returned, so the chunks may finish in any order; use
+    /// [`par_map`](Self::par_map) when the walk builds something.
+    pub fn par_for_each(
+        self,
+        chunk_size: usize,
+        body: impl Fn(QueryChunk<'w, Q, F>) + Send + Sync,
+    ) {
+        ackee_core::tasks::par_map(self.split(chunk_size), body);
+    }
+
+    /// Walks the query in parallel and returns one result per chunk, **in chunk order**.
+    ///
+    /// ```
+    /// use ackee_ecs::{Component, Entity, World};
+    ///
+    /// struct Health(i32);
+    /// impl Component for Health {}
+    ///
+    /// let mut world = World::new();
+    /// for i in 0..1000 {
+    ///     world.spawn_bundle(Health(i));
+    /// }
+    /// let per_chunk = world
+    ///     .query::<&Health>()
+    ///     .par_map(128, |chunk| chunk.map(|h| h.0 as i64).sum::<i64>());
+    /// assert_eq!(per_chunk.iter().sum::<i64>(), (0..1000i64).sum::<i64>());
+    /// ```
+    pub fn par_map<R: Send>(
+        self,
+        chunk_size: usize,
+        body: impl Fn(QueryChunk<'w, Q, F>) -> R + Send + Sync,
+    ) -> Vec<R> {
+        ackee_core::tasks::par_map(self.split(chunk_size), body)
+    }
+}
+
+/// A contiguous run of rows in one archetype, produced by [`QueryIter::split`].
+///
+/// It yields the same items the whole walk would have yielded for those rows, filter and all.
+pub struct QueryChunk<'w, Q: QueryData, F: QueryFilter = ()> {
+    archetype: &'w Archetype,
+    state: Q::State,
+    filter_state: F::State,
+    ticks: Ticks,
+    row: usize,
+    end: usize,
+    /// Index of this chunk's first row in the whole walk, before filtering.
+    offset: usize,
+    fetched: Option<(Q::Fetch, F::Fetch)>,
+    /// Chunks are disjoint row ranges, so each holds its own slice of the world exclusively.
+    _marker: PhantomData<&'w mut ()>,
+}
+
+// SAFETY: a chunk is a disjoint range of rows in one archetype, so handing it to a worker
+// hands over values and tick cells no other chunk of the split can reach. The values are
+// `Send + Sync` themselves: Rust components through the `Component` bound, foreign components
+// by the contract of `ComponentDescriptor::new_foreign` (the same reasoning as `BlobVec`).
+unsafe impl<Q: QueryData, F: QueryFilter> Send for QueryChunk<'_, Q, F> {}
+
+impl<Q: QueryData, F: QueryFilter> QueryChunk<'_, Q, F> {
+    /// Where this chunk's first row sits in the whole walk, counting rows the filter would
+    /// reject. Seeds and per-row indices taken from this are the same at any thread count.
+    pub fn offset(&self) -> usize {
+        self.offset
+    }
+
+    /// Rows in this chunk, before the filter.
+    pub fn len(&self) -> usize {
+        self.end - self.row
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+impl<'w, Q: QueryData, F: QueryFilter> Iterator for QueryChunk<'w, Q, F> {
+    type Item = Q::Item<'w>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let (fetch, filter) = self.fetched.get_or_insert_with(|| {
+            // SAFETY: `split` only makes a chunk for an archetype that matches both the query
+            // and the filter.
+            unsafe {
+                (
+                    Q::fetch(self.state, self.archetype, self.ticks),
+                    F::fetch(self.filter_state, self.archetype, self.ticks),
+                )
+            }
+        });
+        while self.row < self.end {
+            let row = self.row;
+            self.row += 1;
+            // SAFETY: row < end <= archetype length.
+            if unsafe { F::filter_row(filter, row) } {
+                // SAFETY: row is in bounds, and each row belongs to exactly one chunk, so it
+                // is yielded at most once across every chunk of the split.
+                return Some(unsafe { Q::item(fetch, row) });
+            }
+        }
+        None
+    }
+}
+
+impl<Q: QueryData, F: QueryFilter> fmt::Debug for QueryChunk<'_, Q, F> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("QueryChunk")
+            .field("query", &std::any::type_name::<Q>())
+            .field("offset", &self.offset)
+            .field("rows", &self.len())
+            .finish_non_exhaustive()
     }
 }
 

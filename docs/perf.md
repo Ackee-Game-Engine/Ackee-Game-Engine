@@ -180,6 +180,61 @@ the 2.56. It is also the one cost in the phase that does not care about the reso
 fourth frame is the obvious next move (they cover 64 m and 256 m, where a frame changes least),
 and it is left to the ray-tracing phase, which revisits how the scene is kept for tracing.
 
+## The parallel schedule (Phase 15)
+
+`crates/ackee_engine/examples/many_entities.rs` is the simulation benchmark: a world larger
+than any scene, run through the game schedule with no window and no GPU, timed per frame. It
+takes no shortcuts around the schedule — the frame it times is `Schedule::run`, stages, layers
+and all.
+
+```text
+cargo run --release -p ackee_engine --example many_entities
+ACKEE_THREADS=1 cargo run --release -p ackee_engine --example many_entities
+```
+
+Measured 2026-09-17 on Windows 11 with a Ryzen 5 7600 and a release build: 10,000 skinned
+meshes (30 joints each, a fifth of them sampling on the fixed step), 2,000 particle emitters
+and 5,000 sprite animators, 300 frames after 30 warm-up frames.
+
+| Threads | Mean | 95th percentile | Best frame |
+|---|---|---|---|
+| 1 | 21.98 ms | 28.21 ms | 19.94 ms |
+| 11 | 3.69 ms | 4.96 ms | 2.77 ms |
+
+**5.96× against one thread**, against the 2.5× the phase asks for. The work that moved is the
+three animation walks and the particle emitters, split per archetype row range (Phase 15g);
+the schedule's own layers contribute little here, because the systems that could pair are
+still separated by exclusive ones.
+
+The thread count changes nothing about the result. `scripts/ci-local.sh parity` runs every
+sample twice, once with `ACKEE_THREADS=1`, and compares every report and screenshot byte for
+byte — a frame that differs because of how many cores were available is a failure, not a
+tolerance.
+
+### Physics (Phase 15h)
+
+rapier's `parallel` feature is on, and the step runs inside the engine's pool, so its islands
+are solved on the engine's workers rather than on rayon's global pool.
+
+**It is bit-stable.** `crates/ackee_physics/tests/determinism.rs` simulates 720 bodies for
+1,200 ticks in two child processes, one with `ACKEE_THREADS=1` and one with 8, and the world
+hashes match — for a scene of 60 separate piles and for one dense heap. The `deterministic`
+reference hash (`0x11cf10ecc8fda705`) is unchanged by turning the feature on. So the fallback
+the roadmap allows for — forcing the serial solver under `[physics] deterministic` and in
+replays — is **not needed**, and is not implemented.
+
+What it is worth depends on the shape of the scene, because rapier splits the solve within an
+island, not across islands. Same 720 bodies, 1,200 ticks, release build, Ryzen 5 7600:
+
+| Scene | 1 thread | 8 threads | |
+|---|---|---|---|
+| 60 piles of 12, well apart (many small islands) | 0.316 s | 0.357 s | 1.13× **slower** |
+| one dense heap (a single large island) | 0.668 s | 0.487 s | 1.37× faster |
+
+Both numbers are honest and both are small next to a frame. It is on by default because the
+case it costs is the cheap one — a scene whose islands are all tiny is a scene whose physics
+was never the problem — and the case it helps is the one that hurts.
+
 ## Ray-traced reflections at 1080p (Phase 16)
 
 Target: reflections at half resolution cost at most 2.5 ms a frame at 1920×1080 on the reference

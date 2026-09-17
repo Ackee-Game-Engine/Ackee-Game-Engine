@@ -32,7 +32,10 @@ public:
 };
 
 int main() {
-    constexpr ackee::ApiVersion host{.major = 1, .minor = 9};
+    // A host one minor ahead of this SDK, so the comparisons below stay meaningful as
+    // the ABI grows.
+    constexpr ackee::ApiVersion host{.major = ackee::api_version.major,
+                                     .minor = ackee::api_version.minor + 1};
     static_assert(ackee::api_version != host);
     static_assert(ackee::api_version < host);
 

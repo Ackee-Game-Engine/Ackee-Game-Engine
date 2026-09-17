@@ -43,10 +43,24 @@ use std::ffi::{c_char, c_void};
 /// Major ABI version. Bumped only for breaking changes.
 pub const ACKEE_API_VERSION_MAJOR: u32 = 1;
 /// Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-pub const ACKEE_API_VERSION_MINOR: u32 = 8;
+pub const ACKEE_API_VERSION_MINOR: u32 = 9;
 
 /// First minor version whose [`AckeeModuleDesc`] has the `ext` field.
 pub const ACKEE_MODULE_EXT_MINOR: u32 = 3;
+
+/// First minor version whose [`AckeeComponentExt`] has the `flags` field.
+pub const ACKEE_COMPONENT_FLAGS_MINOR: u32 = 9;
+
+/// [`AckeeComponentExt::flags`]: the type's `on_tick` and `on_fixed_tick` may run on several
+/// threads at once, one entity per call.
+///
+/// The host then dispatches the type's entities in row chunks across the engine's workers.
+/// Opting in is a promise about the callback: it may read and write **its own** entity and its
+/// own fields, query the world, and queue engine requests (spawning, despawning, sounds,
+/// events, logging); anything else returns a default and is logged once for the type. A
+/// callback that touches a `static`, or another entity's component, is not safe to flag — and
+/// nothing can check that for you, which is why it is opt-in per type.
+pub const ACKEE_COMPONENT_PARALLEL: u32 = 1 << 0;
 
 /// Name of the function every module exports.
 pub const ACKEE_MODULE_INIT_SYMBOL: &str = "ackee_module_init";
@@ -676,6 +690,12 @@ pub struct AckeeComponentExt {
             client: u32,
         ) -> AckeeStatus,
     >,
+
+    // ----- ABI 1.9 --------------------------------------------------------------------------
+    /// Zero or more of [`ACKEE_COMPONENT_PARALLEL`]. Read only when the module's `abi_minor`
+    /// is at least [`ACKEE_COMPONENT_FLAGS_MINOR`], so older modules keep their behaviour
+    /// without knowing this field exists.
+    pub flags: u32,
 }
 
 /// Engine functions available to modules. Append-only; see the crate docs.
@@ -1321,9 +1341,12 @@ const _: () = {
     assert!(std::mem::offset_of!(AckeeModuleDesc, ext) == ACKEE_MODULE_DESC_V1_SIZE);
     assert!(size_of::<AckeeModuleDesc>() == 56);
     assert!(size_of::<AckeeModuleExt>() == 48);
-    assert!(size_of::<AckeeComponentExt>() == 80);
+    // 80 through ABI 1.8; the 1.9 `flags` field and its padding add 8.
+    assert!(size_of::<AckeeComponentExt>() == 88);
     // A 1.4–1.6 module's entries end where the 1.7 callbacks begin.
     assert!(std::mem::offset_of!(AckeeComponentExt, on_rep_notify) == 56);
+    // A 1.7–1.8 module's entries end where `flags` begins.
+    assert!(std::mem::offset_of!(AckeeComponentExt, flags) == 80);
     assert!(size_of::<AckeeFieldExt>() == 88);
     assert!(size_of::<AckeeValue>() == 24);
     assert!(size_of::<AckeeString>() == 16);

@@ -39,6 +39,7 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
         [
             "probe_cpp20.CppInventory",
             "probe_cpp20.CppNetter",
+            "probe_cpp20.CppParallel",
             "probe_cpp20.CppProbe",
             "probe_cpp20.CppPuppet",
             "probe_cpp20.CppRig",
@@ -46,6 +47,7 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
             "probe_cpp20.CppThruster",
             "probe_cpp23.CppInventory",
             "probe_cpp23.CppNetter",
+            "probe_cpp23.CppParallel",
             "probe_cpp23.CppProbe",
             "probe_cpp23.CppPuppet",
             "probe_cpp23.CppRig",

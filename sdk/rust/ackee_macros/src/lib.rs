@@ -26,7 +26,7 @@ mod edition;
 ///     cache: Vec<u8>, // not reflected
 /// }
 /// ```
-#[proc_macro_derive(Component, attributes(property, event))]
+#[proc_macro_derive(Component, attributes(property, event, component))]
 pub fn derive_component(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
     expand_component(&input)
@@ -312,12 +312,29 @@ fn expand_component(input: &DeriveInput) -> syn::Result<TokenStream2> {
     }
     let type_name = c_string_literal(&name.to_string());
 
+    // `#[component(parallel)]` on the type: the engine may tick its entities side by side.
+    let mut parallel = false;
+    for attr in &input.attrs {
+        if !attr.path().is_ident("component") {
+            continue;
+        }
+        attr.parse_nested_meta(|meta| {
+            if meta.path.is_ident("parallel") {
+                parallel = true;
+                Ok(())
+            } else {
+                Err(meta.error("unknown component option (expected parallel)"))
+            }
+        })?;
+    }
+
     Ok(quote! {
         impl ::ackee::Component for #name {
             const NAME: &'static ::core::ffi::CStr = #type_name;
             const FIELDS: &'static [::ackee::__private::FieldInfo] = &[#(#infos),*];
             const FIELD_EXTS: &'static [::ackee::__private::FieldExt] = &[#(#exts),*];
             const EVENTS: &'static [::ackee::__private::EventEntry] = &[#(#events),*];
+            const PARALLEL: bool = #parallel;
             fn register_types(types: &mut ::ackee::__private::TypeRegistry) {
                 #(<#field_types as ::ackee::Property>::register_types(types);)*
                 #(<#event_types as ::ackee::FunctionArg<'static>>::register_types(types);)*

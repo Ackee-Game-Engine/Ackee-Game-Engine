@@ -31,7 +31,9 @@ use crate::component::Component;
 use crate::entity::Entity;
 use crate::world::World;
 
-type Command = Box<dyn FnOnce(&mut World) + Send>;
+/// `Sync` as well as `Send` so a `CommandQueue` can live inside the world, which parallel
+/// systems share.
+type Command = Box<dyn FnOnce(&mut World) + Send + Sync>;
 
 /// An ordered list of world changes, applied in the order they were recorded.
 #[derive(Default)]
@@ -49,12 +51,12 @@ impl fmt::Debug for CommandQueue {
 
 impl CommandQueue {
     /// Records an arbitrary change.
-    pub fn push(&mut self, command: impl FnOnce(&mut World) + Send + 'static) {
+    pub fn push(&mut self, command: impl FnOnce(&mut World) + Send + Sync + 'static) {
         self.commands.push(Box::new(command));
     }
 
     /// Records spawning an entity with `bundle`.
-    pub fn spawn_bundle<B: Bundle + Send + 'static>(&mut self, bundle: B) {
+    pub fn spawn_bundle<B: Bundle + Send + Sync + 'static>(&mut self, bundle: B) {
         self.push(move |world| {
             world.spawn_bundle(bundle);
         });

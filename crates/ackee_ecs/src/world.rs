@@ -1,10 +1,12 @@
 //! The [`World`]: entities, component storage and resources.
 
 use std::any::{Any, TypeId};
+use std::cell::UnsafeCell;
 use std::collections::HashMap;
 use std::fmt;
 use std::mem::{ManuallyDrop, MaybeUninit};
 use std::ptr::NonNull;
+use std::thread::ThreadId;
 
 use crate::archetype::{Archetype, ArchetypeId};
 use crate::blob_vec::BlobVec;
@@ -14,19 +16,104 @@ use crate::commands::CommandQueue;
 use crate::component::{Component, ComponentDescriptor, ComponentId, Components};
 use crate::entity::{Entities, Entity, EntityLocation};
 use crate::error::EcsError;
-use crate::query::{QueryData, QueryFilter, QueryIter, ReadOnlyQueryData};
+use crate::query::{Access, QueryData, QueryFilter, QueryIter, ReadOnlyQueryData};
+use crate::system::SystemWorld;
+
+/// A resource, reachable mutably through a shared borrow of the world.
+///
+/// The schedule runs systems in parallel only when their declared access says they cannot
+/// see the same resource, and [`SystemWorld`](crate::SystemWorld) is the only thing that
+/// reaches through the cell. Everything else goes through `&mut World` as before.
+#[repr(transparent)]
+pub(crate) struct ResourceCell(UnsafeCell<Box<dyn Any + Send + Sync>>);
+
+// SAFETY: the boxed value is `Send + Sync`. The cell hands out a mutable reference only
+// through `get_unchecked`, whose caller must already hold exclusive access to this resource.
+unsafe impl Sync for ResourceCell {}
+
+impl ResourceCell {
+    fn new(value: Box<dyn Any + Send + Sync>) -> Self {
+        Self(UnsafeCell::new(value))
+    }
+
+    fn get(&self) -> &(dyn Any + Send + Sync) {
+        // SAFETY: a shared borrow of the cell is a shared borrow of the value; nothing
+        // mutable is reached through `get` and the cell is never aliased mutably while a
+        // `&World` exists outside a `SystemWorld`.
+        unsafe { &**self.0.get() }
+    }
+
+    fn get_mut(&mut self) -> &mut (dyn Any + Send + Sync) {
+        &mut **self.0.get_mut()
+    }
+
+    /// # Safety
+    /// The caller must hold exclusive access to this resource for the returned lifetime: no
+    /// other reference to it may exist, on this thread or another.
+    pub(crate) unsafe fn get_unchecked<'a>(&self) -> &'a mut (dyn Any + Send + Sync) {
+        // SAFETY: the caller's contract.
+        unsafe { &mut **self.0.get() }
+    }
+
+    fn into_inner(self) -> Box<dyn Any + Send + Sync> {
+        self.0.into_inner()
+    }
+}
+
+/// A value only its own thread may touch.
+///
+/// The world may hold resources that are not `Send` (GPU or audio handles on the web). Keeping
+/// them here lets the world itself be `Sync` — which parallel systems need — while an access
+/// from any other thread panics with the type's name instead of racing.
+struct MainThreadOnly<T> {
+    owner: ThreadId,
+    value: T,
+}
+
+// SAFETY: `get` and `get_mut` panic unless they are called on `owner`, so the value inside is
+// only ever reached from the thread that created it. The wrapper is deliberately not `Send`,
+// so it is also dropped there.
+unsafe impl<T> Sync for MainThreadOnly<T> {}
+
+impl<T> MainThreadOnly<T> {
+    fn new(value: T) -> Self {
+        Self {
+            owner: std::thread::current().id(),
+            value,
+        }
+    }
+
+    fn check(&self) {
+        assert!(
+            std::thread::current().id() == self.owner,
+            "non-Send resources belong to the thread that created the world; \
+             they cannot be reached from {:?}",
+            std::thread::current().id()
+        );
+    }
+
+    fn get(&self) -> &T {
+        self.check();
+        &self.value
+    }
+
+    fn get_mut(&mut self) -> &mut T {
+        self.check();
+        &mut self.value
+    }
+}
 
 /// Owns all entities, their components, and global resources.
 ///
-/// A world may hold [non-`Send` resources](World::insert_non_send), so it is not
-/// `Send` itself: it stays on the thread that created it.
+/// A world may hold [non-`Send` resources](World::insert_non_send), so it is not `Send`: it
+/// stays on the thread that created it. It is `Sync`, so parallel systems can share it.
 pub struct World {
     entities: Entities,
     components: Components,
     archetypes: Vec<Archetype>,
     archetype_ids: HashMap<Box<[ComponentId]>, ArchetypeId>,
-    resources: HashMap<TypeId, Box<dyn Any + Send + Sync>>,
-    non_send: HashMap<TypeId, Box<dyn Any>>,
+    resources: HashMap<TypeId, ResourceCell>,
+    non_send: MainThreadOnly<HashMap<TypeId, Box<dyn Any>>>,
     /// The tick that additions and mutable access are stamped with.
     change_tick: u64,
     /// Changes stamped after this tick count as new for `Added` / `Changed` filters.
@@ -47,7 +134,7 @@ impl fmt::Debug for World {
             .field("archetypes", &self.archetypes.len())
             .field("component_types", &self.components.len())
             .field("resources", &self.resources.len())
-            .field("non_send_resources", &self.non_send.len())
+            .field("non_send_resources", &self.non_send.value.len())
             .field("change_tick", &self.change_tick)
             .finish()
     }
@@ -61,7 +148,7 @@ impl World {
             archetypes: Vec::new(),
             archetype_ids: HashMap::new(),
             resources: HashMap::new(),
-            non_send: HashMap::new(),
+            non_send: MainThreadOnly::new(HashMap::new()),
             change_tick: 1,
             last_change_tick: 0,
             commands: CommandQueue::default(),
@@ -97,6 +184,14 @@ impl World {
         let tick = self.change_tick;
         self.change_tick += 1;
         tick
+    }
+
+    /// Sets the tick that mutable access is stamped with.
+    ///
+    /// A schedule assigns every system in a stage its tick before the stage starts, in run
+    /// order, so `Added` and `Changed` never depend on which thread finished first.
+    pub fn set_change_tick(&mut self, tick: u64) {
+        self.change_tick = tick;
     }
 
     /// Marks every change so far as seen: later `Added` / `Changed` filters only report
@@ -415,16 +510,18 @@ impl World {
     /// Inserts a global resource, returning the previous value of that type.
     pub fn insert_resource<R: Send + Sync + 'static>(&mut self, resource: R) -> Option<R> {
         self.resources
-            .insert(TypeId::of::<R>(), Box::new(resource))
+            .insert(TypeId::of::<R>(), ResourceCell::new(Box::new(resource)))
             .map(|old| {
-                *old.downcast::<R>()
+                *old.into_inner()
+                    .downcast::<R>()
                     .expect("resource map is keyed by TypeId")
             })
     }
 
     pub fn remove_resource<R: Send + Sync + 'static>(&mut self) -> Option<R> {
         self.resources.remove(&TypeId::of::<R>()).map(|old| {
-            *old.downcast::<R>()
+            *old.into_inner()
+                .downcast::<R>()
                 .expect("resource map is keyed by TypeId")
         })
     }
@@ -432,13 +529,81 @@ impl World {
     pub fn resource<R: Send + Sync + 'static>(&self) -> Option<&R> {
         self.resources
             .get(&TypeId::of::<R>())
-            .and_then(|r| r.downcast_ref())
+            .and_then(|r| r.get().downcast_ref())
     }
 
     pub fn resource_mut<R: Send + Sync + 'static>(&mut self) -> Option<&mut R> {
         self.resources
             .get_mut(&TypeId::of::<R>())
-            .and_then(|r| r.downcast_mut())
+            .and_then(|r| r.get_mut().downcast_mut())
+    }
+
+    /// The cell a resource lives in, for [`SystemWorld`](crate::SystemWorld).
+    pub(crate) fn resource_cell(&self, type_id: TypeId) -> Option<&ResourceCell> {
+        self.resources.get(&type_id)
+    }
+
+    /// The archetypes and component registry, for code in this crate that builds queries
+    /// from a shared borrow (see [`SystemWorld`](crate::SystemWorld)).
+    pub(crate) fn tables(&self) -> (&[Archetype], &Components) {
+        (&self.archetypes, &self.components)
+    }
+
+    // ----- Parallel systems ----------------------------------------------------------
+
+    /// Pointer to a component value for writing, reached through a shared borrow of the world
+    /// and stamped as changed at `tick`.
+    ///
+    /// # Safety
+    /// The caller must hold exclusive access to component `id` on `entity` — which is what a
+    /// [`SystemWorld`] whose declaration writes the component has.
+    pub(crate) unsafe fn get_mut_by_id_shared(
+        &self,
+        entity: Entity,
+        id: ComponentId,
+        tick: u64,
+    ) -> Option<NonNull<u8>> {
+        let location = self.entities.location(entity)?;
+        let column = self.archetypes[location.archetype.index()].column(id)?;
+        // SAFETY: the row is in bounds for this column, and the ticks are `UnsafeCell`s, so
+        // the caller's exclusive access to the component is enough to stamp this one.
+        unsafe {
+            (*column.ticks_ptr().add(location.row).as_ptr()).changed = tick;
+        }
+        Some(column.get_ptr(location.row))
+    }
+
+    /// A view of this world limited to `access`, for a system that declared what it touches.
+    ///
+    /// Takes `&mut self` because one view at a time is all a single caller can safely make;
+    /// the schedule, which knows that several systems' accesses do not overlap, builds
+    /// several at once through [`World::system_views`].
+    pub fn system_view<'w>(&'w mut self, access: &'w Access, label: &'w str) -> SystemWorld<'w> {
+        let ticks = self.ticks();
+        // SAFETY: `&mut self` means nothing else can touch the world while the view lives.
+        unsafe { SystemWorld::new(self, access, label, ticks) }
+    }
+
+    /// One view per `(access, label, ticks)`, for a set of systems the caller has already
+    /// checked cannot conflict.
+    ///
+    /// # Safety
+    /// No two of the given accesses may conflict ([`Access::conflicts_with`]), and none of the
+    /// systems may change the world's structure while its view is alive — spawns, despawns,
+    /// component changes and resource insertion go through the command queues instead.
+    pub unsafe fn system_views<'w>(
+        &'w mut self,
+        systems: impl IntoIterator<Item = (&'w Access, &'w str, Ticks)>,
+    ) -> Vec<SystemWorld<'w>> {
+        let world: &'w World = self;
+        systems
+            .into_iter()
+            .map(|(access, label, ticks)| {
+                // SAFETY: the caller has established that the accesses are disjoint, so each
+                // view reaches a part of the world no other view reaches.
+                unsafe { SystemWorld::new(world, access, label, ticks) }
+            })
+            .collect()
     }
 
     /// Temporarily takes a resource out of the world so both can be borrowed mutably.
@@ -462,6 +627,7 @@ impl World {
     /// the web), returning the previous value of that type.
     pub fn insert_non_send<R: 'static>(&mut self, resource: R) -> Option<R> {
         self.non_send
+            .get_mut()
             .insert(TypeId::of::<R>(), Box::new(resource))
             .map(|old| {
                 *old.downcast::<R>()
@@ -470,20 +636,25 @@ impl World {
     }
 
     pub fn remove_non_send<R: 'static>(&mut self) -> Option<R> {
-        self.non_send.remove(&TypeId::of::<R>()).map(|old| {
-            *old.downcast::<R>()
-                .expect("resource map is keyed by TypeId")
-        })
+        self.non_send
+            .get_mut()
+            .remove(&TypeId::of::<R>())
+            .map(|old| {
+                *old.downcast::<R>()
+                    .expect("resource map is keyed by TypeId")
+            })
     }
 
     pub fn non_send<R: 'static>(&self) -> Option<&R> {
         self.non_send
+            .get()
             .get(&TypeId::of::<R>())
             .and_then(|r| r.downcast_ref())
     }
 
     pub fn non_send_mut<R: 'static>(&mut self) -> Option<&mut R> {
         self.non_send
+            .get_mut()
             .get_mut(&TypeId::of::<R>())
             .and_then(|r| r.downcast_mut())
     }

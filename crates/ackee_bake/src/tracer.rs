@@ -55,13 +55,18 @@ pub fn bake_volume(
         probes: Vec::new(),
     };
     let count = ProbeVolumeData::probe_count(counts);
-    let probes = (0..count)
-        .into_par_iter()
-        .map(|index| {
-            let position = volume.position(volume.cell(index));
-            bake_probe(scene, position, volume.max_distance(), index, settings)
-        })
-        .collect();
+    // On the engine's pool rather than rayon's global one, so a bake shares the machine with
+    // whatever else the editor or the CLI is doing instead of competing with it. Each probe
+    // seeds its own generator from its index, so the split changes nothing.
+    let probes = ackee_core::tasks::install(|| {
+        (0..count)
+            .into_par_iter()
+            .map(|index| {
+                let position = volume.position(volume.cell(index));
+                bake_probe(scene, position, volume.max_distance(), index, settings)
+            })
+            .collect()
+    });
     volume.probes = probes;
     volume
 }

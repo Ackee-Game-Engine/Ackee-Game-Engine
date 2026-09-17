@@ -103,13 +103,51 @@ pub fn show(ui: &mut egui::Ui, state: &mut UiState) {
     // GPU timings arrive a frame or two after their frame, so they come from the newest frame
     // that has them.
     let is_gpu = |scope: &profile::ScopeRecord| scope.thread == profile::GPU_THREAD;
-    let cpu_rows = totals(last.scopes.iter().filter(|s| !is_gpu(s)));
     let gpu_frame = frames.iter().rev().find(|f| f.scopes.iter().any(is_gpu));
+
+    // One table per thread. With the engine on one thread this is the single "Scope" table it
+    // has always been; with the pool running, each worker gets its own, named as the Chrome
+    // trace names it.
+    let names = profile::thread_names();
+    let mut threads: Vec<u64> = last
+        .scopes
+        .iter()
+        .filter(|s| !is_gpu(s))
+        .map(|s| s.thread)
+        .collect();
+    threads.sort_unstable();
+    threads.dedup();
+    let one_thread = threads.len() <= 1;
+    let tracks: Vec<(String, Vec<_>)> = threads
+        .iter()
+        .map(|&thread| {
+            let heading = if one_thread {
+                "Scope".to_owned()
+            } else {
+                match names.iter().find(|(id, _)| *id == thread) {
+                    Some((_, name)) => name.clone(),
+                    None => format!("Thread {thread}"),
+                }
+            };
+            let rows = totals(
+                last.scopes
+                    .iter()
+                    .filter(|s| !is_gpu(s) && s.thread == thread),
+            );
+            (heading, rows)
+        })
+        .collect();
+
     egui::ScrollArea::vertical()
         .auto_shrink(false)
         .show(ui, |ui| {
             let frame_time = last.duration;
-            scope_table(ui, "profile_totals", "Scope", &cpu_rows, frame_time, Color32::from_rgb(110, 160, 255));
+            for (i, (heading, rows)) in tracks.iter().enumerate() {
+                if i > 0 {
+                    ui.add_space(8.0);
+                }
+                scope_table(ui, &format!("profile_totals_{i}"), heading, rows, frame_time, Color32::from_rgb(110, 160, 255));
+            }
             match gpu_frame {
                 Some(frame) => {
                     ui.add_space(8.0);

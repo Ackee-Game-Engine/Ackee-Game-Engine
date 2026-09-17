@@ -7,9 +7,10 @@
 //!              [--report report.json] [--save-dir dir]
 //!              [--frames N] [--screenshot out.png | --simulate] [--no-hot-reload] [--mute]
 //!              [--title T] [--window-size WxH] [--no-vsync] [--profile trace.json]
+//!              [--threads N]           (engine worker threads; 1 runs single-threaded)
 //!              [--headless-size WxH] [--frame-times WARMUP]   (with --screenshot)
 //!              [--pack game.ackpak]    (scene and input are names inside the pack)
-//!              [--project ackee.toml]  (project settings: collision layers)
+//!              [--project ackee.toml]  (project settings: collision layers, worker threads)
 //!              [--physics-debug]       (draw collider shapes and joints; F3 toggles)
 //!              [--connect host:port]   (join a server started with ackee_server or --listen)
 //!              [--listen addr:port]    (host the game: a listen server with a local player)
@@ -51,7 +52,7 @@ pub struct StaticModule {
 const USAGE: &str = "usage: ackee_player --module <path>... [--graph name=dir]... [--scene level.ron [--input input.ron]] [--pack game.ackpak] \
                      [--component <Type|module.Type>]... [--replay r.ron] [--record r.ron] [--report r.json] \
                      [--save-dir dir] [--frames N] [--screenshot out.png | --simulate] [--no-hot-reload] [--mute] \
-                     [--title T] [--window-size WxH] [--no-vsync] [--profile trace.json] [--project ackee.toml] [--physics-debug]
+                     [--title T] [--window-size WxH] [--no-vsync] [--profile trace.json] [--project ackee.toml] [--physics-debug] [--threads N]
                      [--headless-size WxH] [--frame-times WARMUP]   (with --screenshot)
                      [--connect host:port | --listen addr:port]
        ackee_player [--game game.toml] [options]   (packaged game; default: game.toml next to the player)";
@@ -89,6 +90,8 @@ struct Args {
     build_features: bool,
     /// Modules `game.toml` expects linked into this executable.
     linked: Vec<String>,
+    /// Worker threads for the engine pool, from `--threads` or `[engine] threads`.
+    threads: Option<usize>,
     /// From `--project` or `game.toml`.
     physics_layers: ackee_project::PhysicsLayersSection,
     /// From `--project` (`[net]` in `ackee.toml`) or `game.toml`.
@@ -158,6 +161,13 @@ fn parse_args() -> Result<Args, String> {
                         "--frame-times needs a number of warm-up frames".to_string()
                     })?);
             }
+            "--threads" => {
+                args.threads = Some(
+                    value("--threads")?
+                        .parse()
+                        .map_err(|_| "--threads needs a number".to_string())?,
+                );
+            }
             "--no-vsync" => args.vsync = false,
             "--physics-debug" => args.physics_debug = true,
             "--profile" => args.profile = Some(value("--profile")?.into()),
@@ -172,6 +182,9 @@ fn parse_args() -> Result<Args, String> {
                 args.physics_layers = manifest.physics.layers;
                 args.net = net_config(&manifest.net);
                 args.net_given = true;
+                if args.threads.is_none() {
+                    args.threads = manifest.engine.threads;
+                }
             }
             "--connect" => args.connect = Some(value("--connect")?),
             "--listen" => {
@@ -439,6 +452,10 @@ fn close_on_escape(world: &mut World) {
 
 fn run(static_modules: &[StaticModule]) -> Result<(), String> {
     let mut args = parse_args()?;
+    ackee_engine::core::profile::name_thread("main");
+    if let Some(threads) = args.threads {
+        ackee_engine::core::tasks::configure(threads).map_err(|e| e.to_string())?;
+    }
     if args.build_features {
         println!("{}", build_features().join(" "));
         return Ok(());

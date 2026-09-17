@@ -57,7 +57,11 @@ fn ddgi_irradiance(position: vec3<f32>, n: vec3<f32>, v: vec3<f32>) -> vec4<f32>
     for (var corner = 0u; corner < 8u; corner++) {
         let offset = vec3<u32>(corner & 1u, (corner >> 1u) & 1u, (corner >> 2u) & 1u);
         let probe = min(base + offset, vec3<u32>(PROBE_COUNTS) - vec3<u32>(1u));
-        let placed = textureLoad(probe_state, vec2<i32>(probe_state_texel(cascade, probe)), 0);
+        let placed = textureLoad(
+            probe_irradiance_atlas,
+            vec2<i32>(probe_state_texel(cascade, probe)),
+            0,
+        );
         // A probe inside geometry has nothing to say.
         if placed.w < 0.5 {
             continue;

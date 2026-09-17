@@ -1173,6 +1173,15 @@ pub fn attach_entity(world: &mut World, entity: Entity, desc: &EntityDesc, asset
         let _ = world.insert(entity, LightProbes { path: path.clone() });
         load_light_probes(world, &path, false);
     }
+    if let Some(probe) = &desc.reflection_probe {
+        let _ = world.insert(
+            entity,
+            ackee_render::ReflectionProbe {
+                half_extents: Vec3::from(probe.size) * 0.5,
+                blend: probe.blend,
+            },
+        );
+    }
     if let Some(terrain) = &desc.terrain {
         let terrain = ackee_terrain::Terrain {
             asset: asset_root.join(&terrain.asset),

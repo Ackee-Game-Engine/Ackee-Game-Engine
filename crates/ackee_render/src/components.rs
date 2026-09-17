@@ -31,6 +31,31 @@ impl Default for Camera {
     }
 }
 
+/// A reflection probe: smooth surfaces inside its box mirror the cube map traced from the
+/// entity's position, where a screen-space reflection has nothing to show.
+///
+/// Up to [`MAX_REFLECTION_PROBES`](crate::MAX_REFLECTION_PROBES) probes light a scene; the
+/// smallest box containing a surface wins, so a probe inside another nests as expected. The
+/// Full tier only.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ReflectionProbe {
+    /// Half the size of the box it answers for, in meters.
+    pub half_extents: ackee_core::math::Vec3,
+    /// How far inside the box's edge it fades into whatever is behind it, in meters.
+    pub blend: f32,
+}
+
+impl Component for ReflectionProbe {}
+
+impl Default for ReflectionProbe {
+    fn default() -> Self {
+        Self {
+            half_extents: ackee_core::math::Vec3::splat(5.0),
+            blend: 1.0,
+        }
+    }
+}
+
 /// A light shining along the entity's forward (-Z) direction.
 ///
 /// The first one with `shadows` (or else the first one) is the main light: it casts the

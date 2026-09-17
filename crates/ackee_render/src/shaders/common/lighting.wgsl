@@ -126,12 +126,28 @@ struct LocalShadowMatrices {
 // texel a probe that says where it moved to and whether it counts. 1x1 placeholders when the
 // probes are off, which read as no coverage.
 @group(0) @binding(13) var<uniform> probe_frame: ProbeFrame;
+// The irradiance atlas's lower rows carry where each probe moved to and whether it counts.
 @group(0) @binding(14) var probe_irradiance_atlas: texture_2d<f32>;
 @group(0) @binding(15) var probe_distance_atlas: texture_2d<f32>;
-@group(0) @binding(16) var probe_state: texture_2d<f32>;
 // The screen-space reflections traced before this pass (ssr.wgsl), at half resolution: the
 // colour a mirror ray found and how much it is to be believed. 1x1 empty when they are off.
-@group(0) @binding(17) var reflections_texture: texture_2d<f32>;
+@group(0) @binding(16) var reflections_texture: texture_2d<f32>;
+
+// The reflection probes (reflection_probes.rs): a box each, and a cube map each traced from
+// the voxel clipmap. A probe with w = 0 in its position is not in use.
+struct ReflectionProbeBox {
+    // xyz: where the probe stands, w: 1 while it is in use
+    position: vec4<f32>,
+    // xyz: half the box it answers for, w: how far inside the edge it fades out
+    extents: vec4<f32>,
+};
+
+struct ReflectionProbeBoxes {
+    probes: array<ReflectionProbeBox, 8>,
+};
+
+@group(0) @binding(17) var<uniform> reflection_probes: ReflectionProbeBoxes;
+@group(0) @binding(18) var reflection_cubes: texture_cube_array<f32>;
 #endif
 
 fn screen_occlusion(frag_coord: vec4<f32>) -> f32 {
@@ -314,11 +330,11 @@ fn sh_irradiance(n: vec3<f32>) -> vec3<f32> {
 
 // Image-based lighting: diffuse from the irradiance, specular from the prefiltered sky with the
 // split-sum approximation.
-fn environment_light(frag_coord: vec4<f32>, n: vec3<f32>, v: vec3<f32>, albedo: vec3<f32>, metallic: f32, roughness: f32, f0: vec3<f32>) -> vec3<f32> {
+fn environment_light(frag_coord: vec4<f32>, position: vec3<f32>, n: vec3<f32>, v: vec3<f32>, albedo: vec3<f32>, metallic: f32, roughness: f32, f0: vec3<f32>) -> vec3<f32> {
     let n_dot_v = max(dot(n, v), 1e-4);
     let fresnel = f0 + (max(vec3<f32>(1.0 - roughness), f0) - f0) * pow(1.0 - n_dot_v, 5.0);
     let diffuse = max(sh_irradiance(n), vec3<f32>(0.0)) * albedo * (vec3<f32>(1.0) - fresnel) * (1.0 - metallic) * frame.environment.x;
-    return diffuse + ambient_specular(frag_coord, n, v, roughness, f0);
+    return diffuse + ambient_specular(frag_coord, position, n, v, roughness, f0);
 }
 
 fn luminance(c: vec3<f32>) -> f32 {
@@ -327,15 +343,22 @@ fn luminance(c: vec3<f32>) -> f32 {
 
 // The specular the surroundings reflect, from the environment or, without one, the ambient
 // hemisphere. Every ambient path uses this one.
-fn ambient_specular(frag_coord: vec4<f32>, n: vec3<f32>, v: vec3<f32>, roughness: f32, f0: vec3<f32>) -> vec3<f32> {
+fn ambient_specular(frag_coord: vec4<f32>, position: vec3<f32>, n: vec3<f32>, v: vec3<f32>, roughness: f32, f0: vec3<f32>) -> vec3<f32> {
+    let n_dot_v = max(dot(n, v), 1e-4);
     var reflected: vec3<f32>;
     if frame.environment.x <= 0.0 {
         reflected = frame.ambient_color.rgb * f0 * 0.5;
     } else {
-        let n_dot_v = max(dot(n, v), 1e-4);
         let prefiltered = textureSampleLevel(environment_specular, environment_sampler, reflect(-v, n), roughness * frame.environment.y).rgb;
         let brdf = textureSampleLevel(brdf_lut, environment_sampler, vec2<f32>(n_dot_v, roughness), 0.0).rg;
         reflected = prefiltered * (f0 * brdf.x + brdf.y) * frame.environment.x;
+    }
+    // A reflection probe stands in for the sky wherever one covers this point: indoors the
+    // sky is the wrong answer, and a probe knows what the room looks like.
+    let probed = probe_reflection(position, reflect(-v, n), roughness);
+    if probed.a > 0.0 {
+        let brdf = textureSampleLevel(brdf_lut, environment_sampler, vec2<f32>(n_dot_v, roughness), 0.0).rg;
+        reflected = mix(reflected, probed.rgb * (f0 * brdf.x + brdf.y), probed.a);
     }
     // Specular occlusion from the ambient occlusion pass: a crease that hides most of the sky
     // hides most of its reflection too, and the more so the smoother the surface. Only the
@@ -354,6 +377,52 @@ fn specular_occlusion(frag_coord: vec4<f32>, n: vec3<f32>, v: vec3<f32>, roughne
     let n_dot_v = max(dot(n, v), 1e-4);
     let sharpness = max(roughness * roughness, 1e-3);
     return clamp(pow(n_dot_v + ao, sharpness) - 1.0 + ao, 0.0, 1.0);
+}
+
+// What a reflection probe shows a surface, and how much of it counts. The smallest box
+// containing the point wins, so a probe inside another nests the way a level expects; the ray
+// is intersected with that box before the cube map is read, or a mirror on a wall shows the
+// room from the probe's position instead of its own.
+fn probe_reflection(position: vec3<f32>, direction: vec3<f32>, roughness: f32) -> vec4<f32> {
+#ifdef TIER_FULL
+    var best = -1;
+    var smallest = 1e30;
+    for (var i = 0; i < 8; i++) {
+        let probe = reflection_probes.probes[i];
+        if probe.position.w < 0.5 {
+            continue;
+        }
+        let inside = probe.extents.xyz - abs(position - probe.position.xyz);
+        if any(inside <= vec3<f32>(0.0)) {
+            continue;
+        }
+        let size = probe.extents.x * probe.extents.y * probe.extents.z;
+        if size < smallest {
+            smallest = size;
+            best = i;
+        }
+    }
+    if best < 0 {
+        return vec4<f32>(0.0);
+    }
+    let probe = reflection_probes.probes[best];
+    // Where the ray leaves the box, seen from the probe: the parallax correction.
+    let to_edge = (sign(direction) * probe.extents.xyz - (position - probe.position.xyz))
+        / max(abs(direction), vec3<f32>(1e-4));
+    let travel = min(to_edge.x, min(to_edge.y, to_edge.z));
+    let corrected = position + direction * travel - probe.position.xyz;
+    // Roughness picks the mip, as it does for the sky's cube map.
+    let mip = clamp(roughness, 0.0, 1.0) * 5.0;
+    let probed = textureSampleLevel(reflection_cubes, environment_sampler, corrected, best, mip);
+    // Fade out over the last stretch inside the box, so leaving one doesn't pop, and where the
+    // probe's own rays met nothing (its alpha), so the sky shows through instead of a hole.
+    let inside = probe.extents.xyz - abs(position - probe.position.xyz);
+    let edge = min(inside.x, min(inside.y, inside.z));
+    let fade = clamp(edge / max(probe.extents.w, 1e-3), 0.0, 1.0);
+    return vec4<f32>(probed.rgb, probed.a * fade);
+#else
+    return vec4<f32>(0.0);
+#endif
 }
 
 // What a smooth surface mirrors from the screen, over whatever the environment gave. The
@@ -412,7 +481,7 @@ fn dynamic_ambient(ambient: vec3<f32>, frag_coord: vec4<f32>, position: vec3<f32
     // volume's is.
     let sky = ambient_sky(n);
     let occluded = clamp(luminance(probes.rgb) / max(luminance(sky), 1e-4), 0.0, 1.0);
-    return mix(ambient, diffuse + ambient_specular(frag_coord, n, v, roughness, f0) * occluded, probes.a);
+    return mix(ambient, diffuse + ambient_specular(frag_coord, position, n, v, roughness, f0) * occluded, probes.a);
 #else
     return ambient;
 #endif
@@ -473,7 +542,7 @@ fn probe_ambient(frag_coord: vec4<f32>, position: vec3<f32>, n: vec3<f32>, v: ve
     let n_dot_v = max(dot(n, v), 1e-4);
     let fresnel = f0 + (max(vec3<f32>(1.0 - roughness), f0) - f0) * pow(1.0 - n_dot_v, 5.0);
     let sky_irradiance = ambient_sky(n);
-    let specular = ambient_specular(frag_coord, n, v, roughness, f0);
+    let specular = ambient_specular(frag_coord, position, n, v, roughness, f0);
     let irradiance = mix(sky_irradiance, probes.rgb, probes.a);
     let occluded = clamp(luminance(probes.rgb) / max(luminance(sky_irradiance), 1e-4), 0.0, 1.0);
     let specular_occlusion = mix(1.0, occluded, probes.a);

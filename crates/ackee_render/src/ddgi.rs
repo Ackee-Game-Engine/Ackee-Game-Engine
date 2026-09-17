@@ -251,7 +251,6 @@ pub(crate) struct ProbeVolumes {
     frame: wgpu::Buffer,
     irradiance: Atlas,
     distance: Atlas,
-    state: Atlas,
     layouts: Layouts,
     pipelines: Pipelines,
     clipmap_group: wgpu::BindGroup,
@@ -305,8 +304,7 @@ impl ProbeVolumes {
             (&frame, &rays_view),
             atlas_size(PROBE_DISTANCE_SIZE),
         );
-        // One texel a probe: where it moved to, and whether it counts.
-        let state = Atlas::new(device, &layouts.blend, (&frame, &rays_view), state_size());
+
         let clipmap_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("ackee probe clipmap"),
             layout: &layouts.clipmap,
@@ -343,7 +341,9 @@ impl ProbeVolumes {
                 },
                 wgpu::BindGroupEntry {
                     binding: 2,
-                    resource: wgpu::BindingResource::TextureView(&state.history_view),
+                    // The irradiance atlas's own history: its lower rows are where each probe
+                    // moved to at its last update.
+                    resource: wgpu::BindingResource::TextureView(&irradiance.history_view),
                 },
             ],
         });
@@ -371,10 +371,6 @@ impl ProbeVolumes {
                     binding: 4,
                     resource: wgpu::BindingResource::TextureView(&irradiance.view),
                 },
-                wgpu::BindGroupEntry {
-                    binding: 5,
-                    resource: wgpu::BindingResource::TextureView(&state.view),
-                },
             ],
         });
         Self {
@@ -383,7 +379,6 @@ impl ProbeVolumes {
             frame,
             irradiance,
             distance,
-            state,
             layouts,
             pipelines,
             clipmap_group,
@@ -408,12 +403,9 @@ impl ProbeVolumes {
     }
 
     /// What the shading reads: where the cascades sit and whether the probes are on, then the
-    /// irradiance and distance atlases and the texel a probe that places it.
-    pub fn frame_resources(&self) -> (&wgpu::Buffer, [&wgpu::TextureView; 3]) {
-        (
-            &self.frame,
-            [&self.irradiance.view, &self.distance.view, &self.state.view],
-        )
+    /// irradiance atlas (whose lower rows place each probe) and the distance atlas.
+    pub fn frame_resources(&self) -> (&wgpu::Buffer, [&wgpu::TextureView; 2]) {
+        (&self.frame, [&self.irradiance.view, &self.distance.view])
     }
 
     pub fn rebuild_pipelines(
@@ -451,7 +443,7 @@ impl ProbeVolumes {
     pub fn record(&self, encoder: &mut wgpu::CommandEncoder, frame: &wgpu::BindGroup) {
         // The blend passes read the value a probe already had, so each atlas keeps a copy of
         // itself from before this frame. A probe that isn't updating is simply left alone.
-        for atlas in [&self.irradiance, &self.distance, &self.state] {
+        for atlas in [&self.irradiance, &self.distance] {
             encoder.copy_texture_to_texture(
                 atlas.texture.as_image_copy(),
                 atlas.history.as_image_copy(),
@@ -487,7 +479,8 @@ impl ProbeVolumes {
                 timestamp_writes: None,
             });
             pass.set_pipeline(&self.pipelines.classify);
-            pass.set_bind_group(0, &self.state.group, &[]);
+            // The state lives in the irradiance atlas, so the classify pass writes it there.
+            pass.set_bind_group(0, &self.irradiance.group, &[]);
             pass.dispatch_workgroups(UPDATING.div_ceil(RAYS_PER_GROUP), 1, 1);
         }
     }
@@ -563,7 +556,6 @@ impl ProbeVolumes {
         };
         let size = PROBE_IRRADIANCE_SIZE;
         let atlas = read(&self.irradiance.texture, self.irradiance.size);
-        let state = read(&self.state.texture, self.state.size);
         let width = self.irradiance.size.width as usize;
         // Probe by probe, the interior of each tile.
         let mut irradiance = Vec::with_capacity(PROBES_PER_CASCADE * (size * size) as usize);
@@ -580,11 +572,10 @@ impl ProbeVolumes {
                             irradiance.push([texel[0], texel[1], texel[2]]);
                         }
                     }
-                    let at = (z + cascade as u32 * PROBE_COUNTS[2]) as usize
-                        * self.state.size.width as usize
-                        + (x + y * PROBE_COUNTS[0]) as usize;
-                    offsets.push(Vec3::from_slice(&state[at][..3]));
-                    live.push(state[at][3] > 0.5);
+                    let [column, row] = state_texel(cascade, [x, y, z]);
+                    let at = row as usize * width + column as usize;
+                    offsets.push(Vec3::from_slice(&atlas[at][..3]));
+                    live.push(atlas[at][3] > 0.5);
                 }
             }
         }
@@ -607,23 +598,34 @@ fn tile_start(cascade: usize, [x, y, z]: [u32; 3], size: u32) -> [u32; 2] {
     ]
 }
 
-/// The size of the state texture: one texel a probe, laid out as the atlases tile theirs.
-fn state_size() -> wgpu::Extent3d {
+/// The whole size of an atlas with `size` texels a probe. The irradiance atlas carries the
+/// per-probe state (where each probe moved to, and whether it counts) in a strip of rows under
+/// its tiles: a texel a probe, and one texture binding instead of two, which the frame bind
+/// group is at the edge of what a shader stage may hold.
+fn atlas_size(size: u32) -> wgpu::Extent3d {
+    let bordered = size + 2;
+    let state_rows = match size == PROBE_IRRADIANCE_SIZE {
+        true => STATE_ROWS,
+        false => 0,
+    };
     wgpu::Extent3d {
-        width: PROBE_COUNTS[0] * PROBE_COUNTS[1],
-        height: PROBE_COUNTS[2] * PROBE_CASCADES as u32,
+        width: PROBE_COUNTS[0] * PROBE_COUNTS[1] * bordered,
+        height: PROBE_COUNTS[2] * PROBE_CASCADES as u32 * bordered + state_rows,
         depth_or_array_layers: 1,
     }
 }
 
-/// The whole size of an atlas with `size` texels a probe.
-fn atlas_size(size: u32) -> wgpu::Extent3d {
-    let bordered = size + 2;
-    wgpu::Extent3d {
-        width: PROBE_COUNTS[0] * PROBE_COUNTS[1] * bordered,
-        height: PROBE_COUNTS[2] * PROBE_CASCADES as u32 * bordered,
-        depth_or_array_layers: 1,
-    }
+/// Rows of per-probe state under the irradiance tiles. Must match `common/probes.wgsl`.
+const STATE_ROWS: u32 = PROBE_COUNTS[2] * PROBE_CASCADES as u32;
+
+/// Where a probe's state texel sits in the irradiance atlas.
+fn state_texel(cascade: usize, [x, y, z]: [u32; 3]) -> [u32; 2] {
+    [
+        x + y * PROBE_COUNTS[0],
+        PROBE_COUNTS[2] * PROBE_CASCADES as u32 * (PROBE_IRRADIANCE_SIZE + 2)
+            + z
+            + cascade as u32 * PROBE_COUNTS[2],
+    ]
 }
 
 fn cascades_around(camera: Vec3, settings: ProbeSettings) -> [ProbeCascade; PROBE_CASCADES] {
@@ -775,7 +777,6 @@ impl Layouts {
                     fragment(texture(2, d3)),
                     fragment(uniform(3, size_of::<FrameUniform>() as u64)),
                     fragment(texture(4, d2)),
-                    fragment(texture(5, d2)),
                 ]
             }),
         }
@@ -913,7 +914,9 @@ mod tests {
                 size,
             );
             assert_eq!(last[0] + size + 1, atlas.width);
-            assert_eq!(last[1] + size + 1, atlas.height);
+            // The irradiance atlas keeps the per-probe state in a strip under its tiles.
+            let state_rows = u32::from(size == PROBE_IRRADIANCE_SIZE) * STATE_ROWS;
+            assert_eq!(last[1] + size + 1 + state_rows, atlas.height);
         }
     }
 

@@ -60,12 +60,14 @@ fn probe_tile(cascade: u32, probe: vec3<u32>, size: u32) -> vec2<u32> {
     return vec2<u32>(across, down) * bordered + vec2<u32>(1u);
 }
 
-// Where a probe's state sits in the state texture: one texel a probe, laid out as the atlases
-// tile their probes.
+// Where a probe's state sits: a texel a probe in a strip of rows under the irradiance atlas's
+// tiles, so the two cost one texture binding instead of two.
 fn probe_state_texel(cascade: u32, probe: vec3<u32>) -> vec2<u32> {
     return vec2<u32>(
         probe.x + probe.y * PROBE_COUNTS.x,
-        probe.z + cascade * PROBE_COUNTS.z,
+        PROBE_COUNTS.z * PROBE_CASCADES * (PROBE_IRRADIANCE_SIZE + 2u)
+            + probe.z
+            + cascade * PROBE_COUNTS.z,
     );
 }
 

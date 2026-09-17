@@ -28,6 +28,7 @@ use crate::graph::{RenderGraph, TextureDesc, TexturePool};
 use crate::overlay::{Overlay, OverlayTexture, ViewUniform};
 use crate::particles::{ParticleCompute, ParticleEmitter};
 use crate::post::AntiAliasing;
+use crate::reflection_probes::{PlacedProbe, ReflectionProbes, ReflectionShaders};
 use crate::screen_space::{MotionVertexLayouts, MotionView, ScreenShaders, ScreenSpace};
 use crate::shader::{ShaderError, ShaderSources};
 use crate::shadows::{
@@ -516,6 +517,8 @@ struct FrameContent<'w> {
     /// Terrains and where their entities are.
     terrains: Vec<(Vec3, Handle<crate::terrain::GpuTerrain>)>,
     foliage: Vec<Handle<crate::foliage::GpuFoliage>>,
+    /// Reflection probes, at the positions their entities give them.
+    reflection_probes: Vec<PlacedProbe>,
 }
 
 enum Target {
@@ -633,6 +636,8 @@ pub struct Renderer {
     /// The probes that trace the clipmap for dynamic indirect light. `None` wherever the
     /// clipmap is.
     probes: Option<ProbeVolumes>,
+    /// The reflection probes' cube maps, traced from the same clipmap.
+    reflection_probes: Option<ReflectionProbes>,
 }
 
 impl Drop for Renderer {
@@ -983,6 +988,16 @@ impl Renderer {
                         cache,
                     )
                 });
+        // The reflection probes trace the same clipmap, so they follow the same gate.
+        let reflection_probes = voxels.as_ref().filter(|_| probes.is_some()).map(|clipmap| {
+            ReflectionProbes::new(
+                &device,
+                &shaders.reflection_probes(),
+                clipmap.textures(),
+                clipmap.frame_buffer(),
+                cache,
+            )
+        });
         let terrain_pipelines = terrain.build_pipelines(
             &device,
             &terrain_inputs(
@@ -1014,6 +1029,9 @@ impl Renderer {
             FrameResources {
                 frame: &frame_buffer,
                 probes: probes.as_ref().map(ProbeVolumes::frame_resources),
+                reflection_probes: reflection_probes
+                    .as_ref()
+                    .map(ReflectionProbes::frame_resources),
                 shadows: &shadow_maps,
                 shadow_sampler: &shadow_sampler,
                 local_shadow_matrices: &local_shadow_matrices,
@@ -1122,6 +1140,7 @@ impl Renderer {
             voxels,
             mesh_storage,
             probes,
+            reflection_probes,
         };
         renderer.white_texture = renderer.upload_texture(&ImageData {
             width: 1,
@@ -1235,6 +1254,11 @@ impl Renderer {
                     .as_ref()
                     .filter(|_| full)
                     .map(ProbeVolumes::frame_resources),
+                reflection_probes: self
+                    .reflection_probes
+                    .as_ref()
+                    .filter(|_| full)
+                    .map(ReflectionProbes::frame_resources),
                 shadows: &self.shadow_maps,
                 shadow_sampler: &self.shadow_sampler,
                 local_shadow_matrices: &self.local_shadow_matrices,
@@ -1306,6 +1330,15 @@ impl Renderer {
         if let Some(probes) = &mut self.probes {
             probes.set_settings(settings);
         }
+    }
+
+    /// Reads the average colour of one face of a reflection probe's cube map, for tests
+    /// (blocks on the GPU). `None` without the Full tier's probes.
+    pub fn read_reflection_probe(&self, probe: usize, face: u32) -> Option<[f32; 4]> {
+        let probes = self.reflection_probes.as_ref().filter(|_| {
+            self.caps.compute_shaders && probe < crate::MAX_REFLECTION_PROBES && face < 6
+        })?;
+        Some(probes.face_colour(&self.device, &self.queue, probe, face))
     }
 
     /// Whether frames update the probes: this GPU can (the Full tier's compute passes) and
@@ -1440,6 +1473,9 @@ impl Renderer {
         ) {
             probes.rebuild_pipelines(&self.device, &shaders.probes(), frame_layout, cache);
         }
+        if let Some(reflection_probes) = &mut self.reflection_probes {
+            reflection_probes.rebuild_pipelines(&self.device, &shaders.reflection_probes(), cache);
+        }
         if let Some(voxels) = &mut self.voxels {
             voxels.rebuild_pipelines(
                 &self.device,
@@ -1549,6 +1585,11 @@ impl Renderer {
                         .as_ref()
                         .filter(|_| full)
                         .map(ProbeVolumes::frame_resources),
+                    reflection_probes: self
+                        .reflection_probes
+                        .as_ref()
+                        .filter(|_| full)
+                        .map(ReflectionProbes::frame_resources),
                     shadows: &shadow_maps,
                     shadow_sampler: &self.shadow_sampler,
                     local_shadow_matrices: &self.local_shadow_matrices,
@@ -2414,6 +2455,19 @@ impl Renderer {
                 .query_ref::<&crate::foliage::FoliageRenderer>()
                 .map(|renderer| renderer.foliage)
                 .collect(),
+            reflection_probes: world
+                .query_ref::<(
+                    &Transform,
+                    Option<&GlobalTransform>,
+                    Option<&Interpolated>,
+                    &crate::components::ReflectionProbe,
+                )>()
+                .map(|(t, g, i, probe)| PlacedProbe {
+                    position: render_transform(t, g, i, alpha).translation,
+                    half_extents: probe.half_extents,
+                    blend: probe.blend,
+                })
+                .collect(),
         };
         self.draw(&view, &light_transform, &light, content)
     }
@@ -3118,6 +3172,14 @@ impl Renderer {
         if let Some(probes) = self.probes.as_mut() {
             probes.prepare(&self.queue, camera_position, trace_probes);
         }
+        if let Some(reflection_probes) = self.reflection_probes.as_mut().filter(|_| voxelize) {
+            // A ray may travel as far as the coarsest cascade reaches.
+            let reach = self
+                .voxels
+                .as_ref()
+                .map_or(64.0, |clipmap| clipmap.settings().extent_of(2) * 0.5);
+            reflection_probes.prepare(&self.queue, &content.reflection_probes, reach);
+        }
         if let Some(clipmap) = self.voxels.as_mut().filter(|_| voxelize) {
             clipmap.prepare(
                 &self.device,
@@ -3181,6 +3243,7 @@ impl Renderer {
             ref foliage_sets,
             ref voxels,
             ref probes,
+            ref reflection_probes,
             ..
         } = *self;
 
@@ -3306,6 +3369,18 @@ impl Renderer {
                 });
                 atlas
             });
+        // The reflection probes trace the same clipmap the dynamic probes do.
+        if let (Some(cubes), Some(clipmap)) = (
+            reflection_probes
+                .as_ref()
+                .filter(|_| voxelize && !content.reflection_probes.is_empty()),
+            voxel_clipmap,
+        ) {
+            let cube = graph.import("reflection probes", cubes.view());
+            graph.add_pass("reflection probes", &[clipmap], &[cube], |ctx| {
+                cubes.record(ctx.encoder);
+            });
+        }
         let overdraw = self.debug_view == DebugView::Overdraw;
         let mut forward_reads = vec![shadow_map, local_shadow_maps, light_clusters];
         if let Some(compute) = particle_compute {
@@ -3988,6 +4063,7 @@ struct BuiltShaders {
     probe_blend: String,
     probe_classify: String,
     probe_debug: String,
+    reflection_probe: String,
     voxel_clear: String,
     voxel_scene: String,
     voxel_terrain: String,
@@ -4033,6 +4109,7 @@ impl BuiltShaders {
             probe_blend: sources.build("probe_blend.wgsl", defines)?,
             probe_classify: sources.build("probe_classify.wgsl", defines)?,
             probe_debug: sources.build("probe_debug.wgsl", defines)?,
+            reflection_probe: sources.build("reflection_probe.wgsl", defines)?,
             voxel_clear: sources.build("voxel_clear.wgsl", defines)?,
             voxel_scene: sources.build("voxel_scene.wgsl", defines)?,
             voxel_terrain: sources.build("voxel_terrain.wgsl", defines)?,
@@ -4066,6 +4143,12 @@ impl BuiltShaders {
             blend: &self.probe_blend,
             classify: &self.probe_classify,
             debug: &self.probe_debug,
+        }
+    }
+
+    fn reflection_probes(&self) -> ReflectionShaders<'_> {
+        ReflectionShaders {
+            probe: &self.reflection_probe,
         }
     }
 

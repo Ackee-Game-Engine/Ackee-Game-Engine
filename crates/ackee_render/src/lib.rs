@@ -28,6 +28,7 @@ pub mod particles;
 mod pipeline_cache;
 mod post;
 mod probes;
+pub mod reflection_probes;
 mod renderer;
 mod screen_space;
 pub mod shader;
@@ -39,7 +40,7 @@ pub mod voxel;
 pub use caps::{RenderCaps, Tier};
 pub use components::{
     Camera, Camera2d, DirectionalLight, MAX_DIRECTIONAL_LIGHTS, MAX_JOINTS, MeshRenderer,
-    PointLight, SkinnedMeshRenderer, SpotLight, Sprite,
+    PointLight, ReflectionProbe, SkinnedMeshRenderer, SpotLight, Sprite,
 };
 pub use debug_lines::DebugLine;
 pub use error::RenderError;
@@ -51,6 +52,7 @@ pub use gpu_scene::{OBJECT_CHUNK, RenderStats};
 pub use particles::ParticleEmitter;
 pub use pipeline_cache::set_pipeline_cache_directory;
 pub use post::{AmbientOcclusion, AntiAliasing, PostSettings, Reflections};
+pub use reflection_probes::{MAX_REFLECTION_PROBES, REFLECTION_PROBE_SIZE};
 pub use renderer::{DebugView, MaterialTemplate};
 pub use renderer::{
     GpuMesh, GpuTexture, Material, MaterialDesc, MaterialTexture, Readback, Renderer, RendererInfo,

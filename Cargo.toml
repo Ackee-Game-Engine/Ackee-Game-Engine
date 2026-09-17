@@ -23,6 +23,7 @@ members = [
     "crates/ackee_project",
     "crates/ackee_editor_core",
     "crates/ackee_editor",
+    "crates/ackee_mcp",
     "crates/ackee_cli",
     "sdk/rust/ackee",
     "sdk/rust/ackee_macros",
@@ -72,6 +73,7 @@ ackee_script_host = { path = "crates/ackee_script_host" }
 ackee_engine = { path = "crates/ackee_engine" }
 ackee_project = { path = "crates/ackee_project" }
 ackee_editor_core = { path = "crates/ackee_editor_core" }
+ackee_mcp = { path = "crates/ackee_mcp" }
 ackee = { path = "sdk/rust/ackee" }
 ackee_macros = { path = "sdk/rust/ackee_macros" }
 
@@ -96,6 +98,8 @@ renet2 = "0.16"
 renet2_netcode = { version = "0.16", default-features = false, features = ["native_transport"] }
 ron = "0.12"
 serde = { version = "1.0", features = ["derive"] }
+# JSON-RPC and the MCP server (crates/ackee_mcp), cargo's build output and Chrome traces.
+serde_json = "1.0"
 toml = "1.1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["fmt"] }

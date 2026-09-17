@@ -25,7 +25,7 @@ use std::time::Duration;
 
 pub use app::{ClientView, EditorApp, GizmoKind, Tab, ViewCamera};
 pub use graph::{GraphTab, GraphTabs, View as GraphView};
-pub use window::run;
+pub use window::{run, run_with_mcp};
 
 use ackee_editor_core::{Editor, EditorOptions};
 use ackee_engine::asset::ImageData;

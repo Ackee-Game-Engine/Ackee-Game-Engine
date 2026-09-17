@@ -156,6 +156,26 @@ for windows only, so a packaged game's configured size doesn't change what a scr
 renders. `--frame-times WARMUP` also times each of those frames, waiting for the GPU before it
 does, and prints a summary — how `docs/perf.md` measures whole samples.
 
+## `ackee mcp`
+
+Serves the Model Context Protocol, so an assistant can work on the project. See
+[AI assistants](../assistants.md) for how to point one at it, and
+[MCP tools](mcp-tools.md) for everything it offers.
+
+```text
+ackee mcp [project-dir] [--scene level.ron] [--allow read,edit,code,build,run,live]
+ackee mcp --attach [project-dir]
+```
+
+The protocol goes over stdin and stdout; the server's own logs go to stderr. `--scene` opens
+a scene other than the project's startup one. `--allow` replaces `[mcp] allow` from
+`ackee.toml` for this run; the default is everything but `live`.
+
+`--attach` does not serve anything itself: it connects to the editor already open on the
+project (`ackee edit --mcp`) and passes bytes between this process's stdin and stdout and
+that editor's socket, so an assistant that speaks stdio can drive a window. The editor writes
+where to find it, and the token to use, to `<project>/.ackee/mcp.json`.
+
 ## The dedicated server
 
 `ackee_server` runs a scene-based game for its clients, with no window, renderer or audio;

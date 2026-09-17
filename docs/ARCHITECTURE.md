@@ -47,7 +47,8 @@ Ackee is a modular 3D and 2D game engine written in Rust. Gameplay code lives in
 | `ackee_project` | `ackee.toml` project files and `game.toml` launcher files, shared by the CLI, player and editor |
 | `ackee_editor_core` | Editor logic without UI: scene documents, undo/redo, world sync, picking, play-in-editor |
 | `ackee_editor` | The egui editor application (`ackee_editor`, started by `ackee edit`) |
-| `ackee_cli` | `ackee new / build / run / edit / bake / cook / package / parity` |
+| `ackee_mcp` | The Model Context Protocol server (`ackee mcp`): JSON-RPC 2.0 over stdio, the description table each engine area registers its tools and resources through, and the reader/dispatcher pair that runs them |
+| `ackee_cli` | `ackee new / build / run / edit / bake / cook / package / parity / mcp` |
 | `sdk/rust/ackee`, `ackee_macros` | Rust SDK |
 | `sdk/cpp` | C++ SDK |
 | `runtime/ackee_player` | Standalone player; also the executable of packaged games; `--listen` / `--connect` for networked play |
@@ -263,6 +264,45 @@ Phase 13 lights scenes as they change, on the Full tier. So far:
 - **Reflection probes:** `ackee_render::reflection_probes` keeps a cube array (32² a face with mips, up to 8 probes) filled by marching the voxel clipmap — one face of one probe a frame, all six the first time a probe appears — rather than re-rendering the scene six times, so a probe follows the light. `ambient_specular` reads the smallest probe box containing the surface, parallax-corrects the ray against that box, takes the mip from the roughness and fades the probe out over its `blend` metres and where its own rays met nothing. `reflection_probe: Some((size, blend))` on an entity, with the scene's `dynamic_gi` on.
 - **The sample:** `samples/gi_{rust,cpp,assets}` is a Cornell box — red and green walls bleeding over a white room, a door gameplay opens onto daylight, a sun that swings, a polished floor with screen-space reflections and a reflection probe. Its gameplay is only `Door`, `SunCycle` and `GiHud`; the light is the engine's. It is in `samples/parity.toml` (420 frames, `replays/tour.ron`, packaged too).
 - **In the editor:** the view menu picks up the `Voxels` and `Probes` debug views from `DebugView::ALL`; the environment panel has Dynamic GI and Reflections; and **Bake from Dynamic GI** (`Editor::bake_from_dynamic_gi`) fills the scene's light probe volumes from the live probes — `ProbeSnapshot::bake_volume` gathers the live ones around each baked probe trilinearly and projects their octahedral maps onto L1 spherical harmonics — so WebGL2-class GPUs see the same light through the file `ackee bake` would have written.
+
+### 20. The MCP server ([ADR 0032](adr/0032-mcp-server.md))
+Phase 14 lets an assistant work on a project the way a person does. `ackee_mcp` speaks
+JSON-RPC 2.0 over newline-delimited stdio (`ackee mcp`) or a localhost socket
+(`ackee edit --mcp`, bridged by `ackee mcp --attach`), with a reader thread and one
+dispatcher: the editor core is not `Send`, so a single thread owns everything and there is no
+async runtime. A cancellation is recorded by the reader the moment it arrives, so a long call
+sees it while it runs, and a cancelled call is left unanswered as the protocol asks.
+
+- **One editing model.** Tools never touch the world: every area works on a `Session` — a
+  project open in an `ackee_editor_core::Editor` — and every change goes through
+  `Editor::perform`. Undo, prefab overrides, unique names and the document's own validation
+  come for free, an assistant's edit is one step in the History panel, and what a session
+  saves is byte for byte what the editor writes. Entities are addressed by their scene id and
+  re-read from it after every edit, because applying an edit rebuilds the world.
+- **One description table.** Each area writes its tools down once as a
+  `&'static [ToolDesc]`, and that generates the JSON Schema in `tools/list`, the arguments a
+  handler may read (`Args` refuses an undeclared name) and the book's reference page
+  (`docs/book/src/reference/mcp-tools.md`, written by an example and checked by a test).
+  `Server::unread_arguments` catches the other direction.
+- **The areas.** `project`, `assets`, `scene`, `terrain`, `code` (scaffolding a component in
+  Rust, C++ or as a graph from one description, and building it, with the compiler's
+  diagnostics parsed into file, line, severity and message), `graph` (the editor's own
+  `GraphDocument`, so wiring is checked against the node registry), `game`/`test`/`profile`/
+  `build` (running the game headless through `ackee run --simulate`, screenshots, replays,
+  parity, traces, cooking and packaging), `editor` and the live half of `game` (selection,
+  camera, play mode, the running game's properties, functions, events and saves, and the
+  graph debugger), and `logs`.
+- **A window is not a pipe.** `ackee edit --mcp` listens on localhost and writes the port and
+  a fresh token to `<project>/.ackee/mcp.json`; `ackee mcp --attach` relays bytes between
+  stdio and that socket without reading the protocol. The editor answers between frames,
+  lending its `Editor` to the session for that round (`EditorSlot`, which derefs to `Editor`
+  so the editor's own code is unchanged). One client at a time. The standalone player is not
+  served — its tools would work on a `World`, which a `ToolSet` cannot borrow — so `game.run`
+  and friends run it headless instead.
+- **What it may do.** `[mcp] allow` in `ackee.toml` (everything but `live` by default);
+  paths sandboxed to the project and its asset root; no tool that runs a command of the
+  client's choosing; a response budget and paged listings; and every call logged, so the
+  editor's console shows what an assistant did.
 
 ## Main third-party crates
 In use: glam, winit, wgpu, gltf, image, rapier3d, kira, serde, ron, toml / toml_edit, libloading, cbindgen, tracing, bytemuck, fontdue (UI text), lz4_flex (content packs), zstd (terrain edits in the editor's undo history), syn/quote (SDK macros), egui / egui-wgpu / egui-winit / egui_dock / transform-gizmo-egui (editor), bevy_mikktspace (tangents), block_compression (BC5/BC7 textures), rayon (light baking), web-time, pollster, renet2 / renet2_netcode (network channels, connect tokens and encryption). Planned: gilrs (gamepads).

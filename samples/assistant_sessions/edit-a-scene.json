@@ -1,0 +1,69 @@
+{
+  "name": "edit a scene",
+  "about": "Adding a light to the demo level, moving it, parenting it and saving — every call one step in the History panel, so any of it undoes.",
+  "steps": [
+    {
+      "call": "scene.create",
+      "arguments": {
+        "preset": "Point Light",
+        "name": "Lamp",
+        "position": [6.0, 4.0, -6.0]
+      },
+      "expect": { "name": "Lamp" }
+    },
+    {
+      "call": "scene.set_transform",
+      "arguments": { "entity": "$Lamp", "position": [6.0, 5.0, -6.0] },
+      "expect": {}
+    },
+    {
+      "call": "scene.rename",
+      "arguments": { "entity": "$Lamp", "name": "PlatformLamp" },
+      "expect": { "name": "PlatformLamp" }
+    },
+    {
+      "call": "scene.reparent",
+      "arguments": {
+        "entities": ["$PlatformLamp"],
+        "where": "into",
+        "target": "$Platform"
+      },
+      "expect": {}
+    },
+    {
+      "call": "scene.entity",
+      "arguments": { "entity": "$PlatformLamp" },
+      "expect": { "label": "PlatformLamp", "kind": "Light" }
+    },
+    {
+      "call": "scene.history",
+      "arguments": {},
+      "expect": { "undo": "Reparent", "dirty": true }
+    },
+    {
+      "call": "scene.undo",
+      "arguments": {},
+      "expect": { "applied": "Reparent" }
+    },
+    {
+      "call": "scene.redo",
+      "arguments": {},
+      "expect": {}
+    },
+    {
+      "call": "scene.save",
+      "arguments": {},
+      "expect": { "path": "level.ron" }
+    },
+    {
+      "call": "scene.history",
+      "arguments": {},
+      "expect": { "dirty": false }
+    },
+    {
+      "call": "assets.write",
+      "arguments": { "path": "level.ron", "text": "(entities: 7)" },
+      "fails": "invalid"
+    }
+  ]
+}

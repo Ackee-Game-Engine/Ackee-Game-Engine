@@ -40,6 +40,7 @@ pub mod session;
 pub mod testing;
 pub mod tools;
 pub mod toolset;
+pub mod value;
 
 pub use desc::{Param, ParamType, Permission, PromptDesc, ResourceDesc, ToolDesc};
 pub use jsonrpc::{Id, RpcError};

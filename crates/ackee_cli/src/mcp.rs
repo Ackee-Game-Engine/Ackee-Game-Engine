@@ -9,7 +9,9 @@ use std::path::Path;
 use ackee_engine::core::log;
 use ackee_mcp::desc::Permission;
 use ackee_mcp::session::{Session, SessionOptions};
-use ackee_mcp::tools::{assets::AssetTools, project::ProjectTools};
+use ackee_mcp::tools::{
+    assets::AssetTools, project::ProjectTools, scene::SceneTools, terrain::TerrainTools,
+};
 use ackee_mcp::{Cancellations, Outbox, Server, ServerInfo, serve};
 use ackee_project::Project;
 
@@ -83,10 +85,12 @@ pub fn server(
     );
     server
         .add(Box::new(ProjectTools::new(session.clone())))
-        .add(Box::new(AssetTools::new(session)))
+        .add(Box::new(AssetTools::new(session.clone())))
+        .add(Box::new(SceneTools::new(session.clone())))
+        .add(Box::new(TerrainTools::new(session)))
         .set_allowed(allow)
         .set_log_pump(ackee_mcp::logging::LogPump::new(logs));
-    // Phase 14c onwards adds the scene, code, graph, run and live tool sets.
+    // Phase 14d onwards adds the code, graph, run and live tool sets.
     Ok(server)
 }
 

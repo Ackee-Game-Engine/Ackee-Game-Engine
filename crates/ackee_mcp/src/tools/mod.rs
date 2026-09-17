@@ -5,6 +5,8 @@
 
 pub mod assets;
 pub mod project;
+pub mod scene;
+pub mod terrain;
 
 use serde_json::{Map, Value, json};
 

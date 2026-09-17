@@ -1,12 +1,18 @@
 //! A scratch project for the session tests: the Phase 3 demo's assets, copied so a test can
 //! edit them, with an `ackee.toml` beside them.
+//!
+//! Every test binary compiles this on its own, so not all of it is used by each.
+
+#![allow(dead_code)]
 
 use std::path::{Path, PathBuf};
 
 use ackee_mcp::desc::Permission;
 use ackee_mcp::session::{Session, SessionOptions, Shared};
 use ackee_mcp::testing::Harness;
-use ackee_mcp::tools::{assets::AssetTools, project::ProjectTools};
+use ackee_mcp::tools::{
+    assets::AssetTools, project::ProjectTools, scene::SceneTools, terrain::TerrainTools,
+};
 use serde_json::Value;
 
 pub fn root() -> PathBuf {
@@ -51,22 +57,57 @@ fn copy_dir(from: &Path, to: &Path) {
 
 /// A session on a fresh copy of the demo.
 pub fn session(name: &str) -> (PathBuf, Shared) {
+    session_with(name, Vec::new())
+}
+
+/// The same, with gameplay modules loaded so their components are reflected.
+pub fn session_with(name: &str, modules: Vec<PathBuf>) -> (PathBuf, Shared) {
     let dir = project(name);
     let session = Session::open(SessionOptions {
         project: dir.clone(),
+        modules,
         ..SessionOptions::default()
     })
     .unwrap_or_else(|error| panic!("{error}"));
     (dir, session.shared())
 }
 
+/// Builds the Phase 3 demo's Rust module, the way the editor's own tests do, so the
+/// components the demo level names are reflected.
+pub fn demo_module() -> PathBuf {
+    static PATH: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    PATH.get_or_init(|| {
+        let target = root().join("target/ackee-test-modules/demo_rust");
+        let status = std::process::Command::new(env!("CARGO"))
+            .args(["build", "-p", "demo_rust", "--target-dir"])
+            .arg(&target)
+            .current_dir(root())
+            .status()
+            .expect("cargo runs");
+        assert!(status.success(), "building demo_rust failed");
+        target.join("debug").join(format!(
+            "{}demo_rust{}",
+            std::env::consts::DLL_PREFIX,
+            std::env::consts::DLL_SUFFIX
+        ))
+    })
+    .clone()
+}
+
 /// A scripted client on a fresh copy of the demo, already through the handshake.
 pub fn harness(name: &str) -> (PathBuf, Shared, Harness) {
-    let (dir, session) = session(name);
+    harness_with(name, Vec::new())
+}
+
+/// The same, with gameplay modules loaded.
+pub fn harness_with(name: &str, modules: Vec<PathBuf>) -> (PathBuf, Shared, Harness) {
+    let (dir, session) = session_with(name, modules);
     let mut harness = Harness::with_sets(
         vec![
             Box::new(ProjectTools::new(session.clone())),
             Box::new(AssetTools::new(session.clone())),
+            Box::new(SceneTools::new(session.clone())),
+            Box::new(TerrainTools::new(session.clone())),
         ],
         Permission::ALL.to_vec(),
     );

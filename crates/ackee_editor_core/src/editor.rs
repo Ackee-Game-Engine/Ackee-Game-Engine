@@ -548,6 +548,12 @@ impl Editor {
         ids::scene_id_of(&self.world, entity).filter(|&id| id < RUNTIME_IDS_START)
     }
 
+    /// The id an entity is addressed by, including the runtime ids entities inherited from
+    /// prefabs are given. [`Editor::saved_scene_id`] is the one that lasts.
+    pub fn scene_id(&self, entity: Entity) -> Option<u64> {
+        ids::scene_id_of(&self.world, entity)
+    }
+
     /// The live entity with a scene id.
     pub fn entity_with_scene_id(&self, id: u64) -> Option<Entity> {
         ids::entity_for_id(&self.world, id)

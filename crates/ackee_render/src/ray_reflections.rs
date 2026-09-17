@@ -1,5 +1,5 @@
 //! Ray-traced reflections: the passes that trace the ray scene and turn one ray a pixel into
-//! something the shading can use ([ADR 0032](../../../docs/adr/0032-ray-scene.md)).
+//! something the shading can use ([ADR 0033](../../../docs/adr/0033-ray-scene.md)).
 //!
 //! Three compute passes, all at the traced resolution (half the frame's by default):
 //!

@@ -1,5 +1,5 @@
 //! The scene as a ray sees it: one geometry arena, one material table, and the acceleration
-//! structures built from them ([ADR 0032](../../../docs/adr/0032-ray-scene.md)).
+//! structures built from them ([ADR 0033](../../../docs/adr/0033-ray-scene.md)).
 //!
 //! The forward pass draws a mesh from its own vertex and index buffers, bound per draw, and a
 //! material from its own bind group. A ray has no draw to hang that off: it comes back with an

@@ -4528,7 +4528,7 @@ async fn request_device(
     // as an acknowledgement that the implementation may still have soundness bugs. Ray queries
     // are one of them; the token permits asking for them and nothing else.
     // SAFETY: the acknowledgement this token stands for. Ray tracing is a capability the engine
-    // opts into knowingly ([ADR 0032](../../../docs/adr/0032-ray-scene.md)) and can be turned
+    // opts into knowingly ([ADR 0033](../../../docs/adr/0033-ray-scene.md)) and can be turned
     // off with `ACKEE_RAY_TRACING=off`; no other experimental feature is requested.
     let experimental_features = unsafe { wgpu::ExperimentalFeatures::enabled() };
     adapter

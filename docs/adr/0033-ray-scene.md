@@ -1,4 +1,4 @@
-# ADR 0032: The ray scene, and reflections traced through it
+# ADR 0033: The ray scene, and reflections traced through it
 
 - **Status:** Accepted
 - **Date:** 2026-09-17

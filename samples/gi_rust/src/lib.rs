@@ -50,6 +50,20 @@ impl Default for Door {
 /// so the panel doesn't stand in front of what the light is doing.
 const DOOR_OPEN: f32 = -105.0;
 
+impl Door {
+    /// One step of the swing: the angle moves `step` degrees toward `target` and stops there
+    /// rather than passing it. Whichever way the door opens.
+    fn swung(angle: f32, target: f32, step: f32) -> f32 {
+        if (angle - target).abs() <= step {
+            target
+        } else if angle < target {
+            angle + step
+        } else {
+            angle - step
+        }
+    }
+}
+
 impl Behaviour for Door {
     fn on_tick(&mut self, ctx: &mut Context<'_>, dt: f32) {
         if ctx.action_pressed("Door") {
@@ -61,14 +75,7 @@ impl Behaviour for Door {
             });
         }
         let target = if self.opening { DOOR_OPEN } else { 0.0 };
-        let step = self.speed * dt;
-        if (self.angle - target).abs() <= step {
-            self.angle = target;
-        } else if self.angle < target {
-            self.angle += step;
-        } else {
-            self.angle -= step;
-        }
+        self.angle = Self::swung(self.angle, target, self.speed * dt);
         let hinge = Transform {
             rotation: Quat::from_rotation_y(self.angle.to_radians()),
             ..ctx.transform()
@@ -160,19 +167,23 @@ mod tests {
 
     #[test]
     fn the_door_swings_between_shut_and_open_and_stops_there() {
-        let mut door = Door::default();
-        door.opening = true;
-        // A second of swinging at 110 degrees a second passes the 100 it opens to.
+        let door = Door::default();
+        let step = door.speed / 60.0;
+        // A second of swinging at 110 degrees a second passes the 105 it opens to, and the
+        // door stops open rather than swinging past it.
         let mut angle = 0.0;
         for _ in 0..60 {
-            let step = door.speed / 60.0;
-            let target = DOOR_OPEN;
-            if (angle - target).abs() <= step {
-                angle = target;
-            } else if angle < target {
-                angle += step;
-            }
+            angle = Door::swung(angle, DOOR_OPEN, step);
         }
         assert_eq!(angle, DOOR_OPEN);
+        // And back, however far open it was: the swing works in both directions, which is what
+        // a door opening outward (a negative angle) needs.
+        for _ in 0..60 {
+            angle = Door::swung(angle, 0.0, step);
+        }
+        assert_eq!(angle, 0.0);
+        // Half a swing lands in between, in the direction the door opens.
+        let half = Door::swung(0.0, DOOR_OPEN, step);
+        assert!(half < 0.0 && half > DOOR_OPEN, "{half}");
     }
 }

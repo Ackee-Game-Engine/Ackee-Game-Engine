@@ -541,3 +541,62 @@ editor and the tests staying synchronous.
 
 That first commit is the large one, and it is the one that touches `renderer.rs` everywhere. It
 should not be rushed in beside other work.
+
+### Measured, after actually opening it up
+
+`renderer.rs` is 5,270 lines inside a 20,943-line crate. The fields that would move to the
+world-facing half are referenced **about 200 times** inside that one file (`self.device` 71,
+`self.queue` 44, `self.caps` 27, the five pools 56 between them), and there are **116** places
+where one half would reach across to the other. The good news is the coupling is contained: **no
+module outside `renderer.rs` takes a `&Renderer`**, so this does not spread across the crate's
+other fifteen modules.
+
+### The thing that makes it bigger than the field count suggests
+
+The draw does not merely *read* the pools — it **resolves through them**:
+
+```rust
+let skinned: Vec<_> = content.skinned.iter()
+    .filter(|(_, _, r)| self.materials.contains(r.material)
+        && self.meshes.get(r.mesh).is_some_and(|m| m.skin_buffer.is_some()))
+```
+
+Every draw item is filtered against the pools and then resolved handle → GPU resource at draw
+time. So splitting the pools off the draw half is not a matter of moving fields; **extraction has
+to resolve handles into GPU resources** and the packet has to carry those instead.
+
+That is possible, and it is the piece of luck this design needs: wgpu's `Buffer`, `Texture`,
+`TextureView` and `BindGroup` are `Arc`-backed and `Clone + Send + Sync`. A packet can carry
+cloned resources without copying any GPU memory, which also disposes of the 19 MB-a-frame skin
+palette clone the earlier note worried about — the palettes get uploaded during extraction and
+the packet carries offsets.
+
+### The prerequisite nobody wrote down
+
+For frame N's draw to overlap frame N+1's simulation, the renderer must be absent from the world
+while the schedule runs. Whether a system can tolerate that is exactly the question
+`SystemAccess` answers: a system that does **not** declare `resource_mut::<Renderer>()` provably
+does not touch it.
+
+But that only helps for systems that declare *at all* — and today most engine systems are still
+exclusive, which means "may touch anything", which means "may touch the renderer". So:
+
+**The render thread's real prerequisite is more systems declaring their access**, not just the
+renderer split. `scripts`, `engine requests`, `ui images`, `net ids`, `asset hot reload` and the
+terrain systems are the ones that would have to declare before the schedule could run with the
+renderer away — and several of them upload, so they would have to defer those uploads into a
+queue drained when the renderer comes back.
+
+That reframes what is left. It is not one commit on `renderer.rs`; it is:
+
+1. the packet stops borrowing — extraction resolves handles to cloned wgpu resources and uploads
+   the skin palettes, so the draw no longer needs the pools (verifiable alone, by parity);
+2. `Renderer` splits into an assets half and a frame half, sharing `Device` and `Queue` through
+   an `Arc` (verifiable alone, by parity, no thread yet);
+3. enough of the remaining engine systems declare their access that a frame's worth of schedule
+   can run with the renderer away, with their uploads deferred;
+4. the thread itself, behind `[window] pipelined_rendering`, with headless, the editor and the
+   tests staying synchronous — which means CI's `parity` step does **not** cover the threaded
+   path, and something else has to.
+
+Each of 1, 2 and 4 is a milestone's worth of work. Step 3 is most of another 15e.

@@ -13,10 +13,15 @@ use ackee_mcp::testing::Harness;
 use serde_json::Value;
 
 /// The log buffer the harness's `logs.*` tools read, so a test can put lines in it.
+///
+/// One per thread, not one per binary: libtest runs a binary's tests on parallel threads, and
+/// a shared buffer let one test clear another's lines out from under it. A test and the
+/// harness it builds are on the same thread, so both reach the same buffer.
 pub fn logs() -> ackee_core::log::LogBuffer {
-    static LOGS: std::sync::OnceLock<ackee_core::log::LogBuffer> = std::sync::OnceLock::new();
-    LOGS.get_or_init(|| ackee_core::log::LogBuffer::new(256))
-        .clone()
+    thread_local! {
+        static LOGS: ackee_core::log::LogBuffer = ackee_core::log::LogBuffer::new(256);
+    }
+    LOGS.with(Clone::clone)
 }
 
 pub fn root() -> PathBuf {

@@ -22,6 +22,21 @@ fn layer_with<'a>(layers: &'a [Vec<String>], label: &str) -> &'a [String] {
         .unwrap_or_else(|| panic!("no layer holds {label:?}; layers are {layers:?}"))
 }
 
+/// The roadmap's first expected pair, and the first two engine systems that actually run at
+/// the same time: `interpolation` touches components only (`Transform`, `Parent`,
+/// `Interpolated`) and `net input` touches resources only (the sessions, the tick replay, the
+/// input), so neither can observe the other.
+#[test]
+fn interpolation_and_net_input_share_a_layer() {
+    let (mut schedule, mut world) = game_schedule();
+    let layers = schedule.run_order(Stage::FixedUpdate, &mut world);
+    let layer = layer_with(&layers, labels::INTERPOLATION);
+    assert!(
+        layer.iter().any(|name| name == labels::NET_INPUT),
+        "interpolation and net input should run together; layer is {layer:?}"
+    );
+}
+
 /// The roadmap expects `animation fixed` and `terrain colliders` to run together. They cannot,
 /// and this records why: `ragdoll drive` sits between them in the serial order and writes both
 /// `Animator` (which animation fixed writes) and the physics world (which terrain colliders
@@ -66,6 +81,26 @@ fn the_declared_systems_stay_inside_their_declarations() {
             .update_with_delta(std::time::Duration::from_millis(16));
         schedule.run(&mut world);
     }
+}
+
+/// The roadmap also expects `net smooth` and `net send` to run together. They cannot, and the
+/// reason is not fixable by declaring `net send` better: both write `ClientSession`, so they
+/// conflict however either one is described. `net send` is exclusive on top of that, because
+/// what it reads is chosen by the replication registry at runtime.
+#[test]
+fn net_smooth_and_net_send_do_not_share_a_layer() {
+    let (mut schedule, mut world) = game_schedule();
+    let layers = schedule.run_order(Stage::PostUpdate, &mut world);
+    let smooth = layer_with(&layers, labels::NET_SMOOTH);
+    assert!(
+        !smooth.iter().any(|name| name == labels::NET_SEND),
+        "both write ClientSession, so they must not share a layer; layer is {smooth:?}"
+    );
+    assert_eq!(
+        layer_with(&layers, labels::NET_SEND),
+        [labels::NET_SEND.to_owned()],
+        "net send takes the whole world"
+    );
 }
 
 #[test]

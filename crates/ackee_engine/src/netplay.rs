@@ -30,7 +30,7 @@ use std::time::Duration;
 use ackee_core::FixedTime;
 use ackee_core::Time;
 use ackee_core::math::{Quat, Vec3};
-use ackee_ecs::{Entity, World};
+use ackee_ecs::{Entity, SystemAccess, World, WorldView};
 use ackee_net::input::decode_input;
 use ackee_net::interpolation::{Pose, PoseBuffer, RemoteClock, Sampling, Teleported};
 use ackee_net::lag::PoseHistory;
@@ -688,7 +688,7 @@ pub fn net_receive(world: &mut World) {
 /// Fixed update, before scripts: a client builds this tick's command from the networked
 /// actions, axes and its view; a server picks each client's command for the tick it is
 /// about to simulate (repeating the last one when the client's is missing).
-pub fn net_input(world: &mut World) {
+pub fn net_input(world: &mut impl WorldView) {
     if let Some(session) = world.resource_mut::<ServerSession>() {
         let next = session.session.tick() + 1;
         for buffer in session.inputs.values_mut() {
@@ -696,40 +696,54 @@ pub fn net_input(world: &mut World) {
         }
         return;
     }
-    let Some(mut session) = world.remove_resource::<ClientSession>() else {
-        return;
-    };
-    if let Some(clock) = session.clock.as_mut()
-        && session.session.is_joined()
-    {
-        let tick = clock.advance();
-        apply_tick_replay(world, tick);
-        let mut command = InputCommand::empty(tick, &session.schema);
-        if let (Some(map), Some(input)) = (world.resource::<InputMap>(), world.resource::<Input>())
+    // The session is held, not taken out: building the command needs it and the world's input
+    // at the same time, which is the one borrow `with_resource_mut` exists for.
+    world.with_resource_mut::<ClientSession, _>(|session, world| {
+        if let Some(clock) = session.clock.as_mut()
+            && session.session.is_joined()
         {
-            for (index, action) in session.schema.actions().iter().enumerate() {
-                command.set_action(
-                    index,
-                    map.action_down(input, action),
-                    map.action_pressed(input, action),
-                );
+            let tick = clock.advance();
+            apply_tick_replay(world, tick);
+            let mut command = InputCommand::empty(tick, &session.schema);
+            if let (Some(map), Some(input)) =
+                (world.resource::<InputMap>(), world.resource::<Input>())
+            {
+                for (index, action) in session.schema.actions().iter().enumerate() {
+                    command.set_action(
+                        index,
+                        map.action_down(input, action),
+                        map.action_pressed(input, action),
+                    );
+                }
+                for (index, axis) in session.schema.axes().iter().enumerate() {
+                    command.axes[index] = map.axis(input, axis);
+                }
             }
-            for (index, axis) in session.schema.axes().iter().enumerate() {
-                command.axes[index] = map.axis(input, axis);
+            if let Some(view) = world.resource::<LocalView>() {
+                command.yaw = view.yaw;
+                command.pitch = view.pitch;
             }
+            command.view_tick = session
+                .remote_clock
+                .as_ref()
+                .and_then(RemoteClock::render_tick);
+            // What the server will read, which is also what this tick predicts with.
+            session.sender.push(command.quantized(&session.schema));
         }
-        if let Some(view) = world.resource::<LocalView>() {
-            command.yaw = view.yaw;
-            command.pitch = view.pitch;
-        }
-        command.view_tick = session
-            .remote_clock
-            .as_ref()
-            .and_then(RemoteClock::render_tick);
-        // What the server will read, which is also what this tick predicts with.
-        session.sender.push(command.quantized(&session.schema));
-    }
-    world.insert_resource(session);
+    });
+}
+
+/// What [`net_input`] touches: the sessions, the recorded replay it advances, and the input it
+/// reads the command from. No components at all, which is why it can run beside
+/// `interpolation`.
+pub fn net_input_access() -> SystemAccess {
+    SystemAccess::new()
+        .resource_mut::<ServerSession>()
+        .resource_mut::<ClientSession>()
+        .resource_mut::<TickInputReplay>()
+        .resource_mut::<Input>()
+        .resource::<InputMap>()
+        .resource::<LocalView>()
 }
 
 /// Replays recorded input on a client by the tick of the command it goes into rather than
@@ -754,20 +768,20 @@ impl TickInputReplay {
 
 /// Client, before building the command for `tick`: applies the events up to it (ticks the
 /// clock jumped over included; nothing again when it jumps back).
-fn apply_tick_replay(world: &mut World, tick: u64) {
-    let Some(mut replay) = world.remove_resource::<TickInputReplay>() else {
-        return;
-    };
-    let from = replay.applied_through.map_or(0, |t| t + 1);
-    if tick >= from {
-        if let Some(input) = world.resource_mut::<Input>() {
-            for t in from..=tick {
-                replay.recording.apply(t, input);
+fn apply_tick_replay(world: &mut impl WorldView, tick: u64) {
+    // Same shape as `net_input` one level down: the replay is held while the input it writes
+    // into is borrowed. Nothing happens when the world has no recording, as before.
+    world.with_resource_mut::<TickInputReplay, _>(|replay, world| {
+        let from = replay.applied_through.map_or(0, |t| t + 1);
+        if tick >= from {
+            if let Some(input) = world.resource_mut::<Input>() {
+                for t in from..=tick {
+                    replay.recording.apply(t, input);
+                }
             }
+            replay.applied_through = Some(tick);
         }
-        replay.applied_through = Some(tick);
-    }
-    world.insert_resource(replay);
+    });
 }
 
 /// Fixed update, after physics: a server counts the tick.
@@ -1665,64 +1679,79 @@ fn record_prediction(world: &mut World, registry: &ReplicationRegistry, tick: u6
 
 /// Post-update, after transforms: keeps a corrected entity where it was shown and fades
 /// the difference away, through its render transform.
-pub fn net_smooth(world: &mut World) {
+pub fn net_smooth(world: &mut impl WorldView) {
     let seconds = world.resource::<Time>().map_or(0.0, Time::delta_secs);
-    let Some(session) = world.resource_mut::<ClientSession>() else {
-        return;
-    };
-    if session.smoothing.is_empty() {
-        return;
-    }
-    let mut entries: Vec<(Entity, Smoothing, bool)> = session
-        .smoothing
-        .iter()
-        .map(|(e, (s, ours))| (*e, *s, *ours))
-        .collect();
-    let mut done = Vec::new();
-    for (entity, smoothing, ours) in entries.iter_mut() {
-        let Some(transform) = world.get::<Transform>(*entity).copied() else {
-            done.push((*entity, *ours));
-            continue;
-        };
-        if !smoothing.decay(seconds) {
-            done.push((*entity, *ours));
-            continue;
+    // The session is held across the component pass, so the write-back at the end no longer
+    // needs a second fetch — and there is no window where the two could disagree.
+    world.with_resource_mut::<ClientSession, _>(|session, world| {
+        if session.smoothing.is_empty() {
+            return;
         }
-        if world.get::<Parent>(*entity).is_some() {
-            // Under a parent the render transform is the hierarchy's; leave it.
-            done.push((*entity, false));
-            continue;
+        let mut entries: Vec<(Entity, Smoothing, bool)> = session
+            .smoothing
+            .iter()
+            .map(|(e, (s, ours))| (*e, *s, *ours))
+            .collect();
+        let mut done = Vec::new();
+        for (entity, smoothing, ours) in entries.iter_mut() {
+            let Some(transform) = world.get::<Transform>(*entity).copied() else {
+                done.push((*entity, *ours));
+                continue;
+            };
+            if !smoothing.decay(seconds) {
+                done.push((*entity, *ours));
+                continue;
+            }
+            if world.get::<Parent>(*entity).is_some() {
+                // Under a parent the render transform is the hierarchy's; leave it.
+                done.push((*entity, false));
+                continue;
+            }
+            let (translation, rotation) =
+                smoothing.apply(transform.translation, transform.rotation);
+            let had = world.get::<GlobalTransform>(*entity).is_some();
+            // Adding the render override moves the entity between archetypes, so it is queued
+            // and lands when the stage applies its commands — still inside `PostUpdate`, and
+            // still before anything renders. Nothing between here and then reads
+            // `GlobalTransform`: `net send` replicates ids, prefabs and registry values.
+            world.commands().insert(
+                *entity,
+                GlobalTransform(Transform {
+                    translation,
+                    rotation,
+                    scale: transform.scale,
+                }),
+            );
+            if !had {
+                *ours = true;
+            }
         }
-        let (translation, rotation) = smoothing.apply(transform.translation, transform.rotation);
-        let had = world.has::<GlobalTransform>(*entity);
-        let _ = world.insert(
-            *entity,
-            GlobalTransform(Transform {
-                translation,
-                rotation,
-                scale: transform.scale,
-            }),
-        );
-        if !had {
-            *ours = true;
+        for (entity, ours) in &done {
+            if *ours {
+                world.commands().remove::<GlobalTransform>(*entity);
+            }
         }
-    }
-    for (entity, ours) in &done {
-        if *ours {
-            world.remove::<GlobalTransform>(*entity);
+        for (entity, _) in &done {
+            session.smoothing.remove(entity);
         }
-    }
-    let Some(session) = world.resource_mut::<ClientSession>() else {
-        return;
-    };
-    for (entity, _) in &done {
-        session.smoothing.remove(entity);
-    }
-    for (entity, smoothing, ours) in entries {
-        if let Some(entry) = session.smoothing.get_mut(&entity) {
-            *entry = (smoothing, ours);
+        for (entity, smoothing, ours) in entries {
+            if let Some(entry) = session.smoothing.get_mut(&entity) {
+                *entry = (smoothing, ours);
+            }
         }
-    }
+    });
+}
+
+/// What [`net_smooth`] touches. It only *reads* `GlobalTransform`: the override it computes is
+/// queued, because adding or removing a component is structural.
+pub fn net_smooth_access() -> SystemAccess {
+    SystemAccess::new()
+        .resource::<Time>()
+        .resource_mut::<ClientSession>()
+        .reads::<Transform>()
+        .reads::<Parent>()
+        .reads::<GlobalTransform>()
+        .commands()
 }
 
 /// The pose in a Transform component's replicated values (rotation, scale, teleport,

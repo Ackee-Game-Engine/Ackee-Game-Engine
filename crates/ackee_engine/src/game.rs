@@ -249,10 +249,18 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
         )
         .add_system(
             Stage::FixedUpdate,
-            system(crate::netplay::net_input)
-                .label(NET_INPUT)
-                .after(INTERPOLATION)
-                .before(SCRIPTS_FIXED),
+            parallel_system(
+                crate::netplay::net_input_access(),
+                |view: &mut ackee_ecs::SystemWorld<'_>| {
+                    crate::netplay::net_input(view);
+                },
+            )
+            .label(NET_INPUT)
+            // No `.after(INTERPOLATION)`: the two declarations share nothing — interpolation
+            // touches components only, this touches resources only — so the order between them
+            // is not observable, and dropping the edge lets them run together. `before
+            // SCRIPTS_FIXED` stays: the scripts must see this tick's command.
+            .before(SCRIPTS_FIXED),
         )
         .add_system(
             Stage::FixedUpdate,
@@ -388,10 +396,21 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
         .add_system(Stage::Update, system(prepare_ui_images).label(UI_IMAGES))
         .add_system(
             Stage::PostUpdate,
-            system(crate::netplay::net_smooth)
-                .label(NET_SMOOTH)
-                .after(TRANSFORMS),
+            parallel_system(
+                crate::netplay::net_smooth_access(),
+                |view: &mut ackee_ecs::SystemWorld<'_>| {
+                    crate::netplay::net_smooth(view);
+                },
+            )
+            .label(NET_SMOOTH)
+            .after(TRANSFORMS),
         )
+        // `net send` stays exclusive, and not for want of trying. It replicates whatever
+        // component types the `ReplicationRegistry` was built from, which is decided at runtime
+        // from the scene and the loaded modules, so there is no static list for a
+        // `SystemAccess` to name. Declaring it would need an access meaning "reads every
+        // component", and that would buy nothing today: it writes `ClientSession`, as `net
+        // smooth` does, so the two conflict however either is declared.
         .add_system(
             Stage::PostUpdate,
             system(crate::netplay::net_send)

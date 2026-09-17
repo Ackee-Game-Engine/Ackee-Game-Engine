@@ -300,3 +300,37 @@ So 15f should promise exactly one pair, and say so.
   `GlobalTransform` appears will show up there before it shows up in reasoning.
 - `ragdoll::discard_commands` inside `client_send` writes `Ragdoll`, so `net send`'s
   declaration is not resources-only even before the replication reads.
+
+## What 15f turned up
+
+The draft was right about all three, and wrong about one thing that mattered.
+
+**`net input` needed no rewrite**, exactly as predicted — `with_resource_mut` absorbed the
+`remove_resource` / `insert_resource` pair, and `apply_tick_replay` nests the same shape one
+level down. But declaring it was not enough to get the pair: `net input` carried an explicit
+`.after(INTERPOLATION)`, and an explicit edge beats any argument about conflicts.
+
+That turns out to be the interesting part of this milestone. The declarations **prove** the two
+share nothing — `interpolation` touches components only, `net input` resources only — so the
+order between them is not observable and the edge is provably redundant. Dropping it is a
+different kind of change from reordering `terrain colliders` past `ragdoll drive`: there the
+systems genuinely share the physics world, so the order is real. Here the machinery tells us
+the constraint was never load-bearing.
+
+**There are probably more of these.** Every `before` / `after` in `game::labels` predates the
+declarations and was written when the only way to reason about two systems was to think about
+it. Each one that connects two declared, non-conflicting systems is a layer that could merge.
+Worth a pass of its own once more systems are declared — but each needs the same argument made
+explicitly, not a blanket removal.
+
+**`net smooth`'s deferral is safe, and now checked rather than argued.** The replication
+registry's sources are `Transform`, `Velocity`, `CharacterController`, `Animator`, `Ragdoll`
+and the scripted types with `replicated` fields — none of them read `GlobalTransform`. And
+`tests/net_prediction.rs` already reads `GlobalTransform` off a corrected entity after a full
+frame and expects the smoothed value, so the existing suite pins the timing: the queued insert
+lands inside its own frame. It passes.
+
+**`net send` stays exclusive**, for the reason the draft gave, and the code now says so where
+someone would look. `reads_all()` was not added: it would buy nothing today, because `net send`
+and `net smooth` both write `ClientSession` and conflict however either is declared. It earns
+its place the first time something reads by descriptor *and* has a plausible partner.

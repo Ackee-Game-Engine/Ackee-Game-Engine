@@ -46,6 +46,7 @@ struct MeshletCull {
     counts: vec4<u32>,
     pyramid: vec4<f32>,
     flags: vec4<u32>,
+    offsets: vec4<u32>,
     pyramid_view_proj: mat4x4<f32>,
 };
 
@@ -116,18 +117,18 @@ fn ts_meshlet(
             // Hidden as far as the previous frame's depth knows. `cs_meshlet_deferred` tests
             // it again against this frame's, and draws it through the compute path if it was
             // wrong.
-            let slot = atomicAdd(&control[CONTROL_DEFERRED], 1u);
-            if slot < arrayLength(&scratch) - cull.counts.z {
+            let slot = atomicAdd(&control[cull.offsets.y + CONTROL_DEFERRED], 1u);
+            if cull.counts.z + slot < arrayLength(&scratch) {
                 scratch[cull.counts.z + slot] = VisibleMeshlet(index, m);
             }
             if slot % 64u == 0u {
-                atomicAdd(&control[CONTROL_DEFERRED_DISPATCH], 1u);
+                atomicAdd(&control[cull.offsets.y + CONTROL_DEFERRED_DISPATCH], 1u);
             }
         }
         if keep {
             let slot = atomicAdd(&kept, 1u);
             payload.meshlets[slot] = m;
-            atomicAdd(&control[CONTROL_VISIBLE], 1u);
+            atomicAdd(&control[cull.offsets.y + CONTROL_VISIBLE], 1u);
         }
     }
     workgroupBarrier();

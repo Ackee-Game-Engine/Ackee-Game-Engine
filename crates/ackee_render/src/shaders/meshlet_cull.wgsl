@@ -41,6 +41,10 @@ struct MeshletCull {
     // task and mesh shaders are drawing, and the surviving draws go into their bucket's own
     // block rather than one shared list.
     flags: vec4<u32>,
+    // Where this view's own blocks start, since every view culls the same draws into one set
+    // of buffers. x: its surviving draws in the scratch buffer. y: its control words. zw:
+    // unused.
+    offsets: vec4<u32>,
     // What the pyramid's depths were rendered with: the previous frame's view-projection in
     // the second pass, this frame's in the third.
     pyramid_view_proj: mat4x4<f32>,
@@ -70,11 +74,11 @@ struct MeshletDraw {
     pad: vec2<u32>,
 };
 
-// Word 0 to 2: the meshlet pass's indirect dispatch (x is the surviving draw count, y and z
-// are 1). Word 3 to 5: the deferred pass's, x being its thread count in workgroups. Word 6:
-// deferred meshlets, which is also the atomic the third pass walks. Word 7: visible meshlets,
-// word 8: meshlets the pyramid dropped — the last two for `RenderStats`, read back a frame
-// late.
+// Each view has nine of these, at `cull.offsets.y`. Word 0 to 2: the meshlet pass's indirect
+// dispatch (x is the surviving draw count, y and z are 1). Word 3 to 5: the deferred pass's, x
+// being its thread count in workgroups. Word 6: deferred meshlets, which is also the atomic the
+// third pass walks. Word 7: visible meshlets, word 8: meshlets the pyramid dropped — the last
+// two for `RenderStats`, read back a frame late.
 const CONTROL_MESHLET_DISPATCH: u32 = 0u;
 const CONTROL_DEFERRED_DISPATCH: u32 = 3u;
 const CONTROL_DEFERRED: u32 = 6u;
@@ -110,7 +114,7 @@ fn cs_instance_cull(@builtin(global_invocation_id) id: vec3<u32>) {
     if cull.flags.z == 1u {
         // The mesh-shader path dispatches per bucket, so each bucket keeps its survivors in a
         // block of its own and its task dispatch counts them.
-        let bucket = instance.extra.x;
+        let bucket = cull.flags.x + instance.extra.x;
         let slot = atomicAdd(&draws[bucket].vertex_count, 1u);
         let at = draws[bucket].first_survivor + slot;
         if at < cull.counts.z {
@@ -118,9 +122,9 @@ fn cs_instance_cull(@builtin(global_invocation_id) id: vec3<u32>) {
         }
         return;
     }
-    let slot = atomicAdd(&control[CONTROL_MESHLET_DISPATCH], 1u);
-    if slot < cull.counts.z {
-        scratch[slot] = VisibleMeshlet(index, 0u);
+    let slot = atomicAdd(&control[cull.offsets.y + CONTROL_MESHLET_DISPATCH], 1u);
+    if slot < cull.counts.x {
+        scratch[cull.offsets.x + slot] = VisibleMeshlet(index, 0u);
     }
 }
 
@@ -130,7 +134,7 @@ fn cs_meshlet_cull(
     @builtin(workgroup_id) group: vec3<u32>,
     @builtin(local_invocation_index) lane: u32,
 ) {
-    let index = scratch[group.x].x;
+    let index = scratch[cull.offsets.x + group.x].x;
     let instance = instances[index];
     let model = objects[instance.data.x].model;
     let scale = meshlet_model_scale(model);
@@ -159,13 +163,13 @@ fn cs_meshlet_cull(
                 append(instance.extra.x, index, m);
                 continue;
             }
-            let slot = atomicAdd(&control[CONTROL_DEFERRED], 1u);
-            if slot < arrayLength(&scratch) - cull.counts.z {
+            let slot = atomicAdd(&control[cull.offsets.y + CONTROL_DEFERRED], 1u);
+            if cull.counts.z + slot < arrayLength(&scratch) {
                 scratch[cull.counts.z + slot] = VisibleMeshlet(index, m);
             }
             // One workgroup of 64 per 64 deferred meshlets, counted as each 64th is taken.
             if slot % 64u == 0u {
-                atomicAdd(&control[CONTROL_DEFERRED_DISPATCH], 1u);
+                atomicAdd(&control[cull.offsets.y + CONTROL_DEFERRED_DISPATCH], 1u);
             }
             continue;
         }
@@ -179,7 +183,7 @@ fn cs_meshlet_cull(
 // The meshlets the pyramid rejected, tested again now that it holds this frame's own depth.
 @compute @workgroup_size(64)
 fn cs_meshlet_deferred(@builtin(global_invocation_id) id: vec3<u32>) {
-    if id.x >= atomicLoad(&control[CONTROL_DEFERRED]) {
+    if id.x >= atomicLoad(&control[cull.offsets.y + CONTROL_DEFERRED]) {
         return;
     }
     let pair = scratch[cull.counts.z + id.x];
@@ -189,7 +193,7 @@ fn cs_meshlet_deferred(@builtin(global_invocation_id) id: vec3<u32>) {
     let center = (model * vec4<f32>(meshlet.center, 1.0)).xyz;
     let radius = meshlet.radius * meshlet_model_scale(model);
     if meshlet_occluded(center, radius) {
-        atomicAdd(&control[CONTROL_OCCLUDED], 1u);
+        atomicAdd(&control[cull.offsets.y + CONTROL_OCCLUDED], 1u);
         return;
     }
     append(instance.extra.x, pair.x, pair.y);
@@ -201,7 +205,7 @@ fn cs_meshlet_deferred(@builtin(global_invocation_id) id: vec3<u32>) {
 fn append(bucket_in_phase: u32, instance: u32, meshlet: u32) {
     let bucket = cull.flags.x + bucket_in_phase;
     let slot = atomicAdd(&draws[bucket].instance_count, 1u);
-    atomicAdd(&control[CONTROL_VISIBLE], 1u);
+    atomicAdd(&control[cull.offsets.y + CONTROL_VISIBLE], 1u);
     let at = draws[bucket].first_visible + slot;
     if at < arrayLength(&visible) {
         visible[at] = VisibleMeshlet(instance, meshlet);

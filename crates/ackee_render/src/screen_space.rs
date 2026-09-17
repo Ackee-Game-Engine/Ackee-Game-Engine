@@ -781,6 +781,13 @@ impl ScreenSpace {
     }
 
     /// The layout of [`Self::view_group`].
+    /// The pre-pass object group's layout: this frame's objects and last frame's models,
+    /// which is what a motion vector is the difference of. The meshlet path's own pre-pass
+    /// pipelines bind the same group, so they need the same layout.
+    pub fn object_layout(&self) -> &wgpu::BindGroupLayout {
+        &self.object_layout
+    }
+
     pub fn view_layout(&self) -> &wgpu::BindGroupLayout {
         &self.view_layout
     }

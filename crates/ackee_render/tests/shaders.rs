@@ -30,7 +30,13 @@ const NEEDS_RAY_QUERY: &[&str] = &[
 ];
 
 /// Shaders the renderer only builds on a device that drives itself, which is the Full tier.
-const NEEDS_FULL: &[&str] = &["meshlet_cull.wgsl", "meshlet_draw.wgsl", "hzb.wgsl"];
+const NEEDS_FULL: &[&str] = &[
+    "meshlet_cull.wgsl",
+    "meshlet_draw.wgsl",
+    "meshlet_motion.wgsl",
+    "meshlet_shadow.wgsl",
+    "hzb.wgsl",
+];
 
 /// Shaders the renderer only builds where the adapter has task and mesh shaders: they ask for
 /// `enable wgpu_mesh_shader;`, which a device without the feature refuses to compile.
@@ -109,6 +115,24 @@ fn the_meshlet_shaders_have_the_entry_points_the_renderer_asks_for() {
         "fs_masked",
     ] {
         assert!(mesh.contains(&wanted.to_string()), "{wanted} in {mesh:?}");
+    }
+    let motion = entries("meshlet_motion.wgsl");
+    for wanted in [
+        "vs_meshlet_motion",
+        "fs_meshlet_motion",
+        "fs_meshlet_motion_masked",
+    ] {
+        assert!(
+            motion.contains(&wanted.to_string()),
+            "{wanted} in {motion:?}"
+        );
+    }
+    let shadow = entries("meshlet_shadow.wgsl");
+    for wanted in ["vs_meshlet_shadow", "fs_meshlet_shadow_masked"] {
+        assert!(
+            shadow.contains(&wanted.to_string()),
+            "{wanted} in {shadow:?}"
+        );
     }
     let draw = entries("meshlet_draw.wgsl");
     // The vertex stage is the meshlet path's own; the fragment stages are the forward

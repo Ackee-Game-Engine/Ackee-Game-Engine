@@ -97,8 +97,12 @@ struct CullUniform {
     /// x and y: the pyramid's top level in texels, z: its level count, w: unused.
     pyramid: [f32; 4],
     /// x: the bucket offset appends go through, y: 1 to draw what the pyramid culled instead
-    /// of what it kept (the Occlusion debug view), zw: unused.
+    /// of what it kept (the Occlusion debug view), z: 1 when task and mesh shaders draw,
+    /// w: unused.
     flags: [u32; 4],
+    /// Where this view's own blocks start, since every view culls the same draws into one set
+    /// of buffers. x: its surviving draws in the scratch buffer, y: its control words.
+    offsets: [u32; 4],
     pyramid_view_proj: [[f32; 4]; 4],
 }
 
@@ -179,6 +183,8 @@ pub(crate) struct MeshletFrame {
     pub meshlets: u32,
     /// Draws offered.
     pub instances: u32,
+    /// Views culled for: the camera first, then the shadow cascades.
+    pub views: u32,
     /// Which path draws them.
     pub path: MeshletPath,
     /// Workgroups the instance cull dispatches.
@@ -230,8 +236,9 @@ pub(crate) struct MeshletRenderer {
     /// Surviving draws, then the deferred meshlets.
     scratch: wgpu::Buffer,
     scratch_capacity: u32,
-    /// The dispatch arguments and the counters.
+    /// The dispatch arguments and the counters, [`CONTROL_WORDS`] per view.
     control: wgpu::Buffer,
+    control_capacity: u32,
     /// A copy of the counters, mapped without blocking.
     readback: wgpu::Buffer,
     /// Whether a copy is in flight, and whether it arrived.
@@ -506,7 +513,8 @@ impl MeshletRenderer {
             draw_capacity: 16,
             scratch: storage_buffer(device, "ackee meshlet scratch", 1024 * 8),
             scratch_capacity: 1024,
-            control: control_buffer(device),
+            control: control_buffer(device, CONTROL_WORDS as u32 * 8),
+            control_capacity: CONTROL_WORDS as u32 * 8,
             readback: device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("ackee meshlet counters"),
                 size: CONTROL_WORDS * 4,
@@ -572,10 +580,10 @@ impl MeshletRenderer {
         queue: &wgpu::Queue,
         draws: &[MeshletDraw],
         buckets: u32,
-        view: &MeshletView,
+        view: &[MeshletView],
     ) -> MeshletFrame {
         self.poll_counts(device);
-        if draws.is_empty() || buckets == 0 {
+        if draws.is_empty() || buckets == 0 || view.is_empty() {
             return MeshletFrame::default();
         }
         // Each bucket's block holds every meshlet its draws could contribute, so a cull can
@@ -628,113 +636,168 @@ impl MeshletRenderer {
             .collect();
         let meshlets: u32 = per_bucket.iter().sum();
 
-        // Two entries per bucket: the first cull pass fills one and the deferred pass the
-        // other, each into a block of its own, so the two draws never have to know how much
-        // the other kept.
-        let entries = buckets * 2;
-        self.grow(device, instances.len() as u32, meshlets * 2, entries);
+        // Every view culls the same draws into blocks of one set of buffers. The camera view
+        // has two blocks a bucket — what the first cull kept and what the deferred pass
+        // recovered — and a shadow view one, since nothing defers without a depth pyramid. Its
+        // second block is written all the same, empty, so an entry is always
+        // `(view * 2 + phase) * buckets + bucket` and nothing has to look a view up.
+        let views = view.len() as u32;
+        let entries = views * buckets * 2;
+        let instance_count = instances.len() as u32;
+        self.grow(
+            device,
+            instance_count,
+            meshlets * (views + 1),
+            entries,
+            views * instance_count + meshlets,
+            views * CONTROL_WORDS as u32,
+        );
 
         let mut args = Vec::with_capacity(entries as usize);
         let mut info = vec![0u8; entries as usize * self.draw_info_stride as usize];
         let mut first_visible = 0;
-        for phase in 0..2 {
-            for bucket in 0..buckets as usize {
-                let at = (phase * buckets as usize + bucket) * self.draw_info_stride as usize;
-                info[at..at + size_of::<DrawInfo>()].copy_from_slice(bytemuck::bytes_of(
-                    &DrawInfo {
-                        base: [first_visible, first_draw[bucket], 0, 0],
-                    },
-                ));
-                // Phase zero is the task dispatch on the mesh-shader path and an ordinary
-                // indirect draw everywhere else; phase one, the meshlets the deferred pass
-                // recovered, is always drawn by the compute path.
-                let mesh_tasks = view.path == MeshletPath::MeshShader && phase == 0;
-                args.push(if mesh_tasks {
-                    DrawArgs {
-                        vertex_count: 0,
-                        instance_count: widest[bucket].div_ceil(TASK_GROUP).max(1),
-                        first_vertex: 1,
-                        first_instance: 0,
-                        first_visible,
-                        first_survivor: first_draw[bucket],
-                        pad: [0; 2],
+        for (index, one) in view.iter().enumerate() {
+            let survivors = index as u32 * instance_count;
+            for phase in 0..2 {
+                // Only the camera view defers, so only its second block is ever filled.
+                let used = phase == 0 || index == 0;
+                for bucket in 0..buckets as usize {
+                    let entry = (index * 2 + phase) * buckets as usize + bucket;
+                    let at = entry * self.draw_info_stride as usize;
+                    info[at..at + size_of::<DrawInfo>()].copy_from_slice(bytemuck::bytes_of(
+                        &DrawInfo {
+                            base: [first_visible, survivors + first_draw[bucket], 0, 0],
+                        },
+                    ));
+                    // Phase zero is a task dispatch on the mesh-shader path and an ordinary
+                    // indirect draw everywhere else; phase one, the meshlets the deferred pass
+                    // recovered, is always drawn by the compute path.
+                    let mesh_tasks = one.path == MeshletPath::MeshShader && phase == 0;
+                    args.push(if mesh_tasks {
+                        DrawArgs {
+                            vertex_count: 0,
+                            instance_count: widest[bucket].div_ceil(TASK_GROUP).max(1),
+                            first_vertex: 1,
+                            first_instance: 0,
+                            first_visible,
+                            first_survivor: survivors + first_draw[bucket],
+                            pad: [0; 2],
+                        }
+                    } else {
+                        DrawArgs {
+                            vertex_count: MAX_TRIANGLES * 3,
+                            instance_count: 0,
+                            first_vertex: 0,
+                            first_instance: 0,
+                            first_visible,
+                            first_survivor: survivors + first_draw[bucket],
+                            pad: [0; 2],
+                        }
+                    });
+                    if used {
+                        first_visible += per_bucket[bucket];
                     }
-                } else {
-                    DrawArgs {
-                        vertex_count: MAX_TRIANGLES * 3,
-                        instance_count: 0,
-                        first_vertex: 0,
-                        first_instance: 0,
-                        first_visible,
-                        first_survivor: first_draw[bucket],
-                        pad: [0; 2],
-                    }
-                });
-                first_visible += per_bucket[bucket];
+                }
             }
         }
         queue.write_buffer(&self.instances, 0, bytemuck::cast_slice(&instances));
         queue.write_buffer(&self.draws, 0, bytemuck::cast_slice(&args));
         queue.write_buffer(&self.draw_info, 0, &info);
-        // The dispatch arguments start at nothing and one workgroup deep; the counters start
-        // at nothing. `y` and `z` of each dispatch never move.
-        let control: [u32; CONTROL_WORDS as usize] = [0, 1, 1, 0, 1, 1, 0, 0, 0];
+        // The dispatch arguments start at nothing and one workgroup deep; the counters start at
+        // nothing. The `y` and `z` of each dispatch never move.
+        let control: Vec<u32> = (0..views)
+            .flat_map(|_| [0, 1, 1, 0, 1, 1, 0, 0, 0])
+            .collect();
         queue.write_buffer(&self.control, 0, bytemuck::cast_slice(&control));
 
-        let instance_count = instances.len() as u32;
-        // Phase one tests against the pyramid as the *previous* frame left it, and only once a
-        // frame has left one. Phase two tests against the one this frame rebuilds between the
-        // two, which is why a meshlet the first test rejected is not simply gone.
+        // The camera view's first pass tests against the pyramid as the *previous* frame left
+        // it, and only once a frame has left one; its deferred pass tests against the one this
+        // frame rebuilds between the two, which is why a meshlet the first test rejected is not
+        // simply gone. A shadow view has no pyramid at all.
         let held = self.pyramid.as_ref().and_then(DepthPyramid::view);
-        let rebuilt = view.occlusion.then(|| {
-            self.pyramid.as_ref().map(|pyramid| MeshletPyramid {
-                view_proj: view.view_proj,
-                ..pyramid.shape()
+        let camera = &view[0];
+        let rebuilt = camera
+            .occlusion
+            .then(|| {
+                self.pyramid.as_ref().map(|pyramid| MeshletPyramid {
+                    view_proj: camera.view_proj,
+                    ..pyramid.shape()
+                })
             })
-        });
-        let uniform = |bucket_offset: u32, against: Option<MeshletPyramid>| CullUniform {
-            planes: view.frustum.planes().map(|p| p.to_array()),
-            camera: [view.camera.x, view.camera.y, view.camera.z, 0.0],
+            .flatten();
+        let deferred_start = views * instance_count;
+        let uniform = |one: &MeshletView,
+                       index: u32,
+                       bucket_offset: u32,
+                       against: Option<MeshletPyramid>| CullUniform {
+            planes: one.frustum.planes().map(|p| p.to_array()),
+            camera: [one.camera.x, one.camera.y, one.camera.z, 0.0],
             counts: [
                 instance_count,
-                u32::from(view.cone_culling),
-                instance_count,
+                u32::from(one.cone_culling),
+                deferred_start,
                 u32::from(against.is_some()),
             ],
             pyramid: against.map_or([0.0; 4], |p| [p.size[0], p.size[1], p.levels as f32, 0.0]),
             flags: [
                 bucket_offset,
-                u32::from(view.show_occluded),
-                u32::from(view.path == MeshletPath::MeshShader),
+                u32::from(one.show_occluded),
+                u32::from(one.path == MeshletPath::MeshShader),
                 0,
             ],
+            offsets: [index * instance_count, index * CONTROL_WORDS as u32, 0, 0],
             pyramid_view_proj: against
-                .map_or(view.view_proj, |p| p.view_proj)
+                .map_or(one.view_proj, |p| p.view_proj)
                 .to_cols_array_2d(),
         };
-        queue.write_buffer(&self.cull_uniform, 0, bytemuck::bytes_of(&uniform(0, held)));
-        queue.write_buffer(
-            &self.cull_uniform,
-            self.cull_stride,
-            bytemuck::bytes_of(&uniform(buckets, rebuilt.flatten())),
-        );
-        // What the pyramid holds once this frame's build pass has run, for the frames after
-        // it. Recorded here rather than there, so the build pass itself touches nothing.
-        if let Some(pyramid) = self.pyramid.as_mut().filter(|_| view.occlusion) {
-            pyramid.view_proj = view.view_proj;
+        let mut uniforms = vec![0u8; view.len() * 2 * self.cull_stride as usize];
+        for (index, one) in view.iter().enumerate() {
+            let at = index * 2 * self.cull_stride as usize;
+            let camera_view = index == 0;
+            let first = uniform(
+                one,
+                index as u32,
+                index as u32 * 2 * buckets,
+                if camera_view { held } else { None },
+            );
+            uniforms[at..at + size_of::<CullUniform>()].copy_from_slice(bytemuck::bytes_of(&first));
+            let second = uniform(
+                one,
+                index as u32,
+                (index as u32 * 2 + 1) * buckets,
+                if camera_view { rebuilt } else { None },
+            );
+            let at = at + self.cull_stride as usize;
+            uniforms[at..at + size_of::<CullUniform>()]
+                .copy_from_slice(bytemuck::bytes_of(&second));
+        }
+        queue.write_buffer(&self.cull_uniform, 0, &uniforms);
+        // What the pyramid holds once this frame's build pass has run, for the frames after it.
+        // Recorded here rather than there, so the build pass itself touches nothing.
+        if let Some(pyramid) = self.pyramid.as_mut().filter(|_| camera.occlusion) {
+            pyramid.view_proj = camera.view_proj;
             pyramid.filled = true;
         }
         MeshletFrame {
             buckets,
             meshlets,
             instances: instance_count,
-            path: view.path,
+            views,
+            path: camera.path,
             instance_groups: instance_count.div_ceil(CULL_WORKGROUP),
         }
     }
 
     /// Grows the frame's buffers, which invalidates the bind groups over them.
-    fn grow(&mut self, device: &wgpu::Device, instances: u32, visible: u32, draws: u32) {
+    fn grow(
+        &mut self,
+        device: &wgpu::Device,
+        instances: u32,
+        visible: u32,
+        draws: u32,
+        scratch: u32,
+        control: u32,
+    ) {
         let mut moved = false;
         if instances > self.instance_capacity {
             self.instance_capacity = instances.next_power_of_two();
@@ -754,9 +817,8 @@ impl MeshletRenderer {
             );
             moved = true;
         }
-        // The scratch buffer holds the surviving draws and then the deferred meshlets: at
-        // worst every draw and every meshlet.
-        let scratch = instances + visible / 2;
+        // The scratch buffer holds every view's surviving draws and then the meshlets the
+        // camera view deferred: at worst every draw, per view, and every meshlet.
         if scratch > self.scratch_capacity {
             self.scratch_capacity = scratch.next_power_of_two();
             self.scratch = storage_buffer(
@@ -769,6 +831,11 @@ impl MeshletRenderer {
         if draws > self.draw_capacity {
             self.draw_capacity = draws.next_power_of_two();
             self.draws = indirect_buffer(device, self.draw_capacity);
+            moved = true;
+        }
+        if control > self.control_capacity {
+            self.control_capacity = control.next_power_of_two();
+            self.control = control_buffer(device, self.control_capacity);
             moved = true;
         }
         if draws > self.draw_info_capacity {
@@ -966,11 +1033,22 @@ impl MeshletRenderer {
             label: Some("ackee meshlet cull"),
             timestamp_writes: None,
         });
-        pass.set_pipeline(&self.instance_cull);
-        pass.set_bind_group(0, group, &[0]);
-        pass.dispatch_workgroups(frame.instance_groups, 1, 1);
-        pass.set_pipeline(&self.meshlet_cull);
-        pass.dispatch_workgroups_indirect(&self.control, 0);
+        // One view at a time. The two dispatches have to alternate rather than run as two
+        // batches: the second reads the count the first wrote for that view.
+        for view in 0..frame.views {
+            let offset = u32::try_from(u64::from(view) * 2 * self.cull_stride)
+                .expect("the uniform is small");
+            pass.set_pipeline(&self.instance_cull);
+            pass.set_bind_group(0, group, &[offset]);
+            pass.dispatch_workgroups(frame.instance_groups, 1, 1);
+            pass.set_pipeline(&self.meshlet_cull);
+            pass.dispatch_workgroups_indirect(&self.control, self.control_offset(view));
+        }
+    }
+
+    /// Where a view's control words start, in bytes.
+    fn control_offset(&self, view: u32) -> u64 {
+        u64::from(view) * CONTROL_WORDS * 4
     }
 
     /// Makes sure the pyramid matches the screen, and writes each level's size.
@@ -1086,7 +1164,8 @@ impl MeshletRenderer {
             group,
             &[u32::try_from(self.cull_stride).expect("the uniform is small")],
         );
-        // Word 3 is where the meshlet pass counted the workgroups this one needs.
+        // Only the camera view defers, and word 3 of its control block is where the meshlet
+        // pass counted the workgroups this one needs.
         pass.dispatch_workgroups_indirect(&self.control, 12);
     }
 
@@ -1097,6 +1176,16 @@ impl MeshletRenderer {
     /// a task dispatch rather than as vertices and instances. The deferred phase is always the
     /// compute path, because a task shader cannot be re-run half way through a frame.
     pub fn draw_bucket(&self, pass: &mut wgpu::RenderPass<'_>, entry: u32, tasks: bool) {
+        self.draw_entry(pass, entry, tasks);
+    }
+
+    /// The entry of one (view, phase, bucket), which is how the arguments and the per-draw
+    /// uniforms are laid out.
+    pub fn entry(frame: &MeshletFrame, view: u32, phase: u32, bucket: u32) -> u32 {
+        (view * 2 + phase) * frame.buckets + bucket
+    }
+
+    fn draw_entry(&self, pass: &mut wgpu::RenderPass<'_>, entry: u32, tasks: bool) {
         let group = if tasks {
             self.mesh_draw_group.as_ref()
         } else {
@@ -1121,6 +1210,7 @@ impl MeshletRenderer {
     /// Copies the counters into the staging buffer, at the end of a frame.
     pub fn record_readback(&self, encoder: &mut wgpu::CommandEncoder) {
         if self.readback_state == ReadbackState::Idle {
+            // The camera view's block; a shadow view's counts are not what a frame reports.
             encoder.copy_buffer_to_buffer(&self.control, 0, &self.readback, 0, CONTROL_WORDS * 4);
         }
     }
@@ -1221,10 +1311,10 @@ fn indirect_buffer(device: &wgpu::Device, entries: u32) -> wgpu::Buffer {
     })
 }
 
-fn control_buffer(device: &wgpu::Device) -> wgpu::Buffer {
+fn control_buffer(device: &wgpu::Device, words: u32) -> wgpu::Buffer {
     device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("ackee meshlet control"),
-        size: CONTROL_WORDS * 4,
+        size: u64::from(words) * 4,
         usage: wgpu::BufferUsages::STORAGE
             | wgpu::BufferUsages::INDIRECT
             | wgpu::BufferUsages::COPY_DST
@@ -1418,8 +1508,8 @@ mod tests {
         // wgpu reads the first sixteen bytes of these as its own draw arguments.
         assert_eq!(size_of::<DrawArgs>(), DRAW_ARGS_BYTES as usize);
         assert_eq!(size_of::<wgpu::util::DrawIndirectArgs>(), 16);
-        // The cull uniform is std140-shaped: six planes, three vec4s, then a matrix.
-        assert_eq!(size_of::<CullUniform>(), 96 + 48 + 64);
+        // The cull uniform is std140-shaped: six planes, five vec4s, then a matrix.
+        assert_eq!(size_of::<CullUniform>(), 96 + 80 + 64);
         assert_eq!(
             MAX_TRIANGLES as usize,
             ackee_asset::meshlets::MESHLET_MAX_TRIANGLES,

@@ -73,6 +73,7 @@ version = "0.1.0"
 dependencies = [
  "ackee_bake",
  "ackee_engine",
+ "ackee_mcp",
  "ackee_project",
  "serde",
  "serde_json",
@@ -98,6 +99,7 @@ version = "0.1.0"
 dependencies = [
  "ackee_editor_core",
  "ackee_engine",
+ "ackee_mcp",
  "ackee_project",
  "egui",
  "egui-wgpu",
@@ -170,6 +172,19 @@ dependencies = [
  "quote",
  "syn 2.0.119",
  "toml 1.1.6+spec-1.1.0",
+]
+
+[[package]]
+name = "ackee_mcp"
+version = "0.1.0"
+dependencies = [
+ "ackee_core",
+ "ackee_editor_core",
+ "ackee_engine",
+ "ackee_project",
+ "ron",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

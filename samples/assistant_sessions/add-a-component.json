@@ -1,0 +1,75 @@
+{
+  "name": "add a gameplay component",
+  "about": "Scaffolding the demo's Pickup in each language from one description, so the three stay the same shape. Building it is `ackee mcp`'s job with the tool beside it; `crates/ackee_cli/tests/cli.rs` does that end to end.",
+  "steps": [
+    {
+      "call": "code.scaffold_component",
+      "arguments": {
+        "name": "Pickup",
+        "doc": "Gives the player points and disappears.",
+        "properties": [
+          { "name": "points", "type": "i32", "default": 5, "doc": "What it is worth" },
+          { "name": "spin", "type": "f32", "default": 90.0 }
+        ],
+        "functions": [
+          {
+            "name": "collect",
+            "params": [{ "name": "by", "type": "entity" }],
+            "returns": "bool",
+            "doc": "Collects it, once."
+          }
+        ],
+        "events": [
+          { "name": "collected", "params": [{ "name": "points", "type": "i32" }] }
+        ]
+      },
+      "expect": {
+        "path": "src/pickup.rs",
+        "language": "Rust",
+        "component": "Pickup"
+      }
+    },
+    {
+      "call": "code.read",
+      "arguments": { "path": "src/lib.rs" },
+      "expect": { "path": "src/lib.rs" }
+    },
+    {
+      "call": "code.scaffold_component",
+      "arguments": {
+        "name": "Pickup",
+        "language": "cpp",
+        "properties": [{ "name": "points", "type": "i32", "default": 5 }],
+        "functions": [{ "name": "collect", "returns": "bool" }],
+        "events": [
+          { "name": "collected", "params": [{ "name": "points", "type": "i32" }] }
+        ]
+      },
+      "expect": { "path": "src/pickup.cpp", "language": "C++" }
+    },
+    {
+      "call": "code.scaffold_component",
+      "arguments": {
+        "name": "Pickup",
+        "language": "graph",
+        "properties": [{ "name": "points", "type": "i32", "default": 5 }]
+      },
+      "expect": { "path": "graphs/Pickup.graph.ron" }
+    },
+    {
+      "call": "code.scaffold_component",
+      "arguments": { "name": "Pickup" },
+      "fails": "already exists"
+    },
+    {
+      "call": "scene.add_component",
+      "arguments": { "entity": "$Platform", "type": "Pickup" },
+      "expect": { "type": "Pickup" }
+    },
+    {
+      "call": "scene.save",
+      "arguments": {},
+      "expect": { "path": "level.ron" }
+    }
+  ]
+}

@@ -2,7 +2,10 @@
 //! (saved in `ackee.toml`).
 
 use ackee_editor_core::Editor;
-use ackee_engine::scene::format::{AmbientOcclusionDesc, AntiAliasingDesc};
+use ackee_engine::scene::format::{
+    AmbientOcclusionDesc, AntiAliasingDesc, ReflectionModeDesc, ReflectionResolutionDesc,
+    ReflectionsDesc,
+};
 use egui::RichText;
 
 use crate::app::{UiState, scene_files};
@@ -87,10 +90,61 @@ pub fn scene_settings(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiStat
                 ui.checkbox(&mut environment.dynamic_gi, "");
                 ui.end_row();
                 ui.label("Reflections").on_hover_text(
-                    "Screen-space reflections on smooth surfaces, over the reflection probes                      and the sky. Full-tier GPUs only",
+                    "Reflections on smooth surfaces, over the reflection probes and the sky.                      Full-tier GPUs only",
                 );
-                ui.checkbox(&mut environment.reflections, "");
+                let mut reflections = environment.reflections.is_some();
+                if ui.checkbox(&mut reflections, "").changed() {
+                    environment.reflections = reflections.then(ReflectionsDesc::default);
+                }
                 ui.end_row();
+                if let Some(settings) = &mut environment.reflections {
+                    ui.label("Reflection mode").on_hover_text(
+                        "Auto traces the scene wherever the GPU has ray queries and marches                          the screen where it doesn't; the other two say which",
+                    );
+                    egui::ComboBox::from_id_salt("reflection_mode")
+                        .selected_text(format!("{:?}", settings.mode))
+                        .show_ui(ui, |ui| {
+                            for mode in [
+                                ReflectionModeDesc::Auto,
+                                ReflectionModeDesc::ScreenSpace,
+                                ReflectionModeDesc::RayTraced,
+                            ] {
+                                ui.selectable_value(
+                                    &mut settings.mode,
+                                    mode,
+                                    format!("{mode:?}"),
+                                );
+                            }
+                        });
+                    ui.end_row();
+                    ui.label("Reflection rays")
+                        .on_hover_text("Ray traced only: rays per pixel");
+                    egui::ComboBox::from_id_salt("reflection_resolution")
+                        .selected_text(format!("{:?}", settings.resolution))
+                        .show_ui(ui, |ui| {
+                            for resolution in [
+                                ReflectionResolutionDesc::Half,
+                                ReflectionResolutionDesc::Full,
+                            ] {
+                                ui.selectable_value(
+                                    &mut settings.resolution,
+                                    resolution,
+                                    format!("{resolution:?}"),
+                                );
+                            }
+                        });
+                    ui.end_row();
+                    ui.label("Reflection distance").on_hover_text(
+                        "Ray traced only: how far a ray goes, and how far from the camera a                          mesh joins the ray scene",
+                    );
+                    ui.add(egui::Slider::new(&mut settings.distance, 10.0..=1000.0).suffix(" m"));
+                    ui.end_row();
+                    ui.label("Reflection roughness").on_hover_text(
+                        "The roughness a surface stops taking the trace at. The ray-traced                          path reaches further than this on its own",
+                    );
+                    ui.add(egui::Slider::new(&mut settings.max_roughness, 0.0..=1.0));
+                    ui.end_row();
+                }
                 ui.label("Gravity");
                 ui.horizontal(|ui| {
                     for component in &mut environment.gravity {

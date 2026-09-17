@@ -152,6 +152,10 @@ pub const BUILTIN_SHADERS: &[(&str, &str)] = &[
     ("ray_denoise.wgsl", include_str!("shaders/ray_denoise.wgsl")),
     ("ray_skin.wgsl", include_str!("shaders/ray_skin.wgsl")),
     ("ray_terrain.wgsl", include_str!("shaders/ray_terrain.wgsl")),
+    (
+        "probe_rays_traced.wgsl",
+        include_str!("shaders/probe_rays_traced.wgsl"),
+    ),
 ];
 
 /// A preprocessing error, with the file and line it happened at.

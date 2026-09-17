@@ -348,6 +348,14 @@ fn shade_hit(surface: RaySurface, direction: vec3<f32>) -> vec3<f32> {
             surface.albedo, surface.metallic, surface.roughness, f0,
         );
     }
+    // The point and spot lights. Inside the camera's frustum the cluster grid is exactly the
+    // list of lights that reach this point, and reading it is a few texels. Outside it there
+    // is no grid -- it was built for the view -- and a reflection or a probe ray spends most of
+    // its time out there, so the frame's lights are walked instead. That is O(lights) at a hit
+    // rather than O(lights in a cluster), which is the price of lighting what the camera
+    // cannot see; the roadmap's plan was to light nothing there, and a room lit by one lamp
+    // showed what that costs (the probes held four fifths of the light the path tracer found).
+    // The list is the frame's own: lights whose range reaches the view at all.
     if ray_inside_view(surface.position) {
         let clip = frame.view_proj * vec4<f32>(surface.position, 1.0);
         let ndc = clip.xy / clip.w;
@@ -361,6 +369,18 @@ fn shade_hit(surface: RaySurface, direction: vec3<f32>) -> vec3<f32> {
         let range = cluster_range(cluster_of(pixel, surface.position));
         for (var i = 0u; i < range.y; i++) {
             let light = local_light(cluster_light(range.x + i));
+            color += local_light_contribution(
+                light, surface.position, n, v,
+                surface.albedo, surface.metallic, surface.roughness, f0,
+            );
+        }
+    } else {
+        for (var i = 0u; i < frame.light_counts.y; i++) {
+            let light = local_light(i);
+            // The range check the cluster grid would have done.
+            if distance(light.position_range.xyz, surface.position) > light.position_range.w {
+                continue;
+            }
             color += local_light_contribution(
                 light, surface.position, n, v,
                 surface.albedo, surface.metallic, surface.roughness, f0,

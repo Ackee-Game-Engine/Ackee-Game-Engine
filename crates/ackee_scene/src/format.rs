@@ -69,12 +69,114 @@ pub struct EnvironmentDesc {
     /// keep their baked light probe volumes.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub dynamic_gi: bool,
-    /// Screen-space reflections on smooth surfaces. Off by default, and ignored on
-    /// WebGL2-class GPUs.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub reflections: bool,
+    /// Reflections on smooth surfaces, over the reflection probes and the sky. Off by
+    /// default, and ignored on WebGL2-class GPUs. `reflections: true` in an older scene file
+    /// still reads, as the defaults.
+    #[serde(
+        default,
+        deserialize_with = "reflections_field",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub reflections: Option<ReflectionsDesc>,
     /// Seed for gameplay random numbers and particles, so runs repeat exactly.
     pub seed: u32,
+}
+
+/// How reflections are traced.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ReflectionModeDesc {
+    /// Ray traced where the GPU has ray queries, and screen space everywhere else.
+    #[default]
+    Auto,
+    /// Always the screen-space trace, even on a GPU that could trace the scene.
+    ScreenSpace,
+    /// Ray traced. On a GPU without ray queries the screen-space trace stands in.
+    RayTraced,
+}
+
+/// Rays per pixel for the ray-traced reflections.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ReflectionResolutionDesc {
+    /// A ray per 2x2 pixels, denoised back up.
+    #[default]
+    Half,
+    /// A ray per pixel.
+    Full,
+}
+
+/// Reflections on smooth surfaces. The Full tier only.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ReflectionsDesc {
+    pub mode: ReflectionModeDesc,
+    /// Ray traced: rays per pixel.
+    pub resolution: ReflectionResolutionDesc,
+    /// Ray traced: how far a ray travels, and how far from the camera a mesh joins the ray
+    /// scene, in meters.
+    pub distance: f32,
+    /// Roughness at which a surface stops taking the traced reflection and keeps only the
+    /// environment's. The ray-traced path reaches further than this on its own.
+    pub max_roughness: f32,
+}
+
+impl Default for ReflectionsDesc {
+    fn default() -> Self {
+        Self {
+            mode: ReflectionModeDesc::Auto,
+            resolution: ReflectionResolutionDesc::Half,
+            distance: 250.0,
+            max_roughness: 0.4,
+        }
+    }
+}
+
+/// Reads `reflections:` from a scene file. Scenes written before Phase 16 say `true`, which
+/// there is no reason to make them stop saying, so this takes a flag as well as the settings:
+///
+/// - `reflections: true` — the defaults, which are `Auto`: traced wherever the GPU can.
+/// - `reflections: false` — off, as leaving the field out is.
+/// - `reflections: (mode: RayTraced, distance: 80.0)` — the settings, the rest defaulted.
+/// - `reflections: Some((...))` and `None` — what the editor writes back, since the field is
+///   an `Option` and that is how serde spells one.
+fn reflections_field<'de, D>(deserializer: D) -> Result<Option<ReflectionsDesc>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    struct Field;
+
+    impl<'de> serde::de::Visitor<'de> for Field {
+        type Value = Option<ReflectionsDesc>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("`true`, `false`, or reflection settings")
+        }
+
+        fn visit_bool<E: serde::de::Error>(self, on: bool) -> Result<Self::Value, E> {
+            Ok(on.then(ReflectionsDesc::default))
+        }
+
+        fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+
+        fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+
+        fn visit_some<D: serde::Deserializer<'de>>(
+            self,
+            deserializer: D,
+        ) -> Result<Self::Value, D::Error> {
+            ReflectionsDesc::deserialize(deserializer).map(Some)
+        }
+
+        fn visit_map<A: serde::de::MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+            ReflectionsDesc::deserialize(serde::de::value::MapAccessDeserializer::new(map))
+                .map(Some)
+        }
+    }
+
+    deserializer.deserialize_any(Field)
 }
 
 /// Screen-space ambient occlusion settings.
@@ -120,7 +222,7 @@ impl Default for EnvironmentDesc {
             ambient_occlusion: None,
             anti_aliasing: AntiAliasingDesc::None,
             dynamic_gi: false,
-            reflections: false,
+            reflections: None,
             seed: 1,
         }
     }
@@ -1898,6 +2000,38 @@ pub fn merge_prefab(template: EntityDesc, instance: &EntityDesc) -> EntityDesc {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `reflections: true` is what every scene written before Phase 16 says, and it has to go
+    /// on meaning what it meant: reflections, at the defaults.
+    #[test]
+    fn the_old_reflections_flag_still_reads() {
+        let on: EnvironmentDesc = ron::from_str("(reflections: true)").unwrap();
+        assert_eq!(on.reflections, Some(ReflectionsDesc::default()));
+        let off: EnvironmentDesc = ron::from_str("(reflections: false)").unwrap();
+        assert_eq!(off.reflections, None, "and `false` still means off");
+        let absent: EnvironmentDesc = ron::from_str("()").unwrap();
+        assert_eq!(absent.reflections, None);
+
+        let settings: EnvironmentDesc =
+            ron::from_str("(reflections: (mode: RayTraced, distance: 80.0))").unwrap();
+        let settings = settings.reflections.expect("the field was given");
+        assert_eq!(settings.mode, ReflectionModeDesc::RayTraced);
+        assert_eq!(settings.distance, 80.0);
+        assert_eq!(
+            settings.max_roughness,
+            ReflectionsDesc::default().max_roughness,
+            "what the file leaves out keeps its default"
+        );
+
+        // And what the editor writes back — an `Option`, as serde spells one — reads as itself.
+        let environment = EnvironmentDesc {
+            reflections: Some(settings),
+            ..Default::default()
+        };
+        let written = ron::to_string(&environment).unwrap();
+        let again: EnvironmentDesc = ron::from_str(&written).unwrap();
+        assert_eq!(again.reflections, Some(settings));
+    }
 
     #[test]
     fn joints_parse_with_defaults() {

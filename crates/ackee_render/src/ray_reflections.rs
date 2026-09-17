@@ -19,8 +19,6 @@ use std::borrow::Cow;
 use ackee_core::math::Mat4;
 use bytemuck::{Pod, Zeroable};
 
-use crate::ray_scene::RayScene;
-
 /// The traced radiance and the denoiser's history.
 const REFLECTION_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// The hit point's motion in normalized device coordinates, in rg. Four channels rather than
@@ -85,8 +83,6 @@ struct Targets {
 
 /// The pipelines, layouts and targets of the traced reflections.
 pub(crate) struct RayReflections {
-    /// Bind group 1 of the trace: the arena, the table and the acceleration structures.
-    scene_layout: wgpu::BindGroupLayout,
     /// Bind group 2 of the trace: the parameters, the pre-pass and the targets.
     trace_layout: wgpu::BindGroupLayout,
     /// The denoiser's one bind group.
@@ -94,7 +90,6 @@ pub(crate) struct RayReflections {
     trace: wgpu::ComputePipeline,
     temporal: wgpu::ComputePipeline,
     atrous: wgpu::ComputePipeline,
-    sampler: wgpu::Sampler,
     /// 1x1 black: what the shading reads where nothing traced.
     empty: wgpu::TextureView,
     targets: Option<Targets>,
@@ -126,7 +121,8 @@ impl RayReflections {
         queue: &wgpu::Queue,
         shaders: &RayShaders<'_>,
         frame_layout: &wgpu::BindGroupLayout,
-        texture_capacity: u32,
+        // The ray scene's bind group layout, which the trace binds as group 1.
+        scene_layout: &wgpu::BindGroupLayout,
         // Whether the pre-pass's depth copy is filterable (`Rgba8Unorm` where the GPU cannot
         // render to 32-bit float textures, `R32Float` otherwise). Both are only read texel by
         // texel here, but a bind group's sample type has to match the view's exactly.
@@ -134,49 +130,6 @@ impl RayReflections {
         cache: Option<&wgpu::PipelineCache>,
     ) -> Self {
         let compute = wgpu::ShaderStages::COMPUTE;
-        let storage_buffer = |binding| wgpu::BindGroupLayoutEntry {
-            binding,
-            visibility: compute,
-            ty: wgpu::BindingType::Buffer {
-                ty: wgpu::BufferBindingType::Storage { read_only: true },
-                has_dynamic_offset: false,
-                min_binding_size: None,
-            },
-            count: None,
-        };
-        let scene_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("ackee ray scene layout"),
-            entries: &[
-                storage_buffer(0),
-                storage_buffer(1),
-                storage_buffer(2),
-                storage_buffer(3),
-                wgpu::BindGroupLayoutEntry {
-                    binding: 4,
-                    visibility: compute,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: std::num::NonZeroU32::new(texture_capacity),
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 5,
-                    visibility: compute,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 6,
-                    visibility: compute,
-                    ty: wgpu::BindingType::AccelerationStructure {
-                        vertex_return: false,
-                    },
-                    count: None,
-                },
-            ],
-        });
         let uniform = |binding| wgpu::BindGroupLayoutEntry {
             binding,
             visibility: compute,
@@ -253,7 +206,7 @@ impl RayReflections {
         let trace_pipeline_layout =
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("ackee ray reflections"),
-                bind_group_layouts: &[Some(frame_layout), Some(&scene_layout), Some(&trace_layout)],
+                bind_group_layouts: &[Some(frame_layout), Some(scene_layout), Some(&trace_layout)],
                 immediate_size: 0,
             });
         let denoise_pipeline_layout =
@@ -319,18 +272,8 @@ impl RayReflections {
                 &denoise_module,
                 "cs_atrous",
             ),
-            scene_layout,
             trace_layout,
             denoise_layout,
-            sampler: device.create_sampler(&wgpu::SamplerDescriptor {
-                label: Some("ackee ray sampler"),
-                address_mode_u: wgpu::AddressMode::Repeat,
-                address_mode_v: wgpu::AddressMode::Repeat,
-                mag_filter: wgpu::FilterMode::Linear,
-                min_filter: wgpu::FilterMode::Linear,
-                mipmap_filter: wgpu::MipmapFilterMode::Linear,
-                ..Default::default()
-            }),
             empty: empty.create_view(&Default::default()),
             targets: None,
             generation: 0,
@@ -484,51 +427,6 @@ impl RayReflections {
         self.frame = self.frame.wrapping_add(1);
     }
 
-    /// The bind group for the ray scene. wgpu checks at bind-group creation that the TLAS has
-    /// been built, and the TLAS is rebuilt every frame, so this is made inside the reflection
-    /// pass rather than kept: the build pass has just recorded into the same encoder.
-    fn scene_group(
-        &self,
-        device: &wgpu::Device,
-        scene: &RayScene,
-        textures: &[&wgpu::TextureView],
-    ) -> wgpu::BindGroup {
-        device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("ackee ray scene"),
-            layout: &self.scene_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: scene.arena().vertex_buffer().as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: scene.arena().index_buffer().as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: scene.objects().as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: scene.materials().buffer().as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 4,
-                    resource: wgpu::BindingResource::TextureViewArray(textures),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 5,
-                    resource: wgpu::BindingResource::Sampler(&self.sampler),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 6,
-                    resource: scene.tlas().as_binding(),
-                },
-            ],
-        })
-    }
-
     /// Traces the reflections and denoises them. `frame_group` is the lighting's bind group 0.
     #[allow(
         clippy::too_many_arguments,
@@ -538,8 +436,7 @@ impl RayReflections {
         &self,
         device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,
-        scene: &RayScene,
-        textures: &[&wgpu::TextureView],
+        scene_group: &wgpu::BindGroup,
         frame_group: &wgpu::BindGroup,
         depth: &wgpu::TextureView,
         normals: &wgpu::TextureView,
@@ -614,7 +511,6 @@ impl RayReflections {
         };
         let temporal_group = denoise_group(&targets.traced, &targets.accumulated_view);
         let atrous_group = denoise_group(&targets.accumulated_view, &targets.resolved);
-        let scene_group = self.scene_group(device, scene, textures);
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("ackee ray-traced reflections"),
@@ -622,7 +518,7 @@ impl RayReflections {
             });
             pass.set_pipeline(&self.trace);
             pass.set_bind_group(0, frame_group, &[]);
-            pass.set_bind_group(1, &scene_group, &[]);
+            pass.set_bind_group(1, scene_group, &[]);
             pass.set_bind_group(2, &trace_group, &[]);
             pass.dispatch_workgroups(groups.0, groups.1, 1);
         }

@@ -331,6 +331,8 @@ fn octahedral_uv(direction: Vec3) -> ackee_core::math::Vec2 {
 /// The probe passes' preprocessed sources.
 pub(crate) struct ProbeShaders<'a> {
     pub rays: &'a str,
+    /// The same rays against the acceleration structures, where the GPU has them.
+    pub traced_rays: Option<&'a str>,
     pub blend: &'a str,
     pub classify: &'a str,
     pub debug: &'a str,
@@ -359,6 +361,9 @@ struct Layouts {
 
 struct Pipelines {
     rays: wgpu::ComputePipeline,
+    /// The ray pass that traces the scene instead of marching the clipmap. `None` on a GPU
+    /// without ray queries.
+    traced_rays: Option<wgpu::ComputePipeline>,
     irradiance: wgpu::ComputePipeline,
     distance: wgpu::ComputePipeline,
     classify: wgpu::ComputePipeline,
@@ -398,12 +403,20 @@ impl ProbeVolumes {
         device: &wgpu::Device,
         shaders: &ProbeShaders<'_>,
         frame_layout: &wgpu::BindGroupLayout,
+        ray_scene_layout: Option<&wgpu::BindGroupLayout>,
         clipmap: [&wgpu::TextureView; 3],
         clipmap_frame: &wgpu::Buffer,
         cache: Option<&wgpu::PipelineCache>,
     ) -> Self {
         let layouts = Layouts::new(device);
-        let pipelines = Pipelines::new(device, &layouts, shaders, frame_layout, cache);
+        let pipelines = Pipelines::new(
+            device,
+            &layouts,
+            shaders,
+            frame_layout,
+            ray_scene_layout,
+            cache,
+        );
         let frame = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("ackee probe frame"),
             size: size_of::<FrameUniform>() as u64,
@@ -546,9 +559,17 @@ impl ProbeVolumes {
         device: &wgpu::Device,
         shaders: &ProbeShaders<'_>,
         frame_layout: &wgpu::BindGroupLayout,
+        ray_scene_layout: Option<&wgpu::BindGroupLayout>,
         cache: Option<&wgpu::PipelineCache>,
     ) {
-        self.pipelines = Pipelines::new(device, &self.layouts, shaders, frame_layout, cache);
+        self.pipelines = Pipelines::new(
+            device,
+            &self.layouts,
+            shaders,
+            frame_layout,
+            ray_scene_layout,
+            cache,
+        );
     }
 
     /// Places the cascades around the camera and counts the frame, which picks the probes
@@ -573,7 +594,19 @@ impl ProbeVolumes {
 
     /// Records the ray and blend passes. `frame` is the renderer's frame bind group, which the
     /// rays read the sky from.
-    pub fn record(&self, encoder: &mut wgpu::CommandEncoder, frame: &wgpu::BindGroup) {
+    /// Whether the probes can trace the scene rather than march the clipmap on this device.
+    pub fn can_trace(&self) -> bool {
+        self.pipelines.traced_rays.is_some()
+    }
+
+    /// `ray_scene` is this frame's ray-scene bind group, on a frame that traces; without one
+    /// the probes march the voxel clipmap as they always have.
+    pub fn record(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        frame: &wgpu::BindGroup,
+        ray_scene: Option<&wgpu::BindGroup>,
+    ) {
         // The blend passes read the value a probe already had, so each atlas keeps a copy of
         // itself from before this frame. A probe that isn't updating is simply left alone.
         for atlas in [&self.irradiance, &self.distance] {
@@ -588,9 +621,18 @@ impl ProbeVolumes {
                 label: Some("ackee probe rays"),
                 timestamp_writes: None,
             });
-            pass.set_pipeline(&self.pipelines.rays);
-            pass.set_bind_group(0, frame, &[]);
-            pass.set_bind_group(1, &self.clipmap_group, &[]);
+            match ray_scene.zip(self.pipelines.traced_rays.as_ref()) {
+                Some((scene, traced)) => {
+                    pass.set_pipeline(traced);
+                    pass.set_bind_group(0, frame, &[]);
+                    pass.set_bind_group(1, scene, &[]);
+                }
+                None => {
+                    pass.set_pipeline(&self.pipelines.rays);
+                    pass.set_bind_group(0, frame, &[]);
+                    pass.set_bind_group(1, &self.clipmap_group, &[]);
+                }
+            }
             pass.set_bind_group(2, &self.rays_group, &[]);
             pass.dispatch_workgroups(PROBE_RAYS.div_ceil(RAYS_PER_GROUP), UPDATING, 1);
         }
@@ -922,6 +964,7 @@ impl Pipelines {
         layouts: &Layouts,
         shaders: &ProbeShaders<'_>,
         frame_layout: &wgpu::BindGroupLayout,
+        ray_scene_layout: Option<&wgpu::BindGroupLayout>,
         cache: Option<&wgpu::PipelineCache>,
     ) -> Self {
         let compute = |label, source: &str, entry, groups: &[Option<&wgpu::BindGroupLayout>]| {
@@ -954,6 +997,19 @@ impl Pipelines {
                     Some(&layouts.rays),
                 ],
             ),
+            // The traced pass has no clipmap group: it reads the ray scene at group 1
+            // instead, which is where `common/ray_scene.wgsl` puts it everywhere.
+            traced_rays: shaders
+                .traced_rays
+                .zip(ray_scene_layout)
+                .map(|(source, scene)| {
+                    compute(
+                        "ackee probe rays (traced)",
+                        source,
+                        "cs_rays",
+                        &[Some(frame_layout), Some(scene), Some(&layouts.rays)],
+                    )
+                }),
             irradiance: compute(
                 "ackee probe irradiance",
                 shaders.blend,

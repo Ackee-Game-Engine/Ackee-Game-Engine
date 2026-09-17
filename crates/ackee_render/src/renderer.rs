@@ -1043,6 +1043,11 @@ impl Renderer {
             cache,
         );
         let mut terrain = crate::terrain::TerrainGpu::new(&device, mesh_storage);
+        // The ray scene follows the device, not the tier, like the clipmap below it: forcing
+        // the Downlevel tier and back must not have to refill the arena. It is built before the
+        // probes, which trace it wherever they can.
+        let ray_scene = (caps.ray_query && caps.bindless_materials)
+            .then(|| RayScene::new(&device, &shaders.ray_scene(), &terrain.layout, cache));
         // After the terrain renderer: the clipmap's ground pass reads height samples through
         // a terrain's own bind group.
         let voxels = mesh_storage.then(|| {
@@ -1065,15 +1070,12 @@ impl Renderer {
                         &device,
                         &shaders.probes(),
                         frame_layout,
+                        ray_scene.as_ref().map(RayScene::layout),
                         clipmap.textures(),
                         clipmap.frame_buffer(),
                         cache,
                     )
                 });
-        // The ray scene follows the device, not the tier, like the clipmap above it: forcing
-        // the Downlevel tier and back must not have to refill the arena.
-        let ray_scene = (caps.ray_query && caps.bindless_materials)
-            .then(|| RayScene::new(&device, &shaders.ray_scene(), &terrain.layout, cache));
         let ray_reflections = ray_scene.as_ref().map(|scene| {
             crate::ray_reflections::RayReflections::new(
                 &device,
@@ -1082,7 +1084,7 @@ impl Renderer {
                 frame_layout_full
                     .as_ref()
                     .expect("ray queries need the Full tier"),
-                scene.materials().texture_capacity(),
+                scene.layout(),
                 shaders.packed_depth,
                 cache,
             )
@@ -1657,7 +1659,13 @@ impl Renderer {
             &mut self.probes,
             self.frame_layout_full.as_ref().filter(|_| full),
         ) {
-            probes.rebuild_pipelines(&self.device, &shaders.probes(), frame_layout, cache);
+            probes.rebuild_pipelines(
+                &self.device,
+                &shaders.probes(),
+                frame_layout,
+                self.ray_scene.as_ref().map(RayScene::layout),
+                cache,
+            );
         }
         if let Some(reflection_probes) = &mut self.reflection_probes {
             reflection_probes.rebuild_pipelines(&self.device, &shaders.reflection_probes(), cache);
@@ -1719,7 +1727,7 @@ impl Renderer {
                         &self.queue,
                         &shaders.ray(),
                         frame_layout,
-                        scene.materials().texture_capacity(),
+                        scene.layout(),
                         shaders.packed_depth,
                         cache,
                     )
@@ -2938,10 +2946,20 @@ impl Renderer {
         if !taa && self.screen_space.history.view_proj.is_some() {
             self.screen_space.reset_history();
         }
+        // Two gates, not one. The reflections trace when the scene asks for it; the probes
+        // trace whenever the GPU can, because the structures are a better scene than the
+        // clipmap whatever the reflections are set to. Either one builds the ray scene.
+        let traced_reflections = self.ray_traced_reflections(reflections);
+        let probes_trace_rays = self.ray_tracing()
+            && self.has_probes()
+            && self
+                .probes
+                .as_ref()
+                .is_some_and(crate::ddgi::ProbeVolumes::can_trace);
+        let ray_traced = traced_reflections || probes_trace_rays;
         // The ray-traced pass needs the pre-pass's depth and normals, so it asks for the
         // pre-pass the way the screen-space one does.
-        let ray_traced = self.ray_traced_reflections(reflections);
-        if ray_traced {
+        if traced_reflections {
             let scale = reflections.map_or(2, |settings| settings.resolution.scale());
             let traced = self
                 .ray_reflections
@@ -2953,7 +2971,7 @@ impl Renderer {
             ambient_occlusion: ambient_occlusion.is_some(),
             reflections: reflections.is_some(),
             screen_generation: self.screen_space.generation,
-            traced_reflections: ray_traced,
+            traced_reflections,
             ray_generation: self.ray_reflections.as_ref().map_or(0, |t| t.generation),
         };
         if frame_textures != self.frame_textures {
@@ -3018,7 +3036,7 @@ impl Renderer {
             ],
             // The traced texture is at the traced resolution, so a fragment's pixel scales by
             // the frame's size; sampling it bilinearly is what fills in between the rays.
-            reflections: match reflections.filter(|_| ray_traced) {
+            reflections: match reflections.filter(|_| traced_reflections) {
                 Some(settings) => [
                     settings.cut(true),
                     1.0 / self.width as f32,
@@ -3113,13 +3131,29 @@ impl Renderer {
         let mut shadow_candidates: Vec<(Draw, Aabb)> = Vec::new();
         // Meshes to voxelize: opaque ones wherever they are, since indirect light comes from
         // what the camera can't see as much as from what it can.
-        let voxelize = self.has_voxel_clipmap();
+        // Where the probes trace, the clipmap has nothing left to do: it is built only if the
+        // game asks for it, the debug view shows it, or the reflection probes still trace it.
+        let voxelize = self.has_voxel_clipmap()
+            && (!probes_trace_rays
+                || self.voxels.as_ref().is_some_and(|v| v.settings().enabled)
+                || self.debug_view == DebugView::Voxels
+                || !content.reflection_probes.is_empty());
         let trace_probes = self.has_probes();
         let mut voxel_objects: Vec<VoxelObject> = Vec::new();
         // Geometry to trace: opaque and masked meshes within the ray distance, in view or not,
         // since a mirror shows what the camera can't. Skinned meshes are posed into arena
         // copies of their own, so they go on a list of their own.
-        let ray_distance = reflections.map_or(0.0, |r| r.distance.max(0.0));
+        let mut ray_distance = reflections
+            .filter(|_| traced_reflections)
+            .map_or(0.0, |r| r.distance.max(0.0));
+        if probes_trace_rays && let Some(volumes) = self.probes.as_ref() {
+            // A probe's ray stops at its cascade's own width, so the scene has to reach that
+            // far around the camera whatever the reflections asked for.
+            let settings = volumes.settings();
+            let reach = settings.spacing_of(crate::ddgi::PROBE_CASCADES - 1)
+                * crate::ddgi::PROBE_COUNTS[0] as f32;
+            ray_distance = ray_distance.max(reach);
+        }
         let mut ray_instances: Vec<RayInstance> = Vec::new();
         let mut ray_skinned: Vec<crate::ray_scene::RaySkinned> = Vec::new();
         let mut culled = 0;
@@ -3633,7 +3667,7 @@ impl Renderer {
             ),
             _ => Vec::new(),
         };
-        if let Some(traced) = self.ray_reflections.as_mut().filter(|_| ray_traced) {
+        if let Some(traced) = self.ray_reflections.as_mut().filter(|_| traced_reflections) {
             let settings = reflections.expect("tracing implies reflections");
             traced.prepare(
                 &self.queue,
@@ -3795,6 +3829,19 @@ impl Renderer {
                 }
             });
         }
+        // The acceleration structures everything that traces reads. They outlive the frame (a
+        // static mesh's is built once), so the resource is declared rather than a texture; the
+        // pass is kept because the probes or the reflections read it.
+        let ray_structures = ray_scene.as_ref().filter(|_| ray_traced).map(|scene| {
+            let structures = graph.declare("ray scene");
+            graph.add_pass(
+                "build acceleration structures",
+                &[],
+                &[structures],
+                move |ctx| scene.record(ctx.encoder),
+            );
+            structures
+        });
         // The clipmap outlives the frame: it is imported rather than declared, so that the
         // voxelize passes run even when nothing this frame reads it (the game may still ask
         // for a cascade, and the passes past this milestone will).
@@ -3808,18 +3855,32 @@ impl Renderer {
             });
             imported
         });
-        // The probes trace the clipmap, so they follow it; their atlases outlive the frame
-        // (each update blends into the last one), so they are imported like the clipmap.
+        // The probes read the scene one of two ways: the acceleration structures where the GPU
+        // has them, or the voxel clipmap. Their atlases outlive the frame (each update blends
+        // into the last one), so they are imported like the clipmap.
         let probe_atlas = probes
             .as_ref()
             .filter(|_| trace_probes)
-            .zip(voxel_clipmap)
-            .map(|(volumes, clipmap)| {
+            .and_then(|volumes| {
+                let ray_textures = &ray_textures;
+                // A frame that traces reads the structures; one that doesn't needs a clipmap,
+                // and without either there is nothing for a probe to see.
+                let source = match probes_trace_rays {
+                    true => ray_structures?,
+                    false => voxel_clipmap?,
+                };
                 let atlas = graph.import("probe irradiance", volumes.view());
-                graph.add_pass("probe update", &[clipmap], &[atlas], |ctx| {
-                    volumes.record(ctx.encoder, frame_bind_group);
+                let reads = [source, light_clusters, shadow_map];
+                graph.add_pass("probe update", &reads, &[atlas], move |ctx| {
+                    // The scene group is made here for the same reason the reflections make
+                    // theirs here: the TLAS it names was built into this encoder a moment ago.
+                    let scene = ray_scene
+                        .as_ref()
+                        .filter(|_| probes_trace_rays)
+                        .map(|scene| scene.bind_group(device, ray_textures));
+                    volumes.record(ctx.encoder, frame_bind_group, scene.as_ref());
                 });
-                atlas
+                Some(atlas)
             });
         // The reflection probes trace the same clipmap the dynamic probes do.
         if let (Some(cubes), Some(clipmap)) = (
@@ -3932,32 +3993,26 @@ impl Renderer {
                     );
                 },
             );
-            // The acceleration structures the reflection pass traces. They outlive the frame
-            // (a BLAS is built once), so the resource is declared rather than a texture; the
-            // pass is kept because the traced reflections read it.
-            if let (Some(scene), Some(traced_pass)) = (
-                ray_scene.as_ref().filter(|_| ray_traced),
-                ray_reflections.as_ref().filter(|_| ray_traced),
+            if let (Some(scene), Some(traced_pass), Some(structures)) = (
+                ray_scene.as_ref().filter(|_| traced_reflections),
+                ray_reflections.as_ref().filter(|_| traced_reflections),
+                ray_structures,
             ) {
-                let structures = graph.declare("ray scene");
-                graph.add_pass(
-                    "build acceleration structures",
-                    &[],
-                    &[structures],
-                    move |ctx| scene.record(ctx.encoder),
-                );
                 let target = graph.import("traced reflections", traced_pass.resolved_view(true));
                 let ray_textures = &ray_textures;
                 graph.add_pass(
                     "ray-traced reflections",
-                    &[structures, scene_depth, normals],
+                    &[structures, scene_depth, normals, light_clusters, shadow_map],
                     &[target],
                     move |ctx| {
+                        // The group is made here rather than kept: wgpu checks that the TLAS
+                        // it names has been built, and the pass above has just built it into
+                        // this very encoder.
+                        let scene_group = scene.bind_group(device, ray_textures);
                         traced_pass.record(
                             device,
                             ctx.encoder,
-                            scene,
-                            ray_textures,
+                            &scene_group,
                             frame_bind_group,
                             screen_space.depth_view(),
                             screen_space.normal_view(),
@@ -4189,7 +4244,7 @@ impl Renderer {
             self.screen_space.set_colour_valid();
         }
         if let Some(traced) = self.ray_reflections.as_mut() {
-            if ray_traced {
+            if traced_reflections {
                 traced.set_history_valid();
             } else {
                 // A frame that traced nothing leaves a history of another camera and another
@@ -4648,6 +4703,7 @@ struct BuiltShaders {
     ray_denoise: Option<String>,
     ray_skin: Option<String>,
     ray_terrain: Option<String>,
+    probe_rays_traced: Option<String>,
     /// Built with `DEPTH_PACKED`: the pre-pass depth goes into 8-bit channels.
     packed_depth: bool,
 }
@@ -4713,6 +4769,10 @@ impl BuiltShaders {
                 .ray_query
                 .then(|| sources.build("ray_terrain.wgsl", defines))
                 .transpose()?,
+            probe_rays_traced: caps
+                .ray_query
+                .then(|| sources.build("probe_rays_traced.wgsl", defines))
+                .transpose()?,
             packed_depth,
         })
     }
@@ -4766,6 +4826,7 @@ impl BuiltShaders {
     fn probes(&self) -> ProbeShaders<'_> {
         ProbeShaders {
             rays: &self.probe_rays,
+            traced_rays: self.probe_rays_traced.as_deref(),
             blend: &self.probe_blend,
             classify: &self.probe_classify,
             debug: &self.probe_debug,

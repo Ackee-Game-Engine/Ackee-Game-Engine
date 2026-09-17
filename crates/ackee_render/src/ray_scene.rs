@@ -707,6 +707,11 @@ pub(crate) struct RayScene {
     params_stride: u64,
     params_capacity: u32,
     build: RayBuild,
+    /// The bind group every pass that traces binds as group 1: the arena, the objects, the
+    /// material table, the bindless textures and the structures.
+    scene_layout: wgpu::BindGroupLayout,
+    /// Trilinear and repeating, for the maps a hit samples.
+    sampler: wgpu::Sampler,
     /// Whether more instances than the budget were offered; logged once.
     warned: bool,
     frame: u64,
@@ -731,9 +736,20 @@ impl RayScene {
     ) -> Self {
         let alignment = u64::from(device.limits().min_uniform_buffer_offset_alignment);
         let params_stride = (size_of::<[u32; 8]>() as u64).div_ceil(alignment) * alignment;
+        let materials = MaterialTable::new(device);
         Self {
+            scene_layout: scene_layout(device, materials.texture_capacity()),
+            sampler: device.create_sampler(&wgpu::SamplerDescriptor {
+                label: Some("ackee ray sampler"),
+                address_mode_u: wgpu::AddressMode::Repeat,
+                address_mode_v: wgpu::AddressMode::Repeat,
+                mag_filter: wgpu::FilterMode::Linear,
+                min_filter: wgpu::FilterMode::Linear,
+                mipmap_filter: wgpu::MipmapFilterMode::Linear,
+                ..Default::default()
+            }),
             arena: GeometryArena::new(device),
-            materials: MaterialTable::new(device),
+            materials,
             blas: HashMap::new(),
             skinned: HashMap::new(),
             terrain: HashMap::new(),
@@ -767,26 +783,63 @@ impl RayScene {
         self.compute = RaySceneCompute::new(device, shaders, terrain_layout, cache);
     }
 
+    /// The layout of [`Self::bind_group`], which every pass that traces uses as group 1.
+    pub fn layout(&self) -> &wgpu::BindGroupLayout {
+        &self.scene_layout
+    }
+
+    /// The bind group a traced pass binds as group 1.
+    ///
+    /// wgpu checks at bind-group creation that the TLAS has been built, and the TLAS is rebuilt
+    /// every frame, so this is made inside the pass that traces rather than kept: the build
+    /// pass has just recorded into the same encoder.
+    pub fn bind_group(
+        &self,
+        device: &wgpu::Device,
+        textures: &[&wgpu::TextureView],
+    ) -> wgpu::BindGroup {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("ackee ray scene"),
+            layout: &self.scene_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: self.arena.vertex_buffer().as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: self.arena.index_buffer().as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: self.objects.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: self.materials.buffer().as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::TextureViewArray(textures),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 6,
+                    resource: self.tlas.as_binding(),
+                },
+            ],
+        })
+    }
+
     pub fn arena_mut(&mut self) -> &mut GeometryArena {
         &mut self.arena
     }
 
-    pub fn arena(&self) -> &GeometryArena {
-        &self.arena
-    }
-
     pub fn materials(&self) -> &MaterialTable {
         &self.materials
-    }
-
-    /// The per-instance objects a hit's custom index points into.
-    pub fn objects(&self) -> &wgpu::Buffer {
-        &self.objects
-    }
-
-    /// This frame's top-level structure. Valid to bind only after [`Self::record`].
-    pub fn tlas(&self) -> &wgpu::Tlas {
-        &self.tlas
     }
 
     /// Forgets every BLAS, so the next frame builds them again. Called when the arena moves or
@@ -1395,6 +1448,54 @@ impl RaySceneCompute {
             terrain_layout: params_layout,
         }
     }
+}
+
+/// The layout every pass that traces binds as group 1. Must match `common/ray_scene.wgsl`.
+fn scene_layout(device: &wgpu::Device, texture_capacity: u32) -> wgpu::BindGroupLayout {
+    let compute = wgpu::ShaderStages::COMPUTE;
+    let storage = |binding| wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: compute,
+        ty: wgpu::BindingType::Buffer {
+            ty: wgpu::BufferBindingType::Storage { read_only: true },
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        },
+        count: None,
+    };
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("ackee ray scene layout"),
+        entries: &[
+            storage(0),
+            storage(1),
+            storage(2),
+            storage(3),
+            wgpu::BindGroupLayoutEntry {
+                binding: 4,
+                visibility: compute,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: std::num::NonZeroU32::new(texture_capacity),
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 5,
+                visibility: compute,
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 6,
+                visibility: compute,
+                ty: wgpu::BindingType::AccelerationStructure {
+                    vertex_return: false,
+                },
+                count: None,
+            },
+        ],
+    })
 }
 
 fn create_params_buffer(device: &wgpu::Device, stride: u64, entries: u32) -> wgpu::Buffer {

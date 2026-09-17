@@ -34,6 +34,7 @@ const MAX_BLUR_RADIUS: f32 = 3.0;
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct ReflectionParams {
     inverse_view_proj: [[f32; 4]; 4],
+    view_proj: [[f32; 4]; 4],
     previous_view_proj: [[f32; 4]; 4],
     size: [f32; 4],
     settings: [f32; 4],
@@ -55,6 +56,7 @@ pub(crate) struct RayShaders<'a> {
 /// What a frame's reflections are traced with.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ReflectionFrame {
+    /// The camera's view-projection *without* the temporal anti-aliasing jitter.
     pub view_proj: Mat4,
     /// How far a ray travels, in meters.
     pub distance: f32,
@@ -390,6 +392,7 @@ impl RayReflections {
         };
         let params = ReflectionParams {
             inverse_view_proj: frame.view_proj.inverse().to_cols_array_2d(),
+            view_proj: frame.view_proj.to_cols_array_2d(),
             previous_view_proj: self
                 .previous_view_proj
                 .unwrap_or(frame.view_proj)

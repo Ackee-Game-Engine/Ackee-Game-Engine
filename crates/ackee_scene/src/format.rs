@@ -2033,6 +2033,22 @@ mod tests {
         assert_eq!(again.reflections, Some(settings));
     }
 
+    /// And the sample the phase was written for asks for the traced path by name.
+    #[test]
+    fn the_showroom_asks_for_reflections() {
+        let level = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../samples/showroom_assets/level.ron");
+        let text = std::fs::read_to_string(&level).expect("the showroom's level");
+        let scene: SceneFile = ron::from_str(&text).expect("the showroom's level parses");
+        let reflections = scene
+            .environment
+            .reflections
+            .expect("a showroom without reflections is a room");
+        assert_eq!(reflections.mode, ReflectionModeDesc::Auto);
+        assert_eq!(reflections.resolution, ReflectionResolutionDesc::Half);
+        assert_eq!(reflections.distance, 60.0);
+    }
+
     #[test]
     fn joints_parse_with_defaults() {
         let entity: EntityDesc = ron::from_str(

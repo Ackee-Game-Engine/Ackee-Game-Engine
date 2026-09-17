@@ -19,7 +19,11 @@
 struct ReflectionParams {
     // The camera's inverse view-projection, for turning depth back into a world position.
     inverse_view_proj: mat4x4<f32>,
-    // Last frame's unjittered view-projection, for where a hit point used to be on screen.
+    // This frame's and last frame's view-projection *without* the temporal anti-aliasing
+    // jitter, for where a hit point is and was on screen. `frame.view_proj` carries the jitter,
+    // which would read as the hit point moving a fraction of a pixel every frame and set the
+    // denoiser chasing it.
+    view_proj: mat4x4<f32>,
     previous_view_proj: mat4x4<f32>,
     // x: traced pixels across, y: down, z: pixels per traced pixel, w: the frame counter
     size: vec4<f32>,
@@ -178,7 +182,7 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
     // Where the reflected point was on screen last frame, minus where it is now: the denoiser
     // follows the reflection rather than the surface, so a mirror's image tracks what moves in
     // it. The current point is the hit as it is now, not the surface that saw it.
-    let now = frame.view_proj * vec4<f32>(origin + direction * distance, 1.0);
+    let now = reflection.view_proj * vec4<f32>(origin + direction * distance, 1.0);
     let before = reflection.previous_view_proj * vec4<f32>(previous_world, 1.0);
     if now.w > 0.0 && before.w > 0.0 {
         textureStore(traced_motion, texel, vec4<f32>(now.xy / now.w - before.xy / before.w, 0.0, 0.0));

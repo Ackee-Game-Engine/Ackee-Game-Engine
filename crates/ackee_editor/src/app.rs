@@ -1307,7 +1307,7 @@ impl EditorApp {
                 })
                 .response
                 .on_hover_text(
-                    "Albedo, normals, how many lights shade each cluster, shadow cascades or overdraw",
+                    "Albedo, normals, how many lights shade each cluster, shadow cascades,                      overdraw, the voxel clipmap, the dynamic probes, or the traced reflections                      and how far their rays went",
                 );
             ui.toggle_value(&mut self.ui.physics_debug, "Physics")
                 .on_hover_text("Draw collider shapes, joints and contacts");
@@ -1372,6 +1372,20 @@ impl EditorApp {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let ms = self.ui.frame_time.as_secs_f32() * 1000.0;
                 ui.label(format!("{ms:.1} ms"));
+                if let Some(renderer) = self.editor.world().resource::<Renderer>() {
+                    let info = renderer.info();
+                    let label = if info.ray_query {
+                        format!("{} · {} · RT", info.adapter_name, info.tier.name())
+                    } else {
+                        format!("{} · {}", info.adapter_name, info.tier.name())
+                    };
+                    ui.label(label).on_hover_text(if info.ray_query {
+                        "This GPU traces reflections and probe rays in hardware"
+                    } else {
+                        "This GPU has no ray queries: reflections stay screen-space"
+                    });
+                    ui.separator();
+                }
                 if self.game_wants_input() {
                     ui.label(
                         RichText::new("Game has keyboard focus (Esc to release)")

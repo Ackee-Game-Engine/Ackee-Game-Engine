@@ -1,0 +1,10 @@
+[project]
+name = "showroom_rust"
+language = "rust"
+
+[game]
+scene = "../showroom_assets/level.ron"
+input = "../showroom_assets/input.ron"
+
+[window]
+title = "Ackee Showroom (Rust)"

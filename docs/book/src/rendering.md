@@ -275,16 +275,83 @@ WebGL2-class GPUs have no compute shaders and build no clipmap; they stay on bak
 environment: (reflections: true),
 ```
 
-Smooth surfaces then mirror what is on the screen: a polished floor shows the thing standing on
-it, a wet road shows the car. The engine traces those reflections against the depth of the
-frame it is about to draw and the colours of the one before it, so what they show is one frame
-old — which is what screen-space reflections always are.
+Smooth surfaces then mirror the scene: a polished floor shows the thing standing on it, a wet
+road shows the car, a mirror shows the room. How they do it depends on the GPU, and the one
+line above lets the engine pick:
+
+```ron
+environment: (reflections: (
+    mode: Auto,          // Auto, ScreenSpace or RayTraced
+    resolution: Half,    // ray traced: Half or Full — rays per pixel
+    distance: 250.0,     // ray traced: how far a ray goes, in meters
+    max_roughness: 0.4,  // where a surface stops taking the trace
+)),
+```
+
+**`Auto`** — the default, and what plain `reflections: true` means — traces the scene itself on
+a GPU with hardware ray tracing and marches the screen on one without.
+
+#### Traced against the scene
+
+Where the GPU can (see [GPU tiers](#gpu-tiers)), the engine builds the scene into acceleration
+structures every frame and traces a ray per pixel against them. That ray meets the real
+geometry, so the reflection can show what the screen cannot: what is behind the camera, what is
+off the sides of the frame, what is behind the surface doing the reflecting. A mirror on a wall
+shows the room behind you.
+
+What is in the ray scene:
+
+- every mesh within `distance` of the camera, in view or not;
+- skinned characters, posed each frame — a reflected character is in the pose it is in;
+- terrain, as a coarse grid per streamed tile;
+- foliage layers that cast shadows, as their coarsest level of detail. Grass, sprites and
+  particles stay out.
+
+What it will not do:
+
+- **Two bounces.** A ray that meets a mirror is shaded with the probes and the sky, not with a
+  second ray, so two mirrors facing each other show one reflection and then the room.
+- **Terrain's layers.** A traced hit on the ground shades as one plain rough surface: right
+  about where the light goes, wrong about the colour of the grass.
+- **The wind.** Reflected trees stand still.
+
+A frame that traces costs more than one that does not: the structures are rebuilt each frame,
+and the rays are shaded. `distance` is the dial — a 60 m hall does not need the 250 m default —
+and `resolution: Half` traces a ray per 2×2 pixels and denoises it back up, which is what most
+scenes should use.
+
+#### Marched across the screen
+
+Without ray queries — and with `mode: ScreenSpace`, on any GPU — the engine traces against the
+depth of the frame it is about to draw and the colours of the one before it, so what a
+reflection shows is one frame old. That is what screen-space reflections always are.
 
 They are only ever part of the answer. A ray that leaves the screen, finds nothing, or points
-back at the camera has nothing to show, and the surface falls back to the sky's reflection, as
-it did before. Rough surfaces take less of the traced reflection and past a point take none:
-the trace follows a mirror direction, and the engine does not blur it for rough materials.
+back at the camera has nothing to show, and the surface falls back to the reflection probes and
+then the sky. Where both paths are on, the traced result comes first and the screen-space one
+fills the pixels it skipped.
+
+#### Roughness
+
+`max_roughness` is where a surface stops taking the trace and keeps only the probes' and the
+sky's reflection. The screen-space trace follows a mirror direction with nothing to blur it, so
+it stops early (0.4 by default). The ray-traced one samples the surface's GGX lobe and its
+denoiser widens with roughness, so it carries to 0.8 whatever this says. Past that the probes
+and the prefiltered sky say much the same thing for a fraction of the cost.
+
 Ambient occlusion, if you have it on, also dims the sky's reflection in creases.
+
+#### Seeing what the rays did
+
+The editor's view menu has two debug views for this: **Traced reflections** shows what the rays
+found on its own, and **Reflection ray distance** shows how far each one went, white at the
+surface and black at `distance`. Both turn the trace on for the frame they are shown in, so you
+can look at a scene without editing it first. `ACKEE_RAY_TRACING=off` runs a whole session on
+the screen-space path, which is the quickest way to see what a GPU without ray queries makes of
+your scene.
+
+[`samples/showroom_rust`](samples.md) is the sample for all of this: two mirrors facing each
+other, a chrome sphere between them, a robot walking past and puddles that fill and drain.
 
 ### Reflection probes
 
@@ -311,6 +378,10 @@ corner overrides the big one covering the hall.
 It needs `dynamic_gi: true` in the same scene, since the cube map is traced from the voxels
 that setting builds.
 
+Probes matter even where the GPU traces: they are what a surface rougher than `max_roughness`
+reflects, and what a traced ray's *own* reflection comes from — the room inside the mirror
+inside the mirror.
+
 ### Giving WebGL2-class GPUs the same light
 
 They have none of this: no voxels, no probes, no reflections. What they do have is the baked
@@ -320,7 +391,7 @@ volumes from the probes the viewport is already tracing and writes the same file
 writes, in milliseconds rather than the path tracer's seconds, capturing the light that is
 actually in the room rather than tracing it again.
 
-WebGL2-class GPUs don't trace reflections.
+WebGL2-class GPUs don't trace reflections at all, in either sense.
 
 ## Ambient occlusion and anti-aliasing
 
@@ -366,6 +437,47 @@ Downlevel device renders on a desktop GPU:
 ```sh
 ACKEE_RENDER_TIER=downlevel ackee run my_game
 ```
+
+### Hardware ray tracing
+
+Ray tracing is not a third tier. It is a capability *on top of* Full, the way compressed
+textures are: a GPU either has it or it doesn't, and every feature that uses it says what it
+does without it.
+
+Today it turns on [traced reflections](#traced-against-the-scene) and lets the dynamic GI
+probes meet triangles instead of voxels, which is both more accurate and cheaper than building
+the voxels. Where it is off, reflections march the screen and the probes march the clipmap, and
+a scene renders either way with no change to it.
+
+The editor's status bar says which: the adapter's name, the tier, and `RT` where the GPU traces.
+To run a session as though it did not:
+
+```sh
+ACKEE_RAY_TRACING=off ackee run my_game
+```
+
+**Which GPUs.** A desktop card with hardware ray tracing traces on both Vulkan and D3D12. There
+is no Metal implementation yet.
+
+D3D12 has one catch worth knowing about: ray queries are Shader Model 6.5, and wgpu compiles
+HLSL with FXC — which stops at Shader Model 5.1 — unless DXC is there to be found. So on D3D12 a
+card that has the hardware reports the capability *missing* until you give it a compiler. Two
+ways to do that:
+
+Put `dxcompiler.dll` and `dxil.dll` next to the executable. They come from
+[DirectXShaderCompiler releases](https://github.com/microsoft/DirectXShaderCompiler/releases)
+(v1.8.2502 or newer), and wgpu loads them by itself.
+
+When ray tracing is off on a card that looks like it should trace, the log says which of these
+is missing:
+
+```
+INFO ackee_render::renderer: ray tracing is off; reflections take the screen-space path
+  reason="the D3D12 backend needs DXC for Shader Model 6.5: ..."
+```
+
+Vulkan needs none of this. The engine asks the adapter rather than checking a list of backends,
+so nothing here is a special case.
 
 ## Editing engine shaders
 

@@ -28,6 +28,8 @@ pub mod particles;
 mod pipeline_cache;
 mod post;
 mod probes;
+mod ray_reflections;
+mod ray_scene;
 pub mod reflection_probes;
 mod renderer;
 mod screen_space;
@@ -51,7 +53,10 @@ pub use foliage::{
 pub use gpu_scene::{OBJECT_CHUNK, RenderStats};
 pub use particles::ParticleEmitter;
 pub use pipeline_cache::set_pipeline_cache_directory;
-pub use post::{AmbientOcclusion, AntiAliasing, PostSettings, Reflections};
+pub use post::{
+    AmbientOcclusion, AntiAliasing, PostSettings, RAY_TRACED_MAX_ROUGHNESS, ReflectionMode,
+    ReflectionResolution, Reflections,
+};
 pub use reflection_probes::{MAX_REFLECTION_PROBES, REFLECTION_PROBE_SIZE};
 pub use renderer::{DebugView, MaterialTemplate};
 pub use renderer::{

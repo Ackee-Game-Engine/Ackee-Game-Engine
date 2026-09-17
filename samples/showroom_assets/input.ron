@@ -1,0 +1,7 @@
+// Input map shared by showroom_rust and showroom_cpp. The sample drives itself: the camera
+// orbits, the water fills and drains and the robot walks, all from the elapsed time, so a
+// replay of it needs no input at all and the map is here only so the project has one.
+(
+    actions: {},
+    axes: {},
+)

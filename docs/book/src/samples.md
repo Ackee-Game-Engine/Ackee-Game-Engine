@@ -15,6 +15,7 @@ checks that they play and render identically. The demo also exists as graphs alo
 | Net arena | `samples/net_arena_rust` | `samples/net_arena_cpp` | Networked play for up to 16 players: players spawned per client, predicted movement, lag-compensated hitscan, a replicated score, RepNotify pickups, interpolated physics crates, ragdoll deaths by multicast, collision layers |
 | Island (terrain) | `samples/terrain_rust` | `samples/terrain_cpp` | A 2 × 2 km streamed heightfield island: CDLOD terrain with four splat layers, height field collisions, grass and painted palms, footsteps chosen by the ground underfoot, boulders rolling down the hill |
 | Cornell box (GI) | `samples/gi_rust` | `samples/gi_cpp` | Indirect light that follows the scene: a red and green room whose walls bleed their colour, daylight through a door gameplay opens, a sun that swings across the sky, screen-space reflections on a polished floor and a reflection probe for what the screen can't show |
+| Showroom (reflections) | `samples/showroom_rust` | `samples/showroom_cpp` | Hardware ray-traced reflections: two mirrors facing each other, a chrome sphere showing the whole hall, a walking robot reflected in the pose it is in, puddles that fill and drain, and the same scene falling back to the screen-space trace on a GPU without ray queries |
 | Character studio | `samples/character_rust` | `samples/character_cpp` | A skinned figure under portrait lighting: a procedural body and face with baked base colour, normal, roughness and occlusion maps, alpha-cut hair, image-based lighting from a studio HDR, three shadowing spot lights, ambient occlusion and TAA, and a turntable camera |
 
 ## Demo
@@ -194,6 +195,40 @@ and `GiHud` prints what is on. The light is the engine's.
 and the tests replay. The room is also covered by a light probe volume: bake it — from the CLI,
 or with **Bake from Dynamic GI** in the editor, which fills it from the probes in a millisecond
 — and WebGL2-class GPUs, which have none of this, see the same light.
+
+## Showroom
+
+```bash
+target/debug/ackee run samples/showroom_rust
+```
+
+A polished hall with a mirror panel on each side facing the other, a chrome sphere on a plinth
+between them, glowing blocks against the walls, the demo robot walking past and puddles that
+fill and drain. The camera circles it; there is nothing to press.
+
+Everything in it is something the screen cannot reflect. The mirror shows what is behind the
+camera. The sphere shows the whole hall at once, including the blocks off the sides of the
+frame. The robot's reflection is the pose it is in, not the pose its mesh was uploaded in. And
+because the mirrors face each other, the one in front of you shows the one behind you and, in
+that, the room — one bounce deep, which is what a reflection pass affords.
+
+The scene asks for it in one line:
+
+```ron
+environment: (reflections: (mode: Auto, resolution: Half, distance: 60.0, max_roughness: 0.45)),
+```
+
+`Auto` traces the scene on a GPU with ray queries and marches the screen on one without, so the
+same sample runs either way — run it with `ACKEE_RAY_TRACING=off` to see the difference, which
+is the quickest demonstration of what the hardware buys. The editor's **Traced reflections** and
+**Reflection ray distance** views show the rays on their own.
+
+The gameplay is only movement: `Orbit` circles the camera, `Patrol` walks the robot, `Puddles`
+spreads and shrinks the water and `ShowroomHud` prints what is on. The reflections follow by
+themselves.
+
+`replays/tour.ron` is empty — the sample drives itself from the elapsed time — and says how long
+a run is for `ackee parity` and the tests.
 
 ## Character studio
 

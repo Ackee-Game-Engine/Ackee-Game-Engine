@@ -28,7 +28,11 @@ const INDEX_TEXTURE_WIDTH: u32 = 4096;
 /// the compute stage of any pipeline layout this group is part of, out of the four
 /// `Limits::downlevel_defaults` allows — so a compute pass lighting from this group has one
 /// storage buffer left for itself.
-pub(crate) fn frame_layout(device: &wgpu::Device, full: bool) -> wgpu::BindGroupLayout {
+pub(crate) fn frame_layout(
+    device: &wgpu::Device,
+    full: bool,
+    ray_query: bool,
+) -> wgpu::BindGroupLayout {
     // The Full tier lights the voxel clipmap from this group in a compute pass
     // (`voxel_inject.wgsl`), so its entries are visible there too. The Downlevel tier has no
     // compute at all, and its GL backend rejects the flag.
@@ -149,19 +153,19 @@ pub(crate) fn frame_layout(device: &wgpu::Device, full: bool) -> wgpu::BindGroup
             count: None,
         },
     ]);
+    let atlas = |binding| wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: fragment,
+        ty: wgpu::BindingType::Texture {
+            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+            view_dimension: wgpu::TextureViewDimension::D2,
+            multisampled: false,
+        },
+        count: None,
+    };
     if full {
         // The dynamic probes: where their cascades sit, their two atlases, and the texel a
         // probe that says where it moved to and whether it counts.
-        let atlas = |binding| wgpu::BindGroupLayoutEntry {
-            binding,
-            visibility: fragment,
-            ty: wgpu::BindingType::Texture {
-                sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                view_dimension: wgpu::TextureViewDimension::D2,
-                multisampled: false,
-            },
-            count: None,
-        };
         entries.extend([
             buffer(13, wgpu::BufferBindingType::Uniform),
             atlas(14),
@@ -181,6 +185,12 @@ pub(crate) fn frame_layout(device: &wgpu::Device, full: bool) -> wgpu::BindGroup
                 count: None,
             },
         ]);
+    }
+    // The ray-traced reflections, denoised. Unlike the rest of the Full tier's bindings this
+    // one follows the capability: the WebGPU-class guarantee is sixteen sampled textures a
+    // stage, and the terrain's layout is already at it.
+    if full && ray_query {
+        entries.push(atlas(19));
     }
     device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some(if full {
@@ -209,6 +219,9 @@ pub(crate) struct FrameResources<'a> {
     pub reflections: &'a wgpu::TextureView,
     /// The reflection probes' boxes and cube maps, bound with the same layout.
     pub reflection_probes: Option<(&'a wgpu::Buffer, &'a wgpu::TextureView)>,
+    /// The ray-traced reflections, denoised, on a device that has ray queries. `None` leaves
+    /// binding 19 out, as a layout built without the capability does.
+    pub traced_reflections: Option<&'a wgpu::TextureView>,
 }
 
 /// The compute shaders' preprocessed sources.
@@ -434,6 +447,7 @@ impl ClusterData {
             ambient_occlusion,
             reflections,
             reflection_probes,
+            traced_reflections,
         } = resources;
         let views;
         let cluster_entries: [wgpu::BindingResource<'_>; 3] = match self {
@@ -525,6 +539,12 @@ impl ClusterData {
                     resource: wgpu::BindingResource::TextureView(cubes),
                 },
             ]);
+        }
+        if let Some(traced_reflections) = traced_reflections {
+            entries.push(wgpu::BindGroupEntry {
+                binding: 19,
+                resource: wgpu::BindingResource::TextureView(traced_reflections),
+            });
         }
         if let Some((probe_frame, atlases)) = probes {
             entries.push(wgpu::BindGroupEntry {

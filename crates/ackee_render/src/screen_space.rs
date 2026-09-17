@@ -2,8 +2,12 @@
 //! occlusion and temporal anti-aliasing.
 //!
 //! - **Depth and motion** (`motion.wgsl`): opaque and masked geometry into a sampleable depth
-//!   texture and an `Rg16Float` motion-vector texture. Previous positions use last frame's model
-//!   matrices and joint palettes, kept per entity in [`MotionHistory`].
+//!   texture, an `Rg16Float` motion-vector texture and an `Rgba8Unorm` normal and roughness
+//!   texture (octahedral normal in rg, roughness in b). Previous positions use last frame's model
+//!   matrices and joint palettes, kept per entity in [`MotionHistory`]. The normals are what the
+//!   ray-traced reflections sample their GGX lobe around; nothing else reads them yet, and they
+//!   are written whenever the pre-pass runs so that there is one set of pipelines rather than
+//!   two.
 //! - **Ambient occlusion** (`ao.wgsl`): half resolution, then a depth-aware blur. Full tier:
 //!   GTAO with 2 slices of 4 steps each side. Downlevel tier: a 6-sample SSAO. The forward pass
 //!   multiplies its ambient light by the result.
@@ -27,6 +31,8 @@ use bytemuck::{Pod, Zeroable};
 use crate::gpu_scene::{OBJECT_CHUNK, ObjectBuffers};
 
 pub(crate) const VELOCITY_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg16Float;
+/// The pre-pass's third target: rg an octahedral world normal, b the roughness, a unused.
+pub(crate) const NORMAL_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const AO_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
 /// Reflections keep a colour and how much it is to be believed.
 const REFLECTION_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
@@ -103,7 +109,10 @@ pub(crate) struct ScreenShaders<'a> {
 pub(crate) struct MotionVertexLayouts<'a> {
     pub vertex_stride: u64,
     pub position: wgpu::VertexAttribute,
+    /// The pre-pass writes the shading normal, so it reads the normal and the tangent too.
+    pub normal: wgpu::VertexAttribute,
     pub uv: wgpu::VertexAttribute,
+    pub tangent: wgpu::VertexAttribute,
     pub uv1: wgpu::VertexAttribute,
     pub skin: wgpu::VertexBufferLayout<'a>,
 }
@@ -114,6 +123,8 @@ struct Targets {
     depth_buffer: wgpu::TextureView,
     depth: wgpu::TextureView,
     velocity: wgpu::TextureView,
+    /// The octahedral shading normal and the roughness at each pixel.
+    normal: wgpu::TextureView,
     ao_raw: wgpu::TextureView,
     ao: wgpu::TextureView,
     output: wgpu::TextureView,
@@ -495,6 +506,13 @@ impl ScreenSpace {
             VELOCITY_FORMAT,
             U::RENDER_ATTACHMENT | U::TEXTURE_BINDING,
         );
+        let normal = texture(
+            "ackee normals and roughness",
+            width,
+            height,
+            NORMAL_FORMAT,
+            U::RENDER_ATTACHMENT | U::TEXTURE_BINDING,
+        );
         let ao_raw = texture(
             "ackee ambient occlusion (noisy)",
             half_width,
@@ -622,6 +640,7 @@ impl ScreenSpace {
             depth_buffer,
             depth,
             velocity,
+            normal,
             ao_raw,
             ao,
             output,
@@ -746,6 +765,15 @@ impl ScreenSpace {
             .as_ref()
             .expect("targets are created first")
             .velocity
+    }
+
+    /// The pre-pass's octahedral normal and roughness.
+    pub fn normal_view(&self) -> &wgpu::TextureView {
+        &self
+            .targets
+            .as_ref()
+            .expect("targets are created first")
+            .normal
     }
 
     pub fn ao_target(&self) -> &wgpu::TextureView {
@@ -1047,13 +1075,21 @@ impl Pipelines {
         let ao_shader = module("ackee ao shader", shaders.ao);
         let ssr_shader = module("ackee reflections shader", shaders.ssr);
         let taa_shader = module("ackee taa shader", shaders.taa);
-        let attributes = [vertex.position, vertex.uv, vertex.uv1];
+        let attributes = [
+            vertex.position,
+            vertex.normal,
+            vertex.uv,
+            vertex.tangent,
+            vertex.uv1,
+        ];
         let motion_pipeline = |masked: bool, skinned: bool| {
             let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("ackee motion layout"),
+                // The material is bound for every draw now, not only masked ones: the normal
+                // and roughness target reads its normal and metallic-roughness maps.
                 bind_group_layouts: &[
                     Some(view),
-                    masked.then_some(material),
+                    Some(material),
                     Some(object),
                     skinned.then_some(skin),
                 ],
@@ -1101,18 +1137,7 @@ impl Pipelines {
                         "fs_motion"
                     }),
                     compilation_options: Default::default(),
-                    targets: &[
-                        Some(wgpu::ColorTargetState {
-                            format: VELOCITY_FORMAT,
-                            blend: None,
-                            write_mask: wgpu::ColorWrites::ALL,
-                        }),
-                        Some(wgpu::ColorTargetState {
-                            format: depth_copy_format(shaders.packed_depth),
-                            blend: None,
-                            write_mask: wgpu::ColorWrites::ALL,
-                        }),
-                    ],
+                    targets: &motion_targets(shaders.packed_depth),
                 }),
                 multiview_mask: None,
                 cache,
@@ -1181,6 +1206,22 @@ impl Pipelines {
             ),
         }
     }
+}
+
+/// The pre-pass's three colour targets, in the order `motion.wgsl` writes them.
+pub(crate) fn motion_targets(packed_depth: bool) -> [Option<wgpu::ColorTargetState>; 3] {
+    let target = |format| {
+        Some(wgpu::ColorTargetState {
+            format,
+            blend: None,
+            write_mask: wgpu::ColorWrites::ALL,
+        })
+    };
+    [
+        target(VELOCITY_FORMAT),
+        target(depth_copy_format(packed_depth)),
+        target(NORMAL_FORMAT),
+    ]
 }
 
 fn fullscreen(

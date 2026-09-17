@@ -179,3 +179,112 @@ the 2.56. It is also the one cost in the phase that does not care about the reso
 1080p the whole rest of the frame is 1.2 ms. Updating the coarser cascades every second or
 fourth frame is the obvious next move (they cover 64 m and 256 m, where a frame changes least),
 and it is left to the ray-tracing phase, which revisits how the scene is kept for tracing.
+
+## Ray-traced reflections at 1080p (Phase 16)
+
+Target: reflections at half resolution cost at most 2.5 ms a frame at 1920×1080 on the reference
+RTX 4070, the acceleration-structure build included.
+
+```bash
+cargo build --release -p ackee_cli -p ackee_player
+# The showroom, which is what the phase is for.
+target/release/ackee run samples/showroom_rust --release --mute --headless-size 1920x1080 \
+    --replay samples/showroom_assets/replays/tour.ron --frames 900 --frame-times 600 \
+    --screenshot showroom.png
+# The same run with a profile, for the per-pass times below.
+target/release/ackee run samples/showroom_rust --release --mute --headless-size 1920x1080 \
+    --replay samples/showroom_assets/replays/tour.ron --frames 300 --profile showroom.json \
+    --screenshot showroom.png
+# And with the trace off, which is the screen-space frame.
+ACKEE_RAY_TRACING=off target/release/ackee run samples/showroom_rust --release --mute \
+    --headless-size 1920x1080 --replay samples/showroom_assets/replays/tour.ron \
+    --frames 900 --frame-times 600 --screenshot showroom_screen_space.png
+```
+
+Measured 2026-09-17 on Windows 11 with an NVIDIA GeForce RTX 4070, Vulkan, the Full tier and a
+release build, timing 300 frames after 600 of warm-up. Rebuild the player first: an older
+`target/release/ackee_player` will happily run today's scene with yesterday's shaders, and the
+frame times (and pictures) it gives are that build's.
+
+### The showroom
+
+Two mirrors facing each other, a chrome sphere, a walking robot, puddles and eleven other
+meshes, with the camera circling the hall.
+
+| Scene | Mean | Median | 99th percentile |
+|---|---|---|---|
+| Ray traced (as the sample ships) | 2.00 ms | 1.91 ms | 2.86 ms |
+| Screen space (`ACKEE_RAY_TRACING=off`) | 1.49 ms | 1.43 ms | 2.27 ms |
+| No reflections at all | 1.18 ms | 1.12 ms | 1.94 ms |
+
+The GPU passes, per frame, from the profile:
+
+| Pass | Cost | |
+|---|---|---|
+| ray-traced reflections | 0.18 ms | trace, temporal and à-trous, half resolution |
+| build acceleration structures | 0.19 ms | 17 instances, the robot's structure refitted each frame |
+| **the traced path** | **0.37 ms** | |
+| reflections | 0.21 ms | the screen-space trace, which still runs to fill what the rays skipped |
+| keep colour | 0.04 ms | the copy that trace reads |
+| forward pass | 0.31 ms | |
+| ambient occlusion | 0.25 ms | |
+| everything else | 0.28 ms | post, depth and motion, shadows, culling, ui |
+
+**Well inside the budget: 0.37 ms against 2.5 ms.** Against a frame with no reflections at all
+the traced path costs 0.82 ms end to end, and half of that is the screen-space pass and its
+colour copy, which run alongside it — `mode: RayTraced` would drop them and lose the fallback
+for the pixels the trace skips.
+
+### The night market, with reflections turned on
+
+The showroom is a small scene. The night market is 500 point and spot lights over sixty-odd
+stalls, and it ships without reflections; these numbers come from a copy of its scene with
+`reflections: (mode: Auto, resolution: Half, distance: 60.0)` added.
+
+| Scene | Mean | Median | 99th percentile |
+|---|---|---|---|
+| Ray traced | 4.89 ms | 4.86 ms | 6.07 ms |
+| Screen space | 3.97 ms | 3.88 ms | 5.17 ms |
+| As the sample ships (no reflections) | 3.46 ms | 3.45 ms | 4.37 ms |
+
+| Pass | Cost | |
+|---|---|---|
+| ray-traced reflections | 0.56 ms | |
+| build acceleration structures | 0.10 ms | 130-odd instances, none of them skinned |
+| **the traced path** | **0.67 ms** | |
+| forward pass | 1.57 ms | 500 lights, clustered |
+| everything else | 1.07 ms | shadows, ambient occlusion, TAA, post, culling |
+
+Still inside the budget. The trace costs three times what it does in the showroom and the build
+costs half: a ray in the market meets lit, textured geometry and runs the whole clustered light
+loop at the hit, where the showroom's rays mostly meet a mirror or a wall — the shading at a hit
+is what this pass spends its time on, not the traversal.
+
+### What the probes saved
+
+Phase 13's note said the voxel clipmap was four fifths of the GI cost and left doing something
+about it to this phase. Tracing the probes is that something: where the probes trace, the
+clipmap has nothing left to do and is not built at all.
+
+The Cornell box measures it. The sample ships with a reflection probe, which still traces the
+clipmap and so keeps it alive; these two rows are a copy of its scene with that probe removed.
+
+| Cornell box, no reflection probe | Mean | Median | 99th percentile |
+|---|---|---|---|
+| Probes traced (ray tracing on) | 2.33 ms | 2.27 ms | 3.20 ms |
+| Probes marched (`ACKEE_RAY_TRACING=off`) | 4.56 ms | 4.47 ms | 5.49 ms |
+
+| Pass | Traced | Marched |
+|---|---|---|
+| voxelize | — | 2.10 ms |
+| probe update | 0.18 ms | 0.26 ms |
+| build acceleration structures | 0.05 ms | — |
+
+**Half the frame.** The probes are also more accurate for it: against the same CPU path tracer
+they land within 3% everywhere where the marched ones are 9 to 14% out
+(`crates/ackee_engine/tests/gi.rs`).
+
+The sample as it ships is 4.95 ms traced against 4.72 ms marched — *slower*, because its
+reflection probe keeps the clipmap alive and the probes then trace as well as the clipmap being
+built. Tracing the reflection probes' cube faces too is the obvious next move and is not in this
+phase.

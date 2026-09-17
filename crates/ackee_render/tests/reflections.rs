@@ -1,6 +1,10 @@
 //! Screen-space reflections: what a smooth floor mirrors, what a rough one doesn't, and that a
 //! scene without them renders exactly as it did.
 //!
+//! These ask for `ReflectionMode::ScreenSpace` rather than the default `Auto`, which traces the
+//! scene wherever the GPU can: what the screen-space path does is what this file is about, and
+//! `ray_tracing.rs` is about the other one.
+//!
 //! Skips (passes with a message) when no GPU adapter is available, unless
 //! `ACKEE_REQUIRE_GPU=1` is set; reflections need the Full tier.
 
@@ -10,8 +14,8 @@ use ackee_asset::{ImageData, MeshData};
 use ackee_core::math::Vec3;
 use ackee_ecs::World;
 use ackee_render::{
-    Camera, DirectionalLight, MaterialDesc, MeshRenderer, PostSettings, ProbeSettings, Reflections,
-    RenderError, Renderer, Tier, VoxelSettings,
+    Camera, DirectionalLight, MaterialDesc, MeshRenderer, PostSettings, ProbeSettings,
+    ReflectionMode, Reflections, RenderError, Renderer, Tier, VoxelSettings,
 };
 use ackee_scene::Transform;
 
@@ -84,7 +88,10 @@ fn hall(renderer: &mut Renderer, roughness: f32) -> World {
 
 fn settings(on: bool) -> PostSettings {
     PostSettings {
-        reflections: on.then(Reflections::default),
+        reflections: on.then(|| Reflections {
+            mode: ReflectionMode::ScreenSpace,
+            ..Default::default()
+        }),
         ..Default::default()
     }
 }

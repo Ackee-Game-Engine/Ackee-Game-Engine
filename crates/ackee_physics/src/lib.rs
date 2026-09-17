@@ -566,8 +566,13 @@ impl Physics {
         let (collision_send, collision_recv) = std::sync::mpsc::channel();
         let (force_send, force_recv) = std::sync::mpsc::channel();
         let collector = ChannelEventCollector::new(collision_send, force_send);
-        self.world
-            .step_with_events(&bones::SameEntityFilter, &collector);
+        // rapier's parallel solver is rayon-based, so the step runs inside the engine's pool:
+        // its islands are solved on the engine's workers, and `ACKEE_THREADS=1` means one
+        // worker rather than rayon's global pool quietly using every core.
+        ackee_core::tasks::install(|| {
+            self.world
+                .step_with_events(&bones::SameEntityFilter, &collector);
+        });
         while let Ok(event) = collision_recv.try_recv() {
             let (h1, h2, started, sensor) = match event {
                 CollisionEvent::Started(a, b, flags) => {

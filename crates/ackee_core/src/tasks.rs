@@ -130,8 +130,13 @@ where
     imp::join(a, b)
 }
 
-/// Runs `body` on the pool, so nested rayon calls inside it use the engine's threads rather
-/// than rayon's global pool.
+/// Runs `body` inside the engine's rayon pool, so rayon calls *within* it — including ones made
+/// by a library such as rapier — use the engine's threads and nobody else's.
+///
+/// Unlike the other entry points here, this enters a pool even when the engine is on one
+/// thread, using a pool of exactly one worker. It has to: a library that calls rayon would
+/// otherwise reach rayon's own global pool, which is sized to the machine, and
+/// `ACKEE_THREADS=1` would not be single-threaded at all.
 pub fn install<R: Send>(body: impl FnOnce() -> R + Send) -> R {
     imp::install(body)
 }
@@ -288,8 +293,27 @@ mod imp {
         }
     }
 
+    /// A pool of exactly one worker, for `install` when the engine is single-threaded. Built
+    /// only if something actually asks, so a single-threaded run that never calls a rayon
+    /// library starts no threads at all.
+    fn lone_pool() -> Option<&'static ThreadPool> {
+        static LONE: OnceLock<Option<ThreadPool>> = OnceLock::new();
+        LONE.get_or_init(|| {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(1)
+                .thread_name(|_| "ackee-worker-0".to_owned())
+                .start_handler(|_| crate::profile::name_thread("ackee-worker-0"))
+                .build()
+                .map_err(|error| {
+                    crate::log::warn!(%error, "cannot start the single worker; running inline");
+                })
+                .ok()
+        })
+        .as_ref()
+    }
+
     pub fn install<R: Send>(body: impl FnOnce() -> R + Send) -> R {
-        match pool() {
+        match pool().or_else(lone_pool) {
             Some(pool) => pool.install(body),
             None => body(),
         }

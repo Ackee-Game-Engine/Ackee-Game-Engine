@@ -160,3 +160,101 @@ fn deterministic_hash_matches_the_reference() {
     }
     assert_eq!(hash, REFERENCE, "{hash:#018x}");
 }
+
+/// A floor with many separate piles on it: separate piles mean many islands, which is what
+/// rapier's parallel solver splits across threads.
+fn crowded_scene() -> (World, Physics) {
+    let mut world = World::new();
+    world.spawn_bundle((
+        Transform::from_xyz(0.0, -0.5, 0.0),
+        RigidBody(RigidBodyDesc {
+            kind: BodyKind::Fixed,
+            ..Default::default()
+        }),
+        Collider(ColliderDesc {
+            shape: ShapeDesc::Cuboid {
+                half_extents: [200.0, 0.5, 200.0],
+            },
+            ..Default::default()
+        }),
+    ));
+    // 60 piles of 12, well apart, so they settle as separate islands.
+    for pile in 0..60 {
+        let ox = (pile % 10) as f32 * 20.0 - 90.0;
+        let oz = (pile / 10) as f32 * 20.0 - 50.0;
+        for i in 0..12 {
+            let x = ox + (i % 3) as f32 * 0.6 - 0.6;
+            let z = oz + (i / 3) as f32 * 0.6 - 0.6;
+            world.spawn_bundle((
+                Transform::from_xyz(x, 1.0 + i as f32 * 0.7, z),
+                RigidBody(RigidBodyDesc::default()),
+                Collider(ColliderDesc {
+                    shape: ShapeDesc::Cuboid {
+                        half_extents: [0.25, 0.25, 0.25],
+                    },
+                    ..Default::default()
+                }),
+            ));
+        }
+    }
+    (world, Physics::default())
+}
+
+/// The crowded scene has no character to drive, so it steps plainly.
+fn run_plain(world: &mut World, physics: &mut Physics, ticks: std::ops::Range<u32>) {
+    for _ in ticks {
+        physics.begin_frame();
+        physics.step_fixed(world);
+    }
+}
+
+/// Phase 15h: the same scene must hash the same however many threads the solver was given.
+///
+/// This is the test the milestone turns on. The thread count comes from the engine's pool,
+/// which is fixed for the life of the process, so the two runs are separate processes: the
+/// harness re-runs this test binary with `ACKEE_THREADS` set and compares what it printed.
+#[test]
+fn the_solver_hashes_the_same_at_any_thread_count() {
+    // The child run: simulate, print, exit. The scene is deliberately far larger than the one
+    // the other tests use — rapier splits the solve by island, and a couple of dozen bodies
+    // would never reach the parallel path, so a small scene would pass this test without ever
+    // testing it.
+    if std::env::var("ACKEE_PHYSICS_THREAD_CHILD").is_ok() {
+        let (mut world, mut physics) = crowded_scene();
+        run_plain(&mut world, &mut physics, 0..1200);
+        println!("HASH {:#018x}", physics.world_hash());
+        return;
+    }
+
+    let exe = std::env::current_exe().expect("the test binary's path");
+    let hash_with = |threads: &str| -> String {
+        let output = std::process::Command::new(&exe)
+            .args([
+                "the_solver_hashes_the_same_at_any_thread_count",
+                "--exact",
+                "--nocapture",
+            ])
+            .env("ACKEE_PHYSICS_THREAD_CHILD", "1")
+            .env("ACKEE_THREADS", threads)
+            .output()
+            .expect("running this test binary again");
+        assert!(
+            output.status.success(),
+            "the {threads}-thread run failed:\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .find_map(|line| line.strip_prefix("HASH ").map(str::to_owned))
+            .unwrap_or_else(|| panic!("the {threads}-thread run printed no hash"))
+    };
+
+    let one = hash_with("1");
+    let many = hash_with("8");
+    assert_eq!(
+        one, many,
+        "the world hash after 3600 ticks depends on the thread count: \
+         1 thread gave {one}, 8 threads gave {many}"
+    );
+    println!("world hash on 1 and on 8 threads: {one}");
+}

@@ -154,3 +154,27 @@ The thread count changes nothing about the result. `scripts/ci-local.sh parity` 
 sample twice, once with `ACKEE_THREADS=1`, and compares every report and screenshot byte for
 byte — a frame that differs because of how many cores were available is a failure, not a
 tolerance.
+
+### Physics (Phase 15h)
+
+rapier's `parallel` feature is on, and the step runs inside the engine's pool, so its islands
+are solved on the engine's workers rather than on rayon's global pool.
+
+**It is bit-stable.** `crates/ackee_physics/tests/determinism.rs` simulates 720 bodies for
+1,200 ticks in two child processes, one with `ACKEE_THREADS=1` and one with 8, and the world
+hashes match — for a scene of 60 separate piles and for one dense heap. The `deterministic`
+reference hash (`0x11cf10ecc8fda705`) is unchanged by turning the feature on. So the fallback
+the roadmap allows for — forcing the serial solver under `[physics] deterministic` and in
+replays — is **not needed**, and is not implemented.
+
+What it is worth depends on the shape of the scene, because rapier splits the solve within an
+island, not across islands. Same 720 bodies, 1,200 ticks, release build, Ryzen 5 7600:
+
+| Scene | 1 thread | 8 threads | |
+|---|---|---|---|
+| 60 piles of 12, well apart (many small islands) | 0.316 s | 0.357 s | 1.13× **slower** |
+| one dense heap (a single large island) | 0.668 s | 0.487 s | 1.37× faster |
+
+Both numbers are honest and both are small next to a frame. It is on by default because the
+case it costs is the cheap one — a scene whose islands are all tiny is a scene whose physics
+was never the problem — and the case it helps is the one that hurts.

@@ -1,0 +1,108 @@
+# Phase 15 draft: All Cores
+
+Drafted on `phase-15-all-cores` off main (ac76431, Phase 13h merged). Nothing here is
+compiled. CI is held until every item below is in the tree — this phase is split across
+commits 15a..15j on one branch rather than a PR per milestone.
+
+The engine has been single-threaded by decision since ADR 0008. Phase 15 does not throw that
+away: it keeps the *observable* behaviour of the single-threaded schedule — run order,
+change ticks, command order, screenshots, replays, the determinism hash — and buys
+concurrency only where the engine can prove two systems cannot see each other.
+
+## The order of the commits
+
+| | Item | Touches |
+|---|---|---|
+| 15a | Thread pool (`ackee_core::tasks`), profiler thread names | `ackee_core`, player/editor/server wiring |
+| 15b | Declared access in the ECS: `Access` public, `SystemAccess`, `World: Sync`, `SystemWorld` | `ackee_ecs` |
+| 15c | `QueryIter::split` and `par_for_each` | `ackee_ecs` |
+| 15d | Parallel stage execution | `ackee_engine/src/schedule.rs` |
+| 15e | Access declarations for every engine system | `ackee_engine/src/game.rs` |
+| 15f | Parallel iteration in hot systems | engine, render, terrain |
+| 15g | Parallel physics | `ackee_physics` |
+| 15h | Parallel script dispatch, ABI 1.9 | `ackee_script_api`, `ackee_script_host`, both SDKs |
+| 15i | Render extraction and the render thread | `ackee_render`, `ackee_player` |
+| 15j | Cooking and tools on the pool, book chapter, ADR | `ackee_cli`, `ackee_bake`, docs |
+
+15a-15d are the spine: nothing else can land without them. 15i is the one that touches
+`renderer.rs` (4,545 lines, every 13x milestone rewrote part of it), so it goes last, when
+Phase 13's own renderer churn is behind us.
+
+## 15a: the pool
+
+`ackee_core::tasks`, one rayon `ThreadPool` per process behind a `OnceLock`.
+
+- Size: `ACKEE_THREADS` (env, wins), then `tasks::configure(n)` from `[engine] threads` in
+  `ackee.toml`, then `available_parallelism() - 1`, clamped to at least 1. The minus one is
+  deliberate: the main thread is a worker in everything that matters, and oversubscribing a
+  6-core machine costs more in context switches than it buys.
+- `configure` must run before the first `pool()`; it returns `Err` if the pool is already
+  built, so a late call is a loud bug rather than a silently ignored setting.
+- Threads named `ackee-worker-N`, and each calls `profile::name_thread` on start, so the
+  Chrome trace gets `thread_name` metadata rather than bare numeric tids.
+- `scope`, `join`, `install`, `par_chunks`. Everything else stays behind `rayon::prelude`
+  at the call site.
+- wasm32: rayon is `cfg(not(target_arch = "wasm32"))`; every entry point has an inline
+  twin, so `wasm-check` compiles and single-threaded semantics are the wasm semantics.
+- The VFS I/O pool (`ackee-io-N`, 2-4 threads) stays where it is. A blocking `read` must
+  never sit on a compute worker — that is exactly the deadlock rayon is famous for.
+
+## 15b: what a system says it touches
+
+Today a system is `Box<dyn FnMut(&mut World)>` and says nothing. The schedule cannot know
+whether two of them conflict, so it cannot run them together.
+
+```rust
+SystemAccess::new()
+    .reads::<Transform>()
+    .writes::<Velocity>()
+    .resource::<Time>()
+    .resource_mut::<Renderer>()
+    .commands()
+```
+
+- `exclusive()` is the default when nothing is declared, so every system in the tree today
+  keeps working unchanged and becomes a barrier. Opting in is per system.
+- Debug builds check every query and resource fetch against the declaration and panic with
+  the system's label. Release builds trust it — that is the risk the roadmap names, and the
+  mitigation is that CI runs the tests in debug.
+- `World: Sync` needs the non-`Send` map behind a cell that records its owning thread and
+  panics from any other. Nothing in the tree uses `insert_non_send` today, so this is free
+  now and stays honest later.
+- Each system gets its `this_run` tick assigned *before the stage starts*, in sorted order.
+  If ticks were taken as systems happened to finish, `Changed<T>` would depend on timing and
+  replays would drift. This is the single most important line in the phase.
+
+## 15c: splitting a query
+
+`QueryIter::split(chunk_size)` cuts by archetype and then by row range, never across an
+archetype boundary, so a chunk is a contiguous slice of one table. `par_for_each` maps over
+the chunks on the pool. Collecting results keeps chunk order and concatenates, so anything
+built from a parallel walk (draw lists, cull results) comes out in the order a serial walk
+would have produced. Byte-identical screenshots depend on this.
+
+## 15d: the stage
+
+Systems with a declaration go on the pool; the sort keeps `before`/`after` and **adds an
+edge for every conflicting pair in insertion order**, earlier first. That is what makes a
+parallel run and a serial run agree: conflicts are resolved the way the single-threaded
+engine already resolved them, by insertion order.
+
+Per-system command queues, merged in run order at the end of the stage — not in completion
+order. `ACKEE_THREADS=1` runs the same schedule serially and must give the same everything.
+
+Duplicate labels are rejected. Today the first match wins silently and `ScriptPlugin`
+registers duplicates; that has to be fixed in the same commit or the new check fires on
+startup.
+
+## Watch for
+
+- The existing schedule tests capture `Rc<RefCell<..>>`, which stops compiling the moment a
+  system must be `Send`. Rewrite with `Arc<Mutex<..>>` in 15d.
+- rapier's parallel solver may not be bit-stable. If `world_hash` after 3600 ticks differs
+  between 1 and 8 threads, `[physics] deterministic` and replays force the serial solver and
+  the roadmap item records that. Do not ship a "mostly deterministic" default.
+- C++ modules with statics in `on_tick` will race the moment a type opts into
+  `ACKEE_COMPONENT_PARALLEL`. The flag is opt-in per type and the book says why.
+- Profiler scope order stops matching execution order once threads interleave. Scopes carry
+  a thread id already; the panel has to group by it rather than assume one track.

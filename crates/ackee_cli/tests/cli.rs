@@ -775,3 +775,92 @@ fn mcp_refuses_a_permission_it_does_not_know_and_a_directory_that_is_not_a_proje
     let out = ackee(&["mcp", "nowhere"], &dir);
     assert!(!out.status.success());
 }
+
+/// A whole session through `ackee mcp`: scaffold a component, build it, and read the
+/// diagnostics. This is the only test that runs a real build through the server, because it
+/// is the only place where the `ackee` tool is beside the running server.
+#[test]
+fn mcp_scaffolds_a_component_and_builds_it() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::Stdio;
+
+    let dir = scratch("mcp_build");
+    let out = ackee(&["new", "pickup_demo", "--lang", "rust"], &dir);
+    assert!(out.status.success(), "{}", text(&out));
+    let project = dir.join("pickup_demo");
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_ackee"))
+        .args(["mcp", project.to_str().unwrap()])
+        .env(
+            "CARGO_TARGET_DIR",
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/ackee-test-modules/cli"),
+        )
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("ackee mcp starts");
+    let mut stdin = child.stdin.take().expect("stdin");
+    let mut stdout = BufReader::new(child.stdout.take().expect("stdout"));
+    let mut answer = |stdin: &mut std::process::ChildStdin, line: &str| {
+        writeln!(stdin, "{line}").expect("the server is reading");
+        stdin.flush().expect("the server is reading");
+        loop {
+            let mut reply = String::new();
+            stdout.read_line(&mut reply).expect("the server answers");
+            // Progress notifications come first; the answer is the one with an id.
+            if reply.contains("\"id\"") {
+                return reply;
+            }
+            assert!(!reply.is_empty(), "the server stopped");
+        }
+    };
+
+    answer(
+        &mut stdin,
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{}}}"#,
+    );
+    writeln!(
+        stdin,
+        r#"{{"jsonrpc":"2.0","method":"notifications/initialized"}}"#
+    )
+    .unwrap();
+
+    let scaffolded = answer(
+        &mut stdin,
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"code.scaffold_component","arguments":{"name":"Pickup","doc":"Gives points.","properties":[{"name":"points","type":"i32","default":5}],"functions":[{"name":"collect","returns":"bool"}],"events":[{"name":"collected","params":[{"name":"points","type":"i32"}]}]}}}"#,
+    );
+    assert!(scaffolded.contains("src/pickup.rs"), "{scaffolded}");
+    assert!(project.join("src/pickup.rs").exists());
+
+    let built = answer(
+        &mut stdin,
+        r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"code.build","arguments":{},"_meta":{"progressToken":"build"}}}"#,
+    );
+    assert!(
+        built.contains(r#""ok":true"#),
+        "the scaffolded component compiles: {built}"
+    );
+    assert!(built.contains(r#""errors":0"#), "{built}");
+
+    // A component that does not compile comes back with the file and line.
+    std::fs::write(
+        project.join("src/pickup.rs"),
+        "//! Broken.\n\nuse ackee::prelude::*;\n\npub fn broken() -> i32 { \"text\" }\n",
+    )
+    .unwrap();
+    let broken = answer(
+        &mut stdin,
+        r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"code.build","arguments":{}}}"#,
+    );
+    assert!(broken.contains(r#""ok":false"#), "{broken}");
+    // The server reports the file the way every other tool does: relative to the project,
+    // with forward slashes, whatever the compiler printed.
+    assert!(broken.contains(r#""file":"src/pickup.rs""#), "{broken}");
+    assert!(broken.contains(r#""severity":"error""#), "{broken}");
+    assert!(broken.contains(r#""line":"#), "{broken}");
+
+    drop(stdin);
+    let status = child.wait().expect("ackee mcp stops");
+    assert!(status.success());
+}

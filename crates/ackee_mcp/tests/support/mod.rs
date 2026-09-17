@@ -11,7 +11,8 @@ use ackee_mcp::desc::Permission;
 use ackee_mcp::session::{Session, SessionOptions, Shared};
 use ackee_mcp::testing::Harness;
 use ackee_mcp::tools::{
-    assets::AssetTools, project::ProjectTools, scene::SceneTools, terrain::TerrainTools,
+    assets::AssetTools, code::CodeTools, project::ProjectTools, scene::SceneTools,
+    terrain::TerrainTools,
 };
 use serde_json::Value;
 
@@ -25,6 +26,28 @@ pub fn project(name: &str) -> PathBuf {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     copy_dir(&root().join("samples/demo_assets"), &dir.join("assets"));
+    // A source tree too, so the `code.*` tools have something to scaffold into. The project
+    // is a Rust one; the C++ lists are there so a component can be scaffolded in either.
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::write(
+        dir.join("src/lib.rs"),
+        "//! The demo's gameplay.
+
+use ackee::prelude::*;
+
+ackee::module!(\"assistant_demo\", []);
+",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("CMakeLists.txt"),
+        "cmake_minimum_required(VERSION 3.28)
+project(assistant_demo LANGUAGES CXX)
+
+ackee_add_module(assistant_demo SOURCES)
+",
+    )
+    .unwrap();
     std::fs::write(
         dir.join("ackee.toml"),
         "# The demo, with a project of its own.\n\
@@ -108,6 +131,7 @@ pub fn harness_with(name: &str, modules: Vec<PathBuf>) -> (PathBuf, Shared, Harn
             Box::new(AssetTools::new(session.clone())),
             Box::new(SceneTools::new(session.clone())),
             Box::new(TerrainTools::new(session.clone())),
+            Box::new(CodeTools::new(session.clone())),
         ],
         Permission::ALL.to_vec(),
     );

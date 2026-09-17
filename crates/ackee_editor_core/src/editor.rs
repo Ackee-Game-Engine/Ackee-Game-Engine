@@ -2774,6 +2774,37 @@ impl Editor {
         }
     }
 
+    /// Hot-reloads gameplay modules whose libraries (or graph directories) have changed,
+    /// rebuilding the scene when the set of component types changed. Returns one report per
+    /// module that was reloaded, and the error for one that could not be.
+    ///
+    /// [`Editor::update`] calls this every frame in edit mode; tools call it after a build.
+    pub fn reload_modules(&mut self) -> Vec<Result<ackee_engine::ReloadReport, String>> {
+        let reports = self
+            .world
+            .resource_scope::<ScriptHost, _>(|world, host| host.poll_hot_reload(world));
+        let mut types_changed = false;
+        let reports: Vec<Result<ackee_engine::ReloadReport, String>> = reports
+            .into_iter()
+            .map(|report| match report {
+                Ok(report) => {
+                    ackee_engine::core::log::info!(module = %report.module, "reloaded gameplay module");
+                    types_changed |=
+                        !report.types_added.is_empty() || !report.types_removed.is_empty();
+                    Ok(report)
+                }
+                Err(error) => {
+                    ackee_engine::core::log::error!(%error, "module reload failed");
+                    Err(error.to_string())
+                }
+            })
+            .collect();
+        if types_changed {
+            self.rebuild();
+        }
+        reports
+    }
+
     /// Advances the editor by `delta`: gameplay while playing; in edit mode, reloading
     /// rebuilt gameplay modules and changed textures and models.
     pub fn update(&mut self, delta: Duration) {
@@ -2784,25 +2815,7 @@ impl Editor {
                 if let Some(time) = self.world.resource_mut::<Time>() {
                     time.update_with_delta(delta);
                 }
-                let reports = self
-                    .world
-                    .resource_scope::<ScriptHost, _>(|world, host| host.poll_hot_reload(world));
-                let mut types_changed = false;
-                for report in reports {
-                    match report {
-                        Ok(report) => {
-                            ackee_engine::core::log::info!(module = %report.module, "reloaded gameplay module");
-                            types_changed |=
-                                !report.types_added.is_empty() || !report.types_removed.is_empty();
-                        }
-                        Err(error) => {
-                            ackee_engine::core::log::error!(%error, "module reload failed")
-                        }
-                    }
-                }
-                if types_changed {
-                    self.rebuild();
-                }
+                let _ = self.reload_modules();
                 reload_changed_render_assets(&mut self.world);
                 hierarchy::propagate_transforms(&mut self.world);
             }

@@ -4,6 +4,7 @@
 //! reaches the project through the shared [`crate::session::Session`].
 
 pub mod assets;
+pub mod code;
 pub mod project;
 pub mod scene;
 pub mod terrain;

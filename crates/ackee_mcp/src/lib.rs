@@ -30,11 +30,13 @@
 
 pub mod base64;
 pub mod desc;
+pub mod diagnostics;
 pub mod fuzzing;
 pub mod jsonrpc;
 pub mod logging;
 pub mod paths;
 pub mod progress;
+pub mod scaffold;
 pub mod server;
 pub mod session;
 pub mod testing;

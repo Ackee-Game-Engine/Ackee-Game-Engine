@@ -900,6 +900,9 @@ fn apply_environment_in(world: &mut World, environment: EnvironmentDesc, asset_r
                     intensity: ao.intensity,
                 }
             }),
+            reflections: environment
+                .reflections
+                .then(ackee_render::Reflections::default),
         };
         if renderer.post_settings() != settings {
             renderer.set_post_settings(settings);

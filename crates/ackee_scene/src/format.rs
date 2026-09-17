@@ -69,6 +69,10 @@ pub struct EnvironmentDesc {
     /// keep their baked light probe volumes.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub dynamic_gi: bool,
+    /// Screen-space reflections on smooth surfaces. Off by default, and ignored on
+    /// WebGL2-class GPUs.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub reflections: bool,
     /// Seed for gameplay random numbers and particles, so runs repeat exactly.
     pub seed: u32,
 }
@@ -116,6 +120,7 @@ impl Default for EnvironmentDesc {
             ambient_occlusion: None,
             anti_aliasing: AntiAliasingDesc::None,
             dynamic_gi: false,
+            reflections: false,
             seed: 1,
         }
     }

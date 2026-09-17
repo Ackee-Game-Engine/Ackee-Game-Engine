@@ -285,7 +285,8 @@ struct FrameUniform {
     probe_cell: [f32; 4],
     /// ...and the probes along each axis.
     probe_counts: [u32; 4],
-    /// x: 1 / width, y: 1 / height, z: 1 when screen-space ambient occlusion is on
+    /// x: 1 / width, y: 1 / height, z: 1 when screen-space ambient occlusion is on,
+    /// w: the roughness past which screen-space reflections stop counting (0 when off)
     screen: [f32; 4],
     /// x: the debug view
     debug: [u32; 4],
@@ -597,7 +598,9 @@ pub struct Renderer {
     /// The depth and motion pre-pass, ambient occlusion and TAA.
     screen_space: ScreenSpace,
     /// Whether the frame bind group holds the ambient occlusion target, and its generation.
-    frame_ao: (bool, u64),
+    /// Whether the frame bind group holds the ambient occlusion target and the reflections,
+    /// and the generation of the targets they came from.
+    frame_ao: (bool, bool, u64),
 
     skin_layout: wgpu::BindGroupLayout,
     skin_buffer: wgpu::Buffer,
@@ -1004,7 +1007,7 @@ impl Renderer {
             ),
         );
         foliage.set_pipelines(foliage_pipelines);
-        let frame_ao = (false, 0);
+        let frame_ao = (false, false, 0);
         let frame_bind_group = clusters.frame_bind_group(
             &device,
             frame_layout,
@@ -1017,6 +1020,7 @@ impl Renderer {
                 environment: &environment,
                 light_probes: &light_probes.view,
                 ambient_occlusion: screen_space.ao_view(frame_ao.0),
+                reflections: screen_space.reflection_view(frame_ao.1),
             },
         );
 
@@ -1237,6 +1241,7 @@ impl Renderer {
                 environment: &self.environment,
                 light_probes: &self.light_probes.view,
                 ambient_occlusion: self.screen_space.ao_view(self.frame_ao.0),
+                reflections: self.screen_space.reflection_view(self.frame_ao.1),
             },
         );
     }
@@ -1531,7 +1536,7 @@ impl Renderer {
         }
         if let Some(screen_space) = screen_space {
             self.screen_space = screen_space;
-            self.frame_ao = (false, 0);
+            self.frame_ao = (false, false, 0);
         }
         if let Some((clusters, shadow_maps)) = clusters {
             self.frame_bind_group = clusters.frame_bind_group(
@@ -1550,6 +1555,7 @@ impl Renderer {
                     environment: &self.environment,
                     light_probes: &self.light_probes.view,
                     ambient_occlusion: self.screen_space.ao_view(self.frame_ao.0),
+                    reflections: self.screen_space.reflection_view(self.frame_ao.1),
                 },
             );
             self.clusters = clusters;
@@ -2597,7 +2603,11 @@ impl Renderer {
         let settings = self.post.settings;
         let taa = settings.anti_aliasing == AntiAliasing::Taa;
         let ambient_occlusion = settings.ambient_occlusion;
-        let pre_pass = taa || ambient_occlusion.is_some();
+        // Reflections read the depth pre-pass, so asking for them asks for it.
+        let reflections = settings
+            .reflections
+            .filter(|_| self.caps.tier == Tier::Full && camera.perspective);
+        let pre_pass = taa || ambient_occlusion.is_some() || reflections.is_some();
         if pre_pass {
             self.screen_space
                 .ensure_targets(&self.device, self.width, self.height);
@@ -2605,7 +2615,11 @@ impl Renderer {
         if !taa && self.screen_space.history.view_proj.is_some() {
             self.screen_space.reset_history();
         }
-        let frame_ao = (ambient_occlusion.is_some(), self.screen_space.generation);
+        let frame_ao = (
+            ambient_occlusion.is_some(),
+            reflections.is_some(),
+            self.screen_space.generation,
+        );
         if frame_ao != self.frame_ao {
             self.frame_ao = frame_ao;
             self.rebuild_frame_bind_group();
@@ -2664,7 +2678,7 @@ impl Renderer {
                 1.0 / self.width as f32,
                 1.0 / self.height as f32,
                 f32::from(u8::from(ambient_occlusion.is_some())),
-                0.0,
+                reflections.map_or(0.0, |r| r.max_roughness.max(0.0)),
             ],
             sh: self.environment.sh,
             environment: [
@@ -2887,6 +2901,10 @@ impl Renderer {
             if let Some(settings) = ambient_occlusion {
                 self.screen_space
                     .prepare_ao(&self.queue, &camera.projection, settings);
+            }
+            if let Some(settings) = reflections {
+                self.screen_space
+                    .prepare_reflections(&self.queue, &camera.projection, settings);
             }
             if taa {
                 self.screen_space.prepare_taa(&self.queue, &view_proj);
@@ -3385,6 +3403,15 @@ impl Renderer {
                     );
                 },
             );
+            if reflections.is_some() {
+                let traced = graph.import("reflections", screen_space.reflection_view(true));
+                // Before the forward pass, which blends them into its own specular: a forward
+                // renderer has nowhere to composite reflections afterwards.
+                graph.add_pass("reflections", &[scene_depth, velocity], &[traced], |ctx| {
+                    screen_space.run_reflections(ctx.encoder);
+                });
+                forward_reads.push(traced);
+            }
             if ambient_occlusion.is_some() {
                 let ao = graph.import("ambient occlusion", screen_space.ao_target());
                 graph.add_pass("ambient occlusion", &[scene_depth], &[ao], |ctx| {
@@ -3532,6 +3559,16 @@ impl Renderer {
                 clipmap.draw_debug(ctx.encoder, &post.hdr_view);
             });
         }
+        // The lit frame, kept for the next frame's reflections to march. It is taken before
+        // post-processing: reflections want the scene's own light, not a tonemapped image.
+        if reflections.is_some()
+            && let Some(texture) = post.hdr_texture.as_ref()
+        {
+            let kept = graph.import("kept colour", screen_space.previous_colour_view());
+            graph.add_pass("keep colour", &[hdr], &[kept], |ctx| {
+                screen_space.keep_colour(ctx.encoder, texture);
+            });
+        }
         graph.add_pass("post-processing", &[hdr], &[output], |ctx| {
             let target = ctx.view(output);
             post.run(ctx.encoder, target);
@@ -3582,6 +3619,11 @@ impl Renderer {
             }
             history.view_proj = Some(view_proj);
             self.screen_space.finish_taa_frame();
+        }
+        if reflections.is_some() {
+            // The copy above is in this frame's commands, so from here on there is a previous
+            // frame to march.
+            self.screen_space.set_colour_valid();
         }
         Ok(())
     }
@@ -3931,6 +3973,7 @@ struct BuiltShaders {
     sky: String,
     motion: String,
     ao: String,
+    ssr: String,
     taa: String,
     particles: String,
     lit_particles: String,
@@ -3975,6 +4018,7 @@ impl BuiltShaders {
             sky: sources.build("sky.wgsl", defines)?,
             motion: sources.build("motion.wgsl", defines)?,
             ao: sources.build("ao.wgsl", defines)?,
+            ssr: sources.build("ssr.wgsl", defines)?,
             taa: sources.build("taa.wgsl", defines)?,
             particles: sources.build("particles.wgsl", defines)?,
             terrain: sources.build("terrain.wgsl", defines)?,
@@ -4003,6 +4047,7 @@ impl BuiltShaders {
         ScreenShaders {
             motion: &self.motion,
             ao: &self.ao,
+            ssr: &self.ssr,
             taa: &self.taa,
             packed_depth: self.packed_depth,
         }

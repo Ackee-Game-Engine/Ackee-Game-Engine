@@ -167,6 +167,8 @@ pub(crate) fn frame_layout(device: &wgpu::Device, full: bool) -> wgpu::BindGroup
             atlas(14),
             atlas(15),
             atlas(16),
+            // The screen-space reflections, which the same tier gate covers.
+            atlas(17),
         ]);
     }
     device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -191,6 +193,9 @@ pub(crate) struct FrameResources<'a> {
     pub environment: &'a crate::environment::EnvironmentGpu,
     pub light_probes: &'a wgpu::TextureView,
     pub ambient_occlusion: &'a wgpu::TextureView,
+    /// The screen-space reflections the forward shader blends into its specular (1x1 empty
+    /// when they are off). Bound only with the Full tier's layout, like the probes.
+    pub reflections: &'a wgpu::TextureView,
 }
 
 /// The compute shaders' preprocessed sources.
@@ -414,6 +419,7 @@ impl ClusterData {
             environment,
             light_probes,
             ambient_occlusion,
+            reflections,
         } = resources;
         let views;
         let cluster_entries: [wgpu::BindingResource<'_>; 3] = match self {
@@ -489,6 +495,12 @@ impl ClusterData {
                 resource: wgpu::BindingResource::TextureView(ambient_occlusion),
             },
         ];
+        if probes.is_some() {
+            entries.push(wgpu::BindGroupEntry {
+                binding: 17,
+                resource: wgpu::BindingResource::TextureView(reflections),
+            });
+        }
         if let Some((probe_frame, atlases)) = probes {
             entries.push(wgpu::BindGroupEntry {
                 binding: 13,

@@ -129,6 +129,9 @@ struct LocalShadowMatrices {
 @group(0) @binding(14) var probe_irradiance_atlas: texture_2d<f32>;
 @group(0) @binding(15) var probe_distance_atlas: texture_2d<f32>;
 @group(0) @binding(16) var probe_state: texture_2d<f32>;
+// The screen-space reflections traced before this pass (ssr.wgsl), at half resolution: the
+// colour a mirror ray found and how much it is to be believed. 1x1 empty when they are off.
+@group(0) @binding(17) var reflections_texture: texture_2d<f32>;
 #endif
 
 fn screen_occlusion(frag_coord: vec4<f32>) -> f32 {
@@ -311,13 +314,11 @@ fn sh_irradiance(n: vec3<f32>) -> vec3<f32> {
 
 // Image-based lighting: diffuse from the irradiance, specular from the prefiltered sky with the
 // split-sum approximation.
-fn environment_light(n: vec3<f32>, v: vec3<f32>, albedo: vec3<f32>, metallic: f32, roughness: f32, f0: vec3<f32>) -> vec3<f32> {
+fn environment_light(frag_coord: vec4<f32>, n: vec3<f32>, v: vec3<f32>, albedo: vec3<f32>, metallic: f32, roughness: f32, f0: vec3<f32>) -> vec3<f32> {
     let n_dot_v = max(dot(n, v), 1e-4);
     let fresnel = f0 + (max(vec3<f32>(1.0 - roughness), f0) - f0) * pow(1.0 - n_dot_v, 5.0);
-    let diffuse = max(sh_irradiance(n), vec3<f32>(0.0)) * albedo * (vec3<f32>(1.0) - fresnel) * (1.0 - metallic);
-    let prefiltered = textureSampleLevel(environment_specular, environment_sampler, reflect(-v, n), roughness * frame.environment.y).rgb;
-    let brdf = textureSampleLevel(brdf_lut, environment_sampler, vec2<f32>(n_dot_v, roughness), 0.0).rg;
-    return (diffuse + prefiltered * (f0 * brdf.x + brdf.y)) * frame.environment.x;
+    let diffuse = max(sh_irradiance(n), vec3<f32>(0.0)) * albedo * (vec3<f32>(1.0) - fresnel) * (1.0 - metallic) * frame.environment.x;
+    return diffuse + ambient_specular(frag_coord, n, v, roughness, f0);
 }
 
 fn luminance(c: vec3<f32>) -> f32 {
@@ -326,14 +327,63 @@ fn luminance(c: vec3<f32>) -> f32 {
 
 // The specular the surroundings reflect, from the environment or, without one, the ambient
 // hemisphere. Every ambient path uses this one.
-fn ambient_specular(n: vec3<f32>, v: vec3<f32>, roughness: f32, f0: vec3<f32>) -> vec3<f32> {
+fn ambient_specular(frag_coord: vec4<f32>, n: vec3<f32>, v: vec3<f32>, roughness: f32, f0: vec3<f32>) -> vec3<f32> {
+    var reflected: vec3<f32>;
     if frame.environment.x <= 0.0 {
-        return frame.ambient_color.rgb * f0 * 0.5;
+        reflected = frame.ambient_color.rgb * f0 * 0.5;
+    } else {
+        let n_dot_v = max(dot(n, v), 1e-4);
+        let prefiltered = textureSampleLevel(environment_specular, environment_sampler, reflect(-v, n), roughness * frame.environment.y).rgb;
+        let brdf = textureSampleLevel(brdf_lut, environment_sampler, vec2<f32>(n_dot_v, roughness), 0.0).rg;
+        reflected = prefiltered * (f0 * brdf.x + brdf.y) * frame.environment.x;
+    }
+    // Specular occlusion from the ambient occlusion pass: a crease that hides most of the sky
+    // hides most of its reflection too, and the more so the smoother the surface. Only the
+    // fallback is dimmed -- a traced reflection has already seen whatever was in the way.
+    let occluded = specular_occlusion(frag_coord, n, v, roughness);
+    return screen_reflection(reflected * occluded, frag_coord, n, v, roughness, f0);
+}
+
+// How much of the surroundings' specular a surface still sees, from the screen-space ambient
+// occlusion. 1 where occlusion is off.
+fn specular_occlusion(frag_coord: vec4<f32>, n: vec3<f32>, v: vec3<f32>, roughness: f32) -> f32 {
+    if frame.screen.z <= 0.0 {
+        return 1.0;
+    }
+    let ao = screen_occlusion(frag_coord);
+    let n_dot_v = max(dot(n, v), 1e-4);
+    let sharpness = max(roughness * roughness, 1e-3);
+    return clamp(pow(n_dot_v + ao, sharpness) - 1.0 + ao, 0.0, 1.0);
+}
+
+// What a smooth surface mirrors from the screen, over whatever the environment gave. The
+// trace is a mirror ray, so a rough surface takes less of it and past the cut takes none:
+// blurring it for rough surfaces is not something this does. Where the trace found nothing --
+// off the screen, behind geometry, or pointing back at the camera -- its confidence is 0 and
+// the environment's reflection is all that is left, which is the fallback the whole thing
+// rests on.
+fn screen_reflection(environment: vec3<f32>, frag_coord: vec4<f32>, n: vec3<f32>, v: vec3<f32>, roughness: f32, f0: vec3<f32>) -> vec3<f32> {
+#ifdef TIER_FULL
+    let cut = frame.screen.w;
+    if cut <= 0.0 || roughness >= cut {
+        return environment;
+    }
+    let traced = textureSampleLevel(
+        reflections_texture,
+        environment_sampler,
+        frag_coord.xy * frame.screen.xy,
+        0.0,
+    );
+    if traced.a <= 0.0 {
+        return environment;
     }
     let n_dot_v = max(dot(n, v), 1e-4);
-    let prefiltered = textureSampleLevel(environment_specular, environment_sampler, reflect(-v, n), roughness * frame.environment.y).rgb;
-    let brdf = textureSampleLevel(brdf_lut, environment_sampler, vec2<f32>(n_dot_v, roughness), 0.0).rg;
-    return prefiltered * (f0 * brdf.x + brdf.y) * frame.environment.x;
+    let fresnel = f0 + (max(vec3<f32>(1.0 - roughness), f0) - f0) * pow(1.0 - n_dot_v, 5.0);
+    let sharpness = 1.0 - roughness / cut;
+    return mix(environment, traced.rgb * fresnel, traced.a * sharpness);
+#else
+    return environment;
+#endif
 }
 
 // The light the sky sends a surface, or the hemisphere's without an environment.
@@ -349,7 +399,7 @@ fn ambient_sky(n: vec3<f32>) -> vec3<f32> {
 // point, not what a mirror would show. Where they don't reach -- and on the Downlevel tier,
 // which has none -- this hands `ambient` straight back, so a scene without them renders
 // exactly as it did.
-fn dynamic_ambient(ambient: vec3<f32>, position: vec3<f32>, n: vec3<f32>, v: vec3<f32>, albedo: vec3<f32>, metallic: f32, roughness: f32, f0: vec3<f32>) -> vec3<f32> {
+fn dynamic_ambient(ambient: vec3<f32>, frag_coord: vec4<f32>, position: vec3<f32>, n: vec3<f32>, v: vec3<f32>, albedo: vec3<f32>, metallic: f32, roughness: f32, f0: vec3<f32>) -> vec3<f32> {
 #ifdef TIER_FULL
     let probes = ddgi_irradiance(position, n, v);
     if probes.a <= 0.0 {
@@ -362,7 +412,7 @@ fn dynamic_ambient(ambient: vec3<f32>, position: vec3<f32>, n: vec3<f32>, v: vec
     // volume's is.
     let sky = ambient_sky(n);
     let occluded = clamp(luminance(probes.rgb) / max(luminance(sky), 1e-4), 0.0, 1.0);
-    return mix(ambient, diffuse + ambient_specular(n, v, roughness, f0) * occluded, probes.a);
+    return mix(ambient, diffuse + ambient_specular(frag_coord, n, v, roughness, f0) * occluded, probes.a);
 #else
     return ambient;
 #endif
@@ -418,21 +468,12 @@ fn probe_light(position: vec3<f32>, n: vec3<f32>) -> vec4<f32> {
 // Ambient light with a probe volume: diffuse from the probes, blended into the environment's
 // (or the hemisphere's) outside the volume; specular from the environment (or the hemisphere),
 // dimmed where the probes see less light than the open sky.
-fn probe_ambient(position: vec3<f32>, n: vec3<f32>, v: vec3<f32>, albedo: vec3<f32>, metallic: f32, roughness: f32, f0: vec3<f32>) -> vec3<f32> {
+fn probe_ambient(frag_coord: vec4<f32>, position: vec3<f32>, n: vec3<f32>, v: vec3<f32>, albedo: vec3<f32>, metallic: f32, roughness: f32, f0: vec3<f32>) -> vec3<f32> {
     let probes = probe_light(position, n);
     let n_dot_v = max(dot(n, v), 1e-4);
     let fresnel = f0 + (max(vec3<f32>(1.0 - roughness), f0) - f0) * pow(1.0 - n_dot_v, 5.0);
-    var sky_irradiance: vec3<f32>;
-    var specular: vec3<f32>;
-    if frame.environment.x > 0.0 {
-        sky_irradiance = max(sh_irradiance(n), vec3<f32>(0.0)) * frame.environment.x;
-        let prefiltered = textureSampleLevel(environment_specular, environment_sampler, reflect(-v, n), roughness * frame.environment.y).rgb;
-        let brdf = textureSampleLevel(brdf_lut, environment_sampler, vec2<f32>(n_dot_v, roughness), 0.0).rg;
-        specular = prefiltered * (f0 * brdf.x + brdf.y) * frame.environment.x;
-    } else {
-        sky_irradiance = frame.ambient_color.rgb * (0.6 + 0.4 * n.y);
-        specular = frame.ambient_color.rgb * f0 * 0.5;
-    }
+    let sky_irradiance = ambient_sky(n);
+    let specular = ambient_specular(frag_coord, n, v, roughness, f0);
     let irradiance = mix(sky_irradiance, probes.rgb, probes.a);
     let occluded = clamp(luminance(probes.rgb) / max(luminance(sky_irradiance), 1e-4), 0.0, 1.0);
     let specular_occlusion = mix(1.0, occluded, probes.a);

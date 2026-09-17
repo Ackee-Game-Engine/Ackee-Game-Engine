@@ -5,8 +5,15 @@
 //! - `#include "path.wgsl"`: pastes another file, relative to the shader directory. Each
 //!   file is included once per shader; including a file from itself is an error.
 //! - `#define NAME`, `#ifdef NAME`, `#ifndef NAME`, `#else`, `#endif`: conditional code.
-//!   The renderer defines `TIER_FULL` or `TIER_DOWNLEVEL`, and `DEPTH_PACKED` on GPUs without
-//!   renderable 32-bit float textures (see [`crate::RenderCaps`]).
+//!   The renderer defines `TIER_FULL` or `TIER_DOWNLEVEL`, `DEPTH_PACKED` on GPUs without
+//!   renderable 32-bit float textures, and `RAY_QUERY` where the GPU can trace acceleration
+//!   structures (see [`crate::RenderCaps`]).
+//!
+//! WGSL wants every `enable` directive at the top of the module, before any declaration, but
+//! the shader that needs one is usually an included library (`common/ray_scene.wgsl` asks for
+//! `enable wgpu_ray_query;`). So `enable` lines are **hoisted**: wherever a kept line says
+//! `enable ...;`, it is lifted out of the expansion and written once, in order, at the top of
+//! the result. A file can therefore ask for what it needs where it is read.
 
 use std::collections::HashSet;
 use std::fmt;
@@ -202,10 +209,26 @@ pub fn preprocess(
         defines: defines.iter().map(|d| (*d).to_owned()).collect(),
         included: HashSet::new(),
         stack: Vec::new(),
+        enables: Vec::new(),
         out: String::new(),
     };
     state.file(name, None)?;
-    Ok(state.out)
+    if state.enables.is_empty() {
+        return Ok(state.out);
+    }
+    let mut out = String::new();
+    for directive in &state.enables {
+        out.push_str(directive);
+        out.push('\n');
+    }
+    out.push_str(&state.out);
+    Ok(out)
+}
+
+/// Whether a line is a WGSL `enable` directive (`enable a, b;`, possibly with a comment after).
+fn is_enable(line: &str) -> bool {
+    line.strip_prefix("enable")
+        .is_some_and(|rest| rest.starts_with(char::is_whitespace) && rest.contains(';'))
 }
 
 struct State<'a> {
@@ -213,6 +236,8 @@ struct State<'a> {
     defines: HashSet<String>,
     included: HashSet<String>,
     stack: Vec<String>,
+    /// `enable ...;` lines in the order they were first met, hoisted to the top.
+    enables: Vec<String>,
     out: String,
 }
 
@@ -250,6 +275,15 @@ impl State<'_> {
             let trimmed = line.trim();
             let Some(directive) = trimmed.strip_prefix('#') else {
                 if active {
+                    // WGSL only accepts `enable` before any declaration, so it goes to the
+                    // top of the finished module rather than where the file asked for it.
+                    if is_enable(trimmed) {
+                        let directive = trimmed.to_owned();
+                        if !self.enables.contains(&directive) {
+                            self.enables.push(directive);
+                        }
+                        continue;
+                    }
                     self.out.push_str(line);
                     self.out.push('\n');
                 }
@@ -331,6 +365,11 @@ mod tests {
             "open.wgsl" => "#ifdef A\n",
             "bad.wgsl" => "x\n#pragma once\n",
             "missing.wgsl" => "\n#include \"nope.wgsl\"\n",
+            "traced.wgsl" => "#include \"ray.wgsl\"\nfn main() {}\n#include \"ray2.wgsl\"\n",
+            "ray.wgsl" => "fn a() {}\nenable wgpu_ray_query;\nfn b() {}\n",
+            "ray2.wgsl" => {
+                "enable wgpu_ray_query;\nenable dual_source_blending;\n#ifdef NEVER\nenable f16;\n#endif\n"
+            }
             _ => return Err(format!("no shader named `{name}`")),
         }
         .to_owned())
@@ -349,6 +388,26 @@ mod tests {
         assert_eq!(
             preprocess("main.wgsl", &files, &["QUIET"]).unwrap(),
             "fn lib() {}\nlib_defined\nfn main() {}\nslow\n"
+        );
+    }
+
+    #[test]
+    fn enable_directives_are_hoisted_and_deduplicated() {
+        // WGSL wants them before any declaration; `fn a()` was written before the `enable`.
+        assert_eq!(
+            preprocess("traced.wgsl", &files, &[]).unwrap(),
+            "enable wgpu_ray_query;
+enable dual_source_blending;
+fn a() {}
+fn b() {}
+fn main() {}
+"
+        );
+        // A shader that asks for nothing keeps its text exactly as it was.
+        assert!(
+            !preprocess("main.wgsl", &files, &[])
+                .unwrap()
+                .contains("enable")
         );
     }
 

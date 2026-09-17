@@ -42,6 +42,10 @@ pub use ackee_scene::format::MaterialTemplate;
 
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const OFFSCREEN_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+/// Textures in the bindless material table. A material holds five maps, so this is 819
+/// materials with maps of their own — well past what a scene the ray scene covers will hold,
+/// and small enough that drivers which report a huge array don't get asked for one.
+pub(crate) const MAX_BINDLESS_TEXTURES: u32 = 4096;
 /// The shadowed area of orthographic cameras is centered this far in front of them.
 const SHADOW_FOCUS_DISTANCE: f32 = 10.0;
 
@@ -202,7 +206,7 @@ impl Default for MaterialDesc {
 
 impl MaterialDesc {
     /// The maps in bind order (base color, normal, metallic-roughness, occlusion, emissive).
-    fn maps(&self) -> [Option<MaterialTexture>; 5] {
+    pub(crate) fn maps(&self) -> [Option<MaterialTexture>; 5] {
         [
             self.base_color_texture,
             self.normal_texture,
@@ -228,6 +232,9 @@ pub struct RendererInfo {
     pub device_type: String,
     /// The capability tier features render for.
     pub tier: Tier,
+    /// Whether shaders on this device can trace acceleration structures. The status bar and
+    /// `RenderStats` report it; features check [`RenderCaps::ray_query`].
+    pub ray_query: bool,
 }
 
 #[repr(C)]
@@ -770,17 +777,24 @@ impl Renderer {
         height: u32,
     ) -> Self {
         let adapter_info = adapter.get_info();
-        let caps = RenderCaps::detect(&adapter);
+        let mut caps = RenderCaps::detect(&adapter);
+        // The adapter says what it could do; the device says what was asked for. A renderer
+        // sharing another's device (the editor's client viewports) inherits that answer.
+        let device_features = device.features();
+        caps.ray_query &= device_features.contains(RenderCaps::RAY_QUERY_FEATURES);
+        caps.bindless_materials &= device_features.contains(RenderCaps::BINDLESS_FEATURES);
         let info = RendererInfo {
             adapter_name: adapter_info.name,
             backend: format!("{:?}", adapter_info.backend),
             device_type: format!("{:?}", adapter_info.device_type),
             tier: caps.tier,
+            ray_query: caps.ray_query,
         };
         tracing::info!(
             adapter = %info.adapter_name,
             backend = %info.backend,
             tier = caps.tier.name(),
+            ray_query = caps.ray_query,
             "renderer initialized"
         );
         let shader_sources = ShaderSources::Builtin;
@@ -1187,6 +1201,9 @@ impl Renderer {
                 compute_shaders: false,
                 storage_buffers: false,
                 indirect_draws: false,
+                // Ray queries sit on top of Full, so the Downlevel tier never has them.
+                ray_query: false,
+                bindless_materials: false,
                 ..self.detected_caps
             },
         };
@@ -1195,7 +1212,35 @@ impl Renderer {
             return Err(error);
         }
         self.info.tier = tier;
+        self.info.ray_query = self.caps.ray_query;
         Ok(())
+    }
+
+    /// Traces reflections and probe rays against the acceleration structures (`true`), or falls
+    /// back to the screen-space and voxel paths as a GPU without ray queries does (`false`).
+    /// `ACKEE_RAY_TRACING=off` starts a renderer with it off, and a device that was created
+    /// without the features refuses to turn it on — the features are asked for at device
+    /// creation, so this cannot conjure them afterwards.
+    pub fn set_ray_tracing(&mut self, enabled: bool) -> Result<(), String> {
+        if enabled && !self.detected_caps.ray_query {
+            return Err("this GPU has no ray queries".into());
+        }
+        if self.caps.ray_query == enabled {
+            return Ok(());
+        }
+        let previous = self.caps;
+        self.caps.ray_query = enabled;
+        if let Err(error) = self.reload_shaders() {
+            self.caps = previous;
+            return Err(error);
+        }
+        self.info.ray_query = enabled;
+        Ok(())
+    }
+
+    /// Whether this frame's reflections and probe rays trace the acceleration structures.
+    pub fn ray_tracing(&self) -> bool {
+        self.caps.ray_query
     }
 
     /// Renders as if the GPU had no renderable 32-bit float textures (`false`), packing the
@@ -3933,16 +3978,59 @@ async fn request_adapter(
 async fn request_device(
     adapter: &wgpu::Adapter,
 ) -> Result<(wgpu::Device, wgpu::Queue), RenderError> {
+    let wanted = wgpu::Features::TEXTURE_COMPRESSION_BC
+        | wgpu::Features::INDIRECT_FIRST_INSTANCE
+        | wgpu::Features::TIMESTAMP_QUERY
+        | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS
+        | wgpu::Features::PIPELINE_CACHE
+        | RenderCaps::RAY_QUERY_FEATURES
+        | RenderCaps::BINDLESS_FEATURES
+        | wgpu::Features::EXTENDED_ACCELERATION_STRUCTURE_VERTEX_FORMATS;
+    let features = adapter.features() & wanted;
+    // Ray queries and bindless materials go together: the geometry arena is what a BLAS is
+    // built from and the material table is what a hit reads, so half of the pair is no use.
+    // Asking for neither on an adapter that has only one keeps the device as it was.
+    let traced = features.contains(RenderCaps::RAY_QUERY_FEATURES)
+        && features.contains(RenderCaps::BINDLESS_FEATURES)
+        && !RenderCaps::ray_tracing_forced_off();
+    let features = if traced {
+        features
+    } else {
+        features
+            - RenderCaps::RAY_QUERY_FEATURES
+            - RenderCaps::BINDLESS_FEATURES
+            - wgpu::Features::EXTENDED_ACCELERATION_STRUCTURE_VERTEX_FORMATS
+    };
+    let mut limits = wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits());
+    if traced {
+        // The acceleration-structure and binding-array limits default to zero, which would
+        // refuse every BLAS and every texture array: take the adapter's.
+        let adapter_limits = adapter.limits();
+        limits.max_blas_primitive_count = adapter_limits.max_blas_primitive_count;
+        limits.max_blas_geometry_count = adapter_limits.max_blas_geometry_count;
+        limits.max_tlas_instance_count = adapter_limits.max_tlas_instance_count;
+        limits.max_acceleration_structures_per_shader_stage =
+            adapter_limits.max_acceleration_structures_per_shader_stage;
+        limits.max_buffers_and_acceleration_structures_per_shader_stage = adapter_limits
+            .max_buffers_and_acceleration_structures_per_shader_stage
+            .max(limits.max_buffers_and_acceleration_structures_per_shader_stage);
+        limits.max_binding_array_elements_per_shader_stage = adapter_limits
+            .max_binding_array_elements_per_shader_stage
+            .min(MAX_BINDLESS_TEXTURES);
+    }
+    // wgpu gates its `EXPERIMENTAL_*` features behind a token the caller constructs unsafely,
+    // as an acknowledgement that the implementation may still have soundness bugs. Ray queries
+    // are one of them; the token permits asking for them and nothing else.
+    // SAFETY: the acknowledgement this token stands for. Ray tracing is a capability the engine
+    // opts into knowingly ([ADR 0032](../../../docs/adr/0032-ray-scene.md)) and can be turned
+    // off with `ACKEE_RAY_TRACING=off`; no other experimental feature is requested.
+    let experimental_features = unsafe { wgpu::ExperimentalFeatures::enabled() };
     adapter
         .request_device(&wgpu::DeviceDescriptor {
             label: Some("ackee device"),
-            required_features: adapter.features()
-                & (wgpu::Features::TEXTURE_COMPRESSION_BC
-                    | wgpu::Features::INDIRECT_FIRST_INSTANCE
-                    | wgpu::Features::TIMESTAMP_QUERY
-                    | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS
-                    | wgpu::Features::PIPELINE_CACHE),
-            required_limits: wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()),
+            required_features: features,
+            required_limits: limits,
+            experimental_features,
             ..Default::default()
         })
         .await
@@ -4077,11 +4165,14 @@ struct BuiltShaders {
 impl BuiltShaders {
     fn build(sources: &ShaderSources, caps: &RenderCaps) -> Result<Self, ShaderError> {
         let packed_depth = !caps.float_render_targets;
-        let defines: &[&str] = if packed_depth {
-            &[caps.tier.define(), "DEPTH_PACKED"]
-        } else {
-            &[caps.tier.define()]
-        };
+        let mut define_list = vec![caps.tier.define()];
+        if packed_depth {
+            define_list.push("DEPTH_PACKED");
+        }
+        if caps.ray_query {
+            define_list.push("RAY_QUERY");
+        }
+        let defines: &[&str] = &define_list;
         Ok(Self {
             forward: sources.build("forward.wgsl", defines)?,
             shadow: sources.build("shadow.wgsl", defines)?,

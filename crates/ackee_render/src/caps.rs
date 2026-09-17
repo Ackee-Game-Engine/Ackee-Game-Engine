@@ -7,6 +7,11 @@
 //!
 //! Features state what they do on each tier. `ACKEE_RENDER_TIER=downlevel` forces the
 //! Downlevel tier on a capable GPU, for testing.
+//!
+//! Ray tracing is not a third tier: [`RenderCaps::ray_query`] is a capability axis on top of
+//! Full, like compressed textures. A feature that uses it says what it does on Full without it
+//! and on Downlevel, and the Downlevel output is unchanged either way. `ACKEE_RAY_TRACING=off`
+//! forces the fallbacks on a GPU that has ray queries, for tests.
 
 /// A rendering capability tier.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -47,28 +52,61 @@ pub struct RenderCaps {
     /// devices, llvmpipe's GLES context), the screen-space passes pack depth into 8-bit
     /// channels instead. Independent of the tier.
     pub float_render_targets: bool,
+    /// Shaders can trace acceleration structures (`EXPERIMENTAL_RAY_QUERY`). Needs the Full
+    /// tier, and in wgpu 30 the Vulkan backend, which is the only one that implements the
+    /// feature. `ACKEE_RAY_TRACING=off` clears it.
+    pub ray_query: bool,
+    /// Material textures can be bound as one partially bound array indexed non-uniformly, so a
+    /// traced hit can read the material it landed on. Needs the Full tier.
+    pub bindless_materials: bool,
 }
 
 impl RenderCaps {
     /// Storage buffers per shader stage the Full tier relies on (WebGPU guarantees 8).
     const FULL_STORAGE_BUFFERS: u32 = 8;
 
-    /// The capabilities of an adapter, honouring `ACKEE_RENDER_TIER`.
+    /// What an adapter must have for [`RenderCaps::ray_query`]. The geometry arena keeps
+    /// positions as `Float32x3`, which every ray-tracing adapter accepts as BLAS input, so
+    /// `EXTENDED_ACCELERATION_STRUCTURE_VERTEX_FORMATS` is asked for where it exists but is
+    /// not required here.
+    pub const RAY_QUERY_FEATURES: wgpu::Features = wgpu::Features::EXPERIMENTAL_RAY_QUERY;
+
+    /// What an adapter must have for [`RenderCaps::bindless_materials`]: an array of textures
+    /// in a binding, indexed by a value that differs between the lanes of a wave, with holes
+    /// where a material has no map of that kind.
+    pub const BINDLESS_FEATURES: wgpu::Features = wgpu::Features::TEXTURE_BINDING_ARRAY
+        .union(wgpu::Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING)
+        .union(wgpu::Features::PARTIALLY_BOUND_BINDING_ARRAY);
+
+    /// Whether `ACKEE_RAY_TRACING` asks for the fallbacks. Anything but `off`, `0` or `false`
+    /// leaves ray tracing to the adapter.
+    pub fn ray_tracing_forced_off() -> bool {
+        std::env::var("ACKEE_RAY_TRACING")
+            .ok()
+            .is_some_and(|value| {
+                matches!(value.to_ascii_lowercase().as_str(), "off" | "0" | "false")
+            })
+    }
+
+    /// The capabilities of an adapter, honouring `ACKEE_RENDER_TIER` and `ACKEE_RAY_TRACING`.
     pub fn detect(adapter: &wgpu::Adapter) -> Self {
         let requested = std::env::var("ACKEE_RENDER_TIER").ok();
         let float_targets = adapter
             .get_texture_format_features(wgpu::TextureFormat::R32Float)
             .allowed_usages
             .contains(wgpu::TextureUsages::RENDER_ATTACHMENT);
+        let forced_off = Self::ray_tracing_forced_off();
+        let detected = Self::from_parts(
+            &adapter.get_downlevel_capabilities(),
+            &adapter.limits(),
+            adapter.features(),
+            adapter.get_info().backend,
+            requested.as_deref(),
+        );
         Self {
             float_render_targets: float_targets,
-            ..Self::from_parts(
-                &adapter.get_downlevel_capabilities(),
-                &adapter.limits(),
-                adapter.features(),
-                adapter.get_info().backend,
-                requested.as_deref(),
-            )
+            ray_query: detected.ray_query && !forced_off,
+            ..detected
         }
     }
 
@@ -121,6 +159,12 @@ impl RenderCaps {
             max_texture_size: limits.max_texture_dimension_2d,
             compressed_textures: features.contains(wgpu::Features::TEXTURE_COMPRESSION_BC),
             float_render_targets: true,
+            // wgpu 30 implements ray queries on Vulkan only: its D3D12 backend reports the
+            // feature as missing even on an adapter whose hardware has raytracing tier 1.1.
+            // The check is the adapter's answer, not a backend list, so a later wgpu that
+            // adds D3D12 or Metal turns this on with no change here.
+            ray_query: full && features.contains(Self::RAY_QUERY_FEATURES),
+            bindless_materials: full && features.contains(Self::BINDLESS_FEATURES),
         }
     }
 }
@@ -176,5 +220,37 @@ mod tests {
             Tier::Full
         );
         assert_eq!(Tier::Downlevel.define(), "TIER_DOWNLEVEL");
+    }
+
+    #[test]
+    fn ray_queries_are_an_axis_on_top_of_full() {
+        let downlevel = wgpu::DownlevelCapabilities::default();
+        let limits = wgpu::Limits::default();
+        let ray = RenderCaps::RAY_QUERY_FEATURES | RenderCaps::BINDLESS_FEATURES;
+        let caps = |features, requested| {
+            RenderCaps::from_parts(
+                &downlevel,
+                &limits,
+                features,
+                wgpu::Backend::Vulkan,
+                requested,
+            )
+        };
+
+        let traced = caps(ray, None);
+        assert!(traced.ray_query && traced.bindless_materials);
+        // The two axes are read separately; the renderer is what insists on having both.
+        assert!(!caps(RenderCaps::BINDLESS_FEATURES, None).ray_query);
+        assert!(!caps(RenderCaps::RAY_QUERY_FEATURES, None).bindless_materials);
+        assert!(
+            !caps(
+                RenderCaps::BINDLESS_FEATURES - wgpu::Features::PARTIALLY_BOUND_BINDING_ARRAY,
+                None
+            )
+            .bindless_materials
+        );
+        // It is an axis on top of Full, so forcing Downlevel takes it away with everything else.
+        let forced = caps(ray, Some("downlevel"));
+        assert!(!forced.ray_query && !forced.bindless_materials);
     }
 }

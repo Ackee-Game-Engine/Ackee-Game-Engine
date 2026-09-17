@@ -1,0 +1,10 @@
+[project]
+name = "gi_rust"
+language = "rust"
+
+[game]
+scene = "../gi_assets/level.ron"
+input = "../gi_assets/input.ron"
+
+[window]
+title = "Ackee Cornell Box (Rust)"

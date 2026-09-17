@@ -49,11 +49,14 @@ fn debug_color(in: VertexOut, albedo: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
 #ifdef RAY_QUERY
         case 8u: {
             // The denoised reflections on their own, black where nothing was traced.
-            return textureSampleLevel(traced_reflections, environment_sampler, in.clip_position.xy * frame.reflections.yz, 0.0).rgb;
+            return traced_radiance(in.clip_position).rgb;
         }
         case 9u: {
-            // How far each ray went: white at the surface, black at the ray distance.
-            let traced = textureSampleLevel(traced_reflections, environment_sampler, in.clip_position.xy * frame.reflections.yz, 0.0);
+            // How far each ray went: white at the surface, black at the ray distance, and
+            // black again where nothing was traced (which the Reflections view tells apart).
+            let texel = vec2<i32>(in.clip_position.xy * frame.reflections.yz
+                * vec2<f32>(textureDimensions(traced_reflections, 0)));
+            let traced = textureLoad(traced_reflections, texel, 0);
             if traced.a <= 0.0 {
                 return vec3<f32>(0.0);
             }

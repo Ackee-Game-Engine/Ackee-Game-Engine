@@ -471,46 +471,54 @@ impl RayReflections {
                 },
             ],
         });
-        // The denoiser's two passes share a layout: the temporal one reads the trace and the
-        // history, the spatial one reads the temporal result and ignores the history.
-        let denoise_group = |input: &wgpu::TextureView, output: &wgpu::TextureView| {
-            device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("ackee reflection denoiser"),
-                layout: &self.denoise_layout,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: targets.denoise_params.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::TextureView(depth),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: wgpu::BindingResource::TextureView(normals),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 3,
-                        resource: wgpu::BindingResource::TextureView(input),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 4,
-                        resource: wgpu::BindingResource::TextureView(&targets.motion),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 5,
-                        resource: wgpu::BindingResource::TextureView(&targets.history_view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 6,
-                        resource: wgpu::BindingResource::TextureView(output),
-                    },
-                ],
-            })
-        };
-        let temporal_group = denoise_group(&targets.traced, &targets.accumulated_view);
-        let atrous_group = denoise_group(&targets.accumulated_view, &targets.resolved);
+        // The denoiser's two passes share a layout and bind different textures through it: the
+        // temporal one filters the frame's rays against the history, with their motion beside
+        // them; the spatial one filters the temporal result, with the frame's rays beside it
+        // for the hit distance it carries through to the shading.
+        let denoise_group =
+            |input: &wgpu::TextureView, extra: &wgpu::TextureView, output: &wgpu::TextureView| {
+                device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("ackee reflection denoiser"),
+                    layout: &self.denoise_layout,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: targets.denoise_params.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::TextureView(depth),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: wgpu::BindingResource::TextureView(normals),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 3,
+                            resource: wgpu::BindingResource::TextureView(input),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 4,
+                            resource: wgpu::BindingResource::TextureView(extra),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 5,
+                            resource: wgpu::BindingResource::TextureView(&targets.history_view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 6,
+                            resource: wgpu::BindingResource::TextureView(output),
+                        },
+                    ],
+                })
+            };
+        let temporal_group =
+            denoise_group(&targets.traced, &targets.motion, &targets.accumulated_view);
+        let atrous_group = denoise_group(
+            &targets.accumulated_view,
+            &targets.traced,
+            &targets.resolved,
+        );
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("ackee ray-traced reflections"),

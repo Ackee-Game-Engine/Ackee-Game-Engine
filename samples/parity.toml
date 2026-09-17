@@ -69,6 +69,16 @@ simulate_frames = 480
 package = true
 
 [[sample]]
+# The reflections showroom. The denoiser accumulates over frames, so the screenshot is taken
+# well past the start: at 300 the camera is a fifth of the way round the hall, the water is
+# near full and the robot is part way along.
+name = "showroom"
+frames = 300
+replay = "showroom_assets/replays/tour.ron"
+simulate_frames = 600
+package = true
+
+[[sample]]
 name = "character"
 frames = 300
 replay = "character_assets/replays/studio.ron"

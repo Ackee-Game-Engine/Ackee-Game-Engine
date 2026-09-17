@@ -193,6 +193,8 @@ struct RaySurface {
     occlusion: f32,
     emissive: vec3<f32>,
     unlit: bool,
+    // How far the ray travelled to reach it, which is what the shadow ray's offset scales by.
+    distance: f32,
     // Where this point stood last frame, for reprojecting the reflection.
     previous_position: vec3<f32>,
 };
@@ -225,6 +227,7 @@ fn ray_hit_surface(hit: RayHit, direction: vec3<f32>, spread: f32) -> RaySurface
     let uv1 = v0.uv1 * w.x + v1.uv1 * w.y + v2.uv1 * w.z;
 
     var out: RaySurface;
+    out.distance = hit.t;
     out.position = hit.object_to_world * vec4<f32>(local, 1.0);
     // The previous transform is the object's whole model matrix, so the point goes back into
     // object space first. A static object lands on itself, which is what the denoiser wants.
@@ -331,8 +334,14 @@ fn shade_hit(surface: RaySurface, direction: vec3<f32>) -> vec3<f32> {
     if n_dot_l > 0.0 && any(frame.light_color.rgb > vec3<f32>(0.0)) {
         var shadow = 1.0;
         if frame.shadow_params.x >= 0.5 {
-            let offset = surface.position + surface.geometric_normal * 0.01;
-            shadow = select(1.0, 0.0, ray_occluded(offset, l, 0.01, 1e4));
+            // The offset grows with how far the ray came: a hit fifty metres out is a hit
+            // whose position is only good to a few millimetres, and a shadow ray that starts
+            // inside its own triangle is the speckled acne that gave ray tracing its
+            // reputation. A thousandth of the distance is the usual rule and is what a large
+            // flat floor needs to come out clean.
+            let bias = 0.01 + surface.distance * 0.001;
+            let offset = surface.position + surface.geometric_normal * bias;
+            shadow = select(1.0, 0.0, ray_occluded(offset, l, bias, 1e4));
         }
         if shadow > 0.0 {
             color += light_contribution(

@@ -382,6 +382,43 @@ fn ambient_specular(frag_coord: vec4<f32>, position: vec3<f32>, n: vec3<f32>, v:
     return screen_reflection(traced, frag_coord, n, v, roughness, f0);
 }
 
+// The traced reflections under a pixel: the radiance in rgb and how much of it was traced in
+// a. The texture is at the traced resolution, so this is a bilinear filter -- done by hand,
+// because the texels nothing was traced in (the sky, a surface past the cut) hold zero, and a
+// filtered sample would blend that zero in and leave a dark fringe around every reflection.
+// Those texels are skipped and the weights renormalised instead.
+fn traced_radiance(frag_coord: vec4<f32>) -> vec4<f32> {
+#ifdef RAY_QUERY
+    let size = vec2<f32>(textureDimensions(traced_reflections, 0));
+    let at = frag_coord.xy * frame.reflections.yz * size - vec2<f32>(0.5);
+    let base = floor(at);
+    let f = at - base;
+    var colour = vec3<f32>(0.0);
+    var weight = 0.0;
+    for (var j = 0; j < 2; j++) {
+        for (var i = 0; i < 2; i++) {
+            let texel = vec2<i32>(base) + vec2<i32>(i, j);
+            if any(texel < vec2<i32>(0)) || any(texel >= vec2<i32>(size)) {
+                continue;
+            }
+            let sample = textureLoad(traced_reflections, texel, 0);
+            if sample.a <= 0.0 {
+                continue;
+            }
+            let w = mix(1.0 - f.x, f.x, f32(i)) * mix(1.0 - f.y, f.y, f32(j));
+            colour += sample.rgb * w;
+            weight += w;
+        }
+    }
+    if weight <= 0.0 {
+        return vec4<f32>(0.0);
+    }
+    return vec4<f32>(colour / weight, weight);
+#else
+    return vec4<f32>(0.0);
+#endif
+}
+
 // What a ray-traced reflection found, over whatever the probes and the sky gave. The traced
 // texture holds the radiance arriving in the surface's lobe, so it goes through the same
 // split-sum BRDF the prefiltered environment does and *replaces* that term rather than adding
@@ -393,8 +430,7 @@ fn traced_reflection(environment: vec3<f32>, frag_coord: vec4<f32>, n: vec3<f32>
     if cut <= 0.0 || roughness >= cut {
         return environment;
     }
-    let uv = frag_coord.xy * frame.reflections.yz;
-    let traced = textureSampleLevel(traced_reflections, environment_sampler, uv, 0.0);
+    let traced = traced_radiance(frag_coord);
     if traced.a <= 0.0 {
         return environment;
     }

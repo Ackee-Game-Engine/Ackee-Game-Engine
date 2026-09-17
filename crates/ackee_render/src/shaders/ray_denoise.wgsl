@@ -30,10 +30,14 @@ struct DenoiseParams {
 @group(0) @binding(0) var<uniform> denoise: DenoiseParams;
 @group(0) @binding(1) var scene_depth: texture_2d<f32>;
 @group(0) @binding(2) var scene_normals: texture_2d<f32>;
-// rgb: this frame's radiance, a: the hit distance.
+// What this pass filters: the frame's own rays for `cs_temporal`, the temporal result for
+// `cs_atrous`. rgb is radiance; a is the hit distance in the first and the accumulated frame
+// count in the second.
 @group(0) @binding(3) var traced: texture_2d<f32>;
-// The hit point's motion in normalized device coordinates.
-@group(0) @binding(4) var traced_motion: texture_2d<f32>;
+// The second texture each pass needs, which is not the same one: `cs_temporal` reads the hit
+// point's motion in normalized device coordinates, `cs_atrous` reads the frame's own rays for
+// the hit distance it carries through to the shading's debug view.
+@group(0) @binding(4) var extra: texture_2d<f32>;
 // rgb: the accumulated radiance, a: how many frames it has accumulated.
 @group(0) @binding(5) var history: texture_2d<f32>;
 @group(0) @binding(6) var output: texture_storage_2d<rgba16float, write>;
@@ -96,7 +100,7 @@ fn cs_temporal(@builtin(global_invocation_id) id: vec3<u32>) {
     if denoise.size.w > 0.5 {
         // Where the hit point was on screen last frame. The motion is in normalized device
         // coordinates, whose y runs the other way from a texture's.
-        let motion = textureLoad(traced_motion, texel, 0).rg;
+        let motion = textureLoad(extra, texel, 0).rg;
         let uv = (vec2<f32>(texel) + vec2<f32>(0.5)) / vec2<f32>(size);
         let previous = uv - vec2<f32>(motion.x, -motion.y) * 0.5;
         if all(previous >= vec2<f32>(0.0)) && all(previous < vec2<f32>(1.0)) {
@@ -162,9 +166,12 @@ fn cs_atrous(@builtin(global_invocation_id) id: vec3<u32>) {
             weight_sum += weight;
         }
     }
+    // The hit distance rides through from the frame's own rays: the shading reads it for the
+    // ray-distance debug view, and the accumulated frame count has done its work by here.
+    let distance = textureLoad(extra, texel, 0).a;
     if weight_sum <= 0.0 {
-        textureStore(output, texel, centre);
+        textureStore(output, texel, vec4<f32>(centre.rgb, distance));
         return;
     }
-    textureStore(output, texel, vec4<f32>(sum / weight_sum, centre.a));
+    textureStore(output, texel, vec4<f32>(sum / weight_sum, distance));
 }

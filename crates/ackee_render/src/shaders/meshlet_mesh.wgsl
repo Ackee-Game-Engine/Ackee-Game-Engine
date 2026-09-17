@@ -1,24 +1,22 @@
-// The GPU-driven meshlet path drawn with task and mesh shaders (meshlets.rs), where the GPU
-// has them.
+// The GPU-driven meshlet path drawn with a mesh shader, where the GPU has one (meshlets.rs).
 //
-// The compute path (`meshlet_cull.wgsl` and `meshlet_draw.wgsl`) tests meshlets in a compute
-// pass, writes the survivors to a list, and draws that list as instances of a fixed 124
-// triangles — folding away the triangles a meshlet has not got. This path does the same work
-// without the list and without the padding:
+// The compute cull is the same on both paths: `meshlet_cull.wgsl` tests every meshlet and
+// appends the ones that live to their bucket's block of the visible list. What differs is how
+// those reach the rasterizer.
 //
-//   ts_meshlet  one workgroup per 32 meshlets of a surviving draw, a thread each, testing the
-//               frustum and the normal cone and launching a mesh workgroup per survivor
-//   ms_meshlet  one workgroup per surviving meshlet, emitting its vertices and triangles
-//               exactly, as the same `VertexOut` the forward shader shades
+// The compute path draws the list as instances of a fixed 124 triangles, folding away the
+// triangles a meshlet has not got, and fetches each vertex in a vertex shader. This path
+// dispatches one mesh workgroup per visible meshlet and emits its vertices and triangles
+// exactly — no padding, and a shared vertex read once rather than once per corner.
 //
-// Because both emit that struct, the fragment stages are forward.wgsl's, unchanged, and the
-// two paths are the same picture drawn two ways — which is what the tests compare.
+// There is no task shader. A task shader earns its place by culling, and the culling has
+// already happened in a compute pass whose results four other views share: the depth pre-pass,
+// the shadow cascades, and the deferred pass that recovers what the depth pyramid wrongly hid.
+// Doing it again here would be work, not saving.
 //
-// The depth pyramid is read here as well, and a meshlet it rejects goes on the deferred list
-// for `cs_meshlet_deferred` to look at again once the pyramid holds this frame's own depth.
-// That pass appends to the bucket's second block, which the compute path's pipeline draws: the
-// two paths share the recovery, because a task shader cannot be re-run half way through a
-// frame.
+// The fragment stages are forward.wgsl's, because the mesh shader emits the same `VertexOut`:
+// shading does not know or care which path put the triangle there, which is what makes the two
+// comparable.
 
 enable wgpu_mesh_shader;
 
@@ -32,113 +30,27 @@ struct MeshletObject {
     normal_matrix: mat4x4<f32>,
 };
 
-// Which bucket this draw is, bound with a dynamic offset.
+// Which bucket this draw is, bound with a dynamic offset; see `MeshletDrawInfo` in
+// meshlet_draw.wgsl.
 struct MeshletDrawInfo {
-    // x: the bucket's first entry in the visible list (the compute path's), y: its first
-    // surviving draw in the scratch buffer, zw: unused
     base: vec4<u32>,
 };
 
-// The same uniform the culling passes read; see `MeshletCull` in `meshlet_cull.wgsl`.
-struct MeshletCull {
-    planes: array<vec4<f32>, 6>,
-    camera: vec4<f32>,
-    counts: vec4<u32>,
-    pyramid: vec4<f32>,
-    flags: vec4<u32>,
-    offsets: vec4<u32>,
-    pyramid_view_proj: mat4x4<f32>,
-};
-
 @group(3) @binding(0) var<uniform> meshlet_draw: MeshletDrawInfo;
-@group(3) @binding(1) var<uniform> cull: MeshletCull;
+@group(3) @binding(1) var<storage, read> meshlet_visible: array<VisibleMeshlet>;
 @group(3) @binding(2) var<storage, read> meshlet_instances: array<MeshletInstance>;
 @group(3) @binding(3) var<storage, read> meshlet_table: array<Meshlet>;
 @group(3) @binding(4) var<storage, read> meshlet_vertex_table: array<u32>;
 @group(3) @binding(5) var<storage, read> meshlet_triangle_table: array<u32>;
 @group(3) @binding(6) var<storage, read> meshlet_vertices: array<f32>;
 @group(3) @binding(7) var<storage, read> objects: array<MeshletObject>;
-@group(3) @binding(8) var<storage, read_write> scratch: array<VisibleMeshlet>;
-@group(3) @binding(9) var<storage, read_write> control: array<atomic<u32>>;
-@group(3) @binding(10) var depth_pyramid: texture_2d<f32>;
-
-// Words of the control buffer the task shader touches; see `meshlet_cull.wgsl`.
-const CONTROL_DEFERRED_DISPATCH: u32 = 3u;
-const CONTROL_DEFERRED: u32 = 6u;
-const CONTROL_VISIBLE: u32 = 7u;
-
-// Meshlets one task workgroup looks at, which is also its thread count.
-const TASK_GROUP: u32 = 32u;
-
-// What a task workgroup hands its mesh workgroups: the draw they all belong to, and which of
-// its meshlets survived, packed to the front.
-struct MeshletPayload {
-    instance: u32,
-    meshlets: array<u32, 32>,
-};
-
-var<task_payload> payload: MeshletPayload;
-var<workgroup> kept: atomic<u32>;
-
-@task @workgroup_size(32) @payload(payload)
-fn ts_meshlet(
-    @builtin(workgroup_id) group: vec3<u32>,
-    @builtin(local_invocation_index) lane: u32,
-) -> @builtin(mesh_task_size) vec3<u32> {
-    if lane == 0u {
-        atomicStore(&kept, 0u);
-    }
-    workgroupBarrier();
-
-    let index = scratch[meshlet_draw.base.y + group.x].x;
-    let instance = meshlet_instances[index];
-    payload.instance = index;
-    let model = objects[instance.data.x].model;
-    let scale = meshlet_model_scale(model);
-    let cone_test = cull.counts.y == 1u && (instance.extra.y & MESHLET_NO_CONE_CULL) == 0u;
-
-    let m = group.y * TASK_GROUP + lane;
-    if m < instance.data.w {
-        let meshlet = meshlet_table[instance.data.z + m];
-        let center = (model * vec4<f32>(meshlet.center, 1.0)).xyz;
-        let radius = meshlet.radius * scale;
-        var keep = meshlet_in_frustum(cull.planes, vec4<f32>(center, radius));
-        if keep && cone_test {
-            keep = !meshlet_cone_culled(
-                normalize((model * vec4<f32>(meshlet.cone_axis, 0.0)).xyz),
-                meshlet.cone_cutoff,
-                center,
-                radius,
-                cull.camera.xyz,
-            );
-        }
-        if keep && cull.counts.w == 1u && occluded(center, radius) {
-            keep = false;
-            // Hidden as far as the previous frame's depth knows. `cs_meshlet_deferred` tests
-            // it again against this frame's, and draws it through the compute path if it was
-            // wrong.
-            let slot = atomicAdd(&control[cull.offsets.y + CONTROL_DEFERRED], 1u);
-            if cull.counts.z + slot < arrayLength(&scratch) {
-                scratch[cull.counts.z + slot] = VisibleMeshlet(index, m);
-            }
-            if slot % 64u == 0u {
-                atomicAdd(&control[cull.offsets.y + CONTROL_DEFERRED_DISPATCH], 1u);
-            }
-        }
-        if keep {
-            let slot = atomicAdd(&kept, 1u);
-            payload.meshlets[slot] = m;
-            atomicAdd(&control[cull.offsets.y + CONTROL_VISIBLE], 1u);
-        }
-    }
-    workgroupBarrier();
-    return vec3<u32>(atomicLoad(&kept), 1u, 1u);
-}
 
 struct MeshletPrimitive {
     @builtin(triangle_indices) indices: vec3<u32>,
 };
 
+// A meshlet is at most 64 vertices and 124 triangles (MESHLET_MAX_* in ackee_asset::meshlets),
+// which is what these arrays are sized for and what one workgroup emits at most.
 struct MeshletOutput {
     @builtin(vertex_count) vertex_count: u32,
     @builtin(vertices) vertices: array<VertexOut, 64>,
@@ -148,14 +60,14 @@ struct MeshletOutput {
 
 var<workgroup> mesh_out: MeshletOutput;
 
-@mesh(mesh_out) @workgroup_size(64) @payload(payload)
+@mesh(mesh_out) @workgroup_size(64)
 fn ms_meshlet(
     @builtin(workgroup_id) group: vec3<u32>,
     @builtin(local_invocation_index) lane: u32,
 ) {
-    let index = payload.instance;
-    let instance = meshlet_instances[index];
-    let at = instance.data.z + payload.meshlets[group.x];
+    let pair = meshlet_visible[meshlet_draw.base.x + group.x];
+    let instance = meshlet_instances[pair.x];
+    let at = instance.data.z + pair.y;
     let meshlet = meshlet_table[at];
     // Every lane writes the same counts, so the control flow that sets them is uniform.
     mesh_out.vertex_count = meshlet.vertex_count;
@@ -216,50 +128,4 @@ fn vertex_at(index: u32) -> MeshletVertex {
     );
     v.uv1 = vec2<f32>(meshlet_vertices[at + 12u], meshlet_vertices[at + 13u]);
     return v;
-}
-
-// Whether the depth pyramid says nothing of a world-space sphere can be seen. The same test
-// `meshlet_cull.wgsl` makes; see the comment there for why it errs the way it does.
-fn occluded(center: vec3<f32>, radius: f32) -> bool {
-    var least = vec2<f32>(1.0);
-    var most = vec2<f32>(-1.0);
-    var nearest = 1.0;
-    for (var corner = 0u; corner < 8u; corner++) {
-        let point = center
-            + vec3<f32>(
-                select(-radius, radius, (corner & 1u) != 0u),
-                select(-radius, radius, (corner & 2u) != 0u),
-                select(-radius, radius, (corner & 4u) != 0u),
-            );
-        let clip = cull.pyramid_view_proj * vec4<f32>(point, 1.0);
-        if clip.w <= 1e-4 {
-            return false;
-        }
-        let ndc = clip.xyz / clip.w;
-        least = min(least, ndc.xy);
-        most = max(most, ndc.xy);
-        nearest = min(nearest, ndc.z);
-    }
-    if any(least < vec2<f32>(-1.0)) || any(most > vec2<f32>(1.0)) {
-        return false;
-    }
-    let low = vec2<f32>(least.x, -most.y) * 0.5 + 0.5;
-    let high = vec2<f32>(most.x, -least.y) * 0.5 + 0.5;
-    let span = (high - low) * cull.pyramid.xy;
-    let level = i32(clamp(
-        ceil(log2(max(max(span.x, span.y), 1.0))),
-        0.0,
-        cull.pyramid.z - 1.0,
-    ));
-    let size = vec2<f32>(textureDimensions(depth_pyramid, level));
-    var furthest = 0.0;
-    for (var corner = 0u; corner < 4u; corner++) {
-        let uv = vec2<f32>(
-            select(low.x, high.x, (corner & 1u) != 0u),
-            select(low.y, high.y, (corner & 2u) != 0u),
-        );
-        let texel = vec2<i32>(clamp(uv * size, vec2<f32>(0.0), size - 1.0));
-        furthest = max(furthest, textureLoad(depth_pyramid, texel, level).x);
-    }
-    return nearest > furthest;
 }

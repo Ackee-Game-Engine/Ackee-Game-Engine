@@ -747,6 +747,9 @@ pub struct Renderer {
     ray_reflections: Option<crate::ray_reflections::RayReflections>,
     /// Whether frames trace, on a device that can (see [`Renderer::set_ray_tracing`]).
     ray_tracing: bool,
+    /// Whether static meshes take the GPU-driven meshlet path, on a device that can
+    /// (see [`Renderer::set_gpu_driven`]).
+    gpu_driven: bool,
     /// Counts frames, for ageing what the ray scene keeps between them.
     frame_number: u64,
     /// Every mesh's vertices, indices and meshlets, for the passes that have no draw to bind
@@ -1142,6 +1145,7 @@ impl Renderer {
             &shaders,
             &material_layout,
             &shadow_light_layout,
+            object_layout,
             &screen_space,
             meshlets.as_ref().map(MeshletRenderer::draw_layout),
             cache,
@@ -1340,6 +1344,7 @@ impl Renderer {
             particle_compute,
             gpu_timer,
             pipeline_cache,
+            gpu_driven: caps.gpu_driven,
             debug_view: DebugView::None,
             ui,
             debug_lines,
@@ -1409,9 +1414,12 @@ impl Renderer {
                 compute_shaders: false,
                 storage_buffers: false,
                 indirect_draws: false,
-                // Ray queries sit on top of Full, so the Downlevel tier never has them.
+                // Ray queries and the GPU-driven path sit on top of Full, so the Downlevel
+                // tier never has them.
                 ray_query: false,
                 bindless_materials: false,
+                gpu_driven: false,
+                mesh_shaders: false,
                 ..self.detected_caps
             },
         };
@@ -1421,7 +1429,29 @@ impl Renderer {
         }
         self.info.tier = tier;
         self.info.ray_query = self.ray_tracing();
+        self.gpu_driven = self.caps.gpu_driven;
         Ok(())
+    }
+
+    /// Culls and draws static meshes per meshlet on the GPU (`true`), or draws them the way a
+    /// GPU that cannot does (`false`).
+    ///
+    /// The two draw the same frame — that is what
+    /// `crates/ackee_render/tests/meshlets.rs` checks — so this is how a frame that looks wrong
+    /// is narrowed down to which of the two drew it, and how the tests that are about the CPU's
+    /// own batching and culling ask for the path that does them. `ACKEE_GPU_DRIVEN=off` starts
+    /// a renderer with it off. A device that cannot drive itself refuses to turn it on.
+    pub fn set_gpu_driven(&mut self, enabled: bool) -> Result<(), String> {
+        if enabled && !self.caps.gpu_driven {
+            return Err("this GPU cannot drive its own culling".into());
+        }
+        self.gpu_driven = enabled;
+        Ok(())
+    }
+
+    /// Whether frames take the GPU-driven meshlet path.
+    pub fn gpu_driven(&self) -> bool {
+        self.gpu_driven && self.caps.gpu_driven
     }
 
     /// Traces reflections and probe rays against the acceleration structures (`true`), or falls
@@ -1762,7 +1792,7 @@ impl Renderer {
                 meshlet_mesh: self
                     .meshlets
                     .as_ref()
-                    .filter(|_| self.caps.mesh_shaders)
+                    .filter(|_| full && self.caps.mesh_shaders)
                     .map(MeshletRenderer::mesh_draw_layout),
             },
             &shaders,
@@ -1848,6 +1878,20 @@ impl Renderer {
             );
             None
         };
+        // The meshlet path's pre-pass and shadow pipelines, for the same reason as the ray
+        // passes below: the pre-pass ones are built against the depth copy's format, which
+        // `set_float_render_targets` changes, and the shadow ones are gone on the Downlevel
+        // tier and back when Full is.
+        let meshlet_views = create_meshlet_view_pipelines(
+            &self.device,
+            &shaders,
+            &self.material_layout,
+            &self.shadow_light_layout,
+            self.object_layout(),
+            screen_space.as_ref().unwrap_or(&self.screen_space),
+            self.meshlets.as_ref().map(MeshletRenderer::draw_layout),
+            cache,
+        );
         // The ray passes are rebuilt from scratch: they have no state beyond their targets,
         // their layouts follow the depth copy's format, and this is also how editing
         // `ray_reflections.wgsl` while the game runs reaches the GPU.
@@ -1977,6 +2021,7 @@ impl Renderer {
             self.objects = ObjectBuffers::new(&self.device, self.object_layout(), storage, 64);
         }
         self.scene = scene;
+        self.meshlet_views = meshlet_views;
         self.terrain.set_pipelines(terrain_pipelines);
         if let Some(foliage) = new_foliage {
             self.foliage = foliage;
@@ -3348,6 +3393,14 @@ impl Renderer {
         let mut ray_instances: Vec<RayInstance> = Vec::new();
         let mut ray_skinned: Vec<crate::ray_scene::RaySkinned> = Vec::new();
         let mut culled = 0;
+        // What the GPU culls and draws for itself: every static opaque or masked mesh whose
+        // model carries meshlets. The same test picks the forward pass's draws below and the
+        // casters each cascade leaves to it.
+        let meshlet_path = |key: PipelineKey, mesh: Handle<GpuMesh>, meshes: &Pool<GpuMesh>| {
+            self.gpu_driven()
+                && key.takes_meshlets()
+                && meshes.get(mesh).is_some_and(|m| m.meshlets().is_some())
+        };
         let entries = visible
             .iter()
             .map(|(entity, model, r)| (*entity, model, r.mesh, r.material, None))
@@ -3414,7 +3467,11 @@ impl Renderer {
                     (None, _) => ray_instances.push(instance),
                 }
             }
-            if skin.is_some() || camera_frustum.intersects(model, &bounds) {
+            // A GPU-driven draw is not culled here at all. It is offered to every view the
+            // meshlet path culls for — the camera and each shadow cascade — and a cascade sees
+            // casters the camera cannot, so a camera-frustum test here would lose them.
+            let driven = meshlet_path(draw.key, mesh, &self.meshes);
+            if driven || skin.is_some() || camera_frustum.intersects(model, &bounds) {
                 if transparent_template {
                     let distance = model.w_axis.truncate().distance_squared(camera.position);
                     transparent.push((distance, draw));
@@ -3434,31 +3491,22 @@ impl Renderer {
         opaque.sort_by_key(|d| (d.key.order(), handle_order(d.material, d.mesh)));
         transparent.sort_by(|a, b| b.0.total_cmp(&a.0));
         let masked = |d: &Draw| d.key.template == MaterialTemplate::Masked;
-        // What the GPU culls and draws for itself. The same test picks the forward pass's
-        // draws below and the casters each cascade leaves to it here.
-        let meshlet_path = |draw: &Draw| {
-            self.meshlets.is_some()
-                && draw.key.takes_meshlets()
-                && self
-                    .meshes
-                    .get(draw.mesh)
-                    .is_some_and(|mesh| mesh.meshlets().is_some())
-        };
         // Each shadow view's casters: candidates in its frustum, sorted for batching. The
         // cascades come first, and each of them is a view the meshlet path culls for, so their
         // static casters are left out here and drawn from the arena instead. Spot and point
-        // shadows stay on the vertex path: there can be dozens of their views in a frame, and
-        // each one is already limited to a light's reach.
+        // shadows keep the vertex path: there can be dozens of their views in a frame, and each
+        // one is already limited to a light's reach, so a per-view GPU cull would cost more
+        // than the walk it replaced.
         let cascade_count = cascades.len();
         let shadow_casters: Vec<Vec<Draw>> = shadow_views
             .iter()
             .enumerate()
             .map(|(index, view_proj)| {
-                let driven = index < cascade_count && self.meshlets.is_some();
+                let driven = index < cascade_count;
                 let frustum = Frustum::new(view_proj);
                 let mut casters: Vec<Draw> = shadow_candidates
                     .iter()
-                    .filter(|(d, _)| !(driven && meshlet_path(d)))
+                    .filter(|(d, _)| !(driven && meshlet_path(d.key, d.mesh, &self.meshes)))
                     .filter(|(d, bounds)| d.key.skinned || frustum.intersects(&d.model, bounds))
                     .map(|(d, _)| *d)
                     .collect();
@@ -3475,8 +3523,9 @@ impl Renderer {
         // The partition is stable and the list is already sorted by `(key, material, mesh)`,
         // of which a bucket is a prefix — so a bucket's draws come out as a contiguous run
         // and its block of the visible list is a prefix sum.
-        let (driven, on_foot): (Vec<Draw>, Vec<Draw>) =
-            opaque.into_iter().partition(|draw| meshlet_path(draw));
+        let (driven, on_foot): (Vec<Draw>, Vec<Draw>) = opaque
+            .into_iter()
+            .partition(|draw| meshlet_path(draw.key, draw.mesh, &self.meshes));
         let meshlet_count = driven.len();
         let mut meshlet_buckets: Vec<(PipelineKey, Handle<Material>)> = Vec::new();
         let meshlet_draws: Vec<MeshletDraw> = driven
@@ -3660,8 +3709,9 @@ impl Renderer {
         // pre-pass: that pass draws every static mesh, so the pyramid it gives is this frame's
         // whole opaque depth rather than a phase of it. Without the pre-pass — no temporal
         // filter, no ambient occlusion, no reflections — the frustum and the cones cull alone.
-        let occlusion = pre_pass && self.caps.float_render_targets;
-        self.meshlet_frame = match self.meshlets.as_mut() {
+        let gpu_driven = self.gpu_driven();
+        let occlusion = gpu_driven && pre_pass && self.caps.float_render_targets;
+        self.meshlet_frame = match self.meshlets.as_mut().filter(|_| gpu_driven) {
             Some(meshlets) => {
                 if occlusion {
                     meshlets.ensure_pyramid(
@@ -3713,7 +3763,10 @@ impl Renderer {
         };
         self.meshlet_buckets = meshlet_buckets;
         let meshlet_counts = self.meshlets.as_ref().map(MeshletRenderer::counts);
-        if let (Some(meshlets), Some(arena)) = (self.meshlets.as_mut(), self.geometry.as_ref()) {
+        if let (Some(meshlets), Some(arena)) = (
+            self.meshlets.as_mut().filter(|_| gpu_driven),
+            self.geometry.as_ref(),
+        ) {
             meshlets.ensure_groups(&self.device, arena, &self.objects);
         }
         let foliage_frame = self.foliage.prepare(
@@ -4161,6 +4214,8 @@ impl Renderer {
                         }
                         let material = materials.get(material).expect("filtered above");
                         pass.set_bind_group(1, &material.bind_group, &[]);
+                        let (offset, _) = objects.locate(0);
+                        pass.set_bind_group(2, &objects.bind_group, offset.as_slice());
                         // Cascade `index` is view `index + 1`: the camera is the first.
                         let entry = crate::meshlets::MeshletRenderer::entry(
                             meshlet_frame,
@@ -5529,6 +5584,7 @@ fn create_meshlet_view_pipelines(
     shaders: &BuiltShaders,
     material_layout: &wgpu::BindGroupLayout,
     shadow_light_layout: &wgpu::BindGroupLayout,
+    object_layout: &wgpu::BindGroupLayout,
     screen_space: &ScreenSpace,
     meshlet_layout: Option<&wgpu::BindGroupLayout>,
     cache: Option<&wgpu::PipelineCache>,
@@ -5593,7 +5649,7 @@ fn create_meshlet_view_pipelines(
         bind_group_layouts: &[
             Some(shadow_light_layout),
             Some(material_layout),
-            None,
+            Some(object_layout),
             Some(meshlet_layout),
         ],
         immediate_size: 0,
@@ -5853,7 +5909,7 @@ fn create_scene_pipelines(
         _ => std::collections::HashMap::new(),
     };
 
-    // The same keys again through task and mesh shaders, where the adapter has them. The
+    // The same keys again through a mesh shader, where the adapter has one. The
     // fragment stages are the forward shader's either way, which is what makes the two paths
     // comparable: the same triangles reach the same shading.
     let mesh_shader = shaders.meshlet_mesh.as_ref().map(|source| {
@@ -5867,7 +5923,7 @@ fn create_scene_pipelines(
             // Group 2 is empty here: a mesh shader has no per-draw object binding to read,
             // so the object buffer is one of its own group's entries instead.
             let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some("ackee meshlet task layout"),
+                label: Some("ackee meshlet mesh layout"),
                 bind_group_layouts: &[
                     Some(layouts.frame),
                     Some(layouts.material),
@@ -5880,13 +5936,9 @@ fn create_scene_pipelines(
                 .filter(|key| key.takes_meshlets())
                 .map(|key| {
                     let pipeline = device.create_mesh_pipeline(&wgpu::MeshPipelineDescriptor {
-                        label: Some("ackee meshlet task pipeline"),
+                        label: Some("ackee meshlet mesh pipeline"),
                         layout: Some(&layout),
-                        task: Some(wgpu::TaskState {
-                            module: shader,
-                            entry_point: Some("ts_meshlet"),
-                            compilation_options: Default::default(),
-                        }),
+                        task: None,
                         mesh: wgpu::MeshState {
                             module: shader,
                             entry_point: Some("ms_meshlet"),

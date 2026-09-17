@@ -86,6 +86,10 @@ fn equal_meshes_draw_instanced_and_culled_meshes_are_skipped() {
     let Some(mut renderer) = headless_renderer() else {
         return;
     };
+    // The CPU's own batching and culling, so the GPU-driven path is off: it culls per meshlet
+    // on the GPU instead and leaves these counters to the meshes it does not drive.
+    // `crates/ackee_render/tests/meshlets.rs` is where that path is tested.
+    let _ = renderer.set_gpu_driven(false);
     // No shadows: the tiers have different cascade counts, and this compares their objects.
     let world = grid_world(&mut renderer, 300, 40, 1, false);
     renderer.render_world(&world).unwrap();
@@ -131,6 +135,8 @@ fn draws_batch_by_material_whatever_the_world_order() {
     let Some(mut renderer) = headless_renderer() else {
         return;
     };
+    // The CPU's batching, so the GPU-driven path is off; see the test above.
+    let _ = renderer.set_gpu_driven(false);
     // 20 cubes alternating between two materials in the world.
     let world = grid_world(&mut renderer, 20, 0, 2, true);
     renderer.render_world(&world).unwrap();
@@ -148,6 +154,8 @@ fn shadow_casters_are_culled_against_the_light() {
     let Some(mut renderer) = headless_renderer() else {
         return;
     };
+    // The CPU's per-view caster culling, so the GPU-driven path is off; see the test above.
+    let _ = renderer.set_gpu_driven(false);
     let world = grid_world(&mut renderer, 4, 0, 1, true);
     renderer.render_world(&world).unwrap();
     let casters = renderer.stats().shadow_casters;

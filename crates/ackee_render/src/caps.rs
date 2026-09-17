@@ -17,7 +17,8 @@
 //! meshlets in a compute pass and draw them through indirect arguments it wrote itself, which
 //! every Full GPU can; [`RenderCaps::mesh_shaders`] says it can also do it with task and mesh
 //! shaders, which skips the indirect arguments where it exists and draws the same frame where
-//! it does not. `ACKEE_MESH_SHADERS=off` takes the second away, leaving the compute path.
+//! it does not. `ACKEE_MESH_SHADERS=off` takes the second away, leaving the compute path, and
+//! `ACKEE_GPU_DRIVEN=off` takes both away, leaving the vertex path a Downlevel GPU draws with.
 
 /// A rendering capability tier.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -111,6 +112,13 @@ impl RenderCaps {
     /// machine.
     pub fn mesh_shaders_forced_off() -> bool {
         forced_off("ACKEE_MESH_SHADERS")
+    }
+
+    /// Whether `ACKEE_GPU_DRIVEN` asks for the vertex path on a GPU that can drive itself.
+    /// The meshlet path draws the same frame as the vertex one, and this is how a frame that
+    /// looks wrong is narrowed down to which of the two drew it.
+    pub fn gpu_driven_forced_off() -> bool {
+        forced_off("ACKEE_GPU_DRIVEN")
     }
 
     /// Whether some limits reach what a mesh pipeline needs: wgpu's recommended minimums,
@@ -224,7 +232,10 @@ impl RenderCaps {
         Self {
             float_render_targets: float_targets,
             ray_query: detected.ray_query && !forced_off,
-            mesh_shaders: detected.mesh_shaders && !Self::mesh_shaders_forced_off(),
+            gpu_driven: detected.gpu_driven && !Self::gpu_driven_forced_off(),
+            mesh_shaders: detected.mesh_shaders
+                && !Self::gpu_driven_forced_off()
+                && !Self::mesh_shaders_forced_off(),
             ..detected
         }
     }

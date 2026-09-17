@@ -84,3 +84,13 @@ frames = 300
 replay = "character_assets/replays/studio.ron"
 simulate_frames = 600
 package = true
+
+[[sample]]
+# The GPU-driven warehouse. The camera is part way down the middle aisle at frame 240, with
+# racking stretching away on both sides and the forklift in the frame; the engine simulates 600
+# so the camera has left the aisle, crossed the ends and come back by the end of the report.
+name = "warehouse"
+frames = 240
+replay = "warehouse_assets/replays/flythrough.ron"
+simulate_frames = 600
+package = true

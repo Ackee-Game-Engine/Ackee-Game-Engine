@@ -37,9 +37,7 @@ struct MeshletCull {
     pyramid: vec4<f32>,
     // x: the bucket offset appends go through, so the deferred pass fills a block of its own
     // and the two draws never have to know how much the other kept. y: 1 to keep what the
-    // pyramid culled and drop what it did not, which is the Occlusion debug view. z: 1 when
-    // task and mesh shaders are drawing, and the surviving draws go into their bucket's own
-    // block rather than one shared list.
+    // pyramid culled and drop what it did not, which is the Occlusion debug view.
     flags: vec4<u32>,
     // Where this view's own blocks start, since every view culls the same draws into one set
     // of buffers. x: its surviving draws in the scratch buffer. y: its control words. zw:
@@ -53,25 +51,24 @@ struct MeshletCull {
 // One bucket's indirect draw. wgpu reads the first four words as `DrawIndirectArgs`; the rest
 // is this shader's own, which is why the array is strided at 32 bytes and each bucket's draw is
 // issued at its own offset.
-// One bucket's indirect arguments, read two ways. On the compute path wgpu reads the first
-// four words as `DrawIndirectArgs`; on the mesh-shader path it reads the first three as the
-// task dispatch, whose `x` this shader counts and whose `y` and `z` the CPU wrote. Either way
-// the words past them are this shader's own, which is why the array is strided at 32 bytes and
-// each bucket is issued at its own offset.
+// One bucket's indirect draw. wgpu reads the first four words as `DrawIndirectArgs`; the rest
+// is this shader's own, which is why the array is strided at 32 bytes and each bucket's draw is
+// issued at its own offset. The mesh-shader path draws the same meshlets from a dispatch of its
+// own, whose workgroup count is `instance_count` copied out between passes.
 struct MeshletDraw {
-    // Compute path: the vertices a draw covers per meshlet. Mesh path: the surviving draws.
-    vertex_count: atomic<u32>,
-    // Compute path: the meshlets kept. Mesh path: task workgroups per surviving draw.
+    vertex_count: u32,
     instance_count: atomic<u32>,
     first_vertex: u32,
     first_instance: u32,
     // Where this bucket's block of the visible list starts. Every bucket's meshlet total is
     // known when the frame is recorded, so the blocks are exact rather than a shared pool.
     first_visible: u32,
-    // Where its block of surviving draws starts, which is its first draw: the frame's draws
-    // are sorted by bucket, so a bucket's are a run.
-    first_survivor: u32,
-    pad: vec2<u32>,
+    // Three scalars rather than a `vec3<u32>`: a vec3 is sixteen-byte aligned, which would
+    // push the struct to forty-eight bytes and leave the shader striding past what the CPU
+    // wrote. `DrawArgs` in meshlets.rs is thirty-two.
+    pad0: u32,
+    pad1: u32,
+    pad2: u32,
 };
 
 // Each view has nine of these, at `cull.offsets.y`. Word 0 to 2: the meshlet pass's indirect
@@ -109,17 +106,6 @@ fn cs_instance_cull(@builtin(global_invocation_id) id: vec3<u32>) {
     let model = objects[instance.data.x].model;
     let sphere = meshlet_world_sphere(model, instance.bounds_min.xyz, instance.bounds_max.xyz);
     if !meshlet_in_frustum(cull.planes, sphere) {
-        return;
-    }
-    if cull.flags.z == 1u {
-        // The mesh-shader path dispatches per bucket, so each bucket keeps its survivors in a
-        // block of its own and its task dispatch counts them.
-        let bucket = cull.flags.x + instance.extra.x;
-        let slot = atomicAdd(&draws[bucket].vertex_count, 1u);
-        let at = draws[bucket].first_survivor + slot;
-        if at < cull.counts.z {
-            scratch[at] = VisibleMeshlet(index, 0u);
-        }
         return;
     }
     let slot = atomicAdd(&control[cull.offsets.y + CONTROL_MESHLET_DISPATCH], 1u);

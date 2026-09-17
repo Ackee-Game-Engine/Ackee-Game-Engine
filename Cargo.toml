@@ -40,6 +40,7 @@ members = [
     "samples/character_rust",
     "samples/gi_rust",
     "samples/showroom_rust",
+    "samples/warehouse_rust",
     "crates/ackee_script_host/test_modules/probe_rust",
     "crates/ackee_script_host/test_modules/probe_abi_1_1",
 ]

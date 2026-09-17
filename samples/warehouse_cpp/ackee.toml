@@ -1,0 +1,10 @@
+[project]
+name = "warehouse_cpp"
+language = "cpp"
+
+[game]
+scene = "../warehouse_assets/level.ron"
+input = "../warehouse_assets/input.ron"
+
+[window]
+title = "Ackee Warehouse (C++)"

@@ -1,0 +1,8 @@
+// Input map shared by warehouse_rust and warehouse_cpp. The sample drives itself — the camera
+// flies a fixed path, the forklift patrols an aisle and the crates ride their belt, all from
+// the elapsed time — so a replay of it needs no input and this map is here only so the project
+// has one.
+(
+    actions: {},
+    axes: {},
+)

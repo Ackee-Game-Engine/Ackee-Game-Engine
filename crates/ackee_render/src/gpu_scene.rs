@@ -144,15 +144,19 @@ pub(crate) fn batch<K: Copy + Eq>(
 /// Draw counts from the last frame, for tests and profiling.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct RenderStats {
-    /// Meshes in the camera's view (drawn in the forward pass).
+    /// Meshes the forward pass was given: those in the camera's view, plus every one the GPU
+    /// culls for itself, which is offered whether the camera can see it or not.
     pub visible: u32,
-    /// Meshes outside the camera's view.
+    /// Meshes the CPU dropped because they were outside the camera's view. Nothing the GPU
+    /// drives is counted here — it is culled per meshlet instead; see
+    /// [`RenderStats::meshlets_culled`].
     pub culled: u32,
-    /// Draw calls in the forward pass.
+    /// Draw calls in the forward pass, on the vertex path. The GPU-driven path's are one per
+    /// bucket and phase, whatever the counts in them come to.
     pub forward_draws: u32,
-    /// Mesh draws into shadow maps, summed over the shadow views.
+    /// Mesh draws into shadow maps, summed over the shadow views, on the vertex path.
     pub shadow_casters: u32,
-    /// Draw calls in the shadow passes.
+    /// Draw calls in the shadow passes, on the vertex path.
     pub shadow_draws: u32,
     /// Cascades the main light's shadow used.
     pub shadow_cascades: u32,

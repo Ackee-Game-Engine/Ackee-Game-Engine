@@ -32,16 +32,18 @@ use crate::gpu_scene::{Aabb, Frustum};
 /// `meshlet_cull.wgsl`.
 const CULL_WORKGROUP: u32 = 64;
 
-/// Meshlets one task workgroup looks at. Must match `TASK_GROUP` and `@workgroup_size` in
-/// `meshlet_mesh.wgsl`.
-const TASK_GROUP: u32 = 32;
-
 /// Triangles a draw covers per meshlet. Must match `MESHLET_MAX_TRIANGLES` in
 /// `common/meshlet.wgsl` and [`ackee_asset::meshlets::MESHLET_MAX_TRIANGLES`].
 const MAX_TRIANGLES: u32 = 124;
 
-/// Words of the control buffer; see the constants in `meshlet_cull.wgsl`.
+/// Words of the control buffer per view; see the constants in `meshlet_cull.wgsl`.
 const CONTROL_WORDS: u64 = 9;
+/// Where the meshlet pass's workgroup count lands in a view's control words, and where the
+/// deferred pass's does.
+const CONTROL_MESHLET_DISPATCH: u64 = 0;
+const CONTROL_DEFERRED_DISPATCH: u64 = 3;
+/// Bytes of one indirect dispatch's arguments.
+const DISPATCH_BYTES: u64 = 12;
 /// Where the control buffer's counters start: the two indirect dispatches come first.
 const CONTROL_VISIBLE: usize = 7;
 const CONTROL_OCCLUDED: usize = 8;
@@ -111,18 +113,14 @@ struct CullUniform {
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 struct DrawArgs {
-    /// Compute path: the vertices a draw covers per meshlet. Mesh path: the surviving draws,
-    /// counted by the instance cull, which is the task dispatch's `x`.
     vertex_count: u32,
-    /// Compute path: the meshlets kept. Mesh path: task workgroups per surviving draw, `y`.
+    /// The meshlets the cull kept, which is also how many mesh workgroups the mesh-shader path
+    /// dispatches for the bucket.
     instance_count: u32,
-    /// Compute path: the first vertex, always zero. Mesh path: the dispatch's `z`, always one.
     first_vertex: u32,
     first_instance: u32,
     first_visible: u32,
-    /// Where the bucket's surviving draws go, which is its first draw.
-    first_survivor: u32,
-    pad: [u32; 2],
+    pad: [u32; 3],
 }
 
 /// Which bucket a draw is drawing, bound with a dynamic offset. Must match `MeshletDrawInfo`
@@ -168,8 +166,9 @@ pub(crate) enum MeshletPath {
     /// bucket covers that list as instances of a fixed 124 triangles.
     #[default]
     Compute,
-    /// A task shader tests them and launches a mesh workgroup per survivor, which emits its
-    /// vertices and triangles exactly. Needs [`crate::RenderCaps::mesh_shaders`].
+    /// The same list, drawn as one mesh workgroup per meshlet, which emits its vertices and
+    /// triangles exactly rather than padding every one to 124. Needs
+    /// [`crate::RenderCaps::mesh_shaders`].
     MeshShader,
 }
 
@@ -236,9 +235,20 @@ pub(crate) struct MeshletRenderer {
     /// Surviving draws, then the deferred meshlets.
     scratch: wgpu::Buffer,
     scratch_capacity: u32,
-    /// The dispatch arguments and the counters, [`CONTROL_WORDS`] per view.
+    /// The counters, [`CONTROL_WORDS`] per view. Storage, never indirect: a compute pass is
+    /// one usage scope, and a buffer it writes cannot also be what it dispatches from.
     control: wgpu::Buffer,
     control_capacity: u32,
+    /// The arguments the two culling passes are dispatched with: one triple per view for the
+    /// meshlet pass and one more for the deferred pass. Indirect, never bound — the counts are
+    /// copied in from `control` between passes, which is four bytes and no synchronisation.
+    dispatch: wgpu::Buffer,
+    dispatch_capacity: u32,
+    /// The same, for the mesh-shader path's draws: a triple per bucket of the camera view,
+    /// whose `x` is the meshlets that bucket kept. An indirect draw's arguments and a mesh
+    /// dispatch's are different shapes, so they cannot share `draws`.
+    tasks: wgpu::Buffer,
+    tasks_capacity: u32,
     /// A copy of the counters, mapped without blocking.
     readback: wgpu::Buffer,
     /// Whether a copy is in flight, and whether it arrived.
@@ -246,9 +256,10 @@ pub(crate) struct MeshletRenderer {
     readback_ready: std::sync::Arc<std::sync::atomic::AtomicBool>,
     counts: MeshletCounts,
 
-    /// Two entries — one per cull pass — bound with a dynamic offset.
+    /// Two entries per view — one per cull pass — bound with a dynamic offset.
     cull_uniform: wgpu::Buffer,
     cull_stride: u64,
+    cull_capacity: u32,
     /// One entry per bucket and phase, bound with a dynamic offset.
     draw_info: wgpu::Buffer,
     draw_info_stride: u64,
@@ -515,6 +526,10 @@ impl MeshletRenderer {
             scratch_capacity: 1024,
             control: control_buffer(device, CONTROL_WORDS as u32 * 8),
             control_capacity: CONTROL_WORDS as u32 * 8,
+            dispatch: dispatch_buffer(device, 8),
+            dispatch_capacity: 8,
+            tasks: dispatch_buffer(device, 16),
+            tasks_capacity: 16,
             readback: device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("ackee meshlet counters"),
                 size: CONTROL_WORDS * 4,
@@ -524,8 +539,9 @@ impl MeshletRenderer {
             readback_state: ReadbackState::Idle,
             readback_ready: std::sync::Arc::default(),
             counts: MeshletCounts::default(),
-            cull_uniform: uniform_buffer(device, "ackee meshlet cull", cull_stride * 2),
+            cull_uniform: uniform_buffer(device, "ackee meshlet cull", cull_stride * 16),
             cull_stride,
+            cull_capacity: 16,
             draw_info: uniform_buffer(device, "ackee meshlet draws", draw_info_stride * 32),
             draw_info_stride,
             draw_info_capacity: 32,
@@ -589,16 +605,13 @@ impl MeshletRenderer {
         // Each bucket's block holds every meshlet its draws could contribute, so a cull can
         // never run a bucket past its end however much it keeps.
         let mut per_bucket = vec![0u32; buckets as usize];
-        // The frame's draws are sorted by bucket, so a bucket's are a run: its first draw is
-        // also where its surviving draws go, and how many it has is that run's length.
+        // The frame's draws are sorted by bucket, so a bucket's are a run.
         let mut first_draw = vec![0u32; buckets as usize];
-        let mut widest = vec![0u32; buckets as usize];
         for (index, draw) in draws.iter().enumerate() {
             let bucket = draw.bucket as usize;
             if per_bucket[bucket] == 0 {
                 first_draw[bucket] = index as u32;
             }
-            widest[bucket] = widest[bucket].max(draw.mesh.meshlet_count);
             per_bucket[bucket] += draw.mesh.meshlet_count;
         }
         per_bucket.fill(0);
@@ -651,12 +664,14 @@ impl MeshletRenderer {
             entries,
             views * instance_count + meshlets,
             views * CONTROL_WORDS as u32,
+            views * 2,
+            views + 1,
         );
 
         let mut args = Vec::with_capacity(entries as usize);
         let mut info = vec![0u8; entries as usize * self.draw_info_stride as usize];
         let mut first_visible = 0;
-        for (index, one) in view.iter().enumerate() {
+        for index in 0..view.len() {
             let survivors = index as u32 * instance_count;
             for phase in 0..2 {
                 // Only the camera view defers, so only its second block is ever filled.
@@ -669,30 +684,13 @@ impl MeshletRenderer {
                             base: [first_visible, survivors + first_draw[bucket], 0, 0],
                         },
                     ));
-                    // Phase zero is a task dispatch on the mesh-shader path and an ordinary
-                    // indirect draw everywhere else; phase one, the meshlets the deferred pass
-                    // recovered, is always drawn by the compute path.
-                    let mesh_tasks = one.path == MeshletPath::MeshShader && phase == 0;
-                    args.push(if mesh_tasks {
-                        DrawArgs {
-                            vertex_count: 0,
-                            instance_count: widest[bucket].div_ceil(TASK_GROUP).max(1),
-                            first_vertex: 1,
-                            first_instance: 0,
-                            first_visible,
-                            first_survivor: survivors + first_draw[bucket],
-                            pad: [0; 2],
-                        }
-                    } else {
-                        DrawArgs {
-                            vertex_count: MAX_TRIANGLES * 3,
-                            instance_count: 0,
-                            first_vertex: 0,
-                            first_instance: 0,
-                            first_visible,
-                            first_survivor: survivors + first_draw[bucket],
-                            pad: [0; 2],
-                        }
+                    args.push(DrawArgs {
+                        vertex_count: MAX_TRIANGLES * 3,
+                        instance_count: 0,
+                        first_vertex: 0,
+                        first_instance: 0,
+                        first_visible,
+                        pad: [0; 3],
                     });
                     if used {
                         first_visible += per_bucket[bucket];
@@ -709,6 +707,15 @@ impl MeshletRenderer {
             .flat_map(|_| [0, 1, 1, 0, 1, 1, 0, 0, 0])
             .collect();
         queue.write_buffer(&self.control, 0, bytemuck::cast_slice(&control));
+        // A triple per view for the meshlet pass, and one more for the deferred pass. The `x`
+        // of each is copied in from the counters once the pass before it has written them; `y`
+        // and `z` are one and stay one.
+        let dispatch: Vec<u32> = (0..=views).flat_map(|_| [0, 1, 1]).collect();
+        queue.write_buffer(&self.dispatch, 0, bytemuck::cast_slice(&dispatch));
+        // And one per bucket for the mesh-shader path's draws, whose `x` the cull's count is
+        // copied into once it has been written.
+        let tasks: Vec<u32> = (0..entries).flat_map(|_| [0, 1, 1]).collect();
+        queue.write_buffer(&self.tasks, 0, bytemuck::cast_slice(&tasks));
 
         // The camera view's first pass tests against the pyramid as the *previous* frame left
         // it, and only once a frame has left one; its deferred pass tests against the one this
@@ -797,6 +804,8 @@ impl MeshletRenderer {
         draws: u32,
         scratch: u32,
         control: u32,
+        cull_uniforms: u32,
+        dispatches: u32,
     ) {
         let mut moved = false;
         if instances > self.instance_capacity {
@@ -833,10 +842,27 @@ impl MeshletRenderer {
             self.draws = indirect_buffer(device, self.draw_capacity);
             moved = true;
         }
+        if cull_uniforms > self.cull_capacity {
+            self.cull_capacity = cull_uniforms.next_power_of_two();
+            self.cull_uniform = uniform_buffer(
+                device,
+                "ackee meshlet cull",
+                self.cull_stride * u64::from(self.cull_capacity),
+            );
+            moved = true;
+        }
         if control > self.control_capacity {
             self.control_capacity = control.next_power_of_two();
             self.control = control_buffer(device, self.control_capacity);
             moved = true;
+        }
+        if dispatches > self.dispatch_capacity {
+            self.dispatch_capacity = dispatches.next_power_of_two();
+            self.dispatch = dispatch_buffer(device, self.dispatch_capacity);
+        }
+        if draws > self.tasks_capacity {
+            self.tasks_capacity = draws.next_power_of_two();
+            self.tasks = dispatch_buffer(device, self.tasks_capacity);
         }
         if draws > self.draw_info_capacity {
             self.draw_info_capacity = draws.next_power_of_two();
@@ -937,11 +963,7 @@ impl MeshletRenderer {
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
-                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                        buffer: &self.cull_uniform,
-                        offset: 0,
-                        size: wgpu::BufferSize::new(size_of::<CullUniform>() as u64),
-                    }),
+                    resource: entire(&self.visible),
                 },
                 wgpu::BindGroupEntry {
                     binding: 2,
@@ -966,20 +988,6 @@ impl MeshletRenderer {
                 wgpu::BindGroupEntry {
                     binding: 7,
                     resource: entire(objects.buffer()),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 8,
-                    resource: entire(&self.scratch),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 9,
-                    resource: entire(&self.control),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 10,
-                    resource: wgpu::BindingResource::TextureView(
-                        pyramid.unwrap_or(&self.empty_pyramid),
-                    ),
                 },
             ],
         }));
@@ -1029,26 +1037,71 @@ impl MeshletRenderer {
         let Some(group) = self.cull_group.as_ref().filter(|_| !frame.is_empty()) else {
             return;
         };
+        // Every view's instance cull, in one pass: they write different blocks and read the
+        // same instances, so nothing here depends on anything else here.
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("ackee instance cull"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&self.instance_cull);
+            for view in 0..frame.views {
+                pass.set_bind_group(0, group, &[self.cull_offset(view, 0)]);
+                pass.dispatch_workgroups(frame.instance_groups, 1, 1);
+            }
+        }
+        // What each of them found, into the arguments the pass below is dispatched with. A
+        // pass cannot dispatch from a buffer it writes, so the count crosses in a copy.
+        for view in 0..frame.views {
+            encoder.copy_buffer_to_buffer(
+                &self.control,
+                self.control_offset(view) + CONTROL_MESHLET_DISPATCH * 4,
+                &self.dispatch,
+                u64::from(view) * DISPATCH_BYTES,
+                4,
+            );
+        }
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("ackee meshlet cull"),
             timestamp_writes: None,
         });
-        // One view at a time. The two dispatches have to alternate rather than run as two
-        // batches: the second reads the count the first wrote for that view.
+        pass.set_pipeline(&self.meshlet_cull);
         for view in 0..frame.views {
-            let offset = u32::try_from(u64::from(view) * 2 * self.cull_stride)
-                .expect("the uniform is small");
-            pass.set_pipeline(&self.instance_cull);
-            pass.set_bind_group(0, group, &[offset]);
-            pass.dispatch_workgroups(frame.instance_groups, 1, 1);
-            pass.set_pipeline(&self.meshlet_cull);
-            pass.dispatch_workgroups_indirect(&self.control, self.control_offset(view));
+            pass.set_bind_group(0, group, &[self.cull_offset(view, 0)]);
+            pass.dispatch_workgroups_indirect(&self.dispatch, u64::from(view) * DISPATCH_BYTES);
+        }
+        drop(pass);
+        self.record_task_counts(encoder, frame);
+    }
+
+    /// Copies each bucket's kept-meshlet count into the mesh-shader path's dispatch arguments:
+    /// one mesh workgroup per meshlet. A render pass cannot dispatch from a buffer the cull
+    /// wrote as storage, and the two arguments are different shapes anyway.
+    fn record_task_counts(&self, encoder: &mut wgpu::CommandEncoder, frame: &MeshletFrame) {
+        if frame.path != MeshletPath::MeshShader {
+            return;
+        }
+        for bucket in 0..frame.buckets {
+            let entry = u64::from(Self::entry(frame, 0, 0, bucket));
+            encoder.copy_buffer_to_buffer(
+                &self.draws,
+                entry * DRAW_ARGS_BYTES + 4,
+                &self.tasks,
+                entry * DISPATCH_BYTES,
+                4,
+            );
         }
     }
 
     /// Where a view's control words start, in bytes.
     fn control_offset(&self, view: u32) -> u64 {
         u64::from(view) * CONTROL_WORDS * 4
+    }
+
+    /// The dynamic offset of a view's cull uniform, for the first or the deferred pass.
+    fn cull_offset(&self, view: u32, phase: u32) -> u32 {
+        u32::try_from((u64::from(view) * 2 + u64::from(phase)) * self.cull_stride)
+            .expect("the uniform is small")
     }
 
     /// Makes sure the pyramid matches the screen, and writes each level's size.
@@ -1154,19 +1207,23 @@ impl MeshletRenderer {
         let Some(group) = self.cull_group.as_ref().filter(|_| !frame.is_empty()) else {
             return;
         };
+        // Only the camera view defers, and its control block is where the meshlet pass counted
+        // the workgroups this one needs. The last triple of the dispatch buffer is its own.
+        let deferred = u64::from(frame.views) * DISPATCH_BYTES;
+        encoder.copy_buffer_to_buffer(
+            &self.control,
+            CONTROL_DEFERRED_DISPATCH * 4,
+            &self.dispatch,
+            deferred,
+            4,
+        );
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("ackee deferred meshlet cull"),
             timestamp_writes: None,
         });
         pass.set_pipeline(&self.deferred_cull);
-        pass.set_bind_group(
-            0,
-            group,
-            &[u32::try_from(self.cull_stride).expect("the uniform is small")],
-        );
-        // Only the camera view defers, and word 3 of its control block is where the meshlet
-        // pass counted the workgroups this one needs.
-        pass.dispatch_workgroups_indirect(&self.control, 12);
+        pass.set_bind_group(0, group, &[self.cull_offset(0, 1)]);
+        pass.dispatch_workgroups_indirect(&self.dispatch, deferred);
     }
 
     /// Draws one bucket in one phase. The caller has already bound the frame and the bucket's
@@ -1196,14 +1253,11 @@ impl MeshletRenderer {
         };
         let offset = u32::try_from(u64::from(entry) * self.draw_info_stride)
             .expect("the draw info buffer is small");
-        let at = u64::from(entry) * DRAW_ARGS_BYTES;
+        pass.set_bind_group(3, group, &[offset]);
         if tasks {
-            // The cull uniform is bound too, at the entry the first pass reads.
-            pass.set_bind_group(3, group, &[offset, 0]);
-            pass.draw_mesh_tasks_indirect(&self.draws, at);
+            pass.draw_mesh_tasks_indirect(&self.tasks, u64::from(entry) * DISPATCH_BYTES);
         } else {
-            pass.set_bind_group(3, group, &[offset]);
-            pass.draw_indirect(&self.draws, at);
+            pass.draw_indirect(&self.draws, u64::from(entry) * DRAW_ARGS_BYTES);
         }
     }
 
@@ -1304,9 +1358,12 @@ fn indirect_buffer(device: &wgpu::Device, entries: u32) -> wgpu::Buffer {
     device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("ackee meshlet indirect draws"),
         size: (u64::from(entries) * DRAW_ARGS_BYTES).max(DRAW_ARGS_BYTES),
+        // COPY_SRC as well: the mesh-shader path's workgroup count is each bucket's kept
+        // meshlets, copied out of here into a dispatch's arguments between passes.
         usage: wgpu::BufferUsages::STORAGE
             | wgpu::BufferUsages::INDIRECT
-            | wgpu::BufferUsages::COPY_DST,
+            | wgpu::BufferUsages::COPY_DST
+            | wgpu::BufferUsages::COPY_SRC,
         mapped_at_creation: false,
     })
 }
@@ -1316,9 +1373,17 @@ fn control_buffer(device: &wgpu::Device, words: u32) -> wgpu::Buffer {
         label: Some("ackee meshlet control"),
         size: u64::from(words) * 4,
         usage: wgpu::BufferUsages::STORAGE
-            | wgpu::BufferUsages::INDIRECT
             | wgpu::BufferUsages::COPY_DST
             | wgpu::BufferUsages::COPY_SRC,
+        mapped_at_creation: false,
+    })
+}
+
+fn dispatch_buffer(device: &wgpu::Device, triples: u32) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("ackee meshlet dispatch"),
+        size: u64::from(triples) * DISPATCH_BYTES,
+        usage: wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     })
 }
@@ -1407,11 +1472,9 @@ fn hzb_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
     })
 }
 
-/// The task and mesh stages' bindings. Each one is visible only to the stage that reads it:
-/// a task shader needs what it culls with, a mesh shader needs what it emits from, and the
-/// per-stage storage-buffer limit is eight either way.
+/// The mesh stage's bindings: the compute path's tables, plus the object buffer, because a
+/// mesh pipeline has no per-draw object group to read — group 2 is empty for one.
 fn mesh_draw_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
-    let task = wgpu::ShaderStages::TASK;
     let mesh = wgpu::ShaderStages::MESH;
     let storage = |binding, visibility, read_only| wgpu::BindGroupLayoutEntry {
         binding,
@@ -1436,26 +1499,14 @@ fn mesh_draw_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
     device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("ackee meshlet mesh draw"),
         entries: &[
-            uniform(0, task | mesh, true),
-            uniform(1, task, true),
-            storage(2, task | mesh, true),
-            storage(3, task | mesh, true),
+            uniform(0, mesh, true),
+            storage(1, mesh, true),
+            storage(2, mesh, true),
+            storage(3, mesh, true),
             storage(4, mesh, true),
             storage(5, mesh, true),
             storage(6, mesh, true),
-            storage(7, task | mesh, true),
-            storage(8, task, false),
-            storage(9, task, false),
-            wgpu::BindGroupLayoutEntry {
-                binding: 10,
-                visibility: task,
-                ty: wgpu::BindingType::Texture {
-                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                    view_dimension: wgpu::TextureViewDimension::D2,
-                    multisampled: false,
-                },
-                count: None,
-            },
+            storage(7, mesh, true),
         ],
     })
 }

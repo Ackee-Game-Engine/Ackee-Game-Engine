@@ -107,13 +107,7 @@ fn the_meshlet_shaders_have_the_entry_points_the_renderer_asks_for() {
         assert!(cull.contains(&wanted.to_string()), "{wanted} in {cull:?}");
     }
     let mesh = entries("meshlet_mesh.wgsl");
-    for wanted in [
-        "ts_meshlet",
-        "ms_meshlet",
-        "fs_main",
-        "fs_unlit",
-        "fs_masked",
-    ] {
+    for wanted in ["ms_meshlet", "fs_main", "fs_unlit", "fs_masked"] {
         assert!(mesh.contains(&wanted.to_string()), "{wanted} in {mesh:?}");
     }
     let motion = entries("meshlet_motion.wgsl");

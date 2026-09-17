@@ -4294,6 +4294,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "warehouse_rust"
+version = "0.1.0"
+dependencies = [
+ "ackee",
+]
+
+[[package]]
 name = "wasi"
 version = "0.11.1+wasi-snapshot-preview1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

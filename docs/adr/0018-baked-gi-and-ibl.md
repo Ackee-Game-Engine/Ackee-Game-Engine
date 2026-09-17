@@ -74,3 +74,14 @@ from the probes to IBL to the hemisphere term.
   - Several volumes with blending.
   - Texture-averaged albedo in the baker.
   - Directional (octahedral) visibility, which DDGI needs anyway.
+
+## Corrected in Phase 13
+The path tracer's own bounces did not keep the "irradiance / π" convention above. A surface's
+outgoing radiance was `albedo * irradiance` where a Lambertian surface sends back
+`albedo * irradiance / π` — the same `albedo / PI` the forward shader uses — so every bake since
+this ADR had bounce light π times too bright, while the sky and emissive paths were right.
+Phase 13's convergence test (`crates/ackee_engine/tests/gi.rs`), which compares the tracer with
+the renderer's own probes, is what turned it up. Fixed in `tracer::trace_path`, with an analytic
+test beside the sky one: a white floor under a sun of radiance 1 leaves at 1/π, which is what
+the shader would draw on it. Baked volumes from before that need re-baking; the two in
+`samples/` were.

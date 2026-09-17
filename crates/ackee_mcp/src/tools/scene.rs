@@ -1,0 +1,1204 @@
+//! `scene.*`: reading and editing the open scene.
+//!
+//! Every change goes through `Editor`, so undo, prefab overrides, unique names and the
+//! document's own validation come for free and each call is one step in the History panel.
+//! Entities are addressed by the scene id the hierarchy reports, never by runtime bits.
+
+use ackee_editor_core::{ComponentView, DropTarget, Editor, HierarchyRow, Preset, PropertyRow};
+use ackee_engine::core::math::Vec3;
+use ackee_engine::ecs::Entity;
+use ackee_engine::scene::Transform;
+use ackee_engine::scene::format::{EnvironmentDesc, TransformDesc};
+use serde_json::{Map, Value, json};
+
+use crate::desc::{Args, Param, ParamType, Permission, ResourceDesc, ToolDesc};
+use crate::progress::CallCtx;
+use crate::session::{Session, Shared};
+use crate::tools::{compact, failed, maybe, page};
+use crate::toolset::{ResourceContents, ToolError, ToolOutput, ToolSet};
+use crate::value::{self, Entities};
+
+const PRESETS: &[&str] = &[
+    "Empty",
+    "Cube",
+    "Sphere",
+    "Plane",
+    "Capsule",
+    "Physics Cube",
+    "Directional Light",
+    "Point Light",
+    "Spot Light",
+    "Camera",
+    "Sprite",
+    "2D Camera",
+    "Particle Emitter",
+];
+
+const VEC3: ParamType = ParamType::Array(&ParamType::Number);
+
+const WHERE: &[&str] = &["into", "before", "after"];
+
+pub const TOOLS: &[ToolDesc] = &[
+    // ----- Reading ------------------------------------------------------------------------
+    ToolDesc {
+        name: "scene.hierarchy",
+        title: "Scene hierarchy",
+        summary: "Lists the open scene's entities, parents before their children.",
+        details: "Each row carries the `id` every other `scene.*` tool takes. An entity \
+                  inherited from a prefab has an id that lasts only as long as the session \
+                  and cannot be edited on its own; change the instance instead.",
+        permission: Permission::Read,
+        params: &[
+            Param::optional("offset", ParamType::COUNT, "Skip this many rows"),
+            Param::optional("limit", ParamType::COUNT, "Return at most this many"),
+        ],
+        result: "the scene's file, environment, globals and entity count, and one row per \
+                 entity with its id, label, depth, kind, prefab and whether it has children.",
+        read_only: true,
+        long_running: false,
+    },
+    ToolDesc {
+        name: "scene.entity",
+        title: "Inspect an entity",
+        summary: "Describes one entity: its transforms, its description and its components.",
+        details: "`components` is the inspector's view: every gameplay component with its \
+                  reflected properties, their types, metadata, values and whether the scene \
+                  overrides the component's default.",
+        permission: Permission::Read,
+        params: &[Param::required(
+            "entity",
+            ParamType::INT,
+            "The entity's scene id",
+        )],
+        result: "the entity's id, name, kind, prefab, local and world transforms, its \
+                 description as the scene stores it, its children's ids and its components.",
+        read_only: true,
+        long_running: false,
+    },
+    ToolDesc {
+        name: "scene.history",
+        title: "Undo history",
+        summary: "What `scene.undo` and `scene.redo` would do, and whether the scene is dirty.",
+        details: "",
+        permission: Permission::Read,
+        params: &[],
+        result: "the undo stack's labels oldest first, the next undo and redo, and whether \
+                 the scene has unsaved changes.",
+        read_only: true,
+        long_running: false,
+    },
+    // ----- The scene itself ---------------------------------------------------------------
+    ToolDesc {
+        name: "scene.open",
+        title: "Open a scene",
+        summary: "Opens another scene, replacing the one in the session.",
+        details: "Unsaved changes are lost unless `discard` says so on purpose.",
+        permission: Permission::Edit,
+        params: &[
+            Param::required("path", ParamType::Path, "The scene, under the asset root"),
+            Param::optional(
+                "discard",
+                ParamType::Bool,
+                "Open it even though the current scene has unsaved changes",
+            ),
+        ],
+        result: "the new scene's file and entity count.",
+        read_only: false,
+        long_running: false,
+    },
+    ToolDesc {
+        name: "scene.save",
+        title: "Save the scene",
+        summary: "Writes the open scene back to its own file.",
+        details: "",
+        permission: Permission::Edit,
+        params: &[],
+        result: "the path written.",
+        read_only: false,
+        long_running: false,
+    },
+    ToolDesc {
+        name: "scene.save_as",
+        title: "Save the scene as",
+        summary: "Writes the open scene under a new name in the asset root.",
+        details: "Asset paths in a scene are relative to the asset root, so a scene cannot \
+                  be saved outside it; `file_name` is a name, not a path.",
+        permission: Permission::Edit,
+        params: &[Param::required(
+            "file_name",
+            ParamType::Text,
+            "The file name, with or without `.ron`",
+        )],
+        result: "the path written.",
+        read_only: false,
+        long_running: false,
+    },
+    ToolDesc {
+        name: "scene.undo",
+        title: "Undo",
+        summary: "Undoes the last change.",
+        details: "",
+        permission: Permission::Edit,
+        params: &[],
+        result: "what was undone and what can be undone next.",
+        read_only: false,
+        long_running: false,
+    },
+    ToolDesc {
+        name: "scene.redo",
+        title: "Redo",
+        summary: "Redoes the last undone change.",
+        details: "",
+        permission: Permission::Edit,
+        params: &[],
+        result: "what was redone and what can be redone next.",
+        read_only: false,
+        long_running: false,
+    },
+    // ----- Creating and removing ------------------------------------------------------------
+    ToolDesc {
+        name: "scene.create",
+        title: "Create an entity",
+        summary: "Adds one of the editor's ready-made entities to the scene.",
+        details: "The name is made unique the way the editor's Create menu does.",
+        permission: Permission::Edit,
+        params: &[
+            Param::required("preset", ParamType::Enum(PRESETS), "Which entity to create"),
+            Param::optional("name", ParamType::Text, "A name for it"),
+            Param::optional("position", VEC3, "Where to put it, as [x, y, z]"),
+        ],
+        result: "the new entity's id and name.",
+        read_only: false,
+        long_running: false,
+    },
+    ToolDesc {
+        name: "scene.create_in",
+        title: "Create a child",
+        summary: "Adds a ready-made entity as the last child of another.",
+        details: "Its position is relative to the parent.",
+        permission: Permission::Edit,
+        params: &[
+            Param::required("parent", ParamType::INT, "The parent's scene id"),
+            Param::required("preset", ParamType::Enum(PRESETS), "Which entity to create"),
+            Param::optional("name", ParamType::Text, "A name for it"),
+            Param::optional("position", VEC3, "Where to put it, relative to the parent"),
+        ],
+        result: "the new entity's id and name.",
+        read_only: false,
+        long_running: false,
+    },
+    ToolDesc {
+        name: "scene.instantiate",
+        title: "Place a prefab or model",
+        summary: "Puts a prefab or glTF model from the asset root into the scene.",
+        details: "",
+        permission: Permission::Edit,
+        params: &[
+            Param::required("asset", ParamType::Path, "The prefab or model"),
+            Param::optional("position", VEC3, "Where to put it, as [x, y, z]"),
+        ],
+        result: "the new entity's id and name.",
+        read_only: false,
+        long_running: false,
+    },
+    ToolDesc {
+        name: "scene.duplicate",
+        title: "Duplicate",
+        summary: "Copies an entity and its children next to it.",
+        details: "",
+        permission: Permission::Edit,
+        params: &[Param::required(
+            "entity",
+            ParamType::INT,
+            "The entity's scene id",
+        )],
+        result: "the copy's id and name.",
+        read_only: false,
+        long_running: false,
+    },
+    ToolDesc {
+        name: "scene.delete",
+        title: "Delete",
+        summary: "Removes an entity and its children.",
+        details: "",
+        permission: Permission::Edit,
+        params: &[Param::required(
+            "entity",
+            ParamType::INT,
+            "The entity's scene id",
+        )],
+        result: "what was deleted.",
+        read_only: false,
+        long_running: false,
+    },
+    // ----- Moving and naming ----------------------------------------------------------------
+    ToolDesc {
+        name: "scene.rename",
+        title: "Rename",
+        summary: "Gives an entity a new name, made unique if it is taken.",
+        details: "",
+        permission: Permission::Edit,
+        params: &[
+            Param::required("entity", ParamType::INT, "The entity's scene id"),
+            Param::required("name", ParamType::Text, "The new name"),
+        ],
+        result: "the name the entity ended up with.",
+        read_only: false,
+        long_running: false,
+    },
+    ToolDesc {
+        name: "scene.reorder",
+        title: "Reorder",
+        summary: "Moves a top-level entity to another place in the scene's order.",
+        details: "Indices are into the scene's top-level entities, in file order.",
+        permission: Permission::Edit,
+        params: &[
+            Param::required("from", ParamType::COUNT, "The entity's index now"),
+            Param::required("to", ParamType::COUNT, "Where it should end up"),
+        ],
+        result: "the new order's top-level ids.",
+        read_only: false,
+        long_running: false,
+    },
+    ToolDesc {
+        name: "scene.reparent",
+        title: "Reparent",
+        summary: "Moves entities under another parent, or between siblings.",
+        details: "`where` is `into` (the last children of `target`, or the end of the scene \
+                  when there is none), `before` or `after`.",
+        permission: Permission::Edit,
+        params: &[
+            Param::required(
+                "entities",
+                ParamType::Array(&ParamType::INT),
+                "The scene ids to move",
+            ),
+            Param::required("where", ParamType::Enum(WHERE), "Where they go"),
+            Param::optional(
+                "target",
+                ParamType::INT,
+                "The entity they go into or beside; the scene's top level with `into` and \
+                 no target",
+            ),
+        ],
+        result: "the entities that moved.",
+        read_only: false,
+        long_running: false,
+    },
+    ToolDesc {
+        name: "scene.set_transform",
+        title: "Move an entity",
+        summary: "Sets an entity's position, rotation and scale.",
+        details: "Anything left out is kept. The rotation is degrees around X, Y and Z, \
+                  applied in that order. With `world` the transform is in world space, as \
+                  the scene view's gizmo works; otherwise it is relative to the parent.",
+        permission: Permission::Edit,
+        params: &[
+            Param::required("entity", ParamType::INT, "The entity's scene id"),
+            Param::optional("position", VEC3, "Where it goes, as [x, y, z]"),
+            Param::optional(
+                "rotation",
+                VEC3,
+                "Euler angles in degrees, as the scene file writes them: [x, y, z] applied                  Y, then X, then Z",
+            ),
+            Param::optional("scale", VEC3, "Scale along each axis"),
+            Param::optional("world", ParamType::Bool, "Read the values as world space"),
+        ],
+        result: "the entity's local and world transforms afterwards.",
+        read_only: false,
+        long_running: false,
+    },
+    // ----- Components and properties ---------------------------------------------------------
+    ToolDesc {
+        name: "scene.add_component",
+        title: "Add a component",
+        summary: "Puts a gameplay component on an entity, with its defaults.",
+        details: "`scene.entity` lists the types a loaded module defines.",
+        permission: Permission::Edit,
+        params: &[
+            Param::required("entity", ParamType::INT, "The entity's scene id"),
+            Param::required("type", ParamType::Text, "`Type` or `module.Type`"),
+        ],
+        result: "the component as the inspector shows it.",
+        read_only: false,
+        long_running: false,
+    },
+    ToolDesc {
+        name: "scene.remove_component",
+        title: "Remove a component",
+        summary: "Takes a gameplay component off an entity.",
+        details: "A component the entity's prefab defines cannot be removed from the \
+                  instance.",
+        permission: Permission::Edit,
+        params: &[
+            Param::required("entity", ParamType::INT, "The entity's scene id"),
+            Param::required("type", ParamType::Text, "`Type` or `module.Type`"),
+        ],
+        result: "what was removed.",
+        read_only: false,
+        long_running: false,
+    },
+    ToolDesc {
+        name: "scene.set_property",
+        title: "Set a property",
+        summary: "Writes one reflected property of a gameplay component.",
+        details: "The value is ordinary JSON: a number, a string, `[x, y, z]` for a vector, \
+                  an object for a struct, the variant's name for an enum, and an entity's \
+                  scene id for an entity reference. `scene.entity` shows each property's \
+                  type.",
+        permission: Permission::Edit,
+        params: &[
+            Param::required("entity", ParamType::INT, "The entity's scene id"),
+            Param::required("component", ParamType::Text, "`Type` or `module.Type`"),
+            Param::required("property", ParamType::Text, "The property's name"),
+            Param::required("value", ParamType::Any, "The new value"),
+        ],
+        result: "the property as it now stands.",
+        read_only: false,
+        long_running: false,
+    },
+    ToolDesc {
+        name: "scene.reset_property",
+        title: "Reset a property",
+        summary: "Drops a property's scene value so the component's default applies again.",
+        details: "",
+        permission: Permission::Edit,
+        params: &[
+            Param::required("entity", ParamType::INT, "The entity's scene id"),
+            Param::required("component", ParamType::Text, "`Type` or `module.Type`"),
+            Param::required("property", ParamType::Text, "The property's name"),
+        ],
+        result: "the property as it now stands.",
+        read_only: false,
+        long_running: false,
+    },
+    // ----- Materials and the scene's own settings ----------------------------------------------
+    ToolDesc {
+        name: "scene.assign_material",
+        title: "Assign a material",
+        summary: "Gives an entity's mesh a material file from the asset root.",
+        details: "",
+        permission: Permission::Edit,
+        params: &[
+            Param::required("entity", ParamType::INT, "The entity's scene id"),
+            Param::required("material", ParamType::Path, "A `*.material.ron` file"),
+        ],
+        result: "the entity's material afterwards.",
+        read_only: false,
+        long_running: false,
+    },
+    ToolDesc {
+        name: "scene.assign_texture",
+        title: "Assign a texture",
+        summary: "Gives an entity's material a base colour texture from the asset root.",
+        details: "",
+        permission: Permission::Edit,
+        params: &[
+            Param::required("entity", ParamType::INT, "The entity's scene id"),
+            Param::required("texture", ParamType::Path, "An image under the asset root"),
+        ],
+        result: "the entity's material afterwards.",
+        read_only: false,
+        long_running: false,
+    },
+    ToolDesc {
+        name: "scene.set_environment",
+        title: "Scene environment",
+        summary: "Changes the scene's sky, exposure, gravity, post-processing and seed.",
+        details: "`environment` holds only the fields to change; the rest are kept. The \
+                  field names are the ones `scene.hierarchy` reports, such as `skybox`, \
+                  `exposure`, `gravity`, `tonemapping`, `dynamic_gi`, `reflections` and \
+                  `seed`. With no argument nothing changes and the current settings come \
+                  back.",
+        permission: Permission::Edit,
+        params: &[Param::optional(
+            "environment",
+            ParamType::Any,
+            "The fields to change, as an object",
+        )],
+        result: "the environment as it now stands.",
+        read_only: false,
+        long_running: false,
+    },
+    ToolDesc {
+        name: "scene.set_globals",
+        title: "Scene globals",
+        summary: "Replaces the scene's named numbers, which gameplay and graphs read.",
+        details: "The whole table is replaced, so pass every global the scene should keep.",
+        permission: Permission::Edit,
+        params: &[Param::required(
+            "globals",
+            ParamType::Any,
+            "An object of name to number",
+        )],
+        result: "the globals as they now stand.",
+        read_only: false,
+        long_running: false,
+    },
+];
+
+const RESOURCES: &[ResourceDesc] = &[ResourceDesc {
+    uri: "ackee://scene/current",
+    name: "current scene",
+    title: "The open scene",
+    summary: "The scene as it stands in the session, unsaved changes included.",
+    mime_type: "text/x-ron",
+}];
+
+/// The `scene.*` tools.
+#[derive(Debug)]
+pub struct SceneTools {
+    session: Shared,
+}
+
+impl SceneTools {
+    pub fn new(session: Shared) -> Self {
+        Self { session }
+    }
+}
+
+impl ToolSet for SceneTools {
+    fn area(&self) -> &'static str {
+        "scene"
+    }
+
+    fn tools(&self) -> &'static [ToolDesc] {
+        TOOLS
+    }
+
+    fn call(
+        &mut self,
+        desc: &'static ToolDesc,
+        args: &Args,
+        _ctx: &CallCtx<'_>,
+    ) -> Result<ToolOutput, ToolError> {
+        let mut session = self.session.borrow_mut();
+        let session = &mut session;
+        match desc.name {
+            "scene.hierarchy" => hierarchy(session, args),
+            "scene.entity" => entity_info(session, args),
+            "scene.history" => Ok(ToolOutput::json(history(session.editor()))),
+            "scene.open" => open(session, args),
+            "scene.save" => save(session),
+            "scene.save_as" => save_as(session, args),
+            "scene.undo" => step(session, true),
+            "scene.redo" => step(session, false),
+            "scene.create" => create(session, args, None),
+            "scene.create_in" => {
+                let parent = entity_of(session.editor(), args.int("parent")?)?;
+                create(session, args, Some(parent))
+            }
+            "scene.instantiate" => instantiate(session, args),
+            "scene.duplicate" => duplicate(session, args),
+            "scene.delete" => delete(session, args),
+            "scene.rename" => rename(session, args),
+            "scene.reorder" => reorder(session, args),
+            "scene.reparent" => reparent(session, args),
+            "scene.set_transform" => set_transform(session, args),
+            "scene.add_component" => add_component(session, args),
+            "scene.remove_component" => remove_component(session, args),
+            "scene.set_property" => set_property(session, args),
+            "scene.reset_property" => reset_property(session, args),
+            "scene.assign_material" => assign(session, args, true),
+            "scene.assign_texture" => assign(session, args, false),
+            "scene.set_environment" => set_environment(session, args),
+            "scene.set_globals" => set_globals(session, args),
+            other => Err(ToolError::new(format!("`{other}` has no handler"))),
+        }
+    }
+
+    fn resource_descs(&self) -> &'static [ResourceDesc] {
+        RESOURCES
+    }
+
+    fn read_resource(&mut self, uri: &str) -> Option<Result<Vec<ResourceContents>, ToolError>> {
+        if uri != "ackee://scene/current" {
+            return None;
+        }
+        let session = self.session.borrow();
+        let text = session.editor().document().to_ron();
+        Some(Ok(vec![ResourceContents::text(uri, "text/x-ron", text)]))
+    }
+}
+
+// ----- Addressing ----------------------------------------------------------------------------
+
+/// The entity a scene id names.
+fn entity_of(editor: &Editor, id: i64) -> Result<Entity, ToolError> {
+    u64::try_from(id)
+        .ok()
+        .and_then(|id| editor.entity_with_scene_id(id))
+        .ok_or_else(|| ToolError::new(format!("no entity in this scene has the id {id}")))
+}
+
+/// How a client and the engine name entities to each other.
+struct SceneEntities<'a>(&'a Editor);
+
+impl Entities for SceneEntities<'_> {
+    fn id_of(&self, bits: u64) -> Option<u64> {
+        self.0.scene_id(Entity::from_bits(bits))
+    }
+
+    fn bits_of(&self, id: u64) -> Option<u64> {
+        self.0.entity_with_scene_id(id).map(Entity::to_bits)
+    }
+}
+
+fn id_json(editor: &Editor, entity: Entity) -> Value {
+    maybe(editor.scene_id(entity))
+}
+
+// ----- Reading -------------------------------------------------------------------------------
+
+fn hierarchy(session: &mut Session, args: &Args) -> Result<ToolOutput, ToolError> {
+    let editor = session.editor();
+    let rows: Vec<Value> = editor
+        .hierarchy()
+        .iter()
+        .map(|row| row_json(editor, row))
+        .collect();
+    let total = rows.len();
+    let (shown, next) = page(
+        &rows,
+        args.opt_int("offset")?.unwrap_or(0),
+        args.opt_int("limit")?,
+    );
+    Ok(ToolOutput::json(compact([
+        ("scene", scene_json(session)),
+        ("entities", json!(total)),
+        ("rows", json!(shown)),
+        ("nextOffset", next),
+    ])))
+}
+
+fn row_json(editor: &Editor, row: &HierarchyRow) -> Value {
+    compact([
+        ("id", id_json(editor, row.entity)),
+        ("label", json!(row.label)),
+        ("depth", json!(row.depth)),
+        ("hasChildren", json!(row.has_children)),
+        ("kind", json!(format!("{:?}", row.kind))),
+        ("prefab", maybe(row.prefab.clone())),
+        (
+            "index",
+            match &row.path {
+                Some(path) if path.len() == 1 => json!(path[0]),
+                _ => Value::Null,
+            },
+        ),
+        ("editable", json!(row.path.is_some())),
+    ])
+}
+
+/// The scene's own settings, which belong to no entity.
+fn scene_json(session: &Session) -> Value {
+    let editor = session.editor();
+    let document = editor.document();
+    compact([
+        (
+            "path",
+            maybe(editor.scene_path().map(|path| session.asset_name(path))),
+        ),
+        ("title", json!(editor.scene_title())),
+        ("dirty", json!(editor.is_dirty())),
+        (
+            "environment",
+            serde_json::to_value(&document.environment).unwrap_or(Value::Null),
+        ),
+        (
+            "globals",
+            serde_json::to_value(&document.globals).unwrap_or(Value::Null),
+        ),
+    ])
+}
+
+fn entity_info(session: &mut Session, args: &Args) -> Result<ToolOutput, ToolError> {
+    let entity = entity_of(session.editor(), args.int("entity")?)?;
+    Ok(ToolOutput::json(describe(session, entity)))
+}
+
+fn describe(session: &mut Session, entity: Entity) -> Value {
+    let components: Vec<Value> = {
+        let views = session.editor_mut().components(entity);
+        let editor = session.editor();
+        views
+            .iter()
+            .map(|view| component_json(editor, view))
+            .collect()
+    };
+    let editor = session.editor();
+    let row = editor
+        .hierarchy()
+        .into_iter()
+        .find(|row| row.entity == entity);
+    compact([
+        ("id", id_json(editor, entity)),
+        ("label", maybe(row.as_ref().map(|row| row.label.clone()))),
+        (
+            "kind",
+            maybe(row.as_ref().map(|row| format!("{:?}", row.kind))),
+        ),
+        (
+            "prefab",
+            maybe(row.as_ref().and_then(|row| row.prefab.clone())),
+        ),
+        (
+            "editable",
+            json!(row.as_ref().is_some_and(|row| row.path.is_some())),
+        ),
+        (
+            "parent",
+            maybe(
+                editor
+                    .parent_of(entity)
+                    .map(|parent| editor.scene_id(parent).map_or(Value::Null, Value::from)),
+            ),
+        ),
+        (
+            "children",
+            json!(
+                editor
+                    .children_of(entity)
+                    .iter()
+                    .map(|&child| id_json(editor, child))
+                    .collect::<Vec<_>>()
+            ),
+        ),
+        (
+            "transform",
+            maybe(editor.transform(entity).map(transform_json)),
+        ),
+        (
+            "worldTransform",
+            maybe(editor.world_transform(entity).map(transform_json)),
+        ),
+        (
+            "description",
+            editor
+                .description(entity)
+                .and_then(|desc| serde_json::to_value(&desc).ok())
+                .unwrap_or(Value::Null),
+        ),
+        ("components", json!(components)),
+    ])
+}
+
+fn component_json(editor: &Editor, view: &ComponentView) -> Value {
+    let entities = SceneEntities(editor);
+    let properties: Vec<Value> = view
+        .properties
+        .iter()
+        .map(|property| property_json(property, &entities))
+        .collect();
+    compact([
+        ("type", json!(view.type_name)),
+        ("qualified", maybe(view.qualified.clone())),
+        ("language", maybe(view.language.clone())),
+        ("inherited", json!(view.inherited)),
+        ("properties", json!(properties)),
+    ])
+}
+
+fn property_json(property: &PropertyRow, entities: &dyn Entities) -> Value {
+    compact([
+        ("name", json!(property.name)),
+        ("type", value::type_json(&property.ty)),
+        ("meta", value::meta_json(&property.meta)),
+        (
+            "value",
+            value::to_json_typed(&property.value, &property.ty, entities),
+        ),
+        ("overridden", json!(property.overridden)),
+    ])
+}
+
+/// A transform the way the scene file writes one, so the angles a client reads are the
+/// angles it would see in the `.ron`.
+fn transform_json(transform: Transform) -> Value {
+    let desc = TransformDesc::from_transform(&transform);
+    json!({
+        "position": desc.translation,
+        "rotation": desc.rotation,
+        "quaternion": [
+            transform.rotation.x,
+            transform.rotation.y,
+            transform.rotation.z,
+            transform.rotation.w,
+        ],
+        "scale": desc.scale,
+    })
+}
+
+fn history(editor: &Editor) -> Value {
+    let history = editor.history();
+    json!({
+        "undo": maybe(history.undo_label().map(str::to_string)),
+        "redo": maybe(history.redo_label().map(str::to_string)),
+        "stack": history.undo_labels().collect::<Vec<_>>(),
+        "dirty": editor.is_dirty(),
+    })
+}
+
+// ----- The scene itself -----------------------------------------------------------------------
+
+fn open(session: &mut Session, args: &Args) -> Result<ToolOutput, ToolError> {
+    let relative = args.text("path")?;
+    let path = session.asset_path(relative)?;
+    let discard = args.bool("discard", false)?;
+    if session.editor().is_dirty() && !discard {
+        return Err(ToolError::new(
+            "the open scene has unsaved changes: save it, or pass `discard: true`",
+        ));
+    }
+    failed(session.editor_mut().open_scene(&path))?;
+    Ok(ToolOutput::json(json!({
+        "scene": scene_json(session),
+        "entities": session.editor().hierarchy().len(),
+    })))
+}
+
+fn save(session: &mut Session) -> Result<ToolOutput, ToolError> {
+    let path = failed(session.editor_mut().save())?;
+    Ok(ToolOutput::json(json!({
+        "path": session.asset_name(&path),
+    })))
+}
+
+fn save_as(session: &mut Session, args: &Args) -> Result<ToolOutput, ToolError> {
+    let name = args.text("file_name")?;
+    let path = failed(session.editor_mut().save_as(name))?;
+    Ok(ToolOutput::json(json!({
+        "path": session.asset_name(&path),
+    })))
+}
+
+fn step(session: &mut Session, undo: bool) -> Result<ToolOutput, ToolError> {
+    let editor = session.editor_mut();
+    let label = if undo {
+        editor.history().undo_label().map(str::to_string)
+    } else {
+        editor.history().redo_label().map(str::to_string)
+    };
+    if label.is_none() {
+        return Err(ToolError::new(if undo {
+            "there is nothing to undo"
+        } else {
+            "there is nothing to redo"
+        }));
+    }
+    failed(if undo { editor.undo() } else { editor.redo() })?;
+    let mut result = history(session.editor());
+    result["applied"] = maybe(label);
+    Ok(ToolOutput::json(result))
+}
+
+// ----- Creating and removing --------------------------------------------------------------------
+
+fn preset_named(name: &str) -> Result<Preset, ToolError> {
+    Preset::ALL
+        .into_iter()
+        .find(|preset| preset.label() == name)
+        .ok_or_else(|| ToolError::new(format!("`{name}` is not one of the editor's presets")))
+}
+
+fn vec3(args: &Args, name: &str) -> Result<Option<Vec3>, ToolError> {
+    let Some(values) = args.opt_array(name)? else {
+        return Ok(None);
+    };
+    if values.len() != 3 {
+        return Err(ToolError::new(format!("`{name}` needs three numbers")));
+    }
+    let mut out = [0.0f32; 3];
+    for (index, value) in values.iter().enumerate() {
+        out[index] = value
+            .as_f64()
+            .ok_or_else(|| ToolError::new(format!("`{name}[{index}]` is not a number")))?
+            as f32;
+    }
+    Ok(Some(Vec3::from(out)))
+}
+
+fn create(
+    session: &mut Session,
+    args: &Args,
+    parent: Option<Entity>,
+) -> Result<ToolOutput, ToolError> {
+    let preset = preset_named(args.text("preset")?)?;
+    let name = args.opt_text("name")?.map(str::to_string);
+    let position = vec3(args, "position")?;
+    let mut entity_desc = preset.entity();
+    if let Some(name) = name {
+        entity_desc.name = Some(name);
+    }
+    if let Some(position) = position {
+        entity_desc.transform.translation = position.to_array();
+    }
+    let label = format!("Create {}", preset.label());
+    let entity = failed(session.editor_mut().create_in(parent, entity_desc, &label))?;
+    let id = scene_id(session.editor(), entity)?;
+    Ok(ToolOutput::json(created(session, id)))
+}
+
+/// The id an entity is addressed by, once it has one.
+fn scene_id(editor: &Editor, entity: Entity) -> Result<u64, ToolError> {
+    editor
+        .scene_id(entity)
+        .ok_or_else(|| ToolError::new("the entity has no scene id"))
+}
+
+/// An entity as a call that has just changed it reports it.
+///
+/// Applying an edit rebuilds the world, so the `Entity` a call started with is stale by the
+/// time it answers; the scene id is what lasts, and everything is read back through it.
+fn created(session: &Session, id: u64) -> Value {
+    let editor = session.editor();
+    let label = editor.entity_with_scene_id(id).and_then(|entity| {
+        editor
+            .hierarchy()
+            .into_iter()
+            .find(|row| row.entity == entity)
+            .map(|row| row.label)
+    });
+    compact([("id", json!(id)), ("name", maybe(label))])
+}
+
+fn instantiate(session: &mut Session, args: &Args) -> Result<ToolOutput, ToolError> {
+    let asset = session.asset_path(args.text("asset")?)?;
+    let position = vec3(args, "position")?.unwrap_or(Vec3::ZERO);
+    let entity = failed(session.editor_mut().instantiate(&asset, position))?;
+    let id = scene_id(session.editor(), entity)?;
+    Ok(ToolOutput::json(created(session, id)))
+}
+
+fn duplicate(session: &mut Session, args: &Args) -> Result<ToolOutput, ToolError> {
+    let entity = entity_of(session.editor(), args.int("entity")?)?;
+    let copy = failed(session.editor_mut().duplicate(entity))?;
+    let id = scene_id(session.editor(), copy)?;
+    Ok(ToolOutput::json(created(session, id)))
+}
+
+fn delete(session: &mut Session, args: &Args) -> Result<ToolOutput, ToolError> {
+    let id = args.int("entity")?;
+    let entity = entity_of(session.editor(), id)?;
+    let name = session
+        .editor()
+        .description(entity)
+        .and_then(|desc| desc.name);
+    failed(session.editor_mut().delete(entity))?;
+    Ok(ToolOutput::json(compact([
+        ("deleted", json!(id)),
+        ("name", maybe(name)),
+        ("entities", json!(session.editor().hierarchy().len())),
+    ])))
+}
+
+// ----- Moving and naming ------------------------------------------------------------------------
+
+fn rename(session: &mut Session, args: &Args) -> Result<ToolOutput, ToolError> {
+    let id = args.int("entity")?;
+    let entity = entity_of(session.editor(), id)?;
+    let name = args.text("name")?;
+    failed(session.editor_mut().rename(entity, name))?;
+    Ok(ToolOutput::json(created(session, id as u64)))
+}
+
+fn reorder(session: &mut Session, args: &Args) -> Result<ToolOutput, ToolError> {
+    let from = args.int("from")?.max(0) as usize;
+    let to = args.int("to")?.max(0) as usize;
+    failed(session.editor_mut().reorder(from, to))?;
+    let editor = session.editor();
+    let order: Vec<Value> = editor
+        .hierarchy()
+        .iter()
+        .filter(|row| row.depth == 0)
+        .map(|row| id_json(editor, row.entity))
+        .collect();
+    Ok(ToolOutput::json(json!({ "order": order })))
+}
+
+fn reparent(session: &mut Session, args: &Args) -> Result<ToolOutput, ToolError> {
+    let ids: Vec<i64> = args
+        .array("entities")?
+        .iter()
+        .filter_map(Value::as_i64)
+        .collect();
+    if ids.is_empty() {
+        return Err(ToolError::new("`entities` needs at least one scene id"));
+    }
+    let entities: Vec<Entity> = ids
+        .iter()
+        .map(|&id| entity_of(session.editor(), id))
+        .collect::<Result<_, _>>()?;
+    let target = match args.opt_int("target")? {
+        Some(id) => Some(entity_of(session.editor(), id)?),
+        None => None,
+    };
+    let target = match (args.text("where")?, target) {
+        ("into", target) => DropTarget::Into(target),
+        (other, None) => {
+            return Err(ToolError::new(format!("`{other}` needs a `target`")));
+        }
+        ("before", Some(target)) => DropTarget::Before(target),
+        ("after", Some(target)) => DropTarget::After(target),
+        (other, _) => return Err(ToolError::new(format!("`{other}` is not a place"))),
+    };
+    failed(session.editor_mut().reparent(&entities, target))?;
+    Ok(ToolOutput::json(json!({ "moved": ids })))
+}
+
+fn set_transform(session: &mut Session, args: &Args) -> Result<ToolOutput, ToolError> {
+    let entity = entity_of(session.editor(), args.int("entity")?)?;
+    let world = args.bool("world", false)?;
+    let editor = session.editor();
+    let current = if world {
+        editor.world_transform(entity)
+    } else {
+        editor.transform(entity)
+    }
+    .ok_or_else(|| ToolError::new("the entity has no transform"))?;
+
+    let mut transform = current;
+    if let Some(position) = vec3(args, "position")? {
+        transform.translation = position;
+    }
+    if let Some(degrees) = vec3(args, "rotation")? {
+        transform.rotation = TransformDesc {
+            rotation: degrees.to_array(),
+            ..TransformDesc::default()
+        }
+        .to_transform()
+        .rotation;
+    }
+    if let Some(scale) = vec3(args, "scale")? {
+        transform.scale = scale;
+    }
+    let id = scene_id(editor, entity)?;
+    let editor = session.editor_mut();
+    failed(if world {
+        editor.set_world_transform(entity, transform, None)
+    } else {
+        editor.set_transform(entity, transform, None)
+    })?;
+    editor.end_interaction();
+    let editor = session.editor();
+    let entity = entity_of(editor, id as i64)?;
+    Ok(ToolOutput::json(compact([
+        ("id", json!(id)),
+        (
+            "transform",
+            maybe(editor.transform(entity).map(transform_json)),
+        ),
+        (
+            "worldTransform",
+            maybe(editor.world_transform(entity).map(transform_json)),
+        ),
+    ])))
+}
+
+// ----- Components and properties -------------------------------------------------------------------
+
+/// One component of an entity, by the name the client used.
+fn component_of(session: &mut Session, entity: Entity, name: &str) -> Result<Value, ToolError> {
+    let views = session.editor_mut().components(entity);
+    let editor = session.editor();
+    views
+        .iter()
+        .find(|view| view.type_name == name || view.qualified.as_deref() == Some(name))
+        .map(|view| component_json(editor, view))
+        .ok_or_else(|| ToolError::new(format!("the entity has no `{name}`")))
+}
+
+fn add_component(session: &mut Session, args: &Args) -> Result<ToolOutput, ToolError> {
+    let id = args.int("entity")?;
+    let entity = entity_of(session.editor(), id)?;
+    let type_name = args.text("type")?.to_string();
+    failed(session.editor_mut().add_component(entity, &type_name))?;
+    let entity = entity_of(session.editor(), id)?;
+    Ok(ToolOutput::json(component_of(session, entity, &type_name)?))
+}
+
+fn remove_component(session: &mut Session, args: &Args) -> Result<ToolOutput, ToolError> {
+    let entity = entity_of(session.editor(), args.int("entity")?)?;
+    let type_name = args.text("type")?.to_string();
+    failed(session.editor_mut().remove_component(entity, &type_name))?;
+    Ok(ToolOutput::json(json!({ "removed": type_name })))
+}
+
+/// One property of a component, for the answer a set or a reset gives back.
+fn property_of(
+    session: &mut Session,
+    entity: Entity,
+    component: &str,
+    property: &str,
+) -> Result<Value, ToolError> {
+    let view = component_of(session, entity, component)?;
+    view["properties"]
+        .as_array()
+        .and_then(|properties| {
+            properties
+                .iter()
+                .find(|row| row["name"] == property)
+                .cloned()
+        })
+        .ok_or_else(|| ToolError::new(format!("`{component}` has no property `{property}`")))
+}
+
+fn set_property(session: &mut Session, args: &Args) -> Result<ToolOutput, ToolError> {
+    let entity = entity_of(session.editor(), args.int("entity")?)?;
+    let component = args.text("component")?.to_string();
+    let property = args.text("property")?.to_string();
+    let wanted = args
+        .value("value")?
+        .cloned()
+        .ok_or_else(|| ToolError::new("`value` is required"))?;
+
+    // The property's declared type is what the JSON is read as.
+    let views = session.editor_mut().components(entity);
+    let ty = views
+        .iter()
+        .find(|view| view.type_name == component || view.qualified.as_deref() == Some(&component))
+        .ok_or_else(|| ToolError::new(format!("the entity has no `{component}`")))?
+        .properties
+        .iter()
+        .find(|row| row.name == property)
+        .map(|row| row.ty.clone())
+        .ok_or_else(|| ToolError::new(format!("`{component}` has no property `{property}`")))?;
+    let value = {
+        let editor = session.editor();
+        value::from_json(&ty, &wanted, &SceneEntities(editor))?
+    };
+    let id = scene_id(session.editor(), entity)?;
+    failed(
+        session
+            .editor_mut()
+            .set_property(entity, &component, &property, value, None),
+    )?;
+    session.editor_mut().end_interaction();
+    let entity = entity_of(session.editor(), id as i64)?;
+    Ok(ToolOutput::json(property_of(
+        session, entity, &component, &property,
+    )?))
+}
+
+fn reset_property(session: &mut Session, args: &Args) -> Result<ToolOutput, ToolError> {
+    let entity = entity_of(session.editor(), args.int("entity")?)?;
+    let component = args.text("component")?.to_string();
+    let property = args.text("property")?.to_string();
+    let id = scene_id(session.editor(), entity)?;
+    failed(
+        session
+            .editor_mut()
+            .reset_property(entity, &component, &property),
+    )?;
+    let entity = entity_of(session.editor(), id as i64)?;
+    Ok(ToolOutput::json(property_of(
+        session, entity, &component, &property,
+    )?))
+}
+
+// ----- Materials and the scene's own settings ---------------------------------------------------------
+
+fn assign(session: &mut Session, args: &Args, material: bool) -> Result<ToolOutput, ToolError> {
+    let id = args.int("entity")?;
+    let entity = entity_of(session.editor(), id)?;
+    let asset = session.asset_path(args.text(if material { "material" } else { "texture" })?)?;
+    let editor = session.editor_mut();
+    failed(if material {
+        editor.assign_material(entity, &asset)
+    } else {
+        editor.assign_texture(entity, &asset)
+    })?;
+    let editor = session.editor();
+    let entity = entity_of(editor, id)?;
+    Ok(ToolOutput::json(compact([
+        ("id", json!(id)),
+        (
+            "material",
+            editor
+                .description(entity)
+                .and_then(|desc| serde_json::to_value(desc.material).ok())
+                .unwrap_or(Value::Null),
+        ),
+    ])))
+}
+
+fn set_environment(session: &mut Session, args: &Args) -> Result<ToolOutput, ToolError> {
+    let current = session.editor().document().environment.clone();
+    if let Some(changes) = args.object("environment")? {
+        // The environment is a serde type, so the fields a client sends are merged over the
+        // ones it left alone and the whole thing is read back as one value.
+        let mut merged =
+            serde_json::to_value(&current).map_err(|error| ToolError::new(error.to_string()))?;
+        let object = merged
+            .as_object_mut()
+            .ok_or_else(|| ToolError::new("the environment is not an object"))?;
+        let known = environment_fields();
+        for (key, value) in changes {
+            if !known.iter().any(|name| name == key) {
+                return Err(ToolError::new(format!(
+                    "the environment has no `{key}`; it has {}",
+                    known.join(", ")
+                )));
+            }
+            object.insert(key.clone(), value.clone());
+        }
+        let environment: EnvironmentDesc = serde_json::from_value(merged)
+            .map_err(|error| ToolError::new(format!("invalid environment: {error}")))?;
+        failed(session.editor_mut().set_environment(environment, None))?;
+    }
+    Ok(ToolOutput::json(
+        serde_json::to_value(&session.editor().document().environment)
+            .map_err(|error| ToolError::new(error.to_string()))?,
+    ))
+}
+
+/// Every field name the environment takes.
+///
+/// A field at its default is left out of the file, so the current settings cannot be asked
+/// what they are made of; this builds one where nothing is at its default and reads the names
+/// off that. The value is written out field by field on purpose: adding a field to
+/// `EnvironmentDesc` then stops this compiling, rather than quietly dropping out of the
+/// names a client is told about.
+fn environment_fields() -> Vec<String> {
+    use ackee_engine::scene::format::{AmbientOcclusionDesc, AntiAliasingDesc, ReflectionsDesc};
+    let probe = EnvironmentDesc {
+        skybox: Some("probe".into()),
+        sky_intensity: 2.0,
+        exposure: 2.0,
+        bloom_threshold: 2.0,
+        bloom_intensity: 2.0,
+        gravity: [0.0, -1.0, 0.0],
+        tonemapping: false,
+        ambient_occlusion: Some(AmbientOcclusionDesc::default()),
+        anti_aliasing: AntiAliasingDesc::Fxaa,
+        dynamic_gi: true,
+        reflections: Some(ReflectionsDesc::default()),
+        seed: 1,
+    };
+    serde_json::to_value(&probe)
+        .ok()
+        .and_then(|value| {
+            value
+                .as_object()
+                .map(|object| object.keys().cloned().collect())
+        })
+        .unwrap_or_default()
+}
+
+fn set_globals(session: &mut Session, args: &Args) -> Result<ToolOutput, ToolError> {
+    let wanted = args
+        .object("globals")?
+        .ok_or_else(|| ToolError::new("`globals` must be an object of name to number"))?;
+    let mut globals = std::collections::BTreeMap::new();
+    for (name, value) in wanted {
+        let number = value
+            .as_f64()
+            .ok_or_else(|| ToolError::new(format!("`{name}` is not a number")))?;
+        globals.insert(name.clone(), number);
+    }
+    failed(session.editor_mut().set_globals(globals))?;
+    Ok(ToolOutput::json(
+        serde_json::to_value(&session.editor().document().globals)
+            .unwrap_or(Value::Object(Map::new())),
+    ))
+}

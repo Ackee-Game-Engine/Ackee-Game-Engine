@@ -1,0 +1,196 @@
+// The showroom, shared by samples/showroom_rust and samples/showroom_cpp.
+//
+// A polished hall with two mirror panels facing each other across it, a chrome sphere on a
+// plinth between them, coloured blocks against the walls, puddles that fill and drain, and the
+// demo robot walking past. Every one of those is something a screen-space trace cannot reflect:
+// a mirror shows what is behind the camera, the chrome sphere shows the whole hall including
+// what is off the sides of the frame, and the robot's reflection is the pose it is in rather
+// than the bind pose it was uploaded in.
+//
+// `reflections: (mode: Auto, ...)` is the point of the sample: on a GPU with ray queries every
+// reflection here is traced against the scene, and on one without it the same scene falls back
+// to Phase 13's screen-space trace and the reflection probe, which is what it looks like
+// without the hardware. The camera circles the hall so a run sees both mirrors, both ends and
+// the sphere from every side.
+(
+    environment: (
+        exposure: 1.3,
+        bloom_threshold: 1.4,
+        bloom_intensity: 0.25,
+        ambient_occlusion: Some((radius: 0.4, intensity: 1.0)),
+        reflections: (mode: Auto, resolution: Half, distance: 60.0, max_roughness: 0.45),
+        seed: 21,
+    ),
+    globals: { "puddles": 0.0, "robot": 0.0 },
+    entities: [
+        // ----- Environment -------------------------------------------------------------------
+        (
+            name: Some("Key light"),
+            transform: (rotation: (-52.0, 32.0, 0.0)),
+            directional_light: Some((color: (1.0, 0.96, 0.9), intensity: 3.2, ambient: (0.08, 0.085, 0.1))),
+        ),
+        (
+            name: Some("Camera"),
+            transform: (translation: (0.0, 3.0, 7.5), look_at: Some((0.0, 1.6, 0.0))),
+            camera: Some((fov_degrees: 62.0, far: 140.0, clear_color: (0.02, 0.021, 0.026, 1.0))),
+            // A 7.5 m circle: outside the sphere and the robot's walk, well inside the blocks
+            // and the mirrors, so the orbit never walks the camera through anything.
+            components: [(type: "Orbit", properties: {
+                "radius": 7.5, "height": 3.0, "start_degrees": 0.0,
+                "degrees_per_second": 9.0, "look_height": 1.6,
+            })],
+        ),
+        // The reflection probe is the fallback a GPU without ray queries reflects through, and
+        // what a surface past `max_roughness` reflects through on every GPU.
+        (
+            name: Some("Hall reflections"),
+            transform: (translation: (0.0, 2.8, 0.0)),
+            reflection_probe: Some((size: (26.0, 7.0, 26.0), blend: 1.0)),
+        ),
+        // ----- The hall ----------------------------------------------------------------------
+        (
+            name: Some("Floor"),
+            transform: (translation: (0.0, -0.1, 0.0), scale: (26.0, 0.2, 26.0)),
+            mesh: Some(Cube),
+            // Polished stone: smooth enough to reflect, rough enough that the denoiser's blur
+            // has something to do.
+            material: Some((base_color: (0.2, 0.21, 0.23, 1.0), roughness: 0.16, metallic: 0.0)),
+        ),
+        (
+            name: Some("Ceiling"),
+            transform: (translation: (0.0, 7.1, 0.0), scale: (26.0, 0.2, 26.0)),
+            mesh: Some(Cube),
+            material: Some((base_color: (0.4, 0.4, 0.42, 1.0), roughness: 0.85)),
+        ),
+        (
+            name: Some("Wall north"),
+            transform: (translation: (0.0, 3.5, -13.1), scale: (26.0, 7.0, 0.2)),
+            mesh: Some(Cube),
+            material: Some((base_color: (0.34, 0.34, 0.36, 1.0), roughness: 0.8)),
+        ),
+        (
+            name: Some("Wall south"),
+            transform: (translation: (0.0, 3.5, 13.1), scale: (26.0, 7.0, 0.2)),
+            mesh: Some(Cube),
+            material: Some((base_color: (0.34, 0.34, 0.36, 1.0), roughness: 0.8)),
+        ),
+        (
+            name: Some("Wall west"),
+            transform: (translation: (-13.1, 3.5, 0.0), scale: (0.2, 7.0, 26.0)),
+            mesh: Some(Cube),
+            material: Some((base_color: (0.34, 0.34, 0.36, 1.0), roughness: 0.8)),
+        ),
+        (
+            name: Some("Wall east"),
+            transform: (translation: (13.1, 3.5, 0.0), scale: (0.2, 7.0, 26.0)),
+            mesh: Some(Cube),
+            material: Some((base_color: (0.34, 0.34, 0.36, 1.0), roughness: 0.8)),
+        ),
+        // ----- The mirrors -------------------------------------------------------------------
+        //
+        // Two panels, facing each other across the hall. A ray that leaves one and meets the
+        // other is shaded with the probes and the sky, not with a second trace, so the
+        // reflections go one bounce deep: the west mirror shows the east one, and inside that
+        // the hall rather than a third mirror. A tunnel of mirrors is what a path tracer is
+        // for; one bounce is what a reflection pass affords.
+        (
+            name: Some("Mirror west"),
+            transform: (translation: (-12.8, 3.0, 0.0), scale: (0.3, 5.0, 9.0)),
+            mesh: Some(Cube),
+            material: Some((base_color: (0.95, 0.96, 0.97, 1.0), roughness: 0.02, metallic: 1.0)),
+        ),
+        (
+            name: Some("Mirror east"),
+            transform: (translation: (12.8, 3.0, 0.0), scale: (0.3, 5.0, 9.0)),
+            mesh: Some(Cube),
+            material: Some((base_color: (0.95, 0.96, 0.97, 1.0), roughness: 0.02, metallic: 1.0)),
+        ),
+        // ----- What they reflect -------------------------------------------------------------
+        (
+            name: Some("Chrome sphere"),
+            transform: (translation: (0.0, 1.8, 0.0), scale: (3.0, 3.0, 3.0)),
+            mesh: Some(Sphere),
+            material: Some((base_color: (0.95, 0.96, 0.97, 1.0), roughness: 0.04, metallic: 1.0)),
+        ),
+        (
+            name: Some("Plinth"),
+            transform: (translation: (0.0, 0.15, 0.0), scale: (3.4, 0.3, 3.4)),
+            mesh: Some(Cube),
+            material: Some((base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.5)),
+        ),
+        // Bright, saturated blocks against the walls, outside the camera's circle: a reflection
+        // of one of these is unmistakable, which is what makes the sample readable in a
+        // screenshot. They glow a little so they carry into a reflection at a distance.
+        (
+            name: Some("Red block"),
+            transform: (translation: (-9.5, 1.2, -9.5), scale: (2.4, 2.4, 2.4)),
+            mesh: Some(Cube),
+            material: Some((base_color: (0.75, 0.08, 0.06, 1.0), roughness: 0.45, emissive: (1.4, 0.06, 0.0))),
+        ),
+        (
+            name: Some("Green block"),
+            transform: (translation: (9.5, 1.2, -9.5), scale: (2.4, 2.4, 2.4)),
+            mesh: Some(Cube),
+            material: Some((base_color: (0.08, 0.6, 0.18, 1.0), roughness: 0.45, emissive: (0.0, 1.1, 0.14))),
+        ),
+        (
+            name: Some("Amber column"),
+            transform: (translation: (-9.5, 2.2, 9.5), scale: (1.6, 4.4, 1.6)),
+            mesh: Some(Cube),
+            material: Some((base_color: (0.8, 0.5, 0.1, 1.0), roughness: 0.3, emissive: (1.6, 0.75, 0.08))),
+        ),
+        (
+            name: Some("Blue column"),
+            transform: (translation: (9.5, 2.2, 9.5), scale: (1.6, 4.4, 1.6)),
+            mesh: Some(Cube),
+            material: Some((base_color: (0.1, 0.3, 0.85, 1.0), roughness: 0.3, emissive: (0.08, 0.35, 1.7))),
+        ),
+        (
+            name: Some("Lamp"),
+            transform: (translation: (0.0, 6.4, 0.0)),
+            point_light: Some((color: (1.0, 0.94, 0.86), intensity: 9000.0, range: 30.0, shadows: true)),
+        ),
+        // ----- The puddles ---------------------------------------------------------------------
+        //
+        // Thin sheets of standing water that spread and shrink on a cycle. What reflects in them
+        // is traced like everything else, so the hall slides across them as they grow.
+        (
+            name: Some("Puddles"),
+            transform: (),
+            components: [(type: "Puddles", properties: { "seconds": 9.0, "max_scale": 4.5 })],
+            children: [
+                (
+                    name: Some("Puddle north"),
+                    transform: (translation: (-4.6, 0.012, 3.6), scale: (1.0, 1.0, 1.0)),
+                    mesh: Some(Plane(uv_repeat: 1.0)),
+                    material: Some((base_color: (0.02, 0.025, 0.03, 1.0), roughness: 0.03, metallic: 0.0)),
+                ),
+                (
+                    name: Some("Puddle south"),
+                    transform: (translation: (4.8, 0.012, -3.2), scale: (1.0, 1.0, 1.0)),
+                    mesh: Some(Plane(uv_repeat: 1.0)),
+                    material: Some((base_color: (0.02, 0.025, 0.03, 1.0), roughness: 0.03, metallic: 0.0)),
+                ),
+            ],
+        ),
+        // ----- The robot -------------------------------------------------------------------
+        //
+        // The demo sample's skinned glTF, copied here because a package cooks only what is
+        // inside its own asset directory, walking past the sphere. Its path stays
+        // inside the camera's circle, so the camera never walks through it. Its reflection is
+        // posed by the skinning pass into the geometry arena, so what the mirrors and the floor
+        // show is the pose it is in and not its bind pose.
+        (
+            name: Some("Robot"),
+            transform: (translation: (-4.4, 0.0, 0.0), scale: (1.8, 1.8, 1.8)),
+            mesh: Some(Gltf("models/robot.gltf")),
+            animator: Some((clip: Some("Walk"))),
+            components: [(type: "Patrol", properties: { "from": -4.5, "to": 4.5, "speed": 1.8 })],
+        ),
+        (
+            name: Some("HUD"),
+            transform: (),
+            components: [(type: "ShowroomHud")],
+        ),
+    ],
+)

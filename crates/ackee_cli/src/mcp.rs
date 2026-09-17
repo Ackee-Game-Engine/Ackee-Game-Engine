@@ -1,0 +1,90 @@
+//! `ackee mcp`: the Model Context Protocol server over stdio.
+//!
+//! Stdout carries the protocol, so the logger installed here prints to stderr and keeps the
+//! lines in a buffer the server turns into log notifications.
+
+use std::io::BufReader;
+use std::path::Path;
+
+use ackee_engine::core::log;
+use ackee_mcp::desc::Permission;
+use ackee_mcp::session::{Session, SessionOptions};
+use ackee_mcp::{Cancellations, Outbox, Server, ServerInfo, serve};
+use ackee_project::Project;
+
+/// How many log lines the server keeps for `logging/setLevel` and `logs.read`.
+const LOG_LINES: usize = 2048;
+
+/// Reads `--allow read,edit,...`. One parser for every way the permissions are named.
+pub fn parse_allow(list: &str) -> Result<Vec<Permission>, String> {
+    ackee_mcp::desc::parse_allowed(list)
+}
+
+/// What the client is told about the project it is connected to.
+fn instructions(project: &Project, scene: Option<&Path>) -> String {
+    let mut text = format!(
+        "This server works on the Ackee project `{}` ({}) at `{}`.\n",
+        project.manifest.project.name,
+        project.manifest.project.language.display_name(),
+        project.dir.display(),
+    );
+    if let Some(scene) = scene {
+        text.push_str(&format!("The open scene is `{}`.\n", scene.display()));
+    }
+    text.push_str(
+        "Paths in arguments are relative to the project directory and cannot leave it. Tools \
+         that build, run or package stream progress and can be cancelled.",
+    );
+    text
+}
+
+/// Opens the project in a headless editor and builds the server that works on it.
+pub fn server(
+    dir: &Path,
+    scene: Option<&str>,
+    allow: Option<&str>,
+    outbox: Outbox,
+    logs: Option<ackee_engine::core::log::LogBuffer>,
+) -> Result<Server, String> {
+    let project = Project::load(dir)?;
+    // `--allow` replaces `[mcp] allow`, which replaces the default.
+    let allow = parse_allow(allow.unwrap_or(&project.manifest.mcp.allow_list()))?;
+    let session = Session::open(SessionOptions {
+        project: project.dir.clone(),
+        scene: scene.map(str::to_string),
+        modules: Vec::new(),
+    })?;
+    let open_scene = session.editor().scene_path().map(Path::to_path_buf);
+    let session = session.shared();
+
+    let mut server = Server::new(
+        ServerInfo {
+            instructions: instructions(&project, open_scene.as_deref()),
+            ..ServerInfo::default()
+        },
+        outbox,
+        std::sync::Arc::new(Cancellations::default()),
+    );
+    ackee_mcp::tools::add_all(&mut server, session, logs.clone());
+    server
+        .set_allowed(allow)
+        .set_log_pump(ackee_mcp::logging::LogPump::new(logs));
+    Ok(server)
+}
+
+/// Passes this process's stdin and stdout to a running editor or player, so a client that
+/// speaks stdio can drive a window.
+pub fn attach(dir: &Path) -> Result<(), String> {
+    let project = ackee_project::Project::load(dir)?;
+    ackee_mcp::bridge::attach(&project.dir)
+}
+
+/// Serves the protocol on stdin and stdout until the client closes its end.
+pub fn run(dir: &Path, scene: Option<&str>, allow: Option<&str>) -> Result<(), String> {
+    // Anything printed to stdout from here on would be read as a protocol message.
+    let logs = log::init_with_capture_to_stderr(LOG_LINES);
+    let outbox = Outbox::new(Box::new(std::io::stdout()));
+    let mut server = server(dir, scene, allow, outbox, logs)?;
+    serve(&mut server, Box::new(BufReader::new(std::io::stdin())));
+    Ok(())
+}

@@ -13,11 +13,19 @@ samples/blaster_rust/dist/blaster_rust/
   blaster_rust.dll        the gameplay module, built in release mode
   blaster_rust.ackpak     the cooked assets
   game.toml               how the player starts the game
+  dxcompiler.dll          Windows: the shader compiler D3D12 traces rays with
+  dxil.dll                Windows: what signs its shaders
+  DXC-LICENSE.txt         Windows: the terms those two are redistributed under
 ```
 
 A project with graph modules (`[[graphs]]` in `ackee.toml`) also gets a `graphs/<name>/`
 folder per module with its `*.graph.ron` files, listed in `game.toml`. Graphs stay loose
 files beside the pack; `ackee cook` leaves them out of packs.
+
+On Windows the folder also gets `dxcompiler.dll`, `dxil.dll` and `DXC-LICENSE.txt` when the
+Ackee you packaged with has them: the shader compiler D3D12 needs to trace rays, without which
+the game's reflections fall back to the screen-space path. `scripts/fetch-dxc.ps1` puts them
+beside `ackee_player`, and [Reflections](rendering.md#reflections) explains the rest.
 
 Double-click the executable (or run it from a terminal) and the game starts: with no arguments,
 the player reads `game.toml` next to itself. Zip the folder and share it.

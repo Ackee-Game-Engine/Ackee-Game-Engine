@@ -33,6 +33,15 @@ frames = 180
 package = true
 
 [[sample]]
+name = "gi"
+# The probes need a few dozen frames to settle after the door opens at frame 90; the
+# screenshot at 420 is well past that.
+frames = 420
+replay = "gi_assets/replays/tour.ron"
+simulate_frames = 540
+package = true
+
+[[sample]]
 name = "ragdoll_playground"
 frames = 300
 replay = "ragdoll_playground_assets/replays/play.ron"
@@ -57,6 +66,16 @@ name = "terrain"
 frames = 300
 replay = "terrain_assets/replays/walk.ron"
 simulate_frames = 480
+package = true
+
+[[sample]]
+# The reflections showroom. The denoiser accumulates over frames, so the screenshot is taken
+# well past the start: at 300 the camera is a fifth of the way round the hall, the water is
+# near full and the robot is part way along.
+name = "showroom"
+frames = 300
+replay = "showroom_assets/replays/tour.ron"
+simulate_frames = 600
 package = true
 
 [[sample]]

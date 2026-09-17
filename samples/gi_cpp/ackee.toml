@@ -1,0 +1,10 @@
+[project]
+name = "gi_cpp"
+language = "cpp"
+
+[game]
+scene = "../gi_assets/level.ron"
+input = "../gi_assets/input.ron"
+
+[window]
+title = "Ackee Cornell Box (C++)"

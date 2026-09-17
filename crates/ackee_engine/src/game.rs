@@ -24,7 +24,7 @@ use ackee_render::{
 use ackee_scene::format::MaterialDesc as SceneMaterial;
 use ackee_scene::format::{
     AntiAliasingDesc, EntityDesc, EnvironmentDesc, MeshDesc, PropertyLiteral, RagdollDesc,
-    RagdollModeDesc, SceneFile, TransformDesc,
+    RagdollModeDesc, ReflectionModeDesc, ReflectionResolutionDesc, SceneFile, TransformDesc,
 };
 use ackee_scene::ui::{UiCanvas, UiCommand};
 use ackee_scene::{
@@ -976,9 +976,20 @@ fn apply_environment_in(world: &mut World, environment: EnvironmentDesc, asset_r
                     intensity: ao.intensity,
                 }
             }),
-            reflections: environment
-                .reflections
-                .then(ackee_render::Reflections::default),
+            reflections: environment.reflections.map(|r| ackee_render::Reflections {
+                mode: match r.mode {
+                    ReflectionModeDesc::Auto => ackee_render::ReflectionMode::Auto,
+                    ReflectionModeDesc::ScreenSpace => ackee_render::ReflectionMode::ScreenSpace,
+                    ReflectionModeDesc::RayTraced => ackee_render::ReflectionMode::RayTraced,
+                },
+                resolution: match r.resolution {
+                    ReflectionResolutionDesc::Half => ackee_render::ReflectionResolution::Half,
+                    ReflectionResolutionDesc::Full => ackee_render::ReflectionResolution::Full,
+                },
+                distance: r.distance,
+                max_roughness: r.max_roughness,
+                ..Default::default()
+            }),
         };
         if renderer.post_settings() != settings {
             renderer.set_post_settings(settings);

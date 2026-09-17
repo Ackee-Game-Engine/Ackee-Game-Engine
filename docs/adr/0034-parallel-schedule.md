@@ -1,4 +1,4 @@
-# ADR 0032: Systems declare what they touch, and stages run the ones that cannot see each other
+# ADR 0034: Systems declare what they touch, and stages run the ones that cannot see each other
 
 - **Status:** Accepted
 - **Date:** 2026-09-17

@@ -73,7 +73,13 @@ fn new_rust_project_builds_a_module() {
     let dir = scratch("rust");
     let out = ackee(&["new", "hello_rust", "--lang", "rust"], &dir);
     assert!(out.status.success(), "{}", text(&out));
-    for file in ["ackee.toml", "Cargo.toml", "src/lib.rs", ".gitignore"] {
+    for file in [
+        "ackee.toml",
+        "Cargo.toml",
+        "src/lib.rs",
+        ".gitignore",
+        ".mcp.json",
+    ] {
         assert!(
             dir.join("hello_rust").join(file).is_file(),
             "missing {file}"
@@ -96,7 +102,12 @@ fn new_graph_project_checks_packages_and_runs_its_graphs() {
     let out = ackee(&["new", "hello_graph", "--lang", "graph"], &dir);
     assert!(out.status.success(), "{}", text(&out));
     let project = dir.join("hello_graph");
-    for file in ["ackee.toml", "graphs/Rotator.graph.ron", ".gitignore"] {
+    for file in [
+        "ackee.toml",
+        "graphs/Rotator.graph.ron",
+        ".gitignore",
+        ".mcp.json",
+    ] {
         assert!(project.join(file).is_file(), "missing {file}");
     }
 
@@ -200,6 +211,7 @@ fn new_cpp_project_builds_a_module() {
     let out = ackee(&["new", "hello_cpp"], &dir);
     assert!(out.status.success(), "{}", text(&out));
     assert!(dir.join("hello_cpp/CMakeLists.txt").is_file());
+    assert!(dir.join("hello_cpp/.mcp.json").is_file());
     let out = ackee(&["build", "hello_cpp"], &dir);
     assert!(out.status.success(), "{}", text(&out));
     let module = dir
@@ -295,6 +307,81 @@ fn bake_fills_light_probe_volumes() {
     assert!(
         text(&out).contains("no light probe volumes"),
         "{}",
+        text(&out)
+    );
+}
+
+/// A packaged game carries the D3D12 shader compiler when this installation has one, because
+/// without it a card that can trace rays reports that it cannot, and the game quietly ships
+/// with screen-space reflections instead. Both libraries or neither: `dxcompiler.dll` compiles
+/// the shader and `dxil.dll` signs it, and D3D12 refuses an unsigned shader anywhere Developer
+/// Mode is off — which is every machine a game ships to.
+#[test]
+#[cfg(windows)]
+fn packages_carry_the_d3d12_shader_compiler() {
+    let dir = scratch("package-dxc");
+    let out_dir = dir.join("blaster");
+    let dxc_dir = dir.join("dxc");
+    std::fs::create_dir_all(&dxc_dir).unwrap();
+
+    let bin_dir = Path::new(env!("CARGO_BIN_EXE_ackee"))
+        .parent()
+        .unwrap()
+        .to_owned();
+    let real_player = bin_dir.join(format!("ackee_player{}", std::env::consts::EXE_SUFFIX));
+    let player = if real_player.is_file() {
+        real_player
+    } else {
+        PathBuf::from(env!("CARGO_BIN_EXE_ackee"))
+    };
+    let package = || {
+        Command::new(env!("CARGO_BIN_EXE_ackee"))
+            .args([
+                "package",
+                "samples/blaster_rust",
+                "--out",
+                out_dir.to_str().unwrap(),
+            ])
+            .current_dir(repo())
+            .env(
+                "CARGO_TARGET_DIR",
+                repo().join("target/ackee-test-modules/cli-dxc"),
+            )
+            .env("ACKEE_PLAYER", &player)
+            .env("ACKEE_DXC_DIR", &dxc_dir)
+            .output()
+            .unwrap()
+    };
+
+    // An installation without them packages a game without them, and says nothing is wrong:
+    // the game runs, and its reflections take the screen-space path on D3D12.
+    let out = package();
+    assert!(out.status.success(), "{}", text(&out));
+    for file in ["dxcompiler.dll", "dxil.dll"] {
+        assert!(!out_dir.join(file).exists(), "{file} came from nowhere",);
+    }
+
+    // Half an installation is no installation: signing needs `dxil.dll`, so one on its own
+    // would ship a game that compiles a shader D3D12 then refuses.
+    std::fs::write(dxc_dir.join("dxcompiler.dll"), b"stub").unwrap();
+    let out = package();
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(
+        !out_dir.join("dxcompiler.dll").exists(),
+        "a compiler with nothing to sign with was packaged anyway"
+    );
+
+    // With both, and the notice whose display the SDK licence asks for, all three travel.
+    std::fs::write(dxc_dir.join("dxil.dll"), b"stub").unwrap();
+    std::fs::write(dxc_dir.join("DXC-LICENSE.txt"), b"terms").unwrap();
+    let out = package();
+    assert!(out.status.success(), "{}", text(&out));
+    for file in ["dxcompiler.dll", "dxil.dll", "DXC-LICENSE.txt"] {
+        assert!(out_dir.join(file).is_file(), "missing {file}");
+    }
+    assert!(
+        text(&out).contains("D3D12 shader compiler"),
+        "the package said nothing about it: {}",
         text(&out)
     );
 }
@@ -683,4 +770,309 @@ fn run_gives_the_player_the_projects_collision_layers() {
     let (out, _) = run("names = [\"ghost\", \"ghost\"]\n");
     assert!(!out.status.success());
     assert!(text(&out).contains("[physics.layers]"), "{}", text(&out));
+}
+
+/// Speaks the protocol to `ackee mcp` over a pipe: the handshake, a listing, an unknown
+/// method and a clean end when stdin closes.
+#[test]
+fn mcp_serves_the_protocol_over_stdio() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::Stdio;
+
+    let dir = scratch("mcp");
+    let out = ackee(&["new", "assistant_demo", "--lang", "rust"], &dir);
+    assert!(out.status.success(), "{}", text(&out));
+    let project = dir.join("assistant_demo");
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_ackee"))
+        .args(["mcp", project.to_str().unwrap(), "--allow", "read"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("ackee mcp starts");
+    let mut stdin = child.stdin.take().expect("stdin");
+    let mut stdout = BufReader::new(child.stdout.take().expect("stdout"));
+
+    fn send(stdin: &mut std::process::ChildStdin, line: &str) {
+        writeln!(stdin, "{line}").expect("the server is reading");
+        stdin.flush().expect("the server is reading");
+    }
+    let mut answer = |stdin: &mut std::process::ChildStdin, line: &str| {
+        send(stdin, line);
+        let mut reply = String::new();
+        stdout.read_line(&mut reply).expect("the server answers");
+        reply
+    };
+
+    let initialized = answer(
+        &mut stdin,
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{}}}"#,
+    );
+    assert!(
+        initialized.contains(r#""protocolVersion":"2025-06-18""#),
+        "{initialized}"
+    );
+    assert!(initialized.contains("assistant_demo"), "{initialized}");
+    assert!(initialized.contains(r#""name":"ackee""#), "{initialized}");
+
+    send(
+        &mut stdin,
+        r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+    );
+    let listed = answer(
+        &mut stdin,
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#,
+    );
+    assert!(listed.contains(r#""name":"project.info""#), "{listed}");
+    // `--allow read` was given, so nothing that writes is offered.
+    assert!(!listed.contains("assets.write"), "{listed}");
+
+    let called = answer(
+        &mut stdin,
+        r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"project.info","arguments":{}}}"#,
+    );
+    assert!(called.contains("assistant_demo"), "{called}");
+
+    let unknown = answer(&mut stdin, r#"{"jsonrpc":"2.0","id":3,"method":"nope"}"#);
+    assert!(unknown.contains("-32601"), "{unknown}");
+    let malformed = answer(&mut stdin, "{");
+    assert!(malformed.contains("-32700"), "{malformed}");
+
+    // Closing stdin ends the server.
+    drop(stdin);
+    let status = child.wait().expect("ackee mcp stops");
+    assert!(status.success());
+}
+
+#[test]
+fn mcp_refuses_a_permission_it_does_not_know_and_a_directory_that_is_not_a_project() {
+    let dir = scratch("mcp_bad");
+    let out = ackee(&["new", "picky", "--lang", "rust"], &dir);
+    assert!(out.status.success(), "{}", text(&out));
+
+    let out = ackee(&["mcp", "picky", "--allow", "read,fly"], &dir);
+    assert!(!out.status.success());
+    assert!(
+        text(&out).contains("`fly` is not a permission"),
+        "{}",
+        text(&out)
+    );
+
+    let out = ackee(&["mcp", "nowhere"], &dir);
+    assert!(!out.status.success());
+}
+
+/// A whole session through `ackee mcp`: scaffold a component, build it, and read the
+/// diagnostics. This is the only test that runs a real build through the server, because it
+/// is the only place where the `ackee` tool is beside the running server.
+#[test]
+fn mcp_scaffolds_a_component_and_builds_it() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::Stdio;
+
+    let dir = scratch("mcp_build");
+    let out = ackee(&["new", "pickup_demo", "--lang", "rust"], &dir);
+    assert!(out.status.success(), "{}", text(&out));
+    let project = dir.join("pickup_demo");
+    // A scene-based game, so `game.run` has a scene to report on: the player writes a
+    // report for one of those, not for the demo cube.
+    std::fs::write(
+        project.join("level.ron"),
+        "(entities: [(name: Some(\"Spinner\"), mesh: Some(Cube), components: [(type: \"Rotator\")])])",
+    )
+    .unwrap();
+    let manifest = std::fs::read_to_string(project.join("ackee.toml")).unwrap();
+    std::fs::write(
+        project.join("ackee.toml"),
+        format!(
+            "{manifest}
+[game]
+scene = \"level.ron\"
+"
+        ),
+    )
+    .unwrap();
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_ackee"))
+        .args(["mcp", project.to_str().unwrap()])
+        .env(
+            "CARGO_TARGET_DIR",
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/ackee-test-modules/cli"),
+        )
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("ackee mcp starts");
+    let mut stdin = child.stdin.take().expect("stdin");
+    let mut stdout = BufReader::new(child.stdout.take().expect("stdout"));
+    let mut answer = |stdin: &mut std::process::ChildStdin, line: &str| {
+        writeln!(stdin, "{line}").expect("the server is reading");
+        stdin.flush().expect("the server is reading");
+        loop {
+            let mut reply = String::new();
+            stdout.read_line(&mut reply).expect("the server answers");
+            // Progress notifications come first; the answer is the one with an id.
+            if reply.contains("\"id\"") {
+                return reply;
+            }
+            assert!(!reply.is_empty(), "the server stopped");
+        }
+    };
+
+    answer(
+        &mut stdin,
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{}}}"#,
+    );
+    writeln!(
+        stdin,
+        r#"{{"jsonrpc":"2.0","method":"notifications/initialized"}}"#
+    )
+    .unwrap();
+
+    let scaffolded = answer(
+        &mut stdin,
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"code.scaffold_component","arguments":{"name":"Pickup","doc":"Gives points.","properties":[{"name":"points","type":"i32","default":5}],"functions":[{"name":"collect","returns":"bool"}],"events":[{"name":"collected","params":[{"name":"points","type":"i32"}]}]}}}"#,
+    );
+    assert!(scaffolded.contains("src/pickup.rs"), "{scaffolded}");
+    assert!(project.join("src/pickup.rs").exists());
+
+    let built = answer(
+        &mut stdin,
+        r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"code.build","arguments":{},"_meta":{"progressToken":"build"}}}"#,
+    );
+    assert!(
+        built.contains(r#""ok":true"#),
+        "the scaffolded component compiles: {built}"
+    );
+    assert!(built.contains(r#""errors":0"#), "{built}");
+
+    // With the module built, the game runs headless and reports what happened. The run
+    // needs the player beside the tool, which a plain `cargo test` may not have built.
+    let player = Path::new(env!("CARGO_BIN_EXE_ackee"))
+        .with_file_name(format!("ackee_player{}", std::env::consts::EXE_SUFFIX));
+    let ran = answer(
+        &mut stdin,
+        r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"game.run","arguments":{"frames":5,"output":true}}}"#,
+    );
+    if player.is_file() {
+        assert!(ran.contains(r#""ok":true"#), "{ran}");
+        assert!(ran.contains(r#""frames":5"#), "{ran}");
+        assert!(
+            ran.contains(r#""positions""#),
+            "the report came back: {ran}"
+        );
+        assert!(
+            ran.contains("Spinner"),
+            "the scene's entity is in it: {ran}"
+        );
+    } else {
+        eprintln!("skipping the headless run: build ackee_player to include it");
+        assert!(ran.contains(r#""ok":false"#), "{ran}");
+    }
+
+    // A component that does not compile comes back with the file and line.
+    std::fs::write(
+        project.join("src/pickup.rs"),
+        "//! Broken.\n\nuse ackee::prelude::*;\n\npub fn broken() -> i32 { \"text\" }\n",
+    )
+    .unwrap();
+    let broken = answer(
+        &mut stdin,
+        r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"code.build","arguments":{}}}"#,
+    );
+    assert!(broken.contains(r#""ok":false"#), "{broken}");
+    // The server reports the file the way every other tool does: relative to the project,
+    // with forward slashes, whatever the compiler printed.
+    assert!(broken.contains(r#""file":"src/pickup.rs""#), "{broken}");
+    assert!(broken.contains(r#""severity":"error""#), "{broken}");
+    assert!(broken.contains(r#""line":"#), "{broken}");
+
+    drop(stdin);
+    let status = child.wait().expect("ackee mcp stops");
+    assert!(status.success());
+}
+
+/// The `.mcp.json` `ackee new` writes is the one an assistant picks up.
+#[test]
+fn new_projects_carry_an_mcp_config() {
+    let dir = scratch("mcp_config");
+    let out = ackee(&["new", "configured", "--lang", "rust"], &dir);
+    assert!(out.status.success(), "{}", text(&out));
+    let config = std::fs::read_to_string(dir.join("configured/.mcp.json")).unwrap();
+    let value: serde_json::Value = serde_json::from_str(&config).expect("it is JSON");
+    assert_eq!(value["mcpServers"]["ackee"]["command"], "ackee");
+    assert_eq!(
+        value["mcpServers"]["ackee"]["args"],
+        serde_json::json!(["mcp", "."])
+    );
+    // The socket a live editor writes is not checked in.
+    let ignored = std::fs::read_to_string(dir.join("configured/.gitignore")).unwrap();
+    assert!(ignored.contains("/.ackee/"), "{ignored}");
+}
+
+/// `[mcp] allow` in `ackee.toml` decides what a server offers, and `--allow` replaces it.
+#[test]
+fn mcp_takes_its_permissions_from_the_project() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::Stdio;
+
+    let dir = scratch("mcp_allow");
+    let out = ackee(&["new", "picky_demo", "--lang", "rust"], &dir);
+    assert!(out.status.success(), "{}", text(&out));
+    let project = dir.join("picky_demo");
+    let manifest = std::fs::read_to_string(project.join("ackee.toml")).unwrap();
+    std::fs::write(
+        project.join("ackee.toml"),
+        format!("{manifest}\n[mcp]\nallow = [\"read\"]\n"),
+    )
+    .unwrap();
+
+    let listed = |extra: &[&str]| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_ackee"))
+            .args(["mcp", project.to_str().unwrap()])
+            .args(extra)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("ackee mcp starts");
+        let mut stdin = child.stdin.take().expect("stdin");
+        let mut stdout = BufReader::new(child.stdout.take().expect("stdout"));
+        for line in [
+            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{}}}"#,
+            r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#,
+        ] {
+            writeln!(stdin, "{line}").unwrap();
+        }
+        stdin.flush().unwrap();
+        let reply = loop {
+            let mut line = String::new();
+            stdout.read_line(&mut line).expect("an answer");
+            assert!(!line.is_empty(), "the server stopped");
+            if line.contains("\"id\":2") {
+                break line;
+            }
+        };
+        drop(stdin);
+        let _ = child.wait();
+        reply
+    };
+
+    // The project says `read`, so nothing that writes is offered.
+    let read_only = listed(&[]);
+    assert!(read_only.contains("project.info"), "{read_only}");
+    assert!(!read_only.contains("assets.write"), "{read_only}");
+    assert!(!read_only.contains("code.build"), "{read_only}");
+
+    // `--allow` replaces what the project said.
+    let wider = listed(&["--allow", "read,edit"]);
+    assert!(wider.contains("assets.write"), "{wider}");
+    assert!(!wider.contains("code.build"), "{wider}");
+    // `live` is never on by default, and has to be asked for.
+    assert!(!wider.contains("editor.play"), "{wider}");
+    let live = listed(&["--allow", "read,live"]);
+    assert!(live.contains("editor.play"), "{live}");
 }

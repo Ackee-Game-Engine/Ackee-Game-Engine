@@ -1,0 +1,10 @@
+[project]
+name = "showroom_cpp"
+language = "cpp"
+
+[game]
+scene = "../showroom_assets/level.ron"
+input = "../showroom_assets/input.ron"
+
+[window]
+title = "Ackee Showroom (C++)"

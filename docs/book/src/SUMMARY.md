@@ -33,10 +33,12 @@
 - [Profiling](profiling.md)
 - [Threads](threads.md)
 - [Cooking and packaging](packaging.md)
+- [AI assistants](assistants.md)
 
 # Reference
 
 - [Command-line tool](reference/cli.md)
+- [MCP tools](reference/mcp-tools.md)
 - [Project files](reference/project-files.md)
 - [The C ABI and versioning](reference/abi.md)
 - [Architecture](reference/architecture.md)

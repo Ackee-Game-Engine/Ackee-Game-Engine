@@ -613,6 +613,10 @@ pub fn apply_input_replay(world: &mut World) {
 }
 
 /// Advances particle emitters and removes finished ones marked `despawn_when_done`.
+/// Rows per chunk when the emitter walk is split; an emitter's update is proportional to its
+/// live particles, so these are smaller than the animators'.
+const EMITTER_CHUNK: usize = 64;
+
 pub fn update_particles(
     world: &mut (impl WorldView + ackee_scene::hierarchy::Hierarchy),
     delta: f32,
@@ -630,12 +634,23 @@ pub fn update_particles(
         .into_iter()
         .filter_map(|e| Some((e, ackee_scene::hierarchy::world_transform(world, e)?)))
         .collect();
-    for (entity, transform, emitter) in world.query::<(Entity, &Transform, &mut ParticleEmitter)>()
-    {
-        emitter.update(delta, parented.get(&entity).unwrap_or(transform));
-        if emitter.desc.despawn_when_done && emitter.is_finished() {
-            finished.push(entity);
-        }
+    // Each emitter carries its own seeded generator, so splitting the walk changes nothing
+    // about what it emits. Chunks report their own finished entities and are concatenated in
+    // chunk order, which is the order a serial walk would have found them in.
+    let per_chunk = world
+        .query::<(Entity, &Transform, &mut ParticleEmitter)>()
+        .par_map(EMITTER_CHUNK, |chunk| {
+            let mut done = Vec::new();
+            for (entity, transform, emitter) in chunk {
+                emitter.update(delta, parented.get(&entity).unwrap_or(transform));
+                if emitter.desc.despawn_when_done && emitter.is_finished() {
+                    done.push(entity);
+                }
+            }
+            done
+        });
+    for entity in per_chunk.into_iter().flatten() {
+        finished.push(entity);
     }
     // Despawning is structural, so it is queued: the stage applies it once every system has
     // finished, still within this stage and still before anything renders.

@@ -173,6 +173,11 @@ where
     T: Send,
     R: Send,
 {
+    // One piece of work is not worth entering the pool: a world with a handful of animators
+    // would otherwise pay for threading it will never use.
+    if items.len() <= 1 {
+        return items.into_iter().map(body).collect();
+    }
     imp::par_map(items, body)
 }
 

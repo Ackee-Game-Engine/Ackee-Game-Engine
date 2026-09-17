@@ -123,3 +123,34 @@ beach whose worst frames (18 ms) go over it. The tail is not the terrain
 streaming in — it is just as long once the walker has stopped and no tiles are loading — and has
 not been tracked down; the Downlevel tier's reference backend is Vulkan, and GL is its fallback
 for machines without one.
+
+## Phase 15: the parallel schedule (`many_entities`)
+
+`crates/ackee_engine/examples/many_entities.rs` is the simulation benchmark: a world larger
+than any scene, run through the game schedule with no window and no GPU, timed per frame. It
+takes no shortcuts around the schedule — the frame it times is `Schedule::run`, stages, layers
+and all.
+
+```text
+cargo run --release -p ackee_engine --example many_entities
+ACKEE_THREADS=1 cargo run --release -p ackee_engine --example many_entities
+```
+
+Measured 2026-09-17 on Windows 11 with a Ryzen 5 7600 and a release build: 10,000 skinned
+meshes (30 joints each, a fifth of them sampling on the fixed step), 2,000 particle emitters
+and 5,000 sprite animators, 300 frames after 30 warm-up frames.
+
+| Threads | Mean | 95th percentile | Best frame |
+|---|---|---|---|
+| 1 | 21.98 ms | 28.21 ms | 19.94 ms |
+| 11 | 3.69 ms | 4.96 ms | 2.77 ms |
+
+**5.96× against one thread**, against the 2.5× the phase asks for. The work that moved is the
+three animation walks and the particle emitters, split per archetype row range (Phase 15g);
+the schedule's own layers contribute little here, because the systems that could pair are
+still separated by exclusive ones.
+
+The thread count changes nothing about the result. `scripts/ci-local.sh parity` runs every
+sample twice, once with `ACKEE_THREADS=1`, and compares every report and screenshot byte for
+byte — a frame that differs because of how many cores were available is a failure, not a
+tolerance.

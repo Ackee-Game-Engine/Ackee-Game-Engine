@@ -4,10 +4,12 @@
 //! lines in a buffer the server turns into log notifications.
 
 use std::io::BufReader;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use ackee_engine::core::log;
 use ackee_mcp::desc::Permission;
+use ackee_mcp::session::{Session, SessionOptions};
+use ackee_mcp::tools::{assets::AssetTools, project::ProjectTools};
 use ackee_mcp::{Cancellations, Outbox, Server, ServerInfo, serve};
 use ackee_project::Project;
 
@@ -54,33 +56,50 @@ fn instructions(project: &Project, scene: Option<&Path>) -> String {
     text
 }
 
+/// Opens the project in a headless editor and builds the server that works on it.
+pub fn server(
+    dir: &Path,
+    scene: Option<&str>,
+    allow: Vec<Permission>,
+    outbox: Outbox,
+    logs: Option<ackee_engine::core::log::LogBuffer>,
+) -> Result<Server, String> {
+    let project = Project::load(dir)?;
+    let session = Session::open(SessionOptions {
+        project: project.dir.clone(),
+        scene: scene.map(str::to_string),
+        modules: Vec::new(),
+    })?;
+    let open_scene = session.editor().scene_path().map(Path::to_path_buf);
+    let session = session.shared();
+
+    let mut server = Server::new(
+        ServerInfo {
+            instructions: instructions(&project, open_scene.as_deref()),
+            ..ServerInfo::default()
+        },
+        outbox,
+        std::sync::Arc::new(Cancellations::default()),
+    );
+    server
+        .add(Box::new(ProjectTools::new(session.clone())))
+        .add(Box::new(AssetTools::new(session)))
+        .set_allowed(allow)
+        .set_log_pump(ackee_mcp::logging::LogPump::new(logs));
+    // Phase 14c onwards adds the scene, code, graph, run and live tool sets.
+    Ok(server)
+}
+
 /// Serves the protocol on stdin and stdout until the client closes its end.
 pub fn run(dir: &Path, scene: Option<&str>, allow: Option<&str>) -> Result<(), String> {
-    let project = Project::load(dir)?;
-    let scene: Option<PathBuf> = match scene {
-        Some(scene) => Some(project.dir.join(scene)),
-        None => project.scene_path(),
-    };
     let allow = match allow {
         Some(list) => parse_allow(list)?,
         None => Permission::DEFAULT.to_vec(),
     };
-
     // Anything printed to stdout from here on would be read as a protocol message.
     let logs = log::init_with_capture_to_stderr(LOG_LINES);
-    let cancellations = std::sync::Arc::new(Cancellations::default());
-    let mut server = Server::new(
-        ServerInfo {
-            instructions: instructions(&project, scene.as_deref()),
-            ..ServerInfo::default()
-        },
-        Outbox::new(Box::new(std::io::stdout())),
-        cancellations,
-    );
-    server
-        .set_allowed(allow)
-        .set_log_pump(ackee_mcp::logging::LogPump::new(logs));
-    // Phase 14b onwards registers the project, scene, code, graph, run and live tool sets.
+    let outbox = Outbox::new(Box::new(std::io::stdout()));
+    let mut server = server(dir, scene, allow, outbox, logs)?;
     serve(&mut server, Box::new(BufReader::new(std::io::stdin())));
     Ok(())
 }

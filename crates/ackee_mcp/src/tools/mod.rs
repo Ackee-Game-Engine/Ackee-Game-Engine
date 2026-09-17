@@ -1,0 +1,50 @@
+//! The engine's tool sets, one module per area.
+//!
+//! Each registers its tools through a `&'static [ToolDesc]` table (see [`crate::desc`]) and
+//! reaches the project through the shared [`crate::session::Session`].
+
+pub mod assets;
+pub mod project;
+
+use serde_json::{Map, Value, json};
+
+use crate::toolset::ToolError;
+
+/// Turns a `Result<_, String>` from the editor into a tool failure.
+pub fn failed<T>(result: Result<T, String>) -> Result<T, ToolError> {
+    result.map_err(ToolError::new)
+}
+
+/// An object with the null entries dropped, so a result carries only what it knows.
+pub fn compact(entries: impl IntoIterator<Item = (&'static str, Value)>) -> Value {
+    let mut object = Map::new();
+    for (key, value) in entries {
+        if !value.is_null() {
+            object.insert(key.into(), value);
+        }
+    }
+    Value::Object(object)
+}
+
+/// `Some(value)` as JSON, or null.
+pub fn maybe<T: Into<Value>>(value: Option<T>) -> Value {
+    value.map_or(Value::Null, Into::into)
+}
+
+/// How many entries a listing returns when the call does not say.
+pub const DEFAULT_LIMIT: i64 = 200;
+/// The most entries one call can ask for.
+pub const MAX_LIMIT: i64 = 2000;
+
+/// One page of a list, with the offset to continue from.
+pub fn page<T>(items: &[T], offset: i64, limit: Option<i64>) -> (&[T], Value) {
+    let start = (offset.max(0) as usize).min(items.len());
+    let limit = limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT) as usize;
+    let end = (start + limit).min(items.len());
+    let next = if end < items.len() {
+        json!(end)
+    } else {
+        Value::Null
+    };
+    (&items[start..end], next)
+}

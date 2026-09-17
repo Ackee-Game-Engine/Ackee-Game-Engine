@@ -737,7 +737,15 @@ fn mcp_serves_the_protocol_over_stdio() {
         &mut stdin,
         r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#,
     );
-    assert!(listed.contains(r#""tools":[]"#), "{listed}");
+    assert!(listed.contains(r#""name":"project.info""#), "{listed}");
+    // `--allow read` was given, so nothing that writes is offered.
+    assert!(!listed.contains("assets.write"), "{listed}");
+
+    let called = answer(
+        &mut stdin,
+        r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"project.info","arguments":{}}}"#,
+    );
+    assert!(called.contains("assistant_demo"), "{called}");
 
     let unknown = answer(&mut stdin, r#"{"jsonrpc":"2.0","id":3,"method":"nope"}"#);
     assert!(unknown.contains("-32601"), "{unknown}");

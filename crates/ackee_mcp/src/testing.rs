@@ -335,6 +335,11 @@ impl Harness {
     }
 
     pub fn with(set: Box<dyn ToolSet>, allow: Vec<Permission>) -> Self {
+        Self::with_sets(vec![set], allow)
+    }
+
+    /// A server with several areas registered, the way `ackee mcp` builds one.
+    pub fn with_sets(sets: Vec<Box<dyn ToolSet>>, allow: Vec<Permission>) -> Self {
         let recorder = Recorder::default();
         let cancellations = Arc::new(Cancellations::default());
         let outbox = Outbox::new(Box::new(recorder.clone()));
@@ -346,7 +351,10 @@ impl Harness {
             outbox,
             Arc::clone(&cancellations),
         );
-        server.add(set).set_allowed(allow);
+        for set in sets {
+            server.add(set);
+        }
+        server.set_allowed(allow);
         Self {
             server,
             recorder,

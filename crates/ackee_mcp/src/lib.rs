@@ -17,6 +17,9 @@
 //! - [`progress`]: writing messages out, `notifications/progress` and cancellation. The
 //!   reader records a cancelled id at once, so a long call can see it while it runs.
 //! - [`logging`]: `logging/setLevel` and log notifications fed from the engine's `LogBuffer`.
+//! - [`session`] and [`paths`]: the project open in a headless editor that every area's
+//!   tools share, and the sandbox that keeps their paths inside it.
+//! - [`tools`]: the engine's own tool sets, one module per area.
 //! - [`testing`]: a scripted client and a demo tool set, shared by the tests and the fuzzers.
 //! - [`fuzzing`]: fuzz targets for the decoder and for a whole `tools/call`.
 //!
@@ -30,15 +33,19 @@ pub mod desc;
 pub mod fuzzing;
 pub mod jsonrpc;
 pub mod logging;
+pub mod paths;
 pub mod progress;
 pub mod server;
+pub mod session;
 pub mod testing;
+pub mod tools;
 pub mod toolset;
 
 pub use desc::{Param, ParamType, Permission, PromptDesc, ResourceDesc, ToolDesc};
 pub use jsonrpc::{Id, RpcError};
 pub use progress::{CallCtx, Cancellations, Outbox};
 pub use server::{Server, ServerInfo, serve};
+pub use session::{Session, SessionOptions};
 pub use toolset::{Content, ResourceContents, ToolError, ToolOutput, ToolSet};
 
 /// The protocol version the server speaks. Pinned when Phase 14 started; a client that asks

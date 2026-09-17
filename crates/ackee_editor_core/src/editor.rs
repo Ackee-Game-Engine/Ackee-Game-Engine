@@ -529,6 +529,11 @@ impl Editor {
         &self.history
     }
 
+    /// The gameplay modules the editor loaded (C++ or Rust libraries).
+    pub fn modules(&self) -> &[PathBuf] {
+        &self.modules
+    }
+
     pub fn project(&self) -> Option<&Project> {
         self.project.as_ref()
     }

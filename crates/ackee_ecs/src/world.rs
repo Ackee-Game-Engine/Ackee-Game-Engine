@@ -186,6 +186,14 @@ impl World {
         tick
     }
 
+    /// Sets the tick that mutable access is stamped with.
+    ///
+    /// A schedule assigns every system in a stage its tick before the stage starts, in run
+    /// order, so `Added` and `Changed` never depend on which thread finished first.
+    pub fn set_change_tick(&mut self, tick: u64) {
+        self.change_tick = tick;
+    }
+
     /// Marks every change so far as seen: later `Added` / `Changed` filters only report
     /// what happens after this call. For code that runs without a schedule.
     pub fn clear_trackers(&mut self) {

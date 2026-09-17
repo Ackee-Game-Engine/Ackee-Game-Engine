@@ -256,10 +256,10 @@ impl<'w> SystemWorld<'w> {
         &mut self.commands
     }
 
-    /// Takes this system's commands, for the stage to merge into the world's queue in run
-    /// order once every system in the stage has finished.
-    pub fn take_commands(self) -> CommandQueue {
-        self.commands
+    /// Takes this system's commands, leaving the queue empty, for the stage to merge into the
+    /// world's queue in run order.
+    pub fn take_commands(&mut self) -> CommandQueue {
+        std::mem::take(&mut self.commands)
     }
 
     /// Iterates over entities matching `Q`, e.g. `view.query::<(&mut A, &B)>()`.

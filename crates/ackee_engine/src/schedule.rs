@@ -11,16 +11,43 @@
 //!
 //! Rendering follows (the [`App`](crate::App) does it after running the schedule).
 //!
-//! Within a stage, systems run in the order they were added unless a system names
-//! others it must run [`before`](SystemSpec::before) or [`after`](SystemSpec::after).
-//! The world's queued commands are applied at the end of every stage, and each system
-//! sees `Added` / `Changed` filters relative to its own previous run.
+//! # Order, and running side by side
+//!
+//! Within a stage, systems run in the order they were added unless a system names others it
+//! must run [`before`](SystemSpec::before) or [`after`](SystemSpec::after). That order — the
+//! **serial order** — is what the stage is defined by, whatever the thread count.
+//!
+//! A system built with [`system`] takes `&mut World` and can do anything, so the stage has to
+//! run it alone. A system built with [`parallel_system`] declares what it touches
+//! ([`SystemAccess`]) and gets a [`SystemWorld`], and the stage can then prove which systems
+//! cannot see each other and run those together:
+//!
+//! - the serial order is worked out first, from `before` and `after` alone;
+//! - then, walking that order, each system is put in the first **layer** after every earlier
+//!   system it conflicts with (one writes what the other touches) and every system it must
+//!   follow. Two systems in one layer therefore provably cannot see each other;
+//! - the layers run in order; the systems within a layer run on the worker pool.
+//!
+//! An undeclared system conflicts with everything, so it is alone in its layer and the stage
+//! is exactly what it was before this existed.
+//!
+//! Everything observable is the serial order's:
+//!
+//! - each system is assigned its change tick **before the stage starts**, in serial order, so
+//!   `Added` and `Changed` never depend on which thread finished first;
+//! - each parallel system queues commands into its own queue, and the stage merges them into
+//!   the world's queue in serial order — before any exclusive system that follows them, and
+//!   again at the end of the stage;
+//! - the world's queued commands are applied at the end of every stage, as before.
+//!
+//! `ACKEE_THREADS=1` runs the same layers on the calling thread, in serial order.
 
 use std::borrow::Cow;
 use std::fmt;
+use std::fmt::Write as _;
 
-use ackee_core::{FixedTime, Time};
-use ackee_ecs::World;
+use ackee_core::{FixedTime, Time, tasks};
+use ackee_ecs::{Access, CommandQueue, SystemAccess, SystemWorld, Ticks, World};
 
 /// A stage of the frame. See the [module docs](self).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -44,11 +71,19 @@ impl Stage {
     }
 }
 
-type SystemFn = Box<dyn FnMut(&mut World)>;
+type ExclusiveFn = Box<dyn FnMut(&mut World)>;
+type ParallelFn = Box<dyn FnMut(&mut SystemWorld<'_>) + Send>;
+
+/// What a system actually is: a closure over the whole world, or one over a declared view.
+enum SystemBody {
+    Exclusive(ExclusiveFn),
+    Parallel(ParallelFn),
+}
 
 /// A system and where it goes within its stage.
 pub struct SystemSpec {
-    run: SystemFn,
+    body: SystemBody,
+    access: SystemAccess,
     label: Option<Cow<'static, str>>,
     before: Vec<Cow<'static, str>>,
     after: Vec<Cow<'static, str>>,
@@ -60,14 +95,56 @@ impl fmt::Debug for SystemSpec {
             .field("label", &self.label)
             .field("before", &self.before)
             .field("after", &self.after)
+            .field("exclusive", &self.access.is_exclusive())
             .finish_non_exhaustive()
     }
 }
 
 /// Wraps a system function so it can be labelled and ordered.
+///
+/// It takes the world whole, so it runs alone. Use [`parallel_system`] for one that can run
+/// beside others.
 pub fn system(run: impl FnMut(&mut World) + 'static) -> SystemSpec {
     SystemSpec {
-        run: Box::new(run),
+        body: SystemBody::Exclusive(Box::new(run)),
+        access: SystemAccess::new().exclusive(),
+        label: None,
+        before: Vec::new(),
+        after: Vec::new(),
+    }
+}
+
+/// A system that declares what it touches, and so can run beside systems that touch other
+/// things.
+///
+/// ```
+/// use ackee_engine::prelude::*;
+/// use ackee_engine::schedule::parallel_system;
+/// use ackee_ecs::{Component, SystemAccess};
+///
+/// struct Health(i32);
+/// impl Component for Health {}
+///
+/// let regenerate = parallel_system(
+///     SystemAccess::new().writes::<Health>(),
+///     |world: &mut ackee_ecs::SystemWorld<'_>| {
+///         for health in world.query::<&mut Health>() {
+///             health.0 = (health.0 + 1).min(100);
+///         }
+///     },
+/// )
+/// .label("regenerate");
+/// ```
+///
+/// In a debug build, reaching for anything the declaration does not name panics with the
+/// system's label.
+pub fn parallel_system(
+    access: SystemAccess,
+    run: impl FnMut(&mut SystemWorld<'_>) + Send + 'static,
+) -> SystemSpec {
+    SystemSpec {
+        body: SystemBody::Parallel(Box::new(run)),
+        access,
         label: None,
         before: Vec::new(),
         after: Vec::new(),
@@ -76,6 +153,8 @@ pub fn system(run: impl FnMut(&mut World) + 'static) -> SystemSpec {
 
 impl SystemSpec {
     /// Names the system so others can order themselves around it (and in profiles).
+    ///
+    /// Two systems in a stage may not share a label.
     #[must_use]
     pub fn label(mut self, label: impl Into<Cow<'static, str>>) -> Self {
         self.label = Some(label.into());
@@ -114,52 +193,78 @@ impl<F: FnMut(&mut World) + 'static> IntoSystemSpec for F {
     }
 }
 
+/// Everything about a system except the code, so the stage can read a layer's declarations
+/// while it holds the layer's bodies mutably.
 struct Entry {
-    spec: SystemSpec,
+    label: Option<Cow<'static, str>>,
+    before: Vec<Cow<'static, str>>,
+    after: Vec<Cow<'static, str>>,
+    /// What the system said it touches.
+    declared: SystemAccess,
+    /// That declaration resolved against the world, once the stage has seen one.
+    access: Access,
     /// Change tick at which the system last ran.
     last_run: u64,
+    /// Change tick for this run, assigned before the stage starts.
+    this_run: u64,
+    /// What a parallel system queued, waiting to be merged in serial order.
+    pending: CommandQueue,
+    /// Name for profiles, diagnostics and the graph dump.
+    display: String,
 }
 
 #[derive(Default)]
 struct StageSystems {
     entries: Vec<Entry>,
-    /// Run order (indices into `entries`), rebuilt when systems are added.
+    /// The code, one per entry and indexed the same way.
+    bodies: Vec<SystemBody>,
+    /// Serial order: indices into `entries`, the order a single thread would run them in.
     order: Vec<usize>,
+    /// Layers of indices, in serial order within each layer. Everything in one layer can run
+    /// at the same time.
+    layers: Vec<Vec<usize>>,
     dirty: bool,
 }
 
 impl StageSystems {
-    fn sort(&mut self, stage: Stage) {
+    /// Works out the serial order from `before` and `after` only, then the layers from that
+    /// order and the resolved accesses.
+    fn sort(&mut self, stage: Stage, world: &mut World) {
         if !self.dirty {
             return;
         }
         self.dirty = false;
+        for entry in &mut self.entries {
+            entry.access = entry.declared.resolve(world);
+        }
+        self.reject_duplicate_labels(stage);
+
         let n = self.entries.len();
         let index_of = |label: &str| {
             self.entries
                 .iter()
-                .position(|e| e.spec.label.as_deref() == Some(label))
+                .position(|e| e.label.as_deref() == Some(label))
         };
         // predecessors[b] lists the systems that must run before b.
         let mut predecessors = vec![Vec::new(); n];
         for (i, entry) in self.entries.iter().enumerate() {
-            for label in &entry.spec.before {
+            for label in &entry.before {
                 match index_of(label) {
                     Some(j) => predecessors[j].push(i),
                     None => ackee_core::log::warn!(
                         ?stage,
-                        system = entry.spec.label.as_deref().unwrap_or("?"),
+                        system = entry.label.as_deref().unwrap_or("?"),
                         before = %label,
                         "ordering refers to a system that is not in this stage"
                     ),
                 }
             }
-            for label in &entry.spec.after {
+            for label in &entry.after {
                 match index_of(label) {
                     Some(j) => predecessors[i].push(j),
                     None => ackee_core::log::warn!(
                         ?stage,
-                        system = entry.spec.label.as_deref().unwrap_or("?"),
+                        system = entry.label.as_deref().unwrap_or("?"),
                         after = %label,
                         "ordering refers to a system that is not in this stage"
                     ),
@@ -209,29 +314,173 @@ impl StageSystems {
             if let Err(cycle) = visit(i, &predecessors, &mut marks, &mut order, &mut Vec::new()) {
                 let names: Vec<_> = cycle
                     .iter()
-                    .map(|&i| self.entries[i].spec.label.as_deref().unwrap_or("?"))
+                    .map(|&i| self.entries[i].display.as_str())
                     .collect();
                 panic!("system ordering cycle in {stage:?} among {names:?}");
             }
         }
         self.order = order;
+        self.build_layers(&predecessors);
+    }
+
+    /// Walks the serial order and puts each system in the first layer after everything earlier
+    /// that it must follow or could see. Conflict edges are taken along the serial order, so
+    /// they can never contradict `before` / `after` and never form a cycle.
+    fn build_layers(&mut self, predecessors: &[Vec<usize>]) {
+        let mut layer_of = vec![0usize; self.entries.len()];
+        for position in 0..self.order.len() {
+            let i = self.order[position];
+            let mut layer = 0;
+            for &j in &self.order[..position] {
+                let blocks = predecessors[i].contains(&j)
+                    || self.entries[i]
+                        .access
+                        .conflicts_with(&self.entries[j].access);
+                if blocks {
+                    layer = layer.max(layer_of[j] + 1);
+                }
+            }
+            layer_of[i] = layer;
+        }
+        self.layers.clear();
+        for &i in &self.order {
+            let layer = layer_of[i];
+            while self.layers.len() <= layer {
+                self.layers.push(Vec::new());
+            }
+            self.layers[layer].push(i);
+        }
+    }
+
+    fn reject_duplicate_labels(&self, stage: Stage) {
+        for (i, entry) in self.entries.iter().enumerate() {
+            let Some(label) = entry.label.as_deref() else {
+                continue;
+            };
+            if let Some(other) = self.entries[i + 1..]
+                .iter()
+                .position(|e| e.label.as_deref() == Some(label))
+            {
+                panic!(
+                    "two systems in {stage:?} are labelled {label:?} (added at {i} and {}); \
+                     labels order systems around each other, so they have to be unique",
+                    i + 1 + other
+                );
+            }
+        }
     }
 
     fn run(&mut self, stage: Stage, world: &mut World) {
-        self.sort(stage);
-        for &i in &self.order {
-            let entry = &mut self.entries[i];
-            let _scope = ackee_core::profile::is_enabled().then(|| {
-                ackee_core::profile::scope(match &entry.spec.label {
-                    Some(label) => format!("{label}"),
-                    None => format!("{stage:?} system {i}"),
-                })
-            });
-            world.set_last_change_tick(entry.last_run);
-            (entry.spec.run)(world);
-            entry.last_run = world.increment_change_tick();
+        self.sort(stage, world);
+        if self.entries.is_empty() {
+            world.apply_commands();
+            return;
         }
+
+        // Every system's tick, assigned now in serial order, so what a system counts as a
+        // change does not depend on when it happens to run.
+        let base = world.change_tick();
+        for (position, &i) in self.order.iter().enumerate() {
+            self.entries[i].this_run = base + position as u64;
+        }
+        let after_stage = base + self.order.len() as u64;
+
+        for layer in 0..self.layers.len() {
+            self.run_layer(stage, layer, world);
+        }
+
+        self.merge_pending(world);
+        world.set_change_tick(world.change_tick().max(after_stage));
         world.apply_commands();
+    }
+
+    fn run_layer(&mut self, stage: Stage, layer: usize, world: &mut World) {
+        let indices = std::mem::take(&mut self.layers[layer]);
+        match indices.as_slice() {
+            [] => {}
+            &[i] if matches!(self.bodies[i], SystemBody::Exclusive(_)) => {
+                // An exclusive system sees everything, including commands queued before it.
+                self.merge_pending(world);
+                let entry = &mut self.entries[i];
+                let _scope = ackee_core::profile::is_enabled()
+                    .then(|| ackee_core::profile::scope(entry.display.clone()));
+                world.set_last_change_tick(entry.last_run);
+                world.set_change_tick(entry.this_run);
+                match &mut self.bodies[i] {
+                    SystemBody::Exclusive(run) => run(world),
+                    SystemBody::Parallel(_) => unreachable!("matched as exclusive"),
+                }
+                entry.last_run = entry.this_run;
+            }
+            _ => self.run_parallel_layer(stage, &indices, world),
+        }
+        self.layers[layer] = indices;
+    }
+
+    fn run_parallel_layer(&mut self, stage: Stage, indices: &[usize], world: &mut World) {
+        let views: Vec<(&Access, &str, Ticks)> = indices
+            .iter()
+            .map(|&i| {
+                let entry = &self.entries[i];
+                debug_assert!(
+                    !entry.access.is_exclusive(),
+                    "an exclusive system shares a layer in {stage:?}"
+                );
+                (
+                    &entry.access,
+                    entry.display.as_str(),
+                    Ticks {
+                        last_run: entry.last_run,
+                        this_run: entry.this_run,
+                    },
+                )
+            })
+            .collect();
+        // SAFETY: the layers are built so that no two systems in one layer conflict, and a
+        // parallel system reaches the world only through its view (spawns and despawns go
+        // through its command queue), so the world's structure does not change here.
+        let mut views = unsafe { world.system_views(views) };
+
+        let mut bodies: Vec<&mut ParallelFn> = self
+            .bodies
+            .iter_mut()
+            .enumerate()
+            .filter(|(i, _)| indices.contains(i))
+            .filter_map(|(_, body)| match body {
+                SystemBody::Parallel(run) => Some(run),
+                SystemBody::Exclusive(_) => None,
+            })
+            .collect();
+        debug_assert_eq!(bodies.len(), views.len());
+
+        tasks::scope(|scope| {
+            for (body, view) in bodies.iter_mut().zip(views.iter_mut()) {
+                scope.spawn(move || {
+                    let _scope = ackee_core::profile::is_enabled()
+                        .then(|| ackee_core::profile::scope(view.label().to_owned()));
+                    body(view);
+                });
+            }
+        });
+
+        // Take the queues while the views are alive, then let them go before the world is
+        // touched again. They are merged in serial order by `merge_pending`.
+        let queues: Vec<CommandQueue> = views.iter_mut().map(SystemWorld::take_commands).collect();
+        drop(views);
+        for (&i, queue) in indices.iter().zip(queues) {
+            self.entries[i].pending = queue;
+            self.entries[i].last_run = self.entries[i].this_run;
+        }
+    }
+
+    /// Appends every queue a parallel system filled to the world's, in serial order.
+    fn merge_pending(&mut self, world: &mut World) {
+        for &i in &self.order {
+            if !self.entries[i].pending.is_empty() {
+                let mut queue = std::mem::take(&mut self.entries[i].pending);
+                world.commands().append(&mut queue);
+            }
+        }
     }
 }
 
@@ -262,10 +511,23 @@ impl Schedule {
     /// Adds a system to a stage.
     pub fn add_system(&mut self, stage: Stage, system: impl IntoSystemSpec) -> &mut Self {
         let systems = &mut self.stages[stage.index()];
+        let spec = system.into_system_spec();
+        let display = match &spec.label {
+            Some(label) => label.to_string(),
+            None => format!("{stage:?} system {}", systems.entries.len()),
+        };
         systems.entries.push(Entry {
-            spec: system.into_system_spec(),
+            label: spec.label,
+            before: spec.before,
+            after: spec.after,
+            declared: spec.access,
+            access: Access::exclusive(),
             last_run: 0,
+            this_run: 0,
+            pending: CommandQueue::default(),
+            display,
         });
+        systems.bodies.push(spec.body);
         systems.dirty = true;
         self
     }
@@ -275,15 +537,68 @@ impl Schedule {
         self.stages[stage.index()].entries.len()
     }
 
-    /// Labels of a stage's systems in run order (unlabelled systems show as `None`).
-    pub fn run_order(&mut self, stage: Stage) -> Vec<Option<String>> {
+    /// The stage's layers: the systems that run at the same time, in the order the layers run,
+    /// and in serial order within each layer.
+    ///
+    /// Needs the world the stage will run against, because a declaration resolves to component
+    /// ids that are that world's.
+    pub fn run_order(&mut self, stage: Stage, world: &mut World) -> Vec<Vec<String>> {
         let systems = &mut self.stages[stage.index()];
-        systems.sort(stage);
+        systems.sort(stage, world);
+        systems
+            .layers
+            .iter()
+            .map(|layer| {
+                layer
+                    .iter()
+                    .map(|&i| systems.entries[i].display.clone())
+                    .collect()
+            })
+            .collect()
+    }
+
+    /// The serial order of a stage: the order a single thread runs its systems in, which is
+    /// also the order their commands are merged in.
+    pub fn serial_order(&mut self, stage: Stage, world: &mut World) -> Vec<String> {
+        let systems = &mut self.stages[stage.index()];
+        systems.sort(stage, world);
         systems
             .order
             .iter()
-            .map(|&i| systems.entries[i].spec.label.as_deref().map(str::to_owned))
+            .map(|&i| systems.entries[i].display.clone())
             .collect()
+    }
+
+    /// The whole schedule as text: every stage, its layers, and what each system declared.
+    /// The book's "Threads" chapter is generated from this.
+    pub fn describe(&mut self, world: &mut World) -> String {
+        let mut out = String::new();
+        for stage in Stage::ALL {
+            let _ = writeln!(out, "{stage:?}");
+            let systems = &mut self.stages[stage.index()];
+            systems.sort(stage, world);
+            if systems.entries.is_empty() {
+                let _ = writeln!(out, "  (no systems)");
+                continue;
+            }
+            for (layer, indices) in systems.layers.iter().enumerate() {
+                let _ = writeln!(out, "  layer {layer}");
+                for &i in indices {
+                    let entry = &systems.entries[i];
+                    let declared = if entry.access.is_exclusive() {
+                        "exclusive".to_owned()
+                    } else {
+                        let mut names = entry.declared.names();
+                        if entry.access.uses_commands() {
+                            names.push("commands");
+                        }
+                        names.join(", ")
+                    };
+                    let _ = writeln!(out, "    {} [{declared}]", entry.display);
+                }
+            }
+        }
+        out
     }
 
     /// Runs one stage once.
@@ -324,18 +639,25 @@ impl Schedule {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::cell::RefCell;
-    use std::rc::Rc;
+    use ackee_ecs::{Changed, Component, Entity};
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
-    fn log_system(log: &Rc<RefCell<Vec<String>>>, name: &'static str) -> SystemSpec {
+    type Log = Arc<Mutex<Vec<String>>>;
+
+    fn log_system(log: &Log, name: &'static str) -> SystemSpec {
         let log = log.clone();
-        system(move |_| log.borrow_mut().push(name.to_owned())).label(name)
+        system(move |_| log.lock().unwrap().push(name.to_owned())).label(name)
+    }
+
+    fn read(log: &Log) -> Vec<String> {
+        log.lock().unwrap().clone()
     }
 
     #[test]
     fn systems_keep_insertion_order_unless_constrained() {
-        let log = Rc::new(RefCell::new(Vec::new()));
+        let log: Log = Arc::default();
         let mut schedule = Schedule::new();
         schedule
             .add_system(Stage::Update, log_system(&log, "a"))
@@ -348,7 +670,7 @@ mod tests {
         let mut world = World::new();
         world.insert_resource(Time::default());
         schedule.run(&mut world);
-        assert_eq!(*log.borrow(), ["pre", "c", "a", "b", "d", "e", "post"]);
+        assert_eq!(read(&log), ["pre", "c", "a", "b", "d", "e", "post"]);
     }
 
     #[test]
@@ -358,16 +680,27 @@ mod tests {
         schedule
             .add_system(Stage::Update, system(|_| {}).label("a").after("b"))
             .add_system(Stage::Update, system(|_| {}).label("b").after("a"));
-        schedule.run_order(Stage::Update);
+        schedule.run_order(Stage::Update, &mut World::new());
+    }
+
+    #[test]
+    #[should_panic(expected = "labelled \"twice\"")]
+    fn duplicate_labels_are_rejected() {
+        let mut schedule = Schedule::new();
+        schedule
+            .add_system(Stage::Update, system(|_| {}).label("twice"))
+            .add_system(Stage::Update, system(|_| {}).label("twice"));
+        schedule.run_order(Stage::Update, &mut World::new());
     }
 
     #[test]
     fn fixed_update_runs_once_per_accumulated_step() {
-        let steps = Rc::new(RefCell::new(Vec::new()));
+        let steps: Arc<Mutex<Vec<u64>>> = Arc::default();
         let mut schedule = Schedule::new();
         let s = steps.clone();
         schedule.add_system(Stage::FixedUpdate, move |world: &mut World| {
-            s.borrow_mut()
+            s.lock()
+                .unwrap()
                 .push(world.resource::<FixedTime>().unwrap().tick());
         });
         let mut world = World::new();
@@ -381,16 +714,21 @@ mod tests {
             schedule.run(&mut world);
         }
         // 25 ms -> 2 steps (5 left), +5 -> 1 (0 left), +3 -> 0, +40 -> 4.
-        assert_eq!(*steps.borrow(), [1, 2, 3, 4, 5, 6, 7]);
+        assert_eq!(*steps.lock().unwrap(), [1, 2, 3, 4, 5, 6, 7]);
     }
+
+    struct Counter(u32);
+    impl Component for Counter {}
+    struct Marker;
+    impl Component for Marker {}
+    struct Left(u32);
+    impl Component for Left {}
+    struct Right(u32);
+    impl Component for Right {}
 
     #[test]
     fn each_system_sees_changes_since_its_own_last_run() {
-        use ackee_ecs::{Changed, Component, Entity};
-        struct Counter(u32);
-        impl Component for Counter {}
-
-        let seen = Rc::new(RefCell::new(Vec::new()));
+        let seen: Arc<Mutex<Vec<usize>>> = Arc::default();
         let mut schedule = Schedule::new();
         let s = seen.clone();
         schedule
@@ -402,7 +740,7 @@ mod tests {
                 }
             })
             .add_system(Stage::Update, move |world: &mut World| {
-                s.borrow_mut().push(
+                s.lock().unwrap().push(
                     world
                         .query_ref_filtered::<Entity, Changed<Counter>>()
                         .count(),
@@ -419,34 +757,290 @@ mod tests {
             schedule.run(&mut world);
         }
         // Frame 1: spawned + changed; 2: nothing; 3: changed; 4: nothing.
-        assert_eq!(*seen.borrow(), [1, 0, 1, 0]);
+        assert_eq!(*seen.lock().unwrap(), [1, 0, 1, 0]);
     }
 
     #[test]
     fn commands_apply_at_the_end_of_each_stage() {
-        use ackee_ecs::{Component, Entity};
-        struct Marker;
-        impl Component for Marker {}
-
-        let counts = Rc::new(RefCell::new(Vec::new()));
-        let mut schedule = Schedule::new();
+        let counts: Arc<Mutex<Vec<usize>>> = Arc::default();
         let c1 = counts.clone();
         let c2 = counts.clone();
+        let mut schedule = Schedule::new();
         schedule
             .add_system(Stage::Update, |world: &mut World| {
                 world.commands().spawn_bundle(Marker);
             })
             .add_system(Stage::Update, move |world: &mut World| {
-                c1.borrow_mut()
+                c1.lock()
+                    .unwrap()
                     .push(world.query_ref::<(Entity, &Marker)>().count());
             })
             .add_system(Stage::PostUpdate, move |world: &mut World| {
-                c2.borrow_mut()
+                c2.lock()
+                    .unwrap()
                     .push(world.query_ref::<(Entity, &Marker)>().count());
             });
         let mut world = World::new();
         world.insert_resource(Time::default());
         schedule.run(&mut world);
-        assert_eq!(*counts.borrow(), [0, 1]);
+        assert_eq!(*counts.lock().unwrap(), [0, 1]);
+    }
+
+    // ----- Parallel stages -----------------------------------------------------------
+
+    fn spawn_pairs(world: &mut World, count: u32) {
+        for i in 0..count {
+            world.spawn_bundle((Left(i), Right(i)));
+        }
+    }
+
+    #[test]
+    fn systems_that_touch_different_things_share_a_layer() {
+        let mut schedule = Schedule::new();
+        schedule
+            .add_system(
+                Stage::Update,
+                parallel_system(SystemAccess::new().writes::<Left>(), |view| {
+                    for left in view.query::<&mut Left>() {
+                        left.0 += 1;
+                    }
+                })
+                .label("left"),
+            )
+            .add_system(
+                Stage::Update,
+                parallel_system(SystemAccess::new().writes::<Right>(), |view| {
+                    for right in view.query::<&mut Right>() {
+                        right.0 += 10;
+                    }
+                })
+                .label("right"),
+            )
+            .add_system(
+                Stage::Update,
+                parallel_system(SystemAccess::new().reads::<Left>(), |_view| {})
+                    .label("reads left"),
+            );
+
+        let mut world = World::new();
+        world.insert_resource(Time::default());
+        spawn_pairs(&mut world, 4);
+
+        // "left" writes Left, so "reads left" has to follow it; "right" sees neither.
+        let layers = schedule.run_order(Stage::Update, &mut world);
+        assert_eq!(layers, vec![vec!["left", "right"], vec!["reads left"]]);
+
+        schedule.run(&mut world);
+        let left: Vec<u32> = world.query_ref::<&Left>().map(|l| l.0).collect();
+        let right: Vec<u32> = world.query_ref::<&Right>().map(|r| r.0).collect();
+        assert_eq!(left, [1, 2, 3, 4]);
+        assert_eq!(right, [10, 11, 12, 13]);
+    }
+
+    #[test]
+    fn an_undeclared_system_is_a_barrier() {
+        let mut schedule = Schedule::new();
+        schedule
+            .add_system(
+                Stage::Update,
+                parallel_system(SystemAccess::new().writes::<Left>(), |_| {}).label("left"),
+            )
+            .add_system(Stage::Update, system(|_| {}).label("everything"))
+            .add_system(
+                Stage::Update,
+                parallel_system(SystemAccess::new().writes::<Right>(), |_| {}).label("right"),
+            );
+        let mut world = World::new();
+        let layers = schedule.run_order(Stage::Update, &mut world);
+        assert_eq!(
+            layers,
+            vec![vec!["left"], vec!["everything"], vec!["right"]],
+            "an exclusive system is alone in its layer"
+        );
+    }
+
+    #[test]
+    fn conflicting_systems_never_overlap_and_independent_ones_do() {
+        // Each system records how many of its peers were inside it at the same time.
+        let inside = Arc::new(AtomicU32::new(0));
+        let overlap = Arc::new(AtomicU32::new(0));
+
+        let make = |access: SystemAccess, label: &'static str| {
+            let inside = inside.clone();
+            let overlap = overlap.clone();
+            parallel_system(access, move |_view| {
+                let peers = inside.fetch_add(1, Ordering::SeqCst);
+                overlap.fetch_max(peers, Ordering::SeqCst);
+                std::thread::sleep(Duration::from_millis(20));
+                inside.fetch_sub(1, Ordering::SeqCst);
+            })
+            .label(label)
+        };
+
+        // Two systems that write different components: they may overlap.
+        let mut schedule = Schedule::new();
+        schedule
+            .add_system(
+                Stage::Update,
+                make(SystemAccess::new().writes::<Left>(), "a"),
+            )
+            .add_system(
+                Stage::Update,
+                make(SystemAccess::new().writes::<Right>(), "b"),
+            );
+        let mut world = World::new();
+        world.insert_resource(Time::default());
+        spawn_pairs(&mut world, 1);
+        assert_eq!(schedule.run_order(Stage::Update, &mut world).len(), 1);
+        schedule.run_stage(Stage::Update, &mut world);
+        let independent_overlap = overlap.swap(0, Ordering::SeqCst);
+
+        // Two systems that write the same component: they must not.
+        let mut schedule = Schedule::new();
+        schedule
+            .add_system(
+                Stage::Update,
+                make(SystemAccess::new().writes::<Left>(), "a"),
+            )
+            .add_system(
+                Stage::Update,
+                make(SystemAccess::new().writes::<Left>(), "b"),
+            );
+        assert_eq!(schedule.run_order(Stage::Update, &mut world).len(), 2);
+        schedule.run_stage(Stage::Update, &mut world);
+        assert_eq!(
+            overlap.load(Ordering::SeqCst),
+            0,
+            "two systems writing the same component ran at the same time"
+        );
+
+        if tasks::thread_count() > 1 {
+            assert_eq!(
+                independent_overlap, 1,
+                "two systems touching different components did not overlap"
+            );
+        }
+    }
+
+    #[test]
+    fn parallel_and_serial_runs_agree_on_ticks_and_command_order() {
+        // Commands record their own name as they are applied, so the world shows the order
+        // they were merged in, not the order the systems happened to finish.
+        let applied: Arc<Mutex<Vec<&'static str>>> = Arc::default();
+        let changed: Arc<Mutex<Vec<usize>>> = Arc::default();
+
+        let queueing =
+            |access: SystemAccess, name: &'static str, applied: Arc<Mutex<Vec<&'static str>>>| {
+                parallel_system(access.commands(), move |view| {
+                    let applied = applied.clone();
+                    view.commands()
+                        .push(move |_| applied.lock().unwrap().push(name));
+                })
+            };
+
+        let mut schedule = Schedule::new();
+        let seen = changed.clone();
+        schedule
+            // Writes Left, and queues a command.
+            .add_system(
+                Stage::Update,
+                parallel_system(SystemAccess::new().writes::<Left>().commands(), {
+                    let applied = applied.clone();
+                    move |view| {
+                        for left in view.query::<&mut Left>() {
+                            left.0 += 1;
+                        }
+                        let applied = applied.clone();
+                        view.commands()
+                            .push(move |_| applied.lock().unwrap().push("left"));
+                    }
+                })
+                .label("left"),
+            )
+            // Touches Right only, so it shares the layer, and queues its own.
+            .add_system(
+                Stage::Update,
+                queueing(
+                    SystemAccess::new().writes::<Right>(),
+                    "right",
+                    applied.clone(),
+                )
+                .label("right"),
+            )
+            // Runs after both and counts what changed since it last ran.
+            .add_system(
+                Stage::Update,
+                parallel_system(SystemAccess::new().reads::<Left>(), move |view| {
+                    seen.lock()
+                        .unwrap()
+                        .push(view.query_filtered::<Entity, Changed<Left>>().count());
+                })
+                .label("watch")
+                .after("left"),
+            );
+
+        let mut world = World::new();
+        world.insert_resource(Time::default());
+        spawn_pairs(&mut world, 3);
+        // "left" and "right" share a layer, so which finishes first is up to the pool.
+        assert_eq!(
+            schedule.run_order(Stage::Update, &mut world),
+            vec![vec!["left", "right"], vec!["watch"]]
+        );
+        for _ in 0..2 {
+            world
+                .resource_mut::<Time>()
+                .unwrap()
+                .update_with_delta(Duration::from_millis(16));
+            schedule.run(&mut world);
+        }
+
+        // "watch" sees the three Lefts "left" changed, on both frames, and never its own run.
+        assert_eq!(*changed.lock().unwrap(), [3, 3]);
+        // The commands were merged in serial order both times, whoever finished first.
+        assert_eq!(*applied.lock().unwrap(), ["left", "right", "left", "right"]);
+        let left: Vec<u32> = world.query_ref::<&Left>().map(|l| l.0).collect();
+        assert_eq!(left, [2, 3, 4]);
+    }
+
+    #[test]
+    fn a_parallel_system_can_read_and_write_resources() {
+        struct Total(u32);
+        let mut schedule = Schedule::new();
+        schedule.add_system(
+            Stage::Update,
+            parallel_system(
+                SystemAccess::new().reads::<Left>().resource_mut::<Total>(),
+                |view| {
+                    let sum: u32 = view.query::<&Left>().map(|l| l.0).sum();
+                    view.resource_mut::<Total>().unwrap().0 = sum;
+                },
+            )
+            .label("total"),
+        );
+        let mut world = World::new();
+        world.insert_resource(Time::default());
+        world.insert_resource(Total(0));
+        spawn_pairs(&mut world, 5);
+        schedule.run_stage(Stage::Update, &mut world);
+        assert_eq!(world.resource::<Total>().unwrap().0, 1 + 2 + 3 + 4);
+    }
+
+    #[test]
+    fn describe_names_every_stage_layer_and_declaration() {
+        let mut schedule = Schedule::new();
+        schedule
+            .add_system(
+                Stage::Update,
+                parallel_system(SystemAccess::new().writes::<Left>().commands(), |_| {})
+                    .label("left"),
+            )
+            .add_system(Stage::Update, system(|_| {}).label("everything"));
+        let text = schedule.describe(&mut World::new());
+        assert!(text.contains("Update"));
+        assert!(text.contains("layer 0"));
+        assert!(text.contains("commands"));
+        assert!(text.contains("everything [exclusive]"));
+        assert!(text.contains("PreUpdate\n  (no systems)"));
     }
 }

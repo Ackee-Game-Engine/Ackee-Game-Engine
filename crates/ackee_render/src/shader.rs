@@ -132,6 +132,10 @@ pub const BUILTIN_SHADERS: &[(&str, &str)] = &[
         "meshlet_draw.wgsl",
         include_str!("shaders/meshlet_draw.wgsl"),
     ),
+    (
+        "meshlet_mesh.wgsl",
+        include_str!("shaders/meshlet_mesh.wgsl"),
+    ),
     ("probe_rays.wgsl", include_str!("shaders/probe_rays.wgsl")),
     ("probe_blend.wgsl", include_str!("shaders/probe_blend.wgsl")),
     (

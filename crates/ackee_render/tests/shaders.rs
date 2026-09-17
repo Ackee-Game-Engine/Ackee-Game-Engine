@@ -30,7 +30,11 @@ const NEEDS_RAY_QUERY: &[&str] = &[
 ];
 
 /// Shaders the renderer only builds on a device that drives itself, which is the Full tier.
-const NEEDS_FULL: &[&str] = &["meshlet_cull.wgsl", "meshlet_draw.wgsl"];
+const NEEDS_FULL: &[&str] = &["meshlet_cull.wgsl", "meshlet_draw.wgsl", "hzb.wgsl"];
+
+/// Shaders the renderer only builds where the adapter has task and mesh shaders: they ask for
+/// `enable wgpu_mesh_shader;`, which a device without the feature refuses to compile.
+const NEEDS_MESH_SHADERS: &[&str] = &["meshlet_mesh.wgsl"];
 
 fn compiles(source: &str) -> Result<naga::Module, String> {
     let module = naga::front::wgsl::parse_str(source).map_err(|e| e.emit_to_string(source))?;
@@ -62,7 +66,7 @@ fn every_built_in_shader_compiles_for_every_tier_it_is_built_for() {
             if NEEDS_RAY_QUERY.contains(name) && !defines.contains(&"RAY_QUERY") {
                 continue;
             }
-            if NEEDS_FULL.contains(name) && !full {
+            if (NEEDS_FULL.contains(name) || NEEDS_MESH_SHADERS.contains(name)) && !full {
                 continue;
             }
             let source = sources
@@ -95,6 +99,16 @@ fn the_meshlet_shaders_have_the_entry_points_the_renderer_asks_for() {
     let cull = entries("meshlet_cull.wgsl");
     for wanted in ["cs_instance_cull", "cs_meshlet_cull", "cs_meshlet_deferred"] {
         assert!(cull.contains(&wanted.to_string()), "{wanted} in {cull:?}");
+    }
+    let mesh = entries("meshlet_mesh.wgsl");
+    for wanted in [
+        "ts_meshlet",
+        "ms_meshlet",
+        "fs_main",
+        "fs_unlit",
+        "fs_masked",
+    ] {
+        assert!(mesh.contains(&wanted.to_string()), "{wanted} in {mesh:?}");
     }
     let draw = entries("meshlet_draw.wgsl");
     // The vertex stage is the meshlet path's own; the fragment stages are the forward

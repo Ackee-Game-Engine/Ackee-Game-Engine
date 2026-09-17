@@ -943,9 +943,9 @@ impl Renderer {
             },
             count: None,
         };
-        let frame_layout_full =
-            (caps.tier == Tier::Full).then(|| frame_layout(&device, true, caps.ray_query));
-        let frame_layout_downlevel = frame_layout(&device, false, false);
+        let frame_layout_full = (caps.tier == Tier::Full)
+            .then(|| frame_layout(&device, true, caps.ray_query, caps.mesh_shaders));
+        let frame_layout_downlevel = frame_layout(&device, false, false, false);
         let frame_layout = frame_layout_full
             .as_ref()
             .unwrap_or(&frame_layout_downlevel);
@@ -1082,6 +1082,10 @@ impl Renderer {
                 shadow_light: &shadow_light_layout,
                 skin: &skin_layout,
                 meshlet: meshlets.as_ref().map(MeshletRenderer::draw_layout),
+                meshlet_mesh: meshlets
+                    .as_ref()
+                    .filter(|_| caps.mesh_shaders)
+                    .map(MeshletRenderer::mesh_draw_layout),
             },
             &shaders,
             cache,
@@ -1743,6 +1747,11 @@ impl Renderer {
                 shadow_light: &self.shadow_light_layout,
                 skin: &self.skin_layout,
                 meshlet: self.meshlets.as_ref().map(MeshletRenderer::draw_layout),
+                meshlet_mesh: self
+                    .meshlets
+                    .as_ref()
+                    .filter(|_| self.caps.mesh_shaders)
+                    .map(MeshletRenderer::mesh_draw_layout),
             },
             &shaders,
             cache,
@@ -3654,6 +3663,11 @@ impl Renderer {
                         cone_culling: true,
                         occlusion,
                         show_occluded: self.debug_view == DebugView::Occlusion,
+                        path: if self.caps.mesh_shaders {
+                            crate::meshlets::MeshletPath::MeshShader
+                        } else {
+                            crate::meshlets::MeshletPath::Compute
+                        },
                     },
                 )
             }
@@ -3682,7 +3696,8 @@ impl Renderer {
             visible: forward.len() as u32,
             culled,
             gpu_driven: self.meshlet_frame.instances > 0,
-            mesh_shader_draws: false,
+            mesh_shader_draws: self.meshlet_frame.instances > 0
+                && self.meshlet_frame.path == crate::meshlets::MeshletPath::MeshShader,
             meshlets: self.meshlet_frame.meshlets,
             // The GPU counted what it kept; what it dropped is the rest. Both come from a
             // frame or two ago, so the subtraction is clamped rather than trusted.
@@ -4418,21 +4433,32 @@ impl Renderer {
             if let Some(meshlets) = meshlets.as_ref().filter(|_| !meshlet_frame.is_empty()) {
                 let mut current = None;
                 for phase in 0..2 {
+                    // The first phase takes whichever path the frame chose; the second, the
+                    // meshlets the deferred cull recovered, is always the compute one.
+                    let tasks = phase == 0
+                        && meshlet_frame.path == crate::meshlets::MeshletPath::MeshShader;
                     for (bucket, &(key, material)) in meshlet_buckets.iter().enumerate() {
-                        let Some(pipeline) = scene.meshlet.get(&key) else {
+                        let pipeline = if tasks {
+                            scene.meshlet_tasks.get(&key)
+                        } else {
+                            scene.meshlet.get(&key)
+                        };
+                        let Some(pipeline) = pipeline else {
                             continue;
                         };
-                        if current != Some(key) {
+                        if current != Some((key, tasks)) {
                             pass.set_pipeline(pipeline);
                             pass.set_bind_group(0, frame_bind_group, &[]);
-                            current = Some(key);
+                            current = Some((key, tasks));
                         }
                         let material = materials.get(material).expect("filtered above");
                         pass.set_bind_group(1, &material.bind_group, &[]);
-                        let (offset, _) = objects.locate(0);
-                        pass.set_bind_group(2, &objects.bind_group, offset.as_slice());
+                        if !tasks {
+                            let (offset, _) = objects.locate(0);
+                            pass.set_bind_group(2, &objects.bind_group, offset.as_slice());
+                        }
                         let entry = phase * meshlet_frame.buckets + bucket as u32;
-                        meshlets.draw_bucket(&mut pass, entry);
+                        meshlets.draw_bucket(&mut pass, entry, tasks);
                     }
                 }
             }
@@ -5097,6 +5123,7 @@ struct BuiltShaders {
     meshlet_cull: Option<String>,
     meshlet_draw: Option<String>,
     meshlet_hzb: Option<String>,
+    meshlet_mesh: Option<String>,
     /// Built with `DEPTH_PACKED`: the pre-pass depth goes into 8-bit channels.
     packed_depth: bool,
 }
@@ -5177,6 +5204,10 @@ impl BuiltShaders {
             meshlet_hzb: caps
                 .gpu_driven
                 .then(|| sources.build("hzb.wgsl", defines))
+                .transpose()?,
+            meshlet_mesh: caps
+                .mesh_shaders
+                .then(|| sources.build("meshlet_mesh.wgsl", defines))
                 .transpose()?,
             packed_depth,
         })
@@ -5330,6 +5361,8 @@ struct SceneLayouts<'a> {
     /// The meshlet path's tables, bound as group 3 where the skinned path binds its palette.
     /// `None` on a device that does not drive itself, which then has no meshlet pipelines.
     meshlet: Option<&'a wgpu::BindGroupLayout>,
+    /// The same tables as the task and mesh stages read them. `None` without mesh shaders.
+    meshlet_mesh: Option<&'a wgpu::BindGroupLayout>,
 }
 
 struct ScenePipelines {
@@ -5338,6 +5371,9 @@ struct ScenePipelines {
     /// The same, drawn from the geometry arena by the GPU-driven path: the keys it can take
     /// (static, opaque or masked) and no others.
     meshlet: std::collections::HashMap<PipelineKey, wgpu::RenderPipeline>,
+    /// The same again, with a task and a mesh shader in place of the vertex one. Empty where
+    /// the adapter has no mesh shaders.
+    meshlet_tasks: std::collections::HashMap<PipelineKey, wgpu::RenderPipeline>,
     /// The overdraw debug view: `[static, skinned]`, additive with no depth test.
     overdraw: [wgpu::RenderPipeline; 2],
     /// Shadow pipelines: `[opaque, masked]` × `[static, skinned]`.
@@ -5531,6 +5567,81 @@ fn create_scene_pipelines(
         _ => std::collections::HashMap::new(),
     };
 
+    // The same keys again through task and mesh shaders, where the adapter has them. The
+    // fragment stages are the forward shader's either way, which is what makes the two paths
+    // comparable: the same triangles reach the same shading.
+    let mesh_shader = shaders.meshlet_mesh.as_ref().map(|source| {
+        device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("ackee meshlet mesh shader"),
+            source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(source)),
+        })
+    });
+    let meshlet_tasks = match (mesh_shader.as_ref(), layouts.meshlet_mesh) {
+        (Some(shader), Some(meshlet)) => {
+            // Group 2 is empty here: a mesh shader has no per-draw object binding to read,
+            // so the object buffer is one of its own group's entries instead.
+            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("ackee meshlet task layout"),
+                bind_group_layouts: &[
+                    Some(layouts.frame),
+                    Some(layouts.material),
+                    None,
+                    Some(meshlet),
+                ],
+                immediate_size: 0,
+            });
+            PipelineKey::all()
+                .filter(|key| key.takes_meshlets())
+                .map(|key| {
+                    let pipeline = device.create_mesh_pipeline(&wgpu::MeshPipelineDescriptor {
+                        label: Some("ackee meshlet task pipeline"),
+                        layout: Some(&layout),
+                        task: Some(wgpu::TaskState {
+                            module: shader,
+                            entry_point: Some("ts_meshlet"),
+                            compilation_options: Default::default(),
+                        }),
+                        mesh: wgpu::MeshState {
+                            module: shader,
+                            entry_point: Some("ms_meshlet"),
+                            compilation_options: Default::default(),
+                        },
+                        primitive: wgpu::PrimitiveState {
+                            cull_mode: (!key.double_sided).then_some(wgpu::Face::Back),
+                            ..Default::default()
+                        },
+                        depth_stencil: Some(wgpu::DepthStencilState {
+                            format: DEPTH_FORMAT,
+                            depth_write_enabled: Some(true),
+                            depth_compare: Some(wgpu::CompareFunction::Less),
+                            stencil: Default::default(),
+                            bias: Default::default(),
+                        }),
+                        multisample: Default::default(),
+                        fragment: Some(wgpu::FragmentState {
+                            module: shader,
+                            entry_point: Some(match key.template {
+                                MaterialTemplate::Unlit => "fs_unlit",
+                                MaterialTemplate::Masked => "fs_masked",
+                                _ => "fs_main",
+                            }),
+                            compilation_options: Default::default(),
+                            targets: &[Some(wgpu::ColorTargetState {
+                                format: crate::post::HDR_FORMAT,
+                                blend: Some(wgpu::BlendState::REPLACE),
+                                write_mask: wgpu::ColorWrites::ALL,
+                            })],
+                        }),
+                        multiview: None,
+                        cache,
+                    });
+                    (key, pipeline)
+                })
+                .collect()
+        }
+        _ => std::collections::HashMap::new(),
+    };
+
     // Opaque shadows only need positions; masked ones also read UVs and the material.
     let masked_attributes = [
         VERTEX_ATTRIBUTES[0],
@@ -5660,6 +5771,7 @@ fn create_scene_pipelines(
     ScenePipelines {
         forward,
         meshlet,
+        meshlet_tasks,
         overdraw: [overdraw(false), overdraw(true)],
         shadows: [
             [shadow(false, false), shadow(false, true)],

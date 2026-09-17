@@ -32,6 +32,7 @@ pub(crate) fn frame_layout(
     device: &wgpu::Device,
     full: bool,
     ray_query: bool,
+    mesh_shaders: bool,
 ) -> wgpu::BindGroupLayout {
     // The Full tier lights the voxel clipmap from this group in a compute pass
     // (`voxel_inject.wgsl`), so its entries are visible there too. The Downlevel tier has no
@@ -41,10 +42,18 @@ pub(crate) fn frame_layout(
     } else {
         wgpu::ShaderStages::FRAGMENT
     };
+    // The frame uniform is the one entry a mesh shader reads: it needs the view-projection to
+    // place the vertices it emits. Asking for the stage on a device without the feature is a
+    // validation error, so it is added only where there is one.
+    let mesh = if mesh_shaders {
+        wgpu::ShaderStages::MESH
+    } else {
+        wgpu::ShaderStages::NONE
+    };
     let buffer = |binding, ty| wgpu::BindGroupLayoutEntry {
         binding,
         visibility: if binding == 0 {
-            wgpu::ShaderStages::VERTEX_FRAGMENT | (fragment & wgpu::ShaderStages::COMPUTE)
+            wgpu::ShaderStages::VERTEX_FRAGMENT | (fragment & wgpu::ShaderStages::COMPUTE) | mesh
         } else {
             fragment
         },

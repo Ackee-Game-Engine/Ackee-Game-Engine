@@ -68,15 +68,18 @@ module libraries over the C ABI.
   its own library, so two worlds never share an owner and two Orchestrate modules in one world
   each get their own program. Each session remembers its claim, so end of play, a failed start or
   tick, `stop_orch()` and `Drop` all release it exactly once — `Drop` has no context to ask.
-- **The runtime gets only the drivers the program needs, and the project says which.** Tokio's
+- **The runtime gets only the drivers the program needs, and the compiler says which.** Tokio's
   IO driver is what child processes (landline serverlets, the TypeScript bridge) are built on,
   and with it enabled every tick's `block_on` parks the thread through the operating system's
   poller: about 12.7 us a frame on an M2, ten times everything else an update does. So
-  `[orchestrate] io_driver` in `ackee.toml` decides whether the runtime enables it, and the
-  generated module carries the answer into `Session`. It defaults to *on*: the CLI does not
-  infer it from the entry file, because a serverlet can live in an imported module or a foreign
-  dependency the entry never names, and guessing wrong that way would break landlines rather
-  than cost time. An in-process program opts out explicitly and its ticks park on a condvar
+  the generated crate's `NEEDS_IO_DRIVER` (OrchestrateLang 0.6.1: true when a landline or a
+  secret serverlet starts a child process, in the entry file or an imported module) decides
+  whether the runtime enables it, and `[orchestrate] io_driver = true` in `ackee.toml` can
+  only force it on. The compiler's answer covers what the entry never names, and starting on
+  a runtime that lacks a needed driver is an error it reports rather than a hang. An
+  in-process program's ticks park on a condvar when they park at all: since 0.7.0 the module
+  ticks through `tick_sync`, which runs a body that never waits on the calling thread with no
+  coordinator task, command, reply or park, and falls back to `block_on` only for one that does
   instead. The timer driver is always on; `sleep` and landline budgets need it and it costs
   nothing per tick.
 - **Hot reload pins libraries.** Reloading destroys the component (shutting the program down) and
@@ -93,7 +96,11 @@ module libraries over the C ABI.
   and C++, Rust and graphs reach it through the function and event machinery they already use.
 - **Good:** the engine API is one file of declarations and one module of Rust, kept in sync by a
   test.
-- **Cost:** building needs OrchestrateLang 0.4.0 or newer, tested against 0.5.1 (`ACKEE_ORCHESTRATE` or the `PATH`),
+- **The generated crate is named after its module** (`<module>_scripts`, depended on as
+  `scripts`). Cargo hashes a path package's artifacts from its name and workspace-relative path,
+  so two projects' crates both called `scripts` collide in one target directory (a global
+  `CARGO_TARGET_DIR`), and the second build would link the first project's program.
+- **Cost:** building needs OrchestrateLang 0.7.0 or newer, tested against 0.7.0 (`ACKEE_ORCHESTRATE` or the `PATH`),
   checked before generation. Its generated crates require Rust 1.89, covered by the engine's
   1.96 minimum. Version 0.3.1 also fixed self-triggering events hanging a tick.
 - **Cost:** a program's state isn't saved, and restarts with its component (on hot reload, loading

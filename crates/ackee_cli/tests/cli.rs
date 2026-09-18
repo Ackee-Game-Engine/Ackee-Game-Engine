@@ -543,6 +543,200 @@ fn profile_native_empty_tick() {
     host.unload_all(&mut world);
 }
 
+/// `ackee build` hands the compiler the engine's SDK crates as dependencies of the generated
+/// crate, so a Rust foreign module can call the engine directly (OrchestrateLang 0.7's
+/// `--dependency`), not only through the prelude's `host engine` functions.
+#[test]
+fn foreign_rust_modules_can_use_the_engines_sdk() {
+    use ackee_engine::prelude::{ScriptHost, Transform, World};
+
+    if orchestrate_compiler().is_none() {
+        assert!(
+            std::env::var_os("ACKEE_REQUIRE_ORCHESTRATE").is_none(),
+            "the OrchestrateLang compiler is required"
+        );
+        eprintln!("skipping: the OrchestrateLang compiler `orchestrate` was not found");
+        return;
+    }
+    let dir = scratch("orch-foreign-sdk");
+    let project = dir.join("sdk_probe");
+    std::fs::create_dir_all(project.join("scripts/probe")).unwrap();
+    std::fs::write(
+        project.join("ackee.toml"),
+        "[project]\nname = \"sdk_probe\"\nlanguage = \"orchestrate\"\n\n[demo]\ncomponents = [\"Orchestrator\"]\n",
+    )
+    .unwrap();
+    std::fs::write(
+        project.join("scripts/main.orch"),
+        "use module probe: \"./probe\"\n\n\
+         on_tick(dt: float) {\n    \
+             let me = engine.self_entity()\n    \
+             let transform = engine.transform(me)\n    \
+             transform.position.x = probe.stamp(dt)\n    \
+             engine.set_transform(me, transform)\n\
+         }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        project.join("scripts/probe/module.orch"),
+        "load_foreign \"rust\" \"./probe.rs\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        project.join("scripts/probe/probe.orch_ffi"),
+        "stamp(dt: float) -> float\n",
+    )
+    .unwrap();
+    std::fs::write(
+        project.join("scripts/probe/probe.rs"),
+        "//! Foreign Rust with the SDK: the engine's clock through `ackee_orchestrate::engine`,\n\
+         //! and `ackee`'s math types.\n\
+         pub fn stamp(dt: f64) -> f64 {\n    \
+             let step = ackee::Vec3::new(dt as f32, 0.0, 0.0);\n    \
+             1000.0 + ackee_orchestrate::engine::elapsed() + f64::from(step.x)\n\
+         }\n",
+    )
+    .unwrap();
+    let out = ackee(&["build", project.to_str().unwrap()], &repo());
+    assert!(out.status.success(), "{}", text(&out));
+    let modules = built_modules(&out);
+    assert_eq!(modules.len(), 1, "{}", text(&out));
+    let manifest =
+        std::fs::read_to_string(project.join(".ackee/orchestrate/sdk_probe/scripts/Cargo.toml"))
+            .unwrap();
+    assert!(
+        manifest.contains("\nackee = ") && manifest.contains("\nackee_orchestrate = "),
+        "{manifest}"
+    );
+
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, &modules[0]).unwrap();
+    let entity = world.spawn_bundle(Transform::default());
+    host.add_script(&mut world, entity, "sdk_probe.Orchestrator")
+        .unwrap();
+    for _ in 0..3 {
+        host.update(&mut world, 1.0 / 60.0);
+    }
+    let x = world.get::<Transform>(entity).unwrap().translation.x;
+    // 1000 + three frames of elapsed time + one frame's dt, read from inside foreign Rust.
+    assert!((1000.05..1000.1).contains(&x), "x = {x}");
+}
+
+/// The generated crate is a pure function of the program (OrchestrateLang 0.6.1), which is
+/// what lets Cargo skip an unchanged rebuild: building twice yields the same bytes.
+#[test]
+fn an_unchanged_program_regenerates_byte_for_byte() {
+    if orchestrate_compiler().is_none() {
+        assert!(
+            std::env::var_os("ACKEE_REQUIRE_ORCHESTRATE").is_none(),
+            "the OrchestrateLang compiler is required"
+        );
+        eprintln!("skipping: the OrchestrateLang compiler `orchestrate` was not found");
+        return;
+    }
+    // A copy of the sample: other tests build `samples/spinner_orch` itself, and two builds of
+    // one project at once would race on its generated crate.
+    let dir = scratch("orch-regen");
+    let project = dir.join("spinner_orch");
+    for file in [
+        "ackee.toml",
+        "scripts/main.orch",
+        "scripts/spin_math/module.orch",
+        "scripts/spin_math/spin_math.orch_ffi",
+        "scripts/spin_math/spin_math.rs",
+    ] {
+        let to = project.join(file);
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        std::fs::copy(repo().join("samples/spinner_orch").join(file), to).unwrap();
+    }
+    let generated = project.join(".ackee/orchestrate/spinner_orch/scripts");
+    let snapshot =
+        || ["src/lib.rs", "Cargo.toml"].map(|file| std::fs::read(generated.join(file)).unwrap());
+    let out = ackee(&["build", project.to_str().unwrap()], &repo());
+    assert!(out.status.success(), "{}", text(&out));
+    let first = snapshot();
+    let out = ackee(&["build", project.to_str().unwrap()], &repo());
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(
+        first == snapshot(),
+        "the regenerated crate differs from the first build"
+    );
+}
+
+/// Two OrchestrateLang projects built into one Cargo target directory (`CARGO_TARGET_DIR`,
+/// which people set globally and this suite shares) must each get an artifact of their own
+/// and run their own program. The generated crates used to share a name and a
+/// workspace-relative path -- all Cargo names a path package's artifact from -- so both
+/// projects wrote the same `libscripts-<hash>.rlib`, and a module built or relinked while the
+/// other project's build had last written it linked the wrong program.
+#[test]
+fn orchestrate_projects_sharing_a_target_directory_keep_their_own_programs() {
+    use ackee_engine::prelude::{ScriptHost, Transform, World};
+
+    if orchestrate_compiler().is_none() {
+        assert!(
+            std::env::var_os("ACKEE_REQUIRE_ORCHESTRATE").is_none(),
+            "the OrchestrateLang compiler is required"
+        );
+        eprintln!("skipping: the OrchestrateLang compiler `orchestrate` was not found");
+        return;
+    }
+    let dir = scratch("orch-shared-target");
+    let mut built = Vec::new();
+    for (name, x) in [("first_orch", 1.0), ("second_orch", 2.0)] {
+        let project = dir.join(name);
+        std::fs::create_dir_all(project.join("scripts")).unwrap();
+        std::fs::write(
+            project.join("ackee.toml"),
+            format!("[project]\nname = \"{name}\"\nlanguage = \"orchestrate\"\n\n[demo]\ncomponents = [\"Orchestrator\"]\n"),
+        )
+        .unwrap();
+        std::fs::write(
+            project.join("scripts/main.orch"),
+            format!(
+                "on_tick(dt: float) {{\n    let me = engine.self_entity()\n    let transform = engine.transform(me)\n    \
+                 transform.position.x = {x:?}\n    engine.set_transform(me, transform)\n}}\n"
+            ),
+        )
+        .unwrap();
+        let out = ackee(&["build", project.to_str().unwrap()], &repo());
+        assert!(out.status.success(), "{}", text(&out));
+        let mut modules = built_modules(&out);
+        assert_eq!(modules.len(), 1, "{}", text(&out));
+        built.push((name, x, modules.remove(0)));
+    }
+    // Each project's generated crate is its own artifact, not one file both write.
+    let deps = repo().join("target/ackee-test-modules/cli/debug/deps");
+    let artifacts: Vec<String> = std::fs::read_dir(&deps)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.ends_with(".rlib"))
+        .collect();
+    for name in ["first_orch", "second_orch"] {
+        assert!(
+            artifacts
+                .iter()
+                .any(|a| a.starts_with(&format!("lib{name}_scripts-"))),
+            "no lib{name}_scripts-*.rlib among {artifacts:?}"
+        );
+    }
+    // The second build ran with the first one's artifacts in the same target directory; both
+    // modules must still run the program they were built from.
+    for (name, x, module) in built.iter().rev() {
+        let mut world = World::new();
+        let mut host = ScriptHost::new();
+        host.load_module(&mut world, module).unwrap();
+        let entity = world.spawn_bundle(Transform::default());
+        host.add_script(&mut world, entity, &format!("{name}.Orchestrator"))
+            .unwrap();
+        host.update(&mut world, 1.0 / 60.0);
+        let actual = world.get::<Transform>(entity).unwrap().translation.x;
+        assert_eq!(actual, *x as f32, "`{name}` ran another project's program");
+    }
+}
+
 /// Compare actual transforms each frame as well as the screenshot check in `ackee parity`.
 #[test]
 fn spinner_orchestrate_matches_native_transforms() {

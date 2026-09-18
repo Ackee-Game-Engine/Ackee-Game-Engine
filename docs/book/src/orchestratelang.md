@@ -10,12 +10,12 @@ compile to native Rust. In Ackee Game Engine it is both:
 
 ## Setting up
 
-Install OrchestrateLang **0.4.0 or newer** (the engine is tested against 0.5.1) so
+Install OrchestrateLang **0.7.0 or newer** (the engine is tested against 0.7.0) so
 `orchestrate` is on the `PATH`, or point
 `ACKEE_ORCHESTRATE` at it. Ackee checks the compiler version before generating a module.
 
 ```sh
-cargo install --git https://github.com/Immanuel-Fowler/OrchestrateLang --tag v0.5.1 --locked --force
+cargo install --git https://github.com/Immanuel-Fowler/OrchestrateLang --tag v0.7.0 --locked --force orchestrate
 orchestrate --help
 ```
 
@@ -48,15 +48,18 @@ components = ["Orchestrator"]
 
 [orchestrate]
 entry = "scripts/main.orch"   # the default
-io_driver = true              # the default; supports async process/network I/O
+io_driver = false             # the default: on only when the program needs it
 ```
 
-For an entirely in-process program, `[orchestrate] io_driver = false` keeps timers
-enabled but disables Tokio's I/O driver. This can substantially reduce tick overhead
-on macOS. Only opt out after checking the entire import/foreign-module dependency
-graph: asynchronous process or network operations require the driver. The CLI does
-not infer this from the entry script. This option does not create another runtime
-or change task ownership. The spinner sample opts out explicitly.
+The program's runtime gets Tokio's IO driver exactly when the compiled program declares
+something that starts a child process -- a Python or TypeScript landline or a secret
+serverlet, in the entry file or an imported module (the compiler's `NEEDS_IO_DRIVER`).
+A program that only ticks and handles events runs without it, and that matters: with the
+driver on, a tick that has to park does so through the operating system's poller, about
+12.7 us a frame on an M2, more than ten times everything else an update does. A tick whose
+body never waits runs on the calling thread and parks nowhere at all (`tick_sync`).
+`io_driver = true` forces the driver on for a program that reaches a process some other
+way; it never creates another runtime or changes who owns the program's tasks.
 
 Generated development builds optimize the adapter and generated script dependencies
 at level 3, while retaining line-table debug information. Compare build profiles
@@ -200,6 +203,22 @@ on_tick(dt: float) {
     transform.rotation = engine.turn_y(transform.rotation, dt)
     transform.position.y = 1.0
     engine.set_transform(me, transform)
+}
+```
+
+### Foreign Rust and the SDK
+
+A Rust foreign module (`load_foreign "rust"` in a `module.orch`, declared in an `.orch_ffi`
+sidecar) is compiled into the generated crate, and `ackee build` gives that crate the
+engine's `ackee` and `ackee_orchestrate` crates as dependencies. Foreign code can use the
+SDK's types (`ackee::Vec3`, `ackee::Quat`, ...) and call the engine through
+`ackee_orchestrate::engine` -- the same functions as the prelude's `engine.*`, with the same
+rule that they work only during the Orchestrator's callbacks. A sidecar may declare more
+crates of its own under `[dependencies]`, in Cargo's inline form.
+
+```rust
+pub fn stamp(dt: f64) -> f64 {
+    1000.0 + ackee_orchestrate::engine::elapsed() + dt
 }
 ```
 

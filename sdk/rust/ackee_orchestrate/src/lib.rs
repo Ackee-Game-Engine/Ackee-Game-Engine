@@ -44,9 +44,11 @@ pub mod __private {
 /// module. Use it once, at the root of a module crate that depends on `ackee` and `scripts`.
 #[macro_export]
 macro_rules! module {
-    // `ackee build` writes the second form, saying whether the program can start a process.
+    // `ackee build` writes the second form; `io_driver = true` forces Tokio's IO driver on.
+    // Either way the generated crate's own answer (`NEEDS_IO_DRIVER`, true when a landline or
+    // a secret serverlet starts a child process) turns it on when the program needs it.
     ($name:literal) => {
-        $crate::module!($name, io_driver = true);
+        $crate::module!($name, io_driver = false);
     };
     ($name:literal, io_driver = $io_driver:literal) => {
         /// The prelude's `host engine` functions, implemented with the Rust SDK.
@@ -353,14 +355,14 @@ macro_rules! module {
                 runtime: &$crate::__private::tokio::runtime::Runtime,
                 dt: f64,
             ) -> Result<(), String> {
-                self.0.tick_blocking(runtime, dt)
+                self.0.tick_sync(runtime, dt)
             }
             fn fixed_tick(
                 &mut self,
                 runtime: &$crate::__private::tokio::runtime::Runtime,
                 step: f64,
             ) -> Result<(), String> {
-                self.0.fixed_tick_blocking(runtime, step)
+                self.0.fixed_tick_sync(runtime, step)
             }
             fn stop_requested(&self) -> bool {
                 self.0.stop_requested()
@@ -417,7 +419,7 @@ macro_rules! module {
             fn settings(&self) -> $crate::Settings {
                 $crate::Settings {
                     module: $name,
-                    io_driver: $io_driver,
+                    io_driver: $io_driver || ::scripts::NEEDS_IO_DRIVER,
                     deterministic: self.deterministic,
                     python: (!self.python.is_empty())
                         .then(|| ::std::path::PathBuf::from(&*self.python)),

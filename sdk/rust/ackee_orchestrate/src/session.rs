@@ -21,17 +21,19 @@ pub struct Settings {
     pub python: Option<PathBuf>,
     /// How long shutting down waits for landline processes (`StartOptions::shutdown_grace`).
     pub shutdown_grace: Duration,
-    /// Whether the program needs Tokio's IO driver, which is what child processes (landline
+    /// Whether the runtime gets Tokio's IO driver, which is what child processes (landline
     /// serverlets) are built on.
     ///
-    /// It is off for a program that only ticks and handles events, and that is worth a great
-    /// deal: with the IO driver on, every `block_on` for a tick parks the thread through the
-    /// operating system's poller, which costs about 12.7 us a frame on an M2 -- more than ten
-    /// times everything else an update does. With it off the same tick parks on a condvar.
+    /// Off for a program that only ticks and handles events, and that is worth a great deal:
+    /// with the IO driver on, a tick that has to park does so through the operating system's
+    /// poller, about 12.7 us a frame on an M2 -- more than ten times everything else an update
+    /// does. Off, it parks on a condvar; and since OrchestrateLang 0.7 a tick whose body never
+    /// waits runs on the calling thread and parks nowhere at all.
     ///
-    /// `ackee build` takes this from `[orchestrate] io_driver` and writes it into the
-    /// generated module. It defaults to *on*, including for imported/foreign dependencies.
-    /// Disable only when the complete program needs no asynchronous process/network I/O.
+    /// [`module!`](crate::module) sets it from the generated crate's `NEEDS_IO_DRIVER` (the
+    /// compiler's answer, covering imported modules) or from `[orchestrate] io_driver = true`
+    /// in `ackee.toml`, which forces it on. Starting a program on a runtime that lacks a driver
+    /// it needs is an error the generated crate reports, never a hang.
     pub io_driver: bool,
 }
 

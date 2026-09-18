@@ -91,7 +91,7 @@ unsafe extern "C" fn drop_as<T>(ptr: *mut u8) {
 #[derive(Debug, Default)]
 pub struct Components {
     descriptors: Vec<ComponentDescriptor>,
-    by_type: HashMap<TypeId, ComponentId>,
+    by_type: crate::type_id_map::TypeIdMap<ComponentId>,
     by_name: HashMap<String, ComponentId>,
 }
 

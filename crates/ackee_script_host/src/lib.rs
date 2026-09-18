@@ -142,6 +142,9 @@ pub struct ScriptHost {
     /// Parallel types already warned about reaching outside the subset, so the message is
     /// once per type rather than once per entity per frame.
     warned_parallel: std::collections::HashSet<String>,
+    /// How many registered types tick in parallel. Zero for most games, and then an update
+    /// skips the parallel pass altogether instead of asking every type.
+    parallel_types: usize,
 }
 
 /// Input for a script's entity from somewhere other than this machine's devices: on a
@@ -286,6 +289,7 @@ impl ScriptHost {
             entity_buffer: Vec::new(),
             pass_buffers: api::PassBuffers::default(),
             warned_parallel: std::collections::HashSet::new(),
+            parallel_types: 0,
         }
     }
 
@@ -663,7 +667,11 @@ impl ScriptHost {
             parallel: component.parallel,
         });
         let index = self.types.len();
+        let ticks_in_parallel = record.parallel && record.graph.is_none();
         self.types.push(NonNull::from(Box::leak(record)));
+        if ticks_in_parallel {
+            self.parallel_types += 1;
+        }
         self.type_by_name.insert(qualified, index);
         Ok(index)
     }
@@ -1495,18 +1503,21 @@ impl ScriptHost {
             }
         }
 
-        // The parallel types' ticks, in chunks across the pool.
-        for &ty_ptr in &self.types {
-            // SAFETY: type records are never freed and not mutated during update.
-            let ty = unsafe { ty_ptr.as_ref() };
-            if !ty.parallel || ty.graph.is_some() {
-                continue;
+        // The parallel types' ticks, in chunks across the pool. Type records are only ever
+        // added, so a count of zero means there is nothing to look for.
+        if self.parallel_types > 0 {
+            for &ty_ptr in &self.types {
+                // SAFETY: type records are never freed and not mutated during update.
+                let ty = unsafe { ty_ptr.as_ref() };
+                if !ty.parallel || ty.graph.is_some() {
+                    continue;
+                }
+                let Some(vtable) = ty.vtable else { continue };
+                let Some(tick) = callback(&vtable) else {
+                    continue;
+                };
+                self.dispatch_parallel(world, &mut state, ty, seconds, only, callback_name, tick);
             }
-            let Some(vtable) = ty.vtable else { continue };
-            let Some(tick) = callback(&vtable) else {
-                continue;
-            };
-            self.dispatch_parallel(world, &mut state, ty, seconds, only, callback_name, tick);
         }
 
         self.entity_buffer = entities;

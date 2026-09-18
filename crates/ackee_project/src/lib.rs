@@ -92,8 +92,10 @@ pub struct OrchestrateSection {
     /// The entry file, relative to the project directory.
     #[serde(default = "OrchestrateSection::default_entry")]
     pub entry: String,
-    /// Enable Tokio I/O for landlines and foreign code. Disable only for programs whose
-    /// complete dependency graph needs no asynchronous process or network I/O.
+    /// Force Tokio's IO driver on. Off (the default) the module enables it exactly when the
+    /// compiled program declares something that starts a child process -- a landline or a
+    /// secret serverlet, in the entry file or an imported module -- and leaves it off
+    /// otherwise, which is much cheaper per tick.
     #[serde(default = "OrchestrateSection::default_io_driver")]
     pub io_driver: bool,
 }
@@ -106,7 +108,7 @@ impl OrchestrateSection {
     }
 
     fn default_io_driver() -> bool {
-        true
+        false
     }
 }
 
@@ -114,7 +116,7 @@ impl Default for OrchestrateSection {
     fn default() -> Self {
         Self {
             entry: Self::default_entry(),
-            io_driver: true,
+            io_driver: false,
         }
     }
 }
@@ -787,9 +789,10 @@ mod tests {
 
     #[test]
     fn orchestrate_projects_and_layers_parse_and_validate() {
-        assert!(OrchestrateSection::default().io_driver);
+        assert!(!OrchestrateSection::default().io_driver);
         for (section, expected) in [
-            ("[orchestrate]", true),
+            ("[orchestrate]", false),
+            ("[orchestrate]\nio_driver = true", true),
             ("[orchestrate]\nio_driver = false", false),
         ] {
             let manifest = Manifest::parse(&format!(

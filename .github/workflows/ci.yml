@@ -67,7 +67,7 @@ jobs:
           cmp spinner_cpp.png spinner_rust.png
       - name: Install Orchestrate compiler for spinner parity
         if: runner.os == 'Linux' && matrix.toolchain == 'stable'
-        run: cargo install --git https://github.com/Immanuel-Fowler/OrchestrateLang --tag v0.4.0 --locked
+        run: cargo install --git https://github.com/Immanuel-Fowler/OrchestrateLang --tag v0.7.0 --locked orchestrate
       - name: Spinner in C++, Rust and Orchestrate has matching transforms and screenshots
         if: runner.os == 'Linux' && matrix.toolchain == 'stable'
         shell: bash

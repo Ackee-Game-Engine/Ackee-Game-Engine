@@ -18,6 +18,7 @@ use crate::entity::{Entities, Entity, EntityLocation};
 use crate::error::EcsError;
 use crate::query::{Access, QueryData, QueryFilter, QueryIter, ReadOnlyQueryData};
 use crate::system::SystemWorld;
+use crate::type_id_map::TypeIdMap;
 
 /// A resource, reachable mutably through a shared borrow of the world.
 ///
@@ -112,8 +113,8 @@ pub struct World {
     components: Components,
     archetypes: Vec<Archetype>,
     archetype_ids: HashMap<Box<[ComponentId]>, ArchetypeId>,
-    resources: HashMap<TypeId, ResourceCell>,
-    non_send: MainThreadOnly<HashMap<TypeId, Box<dyn Any>>>,
+    resources: TypeIdMap<ResourceCell>,
+    non_send: MainThreadOnly<TypeIdMap<Box<dyn Any>>>,
     /// The tick that additions and mutable access are stamped with.
     change_tick: u64,
     /// Changes stamped after this tick count as new for `Added` / `Changed` filters.
@@ -147,8 +148,8 @@ impl World {
             components: Components::default(),
             archetypes: Vec::new(),
             archetype_ids: HashMap::new(),
-            resources: HashMap::new(),
-            non_send: MainThreadOnly::new(HashMap::new()),
+            resources: TypeIdMap::default(),
+            non_send: MainThreadOnly::new(TypeIdMap::default()),
             change_tick: 1,
             last_change_tick: 0,
             commands: CommandQueue::default(),

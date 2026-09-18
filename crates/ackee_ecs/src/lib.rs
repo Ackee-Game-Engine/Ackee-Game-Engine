@@ -35,6 +35,7 @@ mod entity;
 mod error;
 mod query;
 mod system;
+mod type_id_map;
 mod world;
 
 pub use archetype::{Archetype, ArchetypeId};

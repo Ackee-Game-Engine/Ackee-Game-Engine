@@ -231,6 +231,50 @@ themselves.
 `replays/tour.ron` is empty — the sample drives itself from the elapsed time — and says how long
 a run is for `ackee parity` and the tests.
 
+## Warehouse
+
+```bash
+target/debug/ackee run samples/warehouse_rust
+```
+
+A distribution warehouse: 1,000 racks in long aisles carrying 20,000 crates, drums and pipe
+bundles, three conveyors moving crates along the middle aisle, a forklift running its round and
+a camera flying down the aisle and around the ends. There is nothing to press.
+
+The point of it is what you cannot see. Standing in the aisle, nearly every one of those 20,000
+props is inside the camera's frustum and nearly none of them is visible: the racking on both
+sides hides almost everything, and the half of each crate facing away hides itself. The CPU
+frustum test that serves every other sample has almost nothing to say here, and the GPU's
+per-meshlet test culls about 95% of the scene — a little under half of that by the depth
+pyramid, which is the part that knows about the racking.
+
+None of it is asked for in the scene. A static `MeshRenderer` takes the meshlet path wherever
+the GPU supports it; see [GPU-driven rendering](gpu-driven.md) for what that means and what it
+costs. To watch the difference, run it three ways:
+
+```bash
+target/debug/ackee run samples/warehouse_rust                          # mesh shaders
+ACKEE_MESH_SHADERS=off target/debug/ackee run samples/warehouse_rust   # indirect draws
+ACKEE_GPU_DRIVEN=off target/debug/ackee run samples/warehouse_rust     # CPU culling, as before
+```
+
+All three render the same picture. The editor's **Meshlets** view colours each cluster and
+**Occlusion** shows only what the pyramid dropped.
+
+The props themselves are generated: `cargo run -p ackee_engine --example make_warehouse_assets`
+writes 96 crate, drum and pipe-bundle models, the racking and the forklift from a seeded
+generator, the way the island's assets are made. They are deliberately flat-shaded — four
+vertices a face, shared with nothing — which is the awkward case for meshlets and is covered in
+the rendering chapter.
+
+The gameplay is small: `Warehouse` spawns the racks and props at begin-play from an integer hash
+of the slot, so the same crate is always in the same place; `Conveyor` carries crates and loops
+them; `Forklift` drives its round; `FlyThrough` moves the camera along a four-leg path; and
+`WarehouseHud` prints the count and where the camera is.
+
+`replays/flythrough.ron` is empty — the sample drives itself from the elapsed time — and says
+how long a run is for `ackee parity` and the measurements in `docs/perf.md`.
+
 ## Character studio
 
 ```bash

@@ -343,3 +343,100 @@ The sample as it ships is 4.95 ms traced against 4.72 ms marched — *slower*, b
 reflection probe keeps the clipmap alive and the probes then trace as well as the clipmap being
 built. Tracing the reflection probes' cube faces too is the obvious next move and is not in this
 phase.
+
+## The warehouse at 1080p (Phase 17)
+
+Target: 20,000 instances (50 M triangles) at 1920×1080 in at most 8 ms on the reference RTX 4070,
+with the mesh-shader path no slower than the compute path; and at least 60% of meshlets culled in
+the fly-through with nothing visible dropped.
+
+```bash
+cargo build --release -p ackee_cli -p ackee_player
+# The warehouse on the mesh-shader path, which is what the phase is for.
+target/release/ackee run samples/warehouse_rust --release --headless-size 1920x1080 \
+    --replay samples/warehouse_assets/replays/flythrough.ron --frames 400 --frame-times 200 \
+    --profile warehouse_mesh.json --screenshot warehouse.png
+# GPU-driven with indirect draws instead of mesh shaders.
+ACKEE_MESH_SHADERS=off target/release/ackee run samples/warehouse_rust --release \
+    --headless-size 1920x1080 --replay samples/warehouse_assets/replays/flythrough.ron \
+    --frames 400 --frame-times 200 --profile warehouse_compute.json --screenshot warehouse.png
+# And the CPU-culled vertex path, as before the phase.
+ACKEE_GPU_DRIVEN=off target/release/ackee run samples/warehouse_rust --release \
+    --headless-size 1920x1080 --replay samples/warehouse_assets/replays/flythrough.ron \
+    --frames 400 --frame-times 200 --profile warehouse_vertex.json --screenshot warehouse.png
+```
+
+Measured 2026-09-17 on Windows 11 with an NVIDIA GeForce RTX 4070, Vulkan, the Full tier and a
+release build, timing 200 frames after 200 of warm-up. Rebuild the player first: an older
+`target/release/ackee_player` runs today's scene with yesterday's shaders, and several of the
+first numbers taken for this phase were that build's.
+
+### The scene
+
+20,000 props (96 generated crate, drum and pipe-bundle models) on 1,000 racks, a forklift, three
+conveyors and four shadow cascades, with the camera flying down the middle aisle and around the
+ends. The cook builds **5,684 meshlets over 142k triangles** of source geometry, and a frame
+offers **1,195,293 meshlets** — about **30 M triangles**, not the 50 M the target names; the
+scene has the instance count the roadmap asked for and the props came out smaller than the
+estimate behind that number.
+
+| Path | Frame (mean) | Median | 99th percentile |
+|---|---|---|---|
+| Mesh shaders (as the sample ships) | 25.11 ms | 25.17 ms | 28.88 ms |
+| GPU-driven, indirect draws (`ACKEE_MESH_SHADERS=off`) | 38.13 ms | 38.20 ms | 39.91 ms |
+| CPU-culled vertex path (`ACKEE_GPU_DRIVEN=off`) | 25.43 ms | 25.51 ms | 27.91 ms |
+
+The GPU passes, per frame, from the profiles:
+
+| Pass | Vertex path | Mesh shaders | Indirect draws |
+|---|---|---|---|
+| shadow cascades | 5.69 ms | 10.67 ms | 23.88 ms |
+| forward pass | 4.03 ms | 1.52 ms | 1.28 ms |
+| depth and motion | 3.90 ms | 1.42 ms | 1.11 ms |
+| depth and motion recovery | — | 0.18 ms | 0.16 ms |
+| meshlet cull | — | 0.18 ms | 0.18 ms |
+| deferred meshlet cull | — | 0.05 ms | 0.05 ms |
+| depth pyramid | — | 0.06 ms | 0.06 ms |
+| ambient occlusion | 0.27 ms | 0.27 ms | 0.27 ms |
+| post-processing | 0.10 ms | 0.09 ms | 0.10 ms |
+| **GPU total** | **13.99 ms** | **14.43 ms** | **27.08 ms** |
+
+**The mesh-shader path is well clear of the compute path** — 14.43 ms against 27.08 ms — which
+is the half of the target that is met outright. Culling is met with room to spare as well: over
+600 frames of the fly-through the cull keeps 56,805 of the 1,195,293 meshlets offered, so **95.2%
+are culled** (43.5% of the total by the depth pyramid alone) against a target of 60%, and the
+worst frame of the run still culls 94.1%. `crates/ackee_render/tests/meshlets.rs` checks that
+nothing visible goes with them.
+
+**The 8 ms target is not met, and the shape of the miss is the interesting part.** Everything the
+camera sees costs 3.41 ms — forward, pre-pass, recovery, both culls and the pyramid — against
+7.93 ms for the same work on the vertex path. The four shadow cascades cost 10.67 ms against 5.69
+ms. Per view the cull keeps roughly 54,000 meshlets for the camera and 12,000, 60,000, 293,000 and
+1,166,000 for the cascades: the far cascade covers the whole warehouse, so per-meshlet culling
+finds nothing there and the per-meshlet overhead is all that is left. Where culling has something
+to find the meshlet path is 2.7× faster; where it has nothing to find an instanced draw through
+fixed-function vertex input is still better.
+
+Two things make the cascades worse than they have to be, and neither is a tuning knob:
+
+- **The geometry is close to the worst case for meshlets.** The props are flat-shaded boxes and
+  slats — four vertices a face, no sharing — so the 64-vertex limit binds at about 25 triangles a
+  meshlet against a limit of 124. A smooth mesh gets four or five times the work out of the same
+  cluster.
+- **Cones are not tested for a shadow view.** A directional light has a direction and the test
+  would be valid, but a caster is drawn from both sides on purpose: dropping a cluster whose
+  triangles all face away from the light lets light through a wall.
+
+Two tunings were tried and measured worse:
+
+- **128-vertex meshlets** halve the count on this geometry and made the frame half again slower
+  (GPU total 14.0 → 19.8 ms). A mesh shader's output is allocated on chip from `max_vertices` and
+  `max_primitives`, so a wider meshlet is fewer workgroups in flight.
+- **A position-only vertex table** for the depth-only passes — twelve bytes a vertex instead of
+  fifty-six — measured no faster at all. These passes are not bound by attribute fetch.
+
+Both are reverted. [ADR 0035](adr/0035-gpu-driven-meshlets.md) records why, and the option that is
+left open: driving only the camera views and leaving the cascades on the vertex path would be
+about 4 ms a frame better on this scene, at the price of two culling rules for the same mesh.
+Phase 18 re-clusters and simplifies the geometry, which is the answer to the first bullet above
+and changes the arithmetic of the second.

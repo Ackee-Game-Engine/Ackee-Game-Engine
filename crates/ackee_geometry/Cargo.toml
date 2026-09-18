@@ -1,0 +1,16 @@
+[package]
+name = "ackee_geometry"
+description = "Virtual geometry: a quadric simplifier, the cluster DAG it builds, and the `*.ackgeo` files that hold one."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish = false
+
+[dependencies]
+ackee_core.workspace = true
+glam.workspace = true
+
+[lints]
+workspace = true

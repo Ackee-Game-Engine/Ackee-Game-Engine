@@ -159,6 +159,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "ackee_geometry"
+version = "0.1.0"
+dependencies = [
+ "ackee_core",
+ "glam 0.33.7",
+]
+
+[[package]]
 name = "ackee_graph"
 version = "0.1.0"
 dependencies = [

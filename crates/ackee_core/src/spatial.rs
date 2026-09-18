@@ -186,6 +186,69 @@ pub fn sah_split<T: Copy>(items: &mut [T], bounds_of: impl Fn(&T) -> Bounds) -> 
     Some(Split { middle, cost })
 }
 
+/// Cuts `items` into groups that each satisfy `fits`, then merges neighbouring groups back
+/// together while the result still fits.
+///
+/// This is what a cluster builder does with [`sah_split`]: recurse until a group is small
+/// enough, which is how both the meshlet builder
+/// ([`ackee_asset::meshlets`](../../ackee_asset/meshlets/index.html)) and the virtual geometry
+/// DAG ([`ackee_geometry::dag`](../../ackee_geometry/dag/index.html)) cut a triangle list into
+/// clusters. Splitting alone leaves most groups about half full — halving a group of 130 gives
+/// two of 65 — so the merge pass is what brings the count down to near the floor the limits
+/// allow. The groups arrive in the order the split produced them, which is spatial, so
+/// neighbours in the list are neighbours in space.
+///
+/// `fits` must be true of any single item, or a group that cannot be cut further would be
+/// dropped. Deterministic, like [`sah_split`]: same items, same order, same groups.
+pub fn partition<T: Copy>(
+    items: &mut [T],
+    bounds_of: impl Fn(&T) -> Bounds,
+    fits: impl Fn(&[T]) -> bool,
+) -> Vec<Vec<T>> {
+    let mut groups = Vec::new();
+    split_until(items, &bounds_of, &fits, &mut groups);
+    let mut packed: Vec<Vec<T>> = Vec::with_capacity(groups.len());
+    for group in groups {
+        if let Some(last) = packed.last_mut() {
+            let before = last.len();
+            last.extend_from_slice(&group);
+            if fits(last) {
+                continue;
+            }
+            last.truncate(before);
+        }
+        packed.push(group);
+    }
+    packed
+}
+
+/// Cuts `items` until each group fits, appending the groups in order.
+///
+/// A group that cannot be cut by the heuristic — every centroid at the same place, which is
+/// what a fan of degenerate triangles looks like — is cut in half by index instead, so the
+/// recursion always ends.
+fn split_until<T: Copy>(
+    items: &mut [T],
+    bounds_of: &impl Fn(&T) -> Bounds,
+    fits: &impl Fn(&[T]) -> bool,
+    out: &mut Vec<Vec<T>>,
+) {
+    if items.is_empty() {
+        return;
+    }
+    if fits(items) {
+        out.push(items.to_vec());
+        return;
+    }
+    let middle = sah_split(items, bounds_of)
+        .map(|split| split.middle)
+        .unwrap_or(items.len() / 2)
+        .clamp(1, items.len() - 1);
+    let (left, right) = items.split_at_mut(middle);
+    split_until(left, bounds_of, fits, out);
+    split_until(right, bounds_of, fits, out);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

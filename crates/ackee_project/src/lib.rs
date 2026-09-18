@@ -306,6 +306,9 @@ pub struct WindowSection {
     /// `auto` presents to an HDR surface where the display offers one, `off` keeps the sRGB
     /// surface. Off by default: HDR output is a decision about the picture, not a free win.
     pub hdr: HdrOutput,
+    /// Whether Escape closes the player. A game with a pause menu of its own wants Escape,
+    /// so it turns this off and handles the key itself.
+    pub close_on_escape: bool,
 }
 
 impl Default for WindowSection {
@@ -316,6 +319,7 @@ impl Default for WindowSection {
             height: 720,
             vsync: true,
             hdr: HdrOutput::Off,
+            close_on_escape: true,
         }
     }
 }

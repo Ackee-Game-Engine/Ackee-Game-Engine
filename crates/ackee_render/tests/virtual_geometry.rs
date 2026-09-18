@@ -24,6 +24,15 @@ use ackee_scene::Transform;
 const WIDTH: u32 = 240;
 const HEIGHT: u32 = 180;
 
+/// Serializes this file's tests, as `screen_space.rs` serializes its own and for the same
+/// reason: nine renderers on one device, each streaming pages and reading counters back, and
+/// the readbacks start landing a frame late. A cut measured against another test's frame is
+/// not a cut this file has anything to say about.
+fn one_at_a_time() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 fn headless_renderer() -> Option<Renderer> {
     match pollster::block_on(Renderer::headless(WIDTH, HEIGHT)) {
         Ok(renderer) => Some(renderer),
@@ -163,6 +172,7 @@ fn settle(renderer: &mut Renderer, world: &World) -> u32 {
 /// clusters.
 #[test]
 fn the_gpu_traversal_agrees_with_its_mirror() {
+    let _gpu = one_at_a_time();
     let Some(mut renderer) = headless_renderer() else {
         return;
     };
@@ -214,6 +224,7 @@ fn the_gpu_traversal_agrees_with_its_mirror() {
 /// The point of the whole thing: the further away a model is, the fewer clusters it costs.
 #[test]
 fn the_cut_gets_coarser_with_distance() {
+    let _gpu = one_at_a_time();
     let Some(mut renderer) = headless_renderer() else {
         return;
     };
@@ -241,6 +252,7 @@ fn the_cut_gets_coarser_with_distance() {
 /// requests settle rather than repeating for ever.
 #[test]
 fn a_missing_page_costs_detail_and_the_requests_settle() {
+    let _gpu = one_at_a_time();
     let Some(mut renderer) = headless_renderer() else {
         return;
     };
@@ -301,6 +313,7 @@ fn a_missing_page_costs_detail_and_the_requests_settle() {
 /// has to do what it says.
 #[test]
 fn a_coarser_error_draws_fewer_clusters() {
+    let _gpu = one_at_a_time();
     let Some(mut renderer) = headless_renderer() else {
         return;
     };
@@ -331,6 +344,7 @@ fn a_coarser_error_draws_fewer_clusters() {
 /// look the same — and a frame drawn without the asset should not look like either.
 #[test]
 fn a_virtual_model_renders() {
+    let _gpu = one_at_a_time();
     let Some(mut renderer) = headless_renderer() else {
         return;
     };
@@ -397,6 +411,7 @@ fn a_virtual_model_renders() {
 /// of them being wrong shows up as a difference and nothing else does.
 #[test]
 fn level_zero_shades_like_the_vertex_path() {
+    let _gpu = one_at_a_time();
     let Some(mut renderer) = headless_renderer() else {
         return;
     };
@@ -498,6 +513,7 @@ fn level_zero_shades_like_the_vertex_path() {
 /// over a floor darkens it.
 #[test]
 fn a_virtual_model_casts_a_shadow() {
+    let _gpu = one_at_a_time();
     let Some(mut renderer) = headless_renderer() else {
         return;
     };
@@ -591,6 +607,7 @@ fn a_virtual_model_casts_a_shadow() {
 /// the frame.
 #[test]
 fn the_compute_rasterizer_draws_what_the_hardware_draws() {
+    let _gpu = one_at_a_time();
     let Some(mut renderer) = headless_renderer() else {
         return;
     };
@@ -650,3 +667,117 @@ fn the_compute_rasterizer_draws_what_the_hardware_draws() {
         "the compute rasterizer and the hardware one differ by {error:.3} levels per channel"
     );
 }
+
+/// The pre-pass sees a virtual model, so everything built on it does.
+///
+/// Ambient occlusion, the reflections and the temporal filter all read a depth-and-motion
+/// pre-pass, and a virtual model has nothing to draw into one: the cut was chosen and
+/// rasterized at the top of the frame. So the pre-pass reads the visibility buffer instead,
+/// one full-screen pass per material, and writes the depth, the velocity and the shading
+/// normal that pass would have written.
+///
+/// Ambient occlusion is the observable: a statue standing on a floor darkens the floor where
+/// it meets it, which needs the statue's depth in the pre-pass and nothing else. Without it a
+/// statue is a hole in every screen-space effect — no occlusion, no reflection, and a temporal
+/// filter reprojecting last frame by a velocity of zero, which is a smear.
+#[test]
+fn the_pre_pass_sees_a_virtual_model() {
+    let _gpu = one_at_a_time();
+    let Some(mut renderer) = headless_renderer() else {
+        return;
+    };
+    if renderer.caps().tier != Tier::Full {
+        eprintln!("skipping: virtual geometry needs the Full tier");
+        return;
+    }
+    let Some(asset) = upload(&mut renderer, "prepass", sphere(40, 56)) else {
+        panic!("the renderer would not take the asset on a Full tier");
+    };
+    let floor = renderer.upload_mesh(&ackee_asset::MeshData::plane(1.0, 1.0));
+    let material = renderer.create_material(MaterialDesc::default());
+    let mut world = World::new();
+    world.spawn_bundle((
+        Transform::from_xyz(0.0, -1.0, 0.0).with_scale(Vec3::splat(12.0)),
+        ackee_render::MeshRenderer {
+            mesh: floor,
+            material,
+        },
+    ));
+    let statue = world.spawn_bundle((
+        Transform::default(),
+        VirtualMeshRenderer { asset, material },
+    ));
+    world.spawn_bundle((
+        Transform::from_xyz(0.0, 0.6, 4.0).looking_at(Vec3::new(0.0, -0.4, 0.0), Vec3::Y),
+        Camera::default(),
+    ));
+    // Ambient only: a shadow would darken the same floor, and then the test would not be
+    // about the pre-pass.
+    world.spawn_bundle((
+        Transform::default().looking_at(Vec3::new(0.0, -1.0, 0.0), Vec3::Y),
+        DirectionalLight {
+            intensity: 0.0,
+            ambient: [0.45; 3],
+            shadows: false,
+            ..Default::default()
+        },
+    ));
+
+    let settings = |renderer: &mut Renderer, ao: Option<ackee_render::AmbientOcclusion>| {
+        renderer.set_post_settings(ackee_render::PostSettings {
+            bloom_intensity: 0.0,
+            ambient_occlusion: ao,
+            ..Default::default()
+        });
+    };
+    settings(&mut renderer, None);
+    settle(&mut renderer, &world);
+    let plain = renderer.read_pixels().unwrap();
+    settings(
+        &mut renderer,
+        Some(ackee_render::AmbientOcclusion {
+            radius: 0.8,
+            intensity: 1.5,
+        }),
+    );
+    settle(&mut renderer, &world);
+    let occluded = renderer.read_pixels().unwrap();
+    if let Some(dir) = std::env::var_os("ACKEE_TEST_OUTPUT") {
+        let dir = std::path::PathBuf::from(dir);
+        plain.save_png(dir.join("virtual_ao_off.png")).unwrap();
+        occluded.save_png(dir.join("virtual_ao_on.png")).unwrap();
+    }
+
+    // The bottom quarter of the frame is floor, with the statue standing above it: any pixel
+    // there that darkened was occluded by geometry the pre-pass only knows about through the
+    // visibility buffer.
+    let darkened = |a: &ackee_asset::ImageData, b: &ackee_asset::ImageData| {
+        a.rgba8
+            .chunks(4)
+            .zip(b.rgba8.chunks(4))
+            .filter(|(off, on)| off[0] > on[0] + 8)
+            .count()
+    };
+    let pixels = (plain.width * plain.height) as usize;
+    let shaded = darkened(&plain, &occluded);
+    assert!(
+        shaded > pixels / 400,
+        "only {shaded} pixels darkened: the statue is not in the pre-pass"
+    );
+
+    // And it is the statue doing it. The same floor on its own is open ground, which ambient
+    // occlusion has nothing to darken — so what darkened above was occluded by geometry the
+    // pre-pass knows about only through the visibility buffer.
+    world.despawn(statue);
+    settle(&mut renderer, &world);
+    let floor_occluded = renderer.read_pixels().unwrap();
+    settings(&mut renderer, None);
+    settle(&mut renderer, &world);
+    let floor_plain = renderer.read_pixels().unwrap();
+    let alone = darkened(&floor_plain, &floor_occluded);
+    assert!(
+        alone < pixels / 4000,
+        "{alone} pixels of open floor darkened on their own"
+    );
+}
+

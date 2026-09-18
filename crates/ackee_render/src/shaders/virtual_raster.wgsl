@@ -27,6 +27,8 @@
 #include "common/lighting.wgsl"
 #include "common/forward_shading.wgsl"
 #include "common/virtual_geometry.wgsl"
+#include "common/depth.wgsl"
+#include "common/octahedral.wgsl"
 
 // What one draw or resolve pass is told. Must match `RasterUniform` in virtual_raster.rs.
 struct VirtualRaster {
@@ -40,6 +42,12 @@ struct VirtualRaster {
     // which is where the frame uniform already is, and two globals cannot share a binding. It
     // rides in this uniform instead, which is per view anyway.
     view_proj: mat4x4<f32>,
+    // The camera's, for the motion pass, which has no frame uniform to read them from: what
+    // the visibility buffer was drawn with (jittered), and this frame's and last frame's
+    // without the jitter, which is what a velocity is the difference of.
+    jittered: mat4x4<f32>,
+    current: mat4x4<f32>,
+    previous: mat4x4<f32>,
 };
 
 @group(3) @binding(0) var<uniform> vg_raster: VirtualRaster;
@@ -289,6 +297,124 @@ fn fs_vg_resolve(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f3
     let c = clip[2].xy / clip[2].w;
     let front = ((b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y)) > 0.0;
     return shade_lit(out, front, screen_occlusion(position));
+}
+
+// ----- the motion pass ---------------------------------------------------------------------
+
+// The depth and motion pre-pass, for the pixels the visibility buffer already holds.
+//
+// The pre-pass draws the scene a second time so that ambient occlusion, the reflections and the
+// temporal filter have depth, velocity and a shading normal to work from. A virtual model has
+// nothing to draw a second time — the cut is chosen and rasterized already — so this is the
+// resolve again, a full-screen pass per material, writing those three targets and its own
+// `frag_depth` instead of a colour. Without it a statue is a hole in every one of them: no
+// ambient occlusion where it meets the floor, no reflection of it, and a temporal filter
+// reprojecting last frame's pixels by a velocity of zero, which is a smear.
+//
+// Its bindings are not the resolve's. A fragment stage is promised eight storage buffers and
+// the lighting group spends most of them, so this pass binds no frame uniform at all: the three
+// matrices it needs ride in `VirtualRaster`, and last frame's model matrices are binding 8 of
+// its own group.
+
+@group(3) @binding(8) var<storage, read> vg_previous: array<mat4x4<f32>>;
+
+struct VgMotionTargets {
+    @location(0) velocity: vec4<f32>,
+    // The depth buffer's value, as a colour both tiers can read texel by texel.
+    @location(1) depth: vec4<f32>,
+    // rg: the octahedral shading normal, b: the roughness.
+    @location(2) normal: vec4<f32>,
+    // The pre-pass has a depth buffer of its own, and this pass covers the screen: what a
+    // rasterizer would have written has to be written by hand.
+    @builtin(frag_depth) frag_depth: f32,
+};
+
+@fragment
+fn fs_vg_motion(@builtin(position) position: vec4<f32>) -> VgMotionTargets {
+    let seen = textureLoad(vg_visibility, vec2<i32>(position.xy), 0).rg;
+    if seen.x == 0u {
+        discard;
+    }
+    let instance = vg_instances[seen.y];
+    if vg_raster.bin.w == 0u && instance.asset.w != vg_raster.bin.z {
+        discard;
+    }
+    let cluster = vg_clusters[vg_unpack_cluster(seen.x)];
+    let object = vg_objects[instance.data.x];
+
+    let base = vg_page_base(cluster);
+    let corners = vg_triangle(base, cluster, vg_unpack_triangle(seen.x));
+    let v0 = vg_vertex(base, cluster, corners[0]);
+    let v1 = vg_vertex(base, cluster, corners[1]);
+    let v2 = vg_vertex(base, cluster, corners[2]);
+    let local = array<vec4<f32>, 3>(
+        vec4<f32>(v0.position, 1.0),
+        vec4<f32>(v1.position, 1.0),
+        vec4<f32>(v2.position, 1.0),
+    );
+    let world = array<vec4<f32>, 3>(
+        object.model * local[0],
+        object.model * local[1],
+        object.model * local[2],
+    );
+    // The same matrix the raster drew with, so the pixel lands where the visibility buffer
+    // says it did — jitter and all.
+    let clip = array<vec4<f32>, 3>(
+        vg_raster.jittered * world[0],
+        vg_raster.jittered * world[1],
+        vg_raster.jittered * world[2],
+    );
+
+    let here = vg_barycentric(clip, vg_ndc(position.xy));
+    let across = vg_barycentric(clip, vg_ndc(position.xy + vec2<f32>(1.0, 0.0)));
+    let down = vg_barycentric(clip, vg_ndc(position.xy + vec2<f32>(0.0, 1.0)));
+    let uv = here.x * v0.uv + here.y * v1.uv + here.z * v2.uv;
+    let uv1 = here.x * v0.uv1 + here.y * v1.uv1 + here.z * v2.uv1;
+    material_set_gradients(
+        (across.x * v0.uv + across.y * v1.uv + across.z * v2.uv) - uv,
+        (down.x * v0.uv + down.y * v1.uv + down.z * v2.uv) - uv,
+        (across.x * v0.uv1 + across.y * v1.uv1 + across.z * v2.uv1) - uv1,
+        (down.x * v0.uv1 + down.y * v1.uv1 + down.z * v2.uv1) - uv1,
+    );
+
+    // Where this surface point is now and where the same point on the same model was last
+    // frame. The model matrix is the instance's, which is what makes a turning statue's
+    // velocity its own rather than the camera's.
+    let world_here = here.x * world[0] + here.y * world[1] + here.z * world[2];
+    let local_here = here.x * local[0] + here.y * local[1] + here.z * local[2];
+    let now = vg_raster.current * world_here;
+    let before = vg_raster.previous * (vg_previous[instance.data.x] * local_here);
+    let drawn = vg_raster.jittered * world_here;
+
+    var out: VgMotionTargets;
+    out.velocity = vec4<f32>(now.xy / now.w - before.xy / before.w, 0.0, 1.0);
+    out.frag_depth = drawn.z / drawn.w;
+    out.depth = pack_depth(out.frag_depth);
+
+    let a = clip[0].xy / clip[0].w;
+    let b = clip[1].xy / clip[1].w;
+    let c = clip[2].xy / clip[2].w;
+    let front = ((b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y)) > 0.0;
+    let normal = here.x * v0.normal + here.y * v1.normal + here.z * v2.normal;
+    var n = normalize((object.normal_matrix * vec4<f32>(normal, 0.0)).xyz);
+    if !front {
+        n = -n;
+    }
+    if material.maps.x != 0u {
+        let tangent = here.x * v0.tangent + here.y * v1.tangent + here.z * v2.tangent;
+        let world_tangent = (object.model * vec4<f32>(tangent.xyz, 0.0)).xyz;
+        let sampled = material_map(normal_texture, MAP_NORMAL, uv, uv1).xy * 2.0
+            - vec2<f32>(1.0);
+        let scaled = sampled * material.params.z;
+        let t = normalize(world_tangent - n * dot(n, world_tangent));
+        let bt = cross(n, t) * v0.tangent.w;
+        n = normalize(t * scaled.x + bt * scaled.y + n * sqrt(max(1.0 - dot(scaled, scaled), 0.0)));
+    }
+    // The map is white where the material has none, so this is the factor either way.
+    let roughness = material.params.y
+        * material_map(metallic_roughness_texture, MAP_METALLIC_ROUGHNESS, uv, uv1).g;
+    out.normal = vec4<f32>(octahedral_encode(n), clamp(roughness, 0.0, 1.0), 1.0);
+    return out;
 }
 
 // ----- the shadow pass ---------------------------------------------------------------------

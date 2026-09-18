@@ -42,6 +42,19 @@ const DEPTH_COPY_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
 /// The same, packed into 24 bits, on GPUs that can't render to 32-bit float textures.
 const PACKED_DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
+/// The depth and motion pre-pass's three colour targets, in the order it attaches them, and
+/// its own depth buffer's format. What a pipeline drawing into it has to be built for.
+pub(crate) fn motion_formats(packed_depth: bool) -> ([wgpu::TextureFormat; 3], wgpu::TextureFormat) {
+    (
+        [
+            VELOCITY_FORMAT,
+            depth_copy_format(packed_depth),
+            NORMAL_FORMAT,
+        ],
+        DEPTH_FORMAT,
+    )
+}
+
 fn depth_copy_format(packed: bool) -> wgpu::TextureFormat {
     if packed {
         PACKED_DEPTH_FORMAT
@@ -390,10 +403,17 @@ impl ScreenSpace {
         Self {
             full,
             packed_depth: shaders.packed_depth,
+            // The stand-in until the first pre-pass replaces it. It carries the usage the real
+            // one will have, because virtual geometry's motion pass binds whatever is here and
+            // a frame with no pre-pass in it never gets as far as replacing this.
             previous_objects: device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("ackee previous objects"),
                 size: 64,
-                usage: wgpu::BufferUsages::COPY_DST,
+                usage: if full {
+                    wgpu::BufferUsages::STORAGE
+                } else {
+                    wgpu::BufferUsages::UNIFORM
+                } | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             }),
             previous_stride,
@@ -962,6 +982,18 @@ impl ScreenSpace {
         };
         let (_, group) = self.object_group.as_ref().expect("prepared first");
         (group, offsets, instance)
+    }
+
+    /// Last frame's model matrices, and the object generation they were made for.
+    ///
+    /// Virtual geometry's motion pass binds them in a group of its own: it is a full-screen
+    /// pass over the visibility buffer, and the pre-pass's own object group is visible to the
+    /// vertex stage alone.
+    pub fn previous_models(&self) -> (&wgpu::Buffer, u64) {
+        (
+            &self.previous_objects,
+            self.object_group.as_ref().map_or(0, |(g, _)| *g),
+        )
     }
 
     pub fn skin_group(&self) -> &wgpu::BindGroup {

@@ -41,7 +41,7 @@ use crate::virtual_cull::{VirtualCuller, VirtualDraw, VirtualFrame, VirtualView}
 use crate::virtual_geometry::{
     StreamingSettings, VirtualGeometryRenderer, VirtualMesh, VirtualSettings,
 };
-use crate::virtual_raster::{RasterFrame, RasterShaders, VirtualRasterer};
+use crate::virtual_raster::{MotionMatrices, RasterFrame, RasterShaders, VirtualRasterer};
 use crate::virtual_software::{SoftwareFrame, SoftwareShaders, VirtualSoftware};
 use crate::voxel::{
     VoxelClipmap, VoxelGround, VoxelObject, VoxelPipelineLayouts, VoxelSettings, VoxelShaders,
@@ -1140,6 +1140,8 @@ impl Renderer {
                     label: Some("ackee virtual raster shader"),
                     source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(source)),
                 });
+                let (motion_formats, motion_depth_format) =
+                    crate::screen_space::motion_formats(shaders.packed_depth);
                 Some(VirtualRasterer::new(
                     &device,
                     &RasterShaders {
@@ -1149,6 +1151,8 @@ impl Renderer {
                         hdr_format: crate::post::HDR_FORMAT,
                         depth_format: DEPTH_FORMAT,
                         shadow_format: DEPTH_FORMAT,
+                        motion_formats,
+                        motion_depth_format,
                     },
                     cache,
                 ))
@@ -1908,6 +1912,8 @@ impl Renderer {
                     label: Some("ackee virtual raster shader"),
                     source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(source)),
                 });
+            let (motion_formats, motion_depth_format) =
+                crate::screen_space::motion_formats(shaders.packed_depth);
             rasterer.rebuild_pipelines(
                 &self.device,
                 &RasterShaders {
@@ -1917,6 +1923,8 @@ impl Renderer {
                     hdr_format: crate::post::HDR_FORMAT,
                     depth_format: DEPTH_FORMAT,
                     shadow_format: DEPTH_FORMAT,
+                    motion_formats,
+                    motion_depth_format,
                 },
                 cache,
             );
@@ -3355,7 +3363,11 @@ impl Renderer {
     }
 
     /// Lays out the frame's visibility buffer and the resolve passes over it.
-    fn prepare_virtual_raster(&mut self, view_projs: &[Mat4]) -> RasterFrame {
+    fn prepare_virtual_raster(
+        &mut self,
+        view_projs: &[Mat4],
+        motion: &MotionMatrices,
+    ) -> RasterFrame {
         let (Some(rasterer), Some(culler), Some(resident)) = (
             self.virtual_rasterer.as_mut(),
             self.virtual_culler.as_ref(),
@@ -3374,6 +3386,7 @@ impl Renderer {
             self.virtual_buckets.len() as u32,
             &bins,
             view_projs,
+            motion,
             draws,
         );
         if !frame.is_empty() {
@@ -3384,6 +3397,7 @@ impl Renderer {
                 culler.instances(),
                 culler.lists(),
                 self.objects.buffer(),
+                self.screen_space.previous_models(),
                 culler.generation(),
             );
         }
@@ -4091,14 +4105,17 @@ impl Renderer {
         // does is say where each one is and hand the traversal its DAG.
         let virtual_object_base =
             forward.len() + shadow_casters.iter().map(Vec::len).sum::<usize>();
-        let virtual_models: Vec<Mat4> = content
+        // Kept with their entities: the pre-pass needs last frame's matrix for each of them,
+        // which is what makes a turning statue's velocity its own and not the camera's.
+        let virtual_placed: Vec<(Option<Entity>, Mat4)> = content
             .virtual_meshes
             .iter()
             .filter(|(_, _, r)| {
                 self.virtual_meshes.contains(r.asset) && self.materials.contains(r.material)
             })
-            .map(|(_, model, _)| *model)
+            .map(|(entity, model, _)| (*entity, *model))
             .collect();
+        let virtual_models: Vec<Mat4> = virtual_placed.iter().map(|(_, model)| *model).collect();
         // One resolve pass per material, so the buckets are the distinct materials the
         // frame's virtual models name. The CPU knows them — a virtual model names one — which
         // is why there is no list built on the GPU here.
@@ -4189,15 +4206,25 @@ impl Renderer {
         if pre_pass {
             let history = &self.screen_space.history;
             let previous_view_proj = history.view_proj.unwrap_or(view_proj);
-            // Last frame's model matrices for the forward draws (the pre-pass draws a subset).
+            // Last frame's model matrices, laid out exactly like the object buffer above: the
+            // forward draws, the shadow casters, then the virtual models. The casters stand in
+            // as themselves — nothing reads their previous matrix — and are here so that the
+            // virtual models, which do have one read, land on their own indices.
+            let previous = |entity: Option<Entity>, model: Mat4| {
+                entity
+                    .and_then(|e| history.models.get(&e))
+                    .copied()
+                    .unwrap_or(model)
+            };
             let previous_models: Vec<Mat4> = forward
                 .iter()
-                .map(|d| {
-                    d.entity
-                        .and_then(|e| history.models.get(&e))
-                        .copied()
-                        .unwrap_or(d.model)
-                })
+                .map(|d| previous(d.entity, d.model))
+                .chain(shadow_casters.iter().flatten().map(|d| d.model))
+                .chain(
+                    virtual_placed
+                        .iter()
+                        .map(|&(entity, model)| previous(entity, model)),
+                )
                 .collect();
             let mut previous_joints = vec![0u8; skinned.len() * self.skin_stride as usize];
             for (i, (entity, _, renderer)) in skinned.iter().enumerate() {
@@ -4398,7 +4425,14 @@ impl Renderer {
         let virtual_view_projs: Vec<Mat4> = std::iter::once(Mat4::IDENTITY)
             .chain(cascade_view_projs.iter().copied())
             .collect();
-        self.virtual_raster_frame = self.prepare_virtual_raster(&virtual_view_projs);
+        self.virtual_raster_frame = self.prepare_virtual_raster(
+            &virtual_view_projs,
+            &MotionMatrices {
+                jittered: draw_view_proj,
+                current: view_proj,
+                previous: self.screen_space.history.view_proj.unwrap_or(view_proj),
+            },
+        );
         self.virtual_software_frame = self.prepare_virtual_software(&view_proj);
         let foliage_frame = self.foliage.prepare(
             &self.device,
@@ -5192,6 +5226,18 @@ impl Renderer {
                     // pass recovers is drawn by the second pre-pass, once the pyramid the
                     // deferred test needs has been built from this one's depth.
                     draw_meshlet_motion(&mut pass, 0);
+                    // Virtual geometry, from the visibility buffer the top of the frame filled
+                    // rather than by drawing its clusters again.
+                    if let Some(rasterer) =
+                        virtual_rasterer.filter(|_| !virtual_raster_frame.is_empty())
+                    {
+                        rasterer.record_motion(
+                            &mut pass,
+                            &virtual_raster_frame,
+                            virtual_buckets,
+                            materials,
+                        );
+                    }
                     terrain.draw_motion(
                         &mut pass,
                         &screen_space.view_group,
@@ -5613,6 +5659,11 @@ impl Renderer {
             for draw in &forward {
                 if let Some(entity) = draw.entity {
                     history.models.insert(entity, draw.model);
+                }
+            }
+            for &(entity, model) in &virtual_placed {
+                if let Some(entity) = entity {
+                    history.models.insert(entity, model);
                 }
             }
             for (entity, _, renderer) in &skinned {

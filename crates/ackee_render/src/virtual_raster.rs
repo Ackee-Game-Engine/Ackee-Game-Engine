@@ -21,6 +21,7 @@
 use bytemuck::{Pod, Zeroable};
 
 use crate::renderer::Material;
+use ackee_core::math::Mat4;
 use ackee_core::{Handle, Pool};
 
 /// The visibility buffer's format: the packed cluster and triangle, and the instance.
@@ -46,6 +47,31 @@ struct RasterUniform {
     /// What a shadow view draws with; the identity for the camera's own entries, which use the
     /// frame uniform's matrix instead.
     view_proj: [[f32; 4]; 4],
+    /// The camera's matrices, for the motion pass, which binds no frame uniform: what the
+    /// visibility buffer was drawn with, and this frame's and last frame's without the jitter.
+    jittered: [[f32; 4]; 4],
+    current: [[f32; 4]; 4],
+    previous: [[f32; 4]; 4],
+}
+
+/// The camera's three matrices the motion pass needs.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct MotionMatrices {
+    /// What the frame was drawn with, jitter included.
+    pub jittered: Mat4,
+    /// This frame's and last frame's, without it.
+    pub current: Mat4,
+    pub previous: Mat4,
+}
+
+impl Default for MotionMatrices {
+    fn default() -> Self {
+        Self {
+            jittered: Mat4::IDENTITY,
+            current: Mat4::IDENTITY,
+            previous: Mat4::IDENTITY,
+        }
+    }
 }
 
 /// A frame's virtual geometry draws, handed from the preparation to the recording.
@@ -85,8 +111,11 @@ pub(crate) struct VirtualRasterer {
     /// resolve's says "fragment", and leaves out the one list it does not read.
     raster_layout: wgpu::BindGroupLayout,
     resolve_layout: wgpu::BindGroupLayout,
+    /// The resolve's bindings again, with last frame's model matrices on the end.
+    motion_layout: wgpu::BindGroupLayout,
     raster: wgpu::RenderPipeline,
     resolve: wgpu::RenderPipeline,
+    motion: wgpu::RenderPipeline,
     shadow: wgpu::RenderPipeline,
     /// One entry per material bucket, bound with a dynamic offset. Entry 0 is the raster's,
     /// which shades nothing and only needs the bin.
@@ -106,6 +135,7 @@ pub(crate) struct VirtualRasterer {
     /// The group the raster binds, and the one the resolve binds.
     raster_group: Option<wgpu::BindGroup>,
     resolve_group: Option<wgpu::BindGroup>,
+    motion_group: Option<wgpu::BindGroup>,
     built_for: BuiltFor,
 }
 
@@ -115,6 +145,7 @@ struct BuiltFor {
     culler: u64,
     visibility: (u32, u32),
     uniform: u32,
+    previous: u64,
 }
 
 /// The shader modules and formats the pipelines are built from.
@@ -125,6 +156,10 @@ pub(crate) struct RasterShaders<'a> {
     pub hdr_format: wgpu::TextureFormat,
     pub depth_format: wgpu::TextureFormat,
     pub shadow_format: wgpu::TextureFormat,
+    /// The depth and motion pre-pass's three colour targets, in the order it attaches them.
+    pub motion_formats: [wgpu::TextureFormat; 3],
+    /// The pre-pass's own depth buffer.
+    pub motion_depth_format: wgpu::TextureFormat,
 }
 
 impl VirtualRasterer {
@@ -133,11 +168,23 @@ impl VirtualRasterer {
         shaders: &RasterShaders<'_>,
         cache: Option<&wgpu::PipelineCache>,
     ) -> Self {
-        let raster_layout = bindings(device, wgpu::ShaderStages::VERTEX, "ackee virtual raster");
+        let raster_layout = bindings(
+            device,
+            wgpu::ShaderStages::VERTEX,
+            "ackee virtual raster",
+            false,
+        );
         let resolve_layout = bindings(
             device,
             wgpu::ShaderStages::FRAGMENT,
             "ackee virtual resolve",
+            false,
+        );
+        let motion_layout = bindings(
+            device,
+            wgpu::ShaderStages::FRAGMENT,
+            "ackee virtual motion",
+            true,
         );
         let alignment = u64::from(device.limits().min_uniform_buffer_offset_alignment);
         let uniform_stride = (size_of::<RasterUniform>() as u64).div_ceil(alignment) * alignment;
@@ -223,6 +270,51 @@ impl VirtualRasterer {
             multiview_mask: None,
             cache,
         });
+        // No frame uniform: see `fs_vg_motion`. What it needs of one is in `RasterUniform`.
+        let motion = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("ackee virtual motion"),
+            layout: Some(
+                &device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                    label: Some("ackee virtual motion"),
+                    bind_group_layouts: &[
+                        None,
+                        Some(shaders.material_layout),
+                        None,
+                        Some(&motion_layout),
+                    ],
+                    immediate_size: 0,
+                }),
+            ),
+            vertex: wgpu::VertexState {
+                module: shaders.module,
+                entry_point: Some("vs_vg_resolve"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: Default::default(),
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: shaders.motion_depth_format,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::Less),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: shaders.module,
+                entry_point: Some("fs_vg_motion"),
+                compilation_options: Default::default(),
+                targets: &shaders.motion_formats.map(|format| {
+                    Some(wgpu::ColorTargetState {
+                        format,
+                        blend: None,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })
+                }),
+            }),
+            multiview_mask: None,
+            cache,
+        });
         let shadow = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("ackee virtual shadow"),
             layout: Some(
@@ -288,11 +380,14 @@ impl VirtualRasterer {
             empty,
             raster_layout,
             resolve_layout,
+            motion_layout,
             raster,
             resolve,
+            motion,
             shadow,
             raster_group: None,
             resolve_group: None,
+            motion_group: None,
             built_for: BuiltFor::default(),
         }
     }
@@ -322,7 +417,9 @@ impl VirtualRasterer {
         bins: &[(u32, u32)],
         // What each view draws with. The camera's is never read — the frame uniform carries
         // its matrix — and the cascades' are their own.
-        view_projs: &[ackee_core::math::Mat4],
+        view_projs: &[Mat4],
+        // The camera's three, which the motion pass reads out of the same uniform.
+        motion: &MotionMatrices,
         draws: bool,
     ) -> RasterFrame {
         if !draws || buckets == 0 || bins.is_empty() {
@@ -337,6 +434,7 @@ impl VirtualRasterer {
             );
             self.raster_group = None;
             self.resolve_group = None;
+            self.motion_group = None;
         }
         // A pair of entries per view — the two bins it drew into — and then one per material
         // bucket for the resolve.
@@ -350,6 +448,7 @@ impl VirtualRasterer {
             );
             self.raster_group = None;
             self.resolve_group = None;
+            self.motion_group = None;
         }
         let mut bytes = vec![0u8; entries as usize * self.uniform_stride as usize];
         for entry in 0..entries {
@@ -379,8 +478,11 @@ impl VirtualRasterer {
                 view_proj: view_projs
                     .get((entry / BINS) as usize)
                     .copied()
-                    .unwrap_or(ackee_core::math::Mat4::IDENTITY)
+                    .unwrap_or(Mat4::IDENTITY)
                     .to_cols_array_2d(),
+                jittered: motion.jittered.to_cols_array_2d(),
+                current: motion.current.to_cols_array_2d(),
+                previous: motion.previous.to_cols_array_2d(),
             };
             let at = entry as usize * self.uniform_stride as usize;
             bytes[at..at + size_of::<RasterUniform>()]
@@ -421,6 +523,9 @@ impl VirtualRasterer {
         instances: &wgpu::Buffer,
         lists: &wgpu::Buffer,
         objects: &wgpu::Buffer,
+        // Last frame's model matrices, which only the motion pass reads, and the object
+        // generation they were built for.
+        previous: (&wgpu::Buffer, u64),
         culler_generation: u64,
     ) {
         let Some(visibility) = self.visibility.as_ref() else {
@@ -431,6 +536,7 @@ impl VirtualRasterer {
             culler: culler_generation,
             visibility: visibility.size,
             uniform: self.uniform_capacity,
+            previous: previous.1,
         };
         if self.resolve_group.is_some() && self.built_for == wanted {
             return;
@@ -439,11 +545,8 @@ impl VirtualRasterer {
         fn entire(buffer: &wgpu::Buffer) -> wgpu::BindingResource<'_> {
             buffer.as_entire_binding()
         }
-        let group = |seen: &wgpu::TextureView, layout, label| {
-            device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some(label),
-                layout,
-                entries: &[
+        let group = |seen: &wgpu::TextureView, layout, label, with_previous: bool| {
+            let mut entries = vec![
                     wgpu::BindGroupEntry {
                         binding: 0,
                         resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
@@ -480,18 +583,36 @@ impl VirtualRasterer {
                         binding: 7,
                         resource: entire(objects),
                     },
-                ],
+            ];
+            if with_previous {
+                entries.push(wgpu::BindGroupEntry {
+                    binding: 8,
+                    resource: entire(previous.0),
+                });
+            }
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some(label),
+                layout,
+                entries: &entries,
             })
         };
         self.raster_group = Some(group(
             &self.empty,
             &self.raster_layout,
             "ackee virtual raster",
+            false,
         ));
         self.resolve_group = Some(group(
             &visibility.view,
             &self.resolve_layout,
             "ackee virtual resolve",
+            false,
+        ));
+        self.motion_group = Some(group(
+            &visibility.view,
+            &self.motion_layout,
+            "ackee virtual motion",
+            true,
         ));
     }
 
@@ -573,6 +694,38 @@ impl VirtualRasterer {
         }
     }
 
+    /// Writes the pre-pass's depth, velocity and normals for the pixels the visibility buffer
+    /// holds, one full-screen pass per material.
+    ///
+    /// Recorded into the pre-pass's own render pass, beside everything else that draws into it,
+    /// and after the resolve — which is not an ordering constraint but a fact: the graph runs
+    /// its passes in the order they were added, and the visibility buffer this reads was filled
+    /// at the top of the frame.
+    pub fn record_motion(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        frame: &RasterFrame,
+        buckets: &[Handle<Material>],
+        materials: &Pool<Material>,
+    ) {
+        let Some(group) = self.motion_group.as_ref() else {
+            return;
+        };
+        pass.set_pipeline(&self.motion);
+        for (bucket, handle) in buckets.iter().enumerate().take(frame.buckets as usize) {
+            let Some(material) = materials.get(*handle) else {
+                continue;
+            };
+            pass.set_bind_group(1, material.bind_group(), &[]);
+            pass.set_bind_group(
+                3,
+                group,
+                &[self.uniform_offset(bucket as u32 + self.views * BINS)],
+            );
+            pass.draw(0..3, 0..1);
+        }
+    }
+
     /// Copies every view's bin counts into its draws' instance counts.
     ///
     /// Recorded once, before any of the passes that issue them and outside the frame graph: a
@@ -637,6 +790,7 @@ impl VirtualRasterer {
         });
         self.raster_group = None;
         self.resolve_group = None;
+        self.motion_group = None;
     }
 }
 
@@ -655,6 +809,7 @@ fn bindings(
     device: &wgpu::Device,
     stage: wgpu::ShaderStages,
     label: &'static str,
+    previous: bool,
 ) -> wgpu::BindGroupLayout {
     let storage = |binding| wgpu::BindGroupLayoutEntry {
         binding,
@@ -666,9 +821,7 @@ fn bindings(
         },
         count: None,
     };
-    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-        label: Some(label),
-        entries: &[
+    let mut entries = vec![
             wgpu::BindGroupLayoutEntry {
                 binding: 0,
                 visibility: stage,
@@ -707,7 +860,14 @@ fn bindings(
             // the resolve needs a model matrix in the fragment stage, and that group is
             // visible to the vertex stage alone.
             storage(7),
-        ],
+    ];
+    // Last frame's model matrices, for the motion pass alone.
+    if previous {
+        entries.push(storage(8));
+    }
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some(label),
+        entries: &entries,
     })
 }
 
@@ -717,7 +877,7 @@ mod tests {
 
     #[test]
     fn the_gpu_structs_are_the_size_the_shaders_read() {
-        assert_eq!(size_of::<RasterUniform>(), 96);
+        assert_eq!(size_of::<RasterUniform>(), 288);
         assert_eq!(
             MAX_TRIANGLES as usize,
             ackee_geometry::dag::MAX_CLUSTER_TRIANGLES

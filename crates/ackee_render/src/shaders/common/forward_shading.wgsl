@@ -268,13 +268,13 @@ fn shade_lit(in: VertexOut, front_facing: bool, screen_ao: f32) -> vec4<f32> {
     var direct: vec3<f32>;
     if layered {
         direct = layered_light_contribution(surface, v, l, frame.light_color.rgb)
-            * shadow_factor(in.world_position, geometry_normal, n_dot_l, view_depth);
+            * main_light_shadow(in.clip_position, in.world_position, geometry_normal, n_dot_l, view_depth);
         for (var i = 0u; i < frame.light_counts.x; i++) {
             direct += layered_light_contribution(surface, v, normalize(-frame.extra_directions[i].xyz), frame.extra_colors[i].rgb);
         }
     } else {
         direct = light_contribution(n, v, l, frame.light_color.rgb, albedo.rgb, metallic, shading_roughness, f0)
-            * shadow_factor(in.world_position, geometry_normal, n_dot_l, view_depth);
+            * main_light_shadow(in.clip_position, in.world_position, geometry_normal, n_dot_l, view_depth);
         for (var i = 0u; i < frame.light_counts.x; i++) {
             direct += light_contribution(n, v, normalize(-frame.extra_directions[i].xyz), frame.extra_colors[i].rgb, albedo.rgb, metallic, shading_roughness, f0);
         }
@@ -319,7 +319,7 @@ fn shade_lit(in: VertexOut, front_facing: bool, screen_ao: f32) -> vec4<f32> {
         }
 #ifndef TIER_FULL
         direct += wrap_diffuse(dot(n, l), frame.light_color.rgb, albedo.rgb)
-            * shadow_factor(in.world_position, geometry_normal, n_dot_l, view_depth);
+            * main_light_shadow(in.clip_position, in.world_position, geometry_normal, n_dot_l, view_depth);
 #endif
     }
 

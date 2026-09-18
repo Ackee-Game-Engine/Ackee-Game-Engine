@@ -1072,6 +1072,19 @@ pub(crate) fn grading_from(
 }
 
 /// The renderer's post-processing settings for the scene-wide settings in force.
+/// The renderer's shadow settings from a scene's or a profile's.
+pub(crate) fn shadow_settings_from(
+    shadows: &ackee_scene::format::ShadowsDesc,
+) -> ackee_render::shadows::ShadowSettings {
+    ackee_render::shadows::ShadowSettings {
+        distance: shadows.distance,
+        cascades: shadows.cascades,
+        resolution: shadows.resolution,
+        soft: shadows.soft,
+        contact: shadows.contact,
+    }
+}
+
 pub(crate) fn post_settings_from(
     settings: &ackee_scene::volume::RenderSettings,
 ) -> ackee_render::PostSettings {

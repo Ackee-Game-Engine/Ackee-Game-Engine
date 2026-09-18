@@ -36,7 +36,7 @@ use crate::reflection_probes::{PlacedProbe, ReflectionProbes, ReflectionShaders}
 use crate::screen_space::{MotionVertexLayouts, MotionView, ScreenShaders, ScreenSpace};
 use crate::shader::{ShaderError, ShaderSources};
 use crate::shadows::{
-    CASCADE_SIZE, LOCAL_SHADOW_LAYERS_PER_LIGHT, LOCAL_SHADOW_SIZE, MAX_SHADOW_VIEWS, ShadowMaps,
+    LOCAL_SHADOW_LAYERS_PER_LIGHT, LOCAL_SHADOW_SIZE, MAX_SHADOW_VIEWS, ShadowMaps,
 };
 use crate::virtual_cull::{VirtualCuller, VirtualDraw, VirtualFrame, VirtualView};
 use crate::virtual_geometry::{
@@ -382,6 +382,11 @@ struct FrameUniform {
     reflections: [f32; 4],
     /// x: the debug view
     debug: [u32; 4],
+    /// x: how wide the sun's penumbra grows per metre between a surface and what shadows it
+    /// (0 for hard shadows), y: 1 when a local light's radius softens its shadow, z: how far
+    /// the contact shadows march in metres (0 when off), w: the near plane of a local light's
+    /// shadow projection
+    soft_shadows: [f32; 4],
 }
 
 /// What the scene view shows instead of the lit scene, to inspect how a frame is built.
@@ -942,6 +947,8 @@ enum Target {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct FrameTextures {
     ambient_occlusion: bool,
+    /// Whether the contact march's mask is bound rather than the 1x1 white one.
+    contact_shadows: bool,
     /// Whether the screen-space reflections' target is bound rather than the 1x1 empty one.
     reflections: bool,
     /// The screen-space targets' generation.
@@ -1023,6 +1030,8 @@ pub struct Renderer {
     post: crate::post::PostProcess,
     /// Cascade and spot/point shadow maps for the current tier.
     shadow_maps: ShadowMaps,
+    /// How far the shadows reach, how finely they are sampled and how soft they are.
+    shadow_settings: crate::shadows::ShadowSettings,
     /// Every shadow view's matrix, at [`Renderer::shadow_view_stride`] (dynamic offsets).
     shadow_bind_group: wgpu::BindGroup,
     shadow_light_buffer: wgpu::Buffer,
@@ -1380,7 +1389,8 @@ impl Renderer {
             _ => &object_chunk_layout,
         };
 
-        let shadow_maps = ShadowMaps::new(&device, caps.tier == Tier::Full);
+        let shadow_settings = crate::shadows::ShadowSettings::default();
+        let shadow_maps = ShadowMaps::new(&device, caps.tier == Tier::Full, &shadow_settings);
         let shadow_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("ackee shadow sampler"),
             address_mode_u: wgpu::AddressMode::ClampToEdge,
@@ -1437,8 +1447,7 @@ impl Renderer {
             !caps.float_render_targets,
             cache,
         );
-        let subsurface =
-            crate::subsurface::SubsurfaceGpu::new(&device, &shaders.subsurface, cache);
+        let subsurface = crate::subsurface::SubsurfaceGpu::new(&device, &shaders.subsurface, cache);
         let photometric_profiles = PhotometricAtlas::new(&device, &queue);
         // Before the pipelines: the meshlet draws bind its tables as group 3, so their layout
         // has to exist before a pipeline layout can name it.
@@ -1532,6 +1541,7 @@ impl Renderer {
                 skin: &skin_layout,
                 meshlet: meshlets.as_ref().map(MeshletRenderer::draw_layout),
                 mesh_shaders: caps.mesh_shaders,
+                coloured_shadows: caps.tier == Tier::Full,
             },
             &shaders,
             cache,
@@ -1707,6 +1717,10 @@ impl Renderer {
                     .then(|| screen_space.previous_colour_view()),
                 photometric_profiles: (caps.tier == Tier::Full)
                     .then_some(&photometric_profiles.view),
+                // Nothing has marched yet, and nothing has tinted: white on both counts.
+                contact_shadows: (caps.tier == Tier::Full)
+                    .then(|| screen_space.contact_view(false)),
+                shadow_tint: shadow_maps.tint_array.as_ref(),
             },
         );
 
@@ -1761,6 +1775,7 @@ impl Renderer {
             last_cluster_inputs: None,
             shadow_light_layout,
             shadow_maps,
+            shadow_settings,
             shadow_bind_group,
             shadow_light_buffer,
             shadow_view_stride,
@@ -2025,8 +2040,24 @@ impl Renderer {
                 traced_reflections: self.traced_reflections_view(),
                 scene_colour: self.scene_colour_view(),
                 photometric_profiles: self.photometric_view(),
+                contact_shadows: self.contact_shadow_view(),
+                shadow_tint: self.shadow_tint_view(),
             },
         );
+    }
+
+    /// What the contact march left of the main light, or white where it is off. The Full
+    /// tier only, and white there too until a frame has both the pre-pass and the setting.
+    fn contact_shadow_view(&self) -> Option<&wgpu::TextureView> {
+        (self.caps.tier == Tier::Full).then(|| {
+            self.screen_space
+                .contact_view(self.frame_textures.contact_shadows)
+        })
+    }
+
+    /// The coloured shadow layer a transparent caster writes. The Full tier only.
+    fn shadow_tint_view(&self) -> Option<&wgpu::TextureView> {
+        self.shadow_maps.tint_array.as_ref()
     }
 
     /// The photometric profiles a spot light can be shaped by, as one array texture.
@@ -2348,6 +2379,7 @@ impl Renderer {
                 skin: &self.skin_layout,
                 meshlet: self.meshlets.as_ref().map(MeshletRenderer::draw_layout),
                 mesh_shaders: full && self.caps.mesh_shaders,
+                coloured_shadows: full,
             },
             &shaders,
             cache,
@@ -2516,7 +2548,7 @@ impl Renderer {
         if self.clusters.is_full() != full {
             clusters = Some((
                 ClusterData::new(&self.device, full, &shaders.clusters(), cache),
-                ShadowMaps::new(&self.device, full),
+                ShadowMaps::new(&self.device, full, &self.shadow_settings),
             ));
         } else if full {
             self.clusters
@@ -2575,6 +2607,10 @@ impl Renderer {
                     traced_reflections: self.traced_reflections_view(),
                     scene_colour: self.scene_colour_view(),
                     photometric_profiles: self.photometric_view(),
+                    // The maps being swapped in, not the ones being replaced: a tier that
+                    // has no tint layer must not have its binding either.
+                    contact_shadows: self.contact_shadow_view(),
+                    shadow_tint: shadow_maps.tint_array.as_ref(),
                 },
             );
             self.clusters = clusters;
@@ -2952,6 +2988,28 @@ impl Renderer {
     }
 
     /// Bloom and exposure settings.
+    /// How far the main light's shadows reach, how finely they are sampled and how soft
+    /// they are.
+    pub fn shadow_settings(&self) -> crate::shadows::ShadowSettings {
+        self.shadow_settings
+    }
+
+    /// Sets them. A change of resolution or cascade count rebuilds the shadow maps and the
+    /// frame bind group that holds them, so this is not a per-frame call; the distance and the
+    /// two filters are read afresh each frame and cost nothing to change.
+    pub fn set_shadow_settings(&mut self, settings: crate::shadows::ShadowSettings) {
+        if settings == self.shadow_settings {
+            return;
+        }
+        let rebuild = settings.reallocates(&self.shadow_settings);
+        self.shadow_settings = settings;
+        if rebuild {
+            self.shadow_maps =
+                ShadowMaps::new(&self.device, self.caps.tier == Tier::Full, &settings);
+            self.rebuild_frame_bind_group();
+        }
+    }
+
     pub fn post_settings(&self) -> crate::post::PostSettings {
         self.post.settings
     }
@@ -4250,6 +4308,7 @@ impl Renderer {
         } else {
             0
         };
+        let shadow_settings = self.shadow_settings;
         let cascades = if !light.shadows {
             Vec::new()
         } else if camera.perspective {
@@ -4260,10 +4319,16 @@ impl Renderer {
                 camera.far,
                 light_transform.forward(),
                 cascade_count,
+                &shadow_settings,
             )
         } else {
             let focus = camera.position + camera.forward * SHADOW_FOCUS_DISTANCE;
-            crate::shadows::orthographic_cascades(focus, light_transform.forward(), cascade_count)
+            crate::shadows::orthographic_cascades(
+                focus,
+                light_transform.forward(),
+                cascade_count,
+                &shadow_settings,
+            )
         };
         // Point and spot lights whose range reaches into the view (perspective cameras only),
         // nearest first when there are more than the tier's budget, binned into clusters.
@@ -4412,11 +4477,18 @@ impl Renderer {
         // every other screen-space effect does. The Full tier only -- the Downlevel one wraps
         // its lighting in the forward shader instead and needs no pass at all.
         let subsurface = self.caps.tier == Tier::Full && self.subsurface.any();
+        // The soft filter and the contact march are the Full tier's: Downlevel has neither the
+        // texture loads one needs nor the depth copy the other marches. The contact march also
+        // needs the pre-pass, which it therefore asks for.
+        let soft_shadows = self.caps.tier == Tier::Full && self.shadow_settings.soft;
+        let coloured_shadows = self.caps.tier == Tier::Full;
+        let contact_shadows = self.caps.tier == Tier::Full && self.shadow_settings.contact;
         let pre_pass = taa
             || ambient_occlusion.is_some()
             || reflections.is_some()
             || effects.wanted()
-            || subsurface;
+            || subsurface
+            || contact_shadows;
         if effects.wanted() {
             self.camera_effects
                 .ensure_targets(&self.device, self.width, self.height);
@@ -4453,6 +4525,7 @@ impl Renderer {
         }
         let frame_textures = FrameTextures {
             ambient_occlusion: ambient_occlusion.is_some(),
+            contact_shadows,
             reflections: reflections.is_some(),
             screen_generation: self.screen_space.generation,
             traced_reflections,
@@ -4539,8 +4612,22 @@ impl Renderer {
             shadow_params: [
                 f32::from(u8::from(light.shadows)),
                 cascades.len() as f32,
-                1.0 / CASCADE_SIZE as f32,
+                1.0 / self.shadow_maps.size as f32,
                 1.0 / LOCAL_SHADOW_SIZE as f32,
+            ],
+            soft_shadows: [
+                // The sun's own width, as the metres of penumbra a metre of gap opens up:
+                // twice the tangent of its half angle. The filter is off without it.
+                match soft_shadows {
+                    true => 2.0 * (light.angular_diameter.max(0.0).to_radians() * 0.5).tan(),
+                    false => 0.0,
+                },
+                f32::from(u8::from(soft_shadows)),
+                match contact_shadows {
+                    true => crate::screen_space::CONTACT_DISTANCE,
+                    false => 0.0,
+                },
+                crate::shadows::LOCAL_SHADOW_NEAR,
             ],
         };
         self.queue
@@ -4613,6 +4700,10 @@ impl Renderer {
         let mut transparent = Vec::new();
         // Opaque meshes (with their bounds) that may cast shadows into some shadow view.
         let mut shadow_candidates: Vec<(Draw, Aabb)> = Vec::new();
+        // Transparent casters, for the coloured shadow layer. They are gathered here rather
+        // than taken from the forward list because a stained window can be off screen and
+        // still colour the floor it lights: the camera's frustum has nothing to say about it.
+        let mut tint_candidates: Vec<(Draw, Aabb)> = Vec::new();
         // Meshes to voxelize: opaque ones wherever they are, since indirect light comes from
         // what the camera can't see as much as from what it can.
         // Where the probes trace, the clipmap has nothing left to do: it is built only if the
@@ -4732,6 +4823,9 @@ impl Renderer {
             if !shadow_views.is_empty() && !transparent_template {
                 shadow_candidates.push((draw, bounds));
             }
+            if coloured_shadows && transparent_template && !shadow_views.is_empty() {
+                tint_candidates.push((draw, bounds));
+            }
         }
         let handle_order = |material: Handle<Material>, mesh: Handle<GpuMesh>| {
             (material.to_bits(), mesh.to_bits())
@@ -4813,12 +4907,39 @@ impl Renderer {
             .chain(on_foot)
             .chain(transparent.into_iter().map(|(_, draw)| draw))
             .collect();
+        // The coloured shadow layer's casters, per cascade, each carrying the object slot it
+        // will be uploaded into: after the forward draws and the depth casters, in the order
+        // the cascades are drawn.
+        let mut tint_object =
+            (forward.len() + shadow_casters.iter().map(Vec::len).sum::<usize>()) as u32;
+        let tint_casters: Vec<Vec<(u32, Draw)>> = cascades
+            .iter()
+            .enumerate()
+            .map(|(index, _)| {
+                let frustum = Frustum::new(&shadow_views[index]);
+                let casters: Vec<(u32, Draw)> = tint_candidates
+                    .iter()
+                    .filter(|(d, bounds)| d.key.skinned || frustum.intersects(&d.model, bounds))
+                    .map(|(d, _)| {
+                        let object = tint_object;
+                        tint_object += 1;
+                        (object, *d)
+                    })
+                    .collect();
+                casters
+            })
+            .collect();
+        let tint_models: Vec<Mat4> = tint_casters
+            .iter()
+            .flatten()
+            .map(|(_, draw)| draw.model)
+            .collect();
 
         // Virtual geometry's instances. They take no part in the draw lists above: nothing
         // about them is decided on the CPU, down to which clusters exist, so all the frame
         // does is say where each one is and hand the traversal its DAG.
         let virtual_object_base =
-            forward.len() + shadow_casters.iter().map(Vec::len).sum::<usize>();
+            forward.len() + shadow_casters.iter().map(Vec::len).sum::<usize>() + tint_models.len();
         // Kept with their entities: the pre-pass needs last frame's matrix for each of them,
         // which is what makes a turning statue's velocity its own and not the camera's.
         let virtual_placed: Vec<(Option<Entity>, Mat4)> = content
@@ -4904,11 +5025,13 @@ impl Renderer {
             }
         }
 
-        // Objects: the forward draws, then each shadow view's casters, then the virtual models.
+        // Objects: the forward draws, then each shadow view's casters, then the coloured
+        // shadow layer's, then the virtual models.
         let objects: Vec<ObjectUniform> = forward
             .iter()
             .chain(shadow_casters.iter().flatten())
             .map(|d| ObjectUniform::new(&d.model))
+            .chain(tint_models.iter().map(ObjectUniform::new))
             .chain(virtual_models.iter().map(ObjectUniform::new))
             .collect();
         let object_layout = match (&self.object_storage_layout, self.caps.tier) {
@@ -4934,6 +5057,7 @@ impl Renderer {
                 .iter()
                 .map(|d| previous(d.entity, d.model))
                 .chain(shadow_casters.iter().flatten().map(|d| d.model))
+                .chain(tint_models.iter().copied())
                 .chain(
                     virtual_placed
                         .iter()
@@ -4968,6 +5092,15 @@ impl Renderer {
             if let Some(settings) = ambient_occlusion {
                 self.screen_space
                     .prepare_ao(&self.queue, &camera.projection, settings);
+            }
+            if contact_shadows {
+                self.screen_space.prepare_contact(
+                    &self.queue,
+                    &camera.projection,
+                    &view_proj_view(camera).inverse(),
+                    light_transform.forward(),
+                    shadow_settings,
+                );
             }
             if let Some(settings) = reflections {
                 self.screen_space
@@ -5835,6 +5968,66 @@ impl Renderer {
         }
         let overdraw = self.debug_view == DebugView::Overdraw;
         let mut forward_reads = vec![shadow_map, local_shadow_maps, light_clusters];
+        // The coloured shadow layer, one pass per cascade: cleared to white, then every
+        // transparent caster the cascade can see multiplying what it transmits into it. It
+        // runs even with nothing to draw, because a layer left over from last frame would
+        // tint this one; a clear of a quarter-size map is what being correct costs.
+        if let (Some(tints), true) = (shadow_maps.tint_array.as_ref(), cascade_passes > 0) {
+            let layer_count = cascade_passes.min(shadow_maps.tint_layers.len());
+            let tint_target = graph.import("coloured shadows", tints);
+            graph.add_pass("coloured shadows", &[], &[tint_target], move |ctx| {
+                for (cascade, casters) in tint_casters.iter().enumerate().take(layer_count) {
+                    let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("ackee coloured shadow view"),
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view: &shadow_maps.tint_layers[cascade],
+                            depth_slice: None,
+                            resolve_target: None,
+                            ops: wgpu::Operations {
+                                load: wgpu::LoadOp::Clear(wgpu::Color::WHITE),
+                                store: wgpu::StoreOp::Store,
+                            },
+                        })],
+                        depth_stencil_attachment: None,
+                        timestamp_writes: None,
+                        occlusion_query_set: None,
+                        multiview_mask: None,
+                    });
+                    let view_offset = (cascade as u64 * shadow_view_stride) as u32;
+                    let mut current = None;
+                    for &(object, draw) in casters {
+                        let (Some(pipeline), Some(mesh), Some(material)) = (
+                            scene.tint(draw.key.skinned),
+                            meshes.get(draw.mesh),
+                            materials.get(draw.material),
+                        ) else {
+                            continue;
+                        };
+                        if current != Some(draw.key.skinned) {
+                            pass.set_pipeline(pipeline);
+                            pass.set_bind_group(0, shadow_bind_group, &[view_offset]);
+                            current = Some(draw.key.skinned);
+                        }
+                        pass.set_bind_group(1, &material.bind_group, &[]);
+                        let (offset, instance) = objects.locate(object);
+                        pass.set_bind_group(2, &objects.bind_group, offset.as_slice());
+                        pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
+                        if let Some(skin) = draw.skin_offset {
+                            pass.set_bind_group(3, skin_bind_group, &[skin]);
+                            let skin_buffer =
+                                mesh.skin_buffer.as_ref().expect("a skinned draw has one");
+                            pass.set_vertex_buffer(1, skin_buffer.slice(..));
+                        }
+                        pass.set_index_buffer(
+                            mesh.index_buffer.slice(..),
+                            wgpu::IndexFormat::Uint32,
+                        );
+                        pass.draw_indexed(0..mesh.index_count, 0, instance..instance + 1);
+                    }
+                }
+            });
+            forward_reads.push(tint_target);
+        }
         if let Some(compute) = particle_compute {
             let particles = graph.declare("particle instances");
             graph.add_pass("particle simulation", &[], &[particles], |ctx| {
@@ -6026,6 +6219,13 @@ impl Renderer {
                     screen_space.run_ao(ctx.encoder);
                 });
                 forward_reads.push(ao);
+            }
+            if contact_shadows {
+                let contact = graph.import("contact shadows", screen_space.contact_view(true));
+                graph.add_pass("contact shadows", &[scene_depth], &[contact], |ctx| {
+                    screen_space.run_contact(ctx.encoder);
+                });
+                forward_reads.push(contact);
             }
             // The depth pyramid, from the depth the pre-pass has just drawn — which is every
             // static mesh, so it is this frame's whole opaque depth rather than a phase of it.
@@ -6920,6 +7120,7 @@ struct BuiltShaders {
     shadow: String,
     cluster_bounds: String,
     cluster_cull: String,
+    contact_shadows: String,
     post: String,
     exposure: String,
     camera_effects: String,
@@ -6999,6 +7200,7 @@ impl BuiltShaders {
             shadow: sources.build("shadow.wgsl", defines)?,
             cluster_bounds: sources.build("clustered/bounds.wgsl", defines)?,
             cluster_cull: sources.build("clustered/cull.wgsl", defines)?,
+            contact_shadows: sources.build("contact_shadows.wgsl", defines)?,
             post: sources.build("post.wgsl", defines)?,
             exposure: sources.build("exposure.wgsl", defines)?,
             camera_effects: sources.build("camera_effects.wgsl", defines)?,
@@ -7093,6 +7295,7 @@ impl BuiltShaders {
 
     fn screen(&self) -> ScreenShaders<'_> {
         ScreenShaders {
+            contact_shadows: &self.contact_shadows,
             motion: &self.motion,
             ao: &self.ao,
             ssr: &self.ssr,
@@ -7491,6 +7694,8 @@ struct SceneLayouts<'a> {
     meshlet: Option<&'a wgpu::BindGroupLayout>,
     /// Whether a mesh pipeline can be built beside every meshlet one.
     mesh_shaders: bool,
+    /// Whether the tier has a coloured shadow layer to draw into.
+    coloured_shadows: bool,
 }
 
 struct ScenePipelines {
@@ -7506,11 +7711,18 @@ struct ScenePipelines {
     overdraw: [wgpu::RenderPipeline; 2],
     /// Shadow pipelines: `[opaque, masked]` × `[static, skinned]`.
     shadows: [[wgpu::RenderPipeline; 2]; 2],
+    /// The coloured shadow layer's, `[static, skinned]`. Empty on Downlevel, which has no
+    /// layer to draw into.
+    tints: Vec<wgpu::RenderPipeline>,
 }
 
 impl ScenePipelines {
     fn shadow(&self, masked: bool, skinned: bool) -> &wgpu::RenderPipeline {
         &self.shadows[usize::from(masked)][usize::from(skinned)]
+    }
+
+    fn tint(&self, skinned: bool) -> Option<&wgpu::RenderPipeline> {
+        self.tints.get(usize::from(skinned))
     }
 }
 
@@ -7835,6 +8047,71 @@ fn create_scene_pipelines(
             cache,
         })
     };
+    // The coloured shadow layer. It reads the same vertices and material as a masked shadow
+    // -- UVs and the base colour texture -- and writes a colour rather than only a depth, so
+    // it borrows the masked vertex entry points and multiplies into the target.
+    let tint = |skinned: bool| {
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("ackee coloured shadow layout"),
+            bind_group_layouts: &[
+                Some(layouts.shadow_light),
+                Some(layouts.material),
+                Some(layouts.object),
+                skinned.then_some(layouts.skin),
+            ],
+            immediate_size: 0,
+        });
+        let vertex = wgpu::VertexBufferLayout {
+            array_stride: size_of::<Vertex>() as u64,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &masked_attributes,
+        };
+        let buffers = [Some(vertex), Some(skin_vertex_layout.clone())];
+        // result = source * destination: every caster in the way multiplies what it lets
+        // through, and two panes tint twice.
+        let multiply = wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::Dst,
+            dst_factor: wgpu::BlendFactor::Zero,
+            operation: wgpu::BlendOperation::Add,
+        };
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("ackee coloured shadow pipeline"),
+            layout: Some(&layout),
+            vertex: wgpu::VertexState {
+                module: &shadow_shader,
+                entry_point: Some(match skinned {
+                    true => "vs_shadow_masked_skinned",
+                    false => "vs_shadow_masked",
+                }),
+                compilation_options: Default::default(),
+                buffers: &buffers[..1 + usize::from(skinned)],
+            },
+            primitive: wgpu::PrimitiveState {
+                cull_mode: None,
+                ..Default::default()
+            },
+            // No depth: the layer is half the cascade's size, and a render pass wants every
+            // attachment the same. A caster hidden behind a wall tints a shadow the wall has
+            // already made black, so the test buys nothing here.
+            depth_stencil: None,
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &shadow_shader,
+                entry_point: Some("fs_shadow_tint"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: crate::shadows::TINT_FORMAT,
+                    blend: Some(wgpu::BlendState {
+                        color: multiply,
+                        alpha: multiply,
+                    }),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache,
+        })
+    };
     let overdraw = |skinned: bool| {
         let (layout, vertex_entry, buffers): (_, _, &[Option<wgpu::VertexBufferLayout<'_>>]) =
             if skinned {
@@ -7901,6 +8178,10 @@ fn create_scene_pipelines(
             [shadow(false, false), shadow(false, true)],
             [shadow(true, false), shadow(true, true)],
         ],
+        tints: match layouts.coloured_shadows {
+            true => vec![tint(false), tint(true)],
+            false => Vec::new(),
+        },
     }
 }
 

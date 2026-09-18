@@ -24,7 +24,7 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 
-use ackee_core::math::{Mat4, Vec2};
+use ackee_core::math::{Mat4, Vec2, Vec3};
 use ackee_ecs::Entity;
 use bytemuck::{Pod, Zeroable};
 
@@ -85,6 +85,27 @@ struct AoParams {
     texel: [f32; 4],
 }
 
+/// How far the contact march reaches, in metres. Half a metre is the range a cascade is worst
+/// at and a range the march can walk in a handful of steps.
+pub(crate) const CONTACT_DISTANCE: f32 = 0.5;
+/// How thick a surface the depth buffer holds is taken to be, in metres. Past this the ray has
+/// found a different object seen edge on rather than a blocker between it and the sun.
+const CONTACT_THICKNESS: f32 = 0.2;
+/// Steps of the march. Sixteen over half a metre is a step every three centimetres.
+const CONTACT_STEPS: f32 = 16.0;
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct ContactParams {
+    inverse_projection: [[f32; 4]; 4],
+    projection: [[f32; 4]; 4],
+    /// xyz: the direction the light travels, in view space.
+    light_direction: [f32; 4],
+    /// x: how far the march reaches in metres, y: how thick a surface is, z: steps, w: on
+    settings: [f32; 4],
+    texel: [f32; 4],
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct SsrParams {
@@ -114,6 +135,7 @@ pub(crate) struct MotionHistory {
 pub(crate) struct ScreenShaders<'a> {
     pub motion: &'a str,
     pub ao: &'a str,
+    pub contact_shadows: &'a str,
     pub ssr: &'a str,
     pub taa: &'a str,
     /// The shaders pack depth into 8-bit channels (`DEPTH_PACKED`).
@@ -152,6 +174,8 @@ struct Targets {
     normal: wgpu::TextureView,
     ao_raw: wgpu::TextureView,
     ao: wgpu::TextureView,
+    /// How much of the main light the screen-space march left at each pixel.
+    contact: wgpu::TextureView,
     output: wgpu::TextureView,
     history: wgpu::TextureView,
     /// The reflections this frame traced, and the finished colour of the last one they read.
@@ -159,10 +183,12 @@ struct Targets {
     previous_colour: wgpu::Texture,
     previous_colour_view: wgpu::TextureView,
     ao_params: wgpu::Buffer,
+    contact_params: wgpu::Buffer,
     ssr_params: wgpu::Buffer,
     taa_params: wgpu::Buffer,
     ao_group: wgpu::BindGroup,
     blur_group: wgpu::BindGroup,
+    contact_group: wgpu::BindGroup,
     ssr_group: wgpu::BindGroup,
 }
 
@@ -173,12 +199,14 @@ pub(crate) struct ScreenSpace {
     object_layout: wgpu::BindGroupLayout,
     skin_layout: wgpu::BindGroupLayout,
     ao_layout: wgpu::BindGroupLayout,
+    contact_layout: wgpu::BindGroupLayout,
     blur_layout: wgpu::BindGroupLayout,
     ssr_layout: wgpu::BindGroupLayout,
     taa_layout: wgpu::BindGroupLayout,
     /// `[opaque, masked]` × `[static, skinned]`.
     motion: [[wgpu::RenderPipeline; 2]; 2],
     ao: wgpu::RenderPipeline,
+    contact: wgpu::RenderPipeline,
     blur: wgpu::RenderPipeline,
     ssr: wgpu::RenderPipeline,
     taa: wgpu::RenderPipeline,
@@ -274,6 +302,10 @@ impl ScreenSpace {
         let depth = wgpu::TextureSampleType::Float { filterable: false };
         let ao_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("ackee ao layout"),
+            entries: &[buffer_entry(0, uniform, false, fragment), texture(1, depth)],
+        });
+        let contact_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("ackee contact shadows layout"),
             entries: &[buffer_entry(0, uniform, false, fragment), texture(1, depth)],
         });
         let blur_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -398,7 +430,13 @@ impl ScreenSpace {
             device,
             shaders,
             [&view_layout, material_layout, &object_layout, &skin_layout],
-            [&ao_layout, &blur_layout, &ssr_layout, &taa_layout],
+            [
+                &ao_layout,
+                &contact_layout,
+                &blur_layout,
+                &ssr_layout,
+                &taa_layout,
+            ],
             vertex,
             cache,
         );
@@ -423,11 +461,13 @@ impl ScreenSpace {
             object_layout,
             skin_layout,
             ao_layout,
+            contact_layout,
             blur_layout,
             ssr_layout,
             taa_layout,
             motion: pipelines.motion,
             ao: pipelines.ao,
+            contact: pipelines.contact,
             blur: pipelines.blur,
             ssr: pipelines.ssr,
             taa: pipelines.taa,
@@ -472,6 +512,7 @@ impl ScreenSpace {
             ],
             [
                 &self.ao_layout,
+                &self.contact_layout,
                 &self.blur_layout,
                 &self.ssr_layout,
                 &self.taa_layout,
@@ -569,6 +610,13 @@ impl ScreenSpace {
             AO_FORMAT,
             U::RENDER_ATTACHMENT | U::TEXTURE_BINDING,
         );
+        let contact = texture(
+            "ackee contact shadows",
+            width,
+            height,
+            AO_FORMAT,
+            U::RENDER_ATTACHMENT | U::TEXTURE_BINDING,
+        );
         let output = texture(
             "ackee taa output",
             width,
@@ -615,6 +663,10 @@ impl ScreenSpace {
             view_formats: &[],
         });
         let ao_params = uniform("ackee ao params", size_of::<AoParams>() as u64);
+        let contact_params = uniform(
+            "ackee contact shadow params",
+            size_of::<ContactParams>() as u64,
+        );
         let ssr_params = uniform("ackee reflection params", size_of::<SsrParams>() as u64);
         let taa_params = uniform("ackee taa params", size_of::<TaaParams>() as u64);
         let previous_colour_view = previous_colour.create_view(&Default::default());
@@ -658,6 +710,20 @@ impl ScreenSpace {
                 },
             ],
         });
+        let contact_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("ackee contact shadows"),
+            layout: &self.contact_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: contact_params.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&depth),
+                },
+            ],
+        });
         let blur_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("ackee ao blur"),
             layout: &self.blur_layout,
@@ -685,16 +751,19 @@ impl ScreenSpace {
             normal,
             ao_raw,
             ao,
+            contact,
             output,
             history,
             reflections,
             previous_colour,
             previous_colour_view,
             ao_params,
+            contact_params,
             ssr_params,
             taa_params,
             ao_group,
             blur_group,
+            contact_group,
             ssr_group,
         });
         self.history_valid = false;
@@ -780,6 +849,14 @@ impl ScreenSpace {
     pub fn ao_view(&self, enabled: bool) -> &wgpu::TextureView {
         match (&self.targets, enabled) {
             (Some(targets), true) => &targets.ao,
+            _ => &self.white,
+        }
+    }
+
+    /// The main light's contact shadows, or white where they are off.
+    pub fn contact_view(&self, enabled: bool) -> &wgpu::TextureView {
+        match (&self.targets, enabled) {
+            (Some(targets), true) => &targets.contact,
             _ => &self.white,
         }
     }
@@ -1037,6 +1114,50 @@ impl ScreenSpace {
         fullscreen(encoder, &targets.ao, &self.blur, &targets.blur_group);
     }
 
+    /// Writes the contact march's parameters: where the light is in view space, and how far
+    /// and how finely to walk towards it.
+    pub fn prepare_contact(
+        &self,
+        queue: &wgpu::Queue,
+        projection: &Mat4,
+        view: &Mat4,
+        light_direction: Vec3,
+        settings: crate::shadows::ShadowSettings,
+    ) {
+        let targets = self.targets.as_ref().expect("targets are created first");
+        // The light travels a direction, not a position, so the view's rotation is all of it.
+        let in_view = view.transform_vector3(light_direction).normalize_or_zero();
+        let params = ContactParams {
+            inverse_projection: projection.inverse().to_cols_array_2d(),
+            projection: projection.to_cols_array_2d(),
+            light_direction: in_view.extend(0.0).to_array(),
+            settings: [
+                CONTACT_DISTANCE,
+                CONTACT_THICKNESS,
+                CONTACT_STEPS,
+                f32::from(u8::from(settings.contact)),
+            ],
+            texel: [
+                1.0 / targets.width as f32,
+                1.0 / targets.height as f32,
+                targets.width as f32,
+                targets.height as f32,
+            ],
+        };
+        queue.write_buffer(&targets.contact_params, 0, bytemuck::bytes_of(&params));
+    }
+
+    /// The contact march, over the whole frame.
+    pub fn run_contact(&self, encoder: &mut wgpu::CommandEncoder) {
+        let targets = self.targets.as_ref().expect("targets are created first");
+        fullscreen(
+            encoder,
+            &targets.contact,
+            &self.contact,
+            &targets.contact_group,
+        );
+    }
+
     /// Writes the TAA parameters: the camera's reprojection and whether history exists.
     pub fn prepare_taa(&self, queue: &wgpu::Queue, current: &Mat4) {
         let targets = self.targets.as_ref().expect("targets are created first");
@@ -1112,6 +1233,7 @@ impl ScreenSpace {
 struct Pipelines {
     motion: [[wgpu::RenderPipeline; 2]; 2],
     ao: wgpu::RenderPipeline,
+    contact: wgpu::RenderPipeline,
     blur: wgpu::RenderPipeline,
     ssr: wgpu::RenderPipeline,
     taa: wgpu::RenderPipeline,
@@ -1122,7 +1244,13 @@ impl Pipelines {
         device: &wgpu::Device,
         shaders: &ScreenShaders<'_>,
         [view, material, object, skin]: [&wgpu::BindGroupLayout; 4],
-        [ao_layout, blur_layout, ssr_layout, taa_layout]: [&wgpu::BindGroupLayout; 4],
+        [
+            ao_layout,
+            contact_layout,
+            blur_layout,
+            ssr_layout,
+            taa_layout,
+        ]: [&wgpu::BindGroupLayout; 5],
         vertex: &MotionVertexLayouts<'_>,
         cache: Option<&wgpu::PipelineCache>,
     ) -> Self {
@@ -1134,6 +1262,7 @@ impl Pipelines {
         };
         let motion_shader = module("ackee motion shader", shaders.motion);
         let ao_shader = module("ackee ao shader", shaders.ao);
+        let contact_shader = module("ackee contact shadow shader", shaders.contact_shadows);
         let ssr_shader = module("ackee reflections shader", shaders.ssr);
         let taa_shader = module("ackee taa shader", shaders.taa);
         let attributes = [
@@ -1244,6 +1373,13 @@ impl Pipelines {
                 [motion_pipeline(true, false), motion_pipeline(true, true)],
             ],
             ao: fullscreen_pipeline("ackee ao", &ao_shader, ao_layout, "fs_ao", AO_FORMAT),
+            contact: fullscreen_pipeline(
+                "ackee contact shadows",
+                &contact_shader,
+                contact_layout,
+                "fs_contact",
+                AO_FORMAT,
+            ),
             blur: fullscreen_pipeline(
                 "ackee ao blur",
                 &ao_shader,

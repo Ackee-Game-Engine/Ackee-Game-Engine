@@ -121,6 +121,10 @@ pub const BUILTIN_SHADERS: &[(&str, &str)] = &[
     ),
     ("motion.wgsl", include_str!("shaders/motion.wgsl")),
     ("ao.wgsl", include_str!("shaders/ao.wgsl")),
+    (
+        "contact_shadows.wgsl",
+        include_str!("shaders/contact_shadows.wgsl"),
+    ),
     ("ssr.wgsl", include_str!("shaders/ssr.wgsl")),
     (
         "reflection_probe.wgsl",

@@ -201,12 +201,12 @@ pub(crate) fn frame_layout(
     if full && ray_query {
         entries.push(atlas(19));
     }
-    // The lit frame, for what a transmissive surface shows through itself, and the
-    // photometric profiles a spot light can be shaped by.
+    // The lit frame, for what a transmissive surface shows through itself; the photometric
+    // profiles a spot light can be shaped by; what the contact march left of the main light;
+    // and what a transparent caster tinted of it, per cascade.
     if full {
-        entries.push(atlas(20));
-        entries.push(wgpu::BindGroupLayoutEntry {
-            binding: 21,
+        let array = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
             visibility: fragment,
             ty: wgpu::BindingType::Texture {
                 sample_type: wgpu::TextureSampleType::Float { filterable: true },
@@ -214,7 +214,11 @@ pub(crate) fn frame_layout(
                 multisampled: false,
             },
             count: None,
-        });
+        };
+        entries.push(atlas(20));
+        entries.push(array(21));
+        entries.push(atlas(22));
+        entries.push(array(23));
     }
     device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some(if full {
@@ -252,6 +256,12 @@ pub(crate) struct FrameResources<'a> {
     /// The photometric profiles spot lights can be shaped by, as an array texture. The Full
     /// tier only; `None` leaves binding 21 out.
     pub photometric_profiles: Option<&'a wgpu::TextureView>,
+    /// What the screen-space contact march left of the main light, or a 1x1 white texture
+    /// where it did not run. The Full tier only; `None` leaves binding 22 out.
+    pub contact_shadows: Option<&'a wgpu::TextureView>,
+    /// What a transparent caster left of the main light, one layer per cascade. The Full tier
+    /// only; `None` leaves binding 23 out.
+    pub shadow_tint: Option<&'a wgpu::TextureView>,
 }
 
 /// The compute shaders' preprocessed sources.
@@ -480,6 +490,8 @@ impl ClusterData {
             traced_reflections,
             scene_colour,
             photometric_profiles,
+            contact_shadows,
+            shadow_tint,
         } = resources;
         let views;
         let cluster_entries: [wgpu::BindingResource<'_>; 3] = match self {
@@ -588,6 +600,18 @@ impl ClusterData {
             entries.push(wgpu::BindGroupEntry {
                 binding: 21,
                 resource: wgpu::BindingResource::TextureView(profiles),
+            });
+        }
+        if let Some(contact) = contact_shadows {
+            entries.push(wgpu::BindGroupEntry {
+                binding: 22,
+                resource: wgpu::BindingResource::TextureView(contact),
+            });
+        }
+        if let Some(tint) = shadow_tint {
+            entries.push(wgpu::BindGroupEntry {
+                binding: 23,
+                resource: wgpu::BindingResource::TextureView(tint),
             });
         }
         if let Some((probe_frame, atlases)) = probes {

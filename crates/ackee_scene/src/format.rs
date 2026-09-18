@@ -99,6 +99,10 @@ pub struct EnvironmentDesc {
     /// Motion blur from the frame's motion vectors. Off by default.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub motion_blur: Option<MotionBlurDesc>,
+    /// How far the main light's shadows reach and how they are filtered. A scene that says
+    /// nothing gets the cascades it always had, hard.
+    #[serde(skip_serializing_if = "is_default")]
+    pub shadows: ShadowsDesc,
     /// Global material parameters the scene starts with: named `vec4`s that materials,
     /// terrain and gameplay share (see [`crate::volume`] for overriding them per volume).
     /// A parameter nobody sets reads one, so naming a parameter changes nothing by itself.
@@ -301,6 +305,7 @@ impl Default for EnvironmentDesc {
             grading: GradingDesc::default(),
             depth_of_field: None,
             motion_blur: None,
+            shadows: ShadowsDesc::default(),
             parameters: BTreeMap::new(),
             seed: 1,
         }
@@ -963,6 +968,41 @@ impl Default for PhysicalCameraDesc {
             sensor_height: 24.0,
             focus_distance: 10.0,
             exposure_compensation: 0.0,
+        }
+    }
+}
+
+/// How far the main light's shadows reach, how finely they are sampled and how soft they are.
+///
+/// `soft` and `contact` are the Full tier's: Downlevel keeps its 3x3 PCF and has no depth copy
+/// to march. Both default to off, so a scene written before they existed renders as it did.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ShadowsDesc {
+    /// How far from the camera the main light casts, in metres.
+    pub distance: f32,
+    /// Cascades across that distance. 0 is the tier's own count, and more than it has is
+    /// clamped to that.
+    pub cascades: u32,
+    /// Width and height of each cascade's map, rounded to a multiple of 256 and clamped to
+    /// 4096.
+    pub resolution: u32,
+    /// Percentage-closer soft shadows: a penumbra that widens with the gap between a surface
+    /// and what shadows it, from the sun's `angular_diameter` and a local light's `radius`.
+    pub soft: bool,
+    /// Screen-space contact shadows for the main light: the dark line where an object meets
+    /// the floor, which a cascade covering eighty metres cannot resolve.
+    pub contact: bool,
+}
+
+impl Default for ShadowsDesc {
+    fn default() -> Self {
+        Self {
+            distance: 80.0,
+            cascades: 0,
+            resolution: 2048,
+            soft: false,
+            contact: false,
         }
     }
 }

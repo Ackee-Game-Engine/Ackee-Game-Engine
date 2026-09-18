@@ -43,6 +43,11 @@ struct Frame {
     reflections: vec4<f32>,
     // x: the debug view (DebugView in renderer.rs; 0 draws the scene)
     debug: vec4<u32>,
+    // x: how wide the sun's penumbra grows per metre between a surface and what shadows it
+    // (0: hard shadows), y: 1 when a local light's radius softens its shadow, z: how far the
+    // contact shadows march, in metres (0: off), w: the near plane of a local light's shadow
+    // projection, which turns its depth back into metres.
+    soft_shadows: vec4<f32>,
 };
 
 // A point, spot or area light.
@@ -183,6 +188,11 @@ struct ReflectionProbeBoxes {
 // The photometric profiles a spot light can be shaped by: one layer each, vertical angle down
 // the rows and horizontal across (ies.rs).
 @group(0) @binding(21) var photometric_profiles: texture_2d_array<f32>;
+// How much of the main light reaches each pixel after the screen-space contact march
+// (contact_shadows.wgsl): 1 where nothing short of the shadow map's reach blocked it.
+@group(0) @binding(22) var contact_shadow_mask: texture_2d<f32>;
+// What a transparent caster left of the light, per cascade: white where nothing tinted it.
+@group(0) @binding(23) var shadow_tint_maps: texture_2d_array<f32>;
 #endif
 #endif
 
@@ -352,12 +362,140 @@ fn pcf(maps: texture_depth_2d_array, layer: u32, clip: vec4<f32>, bias: f32, tex
     return lit / 9.0;
 }
 
+// A point of a disk of `count` points, spiralling out at the golden angle: an even cover with
+// no repeats and no table. The phase is fixed, so two renders of a frame agree bit for bit --
+// a rotation per pixel would trade this ring's faint banding for noise, and Ackee's frames
+// have to repeat.
+fn vogel_disk(index: u32, count: u32) -> vec2<f32> {
+    let angle = f32(index) * 2.3999632;
+    let radius = sqrt((f32(index) + 0.5) / f32(count));
+    return vec2<f32>(cos(angle), sin(angle)) * radius;
+}
+
+#ifdef TIER_FULL
+// Taps of the blocker search, and of the filter that follows it.
+const BLOCKER_TAPS: u32 = 16u;
+const PENUMBRA_TAPS: u32 = 24u;
+// How wide a penumbra the filter will resolve, in texels of the map it reads. Past this the
+// shadow stops softening rather than growing a kernel no frame can afford.
+const MAX_PENUMBRA: f32 = 20.0;
+
+// Where a uv falls in a shadow map of `size` texels, clamped inside it.
+fn shadow_texel(uv: vec2<f32>, offset: vec2<f32>, size: f32) -> vec2<i32> {
+    return clamp(
+        vec2<i32>(uv * size + offset),
+        vec2<i32>(0, 0),
+        vec2<i32>(i32(size) - 1, i32(size) - 1),
+    );
+}
+
+// Percentage-closer soft shadows in one cascade of the main light.
+//
+// A real shadow is sharp where an object touches the floor and soft far from it, because the
+// sun is a disc and not a point: the penumbra is as wide as the sun looks, times the distance
+// to what casts the shadow. So the filter is sized by what it finds -- the average of the
+// blockers in a search radius -- rather than being the same 3x3 everywhere.
+fn pcss_cascade(
+    cascade: u32,
+    clip: vec4<f32>,
+    bias: f32,
+    texel_world: f32,
+    depth_range: f32,
+) -> f32 {
+    let ndc = clip.xyz / clip.w;
+    let uv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+    if uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0 || ndc.z > 1.0 || ndc.z < 0.0 {
+        return 1.0;
+    }
+    let receiver = ndc.z - bias;
+    let size = 1.0 / frame.shadow_params.z;
+    let scale = frame.soft_shadows.x;
+    // Look as far as the widest penumbra this cascade could resolve: a blocker past that gives
+    // a kernel the clamp below would cut back anyway.
+    let search = clamp(scale * depth_range / texel_world, 1.0, MAX_PENUMBRA);
+    var sum = 0.0;
+    var found = 0.0;
+    for (var i = 0u; i < BLOCKER_TAPS; i++) {
+        let at = shadow_texel(uv, vogel_disk(i, BLOCKER_TAPS) * search, size);
+        let depth = textureLoad(shadow_map, at, i32(cascade), 0);
+        if depth < receiver {
+            sum += depth;
+            found += 1.0;
+        }
+    }
+    // Nothing between the surface and the sun: lit, and no filter to run.
+    if found == 0.0 {
+        return 1.0;
+    }
+    // How far away the blocker is, in metres, and the half-width of the penumbra it throws.
+    let blocker = (receiver - sum / found) * depth_range;
+    let radius = clamp(scale * blocker * 0.5 / texel_world, 0.75, MAX_PENUMBRA);
+    var lit = 0.0;
+    for (var i = 0u; i < PENUMBRA_TAPS; i++) {
+        let offset = vogel_disk(i, PENUMBRA_TAPS) * radius * frame.shadow_params.z;
+        lit += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + offset, i32(cascade), receiver);
+    }
+    return lit / f32(PENUMBRA_TAPS);
+}
+
+// The same, for a spot or point light whose bulb has a radius. Its projection is perspective,
+// so a depth has to be turned back into metres before a penumbra means anything: the curve is
+// z = a + b / d, which is 0 at the near plane and 1 at the light's range.
+fn pcss_local(light: LocalLight, layer: u32, clip: vec4<f32>, axis_depth: f32) -> f32 {
+    let ndc = clip.xyz / clip.w;
+    let uv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+    if uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0 || ndc.z > 1.0 || ndc.z < 0.0 {
+        return 1.0;
+    }
+    let near = max(frame.soft_shadows.w, 1e-4);
+    let far = max(light.position_range.w, near * 2.0);
+    let a = far / (far - near);
+    let b = -near * far / (far - near);
+    let receiver = ndc.z - 0.0001;
+    let size = 1.0 / frame.shadow_params.w;
+    // A texel of this map covers `spot.w` metres per metre of distance, so the search radius
+    // is the bulb itself, measured in texels at the surface.
+    let bulb = light.direction.w;
+    let texel_world = max(axis_depth * light.spot.w, 1e-6);
+    let search = clamp(bulb / texel_world, 1.0, MAX_PENUMBRA);
+    var sum = 0.0;
+    var found = 0.0;
+    for (var i = 0u; i < BLOCKER_TAPS; i++) {
+        let at = shadow_texel(uv, vogel_disk(i, BLOCKER_TAPS) * search, size);
+        let depth = textureLoad(local_shadow_maps, at, i32(layer), 0);
+        if depth < receiver {
+            sum += depth;
+            found += 1.0;
+        }
+    }
+    if found == 0.0 {
+        return 1.0;
+    }
+    let blocker = b / (sum / found - a);
+    // The similar triangles a bulb of radius `bulb` makes: the penumbra grows with the gap
+    // behind the blocker and shrinks as the blocker approaches the surface.
+    let penumbra = bulb * max(axis_depth - blocker, 0.0) / max(blocker, 1e-4);
+    let radius = clamp(penumbra * 0.5 / texel_world, 0.75, MAX_PENUMBRA);
+    var lit = 0.0;
+    for (var i = 0u; i < PENUMBRA_TAPS; i++) {
+        let offset = vogel_disk(i, PENUMBRA_TAPS) * radius * frame.shadow_params.w;
+        lit += textureSampleCompareLevel(local_shadow_maps, shadow_sampler, uv + offset, i32(layer), receiver);
+    }
+    return lit / f32(PENUMBRA_TAPS);
+}
+#endif
+
 // 0 = fully shadowed, 1 = lit, in one cascade of the main light's shadow. The sample point moves
 // out along the normal by a texel or so, and slope-scaled depth bias covers the rest.
 fn cascade_shadow(cascade: u32, world_position: vec3<f32>, normal: vec3<f32>, n_dot_l: f32) -> f32 {
     let params = frame.cascade_params[cascade];
     let clip = frame.cascade_view_proj[cascade] * vec4<f32>(world_position + normal * params.y * 1.5, 1.0);
     let bias = params.y * (1.0 + 2.0 * (1.0 - n_dot_l)) / params.z;
+#ifdef TIER_FULL
+    if frame.soft_shadows.x > 0.0 {
+        return pcss_cascade(cascade, clip, bias, params.y, params.z);
+    }
+#endif
     return pcf(shadow_map, cascade, clip, bias, frame.shadow_params.z);
 }
 
@@ -423,7 +561,75 @@ fn local_shadow(light: LocalLight, world_position: vec3<f32>, normal: vec3<f32>)
     }
     let offset = normal * length(to_surface) * light.spot.w * 1.5;
     let clip = local_shadow_views.matrices[layer] * vec4<f32>(world_position + offset, 1.0);
+#ifdef TIER_FULL
+    // A bulb with a size throws a penumbra; a point does not, and neither does a light the
+    // scene left at radius zero.
+    if frame.soft_shadows.y > 0.0 && light.direction.w > 0.0 {
+        // How far along the shadow projection's own axis the surface is. A point light's
+        // faces look down the six axes, so the face this layer belongs to is the one the
+        // largest component of the offset picks -- which is the component itself.
+        var axis_depth = dot(to_surface, light.direction.xyz);
+        if light.color.w < 0.5 {
+            axis_depth = max(max(abs(to_surface.x), abs(to_surface.y)), abs(to_surface.z));
+        }
+        return pcss_local(light, layer, clip, max(axis_depth, 1e-4));
+    }
+#endif
     return pcf(local_shadow_maps, layer, clip, 0.0001, frame.shadow_params.w);
+}
+
+// How much of the main light survives the screen-space contact march at this pixel.
+//
+// A cascade covering eighty metres in 2048 texels cannot resolve the gap where a box meets the
+// floor: the bias that stops the floor shadowing itself is wider than the gap. The march walks
+// the depth buffer towards the light instead, and finds what the map could not.
+fn contact_shadow(clip_position: vec4<f32>) -> f32 {
+#ifdef TIER_FULL
+    if frame.soft_shadows.z > 0.0 {
+        return textureLoad(contact_shadow_mask, vec2<i32>(clip_position.xy), 0).r;
+    }
+#endif
+    return 1.0;
+}
+
+// What a transparent caster left of the main light here: white where nothing did.
+//
+// The shadow map holds only depths, so a pane of glass is either a caster or it is not; the
+// tint layer is drawn separately, every transparent caster multiplying what it transmits into
+// it. Red glass leaves a red shadow.
+fn shadow_tint(world_position: vec3<f32>, depth: f32) -> vec3<f32> {
+#ifdef TIER_FULL
+    let count = u32(frame.shadow_params.y);
+    if frame.shadow_params.x < 0.5 || count == 0u {
+        return vec3<f32>(1.0);
+    }
+    let cascade = cascade_index(depth);
+    if cascade == count {
+        return vec3<f32>(1.0);
+    }
+    let clip = frame.cascade_view_proj[cascade] * vec4<f32>(world_position, 1.0);
+    let ndc = clip.xyz / clip.w;
+    let uv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+    if uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0 {
+        return vec3<f32>(1.0);
+    }
+    return textureSampleLevel(shadow_tint_maps, environment_sampler, uv, i32(cascade), 0.0).rgb;
+#else
+    return vec3<f32>(1.0);
+#endif
+}
+
+// Everything between the main light and this surface, as the colour that reaches it: the
+// cascades, the contact march and whatever a transparent caster tinted on the way.
+fn main_light_shadow(
+    clip_position: vec4<f32>,
+    world_position: vec3<f32>,
+    normal: vec3<f32>,
+    n_dot_l: f32,
+    depth: f32,
+) -> vec3<f32> {
+    let shadow = shadow_factor(world_position, normal, n_dot_l, depth) * contact_shadow(clip_position);
+    return vec3<f32>(shadow) * shadow_tint(world_position, depth);
 }
 
 // Cook-Torrance GGX for one light: radiance arriving from direction `l`, times n.l.

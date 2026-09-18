@@ -67,6 +67,7 @@ fn fs_foliage_motion(in: MotionOut) -> MotionTargets {
 
 @fragment
 fn fs_foliage_motion_masked(in: MotionOut) -> MotionTargets {
+    material_screen_gradients(in.uv, in.uv1);
     if material_albedo(in.uv, in.uv1).a < material.alpha.x {
         discard;
     }

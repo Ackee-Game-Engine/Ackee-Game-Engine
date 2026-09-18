@@ -78,8 +78,60 @@ pub struct EnvironmentDesc {
         skip_serializing_if = "Option::is_none"
     )]
     pub reflections: Option<ReflectionsDesc>,
+    /// How virtual geometry picks its cut of a cluster DAG and how many pages it keeps
+    /// resident. The defaults are what a scene without the section gets, so a scene with a
+    /// virtual model needs nothing here.
+    #[serde(skip_serializing_if = "is_default")]
+    pub virtual_geometry: VirtualGeometryDesc,
     /// Seed for gameplay random numbers and particles, so runs repeat exactly.
     pub seed: u32,
+}
+
+/// Scene-wide settings for virtual geometry ([`MeshDesc::Virtual`]).
+///
+/// These live in the scene's `environment` because that is where every other scene-wide
+/// rendering setting lives; `ackee.toml` describes the project and the window, not the frame.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VirtualGeometryDesc {
+    /// The screen error in pixels a cluster is allowed before the traversal expands it.
+    ///
+    /// One pixel is the default and is what "as fine as the screen can show" means: a cluster
+    /// whose simplification moved the surface by less than a pixel cannot be told from its
+    /// children. Raising it trades detail for triangles, which is the one dial a scene that
+    /// misses its frame budget should reach for.
+    pub error: f32,
+    /// Cluster pages kept resident at most, in mebibytes. Pages are 128 KiB, so the default is
+    /// four thousand of them.
+    ///
+    /// The renderer keeps this under what the device will bind as one storage buffer and says
+    /// so when it has to; a budget past that is a wish, not a promise.
+    pub page_budget_mib: u32,
+    /// Page reads running at once. Low enough that a burst of requests does not swamp the I/O
+    /// workers the rest of the engine shares.
+    pub max_pending_reads: u32,
+    /// Whether clusters that come out only a few pixels across are rasterized in a compute
+    /// shader rather than drawn.
+    ///
+    /// Past a certain size a triangle costs more to set up than it covers, which is what a
+    /// compute rasterizer is for. Off by default all the same: in the gallery the small bin
+    /// measures four times cheaper through the hardware pipeline than walked by hand, because a
+    /// cluster there is tens of pixels across rather than a handful (`docs/perf.md`). Turn it on
+    /// for a scene of many tiny clusters, and measure — the two paths draw the same picture and
+    /// only their cost differs, which is what `the_compute_rasterizer_draws_what_the_hardware_
+    /// draws` holds them to.
+    pub software_raster: bool,
+}
+
+impl Default for VirtualGeometryDesc {
+    fn default() -> Self {
+        Self {
+            error: 1.0,
+            page_budget_mib: 512,
+            max_pending_reads: 8,
+            software_raster: false,
+        }
+    }
 }
 
 /// How reflections are traced.
@@ -223,6 +275,7 @@ impl Default for EnvironmentDesc {
             anti_aliasing: AntiAliasingDesc::None,
             dynamic_gi: false,
             reflections: None,
+            virtual_geometry: VirtualGeometryDesc::default(),
             seed: 1,
         }
     }
@@ -401,6 +454,98 @@ pub enum MeshDesc {
     Capsule { radius: f32, half_height: f32 },
     /// First primitive of a glTF file, relative to the scene's directory.
     Gltf(String),
+    /// A glTF file drawn as virtual geometry: every primitive of it, cut into a cluster DAG at
+    /// cook time and streamed a page at a time, so a source mesh of millions of triangles
+    /// costs what it covers on the screen rather than what it holds.
+    ///
+    /// The path is the model's, the same as [`MeshDesc::Gltf`]; what changes is how it is
+    /// cooked and drawn. A `<model>.model.ron` beside the file with `virtual: true` does the
+    /// same thing for every reference to it at once ([`ModelSettings`]).
+    Virtual(String),
+}
+
+impl MeshDesc {
+    /// The glTF file this mesh comes from, for the two variants that name one.
+    ///
+    /// [`MeshDesc::Gltf`] and [`MeshDesc::Virtual`] differ in how a model is cooked and drawn
+    /// and not in where it is, so everything that only wants the file — the hull cook, the
+    /// light bake, the editor's bounds — asks here instead of matching both.
+    pub fn model(&self) -> Option<&str> {
+        match self {
+            Self::Gltf(path) | Self::Virtual(path) => Some(path.as_str()),
+            _ => None,
+        }
+    }
+
+    /// Whether the mesh is drawn as virtual geometry.
+    pub fn is_virtual(&self) -> bool {
+        matches!(self, Self::Virtual(_))
+    }
+}
+
+/// `<model>.model.ron`: how a glTF file is cooked, beside the file it is about.
+///
+/// The only settings a model has so far are about virtual geometry. Naming a model
+/// [`MeshDesc::Virtual`] in one scene and `Gltf` in another would have `ackee cook` build both
+/// forms of it; a settings file says it once, for every reference there is, which is what a
+/// model of two million triangles wants — nothing should be able to put it on the vertex path
+/// by accident.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct ModelSettings {
+    /// Cook the model as virtual geometry, whatever the scenes call it.
+    #[serde(rename = "virtual")]
+    pub virtual_geometry: bool,
+    /// The screen error in pixels this model's clusters are picked at, overriding
+    /// `[rendering] virtual_geometry_error`. Below a pixel is finer than the screen can show;
+    /// above it trades detail for triangles, which is what a background model wants.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<f32>,
+}
+
+/// The suffix of a model settings file.
+pub const MODEL_SETTINGS_SUFFIX: &str = ".model.ron";
+
+impl ModelSettings {
+    /// The settings file that belongs to a model, whether or not it exists: the model's path
+    /// with [`MODEL_SETTINGS_SUFFIX`] appended, so `statue.gltf` is
+    /// `statue.gltf.model.ron` and a `.glb` and a `.gltf` of the same name keep their own.
+    pub fn path_for(model: &Path) -> std::path::PathBuf {
+        let mut name = model.as_os_str().to_owned();
+        name.push(MODEL_SETTINGS_SUFFIX);
+        name.into()
+    }
+
+    /// Loads a model's settings, or the defaults when it has no settings file.
+    pub fn load_for(model: &Path) -> Result<Self, SceneError> {
+        let path = Self::path_for(model);
+        match ackee_vfs::read_to_string(&path) {
+            Ok(text) => Self::parse(&text, &path),
+            Err(_) => Ok(Self::default()),
+        }
+    }
+
+    pub fn parse(text: &str, path: &Path) -> Result<Self, SceneError> {
+        let settings: Self = ron::from_str(text).map_err(|e| SceneError::Parse {
+            path: path.into(),
+            message: e.to_string(),
+        })?;
+        if settings
+            .error
+            .is_some_and(|error| error <= 0.0 || !error.is_finite())
+        {
+            return Err(SceneError::Parse {
+                path: path.into(),
+                message: "`error` is a screen error in pixels and must be above zero".into(),
+            });
+        }
+        Ok(settings)
+    }
+
+    pub fn to_ron(&self) -> String {
+        let config = ron::ser::PrettyConfig::new().struct_names(false);
+        ron::ser::to_string_pretty(self, config).expect("model settings always serialize")
+    }
 }
 
 /// How a material shades and blends.

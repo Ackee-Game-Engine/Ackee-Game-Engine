@@ -8,6 +8,7 @@ members = [
     "crates/ackee_platform",
     "crates/ackee_render",
     "crates/ackee_asset",
+    "crates/ackee_geometry",
     "crates/ackee_bake",
     "crates/ackee_scene",
     "crates/ackee_physics",
@@ -41,6 +42,7 @@ members = [
     "samples/gi_rust",
     "samples/showroom_rust",
     "samples/warehouse_rust",
+    "samples/gallery_rust",
     "crates/ackee_script_host/test_modules/probe_rust",
     "crates/ackee_script_host/test_modules/probe_abi_1_1",
 ]
@@ -61,6 +63,7 @@ ackee_reflect_derive = { path = "crates/ackee_reflect_derive" }
 ackee_platform = { path = "crates/ackee_platform" }
 ackee_render = { path = "crates/ackee_render" }
 ackee_asset = { path = "crates/ackee_asset" }
+ackee_geometry = { path = "crates/ackee_geometry" }
 ackee_bake = { path = "crates/ackee_bake" }
 ackee_scene = { path = "crates/ackee_scene" }
 ackee_physics = { path = "crates/ackee_physics" }

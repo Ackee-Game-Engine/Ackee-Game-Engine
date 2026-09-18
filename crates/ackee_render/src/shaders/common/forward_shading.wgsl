@@ -108,10 +108,10 @@ fn debug_color(in: VertexOut, albedo: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
 fn shade_lit(in: VertexOut, front_facing: bool, screen_ao: f32) -> vec4<f32> {
     // Every map is sampled up front: implicit-derivative sampling can't sit in a branch.
     let albedo = material_albedo(in.uv, in.uv1);
-    let normal_xy = textureSample(normal_texture, material_sampler, map_uv(MAP_NORMAL, in.uv, in.uv1)).xy * 2.0 - 1.0;
-    let metallic_roughness = textureSample(metallic_roughness_texture, material_sampler, map_uv(MAP_METALLIC_ROUGHNESS, in.uv, in.uv1));
-    let occlusion_map = textureSample(occlusion_texture, material_sampler, map_uv(MAP_OCCLUSION, in.uv, in.uv1)).r;
-    let emissive_map = textureSample(emissive_texture, material_sampler, map_uv(MAP_EMISSIVE, in.uv, in.uv1)).rgb;
+    let normal_xy = material_map(normal_texture, MAP_NORMAL, in.uv, in.uv1).xy * 2.0 - 1.0;
+    let metallic_roughness = material_map(metallic_roughness_texture, MAP_METALLIC_ROUGHNESS, in.uv, in.uv1);
+    let occlusion_map = material_map(occlusion_texture, MAP_OCCLUSION, in.uv, in.uv1).r;
+    let emissive_map = material_map(emissive_texture, MAP_EMISSIVE, in.uv, in.uv1).rgb;
 
     let metallic = material.params.x * metallic_roughness.b;
     let roughness = max(material.params.y * metallic_roughness.g, 0.04);
@@ -171,12 +171,14 @@ fn shade_lit(in: VertexOut, front_facing: bool, screen_ao: f32) -> vec4<f32> {
 
 @fragment
 fn fs_main(in: VertexOut, @builtin(front_facing) front_facing: bool) -> @location(0) vec4<f32> {
+    material_screen_gradients(in.uv, in.uv1);
     return shade_lit(in, front_facing, screen_occlusion(in.clip_position));
 }
 
 // Transparent surfaces aren't in the depth pre-pass, so screen-space occlusion doesn't apply.
 @fragment
 fn fs_transparent(in: VertexOut, @builtin(front_facing) front_facing: bool) -> @location(0) vec4<f32> {
+    material_screen_gradients(in.uv, in.uv1);
     return shade_lit(in, front_facing, 1.0);
 }
 
@@ -184,6 +186,7 @@ fn fs_transparent(in: VertexOut, @builtin(front_facing) front_facing: bool) -> @
 // control flow).
 @fragment
 fn fs_masked(in: VertexOut, @builtin(front_facing) front_facing: bool) -> @location(0) vec4<f32> {
+    material_screen_gradients(in.uv, in.uv1);
     let color = shade_lit(in, front_facing, screen_occlusion(in.clip_position));
     if color.a < material.alpha.x {
         discard;
@@ -194,8 +197,9 @@ fn fs_masked(in: VertexOut, @builtin(front_facing) front_facing: bool) -> @locat
 // Base color plus emissive, without lighting.
 @fragment
 fn fs_unlit(in: VertexOut) -> @location(0) vec4<f32> {
+    material_screen_gradients(in.uv, in.uv1);
     let albedo = material_albedo(in.uv, in.uv1);
-    let emissive_map = textureSample(emissive_texture, material_sampler, map_uv(MAP_EMISSIVE, in.uv, in.uv1)).rgb;
+    let emissive_map = material_map(emissive_texture, MAP_EMISSIVE, in.uv, in.uv1).rgb;
     if frame.debug.x != 0u {
         return vec4<f32>(debug_color(in, albedo.rgb, normalize(in.world_normal)), albedo.a);
     }

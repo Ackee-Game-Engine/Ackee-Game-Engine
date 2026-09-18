@@ -19,6 +19,7 @@ compile_commands.json
 .DS_Store
 Thumbs.db
 samples/*/build/
+samples/*/target/
 samples/*/saves/
 samples/*/build-release/
 samples/*/dist/

@@ -4,7 +4,7 @@
 use ackee_editor_core::assets::{AssetKind, classify};
 use ackee_editor_core::{ComponentView, Editor, PropertyRow};
 use ackee_engine::ecs::Entity;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use ackee_engine::asset::{MeshData, load_gltf};
 use ackee_engine::reflect::{FieldDesc, FieldFlags, FieldMeta, PropertyValue, Reflect, TypeDesc};
@@ -362,13 +362,21 @@ fn transform_ui(ui: &mut Ui, transform: &mut TransformDesc, editor: &Editor, ent
 }
 
 fn mesh_ui(ui: &mut Ui, mesh: &mut MeshDesc, asset_root: &std::path::Path) {
-    let kinds = ["Cube", "Sphere", "Plane", "Capsule", "Model"];
+    let kinds = [
+        "Cube",
+        "Sphere",
+        "Plane",
+        "Capsule",
+        "Model",
+        "Virtual model",
+    ];
     let current = match mesh {
         MeshDesc::Cube => 0,
         MeshDesc::Sphere => 1,
         MeshDesc::Plane { .. } => 2,
         MeshDesc::Capsule { .. } => 3,
         MeshDesc::Gltf(_) => 4,
+        MeshDesc::Virtual(_) => 5,
     };
     let mut selected = current;
     grid(ui, "mesh", |ui| {
@@ -390,28 +398,36 @@ fn mesh_ui(ui: &mut Ui, mesh: &mut MeshDesc, asset_root: &std::path::Path) {
                 drag(ui, "Radius", radius, 0.01);
                 drag(ui, "Half height", half_height, 0.01);
             }
-            MeshDesc::Gltf(path) => {
+            MeshDesc::Gltf(path) | MeshDesc::Virtual(path) => {
                 ui.label("Model");
                 asset_field_of(ui, path, asset_root, Some(AssetKind::Model));
                 ui.end_row();
             }
             MeshDesc::Cube | MeshDesc::Sphere => {}
         }
-        // What the GPU-driven path will cull this mesh in. A mesh with none — one whose file
-        // is missing, or that turns out to be skinned — draws through the vertex path instead,
-        // and saying so here is the difference between "slow" and "not on that path at all".
-        ui.label("Meshlets");
-        match meshlet_summary(mesh, asset_root) {
-            Some((meshlets, triangles)) => {
-                ui.label(format!("{meshlets} ({triangles} triangles)"));
+        if mesh.is_virtual() {
+            virtual_rows(ui, mesh, asset_root);
+        } else {
+            // What the GPU-driven path will cull this mesh in. A mesh with none — one whose
+            // file is missing, or that turns out to be skinned — draws through the vertex path
+            // instead, and saying so here is the difference between "slow" and "not on that
+            // path at all".
+            ui.label("Meshlets");
+            match meshlet_summary(mesh, asset_root) {
+                Some((meshlets, triangles)) => {
+                    ui.label(format!("{meshlets} ({triangles} triangles)"));
+                }
+                None => {
+                    ui.label(RichText::new("none (vertex path)").weak());
+                }
             }
-            None => {
-                ui.label(RichText::new("none (vertex path)").weak());
-            }
+            ui.end_row();
         }
-        ui.end_row();
     });
     if selected != current {
+        // Switching between the two model kinds keeps the file: it is the same model either
+        // way, and retyping the path to try it as virtual geometry would be a chore.
+        let file = mesh.model().unwrap_or_default().to_owned();
         *mesh = match selected {
             0 => MeshDesc::Cube,
             1 => MeshDesc::Sphere,
@@ -420,9 +436,82 @@ fn mesh_ui(ui: &mut Ui, mesh: &mut MeshDesc, asset_root: &std::path::Path) {
                 radius: 0.5,
                 half_height: 0.5,
             },
-            _ => MeshDesc::Gltf(String::new()),
+            5 => MeshDesc::Virtual(file),
+            _ => MeshDesc::Gltf(file),
         };
     }
+}
+
+/// What a virtual model costs: the clusters its DAG holds, how deep it is, and how many pages
+/// stream.
+///
+/// Read out of the cooked `*.ackgeo` beside the model when there is one. Before the first cook
+/// there is not, and the row says so rather than showing a zero — "not cooked yet" and "cooked
+/// and empty" are very different things to be looking at.
+fn virtual_rows(ui: &mut Ui, mesh: &MeshDesc, asset_root: &Path) {
+    let Some(model) = mesh.model().filter(|path| !path.is_empty()) else {
+        return;
+    };
+    ui.label("Clusters");
+    match virtual_summary(&asset_root.join(model)) {
+        Some(header) => {
+            ui.label(format!(
+                "{} over {} levels",
+                thousands(header.clusters.len()),
+                header.levels
+            ));
+            ui.end_row();
+            ui.label("Source triangles");
+            ui.label(thousands(header.source_triangles as usize));
+            ui.end_row();
+            ui.label("Pages");
+            ui.label(format!(
+                "{} ({} load with the model)",
+                header.pages.len(),
+                header.root_pages
+            ));
+            ui.end_row();
+        }
+        None => {
+            ui.label(RichText::new("not cooked yet").weak());
+            ui.end_row();
+        }
+    }
+}
+
+/// A count with thousands separators, since a cluster count is usually five or six digits.
+fn thousands(count: usize) -> String {
+    let digits = count.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (at, digit) in digits.chars().enumerate() {
+        if at > 0 && (digits.len() - at).is_multiple_of(3) {
+            out.push(' ');
+        }
+        out.push(digit);
+    }
+    out
+}
+
+/// The cooked DAG beside a model, kept so the inspector can redraw without reading a file.
+fn virtual_summary(model: &Path) -> Option<ackee_geometry::GeometryHeader> {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+
+    thread_local! {
+        static CACHE: RefCell<HashMap<PathBuf, Option<ackee_geometry::GeometryHeader>>> =
+            RefCell::new(HashMap::new());
+    }
+    CACHE.with(|cache| {
+        if let Some(known) = cache.borrow().get(model) {
+            return known.clone();
+        }
+        let asset = ackee_geometry::geometry_name(&model.to_string_lossy());
+        let header = std::fs::read(&asset)
+            .ok()
+            .and_then(|bytes| ackee_geometry::decode(&bytes).ok());
+        cache.borrow_mut().insert(model.to_owned(), header.clone());
+        header
+    })
 }
 
 /// The meshlets a described mesh is cut into, and its triangles, or `None` for one that has
@@ -452,10 +541,12 @@ fn meshlet_summary(mesh: &MeshDesc, asset_root: &Path) -> Option<(usize, usize)>
                 radius,
                 half_height,
             } => Some(MeshData::capsule(*radius, *half_height, 24, 8)),
-            MeshDesc::Gltf(path) if !path.is_empty() => load_gltf(asset_root.join(path))
-                .ok()
-                .and_then(|model| model.primitives.first().map(|p| p.mesh.clone())),
-            MeshDesc::Gltf(_) => None,
+            MeshDesc::Gltf(path) | MeshDesc::Virtual(path) if !path.is_empty() => {
+                load_gltf(asset_root.join(path))
+                    .ok()
+                    .and_then(|model| model.primitives.first().map(|p| p.mesh.clone()))
+            }
+            MeshDesc::Gltf(_) | MeshDesc::Virtual(_) => None,
         };
         let summary = data.and_then(|mut data| {
             data.build_meshlets();

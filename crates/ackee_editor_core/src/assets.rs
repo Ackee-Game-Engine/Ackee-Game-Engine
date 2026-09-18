@@ -8,6 +8,11 @@ pub enum AssetKind {
     Scene,
     Prefab,
     Model,
+    /// A model marked as virtual geometry by a `<model>.model.ron` beside it: cooked into a
+    /// cluster DAG and streamed a page at a time rather than drawn triangle by triangle.
+    VirtualMesh,
+    /// The settings file that marks one (`<model>.model.ron`).
+    ModelSettings,
     Material,
     PhysicsMaterial,
     Ragdoll,
@@ -29,6 +34,8 @@ impl AssetKind {
             Self::Scene => "Scene",
             Self::Prefab => "Prefab",
             Self::Model => "Model",
+            Self::VirtualMesh => "Virtual mesh",
+            Self::ModelSettings => "Model settings",
             Self::Material => "Material",
             Self::PhysicsMaterial => "Physics material",
             Self::Ragdoll => "Ragdoll",
@@ -45,7 +52,13 @@ impl AssetKind {
 
     /// Whether the asset can be placed in a scene (dragged into the viewport).
     pub fn is_placeable(self) -> bool {
-        matches!(self, Self::Prefab | Self::Model)
+        matches!(self, Self::Prefab | Self::Model | Self::VirtualMesh)
+    }
+
+    /// Whether dropping this asset into a scene makes a [`MeshDesc::Virtual`] rather than a
+    /// [`MeshDesc::Gltf`].
+    pub fn is_virtual_mesh(self) -> bool {
+        matches!(self, Self::VirtualMesh)
     }
 }
 
@@ -67,9 +80,21 @@ pub fn classify(path: &Path) -> AssetKind {
         .map(|e| e.to_string_lossy().to_ascii_lowercase())
         .unwrap_or_default();
     match extension.as_str() {
-        "gltf" | "glb" => AssetKind::Model,
+        // A model with a settings file that marks it is a different kind of thing in the
+        // browser: it is placed as virtual geometry and it is cooked as a cluster DAG.
+        "gltf" | "glb" => match is_virtual_model(path) {
+            true => AssetKind::VirtualMesh,
+            false => AssetKind::Model,
+        },
         "png" | "jpg" | "jpeg" => AssetKind::Texture,
         "wav" | "ogg" | "mp3" | "flac" => AssetKind::Sound,
+        "ron"
+            if path
+                .to_string_lossy()
+                .ends_with(ackee_engine::scene::format::MODEL_SETTINGS_SUFFIX) =>
+        {
+            AssetKind::ModelSettings
+        }
         "ron" if path.to_string_lossy().ends_with(".material.ron") => AssetKind::Material,
         "ron" if path.to_string_lossy().ends_with(".physmat.ron") => AssetKind::PhysicsMaterial,
         "ron" if path.to_string_lossy().ends_with(".ragdoll.ron") => AssetKind::Ragdoll,
@@ -87,6 +112,15 @@ pub fn classify(path: &Path) -> AssetKind {
             .unwrap_or(AssetKind::Other),
         _ => AssetKind::Other,
     }
+}
+
+/// Whether a model has a `<model>.model.ron` beside it that marks it virtual.
+pub fn is_virtual_model(model: &Path) -> bool {
+    let settings = ackee_engine::scene::format::ModelSettings::path_for(model);
+    std::fs::read_to_string(&settings)
+        .ok()
+        .and_then(|text| ackee_engine::scene::format::ModelSettings::parse(&text, &settings).ok())
+        .is_some_and(|settings| settings.virtual_geometry)
 }
 
 /// Classifies RON text by its top-level struct fields.

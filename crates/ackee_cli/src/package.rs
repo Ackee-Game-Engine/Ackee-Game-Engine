@@ -33,6 +33,15 @@ pub fn default_dist(project: &Project) -> PathBuf {
     project.dir.join("dist")
 }
 
+/// Where `ackee cook` keeps built virtual geometry between runs, keyed by content hash.
+///
+/// Under `target/`, which a project's `.gitignore` already covers and which `cargo clean`
+/// already empties — the cache is derived data and should go wherever the rest of the derived
+/// data goes. Building a gallery's DAGs takes minutes; a cook of a changed scene should not.
+pub fn cook_cache(project: &Project) -> PathBuf {
+    project.dir.join("target").join("ackee-cook-cache")
+}
+
 pub fn pack_file_name(project: &Project) -> String {
     format!("{}.ackpak", project.manifest.project.name)
 }
@@ -72,6 +81,7 @@ pub fn cook(project: &Project, out: &Path) -> Result<CookReport, String> {
             scene: Some(files.scene),
             input: files.input,
             compress_textures: project.manifest.cook.compress_textures,
+            cache: Some(cook_cache(project)),
         },
         out,
     )
@@ -129,6 +139,7 @@ pub fn package(project: &Project, player: &Player, out: &Path) -> Result<Package
             scene: Some(files.scene.clone()),
             input: files.input.clone(),
             compress_textures: project.manifest.cook.compress_textures,
+            cache: Some(cook_cache(project)),
         },
         &pack,
     )?;
@@ -350,12 +361,14 @@ fn copy(from: &Path, to: &Path) -> Result<(), String> {
     })
 }
 
-/// "24 files (1 model, 5 textures, 4 sounds; 312 meshlets, 37k triangles):
-/// 1.2 MB -> 0.9 MB in <pack>"
+/// "24 files (1 model, 5 textures, 4 sounds; 312 meshlets, 37k triangles;
+/// 18k clusters 9 deep in 44 pages): 1.2 MB -> 0.9 MB in <pack>"
 ///
-/// The meshlet counts are what the GPU-driven path will have to cull, and they are only here
-/// when there are any: a pack of nothing but skinned models has none, and saying "0 meshlets"
-/// would read as a fault rather than as a fact about the assets.
+/// The meshlet counts are what the GPU-driven path will have to cull and the cluster counts
+/// what the virtual geometry path will have to traverse. Both are only here when there are
+/// any: a pack of nothing but skinned models has no meshlets, most packs have no virtual
+/// geometry at all, and saying "0 meshlets" would read as a fault rather than as a fact about
+/// the assets.
 pub fn summary(report: &CookReport, pack: &Path) -> String {
     let packed = std::fs::metadata(pack).map_or(0, |m| m.len());
     let count = |kind, singular: &str| {
@@ -363,18 +376,27 @@ pub fn summary(report: &CookReport, pack: &Path) -> String {
         format!("{n} {singular}{}", if n == 1 { "" } else { "s" })
     };
     let (meshlets, triangles) = report.meshlets();
-    let clusters = if meshlets > 0 {
+    let meshlets = if meshlets > 0 {
         format!("; {meshlets} meshlets, {} triangles", thousands(triangles))
     } else {
         String::new()
     };
+    let (clusters, levels) = report.clusters();
+    let clusters = if clusters > 0 {
+        format!(
+            "; {} clusters {levels} deep in {} pages",
+            thousands(clusters),
+            report.geometry_pages()
+        )
+    } else {
+        String::new()
+    };
     format!(
-        "{} files ({}, {}, {}{}): {} -> {} in {}",
+        "{} files ({}, {}, {}{meshlets}{clusters}): {} -> {} in {}",
         report.files.len(),
         count(CookKind::Model, "model"),
         count(CookKind::Texture, "texture"),
         count(CookKind::Sound, "sound"),
-        clusters,
         megabytes(report.source_bytes()),
         megabytes(packed),
         pack.display()

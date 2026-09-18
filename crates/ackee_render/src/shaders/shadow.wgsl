@@ -75,6 +75,7 @@ fn vs_shadow_masked_skinned(
 
 @fragment
 fn fs_shadow_masked(in: MaskedOut) {
+    material_screen_gradients(in.uv, in.uv1);
     if material_albedo(in.uv, in.uv1).a < material.alpha.x {
         discard;
     }

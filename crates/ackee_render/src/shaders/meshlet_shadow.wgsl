@@ -80,6 +80,7 @@ fn position_at(index: u32) -> vec3<f32> {
 
 @fragment
 fn fs_meshlet_shadow_masked(in: ShadowOut) {
+    material_screen_gradients(in.uv, in.uv1);
     if material_albedo(in.uv, in.uv1).a < material.alpha.x {
         discard;
     }

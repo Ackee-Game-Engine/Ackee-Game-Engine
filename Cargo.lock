@@ -41,6 +41,7 @@ name = "ackee_asset"
 version = "0.1.0"
 dependencies = [
  "ackee_core",
+ "ackee_geometry",
  "ackee_vfs",
  "bevy_mikktspace",
  "block_compression",
@@ -105,6 +106,7 @@ version = "0.1.0"
 dependencies = [
  "ackee_editor_core",
  "ackee_engine",
+ "ackee_geometry",
  "ackee_mcp",
  "ackee_project",
  "egui",
@@ -141,6 +143,7 @@ dependencies = [
  "ackee_bake",
  "ackee_core",
  "ackee_ecs",
+ "ackee_geometry",
  "ackee_graph",
  "ackee_net",
  "ackee_physics",
@@ -156,6 +159,14 @@ dependencies = [
  "image",
  "pollster",
  "winit",
+]
+
+[[package]]
+name = "ackee_geometry"
+version = "0.1.0"
+dependencies = [
+ "ackee_core",
+ "glam 0.33.7",
 ]
 
 [[package]]
@@ -285,8 +296,10 @@ dependencies = [
  "ackee_asset",
  "ackee_core",
  "ackee_ecs",
+ "ackee_geometry",
  "ackee_scene",
  "ackee_terrain",
+ "ackee_vfs",
  "bytemuck",
  "fontdue",
  "naga",
@@ -1476,6 +1489,13 @@ dependencies = [
  "futures-task",
  "pin-project-lite",
  "slab",
+]
+
+[[package]]
+name = "gallery_rust"
+version = "0.1.0"
+dependencies = [
+ "ackee",
 ]
 
 [[package]]

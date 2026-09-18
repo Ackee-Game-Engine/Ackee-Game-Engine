@@ -446,3 +446,103 @@ left open: driving only the camera views and leaving the cascades on the vertex 
 about 4 ms a frame better on this scene, at the price of two culling rules for the same mesh.
 Phase 18 re-clusters and simplifies the geometry, which is the answer to the first bullet above
 and changes the arithmetic of the second.
+
+## The gallery at 1080p (Phase 18)
+
+Target: the gallery at 1920×1080 in at most 8 ms on the reference RTX 4070, with at most 512 MiB
+of resident cluster pages.
+
+```bash
+cargo build --release -p ackee_cli -p ackee_player
+target/release/ackee cook samples/gallery_rust
+target/release/ackee_player --module target/release/gallery_rust.dll \
+    --pack samples/gallery_rust/dist/gallery_rust.ackpak --scene level.ron --input input.ron \
+    --headless-size 1920x1080 --frames 400 --frame-times 200 \
+    --profile gallery.json --screenshot gallery.png
+# The same with the compute rasterizer on: `software_raster: true` in the scene's
+# `environment: (virtual_geometry: ...)`, then cook again.
+# And the statues drawn whole on Phase 17's meshlet path: take the `virtual: true` out of
+# `models/statue*.gltf.model.ron` and the prefabs' `Virtual(...)` back to `Gltf(...)`, and cook.
+```
+
+**No `--replay` here, deliberately.** The gallery drives itself from the elapsed time, so the
+curator walks either way, and a replay puts the run on a fixed time step — which makes it wait
+for the page readback and for the reads it started, so that two runs of one replay draw the same
+frame (`Renderer::set_deterministic_streaming`). That is the right behaviour for a replay and the
+wrong thing to have inside a frame-time measurement.
+
+Measured 2026-09-18 on Windows 11 with an NVIDIA GeForce RTX 4070, Vulkan, the Full tier and a
+release build, timing 200 frames after 200 of warm-up.
+
+### The scene
+
+Sixteen statues on sixteen pedestals down a hall, a sweeping spot light with shadows, four
+cascades, and a curator walking a lap of it. `ackee cook` reports:
+
+```
+cooked 259 files (8 models, 0 textures, 0 sounds; 4959 meshlets, 305k triangles;
+                  10k clusters 11 deep in 225 pages)
+```
+
+**305k triangles of source geometry, not the 2–5 M a statue the roadmap names.** The builder is
+linear in triangles — `cargo run --release -p ackee_geometry --example time_build` measures 200k
+triangles at 1.6 s and 2 M at 16.0 s, giving 62,676 clusters over 14 levels — so a gallery at the
+roadmap's size is a cooking job of half an hour and about 1.4 GB of pages. What is committed is
+sized for a repository. The numbers below are the scene that is there.
+
+225 pages is **28 MiB**, so the whole gallery is resident and the 512 MiB budget is never reached:
+this sample exercises the streamer's request loop and its root-page path, not its eviction.
+
+| Path | Frame (mean) | Median | 99th percentile | GPU total |
+|---|---|---|---|---|
+| Virtual geometry, clusters drawn (as the sample ships) | 3.52 ms | 3.51 ms | 3.83 ms | 1.29 ms |
+| Virtual geometry, small clusters in compute | 3.74 ms | 3.74 ms | 4.25 ms | 1.48 ms |
+| The statues whole, on the meshlet path | 2.34 ms | 2.35 ms | 2.53 ms | 1.70 ms |
+
+**The 8 ms target is met with room to spare**: 1.29 ms of GPU work at 1080p against a budget of
+eight. The frame is CPU-bound, as the warehouse's is — 1.3 ms of GPU work inside a 3.5 ms frame
+— and the third row's *faster frame* is not a faster picture: it draws every triangle of every
+statue and is a millisecond and a half slower on the GPU, where the difference is.
+
+The GPU passes, per frame, from the profiles:
+
+| Pass | Clusters drawn | Small ones in compute | Meshlet path |
+|---|---|---|---|
+| virtual raster | 0.116 ms | 0.060 ms | — |
+| virtual software | — | 0.201 ms | — |
+| virtual merge | — | 0.016 ms | — |
+| virtual resolve | 0.160 ms | 0.174 ms | — |
+| forward pass | 0.162 ms | 0.166 ms | 0.418 ms |
+| shadow cascades | 0.162 ms | 0.167 ms | 0.419 ms |
+| depth and motion | 0.216 ms | 0.216 ms | 0.300 ms |
+| ambient occlusion | 0.222 ms | 0.224 ms | 0.245 ms |
+| meshlet cull | 0.043 ms | 0.044 ms | 0.103 ms |
+| depth pyramid | 0.055 ms | 0.055 ms | 0.056 ms |
+| post-processing | 0.115 ms | 0.116 ms | 0.114 ms |
+| **GPU total** | **1.289 ms** | **1.476 ms** | **1.699 ms** |
+
+**Shading once a pixel is where it pays.** The forward pass and the shadow cascades are each
+about **2.6× cheaper** than drawing the same statues whole — 0.16 ms against 0.42 ms — and that is
+with the visibility path paying 0.28 ms of its own for the raster and the resolve. The saving is
+not in triangles: a cut of the DAG at a pixel of error is not far off the source mesh at these
+distances. It is that a pixel is shaded once whatever is drawn over it, and a hall of statues at
+overlapping depths is a lot of overdraw.
+
+**The compute rasterizer is slower here, by four times on the bin it owns.** The small bin costs
+0.056 ms through the hardware pipeline (the difference between the two raster columns) and 0.217
+ms walked by hand. It is not a surprise in the direction, only in the size: the threshold bins a
+cluster under 32 pixels across, and on 300k triangles of statue at a metre away that is a cluster
+of *tens* of pixels, with triangles big enough that fixed-function setup is paid back. The
+compute path's cost is also partly fixed — it clears two words for every pixel on the screen
+whether the bin holds ten clusters or ten thousand.
+
+So the setting ships **off**, and the scene that would turn it over is the one the roadmap
+describes and this sample is not: millions of triangles a model, where a cluster really is a
+handful of pixels. `the_compute_rasterizer_draws_what_the_hardware_draws` holds the two to the
+same picture, so the choice is a cost and never a difference.
+
+**What this sample does not measure.** Page eviction (everything is resident), cook time at the
+roadmap's scale, and a cut deep enough for the coarse levels to be visible from the walk — the
+curator never gets far enough from a statue for its cut to reach the top of an eleven-level DAG.
+`crates/ackee_render/tests/virtual_geometry.rs` covers the cut, the eviction and the streaming
+directly instead.

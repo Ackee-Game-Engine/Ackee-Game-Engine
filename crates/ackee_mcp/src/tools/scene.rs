@@ -1160,7 +1160,9 @@ fn set_environment(session: &mut Session, args: &Args) -> Result<ToolOutput, Too
 /// `EnvironmentDesc` then stops this compiling, rather than quietly dropping out of the
 /// names a client is told about.
 fn environment_fields() -> Vec<String> {
-    use ackee_engine::scene::format::{AmbientOcclusionDesc, AntiAliasingDesc, ReflectionsDesc};
+    use ackee_engine::scene::format::{
+        AmbientOcclusionDesc, AntiAliasingDesc, ReflectionsDesc, VirtualGeometryDesc,
+    };
     let probe = EnvironmentDesc {
         skybox: Some("probe".into()),
         sky_intensity: 2.0,
@@ -1173,6 +1175,12 @@ fn environment_fields() -> Vec<String> {
         anti_aliasing: AntiAliasingDesc::Fxaa,
         dynamic_gi: true,
         reflections: Some(ReflectionsDesc::default()),
+        virtual_geometry: VirtualGeometryDesc {
+            error: 2.0,
+            page_budget_mib: 256,
+            max_pending_reads: 4,
+            software_raster: false,
+        },
         seed: 1,
     };
     serde_json::to_value(&probe)

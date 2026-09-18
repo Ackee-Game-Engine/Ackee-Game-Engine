@@ -11,12 +11,12 @@
 //! - a normal cone, for backface culling of the whole cluster at once.
 //!
 //! [`build`] cuts a mesh with the same binned surface-area split the bounding volume hierarchy
-//! uses ([`ackee_core::spatial::sah_split`]), recursing until a group fits both limits. It is
-//! deterministic — no hashing, no threads, no floating-point accumulation whose order could
+//! uses ([`ackee_core::spatial::partition`], which recurses until a group fits both limits and
+//! then merges neighbours back together while they still fit). It is deterministic — no hashing, no threads, no floating-point accumulation whose order could
 //! change — so a mesh cooked twice gives the same bytes, which is what
 //! [parity](../../../docs/ROADMAP.md) rests on.
 
-use ackee_core::spatial::{Bounds, sah_split};
+use ackee_core::spatial::Bounds;
 use glam::Vec3;
 
 use crate::mesh::MeshData;
@@ -116,9 +116,12 @@ pub fn build(mesh: &MeshData) -> Option<MeshletData> {
         return None;
     }
 
-    let mut groups: Vec<Vec<[u32; 3]>> = Vec::new();
-    split(&mut { triangles }, &mesh.positions, &mut groups);
-    let groups = pack(groups);
+    let mut triangles = triangles;
+    let groups = ackee_core::spatial::partition(
+        &mut triangles,
+        |t| triangle_bounds(t, &mesh.positions),
+        fits,
+    );
 
     let mut data = MeshletData::default();
     for group in &groups {
@@ -126,48 +129,6 @@ pub fn build(mesh: &MeshData) -> Option<MeshletData> {
             .push(emit(group, mesh, &mut data.vertices, &mut data.triangles));
     }
     Some(data)
-}
-
-/// Merges neighbouring groups back together while the result still fits.
-///
-/// The split halves a group whenever it does not fit, so a group of 130 triangles becomes two
-/// of 65 and most meshlets come out about half full. Half-full meshlets are not wrong, but they
-/// are twice as many descriptors to cull and — on the compute path, which draws a fixed 124
-/// triangles per meshlet whatever it holds — twice the vertex work. The groups arrive in the
-/// order the split produced them, which is spatial, so neighbours are neighbours in space too.
-fn pack(groups: Vec<Vec<[u32; 3]>>) -> Vec<Vec<[u32; 3]>> {
-    let mut packed: Vec<Vec<[u32; 3]>> = Vec::with_capacity(groups.len());
-    for group in groups {
-        if let Some(last) = packed.last_mut() {
-            let before = last.len();
-            last.extend_from_slice(&group);
-            if fits(last) {
-                continue;
-            }
-            last.truncate(before);
-        }
-        packed.push(group);
-    }
-    packed
-}
-
-/// Cuts `triangles` until each group fits the limits, appending the groups in order.
-///
-/// A group that cannot be cut by the heuristic — every centroid at the same place, which is
-/// what a fan of degenerate triangles looks like — is cut in half by index instead, so the
-/// recursion always ends.
-fn split(triangles: &mut [[u32; 3]], positions: &[[f32; 3]], out: &mut Vec<Vec<[u32; 3]>>) {
-    if fits(triangles) {
-        out.push(triangles.to_vec());
-        return;
-    }
-    let middle = sah_split(triangles, |t| triangle_bounds(t, positions))
-        .map(|split| split.middle)
-        .unwrap_or(triangles.len() / 2)
-        .clamp(1, triangles.len() - 1);
-    let (left, right) = triangles.split_at_mut(middle);
-    split(left, positions, out);
-    split(right, positions, out);
 }
 
 /// Whether a group is small enough to be one meshlet: both limits, the vertex one counted over

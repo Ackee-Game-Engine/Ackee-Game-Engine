@@ -120,6 +120,7 @@ fn baked_probes_light_the_scene() {
             scene: Some(level.clone()),
             input: None,
             compress_textures: false,
+            cache: None,
         },
         &dir.join("game.ackpak"),
     )
@@ -132,6 +133,7 @@ fn baked_probes_light_the_scene() {
             scene: Some(level.clone()),
             input: None,
             compress_textures: false,
+            cache: None,
         },
         &dir.join("game.ackpak"),
     )

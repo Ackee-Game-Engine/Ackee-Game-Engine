@@ -18,6 +18,7 @@
 - [Audio](audio.md)
 - [3D rendering](rendering.md)
 - [GPU-driven rendering](gpu-driven.md)
+- [Virtual geometry](virtual-geometry.md)
 - [2D games and sprites](sprites.md)
 - [Particles](particles.md)
 - [Skeletal animation](animation.md)

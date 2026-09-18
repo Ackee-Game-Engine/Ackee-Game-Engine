@@ -156,6 +156,23 @@ pub struct MeshRenderer {
 
 impl Component for MeshRenderer {}
 
+/// Draws a virtual geometry asset with a material at the entity's `Transform`.
+///
+/// Where a [`MeshRenderer`] names a mesh whose every triangle is drawn, this names a cluster
+/// DAG the GPU picks a cut of each frame: what is drawn is what the screen can show, and the
+/// source mesh may be millions of triangles the pack never loads all of at once.
+///
+/// The asset carries the materials its own clusters name; `material` is what a cluster whose
+/// material the asset could not load is drawn with, and is the only material a single-material
+/// model — which is what a statue or a prop is — ever uses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VirtualMeshRenderer {
+    pub asset: Handle<crate::virtual_geometry::VirtualMesh>,
+    pub material: Handle<Material>,
+}
+
+impl Component for VirtualMeshRenderer {}
+
 /// An orthographic camera for 2D scenes, looking down -Z at the XY plane. Used when no 3D
 /// `Camera` is active.
 #[derive(Debug, Clone, Copy, PartialEq)]

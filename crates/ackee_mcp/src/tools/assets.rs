@@ -353,12 +353,18 @@ fn check(kind: AssetKind, text: &str, path: &Path) -> Result<(), ToolError> {
         AssetKind::InputRecording => ron::from_str::<ackee_engine::platform::InputRecording>(text)
             .map(drop)
             .or_else(|e| refuse(format!("invalid input recording: {e}"))),
-        // A model, texture or sound is not text, and `Other` has no format to check.
-        AssetKind::Model | AssetKind::Texture | AssetKind::Sound => Err(ToolError::new(format!(
-            "`{}` is a {} and is not written as text",
-            path.display(),
-            kind.label().to_lowercase()
-        ))),
+        AssetKind::ModelSettings => ackee_engine::scene::format::ModelSettings::parse(text, path)
+            .map(drop)
+            .or_else(|e| refuse(e.to_string())),
+        // A model, texture or sound is not text, and `Other` has no format to check. A virtual
+        // mesh is a model with a settings file beside it, so it is not text either.
+        AssetKind::Model | AssetKind::VirtualMesh | AssetKind::Texture | AssetKind::Sound => {
+            Err(ToolError::new(format!(
+                "`{}` is a {} and is not written as text",
+                path.display(),
+                kind.label().to_lowercase()
+            )))
+        }
         // A `.ron` file of no particular type still has to be RON, or nothing will read it.
         AssetKind::Other if is_ron(path) => ron::from_str::<ron::Value>(text)
             .map(drop)

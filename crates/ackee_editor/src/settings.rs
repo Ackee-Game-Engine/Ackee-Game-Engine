@@ -145,6 +145,33 @@ pub fn scene_settings(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiStat
                     ui.add(egui::Slider::new(&mut settings.max_roughness, 0.0..=1.0));
                     ui.end_row();
                 }
+                ui.label("Cluster error").on_hover_text(
+                    "Virtual geometry: the screen error in pixels a cluster is allowed before                      it is expanded. One pixel is as fine as the screen can show; raising it                      trades detail for triangles",
+                );
+                ui.add(
+                    egui::Slider::new(&mut environment.virtual_geometry.error, 0.25..=16.0)
+                        .suffix(" px"),
+                );
+                ui.end_row();
+                ui.label("Cluster pages").on_hover_text(
+                    "Virtual geometry: how much of the cluster pages to keep resident. The                      renderer lowers it to what the GPU will bind as one buffer",
+                );
+                ui.add(
+                    egui::Slider::new(
+                        &mut environment.virtual_geometry.page_budget_mib,
+                        16..=2048,
+                    )
+                    .suffix(" MiB"),
+                );
+                ui.end_row();
+                ui.label("Compute rasterizer").on_hover_text(
+                    "Virtual geometry: rasterize the clusters that come out a few pixels                      across in a compute shader rather than drawing them. Off by default — it                      pays back where clusters are tiny and numerous and costs where they are                      not, and both paths draw the same picture, so measure",
+                );
+                ui.checkbox(
+                    &mut environment.virtual_geometry.software_raster,
+                    "Small clusters",
+                );
+                ui.end_row();
                 ui.label("Gravity");
                 ui.horizontal(|ui| {
                     for component in &mut environment.gravity {

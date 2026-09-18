@@ -1,0 +1,178 @@
+// What virtual geometry's passes share: the resident cluster data, and the tests that decide
+// which clusters a frame draws (virtual_geometry.rs, virtual_cull.rs).
+//
+// A cooked cluster DAG is three arrays that stay resident — the clusters, the groups they
+// expand into, and the group's children — and a pile of 128 KiB pages that stream. A cluster
+// names its page; the page table says which slot of the resident buffer that page is in, or
+// VG_NOT_RESIDENT. Nothing but the page table changes when a page moves, which is what lets a
+// page be evicted and streamed back somewhere else without rewriting a descriptor.
+
+// Must match `ClusterGpu` in virtual_geometry.rs.
+struct Cluster {
+    // A sphere containing the cluster's vertices, in the model's own space.
+    center: vec3<f32>,
+    radius: f32,
+    // The sphere the *error* is measured against: the whole group's, so every cluster a group
+    // produced reaches the same answer about whether it is fine enough. Two clusters of one
+    // group that disagreed would leave a crack along a boundary nothing locked.
+    lod_center: vec3<f32>,
+    lod_radius: f32,
+    cone_axis: vec3<f32>,
+    // dot(axis, view direction) above this means every triangle faces away. 1 never culls.
+    cone_cutoff: f32,
+    // How far this cluster's geometry has drifted from the source mesh, in model units, and
+    // the same for the clusters it would be replaced by one level coarser.
+    error: f32,
+    parent_error: f32,
+    // Into the whole page table.
+    page: u32,
+    // Into the whole group array, or VG_NO_GROUP at level 0.
+    group: u32,
+    // Where the cluster's vertices and triangle words sit inside its page, in words.
+    vertex_offset: u32,
+    triangle_offset: u32,
+    vertex_count: u32,
+    triangle_count: u32,
+    level: u32,
+    material: u32,
+};
+
+// Must match `GroupGpu` in virtual_geometry.rs.
+struct ClusterGroup {
+    first_child: u32,
+    child_count: u32,
+    error: f32,
+    pad: u32,
+};
+
+// Must match `InstanceGpu` in virtual_cull.rs: one virtual model the frame offers.
+struct VirtualInstance {
+    // The model's own bounds, for culling the whole thing at once.
+    bounds_min: vec4<f32>,
+    bounds_max: vec4<f32>,
+    // x: the object index (its model matrix), y: its first root in the child-and-root array,
+    // z: how many roots, w: where its claims start
+    data: vec4<u32>,
+    // x: the asset, for a page request, y: the asset's first page-table entry,
+    // z: the asset's first group, w: the material bucket its pixels are shaded in
+    asset: vec4<u32>,
+};
+
+// An object's placement, as the frame's object buffer holds it. Declared here rather than
+// taken from `common/object.wgsl` because virtual geometry's passes bind it in a group of
+// their own: the resolve reads a model matrix in the *fragment* stage, and the object group the
+// vertex path binds is visible to the vertex stage alone.
+struct VirtualObject {
+    model: mat4x4<f32>,
+    normal_matrix: mat4x4<f32>,
+};
+
+// What a cluster's page table entry holds when it is not in the resident buffer. Must match
+// `NOT_RESIDENT` in virtual_geometry.rs.
+const VG_NOT_RESIDENT: u32 = 0xffffffffu;
+// What `Cluster.group` holds at level 0. Must match `NO_GROUP` in virtual_geometry.rs.
+const VG_NO_GROUP: u32 = 0xffffffffu;
+
+// Floats per page vertex, which is the geometry arena's layout (`VERTEX_FLOATS`).
+const VG_VERTEX_FLOATS: u32 = 14u;
+// Words a page holds, which is also a slot of the resident buffer (`PAGE_WORDS`).
+const VG_PAGE_WORDS: u32 = 32768u;
+
+// A candidate or a selected cluster: x is the instance, y is the cluster.
+alias VirtualPair = vec2<u32>;
+
+// The largest the model matrix scales any axis, which is what a model-space length becomes in
+// the world. Taking the largest keeps every test conservative under a non-uniform scale.
+fn vg_model_scale(model: mat4x4<f32>) -> f32 {
+    return sqrt(max(
+        max(dot(model[0].xyz, model[0].xyz), dot(model[1].xyz, model[1].xyz)),
+        dot(model[2].xyz, model[2].xyz),
+    ));
+}
+
+// Whether a world-space sphere is inside, or crossing, all six planes.
+fn vg_in_frustum(planes: array<vec4<f32>, 6>, sphere: vec4<f32>) -> bool {
+    var inside = true;
+    for (var p = 0u; p < 6u; p++) {
+        let plane = planes[p];
+        inside = inside && dot(plane.xyz, sphere.xyz) + plane.w >= -sphere.w;
+    }
+    return inside;
+}
+
+// Pixels a model-space error of `error` covers, measured against the sphere it belongs to.
+//
+// The distance is to the near side of the sphere, so a camera inside it projects an unbounded
+// error and the cluster is always expanded — which is right: from inside a cluster, its error
+// is the whole screen.
+//
+// `perspective` is 1 for a camera and 0 for a shadow cascade. An orthographic view has no
+// falloff with distance at all: a metre is the same number of texels wherever it is, so
+// dividing by the distance would make far clusters look finer than near ones and the far
+// cascade would draw the most triangles of all.
+fn vg_projected_error(
+    sphere: vec4<f32>,
+    error: f32,
+    camera: vec3<f32>,
+    pixels_per_unit: f32,
+    perspective: f32,
+) -> f32 {
+    let distance = max(length(sphere.xyz - camera) - sphere.w, 1e-4);
+    return error * pixels_per_unit / mix(1.0, distance, perspective);
+}
+
+// Whether every triangle of a cluster faces away from `camera`, widened by the angle the
+// cluster's sphere subtends so a cluster with extent is never culled while a viewer can see it.
+fn vg_cone_culled(
+    axis: vec3<f32>,
+    cutoff: f32,
+    sphere: vec4<f32>,
+    camera: vec3<f32>,
+) -> bool {
+    let to_cluster = sphere.xyz - camera;
+    let distance = length(to_cluster);
+    if distance <= sphere.w {
+        return false;
+    }
+    return dot(to_cluster / distance, axis) > cutoff + sphere.w / distance;
+}
+
+// The screen-space radius of a world-space sphere, in pixels: what the two rasterizer bins are
+// chosen by.
+fn vg_screen_radius(
+    sphere: vec4<f32>,
+    camera: vec3<f32>,
+    pixels_per_unit: f32,
+    perspective: f32,
+) -> f32 {
+    let distance = max(length(sphere.xyz - camera) - sphere.w, 1e-4);
+    return sphere.w * pixels_per_unit / mix(1.0, distance, perspective);
+}
+
+// One local triangle index out of a page word, which packs four of them a byte each.
+fn vg_local_index(word: u32, at: u32) -> u32 {
+    return (word >> ((at % 4u) * 8u)) & 0xffu;
+}
+
+// A vertex as a page holds it: the geometry arena's layout, fourteen floats.
+struct VgVertex {
+    position: vec3<f32>,
+    normal: vec3<f32>,
+    uv: vec2<f32>,
+    tangent: vec4<f32>,
+    uv1: vec2<f32>,
+};
+
+// A cluster's visibility id: the cluster and the triangle within it, in one word. Zero means
+// nothing was drawn there, so the cluster is stored one higher than it is.
+fn vg_pack_id(cluster: u32, triangle: u32) -> u32 {
+    return ((cluster + 1u) << 7u) | (triangle & 0x7fu);
+}
+
+fn vg_unpack_cluster(id: u32) -> u32 {
+    return (id >> 7u) - 1u;
+}
+
+fn vg_unpack_triangle(id: u32) -> u32 {
+    return id & 0x7fu;
+}

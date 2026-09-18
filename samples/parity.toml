@@ -94,3 +94,14 @@ frames = 240
 replay = "warehouse_assets/replays/flythrough.ron"
 simulate_frames = 600
 package = true
+
+[[sample]]
+# The virtual geometry gallery. At frame 240 the curator is part way up the first side with a
+# statue close by on the left and the far row down the hall, which is the frame where one asset
+# is being drawn at two very different levels of detail at once; the engine simulates 600 so the
+# curator has turned the end and come back down the other side by the end of the report.
+name = "gallery"
+frames = 240
+replay = "gallery_assets/replays/tour.ron"
+simulate_frames = 600
+package = true

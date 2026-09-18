@@ -259,6 +259,21 @@ impl App {
             ackee_core::profile_scope!("render");
             self.world
                 .resource_scope::<Renderer, _>(|world, renderer| renderer.render_world(world))?;
+            // A fixed time step is what a run that must reproduce itself uses — a replay, a
+            // headless capture, a parity screenshot — and virtual geometry's cluster pages are
+            // read on the VFS workers, so which of them is resident on a given frame otherwise
+            // depends on how fast the disk was. That is one page of detail on one statue, and
+            // it is the difference between two runs of the same replay. So a fixed-step run
+            // waits for the reads it started; a wall-clock one never does, because waiting for
+            // the disk is the one thing a frame must not do.
+            if fixed_delta.is_some() {
+                let renderer = self
+                    .world
+                    .resource_mut::<Renderer>()
+                    .expect("checked above");
+                renderer.set_deterministic_streaming(true);
+                renderer.finish_virtual_streaming();
+            }
         }
         drop(frame_scope);
         ackee_core::profile::end_frame();

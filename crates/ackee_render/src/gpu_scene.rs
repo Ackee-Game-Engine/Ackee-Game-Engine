@@ -185,6 +185,33 @@ pub struct RenderStats {
     pub meshlets_culled: u32,
     /// Of those, the ones the depth pyramid dropped.
     pub meshlets_occluded: u32,
+    /// Virtual geometry: cluster pages in the resident buffer. Multiply by
+    /// [`PAGE_BYTES`](crate::PAGE_BYTES) for what they cost.
+    pub vg_pages_resident: u32,
+    /// Cluster pages the traversal asked for and could not have, from a frame or two ago.
+    /// A number that stays high through a still frame is page thrash; one that settles to
+    /// nothing is streaming that has caught up.
+    pub vg_pages_requested: u32,
+    /// Cluster pages the budget allows, after the device's storage binding limit was taken
+    /// into account — which is what `docs/perf.md` should report rather than what a scene
+    /// asked for.
+    pub vg_page_budget: u32,
+    /// Virtual models the frame offered the traversal.
+    pub vg_instances: u32,
+    /// Clusters the traversal's cut came to, counted on the GPU and read back a frame or two
+    /// late. This is what a virtual model costs a frame: not the triangles its file holds.
+    pub vg_clusters: u32,
+    /// Of those, the ones drawn coarser than the cut asked for because a child's page had not
+    /// arrived. A number that stays above zero while the camera is still is a budget too
+    /// small or a disk too slow.
+    pub vg_clusters_coarse: u32,
+    /// How the cut split between the two rasterizers: large clusters through the mesh or
+    /// vertex pipeline, small ones through the compute rasterizer.
+    pub vg_clusters_hardware: u32,
+    pub vg_clusters_software: u32,
+    /// Clusters drawn into the shadow cascades, summed over them. Coarser than the camera's
+    /// cut, because a shadow edge is a few texels of blur wide.
+    pub vg_shadow_clusters: u32,
     /// Terrain quadtree nodes drawn in the forward pass.
     pub terrain_nodes: u32,
     /// Terrain nodes drawn into the shadow cascades, summed over the cascades.

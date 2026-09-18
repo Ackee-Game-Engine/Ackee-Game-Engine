@@ -547,42 +547,42 @@ impl VirtualRasterer {
         }
         let group = |seen: &wgpu::TextureView, layout, label, with_previous: bool| {
             let mut entries = vec![
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                            buffer: &self.uniform,
-                            offset: 0,
-                            size: wgpu::BufferSize::new(size_of::<RasterUniform>() as u64),
-                        }),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: entire(resident.clusters),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: entire(resident.pages),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 3,
-                        resource: entire(resident.page_table),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 4,
-                        resource: entire(instances),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 5,
-                        resource: entire(lists),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 6,
-                        resource: wgpu::BindingResource::TextureView(seen),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 7,
-                        resource: entire(objects),
-                    },
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                        buffer: &self.uniform,
+                        offset: 0,
+                        size: wgpu::BufferSize::new(size_of::<RasterUniform>() as u64),
+                    }),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: entire(resident.clusters),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: entire(resident.pages),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: entire(resident.page_table),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: entire(instances),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: entire(lists),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 6,
+                    resource: wgpu::BindingResource::TextureView(seen),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 7,
+                    resource: entire(objects),
+                },
             ];
             if with_previous {
                 entries.push(wgpu::BindGroupEntry {
@@ -822,44 +822,44 @@ fn bindings(
         count: None,
     };
     let mut entries = vec![
-            wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: stage,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: true,
-                    min_binding_size: None,
-                },
-                count: None,
+        wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: stage,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: true,
+                min_binding_size: None,
             },
-            storage(1),
-            storage(2),
-            storage(3),
-            storage(4),
-            wgpu::BindGroupLayoutEntry {
-                binding: 5,
-                visibility: wgpu::ShaderStages::VERTEX,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Storage { read_only: true },
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                },
-                count: None,
+            count: None,
+        },
+        storage(1),
+        storage(2),
+        storage(3),
+        storage(4),
+        wgpu::BindGroupLayoutEntry {
+            binding: 5,
+            visibility: wgpu::ShaderStages::VERTEX,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Storage { read_only: true },
+                has_dynamic_offset: false,
+                min_binding_size: None,
             },
-            wgpu::BindGroupLayoutEntry {
-                binding: 6,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Texture {
-                    sample_type: wgpu::TextureSampleType::Uint,
-                    view_dimension: wgpu::TextureViewDimension::D2,
-                    multisampled: false,
-                },
-                count: None,
+            count: None,
+        },
+        wgpu::BindGroupLayoutEntry {
+            binding: 6,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Uint,
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
             },
-            // The object matrices, in this group rather than the one the vertex path binds:
-            // the resolve needs a model matrix in the fragment stage, and that group is
-            // visible to the vertex stage alone.
-            storage(7),
+            count: None,
+        },
+        // The object matrices, in this group rather than the one the vertex path binds:
+        // the resolve needs a model matrix in the fragment stage, and that group is
+        // visible to the vertex stage alone.
+        storage(7),
     ];
     // Last frame's model matrices, for the motion pass alone.
     if previous {

@@ -1846,7 +1846,16 @@ fn virtual_mesh(
     if let Some(handle) = cache.virtual_meshes.get(model) {
         return Some(*handle);
     }
-    let name = ackee_geometry::geometry_name(&model.to_string_lossy());
+    let cooked = ackee_geometry::geometry_name(&model.to_string_lossy());
+    // Cooked, or built here. `ackee cook` is where a DAG is *meant* to be built — it is
+    // content, hashed and cached and reported — but a loose run and the editor have no pack,
+    // and a model that is virtual in a package and a plain mesh in the editor is a scene that
+    // looks different in the two places. Meshlets settled this the same way in Phase 17: cook
+    // them, and build them at import when there is nothing cooked.
+    let name = match ackee_vfs::is_file(std::path::Path::new(&cooked)) {
+        true => cooked,
+        false => build_virtual_geometry(cache, model)?,
+    };
     let bytes = ackee_vfs::read(&name).ok()?;
     let header = match ackee_geometry::decode(&bytes) {
         Ok(header) => header,
@@ -1863,6 +1872,54 @@ fn virtual_mesh(
     let handle = renderer.upload_virtual_mesh(&name, &header, Vec::new(), proxy)?;
     cache.virtual_meshes.insert(model.to_owned(), handle);
     Some(handle)
+}
+
+/// Builds a model's cluster DAG here and mounts it as a content pack of its own, for a model
+/// that has not been cooked.
+///
+/// The pages go into a pack rather than onto disk because the streamer reads them through the
+/// VFS by name, and a pack mounted at a path that does not exist is exactly a set of names it
+/// can read. Nothing is written anywhere, and the build is deterministic, so a loose run and a
+/// packaged run of the same model stream the same bytes and draw the same frame — which is what
+/// `ackee parity` holds them to.
+///
+/// It costs what cooking costs: about a second for a couple of hundred thousand triangles,
+/// once, the first time the model is spawned. That is the price of not cooking, and it is said
+/// out loud in the log.
+fn build_virtual_geometry(cache: &mut RenderAssetCache, model: &Path) -> Option<String> {
+    let started = std::time::Instant::now();
+    let dag = ackee_asset::virtual_geometry::build(load_model(cache, model)?)?;
+    // The names inside the pack. The header's own name is what page names are derived from, so
+    // it is the one the renderer is given and the streamer asks for.
+    let header = ackee_geometry::geometry_name("model");
+    let mut writer = ackee_vfs::PackWriter::new();
+    writer
+        .add(&header, ackee_geometry::encode(&dag), true)
+        .ok()?;
+    for (index, page) in dag.pages.iter().enumerate() {
+        writer
+            .add(
+                &ackee_geometry::page_name(&header, index as u32),
+                ackee_geometry::encode_page(page),
+                true,
+            )
+            .ok()?;
+    }
+    // A root beside the model that no file has: `ackee_vfs` looks in its mounts first, so
+    // nothing has to exist on disk for these names to read.
+    let mut root = model.as_os_str().to_owned();
+    root.push(".clusters");
+    let root = std::path::PathBuf::from(root);
+    ackee_vfs::mount(&root, ackee_vfs::Pack::from_bytes(writer.to_bytes()).ok()?);
+    ackee_core::log::info!(
+        model = %model.display(),
+        clusters = dag.clusters.len(),
+        levels = dag.levels,
+        pages = dag.pages.len(),
+        seconds = started.elapsed().as_secs_f32(),
+        "built a cluster DAG at load; `ackee cook` builds it once instead",
+    );
+    Some(root.join(&header).to_string_lossy().into_owned())
 }
 
 fn mesh_desc_path(mesh: &MeshDesc) -> Option<&str> {
@@ -2345,6 +2402,12 @@ fn build_material_desc(
     scene: Option<&SceneMaterial>,
     model: Option<&Path>,
 ) -> MaterialDesc {
+    // Resolve the proxy here rather than leaving it to `load_model`. It caches a model under
+    // the path it actually loaded, and the image lookups below ask the cache by name — so a
+    // virtual model, whose file is one path and whose proxy is another, loaded its material
+    // and then found none of its images. A statue came out white.
+    let model = model.map(mesh_source);
+    let model = model.as_deref();
     let model_material = model.and_then(|path| {
         let model = load_model(cache, path)?;
         model.primitives[0]

@@ -17,6 +17,7 @@ checks that they play and render identically. The demo also exists as graphs alo
 | Cornell box (GI) | `samples/gi_rust` | `samples/gi_cpp` | Indirect light that follows the scene: a red and green room whose walls bleed their colour, daylight through a door gameplay opens, a sun that swings across the sky, screen-space reflections on a polished floor and a reflection probe for what the screen can't show |
 | Showroom (reflections) | `samples/showroom_rust` | `samples/showroom_cpp` | Hardware ray-traced reflections: two mirrors facing each other, a chrome sphere showing the whole hall, a walking robot reflected in the pose it is in, puddles that fill and drain, and the same scene falling back to the screen-space trace on a GPU without ray queries |
 | Warehouse (GPU-driven) | `samples/warehouse_rust` | `samples/warehouse_cpp` | 20,000 crates, drums and pipe bundles on 1,000 racks, culled and drawn one meshlet at a time by the GPU: per-meshlet frustum, cone and two-phase occlusion culling down a long aisle, mesh shaders where the GPU has them, conveyors carrying crates, a forklift on a replay and a fly-through camera |
+| Gallery (virtual geometry) | `samples/gallery_rust` | `samples/gallery_cpp` | Sixteen statues of a quarter of a million triangles each, streamed a page at a time and drawn at whatever detail the frame can resolve: a cluster DAG cut on the GPU, a visibility buffer shaded once a pixel, statues turning on their pedestals and a spot light sweeping the hall |
 | Character studio | `samples/character_rust` | `samples/character_cpp` | A skinned figure under portrait lighting: a procedural body and face with baked base colour, normal, roughness and occlusion maps, alpha-cut hair, image-based lighting from a studio HDR, three shadowing spot lights, ambient occlusion and TAA, and a turntable camera |
 
 ## Demo
@@ -274,6 +275,38 @@ them; `Forklift` drives its round; `FlyThrough` moves the camera along a four-le
 
 `replays/flythrough.ron` is empty — the sample drives itself from the elapsed time — and says
 how long a run is for `ackee parity` and the measurements in `docs/perf.md`.
+
+## Gallery
+
+```bash
+target/debug/ackee run samples/gallery_rust
+```
+
+A hall with two rows of plinths, a statue on each, a curator walking a lap of it and a spot light
+sweeping from one end to the other. There is nothing to press.
+
+It is a gallery because a gallery is the one scene where the warehouse's answer is no use. There,
+culling decides whether a crate is drawn at all, and a crate is forty triangles either way. Here
+nothing is hidden — the hall is open and every statue is in frame — and the only question worth
+asking is *how much* of each statue this frame needs. The curator walks rather than flies, so the
+distances are the ones a person stands at: a metre from the statue going past and thirty from the
+one at the far end, at the same moment, out of the same asset.
+
+The first run pauses for about three seconds: the cluster DAGs are built at cook time, and a
+loose run has no pack to read them from, so it builds them itself. `ackee cook samples/gallery_rust`
+does it once instead. See [Virtual geometry](virtual-geometry.md) for what it is doing, and the
+**Clusters**, **ClusterLevel** and **Pages** debug views for seeing it.
+
+The statues are generated: `cargo run --release -p ackee_engine --example make_gallery_assets`
+writes five noise-displaced spheres and three fractal pedestals from a seeded generator, with a
+`virtual: true` settings file beside each statue and none beside the pedestals — a few hundred
+triangles has nothing to stream. Pass a ring count to make them bigger; the builder is linear, so
+two million triangles a statue is about sixteen seconds of cooking each.
+
+The gameplay is small: `Gallery` places a pedestal and a statue at every plinth at begin-play
+from an integer hash of the slot, `Turntable` turns each statue so the cut keeps changing with
+the camera still, `Spotlight` sweeps the hall so the shadow cascades pick a cut of their own
+every frame, `Curator` walks the lap, and `GalleryHud` prints the count and where the camera is.
 
 ## Character studio
 

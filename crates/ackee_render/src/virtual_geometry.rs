@@ -213,6 +213,12 @@ pub struct VirtualSettings {
     /// Whether the clusters that came out small on the screen are rasterized in compute rather
     /// than drawn. Off leaves them to the hardware pipeline as a second indirect draw, which is
     /// what makes the two comparable: the same bin, the same frame, two ways of filling it.
+    ///
+    /// Off by default, on the only measurement there is. In the gallery at 1080p the small bin
+    /// costs 0.06 ms drawn and 0.22 ms in compute (`docs/perf.md`): a cluster there is tens of
+    /// pixels across, which is small enough to bin and not small enough to pay back walking it
+    /// by hand. It is expected to turn over on a scene whose clusters are a handful of pixels
+    /// each, and the setting is how to find out.
     pub software_raster: bool,
     pub streaming: StreamingSettings,
 }
@@ -221,7 +227,7 @@ impl Default for VirtualSettings {
     fn default() -> Self {
         Self {
             error: 1.0,
-            software_raster: true,
+            software_raster: false,
             streaming: StreamingSettings::default(),
         }
     }

@@ -24,9 +24,11 @@
         bloom_threshold: 1.5,
         bloom_intensity: 0.1,
         ambient_occlusion: Some((radius: 0.6, intensity: 0.85)),
-        // The defaults, written out because this is the sample they are about: a cluster may
-        // be a pixel wrong before it is expanded, and half a gigabyte of pages may be resident.
-        virtual_geometry: (error: 1.0, page_budget_mib: 512, max_pending_reads: 8),
+        // The defaults, written out because this is the sample they are about: a cluster may be
+        // a pixel wrong before it is expanded, half a gigabyte of pages may be resident, and the
+        // clusters that come out small on the screen are drawn rather than walked by hand —
+        // which is the way round this scene measures faster. `docs/perf.md` has both numbers.
+        virtual_geometry: (error: 1.0, page_budget_mib: 512, max_pending_reads: 8, software_raster: false),
         seed: 23,
     ),
     globals: { "statues": 0.0, "camera_z": 0.0 },
@@ -82,8 +84,8 @@
 
         // ----- The statues ---------------------------------------------------------------------
         // Places a pedestal and a statue at every plinth of both rows at begin-play. The
-        // pedestal is a metre of stacked blocks, which is where the statue's 0.62 offset comes
-        // from; changing one without the other leaves a statue floating.
+        // pedestal is 0.7 m of stacked blocks, which is where the statue's 1.25 offset comes
+        // from; changing one without the other leaves a statue floating or buried in its plinth.
         (
             name: Some("Gallery"),
             components: [(type: "Gallery", properties: {

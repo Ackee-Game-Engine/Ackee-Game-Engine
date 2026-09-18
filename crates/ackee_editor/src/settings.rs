@@ -165,7 +165,7 @@ pub fn scene_settings(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiStat
                 );
                 ui.end_row();
                 ui.label("Compute rasterizer").on_hover_text(
-                    "Virtual geometry: rasterize the clusters that come out a few pixels                      across in a compute shader rather than drawing them. Off draws them the                      ordinary way, which is slower and is what the compute path is checked                      against",
+                    "Virtual geometry: rasterize the clusters that come out a few pixels                      across in a compute shader rather than drawing them. Off by default — it                      pays back where clusters are tiny and numerous and costs where they are                      not, and both paths draw the same picture, so measure",
                 );
                 ui.checkbox(
                     &mut environment.virtual_geometry.software_raster,

@@ -2506,8 +2506,13 @@ impl Renderer {
     ///
     /// `name` is the pack name of the `*.ackgeo` header, which is what the streamer reads the
     /// pages by; `materials` are the engine materials the DAG's own material indices select
-    /// from; `proxy` is the mesh cooked beside it, which is what a ray traces against. `None` where the device cannot drive itself: a Downlevel GPU has no resident page
-    /// buffer, and a virtual model there draws its source mesh through the vertex path.
+    /// from; `proxy` is the mesh cooked beside it, which is what a ray traces against.
+    ///
+    /// `None` where the device is not driving itself: a Downlevel GPU has no resident page
+    /// buffer, and a virtual model there draws its proxy through the vertex path. This is the
+    /// one place that decides, so nothing downstream has to ask what tier it is on — and it
+    /// answers for the tier the renderer is on *now*, not the one it was built for, because
+    /// `set_tier` and `ACKEE_GPU_DRIVEN=off` can take the path away after it was.
     pub fn upload_virtual_mesh(
         &mut self,
         name: &str,
@@ -2515,6 +2520,9 @@ impl Renderer {
         materials: Vec<Handle<Material>>,
         proxy: Option<Handle<GpuMesh>>,
     ) -> Option<Handle<VirtualMesh>> {
+        if !self.gpu_driven() {
+            return None;
+        }
         let asset = self
             .virtual_geometry
             .as_mut()?
@@ -2539,6 +2547,24 @@ impl Renderer {
     pub fn finish_virtual_streaming(&mut self) {
         if let Some(virtual_geometry) = self.virtual_geometry.as_mut() {
             virtual_geometry.finish_streaming(&self.queue);
+        }
+    }
+
+    /// Whether virtual geometry's streaming is held to a schedule rather than to the disk.
+    ///
+    /// A frame asks for the pages it wanted through a buffer read back a frame or two later,
+    /// and the reads themselves run on the VFS workers. Both are fast and neither is on a
+    /// clock, so on one run a page lands for frame 240 and on the next it lands for 241 —
+    /// which is one cluster of one statue drawn coarser, and two runs of the same replay that
+    /// do not match. With this on, the frame waits for the readback and for the reads it
+    /// started, so residency follows the frame counter and nothing else.
+    ///
+    /// The engine turns it on for a run with a fixed time step — a replay, a headless capture,
+    /// a parity screenshot — and leaves it off for a run on the wall clock, where waiting for
+    /// the disk is the one thing a frame must not do.
+    pub fn set_deterministic_streaming(&mut self, deterministic: bool) {
+        if let Some(culler) = self.virtual_culler.as_mut() {
+            culler.set_wait_for_requests(deterministic);
         }
     }
 

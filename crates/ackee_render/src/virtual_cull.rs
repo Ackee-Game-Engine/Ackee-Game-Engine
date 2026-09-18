@@ -192,6 +192,8 @@ pub(crate) struct VirtualCuller {
 
     readback: wgpu::Buffer,
     readback_state: ReadbackState,
+    /// Whether the readback is waited for rather than polled; see `poll`.
+    wait_for_requests: bool,
     readback_ready: std::sync::Arc<std::sync::atomic::AtomicBool>,
     counts: VirtualCounts,
     /// The pages the last readback asked for, as (asset, page).
@@ -277,6 +279,7 @@ impl VirtualCuller {
                 mapped_at_creation: false,
             }),
             readback_state: ReadbackState::Idle,
+            wait_for_requests: false,
             readback_ready: std::sync::Arc::default(),
             counts: VirtualCounts::default(),
             requests: Vec::new(),
@@ -500,6 +503,12 @@ impl VirtualCuller {
         }
     }
 
+    /// Whether [`VirtualCuller::prepare`] waits for the previous frame's request readback
+    /// rather than taking whatever has arrived. See [`Renderer::set_deterministic_streaming`].
+    pub fn set_wait_for_requests(&mut self, wait: bool) {
+        self.wait_for_requests = wait;
+    }
+
     /// Asks for the copy to be mapped, once the frame that made it has been submitted.
     pub fn start_readback(&mut self) {
         if self.readback_state != ReadbackState::Idle {
@@ -514,12 +523,30 @@ impl VirtualCuller {
             });
     }
 
-    /// Takes whatever the last copy holds, without waiting for one that has not arrived.
+    /// Takes whatever the last copy holds, without waiting for one that has not arrived —
+    /// unless [`VirtualCuller::wait_for_requests`] is set, in which case it waits.
     fn poll(&mut self, device: &wgpu::Device) {
         if self.readback_state != ReadbackState::Mapping {
             return;
         }
         let _ = device.poll(wgpu::PollType::Poll);
+        // A run that has to reproduce itself cannot take "whatever arrived". Which page
+        // requests a frame sees decides which pages are resident on the next one, and that
+        // decides the cut — so a readback that lands a frame later on a busy machine is one
+        // cluster of one statue drawn coarser, in one run and not the other.
+        if self.wait_for_requests {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while !self
+                .readback_ready
+                .load(std::sync::atomic::Ordering::Acquire)
+                && std::time::Instant::now() < deadline
+            {
+                let _ = device.poll(wgpu::PollType::Wait {
+                    submission_index: None,
+                    timeout: Some(std::time::Duration::from_millis(100)),
+                });
+            }
+        }
         if !self
             .readback_ready
             .load(std::sync::atomic::Ordering::Acquire)

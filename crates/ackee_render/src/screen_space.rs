@@ -44,7 +44,9 @@ const PACKED_DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm
 
 /// The depth and motion pre-pass's three colour targets, in the order it attaches them, and
 /// its own depth buffer's format. What a pipeline drawing into it has to be built for.
-pub(crate) fn motion_formats(packed_depth: bool) -> ([wgpu::TextureFormat; 3], wgpu::TextureFormat) {
+pub(crate) fn motion_formats(
+    packed_depth: bool,
+) -> ([wgpu::TextureFormat; 3], wgpu::TextureFormat) {
     (
         [
             VELOCITY_FORMAT,

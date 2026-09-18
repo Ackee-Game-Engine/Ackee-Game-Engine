@@ -113,10 +113,13 @@ pub struct VirtualGeometryDesc {
     /// Whether clusters that come out only a few pixels across are rasterized in a compute
     /// shader rather than drawn.
     ///
-    /// On by default: past a certain size a triangle costs more to set up than it covers, and
-    /// the finest levels of a cluster DAG are all of that size. Turning it off leaves them to
-    /// the hardware pipeline, which draws the same clusters the same way as the large ones —
-    /// slower, and the picture it produces is what the compute rasterizer is checked against.
+    /// Past a certain size a triangle costs more to set up than it covers, which is what a
+    /// compute rasterizer is for. Off by default all the same: in the gallery the small bin
+    /// measures four times cheaper through the hardware pipeline than walked by hand, because a
+    /// cluster there is tens of pixels across rather than a handful (`docs/perf.md`). Turn it on
+    /// for a scene of many tiny clusters, and measure — the two paths draw the same picture and
+    /// only their cost differs, which is what `the_compute_rasterizer_draws_what_the_hardware_
+    /// draws` holds them to.
     pub software_raster: bool,
 }
 
@@ -126,7 +129,7 @@ impl Default for VirtualGeometryDesc {
             error: 1.0,
             page_budget_mib: 512,
             max_pending_reads: 8,
-            software_raster: true,
+            software_raster: false,
         }
     }
 }

@@ -43,10 +43,13 @@ public:
                 std::snprintf(path, sizeof(path), "prefabs/pedestal%u.ron",
                               model_at(index, side, PEDESTALS));
                 spawn_prefab(path, ackee::Transform::from_xyz(x, 0.0f, z));
-                // The statue stands on top of its pedestal, which is a metre of stacked blocks.
+                // The statue stands on top of its pedestal. A pedestal is 0.7 m of stacked
+                // blocks and the displaced sphere reaches about 0.53 m below its own origin at
+                // its deepest, so 1.25 m puts the deepest fold on the top step. Lower and the
+                // statue sits in its plinth.
                 std::snprintf(path, sizeof(path), "prefabs/statue%u.ron",
                               model_at(index, side, STATUES));
-                spawn_prefab(path, ackee::Transform::from_xyz(x, 0.62f, z));
+                spawn_prefab(path, ackee::Transform::from_xyz(x, 1.25f, z));
                 ++placed;
             }
         }

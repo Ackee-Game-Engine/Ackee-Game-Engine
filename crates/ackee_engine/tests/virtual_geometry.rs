@@ -348,3 +348,64 @@ fn the_gallery_cooks_and_draws() {
     }
     vfs::unmount(&mounted);
 }
+
+/// A model that has not been cooked gets its DAG built at load, so a loose run and a packaged
+/// one draw the same scene.
+///
+/// Cooking is where a DAG is meant to be built — it is content, hashed and cached and reported.
+/// But the editor has no pack and neither does `ackee run` on a loose project, and a model that
+/// is virtual geometry in a package and a plain mesh in the editor is a scene that looks
+/// different in the two places. `ackee parity` compares exactly those two pictures, which is
+/// what turned this up.
+#[test]
+fn an_uncooked_model_builds_its_dag_at_load() {
+    let renderer = match pollster::block_on(ackee_engine::render::Renderer::headless(160, 120)) {
+        Ok(renderer) => renderer,
+        Err(RenderError::NoAdapter(e)) if std::env::var_os("ACKEE_REQUIRE_GPU").is_none() => {
+            eprintln!("skipping GPU test: no adapter available ({e})");
+            return;
+        }
+        Err(e) => panic!("failed to create headless renderer: {e}"),
+    };
+    if renderer.caps().tier != ackee_engine::render::Tier::Full {
+        eprintln!("skipping: virtual geometry needs the Full tier");
+        return;
+    }
+    // Loose: the asset directory as it is on disk, with nothing cooked and nothing mounted.
+    let scratch = support::scratch("virtual_geometry", "loose");
+    let assets = assets(&scratch);
+    assert!(
+        !assets.join("models/prop00.gltf.ackgeo").exists(),
+        "the point of this test is that nothing has been cooked"
+    );
+
+    let mut world = World::new();
+    world.insert_resource(renderer);
+    // The scene the cook tests use, with a camera in front of it: the traversal is per view,
+    // so a scene nobody looks at selects nothing.
+    let file = SceneFile::parse(LEVEL, &assets.join("level.ron")).unwrap();
+    spawn_scene(&mut world, &file, &assets).unwrap();
+    let camera = SceneFile::parse(
+        r#"(entities: [
+            (name: Some("Camera"), transform: (translation: (0.0, 1.0, 5.0), look_at: Some((0.0, 0.0, 0.0))), camera: Some(())),
+            (name: Some("Sun"), transform: (rotation: (-50.0, 30.0, 0.0)), directional_light: Some(())),
+        ])"#,
+        &assets.join("level.ron"),
+    )
+    .unwrap();
+    spawn_scene(&mut world, &camera, &assets).unwrap();
+    let mut renderer = world
+        .remove_resource::<ackee_engine::render::Renderer>()
+        .unwrap();
+    for _ in 0..24 {
+        renderer.render_world(&world).unwrap();
+        renderer.finish_virtual_streaming();
+    }
+    let stats = renderer.stats();
+    assert!(
+        stats.vg_instances > 0 && stats.vg_clusters > 0,
+        "a loose model drew {} clusters of {} instances: it fell back to the vertex path",
+        stats.vg_clusters,
+        stats.vg_instances
+    );
+}

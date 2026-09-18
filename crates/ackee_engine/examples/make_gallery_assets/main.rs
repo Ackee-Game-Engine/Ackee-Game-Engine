@@ -259,6 +259,10 @@ fn pedestal(root: &Path, index: usize) -> usize {
             }
         }
     }
+    // Every face has four vertices of its own, so averaging the faces into them is still one
+    // normal a face — flat shading, which is what a stack of blocks wants. Without it a
+    // pedestal's normals are the zeroes `Mesh::vertex` left, and a zero normal shades black.
+    mesh.smooth();
     write(
         &root.join(format!("models/pedestal{index}.gltf")),
         &mesh.gltf(&format!("Pedestal {index}")),

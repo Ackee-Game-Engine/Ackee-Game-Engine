@@ -10,7 +10,9 @@
 //!
 //! Skips (passes with a message) when no GPU adapter is available, unless `ACKEE_REQUIRE_GPU=1`
 //! is set. Virtual geometry needs the Full tier; `ACKEE_RENDER_TIER=downlevel` takes it away,
-//! and the scene then draws nothing at all, which is what the last test checks.
+//! and the renderer then refuses the asset outright, which is what sends a virtual model to the
+//! proxy `ackee_engine` cooked beside it (`a_downlevel_device_has_no_cluster_path`, and
+//! `a_virtual_model_resolves_to_its_proxy` in `ackee_engine`'s own tests).
 
 use ackee_core::math::{Mat4, Vec3};
 use ackee_ecs::World;
@@ -635,8 +637,12 @@ fn the_compute_rasterizer_draws_what_the_hardware_draws() {
     }
     if let Some(dir) = std::env::var_os("ACKEE_TEST_OUTPUT") {
         let dir = std::path::PathBuf::from(dir);
-        frames[0].save_png(dir.join("virtual_software.png")).unwrap();
-        frames[1].save_png(dir.join("virtual_hardware.png")).unwrap();
+        frames[0]
+            .save_png(dir.join("virtual_software.png"))
+            .unwrap();
+        frames[1]
+            .save_png(dir.join("virtual_hardware.png"))
+            .unwrap();
     }
     // A sphere three metres away is most of a screen of clusters a few pixels across, so this
     // is not a test that quietly passes because nothing took the compute path.
@@ -781,3 +787,120 @@ fn the_pre_pass_sees_a_virtual_model() {
     );
 }
 
+/// Closing on a statue changes the cut continuously: no pops.
+///
+/// This is what the group bounding spheres are for. The error is projected against the sphere of
+/// the *group* a cluster came out of rather than the cluster's own, so every cluster a group
+/// produced reaches the same expand-or-draw verdict at the same distance — a group swaps for its
+/// children all at once, and the swap is by construction a change of less than the error
+/// setting. Get it wrong and a cut takes one child of a group beside the coarse parent of its
+/// sibling: a crack, and a visible jump the frame it closes.
+///
+/// Measuring it needs care, because the frame is *supposed* to change: the camera walks in from
+/// sixty metres to two in five-per-cent steps and the statue grows by five per cent a step. So
+/// the same walk is made twice — once at a pixel of error and once at an error so fine the cut
+/// is the source mesh at every distance and no LOD decision is ever taken — and the two series
+/// of frame-to-frame changes are compared. What the fine walk shows is the step; anything the
+/// coarse walk has on top of it is the cut moving.
+#[test]
+fn the_cut_changes_without_popping() {
+    let _gpu = one_at_a_time();
+    let Some(mut renderer) = headless_renderer() else {
+        return;
+    };
+    if renderer.caps().tier != Tier::Full {
+        eprintln!("skipping: virtual geometry needs the Full tier");
+        return;
+    }
+    let Some(asset) = upload(&mut renderer, "pops", sphere(56, 72)) else {
+        panic!("the renderer would not take the asset on a Full tier");
+    };
+
+    let walk = |renderer: &mut Renderer, error: f32| {
+        renderer.set_virtual_geometry(VirtualSettings {
+            error,
+            ..renderer.virtual_geometry_settings()
+        });
+        let mut changes = Vec::new();
+        let mut previous: Option<ackee_asset::ImageData> = None;
+        let mut distance = 60.0f32;
+        while distance > 2.0 {
+            let world = world(renderer, asset, distance);
+            // Two frames and a wait on the streamer: a page arriving is a change of its own,
+            // and this is about the cut rather than about the reads.
+            renderer.render_world(&world).unwrap();
+            renderer.finish_virtual_streaming();
+            renderer.render_world(&world).unwrap();
+            let frame = renderer.read_pixels().unwrap();
+            if let Some(previous) = previous {
+                let total: u64 = frame
+                    .rgba8
+                    .chunks(4)
+                    .zip(previous.rgba8.chunks(4))
+                    .map(|(a, b)| {
+                        a[..3]
+                            .iter()
+                            .zip(&b[..3])
+                            .map(|(p, q)| u64::from(p.abs_diff(*q)))
+                            .sum::<u64>()
+                    })
+                    .sum();
+                changes.push(total as f32 / (frame.rgba8.len() / 4 * 3) as f32);
+            }
+            previous = Some(frame);
+            distance *= 0.95;
+        }
+        changes
+    };
+
+    let coarse = walk(&mut renderer, 1.0);
+    let fine = walk(&mut renderer, 1e-4);
+    assert_eq!(coarse.len(), fine.len());
+    let (excess, step) = coarse
+        .iter()
+        .zip(&fine)
+        .enumerate()
+        .map(|(step, (a, b))| (a - b, step))
+        .fold(
+            (f32::MIN, 0),
+            |worst, next| {
+                if next.0 > worst.0 { next } else { worst }
+            },
+        );
+
+    // A cut that always covers the surface and always within a pixel of it leaves nothing on
+    // top of the step itself: the worst step measures 0.06 levels over the fine walk's, which
+    // is measurement noise. A group swapping for children that did not match it would put tens
+    // of levels there, in one step and nowhere else.
+    assert!(
+        excess < 1.0,
+        "step {step} of closing in changed by {excess:.2} levels per channel more than the same          step of a cut that never moves"
+    );
+}
+
+/// A Downlevel device refuses the DAG, which is what sends a virtual model to its proxy.
+///
+/// The fallback itself lives in `ackee_engine`: `mesh_source` resolves a virtual model to the
+/// `<model>.proxy` cooked beside it, and `attach_mesh` puts an ordinary `MeshRenderer` on the
+/// entity when the renderer will not take the asset. This is the hinge those turn on — the
+/// renderer says no, once, rather than every path downstream having to ask what tier it is on.
+#[test]
+fn a_downlevel_device_has_no_cluster_path() {
+    let _gpu = one_at_a_time();
+    let Some(mut renderer) = headless_renderer() else {
+        return;
+    };
+    if renderer.caps().tier != Tier::Full {
+        eprintln!("skipping: nothing to take away below the Full tier");
+        return;
+    }
+    assert!(
+        upload(&mut renderer, "downlevel", sphere(40, 56)).is_some(),
+        "the Full tier takes the asset"
+    );
+    renderer.set_tier(Tier::Downlevel).unwrap();
+    assert!(
+        upload(&mut renderer, "downlevel", sphere(40, 56)).is_none(),
+        "a Downlevel device has no resident page buffer and must refuse the asset"
+    );
+}

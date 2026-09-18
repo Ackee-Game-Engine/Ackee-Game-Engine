@@ -220,6 +220,19 @@ pub struct MaterialDesc {
     pub normal_scale: f32,
     /// Linear: ambient occlusion in R. Darkens ambient light only.
     pub occlusion_texture: Option<MaterialTexture>,
+    /// Linear: height in R, from 0 at the deepest point to 1 at the surface. Parallax walks
+    /// this to find where the eye really lands on a bumpy surface, which is the difference
+    /// between a normal map and something with depth in it.
+    pub height_texture: Option<MaterialTexture>,
+    /// How deep the height map goes, in UV units. A twentieth is a brick course; past a tenth
+    /// the silhouette gives the flat surface away.
+    pub height_scale: f32,
+    /// Tangent-space normals tiled over the surface at `detail_scale`, for the grain a base
+    /// normal map has no resolution for: pores, concrete, brushed metal.
+    pub detail_normal_texture: Option<MaterialTexture>,
+    /// How many times the detail normal tiles across the base UVs, and how strongly it counts.
+    pub detail_scale: f32,
+    pub detail_strength: f32,
     /// 0 ignores the occlusion map, 1 applies it fully.
     pub occlusion_strength: f32,
     /// Linear RGB light emitted by the surface.
@@ -266,6 +279,11 @@ impl Default for MaterialDesc {
             normal_scale: 1.0,
             occlusion_texture: None,
             occlusion_strength: 1.0,
+            height_texture: None,
+            height_scale: 0.05,
+            detail_normal_texture: None,
+            detail_scale: 8.0,
+            detail_strength: 0.0,
             emissive: [0.0; 3],
             emissive_texture: None,
             base_color_parameter: None,
@@ -282,8 +300,8 @@ impl Default for MaterialDesc {
 }
 
 impl MaterialDesc {
-    /// The maps in bind order: the five core ones, then clearcoat, sheen and the packed
-    /// layer map.
+    /// The maps in bind order: the five core ones, then clearcoat, sheen, the packed layer
+    /// map, the height map parallax steps through and the detail normal over it.
     pub(crate) fn maps(&self) -> [Option<MaterialTexture>; MATERIAL_MAPS] {
         [
             self.base_color_texture,
@@ -294,6 +312,8 @@ impl MaterialDesc {
             self.clearcoat_texture,
             self.sheen_texture,
             self.layer_texture,
+            self.height_texture,
+            self.detail_normal_texture,
         ]
     }
 
@@ -358,7 +378,7 @@ struct FrameUniform {
     /// x: near distance, y: depth slices per unit of ln(depth / near), z: tiles per pixel
     /// across, w: tiles per pixel down
     cluster_params: [f32; 4],
-    /// x: extra directional lights, y: local (point and spot) lights
+    /// x: extra directional lights, y: local (point and spot) lights, z: decals
     light_counts: [u32; 4],
     /// Directional lights after the main one: direction they travel...
     extra_directions: [[f32; 4]; MAX_DIRECTIONAL_LIGHTS - 1],
@@ -387,6 +407,15 @@ struct FrameUniform {
     /// the contact shadows march in metres (0 when off), w: the near plane of a local light's
     /// shadow projection
     soft_shadows: [f32; 4],
+    /// x: 1 when a procedural sky lights the scene (0 leaves the cube map to it), y: how far
+    /// the aerial-perspective froxels reach, in world units, z: the mip of the sky-view table
+    /// the ambient light reads, w: the last mip there is
+    atmosphere: [f32; 4],
+    /// x: the fog's density, y: the height it is quoted at, z: how fast it thins going up,
+    /// w: how forward it scatters
+    fog: [f32; 4],
+    /// rgb: what the fog scatters, w: how far the froxels reach in world units (0: no fog)
+    fog_albedo: [f32; 4],
 }
 
 /// What the scene view shows instead of the lit scene, to inspect how a frame is built.
@@ -450,10 +479,17 @@ pub enum DebugView {
     /// This frame's motion vectors: direction in red and green, length in brightness, black
     /// where nothing moved.
     Velocity,
+    /// The volumetric fog's in-scattered light on its own, with nothing of the surfaces in it:
+    /// the shafts through a window and the glow round a lamp, and nothing else.
+    Fog,
+    /// How much the fog has taken out of what is behind it: black where it has taken
+    /// everything, white where there is no fog. This is the froxel grid, so its slices and its
+    /// jitter show here if they show anywhere.
+    Froxels,
 }
 
 impl DebugView {
-    pub const ALL: [Self; 18] = [
+    pub const ALL: [Self; 20] = [
         Self::None,
         Self::Albedo,
         Self::Normals,
@@ -472,6 +508,8 @@ impl DebugView {
         Self::Exposure,
         Self::CircleOfConfusion,
         Self::Velocity,
+        Self::Fog,
+        Self::Froxels,
     ];
 
     pub fn label(self) -> &'static str {
@@ -494,6 +532,8 @@ impl DebugView {
             Self::Exposure => "Exposure",
             Self::CircleOfConfusion => "Circle of confusion",
             Self::Velocity => "Velocity",
+            Self::Fog => "Fog",
+            Self::Froxels => "Fog froxels",
         }
     }
 
@@ -799,10 +839,13 @@ struct MaterialUniform {
     /// rgb: what tints light that goes all the way through a thin part, w: the thickness
     /// scale. Both come from the material's diffusion profile.
     subsurface: [f32; 4],
+    /// x: how deep the height map goes in UV units (0: no parallax), y: how many times the
+    /// detail normal tiles, z: how strongly it counts
+    surface: [f32; 4],
 }
 
 /// Maps a material binds: the five core ones plus clearcoat, sheen and the packed layer map.
-pub(crate) const MATERIAL_MAPS: usize = 8;
+pub(crate) const MATERIAL_MAPS: usize = 10;
 
 /// The bits of `transform_extra.z`: which layers this material has. The shader branches on
 /// them so a plain material pays for none of it.
@@ -868,6 +911,9 @@ struct Draw {
     model: Mat4,
     /// Skinned meshes: the joint palette's offset.
     skin_offset: Option<u32>,
+    /// How much of this draw's dither survives: 1 for everything but a model crossing between
+    /// two levels of detail, where the two share the pixels between them.
+    fade: f32,
 }
 
 /// What forward draws must share to be one instanced draw.
@@ -913,7 +959,9 @@ pub(crate) struct FramePacket<'w> {
 /// Everything drawn in a frame, gathered from the world.
 #[derive(Default)]
 pub(crate) struct FrameContent<'w> {
-    meshes: Vec<(Option<Entity>, Mat4, MeshRenderer)>,
+    /// Each mesh, where it is, and how much of its dither survives: 1 for a model at one
+    /// level of detail, and a pair of fractions for one crossing between two.
+    meshes: Vec<(Option<Entity>, Mat4, MeshRenderer, f32)>,
     /// Virtual geometry instances: the DAG each one names, and where it is.
     virtual_meshes: Vec<(Option<Entity>, Mat4, VirtualMeshRenderer)>,
     skinned: Vec<(Option<Entity>, Mat4, &'w SkinnedMeshRenderer)>,
@@ -929,6 +977,10 @@ pub(crate) struct FrameContent<'w> {
     foliage: Vec<Handle<crate::foliage::GpuFoliage>>,
     /// Reflection probes, at the positions their entities give them.
     reflection_probes: Vec<PlacedProbe>,
+    /// Boxes and spheres of thicker air, where their entities put them.
+    fog_volumes: Vec<crate::fog::PlacedFogVolume>,
+    /// Decals, where their entities put them.
+    decals: Vec<crate::decals::PlacedDecal>,
 }
 
 enum Target {
@@ -1003,6 +1055,19 @@ pub struct Renderer {
     subsurface: crate::subsurface::SubsurfaceGpu,
     /// Every photometric profile a spot light has asked for, as one array texture.
     photometric_profiles: PhotometricAtlas,
+    /// The decals a scene paints with, and the images they paint. `None` on the Downlevel
+    /// tier, whose frame group has neither the storage buffer nor the texture budget.
+    decals: Option<crate::decals::DecalGpu>,
+    /// The volumetric fog's froxel volume. `None` on the Downlevel tier, which has no
+    /// compute to fill one and falls back to analytic height fog in the shading.
+    fog: Option<crate::fog::FogGpu>,
+    /// What the scene says the fog is. The volumes of thicker air in it come with the frame,
+    /// like every other placed thing.
+    fog_settings: crate::fog::FogSettings,
+    /// The procedural sky's tables, and whether a scene has asked for them.
+    atmosphere: crate::atmosphere::AtmosphereGpu,
+    /// What the scene says the air is made of. `None` leaves the cube-map sky alone.
+    atmosphere_settings: Option<crate::atmosphere::AtmosphereSettings>,
     /// Downlevel: a chunk of objects in a uniform buffer, bound with a dynamic offset.
     object_chunk_layout: wgpu::BindGroupLayout,
     /// Full: every object in a storage buffer (only where storage buffers work).
@@ -1353,6 +1418,12 @@ impl Renderer {
                 material_texture_entry(8),
                 material_texture_entry(9),
                 material_texture_entry(10),
+                // The height map parallax walks and the detail normal over it. The Full tier
+                // only: between the frame group and this one the Downlevel tier is at the
+                // sixteen sampled textures a stage it is promised, and a flat surface is the
+                // trade it makes everywhere else too.
+                material_texture_entry(11),
+                material_texture_entry(12),
             ],
         });
         // What a mesh shader reads is visible to that stage as well, where the adapter has
@@ -1449,6 +1520,23 @@ impl Renderer {
         );
         let subsurface = crate::subsurface::SubsurfaceGpu::new(&device, &shaders.subsurface, cache);
         let photometric_profiles = PhotometricAtlas::new(&device, &queue);
+        let decals =
+            (caps.tier == Tier::Full).then(|| crate::decals::DecalGpu::new(&device, &queue));
+        // Before the sky, which samples it: the background is where a shaft of light shows.
+        let fog = (caps.tier == Tier::Full)
+            .then(|| crate::fog::FogGpu::new(&device, frame_layout, &shaders.fog, cache));
+        let empty_fog = crate::environment::empty_3d_texture(&device, &queue);
+        let fog_view = match fog.as_ref() {
+            Some(fog) => fog.view(),
+            None => &empty_fog,
+        };
+        let atmosphere = crate::atmosphere::AtmosphereGpu::new(
+            &device,
+            &queue,
+            fog_view,
+            &shaders.atmosphere(),
+            cache,
+        );
         // Before the pipelines: the meshlet draws bind its tables as group 3, so their layout
         // has to exist before a pipeline layout can name it.
         let meshlet_modules = |device: &wgpu::Device| {
@@ -1580,7 +1668,7 @@ impl Renderer {
         let clusters =
             ClusterData::new(&device, caps.tier == Tier::Full, &shaders.clusters(), cache);
         let environment =
-            crate::environment::EnvironmentGpu::new(&device, &queue, &shaders.sky, cache);
+            crate::environment::EnvironmentGpu::new(&device, &queue, fog_view, &shaders.sky, cache);
         let light_probes = crate::probes::LightProbesGpu::new(&device, &queue);
         let screen_space = ScreenSpace::new(
             &device,
@@ -1721,6 +1809,14 @@ impl Renderer {
                 contact_shadows: (caps.tier == Tier::Full)
                     .then(|| screen_space.contact_view(false)),
                 shadow_tint: shadow_maps.tint_array.as_ref(),
+                sky_view: atmosphere.sky_view(),
+                aerial_perspective: (caps.tier == Tier::Full).then(|| atmosphere.aerial()),
+                sky_sampler: atmosphere.sampler(),
+                // Nothing has been filled yet, and the Downlevel tier never will be.
+                fog: fog.as_ref().map(crate::fog::FogGpu::view),
+                decals: decals
+                    .as_ref()
+                    .map(|decals| (decals.buffer(), decals.albedo(), decals.normal())),
             },
         );
 
@@ -1799,6 +1895,11 @@ impl Renderer {
             camera_effects,
             subsurface,
             photometric_profiles,
+            decals,
+            fog,
+            fog_settings: crate::fog::FogSettings::default(),
+            atmosphere,
+            atmosphere_settings: None,
             objects,
             object_chunk_layout,
             object_storage_layout,
@@ -2042,8 +2143,38 @@ impl Renderer {
                 photometric_profiles: self.photometric_view(),
                 contact_shadows: self.contact_shadow_view(),
                 shadow_tint: self.shadow_tint_view(),
+                sky_view: self.atmosphere.sky_view(),
+                aerial_perspective: self.aerial_view(),
+                sky_sampler: self.atmosphere.sampler(),
+                fog: self.fog_view(),
+                decals: self.decal_resources(),
             },
         );
+    }
+
+    /// The volumetric fog's froxels, or a 1x1x1 that adds nothing and takes nothing away.
+    /// The Downlevel tier has no volume at all and always gets the latter.
+    fn fog_view(&self) -> Option<&wgpu::TextureView> {
+        // The volumes outlive a tier switch, but the binding does not: only the Full layout
+        // has one, so a group built for Downlevel must leave it out even though the texture
+        // is still there.
+        self.fog
+            .as_ref()
+            .filter(|_| self.caps.tier == Tier::Full)
+            .map(crate::fog::FogGpu::view)
+    }
+
+    /// The frame's decal list and its two image arrays, the Full tier only.
+    fn decal_resources(&self) -> Option<(&wgpu::Buffer, &wgpu::TextureView, &wgpu::TextureView)> {
+        self.decals
+            .as_ref()
+            .filter(|_| self.caps.tier == Tier::Full)
+            .map(|decals| (decals.buffer(), decals.albedo(), decals.normal()))
+    }
+
+    /// The aerial-perspective froxels, the Full tier only.
+    fn aerial_view(&self) -> Option<&wgpu::TextureView> {
+        (self.caps.tier == Tier::Full).then(|| self.atmosphere.aerial())
     }
 
     /// What the contact march left of the main light, or white where it is off. The Full
@@ -2432,6 +2563,22 @@ impl Renderer {
             );
         }
         let ui = crate::ui::UiRenderer::new(&self.device, self.color_format, &shaders.ui, cache);
+        self.atmosphere
+            .rebuild_pipelines(&self.device, &shaders.atmosphere(), cache);
+        // The fog's compute shaders are built against the frame layout, and that changes with
+        // the tier. Its volumes do not: the frame group and both sky groups hold them, and
+        // handing those a new texture nothing has written is exactly the bug that made a
+        // scene go black after a tier switch. So the pipelines are rebuilt and the volumes
+        // stay where they are.
+        if let Some(fog) = self.fog.as_mut() {
+            // Only against a Full frame layout. A Downlevel one makes its group visible to the
+            // fragment stage alone, and a compute pipeline built against it is a validation
+            // error -- which is fine, because the pass it would drive never runs there.
+            if full {
+                fog.rebuild_pipelines(&self.device, frame_layout, &shaders.fog, cache);
+            }
+            fog.enabled = full && self.fog_settings.any();
+        }
         self.debug_lines.rebuild_pipelines(
             &self.device,
             self.color_format,
@@ -2611,6 +2758,11 @@ impl Renderer {
                     // has no tint layer must not have its binding either.
                     contact_shadows: self.contact_shadow_view(),
                     shadow_tint: shadow_maps.tint_array.as_ref(),
+                    sky_view: self.atmosphere.sky_view(),
+                    aerial_perspective: self.aerial_view(),
+                    sky_sampler: self.atmosphere.sampler(),
+                    fog: self.fog_view(),
+                    decals: self.decal_resources(),
                 },
             );
             self.clusters = clusters;
@@ -2988,6 +3140,57 @@ impl Renderer {
     }
 
     /// Bloom and exposure settings.
+    /// Uploads a decal's images and gives back the layer they went into, for a
+    /// [`crate::decals::DecalDesc`] to name. `None` on the Downlevel tier, which has no
+    /// decals, or once the atlas is full.
+    ///
+    /// Both images are resampled to [`crate::decals::DECAL_IMAGE_SIZE`] square. A decal is a
+    /// mark on a wall; a wall's own texture is the place for a texture budget.
+    pub fn decal_image(
+        &mut self,
+        albedo: &ackee_asset::ImageData,
+        normal: Option<&ackee_asset::ImageData>,
+    ) -> Option<u32> {
+        self.decals.as_mut()?.image(&self.queue, albedo, normal)
+    }
+
+    /// The fog the scene is under.
+    pub fn fog(&self) -> crate::fog::FogSettings {
+        self.fog_settings
+    }
+
+    /// Sets it. Density zero is no fog, and renders the frame a scene without fog always did.
+    pub fn set_fog(&mut self, settings: crate::fog::FogSettings) {
+        if settings == self.fog_settings {
+            return;
+        }
+        self.fog_settings = settings;
+        if let Some(fog) = self.fog.as_mut() {
+            fog.enabled = settings.any();
+        }
+    }
+
+    /// The air the scene is under, or `None` for the cube-map sky.
+    pub fn atmosphere(&self) -> Option<crate::atmosphere::AtmosphereSettings> {
+        self.atmosphere_settings
+    }
+
+    /// Sets it. A procedural sky replaces the skybox and lights the scene from its own tables,
+    /// so a scene with both keeps its cube map for nothing; `None` goes back to it.
+    pub fn set_atmosphere(&mut self, settings: Option<crate::atmosphere::AtmosphereSettings>) {
+        if settings == self.atmosphere_settings {
+            return;
+        }
+        self.atmosphere_settings = settings;
+        let enabled = settings.is_some();
+        if self.atmosphere.enabled != enabled {
+            self.atmosphere.enabled = enabled;
+            // The frame group holds the sky-view and froxel views, and which of them is bound
+            // is what `enabled` decides.
+            self.rebuild_frame_bind_group();
+        }
+    }
+
     /// How far the main light's shadows reach, how finely they are sampled and how soft
     /// they are.
     pub fn shadow_settings(&self) -> crate::shadows::ShadowSettings {
@@ -3527,6 +3730,19 @@ impl Renderer {
                             profile.thickness_scale,
                         ]
                     },
+                    surface: [
+                        // Parallax costs nothing without a height map to walk.
+                        match desc.height_texture.is_some() {
+                            true => desc.height_scale.max(0.0),
+                            false => 0.0,
+                        },
+                        desc.detail_scale.max(1e-3),
+                        match desc.detail_normal_texture.is_some() {
+                            true => desc.detail_strength.clamp(0.0, 1.0),
+                            false => 0.0,
+                        },
+                        0.0,
+                    ],
                     transform_extra: [
                         transform.rotation.sin(),
                         transform.rotation.cos(),
@@ -3586,6 +3802,14 @@ impl Renderer {
                 wgpu::BindGroupEntry {
                     binding: 10,
                     resource: wgpu::BindingResource::TextureView(views[7]),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 11,
+                    resource: wgpu::BindingResource::TextureView(views[8]),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 12,
+                    resource: wgpu::BindingResource::TextureView(views[9]),
                 },
             ],
         });
@@ -3691,6 +3915,58 @@ impl Renderer {
             &packet.light,
             packet.content,
         )
+    }
+
+    /// The draws one mesh turns into: itself, or the level of detail its size on screen
+    /// picks, or the two either side of a crossover each dithered to a fraction.
+    fn levels_for(
+        &self,
+        view: &FrameCamera,
+        entity: Option<Entity>,
+        model: Mat4,
+        renderer: MeshRenderer,
+        lods: Option<&crate::components::MeshLods>,
+    ) -> Vec<(Option<Entity>, Mat4, MeshRenderer, f32)> {
+        let Some(lods) = lods.filter(|lods| lods.levels.len() > 1) else {
+            return vec![(entity, model, renderer, 1.0)];
+        };
+        let Some(mesh) = self.meshes.get(renderer.mesh) else {
+            return vec![(entity, model, renderer, 1.0)];
+        };
+        let bounds = mesh.bounds;
+        // How much of the screen's height the model's bounding sphere covers. An orthographic
+        // camera has no distance in it, so the sphere is simply its size over the view's.
+        let centre = model.transform_point3((bounds.min + bounds.max) * 0.5);
+        let radius = ((bounds.max - bounds.min) * 0.5).length() * model_scale(&model);
+        let screen_size = match view.perspective {
+            true => {
+                let distance = (centre - view.position).dot(view.forward).max(view.near);
+                radius / distance * view.projection.y_axis.y
+            }
+            // The orthographic projection's Y scale is two over the view's height.
+            false => radius * view.projection.y_axis.y,
+        };
+        let (index, fade) = lods.select(screen_size);
+        let at = |level: &crate::components::LodLevel, fade: f32| {
+            (
+                entity,
+                model,
+                MeshRenderer {
+                    mesh: level.mesh,
+                    material: level.material.unwrap_or(renderer.material),
+                },
+                fade,
+            )
+        };
+        let level = &lods.levels[index];
+        if fade >= 1.0 || index + 1 >= lods.levels.len() {
+            return vec![at(level, 1.0)];
+        }
+        // Mid-crossover: both levels. The fine one keeps the dither cells below `fade`; the
+        // coarse one is given the negative of the same number, which is how it is told to keep
+        // the cells the other left. Two draws each keeping "half" would otherwise keep the
+        // same half, and the coarse level would never appear at all.
+        vec![at(level, fade), at(&lods.levels[index + 1], fade - 1.0)]
     }
 
     /// Reads one frame out of the world. Touches no GPU state, so it can run while the GPU is
@@ -3911,8 +4187,12 @@ impl Renderer {
                     Option<&GlobalTransform>,
                     Option<&Interpolated>,
                     &MeshRenderer,
+                    Option<&crate::components::MeshLods>,
                 )>()
-                .map(|(e, t, g, i, r)| (Some(e), render_transform(t, g, i, alpha).matrix(), *r))
+                .flat_map(|(e, t, g, i, r, lods)| {
+                    let model = render_transform(t, g, i, alpha).matrix();
+                    self.levels_for(&view, Some(e), model, *r, lods)
+                })
                 .collect(),
             virtual_meshes: world
                 .query_ref::<(
@@ -3972,6 +4252,45 @@ impl Renderer {
                     position: render_transform(t, g, i, alpha).translation,
                     half_extents: probe.half_extents,
                     blend: probe.blend,
+                })
+                .collect(),
+            fog_volumes: world
+                .query_ref::<(
+                    &Transform,
+                    Option<&GlobalTransform>,
+                    Option<&Interpolated>,
+                    &crate::components::FogVolume,
+                )>()
+                .filter_map(|(t, g, i, volume)| {
+                    let (half_extents, sphere) = match volume.shape {
+                        // A global fog volume is the scene's own fog written twice.
+                        ackee_scene::volume::VolumeShapeDesc::Global => return None,
+                        ackee_scene::volume::VolumeShapeDesc::Box { size } => {
+                            (Vec3::from(size) * 0.5, false)
+                        }
+                        ackee_scene::volume::VolumeShapeDesc::Sphere { radius } => {
+                            (Vec3::splat(radius), true)
+                        }
+                    };
+                    Some(crate::fog::PlacedFogVolume {
+                        transform: render_transform(t, g, i, alpha).matrix(),
+                        half_extents,
+                        sphere,
+                        blend: volume.blend,
+                        fog: volume.fog,
+                    })
+                })
+                .collect(),
+            decals: world
+                .query_ref::<(
+                    &Transform,
+                    Option<&GlobalTransform>,
+                    Option<&Interpolated>,
+                    &crate::components::Decal,
+                )>()
+                .map(|(t, g, i, decal)| crate::decals::PlacedDecal {
+                    transform: render_transform(t, g, i, alpha).matrix(),
+                    desc: decal.desc,
                 })
                 .collect(),
         };
@@ -4480,6 +4799,15 @@ impl Renderer {
         // The soft filter and the contact march are the Full tier's: Downlevel has neither the
         // texture loads one needs nor the depth copy the other marches. The contact march also
         // needs the pre-pass, which it therefore asks for.
+        // The frame's decals, written before the uniform that says how many there are.
+        let decal_count = match self.decals.as_ref() {
+            Some(decals) => decals.prepare(&self.queue, &content.decals),
+            None => 0,
+        };
+        let atmosphere = self.atmosphere_settings;
+        let atmosphere_sky = atmosphere.is_some();
+        let fog_settings = self.fog_settings;
+        let fog_on = fog_settings.any();
         let soft_shadows = self.caps.tier == Tier::Full && self.shadow_settings.soft;
         let coloured_shadows = self.caps.tier == Tier::Full;
         let contact_shadows = self.caps.tier == Tier::Full && self.shadow_settings.contact;
@@ -4561,7 +4889,7 @@ impl Renderer {
             light_counts: [
                 content.extra_directional.len() as u32,
                 local_lights.len() as u32,
-                0,
+                decal_count,
                 0,
             ],
             extra_directions,
@@ -4629,12 +4957,82 @@ impl Renderer {
                 },
                 crate::shadows::LOCAL_SHADOW_NEAR,
             ],
+            atmosphere: [
+                f32::from(u8::from(atmosphere.is_some())),
+                // The froxels are laid out in kilometres, and the scene is in metres.
+                crate::atmosphere::AERIAL_DISTANCE_KM * 1000.0,
+                // The mip whose texels are wide enough to stand for a hemisphere: two levels
+                // above the bottom is the sky over eight patches of sky, which is as blurred
+                // as a diffuse lookup wants and not so blurred that a bright horizon is lost.
+                (crate::atmosphere::SKY_VIEW_MIPS - 3) as f32,
+                (crate::atmosphere::SKY_VIEW_MIPS - 1) as f32,
+            ],
+            fog: [
+                fog_settings.density.max(0.0),
+                fog_settings.height,
+                fog_settings.falloff.max(0.0),
+                fog_settings.anisotropy,
+            ],
+            fog_albedo: [
+                fog_settings.albedo[0],
+                fog_settings.albedo[1],
+                fog_settings.albedo[2],
+                match fog_on {
+                    // The Downlevel path integrates to the surface itself, so its reach is
+                    // only a flag; the Full path reads the froxels, which end where they end.
+                    true => crate::fog::FOG_DISTANCE,
+                    false => 0.0,
+                },
+            ],
         };
         self.queue
             .write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&frame));
         if self.environment.present {
-            self.environment
-                .prepare_sky(&self.queue, &draw_view_proj, camera_position);
+            self.environment.prepare_sky(
+                &self.queue,
+                &draw_view_proj,
+                camera_position,
+                (self.width, self.height),
+                fog_on,
+            );
+        }
+        if fog_on && let Some(fog) = self.fog.as_mut() {
+            fog.prepare(
+                &self.queue,
+                &crate::fog::FogFrame {
+                    settings: fog_settings,
+                    volumes: &content.fog_volumes,
+                    view_proj: draw_view_proj,
+                    previous_view_proj: self.screen_space.history.view_proj,
+                    camera: camera_position,
+                    frame: self.screen_space.frame_counter(),
+                },
+            );
+        }
+        if let Some(settings) = atmosphere {
+            // The second directional light, where a scene has one, is the moon: the same disc
+            // in the same sky, and the scene says which by spawning it second.
+            let moon = content
+                .extra_directional
+                .iter()
+                .find(|(_, light)| light.intensity > 0.0)
+                .map(|(transform, light)| {
+                    let colour = tinted(light.color, light.temperature);
+                    (-transform.forward(), colour.map(|c| c * light.intensity))
+                });
+            self.atmosphere.prepare(
+                &self.queue,
+                &crate::atmosphere::AtmosphereFrame {
+                    settings,
+                    view_proj: draw_view_proj,
+                    camera: camera_position,
+                    sun: -light_transform.forward(),
+                    sun_colour: color,
+                    moon,
+                    size: (self.width, self.height),
+                    fog: fog_on,
+                },
+            );
         }
         self.queue.write_buffer(
             &self.overlay.view_buffer,
@@ -4648,10 +5046,12 @@ impl Renderer {
 
         // Per-object uniforms, packed at the dynamic-offset stride: static meshes first, then
         // skinned ones (which also get a block of joint matrices).
-        let visible: Vec<(Option<Entity>, Mat4, MeshRenderer)> = content
+        let visible: Vec<(Option<Entity>, Mat4, MeshRenderer, f32)> = content
             .meshes
             .iter()
-            .filter(|(_, _, r)| self.meshes.contains(r.mesh) && self.materials.contains(r.material))
+            .filter(|(_, _, r, _)| {
+                self.meshes.contains(r.mesh) && self.materials.contains(r.material)
+            })
             .copied()
             .collect();
         let skinned: Vec<(Option<Entity>, Mat4, &SkinnedMeshRenderer)> = content
@@ -4740,16 +5140,14 @@ impl Renderer {
                 && key.takes_meshlets()
                 && meshes.get(mesh).is_some_and(|m| m.meshlets().is_some())
         };
-        let entries = visible
-            .iter()
-            .map(|(entity, model, r)| (*entity, model, r.mesh, r.material, None))
-            .chain(
-                skinned
-                    .iter()
-                    .enumerate()
-                    .map(|(i, (entity, model, r))| (*entity, model, r.mesh, r.material, Some(i))),
-            );
-        for (entity, model, mesh, material, skin) in entries {
+        let entries =
+            visible
+                .iter()
+                .map(|(entity, model, r, fade)| (*entity, model, r.mesh, r.material, None, *fade))
+                .chain(skinned.iter().enumerate().map(|(i, (entity, model, r))| {
+                    (*entity, model, r.mesh, r.material, Some(i), 1.0)
+                }));
+        for (entity, model, mesh, material, skin, fade) in entries {
             let desc = &self.materials.get(material).expect("filtered above").desc;
             let bounds = self.meshes.get(mesh).expect("filtered above").bounds;
             let draw = Draw {
@@ -4763,6 +5161,7 @@ impl Renderer {
                 },
                 model: *model,
                 skin_offset: skin.map(|i| (i as u64 * self.skin_stride) as u32),
+                fade,
             };
             let transparent_template = desc.template == MaterialTemplate::Transparent;
             // Skinned meshes stand still in the clipmap: the voxelizer reads a mesh's vertices
@@ -5030,7 +5429,7 @@ impl Renderer {
         let objects: Vec<ObjectUniform> = forward
             .iter()
             .chain(shadow_casters.iter().flatten())
-            .map(|d| ObjectUniform::new(&d.model))
+            .map(|d| ObjectUniform::faded(&d.model, d.fade))
             .chain(tint_models.iter().map(ObjectUniform::new))
             .chain(virtual_models.iter().map(ObjectUniform::new))
             .collect();
@@ -5647,6 +6046,8 @@ impl Renderer {
             ref particle_compute,
             ref mut gpu_timer,
             ref environment,
+            ref fog,
+            atmosphere: ref atmosphere_gpu,
             ref screen_space,
             ref debug_lines,
             ref terrain,
@@ -5968,6 +6369,27 @@ impl Renderer {
         }
         let overdraw = self.debug_view == DebugView::Overdraw;
         let mut forward_reads = vec![shadow_map, local_shadow_maps, light_clusters];
+        // The fog's froxels: what scatters in each one, then the march along the view. It
+        // reads the shadow maps and the cluster lists through the frame group, which is why it
+        // comes after them and before the forward pass.
+        if let (Some(fog), true) = (fog.as_ref(), fog_on && self.caps.tier == Tier::Full) {
+            let froxels = graph.declare("fog froxels");
+            let reads = [shadow_map, local_shadow_maps, light_clusters];
+            graph.add_pass("volumetric fog", &reads, &[froxels], |ctx| {
+                fog.record(ctx.encoder, frame_bind_group);
+            });
+            forward_reads.push(froxels);
+        }
+        // The sky's four tables, in the order each depends on the one before. They come before
+        // the forward pass because the sky is not only the background: it is the ambient light,
+        // the reflection in a wet road and the haze over a distant hill.
+        if atmosphere_sky {
+            let sky_tables = graph.declare("sky tables");
+            graph.add_pass("atmosphere", &[], &[sky_tables], |ctx| {
+                atmosphere_gpu.record(ctx.encoder);
+            });
+            forward_reads.push(sky_tables);
+        }
         // The coloured shadow layer, one pass per cascade: cleared to white, then every
         // transparent caster the cascade can see multiplying what it transmits into it. It
         // runs even with nothing to draw, because a layer left over from last frame would
@@ -6389,11 +6811,15 @@ impl Renderer {
             let mut current = None;
             // The sky goes after opaque geometry (so depth rejects most of it) and before
             // transparent geometry (which blends over it).
-            let mut sky_drawn = !environment.present;
+            let mut sky_drawn = !environment.present && !atmosphere_sky;
+            let draw_sky = |pass: &mut wgpu::RenderPass<'_>| match atmosphere_sky {
+                true => atmosphere_gpu.draw_background(pass),
+                false => environment.draw_sky(pass),
+            };
             for (i, b) in forward_batches.iter().enumerate() {
                 let (key, material, mesh, skin) = b.key;
                 if !sky_drawn && key.template == MaterialTemplate::Transparent {
-                    environment.draw_sky(&mut pass);
+                    draw_sky(&mut pass);
                     sky_drawn = true;
                     current = None;
                 }
@@ -6425,7 +6851,7 @@ impl Renderer {
                 }
             }
             if !sky_drawn {
-                environment.draw_sky(&mut pass);
+                draw_sky(&mut pass);
             }
             if !sprite_batches.is_empty() {
                 pass.set_pipeline(&overlay.sprite_pipeline);
@@ -7121,6 +7547,13 @@ struct BuiltShaders {
     cluster_bounds: String,
     cluster_cull: String,
     contact_shadows: String,
+    fog: String,
+    /// `atmosphere.wgsl` four times over: each pass may read the tables above it and no
+    /// others, which is what keeps one from sampling the target it is writing.
+    atmosphere_transmittance: String,
+    atmosphere_multiscatter: String,
+    atmosphere_sky: String,
+    atmosphere_background: String,
     post: String,
     exposure: String,
     camera_effects: String,
@@ -7176,6 +7609,14 @@ struct BuiltShaders {
     packed_depth: bool,
 }
 
+/// A define list with more added: the atmosphere builds one shader four ways, and each way is
+/// the tier's own defines plus the tables that pass is allowed to read.
+fn with_defines<'a>(base: &[&'a str], extra: &[&'a str]) -> Vec<&'a str> {
+    let mut all = base.to_vec();
+    all.extend_from_slice(extra);
+    all
+}
+
 impl BuiltShaders {
     fn build(sources: &ShaderSources, caps: &RenderCaps) -> Result<Self, ShaderError> {
         let packed_depth = !caps.float_render_targets;
@@ -7201,6 +7642,26 @@ impl BuiltShaders {
             cluster_bounds: sources.build("clustered/bounds.wgsl", defines)?,
             cluster_cull: sources.build("clustered/cull.wgsl", defines)?,
             contact_shadows: sources.build("contact_shadows.wgsl", defines)?,
+            fog: sources.build("fog.wgsl", defines)?,
+            atmosphere_transmittance: sources.build("atmosphere.wgsl", defines)?,
+            atmosphere_multiscatter: sources.build(
+                "atmosphere.wgsl",
+                &with_defines(defines, &["ATMOSPHERE_TRANSMITTANCE"]),
+            )?,
+            atmosphere_sky: sources.build(
+                "atmosphere.wgsl",
+                &with_defines(
+                    defines,
+                    &["ATMOSPHERE_TRANSMITTANCE", "ATMOSPHERE_MULTISCATTER"],
+                ),
+            )?,
+            atmosphere_background: sources.build(
+                "atmosphere.wgsl",
+                &with_defines(
+                    defines,
+                    &["ATMOSPHERE_TRANSMITTANCE", "ATMOSPHERE_SKY_VIEW"],
+                ),
+            )?,
             post: sources.build("post.wgsl", defines)?,
             exposure: sources.build("exposure.wgsl", defines)?,
             camera_effects: sources.build("camera_effects.wgsl", defines)?,
@@ -7291,6 +7752,15 @@ impl BuiltShaders {
                 .transpose()?,
             packed_depth,
         })
+    }
+
+    fn atmosphere(&self) -> crate::atmosphere::AtmosphereShaders<'_> {
+        crate::atmosphere::AtmosphereShaders {
+            transmittance: &self.atmosphere_transmittance,
+            multiscatter: &self.atmosphere_multiscatter,
+            sky: &self.atmosphere_sky,
+            background: &self.atmosphere_background,
+        }
     }
 
     fn screen(&self) -> ScreenShaders<'_> {
@@ -8193,6 +8663,17 @@ fn rgba8_format(color_space: ColorSpace) -> wgpu::TextureFormat {
 }
 
 /// The camera's view matrix, recovered from its projection and view-projection.
+/// The largest a transform scales anything by: a bounding sphere scaled unevenly still has to
+/// hold the model, so the biggest axis is the one that counts.
+fn model_scale(model: &Mat4) -> f32 {
+    model
+        .x_axis
+        .truncate()
+        .length()
+        .max(model.y_axis.truncate().length())
+        .max(model.z_axis.truncate().length())
+}
+
 fn view_proj_view(camera: &FrameCamera) -> Mat4 {
     camera.projection.inverse() * camera.view_proj
 }

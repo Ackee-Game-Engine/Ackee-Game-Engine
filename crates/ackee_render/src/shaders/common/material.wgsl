@@ -38,6 +38,9 @@ struct Material {
     transform_extra: vec4<f32>,
     // rgb: what tints light that goes all the way through a thin part, w: the thickness scale
     subsurface: vec4<f32>,
+    // x: how deep the height map goes in UV units (0: no parallax), y: how many times the
+    // detail normal tiles, z: how strongly it counts
+    surface: vec4<f32>,
 };
 
 // Which layers this material has (renderer.rs). A material with none of them takes exactly
@@ -84,6 +87,94 @@ const MAP_LAYERS: u32 = 128u;
 // Linear: transmission in R, volume thickness in G, iridescence thickness in B, anisotropy
 // strength in A. One map for four extensions, the way the ORM map is one for three channels.
 @group(1) @binding(10) var layer_texture: texture_2d<f32>;
+#ifdef TIER_FULL
+// R: how far below the surface each texel sits, from 0 at the bottom of the relief to 1 at
+// the top. Parallax walks it; without one the surface is flat and the walk is skipped.
+@group(1) @binding(11) var height_texture: texture_2d<f32>;
+// Tangent-space normals tiled over the surface, for grain a base map has no resolution for.
+@group(1) @binding(12) var detail_normal_texture: texture_2d<f32>;
+#endif
+
+// How deep the height map goes, in UV units; 0 turns parallax off.
+fn material_height_scale() -> f32 {
+    return material.surface.x;
+}
+
+// How many times the detail normal tiles across the base UVs, and how strongly it counts.
+fn material_detail_scale() -> f32 {
+    return material.surface.y;
+}
+
+fn material_detail_strength() -> f32 {
+    return material.surface.z;
+}
+
+// Parallax occlusion mapping: where the eye really lands on a surface with relief in it.
+//
+// A normal map lies about the shading and tells the truth about nothing else: a brick wall
+// seen at a glancing angle still looks painted on, because the mortar never hides behind the
+// brick. This walks the view ray down through the height map in fixed steps until it passes
+// under the surface, then splits the last step where the two meet. Grazing angles travel
+// further for the same depth, so they take more steps, which is exactly where the effect
+// matters and where a fixed count would stair-step.
+fn parallax_uv(uv: vec2<f32>, view_tangent: vec3<f32>) -> vec2<f32> {
+#ifndef TIER_FULL
+    // The Downlevel tier binds no height map: a surface there is as flat as its normal map
+    // says it is, which is what every other tier difference in this renderer amounts to.
+    return uv;
+#else
+    let scale = material_height_scale();
+    if scale <= 0.0 {
+        return uv;
+    }
+    // Straight on, eight steps is plenty; edge on, the ray crosses many texels and needs the
+    // full thirty-two.
+    let steepness = clamp(abs(view_tangent.z), 0.05, 1.0);
+    let steps = mix(32.0, 8.0, steepness);
+    let step_depth = 1.0 / steps;
+    // How far across the surface the ray moves for a full depth of relief.
+    let across = view_tangent.xy / max(abs(view_tangent.z), 0.05) * scale;
+    let step_uv = across * step_depth;
+
+    var depth = 0.0;
+    var current = uv;
+    var height = 1.0 - textureSample(height_texture, material_sampler, current).r;
+    for (var i = 0; i < 32; i++) {
+        if depth >= height || f32(i) >= steps {
+            break;
+        }
+        current -= step_uv;
+        height = 1.0 - textureSample(height_texture, material_sampler, current).r;
+        depth += step_depth;
+    }
+    // Split the last step where the ray and the surface crossed, so the result is smooth
+    // rather than quantized to the step size.
+    let previous = current + step_uv;
+    let after = height - depth;
+    let before = (1.0 - textureSample(height_texture, material_sampler, previous).r)
+        - (depth - step_depth);
+    let t = after / max(after - before, 1e-5);
+    return mix(current, previous, clamp(t, 0.0, 1.0));
+#endif
+}
+
+// The detail normal over the base one, in tangent space: a whole-normal blend that keeps the
+// base's direction and adds the detail's slope to it.
+fn apply_detail_normal(base: vec3<f32>, uv: vec2<f32>) -> vec3<f32> {
+#ifndef TIER_FULL
+    return base;
+#else
+    let strength = material_detail_strength();
+    if strength <= 0.0 {
+        return base;
+    }
+    let sampled = textureSample(detail_normal_texture, material_sampler, uv * material_detail_scale()).xyz * 2.0 - 1.0;
+    let detail = normalize(mix(vec3<f32>(0.0, 0.0, 1.0), sampled, strength));
+    // Whiteout blending: add the slopes rather than the vectors, which keeps a detail normal
+    // from flattening a steep base one.
+    return normalize(vec3<f32>(base.xy + detail.xy, base.z * detail.z));
+#endif
+}
 
 // KHR_texture_transform: scale, then rotate, then offset. The identity is the common case
 // and is branched around, so a material without one samples the UV it was given.

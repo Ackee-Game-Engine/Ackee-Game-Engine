@@ -285,6 +285,7 @@ fn fs_vg_resolve(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f3
     // The cluster, so the Meshlets debug view gives a cluster one colour. It is the arena-wide
     // index, which is stable for as long as the asset is loaded.
     out.meshlet = index;
+    out.fade = 1.0;
 
     // Which way the triangle faces on screen, which is what `front_facing` would have been.
     //

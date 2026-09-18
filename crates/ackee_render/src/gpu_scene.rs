@@ -25,9 +25,26 @@ pub(crate) struct ObjectUniform {
 
 impl ObjectUniform {
     pub fn new(model: &Mat4) -> Self {
+        Self::faded(model, 1.0)
+    }
+
+    /// The same, with how much of the object's dither survives.
+    ///
+    /// 1 draws it whole. A fraction between 0 and 1 keeps that share of the dither's cells and
+    /// discards the rest, and the negative of a fraction keeps exactly the cells the positive
+    /// one left -- which is how the two levels of a crossover cover the silhouette between
+    /// them instead of both keeping the same half of it.
+    ///
+    /// It rides in the normal matrix's fourth column, which is `[0, 0, 0, 1]` for every affine
+    /// transform and which no shader reads -- they all take the upper 3x3. A field of its own
+    /// would be tidier and would not fit: the Downlevel object chunk is already exactly the
+    /// sixteen kilobytes a uniform buffer is promised.
+    pub fn faded(model: &Mat4, fade: f32) -> Self {
+        let mut normal_matrix = model.inverse().transpose().to_cols_array_2d();
+        normal_matrix[3] = [fade, 0.0, 0.0, 1.0];
         Self {
             model: model.to_cols_array_2d(),
-            normal_matrix: model.inverse().transpose().to_cols_array_2d(),
+            normal_matrix,
         }
     }
 }

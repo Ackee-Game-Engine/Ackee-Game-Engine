@@ -55,6 +55,11 @@ struct MotionOut {
     @location(3) uv1: vec2<f32>,
     @location(4) normal: vec3<f32>,
     @location(5) tangent: vec4<f32>,
+    // How much of this draw's dither survives (common/object.wgsl). The pre-pass has to
+    // discard exactly what the forward pass will, or a model crossing between two levels of
+    // detail writes the fine level's depth over the whole silhouette and the coarse level
+    // loses the depth test everywhere -- which is a crossover with only one level in it.
+    @location(6) @interpolate(flat) fade: f32,
 };
 
 fn motion_out(
@@ -64,6 +69,7 @@ fn motion_out(
     uv1: vec2<f32>,
     normal: vec3<f32>,
     tangent: vec4<f32>,
+    fade: f32,
 ) -> MotionOut {
     var out: MotionOut;
     out.clip_position = view.view_proj * world;
@@ -73,7 +79,34 @@ fn motion_out(
     out.uv1 = uv1;
     out.normal = normal;
     out.tangent = tangent;
+    out.fade = fade;
     return out;
+}
+
+// A 4x4 ordered dither, the same one the forward pass uses.
+fn motion_dither(pixel: vec2<f32>) -> f32 {
+    let x = u32(pixel.x) & 3u;
+    let y = u32(pixel.y) & 3u;
+    var bayer = array<f32, 16>(
+        0.0, 8.0, 2.0, 10.0,
+        12.0, 4.0, 14.0, 6.0,
+        3.0, 11.0, 1.0, 9.0,
+        15.0, 7.0, 13.0, 5.0,
+    );
+    return (bayer[y * 4u + x] + 0.5) / 16.0;
+}
+
+fn motion_lod_keeps(in: MotionOut) -> bool {
+    if in.fade >= 1.0 {
+        return true;
+    }
+    let threshold = motion_dither(in.clip_position.xy);
+    // A positive fade keeps the cells below it; a negative one keeps the cells the matching
+    // positive fade left, so the two levels of a crossover interleave exactly.
+    if in.fade > 0.0 {
+        return threshold < in.fade;
+    }
+    return threshold >= 1.0 + in.fade;
 }
 
 @vertex
@@ -94,6 +127,7 @@ fn vs_motion(
         uv1,
         (object.normal_matrix * vec4<f32>(normal, 0.0)).xyz,
         vec4<f32>((object.model * vec4<f32>(tangent.xyz, 0.0)).xyz, tangent.w),
+        object_fade(object),
     );
 }
 
@@ -123,6 +157,7 @@ fn vs_motion_skinned(
         uv1,
         (posed * vec4<f32>(normal, 0.0)).xyz,
         vec4<f32>((posed * vec4<f32>(tangent.xyz, 0.0)).xyz, tangent.w),
+        object_fade(object),
     );
 }
 
@@ -172,13 +207,16 @@ fn motion_targets(in: MotionOut, front_facing: bool) -> MotionTargets {
 
 @fragment
 fn fs_motion(in: MotionOut, @builtin(front_facing) front_facing: bool) -> MotionTargets {
+    if !motion_lod_keeps(in) {
+        discard;
+    }
     return motion_targets(in, front_facing);
 }
 
 @fragment
 fn fs_motion_masked(in: MotionOut, @builtin(front_facing) front_facing: bool) -> MotionTargets {
     material_screen_gradients(in.uv, in.uv1);
-    if material_albedo(in.uv, in.uv1).a < material.alpha.x {
+    if material_albedo(in.uv, in.uv1).a < material.alpha.x || !motion_lod_keeps(in) {
         discard;
     }
     return motion_targets(in, front_facing);

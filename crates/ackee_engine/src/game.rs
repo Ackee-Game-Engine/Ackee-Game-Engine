@@ -1072,6 +1072,100 @@ pub(crate) fn grading_from(
 }
 
 /// The renderer's post-processing settings for the scene-wide settings in force.
+/// A model's levels of detail, from the `lods` beside it. `None` where it has none, or where
+/// it has one level, which is the same thing said twice.
+fn load_lods(
+    cache: &mut RenderAssetCache,
+    renderer: &mut Renderer,
+    asset_root: &Path,
+    model: &Path,
+    base: ackee_core::Handle<ackee_render::GpuMesh>,
+) -> Option<ackee_render::MeshLods> {
+    let settings = ackee_scene::format::ModelSettings::load_for(model).ok()?;
+    if settings.lods.len() < 2 || settings.virtual_geometry {
+        return None;
+    }
+    let mut levels = Vec::with_capacity(settings.lods.len());
+    for level in &settings.lods {
+        let mesh = match &level.model {
+            None => base,
+            Some(path) => {
+                let path = asset_root.join(path);
+                match cache.model_meshes.get(&path) {
+                    Some(handle) => *handle,
+                    None => {
+                        let data = load_model(cache, &path)?.primitives[0].mesh.clone();
+                        let handle = renderer.upload_mesh(&data);
+                        cache.model_meshes.insert(path, handle);
+                        handle
+                    }
+                }
+            }
+        };
+        levels.push(ackee_render::LodLevel {
+            mesh,
+            material: None,
+            screen_size: level.screen_size,
+        });
+    }
+    Some(ackee_render::MeshLods {
+        levels,
+        fade_band: match settings.lod_fade {
+            0.0 => ackee_scene::format::DEFAULT_LOD_FADE,
+            fade => fade,
+        },
+    })
+}
+
+/// A decal's image, or nothing with a line in the log: a missing decal is a mark that does
+/// not appear, and that should not take the scene down with it.
+fn load_decal_image(path: &Path) -> Option<ackee_asset::ImageData> {
+    match ackee_asset::load_image(path) {
+        Ok(image) => Some(image),
+        Err(error) => {
+            ackee_core::log::error!(%error, path = %path.display(), "cannot load a decal image");
+            None
+        }
+    }
+}
+
+/// The renderer's fog from a scene's or a profile's.
+pub(crate) fn fog_from(fog: &ackee_scene::format::FogDesc) -> ackee_render::fog::FogSettings {
+    ackee_render::fog::FogSettings {
+        density: fog.density,
+        height: fog.height,
+        falloff: fog.falloff,
+        albedo: fog.albedo,
+        anisotropy: fog.anisotropy,
+    }
+}
+
+/// The renderer's atmosphere from a scene's `sky_atmosphere` section.
+pub(crate) fn atmosphere_from(
+    sky: &ackee_scene::format::AtmosphereDesc,
+) -> ackee_render::atmosphere::AtmosphereSettings {
+    ackee_render::atmosphere::AtmosphereSettings {
+        air: ackee_asset::atmosphere::Atmosphere {
+            rayleigh_scattering: sky.rayleigh,
+            rayleigh_height: sky.rayleigh_height,
+            mie_scattering: sky.mie,
+            mie_absorption: sky.mie_absorption,
+            mie_height: sky.mie_height,
+            mie_anisotropy: sky.mie_anisotropy,
+            ozone_absorption: sky.ozone,
+            ozone_centre: sky.ozone_centre,
+            ozone_width: sky.ozone_width,
+            ground_albedo: sky.ground_albedo,
+            planet_radius: sky.planet_radius,
+            atmosphere_height: sky.atmosphere_height,
+        },
+        altitude_km: sky.altitude,
+        sun_angular_diameter: sky.sun_angular_diameter,
+        limb_darkening: sky.limb_darkening,
+        moon_angular_diameter: sky.moon_angular_diameter,
+    }
+}
+
 /// The renderer's shadow settings from a scene's or a profile's.
 pub(crate) fn shadow_settings_from(
     shadows: &ackee_scene::format::ShadowsDesc,
@@ -1450,6 +1544,52 @@ pub fn attach_entity(world: &mut World, entity: Entity, desc: &EntityDesc, asset
                 blend: probe.blend,
             },
         );
+    }
+    if let Some(decal) = &desc.decal {
+        // The images go into the renderer's own atlas, which is what a per-fragment decal loop
+        // can read: there is no binding a texture per decal when the loop is inside a shader
+        // that has already bound its material.
+        let layer = decal.image.as_ref().and_then(|path| {
+            let albedo = load_decal_image(&asset_root.join(path))?;
+            let normal = decal
+                .normal
+                .as_ref()
+                .and_then(|path| load_decal_image(&asset_root.join(path)));
+            world
+                .resource_mut::<ackee_render::Renderer>()?
+                .decal_image(&albedo, normal.as_ref())
+        });
+        let _ = world.insert(
+            entity,
+            ackee_render::Decal {
+                desc: ackee_render::decals::DecalDesc {
+                    base_color: decal.base_color,
+                    roughness: decal.roughness,
+                    metallic: decal.metallic,
+                    normal_strength: decal.normal_strength,
+                    color_blend: decal.color_blend,
+                    surface_blend: decal.surface_blend,
+                    angle_fade: decal.angle_fade,
+                    edge_fade: decal.edge_fade,
+                    image: layer,
+                },
+            },
+        );
+    }
+    if let Some(volume) = &desc.fog_volume {
+        let _ = world.insert(
+            entity,
+            ackee_render::FogVolume {
+                shape: volume.shape,
+                blend: volume.blend,
+                fog: fog_from(&volume.fog),
+            },
+        );
+    }
+    if let Some(sky) = &desc.sky_atmosphere
+        && let Some(renderer) = world.resource_mut::<ackee_render::Renderer>()
+    {
+        renderer.set_atmosphere(Some(atmosphere_from(sky)));
     }
     if let Some(volume) = &desc.render_volume {
         let profile = match &volume.profile {
@@ -2366,7 +2506,17 @@ fn attach_mesh(
                 let _ = world.insert(entity, animator);
             }
             None => {
+                // The coarser versions of the model, if it has any beside it. A skinned mesh
+                // gets none: its levels would each need their own palette, and that is Phase
+                // 20's problem. The meshes are uploaded first, while the renderer is still
+                // borrowed, and inserted after -- the world cannot be touched until it is not.
+                let lods = model_path
+                    .as_deref()
+                    .and_then(|path| load_lods(&mut cache, renderer, asset_root, path, mesh));
                 let _ = world.insert(entity, MeshRenderer { mesh, material });
+                if let Some(lods) = lods {
+                    let _ = world.insert(entity, lods);
+                }
             }
         }
     }

@@ -103,6 +103,9 @@ pub struct EnvironmentDesc {
     /// nothing gets the cascades it always had, hard.
     #[serde(skip_serializing_if = "is_default")]
     pub shadows: ShadowsDesc,
+    /// The fog the whole scene is under, before any volume adds to it. Density zero is none.
+    #[serde(skip_serializing_if = "is_default")]
+    pub fog: FogDesc,
     /// Global material parameters the scene starts with: named `vec4`s that materials,
     /// terrain and gameplay share (see [`crate::volume`] for overriding them per volume).
     /// A parameter nobody sets reads one, so naming a parameter changes nothing by itself.
@@ -306,6 +309,7 @@ impl Default for EnvironmentDesc {
             depth_of_field: None,
             motion_blur: None,
             shadows: ShadowsDesc::default(),
+            fog: FogDesc::default(),
             parameters: BTreeMap::new(),
             seed: 1,
         }
@@ -359,6 +363,16 @@ pub struct EntityDesc {
     /// the volume (see [`crate::volume`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub render_volume: Option<crate::volume::RenderVolumeDesc>,
+    /// A physically based sky in place of the cube-map one (see the rendering chapter). One
+    /// entity in a scene carries it; the sun is whichever directional light casts the shadows.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sky_atmosphere: Option<AtmosphereDesc>,
+    /// A box or a sphere of thicker air around the entity (see the rendering chapter).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fog_volume: Option<FogVolumeDesc>,
+    /// A box that paints the surfaces inside it (see the rendering chapter).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub decal: Option<DecalDesc>,
     /// Tiled heightmap ground centered on the entity (see the terrain chapter).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub terrain: Option<TerrainDesc>,
@@ -524,6 +538,20 @@ impl MeshDesc {
     }
 }
 
+/// One coarser version of a model, and how small on screen the model has to get before it is
+/// used instead.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct LodDesc {
+    /// The glTF file for this level, relative to the asset root. A level with no file is the
+    /// model itself, which is what the first entry usually is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// The fraction of the screen's height the model's bounding sphere covers, at or above
+    /// which this level is used. Levels are written finest first, so this falls down the list.
+    pub screen_size: f32,
+}
+
 /// `<model>.model.ron`: how a glTF file is cooked, beside the file it is about.
 ///
 /// The only settings a model has so far are about virtual geometry. Naming a model
@@ -531,12 +559,25 @@ impl MeshDesc {
 /// forms of it; a settings file says it once, for every reference there is, which is what a
 /// model of two million triangles wants — nothing should be able to put it on the vertex path
 /// by accident.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct ModelSettings {
     /// Cook the model as virtual geometry, whatever the scenes call it.
     #[serde(rename = "virtual")]
     pub virtual_geometry: bool,
+    /// Coarser versions of the model, finest first, each with the size on screen it takes
+    /// over at. A model with none of these is drawn at one level however small it gets, which
+    /// is what every model in the engine did before this.
+    ///
+    /// Virtual geometry needs none of this -- its whole point is that the cut through its DAG
+    /// is the level of detail -- so a model that is both keeps the DAG and ignores the list.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub lods: Vec<LodDesc>,
+    /// How wide the crossover between two levels is, as a fraction of the threshold. Inside
+    /// it both levels are drawn, dithered, so the change happens over a few frames of walking
+    /// rather than in one.
+    #[serde(skip_serializing_if = "is_default_fade")]
+    pub lod_fade: f32,
     /// The screen error in pixels this model's clusters are picked at, overriding
     /// `[rendering] virtual_geometry_error`. Below a pixel is finer than the screen can show;
     /// above it trades detail for triangles, which is what a background model wants.
@@ -546,6 +587,13 @@ pub struct ModelSettings {
 
 /// The suffix of a model settings file.
 pub const MODEL_SETTINGS_SUFFIX: &str = ".model.ron";
+
+/// The crossover a model gets when its settings say nothing.
+pub const DEFAULT_LOD_FADE: f32 = 0.1;
+
+fn is_default_fade(fade: &f32) -> bool {
+    *fade == 0.0 || *fade == DEFAULT_LOD_FADE
+}
 
 impl ModelSettings {
     /// The settings file that belongs to a model, whether or not it exists: the model's path
@@ -579,6 +627,24 @@ impl ModelSettings {
                 path: path.into(),
                 message: "`error` is a screen error in pixels and must be above zero".into(),
             });
+        }
+        // Levels are written finest first, and a list that does not fall is one where a level
+        // below the first can never be reached.
+        let mut previous = f32::INFINITY;
+        for level in &settings.lods {
+            if !(level.screen_size.is_finite() && level.screen_size >= 0.0) {
+                return Err(SceneError::Parse {
+                    path: path.into(),
+                    message: "a level of detail's `screen_size` is a fraction of the screen".into(),
+                });
+            }
+            if level.screen_size > previous {
+                return Err(SceneError::Parse {
+                    path: path.into(),
+                    message: "levels of detail go finest first, so `screen_size` must fall".into(),
+                });
+            }
+            previous = level.screen_size;
         }
         Ok(settings)
     }
@@ -968,6 +1034,189 @@ impl Default for PhysicalCameraDesc {
             sensor_height: 24.0,
             focus_distance: 10.0,
             exposure_compensation: 0.0,
+        }
+    }
+}
+
+/// A decal: a box that paints whatever surface is inside it.
+///
+/// The box is the entity's own unit cube scaled by its transform, and the decal projects down
+/// the entity's forward (-Z) -- so a decal on a floor is an entity looking down at it. What is
+/// painted follows the surface, so a number stencilled across a curved panel bends with it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DecalDesc {
+    /// The image it paints, relative to the asset root. Without one it paints `base_color`
+    /// over the whole box, which is what a plain wet patch or scorch mark wants.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
+    /// A tangent-space normal map beside it, for a decal with relief: a dent, a tyre tread.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub normal: Option<String>,
+    /// Multiplies the image. The fourth component is how opaque the decal is over and above
+    /// whatever the image's own alpha says.
+    pub base_color: [f32; 4],
+    pub roughness: f32,
+    pub metallic: f32,
+    /// How strongly the normal map counts, from 0 (flat) to 1.
+    pub normal_strength: f32,
+    /// How much of the surface's own base colour it replaces, and how much of its roughness
+    /// and metallic. A puddle changes the roughness and leaves the colour where it was.
+    pub color_blend: f32,
+    pub surface_blend: f32,
+    /// How far from facing the projector a surface may be and still take the decal, in
+    /// degrees. Sixty keeps a mark on a floor off the skirting beside it.
+    pub angle_fade: f32,
+    /// How far in from the box's faces the decal fades up, as a fraction of the box. Without
+    /// it the decal has a visible edge where the box ends.
+    pub edge_fade: f32,
+}
+
+impl Default for DecalDesc {
+    fn default() -> Self {
+        Self {
+            image: None,
+            normal: None,
+            base_color: [1.0; 4],
+            roughness: 0.5,
+            metallic: 0.0,
+            normal_strength: 1.0,
+            color_blend: 1.0,
+            surface_blend: 1.0,
+            angle_fade: 60.0,
+            edge_fade: 0.1,
+        }
+    }
+}
+
+/// Fog: the air close enough to the camera to see the light scattering in it.
+///
+/// The atmosphere is the same idea over kilometres; this is the mist in a valley, the smoke in
+/// a room and the haze a searchlight cuts through. Density zero is no fog, which is the
+/// default and renders exactly the frame a scene without fog always did.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FogDesc {
+    /// How much fog there is per world unit, at `height`. A hundredth is a light haze over a
+    /// hundred metres; a tenth is a room you cannot see across.
+    pub density: f32,
+    /// The height the density is quoted at. Below it the fog does not thicken further, so a
+    /// valley floor is as thick as the fog gets.
+    pub height: f32,
+    /// How fast it thins going up, per world unit.
+    pub falloff: f32,
+    /// What colour it scatters: white for water vapour, brown for dust, whatever for smoke.
+    pub albedo: [f32; 3],
+    /// How forward it scatters, from 0 to just under 1. Real fog scatters mildly forward,
+    /// which is why headlights glare and why the fog around a lamp is brightest behind it.
+    pub anisotropy: f32,
+}
+
+impl Default for FogDesc {
+    fn default() -> Self {
+        Self {
+            density: 0.0,
+            height: 0.0,
+            falloff: 0.1,
+            albedo: [1.0; 3],
+            anisotropy: 0.3,
+        }
+    }
+}
+
+/// A box or a sphere of thicker (or differently coloured) air, placed on an entity.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FogVolumeDesc {
+    /// Where it applies. A global one is the scene's own fog said twice and is ignored.
+    pub shape: crate::volume::VolumeShapeDesc,
+    /// How far in from its edge the fog fades up to full, in world units. Without this a
+    /// volume has a visible face.
+    pub blend: f32,
+    /// The fog inside it, added to whatever the scene already has there.
+    pub fog: FogDesc,
+}
+
+impl Default for FogVolumeDesc {
+    fn default() -> Self {
+        Self {
+            shape: crate::volume::VolumeShapeDesc::default(),
+            blend: 1.0,
+            fog: FogDesc {
+                density: 0.05,
+                ..Default::default()
+            },
+        }
+    }
+}
+
+/// The air a scene is under: a sky computed from what light does in it, rather than an image
+/// of one.
+///
+/// The defaults are Earth's, at the numbers Hillaire's paper uses, so a scene that writes
+/// `sky_atmosphere: ()` gets a clear day at sea level. The coefficients are per kilometre and
+/// the distances are kilometres, which is how the literature writes them.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AtmosphereDesc {
+    /// How strongly air scatters red, green and blue. This is why the sky is blue: the short
+    /// wavelengths are turned aside far more than the long ones.
+    pub rayleigh: [f32; 3],
+    /// The height the air thins by a factor of e over, in kilometres.
+    pub rayleigh_height: f32,
+    /// How strongly aerosols scatter, and how much they absorb on top of that. Haze, dust and
+    /// smoke: raise it for a humid afternoon or a city, lower it for high desert air.
+    pub mie: f32,
+    pub mie_absorption: f32,
+    /// The height they thin over. They sit far lower than the air itself.
+    pub mie_height: f32,
+    /// How forward-scattering they are, from 0 to just under 1. This is the white glare
+    /// around the sun, and how tight it is.
+    pub mie_anisotropy: f32,
+    /// How strongly ozone absorbs. It takes out the middle of the spectrum, which is what
+    /// keeps a twilight sky blue instead of letting it go grey.
+    pub ozone: [f32; 3],
+    /// Where the ozone layer sits and how far it reaches either side, in kilometres.
+    pub ozone_centre: f32,
+    pub ozone_width: f32,
+    /// What the ground reflects back into the sky. A snowfield lifts the whole sky; the open
+    /// sea barely touches it.
+    pub ground_albedo: [f32; 3],
+    /// The planet, in kilometres. Earth is 6360 with 100 kilometres of air over it.
+    pub planet_radius: f32,
+    pub atmosphere_height: f32,
+    /// How high the camera is above the ground, in kilometres. A scene in metres near the
+    /// origin leaves this at zero and is at sea level.
+    pub altitude: f32,
+    /// How wide the sun looks, in degrees. The real one is about half a degree.
+    pub sun_angular_diameter: f32,
+    /// How much darker the sun's rim is than its centre, from 0 to 1: a star is a ball of gas
+    /// and its edge is seen through more of itself.
+    pub limb_darkening: f32,
+    /// How wide the moon looks, in degrees. The second directional light is the moon, and it
+    /// gets a flat disc of this size; zero draws none.
+    pub moon_angular_diameter: f32,
+}
+
+impl Default for AtmosphereDesc {
+    fn default() -> Self {
+        Self {
+            rayleigh: [5.802e-3, 13.558e-3, 33.1e-3],
+            rayleigh_height: 8.0,
+            mie: 3.996e-3,
+            mie_absorption: 4.4e-3,
+            mie_height: 1.2,
+            mie_anisotropy: 0.8,
+            ozone: [0.650e-3, 1.881e-3, 0.085e-3],
+            ozone_centre: 25.0,
+            ozone_width: 15.0,
+            ground_albedo: [0.3; 3],
+            planet_radius: 6360.0,
+            atmosphere_height: 100.0,
+            altitude: 0.0,
+            sun_angular_diameter: 0.545,
+            limb_darkening: 0.6,
+            moon_angular_diameter: 0.52,
         }
     }
 }

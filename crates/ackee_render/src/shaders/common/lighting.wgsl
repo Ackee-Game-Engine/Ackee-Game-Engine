@@ -21,7 +21,7 @@ struct Frame {
     // x: near distance, y: slices per unit of ln(depth / near), z: tiles per pixel across,
     // w: tiles per pixel down
     cluster_params: vec4<f32>,
-    // x: extra directional lights, y: local lights
+    // x: extra directional lights, y: local lights, z: decals
     light_counts: vec4<u32>,
     // Directional lights after the main one: direction they travel, and color * intensity.
     extra_directions: array<vec4<f32>, 3>,
@@ -48,6 +48,15 @@ struct Frame {
     // contact shadows march, in metres (0: off), w: the near plane of a local light's shadow
     // projection, which turns its depth back into metres.
     soft_shadows: vec4<f32>,
+    // x: 1 when a procedural sky lights the scene, y: how far the aerial-perspective froxels
+    // reach in world units, z: the mip of the sky-view table the ambient light reads, w: the
+    // last mip there is
+    atmosphere: vec4<f32>,
+    // x: the fog's density, y: the height it is quoted at, z: how fast it thins going up,
+    // w: how forward it scatters
+    fog: vec4<f32>,
+    // rgb: what the fog scatters, w: how far the froxels reach in world units (0: no fog)
+    fog_albedo: vec4<f32>,
 };
 
 // A point, spot or area light.
@@ -213,6 +222,203 @@ fn cluster_of(frag_coord: vec4<f32>, world_position: vec3<f32>) -> u32 {
 @group(0) @binding(0) var<uniform> frame: Frame;
 @group(0) @binding(1) var shadow_map: texture_depth_2d_array;
 @group(0) @binding(2) var shadow_sampler: sampler_comparison;
+// The procedural sky (atmosphere.wgsl): the sky itself as a lat-long table whose mips are the
+// blurred sky, and what the air between the camera and a surface adds and takes away. 1x1
+// black where a scene has no atmosphere, which reads as no sky and no haze.
+@group(0) @binding(24) var sky_view_table: texture_2d<f32>;
+@group(0) @binding(26) var sky_sampler: sampler;
+#ifdef TIER_FULL
+@group(0) @binding(25) var aerial_perspective: texture_3d<f32>;
+#endif
+// The volumetric fog, integrated along the view (fog.wgsl): rgb is what scattered in before
+// this point and a is what is left of what comes from it. 1x1x1 on the Downlevel tier and
+// wherever a scene has no fog, which reads as nothing scattered and nothing lost.
+#ifdef TIER_FULL
+@group(0) @binding(27) var fog_volume: texture_3d<f32>;
+
+// Decals: a box projected onto whatever surface is inside it (decals.rs). The Full tier's,
+// because a decal is a per-fragment loop over a storage buffer and two array textures, and
+// the Downlevel tier has neither the buffer nor the texture budget.
+// Decals a frame can carry (decals.rs).
+const MAX_DECALS: u32 = 16u;
+
+struct Decal {
+    // World space into the projector's own, where the box is the unit cube and the projection
+    // runs down -Z.
+    world_to_local: mat4x4<f32>,
+    // rgba: the colour it paints, times its texture
+    colour: vec4<f32>,
+    // x: roughness, y: metallic, z: how strongly its normal map counts, w: its atlas layer
+    // plus one (0: no texture)
+    surface: vec4<f32>,
+    // x: how much of the base colour it replaces, y: how much of the roughness and metallic,
+    // z: the cosine below which a surface is too edge-on to take it, w: how far in from the
+    // box's faces it fades
+    blend: vec4<f32>,
+};
+
+@group(0) @binding(28) var<uniform> decals: array<Decal, MAX_DECALS>;
+@group(0) @binding(29) var decal_albedo: texture_2d_array<f32>;
+@group(0) @binding(30) var decal_normal: texture_2d_array<f32>;
+
+// What the decals in this frame do to a surface, in place.
+//
+// Every decal is tested against every shaded fragment, which sounds worse than it is: the box
+// test rejects in a handful of instructions, and a scene has sixteen decals at most. A
+// clustered list would be the answer for hundreds, and this is where that would go.
+struct Decalled {
+    albedo: vec4<f32>,
+    roughness: f32,
+    metallic: f32,
+    normal: vec3<f32>,
+};
+
+fn apply_decals(
+    world_position: vec3<f32>,
+    geometry_normal: vec3<f32>,
+    tangent: vec3<f32>,
+    bitangent: vec3<f32>,
+    albedo_in: vec4<f32>,
+    roughness_in: f32,
+    metallic_in: f32,
+    normal_in: vec3<f32>,
+) -> Decalled {
+    var out: Decalled;
+    out.albedo = albedo_in;
+    out.roughness = roughness_in;
+    out.metallic = metallic_in;
+    out.normal = normal_in;
+    let count = frame.light_counts.z;
+    for (var i = 0u; i < count; i++) {
+        let decal = decals[i];
+        let local = (decal.world_to_local * vec4<f32>(world_position, 1.0)).xyz;
+        if any(abs(local) > vec3<f32>(1.0)) {
+            continue;
+        }
+        // A decal sticks to surfaces facing its projector and not to the walls of the hole it
+        // would otherwise paint down: the sticker on a floor must not run up the skirting.
+        //
+        // The matrix is world-to-local, so its rows are the projector's axes: the third row is
+        // the projector's own +Z in world space, which is the way a surface has to face to be
+        // looking back at a projector that points down -Z.
+        let towards = normalize(vec3<f32>(
+            decal.world_to_local[0].z,
+            decal.world_to_local[1].z,
+            decal.world_to_local[2].z,
+        ));
+        let facing = dot(geometry_normal, towards);
+        if facing < decal.blend.z {
+            continue;
+        }
+        let angle_fade = smoothstep(decal.blend.z, min(decal.blend.z + 0.3, 1.0), facing);
+        // Fade in from the faces of the box, so a decal has no visible edge where it ends.
+        let inset = decal.blend.w;
+        let edge = min(
+            min(1.0 - smoothstep(1.0 - inset, 1.0, abs(local.x)),
+                1.0 - smoothstep(1.0 - inset, 1.0, abs(local.y))),
+            1.0 - smoothstep(1.0 - inset, 1.0, abs(local.z)),
+        );
+        let uv = local.xy * vec2<f32>(0.5, -0.5) + vec2<f32>(0.5);
+        var colour = decal.colour;
+        var mapped_normal = vec3<f32>(0.0, 0.0, 1.0);
+        let layer = i32(decal.surface.w + 0.5) - 1;
+        if layer >= 0 {
+            colour *= textureSampleLevel(decal_albedo, environment_sampler, uv, layer, 0.0);
+            mapped_normal = normalize(
+                textureSampleLevel(decal_normal, environment_sampler, uv, layer, 0.0).xyz * 2.0 - 1.0,
+            );
+        }
+        let coverage = clamp(colour.a * angle_fade * edge, 0.0, 1.0);
+        if coverage <= 0.0 {
+            continue;
+        }
+        out.albedo = vec4<f32>(
+            mix(out.albedo.rgb, colour.rgb, coverage * decal.blend.x),
+            out.albedo.a,
+        );
+        out.roughness = mix(out.roughness, decal.surface.x, coverage * decal.blend.y);
+        out.metallic = mix(out.metallic, decal.surface.y, coverage * decal.blend.y);
+        if decal.surface.z > 0.0 && layer >= 0 {
+            // The decal's normal is in its own tangent frame, which is the surface's: a dent
+            // painted on a curved panel bends with the panel.
+            let world_normal = normalize(
+                tangent * mapped_normal.x + bitangent * mapped_normal.y + out.normal * mapped_normal.z,
+            );
+            out.normal = normalize(mix(out.normal, world_normal, coverage * decal.surface.z));
+        }
+    }
+    return out;
+}
+#endif
+
+// Where a direction falls in the sky-view table. The horizon is stretched, so the few degrees
+// either side of it -- which is where a sky does everything interesting -- get the rows.
+fn sky_table_uv(direction: vec3<f32>) -> vec2<f32> {
+    let elevation = asin(clamp(direction.y, -1.0, 1.0));
+    let azimuth = atan2(direction.x, -direction.z);
+    let l = elevation / 1.5707963;
+    return vec2<f32>(azimuth / 6.2831853 + 0.5, sqrt(abs(l)) * sign(l) * 0.5 + 0.5);
+}
+
+// The sky in a direction, blurred by `mip`: mip 0 is the sky as it is, and the higher mips are
+// the sky averaged over wider and wider cones, which is what a rough surface reflects.
+fn sky_radiance_at(direction: vec3<f32>, mip: f32) -> vec3<f32> {
+    return textureSampleLevel(sky_view_table, sky_sampler, sky_table_uv(direction), mip).rgb;
+}
+
+// Whether a procedural sky is what lights this frame.
+fn has_atmosphere() -> bool {
+    return frame.atmosphere.x > 0.5;
+}
+
+// The sky's own irradiance over pi, which is what the rest of the ambient path expects.
+//
+// One blurred tap along the normal is not it: a cone around the normal is not a hemisphere,
+// and for a wall it would miss the bright band along the horizon entirely. So this is eight
+// cosine-weighted directions over the hemisphere -- the same weighting the integral wants, so
+// each one counts the same -- read off a mip blurred enough that eight taps cover the sky.
+fn sky_ambient(n: vec3<f32>) -> vec3<f32> {
+    // Any two axes across the normal; which is which only spins the samples about it.
+    var helper = vec3<f32>(0.0, 1.0, 0.0);
+    if abs(n.y) > 0.9 {
+        helper = vec3<f32>(1.0, 0.0, 0.0);
+    }
+    let tangent = normalize(cross(helper, n));
+    let bitangent = cross(n, tangent);
+    let mip = frame.atmosphere.z;
+    var total = vec3<f32>(0.0);
+    let count = 8u;
+    for (var i = 0u; i < count; i++) {
+        let t = (f32(i) + 0.5) / f32(count);
+        let radius = sqrt(t);
+        let phi = f32(i) * 3.14159265 * (3.0 - sqrt(5.0));
+        let direction = tangent * (radius * cos(phi))
+            + bitangent * (radius * sin(phi))
+            + n * sqrt(max(1.0 - t, 0.0));
+        total += sky_radiance_at(direction, mip);
+    }
+    return total / f32(count);
+}
+
+// What the air between the camera and a point does to what is behind it: rgb is what it
+// scattered in on the way, and a is what is left of the light that started there.
+//
+// The froxels are square in distance, so the near slices -- where a metre of air matters most
+// -- are packed together and the far ones are spread out.
+fn aerial_haze(frag_coord: vec4<f32>, view_depth: f32) -> vec4<f32> {
+#ifdef TIER_FULL
+    if !has_atmosphere() {
+        return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    }
+    let slice = sqrt(clamp(view_depth / max(frame.atmosphere.y, 1e-3), 0.0, 1.0));
+    let uv = frag_coord.xy * frame.screen.xy;
+    return textureSampleLevel(aerial_perspective, sky_sampler, vec3<f32>(uv, slice), 0.0);
+#else
+    // The Downlevel tier has no froxel table to read. Its sky is still the real one; what it
+    // loses is the air in front of the hills, which is the same trade its fog makes.
+    return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+#endif
+}
 
 #ifdef TIER_FULL
 #include "common/probes.wgsl"
@@ -619,6 +825,52 @@ fn shadow_tint(world_position: vec3<f32>, depth: f32) -> vec3<f32> {
 #endif
 }
 
+// What the fog between the camera and a point does to what comes from it: rgb is what
+// scattered in on the way, a is what is left of what started there.
+//
+// On the Full tier this is one texel of the froxel volume, with the shadows and the lamps
+// already in it. On Downlevel there is no volume to read, so it is exponential height fog
+// integrated in closed form with one scattering term for the sun: the same fog, without the
+// shadows -- no shafts of light, and a lamp lights no cone.
+fn fog_at(frag_coord: vec4<f32>, world_position: vec3<f32>, view_depth: f32) -> vec4<f32> {
+    if frame.fog_albedo.w <= 0.0 {
+        return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    }
+#ifdef TIER_FULL
+    let slice = sqrt(clamp(view_depth / frame.fog_albedo.w, 0.0, 1.0));
+    let uv = frag_coord.xy * frame.screen.xy;
+    return textureSampleLevel(fog_volume, sky_sampler, vec3<f32>(uv, slice), 0.0);
+#else
+    let camera = frame.camera_position.xyz;
+    let offset = world_position - camera;
+    let distance = length(offset);
+    if distance < 1e-4 {
+        return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    }
+    // The integral of density * exp(-k * (y - h)) along the segment, which has a closed form
+    // because the only thing that varies is the height.
+    let k = max(frame.fog.z, 1e-6);
+    let start = exp(-max(camera.y - frame.fog.y, 0.0) * k);
+    let end = exp(-max(world_position.y - frame.fog.y, 0.0) * k);
+    let rise = (world_position.y - camera.y) * k;
+    var optical = frame.fog.x * distance * start;
+    if abs(rise) > 1e-4 {
+        optical = frame.fog.x * distance * (start - end) / rise;
+    }
+    let transmittance = exp(-max(optical, 0.0));
+    // What the sun puts into the view along the way. One term, no shadow: the closed form has
+    // no room for one.
+    let view = offset / distance;
+    let to_sun = normalize(-frame.light_direction.xyz);
+    let cos_theta = dot(view, to_sun);
+    let g = clamp(frame.fog.w, -0.9, 0.9);
+    let denominator = 1.0 + g * g - 2.0 * g * cos_theta;
+    let phase = (1.0 - g * g) / (12.566371 * pow(max(denominator, 1e-4), 1.5));
+    let in_scatter = frame.fog_albedo.rgb * frame.light_color.rgb * phase * (1.0 - transmittance);
+    return vec4<f32>(in_scatter, transmittance);
+#endif
+}
+
 // Everything between the main light and this surface, as the colour that reaches it: the
 // cascades, the contact march and whatever a transparent caster tinted on the way.
 fn main_light_shadow(
@@ -946,7 +1198,13 @@ fn sh_irradiance(n: vec3<f32>) -> vec3<f32> {
 fn environment_light(frag_coord: vec4<f32>, position: vec3<f32>, n: vec3<f32>, v: vec3<f32>, albedo: vec3<f32>, metallic: f32, roughness: f32, f0: vec3<f32>) -> vec3<f32> {
     let n_dot_v = max(dot(n, v), 1e-4);
     let fresnel = f0 + (max(vec3<f32>(1.0 - roughness), f0) - f0) * pow(1.0 - n_dot_v, 5.0);
-    let diffuse = max(sh_irradiance(n), vec3<f32>(0.0)) * albedo * (vec3<f32>(1.0) - fresnel) * (1.0 - metallic) * frame.environment.x;
+    var irradiance = max(sh_irradiance(n), vec3<f32>(0.0)) * frame.environment.x;
+    if has_atmosphere() {
+        // The sky, not a cube map baked from one: a procedural sky changes with the sun, and
+        // spherical harmonics fitted at load time would be yesterday's light.
+        irradiance = sky_ambient(n);
+    }
+    let diffuse = irradiance * albedo * (vec3<f32>(1.0) - fresnel) * (1.0 - metallic);
     return diffuse + ambient_specular(frag_coord, position, n, v, roughness, f0);
 }
 
@@ -959,7 +1217,13 @@ fn luminance(c: vec3<f32>) -> f32 {
 fn ambient_specular(frag_coord: vec4<f32>, position: vec3<f32>, n: vec3<f32>, v: vec3<f32>, roughness: f32, f0: vec3<f32>) -> vec3<f32> {
     let n_dot_v = max(dot(n, v), 1e-4);
     var reflected: vec3<f32>;
-    if frame.environment.x <= 0.0 {
+    if has_atmosphere() {
+        // A lat-long table is an environment map like any other: the mip stands in for the
+        // width of the lobe, and the split-sum BRDF is the same.
+        let prefiltered = sky_radiance_at(reflect(-v, n), roughness * frame.atmosphere.w);
+        let brdf = textureSampleLevel(brdf_lut, environment_sampler, vec2<f32>(n_dot_v, roughness), 0.0).rg;
+        reflected = prefiltered * (f0 * brdf.x + brdf.y);
+    } else if frame.environment.x <= 0.0 {
         reflected = frame.ambient_color.rgb * f0 * 0.5;
     } else {
         let prefiltered = textureSampleLevel(environment_specular, environment_sampler, reflect(-v, n), roughness * frame.environment.y).rgb;

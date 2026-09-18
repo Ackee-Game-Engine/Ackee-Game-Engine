@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::format::{
     AmbientOcclusionDesc, AntiAliasingDesc, DepthOfFieldDesc, EnvironmentDesc, ExposureModeDesc,
-    GradingDesc, MotionBlurDesc, ReflectionsDesc, SceneError, ShadowsDesc,
+    FogDesc, GradingDesc, MotionBlurDesc, ReflectionsDesc, SceneError, ShadowsDesc,
 };
 
 /// The suffix of a render profile file.
@@ -101,6 +101,10 @@ pub struct RenderProfile {
     /// discrete settings.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub shadows: Option<ShadowsDesc>,
+    /// The fog, whole. Density and colour could be blended field by field, but a volume that
+    /// says "it is smoky in here" means all of it or none, and half a smoke is a muddy white.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fog: Option<FogDesc>,
     /// Global material parameters this profile moves. Unlike the fields above, this is a map
     /// rather than one value, and a parameter it does not name is left where it was — so an
     /// interior volume can raise `dust` without saying anything about `wetness`.
@@ -154,6 +158,7 @@ impl RenderProfile {
             depth_of_field: other.depth_of_field.or(self.depth_of_field),
             motion_blur: other.motion_blur.or(self.motion_blur),
             shadows: other.shadows.or(self.shadows),
+            fog: other.fog.or(self.fog),
             parameters: {
                 let mut parameters = self.parameters.clone();
                 parameters.extend(other.parameters.clone());
@@ -180,6 +185,7 @@ impl RenderProfile {
             depth_of_field: Some(environment.depth_of_field.into()),
             motion_blur: Some(environment.motion_blur.into()),
             shadows: Some(environment.shadows),
+            fog: Some(environment.fog),
             parameters: environment.parameters.clone(),
         }
     }
@@ -203,6 +209,8 @@ pub struct RenderSettings {
     pub motion_blur: Option<MotionBlurDesc>,
     /// How far the main light's shadows reach and how they are filtered.
     pub shadows: ShadowsDesc,
+    /// The fog the scene is under, before any fog volume adds to it.
+    pub fog: FogDesc,
     /// Global material parameters in force, by name.
     pub parameters: BTreeMap<String, [f32; 4]>,
 }
@@ -231,6 +239,7 @@ impl RenderSettings {
             depth_of_field: environment.depth_of_field,
             motion_blur: environment.motion_blur,
             shadows: environment.shadows,
+            fog: environment.fog,
             parameters: environment.parameters.clone(),
         }
     }
@@ -434,6 +443,12 @@ pub fn blend(base: &RenderSettings, volumes: &[BlendedVolume]) -> (RenderSetting
         {
             settings.shadows = value;
             from("shadows");
+        }
+        if let Some(value) = p.fog
+            && t >= 0.5
+        {
+            settings.fog = value;
+            from("fog");
         }
         for (name, target) in &p.parameters {
             // A parameter the base never mentioned starts at one, which is what a material

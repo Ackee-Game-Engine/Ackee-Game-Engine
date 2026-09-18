@@ -131,6 +131,7 @@ fn apply(world: &mut World, active: ActiveRenderSettings) {
         }
         renderer.set_environment_intensity(settings.sky_intensity);
         renderer.set_shadow_settings(crate::game::shadow_settings_from(&settings.shadows));
+        renderer.set_fog(crate::game::fog_from(&settings.fog));
         let probes = ackee_render::ProbeSettings {
             enabled: settings.dynamic_gi,
             ..renderer.probe_settings()

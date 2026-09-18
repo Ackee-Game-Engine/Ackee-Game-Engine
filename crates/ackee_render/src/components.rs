@@ -128,6 +128,124 @@ impl Default for MaterialParameter {
     }
 }
 
+/// One level of a model's detail: the mesh to draw, optionally its own material, and how
+/// much of the screen the model has to cover for this level to be the one.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LodLevel {
+    pub mesh: ackee_core::Handle<crate::GpuMesh>,
+    /// `None` keeps the [`MeshRenderer`]'s material, which is the usual case: a simplified
+    /// mesh is the same object with fewer triangles.
+    pub material: Option<ackee_core::Handle<crate::Material>>,
+    /// The fraction of the screen's height the model's bounding sphere covers, at or above
+    /// which this level is used. The first level is the finest and wants the largest number.
+    pub screen_size: f32,
+}
+
+/// The levels a model has, beside its [`MeshRenderer`].
+///
+/// A model of two hundred thousand triangles is worth every one of them when it fills the
+/// screen and none of them when it is forty pixels across. The renderer measures how much of
+/// the screen the model covers and picks the first level whose `screen_size` that reaches.
+///
+/// Levels do not snap. Within `fade_band` of a threshold both levels are drawn, each with a
+/// dither that keeps a fraction of its pixels, so the change happens over a few frames of
+/// walking rather than in one -- and the temporal filter turns the dither into a blend. It is
+/// the same trick hair and foliage use, for the same reason: a stipple that moves is cheaper
+/// to hide than a pop.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MeshLods {
+    pub levels: Vec<LodLevel>,
+    /// How wide the crossover is, as a fraction of the threshold. A tenth is a few frames of
+    /// walking; zero snaps.
+    pub fade_band: f32,
+}
+
+impl Component for MeshLods {}
+
+impl Default for MeshLods {
+    fn default() -> Self {
+        Self {
+            levels: Vec::new(),
+            fade_band: 0.1,
+        }
+    }
+}
+
+impl MeshLods {
+    /// The level a model covering `screen_size` of the screen uses, and how much of the level
+    /// after it shows through: `(index, fade)` where `fade` is 1 for the level alone.
+    ///
+    /// Screen size falls as a model goes away, so the levels are walked finest first and the
+    /// first one the model is still big enough for wins.
+    pub fn select(&self, screen_size: f32) -> (usize, f32) {
+        if self.levels.is_empty() {
+            return (0, 1.0);
+        }
+        let last = self.levels.len() - 1;
+        for (index, level) in self.levels.iter().enumerate() {
+            if index == last {
+                break;
+            }
+            // Still big enough for this level: it alone.
+            if screen_size >= level.screen_size {
+                return (index, 1.0);
+            }
+            // Just under its threshold: this level and the next one, sharing the pixels. The
+            // band sits below the threshold, so a model shrinking past it fades out rather
+            // than vanishing at it.
+            let band = (level.screen_size * self.fade_band).max(1e-6);
+            let floor = level.screen_size - band;
+            if screen_size > floor {
+                return (index, (screen_size - floor) / band);
+            }
+        }
+        (last, 1.0)
+    }
+}
+
+/// A box that paints whatever surface is inside it: a bullet hole, a puddle, a scorch mark.
+///
+/// The box is the entity's own unit cube, scaled by its transform, and the decal projects down
+/// the entity's forward (-Z). A surface too far from facing that direction does not take it,
+/// which is what keeps a mark on a floor from running up the wall beside it.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Decal {
+    pub desc: crate::decals::DecalDesc,
+}
+
+impl Component for Decal {}
+
+/// A box or a sphere of thicker air, placed on an entity.
+///
+/// The scene's own fog is everywhere; this is the mist over the lake, the smoke in the one
+/// room, the steam off the vent. It adds to whatever fog is already there and takes over the
+/// colour where there is more of it than of the rest, so walking into red smoke turns the fog
+/// red rather than averaging it into pink.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FogVolume {
+    /// Where it applies, in the entity's own space.
+    pub shape: ackee_scene::volume::VolumeShapeDesc,
+    /// How far in from its edge the fog fades up to full, in world units.
+    pub blend: f32,
+    /// The fog inside it.
+    pub fog: crate::fog::FogSettings,
+}
+
+impl Component for FogVolume {}
+
+impl Default for FogVolume {
+    fn default() -> Self {
+        Self {
+            shape: ackee_scene::volume::VolumeShapeDesc::default(),
+            blend: 1.0,
+            fog: crate::fog::FogSettings {
+                density: 0.05,
+                ..Default::default()
+            },
+        }
+    }
+}
+
 /// A light shining along the entity's forward (-Z) direction.
 ///
 /// The first one with `shadows` (or else the first one) is the main light: it casts the

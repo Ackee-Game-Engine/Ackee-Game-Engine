@@ -12,15 +12,18 @@
 //! development.
 
 pub mod animation;
+pub mod atmosphere;
 mod camera_effects;
 mod caps;
 pub mod clustered;
 mod components;
 pub mod ddgi;
 pub mod debug_lines;
+pub mod decals;
 mod environment;
 mod error;
 pub mod exposure;
+pub mod fog;
 pub mod foliage;
 mod geometry;
 mod gpu_scene;
@@ -54,9 +57,10 @@ pub mod voxel;
 pub use camera_effects::{DepthOfField, MotionBlur, circle_of_confusion};
 pub use caps::{RenderCaps, Tier};
 pub use components::{
-    Camera, Camera2d, DirectionalLight, DiscLight, MAX_DIRECTIONAL_LIGHTS, MAX_JOINTS,
-    MaterialParameter, MeshRenderer, PointLight, RectLight, ReflectionProbe, RenderVolume,
-    SkinnedMeshRenderer, SpotLight, Sprite, VirtualMeshRenderer,
+    Camera, Camera2d, Decal, DirectionalLight, DiscLight, FogVolume, LodLevel,
+    MAX_DIRECTIONAL_LIGHTS, MAX_JOINTS, MaterialParameter, MeshLods, MeshRenderer, PointLight,
+    RectLight, ReflectionProbe, RenderVolume, SkinnedMeshRenderer, SpotLight, Sprite,
+    VirtualMeshRenderer,
 };
 pub use debug_lines::DebugLine;
 pub use error::RenderError;

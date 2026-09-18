@@ -527,6 +527,12 @@ impl ScreenSpace {
     }
 
     /// The clip-space offset for this frame's jitter: a Halton (2, 3) point within the pixel.
+    /// The frame counter the temporal effects seed themselves from. It advances once a frame
+    /// and is reset with the history, so a replay of the same frames repeats.
+    pub fn frame_counter(&self) -> u32 {
+        self.frame
+    }
+
     pub fn jitter(&self, width: u32, height: u32) -> Vec2 {
         let index = self.frame % JITTER_PHASES + 1;
         let offset = Vec2::new(halton(index, 2), halton(index, 3)) - Vec2::splat(0.5);

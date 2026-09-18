@@ -36,7 +36,57 @@ fn map_uv(map: u32, uv: vec2<f32>, uv1: vec2<f32>) -> vec2<f32> {
     return select(uv, uv1, (material.maps.y & map) != 0u);
 }
 
+// How fast the two UV sets move across the screen, which is what picks a map's mip level.
+//
+// Every fragment shader that samples a material sets these first, and every sample is a
+// `textureSampleGrad` rather than a `textureSample`. On the ordinary paths the gradients come
+// from `dpdx`/`dpdy` of the interpolated UVs, which is exactly what implicit sampling would
+// have worked out — the same texels, the same anisotropy.
+//
+// The visibility resolve is why they are explicit. It shades a whole screen in one pass, and
+// the pixel beside a given one may belong to a different triangle of a different cluster of a
+// different model, so the difference between their UVs means nothing at all. It reconstructs
+// the gradients from the triangle it is shading instead, which is exact everywhere rather than
+// exact away from edges.
+var<private> material_uv_ddx: vec2<f32>;
+var<private> material_uv_ddy: vec2<f32>;
+var<private> material_uv1_ddx: vec2<f32>;
+var<private> material_uv1_ddy: vec2<f32>;
+
+// The gradients of interpolated UVs, for a fragment shader that has them.
+fn material_screen_gradients(uv: vec2<f32>, uv1: vec2<f32>) {
+    material_uv_ddx = dpdx(uv);
+    material_uv_ddy = dpdy(uv);
+    material_uv1_ddx = dpdx(uv1);
+    material_uv1_ddy = dpdy(uv1);
+}
+
+// The gradients worked out some other way, for a pass whose neighbours are not its own.
+fn material_set_gradients(ddx: vec2<f32>, ddy: vec2<f32>, ddx1: vec2<f32>, ddy1: vec2<f32>) {
+    material_uv_ddx = ddx;
+    material_uv_ddy = ddy;
+    material_uv1_ddx = ddx1;
+    material_uv1_ddy = ddy1;
+}
+
+// One of a material's maps, at the UV set it asked for and the gradients that were set.
+fn material_map(
+    map_texture: texture_2d<f32>,
+    map: u32,
+    uv: vec2<f32>,
+    uv1: vec2<f32>,
+) -> vec4<f32> {
+    let second = (material.maps.y & map) != 0u;
+    return textureSampleGrad(
+        map_texture,
+        material_sampler,
+        map_uv(map, uv, uv1),
+        select(material_uv_ddx, material_uv1_ddx, second),
+        select(material_uv_ddy, material_uv1_ddy, second),
+    );
+}
+
 // Base color texture times the base color factor.
 fn material_albedo(uv: vec2<f32>, uv1: vec2<f32>) -> vec4<f32> {
-    return textureSample(base_color_texture, material_sampler, map_uv(MAP_BASE_COLOR, uv, uv1)) * material.base_color;
+    return material_map(base_color_texture, MAP_BASE_COLOR, uv, uv1) * material.base_color;
 }

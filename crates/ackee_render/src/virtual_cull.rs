@@ -59,7 +59,8 @@ struct InstanceGpu {
     /// x: the object index, y: its first root in the child array, z: how many roots, w: where
     /// its claims start.
     data: [u32; 4],
-    /// x: the asset, y: its first page-table entry, z: its first group, w: unused.
+    /// x: the asset, y: its first page-table entry, z: its first group, w: the material
+    /// bucket its pixels are shaded in.
     asset: [u32; 4],
 }
 
@@ -87,6 +88,8 @@ pub(crate) struct VirtualDraw {
     pub bounds: crate::gpu_scene::Aabb,
     pub asset: u32,
     pub group_offset: u32,
+    /// Which of the frame's material buckets shades this instance's pixels.
+    pub material_bucket: u32,
     pub group_count: u32,
     pub page_offset: u32,
     pub root_offset: u32,
@@ -338,7 +341,12 @@ impl VirtualCuller {
                     bounds_min: [draw.bounds.min.x, draw.bounds.min.y, draw.bounds.min.z, 0.0],
                     bounds_max: [draw.bounds.max.x, draw.bounds.max.y, draw.bounds.max.z, 0.0],
                     data: [draw.object, draw.root_offset, draw.root_count, claims],
-                    asset: [draw.asset, draw.page_offset, draw.group_offset, 0],
+                    asset: [
+                        draw.asset,
+                        draw.page_offset,
+                        draw.group_offset,
+                        draw.material_bucket,
+                    ],
                 }
             })
             .collect();
@@ -605,6 +613,34 @@ impl VirtualCuller {
                 },
             ],
         }));
+    }
+
+    /// Entries one rasterizer bin holds, which is what a draw strides its bins by.
+    pub fn bin_capacity(&self) -> u32 {
+        self.bin_capacity
+    }
+
+    /// The (instance, cluster) pairs the traversal appended.
+    pub fn lists(&self) -> &wgpu::Buffer {
+        &self.lists
+    }
+
+    /// The instances the frame offered, which a draw reads the object index out of.
+    pub fn instances(&self) -> &wgpu::Buffer {
+        &self.instances
+    }
+
+    /// The control buffer, which holds the counter a draw's instance count is copied from.
+    pub fn control(&self) -> &wgpu::Buffer {
+        &self.control
+    }
+
+    /// Where a view's two bin counts sit in the control buffer, in bytes.
+    pub fn bin_counters(&self, view: u32) -> (u64, u64) {
+        (
+            u64::from(view * CONTROL_WORDS + CONTROL_HARDWARE) * 4,
+            u64::from(view * CONTROL_WORDS + CONTROL_SOFTWARE) * 4,
+        )
     }
 
     /// Reads the clusters the last recorded frame selected, waiting for the GPU.

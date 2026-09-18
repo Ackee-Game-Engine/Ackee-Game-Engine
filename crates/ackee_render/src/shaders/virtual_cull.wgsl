@@ -30,11 +30,6 @@
 
 #include "common/virtual_geometry.wgsl"
 
-struct VirtualObject {
-    model: mat4x4<f32>,
-    normal_matrix: mat4x4<f32>,
-};
-
 struct VirtualCull {
     // Inward-facing frustum planes: dot(xyz, point) + w >= 0 inside.
     planes: array<vec4<f32>, 6>,

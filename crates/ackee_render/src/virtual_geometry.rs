@@ -560,6 +560,7 @@ impl PageStreamer {
 /// The buffers a traversal and a draw bind.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct VirtualBuffers<'a> {
+    pub pages: &'a wgpu::Buffer,
     pub page_table: &'a wgpu::Buffer,
     pub clusters: &'a wgpu::Buffer,
     pub groups: &'a wgpu::Buffer,
@@ -1036,6 +1037,7 @@ impl VirtualGeometryRenderer {
     /// The buffers a traversal and a draw bind.
     pub fn buffers(&self) -> VirtualBuffers<'_> {
         VirtualBuffers {
+            pages: &self.pages,
             page_table: &self.page_table,
             clusters: &self.clusters,
             groups: &self.groups,

@@ -54,8 +54,17 @@ struct VirtualInstance {
     // z: how many roots, w: where its claims start
     data: vec4<u32>,
     // x: the asset, for a page request, y: the asset's first page-table entry,
-    // z: the asset's first group, w: unused
+    // z: the asset's first group, w: the material bucket its pixels are shaded in
     asset: vec4<u32>,
+};
+
+// An object's placement, as the frame's object buffer holds it. Declared here rather than
+// taken from `common/object.wgsl` because virtual geometry's passes bind it in a group of
+// their own: the resolve reads a model matrix in the *fragment* stage, and the object group the
+// vertex path binds is visible to the vertex stage alone.
+struct VirtualObject {
+    model: mat4x4<f32>,
+    normal_matrix: mat4x4<f32>,
 };
 
 // What a cluster's page table entry holds when it is not in the resident buffer. Must match
@@ -132,4 +141,27 @@ fn vg_screen_radius(sphere: vec4<f32>, camera: vec3<f32>, pixels_per_unit: f32) 
 // One local triangle index out of a page word, which packs four of them a byte each.
 fn vg_local_index(word: u32, at: u32) -> u32 {
     return (word >> ((at % 4u) * 8u)) & 0xffu;
+}
+
+// A vertex as a page holds it: the geometry arena's layout, fourteen floats.
+struct VgVertex {
+    position: vec3<f32>,
+    normal: vec3<f32>,
+    uv: vec2<f32>,
+    tangent: vec4<f32>,
+    uv1: vec2<f32>,
+};
+
+// A cluster's visibility id: the cluster and the triangle within it, in one word. Zero means
+// nothing was drawn there, so the cluster is stored one higher than it is.
+fn vg_pack_id(cluster: u32, triangle: u32) -> u32 {
+    return ((cluster + 1u) << 7u) | (triangle & 0x7fu);
+}
+
+fn vg_unpack_cluster(id: u32) -> u32 {
+    return (id >> 7u) - 1u;
+}
+
+fn vg_unpack_triangle(id: u32) -> u32 {
+    return id & 0x7fu;
 }

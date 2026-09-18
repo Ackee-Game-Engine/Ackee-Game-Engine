@@ -141,8 +141,8 @@ fn motion_normal(in: MotionOut, front_facing: bool) -> vec3<f32> {
         n = -n;
     }
     if material.maps.x != 0u {
-        let uv = map_uv(MAP_NORMAL, in.uv, in.uv1);
-        let sampled = textureSample(normal_texture, material_sampler, uv).xy * 2.0 - vec2<f32>(1.0);
+        let sampled = material_map(normal_texture, MAP_NORMAL, in.uv, in.uv1).xy * 2.0
+            - vec2<f32>(1.0);
         let scaled = sampled * material.params.z;
         let t = normalize(in.tangent.xyz - n * dot(n, in.tangent.xyz));
         let b = cross(n, t) * in.tangent.w;
@@ -152,14 +152,14 @@ fn motion_normal(in: MotionOut, front_facing: bool) -> vec3<f32> {
 }
 
 fn motion_targets(in: MotionOut, front_facing: bool) -> MotionTargets {
+    material_screen_gradients(in.uv, in.uv1);
     var out: MotionTargets;
     let motion = in.current.xy / in.current.w - in.previous.xy / in.previous.w;
     out.velocity = vec4<f32>(motion, 0.0, 1.0);
     out.depth = pack_depth(in.clip_position.z);
-    let uv = map_uv(MAP_METALLIC_ROUGHNESS, in.uv, in.uv1);
     // The map is white where the material has none, so this is the factor either way.
     let roughness = material.params.y
-        * textureSample(metallic_roughness_texture, material_sampler, uv).g;
+        * material_map(metallic_roughness_texture, MAP_METALLIC_ROUGHNESS, in.uv, in.uv1).g;
     out.normal = vec4<f32>(
         octahedral_encode(motion_normal(in, front_facing)),
         clamp(roughness, 0.0, 1.0),
@@ -175,6 +175,7 @@ fn fs_motion(in: MotionOut, @builtin(front_facing) front_facing: bool) -> Motion
 
 @fragment
 fn fs_motion_masked(in: MotionOut, @builtin(front_facing) front_facing: bool) -> MotionTargets {
+    material_screen_gradients(in.uv, in.uv1);
     if material_albedo(in.uv, in.uv1).a < material.alpha.x {
         discard;
     }

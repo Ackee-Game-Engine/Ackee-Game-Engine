@@ -1,0 +1,256 @@
+// Drawing a frame's cut of the cluster DAGs into a visibility buffer, and shading it
+// (virtual_raster.rs).
+//
+// Two stages, and the split is the point of the whole approach.
+//
+// The **raster** draws geometry and writes nothing but an id: which cluster and which triangle
+// of it covers this pixel. No texture is sampled, no light is evaluated, nothing is shaded. A
+// statue whose front is drawn over by a wall costs the depth test and not a single texture
+// fetch.
+//
+// The **resolve** then shades each pixel exactly once. It reads the id, fetches the triangle's
+// three vertices back out of the page they live in, works out where inside the triangle the
+// pixel is, and hands the result to the same `shade_lit` the forward path uses. What comes out
+// is the same lighting, the same maps, the same shadows — arrived at from an id rather than
+// from an interpolated vertex.
+//
+// # Why the barycentrics are worked out rather than interpolated
+//
+// A rasterizer interpolates for free, and a resolve pass has nothing to interpolate: every
+// pixel of the screen is one fragment of one full-screen triangle. So the three clip positions
+// are rebuilt and the pixel's place among them is solved for. The same arithmetic, one pixel
+// over, gives the texture gradients — which is not a nicety: the pixel beside this one may be a
+// different triangle of a different cluster of a different model, and `dpdx` of anything would
+// be noise. `material_set_gradients` is how they reach the sampler.
+
+#include "common/material.wgsl"
+#include "common/lighting.wgsl"
+#include "common/forward_shading.wgsl"
+#include "common/virtual_geometry.wgsl"
+
+// What one draw or resolve pass is told. Must match `RasterUniform` in virtual_raster.rs.
+struct VirtualRaster {
+    // x: the first entry of the bin being drawn, y: entries the bin holds, z: the material
+    // this pass shades, w: 1 when every material is shaded (there is only one)
+    bin: vec4<u32>,
+    // The screen in pixels, and one over it.
+    screen: vec4<f32>,
+};
+
+@group(3) @binding(0) var<uniform> vg_raster: VirtualRaster;
+@group(3) @binding(1) var<storage, read> vg_clusters: array<Cluster>;
+@group(3) @binding(2) var<storage, read> vg_pages: array<u32>;
+@group(3) @binding(3) var<storage, read> vg_page_table: array<u32>;
+@group(3) @binding(4) var<storage, read> vg_instances: array<VirtualInstance>;
+@group(3) @binding(5) var<storage, read> vg_lists: array<VirtualPair>;
+@group(3) @binding(6) var vg_visibility: texture_2d<u32>;
+@group(3) @binding(7) var<storage, read> vg_objects: array<VirtualObject>;
+
+// Where a cluster's geometry starts in the resident page buffer. A cluster the traversal
+// selected always has its page resident — that is what the traversal checks — so this is a
+// lookup and not a test.
+fn vg_page_base(cluster: Cluster) -> u32 {
+    return vg_page_table[cluster.page] * VG_PAGE_WORDS;
+}
+
+// The `local`th vertex of a cluster, out of its page.
+fn vg_vertex(base: u32, cluster: Cluster, local: u32) -> VgVertex {
+    let at = base + cluster.vertex_offset + local * VG_VERTEX_FLOATS;
+    var v: VgVertex;
+    v.position = vec3<f32>(
+        bitcast<f32>(vg_pages[at]),
+        bitcast<f32>(vg_pages[at + 1u]),
+        bitcast<f32>(vg_pages[at + 2u]),
+    );
+    v.normal = vec3<f32>(
+        bitcast<f32>(vg_pages[at + 3u]),
+        bitcast<f32>(vg_pages[at + 4u]),
+        bitcast<f32>(vg_pages[at + 5u]),
+    );
+    v.uv = vec2<f32>(bitcast<f32>(vg_pages[at + 6u]), bitcast<f32>(vg_pages[at + 7u]));
+    v.tangent = vec4<f32>(
+        bitcast<f32>(vg_pages[at + 8u]),
+        bitcast<f32>(vg_pages[at + 9u]),
+        bitcast<f32>(vg_pages[at + 10u]),
+        bitcast<f32>(vg_pages[at + 11u]),
+    );
+    v.uv1 = vec2<f32>(bitcast<f32>(vg_pages[at + 12u]), bitcast<f32>(vg_pages[at + 13u]));
+    return v;
+}
+
+// A triangle's three local vertex indices, out of the packed table in its page.
+fn vg_triangle(base: u32, cluster: Cluster, triangle: u32) -> vec3<u32> {
+    let first = triangle * 3u;
+    var corners = vec3<u32>(0u);
+    for (var corner = 0u; corner < 3u; corner++) {
+        let at = first + corner;
+        let word = vg_pages[base + cluster.triangle_offset + at / 4u];
+        corners[corner] = vg_local_index(word, at);
+    }
+    return corners;
+}
+
+// What the raster stage hands the fragment: two ids, flat, and nothing else. A visibility
+// buffer carries no interpolated anything — that is the whole saving.
+struct RasterOut {
+    @builtin(position) clip_position: vec4<f32>,
+    // The cluster and the triangle, packed; zero where nothing was drawn.
+    @location(0) @interpolate(flat) id: u32,
+    // Which instance drew it. A second channel rather than more bits of the first: two copies
+    // of one statue share every cluster index and differ only here, and the resolve needs the
+    // model matrix.
+    @location(1) @interpolate(flat) instance: u32,
+};
+
+// A triangle the cluster has not got: three corners at one point, so it covers no pixels. The
+// draw asks for a fixed number of triangles per cluster and folds away the ones past the end,
+// which is one indirect draw for the whole bin rather than one per cluster.
+fn vg_degenerate() -> RasterOut {
+    var out: RasterOut;
+    out.clip_position = vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    out.id = 0u;
+    out.instance = 0u;
+    return out;
+}
+
+@vertex
+fn vs_vg_raster(
+    @builtin(vertex_index) vertex: u32,
+    @builtin(instance_index) slot: u32,
+) -> RasterOut {
+    if slot >= vg_raster.bin.y {
+        return vg_degenerate();
+    }
+    let pair = vg_lists[vg_raster.bin.x + slot];
+    let cluster = vg_clusters[pair.y];
+    let triangle = vertex / 3u;
+    if triangle >= cluster.triangle_count {
+        return vg_degenerate();
+    }
+    let base = vg_page_base(cluster);
+    let corners = vg_triangle(base, cluster, triangle);
+    let v = vg_vertex(base, cluster, corners[vertex % 3u]);
+    let object = vg_objects[vg_instances[pair.x].data.x];
+
+    var out: RasterOut;
+    out.clip_position = frame.view_proj * object.model * vec4<f32>(v.position, 1.0);
+    out.id = vg_pack_id(pair.y, triangle);
+    out.instance = pair.x;
+    return out;
+}
+
+@fragment
+fn fs_vg_raster(in: RasterOut) -> @location(0) vec2<u32> {
+    return vec2<u32>(in.id, in.instance);
+}
+
+// ----- the resolve -------------------------------------------------------------------------
+
+// A full-screen triangle, which is one vertex shader and no vertex buffer.
+@vertex
+fn vs_vg_resolve(@builtin(vertex_index) vertex: u32) -> @builtin(position) vec4<f32> {
+    let uv = vec2<f32>(f32((vertex << 1u) & 2u), f32(vertex & 2u));
+    return vec4<f32>(uv * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0), 0.0, 1.0);
+}
+
+// Where a pixel is inside a triangle, perspective-correct, from the three clip positions.
+//
+// The affine weights of the pixel among the three projected corners are solved first, and then
+// divided by each corner's `w` and renormalized — which is what a rasterizer's interpolation
+// does and why a value interpolated in screen space alone would be wrong.
+fn vg_barycentric(clip: array<vec4<f32>, 3>, pixel: vec2<f32>) -> vec3<f32> {
+    let a = clip[0].xy / clip[0].w;
+    let b = clip[1].xy / clip[1].w;
+    let c = clip[2].xy / clip[2].w;
+    let area = (b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y);
+    // A triangle with no area on screen covers no pixel; the first corner stands in so the
+    // arithmetic downstream has something finite to work with.
+    if abs(area) < 1e-12 {
+        return vec3<f32>(1.0, 0.0, 0.0);
+    }
+    let w0 = ((b.x - pixel.x) * (c.y - pixel.y) - (c.x - pixel.x) * (b.y - pixel.y)) / area;
+    let w1 = ((c.x - pixel.x) * (a.y - pixel.y) - (a.x - pixel.x) * (c.y - pixel.y)) / area;
+    let w2 = 1.0 - w0 - w1;
+    let over_w = vec3<f32>(w0 / clip[0].w, w1 / clip[1].w, w2 / clip[2].w);
+    return over_w / max(over_w.x + over_w.y + over_w.z, 1e-20);
+}
+
+// The pixel's position in normalized device coordinates, which is what the barycentrics are
+// solved in.
+fn vg_ndc(pixel: vec2<f32>) -> vec2<f32> {
+    return (pixel * vg_raster.screen.zw) * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0);
+}
+
+@fragment
+fn fs_vg_resolve(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
+    let seen = textureLoad(vg_visibility, vec2<i32>(position.xy), 0).rg;
+    if seen.x == 0u {
+        discard;
+    }
+    let instance = vg_instances[seen.y];
+    // A pass shades one material; the pixels of the others are somebody else's. A frame with
+    // one material in it shades every pixel in one pass and skips the test.
+    if vg_raster.bin.w == 0u && instance.asset.w != vg_raster.bin.z {
+        discard;
+    }
+    let index = vg_unpack_cluster(seen.x);
+    let cluster = vg_clusters[index];
+    let object = vg_objects[instance.data.x];
+
+    let base = vg_page_base(cluster);
+    let corners = vg_triangle(base, cluster, vg_unpack_triangle(seen.x));
+    let v0 = vg_vertex(base, cluster, corners[0]);
+    let v1 = vg_vertex(base, cluster, corners[1]);
+    let v2 = vg_vertex(base, cluster, corners[2]);
+    let world = array<vec4<f32>, 3>(
+        object.model * vec4<f32>(v0.position, 1.0),
+        object.model * vec4<f32>(v1.position, 1.0),
+        object.model * vec4<f32>(v2.position, 1.0),
+    );
+    let clip = array<vec4<f32>, 3>(
+        frame.view_proj * world[0],
+        frame.view_proj * world[1],
+        frame.view_proj * world[2],
+    );
+
+    let here = vg_barycentric(clip, vg_ndc(position.xy));
+    // One pixel over, in each direction: the difference is the gradient the sampler needs.
+    let across = vg_barycentric(clip, vg_ndc(position.xy + vec2<f32>(1.0, 0.0)));
+    let down = vg_barycentric(clip, vg_ndc(position.xy + vec2<f32>(0.0, 1.0)));
+    let uv = here.x * v0.uv + here.y * v1.uv + here.z * v2.uv;
+    let uv1 = here.x * v0.uv1 + here.y * v1.uv1 + here.z * v2.uv1;
+    material_set_gradients(
+        (across.x * v0.uv + across.y * v1.uv + across.z * v2.uv) - uv,
+        (down.x * v0.uv + down.y * v1.uv + down.z * v2.uv) - uv,
+        (across.x * v0.uv1 + across.y * v1.uv1 + across.z * v2.uv1) - uv1,
+        (down.x * v0.uv1 + down.y * v1.uv1 + down.z * v2.uv1) - uv1,
+    );
+
+    var out: VertexOut;
+    out.clip_position = position;
+    out.world_position = (here.x * world[0] + here.y * world[1] + here.z * world[2]).xyz;
+    let normal = here.x * v0.normal + here.y * v1.normal + here.z * v2.normal;
+    out.world_normal = (object.normal_matrix * vec4<f32>(normal, 0.0)).xyz;
+    out.uv = uv;
+    let tangent = here.x * v0.tangent + here.y * v1.tangent + here.z * v2.tangent;
+    out.world_tangent = vec4<f32>(
+        (object.model * vec4<f32>(tangent.xyz, 0.0)).xyz,
+        v0.tangent.w,
+    );
+    out.uv1 = uv1;
+    // The cluster, so the Meshlets debug view gives a cluster one colour. It is the arena-wide
+    // index, which is stable for as long as the asset is loaded.
+    out.meshlet = index;
+
+    // Which way the triangle faces on screen, which is what `front_facing` would have been.
+    //
+    // The cross product is worked out in normalized device coordinates, where Y points up; a
+    // front face is counter-clockwise there, and so has a positive one. Getting the sign the
+    // other way round is not a subtle mistake: `shade_lit` flips the normal of a back face, so
+    // every surface in the frame would be lit from the wrong side.
+    let a = clip[0].xy / clip[0].w;
+    let b = clip[1].xy / clip[1].w;
+    let c = clip[2].xy / clip[2].w;
+    let front = ((b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y)) > 0.0;
+    return shade_lit(out, front, screen_occlusion(position));
+}

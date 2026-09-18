@@ -26,6 +26,7 @@ fn vs_foliage_shadow(v: FoliageVertex) -> ShadowOut {
 
 @fragment
 fn fs_foliage_shadow_masked(in: ShadowOut) {
+    material_screen_gradients(in.uv, in.uv1);
     if material_albedo(in.uv, in.uv1).a < material.alpha.x {
         discard;
     }

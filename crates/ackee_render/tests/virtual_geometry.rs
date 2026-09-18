@@ -97,6 +97,15 @@ fn upload(
 }
 
 /// A world with one statue, a camera at `distance` looking at it, and a light.
+fn light() -> DirectionalLight {
+    DirectionalLight {
+        // Virtual geometry has no shadow pass of its own yet, so a shadowing light would be
+        // comparing two different scenes rather than two ways of drawing one.
+        shadows: false,
+        ..Default::default()
+    }
+}
+
 fn world(renderer: &mut Renderer, asset: ackee_core::Handle<VirtualMesh>, distance: f32) -> World {
     let mut world = World::new();
     let material = renderer.create_material(MaterialDesc::default());
@@ -110,7 +119,7 @@ fn world(renderer: &mut Renderer, asset: ackee_core::Handle<VirtualMesh>, distan
     ));
     world.spawn_bundle((
         Transform::default().looking_at(Vec3::new(-0.4, -1.0, -0.3), Vec3::Y),
-        DirectionalLight::default(),
+        light(),
     ));
     world
 }
@@ -315,5 +324,172 @@ fn a_coarser_error_draws_fewer_clusters() {
     assert!(
         counts[0] > counts[1] && counts[1] > counts[2],
         "clusters at 1, 8 and 64 pixels of error: {counts:?}"
+    );
+}
+
+/// The picture is the point. A virtual sphere and the same sphere drawn the ordinary way should
+/// look the same — and a frame drawn without the asset should not look like either.
+#[test]
+fn a_virtual_model_renders() {
+    let Some(mut renderer) = headless_renderer() else {
+        return;
+    };
+    if renderer.caps().tier != Tier::Full {
+        eprintln!("skipping: virtual geometry needs the Full tier");
+        return;
+    }
+    let Some(asset) = upload(&mut renderer, "renders", sphere(48, 64)) else {
+        panic!("the renderer would not take the asset on a Full tier");
+    };
+    let world = world(&mut renderer, asset, 3.0);
+    settle(&mut renderer, &world);
+    let drawn = renderer.read_pixels().unwrap();
+    if let Some(dir) = std::env::var_os("ACKEE_TEST_OUTPUT") {
+        drawn
+            .save_png(std::path::PathBuf::from(dir).join("virtual_sphere.png"))
+            .unwrap();
+    }
+
+    // An empty world, for the background the statue is supposed to stand out from.
+    let mut empty = World::new();
+    empty.spawn_bundle((
+        Transform::from_xyz(0.0, 0.0, 3.0).looking_at(Vec3::ZERO, Vec3::Y),
+        Camera::default(),
+    ));
+    empty.spawn_bundle((
+        Transform::default().looking_at(Vec3::new(-0.4, -1.0, -0.3), Vec3::Y),
+        light(),
+    ));
+    renderer.render_world(&empty).unwrap();
+    let background = renderer.read_pixels().unwrap();
+
+    let lit = drawn
+        .rgba8
+        .chunks(4)
+        .zip(background.rgba8.chunks(4))
+        .filter(|(a, b)| a[..3] != b[..3])
+        .count();
+    let pixels = drawn.rgba8.len() / 4;
+    assert!(
+        lit * 20 > pixels,
+        "only {lit} of {pixels} pixels differ from an empty frame: the statue is not there"
+    );
+    // And it is lit rather than a flat silhouette: a sphere under a directional light has a
+    // range of brightnesses across it.
+    let mut levels: Vec<u8> = drawn
+        .rgba8
+        .chunks(4)
+        .zip(background.rgba8.chunks(4))
+        .filter(|(a, b)| a[..3] != b[..3])
+        .map(|(a, _)| a[0])
+        .collect();
+    levels.sort_unstable();
+    let spread = levels[levels.len() - 1] - levels[0];
+    assert!(spread > 20, "the statue is a flat {spread} levels across");
+}
+
+/// The one that says the reconstruction is right: at a fine enough error the cut is the source
+/// mesh, and the visibility buffer's shading has to match what the vertex path makes of exactly
+/// those triangles.
+///
+/// Everything the resolve does that a fragment shader gets for free is under test here — the
+/// barycentrics, the perspective correction, the winding, the texture gradients — because any
+/// of them being wrong shows up as a difference and nothing else does.
+#[test]
+fn level_zero_shades_like_the_vertex_path() {
+    let Some(mut renderer) = headless_renderer() else {
+        return;
+    };
+    if renderer.caps().tier != Tier::Full {
+        eprintln!("skipping: virtual geometry needs the Full tier");
+        return;
+    }
+    let mesh = sphere(40, 56);
+    let Some(asset) = upload(&mut renderer, "parity", mesh.clone()) else {
+        panic!("the renderer would not take the asset on a Full tier");
+    };
+    // An error far below a pixel, so the traversal takes the cut all the way down.
+    renderer.set_virtual_geometry(VirtualSettings {
+        error: 1e-4,
+        ..renderer.virtual_geometry_settings()
+    });
+    let world = world(&mut renderer, asset, 3.0);
+    settle(&mut renderer, &world);
+    let virtual_frame = renderer.read_pixels().unwrap();
+    // The same triangles through the ordinary path.
+    let data = ackee_asset::MeshData {
+        positions: mesh.vertices.iter().map(|v| v.position).collect(),
+        normals: mesh.vertices.iter().map(|v| v.normal).collect(),
+        uvs: mesh.vertices.iter().map(|v| v.uv).collect(),
+        tangents: mesh.vertices.iter().map(|v| v.tangent).collect(),
+        indices: mesh.indices.clone(),
+        ..Default::default()
+    };
+    let handle = renderer.upload_mesh(&data);
+    let material = renderer.create_material(MaterialDesc::default());
+    let mut vertex_world = World::new();
+    vertex_world.spawn_bundle((
+        Transform::default(),
+        ackee_render::MeshRenderer {
+            mesh: handle,
+            material,
+        },
+    ));
+    vertex_world.spawn_bundle((
+        Transform::from_xyz(0.0, 0.0, 3.0).looking_at(Vec3::ZERO, Vec3::Y),
+        Camera::default(),
+    ));
+    vertex_world.spawn_bundle((
+        Transform::default().looking_at(Vec3::new(-0.4, -1.0, -0.3), Vec3::Y),
+        light(),
+    ));
+    renderer.render_world(&vertex_world).unwrap();
+    let vertex_frame = renderer.read_pixels().unwrap();
+    if let Some(dir) = std::env::var_os("ACKEE_TEST_OUTPUT") {
+        let dir = std::path::PathBuf::from(dir);
+        virtual_frame
+            .save_png(dir.join("virtual_level0.png"))
+            .unwrap();
+        vertex_frame
+            .save_png(dir.join("vertex_level0.png"))
+            .unwrap();
+        let diff: Vec<u8> = virtual_frame
+            .rgba8
+            .chunks(4)
+            .zip(vertex_frame.rgba8.chunks(4))
+            .flat_map(|(a, b)| {
+                [
+                    a[0].abs_diff(b[0]).saturating_mul(4),
+                    a[1].abs_diff(b[1]).saturating_mul(4),
+                    a[2].abs_diff(b[2]).saturating_mul(4),
+                    255,
+                ]
+            })
+            .collect();
+        ackee_asset::ImageData {
+            width: virtual_frame.width,
+            height: virtual_frame.height,
+            rgba8: diff,
+        }
+        .save_png(dir.join("level0_diff.png"))
+        .unwrap();
+    }
+
+    let total: u64 = virtual_frame
+        .rgba8
+        .chunks(4)
+        .zip(vertex_frame.rgba8.chunks(4))
+        .map(|(a, b)| {
+            a[..3]
+                .iter()
+                .zip(&b[..3])
+                .map(|(p, q)| u64::from(p.abs_diff(*q)))
+                .sum::<u64>()
+        })
+        .sum();
+    let error = total as f32 / (virtual_frame.rgba8.len() / 4 * 3) as f32;
+    assert!(
+        error < 1.0,
+        "the visibility path and the vertex path differ by {error:.3} levels per channel"
     );
 }

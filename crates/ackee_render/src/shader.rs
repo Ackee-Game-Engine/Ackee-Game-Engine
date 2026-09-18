@@ -62,6 +62,10 @@ pub const BUILTIN_SHADERS: &[(&str, &str)] = &[
         include_str!("shaders/virtual_cull.wgsl"),
     ),
     (
+        "virtual_raster.wgsl",
+        include_str!("shaders/virtual_raster.wgsl"),
+    ),
+    (
         "common/voxel.wgsl",
         include_str!("shaders/common/voxel.wgsl"),
     ),

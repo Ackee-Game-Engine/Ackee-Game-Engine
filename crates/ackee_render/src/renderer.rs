@@ -41,6 +41,7 @@ use crate::virtual_cull::{VirtualCuller, VirtualDraw, VirtualFrame, VirtualView}
 use crate::virtual_geometry::{
     StreamingSettings, VirtualGeometryRenderer, VirtualMesh, VirtualSettings,
 };
+use crate::virtual_raster::{RasterFrame, RasterShaders, VirtualRasterer};
 use crate::voxel::{
     VoxelClipmap, VoxelGround, VoxelObject, VoxelPipelineLayouts, VoxelSettings, VoxelShaders,
     VoxelSnapshot, VoxelView,
@@ -777,6 +778,11 @@ pub struct Renderer {
     virtual_geometry: Option<VirtualGeometryRenderer>,
     /// The traversal that picks each frame's cut of them.
     virtual_culler: Option<VirtualCuller>,
+    /// The rasterizer that draws the cut into a visibility buffer and shades it.
+    virtual_rasterer: Option<VirtualRasterer>,
+    /// What the rasterizer came to this frame, and the materials its resolve shades.
+    virtual_raster_frame: RasterFrame,
+    virtual_buckets: Vec<Handle<Material>>,
     /// What the traversal came to this frame, from the preparation to the recording.
     virtual_frame: VirtualFrame,
     /// How virtual geometry picks its cut and how many pages it keeps, from the scene.
@@ -1101,6 +1107,29 @@ impl Renderer {
             let hzb = module("ackee depth pyramid shader", &shaders.meshlet_hzb);
             cull.zip(hzb)
         };
+        // The rasterizer's pipelines want the frame, material and object layouts, which is why
+        // it is built here rather than beside the traversal: the Full tier's layouts have just
+        // been made and nothing has bound them yet.
+        let virtual_rasterer = match (shaders.virtual_raster.as_ref(), frame_layout_full.as_ref()) {
+            (Some(source), Some(frame_layout)) => {
+                let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                    label: Some("ackee virtual raster shader"),
+                    source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(source)),
+                });
+                Some(VirtualRasterer::new(
+                    &device,
+                    &RasterShaders {
+                        module: &module,
+                        frame_layout,
+                        material_layout: &material_layout,
+                        hdr_format: crate::post::HDR_FORMAT,
+                        depth_format: DEPTH_FORMAT,
+                    },
+                    cache,
+                ))
+            }
+            _ => None,
+        };
         let meshlet_shaders = meshlet_modules(&device);
         // Virtual geometry needs compute, storage buffers and indirect draws, which is what
         // `gpu_driven` is. Built up front and left empty: a scene without a virtual model
@@ -1412,6 +1441,9 @@ impl Renderer {
             meshlets,
             virtual_geometry,
             virtual_culler,
+            virtual_rasterer,
+            virtual_raster_frame: RasterFrame::default(),
+            virtual_buckets: Vec::new(),
             virtual_frame: VirtualFrame::default(),
             virtual_settings: VirtualSettings::default(),
             meshlet_frame: MeshletFrame::default(),
@@ -1820,6 +1852,29 @@ impl Renderer {
                     source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(source)),
                 });
             culler.rebuild_pipelines(&self.device, &module, cache);
+        }
+        if let (Some(rasterer), Some(source), Some(frame_layout_full)) = (
+            self.virtual_rasterer.as_mut(),
+            shaders.virtual_raster.as_ref(),
+            self.frame_layout_full.as_ref(),
+        ) {
+            let module = self
+                .device
+                .create_shader_module(wgpu::ShaderModuleDescriptor {
+                    label: Some("ackee virtual raster shader"),
+                    source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(source)),
+                });
+            rasterer.rebuild_pipelines(
+                &self.device,
+                &RasterShaders {
+                    module: &module,
+                    frame_layout: frame_layout_full,
+                    material_layout: &self.material_layout,
+                    hdr_format: crate::post::HDR_FORMAT,
+                    depth_format: DEPTH_FORMAT,
+                },
+                cache,
+            );
         }
         if let (Some(meshlets), Some(cull), Some(hzb)) = (
             self.meshlets.as_mut(),
@@ -3193,6 +3248,39 @@ impl Renderer {
         frame
     }
 
+    /// Lays out the frame's visibility buffer and the resolve passes over it.
+    fn prepare_virtual_raster(&mut self) -> RasterFrame {
+        let (Some(rasterer), Some(culler), Some(resident)) = (
+            self.virtual_rasterer.as_mut(),
+            self.virtual_culler.as_ref(),
+            self.virtual_geometry.as_ref(),
+        ) else {
+            return RasterFrame::default();
+        };
+        let draws = !self.virtual_frame.is_empty() && !self.virtual_buckets.is_empty();
+        let bin = culler.bin_offsets(0);
+        let frame = rasterer.prepare(
+            &self.device,
+            &self.queue,
+            (self.width, self.height),
+            self.virtual_buckets.len() as u32,
+            (bin.0, culler.bin_capacity()),
+            draws,
+        );
+        if !frame.is_empty() {
+            rasterer.ensure_groups(
+                &self.device,
+                resident.buffers(),
+                resident.generation(),
+                culler.instances(),
+                culler.lists(),
+                self.objects.buffer(),
+                culler.generation(),
+            );
+        }
+        frame
+    }
+
     /// The cut of an asset's DAG the traversal's CPU mirror picks, as the asset's own cluster
     /// indices, and the pages it wanted and could not have.
     ///
@@ -3857,21 +3945,40 @@ impl Renderer {
         let virtual_models: Vec<Mat4> = content
             .virtual_meshes
             .iter()
-            .filter(|(_, _, r)| self.virtual_meshes.contains(r.asset))
+            .filter(|(_, _, r)| {
+                self.virtual_meshes.contains(r.asset) && self.materials.contains(r.material)
+            })
             .map(|(_, model, _)| *model)
             .collect();
+        // One resolve pass per material, so the buckets are the distinct materials the
+        // frame's virtual models name. The CPU knows them — a virtual model names one — which
+        // is why there is no list built on the GPU here.
+        let mut virtual_buckets: Vec<Handle<Material>> = Vec::new();
         let virtual_draws: Vec<VirtualDraw> = content
             .virtual_meshes
             .iter()
-            .filter_map(|(_, _, renderer)| self.virtual_meshes.get(renderer.asset))
+            .filter(|(_, _, r)| self.materials.contains(r.material))
+            .filter_map(|(_, _, renderer)| {
+                self.virtual_meshes
+                    .get(renderer.asset)
+                    .map(|mesh| (mesh, renderer.material))
+            })
             .enumerate()
-            .map(|(index, mesh)| {
+            .map(|(index, (mesh, material))| {
                 let placed = mesh.placed();
+                let bucket = match virtual_buckets.iter().position(|&m| m == material) {
+                    Some(at) => at as u32,
+                    None => {
+                        virtual_buckets.push(material);
+                        virtual_buckets.len() as u32 - 1
+                    }
+                };
                 VirtualDraw {
                     object: (virtual_object_base + index) as u32,
                     bounds: mesh.bounds(),
                     asset: placed.asset,
                     group_offset: placed.group_offset,
+                    material_bucket: bucket,
                     group_count: placed.group_count,
                     page_offset: placed.page_offset,
                     root_offset: placed.root_offset,
@@ -3879,6 +3986,7 @@ impl Renderer {
                 }
             })
             .collect();
+        self.virtual_buckets = virtual_buckets;
 
         // Objects: the forward draws, then each shadow view's casters, then the virtual models.
         let objects: Vec<ObjectUniform> = forward
@@ -4088,7 +4196,14 @@ impl Renderer {
         ) {
             meshlets.ensure_groups(&self.device, arena, &self.objects);
         }
-        self.virtual_frame = self.prepare_virtual_geometry(&virtual_draws, camera, &view_proj);
+        // Virtual geometry rides on the same GPU-driven machinery the meshlet path does,
+        // including the object matrices as one storage buffer: a tier toggled down to Downlevel
+        // puts them in uniform chunks instead, and there is nothing to traverse with.
+        self.virtual_frame = match gpu_driven {
+            true => self.prepare_virtual_geometry(&virtual_draws, camera, &view_proj),
+            false => VirtualFrame::default(),
+        };
+        self.virtual_raster_frame = self.prepare_virtual_raster();
         let foliage_frame = self.foliage.prepare(
             &self.device,
             &self.queue,
@@ -4435,6 +4550,10 @@ impl Renderer {
             ref frame_bind_group,
             ref clusters,
             ref objects,
+            ref virtual_culler,
+            ref virtual_rasterer,
+            virtual_raster_frame,
+            ref virtual_buckets,
             ref indirect_buffer,
             ref skin_bind_group,
             ref overlay,
@@ -4481,6 +4600,63 @@ impl Renderer {
         let hdr = graph.import("hdr scene", &post.hdr_view);
         let output = graph.import("output", color_view);
         let depth = graph.create(depth_desc);
+        // Virtual geometry, before the forward pass: the raster clears the depth buffer and
+        // writes ids, the resolve clears the colour target and shades them, and the forward
+        // pass then loads both. Everything on the vertex path draws over the top with its
+        // ordinary depth test, so a wall in front of a statue covers it and one behind it does
+        // not — no comparison between the two paths, just the one depth buffer they share.
+        let virtual_rasterer = virtual_rasterer
+            .as_ref()
+            .filter(|_| !virtual_raster_frame.is_empty());
+        let virtual_drew = virtual_rasterer.is_some();
+        if let Some((rasterer, visibility)) =
+            virtual_rasterer.zip(virtual_rasterer.and_then(VirtualRasterer::visibility))
+        {
+            let seen = graph.import("visibility", visibility);
+            let culler = virtual_culler.as_ref();
+            graph.add_pass("virtual raster", &[], &[seen, depth], move |ctx| {
+                let Some(culler) = culler else {
+                    return;
+                };
+                rasterer.record_raster(
+                    ctx.encoder,
+                    ctx.view(depth),
+                    frame_bind_group,
+                    culler.control(),
+                    culler.bin_counters(0),
+                );
+            });
+            graph.add_pass("virtual resolve", &[seen], &[hdr], move |ctx| {
+                let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("ackee virtual resolve"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: ctx.view(hdr),
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color {
+                                r: clear_color[0],
+                                g: clear_color[1],
+                                b: clear_color[2],
+                                a: clear_color[3],
+                            }),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                rasterer.record_resolve(
+                    &mut pass,
+                    &virtual_raster_frame,
+                    frame_bind_group,
+                    virtual_buckets,
+                    materials,
+                );
+            });
+        }
         // The cluster lists compute passes fill (Full tier).
         let light_clusters = graph.declare("light clusters");
         if compute_work.cull {
@@ -4932,19 +5108,27 @@ impl Renderer {
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color {
-                            r: clear_color[0],
-                            g: clear_color[1],
-                            b: clear_color[2],
-                            a: clear_color[3],
-                        }),
+                        // Virtual geometry cleared both and drew into them; without it this is
+                        // the first pass to touch them, and the frame is what it always was.
+                        load: match virtual_drew {
+                            true => wgpu::LoadOp::Load,
+                            false => wgpu::LoadOp::Clear(wgpu::Color {
+                                r: clear_color[0],
+                                g: clear_color[1],
+                                b: clear_color[2],
+                                a: clear_color[3],
+                            }),
+                        },
                         store: wgpu::StoreOp::Store,
                     },
                 })],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: depth,
                     depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(1.0),
+                        load: match virtual_drew {
+                            true => wgpu::LoadOp::Load,
+                            false => wgpu::LoadOp::Clear(1.0),
+                        },
                         store: wgpu::StoreOp::Store,
                     }),
                     stencil_ops: None,
@@ -5699,8 +5883,10 @@ struct BuiltShaders {
     meshlet_mesh: Option<String>,
     meshlet_motion: Option<String>,
     meshlet_shadow: Option<String>,
-    /// Virtual geometry's traversal, built only where the device drives itself.
+    /// Virtual geometry's traversal and its rasterizer, built only where the device drives
+    /// itself.
     virtual_cull: Option<String>,
+    virtual_raster: Option<String>,
     /// Built with `DEPTH_PACKED`: the pre-pass depth goes into 8-bit channels.
     packed_depth: bool,
 }
@@ -5800,6 +5986,10 @@ impl BuiltShaders {
             virtual_cull: caps
                 .gpu_driven
                 .then(|| sources.build("virtual_cull.wgsl", defines))
+                .transpose()?,
+            virtual_raster: caps
+                .gpu_driven
+                .then(|| sources.build("virtual_raster.wgsl", defines))
                 .transpose()?,
             packed_depth,
         })

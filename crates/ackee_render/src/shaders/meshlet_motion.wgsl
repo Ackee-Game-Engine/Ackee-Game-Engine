@@ -151,7 +151,7 @@ fn motion_targets(in: MotionOut, front_facing: bool) -> MotionTargets {
     out.velocity = vec4<f32>(motion, 0.0, 1.0);
     out.depth = pack_depth(in.clip_position.z);
     // The map is white where the material has none, so this is the factor either way.
-    let roughness = material.params.y
+    let roughness = material_roughness_factor()
         * material_map(metallic_roughness_texture, MAP_METALLIC_ROUGHNESS, in.uv, in.uv1).g;
     out.normal = vec4<f32>(
         octahedral_encode(motion_normal(in, front_facing)),

@@ -88,6 +88,31 @@ impl Default for RenderVolume {
     }
 }
 
+/// Drives one global material parameter from gameplay.
+///
+/// A parameter is a named `vec4` every material shader can multiply by (see
+/// [`Renderer::set_material_parameter`](crate::Renderer::set_material_parameter)); this is how
+/// a script owns one. It is applied after the render volumes have blended, so a script that
+/// sets `wetness` while it rains beats whatever a volume said about it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MaterialParameter {
+    /// The parameter's name, as materials and profiles spell it.
+    pub name: String,
+    /// The value, as rgba or xyzw depending on what reads it.
+    pub value: [f32; 4],
+}
+
+impl Component for MaterialParameter {}
+
+impl Default for MaterialParameter {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            value: [1.0; 4],
+        }
+    }
+}
+
 /// A light shining along the entity's forward (-Z) direction.
 ///
 /// The first one with `shadows` (or else the first one) is the main light: it casts the

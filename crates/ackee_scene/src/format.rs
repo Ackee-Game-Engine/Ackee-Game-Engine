@@ -83,6 +83,11 @@ pub struct EnvironmentDesc {
     /// virtual model needs nothing here.
     #[serde(skip_serializing_if = "is_default")]
     pub virtual_geometry: VirtualGeometryDesc,
+    /// Global material parameters the scene starts with: named `vec4`s that materials,
+    /// terrain and gameplay share (see [`crate::volume`] for overriding them per volume).
+    /// A parameter nobody sets reads one, so naming a parameter changes nothing by itself.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub parameters: BTreeMap<String, [f32; 4]>,
     /// Seed for gameplay random numbers and particles, so runs repeat exactly.
     pub seed: u32,
 }
@@ -276,6 +281,7 @@ impl Default for EnvironmentDesc {
             dynamic_gi: false,
             reflections: None,
             virtual_geometry: VirtualGeometryDesc::default(),
+            parameters: BTreeMap::new(),
             seed: 1,
         }
     }
@@ -626,6 +632,20 @@ pub struct MaterialDesc {
     /// Draws back faces too (with flipped normals).
     #[serde(skip_serializing_if = "is_default")]
     pub double_sided: bool,
+    /// A global material parameter (`environment.parameters`, or set from gameplay) whose
+    /// rgba multiplies `base_color`. One value can then tint or darken every material that
+    /// names it, in the frame it changes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[reflect(label = "Base color parameter")]
+    pub base_color_parameter: Option<String>,
+    /// A global material parameter whose x multiplies `roughness`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[reflect(label = "Roughness parameter")]
+    pub roughness_parameter: Option<String>,
+    /// A global material parameter whose rgb multiplies `emissive`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[reflect(label = "Emissive parameter")]
+    pub emissive_parameter: Option<String>,
 }
 
 fn is_one_f32(value: &f32) -> bool {
@@ -696,6 +716,9 @@ impl Default for MaterialDesc {
             occlusion_strength: 1.0,
             alpha_cutoff: 0.5,
             double_sided: false,
+            base_color_parameter: None,
+            roughness_parameter: None,
+            emissive_parameter: None,
         }
     }
 }

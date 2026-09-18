@@ -82,6 +82,11 @@ pub struct RenderProfile {
     pub reflections: Option<EffectOverride<ReflectionsDesc>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dynamic_gi: Option<bool>,
+    /// Global material parameters this profile moves. Unlike the fields above, this is a map
+    /// rather than one value, and a parameter it does not name is left where it was — so an
+    /// interior volume can raise `dust` without saying anything about `wetness`.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub parameters: BTreeMap<String, [f32; 4]>,
 }
 
 impl RenderProfile {
@@ -125,6 +130,11 @@ impl RenderProfile {
             ambient_occlusion: other.ambient_occlusion.or(self.ambient_occlusion),
             reflections: other.reflections.or(self.reflections),
             dynamic_gi: other.dynamic_gi.or(self.dynamic_gi),
+            parameters: {
+                let mut parameters = self.parameters.clone();
+                parameters.extend(other.parameters.clone());
+                parameters
+            },
         }
     }
 
@@ -141,6 +151,7 @@ impl RenderProfile {
             ambient_occlusion: Some(environment.ambient_occlusion.into()),
             reflections: Some(environment.reflections.into()),
             dynamic_gi: Some(environment.dynamic_gi),
+            parameters: environment.parameters.clone(),
         }
     }
 }
@@ -157,6 +168,8 @@ pub struct RenderSettings {
     pub ambient_occlusion: Option<AmbientOcclusionDesc>,
     pub reflections: Option<ReflectionsDesc>,
     pub dynamic_gi: bool,
+    /// Global material parameters in force, by name.
+    pub parameters: BTreeMap<String, [f32; 4]>,
 }
 
 impl Default for RenderSettings {
@@ -178,6 +191,7 @@ impl RenderSettings {
             ambient_occlusion: environment.ambient_occlusion,
             reflections: environment.reflections,
             dynamic_gi: environment.dynamic_gi,
+            parameters: environment.parameters.clone(),
         }
     }
 }
@@ -350,6 +364,16 @@ pub fn blend(base: &RenderSettings, volumes: &[BlendedVolume]) -> (RenderSetting
         {
             settings.dynamic_gi = value;
             from("dynamic_gi");
+        }
+        for (name, target) in &p.parameters {
+            // A parameter the base never mentioned starts at one, which is what a material
+            // that multiplies by an unset parameter already reads.
+            let current = settings.parameters.get(name).copied().unwrap_or([1.0; 4]);
+            let blended = std::array::from_fn(|i| lerp(current[i], target[i], t));
+            settings.parameters.insert(name.clone(), blended);
+        }
+        if !p.parameters.is_empty() {
+            from("parameters");
         }
     }
     (settings, sources)

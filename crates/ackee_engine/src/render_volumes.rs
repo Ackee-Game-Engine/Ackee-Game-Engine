@@ -8,7 +8,7 @@
 
 use ackee_core::math::Vec3;
 use ackee_ecs::World;
-use ackee_render::{Camera, RenderVolume, Renderer};
+use ackee_render::{Camera, MaterialParameter, RenderVolume, Renderer};
 use ackee_scene::volume::{BlendedVolume, RenderSettings, SettingSources, blend};
 use ackee_scene::{GlobalTransform, Name, Transform};
 
@@ -31,6 +31,29 @@ pub fn update_render_volumes(world: &mut World) {
         return;
     };
     apply(world, active);
+    apply_material_parameter_components(world);
+}
+
+/// Every [`MaterialParameter`] component, applied after the volumes.
+///
+/// Gameplay has the last word on a parameter it drives: a script raising `wetness` while it
+/// rains beats a volume that had an opinion about it.
+fn apply_material_parameter_components(world: &mut World) {
+    if world.resource::<Renderer>().is_none() {
+        return;
+    }
+    let driven: Vec<(String, [f32; 4])> = world
+        .query_ref::<&MaterialParameter>()
+        .filter(|p| !p.name.is_empty())
+        .map(|p| (p.name.clone(), p.value))
+        .collect();
+    if driven.is_empty() {
+        return;
+    }
+    let renderer = world.resource_mut::<Renderer>().expect("checked above");
+    for (name, value) in driven {
+        renderer.set_material_parameter(&name, value);
+    }
 }
 
 /// The settings in force, without touching anything: the scene's `environment` blended with
@@ -108,6 +131,9 @@ fn apply(world: &mut World, active: ActiveRenderSettings) {
         };
         if renderer.probe_settings() != probes {
             renderer.set_probe_settings(probes);
+        }
+        for (name, value) in &settings.parameters {
+            renderer.set_material_parameter(name, *value);
         }
     }
     world.insert_resource(active);

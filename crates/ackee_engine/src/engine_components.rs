@@ -11,7 +11,8 @@ use ackee_physics::{CharacterController, Collider, RigidBody};
 use ackee_reflect::{PropertyValue, Reflect};
 use ackee_render::animation::Animator;
 use ackee_render::{
-    Camera, Camera2d, DirectionalLight, ParticleEmitter, PointLight, SpotLight, Sprite,
+    Camera, Camera2d, DirectionalLight, MaterialParameter, ParticleEmitter, PointLight, SpotLight,
+    Sprite,
 };
 use ackee_scene::format::{CharacterControllerDesc, ParticlesDesc, ReplicatedDesc, RigidBodyDesc};
 use ackee_scene::{EngineComponent, EngineComponents};
@@ -28,6 +29,9 @@ pub fn engine_components() -> EngineComponents {
     registry.register(mirrored::<PointLight, PointLightFields>("PointLight"));
     registry.register(mirrored::<SpotLight, SpotLightFields>("SpotLight"));
     registry.register(mirrored::<Sprite, SpriteFields>("Sprite"));
+    registry.register(mirrored::<MaterialParameter, MaterialParameterFields>(
+        "MaterialParameter",
+    ));
     registry.register(mirrored::<ParticleEmitter, EmitterFields>(
         "ParticleEmitter",
     ));
@@ -55,6 +59,29 @@ impl WritableMirror<Replicated> for ReplicatedDesc {
     /// The owner is not a field: gameplay changes it through the network API.
     fn write(self, c: &mut Replicated) {
         c.apply_desc(&self);
+    }
+}
+
+/// One global material parameter, driven from gameplay.
+#[derive(Debug, Clone, Default, PartialEq, Reflect)]
+struct MaterialParameterFields {
+    name: String,
+    value: [f32; 4],
+}
+
+impl Mirror<MaterialParameter> for MaterialParameterFields {
+    fn read(p: &MaterialParameter) -> Self {
+        Self {
+            name: p.name.clone(),
+            value: p.value,
+        }
+    }
+}
+
+impl WritableMirror<MaterialParameter> for MaterialParameterFields {
+    fn write(self, p: &mut MaterialParameter) {
+        p.name = self.name;
+        p.value = self.value;
     }
 }
 

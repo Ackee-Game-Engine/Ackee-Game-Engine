@@ -114,7 +114,7 @@ fn shade_lit(in: VertexOut, front_facing: bool, screen_ao: f32) -> vec4<f32> {
     let emissive_map = material_map(emissive_texture, MAP_EMISSIVE, in.uv, in.uv1).rgb;
 
     let metallic = material.params.x * metallic_roughness.b;
-    let roughness = max(material.params.y * metallic_roughness.g, 0.04);
+    let roughness = max(material_roughness_factor() * metallic_roughness.g, 0.04);
     // Written so a white occlusion map gives exactly 1.
     let occlusion = (1.0 + (occlusion_map - 1.0) * material.params.w) * screen_ao;
 
@@ -165,7 +165,7 @@ fn shade_lit(in: VertexOut, front_facing: bool, screen_ao: f32) -> vec4<f32> {
     // The dynamic probes, where they reach, over whichever of those answered.
     ambient = dynamic_ambient(ambient, in.clip_position, in.world_position, n, v, albedo.rgb, metallic, roughness, f0) * occlusion;
 
-    let color = direct * PI + ambient + material.emissive.rgb * emissive_map;
+    let color = direct * PI + ambient + material_emissive_factor() * emissive_map;
     return vec4<f32>(color, albedo.a);
 }
 
@@ -203,7 +203,7 @@ fn fs_unlit(in: VertexOut) -> @location(0) vec4<f32> {
     if frame.debug.x != 0u {
         return vec4<f32>(debug_color(in, albedo.rgb, normalize(in.world_normal)), albedo.a);
     }
-    return vec4<f32>(albedo.rgb + material.emissive.rgb * emissive_map, albedo.a);
+    return vec4<f32>(albedo.rgb + material_emissive_factor() * emissive_map, albedo.a);
 }
 
 // The overdraw debug view: every fragment of every surface adds the same small amount, with

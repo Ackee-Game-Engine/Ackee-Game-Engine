@@ -26,6 +26,7 @@ mod gpu_timing;
 pub mod graph;
 pub mod meshlets;
 mod overlay;
+mod parameters;
 pub mod particles;
 mod pipeline_cache;
 mod post;
@@ -48,9 +49,9 @@ pub mod voxel;
 
 pub use caps::{RenderCaps, Tier};
 pub use components::{
-    Camera, Camera2d, DirectionalLight, MAX_DIRECTIONAL_LIGHTS, MAX_JOINTS, MeshRenderer,
-    PointLight, ReflectionProbe, RenderVolume, SkinnedMeshRenderer, SpotLight, Sprite,
-    VirtualMeshRenderer,
+    Camera, Camera2d, DirectionalLight, MAX_DIRECTIONAL_LIGHTS, MAX_JOINTS, MaterialParameter,
+    MeshRenderer, PointLight, ReflectionProbe, RenderVolume, SkinnedMeshRenderer, SpotLight,
+    Sprite, VirtualMeshRenderer,
 };
 pub use debug_lines::DebugLine;
 pub use error::RenderError;
@@ -59,6 +60,7 @@ pub use foliage::{
     GpuFoliage, MAX_FOLIAGE_LODS,
 };
 pub use gpu_scene::{OBJECT_CHUNK, RenderStats};
+pub use parameters::MAX_MATERIAL_PARAMETERS;
 pub use particles::ParticleEmitter;
 pub use pipeline_cache::set_pipeline_cache_directory;
 pub use post::{

@@ -973,6 +973,10 @@ fn apply_environment_in(world: &mut World, environment: EnvironmentDesc, asset_r
         if renderer.post_settings() != settings {
             renderer.set_post_settings(settings);
         }
+        // The scene's own global material parameters, before any volume or script has a say.
+        for (name, value) in &base.parameters {
+            renderer.set_material_parameter(name, *value);
+        }
         let probes = ackee_render::ProbeSettings {
             enabled: environment.dynamic_gi,
             ..renderer.probe_settings()
@@ -2048,6 +2052,8 @@ fn attach_terrain_renderer(
                 roughness: layer.roughness,
                 normal_scale: layer.normal_scale,
                 size: layer.size,
+                albedo_parameter: parameter_slot(renderer, layer.albedo_parameter.as_deref()),
+                roughness_parameter: parameter_slot(renderer, layer.roughness_parameter.as_deref()),
             })
             .collect(),
         height_blend: manifest.height_blend,
@@ -2494,6 +2500,11 @@ fn build_material_desc(
             normal_scale: m.normal_scale,
             occlusion_strength: m.occlusion_strength,
             emissive: m.emissive,
+            // A material names its parameters; the renderer hands out the slots, and keeps
+            // them, so a material built before anything set the parameter still reads it.
+            base_color_parameter: parameter_slot(renderer, m.base_color_parameter.as_deref()),
+            roughness_parameter: parameter_slot(renderer, m.roughness_parameter.as_deref()),
+            emissive_parameter: parameter_slot(renderer, m.emissive_parameter.as_deref()),
             ..with_maps
         },
         (None, Some(m)) => MaterialDesc {
@@ -2514,6 +2525,11 @@ fn build_material_desc(
         },
         (None, None) => with_maps,
     }
+}
+
+/// The slot a material's named global parameter has, giving it one if it has none.
+fn parameter_slot(renderer: &mut Renderer, name: Option<&str>) -> Option<u32> {
+    renderer.material_parameter_slot(name?)
 }
 
 /// The texture maps a material has, in [`MaterialDesc`] terms.

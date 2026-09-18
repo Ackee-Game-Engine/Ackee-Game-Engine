@@ -411,7 +411,7 @@ fn fs_vg_motion(@builtin(position) position: vec4<f32>) -> VgMotionTargets {
         n = normalize(t * scaled.x + bt * scaled.y + n * sqrt(max(1.0 - dot(scaled, scaled), 0.0)));
     }
     // The map is white where the material has none, so this is the factor either way.
-    let roughness = material.params.y
+    let roughness = material_roughness_factor()
         * material_map(metallic_roughness_texture, MAP_METALLIC_ROUGHNESS, uv, uv1).g;
     out.normal = vec4<f32>(octahedral_encode(n), clamp(roughness, 0.0, 1.0), 1.0);
     return out;

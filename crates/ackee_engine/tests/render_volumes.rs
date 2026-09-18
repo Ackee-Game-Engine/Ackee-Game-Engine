@@ -154,3 +154,41 @@ fn priority_decides_where_volumes_overlap() {
     assert_eq!(active.settings.exposure, 8.0);
     assert_eq!(active.sources["exposure"], "Inner");
 }
+
+#[test]
+fn a_volume_blends_the_global_material_parameters_it_names() {
+    // Two parameters in the scene; the volume moves one and says nothing about the other.
+    let scene = |z: f32| {
+        format!(
+            r#"(
+    environment: (parameters: {{"wetness": (0.0, 0.0, 0.0, 0.0), "dust": (1.0, 1.0, 1.0, 1.0)}}),
+    entities: [
+        (transform: (translation: (0.0, 0.0, {z})), camera: Some(())),
+        (
+            name: Some("Rain"),
+            render_volume: Some((
+                overrides: (parameters: {{"wetness": (1.0, 1.0, 1.0, 1.0)}}),
+                shape: Box(size: (4.0, 4.0, 4.0)),
+                blend: 1.0,
+            )),
+        ),
+    ],
+)"#
+        )
+    };
+
+    let mut world = world_with(&scene(4.0));
+    let outside = settings(&mut world).settings.parameters;
+    assert_eq!(outside["wetness"], [0.0; 4], "outside, the scene's value");
+    assert_eq!(outside["dust"], [1.0; 4]);
+
+    let mut world = world_with(&scene(1.5));
+    let half = settings(&mut world).settings.parameters;
+    assert_eq!(half["wetness"], [0.5; 4], "half way across the blend");
+    assert_eq!(half["dust"], [1.0; 4], "the volume said nothing about it");
+
+    let mut world = world_with(&scene(0.0));
+    let active = settings(&mut world);
+    assert_eq!(active.settings.parameters["wetness"], [1.0; 4]);
+    assert_eq!(active.sources["parameters"], "Rain");
+}

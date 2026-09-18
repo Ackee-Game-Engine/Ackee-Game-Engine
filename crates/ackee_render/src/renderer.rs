@@ -219,6 +219,14 @@ pub struct MaterialDesc {
     pub emissive: [f32; 3],
     /// sRGB; multiplies `emissive`.
     pub emissive_texture: Option<MaterialTexture>,
+    /// A global material parameter slot ([`Renderer::material_parameter_slot`]) whose rgba
+    /// multiplies the base colour, so one value can tint or darken every material that names
+    /// it without any of them being rebuilt.
+    pub base_color_parameter: Option<u32>,
+    /// A slot whose x multiplies the roughness factor.
+    pub roughness_parameter: Option<u32>,
+    /// A slot whose rgb multiplies the emissive factor.
+    pub emissive_parameter: Option<u32>,
 }
 
 impl Default for MaterialDesc {
@@ -238,6 +246,9 @@ impl Default for MaterialDesc {
             occlusion_strength: 1.0,
             emissive: [0.0; 3],
             emissive_texture: None,
+            base_color_parameter: None,
+            roughness_parameter: None,
+            emissive_parameter: None,
         }
     }
 }
@@ -521,6 +532,9 @@ struct MaterialUniform {
     maps: [u32; 4],
     /// x: alpha cutoff
     alpha: [f32; 4],
+    /// The global material parameters this material multiplies by, as slot + 1 (0: none):
+    /// x base colour, y roughness, z emissive.
+    parameters: [u32; 4],
 }
 
 /// Which forward pipeline draws a mesh.
@@ -698,6 +712,8 @@ pub struct Renderer {
     last_cluster_inputs: Option<(BoundsInputs, Vec<CullLight>)>,
     shadow_light_layout: wgpu::BindGroupLayout,
     material_layout: wgpu::BindGroupLayout,
+    /// Named values every material shader reads, in one uniform every material points at.
+    parameters: crate::parameters::MaterialParameterTable,
     /// Downlevel: a chunk of objects in a uniform buffer, bound with a dynamic offset.
     object_chunk_layout: wgpu::BindGroupLayout,
     /// Full: every object in a storage buffer (only where storage buffers work).
@@ -1006,6 +1022,7 @@ impl Renderer {
         let frame_layout = frame_layout_full
             .as_ref()
             .unwrap_or(&frame_layout_downlevel);
+        let parameters = crate::parameters::MaterialParameterTable::new(&device);
         let material_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("ackee material layout"),
             entries: &[
@@ -1030,6 +1047,8 @@ impl Renderer {
                 material_texture_entry(4),
                 material_texture_entry(5),
                 material_texture_entry(6),
+                // The global material parameters: one buffer every material points at.
+                uniform_entry(7, wgpu::ShaderStages::FRAGMENT, false),
             ],
         });
         // What a mesh shader reads is visible to that stage as well, where the adapter has
@@ -1273,7 +1292,8 @@ impl Renderer {
             caps.mesh_shaders,
             cache,
         );
-        let mut terrain = crate::terrain::TerrainGpu::new(&device, mesh_storage);
+        let mut terrain =
+            crate::terrain::TerrainGpu::new(&device, mesh_storage, parameters.buffer());
         // The ray scene follows the device, not the tier, like the clipmap below it: forcing
         // the Downlevel tier and back must not have to refill the arena. It is built before the
         // probes, which trace it wherever they can.
@@ -1444,6 +1464,7 @@ impl Renderer {
             height,
             scene,
             material_layout,
+            parameters,
             objects,
             object_chunk_layout,
             object_storage_layout,
@@ -2479,6 +2500,38 @@ impl Renderer {
         self.post.resize(&self.device, width, height);
     }
 
+    /// The slot a global material parameter has, giving it one if it has none.
+    ///
+    /// A material names its parameters by slot, so this is what turns a name in a material
+    /// file into something a `MaterialDesc` can carry. A slot is never given up, so a material
+    /// created before anything ever set the parameter still reads the right one afterwards.
+    /// `None` once [`MAX_MATERIAL_PARAMETERS`](crate::MAX_MATERIAL_PARAMETERS) names are in
+    /// use.
+    pub fn material_parameter_slot(&mut self, name: &str) -> Option<u32> {
+        self.parameters.slot(name)
+    }
+
+    /// Sets a global material parameter, giving it a slot if it has none.
+    ///
+    /// Every material that named it multiplies by the new value on the next frame: this
+    /// writes four floats into one uniform buffer and rebuilds nothing.
+    pub fn set_material_parameter(&mut self, name: &str, value: [f32; 4]) {
+        self.parameters.set(name, value);
+    }
+
+    /// A global material parameter's value, if anything has ever set it or named it.
+    pub fn material_parameter(&self, name: &str) -> Option<[f32; 4]> {
+        self.parameters.get(name)
+    }
+
+    /// Every global material parameter with a slot, in the order the slots were handed out.
+    pub fn material_parameters(&self) -> Vec<(String, [f32; 4])> {
+        self.parameters
+            .iter()
+            .map(|(name, value)| (name.to_owned(), value))
+            .collect()
+    }
+
     /// Bloom and exposure settings.
     pub fn post_settings(&self) -> crate::post::PostSettings {
         self.post.settings
@@ -2903,6 +2956,12 @@ impl Renderer {
                     emissive: [desc.emissive[0], desc.emissive[1], desc.emissive[2], 0.0],
                     maps: [u32::from(maps[1].is_some()), uv1_maps, 0, 0],
                     alpha: [desc.alpha_cutoff, 0.0, 0.0, 0.0],
+                    parameters: [
+                        crate::parameters::slot_code(desc.base_color_parameter),
+                        crate::parameters::slot_code(desc.roughness_parameter),
+                        crate::parameters::slot_code(desc.emissive_parameter),
+                        0,
+                    ],
                 }),
                 usage: wgpu::BufferUsages::UNIFORM,
             });
@@ -2937,6 +2996,10 @@ impl Renderer {
                 wgpu::BindGroupEntry {
                     binding: 6,
                     resource: wgpu::BindingResource::TextureView(views[4]),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 7,
+                    resource: self.parameters.buffer().as_entire_binding(),
                 },
             ],
         });
@@ -3550,6 +3613,9 @@ impl Renderer {
         if let Some(timer) = self.gpu_timer.as_mut() {
             timer.collect(&self.device);
         }
+        // The global material parameters, where any changed. Every material bind group already
+        // points at this buffer, so a change is four floats and nothing else.
+        self.parameters.upload(&self.queue);
         // Acquire the frame first so a skipped frame does no work.
         let surface_texture = match &mut self.target {
             Target::Surface { surface, config } => match surface.get_current_texture() {
@@ -5099,6 +5165,7 @@ impl Renderer {
             .filter(|_| trace_probes)
             .and_then(|volumes| {
                 let ray_textures = &ray_textures;
+                let parameters_buffer = self.parameters.buffer();
                 // A frame that traces reads the structures; one that doesn't needs a clipmap,
                 // and without either there is nothing for a probe to see.
                 let source = match probes_trace_rays {
@@ -5118,6 +5185,7 @@ impl Renderer {
                                 device,
                                 arena.expect("the ray scene has an arena"),
                                 ray_textures,
+                                parameters_buffer,
                             )
                         });
                     volumes.record(ctx.encoder, frame_bind_group, scene.as_ref());
@@ -5287,6 +5355,7 @@ impl Renderer {
             ) {
                 let target = graph.import("traced reflections", traced_pass.resolved_view(true));
                 let ray_textures = &ray_textures;
+                let parameters_buffer = self.parameters.buffer();
                 graph.add_pass(
                     "ray-traced reflections",
                     &[structures, scene_depth, normals, light_clusters, shadow_map],
@@ -5299,6 +5368,7 @@ impl Renderer {
                             device,
                             arena.expect("the ray scene has an arena"),
                             ray_textures,
+                            parameters_buffer,
                         );
                         traced_pass.record(
                             device,

@@ -239,9 +239,9 @@ fn fs_terrain(in: TerrainOut) -> @location(0) vec4<f32> {
         }
         let w = blended[i] / total;
         let layer = terrain.layers[i];
-        albedo += albedos[i].rgb * layer.look.rgb * w;
+        albedo += albedos[i].rgb * terrain_layer_albedo(layer) * w;
         let texel = blend(pr, project(KIND_ORM, pr, i));
-        orm += vec3<f32>(texel.r, texel.g * layer.look.w, texel.b) * w;
+        orm += vec3<f32>(texel.r, texel.g * terrain_layer_roughness(layer), texel.b) * w;
         offset += normal_offset(pr, project(KIND_NORMAL, pr, i), layer.tiling.y) * w;
     }
     let macro_noise = value_noise(position.xz / 47.0) * 0.6 + value_noise(position.xz / 173.0 + 31.7) * 0.4;

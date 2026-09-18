@@ -1,6 +1,8 @@
 // A material's uniforms and texture maps (bind group 1), shared by the forward and shadow
 // shaders.
 
+#include "common/parameters.wgsl"
+
 struct Material {
     base_color: vec4<f32>,
     // x: metallic, y: roughness, z: normal map scale, w: occlusion strength
@@ -11,6 +13,9 @@ struct Material {
     maps: vec4<u32>,
     // x: alpha cutoff (masked materials)
     alpha: vec4<f32>,
+    // Global material parameters this material multiplies by, as slot + 1 (0: none).
+    // x: base colour, y: roughness, z: emissive.
+    parameters: vec4<u32>,
 };
 
 const MAP_BASE_COLOR: u32 = 1u;
@@ -86,7 +91,18 @@ fn material_map(
     );
 }
 
-// Base color texture times the base color factor.
+// Base color texture times the base color factor, times the global parameter it names.
 fn material_albedo(uv: vec2<f32>, uv1: vec2<f32>) -> vec4<f32> {
-    return material_map(base_color_texture, MAP_BASE_COLOR, uv, uv1) * material.base_color;
+    let map = material_map(base_color_texture, MAP_BASE_COLOR, uv, uv1);
+    return map * material.base_color * material_parameter(material.parameters.x);
+}
+
+// The material's roughness factor, times the global parameter it names.
+fn material_roughness_factor() -> f32 {
+    return material.params.y * material_parameter(material.parameters.y).x;
+}
+
+// The material's emissive factor, times the global parameter it names.
+fn material_emissive_factor() -> vec3<f32> {
+    return material.emissive.rgb * material_parameter(material.parameters.z).rgb;
 }

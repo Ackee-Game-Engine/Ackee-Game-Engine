@@ -83,6 +83,23 @@ fn a_virtual_model_is_cooked_as_a_header_and_pages() {
             words as usize
         );
     }
+    // And the proxy beside it: the same model at a detail the paths that cannot walk a DAG
+    // can hold all of.
+    let proxy = vfs::read(mounted.join("models/prop00.gltf.proxy")).unwrap();
+    let proxy = ackee_asset::cooked::decode_model(&proxy).expect("a cooked model");
+    assert_eq!(proxy.primitives.len(), 1);
+    let source = ackee_asset::load_gltf(assets.join("models/prop00.gltf")).unwrap();
+    let triangles: usize = source
+        .primitives
+        .iter()
+        .map(|p| p.mesh.indices.len() / 3)
+        .sum();
+    assert!(
+        proxy.primitives[0].mesh.indices.len() / 3 <= triangles,
+        "the proxy is finer than the model it came from"
+    );
+    assert_eq!(report.count(CookKind::VirtualProxy), 1);
+
     // The model that was not named `Virtual` has no DAG at all.
     assert!(vfs::read(mounted.join("models/prop01.gltf.ackgeo")).is_err());
 }
@@ -201,4 +218,43 @@ fn a_skinned_model_cannot_be_virtual() {
     .unwrap();
     let error = cook(&assets, &scratch.join("game.ackpak"), None).unwrap_err();
     assert!(error.contains("vertex path"), "{error}");
+}
+
+/// The proxy is what a virtual model resolves to for everything that wants triangles: a
+/// collider, the light bake, the editor's picking, a GPU that cannot drive itself.
+#[test]
+fn a_virtual_model_resolves_to_its_proxy() {
+    let scratch = support::scratch("virtual_geometry", "proxy");
+    let assets = assets(&scratch);
+    let pack = scratch.join("game.ackpak");
+    cook(&assets, &pack, None).unwrap();
+    let mounted = scratch.join("mounted");
+    vfs::mount(&mounted, vfs::Pack::open(&pack).unwrap());
+
+    let virtual_model = mounted.join("models/prop00.gltf");
+    let resolved = ackee_engine::game::mesh_source(&virtual_model);
+    assert_eq!(
+        resolved,
+        mounted.join("models/prop00.gltf.proxy"),
+        "a virtual model resolves to its proxy"
+    );
+    let proxy = ackee_asset::load_gltf(&resolved).unwrap();
+    let source = ackee_asset::load_gltf(&virtual_model).unwrap();
+    let count = |model: &ackee_asset::ModelData| -> usize {
+        model
+            .primitives
+            .iter()
+            .map(|p| p.mesh.indices.len() / 3)
+            .sum()
+    };
+    assert!(
+        count(&proxy) <= count(&source),
+        "the proxy is finer than the model: {} against {}",
+        count(&proxy),
+        count(&source)
+    );
+
+    // A model that is not virtual has no proxy and stays itself.
+    let plain = mounted.join("models/prop01.gltf");
+    assert_eq!(ackee_engine::game::mesh_source(&plain), plain);
 }

@@ -37,6 +37,21 @@ pub fn geometry_name(model: &str) -> String {
     format!("{model}{GEOMETRY_SUFFIX}")
 }
 
+/// The suffix of the proxy mesh cooked beside a virtual model.
+pub const PROXY_SUFFIX: &str = ".proxy";
+
+/// The screen-independent error, in the model's own units, the proxy is cut at.
+///
+/// A centimetre: fine enough that a collider, a light bake or a reflection of the model is the
+/// shape a player sees, coarse enough that it is a mesh a machine holds all of rather than the
+/// millions of triangles the file has.
+pub const PROXY_ERROR: f32 = 0.01;
+
+/// The pack name of the proxy mesh cooked for a model.
+pub fn proxy_name(model: &str) -> String {
+    format!("{model}{PROXY_SUFFIX}")
+}
+
 /// The pack name of a virtual geometry asset's page: the asset's name, `.p`, and the index.
 pub fn page_name(asset: &str, page: u32) -> String {
     format!("{asset}.p{page}")

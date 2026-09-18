@@ -1854,7 +1854,12 @@ fn virtual_mesh(
             return None;
         }
     };
-    let handle = renderer.upload_virtual_mesh(&name, &header, Vec::new())?;
+    // The proxy beside it, uploaded as an ordinary mesh: what a ray traces against, and what a
+    // Downlevel GPU draws when there is no cluster path at all.
+    let proxy = load_model(cache, model)
+        .map(|model| model.primitives[0].mesh.clone())
+        .map(|mesh| renderer.upload_mesh(&mesh));
+    let handle = renderer.upload_virtual_mesh(&name, &header, Vec::new(), proxy)?;
     cache.virtual_meshes.insert(model.to_owned(), handle);
     Some(handle)
 }
@@ -2508,7 +2513,39 @@ fn model_texture(
     })
 }
 
+/// Loads (once) a model by path, preferring the **proxy** cooked beside a virtual one.
+///
+/// A virtual model's file is millions of triangles; nothing that asks for it as a mesh wants
+/// all of them. Colliders, the light bake, the editor's picking and a GPU that cannot drive
+/// itself all want the model at a detail a machine holds, which is what
+/// [`ackee_geometry::proxy_name`] names. A model that is not virtual has no proxy and this is
+/// the file it always was.
 fn load_model<'a>(cache: &'a mut RenderAssetCache, path: &Path) -> Option<&'a ModelData> {
+    let proxy = mesh_source(path);
+    if proxy != path {
+        return load_gltf_into(cache, &proxy);
+    }
+    load_gltf_into(cache, path)
+}
+
+/// The mesh a model path resolves to: the **proxy** cooked beside a virtual model, or the model
+/// itself.
+///
+/// Everything that wants a virtual model as triangles rather than as clusters goes through
+/// here — colliders, the light bake, the editor's picking, a GPU that cannot drive itself — so
+/// that none of them loads the millions of triangles the file holds. A model that is not
+/// virtual has no proxy and this is the path it was given.
+pub fn mesh_source(path: &Path) -> std::path::PathBuf {
+    let mut proxy = path.as_os_str().to_owned();
+    proxy.push(ackee_geometry::PROXY_SUFFIX);
+    let proxy = std::path::PathBuf::from(proxy);
+    match ackee_vfs::is_file(&proxy) {
+        true => proxy,
+        false => path.to_owned(),
+    }
+}
+
+fn load_gltf_into<'a>(cache: &'a mut RenderAssetCache, path: &Path) -> Option<&'a ModelData> {
     if !cache.models.contains_key(path) {
         match ackee_asset::load_gltf(path) {
             Ok(model) if !model.primitives.is_empty() => {

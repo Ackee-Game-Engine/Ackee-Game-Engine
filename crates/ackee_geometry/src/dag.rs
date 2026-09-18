@@ -234,6 +234,43 @@ impl VirtualGeometry {
     }
 }
 
+impl VirtualGeometry {
+    /// The clusters of a cut, gathered back into one ordinary mesh.
+    ///
+    /// This is the **proxy**: what everything that cannot walk a DAG on the GPU uses instead.
+    /// Physics wants a triangle mesh, the light bake wants one, the editor's picking wants one,
+    /// a Downlevel GPU has no resident page buffer to read clusters out of, and a ray needs an
+    /// acceleration structure built from something. All of them want the same thing — the model
+    /// at a detail a machine can hold all of — and a cut of the DAG is exactly that, with the
+    /// error to say how coarse it is.
+    ///
+    /// The vertices are welded by position across clusters, so a cut that mixes levels comes out
+    /// as one surface rather than as a pile of disconnected patches. Deterministic: the clusters
+    /// are walked in index order, and so are their triangles.
+    pub fn cut_mesh(&self, threshold: f32) -> Mesh {
+        let mut mesh = Mesh::default();
+        let mut welded: BTreeMap<[u32; 3], u32> = BTreeMap::new();
+        for index in self.cut(threshold) {
+            let cluster = &self.clusters[index as usize];
+            let vertices = self.vertices_of(cluster);
+            let mut mapping = Vec::with_capacity(vertices.len());
+            for vertex in &vertices {
+                let key = vertex.position.map(|f| (f + 0.0).to_bits());
+                let at = *welded.entry(key).or_insert_with(|| {
+                    mesh.vertices.push(*vertex);
+                    mesh.vertices.len() as u32 - 1
+                });
+                mapping.push(at);
+            }
+            for triangle in self.triangles_of(cluster) {
+                mesh.indices
+                    .extend(triangle.iter().map(|&corner| mapping[corner as usize]));
+            }
+        }
+        mesh
+    }
+}
+
 /// One mesh of a model, with the material its clusters are drawn with.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Part {
@@ -1134,6 +1171,41 @@ mod tests {
         let once = build(&[part(mesh.clone())]).expect("a DAG");
         let again = build(&[part(mesh)]).expect("a DAG");
         assert_eq!(once, again);
+    }
+
+    /// The proxy has to be the same surface a cut is, not a pile of patches: welded across
+    /// clusters, and with the mesh's own border and nothing else.
+    #[test]
+    fn a_cut_gathers_back_into_one_mesh() {
+        let dag = build(&[part(grid(48))]).expect("a DAG");
+        let fine = dag.cut_mesh(0.0);
+        assert_eq!(
+            fine.triangle_count(),
+            dag.source_triangles as usize,
+            "a cut at no error is the source mesh"
+        );
+        let coarse = dag.cut_mesh(f32::MAX / 2.0);
+        assert!(
+            coarse.triangle_count() < fine.triangle_count() / 2,
+            "{} triangles against {}",
+            coarse.triangle_count(),
+            fine.triangle_count()
+        );
+        for mesh in [&fine, &coarse] {
+            assert!(!mesh.vertices.is_empty());
+            let mut edges: BTreeMap<[u32; 2], u32> = BTreeMap::new();
+            for triangle in mesh.triangles() {
+                for pair in [[0, 1], [1, 2], [2, 0]] {
+                    let (a, b) = (triangle[pair[0]], triangle[pair[1]]);
+                    *edges
+                        .entry(if a <= b { [a, b] } else { [b, a] })
+                        .or_default() += 1;
+                }
+            }
+            // Welded: the grid's border is 4 * 48 edges whatever the cut, and nothing inside it
+            // is held once.
+            assert_eq!(edges.values().filter(|&&count| count == 1).count(), 192);
+        }
     }
 
     #[test]

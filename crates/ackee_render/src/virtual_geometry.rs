@@ -124,6 +124,12 @@ pub struct VirtualMesh {
     /// The materials its clusters' material indices select from, from the model the DAG was
     /// built out of. A cluster whose index reaches past this uses the entity's own material.
     materials: Vec<Handle<Material>>,
+    /// The proxy mesh cooked beside the asset: a cut of the DAG as one ordinary mesh.
+    ///
+    /// A ray has no cluster DAG to walk — an acceleration structure is built from triangles in
+    /// the geometry arena and nothing else — so a virtual model reflects as its proxy. Which is
+    /// the same answer physics and the light bake get, and for the same reason.
+    proxy: Option<Handle<crate::renderer::GpuMesh>>,
 }
 
 impl VirtualMesh {
@@ -132,6 +138,7 @@ impl VirtualMesh {
         header: GeometryHeader,
         placed: InsertedAsset,
         materials: Vec<Handle<Material>>,
+        proxy: Option<Handle<crate::renderer::GpuMesh>>,
     ) -> Self {
         Self {
             bounds: Aabb {
@@ -142,7 +149,13 @@ impl VirtualMesh {
             asset: placed.asset,
             placed,
             materials,
+            proxy,
         }
+    }
+
+    /// The proxy mesh, for the paths that need triangles rather than clusters.
+    pub fn proxy(&self) -> Option<Handle<crate::renderer::GpuMesh>> {
+        self.proxy
     }
 
     /// Where the asset's clusters, groups and roots sit in the shared arrays.

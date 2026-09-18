@@ -38,8 +38,9 @@ pub mod simplify;
 
 pub use dag::{Cluster, ClusterGroup, Page, Part, VirtualGeometry, build};
 pub use format::{
-    GEOMETRY_MAGIC, GEOMETRY_SUFFIX, GEOMETRY_VERSION, GeometryHeader, PAGE_WORDS, decode,
-    decode_page, encode, encode_page, geometry_name, is_geometry, page_name,
+    GEOMETRY_MAGIC, GEOMETRY_SUFFIX, GEOMETRY_VERSION, GeometryHeader, PAGE_WORDS, PROXY_ERROR,
+    PROXY_SUFFIX, decode, decode_page, encode, encode_page, geometry_name, is_geometry, page_name,
+    proxy_name,
 };
 pub use simplify::{Simplified, simplify};
 

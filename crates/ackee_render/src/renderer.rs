@@ -2438,13 +2438,14 @@ impl Renderer {
     ///
     /// `name` is the pack name of the `*.ackgeo` header, which is what the streamer reads the
     /// pages by; `materials` are the engine materials the DAG's own material indices select
-    /// from. `None` where the device cannot drive itself: a Downlevel GPU has no resident page
+    /// from; `proxy` is the mesh cooked beside it, which is what a ray traces against. `None` where the device cannot drive itself: a Downlevel GPU has no resident page
     /// buffer, and a virtual model there draws its source mesh through the vertex path.
     pub fn upload_virtual_mesh(
         &mut self,
         name: &str,
         header: &ackee_geometry::GeometryHeader,
         materials: Vec<Handle<Material>>,
+        proxy: Option<Handle<GpuMesh>>,
     ) -> Option<Handle<VirtualMesh>> {
         let asset = self
             .virtual_geometry
@@ -2452,7 +2453,7 @@ impl Renderer {
             .insert(&self.device, &self.queue, name, header);
         Some(
             self.virtual_meshes
-                .insert(VirtualMesh::new(header.clone(), asset, materials)),
+                .insert(VirtualMesh::new(header.clone(), asset, materials, proxy)),
         )
     }
 
@@ -4036,6 +4037,42 @@ impl Renderer {
             })
             .collect();
         self.virtual_buckets = virtual_buckets;
+
+        // A ray has no DAG to walk, so a virtual model traces as the proxy cooked beside it:
+        // one mesh at a detail the arena can hold, which is the same answer physics and the
+        // light bake get.
+        if ray_traced {
+            for (entity, model, renderer) in &content.virtual_meshes {
+                let Some(proxy) = self
+                    .virtual_meshes
+                    .get(renderer.asset)
+                    .and_then(VirtualMesh::proxy)
+                else {
+                    continue;
+                };
+                let (Some(mesh), Some(material)) = (
+                    self.meshes.get(proxy),
+                    self.materials.get(renderer.material).map(|m| *m.desc()),
+                ) else {
+                    continue;
+                };
+                let bounds = mesh.bounds;
+                if !within_ray_distance(model, &bounds, camera.position, ray_distance) {
+                    continue;
+                }
+                ray_instances.push(RayInstance {
+                    mesh: proxy,
+                    material: renderer.material,
+                    model: *model,
+                    previous_model: entity
+                        .and_then(|e| self.screen_space.history.models.get(&e))
+                        .copied()
+                        .unwrap_or(*model),
+                    masked: material.template == MaterialTemplate::Masked,
+                    double_sided: material.double_sided,
+                });
+            }
+        }
 
         // Objects: the forward draws, then each shadow view's casters, then the virtual models.
         let objects: Vec<ObjectUniform> = forward

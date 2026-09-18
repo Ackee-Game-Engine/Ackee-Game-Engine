@@ -63,6 +63,7 @@ pub enum CookKind {
     Model,
     ConvexHull,
     VirtualGeometry,
+    VirtualProxy,
     VirtualGeometryPage,
     ModelSettings,
     Texture,
@@ -88,6 +89,7 @@ impl CookKind {
             Self::Model => "model",
             Self::ConvexHull => "convex hull",
             Self::VirtualGeometry => "virtual geometry",
+            Self::VirtualProxy => "virtual geometry proxy",
             Self::VirtualGeometryPage => "virtual geometry page",
             Self::ModelSettings => "model settings",
             Self::Texture => "texture",
@@ -531,7 +533,7 @@ fn cook_virtual_geometry(
         .options
         .cache
         .as_deref()
-        .and_then(|cache| cached_geometry(cache, &key, &asset))
+        .and_then(|cache| cached_geometry(cache, &key, name, &asset))
     {
         return Ok(entries);
     }
@@ -540,6 +542,10 @@ fn cook_virtual_geometry(
             "`{name}` is cooked as virtual geometry but has no static triangles to cluster; a skinned model stays on the vertex path"
         ));
     };
+    // The proxy: the same model at a detail everything that cannot walk a DAG can hold all of
+    // — physics, the light bake, a ray's acceleration structure, the editor's picking, and a
+    // GPU that cannot drive itself.
+    let proxy = ackee_asset::virtual_geometry::proxy(model, &dag);
     let mut entries = vec![CookedEntry {
         name: asset.clone(),
         kind: CookKind::VirtualGeometry,
@@ -560,6 +566,15 @@ fn cook_virtual_geometry(
             clusters: (0, 0),
         });
     }
+    entries.push(CookedEntry {
+        name: ackee_geometry::proxy_name(name),
+        kind: CookKind::VirtualProxy,
+        source_size: 0,
+        data: ackee_asset::cooked::encode_model(&proxy),
+        compress: true,
+        meshlets: (0, 0),
+        clusters: (0, 0),
+    });
     if let Some(cache) = context.options.cache.as_deref() {
         store_geometry(cache, &key, &entries);
     }
@@ -567,7 +582,7 @@ fn cook_virtual_geometry(
 }
 
 /// The cached entries for a key, or `None` when there is no usable cache for it.
-fn cached_geometry(cache: &Path, key: &str, asset: &str) -> Option<Vec<CookedEntry>> {
+fn cached_geometry(cache: &Path, key: &str, model: &str, asset: &str) -> Option<Vec<CookedEntry>> {
     let header =
         std::fs::read(cache.join(format!("{key}{}", ackee_geometry::GEOMETRY_SUFFIX))).ok()?;
     let decoded = ackee_geometry::decode(&header).ok()?;
@@ -601,6 +616,15 @@ fn cached_geometry(cache: &Path, key: &str, asset: &str) -> Option<Vec<CookedEnt
             clusters: (0, 0),
         });
     }
+    entries.push(CookedEntry {
+        name: ackee_geometry::proxy_name(model),
+        kind: CookKind::VirtualProxy,
+        source_size: 0,
+        data: std::fs::read(cache.join(format!("{key}{}", ackee_geometry::PROXY_SUFFIX))).ok()?,
+        compress: true,
+        meshlets: (0, 0),
+        clusters: (0, 0),
+    });
     Some(entries)
 }
 
@@ -623,6 +647,7 @@ fn store_geometry(cache: &Path, key: &str, entries: &[CookedEntry]) {
                     .unwrap_or(0);
                 ackee_geometry::page_name(&asset, page)
             }
+            CookKind::VirtualProxy => format!("{key}{}", ackee_geometry::PROXY_SUFFIX),
             _ => continue,
         };
         let _ = std::fs::write(cache.join(file), &entry.data);

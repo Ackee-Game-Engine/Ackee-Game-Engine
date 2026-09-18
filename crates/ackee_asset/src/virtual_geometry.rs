@@ -15,7 +15,7 @@
 use ackee_geometry::{Mesh, Part, Vertex, VirtualGeometry};
 use glam::{Mat4, Vec3};
 
-use crate::mesh::{MeshData, ModelData};
+use crate::mesh::{MeshData, ModelData, Primitive};
 
 /// Builds the cluster DAG over every static primitive of a model, or `None` when it has none:
 /// an empty file, or one that is entirely skinned.
@@ -37,6 +37,41 @@ pub fn build(model: &ModelData) -> Option<VirtualGeometry> {
         })
         .collect();
     ackee_geometry::build(&parts)
+}
+
+/// The proxy: a cut of the DAG as an ordinary model, for everything that cannot walk one.
+///
+/// Physics, the light bake, the editor's picking, a ray's acceleration structure and a
+/// Downlevel GPU all want the same thing — the model at a detail a machine holds all of — and
+/// they all want it as a mesh rather than as a cluster DAG. So it is cooked once, beside the
+/// asset, at [`ackee_geometry::PROXY_ERROR`].
+///
+/// The materials come from the model it was built from, so a proxy shades like the model does.
+/// It is one primitive: a cut is one surface, and the material indices are the DAG's, which the
+/// proxy has no way to carry per triangle.
+pub fn proxy(model: &ModelData, dag: &VirtualGeometry) -> ModelData {
+    let cut = dag.cut_mesh(ackee_geometry::PROXY_ERROR);
+    let mut mesh = MeshData {
+        positions: cut.vertices.iter().map(|v| v.position).collect(),
+        normals: cut.vertices.iter().map(|v| v.normal).collect(),
+        tangents: cut.vertices.iter().map(|v| v.tangent).collect(),
+        uvs: cut.vertices.iter().map(|v| v.uv).collect(),
+        uvs1: cut.vertices.iter().map(|v| v.uv1).collect(),
+        indices: cut.indices,
+        ..Default::default()
+    };
+    mesh.build_meshlets();
+    ModelData {
+        primitives: vec![Primitive {
+            mesh,
+            material: model.primitives.first().and_then(|p| p.material),
+            transform: Mat4::IDENTITY.to_cols_array_2d(),
+        }],
+        materials: model.materials.clone(),
+        images: model.images.clone(),
+        skeleton: None,
+        animations: Vec::new(),
+    }
 }
 
 /// One primitive as a [`Mesh`] in the model's own space.
@@ -151,6 +186,27 @@ mod tests {
         mesh.joints = vec![[0; 4]; mesh.positions.len()];
         mesh.weights = vec![[1.0, 0.0, 0.0, 0.0]; mesh.positions.len()];
         assert!(build(&model).is_none());
+    }
+
+    /// The proxy is the same model at a coarser detail, with the materials it shades with.
+    #[test]
+    fn the_proxy_is_one_mesh_of_the_model() {
+        let model = model(1);
+        let dag = build(&model).expect("a DAG");
+        let proxy = proxy(&model, &dag);
+        assert_eq!(proxy.primitives.len(), 1);
+        assert_eq!(proxy.materials.len(), model.materials.len());
+        let mesh = &proxy.primitives[0].mesh;
+        assert!(!mesh.indices.is_empty());
+        assert!(
+            mesh.indices.len() / 3 < model.primitives[0].mesh.indices.len() / 3,
+            "the proxy is no coarser than the model"
+        );
+        assert!(
+            mesh.meshlets.is_some(),
+            "the proxy is drawn by the vertex path and culled like any other mesh"
+        );
+        assert_eq!(mesh.normals.len(), mesh.positions.len());
     }
 
     #[test]

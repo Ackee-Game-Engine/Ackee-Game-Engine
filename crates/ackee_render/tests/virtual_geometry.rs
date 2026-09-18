@@ -93,7 +93,7 @@ fn upload(
         .unwrap();
     }
     let header = ackee_geometry::decode(&std::fs::read(&asset).unwrap()).expect("a header");
-    renderer.upload_virtual_mesh(&asset, &header, Vec::new())
+    renderer.upload_virtual_mesh(&asset, &header, Vec::new(), None)
 }
 
 /// A world with one statue, a camera at `distance` looking at it, and a light.

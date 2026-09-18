@@ -1,0 +1,7 @@
+// Input map shared by villa_rust and villa_cpp. The villa drives itself -- the camera dollies
+// and pulls focus, the robot walks, the fan turns, all from the elapsed time -- so a replay of
+// it needs no input at all and the map is here only so the project has one.
+(
+    actions: {},
+    axes: {},
+)

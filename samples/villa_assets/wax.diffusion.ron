@@ -1,0 +1,9 @@
+// Wax: light goes into it and comes back out a little way away, which is why a candle glows
+// rather than simply being lit. Further than skin in every channel and much less red: skin is
+// red because blood is, and wax is not.
+(
+    scattering_distance: (9.0, 7.4, 5.6),
+    scattering_color: (0.98, 0.93, 0.8),
+    transmission_tint: (1.0, 0.88, 0.62),
+    thickness_scale: 1.0,
+)

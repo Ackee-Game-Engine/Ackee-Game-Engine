@@ -105,3 +105,15 @@ frames = 240
 replay = "gallery_assets/replays/tour.ron"
 simulate_frames = 600
 package = true
+
+[[sample]]
+# The photorealistic villa. At frame 420 -- seven seconds in -- the camera is part way through
+# the focus pull, the robot is still on the terrace and the shafts are across it, which is the
+# frame where the sky, the fog, the soft shadows and the material extensions are all doing
+# something at once. The engine simulates 900 so the whole pull and the walk indoors, through
+# the volume that takes two stops off the exposure, are in the report.
+name = "villa"
+frames = 420
+replay = "villa_assets/replays/tour.ron"
+simulate_frames = 900
+package = true

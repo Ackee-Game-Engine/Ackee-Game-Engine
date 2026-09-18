@@ -12,8 +12,10 @@
 //! rejects in a handful of instructions and a scene has [`MAX_DECALS`] of them, so the loop is
 //! cheap; hundreds would want the cluster grid, and that is where they would go.
 //!
-//! The Full tier's. The list is a storage buffer and the images are two array textures, and
-//! the Downlevel tier has neither the buffer nor the sampled-texture budget to spare.
+//! The Full tier's. The list is a uniform buffer -- a storage buffer would be the natural
+//! shape for it and there is no room: the fragment stage is already at the Downlevel limit of
+//! eight, and sixteen decals fit in a uniform with room over. The images are two array
+//! textures, which the Downlevel tier has no sampled-texture budget to spare for either.
 
 use ackee_core::math::Mat4;
 use bytemuck::{Pod, Zeroable};

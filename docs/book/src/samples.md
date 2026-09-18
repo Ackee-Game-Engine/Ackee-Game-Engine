@@ -18,6 +18,7 @@ checks that they play and render identically. The demo also exists as graphs alo
 | Showroom (reflections) | `samples/showroom_rust` | `samples/showroom_cpp` | Hardware ray-traced reflections: two mirrors facing each other, a chrome sphere showing the whole hall, a walking robot reflected in the pose it is in, puddles that fill and drain, and the same scene falling back to the screen-space trace on a GPU without ray queries |
 | Warehouse (GPU-driven) | `samples/warehouse_rust` | `samples/warehouse_cpp` | 20,000 crates, drums and pipe bundles on 1,000 racks, culled and drawn one meshlet at a time by the GPU: per-meshlet frustum, cone and two-phase occlusion culling down a long aisle, mesh shaders where the GPU has them, conveyors carrying crates, a forklift on a replay and a fly-through camera |
 | Gallery (virtual geometry) | `samples/gallery_rust` | `samples/gallery_cpp` | Sixteen statues of a quarter of a million triangles each, streamed a page at a time and drawn at whatever detail the frame can resolve: a cluster DAG cut on the GPU, a visibility buffer shaded once a pixel, statues turning on their pedestals and a spot light sweeping the hall |
+| Villa (photoreal) | `samples/villa_rust` | `samples/villa_cpp` | A terrace at golden hour under a computed sky: volumetric shafts through a colonnade, soft and contact shadows from a four-degree sun, the glTF material extensions one prop at a time, a rect panel and an IES downlight indoors, a render volume that takes two stops off on the way in, and a physical camera pulling focus |
 | Character studio | `samples/character_rust` | `samples/character_cpp` | A skinned figure under portrait lighting: a procedural body and face with baked base colour, normal, roughness and occlusion maps, alpha-cut hair, image-based lighting from a studio HDR, three shadowing spot lights, ambient occlusion and TAA, and a turntable camera |
 
 ## Demo
@@ -347,6 +348,35 @@ the base colour's alpha cuts the hairline out, so the material is `Masked`.
 
 Components: `StudioCamera`, `CharacterStage`.
 Assets: `samples/character_assets`.
+
+## Villa
+
+```bash
+target/debug/ackee run samples/villa_rust
+```
+
+Nothing to press. The villa drives itself — the camera dollies along the terrace and pulls focus from the colonnade to the robot, the robot walks in and out through the doorway, the ceiling fan turns — and all three are functions of the elapsed time, so every run is the same run. It is a sample to look at rather than to play, which is the point: everything in the frame is the renderer doing its work, and none of it is scripted.
+
+What to look for, roughly in the order the phase built it:
+
+- **The sky is computed.** There is no HDR image anywhere in the sample. `sky_atmosphere` puts the sun four degrees above the horizon, and the orange light, the reddening of the sun itself, the haze down the terrace and the blue in the shadows all come out of the same tables. Raise the sun in the editor and every one of them follows.
+- **The shafts are worked out, not placed.** The colonnade stands between the sun and the terrace, and the fog volume is what notices: the gaps between the columns are where the light reaches the air, so the shafts are wherever the columns are not.
+- **The shadows are soft at the far end.** A sun this low throws shadows the length of the floor, and the penumbra widens with the distance to what casts it. The contact march is what keeps the legs of the furniture from floating.
+- **One prop per material extension:** a clearcoat car panel with two highlights, a chrome ball, green glass that tints both the wall behind it and the floor under it, a sheen sofa that lights up at its grazing edges, a wax candle that light goes into and comes out of, and an iridescent bowl.
+- **Indoors is two stops down.** A rect panel over the sofa and an IES downlight by the door light the room, and a render volume across the doorway drops the exposure and thins the fog. Watch the robot walk through it: nothing switches, because the volume blends over the metre and a half either side of the threshold.
+- **The focus pull.** The camera is physical — a 35 mm lens at f/2 on a full frame — and `Photographer` calls `set_camera_focus` every tick with a number that moves.
+
+Everything in it is a primitive with a material on it, except the robot, and the robot is the one `samples/demo_assets` generates. There is nothing to download: [`samples/villa_assets/LICENSES.md`](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/samples/villa_assets/LICENSES.md) says where every file came from.
+
+It is also the sample to render offline, since it is a shot rather than a game:
+
+```bash
+target/debug/ackee render samples/villa_rust --out frames/ \
+    --replay samples/villa_assets/replays/tour.ron --frames 240 --samples 16
+```
+
+Components: `Photographer`, `FanSpin`, `Stroll`.
+Assets: `samples/villa_assets`.
 
 ## Watching a recorded run
 

@@ -19,7 +19,7 @@ boundary and logged.
 
 ## Versions
 
-The API version is `major.minor` (currently **1.8**). A module records the version it was built
+The API version is `major.minor` (currently **1.10**). A module records the version it was built
 against:
 
 - the **major** version must match the engine's exactly;

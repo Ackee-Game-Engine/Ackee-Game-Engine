@@ -11,9 +11,10 @@ use ackee_engine::reflect::{FieldDesc, FieldFlags, FieldMeta, PropertyValue, Ref
 use ackee_engine::scene::format::{
     AnimatorDesc, AxisMode, Camera2dDesc, CameraDesc, CharacterControllerDesc, ColliderDesc,
     CombineRule, DEFAULT_LAYER, EntityDesc, JointAxisDesc, JointDesc, JointKind, JointMotorDesc,
-    JointSolver, LightDesc, LightProbesDesc, MaterialDesc, MeshDesc, ParticlesDesc, PointLightDesc,
-    RagdollDesc, RagdollModeDesc, RagdollNetworkDesc, ReplicatedDesc, RigidBodyDesc, ShapeDesc,
-    SpotLightDesc, SpriteDesc, StreamingSourceDesc, TerrainDesc, TransformDesc,
+    JointSolver, LightDesc, LightProbesDesc, MaterialDesc, MeshDesc, ParticlesDesc,
+    PhysicalCameraDesc, PointLightDesc, RagdollDesc, RagdollModeDesc, RagdollNetworkDesc,
+    ReplicatedDesc, RigidBodyDesc, ShapeDesc, SpotLightDesc, SpriteDesc, StreamingSourceDesc,
+    TerrainDesc, TransformDesc,
 };
 use ackee_engine::scene::volume::{RenderProfile, RenderVolumeDesc, VolumeShapeDesc};
 use egui::{Color32, RichText, Ui};
@@ -73,7 +74,10 @@ pub fn show(ui: &mut Ui, editor: &mut Editor, state: &mut UiState) {
                     "Camera",
                     &mut desc.camera,
                     !inherited(|t| t.camera.is_some()),
-                    |ui, camera| reflected_ui(ui, "camera", camera, editor.asset_root()),
+                    |ui, camera| {
+                        reflected_ui(ui, "camera", camera, editor.asset_root());
+                        camera_lens(ui, camera, editor.asset_root());
+                    },
                 );
                 optional(
                     ui,
@@ -262,6 +266,49 @@ fn header(
         .on_hover_text("Changes are saved as overrides on this instance.");
     }
     ui.separator();
+}
+
+/// The camera's lens and sensor, under the rest of it.
+///
+/// Its own block rather than a row in the grid above: seven photographic numbers do not fit in
+/// a grid cell, and the checkbox is the difference between a camera with a field of view and a
+/// camera with a lens. `CameraDesc::physical` is `#[reflect(skip)]` for that reason, and this
+/// is what stands in for the row.
+fn camera_lens(ui: &mut Ui, camera: &mut CameraDesc, asset_root: &Path) {
+    let mut lens = camera.physical.is_some();
+    if ui
+        .checkbox(&mut lens, "Physical camera")
+        .on_hover_text(
+            "A lens and a sensor: aperture, shutter, ISO, focal length and sensor height. \
+             With one, the field of view above is whatever the lens and the sensor say it is, \
+             the scene's Physical exposure is metered from the three numbers that set it, and \
+             depth of field has a focus plane to blur away from",
+        )
+        .changed()
+    {
+        camera.physical = lens.then(PhysicalCameraDesc::default);
+    }
+    let Some(physical) = &mut camera.physical else {
+        return;
+    };
+    reflected_ui(ui, "physical camera", physical, asset_root);
+    // What the numbers above come to, which is the thing a photographer actually reads: the
+    // field of view the lens gives on that sensor, and the exposure value of the aperture and
+    // shutter. Both are derived, so they are text rather than another row to edit.
+    let vertical = 2.0
+        * (physical.sensor_height / (2.0 * physical.focal_length))
+            .atan()
+            .to_degrees();
+    let ev = (physical.aperture * physical.aperture / physical.shutter.max(1e-6)).log2();
+    ui.label(
+        RichText::new(format!(
+            "{vertical:.0}\u{b0} vertical, EV {ev:.1} at ISO {:.0}",
+            physical.iso,
+        ))
+        .small()
+        .weak(),
+    )
+    .on_hover_text("What the lens and the exposure triangle above come to");
 }
 
 fn section(ui: &mut Ui, title: &str, enabled: bool, add: impl FnOnce(&mut Ui)) {
@@ -1496,7 +1543,23 @@ fn combine_rule_ui(ui: &mut Ui, label: &str, id: &str, rule: &mut CombineRule) {
 
 /// An engine component edited through its reflected description. Mesh and collider shapes
 /// keep their own editors; everything else comes from the fields' types and metadata.
-fn reflected_ui<T: Reflect>(ui: &mut Ui, id: &str, target: &mut T, asset_root: &Path) {
+pub(crate) fn reflected_ui<T: Reflect>(ui: &mut Ui, id: &str, target: &mut T, asset_root: &Path) {
+    reflected_ui_except(ui, id, target, asset_root, &[]);
+}
+
+/// The same, without the named fields.
+///
+/// The scene settings panel uses it: a field it draws itself (an enum carrying a struct, which
+/// the derive will not reflect) or gives a section of its own is named here, and everything
+/// else comes from the description -- so a field added to `EnvironmentDesc` turns up in the
+/// editor without anyone remembering to add a row for it.
+pub(crate) fn reflected_ui_except<T: Reflect>(
+    ui: &mut Ui,
+    id: &str,
+    target: &mut T,
+    asset_root: &Path,
+    except: &[&str],
+) {
     let env = WidgetEnv {
         asset_root,
         entity_name: &|_| None,
@@ -1513,7 +1576,7 @@ fn reflected_ui<T: Reflect>(ui: &mut Ui, id: &str, target: &mut T, asset_root: &
             let Some(field) = desc.fields.iter().find(|f| &f.name == name) else {
                 continue;
             };
-            if field.meta.flags.contains(FieldFlags::HIDDEN) {
+            if field.meta.flags.contains(FieldFlags::HIDDEN) || except.contains(&name.as_str()) {
                 continue;
             }
             let label = ui.label(field_label(field));

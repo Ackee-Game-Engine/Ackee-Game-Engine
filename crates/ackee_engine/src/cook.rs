@@ -801,12 +801,16 @@ fn texture_usages(
             metallic_roughness,
             occlusion,
             emissive,
+            height,
+            detail_normal,
         ] = material.texture_files();
         add(base_color, color);
         add(emissive, color);
         add(normal_map, normal);
+        add(detail_normal, normal);
         add(metallic_roughness, data);
         add(occlusion, data);
+        add(height, data);
     }
     for file in &sprites {
         add(Some(file), sprite);
@@ -867,9 +871,9 @@ fn check_terrain_texture_sizes(
 /// material and mesh.
 fn asset_references(entity: &EntityDesc) -> Vec<&str> {
     let mesh = entity.mesh.as_ref().and_then(MeshDesc::model);
-    let material = entity.material.as_ref().map_or([None; 6], |m| {
-        let [a, b, c, d, e] = m.texture_files();
-        [m.asset.as_deref(), a, b, c, d, e]
+    let material = entity.material.as_ref().map_or([None; 8], |m| {
+        let [a, b, c, d, e, f, g] = m.texture_files();
+        [m.asset.as_deref(), a, b, c, d, e, f, g]
     });
     let textures = [
         entity.sprite.as_ref().and_then(|s| s.texture.as_deref()),

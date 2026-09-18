@@ -43,7 +43,7 @@ use std::ffi::{c_char, c_void};
 /// Major ABI version. Bumped only for breaking changes.
 pub const ACKEE_API_VERSION_MAJOR: u32 = 1;
 /// Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-pub const ACKEE_API_VERSION_MINOR: u32 = 9;
+pub const ACKEE_API_VERSION_MINOR: u32 = 10;
 
 /// First minor version whose [`AckeeModuleDesc`] has the `ext` field.
 pub const ACKEE_MODULE_EXT_MINOR: u32 = 3;
@@ -811,6 +811,32 @@ pub struct AckeeApi {
         path: *const c_char,
         length: usize,
         volume: f32,
+    ) -> AckeeStatus,
+    /// ABI 1.10: sets the physical camera's focus distance, in metres, on `entity`. Fails
+    /// where the entity has no camera or the camera has no physical section: a lens that does
+    /// not exist cannot be focused.
+    pub camera_set_focus_distance:
+        unsafe extern "C" fn(host: *mut c_void, entity: AckeeEntity, metres: f32) -> AckeeStatus,
+    /// ABI 1.10: sets the camera's exposure compensation, in stops. Positive opens up.
+    pub camera_set_exposure_compensation:
+        unsafe extern "C" fn(host: *mut c_void, entity: AckeeEntity, stops: f32) -> AckeeStatus,
+    /// ABI 1.10: sets a global material parameter, the four floats at `value`. Every material
+    /// that names it multiplies by the new value on the next frame, and none of them is
+    /// rebuilt. A name nobody has used yet takes a slot of its own.
+    pub material_parameter_set: unsafe extern "C" fn(
+        host: *mut c_void,
+        name: *const c_char,
+        length: usize,
+        value: *const f32,
+    ) -> AckeeStatus,
+    /// ABI 1.10: reads one back into the four floats at `value`. A parameter nobody has set
+    /// reads as ones, because a material multiplying by an unset parameter is a material that
+    /// has not changed.
+    pub material_parameter_get: unsafe extern "C" fn(
+        host: *mut c_void,
+        name: *const c_char,
+        length: usize,
+        value: *mut f32,
     ) -> AckeeStatus,
     /// Short status line shown by the player (window title); replaces the previous one.
     pub set_status_text:

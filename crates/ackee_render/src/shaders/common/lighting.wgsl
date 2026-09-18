@@ -237,7 +237,7 @@ fn cluster_of(frag_coord: vec4<f32>, world_position: vec3<f32>) -> u32 {
 @group(0) @binding(27) var fog_volume: texture_3d<f32>;
 
 // Decals: a box projected onto whatever surface is inside it (decals.rs). The Full tier's,
-// because a decal is a per-fragment loop over a storage buffer and two array textures, and
+// because a decal is a per-fragment loop over a uniform array and two array textures, and
 // the Downlevel tier has neither the buffer nor the texture budget.
 // Decals a frame can carry (decals.rs).
 const MAX_DECALS: u32 = 16u;

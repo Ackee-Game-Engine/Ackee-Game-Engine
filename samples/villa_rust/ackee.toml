@@ -1,0 +1,10 @@
+[project]
+name = "villa_rust"
+language = "rust"
+
+[game]
+scene = "../villa_assets/level.ron"
+input = "../villa_assets/input.ron"
+
+[window]
+title = "Ackee Villa (Rust)"

@@ -40,26 +40,33 @@ pub struct SceneFile {
 }
 
 /// Scene-wide settings: sky, post-processing and physics.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Reflect)]
 #[serde(default)]
 pub struct EnvironmentDesc {
     /// An equirectangular HDR image (`.hdr`, relative to the asset directory) shown as the sky
     /// and lighting the scene (image-based lighting).
+    #[reflect(asset, label = "Sky")]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub skybox: Option<String>,
     /// Multiplies the sky image, for the skybox and its lighting.
+    #[reflect(range(0.0, 4.0))]
     #[serde(skip_serializing_if = "is_one_f32")]
     pub sky_intensity: f32,
     /// The manual exposure multiplier, and what `exposure_mode: None` means. Every scene
     /// written before the physical camera has only this, and renders exactly as it did.
+    #[reflect(range(0.1, 4.0), label = "Exposure multiplier")]
     pub exposure: f32,
     /// The camera's photographic settings, or a meter, instead of the multiplier above.
+    #[reflect(skip)]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub exposure_mode: Option<ExposureModeDesc>,
     /// HDR luminance above which pixels bloom.
+    #[reflect(range(0.0, 4.0))]
     pub bloom_threshold: f32,
+    #[reflect(range(0.0, 2.0))]
     pub bloom_intensity: f32,
     /// Meters per second squared.
+    #[reflect(step = 0.05)]
     pub gravity: [f32; 3],
     /// ACES tonemapping of the lit scene. 2D games usually turn it off to keep exact colors.
     pub tonemapping: bool,
@@ -67,11 +74,13 @@ pub struct EnvironmentDesc {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ambient_occlusion: Option<AmbientOcclusionDesc>,
     /// How edges are smoothed.
+    #[reflect(label = "Anti-aliasing")]
     #[serde(skip_serializing_if = "is_default")]
     pub anti_aliasing: AntiAliasingDesc,
     /// Indirect light that follows the scene as it changes, from probes tracing a voxel
     /// clipmap around the camera. Off by default, and ignored on WebGL2-class GPUs, which
     /// keep their baked light probe volumes.
+    #[reflect(label = "Dynamic GI")]
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub dynamic_gi: bool,
     /// Reflections on smooth surfaces, over the reflection probes and the sky. Off by
@@ -109,6 +118,7 @@ pub struct EnvironmentDesc {
     /// Global material parameters the scene starts with: named `vec4`s that materials,
     /// terrain and gameplay share (see [`crate::volume`] for overriding them per volume).
     /// A parameter nobody sets reads one, so naming a parameter changes nothing by itself.
+    #[reflect(skip)]
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub parameters: BTreeMap<String, [f32; 4]>,
     /// Seed for gameplay random numbers and particles, so runs repeat exactly.
@@ -119,7 +129,7 @@ pub struct EnvironmentDesc {
 ///
 /// These live in the scene's `environment` because that is where every other scene-wide
 /// rendering setting lives; `ackee.toml` describes the project and the window, not the frame.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Reflect)]
 #[serde(default)]
 pub struct VirtualGeometryDesc {
     /// The screen error in pixels a cluster is allowed before the traversal expands it.
@@ -128,12 +138,14 @@ pub struct VirtualGeometryDesc {
     /// whose simplification moved the surface by less than a pixel cannot be told from its
     /// children. Raising it trades detail for triangles, which is the one dial a scene that
     /// misses its frame budget should reach for.
+    #[reflect(range(0.25, 16.0), label = "Cluster error")]
     pub error: f32,
     /// Cluster pages kept resident at most, in mebibytes. Pages are 128 KiB, so the default is
     /// four thousand of them.
     ///
     /// The renderer keeps this under what the device will bind as one storage buffer and says
     /// so when it has to; a budget past that is a wish, not a promise.
+    #[reflect(range(16, 2048), label = "Cluster pages")]
     pub page_budget_mib: u32,
     /// Page reads running at once. Low enough that a burst of requests does not swamp the I/O
     /// workers the rest of the engine shares.
@@ -148,6 +160,7 @@ pub struct VirtualGeometryDesc {
     /// for a scene of many tiny clusters, and measure — the two paths draw the same picture and
     /// only their cost differs, which is what `the_compute_rasterizer_draws_what_the_hardware_
     /// draws` holds them to.
+    #[reflect(label = "Compute rasterizer")]
     pub software_raster: bool,
 }
 
@@ -163,7 +176,7 @@ impl Default for VirtualGeometryDesc {
 }
 
 /// How reflections are traced.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Reflect)]
 pub enum ReflectionModeDesc {
     /// Ray traced where the GPU has ray queries, and screen space everywhere else.
     #[default]
@@ -175,7 +188,7 @@ pub enum ReflectionModeDesc {
 }
 
 /// Rays per pixel for the ray-traced reflections.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Reflect)]
 pub enum ReflectionResolutionDesc {
     /// A ray per 2x2 pixels, denoised back up.
     #[default]
@@ -185,7 +198,7 @@ pub enum ReflectionResolutionDesc {
 }
 
 /// Reflections on smooth surfaces. The Full tier only.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Reflect)]
 #[serde(default)]
 pub struct ReflectionsDesc {
     pub mode: ReflectionModeDesc,
@@ -193,9 +206,11 @@ pub struct ReflectionsDesc {
     pub resolution: ReflectionResolutionDesc,
     /// Ray traced: how far a ray travels, and how far from the camera a mesh joins the ray
     /// scene, in meters.
+    #[reflect(range(10.0, 1000.0))]
     pub distance: f32,
     /// Roughness at which a surface stops taking the traced reflection and keeps only the
     /// environment's. The ray-traced path reaches further than this on its own.
+    #[reflect(range(0.0, 1.0))]
     pub max_roughness: f32,
 }
 
@@ -260,12 +275,14 @@ where
 }
 
 /// Screen-space ambient occlusion settings.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Reflect)]
 #[serde(default)]
 pub struct AmbientOcclusionDesc {
     /// How far occluders reach, in meters.
+    #[reflect(range(0.05, 4.0))]
     pub radius: f32,
     /// Above 1 darkens the occlusion, below 1 lightens it.
+    #[reflect(range(0.0, 4.0))]
     pub intensity: f32,
 }
 
@@ -279,7 +296,7 @@ impl Default for AmbientOcclusionDesc {
 }
 
 /// Edge smoothing.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Reflect)]
 pub enum AntiAliasingDesc {
     #[default]
     None,
@@ -718,6 +735,31 @@ pub struct MaterialDesc {
     #[serde(skip_serializing_if = "is_one_f32")]
     #[reflect(range(0.0, 2.0))]
     pub normal_scale: f32,
+    /// Height in R (linear), 0 at the deepest point and 1 at the surface. Parallax walks it
+    /// to find where the eye really lands on a bumpy surface, which is the difference between
+    /// a normal map and something with depth in it. The Full tier's; Downlevel ignores it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[reflect(asset, label = "Height map")]
+    pub height_map: Option<String>,
+    /// How deep the height map goes, in UV units. A twentieth is a brick course; past a tenth
+    /// the silhouette gives the flat surface away.
+    #[serde(skip_serializing_if = "is_height_scale")]
+    #[reflect(range(0.0, 0.2), step = 0.005)]
+    pub height_scale: f32,
+    /// Tangent-space normals (linear) tiled over the surface for the grain a base normal map
+    /// has no resolution for: pores, concrete, brushed metal. The Full tier's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[reflect(asset, label = "Detail normal map")]
+    pub detail_normal_map: Option<String>,
+    /// How many times the detail normal tiles across the base UVs.
+    #[serde(skip_serializing_if = "is_detail_scale")]
+    #[reflect(range(1.0, 64.0), step = 1.0)]
+    pub detail_scale: f32,
+    /// How strongly it counts. Zero is the detail normal off, which is the default, so a
+    /// material that names one still has to say how much of it it wants.
+    #[serde(skip_serializing_if = "is_zero_f32")]
+    #[reflect(range(0.0, 2.0))]
+    pub detail_strength: f32,
     /// 0 ignores the occlusion map, 1 applies it fully.
     #[serde(skip_serializing_if = "is_one_f32")]
     #[reflect(range(0.0, 1.0))]
@@ -891,6 +933,20 @@ fn is_one_f32(value: &f32) -> bool {
     *value == 1.0
 }
 
+fn is_zero_f32(value: &f32) -> bool {
+    *value == 0.0
+}
+
+/// The renderer's own default depth, so a material that never mentions parallax does not
+/// write a number for it.
+fn is_height_scale(value: &f32) -> bool {
+    *value == 0.05
+}
+
+fn is_detail_scale(value: &f32) -> bool {
+    *value == 8.0
+}
+
 fn is_half(value: &f32) -> bool {
     *value == 0.5
 }
@@ -924,15 +980,17 @@ impl MaterialDesc {
         ron::ser::to_string_pretty(self, config).expect("materials always serialize")
     }
 
-    /// The texture files the material names: base color, normal, metallic-roughness,
-    /// occlusion and emissive maps.
-    pub fn texture_files(&self) -> [Option<&str>; 5] {
+    /// The texture files the material names, in this order: base colour, normal,
+    /// metallic-roughness, occlusion, emissive, height and detail normal.
+    pub fn texture_files(&self) -> [Option<&str>; 7] {
         [
             self.texture.as_deref(),
             self.normal_map.as_deref(),
             self.metallic_roughness_map.as_deref(),
             self.occlusion_map.as_deref(),
             self.emissive_map.as_deref(),
+            self.height_map.as_deref(),
+            self.detail_normal_map.as_deref(),
         ]
     }
 }
@@ -952,6 +1010,11 @@ impl Default for MaterialDesc {
             occlusion_map: None,
             emissive_map: None,
             normal_scale: 1.0,
+            height_map: None,
+            height_scale: 0.05,
+            detail_normal_map: None,
+            detail_scale: 8.0,
+            detail_strength: 0.0,
             occlusion_strength: 1.0,
             alpha_cutoff: 0.5,
             double_sided: false,
@@ -1094,21 +1157,26 @@ impl Default for DecalDesc {
 /// The atmosphere is the same idea over kilometres; this is the mist in a valley, the smoke in
 /// a room and the haze a searchlight cuts through. Density zero is no fog, which is the
 /// default and renders exactly the frame a scene without fog always did.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Reflect)]
 #[serde(default)]
 pub struct FogDesc {
     /// How much fog there is per world unit, at `height`. A hundredth is a light haze over a
     /// hundred metres; a tenth is a room you cannot see across.
+    #[reflect(range(0.0, 0.5), step = 0.001)]
     pub density: f32,
     /// The height the density is quoted at. Below it the fog does not thicken further, so a
     /// valley floor is as thick as the fog gets.
+    #[reflect(range(-100.0, 500.0))]
     pub height: f32,
     /// How fast it thins going up, per world unit.
+    #[reflect(range(0.0, 1.0), step = 0.001)]
     pub falloff: f32,
     /// What colour it scatters: white for water vapour, brown for dust, whatever for smoke.
+    #[reflect(color)]
     pub albedo: [f32; 3],
     /// How forward it scatters, from 0 to just under 1. Real fog scatters mildly forward,
     /// which is why headlights glare and why the fog around a lamp is brightest behind it.
+    #[reflect(range(-0.9, 0.9))]
     pub anisotropy: f32,
 }
 
@@ -1225,16 +1293,19 @@ impl Default for AtmosphereDesc {
 ///
 /// `soft` and `contact` are the Full tier's: Downlevel keeps its 3x3 PCF and has no depth copy
 /// to march. Both default to off, so a scene written before they existed renders as it did.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Reflect)]
 #[serde(default)]
 pub struct ShadowsDesc {
     /// How far from the camera the main light casts, in metres.
+    #[reflect(range(10.0, 2000.0))]
     pub distance: f32,
     /// Cascades across that distance. 0 is the tier's own count, and more than it has is
     /// clamped to that.
+    #[reflect(range(0, 4))]
     pub cascades: u32,
     /// Width and height of each cascade's map, rounded to a multiple of 256 and clamped to
     /// 4096.
+    #[reflect(range(256, 4096), step = 256)]
     pub resolution: u32,
     /// Percentage-closer soft shadows: a penumbra that widens with the gap between a surface
     /// and what shadows it, from the sun's `angular_diameter` and a local light's `radius`.
@@ -1261,12 +1332,14 @@ impl Default for ShadowsDesc {
 /// What is in focus comes from the camera's `physical` section -- its aperture, focal length
 /// and focus distance -- so this says only how far the blur is allowed to go and how finely it
 /// is gathered.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Reflect)]
 #[serde(default)]
 pub struct DepthOfFieldDesc {
     /// The largest circle of confusion, in pixels at the frame's height.
+    #[reflect(range(2.0, 64.0))]
     pub max_radius: f32,
     /// Taps in the gather.
+    #[reflect(range(4, 64))]
     pub samples: u32,
 }
 
@@ -1280,15 +1353,18 @@ impl Default for DepthOfFieldDesc {
 }
 
 /// Motion blur from the frame's motion vectors.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Reflect)]
 #[serde(default)]
 pub struct MotionBlurDesc {
     /// How much of the frame the shutter is open for, 0 to 1. One is a full shutter: a thing
     /// moving a hundred pixels a frame smears a hundred pixels.
+    #[reflect(range(0.0, 1.0))]
     pub shutter: f32,
     /// Samples along the smear.
+    #[reflect(range(4, 64))]
     pub samples: u32,
     /// The longest smear, in pixels.
+    #[reflect(range(8.0, 256.0))]
     pub max_pixels: f32,
 }
 
@@ -1303,7 +1379,7 @@ impl Default for MotionBlurDesc {
 }
 
 /// The curve that turns exposed scene light into display values.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Reflect)]
 pub enum TonemapperDesc {
     /// The ACES filmic fit Ackee has always used.
     #[default]
@@ -1317,34 +1393,48 @@ pub enum TonemapperDesc {
 }
 
 /// Tonemapping, colour grading and the film effects, applied after the exposure.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Reflect)]
 #[serde(default)]
 pub struct GradingDesc {
     pub tonemapper: TonemapperDesc,
     /// White balance in Kelvin; 6500 changes nothing. The number is the colour of the light
     /// being corrected for, so above 6500 cools the image.
+    #[reflect(range(1667.0, 25000.0))]
     pub temperature: f32,
     /// Green and magenta, the axis a temperature alone cannot reach.
+    #[reflect(range(-1.0, 1.0))]
     pub tint: f32,
     /// Added to the shadows.
+    #[reflect(color)]
     pub lift: [f32; 3],
     /// A power on the midtones.
+    #[reflect(color)]
     pub gamma: [f32; 3],
     /// A multiplier on the highlights.
+    #[reflect(color)]
     pub gain: [f32; 3],
+    #[reflect(range(0.0, 2.0))]
     pub saturation: f32,
+    #[reflect(range(0.0, 2.0))]
     pub contrast: f32,
     /// Tints on the three luminance ranges, as a colourist wheel does it.
+    #[reflect(color)]
     pub shadows: [f32; 3],
+    #[reflect(color)]
     pub midtones: [f32; 3],
+    #[reflect(color)]
     pub highlights: [f32; 3],
     /// How far the corners are darkened, 0 to 1.
+    #[reflect(range(0.0, 1.0))]
     pub vignette: f32,
     /// How far apart the channels are pulled at the edge of the frame, in pixels at 1080p.
+    #[reflect(range(0.0, 8.0))]
     pub chromatic_aberration: f32,
     /// How much film grain, 0 to 1.
+    #[reflect(range(0.0, 1.0))]
     pub grain: f32,
     /// A `.cube` lookup table, relative to the asset directory, applied last.
+    #[reflect(asset, label = "Lookup table")]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lut: Option<String>,
     /// Triangular dither before quantizing, which turns a banded gradient into a smooth one.
@@ -2950,6 +3040,72 @@ pub fn merge_prefab(template: EntityDesc, instance: &EntityDesc) -> EntityDesc {
 mod tests {
     use super::*;
 
+    /// The editor's environment panel is drawn from this description rather than written out
+    /// by hand, which is how `tonemapping` and `seed` came to be in the scene format for
+    /// years and in the panel never. Anything reflected here is editable there.
+    ///
+    /// Two fields are deliberately not: `exposure_mode` is an enum carrying a struct and
+    /// `parameters` is a map, and the derive reflects neither. The panel draws the first with
+    /// its own combo, and volume profiles are where the second is edited. A field added to
+    /// `EnvironmentDesc` fails this test, which is the point -- decide which of the two it is.
+    #[test]
+    fn the_environment_panel_cannot_fall_behind_the_format() {
+        use ackee_reflect::{PropertyType, TypeDesc};
+
+        let TypeDesc::Struct(desc) = EnvironmentDesc::type_desc() else {
+            panic!("a struct");
+        };
+        let reflected: Vec<&str> = desc.fields.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(
+            reflected,
+            [
+                "skybox",
+                "sky_intensity",
+                "exposure",
+                "bloom_threshold",
+                "bloom_intensity",
+                "gravity",
+                "tonemapping",
+                "ambient_occlusion",
+                "anti_aliasing",
+                "dynamic_gi",
+                "reflections",
+                "virtual_geometry",
+                "grading",
+                "depth_of_field",
+                "motion_blur",
+                "shadows",
+                "fog",
+                "seed",
+            ],
+        );
+
+        // And the metadata the panel draws with, which is on the fields rather than in it.
+        let field = |name: &str| {
+            desc.fields
+                .iter()
+                .find(|f| f.name == name)
+                .unwrap_or_else(|| panic!("{name}"))
+                .clone()
+        };
+        assert_eq!(field("sky_intensity").meta.range, Some((0.0, 4.0)));
+        assert_eq!(
+            field("skybox").ty,
+            TypeDesc::Asset,
+            "an empty path is how the asset widget says none, so the option folds away",
+        );
+        assert_eq!(
+            field("ambient_occlusion").meta.hint.as_deref(),
+            Some("optional"),
+            "but a section that is there or not keeps its checkbox",
+        );
+        assert!(
+            field("tonemapping").meta.tooltip.is_some(),
+            "the doc comment is the tooltip",
+        );
+        assert_eq!(field("fog").ty.kind(), PropertyType::Struct);
+    }
+
     /// `reflections: true` is what every scene written before Phase 16 says, and it has to go
     /// on meaning what it meant: reflections, at the defaults.
     #[test]
@@ -3107,6 +3263,53 @@ mod tests {
         );
         let default = MaterialDesc::default().to_ron();
         assert!(!default.contains("template"), "{default}");
+    }
+
+    /// A surface with depth in it: the renderer has had a height map slot and a detail normal
+    /// slot since 19l, and until a material file could name one, nothing but a test could fill
+    /// them. The maps have to reach `texture_files`, because that is the list `ackee package`
+    /// walks -- a texture the cooker never hears about is a texture the game ships without.
+    #[test]
+    fn a_material_can_name_a_height_map_and_a_detail_normal() {
+        let path = Path::new("brick.material.ron");
+        let brick = MaterialDesc::parse(
+            r#"(
+                texture: Some("brick/albedo.png"),
+                normal_map: Some("brick/normal.png"),
+                height_map: Some("brick/height.png"),
+                height_scale: 0.04,
+                detail_normal_map: Some("brick/grain.png"),
+                detail_scale: 16.0,
+                detail_strength: 0.6,
+            )"#,
+            path,
+        )
+        .unwrap();
+        assert_eq!(brick.height_scale, 0.04);
+        assert_eq!(
+            brick.texture_files()[5..],
+            [Some("brick/height.png"), Some("brick/grain.png")],
+        );
+        assert_eq!(MaterialDesc::parse(&brick.to_ron(), path).unwrap(), brick);
+
+        // And a material that says nothing about either writes nothing about either, so every
+        // material file written before this still round-trips to itself.
+        let plain = MaterialDesc::parse("(roughness: 0.9)", path).unwrap();
+        let text = plain.to_ron();
+        assert!(
+            !text.contains("height") && !text.contains("detail"),
+            "{text}",
+        );
+        assert_eq!(plain.texture_files()[5..], [None, None]);
+        assert_eq!(
+            (
+                plain.height_scale,
+                plain.detail_scale,
+                plain.detail_strength
+            ),
+            (0.05, 8.0, 0.0),
+            "the renderer's own defaults, and a detail normal off until it is asked for",
+        );
     }
 
     const SCENE: &str = r#"(

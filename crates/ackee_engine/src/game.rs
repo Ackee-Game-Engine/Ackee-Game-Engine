@@ -2772,6 +2772,8 @@ fn build_material_desc(
         metallic_roughness_texture,
         occlusion_texture,
         emissive_texture,
+        height_texture,
+        detail_normal_texture,
     ] = maps;
     let with_maps = MaterialDesc {
         base_color_texture,
@@ -2779,6 +2781,8 @@ fn build_material_desc(
         metallic_roughness_texture,
         occlusion_texture,
         emissive_texture,
+        height_texture,
+        detail_normal_texture,
         ..Default::default()
     };
     match (scene, &model_material) {
@@ -2790,6 +2794,9 @@ fn build_material_desc(
             metallic: m.metallic,
             roughness: m.roughness,
             normal_scale: m.normal_scale,
+            height_scale: m.height_scale,
+            detail_scale: m.detail_scale,
+            detail_strength: m.detail_strength,
             occlusion_strength: m.occlusion_strength,
             emissive: m.emissive,
             // A material names its parameters; the renderer hands out the slots, and keeps
@@ -2892,21 +2899,31 @@ enum MaterialMap {
     MetallicRoughness,
     Occlusion,
     Emissive,
+    /// Parallax's height map. glTF has no such texture, so only a scene material names one.
+    Height,
+    /// The tiled grain over the base normal map. glTF has none of these either.
+    DetailNormal,
 }
 
 impl MaterialMap {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 7] = [
         Self::BaseColor,
         Self::Normal,
         Self::MetallicRoughness,
         Self::Occlusion,
         Self::Emissive,
+        Self::Height,
+        Self::DetailNormal,
     ];
 
     fn color_space(self) -> ColorSpace {
         match self {
             Self::BaseColor | Self::Emissive => ColorSpace::Srgb,
-            Self::Normal | Self::MetallicRoughness | Self::Occlusion => ColorSpace::Linear,
+            Self::Normal
+            | Self::MetallicRoughness
+            | Self::Occlusion
+            | Self::Height
+            | Self::DetailNormal => ColorSpace::Linear,
         }
     }
 
@@ -2917,6 +2934,8 @@ impl MaterialMap {
             Self::MetallicRoughness => desc.metallic_roughness_map.as_deref(),
             Self::Occlusion => desc.occlusion_map.as_deref(),
             Self::Emissive => desc.emissive_map.as_deref(),
+            Self::Height => desc.height_map.as_deref(),
+            Self::DetailNormal => desc.detail_normal_map.as_deref(),
         }
     }
 
@@ -2927,6 +2946,9 @@ impl MaterialMap {
             Self::MetallicRoughness => material.metallic_roughness_texture,
             Self::Occlusion => material.occlusion_texture,
             Self::Emissive => material.emissive_texture,
+            // glTF has neither, so a model never supplies one and a scene material is the
+            // only way to a bumpy surface.
+            Self::Height | Self::DetailNormal => None,
         }
     }
 }

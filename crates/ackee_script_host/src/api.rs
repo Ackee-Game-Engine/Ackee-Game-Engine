@@ -43,6 +43,10 @@ pub(crate) static HOST_API: AckeeApi = AckeeApi {
     raycast: api_gameplay::raycast,
     overlaps: api_gameplay::overlaps,
     play_sound: api_gameplay::play_sound,
+    camera_set_focus_distance: api_gameplay::camera_set_focus_distance,
+    camera_set_exposure_compensation: api_gameplay::camera_set_exposure_compensation,
+    material_parameter_set: api_gameplay::material_parameter_set,
+    material_parameter_get: api_gameplay::material_parameter_get,
     set_status_text: api_gameplay::set_status_text,
     spawn_prefab: api_gameplay::spawn_prefab,
     request_save: api_gameplay::request_save,
@@ -592,6 +596,61 @@ mod tests {
                 ACKEE_ERROR
             );
             (HOST_API.log)(std::ptr::null_mut(), ACKEE_LOG_INFO, c"hi".as_ptr(), 2);
+        }
+    }
+
+    /// The calls ABI 1.10 added, which take pointers of their own on top of the host's.
+    #[test]
+    fn the_phase_19_calls_are_safe_with_null_pointers() {
+        let mut value = [0.0f32; 4];
+        // SAFETY: every one of these is a null the call is documented to reject.
+        unsafe {
+            assert_eq!(
+                (HOST_API.camera_set_focus_distance)(
+                    std::ptr::null_mut(),
+                    AckeeEntity::default(),
+                    4.0
+                ),
+                ACKEE_ERROR
+            );
+            assert_eq!(
+                (HOST_API.camera_set_exposure_compensation)(
+                    std::ptr::null_mut(),
+                    AckeeEntity::default(),
+                    1.0
+                ),
+                ACKEE_ERROR
+            );
+            // A null host, then a valid-looking name with a null value: the second is the one
+            // that would read four floats out of nothing.
+            assert_eq!(
+                (HOST_API.material_parameter_set)(
+                    std::ptr::null_mut(),
+                    c"wetness".as_ptr(),
+                    7,
+                    [1.0f32; 4].as_ptr()
+                ),
+                ACKEE_ERROR
+            );
+            assert_eq!(
+                (HOST_API.material_parameter_set)(
+                    std::ptr::null_mut(),
+                    c"wetness".as_ptr(),
+                    7,
+                    std::ptr::null()
+                ),
+                ACKEE_ERROR
+            );
+            assert_eq!(
+                (HOST_API.material_parameter_get)(
+                    std::ptr::null_mut(),
+                    c"wetness".as_ptr(),
+                    7,
+                    value.as_mut_ptr()
+                ),
+                ACKEE_ERROR
+            );
+            assert_eq!(value, [0.0; 4], "and it wrote nothing");
         }
     }
 }

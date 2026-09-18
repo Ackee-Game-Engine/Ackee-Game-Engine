@@ -367,6 +367,100 @@ pub(crate) unsafe extern "C" fn play_sound(
     })
 }
 
+/// The physical camera on an entity, for the two setters below.
+fn with_camera<R>(
+    world: &mut World,
+    entity: AckeeEntity,
+    apply: impl FnOnce(&mut ackee_render::PhysicalCamera) -> R,
+) -> Option<R> {
+    let camera = world.get_mut::<ackee_render::Camera>(from_abi_entity(entity))?;
+    Some(apply(camera.physical.as_mut()?))
+}
+
+pub(crate) unsafe extern "C" fn camera_set_focus_distance(
+    host: *mut c_void,
+    entity: AckeeEntity,
+    metres: f32,
+) -> AckeeStatus {
+    with_host(host, ACKEE_ERROR, |_, world| {
+        match with_camera(world, entity, |physical| {
+            physical.focus_distance = metres.max(0.01);
+        }) {
+            Some(()) => ACKEE_OK,
+            None => ACKEE_ERROR,
+        }
+    })
+}
+
+pub(crate) unsafe extern "C" fn camera_set_exposure_compensation(
+    host: *mut c_void,
+    entity: AckeeEntity,
+    stops: f32,
+) -> AckeeStatus {
+    with_host(host, ACKEE_ERROR, |_, world| {
+        match with_camera(world, entity, |physical| {
+            physical.exposure_compensation = stops;
+        }) {
+            Some(()) => ACKEE_OK,
+            None => ACKEE_ERROR,
+        }
+    })
+}
+
+pub(crate) unsafe extern "C" fn material_parameter_set(
+    host: *mut c_void,
+    name: *const c_char,
+    length: usize,
+    value: *const f32,
+) -> AckeeStatus {
+    // SAFETY: the module passes a valid string and four readable floats.
+    let Some(name) = (unsafe { text(name, length) }) else {
+        return ACKEE_ERROR;
+    };
+    if value.is_null() {
+        return ACKEE_ERROR;
+    }
+    // SAFETY: the module passes four readable floats.
+    let value: [f32; 4] = unsafe { std::slice::from_raw_parts(value, 4) }
+        .try_into()
+        .expect("four floats");
+    with_host(host, ACKEE_ERROR, |_, world| {
+        match world.resource_mut::<ackee_render::Renderer>() {
+            Some(renderer) => {
+                renderer.set_material_parameter(name, value);
+                ACKEE_OK
+            }
+            // A headless run has no renderer, and a parameter nobody can see is not an error:
+            // the same gameplay code has to run under `--simulate` for parity to mean anything.
+            None => ACKEE_OK,
+        }
+    })
+}
+
+pub(crate) unsafe extern "C" fn material_parameter_get(
+    host: *mut c_void,
+    name: *const c_char,
+    length: usize,
+    value: *mut f32,
+) -> AckeeStatus {
+    // SAFETY: the module passes a valid string and four writable floats.
+    let Some(name) = (unsafe { text(name, length) }) else {
+        return ACKEE_ERROR;
+    };
+    if value.is_null() {
+        return ACKEE_ERROR;
+    }
+    with_host(host, ACKEE_ERROR, |_, world| {
+        let found = world
+            .resource::<ackee_render::Renderer>()
+            .and_then(|renderer| renderer.material_parameter(name))
+            .unwrap_or([1.0; 4]);
+        // SAFETY: the module passes four writable floats.
+        unsafe { std::slice::from_raw_parts_mut(value, 4) }.copy_from_slice(&found);
+        ACKEE_OK
+    })
+}
+
 pub(crate) unsafe extern "C" fn set_status_text(
     host: *mut c_void,
     value: *const c_char,

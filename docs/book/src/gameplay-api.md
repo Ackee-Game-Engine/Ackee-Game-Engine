@@ -41,6 +41,17 @@ child relative to its parent. Despawning an entity despawns its children too.
 
 See [Properties, functions and events](reflection.md).
 
+## Rendering
+
+| Rust | C++ | |
+|---|---|---|
+| `ctx.set_camera_focus(e, metres)` | `set_camera_focus(e, metres)` | Where the lens is focused. `false` without a [physical camera](rendering.md#a-physical-camera) |
+| `ctx.set_camera_exposure_compensation(e, stops)` | `set_camera_exposure_compensation(e, stops)` | The compensation dial, in stops |
+| `ctx.set_material_parameter(name, [r, g, b, a])` | `set_material_parameter(name, value)` | One `vec4` every material that names it multiplies by |
+| `ctx.material_parameter(name)` | `material_parameter(name)` | Reads one back; unset reads as ones |
+
+A focus pull is `set_camera_focus` called every tick with a number that moves; a street getting wet is one material parameter changing, which every material that names it follows on the next frame without any of them being rebuilt. See [Volumes and profiles](rendering.md#volumes-and-profiles) for setting the same things from the scene instead, and [Global material parameters](rendering.md#global-material-parameters) for how a material names one.
+
 ## Game state
 
 | Rust | C++ | |

@@ -362,13 +362,21 @@ fn transform_ui(ui: &mut Ui, transform: &mut TransformDesc, editor: &Editor, ent
 }
 
 fn mesh_ui(ui: &mut Ui, mesh: &mut MeshDesc, asset_root: &std::path::Path) {
-    let kinds = ["Cube", "Sphere", "Plane", "Capsule", "Model"];
+    let kinds = [
+        "Cube",
+        "Sphere",
+        "Plane",
+        "Capsule",
+        "Model",
+        "Virtual model",
+    ];
     let current = match mesh {
         MeshDesc::Cube => 0,
         MeshDesc::Sphere => 1,
         MeshDesc::Plane { .. } => 2,
         MeshDesc::Capsule { .. } => 3,
         MeshDesc::Gltf(_) => 4,
+        MeshDesc::Virtual(_) => 5,
     };
     let mut selected = current;
     grid(ui, "mesh", |ui| {
@@ -390,7 +398,7 @@ fn mesh_ui(ui: &mut Ui, mesh: &mut MeshDesc, asset_root: &std::path::Path) {
                 drag(ui, "Radius", radius, 0.01);
                 drag(ui, "Half height", half_height, 0.01);
             }
-            MeshDesc::Gltf(path) => {
+            MeshDesc::Gltf(path) | MeshDesc::Virtual(path) => {
                 ui.label("Model");
                 asset_field_of(ui, path, asset_root, Some(AssetKind::Model));
                 ui.end_row();
@@ -412,6 +420,9 @@ fn mesh_ui(ui: &mut Ui, mesh: &mut MeshDesc, asset_root: &std::path::Path) {
         ui.end_row();
     });
     if selected != current {
+        // Switching between the two model kinds keeps the file: it is the same model either
+        // way, and retyping the path to try it as virtual geometry would be a chore.
+        let file = mesh.model().unwrap_or_default().to_owned();
         *mesh = match selected {
             0 => MeshDesc::Cube,
             1 => MeshDesc::Sphere,
@@ -420,7 +431,8 @@ fn mesh_ui(ui: &mut Ui, mesh: &mut MeshDesc, asset_root: &std::path::Path) {
                 radius: 0.5,
                 half_height: 0.5,
             },
-            _ => MeshDesc::Gltf(String::new()),
+            5 => MeshDesc::Virtual(file),
+            _ => MeshDesc::Gltf(file),
         };
     }
 }
@@ -452,10 +464,12 @@ fn meshlet_summary(mesh: &MeshDesc, asset_root: &Path) -> Option<(usize, usize)>
                 radius,
                 half_height,
             } => Some(MeshData::capsule(*radius, *half_height, 24, 8)),
-            MeshDesc::Gltf(path) if !path.is_empty() => load_gltf(asset_root.join(path))
-                .ok()
-                .and_then(|model| model.primitives.first().map(|p| p.mesh.clone())),
-            MeshDesc::Gltf(_) => None,
+            MeshDesc::Gltf(path) | MeshDesc::Virtual(path) if !path.is_empty() => {
+                load_gltf(asset_root.join(path))
+                    .ok()
+                    .and_then(|model| model.primitives.first().map(|p| p.mesh.clone()))
+            }
+            MeshDesc::Gltf(_) | MeshDesc::Virtual(_) => None,
         };
         let summary = data.and_then(|mut data| {
             data.build_meshlets();

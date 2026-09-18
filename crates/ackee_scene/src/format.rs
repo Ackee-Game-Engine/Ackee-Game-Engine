@@ -401,6 +401,95 @@ pub enum MeshDesc {
     Capsule { radius: f32, half_height: f32 },
     /// First primitive of a glTF file, relative to the scene's directory.
     Gltf(String),
+    /// A glTF file drawn as virtual geometry: every primitive of it, cut into a cluster DAG at
+    /// cook time and streamed a page at a time, so a source mesh of millions of triangles
+    /// costs what it covers on the screen rather than what it holds.
+    ///
+    /// The path is the model's, the same as [`MeshDesc::Gltf`]; what changes is how it is
+    /// cooked and drawn. A `<model>.model.ron` beside the file with `virtual: true` does the
+    /// same thing for every reference to it at once ([`ModelSettings`]).
+    Virtual(String),
+}
+
+impl MeshDesc {
+    /// The glTF file this mesh comes from, for the two variants that name one.
+    ///
+    /// [`MeshDesc::Gltf`] and [`MeshDesc::Virtual`] differ in how a model is cooked and drawn
+    /// and not in where it is, so everything that only wants the file — the hull cook, the
+    /// light bake, the editor's bounds — asks here instead of matching both.
+    pub fn model(&self) -> Option<&str> {
+        match self {
+            Self::Gltf(path) | Self::Virtual(path) => Some(path.as_str()),
+            _ => None,
+        }
+    }
+
+    /// Whether the mesh is drawn as virtual geometry.
+    pub fn is_virtual(&self) -> bool {
+        matches!(self, Self::Virtual(_))
+    }
+}
+
+/// `<model>.model.ron`: how a glTF file is cooked, beside the file it is about.
+///
+/// The only settings a model has so far are about virtual geometry. Naming a model
+/// [`MeshDesc::Virtual`] in one scene and `Gltf` in another would have `ackee cook` build both
+/// forms of it; a settings file says it once, for every reference there is, which is what a
+/// model of two million triangles wants — nothing should be able to put it on the vertex path
+/// by accident.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct ModelSettings {
+    /// Cook the model as virtual geometry, whatever the scenes call it.
+    #[serde(rename = "virtual")]
+    pub virtual_geometry: bool,
+    /// The screen error in pixels this model's clusters are picked at, overriding
+    /// `[rendering] virtual_geometry_error`. Below a pixel is finer than the screen can show;
+    /// above it trades detail for triangles, which is what a background model wants.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<f32>,
+}
+
+/// The suffix of a model settings file.
+pub const MODEL_SETTINGS_SUFFIX: &str = ".model.ron";
+
+impl ModelSettings {
+    /// The settings file that belongs to a model, whether or not it exists: the model's path
+    /// with [`MODEL_SETTINGS_SUFFIX`] appended, so `statue.gltf` is
+    /// `statue.gltf.model.ron` and a `.glb` and a `.gltf` of the same name keep their own.
+    pub fn path_for(model: &Path) -> std::path::PathBuf {
+        let mut name = model.as_os_str().to_owned();
+        name.push(MODEL_SETTINGS_SUFFIX);
+        name.into()
+    }
+
+    /// Loads a model's settings, or the defaults when it has no settings file.
+    pub fn load_for(model: &Path) -> Result<Self, SceneError> {
+        let path = Self::path_for(model);
+        match ackee_vfs::read_to_string(&path) {
+            Ok(text) => Self::parse(&text, &path),
+            Err(_) => Ok(Self::default()),
+        }
+    }
+
+    pub fn parse(text: &str, path: &Path) -> Result<Self, SceneError> {
+        let settings: Self = ron::from_str(text).map_err(|e| SceneError::Parse {
+            path: path.into(),
+            message: e.to_string(),
+        })?;
+        if settings.error.is_some_and(|error| error <= 0.0 || !error.is_finite()) {
+            return Err(SceneError::Parse {
+                path: path.into(),
+                message: "`error` is a screen error in pixels and must be above zero".into(),
+            });
+        }
+        Ok(settings)
+    }
+
+    pub fn to_ron(&self) -> String {
+        let config = ron::ser::PrettyConfig::new().struct_names(false);
+        ron::ser::to_string_pretty(self, config).expect("model settings always serialize")
+    }
 }
 
 /// How a material shades and blends.

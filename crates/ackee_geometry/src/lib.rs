@@ -36,8 +36,11 @@ pub mod dag;
 pub mod format;
 pub mod simplify;
 
-pub use dag::{Cluster, ClusterGroup, VirtualGeometry, build};
-pub use format::{GEOMETRY_MAGIC, GEOMETRY_VERSION, PAGE_WORDS, decode, encode};
+pub use dag::{Cluster, ClusterGroup, Page, Part, VirtualGeometry, build};
+pub use format::{
+    GEOMETRY_MAGIC, GEOMETRY_SUFFIX, GEOMETRY_VERSION, GeometryHeader, PAGE_WORDS, decode,
+    decode_page, encode, encode_page, geometry_name, is_geometry, page_name,
+};
 pub use simplify::{Simplified, simplify};
 
 /// A vertex as the geometry arena holds it: 14 floats, in the layout `Vertex` in

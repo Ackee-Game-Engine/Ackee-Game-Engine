@@ -41,6 +41,7 @@ name = "ackee_asset"
 version = "0.1.0"
 dependencies = [
  "ackee_core",
+ "ackee_geometry",
  "ackee_vfs",
  "bevy_mikktspace",
  "block_compression",
@@ -141,6 +142,7 @@ dependencies = [
  "ackee_bake",
  "ackee_core",
  "ackee_ecs",
+ "ackee_geometry",
  "ackee_graph",
  "ackee_net",
  "ackee_physics",

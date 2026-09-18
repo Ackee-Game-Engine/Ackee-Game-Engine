@@ -100,6 +100,7 @@ fn mesh_colliders_materials_and_compound_bodies_load_loose_and_packed() {
             scene: Some(assets.join("level.ron")),
             input: None,
             compress_textures: false,
+            cache: None,
         },
         &pack,
     )
@@ -132,6 +133,7 @@ fn mesh_colliders_materials_and_compound_bodies_load_loose_and_packed() {
             scene: Some(assets.join("level.ron")),
             input: None,
             compress_textures: false,
+            cache: None,
         },
         &scratch.join("broken.ackpak"),
     )

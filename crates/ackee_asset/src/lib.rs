@@ -14,6 +14,7 @@ pub mod meshlets;
 pub mod probes;
 mod tangents;
 mod texture;
+pub mod virtual_geometry;
 
 pub use cooked_texture::{CookedTexture, TextureData, TextureEncoding, TextureUsage};
 pub use gltf_import::load_gltf;

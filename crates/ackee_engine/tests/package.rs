@@ -25,6 +25,7 @@ fn cook_and_mount(assets: &str, scratch: &Path, compress_textures: bool) -> Path
             scene: Some(root.join("level.ron")),
             input: Some(root.join("input.ron")),
             compress_textures,
+            cache: None,
         },
         &pack_path,
     )
@@ -239,6 +240,7 @@ fn skies_are_cooked_into_environments() {
         scene: Some(assets.join("level.ron")),
         input: None,
         compress_textures: true,
+        cache: None,
     };
     let error = cook_to_file(&options, &scratch.join("out.ackpak")).unwrap_err();
     assert!(
@@ -291,6 +293,7 @@ fn cooking_rejects_broken_scenes() {
         scene: Some(assets.join("level.ron")),
         input: None,
         compress_textures: true,
+        cache: None,
     };
     let error = cook_to_file(&options, &scratch.join("out.ackpak")).unwrap_err();
     assert!(error.contains("missing.ron"), "{error}");
@@ -394,6 +397,7 @@ fn a_pack_is_identical_however_many_threads_cooked_it() {
                 scene: Some(root.join("level.ron")),
                 input: Some(root.join("input.ron")),
                 compress_textures: true,
+                cache: None,
             },
             &pack_path,
         )

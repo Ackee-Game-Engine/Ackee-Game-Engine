@@ -31,7 +31,7 @@ use std::path::{Path, PathBuf};
 
 use ackee_asset::{CookedTexture, TextureUsage};
 use ackee_scene::format::{
-    EntityDesc, MaterialDesc, MeshDesc, PhysicsMaterialDesc, SceneFile, ShapeDesc,
+    EntityDesc, MaterialDesc, MeshDesc, ModelSettings, PhysicsMaterialDesc, SceneFile, ShapeDesc,
 };
 use ackee_vfs::PackWriter;
 
@@ -47,12 +47,24 @@ pub struct CookOptions {
     /// Block-compress material textures (BC7 and BC5). Off stores their mip chains as RGBA8,
     /// which renders exactly like the loose files.
     pub compress_textures: bool,
+    /// Where to keep built virtual geometry between cooks, keyed by the content hash of the
+    /// model it came from. `None` builds every DAG every time.
+    ///
+    /// Building the DAG for a statue of two million triangles is the slowest thing the cook
+    /// does by a wide margin — minutes, against the seconds a glTF import and a texture
+    /// compression take — and a gallery of them would make every cook of a one-line scene
+    /// change unbearable. The cache is keyed by what the build depends on and nothing else, so
+    /// a hit is exactly the bytes a build would have produced.
+    pub cache: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum CookKind {
     Model,
     ConvexHull,
+    VirtualGeometry,
+    VirtualGeometryPage,
+    ModelSettings,
     Texture,
     Environment,
     LightProbes,
@@ -75,6 +87,9 @@ impl CookKind {
         match self {
             Self::Model => "model",
             Self::ConvexHull => "convex hull",
+            Self::VirtualGeometry => "virtual geometry",
+            Self::VirtualGeometryPage => "virtual geometry page",
+            Self::ModelSettings => "model settings",
             Self::Texture => "texture",
             Self::Environment => "environment",
             Self::LightProbes => "light probes",
@@ -106,6 +121,11 @@ pub struct CookedFile {
     /// everything that is not a model.
     pub meshlets: u32,
     pub meshlet_triangles: u32,
+    /// Virtual geometry: the clusters of its DAG and how deep the DAG is. Zero for everything
+    /// else. The two together are what a virtual model costs: clusters are descriptors that
+    /// stay resident, and the depth is how many dispatches a traversal takes.
+    pub clusters: u32,
+    pub dag_levels: u32,
 }
 
 #[derive(Debug, Default)]
@@ -130,6 +150,18 @@ impl CookReport {
         self.files.iter().fold((0, 0), |(meshlets, triangles), f| {
             (meshlets + f.meshlets, triangles + f.meshlet_triangles)
         })
+    }
+
+    /// Clusters over every virtual geometry asset cooked, and the deepest DAG among them.
+    pub fn clusters(&self) -> (u32, u32) {
+        self.files.iter().fold((0, 0), |(clusters, levels), f| {
+            (clusters + f.clusters, levels.max(f.dag_levels))
+        })
+    }
+
+    /// Pages the virtual geometry assets came to, which is what has to stream.
+    pub fn geometry_pages(&self) -> usize {
+        self.count(CookKind::VirtualGeometryPage)
     }
 }
 
@@ -172,12 +204,14 @@ pub fn cook(options: &CookOptions) -> Result<(PackWriter, CookReport), String> {
     let entities = referenced_entities(options, &names);
     let usages = texture_usages(&entities, &names, root);
     let hulls = hull_models(&entities, root);
+    let geometry = virtual_models(&entities, &names, root)?;
     let context = CookContext {
         options,
         root,
         names: &names,
         usages: &usages,
         hulls: &hulls,
+        geometry: &geometry,
         scene_name: &scene_name,
         input_name: &input_name,
     };
@@ -201,6 +235,8 @@ pub fn cook(options: &CookOptions) -> Result<(PackWriter, CookReport), String> {
                 cooked_size: entry.data.len() as u64,
                 meshlets: entry.meshlets.0,
                 meshlet_triangles: entry.meshlets.1,
+                clusters: entry.clusters.0,
+                dag_levels: entry.clusters.1,
             });
             pack.add(&entry.name, entry.data, entry.compress)
                 .map_err(|e| format!("cannot add `{}`: {e}", entry.name))?;
@@ -217,6 +253,8 @@ struct CookContext<'a> {
     names: &'a [String],
     usages: &'a HashMap<String, TextureUsage>,
     hulls: &'a HashSet<String>,
+    /// Models cooked as virtual geometry, by pack name.
+    geometry: &'a HashSet<String>,
     scene_name: &'a Option<String>,
     input_name: &'a Option<String>,
 }
@@ -247,6 +285,8 @@ struct CookedEntry {
     compress: bool,
     /// Models only; see [`CookedFile::meshlets`].
     meshlets: (u32, u32),
+    /// Virtual geometry only; see [`CookedFile::clusters`].
+    clusters: (u32, u32),
 }
 
 /// Cooks one file. Usually one entry; a model with a convex hull gives the hull first, which is
@@ -281,7 +321,11 @@ fn cook_one(
                     data,
                     compress: true,
                     meshlets: (0, 0),
+                    clusters: (0, 0),
                 });
+            }
+            if context.geometry.contains(name) {
+                out.extend(cook_virtual_geometry(context, name, &model, &bytes)?);
             }
             ackee_asset::cooked::cook_model_textures(&mut model, context.options.compress_textures);
             // The importer cut them; count them here so `ackee cook` can say what a pack costs
@@ -362,6 +406,11 @@ fn cook_one(
         "ron" if Some(name) == context.input_name.as_deref() => {
             ackee_platform::InputMap::load(path)?;
             (CookKind::InputMap, bytes, true)
+        }
+        "ron" if name.ends_with(ackee_scene::format::MODEL_SETTINGS_SUFFIX) => {
+            // Already parsed, and its model already checked, by `virtual_models`; stored so a
+            // packaged game reads the same settings the cook did.
+            (CookKind::ModelSettings, bytes, true)
         }
         "ron" if name.ends_with(".physmat.ron") => {
             let text = utf8(name, &bytes)?;
@@ -453,8 +502,131 @@ fn cook_one(
         data,
         compress,
         meshlets,
+        clusters: (0, 0),
     });
     Ok(out)
+}
+
+/// Builds a model's cluster DAG and returns its pack entries: the header, then a page each.
+///
+/// The build is cached under [`CookOptions::cache`] by the content hash of the model's own
+/// bytes and the version of the format it would produce. Nothing else goes into the key,
+/// because nothing else changes the answer: the builder is deterministic and reads the model
+/// and nothing but the model. A cache file that will not decode is treated as a miss rather
+/// than an error — a half-written one from an interrupted cook should cost a rebuild, not a
+/// failed cook.
+fn cook_virtual_geometry(
+    context: &CookContext<'_>,
+    name: &str,
+    model: &ackee_asset::ModelData,
+    source: &[u8],
+) -> Result<Vec<CookedEntry>, String> {
+    let asset = ackee_geometry::geometry_name(name);
+    let key = format!(
+        "{:016x}-v{}",
+        ackee_vfs::content_hash(source),
+        ackee_geometry::GEOMETRY_VERSION
+    );
+    if let Some(entries) = context
+        .options
+        .cache
+        .as_deref()
+        .and_then(|cache| cached_geometry(cache, &key, &asset))
+    {
+        return Ok(entries);
+    }
+    let Some(dag) = ackee_asset::virtual_geometry::build(model) else {
+        return Err(format!(
+            "`{name}` is cooked as virtual geometry but has no static triangles to cluster; a skinned model stays on the vertex path"
+        ));
+    };
+    let mut entries = vec![CookedEntry {
+        name: asset.clone(),
+        kind: CookKind::VirtualGeometry,
+        source_size: 0,
+        data: ackee_geometry::encode(&dag),
+        compress: true,
+        meshlets: (0, 0),
+        clusters: (dag.clusters.len() as u32, dag.levels),
+    }];
+    for (index, page) in dag.pages.iter().enumerate() {
+        entries.push(CookedEntry {
+            name: ackee_geometry::page_name(&asset, index as u32),
+            kind: CookKind::VirtualGeometryPage,
+            source_size: 0,
+            data: ackee_geometry::encode_page(page),
+            compress: true,
+            meshlets: (0, 0),
+            clusters: (0, 0),
+        });
+    }
+    if let Some(cache) = context.options.cache.as_deref() {
+        store_geometry(cache, &key, &entries);
+    }
+    Ok(entries)
+}
+
+/// The cached entries for a key, or `None` when there is no usable cache for it.
+fn cached_geometry(cache: &Path, key: &str, asset: &str) -> Option<Vec<CookedEntry>> {
+    let header =
+        std::fs::read(cache.join(format!("{key}{}", ackee_geometry::GEOMETRY_SUFFIX))).ok()?;
+    let decoded = ackee_geometry::decode(&header).ok()?;
+    let mut entries = vec![CookedEntry {
+        name: asset.to_owned(),
+        kind: CookKind::VirtualGeometry,
+        source_size: 0,
+        clusters: (decoded.clusters.len() as u32, decoded.levels),
+        data: header,
+        compress: true,
+        meshlets: (0, 0),
+    }];
+    for (index, &words) in decoded.pages.iter().enumerate() {
+        let page = std::fs::read(cache.join(ackee_geometry::page_name(
+            &format!("{key}{}", ackee_geometry::GEOMETRY_SUFFIX),
+            index as u32,
+        )))
+        .ok()?;
+        // A page the header does not agree with means a cache written by another build; take
+        // the miss.
+        if page.len() != words as usize * 4 {
+            return None;
+        }
+        entries.push(CookedEntry {
+            name: ackee_geometry::page_name(asset, index as u32),
+            kind: CookKind::VirtualGeometryPage,
+            source_size: 0,
+            data: page,
+            compress: true,
+            meshlets: (0, 0),
+            clusters: (0, 0),
+        });
+    }
+    Some(entries)
+}
+
+/// Writes the entries into the cache under `key`. A cache that cannot be written is not an
+/// error: the cook has the bytes and the next one will simply build again.
+fn store_geometry(cache: &Path, key: &str, entries: &[CookedEntry]) {
+    if std::fs::create_dir_all(cache).is_err() {
+        return;
+    }
+    let asset = format!("{key}{}", ackee_geometry::GEOMETRY_SUFFIX);
+    // The pages first and the header last, so a cache found with a header is a complete one.
+    for entry in entries.iter().rev() {
+        let file = match entry.kind {
+            CookKind::VirtualGeometry => asset.clone(),
+            CookKind::VirtualGeometryPage => {
+                let page = entry
+                    .name
+                    .rsplit_once(".p")
+                    .and_then(|(_, index)| index.parse::<u32>().ok())
+                    .unwrap_or(0);
+                ackee_geometry::page_name(&asset, page)
+            }
+            _ => continue,
+        };
+        let _ = std::fs::write(cache.join(file), &entry.data);
+    }
 }
 
 /// The startup scene's and the prefabs' entities, with prefabs resolved. Files that don't parse
@@ -499,6 +671,54 @@ fn hull_models(entities: &[EntityDesc], root: &Path) -> HashSet<String> {
         });
     }
     models
+}
+
+/// The models cooked as virtual geometry, by pack name: every model a `<model>.model.ron`
+/// marks, and every model a scene or prefab names with [`MeshDesc::Virtual`].
+///
+/// A settings file is the authoritative way to say it, because it says it once for every
+/// reference there is; naming the model `Virtual` in a scene is the quick way, for one entity.
+/// Either is enough — a model of millions of triangles must never end up on the vertex path
+/// because one scene forgot.
+fn virtual_models(
+    entities: &[EntityDesc],
+    names: &[String],
+    root: &Path,
+) -> Result<HashSet<String>, String> {
+    let mut models = HashSet::new();
+    for name in names
+        .iter()
+        .filter(|name| name.ends_with(ackee_scene::format::MODEL_SETTINGS_SUFFIX))
+    {
+        let path = root.join(name);
+        // Read from the path rather than through `ModelSettings::load_for`: the cook works on
+        // a directory it has not mounted, so there is no VFS to look the model up in.
+        let text =
+            std::fs::read_to_string(&path).map_err(|e| format!("cannot read `{name}`: {e}"))?;
+        let settings = ModelSettings::parse(&text, &path).map_err(|e| e.to_string())?;
+        let model = name
+            .strip_suffix(ackee_scene::format::MODEL_SETTINGS_SUFFIX)
+            .expect("filtered above")
+            .to_owned();
+        if !names.contains(&model) {
+            return Err(format!(
+                "`{name}` has no model: `{model}` is not in the asset directory"
+            ));
+        }
+        if settings.virtual_geometry {
+            models.insert(model);
+        }
+    }
+    for entity in entities {
+        entity.visit(&mut |e| {
+            if let Some(MeshDesc::Virtual(path)) = e.mesh.as_ref()
+                && let Ok(name) = pack_name(root, Path::new(path))
+            {
+                models.insert(name);
+            }
+        });
+    }
+    Ok(models)
 }
 
 /// How the entities use each texture file, by pack name.
@@ -613,10 +833,7 @@ fn check_terrain_texture_sizes(
 /// its sprite and particle textures, its baked light probes, and its collider's physics
 /// material and mesh.
 fn asset_references(entity: &EntityDesc) -> Vec<&str> {
-    let mesh = entity.mesh.as_ref().and_then(|mesh| match mesh {
-        MeshDesc::Gltf(path) => Some(path.as_str()),
-        _ => None,
-    });
+    let mesh = entity.mesh.as_ref().and_then(MeshDesc::model);
     let material = entity.material.as_ref().map_or([None; 6], |m| {
         let [a, b, c, d, e] = m.texture_files();
         [m.asset.as_deref(), a, b, c, d, e]

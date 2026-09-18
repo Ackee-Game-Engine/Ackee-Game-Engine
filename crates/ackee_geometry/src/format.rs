@@ -28,6 +28,15 @@ pub const PAGE_WORDS: usize = 32 * 1024;
 /// Fields a [`Cluster`] is written as, which is also how many words one takes.
 const CLUSTER_WORDS: usize = 18;
 
+/// The suffix of a virtual geometry asset, beside the model it was built from.
+pub const GEOMETRY_SUFFIX: &str = ".ackgeo";
+
+/// The pack name of the virtual geometry cooked for a model: the model's name plus
+/// [`GEOMETRY_SUFFIX`], the same shape as the convex hull cooked beside a model.
+pub fn geometry_name(model: &str) -> String {
+    format!("{model}{GEOMETRY_SUFFIX}")
+}
+
 /// The pack name of a virtual geometry asset's page: the asset's name, `.p`, and the index.
 pub fn page_name(asset: &str, page: u32) -> String {
     format!("{asset}.p{page}")

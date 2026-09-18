@@ -1814,10 +1814,7 @@ pub fn reload_changed_render_assets(world: &mut World) {
 }
 
 fn mesh_desc_path(mesh: &MeshDesc) -> Option<&str> {
-    match mesh {
-        MeshDesc::Gltf(path) => Some(path),
-        _ => None,
-    }
+    mesh.model()
 }
 
 /// Loads (once) and uploads an image file. `None` without a renderer or if loading fails.
@@ -2002,13 +1999,18 @@ fn attach_mesh(
                     radius,
                     half_height,
                 } => Some(MeshData::capsule(*radius, *half_height, 24, 8)),
-                MeshDesc::Gltf(path) => load_model(&mut cache, &asset_root.join(path))
-                    .map(|m| m.primitives[0].mesh.clone()),
+                // A virtual model's own geometry, until the renderer can stream its cluster
+                // pages: the file is the same one, and this is what the model looked like on
+                // the vertex path before this phase started.
+                MeshDesc::Gltf(path) | MeshDesc::Virtual(path) => {
+                    load_model(&mut cache, &asset_root.join(path))
+                        .map(|m| m.primitives[0].mesh.clone())
+                }
             };
             data.map(|data| {
                 let handle = renderer.upload_mesh(&data);
                 cache.meshes.insert(key, handle);
-                if let MeshDesc::Gltf(path) = mesh {
+                if let Some(path) = mesh.model() {
                     cache.model_meshes.insert(asset_root.join(path), handle);
                 }
                 handle

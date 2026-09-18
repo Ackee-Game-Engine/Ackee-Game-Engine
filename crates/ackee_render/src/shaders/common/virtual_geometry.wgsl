@@ -105,14 +105,20 @@ fn vg_in_frustum(planes: array<vec4<f32>, 6>, sphere: vec4<f32>) -> bool {
 // The distance is to the near side of the sphere, so a camera inside it projects an unbounded
 // error and the cluster is always expanded — which is right: from inside a cluster, its error
 // is the whole screen.
+//
+// `perspective` is 1 for a camera and 0 for a shadow cascade. An orthographic view has no
+// falloff with distance at all: a metre is the same number of texels wherever it is, so
+// dividing by the distance would make far clusters look finer than near ones and the far
+// cascade would draw the most triangles of all.
 fn vg_projected_error(
     sphere: vec4<f32>,
     error: f32,
     camera: vec3<f32>,
     pixels_per_unit: f32,
+    perspective: f32,
 ) -> f32 {
     let distance = max(length(sphere.xyz - camera) - sphere.w, 1e-4);
-    return error * pixels_per_unit / distance;
+    return error * pixels_per_unit / mix(1.0, distance, perspective);
 }
 
 // Whether every triangle of a cluster faces away from `camera`, widened by the angle the
@@ -133,9 +139,14 @@ fn vg_cone_culled(
 
 // The screen-space radius of a world-space sphere, in pixels: what the two rasterizer bins are
 // chosen by.
-fn vg_screen_radius(sphere: vec4<f32>, camera: vec3<f32>, pixels_per_unit: f32) -> f32 {
+fn vg_screen_radius(
+    sphere: vec4<f32>,
+    camera: vec3<f32>,
+    pixels_per_unit: f32,
+    perspective: f32,
+) -> f32 {
     let distance = max(length(sphere.xyz - camera) - sphere.w, 1e-4);
-    return sphere.w * pixels_per_unit / distance;
+    return sphere.w * pixels_per_unit / mix(1.0, distance, perspective);
 }
 
 // One local triangle index out of a page word, which packs four of them a byte each.

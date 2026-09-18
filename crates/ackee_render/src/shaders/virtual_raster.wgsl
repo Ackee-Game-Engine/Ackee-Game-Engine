@@ -35,6 +35,11 @@ struct VirtualRaster {
     bin: vec4<u32>,
     // The screen in pixels, and one over it.
     screen: vec4<f32>,
+    // What a shadow view draws with. The camera's matrix comes from the frame uniform, but a
+    // cascade's cannot: the light matrix the vertex path binds sits at group 0 binding 0,
+    // which is where the frame uniform already is, and two globals cannot share a binding. It
+    // rides in this uniform instead, which is per view anyway.
+    view_proj: mat4x4<f32>,
 };
 
 @group(3) @binding(0) var<uniform> vg_raster: VirtualRaster;
@@ -253,4 +258,36 @@ fn fs_vg_resolve(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f3
     let c = clip[2].xy / clip[2].w;
     let front = ((b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y)) > 0.0;
     return shade_lit(out, front, screen_occlusion(position));
+}
+
+// ----- the shadow pass ---------------------------------------------------------------------
+
+// A cascade's depth, drawn from the clusters the traversal kept for that cascade's own view.
+//
+// Depth only, and the cone test was off for the view that selected these: a caster is drawn
+// from both sides, so a cluster whose triangles all face away from the light still writes the
+// depth the far side of the object would have. Dropping it would let light through a wall.
+//
+// The cascade's matrix comes from this pass's own uniform rather than from the light group the
+// vertex path binds — see `VirtualRaster.view_proj`.
+
+@vertex
+fn vs_vg_shadow(
+    @builtin(vertex_index) vertex: u32,
+    @builtin(instance_index) slot: u32,
+) -> @builtin(position) vec4<f32> {
+    if slot >= vg_raster.bin.y {
+        return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    }
+    let pair = vg_lists[vg_raster.bin.x + slot];
+    let cluster = vg_clusters[pair.y];
+    let triangle = vertex / 3u;
+    if triangle >= cluster.triangle_count {
+        return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    }
+    let base = vg_page_base(cluster);
+    let corners = vg_triangle(base, cluster, triangle);
+    let v = vg_vertex(base, cluster, corners[vertex % 3u]);
+    let object = vg_objects[vg_instances[pair.x].data.x];
+    return vg_raster.view_proj * object.model * vec4<f32>(v.position, 1.0);
 }

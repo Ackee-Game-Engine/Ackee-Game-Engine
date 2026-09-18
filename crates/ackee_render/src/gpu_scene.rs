@@ -209,6 +209,9 @@ pub struct RenderStats {
     /// vertex pipeline, small ones through the compute rasterizer.
     pub vg_clusters_hardware: u32,
     pub vg_clusters_software: u32,
+    /// Clusters drawn into the shadow cascades, summed over them. Coarser than the camera's
+    /// cut, because a shadow edge is a few texels of blur wide.
+    pub vg_shadow_clusters: u32,
     /// Terrain quadtree nodes drawn in the forward pass.
     pub terrain_nodes: u32,
     /// Terrain nodes drawn into the shadow cascades, summed over the cascades.

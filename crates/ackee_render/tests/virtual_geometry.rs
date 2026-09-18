@@ -493,3 +493,86 @@ fn level_zero_shades_like_the_vertex_path() {
         "the visibility path and the vertex path differ by {error:.3} levels per channel"
     );
 }
+
+/// A virtual model casts a shadow: the cascades are selected for and drawn from, so a statue
+/// over a floor darkens it.
+#[test]
+fn a_virtual_model_casts_a_shadow() {
+    let Some(mut renderer) = headless_renderer() else {
+        return;
+    };
+    if renderer.caps().tier != Tier::Full {
+        eprintln!("skipping: virtual geometry needs the Full tier");
+        return;
+    }
+    let Some(asset) = upload(&mut renderer, "shadow", sphere(40, 56)) else {
+        panic!("the renderer would not take the asset on a Full tier");
+    };
+    // A floor under the statue, on the vertex path, and a light straight down.
+    let floor = renderer.upload_mesh(&ackee_asset::MeshData::plane(1.0, 1.0));
+    let material = renderer.create_material(MaterialDesc::default());
+    let build = |with_statue: bool| {
+        let mut world = World::new();
+        world.spawn_bundle((
+            Transform::from_xyz(0.0, -1.6, 0.0).with_scale(Vec3::splat(12.0)),
+            ackee_render::MeshRenderer {
+                mesh: floor,
+                material,
+            },
+        ));
+        if with_statue {
+            world.spawn_bundle((
+                Transform::default(),
+                VirtualMeshRenderer { asset, material },
+            ));
+        }
+        world.spawn_bundle((
+            Transform::from_xyz(0.0, 1.5, 5.0).looking_at(Vec3::new(0.0, -1.0, 0.0), Vec3::Y),
+            Camera::default(),
+        ));
+        world.spawn_bundle((
+            // Down and towards the camera, so the shadow falls in front of the statue where a
+            // frame can see it rather than under it where the statue is in the way.
+            Transform::default().looking_at(Vec3::new(0.0, -1.0, 0.9), Vec3::Y),
+            DirectionalLight::default(),
+        ));
+        world
+    };
+
+    let with_statue = build(true);
+    settle(&mut renderer, &with_statue);
+    let shadowed = renderer.read_pixels().unwrap();
+    let without = build(false);
+    renderer.render_world(&without).unwrap();
+    let plain = renderer.read_pixels().unwrap();
+    if let Some(dir) = std::env::var_os("ACKEE_TEST_OUTPUT") {
+        let dir = std::path::PathBuf::from(dir);
+        shadowed.save_png(dir.join("virtual_shadow.png")).unwrap();
+        plain.save_png(dir.join("virtual_shadow_none.png")).unwrap();
+    }
+
+    // Pixels in the bottom third of the frame are floor: the statue itself is above them, so
+    // anything that darkened there is its shadow and not the statue covering the floor.
+    let width = shadowed.width as usize;
+    let rows = shadowed.height as usize;
+    let mut darkened = 0;
+    for y in (rows * 3 / 4)..rows {
+        for x in 0..width {
+            let at = (y * width + x) * 4;
+            if plain.rgba8[at] > shadowed.rgba8[at] + 12 {
+                darkened += 1;
+            }
+        }
+    }
+    assert!(
+        darkened > width * rows / 200,
+        "only {darkened} floor pixels darkened: the statue casts no shadow"
+    );
+    // The cascades pick a cut of their own, coarser than the camera's: a shadow edge is a few
+    // texels of blur wide, and detail finer than that is triangles nothing can see.
+    let stats = renderer.stats();
+    assert!(
+        stats.vg_shadow_clusters > 0,
+        "the cascades selected no clusters"
+    );
+}

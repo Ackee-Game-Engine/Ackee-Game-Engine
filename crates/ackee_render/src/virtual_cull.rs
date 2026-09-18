@@ -45,6 +45,9 @@ const CONTROL_WAVE: u32 = 8;
 const CONTROL_GROUPS: u32 = CONTROL_WAVE + MAX_WAVES;
 const CONTROL_WORDS: u32 = CONTROL_GROUPS + MAX_WAVES;
 
+/// Views one frame culls for at most: the camera and the shadow cascades.
+const MAX_VIEWS: u32 = 8;
+
 /// Page requests one frame can make. Past that the request is dropped; the page is asked for
 /// again next frame, because the cluster that wanted it is still drawn coarse.
 pub(crate) const MAX_REQUESTS: u32 = 4096;
@@ -108,6 +111,9 @@ pub(crate) struct VirtualView {
     /// Whether the normal cone may cull: off for a shadow view, whose caster is drawn from
     /// both sides.
     pub cone_culling: bool,
+    /// Whether the projection is perspective. A shadow cascade's is orthographic, where an
+    /// error covers the same number of texels wherever it is.
+    pub perspective: bool,
     /// Whether this view's misses turn into page requests. Only the camera's do: a shadow
     /// cascade wanting a page it has not got should draw a coarser cluster, not pull the
     /// streamer away from what is on the screen.
@@ -151,6 +157,8 @@ pub(crate) struct VirtualCounts {
     pub software: u32,
     /// Appends that found their buffer full, which is what makes the buffers grow.
     pub overflow: u32,
+    /// Clusters the shadow views' cuts came to, summed over the cascades.
+    pub shadow: u32,
 }
 
 /// Everything the traversal owns between frames.
@@ -188,7 +196,8 @@ pub(crate) struct VirtualCuller {
     counts: VirtualCounts,
     /// The pages the last readback asked for, as (asset, page).
     requests: Vec<(u32, u32)>,
-    /// Counts up every frame, so a claim never has to be cleared.
+    /// Counts up by [`MAX_VIEWS`] every frame, so each view of each frame has a tag of its own
+    /// and a claim never has to be cleared.
     tag: u32,
     /// Views the buffers were last laid out for, which the offsets are relative to.
     views: u32,
@@ -263,7 +272,7 @@ impl VirtualCuller {
             uniform_capacity,
             readback: device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("ackee virtual cull readback"),
-                size: u64::from(CONTROL_WORDS + MAX_REQUESTS * 2) * 4,
+                size: u64::from(CONTROL_WORDS * MAX_VIEWS + MAX_REQUESTS * 2) * 4,
                 usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
                 mapped_at_creation: false,
             }),
@@ -329,7 +338,10 @@ impl VirtualCuller {
             return VirtualFrame::default();
         }
         self.views = views.len() as u32;
-        self.tag = self.tag.wrapping_add(1).max(1);
+        // A tag per view, not per frame. Sharing one would have the camera claim every group
+        // it expands and every shadow cascade then find them taken and draw nothing — which is
+        // exactly what happened, and what a scene missing all of its shadows looks like.
+        self.tag = self.tag.wrapping_add(MAX_VIEWS).max(MAX_VIEWS);
 
         let mut claim_offset = 0;
         let instances: Vec<InstanceGpu> = draws
@@ -390,7 +402,12 @@ impl VirtualCuller {
                         self.wave_capacity,
                         u32::from(view.cone_culling),
                     ],
-                    limits: [view.error.max(1e-3), SOFTWARE_RASTER_PIXELS, 0.0, 0.0],
+                    limits: [
+                        view.error.max(1e-3),
+                        SOFTWARE_RASTER_PIXELS,
+                        f32::from(u8::from(view.perspective)),
+                        0.0,
+                    ],
                     offsets: [
                         index * CONTROL_WORDS,
                         index * self.wave_capacity * 2,
@@ -398,7 +415,7 @@ impl VirtualCuller {
                         software,
                     ],
                     flags: [
-                        self.tag,
+                        self.tag + index,
                         u32::from(pyramid.is_some()),
                         u32::from(view.requests_pages),
                         self.bin_capacity,
@@ -478,7 +495,7 @@ impl VirtualCuller {
                 0,
                 &self.readback,
                 0,
-                u64::from(CONTROL_WORDS + MAX_REQUESTS * 2) * 4,
+                u64::from(CONTROL_WORDS * self.views.max(1) + MAX_REQUESTS * 2) * 4,
             );
         }
     }
@@ -521,9 +538,13 @@ impl VirtualCuller {
                 hardware: words[CONTROL_HARDWARE as usize],
                 software: words[CONTROL_SOFTWARE as usize],
                 overflow: words[CONTROL_OVERFLOW as usize],
+                // Every view's counters come back in one copy; the cascades are the rest.
+                shadow: (1..self.views)
+                    .map(|view| words[(view * CONTROL_WORDS + CONTROL_DRAWN) as usize])
+                    .sum(),
             };
             let requests = words[CONTROL_REQUESTS as usize].min(MAX_REQUESTS) as usize;
-            let base = CONTROL_WORDS as usize;
+            let base = (CONTROL_WORDS * self.views.max(1)) as usize;
             self.requests.clear();
             self.requests
                 .extend((0..requests).map(|at| (words[base + at * 2], words[base + at * 2 + 1])));

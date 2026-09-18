@@ -50,6 +50,9 @@ pub use ackee_scene::format::MaterialTemplate;
 
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const OFFSCREEN_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+/// How much coarser a shadow cascade's cluster cut is than the camera's. A shadow edge is a
+/// few texels of blur wide, so detail finer than that is triangles nothing can see.
+const SHADOW_ERROR: f32 = 4.0;
 /// The shadowed area of orthographic cameras is centered this far in front of them.
 const SHADOW_FOCUS_DISTANCE: f32 = 10.0;
 
@@ -1124,6 +1127,7 @@ impl Renderer {
                         material_layout: &material_layout,
                         hdr_format: crate::post::HDR_FORMAT,
                         depth_format: DEPTH_FORMAT,
+                        shadow_format: DEPTH_FORMAT,
                     },
                     cache,
                 ))
@@ -1872,6 +1876,7 @@ impl Renderer {
                     material_layout: &self.material_layout,
                     hdr_format: crate::post::HDR_FORMAT,
                     depth_format: DEPTH_FORMAT,
+                    shadow_format: DEPTH_FORMAT,
                 },
                 cache,
             );
@@ -3191,6 +3196,7 @@ impl Renderer {
         draws: &[VirtualDraw],
         camera: &FrameCamera,
         view_proj: &Mat4,
+        cascades: &[Mat4],
     ) -> VirtualFrame {
         if self.virtual_culler.is_none() || self.virtual_geometry.is_none() {
             return VirtualFrame::default();
@@ -3206,14 +3212,53 @@ impl Renderer {
         // Pixels one world unit covers at one unit from the camera: the projection's vertical
         // scale times half the screen.
         let pixels = camera.projection.y_axis.y * self.height as f32 * 0.5;
-        let view = VirtualView {
-            frustum: Frustum::new(view_proj),
-            camera: camera.position,
-            pixels_per_unit: pixels.max(1.0),
-            error: self.virtual_settings.error.max(1e-3),
-            cone_culling: true,
-            requests_pages: true,
-        };
+        let mut views = vec![(
+            VirtualView {
+                frustum: Frustum::new(view_proj),
+                camera: camera.position,
+                pixels_per_unit: pixels.max(1.0),
+                error: self.virtual_settings.error.max(1e-3),
+                cone_culling: true,
+                perspective: true,
+                requests_pages: true,
+            },
+            None,
+        )];
+        // A cascade of its own per shadow view, at a coarser error: a shadow is a soft edge a
+        // few texels wide, and a cut fine enough for the screen is detail nothing can see in
+        // it. The projection is orthographic, so the error covers the same number of texels
+        // wherever the cluster is and `pixels_per_unit` is the map's scale rather than the
+        // camera's.
+        for cascade in cascades {
+            // Clip-space extent of one world unit, over the three world axes. Taking it from
+            // the matrix's own columns rather than from a projection width is what makes it
+            // right whichever way the light is pointing: a cascade's matrix is its projection
+            // *times its view*, so the column that happens to be called x is a rotation away
+            // from the direction the map is widest along.
+            let texels = [cascade.x_axis, cascade.y_axis, cascade.z_axis]
+                .iter()
+                .map(|axis| axis.x.hypot(axis.y))
+                .fold(0.0f32, f32::max);
+            views.push((
+                VirtualView {
+                    frustum: Frustum::new(cascade),
+                    // An orthographic view has no camera position to speak of; nothing reads
+                    // it but the cone test, which is off here.
+                    camera: camera.position,
+                    pixels_per_unit: (texels * crate::shadows::CASCADE_SIZE as f32 * 0.5).max(1.0),
+                    error: (self.virtual_settings.error * SHADOW_ERROR).max(1e-3),
+                    // A caster is drawn from both sides: a cluster facing away from the light
+                    // still writes the depth the far side of the object would have.
+                    cone_culling: false,
+                    perspective: false,
+                    // Only the camera's misses become page requests. A cascade that wants a
+                    // page it has not got should draw a coarser cluster rather than pull the
+                    // streamer away from what is on the screen.
+                    requests_pages: false,
+                },
+                None,
+            ));
+        }
         // The pyramid the meshlet path built from the previous frame's depth: the two paths
         // draw into the same targets, so what hid a meshlet hides a cluster.
         let pyramid = self
@@ -3224,7 +3269,7 @@ impl Renderer {
             .meshlets
             .as_ref()
             .map_or(0, MeshletRenderer::pyramid_generation);
-        let views = [(view, pyramid)];
+        views[0].1 = pyramid;
         let culler = self.virtual_culler.as_mut().expect("checked above");
         let frame = culler.prepare(&self.device, &self.queue, draws, &views, waves);
         let generation = culler.generation();
@@ -3249,7 +3294,7 @@ impl Renderer {
     }
 
     /// Lays out the frame's visibility buffer and the resolve passes over it.
-    fn prepare_virtual_raster(&mut self) -> RasterFrame {
+    fn prepare_virtual_raster(&mut self, view_projs: &[Mat4]) -> RasterFrame {
         let (Some(rasterer), Some(culler), Some(resident)) = (
             self.virtual_rasterer.as_mut(),
             self.virtual_culler.as_ref(),
@@ -3258,13 +3303,16 @@ impl Renderer {
             return RasterFrame::default();
         };
         let draws = !self.virtual_frame.is_empty() && !self.virtual_buckets.is_empty();
-        let bin = culler.bin_offsets(0);
+        let bins: Vec<(u32, u32)> = (0..self.virtual_frame.views)
+            .map(|view| (culler.bin_offsets(view).0, culler.bin_capacity()))
+            .collect();
         let frame = rasterer.prepare(
             &self.device,
             &self.queue,
             (self.width, self.height),
             self.virtual_buckets.len() as u32,
-            (bin.0, culler.bin_capacity()),
+            &bins,
+            view_projs,
             draws,
         );
         if !frame.is_empty() {
@@ -3319,6 +3367,7 @@ impl Renderer {
             error: error.max(1e-3),
             frustum: Some(Frustum::new(&(*view_proj * *model))),
             cone_culling: true,
+            perspective: true,
         };
         let index = mesh.asset();
         let selection = crate::virtual_geometry_cpu::select(mesh.header(), &view, &|page| {
@@ -4200,10 +4249,20 @@ impl Renderer {
         // including the object matrices as one storage buffer: a tier toggled down to Downlevel
         // puts them in uniform chunks instead, and there is nothing to traverse with.
         self.virtual_frame = match gpu_driven {
-            true => self.prepare_virtual_geometry(&virtual_draws, camera, &view_proj),
+            true => self.prepare_virtual_geometry(
+                &virtual_draws,
+                camera,
+                &view_proj,
+                &cascade_view_projs,
+            ),
             false => VirtualFrame::default(),
         };
-        self.virtual_raster_frame = self.prepare_virtual_raster();
+        // The camera's entry is never read — the frame uniform carries its matrix — so the
+        // identity stands in for it and the cascades follow.
+        let virtual_view_projs: Vec<Mat4> = std::iter::once(Mat4::IDENTITY)
+            .chain(cascade_view_projs.iter().copied())
+            .collect();
+        self.virtual_raster_frame = self.prepare_virtual_raster(&virtual_view_projs);
         let foliage_frame = self.foliage.prepare(
             &self.device,
             &self.queue,
@@ -4248,6 +4307,7 @@ impl Renderer {
             vg_clusters_coarse: virtual_counts.wanted,
             vg_clusters_hardware: virtual_counts.hardware,
             vg_clusters_software: virtual_counts.software,
+            vg_shadow_clusters: virtual_counts.shadow,
             forward_draws: forward_batches.len() as u32,
             shadow_casters: shadow_casters.iter().map(|c| c.len() as u32).sum(),
             shadow_draws: shadow_batches.iter().map(|b| b.len() as u32).sum(),
@@ -4618,13 +4678,8 @@ impl Renderer {
                 let Some(culler) = culler else {
                     return;
                 };
-                rasterer.record_raster(
-                    ctx.encoder,
-                    ctx.view(depth),
-                    frame_bind_group,
-                    culler.control(),
-                    culler.bin_counters(0),
-                );
+                let _ = culler;
+                rasterer.record_raster(ctx.encoder, ctx.view(depth), frame_bind_group);
             });
             graph.add_pass("virtual resolve", &[seen], &[hdr], move |ctx| {
                 let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -4738,6 +4793,14 @@ impl Renderer {
                         );
                         meshlets.draw_bucket(&mut pass, entry, tasks);
                     }
+                }
+                // The cascade's own clusters, which the traversal selected for this very
+                // view at its own coarser error.
+                if let (Some(rasterer), true) = (
+                    virtual_rasterer.filter(|_| !virtual_raster_frame.is_empty()),
+                    index < cascades.len(),
+                ) {
+                    rasterer.record_shadow(&mut pass, index as u32 + 1);
                 }
                 if index < cascades.len() {
                     terrain.draw_shadow(
@@ -5326,6 +5389,16 @@ impl Renderer {
             .filter(|_| !self.virtual_frame.is_empty())
         {
             culler.record(&mut encoder, &self.virtual_frame);
+            if let Some(rasterer) = self
+                .virtual_rasterer
+                .as_ref()
+                .filter(|_| !self.virtual_raster_frame.is_empty())
+            {
+                let counters: Vec<(u64, u64)> = (0..self.virtual_raster_frame.views)
+                    .map(|view| culler.bin_counters(view))
+                    .collect();
+                rasterer.record_counts(&mut encoder, culler.control(), &counters);
+            }
         }
         graph
             .execute_timed(device, &mut encoder, graph_pool, timer)

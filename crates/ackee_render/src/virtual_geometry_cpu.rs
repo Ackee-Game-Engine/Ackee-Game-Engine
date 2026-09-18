@@ -46,6 +46,8 @@ pub(crate) struct ClusterView {
     /// Whether the normal cone may drop a cluster that is being drawn, as it may on the GPU.
     /// Off for a shadow view, whose caster is drawn from both sides.
     pub cone_culling: bool,
+    /// Whether the projection is perspective; an orthographic view has no falloff.
+    pub perspective: bool,
 }
 
 impl ClusterView {
@@ -70,7 +72,10 @@ impl ClusterView {
     /// camera is inside projects an unbounded error and is always expanded — which is right:
     /// from inside a cluster, its error is the whole screen.
     pub fn projected(&self, center: Vec3, radius: f32, error: f32) -> f32 {
-        let distance = (center.distance(self.camera) - radius).max(1e-4);
+        let distance = match self.perspective {
+            true => (center.distance(self.camera) - radius).max(1e-4),
+            false => 1.0,
+        };
         error * self.scale / distance
     }
 }
@@ -217,6 +222,7 @@ mod tests {
             error,
             frustum: None,
             cone_culling: false,
+            perspective: true,
         }
     }
 
@@ -242,6 +248,7 @@ mod tests {
                     error: threshold,
                     frustum: None,
                     cone_culling: false,
+                    perspective: true,
                 },
                 &|_| true,
             );
@@ -398,6 +405,7 @@ mod tests {
                 error: 0.01,
                 frustum: Some(Frustum::new(&(projection * away))),
                 cone_culling: false,
+                perspective: true,
             },
             &|_| true,
         );

@@ -43,6 +43,9 @@ struct RasterUniform {
     bin: [u32; 4],
     /// The screen in pixels, and one over it.
     screen: [f32; 4],
+    /// What a shadow view draws with; the identity for the camera's own entries, which use the
+    /// frame uniform's matrix instead.
+    view_proj: [[f32; 4]; 4],
 }
 
 /// A frame's virtual geometry draws, handed from the preparation to the recording.
@@ -50,6 +53,8 @@ struct RasterUniform {
 pub(crate) struct RasterFrame {
     /// Material buckets to shade, which is one resolve pass each.
     pub buckets: u32,
+    /// Views drawn: the camera, then the shadow cascades.
+    pub views: u32,
     /// Whether anything is drawn at all.
     pub draws: bool,
 }
@@ -82,6 +87,7 @@ pub(crate) struct VirtualRasterer {
     resolve_layout: wgpu::BindGroupLayout,
     raster: wgpu::RenderPipeline,
     resolve: wgpu::RenderPipeline,
+    shadow: wgpu::RenderPipeline,
     /// One entry per material bucket, bound with a dynamic offset. Entry 0 is the raster's,
     /// which shades nothing and only needs the bin.
     uniform: wgpu::Buffer,
@@ -90,6 +96,9 @@ pub(crate) struct VirtualRasterer {
     /// The arguments the two bins' draws are issued with; their instance counts are copied in
     /// from the traversal's counters.
     draw_args: wgpu::Buffer,
+    draw_capacity: u32,
+    /// Views the uniform entries were laid out for.
+    views: u32,
     visibility: Option<Visibility>,
     /// A 1x1 stand-in, so the raster's bind group has the same shape as the resolve's without
     /// binding the target it is drawing into.
@@ -115,6 +124,7 @@ pub(crate) struct RasterShaders<'a> {
     pub material_layout: &'a wgpu::BindGroupLayout,
     pub hdr_format: wgpu::TextureFormat,
     pub depth_format: wgpu::TextureFormat,
+    pub shadow_format: wgpu::TextureFormat,
 }
 
 impl VirtualRasterer {
@@ -213,6 +223,39 @@ impl VirtualRasterer {
             multiview_mask: None,
             cache,
         });
+        let shadow = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("ackee virtual shadow"),
+            layout: Some(
+                &device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                    label: Some("ackee virtual shadow"),
+                    bind_group_layouts: &[None, None, None, Some(&raster_layout)],
+                    immediate_size: 0,
+                }),
+            ),
+            vertex: wgpu::VertexState {
+                module: shaders.module,
+                entry_point: Some("vs_vg_shadow"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            // A caster is drawn from both sides: the far side of an object is what writes the
+            // depth that keeps light out of it.
+            primitive: wgpu::PrimitiveState {
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: shaders.shadow_format,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::Less),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            fragment: None,
+            multiview_mask: None,
+            cache,
+        });
         let empty = device
             .create_texture(&wgpu::TextureDescriptor {
                 label: Some("ackee empty visibility"),
@@ -235,16 +278,19 @@ impl VirtualRasterer {
             uniform_capacity: 8,
             draw_args: device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("ackee virtual draw"),
-                size: 32,
+                size: 16 * 8,
                 usage: wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             }),
+            draw_capacity: 8,
+            views: 0,
             visibility: None,
             empty,
             raster_layout,
             resolve_layout,
             raster,
             resolve,
+            shadow,
             raster_group: None,
             resolve_group: None,
             built_for: BuiltFor::default(),
@@ -273,10 +319,13 @@ impl VirtualRasterer {
         queue: &wgpu::Queue,
         screen: (u32, u32),
         buckets: u32,
-        bin: (u32, u32),
+        bins: &[(u32, u32)],
+        // What each view draws with. The camera's is never read — the frame uniform carries
+        // its matrix — and the cascades' are their own.
+        view_projs: &[ackee_core::math::Mat4],
         draws: bool,
     ) -> RasterFrame {
-        if !draws || buckets == 0 {
+        if !draws || buckets == 0 || bins.is_empty() {
             return RasterFrame::default();
         }
         self.resize(device, screen);
@@ -289,8 +338,10 @@ impl VirtualRasterer {
             self.raster_group = None;
             self.resolve_group = None;
         }
-        // Entry 0 and 1 are the two bins the raster draws; the material buckets follow.
-        let entries = buckets + BINS;
+        // A pair of entries per view — the two bins it drew into — and then one per material
+        // bucket for the resolve.
+        let views = bins.len() as u32;
+        let entries = views * BINS + buckets;
         if entries > self.uniform_capacity {
             self.uniform_capacity = entries.next_power_of_two();
             self.uniform = uniform_buffer(
@@ -301,12 +352,22 @@ impl VirtualRasterer {
             self.resolve_group = None;
         }
         let mut bytes = vec![0u8; entries as usize * self.uniform_stride as usize];
-        for bucket in 0..entries {
+        for entry in 0..entries {
+            let (base, capacity) = match entry < views * BINS {
+                true => {
+                    let (view, bin) = (entry / BINS, entry % BINS);
+                    (
+                        bins[view as usize].0 + bin * bins[view as usize].1,
+                        bins[view as usize].1,
+                    )
+                }
+                false => (0, 0),
+            };
             let uniform = RasterUniform {
                 bin: [
-                    bin.0 + bucket.min(BINS - 1) * bin.1,
-                    bin.1,
-                    bucket.saturating_sub(BINS),
+                    base,
+                    capacity,
+                    entry.saturating_sub(views * BINS),
                     u32::from(buckets == 1),
                 ],
                 screen: [
@@ -315,20 +376,39 @@ impl VirtualRasterer {
                     1.0 / screen.0.max(1) as f32,
                     1.0 / screen.1.max(1) as f32,
                 ],
+                view_proj: view_projs
+                    .get((entry / BINS) as usize)
+                    .copied()
+                    .unwrap_or(ackee_core::math::Mat4::IDENTITY)
+                    .to_cols_array_2d(),
             };
-            let at = bucket as usize * self.uniform_stride as usize;
+            let at = entry as usize * self.uniform_stride as usize;
             bytes[at..at + size_of::<RasterUniform>()]
                 .copy_from_slice(bytemuck::bytes_of(&uniform));
         }
         queue.write_buffer(&self.uniform, 0, &bytes);
+        self.views = views;
         // Every cluster is drawn as this many triangles, and the ones it has not got fold away.
-        // The instance count is the traversal's, copied in when the pass is recorded.
-        queue.write_buffer(
-            &self.draw_args,
-            0,
-            bytemuck::cast_slice(&[MAX_TRIANGLES * 3, 0u32, 0, 0, MAX_TRIANGLES * 3, 0, 0, 0]),
-        );
-        RasterFrame { buckets, draws }
+        // The instance counts are the traversal's, copied in when the passes are recorded.
+        let draws_needed = views * BINS;
+        if draws_needed > self.draw_capacity {
+            self.draw_capacity = draws_needed.next_power_of_two();
+            self.draw_args = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("ackee virtual draw"),
+                size: u64::from(self.draw_capacity) * 16,
+                usage: wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+        }
+        let args: Vec<u32> = (0..draws_needed)
+            .flat_map(|_| [MAX_TRIANGLES * 3, 0, 0, 0])
+            .collect();
+        queue.write_buffer(&self.draw_args, 0, bytemuck::cast_slice(&args));
+        RasterFrame {
+            buckets,
+            views,
+            draws,
+        }
     }
 
     /// The bind groups, rebuilt when the buffers or the target move.
@@ -427,18 +507,12 @@ impl VirtualRasterer {
         encoder: &mut wgpu::CommandEncoder,
         depth: &wgpu::TextureView,
         frame_group: &wgpu::BindGroup,
-        control: &wgpu::Buffer,
-        counters: (u64, u64),
     ) {
         let (Some(visibility), Some(group)) =
             (self.visibility.as_ref(), self.raster_group.as_ref())
         else {
             return;
         };
-        // How many clusters each bin came to, into its draw's instance count. A buffer a pass
-        // writes cannot be what it draws from, so they are copied between passes.
-        encoder.copy_buffer_to_buffer(control, counters.0, &self.draw_args, 4, 4);
-        encoder.copy_buffer_to_buffer(control, counters.1, &self.draw_args, 20, 4);
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("ackee virtual raster"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -464,7 +538,7 @@ impl VirtualRasterer {
         });
         pass.set_pipeline(&self.raster);
         pass.set_bind_group(0, frame_group, &[]);
-        for bin in 0..2u32 {
+        for bin in 0..BINS {
             pass.set_bind_group(3, group, &[self.uniform_offset(bin)]);
             pass.draw_indirect(&self.draw_args, u64::from(bin) * 16);
         }
@@ -489,8 +563,46 @@ impl VirtualRasterer {
                 continue;
             };
             pass.set_bind_group(1, material.bind_group(), &[]);
-            pass.set_bind_group(3, group, &[self.uniform_offset(bucket as u32 + BINS)]);
+            pass.set_bind_group(
+                3,
+                group,
+                &[self.uniform_offset(bucket as u32 + self.views * BINS)],
+            );
             pass.draw(0..3, 0..1);
+        }
+    }
+
+    /// Copies every view's bin counts into its draws' instance counts.
+    ///
+    /// Recorded once, before any of the passes that issue them and outside the frame graph: a
+    /// buffer a pass writes cannot also be what it draws from, and the shadow cascades and the
+    /// raster both draw from this one.
+    pub fn record_counts(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        control: &wgpu::Buffer,
+        counters: &[(u64, u64)],
+    ) {
+        for (view, &(hardware, software)) in counters.iter().enumerate() {
+            let base = view as u64 * u64::from(BINS) * 16;
+            encoder.copy_buffer_to_buffer(control, hardware, &self.draw_args, base + 4, 4);
+            encoder.copy_buffer_to_buffer(control, software, &self.draw_args, base + 20, 4);
+        }
+    }
+
+    /// Draws a shadow view's clusters into the cascade already bound on `pass`.
+    pub fn record_shadow(&self, pass: &mut wgpu::RenderPass<'_>, view: u32) {
+        let Some(group) = self.raster_group.as_ref() else {
+            return;
+        };
+        if view >= self.views {
+            return;
+        }
+        pass.set_pipeline(&self.shadow);
+        for bin in 0..BINS {
+            let entry = view * BINS + bin;
+            pass.set_bind_group(3, group, &[self.uniform_offset(entry)]);
+            pass.draw_indirect(&self.draw_args, u64::from(entry) * 16);
         }
     }
 
@@ -604,7 +716,7 @@ mod tests {
 
     #[test]
     fn the_gpu_structs_are_the_size_the_shaders_read() {
-        assert_eq!(size_of::<RasterUniform>(), 32);
+        assert_eq!(size_of::<RasterUniform>(), 96);
         assert_eq!(
             MAX_TRIANGLES as usize,
             ackee_geometry::dag::MAX_CLUSTER_TRIANGLES

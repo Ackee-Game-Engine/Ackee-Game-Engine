@@ -39,7 +39,8 @@ struct VirtualCull {
     // holds, w: 1 when the normal cone test runs
     counts: vec4<u32>,
     // x: the screen error a cluster is allowed, in pixels, y: the screen radius in pixels below
-    // which a cluster goes to the software rasterizer, zw: unused
+    // which a cluster goes to the software rasterizer, z: 1 for a perspective view and 0 for an
+    // orthographic one, w: unused
     limits: vec4<f32>,
     // x: this view's first control word, y: its first candidate pair, z: its first hardware-bin
     // entry, w: its first software-bin entry
@@ -267,7 +268,7 @@ fn cs_vg_traverse(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     // The LOD sphere is the group's, so every cluster the group produced agrees.
     let lod = vg_world_sphere(model, scale, cluster.lod_center, cluster.lod_radius);
-    let error = vg_projected_error(lod, cluster.error * scale, camera, pixels);
+    let error = vg_projected_error(lod, cluster.error * scale, camera, pixels, cull.limits.z);
     if error <= cull.limits.x {
         // Fine enough to draw. The cone and the depth pyramid only ever drop a cluster that is
         // being drawn: a coarse cluster that is expanded has children facing other ways and in
@@ -286,7 +287,7 @@ fn cs_vg_traverse(@builtin(global_invocation_id) id: vec3<u32>) {
         if vg_occluded(sphere, camera) {
             return;
         }
-        vg_draw(pair, vg_screen_radius(sphere, camera, pixels));
+        vg_draw(pair, vg_screen_radius(sphere, camera, pixels, cull.limits.z));
         return;
     }
     // Too coarse. A cluster the pyramid has hidden takes its subtree with it, which is the
@@ -296,7 +297,7 @@ fn cs_vg_traverse(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     if cluster.group == VG_NO_GROUP {
         // Level 0: there is nothing finer, however large the error projects.
-        vg_draw(pair, vg_screen_radius(sphere, camera, pixels));
+        vg_draw(pair, vg_screen_radius(sphere, camera, pixels, cull.limits.z));
         return;
     }
     let group = vg_groups[cluster.group];
@@ -310,7 +311,7 @@ fn cs_vg_traverse(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     if !resident {
         atomicAdd(&vg_control[vg_control_word(VG_CONTROL_WANTED)], 1u);
-        vg_draw(pair, vg_screen_radius(sphere, camera, pixels));
+        vg_draw(pair, vg_screen_radius(sphere, camera, pixels, cull.limits.z));
         return;
     }
     // Every cluster this group produced would push these same children, so the first one here

@@ -5144,6 +5144,18 @@ async fn request_device(
     if mesh_shaders {
         limits = limits.using_recommended_minimum_mesh_shader_values();
     }
+    // Eight storage buffers a stage, which is what the Full tier's own detection insists the
+    // adapter has ([`RenderCaps::FULL_STORAGE_BUFFERS`]) and twice the downlevel default the
+    // rest of these limits start from. Two passes need them: the meshlet cull binds eight
+    // tables at once, and a traced frame binds the three cluster buffers beside the ray
+    // scene's four. Asked for unconditionally rather than beside one of those features,
+    // because `RenderCaps` decides both from the *adapter* — a device built to the downlevel
+    // default while the caps say Full is a validation error waiting for the first frame that
+    // culls, which is what it was. An adapter that has only four (WebGL2, GL) keeps four and
+    // is the Downlevel tier, which binds neither.
+    limits.max_storage_buffers_per_shader_stage = limits
+        .max_storage_buffers_per_shader_stage
+        .max(adapter.limits().max_storage_buffers_per_shader_stage.min(8));
     if traced {
         // The acceleration-structure and binding-array limits default to zero, which would
         // refuse every BLAS and every texture array: take the adapter's.
@@ -5159,12 +5171,6 @@ async fn request_device(
         limits.max_binding_array_elements_per_shader_stage = adapter_limits
             .max_binding_array_elements_per_shader_stage
             .min(MAX_BINDLESS_TEXTURES);
-        // The trace binds the frame's three cluster buffers and the ray scene's four at once,
-        // which is past the downlevel default of four. Eight is what the Full tier's own
-        // detection already insists the adapter has ([`RenderCaps::FULL_STORAGE_BUFFERS`]).
-        limits.max_storage_buffers_per_shader_stage = limits
-            .max_storage_buffers_per_shader_stage
-            .max(adapter_limits.max_storage_buffers_per_shader_stage.min(8));
         // The traced reflections are a seventeenth sampled texture in the frame bind group,
         // and WebGPU-class GPUs are promised sixteen. That promise is what the Full tier is
         // written to; ray queries exist only past it, on desktop Vulkan, where the adapter has

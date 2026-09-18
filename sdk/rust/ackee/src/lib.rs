@@ -52,7 +52,7 @@ use std::ffi::CStr;
 pub use ackee_macros::{Component, Enum, Struct, functions};
 pub use context::{CharacterMove, Context, Entity, LogLevel, RayHit, TransformMut, log};
 pub use functions::OwnedValue;
-pub use glam::{Mat4, Quat, Vec2, Vec3, Vec4};
+pub use glam::{EulerRot, Mat4, Quat, Vec2, Vec3, Vec4};
 pub use key::Key;
 pub use media::{Align, Color, MouseButton, ProfileScope, Rect, text_width};
 pub use net::{NetMode, NetOwner};

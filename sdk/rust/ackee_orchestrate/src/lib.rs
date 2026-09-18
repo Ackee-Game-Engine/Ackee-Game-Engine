@@ -15,18 +15,24 @@
 //! ([`engine`]), so OrchestrateLang code (and the Python landlines it grants them to) can act
 //! on the world and call components written in C++, Rust or graphs.
 //!
-//! The component owns a current-thread Tokio runtime, so the program's workers, event
-//! handlers and landline I/O run only inside those callbacks, on the engine's thread.
+//! One world runs one program per Orchestrate module, and that program owns a single
+//! current-thread Tokio runtime, so its workers, event handlers and landline I/O run only
+//! inside those callbacks, on the engine's thread. The first Orchestrator to begin play claims
+//! it; a second Orchestrator in the same world is refused with a message naming the entity that
+//! already has it, and never starts a runtime of its own. Put workers, serverlets and tasks
+//! inside the one program rather than an Orchestrator on every entity.
 
 mod context;
 pub mod engine;
 mod pin;
+mod registry;
 mod session;
 
 pub use session::{ScriptsHandle, Session, Settings};
 
-/// The OrchestrateLang declarations `ackee build` appends to every entry file: the `Vec3`
-/// struct, the `host engine` functions and an empty `on message(name, payload)` handler.
+/// The OrchestrateLang declarations `ackee build` appends to every entry file: the `Vec3`,
+/// `Quat` and `Transform` structs, the `host engine` functions and an empty
+/// `on message(name, payload)` handler.
 pub const PRELUDE: &str = include_str!("prelude.orch");
 
 #[doc(hidden)]
@@ -38,7 +44,11 @@ pub mod __private {
 /// module. Use it once, at the root of a module crate that depends on `ackee` and `scripts`.
 #[macro_export]
 macro_rules! module {
+    // `ackee build` writes the second form, saying whether the program can start a process.
     ($name:literal) => {
+        $crate::module!($name, io_driver = true);
+    };
+    ($name:literal, io_driver = $io_driver:literal) => {
         /// The prelude's `host engine` functions, implemented with the Rust SDK.
         #[derive(Debug)]
         struct EngineHost;
@@ -90,6 +100,86 @@ macro_rules! module {
                     entity,
                     [position.x, position.y, position.z],
                 ))
+            }
+            fn engine_rotation(&self, entity: i64) -> Result<::scripts::Vec3, String> {
+                let [x, y, z] = $crate::engine::rotation(entity);
+                Ok(::scripts::Vec3 { x, y, z })
+            }
+            fn engine_set_rotation(
+                &self,
+                entity: i64,
+                rotation: ::scripts::Vec3,
+            ) -> Result<bool, String> {
+                Ok($crate::engine::set_rotation(
+                    entity,
+                    [rotation.x, rotation.y, rotation.z],
+                ))
+            }
+            fn engine_rotate_x(&self, entity: i64, radians: f64) -> Result<bool, String> {
+                Ok($crate::engine::rotate_x(entity, radians))
+            }
+            fn engine_rotate_y(&self, entity: i64, radians: f64) -> Result<bool, String> {
+                Ok($crate::engine::rotate_y(entity, radians))
+            }
+            fn engine_rotate_z(&self, entity: i64, radians: f64) -> Result<bool, String> {
+                Ok($crate::engine::rotate_z(entity, radians))
+            }
+            fn engine_scale(&self, entity: i64) -> Result<::scripts::Vec3, String> {
+                let [x, y, z] = $crate::engine::scale(entity);
+                Ok(::scripts::Vec3 { x, y, z })
+            }
+            fn engine_set_scale(
+                &self,
+                entity: i64,
+                scale: ::scripts::Vec3,
+            ) -> Result<bool, String> {
+                Ok($crate::engine::set_scale(
+                    entity,
+                    [scale.x, scale.y, scale.z],
+                ))
+            }
+            fn engine_transform(&self, entity: i64) -> Result<::scripts::Transform, String> {
+                let t = $crate::engine::transform(entity);
+                Ok(::scripts::Transform {
+                    position: __vec3(t.position),
+                    rotation: __quat(t.rotation),
+                    scale: __vec3(t.scale),
+                })
+            }
+            fn engine_set_transform(
+                &self,
+                entity: i64,
+                transform: ::scripts::Transform,
+            ) -> Result<bool, String> {
+                Ok($crate::engine::set_transform(
+                    entity,
+                    $crate::engine::TransformValue {
+                        position: __array3(transform.position),
+                        rotation: __array4(transform.rotation),
+                        scale: __array3(transform.scale),
+                    },
+                ))
+            }
+            fn engine_turn_x(
+                &self,
+                rotation: ::scripts::Quat,
+                radians: f64,
+            ) -> Result<::scripts::Quat, String> {
+                Ok(__quat($crate::engine::turn_x(__array4(rotation), radians)))
+            }
+            fn engine_turn_y(
+                &self,
+                rotation: ::scripts::Quat,
+                radians: f64,
+            ) -> Result<::scripts::Quat, String> {
+                Ok(__quat($crate::engine::turn_y(__array4(rotation), radians)))
+            }
+            fn engine_turn_z(
+                &self,
+                rotation: ::scripts::Quat,
+                radians: f64,
+            ) -> Result<::scripts::Quat, String> {
+                Ok(__quat($crate::engine::turn_z(__array4(rotation), radians)))
             }
             fn engine_call(
                 &self,
@@ -217,6 +307,20 @@ macro_rules! module {
             }
         }
 
+        // The prelude's structs and the SDK's arrays, both ways.
+        fn __vec3([x, y, z]: [f64; 3]) -> ::scripts::Vec3 {
+            ::scripts::Vec3 { x, y, z }
+        }
+        fn __quat([x, y, z, w]: [f64; 4]) -> ::scripts::Quat {
+            ::scripts::Quat { x, y, z, w }
+        }
+        fn __array3(v: ::scripts::Vec3) -> [f64; 3] {
+            [v.x, v.y, v.z]
+        }
+        fn __array4(q: ::scripts::Quat) -> [f64; 4] {
+            [q.x, q.y, q.z, q.w]
+        }
+
         /// The generated program behind [`$crate::Session`].
         struct Program(::scripts::Scripts);
 
@@ -275,6 +379,12 @@ macro_rules! module {
         /// Runs this module's OrchestrateLang program: started on the entity's first update,
         /// ticked every frame and fixed step, and shut down when the entity is despawned.
         /// Other components talk to it with `send`; it answers with the `message` event.
+        ///
+        /// **One per world.** The program this starts -- its runtime, workers, events, tasks
+        /// and landlines -- belongs to the world, not to this entity. The first Orchestrator to
+        /// begin play owns it; a second one in the same world logs an error naming the entity
+        /// that already has it and stays stopped, with `is_running` false. Put gameplay in the
+        /// program's own workers and handlers instead of adding an Orchestrator per entity.
         #[derive(::ackee::Component, Debug)]
         #[event(message(name: &str, payload: &str))]
         pub struct Orchestrator {
@@ -306,6 +416,8 @@ macro_rules! module {
         impl Orchestrator {
             fn settings(&self) -> $crate::Settings {
                 $crate::Settings {
+                    module: $name,
+                    io_driver: $io_driver,
                     deterministic: self.deterministic,
                     python: (!self.python.is_empty())
                         .then(|| ::std::path::PathBuf::from(&*self.python)),
@@ -350,6 +462,13 @@ macro_rules! module {
             #[function(graph)]
             fn is_running(&mut self, _ctx: &mut ::ackee::Context<'_>) -> bool {
                 self.session.is_running()
+            }
+
+            /// Whether this Orchestrator was refused because another one in the same world
+            /// already runs this module's program.
+            #[function(graph)]
+            fn is_duplicate(&mut self, _ctx: &mut ::ackee::Context<'_>) -> bool {
+                self.session.is_duplicate()
             }
         }
 

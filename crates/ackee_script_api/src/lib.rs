@@ -34,7 +34,9 @@
 //! angular velocity, layer masks, shape casts and joints. 1.6 adds ragdoll control, and 1.7
 //! networking: roles, authority and ownership, networked spawns, RPC calls, and the
 //! `on_rep_notify`, `on_client_connected` and `on_client_disconnected` callbacks. 1.8 adds
-//! terrain queries: the height, normal and dominant layer of the ground under a point.
+//! terrain queries: the height, normal and dominant layer of the ground under a point, and 1.9
+//! `world_id`, which tells a module which world a callback belongs to, so a module library
+//! shared by several worlds can keep its state apart.
 
 #![allow(non_camel_case_types)]
 
@@ -43,7 +45,7 @@ use std::ffi::{c_char, c_void};
 /// Major ABI version. Bumped only for breaking changes.
 pub const ACKEE_API_VERSION_MAJOR: u32 = 1;
 /// Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-pub const ACKEE_API_VERSION_MINOR: u32 = 8;
+pub const ACKEE_API_VERSION_MINOR: u32 = 9;
 
 /// First minor version whose [`AckeeModuleDesc`] has the `ext` field.
 pub const ACKEE_MODULE_EXT_MINOR: u32 = 3;
@@ -1235,6 +1237,17 @@ pub struct AckeeApi {
         capacity: usize,
         out_name_length: *mut usize,
     ) -> i32,
+
+    // ----- ABI 1.9 -------------------------------------------------------------------------
+    /// Which world this callback belongs to: a number that is unique among the worlds of this
+    /// process and is never reused, and that stays the same for the world's whole life,
+    /// including across hot reloads.
+    ///
+    /// A module library is loaded once per process but its components live in worlds (a game,
+    /// play-in-editor with its clients, one test among several). A module that keeps state per
+    /// world — anything owning a runtime, a connection or a thread — keys that state on this,
+    /// so two worlds never share it and a closed world's id never comes back.
+    pub world_id: unsafe extern "C" fn(host: *mut c_void) -> u64,
 }
 
 /// Result of [`AckeeApi::move_character`].

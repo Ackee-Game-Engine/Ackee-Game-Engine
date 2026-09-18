@@ -16,7 +16,7 @@
 #define ACKEE_API_VERSION_MAJOR 1
 
 // Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-#define ACKEE_API_VERSION_MINOR 8
+#define ACKEE_API_VERSION_MINOR 9
 
 // First minor version whose [`AckeeModuleDesc`] has the `ext` field.
 #define ACKEE_MODULE_EXT_MINOR 3
@@ -819,6 +819,15 @@ typedef struct {
                                 char *out_name,
                                 size_t capacity,
                                 size_t *out_name_length);
+    // Which world this callback belongs to: a number that is unique among the worlds of this
+    // process and is never reused, and that stays the same for the world's whole life,
+    // including across hot reloads.
+    //
+    // A module library is loaded once per process but its components live in worlds (a game,
+    // play-in-editor with its clients, one test among several). A module that keeps state per
+    // world — anything owning a runtime, a connection or a thread — keys that state on this,
+    // so two worlds never share it and a closed world's id never comes back.
+    uint64_t (*world_id)(void *host);
 } AckeeApi;
 
 // Per-call context handed to component callbacks.

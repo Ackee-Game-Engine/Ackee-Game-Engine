@@ -5,6 +5,10 @@
 // ---------------------------------------------------------------------------------------
 
 struct Vec3 { x: float, y: float, z: float }
+// A rotation as the engine stores it. Read one from `engine.transform`, turn it with
+// `engine.turn_*` and write it back; the components are not meant to be edited by hand.
+struct Quat { x: float, y: float, z: float, w: float }
+struct Transform { position: Vec3, rotation: Quat, scale: Vec3 }
 
 // The engine, for the Orchestrator component running this program. Entities are `int`
 // (0 means none). Landline serverlets may be granted any of these with `grant call engine.<name>`.
@@ -17,6 +21,24 @@ host engine {
     fn spawn_prefab(path: string, position: Vec3) -> int
     fn position(entity: int) -> Vec3
     fn set_position(entity: int, position: Vec3) -> bool
+    // Rotation is euler degrees (pitch, yaw, roll), the same as scene files.
+    fn rotation(entity: int) -> Vec3
+    fn set_rotation(entity: int, rotation: Vec3) -> bool
+    // Turning by an angle, as the engine does it: composed onto the current rotation.
+    fn rotate_x(entity: int, radians: float) -> bool
+    fn rotate_y(entity: int, radians: float) -> bool
+    fn rotate_z(entity: int, radians: float) -> bool
+    fn scale(entity: int) -> Vec3
+    fn set_scale(entity: int, scale: Vec3) -> bool
+    // The whole transform in one engine call each way: read it, change what you like, write it
+    // back. Every function above that reads or writes part of it costs a call of its own, so a
+    // tick that touches more than one part is cheaper this way. `turn_*` are `rotate_*` on a
+    // value: the same composition, no engine call.
+    fn transform(entity: int) -> Transform
+    fn set_transform(entity: int, transform: Transform) -> bool
+    fn turn_x(rotation: Quat, radians: float) -> Quat
+    fn turn_y(rotation: Quat, radians: float) -> Quat
+    fn turn_z(rotation: Quat, radians: float) -> Quat
     fn call(entity: int, component: string, function: string) -> bool
     fn call_float(entity: int, component: string, function: string, argument: float) -> float
     fn get_float(entity: int, component: string, field: string) -> float

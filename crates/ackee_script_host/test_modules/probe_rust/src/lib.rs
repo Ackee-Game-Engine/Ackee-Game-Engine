@@ -483,6 +483,13 @@ impl Inventory {
         self.counts.iter().sum()
     }
 
+    /// ABI 1.9: the world this callback belongs to, so tests can check that a module library
+    /// shared by several worlds can tell them apart.
+    #[function]
+    fn world_id_of(&mut self, ctx: &mut Context<'_>) -> i64 {
+        ctx.world_id() as i64
+    }
+
     /// Sets the mood and returns the previous one.
     #[function]
     fn set_mood(&mut self, ctx: &mut Context<'_>, mood: Mood) -> Mood {

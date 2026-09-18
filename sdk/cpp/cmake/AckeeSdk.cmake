@@ -66,6 +66,11 @@ ${static_entry}#include \"${ACKEE_SDK_ROOT}/src/module_entry.cpp\"
 
     add_library(${target} MODULE ${ARG_SOURCES} "${entry}")
     target_link_libraries(${target} PRIVATE ackee::sdk)
+    # CMake defaults MODULE libraries to .so on macOS; Ackee uses the platform's
+    # dynamic-library suffix (.dylib) for discovery, packaging and test modules.
+    if(APPLE)
+        set_target_properties(${target} PROPERTIES SUFFIX ".dylib")
+    endif()
     # `$<0:>` keeps multi-config generators from adding a Debug/Release subdirectory.
     set_target_properties(${target} PROPERTIES
         PREFIX ""

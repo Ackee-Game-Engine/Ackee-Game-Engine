@@ -326,6 +326,576 @@ fn orchestrate_projects_and_layers_build_into_modules() {
         });
 }
 
+/// Where a native tick's time goes: the host's update with nothing to run, an empty instance,
+/// then one engine call at a time. The differences are what the layers benchmark's C++ and
+/// Rust columns are made of, and what every language pays per call.
+/// `cargo test -p ackee_cli --release --test cli benchmark_native_dispatch_breakdown -- --ignored --nocapture`
+#[test]
+#[ignore = "benchmark; run with --release --ignored --nocapture"]
+fn benchmark_native_dispatch_breakdown() {
+    use std::time::{Duration, Instant};
+
+    use ackee_engine::prelude::{ScriptHost, Transform, World};
+
+    const WARMUP: usize = 2_000;
+    const FRAMES: usize = 100_000;
+    const SAMPLES: usize = 5;
+    const PROBES: &str = r#"
+use ackee::prelude::*;
+
+#[derive(Component, Debug, Default)]
+pub struct Empty;
+impl Behaviour for Empty {}
+
+#[derive(Component, Debug, Default)]
+pub struct Elapsed;
+impl Behaviour for Elapsed {
+    fn on_tick(&mut self, ctx: &mut Context<'_>, _dt: f32) {
+        std::hint::black_box(ctx.elapsed());
+    }
+}
+
+#[derive(Component, Debug, Default)]
+pub struct ReadTransform;
+impl Behaviour for ReadTransform {
+    fn on_tick(&mut self, ctx: &mut Context<'_>, _dt: f32) {
+        std::hint::black_box(ctx.transform());
+    }
+}
+
+#[derive(Component, Debug, Default)]
+pub struct WriteTransform;
+impl Behaviour for WriteTransform {
+    fn on_tick(&mut self, ctx: &mut Context<'_>, dt: f32) {
+        ctx.transform_mut().rotate_y(dt);
+    }
+}
+
+ackee::module!("dispatch_probe", [Empty, Elapsed, ReadTransform, WriteTransform]);
+"#;
+
+    let dir = scratch("native-breakdown");
+    let out = ackee(&["new", "dispatch_probe", "--lang", "rust"], &dir);
+    assert!(out.status.success(), "{}", text(&out));
+    let project = dir.join("dispatch_probe");
+    std::fs::write(project.join("src/lib.rs"), PROBES).unwrap();
+    // The engine's development profile, as the in-workspace samples and OrchestrateLang
+    // modules get, so this compares with the layers benchmark.
+    let manifest = std::fs::read_to_string(project.join("Cargo.toml")).unwrap();
+    std::fs::write(
+        project.join("Cargo.toml"),
+        format!("{manifest}\n[profile.dev]\nopt-level = 1\n\n[profile.dev.package.\"*\"]\nopt-level = 3\n"),
+    )
+    .unwrap();
+    let out = ackee(&["build", project.to_str().unwrap()], &repo());
+    assert!(out.status.success(), "{}", text(&out));
+    let modules = built_modules(&out);
+    assert_eq!(modules.len(), 1, "{}", text(&out));
+
+    struct Case {
+        name: &'static str,
+        world: World,
+        host: ScriptHost,
+        samples: Vec<Duration>,
+    }
+    let mut cases: Vec<Case> = Vec::new();
+    for (name, component, instances) in [
+        ("no instances", "Empty", 0),
+        ("one empty tick", "Empty", 1),
+        ("two empty ticks", "Empty", 2),
+        ("elapsed()", "Elapsed", 1),
+        ("transform()", "ReadTransform", 1),
+        ("transform_mut().rotate_y()", "WriteTransform", 1),
+    ] {
+        let mut world = World::new();
+        let mut host = ScriptHost::new();
+        host.load_module(&mut world, &modules[0]).unwrap();
+        for _ in 0..instances {
+            let entity = world.spawn_bundle(Transform::default());
+            host.add_script(&mut world, entity, &format!("dispatch_probe.{component}"))
+                .unwrap();
+        }
+        for _ in 0..WARMUP {
+            host.update(&mut world, 1.0 / 60.0);
+        }
+        cases.push(Case {
+            name,
+            world,
+            host,
+            samples: Vec::with_capacity(SAMPLES),
+        });
+    }
+
+    for _ in 0..SAMPLES {
+        for case in &mut cases {
+            let started = Instant::now();
+            for _ in 0..FRAMES {
+                case.host.update(&mut case.world, 1.0 / 60.0);
+            }
+            case.samples.push(started.elapsed());
+        }
+    }
+
+    eprintln!("BENCH {FRAMES} frames per sample, {SAMPLES} samples round robin, {WARMUP} warmup");
+    let mut medians = Vec::new();
+    for case in &mut cases {
+        case.samples.sort_unstable();
+        let per_frame = |d: Duration| d.as_nanos() as f64 / FRAMES as f64;
+        eprintln!(
+            "BENCH native {}: best {:.1} ns/frame, median {:.1}, worst {:.1}",
+            case.name,
+            per_frame(case.samples[0]),
+            per_frame(case.samples[SAMPLES / 2]),
+            per_frame(case.samples[SAMPLES - 1]),
+        );
+        medians.push(per_frame(case.samples[SAMPLES / 2]));
+    }
+    eprintln!("BENCH breakdown (medians):");
+    eprintln!("BENCH   update with nothing to run: {:.1} ns", medians[0]);
+    eprintln!(
+        "BENCH   one empty instance: {:+.1} ns",
+        medians[1] - medians[0]
+    );
+    eprintln!(
+        "BENCH   a second empty instance: {:+.1} ns",
+        medians[2] - medians[1]
+    );
+    eprintln!(
+        "BENCH   one elapsed() call: {:+.1} ns",
+        medians[3] - medians[1]
+    );
+    eprintln!(
+        "BENCH   one transform() read: {:+.1} ns",
+        medians[4] - medians[1]
+    );
+    eprintln!(
+        "BENCH   transform_mut() read + write: {:+.1} ns",
+        medians[5] - medians[1]
+    );
+}
+
+/// Ticks one empty Rust component for `ACKEE_PROFILE_SECONDS` (default 20) so a sampling
+/// profiler can be attached: `/usr/bin/sample <pid> 10` on macOS, `perf record -p` on Linux.
+/// `cargo test -p ackee_cli --release --test cli profile_native_empty_tick -- --ignored --nocapture`
+#[test]
+#[ignore = "profiling aid; run with --release --ignored --nocapture and attach a profiler"]
+fn profile_native_empty_tick() {
+    use std::time::{Duration, Instant};
+
+    use ackee_engine::prelude::{ScriptHost, Transform, World};
+
+    let seconds: u64 = std::env::var("ACKEE_PROFILE_SECONDS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(20);
+    let dir = scratch("native-profile");
+    let out = ackee(&["new", "empty_probe", "--lang", "rust"], &dir);
+    assert!(out.status.success(), "{}", text(&out));
+    let project = dir.join("empty_probe");
+    std::fs::write(
+        project.join("src/lib.rs"),
+        "use ackee::prelude::*;\n\n#[derive(Component, Debug, Default)]\npub struct Empty;\n\
+         impl Behaviour for Empty {}\n\nackee::module!(\"empty_probe\", [Empty]);\n",
+    )
+    .unwrap();
+    let manifest = std::fs::read_to_string(project.join("Cargo.toml")).unwrap();
+    std::fs::write(
+        project.join("Cargo.toml"),
+        format!("{manifest}\n[profile.dev]\nopt-level = 1\n\n[profile.dev.package.\"*\"]\nopt-level = 3\n"),
+    )
+    .unwrap();
+    let out = ackee(&["build", project.to_str().unwrap()], &repo());
+    assert!(out.status.success(), "{}", text(&out));
+    let modules = built_modules(&out);
+
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, &modules[0]).unwrap();
+    let entity = world.spawn_bundle(Transform::default());
+    host.add_script(&mut world, entity, "empty_probe.Empty")
+        .unwrap();
+
+    eprintln!(
+        "PROFILE pid {} ticking an empty Rust component for {seconds}s -- attach now",
+        std::process::id()
+    );
+    let deadline = Instant::now() + Duration::from_secs(seconds);
+    let mut updates = 0u64;
+    while Instant::now() < deadline {
+        for _ in 0..1000 {
+            host.update(&mut world, 1.0 / 60.0);
+        }
+        updates += 1000;
+    }
+    eprintln!("PROFILE {updates} updates");
+    host.unload_all(&mut world);
+}
+
+/// Compare actual transforms each frame as well as the screenshot check in `ackee parity`.
+#[test]
+fn spinner_orchestrate_matches_native_transforms() {
+    use ackee_engine::prelude::{ScriptHost, Transform, World};
+
+    if orchestrate_compiler().is_none() {
+        assert!(
+            std::env::var_os("ACKEE_REQUIRE_ORCHESTRATE").is_none(),
+            "Orchestrate compiler required"
+        );
+        eprintln!("skipping spinner parity: Orchestrate compiler unavailable");
+        return;
+    }
+    if Command::new("cmake").arg("--version").output().is_err() {
+        assert!(
+            std::env::var_os("ACKEE_REQUIRE_CPP").is_none(),
+            "CMake required"
+        );
+        eprintln!("skipping spinner parity: CMake unavailable");
+        return;
+    }
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    let mut entities = Vec::new();
+    for (language, component) in [
+        ("cpp", "Spinner"),
+        ("rust", "Spinner"),
+        ("graph", "Spinner"),
+        ("orch", "Orchestrator"),
+    ] {
+        let project = format!("samples/spinner_{language}");
+        if language == "graph" {
+            host.load_graph_module(
+                &mut world,
+                "spinner_graph",
+                repo().join(&project).join("graphs"),
+            )
+            .unwrap();
+        } else {
+            let output = ackee(&["build", &project], &repo());
+            assert!(output.status.success(), "{}", text(&output));
+            let modules = built_modules(&output);
+            assert_eq!(modules.len(), 1);
+            host.load_module(&mut world, &modules[0]).unwrap();
+        }
+        let entity = world.spawn_bundle(Transform::default());
+        host.add_script(
+            &mut world,
+            entity,
+            &format!("spinner_{language}.{component}"),
+        )
+        .unwrap();
+        entities.push(entity);
+    }
+    let mut max_height = 0.0_f32;
+    for frame in 0..600 {
+        let dt = [1.0 / 60.0, 1.0 / 30.0, 1.0 / 144.0][frame % 3];
+        host.update(&mut world, dt);
+        let reference = world.get::<Transform>(entities[0]).unwrap();
+        max_height = max_height.max(reference.translation.y.abs());
+        for (index, &entity) in entities.iter().enumerate().skip(1) {
+            let actual = world.get::<Transform>(entity).unwrap();
+            // Allow native floating-point differences without masking missing updates.
+            assert!(
+                reference.translation.abs_diff_eq(actual.translation, 1e-6),
+                "translation of entity {index} differs at frame {frame}: {reference:?} vs {actual:?}"
+            );
+            assert!(
+                reference.rotation.abs_diff_eq(actual.rotation, 1e-5),
+                "rotation of entity {index} differs at frame {frame}: {reference:?} vs {actual:?}"
+            );
+            assert_eq!(reference.scale, actual.scale);
+        }
+    }
+    assert!(max_height > 0.24, "the sample must actually bob");
+    assert!(
+        !world
+            .get::<Transform>(entities[0])
+            .unwrap()
+            .rotation
+            .abs_diff_eq(Default::default(), 0.01),
+        "the sample must actually rotate"
+    );
+    host.unload_all(&mut world);
+}
+
+/// Manual steady-state scripting benchmark for the three gameplay languages.
+///
+/// It intentionally asserts nothing about speed: absolute timing depends on the machine, its
+/// load and the build profile. What it does do is measure the three languages *fairly*.
+///
+/// Every language is built and warmed first, then the samples are taken round robin, one
+/// sample of each language per round. Taking all of one language's samples together makes the
+/// comparison a hostage to whatever else the machine was doing during that minute; round robin
+/// spreads any drift across all three. The minimum is reported beside the median because under
+/// contention the minimum is the better estimate of the uncontended cost -- a sample can be
+/// slowed by other processes but never speeded up by them. The spread between them is printed
+/// so a contaminated run is obvious instead of quietly becoming a "result".
+#[test]
+#[ignore = "manual performance measurement"]
+fn benchmark_spinner_scripting_layers() {
+    use std::time::{Duration, Instant};
+
+    use ackee_engine::prelude::{ScriptHost, Transform, World};
+
+    const WARMUP: usize = 2_000;
+    const FRAMES: usize = 100_000;
+    const SAMPLES: usize = 5;
+
+    struct Layer {
+        language: &'static str,
+        world: World,
+        host: ScriptHost,
+        entity: ackee_engine::ecs::Entity,
+        samples: Vec<Duration>,
+    }
+
+    let mut layers: Vec<Layer> = Vec::new();
+    // Same spinner with I/O enabled: isolates the driver cost from profile optimization.
+    let io_project = scratch("spinner-bench-io");
+    std::fs::write(io_project.join("ackee.toml"), format!(
+        "[project]\nname = \"spinner_orch_io\"\nlanguage = \"orchestrate\"\n[orchestrate]\nentry = {:?}\nio_driver = true\n",
+        repo().join("samples/spinner_orch/scripts/main.orch").to_string_lossy().replace('\\', "/")
+    )).unwrap();
+    for (language, component) in [
+        ("cpp", "Spinner"),
+        ("rust", "Spinner"),
+        ("graph", "Spinner"),
+        ("orch", "Orchestrator"),
+        ("orch_io", "Orchestrator"),
+    ] {
+        let project = if language == "orch_io" {
+            io_project.to_string_lossy().into_owned()
+        } else {
+            format!("samples/spinner_{language}")
+        };
+        let mut world = World::new();
+        let mut host = ScriptHost::new();
+        if language == "graph" {
+            // Graph projects have no built module: the host compiles the graphs itself.
+            host.load_graph_module(
+                &mut world,
+                "spinner_graph",
+                repo().join(&project).join("graphs"),
+            )
+            .unwrap();
+        } else {
+            let output = ackee(&["build", &project], &repo());
+            assert!(output.status.success(), "{}", text(&output));
+            let modules = built_modules(&output);
+            assert_eq!(modules.len(), 1);
+            host.load_module(&mut world, &modules[0]).unwrap();
+        }
+        let entity = world.spawn_bundle(Transform::default());
+        host.add_script(
+            &mut world,
+            entity,
+            &format!("spinner_{language}.{component}"),
+        )
+        .unwrap();
+        for _ in 0..WARMUP {
+            host.update(&mut world, 1.0 / 60.0);
+        }
+        layers.push(Layer {
+            language,
+            world,
+            host,
+            entity,
+            samples: Vec::with_capacity(SAMPLES),
+        });
+    }
+
+    for _ in 0..SAMPLES {
+        for layer in &mut layers {
+            let started = Instant::now();
+            for _ in 0..FRAMES {
+                layer.host.update(&mut layer.world, 1.0 / 60.0);
+            }
+            layer.samples.push(started.elapsed());
+            std::hint::black_box(layer.world.get::<Transform>(layer.entity).unwrap());
+        }
+    }
+
+    eprintln!("BENCH {FRAMES} frames per sample, {SAMPLES} samples round robin, {WARMUP} warmup");
+    for layer in &mut layers {
+        layer.samples.sort_unstable();
+        let per_frame = |d: Duration| d.as_nanos() as f64 / FRAMES as f64;
+        let best = per_frame(layer.samples[0]);
+        let median = per_frame(layer.samples[SAMPLES / 2]);
+        let worst = per_frame(layer.samples[SAMPLES - 1]);
+        eprintln!(
+            "BENCH spinner_{}: best {best:.1} ns/frame, median {median:.1}, worst {worst:.1} \
+             (spread {:.1}x -- above ~1.3x the machine was busy and these numbers are not \
+             steady state)",
+            layer.language,
+            worst / best.max(f64::MIN_POSITIVE),
+        );
+        layer.host.unload_all(&mut layer.world);
+    }
+}
+
+/// Manual breakdown of what an Orchestrate update costs, by building the same program with
+/// more and more of the work in it and taking the differences.
+///
+/// The spinner measures the whole stack at once, which cannot say whether the time goes to the
+/// generated scheduler (a channel send, an acknowledgement and a task wake-up per tick), to the
+/// engine host calls, or to the program's own arithmetic. These four programs separate them:
+/// an empty tick is the scheduler alone, and each step after it adds one kind of work.
+#[test]
+#[ignore = "manual performance measurement"]
+fn benchmark_orchestrate_overhead_breakdown() {
+    use std::time::{Duration, Instant};
+
+    use ackee_engine::prelude::{ScriptHost, Transform, World};
+
+    const WARMUP: usize = 2_000;
+    const FRAMES: usize = 20_000;
+    const SAMPLES: usize = 5;
+
+    // Each case is a whole project, so the programs differ only in their tick body.
+    let cases: [(&str, &str); 4] = [
+        ("empty", "on_tick(dt: float) {\n}\n"),
+        (
+            "one_call",
+            "on_tick(dt: float) {\n    let t = engine.elapsed()\n}\n",
+        ),
+        (
+            "five_calls",
+            "on_tick(dt: float) {\n    \
+             let me = engine.self_entity()\n    \
+             let t = engine.elapsed()\n    \
+             let p = engine.position(me)\n    \
+             let ok = engine.set_position(me, p)\n    \
+             let ok2 = engine.rotate_y(me, 0.0)\n}\n",
+        ),
+        (
+            "five_calls_and_math",
+            "on_tick(dt: float) {\n    \
+             let me = engine.self_entity()\n    \
+             let t = engine.elapsed()\n    \
+             let p = engine.position(me)\n    \
+             let ok = engine.set_position(me, p)\n    \
+             let ok2 = engine.rotate_y(me, t * dt * 0.5)\n}\n",
+        ),
+    ];
+
+    let dir = scratch("orch-breakdown");
+    let mut results: Vec<(&str, f64)> = Vec::new();
+    for (name, tick) in cases {
+        let module = format!("orch_bench_{name}");
+        let project = dir.join(&module);
+        std::fs::create_dir_all(project.join("scripts")).unwrap();
+        std::fs::write(
+            project.join("ackee.toml"),
+            format!(
+                "[project]\nname = \"{module}\"\nlanguage = \"orchestrate\"\n\n\
+                 [demo]\ncomponents = [\"Orchestrator\"]\n[orchestrate]\nio_driver = false\n"
+            ),
+        )
+        .unwrap();
+        std::fs::write(project.join("scripts/main.orch"), tick).unwrap();
+
+        let output = ackee(&["build", project.to_str().unwrap()], &repo());
+        assert!(output.status.success(), "{}", text(&output));
+        let modules = built_modules(&output);
+        assert_eq!(modules.len(), 1, "{}", text(&output));
+
+        let mut world = World::new();
+        let mut host = ScriptHost::new();
+        host.load_module(&mut world, &modules[0]).unwrap();
+        let entity = world.spawn_bundle(Transform::default());
+        host.add_script(&mut world, entity, &format!("{module}.Orchestrator"))
+            .unwrap();
+        for _ in 0..WARMUP {
+            host.update(&mut world, 1.0 / 60.0);
+        }
+        let mut samples = Vec::with_capacity(SAMPLES);
+        for _ in 0..SAMPLES {
+            let started = Instant::now();
+            for _ in 0..FRAMES {
+                host.update(&mut world, 1.0 / 60.0);
+            }
+            samples.push(started.elapsed());
+            std::hint::black_box(world.get::<Transform>(entity).unwrap());
+        }
+        samples.sort_unstable();
+        let per_frame = |d: Duration| d.as_nanos() as f64 / FRAMES as f64;
+        let best = per_frame(samples[0]);
+        eprintln!(
+            "BENCH orchestrate {name}: best {best:.1} ns/frame, median {:.1}, worst {:.1}",
+            per_frame(samples[SAMPLES / 2]),
+            per_frame(samples[SAMPLES - 1]),
+        );
+        results.push((name, best));
+        host.unload_all(&mut world);
+    }
+
+    eprintln!("BENCH breakdown (best of each, differences):");
+    let empty = results[0].1;
+    eprintln!("BENCH   empty ScriptHost + adapter + generated lifecycle: {empty:.1} ns");
+    for window in results.windows(2) {
+        let (from, to) = (&window[0], &window[1]);
+        eprintln!("BENCH   {} -> {}: {:+.1} ns", from.0, to.0, to.1 - from.1);
+    }
+}
+
+/// Runs an Orchestrate program with an empty tick in a long loop, so a sampling profiler can
+/// be attached to it (`sample <pid>` on macOS, `perf` on Linux) and say where an update's time
+/// actually goes. Prints its own pid and runs for `ACKEE_PROFILE_SECONDS` (default 20).
+#[test]
+#[ignore = "manual profiling aid"]
+fn profile_orchestrate_empty_tick() {
+    use std::time::{Duration, Instant};
+
+    use ackee_engine::prelude::{ScriptHost, Transform, World};
+
+    let seconds: u64 = std::env::var("ACKEE_PROFILE_SECONDS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(20);
+
+    let dir = scratch("orch-profile");
+    let module = "orch_profile_empty";
+    let project = dir.join(module);
+    std::fs::create_dir_all(project.join("scripts")).unwrap();
+    std::fs::write(
+        project.join("ackee.toml"),
+        format!(
+            "[project]\nname = \"{module}\"\nlanguage = \"orchestrate\"\n\n\
+             [demo]\ncomponents = [\"Orchestrator\"]\n"
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        project.join("scripts/main.orch"),
+        "on_tick(dt: float) {\n}\n",
+    )
+    .unwrap();
+    let output = ackee(&["build", project.to_str().unwrap()], &repo());
+    assert!(output.status.success(), "{}", text(&output));
+    let modules = built_modules(&output);
+
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, &modules[0]).unwrap();
+    let entity = world.spawn_bundle(Transform::default());
+    host.add_script(&mut world, entity, &format!("{module}.Orchestrator"))
+        .unwrap();
+
+    eprintln!(
+        "PROFILE pid {} ticking an empty Orchestrate program for {seconds}s -- attach now",
+        std::process::id()
+    );
+    let deadline = Instant::now() + Duration::from_secs(seconds);
+    let mut updates = 0u64;
+    while Instant::now() < deadline {
+        for _ in 0..1000 {
+            host.update(&mut world, 1.0 / 60.0);
+        }
+        updates += 1000;
+    }
+    eprintln!("PROFILE {updates} updates");
+    host.unload_all(&mut world);
+}
+
 #[test]
 fn cook_packs_a_games_assets() {
     let dir = scratch("cook");

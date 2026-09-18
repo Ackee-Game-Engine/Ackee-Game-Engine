@@ -1,0 +1,3 @@
+// The Spinner's arithmetic, in Rust, so it rounds exactly as the C++ and Rust Spinners do.
+// OrchestrateLang has no `sin`, and its numbers are f64 while the engine's transforms are f32.
+load_foreign "rust" "./spin_math.rs"

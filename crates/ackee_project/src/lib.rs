@@ -88,6 +88,10 @@ pub struct OrchestrateSection {
     /// The entry file, relative to the project directory.
     #[serde(default = "OrchestrateSection::default_entry")]
     pub entry: String,
+    /// Enable Tokio I/O for landlines and foreign code. Disable only for programs whose
+    /// complete dependency graph needs no asynchronous process or network I/O.
+    #[serde(default = "OrchestrateSection::default_io_driver")]
+    pub io_driver: bool,
 }
 
 impl OrchestrateSection {
@@ -96,12 +100,17 @@ impl OrchestrateSection {
     fn default_entry() -> String {
         Self::DEFAULT_ENTRY.into()
     }
+
+    fn default_io_driver() -> bool {
+        true
+    }
 }
 
 impl Default for OrchestrateSection {
     fn default() -> Self {
         Self {
             entry: Self::default_entry(),
+            io_driver: true,
         }
     }
 }
@@ -723,6 +732,17 @@ mod tests {
 
     #[test]
     fn orchestrate_projects_and_layers_parse_and_validate() {
+        assert!(OrchestrateSection::default().io_driver);
+        for (section, expected) in [
+            ("[orchestrate]", true),
+            ("[orchestrate]\nio_driver = false", false),
+        ] {
+            let manifest = Manifest::parse(&format!(
+                "[project]\nname = \"io_test\"\nlanguage = \"orchestrate\"\n{section}\n"
+            ))
+            .unwrap();
+            assert_eq!(manifest.orchestrate.unwrap().io_driver, expected);
+        }
         // An OrchestrateLang project may leave the section out and use the default entry.
         let standalone =
             Manifest::parse("[project]\nname = \"quests\"\nlanguage = \"orchestrate\"\n").unwrap();

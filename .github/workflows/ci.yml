@@ -65,6 +65,17 @@ jobs:
           target/debug/ackee run samples/spinner_cpp --frames 45 --screenshot spinner_cpp.png
           target/debug/ackee run samples/spinner_rust --frames 45 --screenshot spinner_rust.png
           cmp spinner_cpp.png spinner_rust.png
+      - name: Install Orchestrate compiler for spinner parity
+        if: runner.os == 'Linux' && matrix.toolchain == 'stable'
+        run: cargo install --git https://github.com/Immanuel-Fowler/OrchestrateLang --tag v0.4.0 --locked
+      - name: Spinner in C++, Rust and Orchestrate has matching transforms and screenshots
+        if: runner.os == 'Linux' && matrix.toolchain == 'stable'
+        shell: bash
+        env:
+          ACKEE_REQUIRE_ORCHESTRATE: "1"
+        run: |
+          cargo test -p ackee_cli --test cli spinner_orchestrate_matches_native_transforms -- --exact
+          target/debug/ackee parity spinner --out target/parity-orchestrate
       - name: Demo in C++, Rust and graphs plays and renders identically (replayed input)
         shell: bash
         run: |

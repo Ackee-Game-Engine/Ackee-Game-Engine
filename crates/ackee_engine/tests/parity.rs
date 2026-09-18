@@ -9,7 +9,7 @@ mod support;
 
 use ackee_engine::platform::InputRecording;
 use ackee_project::Project;
-use ackee_project::parity::{GRAPH, ParityTable};
+use ackee_project::parity::{GRAPH, ORCHESTRATE, ParityTable};
 
 #[test]
 fn samples_simulate_identically_in_every_language() {
@@ -29,7 +29,9 @@ fn samples_simulate_identically_in_every_language() {
             let module = match language {
                 "rust" => Some(Some(support::rust_module(&name))),
                 GRAPH => Some(None),
-                _ => support::cpp_module(&name).map(Some),
+                ORCHESTRATE => support::orchestrate_module(&name).map(Some),
+                "cpp" => support::cpp_module(&name).map(Some),
+                other => panic!("unknown parity language {other}"),
             };
             let Some(module) = module else {
                 continue;

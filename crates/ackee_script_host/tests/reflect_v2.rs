@@ -329,3 +329,50 @@ fn engine_functions_share_the_registry() {
     assert!(host.call_native(&mut world, "global", &[]).is_err());
     assert!(host.call_native(&mut world, "nope", &[]).is_err());
 }
+
+/// ABI 1.9: a module library is loaded once per process, but its components live in worlds, so
+/// a module keeping state per world (an Orchestrate program's runtime, a connection, a pool)
+/// needs to tell them apart. The engine gives each world an id that is unique in the process,
+/// never reused, and stable for the world's life.
+#[test]
+fn modules_can_tell_which_world_a_callback_belongs_to() {
+    fn world_id(host: &mut ScriptHost, world: &mut World, entity: ackee_ecs::Entity) -> i64 {
+        match host
+            .call_function(world, entity, RUST, "world_id_of", &[])
+            .unwrap()
+        {
+            Some(PropertyValue::I64(id)) => id,
+            other => panic!("world_id returned {other:?}"),
+        }
+    }
+
+    let mut world_a = World::new();
+    let mut host_a = ScriptHost::new();
+    host_a
+        .load_module(&mut world_a, common::probe_rust("a"))
+        .unwrap();
+    let entity_a = world_a.spawn_bundle(Transform::default());
+    host_a.add_script(&mut world_a, entity_a, RUST).unwrap();
+
+    let mut world_b = World::new();
+    let mut host_b = ScriptHost::new();
+    host_b
+        .load_module(&mut world_b, common::probe_rust("a"))
+        .unwrap();
+    let entity_b = world_b.spawn_bundle(Transform::default());
+    host_b.add_script(&mut world_b, entity_b, RUST).unwrap();
+
+    let a = world_id(&mut host_a, &mut world_a, entity_a);
+    let b = world_id(&mut host_b, &mut world_b, entity_b);
+    assert_ne!(a, b, "two worlds must not look like one to a module");
+    assert_ne!(a, 0, "a real callback always has a world");
+
+    // The id belongs to the world, not the call: asking again gives the same answer, and the
+    // engine's own view of it agrees with what the module sees.
+    assert_eq!(world_id(&mut host_a, &mut world_a, entity_a), a);
+    assert_eq!(a as u64, host_a.world_id());
+    assert_eq!(b as u64, host_b.world_id());
+
+    host_a.unload_all(&mut world_a);
+    host_b.unload_all(&mut world_b);
+}

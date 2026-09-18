@@ -1,0 +1,12 @@
+[project]
+name = "spinner_orch"
+language = "orchestrate"
+
+# The same spinning, bobbing cube as samples/spinner_cpp and samples/spinner_rust, written in
+# OrchestrateLang. `ackee parity` requires all three to render identically.
+[demo]
+components = ["Orchestrator"]
+
+# This program and its in-process math helper use no asynchronous process/network I/O.
+[orchestrate]
+io_driver = false

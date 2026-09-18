@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use ackee_project::Project;
-use ackee_project::parity::{GRAPH, ParitySample, ParityTable};
+use ackee_project::parity::{GRAPH, ORCHESTRATE, ParitySample, ParityTable};
 
 pub struct Options {
     pub samples: PathBuf,
@@ -130,10 +130,10 @@ fn check_sample(ackee: &Path, options: &Options, sample: &ParitySample) -> Vec<C
             format!("_{kind}")
         };
         let label = if kind.is_empty() { "packaged" } else { kind };
-        // Graphs are never linked into a player.
+        // Graph and Orchestrate modules do not support static linking.
         for &language in languages
             .iter()
-            .filter(|&&language| kind.is_empty() || language != GRAPH)
+            .filter(|&&language| kind.is_empty() || !matches!(language, GRAPH | ORCHESTRATE))
         {
             let dir = sample.project_dir(&options.samples, language);
             let dist = out.join("dist").join(format!(

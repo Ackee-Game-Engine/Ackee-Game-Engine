@@ -288,6 +288,12 @@ protected:
     /// Seconds since the game started.
     [[nodiscard]] double elapsed() const { return api().time_elapsed(context().host); }
 
+    /// Which world this callback belongs to: unique among the worlds of this process, never
+    /// reused, and the same for the world's whole life. A module library is loaded once per
+    /// process but its components live in worlds, so state a module keeps outside its
+    /// components (a runtime, a connection, a pool) must be keyed on this.
+    [[nodiscard]] std::uint64_t world_id() const { return api().world_id(context().host); }
+
     /// This entity's transform in world space. See get_local_transform() for the transform
     /// relative to its parent.
     [[nodiscard]] Transform get_transform() const { return get_transform(entity()).value_or(Transform{}); }

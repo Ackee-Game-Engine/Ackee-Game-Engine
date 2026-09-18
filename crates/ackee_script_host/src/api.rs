@@ -115,6 +115,7 @@ pub(crate) static HOST_API: AckeeApi = AckeeApi {
     terrain_height_at: api_terrain::terrain_height_at,
     terrain_normal_at: api_terrain::terrain_normal_at,
     terrain_layer_at: api_terrain::terrain_layer_at,
+    world_id: host_world_id,
 };
 
 /// State behind the opaque `host` pointer during script callbacks.
@@ -122,7 +123,7 @@ pub(crate) struct HostState {
     /// Valid only while a callback runs (set by [`HostState::call_object`]).
     world: *mut World,
     elapsed: f64,
-    despawns: Vec<Entity>,
+    pub(crate) despawns: Vec<Entity>,
     /// The host running the callbacks, for type lookups. Only read while callbacks run.
     pub(crate) script_host: *const ScriptHost,
     /// Objects whose callback or function is running; they can't be called or have their
@@ -136,17 +137,51 @@ pub(crate) struct HostState {
     pub(crate) engine_text: Vec<String>,
 }
 
+/// The vectors a callback pass fills and empties, kept by the host between passes so that a
+/// frame with instances allocates nothing: with fresh vectors, the first callback of every
+/// frame paid two allocations and the pass's end two frees, most of what an empty tick cost.
+#[derive(Default)]
+pub(crate) struct PassBuffers {
+    pub(crate) despawns: Vec<Entity>,
+    active_objects: Vec<*mut u8>,
+    active_entities: Vec<Entity>,
+    events: Vec<ScriptEvent>,
+    engine_text: Vec<String>,
+}
+
 impl HostState {
     pub(crate) fn new(host: &ScriptHost) -> Self {
+        Self::with_buffers(host, PassBuffers::default())
+    }
+
+    /// A state that starts with the given (empty) buffers; [`HostState::into_buffers`] gives
+    /// them back for the next pass.
+    pub(crate) fn with_buffers(host: &ScriptHost, buffers: PassBuffers) -> Self {
         Self {
             world: std::ptr::null_mut(),
             elapsed: host.elapsed,
-            despawns: Vec::new(),
+            despawns: buffers.despawns,
             script_host: host,
-            active_objects: Vec::new(),
-            active_entities: Vec::new(),
-            events: Vec::new(),
-            engine_text: Vec::new(),
+            active_objects: buffers.active_objects,
+            active_entities: buffers.active_entities,
+            events: buffers.events,
+            engine_text: buffers.engine_text,
+        }
+    }
+
+    /// The buffers, emptied, once the pass is over and everything in them was dealt with.
+    pub(crate) fn into_buffers(mut self) -> PassBuffers {
+        self.despawns.clear();
+        self.active_objects.clear();
+        self.active_entities.clear();
+        self.events.clear();
+        self.engine_text.clear();
+        PassBuffers {
+            despawns: self.despawns,
+            active_objects: self.active_objects,
+            active_entities: self.active_entities,
+            events: self.events,
+            engine_text: self.engine_text,
         }
     }
 
@@ -206,6 +241,26 @@ pub(crate) fn with_host<T>(
     .ok()
     .flatten()
     .unwrap_or(default)
+}
+
+/// ABI 1.9: which world this callback belongs to. Reads the id from the `ScriptHost` running
+/// the callback, so it needs no world and works in any callback the host makes.
+unsafe extern "C" fn host_world_id(host: *mut c_void) -> u64 {
+    if host.is_null() {
+        return 0;
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: modules only receive `host` pointers from `HostState::call_object`, which
+        // keeps the state valid for the callback; `script_host` outlives it (it owns the
+        // modules being called).
+        let state = unsafe { &*host.cast::<HostState>() };
+        if state.script_host.is_null() {
+            return 0;
+        }
+        // SAFETY: as above.
+        unsafe { &*state.script_host }.world_id()
+    }))
+    .unwrap_or(0)
 }
 
 unsafe extern "C" fn host_log(

@@ -1,0 +1,12 @@
+[project]
+name = "spinner_graph"
+language = "graph"
+
+# Phase 2 stand-in for scenes: the player spawns a cube and attaches these components.
+[demo]
+components = ["Spinner"]
+
+# The Spinner as a graph. It behaves exactly like samples/spinner_rust and samples/spinner_cpp.
+[[graphs]]
+name = "spinner_graph"
+dir = "graphs"

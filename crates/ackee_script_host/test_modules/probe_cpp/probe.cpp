@@ -306,6 +306,9 @@ public:
         return sum;
     }
 
+    /// ABI 1.9: the world this callback belongs to (see the Rust probe's world_id).
+    std::int64_t world_id_of() { return static_cast<std::int64_t>(world_id()); }
+
     Mood set_mood(Mood value) {
         const Mood previous = mood;
         mood = value;
@@ -358,6 +361,7 @@ public:
     ACKEE_FUNCTIONS(
         ACKEE_FUNCTION(add_item, ackee::graph, ackee::params("name", "count")),
         ACKEE_FUNCTION(total, ackee::pure, ackee::graph),
+        ACKEE_FUNCTION(world_id_of),
         ACKEE_FUNCTION(set_mood, ackee::params("mood")),
         ACKEE_FUNCTION(on_mood),
         ACKEE_FUNCTION(aim, ackee::server, ackee::reliable, ackee::params("target", "scale", "direction")),

@@ -10,6 +10,7 @@
 //! package = true            # also package both and compare the packaged runs
 //! static = true             # also package both with the module linked in, and compare
 //! graph = true              # also samples/blaster_graph, a graph-only project
+//! orchestrate = true        # also samples/blaster_orch; requires the Orchestrate compiler
 //! ```
 //!
 //! `ackee parity` (and `scripts/ci-local.sh parity`) runs each sample in the player for both
@@ -24,6 +25,8 @@ use serde::Deserialize;
 pub const LANGUAGES: [&str; 2] = ["cpp", "rust"];
 /// The suffix of a sample's graph-only project (`graph = true`).
 pub const GRAPH: &str = "graph";
+/// The suffix of a sample's Orchestrate project (`orchestrate = true`).
+pub const ORCHESTRATE: &str = "orch";
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -54,6 +57,10 @@ pub struct ParitySample {
     /// match too (dynamic and packaged; graphs are never linked in).
     #[serde(default)]
     pub graph: bool,
+    /// Also compare `samples/<name>_orch`. Requires the Orchestrate compiler;
+    /// dynamic packaging is supported, static linking is not.
+    #[serde(default)]
+    pub orchestrate: bool,
 }
 
 impl ParityTable {
@@ -87,12 +94,15 @@ impl ParityTable {
 }
 
 impl ParitySample {
-    /// The project directory suffixes to compare: `cpp`, `rust`, and `graph` when the sample
-    /// has a graph version. The first is the reference the others must match.
+    /// Project suffixes to compare, including optional graph/Orchestrate versions.
+    /// The first is the reference the others must match.
     pub fn languages(&self) -> Vec<&'static str> {
         let mut languages = LANGUAGES.to_vec();
         if self.graph {
             languages.push(GRAPH);
+        }
+        if self.orchestrate {
+            languages.push(ORCHESTRATE);
         }
         languages
     }
@@ -135,6 +145,11 @@ graph = true
         )
         .unwrap();
         assert_eq!(graph.samples[0].languages(), ["cpp", "rust", "graph"]);
+        let all = ParityTable::parse(
+            "[[sample]]\nname = \"spinner\"\nframes = 45\ngraph = true\norchestrate = true\n",
+        )
+        .unwrap();
+        assert_eq!(all.samples[0].languages(), ["cpp", "rust", "graph", "orch"]);
 
         let error = |text| ParityTable::parse(text).unwrap_err();
         assert!(

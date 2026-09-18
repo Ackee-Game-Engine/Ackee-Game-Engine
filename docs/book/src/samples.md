@@ -190,6 +190,20 @@ compares the packaged runs with the dynamic ones. `cargo test -p ackee_engine --
 simulates the samples that have a replay without a GPU. To add a sample, create
 `samples/<name>_cpp` and `samples/<name>_rust` and add it to the table; both checks pick it up.
 
+The Spinner also has a graph version in `samples/spinner_graph` and an Orchestrate version
+in `samples/spinner_orch`, enabled by `graph = true` and `orchestrate = true` in the parity
+table. `ackee parity spinner` compares all four screenshots and requires the Orchestrate
+compiler. The CLI integration test `spinner_orchestrate_matches_native_transforms` compares
+600 frames of rotation, position, and scale across all four with varying frame durations
+(position tolerance `1e-6`, quaternion component tolerance `1e-5`). Screenshots must still
+match byte for byte. The ignored `benchmark_spinner_scripting_layers` test in the same file
+times one `ScriptHost::update` per language on the same spinner.
+
+This sample uses a small in-process Rust foreign module for `f32` sine and angle arithmetic;
+its orchestration, host calls, and transform updates are Orchestrate. It establishes parity
+for the default spinner behavior, not pure-Orchestrate math, editable native-style properties,
+state restoration, or the full gameplay SDK.
+
 ## Graph interop
 
 ```bash

@@ -128,6 +128,19 @@ impl<'a> Context<'a> {
         Entity(self.raw.entity)
     }
 
+    /// Which world this callback belongs to: a number unique among the worlds of this process
+    /// that is never reused and stays the same for the world's whole life, hot reloads
+    /// included.
+    ///
+    /// A module library is loaded once per process, but its components live in worlds — a
+    /// game, play-in-editor with its client worlds, one test among several. State a module
+    /// keeps outside its components (a runtime, a connection, a pool) must be keyed on this,
+    /// or every world will share one copy of it.
+    pub fn world_id(&self) -> u64 {
+        // SAFETY: calling an engine function with the engine-provided host pointer.
+        unsafe { (self.api().world_id)(self.raw.host) }
+    }
+
     /// Seconds since the game started.
     pub fn elapsed(&self) -> f64 {
         // SAFETY: calling an engine function with the engine-provided host pointer.

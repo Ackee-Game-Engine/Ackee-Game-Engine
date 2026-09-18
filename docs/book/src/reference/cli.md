@@ -103,9 +103,10 @@ ackee parity [sample...] [--samples samples] [--out target/parity]
 ```
 
 Runs every sample in `<samples>/parity.toml` (or the named ones) in C++ and Rust (and as
-graphs, where the table says so) with the same input and checks that their screenshots and
+graphs or Orchestrate, where the table says so) with the same input and checks that their screenshots and
 reports are identical, for dynamic and (where the table says so) packaged and statically linked
-builds.
+builds. `orchestrate = true` adds `samples/<name>_orch` and requires the Orchestrate compiler;
+graph and Orchestrate versions are excluded from static-link checks.
 
 ## Environment variables
 
@@ -167,4 +168,3 @@ It listens on `--listen` (default: every interface, on the `[net]` port), steps 
 minute; `--quiet` turns both off). It runs until it's stopped, or for `--frames` frames; then it
 disconnects its clients and writes `--report`. Started without a module or scene, it reads
 `server.toml` next to itself.
-

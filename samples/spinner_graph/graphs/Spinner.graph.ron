@@ -1,0 +1,65 @@
+// Spins its entity around the Y axis and bobs it up and down.
+// The graph version of Spinner in samples/spinner_rust/src/lib.rs, operation for operation:
+// rotation = normalize(rotation_y(to_radians(degrees_per_second) * dt) * rotation)
+// translation.y = bob_height * sin(f32(elapsed) * bob_speed)
+(
+    version: 1,
+    kind: Component,
+    variables: [
+        (name: "degrees_per_second", type: "f32", default: Some(90.0)),
+        (name: "bob_height", type: "f32", default: Some(0.25)),
+        (name: "bob_speed", type: "f32", default: Some(2.0)),
+    ],
+    event_graphs: [
+        (
+            name: "EventGraph",
+            nodes: [
+                (id: 1, key: "event.Tick", pos: (0.0, 0.0)),
+                // Spin.
+                (id: 2, key: "self.get.degrees_per_second", pos: (-680.0, 200.0)),
+                (id: 3, key: "math.ToRadians.f32", pos: (-440.0, 200.0)),
+                (id: 4, key: "math.Multiply.f32", pos: (-200.0, 200.0)),
+                (id: 5, key: "math.RotationY.quat", pos: (40.0, 200.0)),
+                (id: 6, key: "native.rotation", pos: (40.0, 320.0)),
+                (id: 7, key: "math.Multiply.quat", pos: (280.0, 200.0)),
+                (id: 8, key: "math.Normalize.quat", pos: (520.0, 200.0)),
+                (id: 9, key: "native.set_rotation", pos: (760.0, 0.0)),
+                // Bob.
+                (id: 10, key: "native.elapsed", pos: (-920.0, 520.0)),
+                (id: 11, key: "convert.f64.f32", pos: (-680.0, 520.0)),
+                (id: 12, key: "self.get.bob_speed", pos: (-680.0, 640.0)),
+                (id: 13, key: "math.Multiply.f32", pos: (-440.0, 520.0)),
+                (id: 14, key: "math.Sin.f32", pos: (-200.0, 520.0)),
+                (id: 15, key: "self.get.bob_height", pos: (-200.0, 640.0)),
+                (id: 16, key: "math.Multiply.f32", pos: (40.0, 520.0)),
+                (id: 17, key: "native.location", pos: (40.0, 760.0)),
+                (id: 18, key: "math.Break.vec3", pos: (280.0, 760.0)),
+                (id: 19, key: "math.Make.vec3", pos: (520.0, 520.0)),
+                (id: 20, key: "native.set_location", pos: (1040.0, 0.0)),
+            ],
+            links: [
+                (from: (2, "Value"), to: (3, "Value")),
+                (from: (3, "Result"), to: (4, "A")),
+                (from: (1, "DeltaSeconds"), to: (4, "B")),
+                (from: (4, "Result"), to: (5, "Angle")),
+                (from: (5, "Result"), to: (7, "A")),
+                (from: (6, "Result"), to: (7, "B")),
+                (from: (7, "Result"), to: (8, "Value")),
+                (from: (8, "Result"), to: (9, "rotation")),
+                (from: (10, "Result"), to: (11, "Value")),
+                (from: (11, "Result"), to: (13, "A")),
+                (from: (12, "Value"), to: (13, "B")),
+                (from: (13, "Result"), to: (14, "Value")),
+                (from: (15, "Value"), to: (16, "A")),
+                (from: (14, "Result"), to: (16, "B")),
+                (from: (17, "Result"), to: (18, "Value")),
+                (from: (18, "X"), to: (19, "X")),
+                (from: (16, "Result"), to: (19, "Y")),
+                (from: (18, "Z"), to: (19, "Z")),
+                (from: (19, "Result"), to: (20, "location")),
+                (from: (1, "then"), to: (9, "exec")),
+                (from: (9, "then"), to: (20, "exec")),
+            ],
+        ),
+    ],
+)

@@ -374,11 +374,21 @@ impl World {
     /// All live entities that have the component `id` (for runtime-typed code such as
     /// script dispatch, which cannot name the component type statically).
     pub fn entities_with(&self, id: ComponentId) -> Vec<Entity> {
-        self.archetypes
-            .iter()
-            .filter(|archetype| archetype.has(id))
-            .flat_map(|archetype| archetype.entities.iter().copied())
-            .collect()
+        let mut entities = Vec::new();
+        self.entities_with_into(id, &mut entities);
+        entities
+    }
+
+    /// [`World::entities_with`] into a vector the caller keeps (cleared first), so a caller
+    /// that asks every frame allocates nothing once it has grown.
+    pub fn entities_with_into(&self, id: ComponentId, out: &mut Vec<Entity>) {
+        out.clear();
+        out.extend(
+            self.archetypes
+                .iter()
+                .filter(|archetype| archetype.has(id))
+                .flat_map(|archetype| archetype.entities.iter().copied()),
+        );
     }
 
     // ----- Queries -----------------------------------------------------------------------

@@ -1,0 +1,2 @@
+spin(degrees_per_second: float, dt: float) -> float
+bob(bob_height: float, elapsed: float, bob_speed: float) -> float

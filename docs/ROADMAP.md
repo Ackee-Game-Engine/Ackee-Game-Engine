@@ -132,6 +132,7 @@ Phases that run in parallel take the next free minor when they merge, so the num
 | 1.6 | 8 (done) | Ragdoll control: modes, state, impulses on bones, strength, bone transforms, getting up, rays naming the bone hit |
 | 1.7 | 9 (done) | Network roles, authority and ownership, `net_spawn`, RPC calls, `on_rep_notify`, client connection callbacks (per-connection input needed no ABI change) |
 | 1.8 | 12 (done) | Terrain height, normal and layer queries (Phase 10's `ACKEE_LANGUAGE_GRAPH` is informational and needed no minor) |
+| 1.9 | OrchestrateLang (done) | `world_id`: which world a callback belongs to, so a module library shared by several worlds can keep per-world state (an Orchestrate program's runtime) apart |
 | later | 11 (deferred) | Platform queries, save-store access |
 
 ### Dependencies
@@ -662,12 +663,14 @@ OrchestrateLang (github.com/Immanuel-Fowler/OrchestrateLang), a language that co
 
 - [x] **Projects:** `language = "orchestrate"`, and `[orchestrate] entry` in any project for a layer module `<project>_orch` (loaded after the project's module, before graph modules). `ackee new --lang orchestrate`.
 - [x] **Build:** the engine prelude merged with the entry, `orchestrate build --lib`, and a generated module crate built with Cargo; `ackee build`, `run`, `run --server`, `edit` and `package` handle several modules. `ACKEE_ORCHESTRATE` names the compiler. `--static` refuses OrchestrateLang modules.
-- [x] **Runtime** (`sdk/rust/ackee_orchestrate`, ADR 0029): the `Orchestrator` component with a current-thread runtime per instance, the `host engine` functions over the Rust SDK, `send` / `message` for C++, Rust and graphs, `ACKEE_LANGUAGE_ORCHESTRATE`, and library pinning so hot reload never unloads code Tokio may still use.
+- [x] **Runtime** (`sdk/rust/ackee_orchestrate`, ADR 0029): the `Orchestrator` component, the `host engine` functions over the Rust SDK, `send` / `message` for C++, Rust and graphs, `ACKEE_LANGUAGE_ORCHESTRATE`, and library pinning so hot reload never unloads code Tokio may still use.
+- [x] **One program per module per world:** an Orchestrate program is the world's scripting layer, so it owns one current-thread runtime and every worker, event, task and landline runs inside it. The first Orchestrator of a module to begin play in a world claims it; a second one logs an error naming the entity that has it and stays stopped (`is_duplicate`), without starting a runtime of its own. Ownership is recorded per world in the module library (`Mutex<BTreeMap<WorldId, Entity>>`), keyed on ABI 1.9's `world_id` — a counter per `ScriptHost`, unique in the process and never reused — so the server's and clients' worlds, the editor's play-in-editor worlds and the worlds of one test never share a program. Every stop path (end of play, a failed start or tick, `stop_orch()`, `Drop` during hot reload) releases the claim exactly once, so a reload leaves exactly one program.
 - [x] **Sample:** `samples/orchestrate_showcase_rust` and `samples/orchestrate_showcase_assets`: a Rust `Beacon`, an OrchestrateLang director that pulses it and hears back, and a Python quest log that sets the status line.
-- [ ] **Later:** `--static` linking, typed ticks, saving program state, bundling Python with packages, web builds, and starting one Orchestrator per game without an entity.
+- [x] **Spinner parity:** `samples/spinner_orch` joins C++/Rust in `ackee parity spinner`; the CLI test compares transforms over 600 variable-duration frames. The Orchestrate version uses a Rust foreign module for matching `f32` arithmetic. This checks default spinner behavior, not full SDK/property/save parity. The stable Linux CI job installs Orchestrate 0.4.0 and requires the transform and screenshot checks.
+- [ ] **Later:** `--static` linking, typed ticks, saving program state, bundling Python with packages, web builds, and starting the world's Orchestrator without an entity (the program is already the world's; only the component that carries it still lives on one).
 
 **Done when:**
-- [x] `ackee_project`, `ackee_orchestrate` and `ackee_cli` unit tests cover the manifest, the session lifecycle, context handling, the prelude and the generated crate.
+- [x] `ackee_project`, `ackee_orchestrate` and `ackee_cli` unit tests cover the manifest, the session lifecycle, context handling, the prelude and the generated crate, plus the world registry: a duplicate Orchestrator starting no second program, ending one letting the next take the world, two worlds each running their own, hot reload recreating exactly one, and every shutdown path releasing the world once. `crates/ackee_script_host/tests/reflect_v2.rs` checks that a real module in two worlds is told two different ids, matching the host's.
 - [x] `crates/ackee_cli/tests/cli.rs` builds an OrchestrateLang project and a layer project, checks the merged entry and refuses `--static` (skipped without `orchestrate`, required with `ACKEE_REQUIRE_ORCHESTRATE=1`).
 - [ ] CI installs the OrchestrateLang compiler and runs those tests, and the showcase sample runs headless in CI.
 

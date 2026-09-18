@@ -86,6 +86,42 @@ pub fn cpp_module(name: &str) -> Option<PathBuf> {
         .clone()
 }
 
+/// Builds an Orchestrate sample through the same compiler/adapter pipeline as the CLI.
+pub fn orchestrate_module(name: &str) -> Option<PathBuf> {
+    let compiler = std::env::var_os("ACKEE_ORCHESTRATE").unwrap_or_else(|| "orchestrate".into());
+    if Command::new(compiler).arg("--help").output().is_err() {
+        assert!(
+            std::env::var_os("ACKEE_REQUIRE_ORCHESTRATE").is_none(),
+            "Orchestrate compiler required"
+        );
+        eprintln!("skipping Orchestrate sample {name}: compiler unavailable");
+        return None;
+    }
+    let output = Command::new(env!("CARGO"))
+        .args(["run", "--quiet", "-p", "ackee_cli", "--", "build"])
+        .arg(root().join("samples").join(name))
+        .current_dir(root())
+        .output()
+        .expect("Cargo runs the Ackee builder");
+    assert!(
+        output.status.success(),
+        "building {name}: {}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let modules: Vec<PathBuf> = String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| line.strip_prefix("built "))
+        .map(|path| PathBuf::from(path.trim()))
+        .collect();
+    assert_eq!(
+        modules.len(),
+        1,
+        "standalone parity sample {name} must build one module"
+    );
+    modules.into_iter().next()
+}
+
 /// A fresh directory under `target/ackee-test-scratch`.
 pub fn scratch(group: &str, name: &str) -> PathBuf {
     let dir = root()

@@ -11,7 +11,9 @@ publish = false
 [dependencies]
 ackee.workspace = true
 # Generated OrchestrateLang libraries run on a Tokio runtime the component owns.
-tokio = { version = "1.35", features = ["rt"] }
+# `rt` to build the program's runtime, `time` so it can be given the timer driver without
+# the IO driver (see `Settings::io_driver`).
+tokio = { version = "1.35", features = ["rt", "time"] }
 
 # Pinning the module library in memory, so hot reload never unloads code Tokio still uses.
 [target.'cfg(unix)'.dependencies]
@@ -22,3 +24,10 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+# The runtime-cost measurement builds the same channel-and-acknowledgement shape the generated
+# programs use, so it needs the pieces of Tokio they use; the crate itself needs only `rt`.
+# `full` matches what the generated programs are built with: crucially it compiles in
+# the IO driver, which `enable_all` then turns on.
+tokio = { version = "1.35", features = ["full"] }

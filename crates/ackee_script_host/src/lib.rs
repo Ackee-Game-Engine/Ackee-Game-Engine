@@ -111,6 +111,8 @@ struct Module {
 
 /// Owns loaded modules and script type records. Store it as a world resource.
 pub struct ScriptHost {
+    /// This world's id (ABI 1.9's `world_id`): unique in this process and never reused.
+    id: u64,
     modules: Vec<Module>,
     /// Type records are heap-allocated and never freed or moved, because script
     /// slots in the ECS point at them (see [`ScriptSlot`]).
@@ -132,6 +134,11 @@ pub struct ScriptHost {
     graph_assets: HashMap<String, (String, ackee_graph::GraphAsset)>,
     /// Delivered events some graph handles, run at the start of the next update.
     graph_events: Vec<ScriptEvent>,
+    /// The entities a callback pass visits, kept between passes: without it every type with
+    /// an instance cost an allocation and a free per frame, most of what an empty tick cost.
+    entity_buffer: Vec<Entity>,
+    /// The callback pass's vectors, kept between passes for the same reason.
+    pass_buffers: api::PassBuffers,
 }
 
 /// Input for a script's entity from somewhere other than this machine's devices: on a
@@ -220,7 +227,12 @@ impl Drop for ScriptHost {
 
 impl ScriptHost {
     pub fn new() -> Self {
+        // A module library is shared by every world in the process, so a module that keeps
+        // per-world state needs an id that is never reused. A counter gives that; an address
+        // would not, since a freed host's memory can be handed out again.
+        static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         Self {
+            id: NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             modules: Vec::new(),
             types: Vec::new(),
             type_by_name: HashMap::new(),
@@ -233,7 +245,16 @@ impl ScriptHost {
             graph_libraries: HashMap::new(),
             graph_assets: HashMap::new(),
             graph_events: Vec::new(),
+            entity_buffer: Vec::new(),
+            pass_buffers: api::PassBuffers::default(),
         }
+    }
+
+    /// This world's id, as modules see it through the ABI's `world_id`. Unique among the
+    /// worlds of this process, never reused, and stable for the world's whole life (a hot
+    /// reload replaces modules, not the host).
+    pub fn world_id(&self) -> u64 {
+        self.id
     }
 
     /// Sends calls to RPC-flagged functions through `router` (see [`FunctionRouter`]);
@@ -1051,8 +1072,8 @@ impl ScriptHost {
     /// Publishes events raised by the engine itself (physics contacts, triggers, broken joints)
     /// through the same registry as gameplay events: subscribers see them, and so does
     /// [`ScriptHost::take_events`].
-    pub fn publish(&mut self, events: Vec<ScriptEvent>) {
-        self.deliver(events);
+    pub fn publish(&mut self, mut events: Vec<ScriptEvent>) {
+        self.deliver(&mut events);
     }
 
     /// Takes the events delivered since the last frame update began (or since last taken).
@@ -1062,15 +1083,20 @@ impl ScriptHost {
 
     /// Applies what callbacks requested: despawns, then event delivery.
     fn finish(&mut self, world: &mut World, mut state: HostState) {
-        let events = std::mem::take(&mut state.events);
-        for entity in state.take_despawns() {
+        let mut events = std::mem::take(&mut state.events);
+        let mut despawns = state.take_despawns();
+        for entity in despawns.drain(..) {
             self.despawn(world, entity);
         }
-        self.deliver(events);
+        self.deliver(&mut events);
+        state.events = events;
+        state.despawns = despawns;
+        self.pass_buffers = state.into_buffers();
     }
 
-    fn deliver(&mut self, events: Vec<ScriptEvent>) {
-        for event in &events {
+    /// Delivers `events`, moving them out and leaving the vector empty with its capacity.
+    fn deliver(&mut self, events: &mut Vec<ScriptEvent>) {
+        for event in events.iter() {
             let handled = self.types.iter().any(|&ty| {
                 // SAFETY: type records are never freed.
                 let ty = unsafe { ty.as_ref() };
@@ -1082,14 +1108,14 @@ impl ScriptHost {
                 self.graph_events.push(event.clone());
             }
         }
-        for event in &events {
+        for event in events.iter() {
             for (name, handler) in &mut self.event_handlers {
                 if *name == event.name {
                     handler(event);
                 }
             }
         }
-        self.events.extend(events);
+        self.events.append(events);
     }
 
     fn find_property(
@@ -1336,7 +1362,9 @@ impl ScriptHost {
         callback_name: &str,
         callback: impl Fn(&slot::ScriptVTable) -> Option<ackee_script_api::AckeeTickFn>,
     ) {
-        let mut state = HostState::new(self);
+        let buffers = std::mem::take(&mut self.pass_buffers);
+        let mut state = HostState::with_buffers(self, buffers);
+        let mut entities = std::mem::take(&mut self.entity_buffer);
 
         for &ty_ptr in &self.types {
             // SAFETY: type records are never freed and not mutated during update.
@@ -1348,7 +1376,9 @@ impl ScriptHost {
             }
             let _scope = ackee_core::profile::is_enabled()
                 .then(|| ackee_core::profile::scope(ty.qualified_name.clone()));
-            for entity in world.entities_with(ty.component_id) {
+            // A snapshot: callbacks may spawn and despawn.
+            world.entities_with_into(ty.component_id, &mut entities);
+            for &entity in &entities {
                 if only.is_some_and(|only| !only.contains(&entity)) {
                     continue;
                 }
@@ -1407,6 +1437,7 @@ impl ScriptHost {
             }
         }
 
+        self.entity_buffer = entities;
         self.finish(world, state);
     }
 
@@ -1468,7 +1499,7 @@ impl ScriptHost {
         }
         // Despawns requested from on_end_play are applied too (without recursion limits
         // they could cascade forever, so only direct requests are honoured).
-        let events = std::mem::take(&mut state.events);
+        let mut events = std::mem::take(&mut state.events);
         let extra = state.take_despawns();
         let despawned = world.despawn(entity);
         for other in extra {
@@ -1476,7 +1507,7 @@ impl ScriptHost {
                 world.despawn(other);
             }
         }
-        self.deliver(events);
+        self.deliver(&mut events);
         despawned
     }
 

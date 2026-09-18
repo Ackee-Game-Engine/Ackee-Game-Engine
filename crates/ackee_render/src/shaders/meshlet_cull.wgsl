@@ -91,7 +91,12 @@ const CONTROL_OCCLUDED: u32 = 8u;
 // Surviving draws first (`counts.z` of them at most), then the deferred meshlets.
 @group(0) @binding(6) var<storage, read_write> scratch: array<VisibleMeshlet>;
 @group(0) @binding(7) var<storage, read_write> control: array<atomic<u32>>;
-@group(0) @binding(8) var depth_pyramid: texture_2d<f32>;
+// One `(x, y, z)` per bucket and phase, for the mesh-shader path's draws: `x` is a workgroup
+// per meshlet kept, and `y` and `z` are the one the CPU wrote. Written here rather than copied
+// out of `draws` afterwards, because every view needs its own and a copy per bucket per view is
+// five hundred commands a frame.
+@group(0) @binding(8) var<storage, read_write> tasks: array<atomic<u32>>;
+@group(0) @binding(9) var depth_pyramid: texture_2d<f32>;
 
 @compute @workgroup_size(64)
 fn cs_instance_cull(@builtin(global_invocation_id) id: vec3<u32>) {
@@ -191,6 +196,7 @@ fn cs_meshlet_deferred(@builtin(global_invocation_id) id: vec3<u32>) {
 fn append(bucket_in_phase: u32, instance: u32, meshlet: u32) {
     let bucket = cull.flags.x + bucket_in_phase;
     let slot = atomicAdd(&draws[bucket].instance_count, 1u);
+    atomicAdd(&tasks[bucket * 3u], 1u);
     atomicAdd(&control[cull.offsets.y + CONTROL_VISIBLE], 1u);
     let at = draws[bucket].first_visible + slot;
     if at < arrayLength(&visible) {

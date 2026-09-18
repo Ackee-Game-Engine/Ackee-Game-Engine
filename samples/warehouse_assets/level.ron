@@ -1,18 +1,19 @@
 // The warehouse, shared by samples/warehouse_rust and samples/warehouse_cpp.
 //
-// Twenty aisles of racking fifty bays long, four shelves high, five props to a shelf: twenty
-// thousand crates, barrels and pipe bundles on twelve hundred and fifty bays of steel. None of
-// it is in this file. The `Warehouse` component builds it at begin-play from the prefabs
+// Twenty rows of racking fifty bays long, four shelves high, five props to a shelf: twenty
+// thousand crates, barrels and pipe bundles on a thousand bays of steel. None of it is in this
+// file. The `Warehouse` component builds it at begin-play from the prefabs
 // `make_warehouse_assets` wrote, because a scene naming each instance would be two megabytes of
 // RON saying the same thing ninety-six ways — and because the point of the sample is what the
 // *GPU* does with twenty thousand draws, not what a scene loader does with them.
 //
 // It is a warehouse because a warehouse is the one scene where every kind of culling has
 // something to do at the same time. Down an aisle, most of the building is off the sides of the
-// frame (frustum); every crate shows the camera one face of six (cones); and the rack in front
-// hides the four aisles behind it (occlusion, and the thing a depth pyramid is for). The
-// fly-through runs the length of one aisle and then crosses the ends of the others, so a run
-// sees the case where everything is hidden and the case where nothing is.
+// frame (frustum); every crate shows the camera one face of six (cones); and the wall of racking
+// beside it hides every aisle past it (occlusion, and the thing a depth pyramid is for). The
+// fly-through runs the length of one aisle, crosses the end past every other aisle's mouth, and
+// comes back up the aisle six over — so a run sees the case where everything is hidden and the
+// case where it all opens up at once.
 //
 // The forklift and the conveyor crates are here so the scene is not all still geometry: they
 // move every frame, through the same draws, and their shadows move with them.
@@ -36,9 +37,11 @@
             name: Some("Camera"),
             transform: (translation: (0.0, 1.8, 112.0), look_at: Some((0.0, 1.8, 0.0))),
             camera: Some((fov_degrees: 70.0, near: 0.1, far: 320.0, clear_color: (0.04, 0.045, 0.055, 1.0))),
-            // Down the middle aisle and then across the ends. See FlyThrough in the samples.
+            // A loop of four legs: down one aisle, across the far end, up the aisle six over,
+            // and back across. `across` is a multiple of the aisle pitch, so the second aisle
+            // leg is down an aisle rather than through a rack.
             components: [(type: "FlyThrough", properties: {
-                "aisle_seconds": 9.0, "cross_seconds": 6.0, "speed": 13.0, "height": 1.8,
+                "speed": 13.0, "height": 1.8, "reach": 118.0, "across": 42.0,
             })],
         ),
         (
@@ -47,24 +50,25 @@
         ),
 
         // ----- The floor ---------------------------------------------------------------------
-        // Two hundred and forty metres square: the racking is ninety across and two hundred and
-        // thirty deep, and the floor reaches past it so the far end is not an edge in the air.
+        // Three hundred metres square: the racking is a hundred and thirty across and two
+        // hundred and thirty deep, and the floor reaches past it so the far end is not an edge
+        // in the air.
         (
             name: Some("Floor"),
-            transform: (scale: (240.0, 1.0, 240.0)),
-            mesh: Some(Plane(uv_repeat: 60.0)),
+            transform: (scale: (300.0, 1.0, 300.0)),
+            mesh: Some(Plane(uv_repeat: 75.0)),
             material: Some((base_color: (0.22, 0.225, 0.235, 1.0), roughness: 0.75, metallic: 0.05)),
         ),
 
         // ----- The racking and everything on it ------------------------------------------------
-        // Spawns 1,250 bays of racking and 20,000 props at begin-play. The numbers here are the
-        // ones make_warehouse_assets built the rack model around; changing one without the other
-        // leaves the crates hanging in the air.
+        // Spawns 1,000 bays of racking and 20,000 props at begin-play. The shelf numbers here
+        // are the ones make_warehouse_assets built the rack model around; changing one without
+        // the other leaves the crates hanging in the air.
         (
             name: Some("Warehouse"),
             components: [(type: "Warehouse", properties: {
                 "aisles": 20.0, "bays": 50.0, "shelves": 4.0, "slots": 5.0,
-                "aisle_pitch": 4.6, "bay_pitch": 4.6, "slot_pitch": 0.85,
+                "aisle_pitch": 7.0, "bay_pitch": 4.6, "slot_pitch": 0.85,
                 "shelf_base": 0.9, "shelf_height": 1.05,
             })],
         ),

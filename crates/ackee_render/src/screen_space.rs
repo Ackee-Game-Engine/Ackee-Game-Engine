@@ -184,6 +184,7 @@ impl ScreenSpace {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         full: bool,
+        mesh_shaders: bool,
         shaders: &ScreenShaders<'_>,
         material_layout: &wgpu::BindGroupLayout,
         vertex: &MotionVertexLayouts<'_>,
@@ -207,15 +208,24 @@ impl ScreenSpace {
         };
         let vertex_stage = wgpu::ShaderStages::VERTEX;
         let fragment = wgpu::ShaderStages::FRAGMENT;
+        // The GPU-driven path's pre-pass draws through a mesh shader where the adapter has
+        // one, and it reads the same view and the same objects, so those two entries are
+        // visible to that stage as well. The flag is off on an adapter without the feature:
+        // asking for the stage there is a validation error.
+        let mesh_stage = if mesh_shaders {
+            vertex_stage | wgpu::ShaderStages::MESH
+        } else {
+            vertex_stage
+        };
         let view_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("ackee motion view layout"),
-            entries: &[buffer_entry(0, uniform, false, vertex_stage)],
+            entries: &[buffer_entry(0, uniform, false, mesh_stage)],
         });
         let object_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("ackee motion object layout"),
             entries: &[
-                buffer_entry(0, object_type, !full, vertex_stage),
-                buffer_entry(1, object_type, !full, vertex_stage),
+                buffer_entry(0, object_type, !full, mesh_stage),
+                buffer_entry(1, object_type, !full, mesh_stage),
             ],
         });
         let skin_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {

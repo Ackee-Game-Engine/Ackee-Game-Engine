@@ -10,6 +10,10 @@
 //
 // Skinned meshes are not here: they stay on the vertex path, where their pose is applied.
 
+#ifdef MESH_SHADERS
+enable wgpu_mesh_shader;
+#endif
+
 #include "common/object.wgsl"
 #include "common/material.wgsl"
 #include "common/depth.wgsl"
@@ -78,6 +82,12 @@ fn vs_meshlet_motion(
     let at = meshlet.triangle_offset + vertex;
     let local = meshlet_local_index(meshlet_triangle_table[at / 4u], at);
     let index = meshlet_vertex_table[meshlet.vertex_offset + local] * MESHLET_VERTEX_FLOATS;
+    return motion_vertex(instance.data.x, index);
+}
+
+// One arena vertex of object `object`, at `index` floats into the arena, as the pre-pass
+// shades it. Shared by the vertex entry above and the mesh one below.
+fn motion_vertex(object_index: u32, index: u32) -> MotionOut {
     let position = vec3<f32>(
         meshlet_vertices[index],
         meshlet_vertices[index + 1u],
@@ -95,13 +105,13 @@ fn vs_meshlet_motion(
         meshlet_vertices[index + 11u],
     );
 
-    let object = objects[instance.data.x];
+    let object = objects[object_index];
     let local_position = vec4<f32>(position, 1.0);
     let world = object.model * local_position;
     var out: MotionOut;
     out.clip_position = view.view_proj * world;
     out.current = view.current * world;
-    out.previous = view.previous * (previous_models[instance.data.x] * local_position);
+    out.previous = view.previous * (previous_models[object_index] * local_position);
     out.uv = vec2<f32>(meshlet_vertices[index + 6u], meshlet_vertices[index + 7u]);
     out.uv1 = vec2<f32>(meshlet_vertices[index + 12u], meshlet_vertices[index + 13u]);
     out.normal = (object.normal_matrix * vec4<f32>(normal, 0.0)).xyz;
@@ -150,6 +160,49 @@ fn motion_targets(in: MotionOut, front_facing: bool) -> MotionTargets {
     );
     return out;
 }
+
+#ifdef MESH_SHADERS
+// The same geometry through a mesh shader, where the adapter has one; see meshlet_shadow.wgsl
+// for why a depth-only pass is where that matters.
+struct MotionPrimitive {
+    @builtin(triangle_indices) indices: vec3<u32>,
+};
+
+struct MotionMeshOutput {
+    @builtin(vertex_count) vertex_count: u32,
+    @builtin(vertices) vertices: array<MotionOut, 64>,
+    @builtin(primitive_count) primitive_count: u32,
+    @builtin(primitives) primitives: array<MotionPrimitive, 124>,
+};
+
+var<workgroup> motion_mesh_out: MotionMeshOutput;
+
+@mesh(motion_mesh_out) @workgroup_size(64)
+fn ms_meshlet_motion(
+    @builtin(workgroup_id) group: vec3<u32>,
+    @builtin(local_invocation_index) lane: u32,
+) {
+    let pair = meshlet_visible[meshlet_draw.base.x + group.x];
+    let instance = meshlet_instances[pair.x];
+    let meshlet = meshlet_table[instance.data.z + pair.y];
+    // Every lane writes the same counts, so the control flow that sets them is uniform.
+    motion_mesh_out.vertex_count = meshlet.vertex_count;
+    motion_mesh_out.primitive_count = meshlet.triangle_count;
+
+    if lane < meshlet.vertex_count {
+        let index = meshlet_vertex_table[meshlet.vertex_offset + lane] * MESHLET_VERTEX_FLOATS;
+        motion_mesh_out.vertices[lane] = motion_vertex(instance.data.x, index);
+    }
+    for (var t = lane; t < meshlet.triangle_count; t += 64u) {
+        let corner = meshlet.triangle_offset + t * 3u;
+        motion_mesh_out.primitives[t].indices = vec3<u32>(
+            meshlet_local_index(meshlet_triangle_table[corner / 4u], corner),
+            meshlet_local_index(meshlet_triangle_table[(corner + 1u) / 4u], corner + 1u),
+            meshlet_local_index(meshlet_triangle_table[(corner + 2u) / 4u], corner + 2u),
+        );
+    }
+}
+#endif
 
 @fragment
 fn fs_meshlet_motion(in: MotionOut, @builtin(front_facing) front_facing: bool) -> MotionTargets {

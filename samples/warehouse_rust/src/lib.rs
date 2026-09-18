@@ -58,7 +58,7 @@ impl Default for Warehouse {
             bays: 50.0,
             shelves: 4.0,
             slots: 5.0,
-            aisle_pitch: 4.6,
+            aisle_pitch: 7.0,
             bay_pitch: 4.6,
             slot_pitch: 0.85,
             shelf_base: 0.9,
@@ -107,13 +107,13 @@ impl Behaviour for Warehouse {
                 for shelf in 0..shelves {
                     let y = self.shelf_base + self.shelf_height * shelf as f32;
                     for slot in 0..slots {
-                        // Along the bay, which runs across the aisle: the rack is 4.4 m wide
-                        // and five props sit along it.
+                        // Along the bay, which runs the way the aisle does: the bay is 4.4 m
+                        // long and five props stand along it.
                         let offset = (slot as f32 - (self.slots - 1.0) * 0.5) * self.slot_pitch;
                         let prop = self.prop_at(aisle, bay, shelf, slot);
                         ctx.spawn_prefab(
                             &format!("prefabs/prop{prop:02}.ron"),
-                            &Transform::from_xyz(x + offset, y, z),
+                            &Transform::from_xyz(x, y, z + offset),
                         );
                         placed += 1;
                     }
@@ -124,74 +124,70 @@ impl Behaviour for Warehouse {
     }
 }
 
-/// Flies the camera down the middle aisle, then across the ends of the others, then back.
+/// Flies the camera down one aisle, across the end, back up another, and across again.
 ///
-/// The two halves are what the sample is measuring. Down an aisle almost nothing is visible and
-/// almost everything is behind something, which is the depth pyramid's case. Across the ends
-/// every aisle opens up one after another, which is the case a single-phase occlusion test gets
-/// wrong — what was hidden a frame ago is in full view now.
+/// The four legs are what the sample is measuring. Down an aisle almost nothing is visible and
+/// almost everything is behind a wall of racking, which is the depth pyramid's case. Across an
+/// end every aisle opens up one after another, which is the case a single-phase occlusion test
+/// gets wrong: what was hidden a frame ago is in full view now.
+///
+/// The path is a loop of four straight legs walked at a constant speed, so where the camera is
+/// depends on the elapsed time and nothing else — a replay puts it in the same place every run,
+/// and both languages agree on where that is.
 #[derive(Component, Debug)]
 pub struct FlyThrough {
-    /// Seconds spent flying down the aisle, and seconds crossing the ends.
-    #[property]
-    aisle_seconds: f32,
-    #[property]
-    cross_seconds: f32,
+    /// Metres a second, along every leg.
     #[property]
     speed: f32,
+    /// Eye height.
     #[property]
     height: f32,
+    /// How far down the building the aisle legs run, from `+reach` to `-reach`. The racking
+    /// ends a little inside this, so both turns happen in the cross-aisle.
+    #[property]
+    reach: f32,
+    /// How far across the building the cross legs run. A multiple of the aisle pitch, so the
+    /// second aisle leg is down an aisle rather than through a rack.
+    #[property]
+    across: f32,
 }
 
 impl Default for FlyThrough {
     fn default() -> Self {
         Self {
-            aisle_seconds: 9.0,
-            cross_seconds: 6.0,
             speed: 13.0,
             height: 1.8,
+            reach: 118.0,
+            across: 42.0,
         }
     }
 }
 
 impl FlyThrough {
-    /// Where the camera is and what it looks at, at `elapsed` seconds. One function of time and
-    /// nothing else, so the path is the same however the frames fall.
+    /// Where the camera is and what it looks at, at `elapsed` seconds.
     fn at(&self, elapsed: f32) -> (Vec3, Vec3) {
-        let aisle = self.aisle_seconds.max(0.5);
-        let cross = self.cross_seconds.max(0.5);
-        let cycle = 2.0 * (aisle + cross);
-        let t = elapsed - (elapsed / cycle).floor() * cycle;
-        let half = aisle + cross;
-        // The second half is the first run backwards, so the loop closes without a jump.
-        let (t, back) = if t < half {
-            (t, false)
+        let reach = self.reach.max(1.0);
+        let across = self.across.max(1.0);
+        let down = 2.0 * reach;
+        let loop_length = 2.0 * (down + across);
+        let speed = self.speed.max(0.1);
+        let mut d = elapsed * speed;
+        d -= (d / loop_length).floor() * loop_length;
+        let h = self.height;
+        // Leg one: down the first aisle. Leg two: across the far end, looking back down the
+        // aisles it passes. Leg three: up the second aisle. Leg four: across the near end.
+        if d < down {
+            let z = reach - d;
+            (Vec3::new(0.0, h, z), Vec3::new(0.0, h, z - 20.0))
+        } else if d < down + across {
+            let x = -(d - down);
+            (Vec3::new(x, h, -reach), Vec3::new(x, h, -reach + 20.0))
+        } else if d < 2.0 * down + across {
+            let z = -reach + (d - down - across);
+            (Vec3::new(-across, h, z), Vec3::new(-across, h, z + 20.0))
         } else {
-            (t - half, true)
-        };
-        let (position, target) = if t < aisle {
-            // Down the aisle: Z falls, looking the way it is going.
-            let z = 100.0 - self.speed * t;
-            (
-                Vec3::new(0.0, self.height, z),
-                Vec3::new(0.0, self.height, z - 20.0),
-            )
-        } else {
-            // Across the ends: X rises, looking down the aisles it passes.
-            let s = t - aisle;
-            let x = -44.0 + self.speed * s;
-            (
-                Vec3::new(x, self.height, 100.0 - self.speed * aisle),
-                Vec3::new(x, self.height, 20.0),
-            )
-        };
-        if back {
-            (
-                Vec3::new(-position.x, position.y, -position.z),
-                Vec3::new(-target.x, target.y, -target.z),
-            )
-        } else {
-            (position, target)
+            let x = -across + (d - 2.0 * down - across);
+            (Vec3::new(x, h, reach), Vec3::new(x, h, reach - 20.0))
         }
     }
 }

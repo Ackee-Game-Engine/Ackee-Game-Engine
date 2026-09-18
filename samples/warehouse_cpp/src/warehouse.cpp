@@ -24,7 +24,7 @@ public:
     ACKEE_PROPERTY(float, shelves) = 4.0f;
     ACKEE_PROPERTY(float, slots) = 5.0f;
     // Metres between aisles, between bays along an aisle, and between props on a shelf.
-    ACKEE_PROPERTY(float, aisle_pitch) = 4.6f;
+    ACKEE_PROPERTY(float, aisle_pitch) = 7.0f;
     ACKEE_PROPERTY(float, bay_pitch) = 4.6f;
     ACKEE_PROPERTY(float, slot_pitch) = 0.85f;
     // The lowest shelf's height and the gap to the next, matching the rack model.
@@ -52,14 +52,14 @@ public:
                 for (std::uint32_t shelf = 0; shelf < shelf_count; ++shelf) {
                     const float y = shelf_base.get() + shelf_height.get() * static_cast<float>(shelf);
                     for (std::uint32_t slot = 0; slot < slot_count; ++slot) {
-                        // Along the bay, which runs across the aisle: the rack is 4.4 m wide and
-                        // five props sit along it.
+                        // Along the bay, which runs the way the aisle does: the bay is 4.4 m
+                        // long and five props stand along it.
                         const float offset =
                             (static_cast<float>(slot) - (slots.get() - 1.0f) * 0.5f) * slot_pitch.get();
                         char path[40];
                         std::snprintf(path, sizeof(path), "prefabs/prop%02u.ron",
                                       prop_at(aisle, bay, shelf, slot));
-                        spawn_prefab(path, ackee::Transform::from_xyz(x + offset, y, z));
+                        spawn_prefab(path, ackee::Transform::from_xyz(x, y, z + offset));
                         ++placed;
                     }
                 }

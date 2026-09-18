@@ -9,6 +9,10 @@
 // cluster whose triangles all face away from the light still writes the depth the other side
 // of the object would have; dropping it would let light through a wall.
 
+#ifdef MESH_SHADERS
+enable wgpu_mesh_shader;
+#endif
+
 #include "common/object.wgsl"
 #include "common/material.wgsl"
 #include "common/meshlet.wgsl"
@@ -58,16 +62,20 @@ fn vs_meshlet_shadow(
     let at = meshlet.triangle_offset + vertex;
     let local = meshlet_local_index(meshlet_triangle_table[at / 4u], at);
     let index = meshlet_vertex_table[meshlet.vertex_offset + local] * MESHLET_VERTEX_FLOATS;
-    let position = vec3<f32>(
+    let object = objects[instance.data.x];
+    out.clip_position = light.view_proj * object.model * vec4<f32>(position_at(index), 1.0);
+    out.uv = vec2<f32>(meshlet_vertices[index + 6u], meshlet_vertices[index + 7u]);
+    out.uv1 = vec2<f32>(meshlet_vertices[index + 12u], meshlet_vertices[index + 13u]);
+    return out;
+}
+
+// The position of an arena vertex, `index` floats in. A depth-only pass wants nothing else.
+fn position_at(index: u32) -> vec3<f32> {
+    return vec3<f32>(
         meshlet_vertices[index],
         meshlet_vertices[index + 1u],
         meshlet_vertices[index + 2u],
     );
-    let object = objects[instance.data.x];
-    out.clip_position = light.view_proj * object.model * vec4<f32>(position, 1.0);
-    out.uv = vec2<f32>(meshlet_vertices[index + 6u], meshlet_vertices[index + 7u]);
-    out.uv1 = vec2<f32>(meshlet_vertices[index + 12u], meshlet_vertices[index + 13u]);
-    return out;
 }
 
 @fragment
@@ -76,3 +84,52 @@ fn fs_meshlet_shadow_masked(in: ShadowOut) {
         discard;
     }
 }
+
+#ifdef MESH_SHADERS
+// The same casters through a mesh shader, where the adapter has one: one workgroup per visible
+// meshlet, emitting its vertices and triangles exactly rather than a fixed 124 triangles of
+// which most are folded away. A cascade is vertex-bound, so this is where it matters most.
+struct ShadowPrimitive {
+    @builtin(triangle_indices) indices: vec3<u32>,
+};
+
+struct ShadowMeshOutput {
+    @builtin(vertex_count) vertex_count: u32,
+    @builtin(vertices) vertices: array<ShadowOut, 64>,
+    @builtin(primitive_count) primitive_count: u32,
+    @builtin(primitives) primitives: array<ShadowPrimitive, 124>,
+};
+
+var<workgroup> shadow_mesh_out: ShadowMeshOutput;
+
+@mesh(shadow_mesh_out) @workgroup_size(64)
+fn ms_meshlet_shadow(
+    @builtin(workgroup_id) group: vec3<u32>,
+    @builtin(local_invocation_index) lane: u32,
+) {
+    let pair = meshlet_visible[meshlet_draw.base.x + group.x];
+    let instance = meshlet_instances[pair.x];
+    let meshlet = meshlet_table[instance.data.z + pair.y];
+    // Every lane writes the same counts, so the control flow that sets them is uniform.
+    shadow_mesh_out.vertex_count = meshlet.vertex_count;
+    shadow_mesh_out.primitive_count = meshlet.triangle_count;
+
+    if lane < meshlet.vertex_count {
+        let index = meshlet_vertex_table[meshlet.vertex_offset + lane] * MESHLET_VERTEX_FLOATS;
+        let object = objects[instance.data.x];
+        var out: ShadowOut;
+        out.clip_position = light.view_proj * object.model * vec4<f32>(position_at(index), 1.0);
+        out.uv = vec2<f32>(meshlet_vertices[index + 6u], meshlet_vertices[index + 7u]);
+        out.uv1 = vec2<f32>(meshlet_vertices[index + 12u], meshlet_vertices[index + 13u]);
+        shadow_mesh_out.vertices[lane] = out;
+    }
+    for (var t = lane; t < meshlet.triangle_count; t += 64u) {
+        let corner = meshlet.triangle_offset + t * 3u;
+        shadow_mesh_out.primitives[t].indices = vec3<u32>(
+            meshlet_local_index(meshlet_triangle_table[corner / 4u], corner),
+            meshlet_local_index(meshlet_triangle_table[(corner + 1u) / 4u], corner + 1u),
+            meshlet_local_index(meshlet_triangle_table[(corner + 2u) / 4u], corner + 2u),
+        );
+    }
+}
+#endif

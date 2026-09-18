@@ -21,9 +21,16 @@ use glam::Vec3;
 
 use crate::mesh::MeshData;
 
-/// Vertices a meshlet holds at most. 64 is the usual ceiling: it is the largest count that
-/// keeps a triangle's indices in a byte and fits the per-workgroup output every mesh-shader
-/// implementation guarantees.
+/// Vertices a meshlet holds at most. 64 is the usual ceiling, and it is the right one: a local
+/// index fits in a byte either way, and 128 was measured.
+///
+/// It is tempting to raise it. On flat-shaded geometry — a slatted crate is boxes, four
+/// vertices a face and no sharing between them — the vertex limit binds long before the
+/// triangle one, so 64 vertices is a meshlet a fifth full by triangles and twice as many of
+/// them to cull. Doubling the limit did halve the count, and made the warehouse's frame *half
+/// again slower*: a mesh shader's output is allocated on chip from `max_vertices` and
+/// `max_primitives`, so a wider meshlet is fewer workgroups in flight. Fewer, fatter clusters
+/// is the wrong trade on hardware that schedules them 64 at a time.
 pub const MESHLET_MAX_VERTICES: usize = 64;
 /// Triangles a meshlet holds at most. 124 rather than 128 so the triangle run of a full
 /// meshlet (372 bytes) and its vertex run stay under the output limits with room for the
@@ -109,6 +116,7 @@ pub fn build(mesh: &MeshData) -> Option<MeshletData> {
 
     let mut groups: Vec<Vec<[u32; 3]>> = Vec::new();
     split(&mut { triangles }, &mesh.positions, &mut groups);
+    let groups = pack(groups);
 
     let mut data = MeshletData::default();
     for group in &groups {
@@ -116,6 +124,29 @@ pub fn build(mesh: &MeshData) -> Option<MeshletData> {
             .push(emit(group, mesh, &mut data.vertices, &mut data.triangles));
     }
     Some(data)
+}
+
+/// Merges neighbouring groups back together while the result still fits.
+///
+/// The split halves a group whenever it does not fit, so a group of 130 triangles becomes two
+/// of 65 and most meshlets come out about half full. Half-full meshlets are not wrong, but they
+/// are twice as many descriptors to cull and — on the compute path, which draws a fixed 124
+/// triangles per meshlet whatever it holds — twice the vertex work. The groups arrive in the
+/// order the split produced them, which is spatial, so neighbours are neighbours in space too.
+fn pack(groups: Vec<Vec<[u32; 3]>>) -> Vec<Vec<[u32; 3]>> {
+    let mut packed: Vec<Vec<[u32; 3]>> = Vec::with_capacity(groups.len());
+    for group in groups {
+        if let Some(last) = packed.last_mut() {
+            let before = last.len();
+            last.extend_from_slice(&group);
+            if fits(last) {
+                continue;
+            }
+            last.truncate(before);
+        }
+        packed.push(group);
+    }
+    packed
 }
 
 /// Cuts `triangles` until each group fits the limits, appending the groups in order.
@@ -286,6 +317,31 @@ mod tests {
         assert_eq!(seen, wanted, "the same triangles, whatever the order");
     }
 
+    /// Meshlets come out packed rather than half empty, which is what keeps their count down
+    /// and, on the path that draws a fixed 124 triangles per meshlet, the vertex work with it.
+    ///
+    /// The bar is half, not more, because the vertex limit binds before the triangle one: 64
+    /// vertices are about a hundred triangles on a smooth surface and fewer where the normals
+    /// break, so a full meshlet by vertices is only ever four fifths full by triangles.
+    /// Splitting alone gives about a third; the packing pass is what the rest is.
+    #[test]
+    fn meshlets_are_packed_rather_than_half_empty() {
+        for mesh in [grid(24), MeshData::sphere(1.0, 48, 32)] {
+            let data = build(&mesh).expect("meshlets");
+            let fill =
+                data.triangle_count() as f32 / (data.meshlets.len() * MESHLET_MAX_TRIANGLES) as f32;
+            let vertices: u32 = data.meshlets.iter().map(|m| m.vertex_count).sum();
+            let vertex_fill = vertices as f32 / (data.meshlets.len() * MESHLET_MAX_VERTICES) as f32;
+            assert!(
+                fill > 0.5 || vertex_fill > 0.9,
+                "meshlets are {:.0}% full by triangles and {:.0}% by vertices, over {} of them",
+                fill * 100.0,
+                vertex_fill * 100.0,
+                data.meshlets.len()
+            );
+        }
+    }
+
     #[test]
     fn meshlets_stay_within_their_limits() {
         for mesh in [grid(24), MeshData::sphere(1.0, 48, 32), MeshData::cube(1.0)] {
@@ -331,11 +387,12 @@ mod tests {
                 if normal == Vec3::ZERO {
                     continue;
                 }
-                // The tightest direction the test would cull at, nudged past the cutoff.
-                let angle = m.cone_cutoff.asin();
+                // The tightest direction the test would cull at: exactly on the cutoff, which
+                // is where the widest normal in the cone is at a right angle to the viewer.
+                let angle = m.cone_cutoff.acos();
                 let perpendicular = axis.any_orthonormal_vector();
                 let view = (axis * angle.cos() + perpendicular * angle.sin()).normalize();
-                assert!(axis.dot(view) >= m.cone_cutoff - 1e-5);
+                assert!(axis.dot(view) >= m.cone_cutoff - 1e-5, "{m:?}");
                 assert!(
                     normal.dot(view) >= -1e-4,
                     "the cone culled a triangle facing the viewer: {m:?}"

@@ -164,41 +164,43 @@ fn lay_along_x(mesh: &mut Mesh, from: usize) {
 /// measuring — a shelf of crates four aisles away is behind four of these.
 fn rack(root: &Path) -> usize {
     let mut mesh = Mesh::new(&PALETTE);
-    let (width, depth, height) = (RACK_WIDTH, 1.2, 4.4);
+    // The bay runs along Z, the way the aisles run, and is shallow across X: a row of them is
+    // a wall down one side of an aisle, which is what hides the next aisle from this one.
+    let (run, depth, height) = (RACK_RUN, RACK_DEPTH, 4.4);
     let post = 0.06;
-    for &sx in &[-1.0f32, 1.0] {
-        for &sz in &[-1.0f32, 1.0] {
-            let (x, z) = (sx * (width * 0.5 - post), sz * (depth * 0.5 - post));
+    for &sz in &[-1.0f32, 1.0] {
+        for &sx in &[-1.0f32, 1.0] {
+            let (x, z) = (sx * (depth * 0.5 - post), sz * (run * 0.5 - post));
             mesh.box_between(
                 [x - post, 0.0, z - post],
                 [x + post, height, z + post],
                 STEEL,
             );
         }
-        // Diagonal bracing between the front and back posts, as a warehouse rack has.
+        // Bracing across the bay's depth, between the aisle-side post and the back one.
         for brace in 0..4 {
             let y = height * (0.2 + 0.2 * brace as f32);
-            let x = sx * (width * 0.5 - post);
+            let z = sz * (run * 0.5 - post);
             mesh.box_between(
-                [x - post * 0.5, y - post * 0.5, -depth * 0.5],
-                [x + post * 0.5, y + post * 0.5, depth * 0.5],
+                [-depth * 0.5, y - post * 0.5, z - post * 0.5],
+                [depth * 0.5, y + post * 0.5, z + post * 0.5],
                 STEEL_DARK,
             );
         }
     }
-    // Four shelves, each a board on two beams.
+    // Four shelves, each a board on two beams running the length of the bay.
     for shelf in 0..4 {
         let y = SHELF_BASE + SHELF_HEIGHT * shelf as f32;
         mesh.box_between(
-            [-width * 0.5, y - 0.05, -depth * 0.5],
-            [width * 0.5, y, depth * 0.5],
+            [-depth * 0.5, y - 0.05, -run * 0.5],
+            [depth * 0.5, y, run * 0.5],
             TIMBER,
         );
-        for &sz in &[-1.0f32, 1.0] {
-            let z = sz * (depth * 0.5 - post);
+        for &sx in &[-1.0f32, 1.0] {
+            let x = sx * (depth * 0.5 - post);
             mesh.box_between(
-                [-width * 0.5, y - 0.12, z - post],
-                [width * 0.5, y - 0.05, z + post],
+                [x - post, y - 0.12, -run * 0.5],
+                [x + post, y - 0.05, run * 0.5],
                 STEEL_DARK,
             );
         }
@@ -210,10 +212,12 @@ fn rack(root: &Path) -> usize {
     mesh.triangle_count()
 }
 
-/// One bay of racking, in meters. The `Warehouse` component in `samples/warehouse_rust` and
-/// `samples/warehouse_cpp` places props with the same numbers, so the three must agree: a
-/// shelf that moved here and not there would leave the crates hanging in the air.
-const RACK_WIDTH: f32 = 4.4;
+/// One bay of racking, in meters: how far it runs along the aisle, and how deep it is across
+/// it. The `Warehouse` component in `samples/warehouse_rust` and `samples/warehouse_cpp`
+/// places props with the same numbers, so the three must agree: a shelf that moved here and
+/// not there would leave the crates hanging in the air.
+const RACK_RUN: f32 = 4.4;
+const RACK_DEPTH: f32 = 1.2;
 /// Where the lowest shelf sits and how far apart they are.
 const SHELF_BASE: f32 = 0.9;
 const SHELF_HEIGHT: f32 = 1.05;

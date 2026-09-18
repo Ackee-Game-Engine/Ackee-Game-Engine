@@ -13,6 +13,7 @@ use ackee_render::shader::{BUILTIN_SHADERS, ShaderSources};
 /// capability axes on top of Full, so a shader that uses either is checked with it on.
 const DEFINE_SETS: &[&[&str]] = &[
     &["TIER_FULL"],
+    &["TIER_FULL", "MESH_SHADERS"],
     &["TIER_FULL", "DEPTH_PACKED"],
     &["TIER_FULL", "RAY_QUERY"],
     &["TIER_DOWNLEVEL"],
@@ -75,6 +76,9 @@ fn every_built_in_shader_compiles_for_every_tier_it_is_built_for() {
             if (NEEDS_FULL.contains(name) || NEEDS_MESH_SHADERS.contains(name)) && !full {
                 continue;
             }
+            if NEEDS_MESH_SHADERS.contains(name) && !defines.contains(&"MESH_SHADERS") {
+                continue;
+            }
             let source = sources
                 .build(name, defines)
                 .unwrap_or_else(|e| panic!("{name} does not preprocess for {defines:?}: {e}"));
@@ -92,7 +96,7 @@ fn every_built_in_shader_compiles_for_every_tier_it_is_built_for() {
 #[test]
 fn the_meshlet_shaders_have_the_entry_points_the_renderer_asks_for() {
     let sources = ShaderSources::Builtin;
-    let defines = &["TIER_FULL"];
+    let defines = &["TIER_FULL", "MESH_SHADERS"];
     let entries = |name: &str| {
         let source = sources.build(name, defines).expect("preprocesses");
         let module = compiles(&source).unwrap_or_else(|e| panic!("{name}:\n{e}"));
@@ -113,6 +117,7 @@ fn the_meshlet_shaders_have_the_entry_points_the_renderer_asks_for() {
     let motion = entries("meshlet_motion.wgsl");
     for wanted in [
         "vs_meshlet_motion",
+        "ms_meshlet_motion",
         "fs_meshlet_motion",
         "fs_meshlet_motion_masked",
     ] {
@@ -122,7 +127,11 @@ fn the_meshlet_shaders_have_the_entry_points_the_renderer_asks_for() {
         );
     }
     let shadow = entries("meshlet_shadow.wgsl");
-    for wanted in ["vs_meshlet_shadow", "fs_meshlet_shadow_masked"] {
+    for wanted in [
+        "vs_meshlet_shadow",
+        "ms_meshlet_shadow",
+        "fs_meshlet_shadow_masked",
+    ] {
         assert!(
             shadow.contains(&wanted.to_string()),
             "{wanted} in {shadow:?}"

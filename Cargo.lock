@@ -106,6 +106,7 @@ version = "0.1.0"
 dependencies = [
  "ackee_editor_core",
  "ackee_engine",
+ "ackee_geometry",
  "ackee_mcp",
  "ackee_project",
  "egui",

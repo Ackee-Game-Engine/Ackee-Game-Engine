@@ -1738,12 +1738,20 @@ impl Editor {
                     ..instance
                 }
             }
-            crate::assets::AssetKind::Model => EntityDesc {
-                name: Some(stem),
-                mesh: Some(MeshDesc::Gltf(relative)),
-                transform,
-                ..Default::default()
-            },
+            // A model marked virtual is placed as virtual geometry: that is what the mark is
+            // for, and placing it the ordinary way would put millions of triangles on the
+            // vertex path.
+            kind @ (crate::assets::AssetKind::Model | crate::assets::AssetKind::VirtualMesh) => {
+                EntityDesc {
+                    name: Some(stem),
+                    mesh: Some(match kind.is_virtual_mesh() {
+                        true => MeshDesc::Virtual(relative),
+                        false => MeshDesc::Gltf(relative),
+                    }),
+                    transform,
+                    ..Default::default()
+                }
+            }
             kind => {
                 return Err(format!(
                     "a {} can't be placed in the scene",

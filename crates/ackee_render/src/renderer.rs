@@ -381,10 +381,20 @@ pub enum DebugView {
     /// scene shows the work the occlusion test saved. Needs the Full tier and a frame with a
     /// depth pre-pass, which is what the pyramid is built from.
     Occlusion,
+    /// A colour per cluster of a virtual model, so the cut the traversal picked is visible as
+    /// the patches it is. Everything else keeps its own colour, which is what makes a virtual
+    /// model tell apart from a mesh beside it.
+    Clusters,
+    /// Which level of the DAG each cluster came from: green at the source triangles, through
+    /// yellow, to red at the root. A model that is all one colour is a cut that never moved.
+    ClusterLevel,
+    /// A colour per resident page, so a fly-through shows what is streaming: patches that
+    /// change colour are pages arriving, and patches that keep changing are page thrash.
+    Pages,
 }
 
 impl DebugView {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 15] = [
         Self::None,
         Self::Albedo,
         Self::Normals,
@@ -397,6 +407,9 @@ impl DebugView {
         Self::ReflectionRays,
         Self::Meshlets,
         Self::Occlusion,
+        Self::Clusters,
+        Self::ClusterLevel,
+        Self::Pages,
     ];
 
     pub fn label(self) -> &'static str {
@@ -413,6 +426,9 @@ impl DebugView {
             Self::ReflectionRays => "Reflection ray distance",
             Self::Meshlets => "Meshlets",
             Self::Occlusion => "Occlusion culled",
+            Self::Clusters => "Clusters",
+            Self::ClusterLevel => "Cluster level",
+            Self::Pages => "Cluster pages",
         }
     }
 

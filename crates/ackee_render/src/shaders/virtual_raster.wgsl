@@ -158,6 +158,18 @@ fn vs_vg_resolve(@builtin(vertex_index) vertex: u32) -> @builtin(position) vec4<
     return vec4<f32>(uv * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0), 0.0, 1.0);
 }
 
+// A readable colour per number: away from full saturation, so a patch of it is a shape rather
+// than a sticker.
+fn vg_debug_hash(value: u32) -> vec3<f32> {
+    let hash = value * 2654435761u;
+    let rgb = vec3<f32>(
+        f32((hash >> 16u) & 0xffu),
+        f32((hash >> 8u) & 0xffu),
+        f32(hash & 0xffu),
+    ) / 255.0;
+    return mix(vec3<f32>(0.15), rgb, 0.85);
+}
+
 // Where a pixel is inside a triangle, perspective-correct, from the three clip positions.
 //
 // The affine weights of the pixel among the three projected corners are solved first, and then
@@ -230,6 +242,25 @@ fn fs_vg_resolve(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f3
         (across.x * v0.uv1 + across.y * v1.uv1 + across.z * v2.uv1) - uv1,
         (down.x * v0.uv1 + down.y * v1.uv1 + down.z * v2.uv1) - uv1,
     );
+
+    // The views that are about the clusters themselves are answered here, where the cluster
+    // is: `shade_lit` is handed a surface and knows nothing about which page it came out of.
+    switch frame.debug.x {
+        case 12u: {
+            return vec4<f32>(vg_debug_hash(index), 1.0);
+        }
+        case 13u: {
+            // Green at the source triangles, through yellow, to red at the root.
+            let t = clamp(f32(cluster.level) / 8.0, 0.0, 1.0);
+            return vec4<f32>(t, 1.0 - t * 0.6, 0.15, 1.0);
+        }
+        case 14u: {
+            // A colour per *slot* of the resident buffer, not per page: a page that streams
+            // out and back lands somewhere else, and seeing that is the point.
+            return vec4<f32>(vg_debug_hash(vg_page_table[cluster.page]), 1.0);
+        }
+        default: {}
+    }
 
     var out: VertexOut;
     out.clip_position = position;

@@ -1,0 +1,10 @@
+[project]
+name = "gallery_rust"
+language = "rust"
+
+[game]
+scene = "../gallery_assets/level.ron"
+input = "../gallery_assets/input.ron"
+
+[window]
+title = "Ackee Gallery (Rust)"

@@ -1,0 +1,94 @@
+// The gallery, shared by samples/gallery_rust and samples/gallery_cpp.
+//
+// A hall with two rows of plinths, a statue on each. None of them is in this file: the `Gallery`
+// component places them at begin-play from the prefabs `make_gallery_assets` wrote, the way the
+// warehouse builds its racking, because the point of the sample is what the *GPU* does with the
+// statues rather than what a scene loader does with a list of them.
+//
+// It is a gallery because a gallery is the one scene where a warehouse's answer is no use.
+// There, culling decides whether a crate is drawn at all, and a crate is forty triangles either
+// way. Here nothing is hidden — the hall is open, the statues are in the middle of it, and every
+// one of them is in frame most of the time — and the only question worth asking is how much of
+// each one this frame needs. Each statue is a single surface of a quarter of a million
+// triangles; what reaches the rasterizer is a few thousand clusters, picked from how large each
+// would be on the screen.
+//
+// The curator walks the hall rather than flying it, so the distances are the ones a person
+// stands at: a metre from the statue going past and thirty from the one at the far end, at the
+// same moment, out of the same asset. The statues turn on their pedestals so the cut keeps
+// changing with the camera still, and the spot light sweeps so the cascades have to pick a cut
+// of their own every frame.
+(
+    environment: (
+        exposure: 1.05,
+        bloom_threshold: 1.5,
+        bloom_intensity: 0.1,
+        ambient_occlusion: Some((radius: 0.6, intensity: 0.85)),
+        // The defaults, written out because this is the sample they are about: a cluster may
+        // be a pixel wrong before it is expanded, and half a gigabyte of pages may be resident.
+        virtual_geometry: (error: 1.0, page_budget_mib: 512, max_pending_reads: 8),
+        seed: 23,
+    ),
+    globals: { "statues": 0.0, "camera_z": 0.0 },
+    entities: [
+        // ----- Environment -------------------------------------------------------------------
+        (
+            name: Some("Skylight"),
+            transform: (rotation: (-58.0, 24.0, 0.0)),
+            directional_light: Some((color: (1.0, 0.98, 0.94), intensity: 2.2, ambient: (0.12, 0.125, 0.14))),
+        ),
+        (
+            name: Some("Gallery light"),
+            transform: (translation: (0.0, 7.0, 0.0), look_at: Some((0.0, 1.2, 0.0))),
+            spot_light: Some((color: (1.0, 0.94, 0.86), intensity: 2200.0, range: 26.0,
+                              inner_angle: 16.0, outer_angle: 30.0, shadows: true)),
+            components: [(type: "Spotlight", properties: { "speed": 7.0, "reach": 30.0 })],
+        ),
+        (
+            name: Some("Camera"),
+            transform: (translation: (-3.2, 1.7, -34.0), look_at: Some((0.0, 1.4, -28.0))),
+            camera: Some((fov_degrees: 65.0, near: 0.05, far: 240.0, clear_color: (0.035, 0.038, 0.045, 1.0))),
+            // A lap of the hall: up one side, across the end, down the other, and across again.
+            components: [(type: "Curator", properties: {
+                "speed": 5.0, "length": 34.0, "width": 3.2, "height": 1.7,
+            })],
+        ),
+        (
+            name: Some("Hud"),
+            components: [(type: "GalleryHud")],
+        ),
+
+        // ----- The hall ------------------------------------------------------------------------
+        // A floor wide enough that the far end is not an edge in the air, and two low walls so
+        // the spot light has something to fall on besides the statues.
+        (
+            name: Some("Floor"),
+            transform: (scale: (90.0, 1.0, 110.0)),
+            mesh: Some(Plane(uv_repeat: 28.0)),
+            material: Some((base_color: (0.26, 0.255, 0.25, 1.0), roughness: 0.7, metallic: 0.02)),
+        ),
+        (
+            name: Some("West wall"),
+            transform: (translation: (-16.0, 4.0, 0.0), scale: (0.6, 8.0, 80.0)),
+            mesh: Some(Cube),
+            material: Some((base_color: (0.34, 0.33, 0.32, 1.0), roughness: 0.9)),
+        ),
+        (
+            name: Some("East wall"),
+            transform: (translation: (16.0, 4.0, 0.0), scale: (0.6, 8.0, 80.0)),
+            mesh: Some(Cube),
+            material: Some((base_color: (0.34, 0.33, 0.32, 1.0), roughness: 0.9)),
+        ),
+
+        // ----- The statues ---------------------------------------------------------------------
+        // Places a pedestal and a statue at every plinth of both rows at begin-play. The
+        // pedestal is a metre of stacked blocks, which is where the statue's 0.62 offset comes
+        // from; changing one without the other leaves a statue floating.
+        (
+            name: Some("Gallery"),
+            components: [(type: "Gallery", properties: {
+                "plinths": 8.0, "pitch": 9.0, "span": 11.0,
+            })],
+        ),
+    ],
+)

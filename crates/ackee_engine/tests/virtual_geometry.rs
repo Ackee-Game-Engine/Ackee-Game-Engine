@@ -7,6 +7,10 @@ mod support;
 use std::path::Path;
 
 use ackee_engine::cook::{CookKind, CookOptions, CookReport, cook_to_file};
+use ackee_engine::game::spawn_scene;
+use ackee_engine::prelude::*;
+use ackee_engine::render::RenderError;
+use ackee_engine::scene::format::SceneFile;
 use ackee_engine::vfs;
 
 /// A model drawn as virtual geometry, and one drawn the ordinary way, so a cook has both to
@@ -257,4 +261,90 @@ fn a_virtual_model_resolves_to_its_proxy() {
     // A model that is not virtual has no proxy and stays itself.
     let plain = mounted.join("models/prop01.gltf");
     assert_eq!(ackee_engine::game::mesh_source(&plain), plain);
+}
+
+/// The gallery, end to end: cooked, mounted, spawned and drawn.
+///
+/// Everything the phase does has to hold together for this to draw anything at all — the DAG is
+/// built at cook time, the header and its pages land in the pack, the scene's `Virtual` meshes
+/// find them, the traversal picks a cut and the rasterizer draws it. A frame with clusters in
+/// its counters is the whole pipeline saying yes at once.
+///
+/// Skips (passes with a message) when no GPU adapter is available, unless `ACKEE_REQUIRE_GPU=1`
+/// is set; virtual geometry needs the Full tier.
+#[test]
+fn the_gallery_cooks_and_draws() {
+    let renderer = match pollster::block_on(ackee_engine::render::Renderer::headless(320, 180)) {
+        Ok(renderer) => renderer,
+        Err(RenderError::NoAdapter(e)) if std::env::var_os("ACKEE_REQUIRE_GPU").is_none() => {
+            eprintln!("skipping GPU test: no adapter available ({e})");
+            return;
+        }
+        Err(e) => panic!("failed to create headless renderer: {e}"),
+    };
+    if renderer.caps().tier != ackee_engine::render::Tier::Full {
+        eprintln!("skipping: virtual geometry needs the Full tier");
+        return;
+    }
+    let assets = support::root().join("samples/gallery_assets");
+    let scratch = support::scratch("virtual_geometry", "gallery");
+    let pack = scratch.join("gallery.ackpak");
+    let report = cook_to_file(
+        &CookOptions {
+            root: assets.clone(),
+            scene: Some(assets.join("level.ron")),
+            input: Some(assets.join("input.ron")),
+            compress_textures: false,
+            // The statues take a while to cluster; a second run of the test should not pay for
+            // it again.
+            cache: Some(scratch.parent().unwrap().join("gallery-cache")),
+        },
+        &pack,
+    )
+    .unwrap();
+    let (clusters, levels) = report.clusters();
+    assert!(clusters > 0, "the statues were not cooked as cluster DAGs");
+    assert!(levels >= 4, "a statue's DAG is only {levels} levels deep");
+
+    let mounted = scratch.join("mounted");
+    vfs::mount(&mounted, vfs::Pack::open(&pack).unwrap());
+    let mut world = World::new();
+    world.insert_resource(renderer);
+    let text = vfs::read_to_string(mounted.join("level.ron")).unwrap();
+    let file = SceneFile::parse(&text, &mounted.join("level.ron")).unwrap();
+    spawn_scene(&mut world, &file, &mounted).unwrap();
+    // The scene's statues are placed by the sample's `Gallery` component, which needs the
+    // sample's module; the prefab it would place is spawned here instead, which is the same
+    // entity by the time the renderer sees it.
+    let placed = SceneFile::parse(
+        r#"(entities: [(prefab: Some("prefabs/statue0.ron"), transform: (translation: (0.0, 0.6, -24.0)))])"#,
+        &mounted.join("level.ron"),
+    )
+    .unwrap()
+    .resolve_prefabs(&mounted)
+    .unwrap();
+    spawn_scene(&mut world, &placed, &mounted).unwrap();
+    let mut renderer = world
+        .remove_resource::<ackee_engine::render::Renderer>()
+        .unwrap();
+
+    for _ in 0..24 {
+        renderer.render_world(&world).unwrap();
+        renderer.finish_virtual_streaming();
+    }
+    let stats = renderer.stats();
+    assert!(
+        stats.vg_instances > 0,
+        "no virtual models reached the traversal"
+    );
+    assert!(stats.vg_clusters > 0, "the traversal selected no clusters");
+    assert!(stats.vg_pages_resident > 0, "no cluster pages are resident");
+    if let Some(dir) = std::env::var_os("ACKEE_TEST_OUTPUT") {
+        renderer
+            .read_pixels()
+            .unwrap()
+            .save_png(std::path::PathBuf::from(dir).join("gallery.png"))
+            .unwrap();
+    }
+    vfs::unmount(&mounted);
 }

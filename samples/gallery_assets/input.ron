@@ -1,0 +1,7 @@
+// Input map shared by gallery_rust and gallery_cpp. The sample drives itself — the curator
+// walks a fixed path, the statues turn and the spot light sweeps, all from the elapsed time —
+// so a replay of it needs no input and this map is here only so the project has one.
+(
+    actions: {},
+    axes: {},
+)

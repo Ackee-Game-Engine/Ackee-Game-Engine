@@ -1117,6 +1117,17 @@ pub(crate) fn post_settings_from(
             max_roughness: r.max_roughness,
             ..Default::default()
         }),
+        depth_of_field: settings
+            .depth_of_field
+            .map(|dof| ackee_render::DepthOfField {
+                max_radius: dof.max_radius,
+                samples: dof.samples,
+            }),
+        motion_blur: settings.motion_blur.map(|blur| ackee_render::MotionBlur {
+            shutter: blur.shutter,
+            samples: blur.samples,
+            max_pixels: blur.max_pixels,
+        }),
     }
 }
 

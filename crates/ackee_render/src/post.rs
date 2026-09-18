@@ -149,6 +149,11 @@ pub struct PostSettings {
     pub ambient_occlusion: Option<AmbientOcclusion>,
     /// Off by default, and ignored on the Downlevel tier.
     pub reflections: Option<Reflections>,
+    /// The lens's depth of field, from the active camera's physical settings. Off by default,
+    /// and only for a perspective camera -- a 2D scene has no focus plane.
+    pub depth_of_field: Option<crate::camera_effects::DepthOfField>,
+    /// Motion blur from the velocity buffer. Off by default.
+    pub motion_blur: Option<crate::camera_effects::MotionBlur>,
 }
 
 impl Default for PostSettings {
@@ -161,6 +166,8 @@ impl Default for PostSettings {
             anti_aliasing: AntiAliasing::None,
             ambient_occlusion: None,
             reflections: None,
+            depth_of_field: None,
+            motion_blur: None,
         }
     }
 }

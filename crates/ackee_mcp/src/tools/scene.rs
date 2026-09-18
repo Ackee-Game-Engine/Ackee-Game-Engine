@@ -1161,8 +1161,8 @@ fn set_environment(session: &mut Session, args: &Args) -> Result<ToolOutput, Too
 /// names a client is told about.
 fn environment_fields() -> Vec<String> {
     use ackee_engine::scene::format::{
-        AmbientOcclusionDesc, AntiAliasingDesc, ExposureModeDesc, GradingDesc, ReflectionsDesc,
-        TonemapperDesc, VirtualGeometryDesc,
+        AmbientOcclusionDesc, AntiAliasingDesc, DepthOfFieldDesc, ExposureModeDesc, GradingDesc,
+        MotionBlurDesc, ReflectionsDesc, TonemapperDesc, VirtualGeometryDesc,
     };
     let probe = EnvironmentDesc {
         skybox: Some("probe".into()),
@@ -1187,6 +1187,8 @@ fn environment_fields() -> Vec<String> {
             tonemapper: TonemapperDesc::AgX,
             ..Default::default()
         },
+        depth_of_field: Some(DepthOfFieldDesc::default()),
+        motion_blur: Some(MotionBlurDesc::default()),
         parameters: std::collections::BTreeMap::from([("probe".to_owned(), [1.0; 4])]),
         seed: 1,
     };

@@ -5,8 +5,8 @@ use ackee_editor_core::Editor;
 use ackee_engine::render::RenderVolume;
 use ackee_engine::render_volumes::blended_settings_at;
 use ackee_engine::scene::format::{
-    AmbientOcclusionDesc, AntiAliasingDesc, AutoExposureDesc, ExposureModeDesc, ReflectionModeDesc,
-    ReflectionResolutionDesc, ReflectionsDesc, TonemapperDesc,
+    AmbientOcclusionDesc, AntiAliasingDesc, AutoExposureDesc, DepthOfFieldDesc, ExposureModeDesc,
+    MotionBlurDesc, ReflectionModeDesc, ReflectionResolutionDesc, ReflectionsDesc, TonemapperDesc,
 };
 use egui::RichText;
 
@@ -96,6 +96,16 @@ fn settings_in_force(ui: &mut egui::Ui, editor: &Editor) {
                         "reflections",
                         "Reflections",
                         settings.reflections.is_some().to_string(),
+                    );
+                    row(
+                        "depth_of_field",
+                        "Depth of field",
+                        settings.depth_of_field.is_some().to_string(),
+                    );
+                    row(
+                        "motion_blur",
+                        "Motion blur",
+                        settings.motion_blur.is_some().to_string(),
                     );
                     row("dynamic_gi", "Dynamic GI", settings.dynamic_gi.to_string());
                 });
@@ -291,6 +301,43 @@ pub fn scene_settings(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiStat
                         "The roughness a surface stops taking the trace at. The ray-traced                          path reaches further than this on its own",
                     );
                     ui.add(egui::Slider::new(&mut settings.max_roughness, 0.0..=1.0));
+                    ui.end_row();
+                }
+                ui.label("Depth of field").on_hover_text(
+                    "The lens's own blur. Where the focus plane is comes from the active                      camera's physical settings, not from here",
+                );
+                let mut dof = environment.depth_of_field.is_some();
+                if ui.checkbox(&mut dof, "").changed() {
+                    environment.depth_of_field = dof.then(DepthOfFieldDesc::default);
+                }
+                ui.end_row();
+                if let Some(settings) = &mut environment.depth_of_field {
+                    ui.label("Blur radius")
+                        .on_hover_text("The largest circle of confusion, in pixels");
+                    ui.add(egui::Slider::new(&mut settings.max_radius, 2.0..=64.0).suffix(" px"));
+                    ui.end_row();
+                    ui.label("Blur samples");
+                    ui.add(egui::Slider::new(&mut settings.samples, 4..=64));
+                    ui.end_row();
+                }
+                ui.label("Motion blur")
+                    .on_hover_text("Smears what moved, along this frame's motion vectors");
+                let mut blur = environment.motion_blur.is_some();
+                if ui.checkbox(&mut blur, "").changed() {
+                    environment.motion_blur = blur.then(MotionBlurDesc::default);
+                }
+                ui.end_row();
+                if let Some(settings) = &mut environment.motion_blur {
+                    ui.label("Shutter").on_hover_text(
+                        "How much of the frame the shutter is open for. One is a full                          shutter: a thing moving a hundred pixels a frame smears a hundred                          pixels",
+                    );
+                    ui.add(egui::Slider::new(&mut settings.shutter, 0.0..=1.0));
+                    ui.end_row();
+                    ui.label("Smear samples");
+                    ui.add(egui::Slider::new(&mut settings.samples, 4..=64));
+                    ui.end_row();
+                    ui.label("Longest smear");
+                    ui.add(egui::Slider::new(&mut settings.max_pixels, 8.0..=256.0).suffix(" px"));
                     ui.end_row();
                 }
                 ui.label("Cluster error").on_hover_text(

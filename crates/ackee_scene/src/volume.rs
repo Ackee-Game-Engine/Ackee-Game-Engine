@@ -22,8 +22,8 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::format::{
-    AmbientOcclusionDesc, AntiAliasingDesc, EnvironmentDesc, ExposureModeDesc, GradingDesc,
-    ReflectionsDesc, SceneError,
+    AmbientOcclusionDesc, AntiAliasingDesc, DepthOfFieldDesc, EnvironmentDesc, ExposureModeDesc,
+    GradingDesc, MotionBlurDesc, ReflectionsDesc, SceneError,
 };
 
 /// The suffix of a render profile file.
@@ -91,6 +91,10 @@ pub struct RenderProfile {
     /// a look, and half of one look mixed into half of another is neither.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub grading: Option<GradingDesc>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub depth_of_field: Option<EffectOverride<DepthOfFieldDesc>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub motion_blur: Option<EffectOverride<MotionBlurDesc>>,
     /// Global material parameters this profile moves. Unlike the fields above, this is a map
     /// rather than one value, and a parameter it does not name is left where it was — so an
     /// interior volume can raise `dust` without saying anything about `wetness`.
@@ -141,6 +145,8 @@ impl RenderProfile {
             reflections: other.reflections.or(self.reflections),
             dynamic_gi: other.dynamic_gi.or(self.dynamic_gi),
             grading: other.grading.clone().or_else(|| self.grading.clone()),
+            depth_of_field: other.depth_of_field.or(self.depth_of_field),
+            motion_blur: other.motion_blur.or(self.motion_blur),
             parameters: {
                 let mut parameters = self.parameters.clone();
                 parameters.extend(other.parameters.clone());
@@ -164,6 +170,8 @@ impl RenderProfile {
             reflections: Some(environment.reflections.into()),
             dynamic_gi: Some(environment.dynamic_gi),
             grading: Some(environment.grading.clone()),
+            depth_of_field: Some(environment.depth_of_field.into()),
+            motion_blur: Some(environment.motion_blur.into()),
             parameters: environment.parameters.clone(),
         }
     }
@@ -183,6 +191,8 @@ pub struct RenderSettings {
     pub reflections: Option<ReflectionsDesc>,
     pub dynamic_gi: bool,
     pub grading: GradingDesc,
+    pub depth_of_field: Option<DepthOfFieldDesc>,
+    pub motion_blur: Option<MotionBlurDesc>,
     /// Global material parameters in force, by name.
     pub parameters: BTreeMap<String, [f32; 4]>,
 }
@@ -208,6 +218,8 @@ impl RenderSettings {
             reflections: environment.reflections,
             dynamic_gi: environment.dynamic_gi,
             grading: environment.grading.clone(),
+            depth_of_field: environment.depth_of_field,
+            motion_blur: environment.motion_blur,
             parameters: environment.parameters.clone(),
         }
     }
@@ -393,6 +405,18 @@ pub fn blend(base: &RenderSettings, volumes: &[BlendedVolume]) -> (RenderSetting
         {
             settings.grading = value.clone();
             from("grading");
+        }
+        if let Some(value) = p.depth_of_field
+            && t >= 0.5
+        {
+            settings.depth_of_field = value.into_option();
+            from("depth_of_field");
+        }
+        if let Some(value) = p.motion_blur
+            && t >= 0.5
+        {
+            settings.motion_blur = value.into_option();
+            from("motion_blur");
         }
         for (name, target) in &p.parameters {
             // A parameter the base never mentioned starts at one, which is what a material

@@ -12,6 +12,7 @@
 //! development.
 
 pub mod animation;
+mod camera_effects;
 mod caps;
 pub mod clustered;
 mod components;
@@ -49,6 +50,7 @@ mod virtual_raster;
 mod virtual_software;
 pub mod voxel;
 
+pub use camera_effects::{DepthOfField, MotionBlur, circle_of_confusion};
 pub use caps::{RenderCaps, Tier};
 pub use components::{
     Camera, Camera2d, DirectionalLight, MAX_DIRECTIONAL_LIGHTS, MAX_JOINTS, MaterialParameter,

@@ -92,6 +92,13 @@ pub struct EnvironmentDesc {
     /// the ACES curve and a neutral grade, which is what it had before there was a section.
     #[serde(skip_serializing_if = "is_default")]
     pub grading: GradingDesc,
+    /// The lens's depth of field. Off by default; the camera's `physical` section is what
+    /// decides where the focus plane is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub depth_of_field: Option<DepthOfFieldDesc>,
+    /// Motion blur from the frame's motion vectors. Off by default.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub motion_blur: Option<MotionBlurDesc>,
     /// Global material parameters the scene starts with: named `vec4`s that materials,
     /// terrain and gameplay share (see [`crate::volume`] for overriding them per volume).
     /// A parameter nobody sets reads one, so naming a parameter changes nothing by itself.
@@ -292,6 +299,8 @@ impl Default for EnvironmentDesc {
             reflections: None,
             virtual_geometry: VirtualGeometryDesc::default(),
             grading: GradingDesc::default(),
+            depth_of_field: None,
+            motion_blur: None,
             parameters: BTreeMap::new(),
             seed: 1,
         }
@@ -804,6 +813,52 @@ impl Default for PhysicalCameraDesc {
             sensor_height: 24.0,
             focus_distance: 10.0,
             exposure_compensation: 0.0,
+        }
+    }
+}
+
+/// Depth of field, from the active camera's lens.
+///
+/// What is in focus comes from the camera's `physical` section -- its aperture, focal length
+/// and focus distance -- so this says only how far the blur is allowed to go and how finely it
+/// is gathered.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DepthOfFieldDesc {
+    /// The largest circle of confusion, in pixels at the frame's height.
+    pub max_radius: f32,
+    /// Taps in the gather.
+    pub samples: u32,
+}
+
+impl Default for DepthOfFieldDesc {
+    fn default() -> Self {
+        Self {
+            max_radius: 24.0,
+            samples: 32,
+        }
+    }
+}
+
+/// Motion blur from the frame's motion vectors.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MotionBlurDesc {
+    /// How much of the frame the shutter is open for, 0 to 1. One is a full shutter: a thing
+    /// moving a hundred pixels a frame smears a hundred pixels.
+    pub shutter: f32,
+    /// Samples along the smear.
+    pub samples: u32,
+    /// The longest smear, in pixels.
+    pub max_pixels: f32,
+}
+
+impl Default for MotionBlurDesc {
+    fn default() -> Self {
+        Self {
+            shutter: 0.5,
+            samples: 16,
+            max_pixels: 96.0,
         }
     }
 }

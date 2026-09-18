@@ -407,10 +407,16 @@ pub enum DebugView {
     /// cool below, white where the highlights clip and black where the shadows crush. The one
     /// debug view that is exposed and tonemapped, because it is about the exposure.
     Exposure,
+    /// The lens's circle of confusion: warm behind the focus plane, cool in front of it, black
+    /// at it, brighter the further out of focus. Needs a perspective camera.
+    CircleOfConfusion,
+    /// This frame's motion vectors: direction in red and green, length in brightness, black
+    /// where nothing moved.
+    Velocity,
 }
 
 impl DebugView {
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 18] = [
         Self::None,
         Self::Albedo,
         Self::Normals,
@@ -427,6 +433,8 @@ impl DebugView {
         Self::ClusterLevel,
         Self::Pages,
         Self::Exposure,
+        Self::CircleOfConfusion,
+        Self::Velocity,
     ];
 
     pub fn label(self) -> &'static str {
@@ -447,6 +455,8 @@ impl DebugView {
             Self::ClusterLevel => "Cluster level",
             Self::Pages => "Cluster pages",
             Self::Exposure => "Exposure",
+            Self::CircleOfConfusion => "Circle of confusion",
+            Self::Velocity => "Velocity",
         }
     }
 
@@ -456,7 +466,11 @@ impl DebugView {
         match self {
             // These are passes of their own over the finished scene (or, for the exposure,
             // part of the composite), so the forward shader draws the frame normally.
-            Self::Voxels | Self::Probes | Self::Exposure => 0,
+            Self::Voxels
+            | Self::Probes
+            | Self::Exposure
+            | Self::CircleOfConfusion
+            | Self::Velocity => 0,
             other => other as u32,
         }
     }
@@ -727,6 +741,8 @@ pub struct Renderer {
     material_layout: wgpu::BindGroupLayout,
     /// Named values every material shader reads, in one uniform every material points at.
     parameters: crate::parameters::MaterialParameterTable,
+    /// Depth of field and motion blur.
+    camera_effects: crate::camera_effects::CameraEffectsGpu,
     /// Downlevel: a chunk of objects in a uniform buffer, bound with a dynamic offset.
     object_chunk_layout: wgpu::BindGroupLayout,
     /// Full: every object in a storage buffer (only where storage buffers work).
@@ -1157,6 +1173,13 @@ impl Renderer {
         let pipeline_cache =
             crate::pipeline_cache::PipelineCacheFile::open(&device, &adapter.get_info());
         let cache = pipeline_cache.as_ref().map(|file| &file.cache);
+        let camera_effects = crate::camera_effects::CameraEffectsGpu::new(
+            &device,
+            &shaders.camera_effects,
+            caps.tier == Tier::Full,
+            !caps.float_render_targets,
+            cache,
+        );
         // Before the pipelines: the meshlet draws bind its tables as group 3, so their layout
         // has to exist before a pipeline layout can name it.
         let meshlet_modules = |device: &wgpu::Device| {
@@ -1494,6 +1517,7 @@ impl Renderer {
             scene,
             material_layout,
             parameters,
+            camera_effects,
             objects,
             object_chunk_layout,
             object_storage_layout,
@@ -2287,6 +2311,13 @@ impl Renderer {
         self.overlay = overlay;
         self.ui = ui;
         self.post = post;
+        self.camera_effects = crate::camera_effects::CameraEffectsGpu::new(
+            &self.device,
+            &shaders.camera_effects,
+            self.caps.tier == Tier::Full,
+            !self.caps.float_render_targets,
+            cache,
+        );
         self.environment.sky_pipeline = sky_pipeline;
         if particle_compute.is_some() {
             self.particle_compute = particle_compute;
@@ -3868,12 +3899,33 @@ impl Renderer {
                     .then(crate::post::Reflections::default)
             })
             .filter(|_| self.caps.tier == Tier::Full && camera.perspective);
-        let pre_pass = taa || ambient_occlusion.is_some() || reflections.is_some();
+        // The camera effects read the depth and the velocity, so asking for either asks for
+        // the pre-pass; so does either of their debug views, the way the reflection views do.
+        let effects = crate::camera_effects::EffectsFrame {
+            camera: self.frame_camera_physical.unwrap_or_default(),
+            near: camera.near,
+            far: camera.far,
+            depth_of_field: settings.depth_of_field.filter(|_| camera.perspective),
+            motion_blur: settings.motion_blur.filter(|_| camera.perspective),
+            debug: match self.debug_view {
+                DebugView::CircleOfConfusion => 1,
+                DebugView::Velocity => 2,
+                _ => 0,
+            },
+        };
+        let pre_pass =
+            taa || ambient_occlusion.is_some() || reflections.is_some() || effects.wanted();
+        if effects.wanted() {
+            self.camera_effects
+                .ensure_targets(&self.device, self.width, self.height);
+        }
         if pre_pass {
             self.screen_space
                 .ensure_targets(&self.device, self.width, self.height);
         }
-        if !taa && self.screen_space.history.view_proj.is_some() {
+        // A frame with no pre-pass has no motion vectors, so the next one has nothing to
+        // reproject from: forget the history rather than compare against a stale one.
+        if !pre_pass && self.screen_space.history.view_proj.is_some() {
             self.screen_space.reset_history();
         }
         // Two gates, not one. The reflections trace when the scene asks for it; the probes
@@ -4937,6 +4989,7 @@ impl Renderer {
             ref mut graph_pool,
             ref mut ui,
             ref post,
+            ref camera_effects,
             ref meshes,
             ref materials,
             ref shadow_maps,
@@ -5706,6 +5759,28 @@ impl Renderer {
                 },
             );
         }
+        // The lens and the shutter, after TAA so the history stays sharp, and before the
+        // composite so the grade and the bloom see a blurred frame rather than making one.
+        if let (true, Some((scene_depth, velocity, _))) = (effects.wanted(), motion_targets) {
+            graph.add_pass(
+                "camera effects",
+                &[hdr, scene_depth, velocity],
+                &[hdr],
+                move |ctx| {
+                    camera_effects.record(
+                        device,
+                        queue,
+                        ctx.encoder,
+                        &effects,
+                        crate::camera_effects::EffectsTargets {
+                            hdr: &post.hdr_view,
+                            depth: screen_space.depth_view(),
+                            velocity: screen_space.velocity_view(),
+                        },
+                    );
+                },
+            );
+        }
         if let (Some(volumes), Some(atlas)) = (
             probes
                 .as_ref()
@@ -5821,7 +5896,11 @@ impl Renderer {
         if let Some(texture) = surface_texture {
             self.queue.present(texture);
         }
-        if taa {
+        // Whatever ran the pre-pass wants motion vectors, and a motion vector is the
+        // difference between this frame's transforms and the last one's -- so the history is
+        // kept for the pre-pass, not for TAA. Before the camera effects, TAA was the only
+        // thing that asked, which is why this used to be inside the `taa` branch.
+        if pre_pass {
             let history = &mut self.screen_space.history;
             history.models.clear();
             history.joints.clear();
@@ -5841,6 +5920,8 @@ impl Renderer {
                 }
             }
             history.view_proj = Some(view_proj);
+        }
+        if taa {
             self.screen_space.finish_taa_frame();
         }
         if reflections.is_some() {
@@ -6298,6 +6379,7 @@ struct BuiltShaders {
     cluster_cull: String,
     post: String,
     exposure: String,
+    camera_effects: String,
     overlay: String,
     ui: String,
     debug_lines: String,
@@ -6375,6 +6457,7 @@ impl BuiltShaders {
             cluster_cull: sources.build("clustered/cull.wgsl", defines)?,
             post: sources.build("post.wgsl", defines)?,
             exposure: sources.build("exposure.wgsl", defines)?,
+            camera_effects: sources.build("camera_effects.wgsl", defines)?,
             overlay: sources.build("overlay.wgsl", defines)?,
             ui: sources.build("ui.wgsl", defines)?,
             debug_lines: sources.build("debug_lines.wgsl", defines)?,

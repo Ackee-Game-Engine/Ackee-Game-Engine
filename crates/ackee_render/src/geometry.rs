@@ -138,16 +138,32 @@ struct Region {
     capacity: u32,
     slots: FreeList,
     label: &'static str,
+    /// Whether an acceleration structure is built from this region, which is a usage flag the
+    /// device refuses without ray queries. Kept per region rather than passed in, because a
+    /// region that grows has to reallocate with the flags it was made with.
+    blas_input: bool,
 }
 
 impl Region {
-    fn new(device: &wgpu::Device, label: &'static str, element_size: u64, capacity: u32) -> Self {
+    fn new(
+        device: &wgpu::Device,
+        label: &'static str,
+        element_size: u64,
+        capacity: u32,
+        blas_input: bool,
+    ) -> Self {
         Self {
-            buffer: create_arena_buffer(device, label, element_size * u64::from(capacity)),
+            buffer: create_arena_buffer(
+                device,
+                label,
+                element_size * u64::from(capacity),
+                blas_input,
+            ),
             element_size,
             capacity,
             slots: FreeList::default(),
             label,
+            blas_input,
         }
     }
 
@@ -164,8 +180,12 @@ impl Region {
 
     /// Reallocates to `capacity` elements, copying what is there.
     fn grow(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, capacity: u32) {
-        let bigger =
-            create_arena_buffer(device, self.label, self.element_size * u64::from(capacity));
+        let bigger = create_arena_buffer(
+            device,
+            self.label,
+            self.element_size * u64::from(capacity),
+            self.blas_input,
+        );
         // The whole old buffer: `slots.used` already counts the run this growth is for, which
         // has not been written yet.
         let kept = self.buffer.size().min(bigger.size());
@@ -192,14 +212,22 @@ impl Region {
     }
 }
 
-fn create_arena_buffer(device: &wgpu::Device, label: &'static str, size: u64) -> wgpu::Buffer {
+fn create_arena_buffer(
+    device: &wgpu::Device,
+    label: &'static str,
+    size: u64,
+    blas_input: bool,
+) -> wgpu::Buffer {
+    // `BLAS_INPUT` is a ray-tracing usage and a device without the feature refuses a buffer
+    // that asks for it. The arena outlived that assumption when the meshlet path started
+    // filling it too, so it is asked for where a BLAS is actually built and nowhere else.
+    let mut usage =
+        wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC;
+    usage.set(wgpu::BufferUsages::BLAS_INPUT, blas_input);
     device.create_buffer(&wgpu::BufferDescriptor {
         label: Some(label),
         size: size.max(4),
-        usage: wgpu::BufferUsages::STORAGE
-            | wgpu::BufferUsages::BLAS_INPUT
-            | wgpu::BufferUsages::COPY_DST
-            | wgpu::BufferUsages::COPY_SRC,
+        usage,
         mapped_at_creation: false,
     })
 }
@@ -221,32 +249,39 @@ pub(crate) struct GeometryArena {
 }
 
 impl GeometryArena {
-    pub fn new(device: &wgpu::Device) -> Self {
+    /// `traces` where the device builds acceleration structures from the arena, which is the
+    /// only reason its vertices and indices carry a ray-tracing usage flag. The meshlet tables
+    /// never do: nothing traces a meshlet.
+    pub fn new(device: &wgpu::Device, traces: bool) -> Self {
         Self {
             vertices: Region::new(
                 device,
                 "ackee arena vertices",
                 4,
                 ARENA_MIN_VERTICES * ARENA_VERTEX_FLOATS,
+                traces,
             ),
-            indices: Region::new(device, "ackee arena indices", 4, ARENA_MIN_INDICES),
+            indices: Region::new(device, "ackee arena indices", 4, ARENA_MIN_INDICES, traces),
             meshlets: Region::new(
                 device,
                 "ackee arena meshlets",
                 size_of::<crate::meshlets::MeshletGpu>() as u64,
                 ARENA_MIN_MESHLETS,
+                false,
             ),
             meshlet_vertices: Region::new(
                 device,
                 "ackee arena meshlet vertices",
                 4,
                 ARENA_MIN_MESHLETS * 32,
+                false,
             ),
             meshlet_triangles: Region::new(
                 device,
                 "ackee arena meshlet triangles",
                 4,
                 ARENA_MIN_MESHLETS * 32,
+                false,
             ),
             generation: 0,
         }

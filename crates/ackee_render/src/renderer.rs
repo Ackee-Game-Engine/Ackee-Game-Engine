@@ -910,6 +910,10 @@ impl Renderer {
         caps.ray_query &= device_features.contains(RenderCaps::RAY_QUERY_FEATURES);
         caps.bindless_materials &= device_features.contains(RenderCaps::BINDLESS_FEATURES);
         caps.mesh_shaders &= device_features.contains(RenderCaps::MESH_SHADER_FEATURES);
+        // The cull's eight storage buffers are a *limit*, not a feature, which is why this one
+        // is easy to miss: every other axis here narrows to a feature the device was given.
+        caps.gpu_driven &= RenderCaps::gpu_driven_limits(&device.limits());
+        caps.mesh_shaders &= caps.gpu_driven;
         let info = RendererInfo {
             adapter_name: adapter_info.name,
             backend: format!("{:?}", adapter_info.backend),
@@ -1170,7 +1174,7 @@ impl Renderer {
         // The arena serves both the ray scene and the meshlet culling, so it exists for
         // either. A device with neither keeps its meshes in their own buffers and nothing else.
         let traces = caps.ray_query && caps.bindless_materials;
-        let geometry = (traces || caps.gpu_driven).then(|| GeometryArena::new(&device));
+        let geometry = (traces || caps.gpu_driven).then(|| GeometryArena::new(&device, traces));
         let ray_scene =
             traces.then(|| RayScene::new(&device, &shaders.ray_scene(), &terrain.layout, cache));
         // After the terrain renderer: the clipmap's ground pass reads height samples through

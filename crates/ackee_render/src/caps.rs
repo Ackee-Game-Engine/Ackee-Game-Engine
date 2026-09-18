@@ -125,6 +125,17 @@ impl RenderCaps {
     /// which are the lowest values any desktop implementation offers. A GPU with the feature
     /// but smaller limits (the Intel Macs cap a mesh workgroup low enough that mesh shaders
     /// stop being worth it) takes the compute path, at the cost of a little throughput.
+    /// Whether a *device* built to these limits can run the meshlet cull, whose bind group is
+    /// eight storage buffers in one compute stage — exactly the floor the Full tier is detected
+    /// against, and twice wgpu's downlevel default.
+    ///
+    /// [`RenderCaps::detect`] answers from the adapter, which is what the adapter *could* give;
+    /// this is what was actually asked for. A device built below it while the caps say
+    /// `gpu_driven` is a validation error waiting for the first frame that culls.
+    pub fn gpu_driven_limits(limits: &wgpu::Limits) -> bool {
+        limits.max_storage_buffers_per_shader_stage >= Self::FULL_STORAGE_BUFFERS
+    }
+
     pub fn mesh_shader_limits(limits: &wgpu::Limits) -> bool {
         let wanted =
             wgpu::Limits::downlevel_defaults().using_recommended_minimum_mesh_shader_values();

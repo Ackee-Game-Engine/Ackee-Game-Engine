@@ -165,6 +165,23 @@ rather than a `vec3<u32>`, because WGSL gives `vec3<u32>` 16-byte alignment and 
 be 48 bytes on the GPU against Rust's 32 — every bucket past the first read its neighbour's
 arguments. The comment saying so is in `meshlet_cull.wgsl` and should stay there.
 
+**The cull binds exactly eight storage buffers, which is the Full tier's floor and leaves no
+headroom.** WebGPU promises eight per stage, `RenderCaps::FULL_STORAGE_BUFFERS` is what the tier
+is detected against, and the cull's bind group is eight. A ninth table is not a tuning decision,
+it is a tier change — which is why the position-only vertex table above could not have stayed
+even had it measured faster. Two things follow and both were learned by breaking them. The
+device has to be *built* to eight: `RenderCaps::detect` answers from the adapter, and a device
+built to wgpu's downlevel default of four while the caps say `gpu_driven` is a validation error
+waiting for the first frame that culls. And the caps have to narrow to the device afterwards —
+`RenderCaps::gpu_driven_limits`, beside the feature checks that were already there.
+
+**The arena is not only for rays any more.** Its buffers carried `BLAS_INPUT`, a ray-tracing
+usage a device without the feature refuses outright. That was true while the ray scene was its
+only reader; it stopped being true here, and a Full-tier device without ray queries could not
+create the arena at all. The flag now follows the reader: vertices and indices ask for it where
+something builds a BLAS from them, and the meshlet tables never do, because nothing traces a
+meshlet.
+
 **wgpu's usage scopes shape the buffers.** A compute pass cannot both write a buffer as
 read-write storage and dispatch indirectly from it, so the dispatch arguments live in their own
 buffer, and the mesh-shader path's workgroup counts are written by the cull's `append` as it goes

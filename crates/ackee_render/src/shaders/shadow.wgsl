@@ -1,6 +1,7 @@
 // Depth-only pass rendering scene geometry from the directional light. Masked materials
 // cut out texels below their alpha cutoff here too.
 
+#define SKINNING
 #include "common/object.wgsl"
 #include "common/material.wgsl"
 

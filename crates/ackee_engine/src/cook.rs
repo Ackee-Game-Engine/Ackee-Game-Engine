@@ -101,6 +101,11 @@ pub struct CookedFile {
     pub kind: CookKind,
     pub source_size: u64,
     pub cooked_size: u64,
+    /// Models: the meshlets the GPU-driven path will cull this model in, over every primitive,
+    /// and their triangles. Zero for a skinned model, which stays on the vertex path, and for
+    /// everything that is not a model.
+    pub meshlets: u32,
+    pub meshlet_triangles: u32,
 }
 
 #[derive(Debug, Default)]
@@ -117,6 +122,14 @@ impl CookReport {
 
     pub fn count(&self, kind: CookKind) -> usize {
         self.files.iter().filter(|f| f.kind == kind).count()
+    }
+
+    /// Meshlets over every model cooked, and their triangles. What a pack costs the meshlet
+    /// path, and the first place to look when a scene is drawing more clusters than it should.
+    pub fn meshlets(&self) -> (u32, u32) {
+        self.files.iter().fold((0, 0), |(meshlets, triangles), f| {
+            (meshlets + f.meshlets, triangles + f.meshlet_triangles)
+        })
     }
 }
 
@@ -186,6 +199,8 @@ pub fn cook(options: &CookOptions) -> Result<(PackWriter, CookReport), String> {
                 kind: entry.kind,
                 source_size: entry.source_size,
                 cooked_size: entry.data.len() as u64,
+                meshlets: entry.meshlets.0,
+                meshlet_triangles: entry.meshlets.1,
             });
             pack.add(&entry.name, entry.data, entry.compress)
                 .map_err(|e| format!("cannot add `{}`: {e}", entry.name))?;
@@ -230,6 +245,8 @@ struct CookedEntry {
     source_size: u64,
     data: Vec<u8>,
     compress: bool,
+    /// Models only; see [`CookedFile::meshlets`].
+    meshlets: (u32, u32),
 }
 
 /// Cooks one file. Usually one entry; a model with a convex hull gives the hull first, which is
@@ -240,6 +257,7 @@ fn cook_one(
     path: &Path,
 ) -> Result<Vec<CookedEntry>, String> {
     let mut out = Vec::new();
+    let mut meshlets = (0, 0);
     let bytes = std::fs::read(path).map_err(|e| format!("cannot read `{name}`: {e}"))?;
     let source_size = bytes.len() as u64;
     let extension = Path::new(&name)
@@ -262,9 +280,22 @@ fn cook_one(
                     source_size: 0,
                     data,
                     compress: true,
+                    meshlets: (0, 0),
                 });
             }
             ackee_asset::cooked::cook_model_textures(&mut model, context.options.compress_textures);
+            // The importer cut them; count them here so `ackee cook` can say what a pack costs
+            // the GPU-driven path.
+            meshlets = model
+                .primitives
+                .iter()
+                .filter_map(|p| p.mesh.meshlets.as_ref())
+                .fold((0, 0), |(count, triangles), m| {
+                    (
+                        count + m.meshlets.len() as u32,
+                        triangles + m.triangle_count() as u32,
+                    )
+                });
             (
                 CookKind::Model,
                 ackee_asset::cooked::encode_model(&model),
@@ -421,6 +452,7 @@ fn cook_one(
         source_size,
         data,
         compress,
+        meshlets,
     });
     Ok(out)
 }

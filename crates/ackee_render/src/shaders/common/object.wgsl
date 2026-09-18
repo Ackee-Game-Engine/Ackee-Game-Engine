@@ -1,6 +1,9 @@
-// Per-object data (bind group 2) and skinning, shared by the forward and shadow shaders. The
-// including shader declares the `skin` uniform at bind group 3. Vertex shaders read their
-// object as `objects[instance_index]`.
+// Per-object data (bind group 2) and skinning, shared by the forward, shadow, motion and
+// meshlet shaders. Vertex shaders read their object as `objects[instance_index]`.
+//
+// Skinning is only compiled for a shader that asks for it with `#define SKINNING` before the
+// include, and such a shader declares the `skin` uniform itself at bind group 3. The GPU-driven
+// meshlet path does not: it never draws a skinned mesh, and bind group 3 is its own tables.
 
 struct Object {
     model: mat4x4<f32>,
@@ -16,6 +19,7 @@ struct Object {
 @group(2) @binding(0) var<uniform> objects: array<Object, 128>;
 #endif
 
+#ifdef SKINNING
 // Skinned meshes only: model-space joint matrices.
 struct Skin {
     joints: array<mat4x4<f32>, 64>,
@@ -26,3 +30,4 @@ fn skin_deform(joints: vec4<u32>, weights: vec4<f32>) -> mat4x4<f32> {
     return skin.joints[joints.x] * weights.x + skin.joints[joints.y] * weights.y
         + skin.joints[joints.z] * weights.z + skin.joints[joints.w] * weights.w;
 }
+#endif

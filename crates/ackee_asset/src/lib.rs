@@ -10,6 +10,7 @@ pub mod environment;
 mod gltf_import;
 mod loader;
 mod mesh;
+pub mod meshlets;
 pub mod probes;
 mod tangents;
 mod texture;

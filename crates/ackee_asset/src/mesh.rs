@@ -17,6 +17,10 @@ pub struct MeshData {
     pub joints: Vec<[u16; 4]>,
     /// ...and their weights, summing to 1.
     pub weights: Vec<[f32; 4]>,
+    /// The mesh cut into clusters for the GPU-driven path, where it has been. Built at import
+    /// and carried by cooked models; [`MeshData::build_meshlets`] fills it in for a mesh made
+    /// some other way. Skinned meshes never have any: they stay on the vertex path.
+    pub meshlets: Option<crate::meshlets::MeshletData>,
 }
 
 impl MeshData {
@@ -26,6 +30,18 @@ impl MeshData {
 
     pub fn is_skinned(&self) -> bool {
         !self.joints.is_empty() && self.joints.len() == self.positions.len()
+    }
+
+    /// Cuts the mesh into meshlets if it has none yet, and returns them.
+    ///
+    /// Importing and cooking do this, so a mesh that came from a file arrives with them.
+    /// Procedural meshes ([`MeshData::cube`] and the rest, or anything a game builds itself)
+    /// go through here instead, on the way to the GPU.
+    pub fn build_meshlets(&mut self) -> Option<&crate::meshlets::MeshletData> {
+        if self.meshlets.is_none() {
+            self.meshlets = crate::meshlets::build(self);
+        }
+        self.meshlets.as_ref()
     }
 
     /// An axis-aligned cube centered at the origin with side length `size`.

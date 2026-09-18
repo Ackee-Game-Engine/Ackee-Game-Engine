@@ -40,6 +40,7 @@ dependencies = [
 name = "ackee_asset"
 version = "0.1.0"
 dependencies = [
+ "ackee_core",
  "ackee_vfs",
  "bevy_mikktspace",
  "block_compression",
@@ -288,6 +289,7 @@ dependencies = [
  "ackee_terrain",
  "bytemuck",
  "fontdue",
+ "naga",
  "pollster",
  "tracing",
  "wgpu",
@@ -4289,6 +4291,13 @@ checksum = "29790946404f91d9c5d06f9874efddea1dc06c5efe94541a7d6863108e3a5e4b"
 dependencies = [
  "same-file",
  "winapi-util",
+]
+
+[[package]]
+name = "warehouse_rust"
+version = "0.1.0"
+dependencies = [
+ "ackee",
 ]
 
 [[package]]

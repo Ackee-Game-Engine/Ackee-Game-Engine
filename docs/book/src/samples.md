@@ -16,6 +16,7 @@ checks that they play and render identically. The demo also exists as graphs alo
 | Island (terrain) | `samples/terrain_rust` | `samples/terrain_cpp` | A 2 × 2 km streamed heightfield island: CDLOD terrain with four splat layers, height field collisions, grass and painted palms, footsteps chosen by the ground underfoot, boulders rolling down the hill |
 | Cornell box (GI) | `samples/gi_rust` | `samples/gi_cpp` | Indirect light that follows the scene: a red and green room whose walls bleed their colour, daylight through a door gameplay opens, a sun that swings across the sky, screen-space reflections on a polished floor and a reflection probe for what the screen can't show |
 | Showroom (reflections) | `samples/showroom_rust` | `samples/showroom_cpp` | Hardware ray-traced reflections: two mirrors facing each other, a chrome sphere showing the whole hall, a walking robot reflected in the pose it is in, puddles that fill and drain, and the same scene falling back to the screen-space trace on a GPU without ray queries |
+| Warehouse (GPU-driven) | `samples/warehouse_rust` | `samples/warehouse_cpp` | 20,000 crates, drums and pipe bundles on 1,000 racks, culled and drawn one meshlet at a time by the GPU: per-meshlet frustum, cone and two-phase occlusion culling down a long aisle, mesh shaders where the GPU has them, conveyors carrying crates, a forklift on a replay and a fly-through camera |
 | Character studio | `samples/character_rust` | `samples/character_cpp` | A skinned figure under portrait lighting: a procedural body and face with baked base colour, normal, roughness and occlusion maps, alpha-cut hair, image-based lighting from a studio HDR, three shadowing spot lights, ambient occlusion and TAA, and a turntable camera |
 
 ## Demo
@@ -229,6 +230,50 @@ themselves.
 
 `replays/tour.ron` is empty — the sample drives itself from the elapsed time — and says how long
 a run is for `ackee parity` and the tests.
+
+## Warehouse
+
+```bash
+target/debug/ackee run samples/warehouse_rust
+```
+
+A distribution warehouse: 1,000 racks in long aisles carrying 20,000 crates, drums and pipe
+bundles, three conveyors moving crates along the middle aisle, a forklift running its round and
+a camera flying down the aisle and around the ends. There is nothing to press.
+
+The point of it is what you cannot see. Standing in the aisle, nearly every one of those 20,000
+props is inside the camera's frustum and nearly none of them is visible: the racking on both
+sides hides almost everything, and the half of each crate facing away hides itself. The CPU
+frustum test that serves every other sample has almost nothing to say here, and the GPU's
+per-meshlet test culls about 95% of the scene — a little under half of that by the depth
+pyramid, which is the part that knows about the racking.
+
+None of it is asked for in the scene. A static `MeshRenderer` takes the meshlet path wherever
+the GPU supports it; see [GPU-driven rendering](gpu-driven.md) for what that means and what it
+costs. To watch the difference, run it three ways:
+
+```bash
+target/debug/ackee run samples/warehouse_rust                          # mesh shaders
+ACKEE_MESH_SHADERS=off target/debug/ackee run samples/warehouse_rust   # indirect draws
+ACKEE_GPU_DRIVEN=off target/debug/ackee run samples/warehouse_rust     # CPU culling, as before
+```
+
+All three render the same picture. The editor's **Meshlets** view colours each cluster and
+**Occlusion** shows only what the pyramid dropped.
+
+The props themselves are generated: `cargo run -p ackee_engine --example make_warehouse_assets`
+writes 96 crate, drum and pipe-bundle models, the racking and the forklift from a seeded
+generator, the way the island's assets are made. They are deliberately flat-shaded — four
+vertices a face, shared with nothing — which is the awkward case for meshlets and is covered in
+the rendering chapter.
+
+The gameplay is small: `Warehouse` spawns the racks and props at begin-play from an integer hash
+of the slot, so the same crate is always in the same place; `Conveyor` carries crates and loops
+them; `Forklift` drives its round; `FlyThrough` moves the camera along a four-leg path; and
+`WarehouseHud` prints the count and where the camera is.
+
+`replays/flythrough.ron` is empty — the sample drives itself from the elapsed time — and says
+how long a run is for `ackee parity` and the measurements in `docs/perf.md`.
 
 ## Character studio
 

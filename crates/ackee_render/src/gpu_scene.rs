@@ -144,15 +144,19 @@ pub(crate) fn batch<K: Copy + Eq>(
 /// Draw counts from the last frame, for tests and profiling.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct RenderStats {
-    /// Meshes in the camera's view (drawn in the forward pass).
+    /// Meshes the forward pass was given: those in the camera's view, plus every one the GPU
+    /// culls for itself, which is offered whether the camera can see it or not.
     pub visible: u32,
-    /// Meshes outside the camera's view.
+    /// Meshes the CPU dropped because they were outside the camera's view. Nothing the GPU
+    /// drives is counted here — it is culled per meshlet instead; see
+    /// [`RenderStats::meshlets_culled`].
     pub culled: u32,
-    /// Draw calls in the forward pass.
+    /// Draw calls in the forward pass, on the vertex path. The GPU-driven path's are one per
+    /// bucket and phase, whatever the counts in them come to.
     pub forward_draws: u32,
-    /// Mesh draws into shadow maps, summed over the shadow views.
+    /// Mesh draws into shadow maps, summed over the shadow views, on the vertex path.
     pub shadow_casters: u32,
-    /// Draw calls in the shadow passes.
+    /// Draw calls in the shadow passes, on the vertex path.
     pub shadow_draws: u32,
     /// Cascades the main light's shadow used.
     pub shadow_cascades: u32,
@@ -168,6 +172,19 @@ pub struct RenderStats {
     pub gpu_particles: bool,
     /// Debug line segments drawn.
     pub debug_lines: u32,
+    /// Whether the frame's static meshes were culled and drawn by the GPU (the meshlet path).
+    pub gpu_driven: bool,
+    /// Whether task and mesh shaders drew them, rather than a compute cull writing indirect
+    /// arguments. The two draw the same frame; this says which one did.
+    pub mesh_shader_draws: bool,
+    /// Meshlets the frame offered the GPU, over every static draw.
+    pub meshlets: u32,
+    /// Meshlets the GPU dropped: outside the view, facing away, or behind something.
+    /// Counted on the GPU and read back a frame or two late, so it is a number from a recent
+    /// frame rather than this one.
+    pub meshlets_culled: u32,
+    /// Of those, the ones the depth pyramid dropped.
+    pub meshlets_occluded: u32,
     /// Terrain quadtree nodes drawn in the forward pass.
     pub terrain_nodes: u32,
     /// Terrain nodes drawn into the shadow cascades, summed over the cascades.

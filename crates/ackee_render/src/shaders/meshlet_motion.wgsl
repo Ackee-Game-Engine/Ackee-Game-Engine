@@ -1,0 +1,221 @@
+// The depth and motion pre-pass drawn from the meshlets the GPU kept (meshlets.rs), instead of
+// from a mesh bound per draw.
+//
+// The vertex stage is `meshlet_draw.wgsl`'s arithmetic — a visible (draw, meshlet) pair, a
+// triangle within it, a corner within that — producing the `MotionOut` motion.wgsl's fragment
+// stages already shade. So the pre-pass writes the same depth, motion vectors and normals it
+// always did, for the same geometry, and everything downstream of it (ambient occlusion, the
+// reflections, the temporal filter, and the depth pyramid the meshlet cull itself reads) is
+// unchanged.
+//
+// Skinned meshes are not here: they stay on the vertex path, where their pose is applied.
+
+#ifdef MESH_SHADERS
+enable wgpu_mesh_shader;
+#endif
+
+#include "common/object.wgsl"
+#include "common/material.wgsl"
+#include "common/depth.wgsl"
+#include "common/octahedral.wgsl"
+#include "common/meshlet.wgsl"
+
+struct MotionView {
+    // This frame's view-projection with the TAA jitter (what the forward pass draws with).
+    view_proj: mat4x4<f32>,
+    // This frame's and last frame's view-projection without jitter.
+    current: mat4x4<f32>,
+    previous: mat4x4<f32>,
+};
+
+@group(0) @binding(0) var<uniform> view: MotionView;
+@group(2) @binding(1) var<storage, read> previous_models: array<mat4x4<f32>>;
+
+// Which bucket this draw is; see `MeshletDrawInfo` in meshlet_draw.wgsl.
+struct MeshletDrawInfo {
+    base: vec4<u32>,
+};
+
+@group(3) @binding(0) var<uniform> meshlet_draw: MeshletDrawInfo;
+@group(3) @binding(1) var<storage, read> meshlet_visible: array<VisibleMeshlet>;
+@group(3) @binding(2) var<storage, read> meshlet_instances: array<MeshletInstance>;
+@group(3) @binding(3) var<storage, read> meshlet_table: array<Meshlet>;
+@group(3) @binding(4) var<storage, read> meshlet_vertex_table: array<u32>;
+@group(3) @binding(5) var<storage, read> meshlet_triangle_table: array<u32>;
+@group(3) @binding(6) var<storage, read> meshlet_vertices: array<f32>;
+
+struct MotionOut {
+    @builtin(position) clip_position: vec4<f32>,
+    @location(0) current: vec4<f32>,
+    @location(1) previous: vec4<f32>,
+    @location(2) uv: vec2<f32>,
+    @location(3) uv1: vec2<f32>,
+    @location(4) normal: vec3<f32>,
+    @location(5) tangent: vec4<f32>,
+};
+
+// A triangle the meshlet has not got: three corners at one point, so it covers no pixels.
+fn degenerate() -> MotionOut {
+    var out: MotionOut;
+    out.clip_position = vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    out.current = vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    out.previous = vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    out.uv = vec2<f32>(0.0);
+    out.uv1 = vec2<f32>(0.0);
+    out.normal = vec3<f32>(0.0, 1.0, 0.0);
+    out.tangent = vec4<f32>(1.0, 0.0, 0.0, 1.0);
+    return out;
+}
+
+@vertex
+fn vs_meshlet_motion(
+    @builtin(vertex_index) vertex: u32,
+    @builtin(instance_index) slot: u32,
+) -> MotionOut {
+    let pair = meshlet_visible[meshlet_draw.base.x + slot];
+    let instance = meshlet_instances[pair.x];
+    let meshlet = meshlet_table[instance.data.z + pair.y];
+    let triangle = vertex / 3u;
+    if triangle >= meshlet.triangle_count {
+        return degenerate();
+    }
+    let at = meshlet.triangle_offset + vertex;
+    let local = meshlet_local_index(meshlet_triangle_table[at / 4u], at);
+    let index = meshlet_vertex_table[meshlet.vertex_offset + local] * MESHLET_VERTEX_FLOATS;
+    return motion_vertex(instance.data.x, index);
+}
+
+// One arena vertex of object `object`, at `index` floats into the arena, as the pre-pass
+// shades it. Shared by the vertex entry above and the mesh one below.
+fn motion_vertex(object_index: u32, index: u32) -> MotionOut {
+    let position = vec3<f32>(
+        meshlet_vertices[index],
+        meshlet_vertices[index + 1u],
+        meshlet_vertices[index + 2u],
+    );
+    let normal = vec3<f32>(
+        meshlet_vertices[index + 3u],
+        meshlet_vertices[index + 4u],
+        meshlet_vertices[index + 5u],
+    );
+    let tangent = vec4<f32>(
+        meshlet_vertices[index + 8u],
+        meshlet_vertices[index + 9u],
+        meshlet_vertices[index + 10u],
+        meshlet_vertices[index + 11u],
+    );
+
+    let object = objects[object_index];
+    let local_position = vec4<f32>(position, 1.0);
+    let world = object.model * local_position;
+    var out: MotionOut;
+    out.clip_position = view.view_proj * world;
+    out.current = view.current * world;
+    out.previous = view.previous * (previous_models[object_index] * local_position);
+    out.uv = vec2<f32>(meshlet_vertices[index + 6u], meshlet_vertices[index + 7u]);
+    out.uv1 = vec2<f32>(meshlet_vertices[index + 12u], meshlet_vertices[index + 13u]);
+    out.normal = (object.normal_matrix * vec4<f32>(normal, 0.0)).xyz;
+    out.tangent = vec4<f32>((object.model * vec4<f32>(tangent.xyz, 0.0)).xyz, tangent.w);
+    return out;
+}
+
+struct MotionTargets {
+    @location(0) velocity: vec4<f32>,
+    // The depth buffer's value.
+    @location(1) depth: vec4<f32>,
+    // rg: the octahedral shading normal, b: the roughness.
+    @location(2) normal: vec4<f32>,
+};
+
+// The shading normal, with the material's normal map applied the way the forward shader does.
+fn motion_normal(in: MotionOut, front_facing: bool) -> vec3<f32> {
+    var n = normalize(in.normal);
+    if !front_facing {
+        n = -n;
+    }
+    if material.maps.x != 0u {
+        let uv = map_uv(MAP_NORMAL, in.uv, in.uv1);
+        let sampled = textureSample(normal_texture, material_sampler, uv).xy * 2.0 - vec2<f32>(1.0);
+        let scaled = sampled * material.params.z;
+        let t = normalize(in.tangent.xyz - n * dot(n, in.tangent.xyz));
+        let b = cross(n, t) * in.tangent.w;
+        n = normalize(t * scaled.x + b * scaled.y + n * sqrt(max(1.0 - dot(scaled, scaled), 0.0)));
+    }
+    return n;
+}
+
+fn motion_targets(in: MotionOut, front_facing: bool) -> MotionTargets {
+    var out: MotionTargets;
+    let motion = in.current.xy / in.current.w - in.previous.xy / in.previous.w;
+    out.velocity = vec4<f32>(motion, 0.0, 1.0);
+    out.depth = pack_depth(in.clip_position.z);
+    let uv = map_uv(MAP_METALLIC_ROUGHNESS, in.uv, in.uv1);
+    // The map is white where the material has none, so this is the factor either way.
+    let roughness = material.params.y
+        * textureSample(metallic_roughness_texture, material_sampler, uv).g;
+    out.normal = vec4<f32>(
+        octahedral_encode(motion_normal(in, front_facing)),
+        clamp(roughness, 0.0, 1.0),
+        1.0,
+    );
+    return out;
+}
+
+#ifdef MESH_SHADERS
+// The same geometry through a mesh shader, where the adapter has one; see meshlet_shadow.wgsl
+// for why a depth-only pass is where that matters.
+struct MotionPrimitive {
+    @builtin(triangle_indices) indices: vec3<u32>,
+};
+
+struct MotionMeshOutput {
+    @builtin(vertex_count) vertex_count: u32,
+    @builtin(vertices) vertices: array<MotionOut, 64>,
+    @builtin(primitive_count) primitive_count: u32,
+    @builtin(primitives) primitives: array<MotionPrimitive, 124>,
+};
+
+var<workgroup> motion_mesh_out: MotionMeshOutput;
+
+@mesh(motion_mesh_out) @workgroup_size(64)
+fn ms_meshlet_motion(
+    @builtin(workgroup_id) group: vec3<u32>,
+    @builtin(local_invocation_index) lane: u32,
+) {
+    let pair = meshlet_visible[meshlet_draw.base.x + group.x];
+    let instance = meshlet_instances[pair.x];
+    let meshlet = meshlet_table[instance.data.z + pair.y];
+    // Every lane writes the same counts, so the control flow that sets them is uniform.
+    motion_mesh_out.vertex_count = meshlet.vertex_count;
+    motion_mesh_out.primitive_count = meshlet.triangle_count;
+
+    if lane < meshlet.vertex_count {
+        let index = meshlet_vertex_table[meshlet.vertex_offset + lane] * MESHLET_VERTEX_FLOATS;
+        motion_mesh_out.vertices[lane] = motion_vertex(instance.data.x, index);
+    }
+    for (var t = lane; t < meshlet.triangle_count; t += 64u) {
+        let corner = meshlet.triangle_offset + t * 3u;
+        motion_mesh_out.primitives[t].indices = vec3<u32>(
+            meshlet_local_index(meshlet_triangle_table[corner / 4u], corner),
+            meshlet_local_index(meshlet_triangle_table[(corner + 1u) / 4u], corner + 1u),
+            meshlet_local_index(meshlet_triangle_table[(corner + 2u) / 4u], corner + 2u),
+        );
+    }
+}
+#endif
+
+@fragment
+fn fs_meshlet_motion(in: MotionOut, @builtin(front_facing) front_facing: bool) -> MotionTargets {
+    return motion_targets(in, front_facing);
+}
+
+@fragment
+fn fs_meshlet_motion_masked(
+    in: MotionOut,
+    @builtin(front_facing) front_facing: bool,
+) -> MotionTargets {
+    if material_albedo(in.uv, in.uv1).a < material.alpha.x {
+        discard;
+    }
+    return motion_targets(in, front_facing);
+}

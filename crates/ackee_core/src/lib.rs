@@ -1,9 +1,10 @@
-//! Core types for Ackee Engine: math, logging, profiling, tasks, time and generational
-//! handles.
+//! Core types for Ackee Engine: math, logging, profiling, spatial splits, tasks, time and
+//! generational handles.
 
 pub mod handle;
 pub mod log;
 pub mod profile;
+pub mod spatial;
 pub mod tasks;
 pub mod time;
 

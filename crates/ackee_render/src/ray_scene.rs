@@ -7,11 +7,10 @@
 //! material's maps from those numbers alone. So everything a hit might need lives in one place
 //! that one bind group reaches:
 //!
-//! - **[`GeometryArena`]**: every mesh's vertices and indices, appended into two storage
-//!   buffers. A mesh keeps the range it was given ([`ArenaRange`]) and goes on drawing from its
-//!   own buffers; the arena is a second copy, which is what a BLAS is built from and what
-//!   `common/ray_scene.wgsl` reads for normals, tangents and UVs. Ranges are handed out from a
-//!   free list, so replacing a mesh reuses the space the old one had.
+//! - **[`GeometryArena`]**, which the renderer owns because the meshlet path wants the same
+//!   bytes ([`crate::geometry`]): every mesh's vertices and indices in storage buffers, which
+//!   is what a BLAS is built from and what `common/ray_scene.wgsl` reads for normals, tangents
+//!   and UVs. Every method here that reaches into it is handed it.
 //! - **[`MaterialTable`]**: every material's parameters in one storage buffer, indexed by the
 //!   material handle's slot, and every texture in one `binding_array` indexed by the texture
 //!   handle's slot. A hit reads its material by index instead of by bind group.
@@ -32,285 +31,13 @@ use ackee_core::{Handle, Pool};
 use ackee_ecs::Entity;
 use bytemuck::{Pod, Zeroable};
 
+use crate::geometry::{ARENA_VERTEX_STRIDE, ArenaRange, GeometryArena};
 use crate::renderer::{GpuMesh, GpuTexture, Material, MaterialTexture};
 
 /// Textures the bindless table can hold. A material has five maps, so this is 819 materials
 /// with maps all their own — past what a scene inside the ray distance will hold, and small
 /// enough that a driver reporting a huge array isn't asked for one.
 pub(crate) const MAX_BINDLESS_TEXTURES: u32 = 4096;
-
-/// Floats per arena vertex. Must match `Vertex` in `renderer.rs` and `ray_vertex` in
-/// `common/ray_scene.wgsl`: position (3), normal (3), uv (2), tangent (4), uv1 (2).
-pub(crate) const ARENA_VERTEX_FLOATS: u32 = 14;
-/// Bytes per arena vertex, which is also the BLAS vertex stride.
-pub(crate) const ARENA_VERTEX_STRIDE: u64 = ARENA_VERTEX_FLOATS as u64 * 4;
-
-/// Vertices the arena starts with, and the smallest it grows by.
-const ARENA_MIN_VERTICES: u32 = 4096;
-/// Indices the arena starts with.
-const ARENA_MIN_INDICES: u32 = 8192;
-
-/// Where a mesh sits in the [`GeometryArena`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct ArenaRange {
-    /// First vertex, counted in vertices.
-    pub vertex_offset: u32,
-    pub vertex_count: u32,
-    /// First index, counted in indices. The values stored are mesh-local, so a BLAS built from
-    /// this range passes `first_vertex: vertex_offset` and the shader adds it back by hand.
-    pub index_offset: u32,
-    pub index_count: u32,
-}
-
-/// A free run of slots, counted in elements.
-#[derive(Debug, Clone, Copy)]
-struct Run {
-    start: u32,
-    len: u32,
-}
-
-/// Which elements of a region are in use: everything below `used` except the runs in `free`.
-#[derive(Debug, Default)]
-struct FreeList {
-    /// The first element past everything handed out.
-    used: u32,
-    /// Holes below `used`, sorted by start and never touching each other.
-    free: Vec<Run>,
-}
-
-impl FreeList {
-    /// A run of `count` elements, from a hole if one fits and otherwise past `used`. First
-    /// fit: the list is short (it only grows when a mesh is replaced by a smaller one), and
-    /// first fit keeps the order the arena was filled in, so a rebuild is deterministic.
-    fn allocate(&mut self, count: u32) -> u32 {
-        if count == 0 {
-            return 0;
-        }
-        if let Some(index) = self.free.iter().position(|run| run.len >= count) {
-            let run = self.free[index];
-            if run.len == count {
-                self.free.remove(index);
-            } else {
-                self.free[index] = Run {
-                    start: run.start + count,
-                    len: run.len - count,
-                };
-            }
-            return run.start;
-        }
-        let start = self.used;
-        self.used += count;
-        start
-    }
-
-    /// Gives a run back, merging it with the runs on either side.
-    fn free(&mut self, start: u32, count: u32) {
-        if count == 0 {
-            return;
-        }
-        // A run at the very end lowers the used mark instead of joining the list, together
-        // with any holes it now touches, so an arena filled and emptied goes back to empty.
-        if start + count == self.used {
-            self.used = start;
-            while let Some(index) = self
-                .free
-                .iter()
-                .position(|run| run.start + run.len == self.used)
-            {
-                self.used = self.free.remove(index).start;
-            }
-            return;
-        }
-        let index = self.free.partition_point(|run| run.start < start);
-        self.free.insert(index, Run { start, len: count });
-        // Merge with the next run, then with the previous one.
-        if index + 1 < self.free.len()
-            && self.free[index].start + self.free[index].len == self.free[index + 1].start
-        {
-            self.free[index].len += self.free[index + 1].len;
-            self.free.remove(index + 1);
-        }
-        if index > 0
-            && self.free[index - 1].start + self.free[index - 1].len == self.free[index].start
-        {
-            self.free[index - 1].len += self.free[index].len;
-            self.free.remove(index);
-        }
-    }
-}
-
-/// A growable buffer of fixed-size elements with a free list.
-#[derive(Debug)]
-struct Region {
-    buffer: wgpu::Buffer,
-    element_size: u64,
-    /// Elements the buffer holds.
-    capacity: u32,
-    slots: FreeList,
-    label: &'static str,
-}
-
-impl Region {
-    fn new(device: &wgpu::Device, label: &'static str, element_size: u64, capacity: u32) -> Self {
-        Self {
-            buffer: create_arena_buffer(device, label, element_size * u64::from(capacity)),
-            element_size,
-            capacity,
-            slots: FreeList::default(),
-            label,
-        }
-    }
-
-    /// A run of `count` elements, growing the buffer when the free list has to reach past it.
-    /// Returns the offset and whether the buffer was reallocated.
-    fn allocate(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, count: u32) -> (u32, bool) {
-        let start = self.slots.allocate(count);
-        if start + count <= self.capacity {
-            return (start, false);
-        }
-        self.grow(device, queue, (start + count).next_power_of_two());
-        (start, true)
-    }
-
-    /// Reallocates to `capacity` elements, copying what is there.
-    fn grow(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, capacity: u32) {
-        let bigger =
-            create_arena_buffer(device, self.label, self.element_size * u64::from(capacity));
-        // The whole old buffer: `slots.used` already counts the run this growth is for, which
-        // has not been written yet.
-        let kept = self.buffer.size().min(bigger.size());
-        if kept > 0 {
-            let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("ackee arena growth"),
-            });
-            encoder.copy_buffer_to_buffer(&self.buffer, 0, &bigger, 0, kept);
-            queue.submit([encoder.finish()]);
-        }
-        self.buffer = bigger;
-        self.capacity = capacity;
-    }
-
-    /// Gives a run of `count` elements at `start` back to the free list.
-    fn free(&mut self, start: u32, count: u32) {
-        self.slots.free(start, count);
-    }
-
-    fn write(&self, queue: &wgpu::Queue, offset: u32, bytes: &[u8]) {
-        if !bytes.is_empty() {
-            queue.write_buffer(&self.buffer, u64::from(offset) * self.element_size, bytes);
-        }
-    }
-}
-
-fn create_arena_buffer(device: &wgpu::Device, label: &'static str, size: u64) -> wgpu::Buffer {
-    device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some(label),
-        size: size.max(4),
-        usage: wgpu::BufferUsages::STORAGE
-            | wgpu::BufferUsages::BLAS_INPUT
-            | wgpu::BufferUsages::COPY_DST
-            | wgpu::BufferUsages::COPY_SRC,
-        mapped_at_creation: false,
-    })
-}
-
-/// Every mesh's vertices and indices in two storage buffers a ray can read.
-#[derive(Debug)]
-pub(crate) struct GeometryArena {
-    vertices: Region,
-    indices: Region,
-    /// Bumped whenever a buffer is reallocated, so the bind group and every BLAS built from
-    /// the old buffer are rebuilt.
-    generation: u64,
-}
-
-impl GeometryArena {
-    pub fn new(device: &wgpu::Device) -> Self {
-        Self {
-            vertices: Region::new(
-                device,
-                "ackee ray vertices",
-                4,
-                ARENA_MIN_VERTICES * ARENA_VERTEX_FLOATS,
-            ),
-            indices: Region::new(device, "ackee ray indices", 4, ARENA_MIN_INDICES),
-            generation: 0,
-        }
-    }
-
-    pub fn vertex_buffer(&self) -> &wgpu::Buffer {
-        &self.vertices.buffer
-    }
-
-    pub fn index_buffer(&self) -> &wgpu::Buffer {
-        &self.indices.buffer
-    }
-
-    /// Bumped when either buffer is reallocated: bind groups and BLASes made before it are
-    /// stale.
-    pub fn generation(&self) -> u64 {
-        self.generation
-    }
-
-    /// Space for `source.vertex_count` vertices, for something that fills them on the GPU: a
-    /// skinned mesh's pose or a terrain tile's grid. The indices come from `source`, which is
-    /// what makes a posed mesh share its topology with the one it was posed from.
-    pub fn reserve(
-        &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        source: &ArenaRange,
-    ) -> ArenaRange {
-        let floats = source.vertex_count * ARENA_VERTEX_FLOATS;
-        let (float_offset, grew) = self.vertices.allocate(device, queue, floats);
-        if grew {
-            self.generation += 1;
-        }
-        ArenaRange {
-            vertex_offset: float_offset / ARENA_VERTEX_FLOATS,
-            vertex_count: source.vertex_count,
-            index_offset: source.index_offset,
-            index_count: source.index_count,
-        }
-    }
-
-    /// Appends a mesh. `vertices` is [`ARENA_VERTEX_FLOATS`] floats per vertex and `indices`
-    /// are mesh-local.
-    pub fn insert(
-        &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        vertices: &[u8],
-        indices: &[u32],
-    ) -> ArenaRange {
-        let floats = u32::try_from(vertices.len() / 4).expect("mesh has too many vertices");
-        let vertex_count = floats / ARENA_VERTEX_FLOATS;
-        let index_count = u32::try_from(indices.len()).expect("mesh has too many indices");
-        let (float_offset, grew_vertices) = self.vertices.allocate(device, queue, floats);
-        let (index_offset, grew_indices) = self.indices.allocate(device, queue, index_count);
-        if grew_vertices || grew_indices {
-            self.generation += 1;
-        }
-        self.vertices.write(queue, float_offset, vertices);
-        self.indices
-            .write(queue, index_offset, bytemuck::cast_slice(indices));
-        ArenaRange {
-            vertex_offset: float_offset / ARENA_VERTEX_FLOATS,
-            vertex_count,
-            index_offset,
-            index_count,
-        }
-    }
-
-    /// Gives a mesh's space back (a replaced mesh; nothing else frees one).
-    pub fn remove(&mut self, range: ArenaRange) {
-        self.vertices.free(
-            range.vertex_offset * ARENA_VERTEX_FLOATS,
-            range.vertex_count * ARENA_VERTEX_FLOATS,
-        );
-        self.indices.free(range.index_offset, range.index_count);
-    }
-}
 
 /// A material as a traced hit reads it. Must match `RayMaterial` in `common/ray_scene.wgsl`.
 #[repr(C)]
@@ -708,7 +435,6 @@ pub(crate) struct RayFrame<'a> {
 /// The arena, the table and the acceleration structures over them.
 #[derive(Debug)]
 pub(crate) struct RayScene {
-    arena: GeometryArena,
     materials: MaterialTable,
     blas: HashMap<Handle<GpuMesh>, MeshBlas>,
     skinned: HashMap<Entity, SkinnedInstance>,
@@ -773,7 +499,6 @@ impl RayScene {
                 mipmap_filter: wgpu::MipmapFilterMode::Linear,
                 ..Default::default()
             }),
-            arena: GeometryArena::new(device),
             materials,
             blas: HashMap::new(),
             skinned: HashMap::new(),
@@ -821,6 +546,7 @@ impl RayScene {
     pub fn bind_group(
         &self,
         device: &wgpu::Device,
+        arena: &GeometryArena,
         textures: &[&wgpu::TextureView],
     ) -> wgpu::BindGroup {
         device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -829,11 +555,11 @@ impl RayScene {
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
-                    resource: self.arena.vertex_buffer().as_entire_binding(),
+                    resource: arena.vertex_buffer().as_entire_binding(),
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
-                    resource: self.arena.index_buffer().as_entire_binding(),
+                    resource: arena.index_buffer().as_entire_binding(),
                 },
                 wgpu::BindGroupEntry {
                     binding: 2,
@@ -859,10 +585,6 @@ impl RayScene {
         })
     }
 
-    pub fn arena_mut(&mut self) -> &mut GeometryArena {
-        &mut self.arena
-    }
-
     pub fn materials(&self) -> &MaterialTable {
         &self.materials
     }
@@ -885,6 +607,7 @@ impl RayScene {
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
+        arena: &mut GeometryArena,
         frame: &RayFrame<'_>,
     ) -> RayBuild {
         if frame.table_stale {
@@ -899,7 +622,7 @@ impl RayScene {
 
         // Every structure the arena has moved under is stale: the buffer it was built from is
         // gone. That is the one thing that invalidates everything at once.
-        let generation = self.arena.generation();
+        let generation = arena.generation();
         for mesh in self.blas.values_mut() {
             if mesh.generation != generation {
                 mesh.generation = generation;
@@ -907,8 +630,8 @@ impl RayScene {
             }
         }
 
-        self.prepare_skinned(device, queue, frame);
-        self.prepare_terrain(device, queue, frame);
+        self.prepare_skinned(device, queue, arena, frame);
+        self.prepare_terrain(device, queue, arena, frame);
 
         // The placements, in one list: static meshes first, then the skinned ones, then the
         // ground. Every index below follows this order, so two runs of a frame agree.
@@ -1063,6 +786,7 @@ impl RayScene {
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
+        arena: &mut GeometryArena,
         frame: &RayFrame<'_>,
     ) {
         for skinned in frame.skinned {
@@ -1079,22 +803,19 @@ impl RayScene {
                     || posed.vertices.vertex_count != source.vertex_count
             });
             if stale && let Some(posed) = self.skinned.remove(&skinned.entity) {
-                self.arena.remove(posed.vertices);
+                arena.remove(posed.vertices);
             }
-            if !self.skinned.contains_key(&skinned.entity) {
-                let range = self.arena.reserve(device, queue, &source);
-                self.skinned.insert(
-                    skinned.entity,
-                    SkinnedInstance {
-                        mesh: skinned.instance.mesh,
-                        vertices: range,
-                        blas: create_blas(device, &range, true),
-                        size: blas_size(&range),
-                        built: false,
-                        seen: frame.frame,
-                    },
-                );
-            }
+            self.skinned.entry(skinned.entity).or_insert_with(|| {
+                let range = arena.reserve(device, queue, &source);
+                SkinnedInstance {
+                    mesh: skinned.instance.mesh,
+                    vertices: range,
+                    blas: create_blas(device, &range, true),
+                    size: blas_size(&range),
+                    built: false,
+                    seen: frame.frame,
+                }
+            });
             let params_index = u32::try_from(self.dispatches.len()).expect("a dispatch a mesh");
             self.reserve_params(device, params_index + 1);
             let posed = self
@@ -1133,7 +854,7 @@ impl RayScene {
                     },
                     wgpu::BindGroupEntry {
                         binding: 1,
-                        resource: self.arena.vertex_buffer().as_entire_binding(),
+                        resource: arena.vertex_buffer().as_entire_binding(),
                     },
                     wgpu::BindGroupEntry {
                         binding: 2,
@@ -1171,7 +892,7 @@ impl RayScene {
             .collect();
         for entity in stale {
             let posed = self.skinned.remove(&entity).expect("listed above");
-            self.arena.remove(posed.vertices);
+            arena.remove(posed.vertices);
         }
     }
 
@@ -1182,6 +903,7 @@ impl RayScene {
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
+        arena: &mut GeometryArena,
         frame: &RayFrame<'_>,
     ) {
         if frame.terrain.is_empty() {
@@ -1205,7 +927,7 @@ impl RayScene {
                     ]);
                 }
             }
-            self.terrain_indices = Some(self.arena.insert(device, queue, &[], &indices));
+            self.terrain_indices = Some(arena.insert(device, queue, &[], &indices));
         }
         for tile in frame.terrain {
             let stale = self
@@ -1214,10 +936,10 @@ impl RayScene {
                 .is_none_or(|grid| grid.version != tile.version);
             if stale {
                 if let Some(grid) = self.terrain.remove(&tile.key) {
-                    self.arena.remove(grid.vertices);
+                    arena.remove(grid.vertices);
                 }
                 let indices = self.terrain_indices.expect("written above");
-                let range = self.arena.reserve(
+                let range = arena.reserve(
                     device,
                     queue,
                     &ArenaRange {
@@ -1277,7 +999,7 @@ impl RayScene {
                     },
                     wgpu::BindGroupEntry {
                         binding: 1,
-                        resource: self.arena.vertex_buffer().as_entire_binding(),
+                        resource: arena.vertex_buffer().as_entire_binding(),
                     },
                 ],
             });
@@ -1302,7 +1024,7 @@ impl RayScene {
             .collect();
         for key in stale {
             let grid = self.terrain.remove(&key).expect("listed above");
-            self.arena.remove(grid.vertices);
+            arena.remove(grid.vertices);
         }
     }
 
@@ -1319,7 +1041,7 @@ impl RayScene {
     /// and the new terrain grids filled first, because the structures over them are built from
     /// what those passes wrote. Every BLAS a TLAS instance names must have been built in this
     /// call or an earlier one, which is why the pending ones go in the same call as the TLAS.
-    pub fn record(&self, encoder: &mut wgpu::CommandEncoder) {
+    pub fn record(&self, arena: &GeometryArena, encoder: &mut wgpu::CommandEncoder) {
         if !self.dispatches.is_empty() {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("ackee ray scene geometry"),
@@ -1343,22 +1065,32 @@ impl RayScene {
         let mut entries: Vec<wgpu::BlasBuildEntry<'_>> = Vec::new();
         for handle in &self.pending {
             let mesh = &self.blas[handle];
-            entries.push(self.triangles(&mesh.blas, &mesh.size, &mesh.range));
+            entries.push(Self::triangles(arena, &mesh.blas, &mesh.size, &mesh.range));
         }
         for entity in &self.pending_skinned {
             let posed = &self.skinned[entity];
-            entries.push(self.triangles(&posed.blas, &posed.size, &posed.vertices));
+            entries.push(Self::triangles(
+                arena,
+                &posed.blas,
+                &posed.size,
+                &posed.vertices,
+            ));
         }
         for key in &self.pending_terrain {
             let grid = &self.terrain[key];
-            entries.push(self.triangles(&grid.blas, &grid.size, &grid.vertices));
+            entries.push(Self::triangles(
+                arena,
+                &grid.blas,
+                &grid.size,
+                &grid.vertices,
+            ));
         }
         encoder.build_acceleration_structures(entries.iter(), [&self.tlas]);
     }
 
     /// One structure's geometry, read out of the arena.
     fn triangles<'a>(
-        &'a self,
+        arena: &'a GeometryArena,
         blas: &'a wgpu::Blas,
         size: &'a wgpu::BlasTriangleGeometrySizeDescriptor,
         range: &ArenaRange,
@@ -1367,10 +1099,10 @@ impl RayScene {
             blas,
             geometry: wgpu::BlasGeometries::TriangleGeometries(vec![wgpu::BlasTriangleGeometry {
                 size,
-                vertex_buffer: self.arena.vertex_buffer(),
+                vertex_buffer: arena.vertex_buffer(),
                 first_vertex: range.vertex_offset,
                 vertex_stride: ARENA_VERTEX_STRIDE,
-                index_buffer: Some(self.arena.index_buffer()),
+                index_buffer: Some(arena.index_buffer()),
                 first_index: Some(range.index_offset),
                 transform_buffer: None,
                 transform_buffer_offset: None,
@@ -1603,45 +1335,6 @@ fn create_object_buffer(device: &wgpu::Device, entries: u32) -> wgpu::Buffer {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// The free list is the part of the arena a mistake in would be hardest to see: a run
-    /// handed out twice shows up as one mesh wearing another's triangles, and only in a
-    /// reflection. It needs no GPU, so it is tested on its own.
-    #[test]
-    fn the_free_list_reuses_and_merges_runs() {
-        let mut slots = FreeList::default();
-        // Three runs in order.
-        assert_eq!(slots.allocate(10), 0);
-        assert_eq!(slots.allocate(10), 10);
-        assert_eq!(slots.allocate(10), 20);
-        assert_eq!(slots.used, 30);
-
-        // Freeing the middle one leaves a hole the next fitting request takes.
-        slots.free(10, 10);
-        assert_eq!(slots.allocate(4), 10);
-        assert_eq!(slots.allocate(6), 14, "the rest of the hole");
-        assert_eq!(slots.used, 30, "nothing new was needed");
-
-        // Two neighbouring holes become one big enough for a run neither could hold.
-        slots.free(10, 4);
-        slots.free(14, 6);
-        assert_eq!(slots.free.len(), 1, "the holes merged");
-        assert_eq!(slots.allocate(10), 10);
-
-        // A run at the end gives its space back rather than joining the list, and takes the
-        // holes it now touches with it.
-        slots.free(10, 10);
-        slots.free(20, 10);
-        assert_eq!(slots.used, 10);
-        assert!(slots.free.is_empty());
-
-        // A run that fits nowhere goes past the mark, leaving the hole behind it.
-        slots.free(0, 4);
-        assert_eq!(slots.allocate(8), 10);
-        assert_eq!(slots.allocate(4), 0, "the hole is still there");
-        assert_eq!(slots.allocate(0), 0, "an empty run asks for nothing");
-        assert_eq!(slots.used, 18);
-    }
 
     /// A material with no maps must not point a hit at texture 0, which is some other
     /// material's base colour.

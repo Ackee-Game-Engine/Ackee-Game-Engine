@@ -106,6 +106,16 @@ pub(crate) struct ScreenShaders<'a> {
 }
 
 /// Vertex layouts the pre-pass reads: the mesh vertex buffer and the skinning buffer.
+/// What the pre-pass's own pipelines need to know about the device. `full` picks the object
+/// binding (a storage buffer, or uniform chunks on Downlevel) and `mesh_shaders` says whether
+/// the meshlet tables are visible to the mesh stage as well as the vertex one; asking for that
+/// stage on an adapter without the feature is a validation error.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ScreenCaps {
+    pub full: bool,
+    pub mesh_shaders: bool,
+}
+
 pub(crate) struct MotionVertexLayouts<'a> {
     pub vertex_stride: u64,
     pub position: wgpu::VertexAttribute,
@@ -183,7 +193,7 @@ impl ScreenSpace {
     pub fn new(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        full: bool,
+        caps: ScreenCaps,
         shaders: &ScreenShaders<'_>,
         material_layout: &wgpu::BindGroupLayout,
         vertex: &MotionVertexLayouts<'_>,
@@ -200,6 +210,7 @@ impl ScreenSpace {
             count: None,
         };
         let uniform = wgpu::BufferBindingType::Uniform;
+        let ScreenCaps { full, mesh_shaders } = caps;
         let object_type = if full {
             wgpu::BufferBindingType::Storage { read_only: true }
         } else {
@@ -207,15 +218,24 @@ impl ScreenSpace {
         };
         let vertex_stage = wgpu::ShaderStages::VERTEX;
         let fragment = wgpu::ShaderStages::FRAGMENT;
+        // The GPU-driven path's pre-pass draws through a mesh shader where the adapter has
+        // one, and it reads the same view and the same objects, so those two entries are
+        // visible to that stage as well. The flag is off on an adapter without the feature:
+        // asking for the stage there is a validation error.
+        let mesh_stage = if mesh_shaders {
+            vertex_stage | wgpu::ShaderStages::MESH
+        } else {
+            vertex_stage
+        };
         let view_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("ackee motion view layout"),
-            entries: &[buffer_entry(0, uniform, false, vertex_stage)],
+            entries: &[buffer_entry(0, uniform, false, mesh_stage)],
         });
         let object_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("ackee motion object layout"),
             entries: &[
-                buffer_entry(0, object_type, !full, vertex_stage),
-                buffer_entry(1, object_type, !full, vertex_stage),
+                buffer_entry(0, object_type, !full, mesh_stage),
+                buffer_entry(1, object_type, !full, mesh_stage),
             ],
         });
         let skin_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -781,6 +801,13 @@ impl ScreenSpace {
     }
 
     /// The layout of [`Self::view_group`].
+    /// The pre-pass object group's layout: this frame's objects and last frame's models,
+    /// which is what a motion vector is the difference of. The meshlet path's own pre-pass
+    /// pipelines bind the same group, so they need the same layout.
+    pub fn object_layout(&self) -> &wgpu::BindGroupLayout {
+        &self.object_layout
+    }
+
     pub fn view_layout(&self) -> &wgpu::BindGroupLayout {
         &self.view_layout
     }

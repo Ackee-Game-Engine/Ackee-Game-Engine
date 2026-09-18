@@ -8,6 +8,7 @@
 // Fragment entry points per material template: fs_main (lit and transparent), fs_unlit and
 // fs_masked.
 
+#define SKINNING
 #include "common/object.wgsl"
 #include "common/material.wgsl"
 #include "common/lighting.wgsl"
@@ -37,6 +38,7 @@ fn vs_main(in: VertexIn) -> VertexOut {
     out.uv = in.uv;
     out.world_tangent = vec4<f32>((object.model * vec4<f32>(in.tangent.xyz, 0.0)).xyz, in.tangent.w);
     out.uv1 = in.uv1;
+    out.meshlet = MESHLET_NONE;
     return out;
 }
 
@@ -58,5 +60,6 @@ fn vs_skinned(
     let tangent = object.model * (deform * vec4<f32>(in.tangent.xyz, 0.0));
     out.world_tangent = vec4<f32>(tangent.xyz, in.tangent.w);
     out.uv1 = in.uv1;
+    out.meshlet = MESHLET_NONE;
     return out;
 }

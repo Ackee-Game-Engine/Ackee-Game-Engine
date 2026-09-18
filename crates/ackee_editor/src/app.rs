@@ -243,17 +243,75 @@ impl UiState {
     }
 }
 
+/// Where the editor lives while the window owns it.
+///
+/// It is an `Option` because an attached assistant borrows it: `EditorApp::serve_mcp` hands
+/// it to the MCP session for one round of calls between frames and takes it straight back.
+/// Everything else reaches it through `Deref`, so the field reads as an `Editor`.
+#[derive(Debug)]
+pub struct EditorSlot(Option<Editor>);
+
+impl std::ops::Deref for EditorSlot {
+    type Target = Editor;
+
+    fn deref(&self) -> &Editor {
+        self.0
+            .as_ref()
+            .expect("the editor is only ever lent out between frames")
+    }
+}
+
+impl std::ops::DerefMut for EditorSlot {
+    fn deref_mut(&mut self) -> &mut Editor {
+        self.0
+            .as_mut()
+            .expect("the editor is only ever lent out between frames")
+    }
+}
+
+impl EditorSlot {
+    /// Takes the editor out for the caller to lend on.
+    fn lend(&mut self) -> Option<Editor> {
+        self.0.take()
+    }
+
+    fn give_back(&mut self, editor: Editor) {
+        self.0 = Some(editor);
+    }
+}
+
+/// An assistant attached over the Model Context Protocol (`ackee edit --mcp`).
+struct Assistant {
+    host: ackee_mcp::bridge::Host,
+    server: ackee_mcp::Server,
+    session: ackee_mcp::session::Shared,
+    /// What the project and the command line allow, which the toggle narrows.
+    granted: Vec<ackee_mcp::Permission>,
+    editing: bool,
+}
+
+impl std::fmt::Debug for Assistant {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Assistant")
+            .field("host", &self.host)
+            .finish()
+    }
+}
+
 #[derive(Debug)]
 pub struct EditorApp {
-    pub editor: Editor,
+    pub editor: EditorSlot,
     pub dock: DockState<Tab>,
     pub ui: UiState,
+    /// Set by `ackee edit --mcp`: a socket an assistant can attach to.
+    assistant: Option<Assistant>,
 }
 
 impl EditorApp {
     pub fn new(editor: Editor, log: LogBuffer) -> Self {
         Self {
-            editor,
+            editor: EditorSlot(Some(editor)),
+            assistant: None,
             dock: default_layout(),
             ui: UiState {
                 gizmo: transform_gizmo_egui::Gizmo::default(),
@@ -376,8 +434,99 @@ impl EditorApp {
         }
     }
 
+    /// Opens a socket an assistant can attach to with `ackee mcp --attach`, and writes
+    /// `<project>/.ackee/mcp.json` so it knows where to find it.
+    ///
+    /// The server runs on this thread, between frames, so a call never sees a half-drawn
+    /// frame and the window never waits for one.
+    pub fn serve_mcp(&mut self, allow: Option<Vec<ackee_mcp::Permission>>) -> Result<u16, String> {
+        let project = self
+            .editor
+            .project()
+            .ok_or("no project is open, so there is nothing to serve")?;
+        // `--allow` replaces `[mcp] allow`, which replaces the default.
+        let allow = match allow {
+            Some(allow) => allow,
+            None => ackee_mcp::desc::parse_allowed(&project.manifest.mcp.allow_list())?,
+        };
+        let project = project.dir.clone();
+        let session = ackee_mcp::Session::detached(&project)?.shared();
+        let cancellations = std::sync::Arc::new(ackee_mcp::Cancellations::default());
+        let host = ackee_mcp::bridge::Host::bind(&project, "editor", cancellations.clone())?;
+        let port = host.endpoint().port;
+        let mut server = ackee_mcp::Server::new(
+            ackee_mcp::ServerInfo {
+                instructions: format!(
+                    "This server drives the Ackee Editor that is open on `{}`. Edits show in \
+                     the History panel and undo with Ctrl+Z.",
+                    project.display()
+                ),
+                ..Default::default()
+            },
+            // Replaced by the real one when a client connects.
+            ackee_mcp::Outbox::new(Box::new(std::io::sink())),
+            cancellations,
+        );
+        ackee_mcp::tools::add_all(&mut server, session.clone(), Some(self.ui.log.clone()));
+        server.set_allowed(allow.clone());
+        self.assistant = Some(Assistant {
+            host,
+            server,
+            session,
+            granted: allow,
+            editing: true,
+        });
+        ackee_engine::core::log::info!(port, "an assistant can attach with `ackee mcp --attach`");
+        Ok(port)
+    }
+
+    /// Whether an assistant is attached right now.
+    pub fn assistant_attached(&self) -> bool {
+        self.assistant
+            .as_ref()
+            .is_some_and(|assistant| assistant.host.is_connected())
+    }
+
+    /// Whether an attached assistant may change anything, or only look.
+    pub fn assistant_editing(&self) -> bool {
+        self.assistant
+            .as_ref()
+            .is_some_and(|assistant| assistant.editing)
+    }
+
+    /// Narrows an attached assistant to reading, or gives it back what the project allows.
+    /// This is the editor's own switch: nothing a client sends can widen it.
+    pub fn set_assistant_editing(&mut self, editing: bool) {
+        let Some(assistant) = self.assistant.as_mut() else {
+            return;
+        };
+        assistant.editing = editing;
+        let allow = if editing {
+            assistant.granted.clone()
+        } else {
+            vec![ackee_mcp::Permission::Read]
+        };
+        assistant.server.set_allowed(allow);
+    }
+
+    /// Answers whatever an attached assistant has asked, with the editor lent to it.
+    fn poll_mcp(&mut self) {
+        let Some(assistant) = self.assistant.as_mut() else {
+            return;
+        };
+        let Some(editor) = self.editor.lend() else {
+            return;
+        };
+        assistant.session.borrow_mut().lend(editor);
+        assistant.host.poll(&mut assistant.server);
+        if let Some(editor) = assistant.session.borrow_mut().reclaim() {
+            self.editor.give_back(editor);
+        }
+    }
+
     /// Advances the editor (gameplay while playing) and collects build output.
     pub fn update(&mut self, delta: Duration) {
+        self.poll_mcp();
         self.ui.frame_time = delta;
         self.editor.update(delta.min(Duration::from_millis(100)));
         self.poll_bake();
@@ -403,6 +552,19 @@ impl EditorApp {
                     }
                 }
             }
+        }
+    }
+
+    /// Fills the scene's light probe volumes from the dynamic probes as they stand, so the
+    /// Downlevel tier sees the same light. Instant, where the path tracer takes seconds.
+    pub fn bake_from_dynamic_gi(&mut self) {
+        match self.editor.bake_from_dynamic_gi() {
+            Ok(written) => self.ui.notify(format!(
+                "Baked {} light probe volume{} from the dynamic probes",
+                written.len(),
+                if written.len() == 1 { "" } else { "s" }
+            )),
+            Err(error) => self.ui.notify(&error),
         }
     }
 
@@ -1016,6 +1178,15 @@ impl EditorApp {
                 self.bake_lighting();
             }
             if ui
+                .add_enabled(!baking, egui::Button::new("Bake from Dynamic GI"))
+                .on_hover_text(
+                    "Fill the scene's light probe volumes from the probes the viewport is                      already tracing, so WebGL2-class GPUs see the same light",
+                )
+                .clicked()
+            {
+                self.bake_from_dynamic_gi();
+            }
+            if ui
                 .add_enabled(has_project, egui::Button::new("Project Settings..."))
                 .clicked()
             {
@@ -1136,7 +1307,7 @@ impl EditorApp {
                 })
                 .response
                 .on_hover_text(
-                    "Albedo, normals, how many lights shade each cluster, shadow cascades or overdraw",
+                    "Albedo, normals, how many lights shade each cluster, shadow cascades,                      overdraw, the voxel clipmap, the dynamic probes, the traced reflections                      and how far their rays went, the meshlets the GPU draws, or what the                      depth pyramid culled",
                 );
             ui.toggle_value(&mut self.ui.physics_debug, "Physics")
                 .on_hover_text("Draw collider shapes, joints and contacts");
@@ -1201,6 +1372,20 @@ impl EditorApp {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let ms = self.ui.frame_time.as_secs_f32() * 1000.0;
                 ui.label(format!("{ms:.1} ms"));
+                if let Some(renderer) = self.editor.world().resource::<Renderer>() {
+                    let info = renderer.info();
+                    let label = if info.ray_query {
+                        format!("{} · {} · RT", info.adapter_name, info.tier.name())
+                    } else {
+                        format!("{} · {}", info.adapter_name, info.tier.name())
+                    };
+                    ui.label(label).on_hover_text(if info.ray_query {
+                        "This GPU traces reflections and probe rays in hardware"
+                    } else {
+                        "This GPU has no ray queries: reflections stay screen-space"
+                    });
+                    ui.separator();
+                }
                 if self.game_wants_input() {
                     ui.label(
                         RichText::new("Game has keyboard focus (Esc to release)")

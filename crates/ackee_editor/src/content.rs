@@ -101,7 +101,7 @@ pub fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
                 }
             }
             AssetKind::Graph => state.pending = Some(PendingAction::OpenGraph(entry.path)),
-            AssetKind::Prefab | AssetKind::Model => {
+            AssetKind::Prefab | AssetKind::Model | AssetKind::VirtualMesh => {
                 let point = editor.placement_point();
                 let result = editor.instantiate(&entry.path, point);
                 state.report(result);
@@ -131,6 +131,8 @@ fn badge(kind: AssetKind) -> (&'static str, Color32) {
         AssetKind::Scene => ("[scene]", Color32::from_rgb(120, 200, 140)),
         AssetKind::Prefab => ("[prefab]", Color32::from_rgb(120, 170, 255)),
         AssetKind::Model => ("[model]", Color32::from_rgb(200, 150, 255)),
+        AssetKind::VirtualMesh => ("[virtual]", Color32::from_rgb(170, 130, 255)),
+        AssetKind::ModelSettings => ("[model cfg]", Color32::from_rgb(180, 170, 210)),
         AssetKind::Material => ("[material]", Color32::from_rgb(230, 200, 120)),
         AssetKind::PhysicsMaterial => ("[physmat]", Color32::from_rgb(160, 210, 120)),
         AssetKind::Ragdoll => ("[ragdoll]", Color32::from_rgb(210, 160, 120)),

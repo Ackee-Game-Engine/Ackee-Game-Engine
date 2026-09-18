@@ -5,7 +5,7 @@ use std::sync::Arc;
 use crate::{MAX_JOINTS, SkinnedMeshRenderer, Sprite};
 use ackee_asset::animation::{AnimationClip, JointMask, JointPose, Skeleton};
 use ackee_core::math::Mat4;
-use ackee_ecs::{Component, World};
+use ackee_ecs::{Component, WorldView};
 use ackee_scene::format::SpriteAnimationDesc;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -378,30 +378,48 @@ impl Animator {
     }
 }
 
+/// Rows per chunk when a walk is split across the pool. Sampling a skeleton is a few hundred
+/// nanoseconds, so chunks are large enough that the split costs less than the work.
+const ANIMATOR_CHUNK: usize = 128;
+/// Sprite frames are much cheaper per entity than a skeleton, so the chunks are larger.
+const SPRITE_CHUNK: usize = 512;
+
 /// Advances and samples every frame-driven animator (fixed-step ones were sampled by
 /// [`update_animations_fixed`]), and writes every animator's joint matrices into its skinned
 /// mesh.
-pub fn update_animations(world: &mut World, delta: f32) {
-    for animator in world.query::<&mut Animator>() {
-        if !animator.fixed_step {
-            animator.advance(delta);
-            animator.sample();
-        }
-    }
-    for (animator, renderer) in world.query::<(&Animator, &mut SkinnedMeshRenderer)>() {
-        renderer.joints = animator.palette();
-    }
+pub fn update_animations(world: &mut impl WorldView, delta: f32) {
+    world
+        .query::<&mut Animator>()
+        .par_for_each(ANIMATOR_CHUNK, |chunk| {
+            for animator in chunk {
+                if !animator.fixed_step {
+                    animator.advance(delta);
+                    animator.sample();
+                }
+            }
+        });
+    world
+        .query::<(&Animator, &mut SkinnedMeshRenderer)>()
+        .par_for_each(ANIMATOR_CHUNK, |chunk| {
+            for (animator, renderer) in chunk {
+                renderer.joints = animator.palette();
+            }
+        });
 }
 
 /// Advances and samples every fixed-step animator by one fixed step of `step` seconds. Runs
 /// in the fixed update before physics, so [`Animator::pose`] is this step's pose there.
-pub fn update_animations_fixed(world: &mut World, step: f32) {
-    for animator in world.query::<&mut Animator>() {
-        if animator.fixed_step {
-            animator.advance(step);
-            animator.sample();
-        }
-    }
+pub fn update_animations_fixed(world: &mut impl WorldView, step: f32) {
+    world
+        .query::<&mut Animator>()
+        .par_for_each(ANIMATOR_CHUNK, |chunk| {
+            for animator in chunk {
+                if animator.fixed_step {
+                    animator.advance(step);
+                    animator.sample();
+                }
+            }
+        });
 }
 
 /// Plays named runs of frames from a sprite sheet.
@@ -488,11 +506,15 @@ pub fn frame_uv(sheet: [u32; 2], frame: u32) -> [f32; 4] {
 }
 
 /// Advances sprite animations and updates the sprites' texture regions.
-pub fn update_sprite_animations(world: &mut World, delta: f32) {
-    for (animator, sprite) in world.query::<(&mut SpriteAnimator, &mut Sprite)>() {
-        animator.update(delta);
-        sprite.uv_rect = animator.uv_rect();
-    }
+pub fn update_sprite_animations(world: &mut impl WorldView, delta: f32) {
+    world
+        .query::<(&mut SpriteAnimator, &mut Sprite)>()
+        .par_for_each(SPRITE_CHUNK, |chunk| {
+            for (animator, sprite) in chunk {
+                animator.update(delta);
+                sprite.uv_rect = animator.uv_rect();
+            }
+        });
 }
 
 #[cfg(test)]
@@ -500,6 +522,7 @@ mod tests {
     use super::*;
     use ackee_asset::animation::{Channel, Joint, Keyframes};
     use ackee_core::math::{Quat, Vec3};
+    use ackee_ecs::World;
 
     fn animator() -> Animator {
         // A root with a child at (0, 1, 0): the child follows the root's slides and spins.

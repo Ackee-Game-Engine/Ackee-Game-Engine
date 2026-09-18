@@ -10,6 +10,7 @@ publish = false
 
 [dependencies]
 ackee_asset.workspace = true
+ackee_geometry.workspace = true
 ackee_audio.workspace = true
 ackee_core.workspace = true
 ackee_ecs.workspace = true

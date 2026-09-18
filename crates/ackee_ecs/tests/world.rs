@@ -545,3 +545,139 @@ fn resources_and_scope() {
     assert_eq!(world.remove_resource::<Gravity>(), Some(Gravity(3.2)));
     assert_eq!(world.resource::<Gravity>(), None);
 }
+
+#[test]
+fn non_send_resources_belong_to_the_worlds_own_thread() {
+    struct Handle(u32);
+
+    let mut world = World::new();
+    world.insert_non_send(Handle(7));
+    assert_eq!(world.non_send::<Handle>().unwrap().0, 7);
+
+    // The world is `Sync`, so a worker may hold `&World` — but reaching a non-Send resource
+    // from there panics instead of racing.
+    let refused = std::thread::scope(|scope| {
+        scope
+            .spawn(|| {
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    world.non_send::<Handle>().is_some()
+                }))
+            })
+            .join()
+            .expect("the worker joins")
+    });
+    assert!(
+        refused.is_err(),
+        "a non-Send resource was reachable off-thread"
+    );
+    // The world is unharmed on its own thread.
+    assert_eq!(world.non_send::<Handle>().unwrap().0, 7);
+}
+
+#[test]
+fn splitting_a_query_visits_exactly_what_a_serial_walk_visits() {
+    struct A(u32);
+    impl Component for A {}
+    struct B;
+    impl Component for B {}
+
+    let mut world = World::new();
+    // Two archetypes, so the split has a boundary it must not cross.
+    for i in 0..250u32 {
+        world.spawn_bundle(A(i));
+    }
+    for i in 250..400u32 {
+        world.spawn_bundle((A(i), B));
+    }
+
+    let serial: Vec<u32> = world.query_ref::<&A>().map(|a| a.0).collect();
+    assert_eq!(serial.len(), 400);
+
+    for chunk_size in [1, 7, 64, 250, 1000] {
+        let chunks = world.query::<&A>().split(chunk_size);
+        assert!(chunks.iter().all(|chunk| chunk.len() <= chunk_size));
+        // Offsets are the serial walk's row numbers, in order.
+        let mut expected_offset = 0;
+        for chunk in &chunks {
+            assert_eq!(chunk.offset(), expected_offset);
+            expected_offset += chunk.len();
+        }
+        assert_eq!(expected_offset, 400);
+        let walked: Vec<u32> = chunks.into_iter().flatten().map(|a| a.0).collect();
+        assert_eq!(walked, serial, "chunk size {chunk_size}");
+    }
+}
+
+#[test]
+fn a_parallel_walk_builds_what_a_serial_walk_builds() {
+    struct Value(i64);
+    impl Component for Value {}
+
+    let mut world = World::new();
+    for i in 0..5000i64 {
+        world.spawn_bundle(Value(i));
+    }
+
+    // Collect per chunk and concatenate: the order is the serial order, whatever ran first.
+    let parallel: Vec<i64> = world
+        .query::<&Value>()
+        .par_map(97, |chunk| chunk.map(|v| v.0).collect::<Vec<_>>())
+        .into_iter()
+        .flatten()
+        .collect();
+    let serial: Vec<i64> = world.query_ref::<&Value>().map(|v| v.0).collect();
+    assert_eq!(parallel, serial);
+
+    // And writing through the chunks reaches the world.
+    world.query::<&mut Value>().par_for_each(97, |chunk| {
+        for value in chunk {
+            value.0 *= 2;
+        }
+    });
+    let doubled: Vec<i64> = world.query_ref::<&Value>().map(|v| v.0).collect();
+    assert_eq!(doubled, serial.iter().map(|v| v * 2).collect::<Vec<_>>());
+}
+
+#[test]
+fn a_split_keeps_the_filter() {
+    struct Value(u32);
+    impl Component for Value {}
+    struct Tagged;
+    impl Component for Tagged {}
+
+    let mut world = World::new();
+    for i in 0..100u32 {
+        if i % 3 == 0 {
+            world.spawn_bundle((Value(i), Tagged));
+        } else {
+            world.spawn_bundle(Value(i));
+        }
+    }
+    let walked: Vec<u32> = world
+        .query_filtered::<&Value, With<Tagged>>()
+        .split(8)
+        .into_iter()
+        .flatten()
+        .map(|v| v.0)
+        .collect();
+    let serial: Vec<u32> = world
+        .query_ref_filtered::<&Value, With<Tagged>>()
+        .map(|v| v.0)
+        .collect();
+    assert_eq!(walked, serial);
+    assert_eq!(walked.len(), 34);
+}
+
+#[test]
+#[should_panic(expected = "split a query before iterating it")]
+fn splitting_part_way_through_is_refused() {
+    struct Value(#[allow(dead_code)] u32);
+    impl Component for Value {}
+
+    let mut world = World::new();
+    world.spawn_bundle(Value(1));
+    world.spawn_bundle(Value(2));
+    let mut query = world.query::<&Value>();
+    let _first = query.next();
+    let _ = query.split(1);
+}

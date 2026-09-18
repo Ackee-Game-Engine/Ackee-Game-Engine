@@ -15,13 +15,13 @@
 //! are the sources.
 
 use ackee_core::math::Vec3;
-use ackee_ecs::{Entity, World};
+use ackee_ecs::{Entity, WorldView};
 use ackee_physics::{
     BodyKind, CharacterController, Physics, RigidBody, TerrainSurface, TerrainTileShape,
     TreeCapsule,
 };
 use ackee_render::Camera;
-use ackee_scene::hierarchy::world_transform;
+use ackee_scene::hierarchy::{Hierarchy, world_transform};
 use ackee_terrain::foliage::place_trees;
 use ackee_terrain::streaming::tile_distance;
 use ackee_terrain::{DEFAULT_COLLIDER_RADIUS, StreamingSource, Terrain, VERTEX_RESOLUTION};
@@ -46,45 +46,68 @@ pub struct Source {
 }
 
 /// Every streaming source in the world.
-pub fn streaming_sources(world: &World) -> Vec<Source> {
-    let mut sources = Vec::new();
-    let mut add = |entity: Entity, collider_radius: f32, view: bool| {
-        if let Some(transform) = world_transform(world, entity) {
-            sources.push(Source {
+pub fn streaming_sources(world: &mut (impl WorldView + Hierarchy)) -> Vec<Source> {
+    // Which entities are sources, then where they are: composing a world transform reads
+    // transforms of entities the queries never yielded, so it cannot run inside one.
+    let mut wanted: Vec<(Entity, f32, bool)> = Vec::new();
+    for (entity, source) in world.query::<(Entity, &StreamingSource)>() {
+        wanted.push((entity, source.collider_radius, false));
+    }
+    for (entity, _) in world.query::<(Entity, &Camera)>() {
+        wanted.push((entity, DEFAULT_COLLIDER_RADIUS, true));
+    }
+    for (entity, _) in world.query::<(Entity, &CharacterController)>() {
+        wanted.push((entity, DEFAULT_COLLIDER_RADIUS, false));
+    }
+    for (entity, body) in world.query::<(Entity, &RigidBody)>() {
+        if body.0.kind == BodyKind::Dynamic {
+            wanted.push((entity, BODY_COLLIDER_RADIUS, false));
+        }
+    }
+    wanted
+        .into_iter()
+        .filter_map(|(entity, collider_radius, view)| {
+            let transform = world_transform(world, entity)?;
+            Some(Source {
                 position: transform.translation,
                 collider_radius: collider_radius.max(0.0),
                 view,
-            });
-        }
-    };
-    for (entity, source) in world.query_ref::<(Entity, &StreamingSource)>() {
-        add(entity, source.collider_radius, false);
-    }
-    for (entity, _) in world.query_ref::<(Entity, &Camera)>() {
-        add(entity, DEFAULT_COLLIDER_RADIUS, true);
-    }
-    for (entity, _) in world.query_ref::<(Entity, &CharacterController)>() {
-        add(entity, DEFAULT_COLLIDER_RADIUS, false);
-    }
-    for (entity, body) in world.query_ref::<(Entity, &RigidBody)>() {
-        if body.0.kind == BodyKind::Dynamic {
-            add(entity, BODY_COLLIDER_RADIUS, false);
-        }
-    }
-    sources
+            })
+        })
+        .collect()
+}
+
+/// What [`update_terrain_colliders`] touches: the streaming sources and terrains it reads,
+/// and the physics world it builds colliders in.
+pub fn terrain_collider_access() -> ackee_ecs::SystemAccess {
+    ackee_ecs::SystemAccess::new()
+        .reads::<Terrain>()
+        .reads::<TerrainStream>()
+        .reads::<TerrainFoliage>()
+        .reads::<StreamingSource>()
+        .reads::<Camera>()
+        .reads::<CharacterController>()
+        .reads::<RigidBody>()
+        .reads::<ackee_scene::Transform>()
+        .reads::<ackee_scene::Parent>()
+        .resource_mut::<Physics>()
 }
 
 /// Adds and removes terrain tile colliders for the current streaming sources.
-pub fn update_terrain_colliders(world: &mut World) {
+pub fn update_terrain_colliders(world: &mut (impl WorldView + Hierarchy)) {
     if world.resource::<Physics>().is_none() {
         return;
     }
     let sources = streaming_sources(world);
-    let terrains: Vec<(Entity, Vec3)> = world
-        .query_ref::<(Entity, &Terrain, &TerrainStream)>()
-        .filter_map(|(entity, _, _)| Some((entity, world_transform(world, entity)?.translation)))
+    let streamed: Vec<Entity> = world
+        .query::<(Entity, &Terrain, &TerrainStream)>()
+        .map(|(entity, _, _)| entity)
         .collect();
-    world.resource_scope::<Physics, _>(|world, physics| {
+    let terrains: Vec<(Entity, Vec3)> = streamed
+        .into_iter()
+        .filter_map(|entity| Some((entity, world_transform(world, entity)?.translation)))
+        .collect();
+    world.with_resource_mut::<Physics, _>(|physics, world| {
         // Terrains that lost their streamer (or their component) lose their colliders.
         for entity in physics.terrain_entities() {
             if !terrains.iter().any(|(e, _)| *e == entity) {

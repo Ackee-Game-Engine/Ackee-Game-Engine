@@ -17,5 +17,6 @@ fn vs_foliage(v: FoliageVertex) -> VertexOut {
     out.uv = v.uv;
     out.world_tangent = vec4<f32>(rotate_by(v.rotation, v.tangent.xyz), v.tangent.w);
     out.uv1 = v.uv1;
+    out.meshlet = MESHLET_NONE;
     return out;
 }

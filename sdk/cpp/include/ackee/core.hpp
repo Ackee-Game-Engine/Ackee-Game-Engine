@@ -1016,6 +1016,8 @@ struct ComponentEntry {
     AckeeStatus (*on_rep_notify)(void*, const AckeeContext*, AckeeStr);
     AckeeStatus (*on_client_connected)(void*, const AckeeContext*, std::uint32_t);
     AckeeStatus (*on_client_disconnected)(void*, const AckeeContext*, std::uint32_t);
+    /// ABI 1.9: zero, or ACKEE_COMPONENT_PARALLEL when registered with `ackee::parallel`.
+    std::uint32_t flags;
 };
 
 inline std::vector<ComponentEntry>& registry() {
@@ -1358,9 +1360,20 @@ struct EventsOf<T, true> {
     static void register_all(EventList& list) { T::ackee_register_events(list); }
 };
 
+/// Options for `ACKEE_REGISTER`. `component_flags()` with none gives 0.
+enum ComponentOption : std::uint32_t {
+    parallel_option = ACKEE_COMPONENT_PARALLEL,
+};
+
+inline constexpr std::uint32_t component_flags() { return 0; }
+template <class... Options>
+inline constexpr std::uint32_t component_flags(Options... options) {
+    return (static_cast<std::uint32_t>(options) | ... | 0u);
+}
+
 template <class T>
 struct Registrar {
-    Registrar() {
+    explicit Registrar(std::uint32_t flags = 0) {
         registry().push_back(ComponentEntry{
             T::ackee_type_name,
             sizeof(T),
@@ -1377,6 +1390,7 @@ struct Registrar {
             &Trampolines<T>::on_rep_notify,
             &Trampolines<T>::on_client_connected,
             &Trampolines<T>::on_client_disconnected,
+            flags,
         });
     }
 };
@@ -1502,6 +1516,7 @@ const char* rpc_function_name(F function) {
             component_ext.functions = t.function_infos.data();
             component_ext.event_size = static_cast<std::uint32_t>(sizeof(AckeeEventInfo));
             component_ext.events = t.event_infos.data();
+            component_ext.flags = e.flags;
             component_exts.push_back(component_ext);
         }
         ext.struct_size = static_cast<std::uint32_t>(sizeof(AckeeModuleExt));
@@ -1530,4 +1545,8 @@ const char* rpc_function_name(F function) {
 }
 
 } // namespace detail
+/// Option for `ACKEE_REGISTER`: this type's ticks may run on several threads at once.
+/// See the macro's documentation for what the type is promising.
+inline constexpr detail::ComponentOption parallel = detail::parallel_option;
+
 } // namespace ackee

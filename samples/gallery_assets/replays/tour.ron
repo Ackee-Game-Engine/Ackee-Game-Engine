@@ -1,0 +1,9 @@
+// The gallery drives itself: the curator walks the hall, the statues turn on their pedestals
+// and the spot light sweeps, all from the elapsed time. There is nothing to press, so the
+// replay is empty and its job is to say how long a run is — `ackee parity` takes its screenshot
+// at frame 240, which is part way up the first side with a statue close by on the left and the
+// far row down the hall, and the engine's test simulates 600 so the curator has turned the end
+// and come back down the other side by the end of the report.
+(
+    events: [],
+)

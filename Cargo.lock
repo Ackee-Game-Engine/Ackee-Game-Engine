@@ -40,6 +40,8 @@ dependencies = [
 name = "ackee_asset"
 version = "0.1.0"
 dependencies = [
+ "ackee_core",
+ "ackee_geometry",
  "ackee_vfs",
  "bevy_mikktspace",
  "block_compression",
@@ -62,6 +64,7 @@ name = "ackee_bake"
 version = "0.1.0"
 dependencies = [
  "ackee_asset",
+ "ackee_core",
  "ackee_scene",
  "glam 0.33.7",
  "rayon",
@@ -73,6 +76,7 @@ version = "0.1.0"
 dependencies = [
  "ackee_bake",
  "ackee_engine",
+ "ackee_mcp",
  "ackee_project",
  "serde",
  "serde_json",
@@ -83,6 +87,7 @@ name = "ackee_core"
 version = "0.1.0"
 dependencies = [
  "glam 0.33.7",
+ "rayon",
  "tracing",
  "tracing-subscriber",
  "web-time",
@@ -91,6 +96,9 @@ dependencies = [
 [[package]]
 name = "ackee_ecs"
 version = "0.1.0"
+dependencies = [
+ "ackee_core",
+]
 
 [[package]]
 name = "ackee_editor"
@@ -98,6 +106,8 @@ version = "0.1.0"
 dependencies = [
  "ackee_editor_core",
  "ackee_engine",
+ "ackee_geometry",
+ "ackee_mcp",
  "ackee_project",
  "egui",
  "egui-wgpu",
@@ -133,6 +143,7 @@ dependencies = [
  "ackee_bake",
  "ackee_core",
  "ackee_ecs",
+ "ackee_geometry",
  "ackee_graph",
  "ackee_net",
  "ackee_physics",
@@ -148,6 +159,14 @@ dependencies = [
  "image",
  "pollster",
  "winit",
+]
+
+[[package]]
+name = "ackee_geometry"
+version = "0.1.0"
+dependencies = [
+ "ackee_core",
+ "glam 0.33.7",
 ]
 
 [[package]]
@@ -170,6 +189,19 @@ dependencies = [
  "quote",
  "syn 2.0.119",
  "toml 1.1.6+spec-1.1.0",
+]
+
+[[package]]
+name = "ackee_mcp"
+version = "0.1.0"
+dependencies = [
+ "ackee_core",
+ "ackee_editor_core",
+ "ackee_engine",
+ "ackee_project",
+ "ron",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -274,10 +306,13 @@ dependencies = [
  "ackee_asset",
  "ackee_core",
  "ackee_ecs",
+ "ackee_geometry",
  "ackee_scene",
  "ackee_terrain",
+ "ackee_vfs",
  "bytemuck",
  "fontdue",
+ "naga",
  "pollster",
  "tracing",
  "wgpu",
@@ -750,6 +785,13 @@ dependencies = [
  "cipher",
  "poly1305",
  "zeroize",
+]
+
+[[package]]
+name = "character_rust"
+version = "0.1.0"
+dependencies = [
+ "ackee",
 ]
 
 [[package]]
@@ -1460,6 +1502,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "gallery_rust"
+version = "0.1.0"
+dependencies = [
+ "ackee",
+]
+
+[[package]]
 name = "generic-array"
 version = "0.14.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1511,6 +1560,13 @@ dependencies = [
  "cfg-if",
  "libc",
  "r-efi 6.0.0",
+]
+
+[[package]]
+name = "gi_rust"
+version = "0.1.0"
+dependencies = [
+ "ackee",
 ]
 
 [[package]]
@@ -2897,6 +2953,7 @@ dependencies = [
  "num-derive",
  "num-traits",
  "ordered-float",
+ "rayon",
  "rstar",
  "simba",
  "slab",
@@ -3197,6 +3254,7 @@ dependencies = [
  "num-traits",
  "parry3d",
  "profiling",
+ "rayon",
  "serde",
  "simba",
  "static_assertions",
@@ -3551,6 +3609,13 @@ name = "shlex"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
+
+[[package]]
+name = "showroom_rust"
+version = "0.1.0"
+dependencies = [
+ "ackee",
+]
 
 [[package]]
 name = "signal-hook-registry"
@@ -4322,6 +4387,13 @@ checksum = "29790946404f91d9c5d06f9874efddea1dc06c5efe94541a7d6863108e3a5e4b"
 dependencies = [
  "same-file",
  "winapi-util",
+]
+
+[[package]]
+name = "warehouse_rust"
+version = "0.1.0"
+dependencies = [
+ "ackee",
 ]
 
 [[package]]

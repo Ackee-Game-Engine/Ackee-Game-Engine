@@ -510,6 +510,51 @@ fn prefab_children_are_shown_but_belong_to_the_instance() {
 }
 
 #[test]
+fn replication_overrides_on_a_prefab_instance_survive_a_reload() {
+    use ackee_engine::scene::format::{RelevancyDesc, ReplicatedDesc};
+
+    let assets = demo_copy("prefab_replicated");
+    let mut editor = open(&assets, Vec::new());
+    let crate1 = find(&editor, "Crate1");
+    assert_eq!(
+        editor.description(crate1).unwrap().replicated,
+        None,
+        "prefabs/crate.ron replicates nothing"
+    );
+
+    let replicated = ReplicatedDesc {
+        relevancy: RelevancyDesc::Distance,
+        distance: 40.0,
+        ..Default::default()
+    };
+    editor
+        .modify(crate1, "Replication", None, |desc| {
+            desc.replicated = Some(replicated.clone());
+        })
+        .unwrap();
+
+    // The instance stores it as an override, and the resolved entity keeps it.
+    let crate1 = find(&editor, "Crate1");
+    let instance = &editor.document().entities[index(&editor, "Crate1")];
+    assert_eq!(instance.prefab.as_deref(), Some("prefabs/crate.ron"));
+    assert_eq!(instance.replicated.as_ref(), Some(&replicated));
+    assert_eq!(
+        editor.description(crate1).unwrap().replicated.as_ref(),
+        Some(&replicated),
+        "the override is not swallowed by the prefab merge"
+    );
+
+    editor.save().unwrap();
+    let reopened = open(&assets, Vec::new());
+    let crate1 = find(&reopened, "Crate1");
+    assert_eq!(
+        reopened.description(crate1).unwrap().replicated.as_ref(),
+        Some(&replicated),
+        "the override survives save and reload"
+    );
+}
+
+#[test]
 fn picking_selects_what_is_under_the_cursor() {
     let assets = demo_copy("pick");
     let mut editor = open(&assets, Vec::new());

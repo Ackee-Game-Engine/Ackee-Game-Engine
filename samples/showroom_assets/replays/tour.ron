@@ -1,0 +1,8 @@
+// The showroom drives itself: the camera orbits, the water fills and drains and the robot walks
+// the hall, all from the elapsed time. There is nothing to press, so the replay is empty and its
+// job is to say how long a run is — `ackee parity` takes its screenshot at frame 300, a fifth of
+// the way round the hall with the water near full and the robot part way along, and the engine's
+// test simulates 600 so a whole orbit and two full cycles of the water are in the report.
+(
+    events: [],
+)

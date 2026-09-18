@@ -17,6 +17,8 @@
 - [Physics](physics.md)
 - [Audio](audio.md)
 - [3D rendering](rendering.md)
+- [GPU-driven rendering](gpu-driven.md)
+- [Virtual geometry](virtual-geometry.md)
 - [2D games and sprites](sprites.md)
 - [Particles](particles.md)
 - [Skeletal animation](animation.md)
@@ -32,11 +34,14 @@
 - [The editor](editor.md)
 - [Hot reload](hot-reload.md)
 - [Profiling](profiling.md)
+- [Threads](threads.md)
 - [Cooking and packaging](packaging.md)
+- [AI assistants](assistants.md)
 
 # Reference
 
 - [Command-line tool](reference/cli.md)
+- [MCP tools](reference/mcp-tools.md)
 - [Project files](reference/project-files.md)
 - [The C ABI and versioning](reference/abi.md)
 - [Architecture](reference/architecture.md)

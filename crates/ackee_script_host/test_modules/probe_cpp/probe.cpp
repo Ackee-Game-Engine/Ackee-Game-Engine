@@ -479,3 +479,28 @@ public:
     ACKEE_FUNCTIONS(ACKEE_FUNCTION(survey, ackee::params("x", "z")))
 };
 ACKEE_REGISTER(CppSurveyor);
+
+// A type whose ticks run on several threads at once (ABI 1.9), like `Parallel` in the Rust
+// probe. Must give the same report as it does, and the same on any thread count.
+class CppParallel : public ackee::Component {
+    ACKEE_COMPONENT(CppParallel)
+
+    ACKEE_PROPERTY(std::int32_t, ticks) = 0;
+    ACKEE_PROPERTY(std::int32_t, fixed_ticks) = 0;
+    ACKEE_PROPERTY(float, own_y) = 0.0f;
+    ACKEE_PROPERTY(bool, refused) = false;
+
+    void on_tick(float) override {
+        ticks += 1;
+        own_y = get_transform().translation.y;
+        // Spawning changes the world's shape, which a parallel tick may not do: the call
+        // returns a default and the host logs it once for the type.
+        const auto spawned = spawn();
+        if (!is_alive(spawned)) {
+            refused = true;
+        }
+    }
+
+    void on_fixed_tick(float) override { fixed_ticks += 1; }
+};
+ACKEE_REGISTER(CppParallel, ackee::parallel);

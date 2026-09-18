@@ -9,7 +9,7 @@
 //! [`mutate`] derives new ones.
 //!
 //! Two drivers use this: `crates/ackee_graph/fuzz` (libFuzzer targets for `cargo fuzz`, with
-//! seed corpora from the `fuzz_seeds` example) and `tests/robustness.rs`, which runs both
+//! seed corpora from the `graph_fuzz_seeds` example) and `tests/robustness.rs`, which runs both
 //! targets as part of the test suite, or for as long as `ACKEE_FUZZ_SECONDS` says.
 //! `scripts/fuzz.sh` runs whichever is available.
 

@@ -13,8 +13,14 @@ fn loads_sample_cube_with_texture() {
     let model = load_gltf(sample("cube.gltf")).expect("sample cube loads");
     assert_eq!(model.primitives.len(), 1);
     let primitive = &model.primitives[0];
-    let expected = MeshData::cube(1.0);
+    // Importing builds meshlets, so the mesh to compare with has to have them too.
+    let mut expected = MeshData::cube(1.0);
+    expected.build_meshlets();
     assert_eq!(primitive.mesh, expected, "round-trips the generated mesh");
+    assert!(
+        primitive.mesh.meshlets.is_some(),
+        "a loose glTF file builds its meshlets at import"
+    );
 
     let material = &model.materials[primitive.material.expect("has a material")];
     assert_eq!(material.name.as_deref(), Some("Checker"));

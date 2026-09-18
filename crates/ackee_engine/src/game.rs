@@ -8,7 +8,7 @@ use ackee_asset::{AlphaMode, ColorSpace, MaterialData, MeshData, ModelData, Text
 use ackee_audio::Audio;
 use ackee_core::math::Vec3;
 use ackee_core::{FixedTime, Handle, Time};
-use ackee_ecs::{Entity, World};
+use ackee_ecs::{Entity, SystemAccess, World, WorldView};
 use ackee_physics::{
     CharacterController, Collider, ColliderMesh, Joint, MeshGeometry, Physics, PhysicsMaterialDesc,
     RigidBody, ShapeDesc,
@@ -19,12 +19,12 @@ use ackee_render::{
     Camera, Camera2d, DirectionalLight, GpuMesh, GpuTexture, Material, MaterialDesc,
     MaterialTemplate, MaterialTexture, MeshRenderer, ParticleEmitter, PointLight, Renderer,
     SkinnedMeshRenderer, SpotLight, Sprite, TerrainDesc, TerrainLayerLook, TerrainLayerTextures,
-    TerrainRenderer, TextureOptions,
+    TerrainRenderer, TextureOptions, VirtualMeshRenderer,
 };
 use ackee_scene::format::MaterialDesc as SceneMaterial;
 use ackee_scene::format::{
     AntiAliasingDesc, EntityDesc, EnvironmentDesc, MeshDesc, PropertyLiteral, RagdollDesc,
-    RagdollModeDesc, SceneFile, TransformDesc,
+    RagdollModeDesc, ReflectionModeDesc, ReflectionResolutionDesc, SceneFile, TransformDesc,
 };
 use ackee_scene::ui::{UiCanvas, UiCommand};
 use ackee_scene::{
@@ -37,7 +37,7 @@ use ackee_render::shader::ShaderSources;
 use ackee_script_host::ScriptHost;
 
 use crate::app::{App, Plugin};
-use crate::schedule::{Schedule, Stage, system};
+use crate::schedule::{Schedule, Stage, parallel_system, system};
 
 /// Where the current game's files live.
 #[derive(Debug, Clone)]
@@ -236,14 +236,31 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
         )
         .add_system(
             Stage::FixedUpdate,
-            system(ackee_scene::hierarchy::capture_interpolation).label(INTERPOLATION),
+            parallel_system(
+                SystemAccess::new()
+                    .reads::<Transform>()
+                    .reads::<ackee_scene::Parent>()
+                    .writes::<ackee_scene::hierarchy::Interpolated>(),
+                |view: &mut ackee_ecs::SystemWorld<'_>| {
+                    ackee_scene::hierarchy::capture_interpolation(view);
+                },
+            )
+            .label(INTERPOLATION),
         )
         .add_system(
             Stage::FixedUpdate,
-            system(crate::netplay::net_input)
-                .label(NET_INPUT)
-                .after(INTERPOLATION)
-                .before(SCRIPTS_FIXED),
+            parallel_system(
+                crate::netplay::net_input_access(),
+                |view: &mut ackee_ecs::SystemWorld<'_>| {
+                    crate::netplay::net_input(view);
+                },
+            )
+            .label(NET_INPUT)
+            // No `.after(INTERPOLATION)`: the two declarations share nothing — interpolation
+            // touches components only, this touches resources only — so the order between them
+            // is not observable, and dropping the edge lets them run together. `before
+            // SCRIPTS_FIXED` stays: the scripts must see this tick's command.
+            .before(SCRIPTS_FIXED),
         )
         .add_system(
             Stage::FixedUpdate,
@@ -262,12 +279,17 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
         )
         .add_system(
             Stage::FixedUpdate,
-            system(|world: &mut World| {
-                let step = world
-                    .resource::<FixedTime>()
-                    .map_or(0.0, FixedTime::step_secs);
-                crate::animation::update_animations_fixed(world, step);
-            })
+            parallel_system(
+                SystemAccess::new()
+                    .writes::<ackee_render::animation::Animator>()
+                    .resource::<FixedTime>(),
+                |view: &mut ackee_ecs::SystemWorld<'_>| {
+                    let step = view
+                        .resource::<FixedTime>()
+                        .map_or(0.0, FixedTime::step_secs);
+                    crate::animation::update_animations_fixed(view, step);
+                },
+            )
             .label(ANIMATION_FIXED),
         )
         .add_system(
@@ -276,10 +298,15 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
         )
         .add_system(
             Stage::FixedUpdate,
-            system(crate::terrain_physics::update_terrain_colliders)
-                .label(TERRAIN_COLLIDERS)
-                .after(RAGDOLL_DRIVE)
-                .before(PHYSICS),
+            parallel_system(
+                crate::terrain_physics::terrain_collider_access(),
+                |view: &mut ackee_ecs::SystemWorld<'_>| {
+                    crate::terrain_physics::update_terrain_colliders(view);
+                },
+            )
+            .label(TERRAIN_COLLIDERS)
+            .after(RAGDOLL_DRIVE)
+            .before(PHYSICS),
         )
         .add_system(
             Stage::FixedUpdate,
@@ -346,21 +373,44 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
         )
         .add_system(
             Stage::Update,
-            system(|world: &mut World| {
-                let seconds = world.resource::<Time>().map_or(0.0, Time::delta_secs);
-                crate::animation::update_animations(world, seconds);
-                crate::animation::update_sprite_animations(world, seconds);
-                update_particles(world, seconds);
-            })
+            parallel_system(
+                SystemAccess::new()
+                    .writes::<ackee_render::animation::Animator>()
+                    .writes::<ackee_render::SkinnedMeshRenderer>()
+                    .writes::<ackee_render::animation::SpriteAnimator>()
+                    .writes::<ackee_render::Sprite>()
+                    .writes::<ParticleEmitter>()
+                    .reads::<Transform>()
+                    .reads::<ackee_scene::Parent>()
+                    .resource::<Time>()
+                    .commands(),
+                |view: &mut ackee_ecs::SystemWorld<'_>| {
+                    let seconds = view.resource::<Time>().map_or(0.0, Time::delta_secs);
+                    crate::animation::update_animations(view, seconds);
+                    crate::animation::update_sprite_animations(view, seconds);
+                    update_particles(view, seconds);
+                },
+            )
             .label(ANIMATION),
         )
         .add_system(Stage::Update, system(prepare_ui_images).label(UI_IMAGES))
         .add_system(
             Stage::PostUpdate,
-            system(crate::netplay::net_smooth)
-                .label(NET_SMOOTH)
-                .after(TRANSFORMS),
+            parallel_system(
+                crate::netplay::net_smooth_access(),
+                |view: &mut ackee_ecs::SystemWorld<'_>| {
+                    crate::netplay::net_smooth(view);
+                },
+            )
+            .label(NET_SMOOTH)
+            .after(TRANSFORMS),
         )
+        // `net send` stays exclusive, and not for want of trying. It replicates whatever
+        // component types the `ReplicationRegistry` was built from, which is decided at runtime
+        // from the scene and the loaded modules, so there is no static list for a
+        // `SystemAccess` to name. Declaring it would need an access meaning "reads every
+        // component", and that would buy nothing today: it writes `ClientSession`, as `net
+        // smooth` does, so the two conflict however either is declared.
         .add_system(
             Stage::PostUpdate,
             system(crate::netplay::net_send)
@@ -563,29 +613,55 @@ pub fn apply_input_replay(world: &mut World) {
 }
 
 /// Advances particle emitters and removes finished ones marked `despawn_when_done`.
-pub fn update_particles(world: &mut World, delta: f32) {
+/// Rows per chunk when the emitter walk is split; an emitter's update is proportional to its
+/// live particles, so these are smaller than the animators'.
+const EMITTER_CHUNK: usize = 64;
+
+pub fn update_particles(
+    world: &mut (impl WorldView + ackee_scene::hierarchy::Hierarchy),
+    delta: f32,
+) {
     let mut finished = Vec::new();
-    // Emitters in hierarchies emit from their world transform.
-    let parented: HashMap<Entity, Transform> = world
-        .query_ref_filtered::<Entity, (
+    // Emitters in hierarchies emit from their world transform. Composing one reads the
+    // transforms of the parents, which the query never yields, so it runs in its own pass.
+    let in_hierarchy: Vec<Entity> = world
+        .query_filtered::<Entity, (
             ackee_ecs::With<ParticleEmitter>,
             ackee_ecs::With<ackee_scene::Parent>,
         )>()
+        .collect();
+    let parented: HashMap<Entity, Transform> = in_hierarchy
+        .into_iter()
         .filter_map(|e| Some((e, ackee_scene::hierarchy::world_transform(world, e)?)))
         .collect();
-    for (entity, transform, emitter) in world.query::<(Entity, &Transform, &mut ParticleEmitter)>()
-    {
-        emitter.update(delta, parented.get(&entity).unwrap_or(transform));
-        if emitter.desc.despawn_when_done && emitter.is_finished() {
-            finished.push(entity);
-        }
+    // Each emitter carries its own seeded generator, so splitting the walk changes nothing
+    // about what it emits. Chunks report their own finished entities and are concatenated in
+    // chunk order, which is the order a serial walk would have found them in.
+    let per_chunk = world
+        .query::<(Entity, &Transform, &mut ParticleEmitter)>()
+        .par_map(EMITTER_CHUNK, |chunk| {
+            let mut done = Vec::new();
+            for (entity, transform, emitter) in chunk {
+                emitter.update(delta, parented.get(&entity).unwrap_or(transform));
+                if emitter.desc.despawn_when_done && emitter.is_finished() {
+                    done.push(entity);
+                }
+            }
+            done
+        });
+    for entity in per_chunk.into_iter().flatten() {
+        finished.push(entity);
     }
+    // Despawning is structural, so it is queued: the stage applies it once every system has
+    // finished, still within this stage and still before anything renders.
     for entity in finished {
-        if world.resource::<ScriptHost>().is_some() {
-            world.resource_scope::<ScriptHost, _>(|world, host| host.despawn(world, entity));
-        } else {
-            despawn_entity(world, entity);
-        }
+        world.commands().push(move |world: &mut World| {
+            if world.resource::<ScriptHost>().is_some() {
+                world.resource_scope::<ScriptHost, _>(|world, host| host.despawn(world, entity));
+            } else {
+                despawn_entity(world, entity);
+            }
+        });
     }
 }
 
@@ -900,9 +976,44 @@ fn apply_environment_in(world: &mut World, environment: EnvironmentDesc, asset_r
                     intensity: ao.intensity,
                 }
             }),
+            reflections: environment.reflections.map(|r| ackee_render::Reflections {
+                mode: match r.mode {
+                    ReflectionModeDesc::Auto => ackee_render::ReflectionMode::Auto,
+                    ReflectionModeDesc::ScreenSpace => ackee_render::ReflectionMode::ScreenSpace,
+                    ReflectionModeDesc::RayTraced => ackee_render::ReflectionMode::RayTraced,
+                },
+                resolution: match r.resolution {
+                    ReflectionResolutionDesc::Half => ackee_render::ReflectionResolution::Half,
+                    ReflectionResolutionDesc::Full => ackee_render::ReflectionResolution::Full,
+                },
+                distance: r.distance,
+                max_roughness: r.max_roughness,
+                ..Default::default()
+            }),
         };
         if renderer.post_settings() != settings {
             renderer.set_post_settings(settings);
+        }
+        let probes = ackee_render::ProbeSettings {
+            enabled: environment.dynamic_gi,
+            ..renderer.probe_settings()
+        };
+        if renderer.probe_settings() != probes {
+            renderer.set_probe_settings(probes);
+        }
+        let virtual_geometry = ackee_render::VirtualSettings {
+            error: environment.virtual_geometry.error,
+            software_raster: environment.virtual_geometry.software_raster,
+            streaming: ackee_render::StreamingSettings {
+                // The budget is written in mebibytes, which is how a person thinks about
+                // memory; the streamer counts pages, which is how it spends it.
+                page_budget: (u64::from(environment.virtual_geometry.page_budget_mib) * 1024 * 1024
+                    / ackee_render::PAGE_BYTES) as u32,
+                max_pending_reads: environment.virtual_geometry.max_pending_reads,
+            },
+        };
+        if renderer.virtual_geometry_settings() != virtual_geometry {
+            renderer.set_virtual_geometry(virtual_geometry);
         }
     }
     if let Some(physics) = world.resource_mut::<Physics>() {
@@ -1162,6 +1273,15 @@ pub fn attach_entity(world: &mut World, entity: Entity, desc: &EntityDesc, asset
         let path = asset_root.join(&probes.file);
         let _ = world.insert(entity, LightProbes { path: path.clone() });
         load_light_probes(world, &path, false);
+    }
+    if let Some(probe) = &desc.reflection_probe {
+        let _ = world.insert(
+            entity,
+            ackee_render::ReflectionProbe {
+                half_extents: Vec3::from(probe.size) * 0.5,
+                blend: probe.blend,
+            },
+        );
     }
     if let Some(terrain) = &desc.terrain {
         let terrain = ackee_terrain::Terrain {
@@ -1479,6 +1599,8 @@ struct RenderAssetCache {
     material_files: HashMap<PathBuf, SceneMaterial>,
     /// Meshes loaded from glTF files.
     model_meshes: HashMap<PathBuf, Handle<GpuMesh>>,
+    /// Cluster DAGs loaded from `*.ackgeo` files, by the model they belong to.
+    virtual_meshes: HashMap<PathBuf, Handle<ackee_render::VirtualMesh>>,
     models: HashMap<PathBuf, ModelData>,
     /// Skeletons and clips of skinned glTF models, shared by their animators.
     skinned: HashMap<PathBuf, SharedAnimation>,
@@ -1707,11 +1829,101 @@ pub fn reload_changed_render_assets(world: &mut World) {
     world.insert_resource(cache);
 }
 
-fn mesh_desc_path(mesh: &MeshDesc) -> Option<&str> {
-    match mesh {
-        MeshDesc::Gltf(path) => Some(path),
-        _ => None,
+/// Loads (once) a model's cluster DAG and takes it into the renderer.
+///
+/// `None` where the device cannot drive itself, where the model was never cooked as virtual
+/// geometry, or where the file will not decode — all of which are "draw it the ordinary way"
+/// rather than errors, so a scene is never blank because of them.
+///
+/// The materials handed over are empty: a cluster's material index then falls back to the one
+/// its entity names, which is the only material a single-material model has. Per-material
+/// virtual models wait for the pass that bins a frame by material.
+fn virtual_mesh(
+    cache: &mut RenderAssetCache,
+    renderer: &mut Renderer,
+    model: &Path,
+) -> Option<Handle<ackee_render::VirtualMesh>> {
+    if let Some(handle) = cache.virtual_meshes.get(model) {
+        return Some(*handle);
     }
+    let cooked = ackee_geometry::geometry_name(&model.to_string_lossy());
+    // Cooked, or built here. `ackee cook` is where a DAG is *meant* to be built — it is
+    // content, hashed and cached and reported — but a loose run and the editor have no pack,
+    // and a model that is virtual in a package and a plain mesh in the editor is a scene that
+    // looks different in the two places. Meshlets settled this the same way in Phase 17: cook
+    // them, and build them at import when there is nothing cooked.
+    let name = match ackee_vfs::is_file(std::path::Path::new(&cooked)) {
+        true => cooked,
+        false => build_virtual_geometry(cache, model)?,
+    };
+    let bytes = ackee_vfs::read(&name).ok()?;
+    let header = match ackee_geometry::decode(&bytes) {
+        Ok(header) => header,
+        Err(error) => {
+            ackee_core::log::warn!(%error, asset = %name, "cannot load virtual geometry");
+            return None;
+        }
+    };
+    // The proxy beside it, uploaded as an ordinary mesh: what a ray traces against, and what a
+    // Downlevel GPU draws when there is no cluster path at all.
+    let proxy = load_model(cache, model)
+        .map(|model| model.primitives[0].mesh.clone())
+        .map(|mesh| renderer.upload_mesh(&mesh));
+    let handle = renderer.upload_virtual_mesh(&name, &header, Vec::new(), proxy)?;
+    cache.virtual_meshes.insert(model.to_owned(), handle);
+    Some(handle)
+}
+
+/// Builds a model's cluster DAG here and mounts it as a content pack of its own, for a model
+/// that has not been cooked.
+///
+/// The pages go into a pack rather than onto disk because the streamer reads them through the
+/// VFS by name, and a pack mounted at a path that does not exist is exactly a set of names it
+/// can read. Nothing is written anywhere, and the build is deterministic, so a loose run and a
+/// packaged run of the same model stream the same bytes and draw the same frame — which is what
+/// `ackee parity` holds them to.
+///
+/// It costs what cooking costs: about a second for a couple of hundred thousand triangles,
+/// once, the first time the model is spawned. That is the price of not cooking, and it is said
+/// out loud in the log.
+fn build_virtual_geometry(cache: &mut RenderAssetCache, model: &Path) -> Option<String> {
+    let started = std::time::Instant::now();
+    let dag = ackee_asset::virtual_geometry::build(load_model(cache, model)?)?;
+    // The names inside the pack. The header's own name is what page names are derived from, so
+    // it is the one the renderer is given and the streamer asks for.
+    let header = ackee_geometry::geometry_name("model");
+    let mut writer = ackee_vfs::PackWriter::new();
+    writer
+        .add(&header, ackee_geometry::encode(&dag), true)
+        .ok()?;
+    for (index, page) in dag.pages.iter().enumerate() {
+        writer
+            .add(
+                &ackee_geometry::page_name(&header, index as u32),
+                ackee_geometry::encode_page(page),
+                true,
+            )
+            .ok()?;
+    }
+    // A root beside the model that no file has: `ackee_vfs` looks in its mounts first, so
+    // nothing has to exist on disk for these names to read.
+    let mut root = model.as_os_str().to_owned();
+    root.push(".clusters");
+    let root = std::path::PathBuf::from(root);
+    ackee_vfs::mount(&root, ackee_vfs::Pack::from_bytes(writer.to_bytes()).ok()?);
+    ackee_core::log::info!(
+        model = %model.display(),
+        clusters = dag.clusters.len(),
+        levels = dag.levels,
+        pages = dag.pages.len(),
+        seconds = started.elapsed().as_secs_f32(),
+        "built a cluster DAG at load; `ackee cook` builds it once instead",
+    );
+    Some(root.join(&header).to_string_lossy().into_owned())
+}
+
+fn mesh_desc_path(mesh: &MeshDesc) -> Option<&str> {
+    mesh.model()
 }
 
 /// Loads (once) and uploads an image file. `None` without a renderer or if loading fails.
@@ -1884,6 +2096,26 @@ fn attach_mesh(
         .expect("inserted above");
     let renderer = world.resource_mut::<Renderer>().expect("checked above");
 
+    // A virtual model is a cluster DAG rather than a mesh, wherever the device can draw one.
+    // Where it cannot — a Downlevel GPU, or a pack cooked before the model was made virtual —
+    // it falls through to the vertex path below and draws its source mesh, which is the same
+    // picture at a cost the phase exists to avoid.
+    if let MeshDesc::Virtual(path) = mesh
+        && let Some(asset) = virtual_mesh(&mut cache, renderer, &asset_root.join(path))
+    {
+        let model_path = asset_root.join(path);
+        let material = shared_material(
+            &mut cache,
+            renderer,
+            asset_root,
+            desc.material.as_ref(),
+            Some(&model_path),
+        );
+        let _ = world.insert(entity, VirtualMeshRenderer { asset, material });
+        world.insert_resource(cache);
+        return;
+    }
+
     let key = format!("{mesh:?}");
     let mesh_handle = match cache.meshes.get(&key) {
         Some(handle) => Some(*handle),
@@ -1896,13 +2128,18 @@ fn attach_mesh(
                     radius,
                     half_height,
                 } => Some(MeshData::capsule(*radius, *half_height, 24, 8)),
-                MeshDesc::Gltf(path) => load_model(&mut cache, &asset_root.join(path))
-                    .map(|m| m.primitives[0].mesh.clone()),
+                // A virtual model's own geometry, until the renderer can stream its cluster
+                // pages: the file is the same one, and this is what the model looked like on
+                // the vertex path before this phase started.
+                MeshDesc::Gltf(path) | MeshDesc::Virtual(path) => {
+                    load_model(&mut cache, &asset_root.join(path))
+                        .map(|m| m.primitives[0].mesh.clone())
+                }
             };
             data.map(|data| {
                 let handle = renderer.upload_mesh(&data);
                 cache.meshes.insert(key, handle);
-                if let MeshDesc::Gltf(path) = mesh {
+                if let Some(path) = mesh.model() {
                     cache.model_meshes.insert(asset_root.join(path), handle);
                 }
                 handle
@@ -2165,6 +2402,12 @@ fn build_material_desc(
     scene: Option<&SceneMaterial>,
     model: Option<&Path>,
 ) -> MaterialDesc {
+    // Resolve the proxy here rather than leaving it to `load_model`. It caches a model under
+    // the path it actually loaded, and the image lookups below ask the cache by name — so a
+    // virtual model, whose file is one path and whose proxy is another, loaded its material
+    // and then found none of its images. A statue came out white.
+    let model = model.map(mesh_source);
+    let model = model.as_deref();
     let model_material = model.and_then(|path| {
         let model = load_model(cache, path)?;
         model.primitives[0]
@@ -2334,7 +2577,39 @@ fn model_texture(
     })
 }
 
+/// Loads (once) a model by path, preferring the **proxy** cooked beside a virtual one.
+///
+/// A virtual model's file is millions of triangles; nothing that asks for it as a mesh wants
+/// all of them. Colliders, the light bake, the editor's picking and a GPU that cannot drive
+/// itself all want the model at a detail a machine holds, which is what
+/// [`ackee_geometry::proxy_name`] names. A model that is not virtual has no proxy and this is
+/// the file it always was.
 fn load_model<'a>(cache: &'a mut RenderAssetCache, path: &Path) -> Option<&'a ModelData> {
+    let proxy = mesh_source(path);
+    if proxy != path {
+        return load_gltf_into(cache, &proxy);
+    }
+    load_gltf_into(cache, path)
+}
+
+/// The mesh a model path resolves to: the **proxy** cooked beside a virtual model, or the model
+/// itself.
+///
+/// Everything that wants a virtual model as triangles rather than as clusters goes through
+/// here — colliders, the light bake, the editor's picking, a GPU that cannot drive itself — so
+/// that none of them loads the millions of triangles the file holds. A model that is not
+/// virtual has no proxy and this is the path it was given.
+pub fn mesh_source(path: &Path) -> std::path::PathBuf {
+    let mut proxy = path.as_os_str().to_owned();
+    proxy.push(ackee_geometry::PROXY_SUFFIX);
+    let proxy = std::path::PathBuf::from(proxy);
+    match ackee_vfs::is_file(&proxy) {
+        true => proxy,
+        false => path.to_owned(),
+    }
+}
+
+fn load_gltf_into<'a>(cache: &'a mut RenderAssetCache, path: &Path) -> Option<&'a ModelData> {
     if !cache.models.contains_key(path) {
         match ackee_asset::load_gltf(path) {
             Ok(model) if !model.primitives.is_empty() => {

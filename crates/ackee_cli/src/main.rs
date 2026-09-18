@@ -3,16 +3,22 @@
 //! ```text
 //! ackee new <name> [--lang cpp|rust|graph|orchestrate] [--dir <parent>]
 //! ackee build [project-dir]
-//! ackee run [project-dir] [--frames N] [--screenshot out.png] [--no-hot-reload]
+//! ackee run [project-dir] [--frames N] [--simulate]
+//!           [--screenshot out.png [--headless-size WxH]
+//!           [--frame-times WARMUP]] [--no-hot-reload]
 //!           [--server | --listen addr:port | --connect host:port]
 //! ackee edit [project-dir] [--scene level.ron] [--screenshot out.png] [--select Name]
+//!            [--mcp [--allow <list>]]
 //! ackee bake [project-dir] [--scene level.ron]
 //! ackee cook [project-dir] [--out game.ackpak]
 //! ackee package [project-dir] [--out dir] [--static | --server]
 //! ackee parity [name...] [--samples dir] [--out dir]
+//! ackee mcp [project-dir] [--scene level.ron] [--allow read,edit,code,build,run,live]
+//! ackee mcp --attach [project-dir]
 //! ```
 
 mod builder;
+mod mcp;
 mod orchestrate;
 mod package;
 mod parity;
@@ -35,19 +41,25 @@ USAGE:
         Build the project's module, and its [orchestrate] OrchestrateLang program (needs the
         `orchestrate` compiler on the PATH, or ACKEE_ORCHESTRATE). Rust projects must use
         edition 2024 or newer.
-    ackee run [project-dir] [--frames N] [--screenshot out.png] [--no-hot-reload] [--mute]
+    ackee run [project-dir] [--frames N] [--screenshot out.png] [--simulate]
+              [--no-hot-reload] [--mute]
+              [--release]                                    (a release module, no hot reload)
+              [--headless-size WxH] [--frame-times WARMUP]   (with --screenshot)
               [--replay input.ron] [--record input.ron] [--report report.json]
               [--profile trace.json] [--listen addr:port | --connect host:port]
         Build, then run the project's scene (or demo cube) in the player. While it
-        runs, `ackee build` in another terminal hot-reloads the change. --listen hosts
+        runs, `ackee build` in another terminal hot-reloads the change. --simulate runs
+        it without a window or a GPU, which is what an automated run wants. --listen hosts
         the game (a listen server with a local player), --connect joins a server.
     ackee run [project-dir] --server [--listen addr:port] [--frames N] [--report report.json]
         Build, then run the project's scene in the dedicated server (no window), on the
         project's [net] port unless --listen says otherwise.
-    ackee edit [project-dir] [--scene level.ron] [--mute]
+    ackee edit [project-dir] [--scene level.ron] [--mute] [--mcp [--allow list]]
                [--screenshot out.png [--size WxH] [--select Name] [--play frames]]
         Build, then open the project in the Ackee Editor. The editor's Build button
-        rebuilds and hot-reloads the gameplay module.
+        rebuilds and hot-reloads the gameplay module. With --mcp the editor also listens
+        on a localhost socket (written to <project>/.ackee/mcp.json) that
+        `ackee mcp --attach` bridges an assistant to.
     ackee bake [project-dir] [--scene level.ron]
         Bake the light probe volumes of the startup scene (or --scene, relative to the
         project): trace the scene's light at every probe and write each volume's file.
@@ -66,6 +78,15 @@ USAGE:
         Run every sample in <samples>/parity.toml (or the named ones) in C++ and Rust
         with the same input and check that screenshots and reports are identical, for
         dynamic and (where the table says so) packaged builds.
+    ackee mcp [project-dir] [--scene level.ron] [--allow read,edit,code,build,run,live]
+        Serve the Model Context Protocol on stdin and stdout, so an assistant (Claude
+        Code, Claude Desktop, Cursor) can work on the project: read and edit scenes and
+        assets, write gameplay, build it, run replays and read logs. --allow replaces the
+        permissions the server is given (the default is everything but `live`).
+    ackee mcp --attach [project-dir]
+        The same, but against the editor already open on the project (`ackee edit --mcp`):
+        this passes stdin and stdout to it, so the assistant drives the window someone is
+        looking at.
     ackee --version";
 
 fn main() -> ExitCode {
@@ -93,6 +114,7 @@ fn run(args: &[String]) -> Result<(), String> {
         "cook" => cmd_cook(rest),
         "package" => cmd_package(rest),
         "parity" => cmd_parity(rest),
+        "mcp" => cmd_mcp(rest),
         "--version" | "-V" => {
             println!("ackee {}", env!("CARGO_PKG_VERSION"));
             Ok(())
@@ -204,10 +226,18 @@ fn cmd_build(args: &[String]) -> Result<(), String> {
 fn cmd_run(args: &[String]) -> Result<(), String> {
     let parsed = parse(
         args,
-        &["--no-hot-reload", "--mute", "--server"],
+        &[
+            "--no-hot-reload",
+            "--mute",
+            "--server",
+            "--release",
+            "--simulate",
+        ],
         &[
             "--frames",
             "--screenshot",
+            "--headless-size",
+            "--frame-times",
             "--replay",
             "--record",
             "--report",
@@ -223,7 +253,13 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
         return Err("--listen and --connect can't be used together".into());
     }
     let project = Project::load(&parsed.project_dir()?)?;
-    let modules = builder::build(&project)?;
+    // A release module for measurements and demos; a debug one for development, where hot
+    // reload wants a fast build.
+    let profile = match parsed.has("--release") {
+        true => builder::Profile::Release,
+        false => builder::Profile::Debug,
+    };
+    let modules = builder::build_profile(&project, profile)?;
     for module in &modules {
         println!("built {}", module.display());
     }
@@ -287,15 +323,25 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
     if let Some(screenshot) = parsed.value("--screenshot") {
         command.args(["--screenshot", screenshot]);
     }
-    for option in ["--replay", "--record", "--report", "--profile"] {
+    for option in [
+        "--headless-size",
+        "--frame-times",
+        "--replay",
+        "--record",
+        "--report",
+        "--profile",
+    ] {
         if let Some(value) = parsed.value(option) {
             command.args([option, value]);
         }
     }
+    if parsed.has("--simulate") {
+        command.arg("--simulate");
+    }
     if parsed.has("--mute") {
         command.arg("--mute");
     }
-    if parsed.has("--no-hot-reload") {
+    if parsed.has("--no-hot-reload") || parsed.has("--release") {
         command.arg("--no-hot-reload");
     } else if !modules.is_empty() {
         println!(
@@ -372,6 +418,22 @@ fn run_server(project: &Project, modules: &[PathBuf], parsed: &Parsed) -> Result
     }
 }
 
+fn cmd_mcp(args: &[String]) -> Result<(), String> {
+    let parsed = parse(args, &["--attach"], &["--scene", "--allow"])?;
+    let dir = parsed.project_dir()?;
+    if parsed.has("--attach") {
+        for option in ["--scene", "--allow"] {
+            if parsed.value(option).is_some() {
+                return Err(format!(
+                    "{option} belongs to the editor or player, not --attach"
+                ));
+            }
+        }
+        return mcp::attach(&dir);
+    }
+    mcp::run(&dir, parsed.value("--scene"), parsed.value("--allow"))
+}
+
 fn cmd_bake(args: &[String]) -> Result<(), String> {
     let parsed = parse(args, &[], &["--scene"])?;
     let dir = parsed.project_dir()?;
@@ -446,6 +508,16 @@ fn cmd_package(args: &[String]) -> Result<(), String> {
     println!("packaged {}", packaged.dir.display());
     println!("  {}", package::summary(&packaged.report, &packaged.pack));
     println!("run it:  {}", packaged.executable.display());
+    // Say which way the reflections will go, while there is still a chance to change it: a
+    // game that quietly took the screen-space path on every player's machine is the failure
+    // this line exists to prevent.
+    if !packaged.dxc.is_empty() {
+        println!("  with the D3D12 shader compiler (dxcompiler.dll, dxil.dll)");
+    } else if cfg!(windows) && package::wants_reflections(&project) {
+        println!(
+            "note: no dxcompiler.dll/dxil.dll beside this `ackee`, so the game will not trace              rays on D3D12 and its reflections will use the screen-space path.              `scripts/fetch-dxc.ps1` copies them from the Windows SDK."
+        );
+    }
     if parsed.has("--server") {
         let server = package::add_server(&project, &packaged, &paths::server_executable()?)?;
         println!("server:  {}", server.display());
@@ -494,7 +566,7 @@ fn cmd_parity(args: &[String]) -> Result<(), String> {
 fn cmd_edit(args: &[String]) -> Result<(), String> {
     let parsed = parse(
         args,
-        &["--mute"],
+        &["--mute", "--mcp"],
         &[
             "--scene",
             "--screenshot",
@@ -503,6 +575,7 @@ fn cmd_edit(args: &[String]) -> Result<(), String> {
             "--play",
             "--frames",
             "--graph",
+            "--allow",
         ],
     )?;
     let project = Project::load(&parsed.project_dir()?)?;
@@ -523,10 +596,18 @@ fn cmd_edit(args: &[String]) -> Result<(), String> {
         "--play",
         "--frames",
         "--graph",
+        "--allow",
     ] {
         if let Some(value) = parsed.value(option) {
             command.args([option, value]);
         }
+    }
+    if parsed.has("--mcp") {
+        // Checked here so a bad list is refused before the window opens.
+        if let Some(list) = parsed.value("--allow") {
+            mcp::parse_allow(list)?;
+        }
+        command.arg("--mcp");
     }
     if parsed.has("--mute") {
         command.arg("--mute");

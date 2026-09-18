@@ -24,7 +24,7 @@
 
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::fmt::Write as _;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -102,6 +102,8 @@ struct State {
     frames: VecDeque<FrameRecord>,
     capacity: usize,
     current: Option<InProgress>,
+    /// Names given to threads with [`name_thread`], by thread id.
+    thread_names: BTreeMap<u64, Cow<'static, str>>,
 }
 
 static ENABLED: AtomicBool = AtomicBool::new(false);
@@ -127,6 +129,7 @@ fn state() -> MutexGuard<'static, State> {
                 frames: VecDeque::new(),
                 capacity: 300,
                 current: None,
+                thread_names: BTreeMap::new(),
             })
         })
         .lock()
@@ -238,6 +241,30 @@ pub fn record_gpu_scopes(
     );
 }
 
+/// The id this thread's scopes are recorded under.
+///
+/// Ids are handed out in the order threads first touch the profiler, so the main thread is
+/// usually 1. [`GPU_THREAD`] is reserved for timings the GPU reports.
+pub fn thread_id() -> u64 {
+    THREAD_ID.with(|id| *id)
+}
+
+/// Names the calling thread, so traces and the profiler panel show a track name instead of a
+/// bare number. Worker pools name their threads as they start.
+pub fn name_thread(name: impl Into<Cow<'static, str>>) {
+    let id = thread_id();
+    state().thread_names.insert(id, name.into());
+}
+
+/// Thread names given with [`name_thread`], by id, lowest first.
+pub fn thread_names() -> Vec<(u64, String)> {
+    state()
+        .thread_names
+        .iter()
+        .map(|(id, name)| (*id, name.to_string()))
+        .collect()
+}
+
 /// A copy of the stored frames, oldest first.
 pub fn frames() -> Vec<FrameRecord> {
     state().frames.iter().cloned().collect()
@@ -306,10 +333,33 @@ impl Drop for Scope {
     }
 }
 
-/// Frames as Chrome trace JSON: one "Frame N" event per frame plus its scopes.
+/// Frames as Chrome trace JSON: one "Frame N" event per frame plus its scopes, preceded by a
+/// `thread_name` metadata event for every thread named with [`name_thread`].
 pub fn chrome_trace_json(frames: &[FrameRecord]) -> String {
+    chrome_trace_json_with_names(frames, &thread_names())
+}
+
+/// [`chrome_trace_json`] with the thread names given explicitly, for a caller that holds its
+/// own (a trace read back from a file, or a test).
+pub fn chrome_trace_json_with_names(frames: &[FrameRecord], names: &[(u64, String)]) -> String {
     let mut out = String::from("{\"traceEvents\":[\n");
     let mut first = true;
+    let gpu_used = frames
+        .iter()
+        .any(|f| f.scopes.iter().any(|s| s.thread == GPU_THREAD));
+    let gpu = gpu_used.then(|| (GPU_THREAD, "gpu".to_owned()));
+    for (thread, name) in names.iter().chain(&gpu) {
+        if !first {
+            out.push_str(",\n");
+        }
+        first = false;
+        let _ = write!(
+            out,
+            "{{\"name\":\"thread_name\",\"ph\":\"M\",\"pid\":1,\"tid\":{thread},\
+             \"args\":{{\"name\":\"{}\"}}}}",
+            escape(name)
+        );
+    }
     let mut event = |out: &mut String,
                      name: &str,
                      thread: u64,
@@ -490,5 +540,28 @@ mod tests {
         assert!(json.contains("\"name\":\"say \\\"hi\\\"\""));
         assert!(json.contains("\"ts\":1100,\"dur\":200"));
         assert_eq!(json.matches("\"ph\":\"X\"").count(), 2);
+    }
+
+    #[test]
+    fn named_threads_become_trace_tracks() {
+        let frames = [FrameRecord {
+            index: 1,
+            start: Duration::ZERO,
+            duration: Duration::from_micros(100),
+            scopes: vec![ScopeRecord {
+                name: "cull".into(),
+                thread: 7,
+                start: Duration::ZERO,
+                duration: Duration::from_micros(50),
+                depth: 0,
+            }],
+        }];
+        let names = [(1, "main".to_owned()), (7, "ackee-worker-2".to_owned())];
+        let json = chrome_trace_json_with_names(&frames, &names);
+        assert!(json.contains("\"ph\":\"M\",\"pid\":1,\"tid\":1,\"args\":{\"name\":\"main\"}"));
+        assert!(json.contains("\"tid\":7,\"args\":{\"name\":\"ackee-worker-2\"}"));
+        // No GPU timings in these frames, so no gpu track is announced.
+        assert!(!json.contains("\"name\":\"gpu\""));
+        assert_eq!(json.matches("\"ph\":\"M\"").count(), 2);
     }
 }

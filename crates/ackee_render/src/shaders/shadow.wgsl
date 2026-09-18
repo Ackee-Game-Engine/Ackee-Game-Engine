@@ -1,6 +1,7 @@
 // Depth-only pass rendering scene geometry from the directional light. Masked materials
 // cut out texels below their alpha cutoff here too.
 
+#define SKINNING
 #include "common/object.wgsl"
 #include "common/material.wgsl"
 
@@ -74,6 +75,7 @@ fn vs_shadow_masked_skinned(
 
 @fragment
 fn fs_shadow_masked(in: MaskedOut) {
+    material_screen_gradients(in.uv, in.uv1);
     if material_albedo(in.uv, in.uv1).a < material.alpha.x {
         discard;
     }

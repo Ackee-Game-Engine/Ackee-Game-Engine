@@ -113,7 +113,16 @@ jobs:
           done
           cmp graph_interop_cpp.json graph_interop_rust.json
           cmp graph_interop_cpp.png graph_interop_rust.png
-      - name: Night market on the Downlevel tier through GL (Mesa llvmpipe)
+      - name: The island (terrain) in C++ and Rust plays and renders identically (replayed input)
+        shell: bash
+        run: |
+          replay=samples/terrain_assets/replays/walk.ron
+          for lang in cpp rust; do
+            target/debug/ackee run samples/terrain_$lang --mute --frames 300 --replay $replay --screenshot terrain_$lang.png --report terrain_$lang.json
+          done
+          cmp terrain_cpp.json terrain_rust.json
+          cmp terrain_cpp.png terrain_rust.png
+      - name: Night market and the island on the Downlevel tier through GL (Mesa llvmpipe)
         if: runner.os == 'Linux' && matrix.toolchain == 'stable'
         run: bash scripts/downlevel-gl.sh downlevel-gl
       - name: Packaged Blaster (release build, cooked pack) matches the loose files
@@ -156,7 +165,13 @@ jobs:
             lights_rust.png
             graph_interop_cpp.png
             graph_interop_rust.png
+            terrain_cpp.png
+            terrain_rust.png
+            terrain_cpp.json
+            terrain_rust.json
             downlevel-gl/lights_*.png
+            downlevel-gl/terrain_*.png
+            downlevel-gl/terrain_*.json
             editor.png
             editor_playing.png
             editor_rust.png

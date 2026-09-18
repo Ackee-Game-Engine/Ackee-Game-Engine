@@ -25,6 +25,7 @@ fn cook_and_mount(assets: &str, scratch: &Path, compress_textures: bool) -> Path
             scene: Some(root.join("level.ron")),
             input: Some(root.join("input.ron")),
             compress_textures,
+            cache: None,
         },
         &pack_path,
     )
@@ -239,6 +240,7 @@ fn skies_are_cooked_into_environments() {
         scene: Some(assets.join("level.ron")),
         input: None,
         compress_textures: true,
+        cache: None,
     };
     let error = cook_to_file(&options, &scratch.join("out.ackpak")).unwrap_err();
     assert!(
@@ -291,6 +293,7 @@ fn cooking_rejects_broken_scenes() {
         scene: Some(assets.join("level.ron")),
         input: None,
         compress_textures: true,
+        cache: None,
     };
     let error = cook_to_file(&options, &scratch.join("out.ackpak")).unwrap_err();
     assert!(error.contains("missing.ron"), "{error}");
@@ -375,4 +378,67 @@ fn cooking_rejects_broken_scenes() {
             .unwrap_err()
             .contains("inside")
     );
+}
+
+/// Phase 15k: `ackee cook` runs on the worker pool, and the pack it writes must not depend on
+/// how many workers there were. The two runs are separate processes, because the pool's size is
+/// fixed for the life of one.
+#[test]
+fn a_pack_is_identical_however_many_threads_cooked_it() {
+    if std::env::var("ACKEE_COOK_THREAD_CHILD").is_ok() {
+        let scratch =
+            std::env::temp_dir().join(format!("ackee-cook-threads-{}", std::process::id()));
+        std::fs::create_dir_all(&scratch).unwrap();
+        let root = support::root().join("samples").join("demo_assets");
+        let pack_path = scratch.join("demo.ackpak");
+        cook_to_file(
+            &CookOptions {
+                root: root.clone(),
+                scene: Some(root.join("level.ron")),
+                input: Some(root.join("input.ron")),
+                compress_textures: true,
+                cache: None,
+            },
+            &pack_path,
+        )
+        .unwrap();
+        let bytes = std::fs::read(&pack_path).unwrap();
+        let _ = std::fs::remove_dir_all(&scratch);
+        // A digest rather than the bytes: the pack is megabytes and only equality matters.
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        for byte in &bytes {
+            hash ^= u64::from(*byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        println!("PACK {} {hash:#018x}", bytes.len());
+        return;
+    }
+
+    let exe = std::env::current_exe().expect("the test binary's path");
+    let pack_with = |threads: &str| -> String {
+        let output = std::process::Command::new(&exe)
+            .args([
+                "a_pack_is_identical_however_many_threads_cooked_it",
+                "--exact",
+                "--nocapture",
+            ])
+            .env("ACKEE_COOK_THREAD_CHILD", "1")
+            .env("ACKEE_THREADS", threads)
+            .output()
+            .expect("running this test binary again");
+        assert!(
+            output.status.success(),
+            "the {threads}-thread cook failed:\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .find_map(|line| line.strip_prefix("PACK ").map(str::to_owned))
+            .unwrap_or_else(|| panic!("the {threads}-thread cook printed nothing"))
+    };
+
+    let one = pack_with("1");
+    let many = pack_with("8");
+    assert_eq!(one, many, "the thread count changed the pack");
+    println!("pack on 1 and on 8 threads: {one}");
 }

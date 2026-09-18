@@ -69,3 +69,480 @@ misses the native components don't pay, and the ratio reaches 10×. The VM is ab
 component's cost; the rest is the host's work around it (synchronizing variables with the
 component's memory and the callback context). Superinstructions for common instruction pairs and
 keeping an instance's registers next to its variables are the next steps if the margin matters.
+
+## The island at 1080p with foliage (Phase 12)
+
+Target: the terrain sample renders at 1920×1080 with its foliage on in 16.6 ms a frame or less
+(60 fps) on the reference RTX 4070.
+
+```bash
+cargo build --release -p ackee_cli -p ackee_player
+# The beach, where the sample and `ackee parity` start.
+target/release/ackee run samples/terrain_rust --release --mute --headless-size 1920x1080 \
+    --replay samples/terrain_assets/replays/walk.ron --frames 720 --frame-times 120 \
+    --screenshot beach.png
+# The meadows half a kilometer inland, the sample's thickest grass and trees.
+target/release/ackee run samples/terrain_rust --release --mute --headless-size 1920x1080 \
+    --replay samples/terrain_assets/replays/inland.ron --frames 4000 --frame-times 3600 \
+    --screenshot meadows.png
+```
+
+`--headless-size` renders offscreen at that size and `--frame-times N` times every frame past
+the first `N`, waiting for the GPU to finish each one, so the times include all GPU work but no
+presentation or vsync. `--release` builds the gameplay module the way a shipped game does.
+`WGPU_BACKEND` picks the backend and `ACKEE_RENDER_TIER=downlevel` the Downlevel tier.
+
+Both views run the 2 × 2 km island with CDLOD terrain, splat-blended layers, streamed tiles,
+grass and painted palms, a shadowed sun and the sea. The beach looks out over the water from
+the sand; the meadows look across grass and trees to the rock cap (see the screenshots the
+commands save).
+
+Measured 2026-09-16 on Windows 11 with an NVIDIA GeForce RTX 4070 and a release build, timing
+400 frames in the meadows and 600 on the beach:
+
+| Backend | Tier | View | Mean | Median | 99th percentile | Mean fps |
+|---|---|---|---|---|---|---|
+| Vulkan | Full | Beach | 1.22 ms | 1.17 ms | 2.38 ms | 818 |
+| Vulkan | Full | Meadows | 1.71 ms | 1.70 ms | 2.03 ms | 584 |
+| D3D12 | Full | Beach | 1.38 ms | 1.33 ms | 2.11 ms | 726 |
+| D3D12 | Full | Meadows | 1.54 ms | 1.52 ms | 1.92 ms | 648 |
+| Vulkan | Downlevel | Beach | 1.06 ms | 1.01 ms | 1.54 ms | 941 |
+| Vulkan | Downlevel | Meadows | 1.45 ms | 1.42 ms | 1.78 ms | 690 |
+| GL | Downlevel | Beach | 4.32 ms | 3.97 ms | 15.12 ms | 232 |
+| GL | Downlevel | Meadows | 4.57 ms | 4.33 ms | 6.49 ms | 219 |
+
+The target is met with a wide margin: the heaviest view costs 1.7 ms a frame on Vulkan, a tenth
+of the budget. Foliage is what the meadows add over the beach — half a millisecond for the
+grass and palms and their shadows, since both are instanced and culled per view. The Downlevel
+tier is a little cheaper than Full (four splat layers instead of eight, triplanar mapping only at
+the nearest LOD, and the simpler screen-space passes).
+
+The GL numbers use the native NVIDIA driver, not a software rasterizer, and are three times the
+Vulkan ones: still inside the budget on the mean and the median, but with a long tail on the
+beach whose worst frames (18 ms) go over it. The tail is not the terrain
+streaming in — it is just as long once the walker has stopped and no tiles are loading — and has
+not been tracked down; the Downlevel tier's reference backend is Vulkan, and GL is its fallback
+for machines without one.
+
+## Dynamic global illumination at 1080p (Phase 13)
+
+Target: dynamic GI costs at most 3 ms a frame at 1920×1080 on the reference RTX 4070.
+
+```bash
+cargo build --release -p ackee_cli -p ackee_player
+target/release/ackee run samples/gi_rust --release --mute --headless-size 1920x1080 \
+    --replay samples/gi_assets/replays/tour.ron --frames 900 --frame-times 600 \
+    --screenshot gi.png
+# The same run with a profile, for the per-pass times below.
+target/release/ackee run samples/gi_rust --release --mute --headless-size 1920x1080 \
+    --replay samples/gi_assets/replays/tour.ron --frames 300 --profile gi.json \
+    --screenshot gi.png
+```
+
+The Cornell box sample runs its tour: the door opens at frame 90 and shuts at 480, the sun turns
+through the doorway, and the room is lit by the voxel clipmap, the DDGI probes, a reflection
+probe and screen-space reflections throughout.
+
+Measured 2026-09-16 on Windows 11 with an NVIDIA GeForce RTX 4070, Vulkan, the Full tier and a
+release build, timing 300 frames after 600 of warm-up. Rebuild the player first: an older
+`target/release/ackee_player` will happily run today's scene with yesterday's shaders, and the
+frame times (and pictures) it gives are that build's.
+
+| Scene | Mean | Median | 99th percentile |
+|---|---|---|---|
+| Dynamic GI and reflections on (as the sample ships) | 4.41 ms | 4.37 ms | 4.88 ms |
+| Dynamic GI on, reflections off | 4.27 ms | 4.20 ms | 5.00 ms |
+| Both off (baked probes only) | 1.22 ms | 1.20 ms | 1.38 ms |
+
+The GPU passes, per frame, from the profile:
+
+| Pass | Cost | |
+|---|---|---|
+| voxelize | 2.10 ms | clear, voxelize, terrain, resolve and inject, 3 cascades of 64³ |
+| probe update | 0.26 ms | 64 probes × 128 rays, blended into both atlases |
+| reflections | 0.14 ms | the screen-space trace at half resolution |
+| keep colour | 0.03 ms | the copy the next frame's trace reads |
+| reflection probes | 0.02 ms | one cube face traced from the clipmap |
+| **the phase's own passes** | **2.56 ms** | |
+| forward pass | 0.72 ms | |
+| ambient occlusion | 0.30 ms | |
+| everything else | 0.25 ms | post, depth and motion, shadows, culling, ui |
+
+**The target is met at the passes, and just missed end to end.** The GI passes cost 2.56 ms of
+GPU time, inside the 3 ms budget. Turning them off takes the whole frame from 4.41 ms to
+1.22 ms, which makes them 3.19 ms as a player would feel them: the extra 0.6 ms is the CPU-side
+encoding of ten more passes a frame, not shading.
+
+Almost all of it is one pass. The clipmap rebuilds all three cascades every frame — 786,000
+voxels cleared, written and lit — whether or not anything in them moved, and that is 2.1 ms of
+the 2.56. It is also the one cost in the phase that does not care about the resolution: at
+1080p the whole rest of the frame is 1.2 ms. Updating the coarser cascades every second or
+fourth frame is the obvious next move (they cover 64 m and 256 m, where a frame changes least),
+and it is left to the ray-tracing phase, which revisits how the scene is kept for tracing.
+
+## The parallel schedule (Phase 15)
+
+`crates/ackee_engine/examples/many_entities.rs` is the simulation benchmark: a world larger
+than any scene, run through the game schedule with no window and no GPU, timed per frame. It
+takes no shortcuts around the schedule — the frame it times is `Schedule::run`, stages, layers
+and all.
+
+```text
+cargo run --release -p ackee_engine --example many_entities
+ACKEE_THREADS=1 cargo run --release -p ackee_engine --example many_entities
+```
+
+Measured 2026-09-17 on Windows 11 with a Ryzen 5 7600 and a release build: 10,000 skinned
+meshes (30 joints each, a fifth of them sampling on the fixed step), 2,000 particle emitters
+and 5,000 sprite animators, 300 frames after 30 warm-up frames.
+
+| Threads | Mean | 95th percentile | Best frame |
+|---|---|---|---|
+| 1 | 21.98 ms | 28.21 ms | 19.94 ms |
+| 11 | 3.69 ms | 4.96 ms | 2.77 ms |
+
+**5.96× against one thread**, against the 2.5× the phase asks for. The work that moved is the
+three animation walks and the particle emitters, split per archetype row range (Phase 15g);
+the schedule's own layers contribute little here, because the systems that could pair are
+still separated by exclusive ones.
+
+The thread count changes nothing about the result. `scripts/ci-local.sh parity` runs every
+sample twice, once with `ACKEE_THREADS=1`, and compares every report and screenshot byte for
+byte — a frame that differs because of how many cores were available is a failure, not a
+tolerance.
+
+### Physics (Phase 15h)
+
+rapier's `parallel` feature is on, and the step runs inside the engine's pool, so its islands
+are solved on the engine's workers rather than on rayon's global pool.
+
+**It is bit-stable.** `crates/ackee_physics/tests/determinism.rs` simulates 720 bodies for
+1,200 ticks in two child processes, one with `ACKEE_THREADS=1` and one with 8, and the world
+hashes match — for a scene of 60 separate piles and for one dense heap. The `deterministic`
+reference hash (`0x11cf10ecc8fda705`) is unchanged by turning the feature on. So the fallback
+the roadmap allows for — forcing the serial solver under `[physics] deterministic` and in
+replays — is **not needed**, and is not implemented.
+
+What it is worth depends on the shape of the scene, because rapier splits the solve within an
+island, not across islands. Same 720 bodies, 1,200 ticks, release build, Ryzen 5 7600:
+
+| Scene | 1 thread | 8 threads | |
+|---|---|---|---|
+| 60 piles of 12, well apart (many small islands) | 0.316 s | 0.357 s | 1.13× **slower** |
+| one dense heap (a single large island) | 0.668 s | 0.487 s | 1.37× faster |
+
+Both numbers are honest and both are small next to a frame. It is on by default because the
+case it costs is the cheap one — a scene whose islands are all tiny is a scene whose physics
+was never the problem — and the case it helps is the one that hurts.
+
+## Ray-traced reflections at 1080p (Phase 16)
+
+Target: reflections at half resolution cost at most 2.5 ms a frame at 1920×1080 on the reference
+RTX 4070, the acceleration-structure build included.
+
+```bash
+cargo build --release -p ackee_cli -p ackee_player
+# The showroom, which is what the phase is for.
+target/release/ackee run samples/showroom_rust --release --mute --headless-size 1920x1080 \
+    --replay samples/showroom_assets/replays/tour.ron --frames 900 --frame-times 600 \
+    --screenshot showroom.png
+# The same run with a profile, for the per-pass times below.
+target/release/ackee run samples/showroom_rust --release --mute --headless-size 1920x1080 \
+    --replay samples/showroom_assets/replays/tour.ron --frames 300 --profile showroom.json \
+    --screenshot showroom.png
+# And with the trace off, which is the screen-space frame.
+ACKEE_RAY_TRACING=off target/release/ackee run samples/showroom_rust --release --mute \
+    --headless-size 1920x1080 --replay samples/showroom_assets/replays/tour.ron \
+    --frames 900 --frame-times 600 --screenshot showroom_screen_space.png
+```
+
+Measured 2026-09-17 on Windows 11 with an NVIDIA GeForce RTX 4070, Vulkan, the Full tier and a
+release build, timing 300 frames after 600 of warm-up. Rebuild the player first: an older
+`target/release/ackee_player` will happily run today's scene with yesterday's shaders, and the
+frame times (and pictures) it gives are that build's.
+
+### The showroom
+
+Two mirrors facing each other, a chrome sphere, a walking robot, puddles and eleven other
+meshes, with the camera circling the hall.
+
+| Scene | Mean | Median | 99th percentile |
+|---|---|---|---|
+| Ray traced (as the sample ships) | 2.00 ms | 1.91 ms | 2.86 ms |
+| Screen space (`ACKEE_RAY_TRACING=off`) | 1.49 ms | 1.43 ms | 2.27 ms |
+| No reflections at all | 1.18 ms | 1.12 ms | 1.94 ms |
+
+The GPU passes, per frame, from the profile:
+
+| Pass | Cost | |
+|---|---|---|
+| ray-traced reflections | 0.18 ms | trace, temporal and à-trous, half resolution |
+| build acceleration structures | 0.19 ms | 17 instances, the robot's structure refitted each frame |
+| **the traced path** | **0.37 ms** | |
+| reflections | 0.21 ms | the screen-space trace, which still runs to fill what the rays skipped |
+| keep colour | 0.04 ms | the copy that trace reads |
+| forward pass | 0.31 ms | |
+| ambient occlusion | 0.25 ms | |
+| everything else | 0.28 ms | post, depth and motion, shadows, culling, ui |
+
+**Well inside the budget: 0.37 ms against 2.5 ms.** Against a frame with no reflections at all
+the traced path costs 0.82 ms end to end, and half of that is the screen-space pass and its
+colour copy, which run alongside it — `mode: RayTraced` would drop them and lose the fallback
+for the pixels the trace skips.
+
+### The night market, with reflections turned on
+
+The showroom is a small scene. The night market is 500 point and spot lights over sixty-odd
+stalls, and it ships without reflections; these numbers come from a copy of its scene with
+`reflections: (mode: Auto, resolution: Half, distance: 60.0)` added.
+
+| Scene | Mean | Median | 99th percentile |
+|---|---|---|---|
+| Ray traced | 4.89 ms | 4.86 ms | 6.07 ms |
+| Screen space | 3.97 ms | 3.88 ms | 5.17 ms |
+| As the sample ships (no reflections) | 3.46 ms | 3.45 ms | 4.37 ms |
+
+| Pass | Cost | |
+|---|---|---|
+| ray-traced reflections | 0.56 ms | |
+| build acceleration structures | 0.10 ms | 130-odd instances, none of them skinned |
+| **the traced path** | **0.67 ms** | |
+| forward pass | 1.57 ms | 500 lights, clustered |
+| everything else | 1.07 ms | shadows, ambient occlusion, TAA, post, culling |
+
+Still inside the budget. The trace costs three times what it does in the showroom and the build
+costs half: a ray in the market meets lit, textured geometry and runs the whole clustered light
+loop at the hit, where the showroom's rays mostly meet a mirror or a wall — the shading at a hit
+is what this pass spends its time on, not the traversal.
+
+### What the probes saved
+
+Phase 13's note said the voxel clipmap was four fifths of the GI cost and left doing something
+about it to this phase. Tracing the probes is that something: where the probes trace, the
+clipmap has nothing left to do and is not built at all.
+
+The Cornell box measures it. The sample ships with a reflection probe, which still traces the
+clipmap and so keeps it alive; these two rows are a copy of its scene with that probe removed.
+
+| Cornell box, no reflection probe | Mean | Median | 99th percentile |
+|---|---|---|---|
+| Probes traced (ray tracing on) | 2.33 ms | 2.27 ms | 3.20 ms |
+| Probes marched (`ACKEE_RAY_TRACING=off`) | 4.56 ms | 4.47 ms | 5.49 ms |
+
+| Pass | Traced | Marched |
+|---|---|---|
+| voxelize | — | 2.10 ms |
+| probe update | 0.18 ms | 0.26 ms |
+| build acceleration structures | 0.05 ms | — |
+
+**Half the frame.** The probes are also more accurate for it: against the same CPU path tracer
+they land within 3% everywhere where the marched ones are 9 to 14% out
+(`crates/ackee_engine/tests/gi.rs`).
+
+The sample as it ships is 4.95 ms traced against 4.72 ms marched — *slower*, because its
+reflection probe keeps the clipmap alive and the probes then trace as well as the clipmap being
+built. Tracing the reflection probes' cube faces too is the obvious next move and is not in this
+phase.
+
+## The warehouse at 1080p (Phase 17)
+
+Target: 20,000 instances (50 M triangles) at 1920×1080 in at most 8 ms on the reference RTX 4070,
+with the mesh-shader path no slower than the compute path; and at least 60% of meshlets culled in
+the fly-through with nothing visible dropped.
+
+```bash
+cargo build --release -p ackee_cli -p ackee_player
+# The warehouse on the mesh-shader path, which is what the phase is for.
+target/release/ackee run samples/warehouse_rust --release --headless-size 1920x1080 \
+    --replay samples/warehouse_assets/replays/flythrough.ron --frames 400 --frame-times 200 \
+    --profile warehouse_mesh.json --screenshot warehouse.png
+# GPU-driven with indirect draws instead of mesh shaders.
+ACKEE_MESH_SHADERS=off target/release/ackee run samples/warehouse_rust --release \
+    --headless-size 1920x1080 --replay samples/warehouse_assets/replays/flythrough.ron \
+    --frames 400 --frame-times 200 --profile warehouse_compute.json --screenshot warehouse.png
+# And the CPU-culled vertex path, as before the phase.
+ACKEE_GPU_DRIVEN=off target/release/ackee run samples/warehouse_rust --release \
+    --headless-size 1920x1080 --replay samples/warehouse_assets/replays/flythrough.ron \
+    --frames 400 --frame-times 200 --profile warehouse_vertex.json --screenshot warehouse.png
+```
+
+Measured 2026-09-17 on Windows 11 with an NVIDIA GeForce RTX 4070, Vulkan, the Full tier and a
+release build, timing 200 frames after 200 of warm-up. Rebuild the player first: an older
+`target/release/ackee_player` runs today's scene with yesterday's shaders, and several of the
+first numbers taken for this phase were that build's.
+
+### The scene
+
+20,000 props (96 generated crate, drum and pipe-bundle models) on 1,000 racks, a forklift, three
+conveyors and four shadow cascades, with the camera flying down the middle aisle and around the
+ends. The cook builds **5,684 meshlets over 142k triangles** of source geometry, and a frame
+offers **1,195,293 meshlets** — about **30 M triangles**, not the 50 M the target names; the
+scene has the instance count the roadmap asked for and the props came out smaller than the
+estimate behind that number.
+
+| Path | Frame (mean) | Median | 99th percentile |
+|---|---|---|---|
+| Mesh shaders (as the sample ships) | 25.11 ms | 25.17 ms | 28.88 ms |
+| GPU-driven, indirect draws (`ACKEE_MESH_SHADERS=off`) | 38.13 ms | 38.20 ms | 39.91 ms |
+| CPU-culled vertex path (`ACKEE_GPU_DRIVEN=off`) | 25.43 ms | 25.51 ms | 27.91 ms |
+
+**The frame is CPU-bound, in all three configurations.** 14.43 ms of GPU work against a 25.11 ms
+frame leaves about 10–11 ms of CPU a frame — gameplay, extraction and submission for 21,000
+entities — and it is the same 10–11 ms on the vertex path, so halving the camera's GPU work barely
+moves the frame rate. That is why the table below is per-pass GPU time and not frames a second:
+the fly-through's frame rate measures the scene's entity count, not this phase.
+
+The GPU passes, per frame, from the profiles:
+
+| Pass | Vertex path | Mesh shaders | Indirect draws |
+|---|---|---|---|
+| shadow cascades | 5.69 ms | 10.67 ms | 23.88 ms |
+| forward pass | 4.03 ms | 1.52 ms | 1.28 ms |
+| depth and motion | 3.90 ms | 1.42 ms | 1.11 ms |
+| depth and motion recovery | — | 0.18 ms | 0.16 ms |
+| meshlet cull | — | 0.18 ms | 0.18 ms |
+| deferred meshlet cull | — | 0.05 ms | 0.05 ms |
+| depth pyramid | — | 0.06 ms | 0.06 ms |
+| ambient occlusion | 0.27 ms | 0.27 ms | 0.27 ms |
+| post-processing | 0.10 ms | 0.09 ms | 0.10 ms |
+| **GPU total** | **13.99 ms** | **14.43 ms** | **27.08 ms** |
+
+**The mesh-shader path is well clear of the compute path** — 14.43 ms against 27.08 ms — which
+is the half of the target that is met outright. Culling is met with room to spare as well: over
+600 frames of the fly-through the cull keeps 56,805 of the 1,195,293 meshlets offered, so **95.2%
+are culled** (43.5% of the total by the depth pyramid alone) against a target of 60%, and the
+worst frame of the run still culls 94.1%. `crates/ackee_render/tests/meshlets.rs` checks that
+nothing visible goes with them.
+
+**The 8 ms target is not met, and the shape of the miss is the interesting part.** Everything the
+camera sees costs 3.41 ms — forward, pre-pass, recovery, both culls and the pyramid — against
+7.93 ms for the same work on the vertex path. The four shadow cascades cost 10.67 ms against 5.69
+ms. Per view the cull keeps roughly 54,000 meshlets for the camera and 12,000, 60,000, 293,000 and
+1,166,000 for the cascades: the far cascade covers the whole warehouse, so per-meshlet culling
+finds nothing there and the per-meshlet overhead is all that is left. Where culling has something
+to find the meshlet path is 2.7× faster; where it has nothing to find an instanced draw through
+fixed-function vertex input is still better.
+
+Two things make the cascades worse than they have to be, and neither is a tuning knob:
+
+- **The geometry is close to the worst case for meshlets.** The props are flat-shaded boxes and
+  slats — four vertices a face, no sharing — so the 64-vertex limit binds at about 25 triangles a
+  meshlet against a limit of 124. A smooth mesh gets four or five times the work out of the same
+  cluster.
+- **Cones are not tested for a shadow view.** A directional light has a direction and the test
+  would be valid, but a caster is drawn from both sides on purpose: dropping a cluster whose
+  triangles all face away from the light lets light through a wall.
+
+Two tunings were tried and measured worse:
+
+- **128-vertex meshlets** halve the count on this geometry and made the frame half again slower
+  (GPU total 14.0 → 19.8 ms). A mesh shader's output is allocated on chip from `max_vertices` and
+  `max_primitives`, so a wider meshlet is fewer workgroups in flight.
+- **A position-only vertex table** for the depth-only passes — twelve bytes a vertex instead of
+  fifty-six — measured no faster at all. These passes are not bound by attribute fetch.
+
+Both are reverted. [ADR 0035](adr/0035-gpu-driven-meshlets.md) records why, and the option that is
+left open: driving only the camera views and leaving the cascades on the vertex path would be
+about 4 ms a frame better on this scene, at the price of two culling rules for the same mesh.
+Phase 18 re-clusters and simplifies the geometry, which is the answer to the first bullet above
+and changes the arithmetic of the second.
+
+## The gallery at 1080p (Phase 18)
+
+Target: the gallery at 1920×1080 in at most 8 ms on the reference RTX 4070, with at most 512 MiB
+of resident cluster pages.
+
+```bash
+cargo build --release -p ackee_cli -p ackee_player
+target/release/ackee cook samples/gallery_rust
+target/release/ackee_player --module target/release/gallery_rust.dll \
+    --pack samples/gallery_rust/dist/gallery_rust.ackpak --scene level.ron --input input.ron \
+    --headless-size 1920x1080 --frames 400 --frame-times 200 \
+    --profile gallery.json --screenshot gallery.png
+# The same with the compute rasterizer on: `software_raster: true` in the scene's
+# `environment: (virtual_geometry: ...)`, then cook again.
+# And the statues drawn whole on Phase 17's meshlet path: take the `virtual: true` out of
+# `models/statue*.gltf.model.ron` and the prefabs' `Virtual(...)` back to `Gltf(...)`, and cook.
+```
+
+**No `--replay` here, deliberately.** The gallery drives itself from the elapsed time, so the
+curator walks either way, and a replay puts the run on a fixed time step — which makes it wait
+for the page readback and for the reads it started, so that two runs of one replay draw the same
+frame (`Renderer::set_deterministic_streaming`). That is the right behaviour for a replay and the
+wrong thing to have inside a frame-time measurement.
+
+Measured 2026-09-18 on Windows 11 with an NVIDIA GeForce RTX 4070, Vulkan, the Full tier and a
+release build, timing 200 frames after 200 of warm-up.
+
+### The scene
+
+Sixteen statues on sixteen pedestals down a hall, a sweeping spot light with shadows, four
+cascades, and a curator walking a lap of it. `ackee cook` reports:
+
+```
+cooked 259 files (8 models, 0 textures, 0 sounds; 4959 meshlets, 305k triangles;
+                  10k clusters 11 deep in 225 pages)
+```
+
+**305k triangles of source geometry, not the 2–5 M a statue the roadmap names.** The builder is
+linear in triangles — `cargo run --release -p ackee_geometry --example time_build` measures 200k
+triangles at 1.6 s and 2 M at 16.0 s, giving 62,676 clusters over 14 levels — so a gallery at the
+roadmap's size is a cooking job of half an hour and about 1.4 GB of pages. What is committed is
+sized for a repository. The numbers below are the scene that is there.
+
+225 pages is **28 MiB**, so the whole gallery is resident and the 512 MiB budget is never reached:
+this sample exercises the streamer's request loop and its root-page path, not its eviction.
+
+| Path | Frame (mean) | Median | 99th percentile | GPU total |
+|---|---|---|---|---|
+| Virtual geometry, clusters drawn (as the sample ships) | 3.52 ms | 3.51 ms | 3.83 ms | 1.29 ms |
+| Virtual geometry, small clusters in compute | 3.74 ms | 3.74 ms | 4.25 ms | 1.48 ms |
+| The statues whole, on the meshlet path | 2.34 ms | 2.35 ms | 2.53 ms | 1.70 ms |
+
+**The 8 ms target is met with room to spare**: 1.29 ms of GPU work at 1080p against a budget of
+eight. The frame is CPU-bound, as the warehouse's is — 1.3 ms of GPU work inside a 3.5 ms frame
+— and the third row's *faster frame* is not a faster picture: it draws every triangle of every
+statue and is a millisecond and a half slower on the GPU, where the difference is.
+
+The GPU passes, per frame, from the profiles:
+
+| Pass | Clusters drawn | Small ones in compute | Meshlet path |
+|---|---|---|---|
+| virtual raster | 0.116 ms | 0.060 ms | — |
+| virtual software | — | 0.201 ms | — |
+| virtual merge | — | 0.016 ms | — |
+| virtual resolve | 0.160 ms | 0.174 ms | — |
+| forward pass | 0.162 ms | 0.166 ms | 0.418 ms |
+| shadow cascades | 0.162 ms | 0.167 ms | 0.419 ms |
+| depth and motion | 0.216 ms | 0.216 ms | 0.300 ms |
+| ambient occlusion | 0.222 ms | 0.224 ms | 0.245 ms |
+| meshlet cull | 0.043 ms | 0.044 ms | 0.103 ms |
+| depth pyramid | 0.055 ms | 0.055 ms | 0.056 ms |
+| post-processing | 0.115 ms | 0.116 ms | 0.114 ms |
+| **GPU total** | **1.289 ms** | **1.476 ms** | **1.699 ms** |
+
+**Shading once a pixel is where it pays.** The forward pass and the shadow cascades are each
+about **2.6× cheaper** than drawing the same statues whole — 0.16 ms against 0.42 ms — and that is
+with the visibility path paying 0.28 ms of its own for the raster and the resolve. The saving is
+not in triangles: a cut of the DAG at a pixel of error is not far off the source mesh at these
+distances. It is that a pixel is shaded once whatever is drawn over it, and a hall of statues at
+overlapping depths is a lot of overdraw.
+
+**The compute rasterizer is slower here, by four times on the bin it owns.** The small bin costs
+0.056 ms through the hardware pipeline (the difference between the two raster columns) and 0.217
+ms walked by hand. It is not a surprise in the direction, only in the size: the threshold bins a
+cluster under 32 pixels across, and on 300k triangles of statue at a metre away that is a cluster
+of *tens* of pixels, with triangles big enough that fixed-function setup is paid back. The
+compute path's cost is also partly fixed — it clears two words for every pixel on the screen
+whether the bin holds ten clusters or ten thousand.
+
+So the setting ships **off**, and the scene that would turn it over is the one the roadmap
+describes and this sample is not: millions of triangles a model, where a cluster really is a
+handful of pixels. `the_compute_rasterizer_draws_what_the_hardware_draws` holds the two to the
+same picture, so the choice is a cost and never a difference.
+
+**What this sample does not measure.** Page eviction (everything is resident), cook time at the
+roadmap's scale, and a cut deep enough for the coarse levels to be visible from the walk — the
+curator never gets far enough from a statue for its cut to reach the top of an eleven-level DAG.
+`crates/ackee_render/tests/virtual_geometry.rs` covers the cut, the eviction and the streaming
+directly instead.

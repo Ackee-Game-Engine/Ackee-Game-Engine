@@ -16,10 +16,24 @@
 #define ACKEE_API_VERSION_MAJOR 1
 
 // Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-#define ACKEE_API_VERSION_MINOR 9
+#define ACKEE_API_VERSION_MINOR 10
 
 // First minor version whose [`AckeeModuleDesc`] has the `ext` field.
 #define ACKEE_MODULE_EXT_MINOR 3
+
+// First minor version whose [`AckeeComponentExt`] has the `flags` field.
+#define ACKEE_COMPONENT_FLAGS_MINOR 9
+
+// [`AckeeComponentExt::flags`]: the type's `on_tick` and `on_fixed_tick` may run on several
+// threads at once, one entity per call.
+//
+// The host then dispatches the type's entities in row chunks across the engine's workers.
+// Opting in is a promise about the callback: it may read and write **its own** entity and its
+// own fields, query the world, and queue engine requests (spawning, despawning, sounds,
+// events, logging); anything else returns a default and is logged once for the type. A
+// callback that touches a `static`, or another entity's component, is not safe to flag — and
+// nothing can check that for you, which is why it is opt-in per type.
+#define ACKEE_COMPONENT_PARALLEL (1 << 0)
 
 #define ACKEE_LANGUAGE_CPP 1
 
@@ -948,6 +962,10 @@ typedef struct {
     AckeeStatus (*on_client_connected)(void *object, const AckeeContext *context, uint32_t client);
     // On a server, for objects that have begun play, when a client has left.
     AckeeStatus (*on_client_disconnected)(void *object, const AckeeContext *context, uint32_t client);
+    // Zero or more of [`ACKEE_COMPONENT_PARALLEL`]. Read only when the module's `abi_minor`
+    // is at least [`ACKEE_COMPONENT_FLAGS_MINOR`], so older modules keep their behaviour
+    // without knowing this field exists.
+    uint32_t flags;
 } AckeeComponentExt;
 
 typedef struct {

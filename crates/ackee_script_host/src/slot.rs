@@ -40,6 +40,9 @@ pub(crate) struct ScriptType {
     pub(crate) vtable: Option<ScriptVTable>,
     /// Set for graph components: the host builds, runs and destroys their objects.
     pub(crate) graph: Option<std::sync::Arc<crate::graph::GraphRuntime>>,
+    /// ABI 1.9 `ACKEE_COMPONENT_PARALLEL`: the type's ticks run in row chunks on the engine's
+    /// workers instead of one after another on the calling thread.
+    pub(crate) parallel: bool,
 }
 
 /// Stored in the ECS for each script component.

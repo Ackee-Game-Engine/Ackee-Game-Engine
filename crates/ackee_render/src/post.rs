@@ -29,6 +29,102 @@ pub struct AmbientOcclusion {
     pub intensity: f32,
 }
 
+/// How reflections are traced.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum ReflectionMode {
+    /// Ray traced where the GPU has ray queries ([`crate::RenderCaps::ray_query`]), and
+    /// screen space everywhere else. What a scene asks for unless it says otherwise.
+    #[default]
+    Auto,
+    /// Always the screen-space trace, even on a GPU that could trace the scene.
+    ScreenSpace,
+    /// Ray traced. On a GPU without ray queries this is the screen-space trace with a warning,
+    /// since a scene must still render.
+    RayTraced,
+}
+
+/// How much of the screen the ray-traced reflections are traced at.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum ReflectionResolution {
+    /// A ray per 2×2 pixels, denoised back up. The default: the cost is a quarter and the
+    /// denoiser is what decides the quality either way.
+    #[default]
+    Half,
+    /// A ray per pixel.
+    Full,
+}
+
+impl ReflectionResolution {
+    /// Pixels per traced ray across and down.
+    pub fn scale(self) -> u32 {
+        match self {
+            Self::Half => 2,
+            Self::Full => 1,
+        }
+    }
+}
+
+/// Reflections on smooth surfaces, over the reflection probes and the sky. The Full tier only.
+///
+/// Screen space (Phase 13) marches the depth buffer and reads the previous frame's colour,
+/// which can only show what is already on screen. Ray traced (Phase 16) traces the scene's
+/// acceleration structures, which shows what isn't — behind the camera, off the edge of the
+/// frame, behind the surface — at the cost of building those structures. Where both are on,
+/// the traced result comes first and the screen-space one fills the pixels it skipped.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Reflections {
+    /// Screen space or ray traced.
+    pub mode: ReflectionMode,
+    /// Ray traced: rays per pixel.
+    pub resolution: ReflectionResolution,
+    /// Ray traced: how far a ray travels, and how far from the camera a mesh joins the ray
+    /// scene, in meters.
+    pub distance: f32,
+    /// Screen space: how far a reflected ray may travel, in meters.
+    pub reach: f32,
+    /// Screen space: how thick a surface is taken to be when a ray passes behind it, in
+    /// meters. Too little and rays slip behind things; too much and they stop at the first
+    /// thing near them.
+    pub thickness: f32,
+    /// Screen space: steps along a ray. More is further and finer, and costs proportionally.
+    pub steps: u32,
+    /// Roughness at which a surface stops taking the traced reflection and keeps only the
+    /// environment's. The screen-space trace is a mirror ray with nothing to blur it, so it
+    /// stops early; the ray-traced one samples the GGX lobe and its denoiser widens with
+    /// roughness, so it carries further. [`Reflections::cut`] picks the one in force.
+    pub max_roughness: f32,
+}
+
+impl Default for Reflections {
+    fn default() -> Self {
+        Self {
+            mode: ReflectionMode::Auto,
+            resolution: ReflectionResolution::Half,
+            distance: 250.0,
+            reach: 25.0,
+            thickness: 0.35,
+            steps: 96,
+            max_roughness: 0.4,
+        }
+    }
+}
+
+impl Reflections {
+    /// The roughness a surface stops taking the trace at, which is further out when the scene
+    /// itself is traced.
+    pub fn cut(&self, ray_traced: bool) -> f32 {
+        if ray_traced {
+            self.max_roughness.max(RAY_TRACED_MAX_ROUGHNESS)
+        } else {
+            self.max_roughness
+        }
+    }
+}
+
+/// The roughness ray-traced reflections reach to at least. Past it a GGX lobe is wide enough
+/// that the probes and the prefiltered sky say the same thing for a fraction of the cost.
+pub const RAY_TRACED_MAX_ROUGHNESS: f32 = 0.8;
+
 impl Default for AmbientOcclusion {
     fn default() -> Self {
         Self {
@@ -50,6 +146,8 @@ pub struct PostSettings {
     pub anti_aliasing: AntiAliasing,
     /// Off by default. GTAO at half resolution on the Full tier, a reduced SSAO on Downlevel.
     pub ambient_occlusion: Option<AmbientOcclusion>,
+    /// Off by default, and ignored on the Downlevel tier.
+    pub reflections: Option<Reflections>,
 }
 
 impl Default for PostSettings {
@@ -61,6 +159,7 @@ impl Default for PostSettings {
             tonemapping: true,
             anti_aliasing: AntiAliasing::None,
             ambient_occlusion: None,
+            reflections: None,
         }
     }
 }
@@ -96,6 +195,8 @@ pub(crate) struct PostProcess {
     /// FXAA: the composite goes here, then FXAA writes the output.
     fxaa_pass: Option<(wgpu::TextureView, Pass)>,
     pub(crate) hdr_view: wgpu::TextureView,
+    /// The same texture, for the copy the reflections read next frame.
+    pub(crate) hdr_texture: Option<wgpu::Texture>,
     /// A debug view is showing: no bloom, exposure or tonemapping, so its colors are exact.
     pub(crate) debug: bool,
     mips: Vec<wgpu::TextureView>,
@@ -245,6 +346,7 @@ impl PostProcess {
             output_format,
             fxaa_pass: None,
             hdr_view: placeholder,
+            hdr_texture: None,
             debug: false,
             mips: Vec::new(),
             down_passes: Vec::new(),
@@ -257,7 +359,9 @@ impl PostProcess {
     }
 
     pub(crate) fn resize(&mut self, device: &wgpu::Device, width: u32, height: u32) {
-        self.hdr_view = create_target(device, width, height, "ackee hdr scene");
+        let hdr = create_texture(device, width, height, "ackee hdr scene");
+        self.hdr_view = hdr.create_view(&Default::default());
+        self.hdr_texture = Some(hdr);
         self.mips.clear();
         let (mut w, mut h) = (width, height);
         while self.mips.len() < MAX_BLOOM_MIPS && w > 8 && h > 8 {
@@ -485,24 +589,28 @@ fn texture_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
 }
 
 fn create_target(device: &wgpu::Device, width: u32, height: u32, label: &str) -> wgpu::TextureView {
-    device
-        .create_texture(&wgpu::TextureDescriptor {
-            label: Some(label),
-            size: wgpu::Extent3d {
-                width: width.max(1),
-                height: height.max(1),
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: HDR_FORMAT,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+    create_texture(device, width, height, label).create_view(&Default::default())
+}
+
+fn create_texture(device: &wgpu::Device, width: u32, height: u32, label: &str) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size: wgpu::Extent3d {
+            width: width.max(1),
+            height: height.max(1),
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: HDR_FORMAT,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
                 | wgpu::TextureUsages::TEXTURE_BINDING
-                | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-        })
-        .create_view(&Default::default())
+                | wgpu::TextureUsages::COPY_DST
+                // The reflections keep a copy of the lit frame to march next frame.
+                | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    })
 }
 
 fn uniform(device: &wgpu::Device, params: Params) -> wgpu::Buffer {

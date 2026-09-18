@@ -19,7 +19,7 @@ boundary and logged.
 
 ## Versions
 
-The API version is `major.minor` (currently **1.9**). A module records the version it was built
+The API version is `major.minor` (currently **1.10**). A module records the version it was built
 against:
 
 - the **major** version must match the engine's exactly;
@@ -54,7 +54,8 @@ Function arguments and results cross the boundary as `AckeeValue`, a tagged unio
 | 1.6 | Ragdolls: mode, state, impulses on bones, strength, bone transforms and numbers, getting up, and rays that name the bone hit |
 | 1.7 | Networking: role, authority, ownership and handing entities over, networked prefab spawns, RPC calls; `on_rep_notify`, `on_client_connected` and `on_client_disconnected` callbacks |
 | 1.8 | Terrain: the height, normal and dominant splat layer (with its name) of the ground under a point |
-| 1.9 | `world_id`: which world a callback belongs to, for modules that keep state per world (a runtime, a connection, a pool) rather than per component |
+| 1.9 | A `flags` word in the component extension table: `ACKEE_COMPONENT_PARALLEL` marks a type whose ticks may run off the main thread, with the engine API refused by default inside one |
+| 1.10 | `world_id`: which world a callback belongs to, for modules that keep state per world (a runtime, a connection, a pool) rather than per component |
 
 Every module also records the language standard (`__cplusplus`, or the Rust edition) and the
 compiler it was built with; the engine refuses C++ modules older than C++20, and Rust modules

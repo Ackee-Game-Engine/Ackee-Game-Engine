@@ -105,6 +105,16 @@ private:
 #define ACKEE_DETAIL_CONCAT(a, b) ACKEE_DETAIL_CONCAT_IMPL(a, b)
 
 /// Registers a component class with this module. Use once per class, at namespace scope.
-#define ACKEE_REGISTER(Type)                                                                        \
-    [[maybe_unused]] static const ::ackee::detail::Registrar<Type> ACKEE_DETAIL_CONCAT(               \
-        ackee_registrar_, __LINE__){}
+/// Options may follow the type:
+///
+///     ACKEE_REGISTER(Spinner);
+///     ACKEE_REGISTER(Mover, ackee::parallel);
+///
+/// `ackee::parallel` lets the engine tick several of the type's entities at once, on different
+/// threads. It is a promise about `on_tick` and `on_fixed_tick`: they may touch **their own**
+/// entity and fields and queue engine requests, and nothing else — no statics, no globals, no
+/// other entity's components. Any other engine call returns its default and is logged once for
+/// the type. Nothing can check the promise for you.
+#define ACKEE_REGISTER(Type, ...)                                                                   \
+    [[maybe_unused]] static const ::ackee::detail::Registrar<Type> ACKEE_DETAIL_CONCAT(             \
+        ackee_registrar_, __LINE__){::ackee::detail::component_flags(__VA_ARGS__)}

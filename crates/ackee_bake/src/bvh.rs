@@ -1,6 +1,10 @@
 //! A bounding volume hierarchy over triangles, built with binned SAH, for closest-hit and
 //! any-hit ray queries.
+//!
+//! The split itself is [`ackee_core::spatial::sah_split`], shared with the meshlet builder;
+//! what is here is the traversal and the decision of when a leaf beats a split.
 
+use ackee_core::spatial::{Bounds, sah_split};
 use glam::Vec3;
 
 /// A triangle with a material index. Front faces wind counter-clockwise.
@@ -16,10 +20,6 @@ impl Triangle {
     /// The unit normal of the front face.
     pub fn normal(&self) -> Vec3 {
         (self.b - self.a).cross(self.c - self.a).normalize_or_zero()
-    }
-
-    fn centroid(&self) -> Vec3 {
-        (self.a + self.b + self.c) / 3.0
     }
 
     /// Möller-Trumbore: the distance along the ray, if it hits within `(MIN_DISTANCE, max)`.
@@ -58,21 +58,15 @@ pub struct Hit {
     pub triangle: usize,
 }
 
+/// A box with the ray slab test the traversal needs on top of [`Bounds`].
 #[derive(Debug, Clone, Copy)]
-struct Aabb {
-    min: Vec3,
-    max: Vec3,
-}
+struct Aabb(Bounds);
 
 impl Aabb {
-    const EMPTY: Self = Self {
-        min: Vec3::splat(f32::INFINITY),
-        max: Vec3::splat(f32::NEG_INFINITY),
-    };
+    const EMPTY: Self = Self(Bounds::EMPTY);
 
     fn grow(&mut self, point: Vec3) {
-        self.min = self.min.min(point);
-        self.max = self.max.max(point);
+        self.0.grow(point);
     }
 
     fn grow_triangle(&mut self, t: &Triangle) {
@@ -81,21 +75,15 @@ impl Aabb {
         self.grow(t.c);
     }
 
-    fn merge(&mut self, other: &Aabb) {
-        self.min = self.min.min(other.min);
-        self.max = self.max.max(other.max);
-    }
-
     fn area(&self) -> f32 {
-        let d = (self.max - self.min).max(Vec3::ZERO);
-        2.0 * (d.x * d.y + d.y * d.z + d.z * d.x)
+        self.0.area()
     }
 
     /// The entry distance of a ray (given its inverse direction), if it crosses the box before
     /// `max_distance`.
     fn entry(&self, origin: Vec3, inverse: Vec3, max_distance: f32) -> Option<f32> {
-        let t1 = (self.min - origin) * inverse;
-        let t2 = (self.max - origin) * inverse;
+        let t1 = (self.0.min - origin) * inverse;
+        let t2 = (self.0.max - origin) * inverse;
         let near = t1.min(t2).max_element().max(0.0);
         let far = t1.max(t2).min_element().min(max_distance);
         (near <= far).then_some(near)
@@ -120,7 +108,6 @@ pub struct Bvh {
 }
 
 const LEAF_SIZE: usize = 4;
-const BINS: usize = 12;
 
 impl Bvh {
     /// Builds the hierarchy. Triangles are reordered.
@@ -227,12 +214,9 @@ fn build(
     nodes: &mut Vec<Node>,
 ) -> usize {
     let index = nodes.len();
-    let slice = &triangles[start..end];
     let mut bounds = Aabb::EMPTY;
-    let mut centroids = Aabb::EMPTY;
-    for t in slice {
+    for t in &triangles[start..end] {
         bounds.grow_triangle(t);
-        centroids.grow(t.centroid());
     }
     nodes.push(Node {
         bounds,
@@ -244,76 +228,25 @@ fn build(
         return index;
     }
 
-    // Binned surface area heuristic over the widest centroid axis.
-    let extent = centroids.max - centroids.min;
-    let axis = if extent.x >= extent.y && extent.x >= extent.z {
-        0
-    } else if extent.y >= extent.z {
-        1
-    } else {
-        2
+    // Binned surface area heuristic, shared with the meshlet builder. A leaf that costs less
+    // than the best split is kept as a leaf.
+    let Some(split) = sah_split(&mut triangles[start..end], triangle_bounds) else {
+        return index;
     };
-    if extent[axis] <= 1e-9 {
+    if split.cost >= bounds.area() * count as f32 {
         return index;
     }
-    let bin_of = |t: &Triangle| {
-        let f = (t.centroid()[axis] - centroids.min[axis]) / extent[axis];
-        ((f * BINS as f32) as usize).min(BINS - 1)
-    };
-    let mut bins = [(Aabb::EMPTY, 0usize); BINS];
-    for t in slice {
-        let bin = &mut bins[bin_of(t)];
-        bin.0.grow_triangle(t);
-        bin.1 += 1;
-    }
-    let mut best = (f32::INFINITY, 0);
-    for split in 1..BINS {
-        let (mut left, mut right) = (Aabb::EMPTY, Aabb::EMPTY);
-        let (mut left_count, mut right_count) = (0, 0);
-        for (box_, n) in &bins[..split] {
-            if *n > 0 {
-                left.merge(box_);
-                left_count += n;
-            }
-        }
-        for (box_, n) in &bins[split..] {
-            if *n > 0 {
-                right.merge(box_);
-                right_count += n;
-            }
-        }
-        if left_count == 0 || right_count == 0 {
-            continue;
-        }
-        let cost = left.area() * left_count as f32 + right.area() * right_count as f32;
-        if cost < best.0 {
-            best = (cost, split);
-        }
-    }
-    if best.1 == 0 || best.0 >= bounds.area() * count as f32 {
-        return index;
-    }
-
-    // Partition: triangles in bins below the split first, in a stable order.
-    let slice = &mut triangles[start..end];
-    let mut left: Vec<Triangle> = Vec::with_capacity(count);
-    let mut right: Vec<Triangle> = Vec::with_capacity(count);
-    for t in slice.iter() {
-        if bin_of(t) < best.1 {
-            left.push(*t);
-        } else {
-            right.push(*t);
-        }
-    }
-    let middle = start + left.len();
-    slice[..left.len()].copy_from_slice(&left);
-    slice[left.len()..].copy_from_slice(&right);
+    let middle = start + split.middle;
 
     nodes[index].count = 0;
     build(triangles, start, middle, depth + 1, nodes);
     let second = build(triangles, middle, end, depth + 1, nodes);
     nodes[index].start = second as u32;
     index
+}
+
+fn triangle_bounds(t: &Triangle) -> Bounds {
+    Bounds::from_points([t.a, t.b, t.c])
 }
 
 #[cfg(test)]

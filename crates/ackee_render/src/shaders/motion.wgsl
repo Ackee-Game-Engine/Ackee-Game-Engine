@@ -3,10 +3,17 @@
 // coordinates (current minus previous, without the jitter). Previous positions come from last
 // frame's model matrices and joint palettes. Depth is also written to a color target
 // (common/depth.wgsl), because WebGL2 can't read depth textures texel by texel.
+//
+// A third target carries the shading normal (octahedral) and the roughness, which is what the
+// ray-traced reflections sample their lobe around. It costs a normal-map and a
+// metallic-roughness sample in what used to be a depth-only pass, so the material is bound for
+// every draw here rather than for the masked ones alone.
 
+#define SKINNING
 #include "common/object.wgsl"
 #include "common/material.wgsl"
 #include "common/depth.wgsl"
+#include "common/octahedral.wgsl"
 
 struct MotionView {
     // This frame's view-projection with the TAA jitter (what the forward pass draws with).
@@ -46,34 +53,56 @@ struct MotionOut {
     @location(1) previous: vec4<f32>,
     @location(2) uv: vec2<f32>,
     @location(3) uv1: vec2<f32>,
+    @location(4) normal: vec3<f32>,
+    @location(5) tangent: vec4<f32>,
 };
 
-fn motion_out(world: vec4<f32>, previous_world: vec4<f32>, uv: vec2<f32>, uv1: vec2<f32>) -> MotionOut {
+fn motion_out(
+    world: vec4<f32>,
+    previous_world: vec4<f32>,
+    uv: vec2<f32>,
+    uv1: vec2<f32>,
+    normal: vec3<f32>,
+    tangent: vec4<f32>,
+) -> MotionOut {
     var out: MotionOut;
     out.clip_position = view.view_proj * world;
     out.current = view.current * world;
     out.previous = view.previous * previous_world;
     out.uv = uv;
     out.uv1 = uv1;
+    out.normal = normal;
+    out.tangent = tangent;
     return out;
 }
 
 @vertex
 fn vs_motion(
     @location(0) position: vec3<f32>,
+    @location(1) normal: vec3<f32>,
     @location(2) uv: vec2<f32>,
+    @location(5) tangent: vec4<f32>,
     @location(6) uv1: vec2<f32>,
     @builtin(instance_index) instance: u32,
 ) -> MotionOut {
     let object = objects[instance];
     let local = vec4<f32>(position, 1.0);
-    return motion_out(object.model * local, previous_model(instance) * local, uv, uv1);
+    return motion_out(
+        object.model * local,
+        previous_model(instance) * local,
+        uv,
+        uv1,
+        (object.normal_matrix * vec4<f32>(normal, 0.0)).xyz,
+        vec4<f32>((object.model * vec4<f32>(tangent.xyz, 0.0)).xyz, tangent.w),
+    );
 }
 
 @vertex
 fn vs_motion_skinned(
     @location(0) position: vec3<f32>,
+    @location(1) normal: vec3<f32>,
     @location(2) uv: vec2<f32>,
+    @location(5) tangent: vec4<f32>,
     @location(6) uv1: vec2<f32>,
     @location(3) joints: vec4<u32>,
     @location(4) weights: vec4<f32>,
@@ -86,32 +115,69 @@ fn vs_motion_skinned(
         + previous_skin.joints[joints.y] * weights.y
         + previous_skin.joints[joints.z] * weights.z
         + previous_skin.joints[joints.w] * weights.w;
-    return motion_out(object.model * deform * local, previous_model(instance) * previous_deform * local, uv, uv1);
+    let posed = object.model * deform;
+    return motion_out(
+        posed * local,
+        previous_model(instance) * previous_deform * local,
+        uv,
+        uv1,
+        (posed * vec4<f32>(normal, 0.0)).xyz,
+        vec4<f32>((posed * vec4<f32>(tangent.xyz, 0.0)).xyz, tangent.w),
+    );
 }
 
 struct MotionTargets {
     @location(0) velocity: vec4<f32>,
     // The depth buffer's value.
     @location(1) depth: vec4<f32>,
+    // rg: the octahedral shading normal, b: the roughness.
+    @location(2) normal: vec4<f32>,
 };
 
-fn motion_targets(in: MotionOut) -> MotionTargets {
+// The shading normal, with the material's normal map applied the way the forward shader does.
+fn motion_normal(in: MotionOut, front_facing: bool) -> vec3<f32> {
+    var n = normalize(in.normal);
+    if !front_facing {
+        n = -n;
+    }
+    if material.maps.x != 0u {
+        let sampled = material_map(normal_texture, MAP_NORMAL, in.uv, in.uv1).xy * 2.0
+            - vec2<f32>(1.0);
+        let scaled = sampled * material.params.z;
+        let t = normalize(in.tangent.xyz - n * dot(n, in.tangent.xyz));
+        let b = cross(n, t) * in.tangent.w;
+        n = normalize(t * scaled.x + b * scaled.y + n * sqrt(max(1.0 - dot(scaled, scaled), 0.0)));
+    }
+    return n;
+}
+
+fn motion_targets(in: MotionOut, front_facing: bool) -> MotionTargets {
+    material_screen_gradients(in.uv, in.uv1);
     var out: MotionTargets;
     let motion = in.current.xy / in.current.w - in.previous.xy / in.previous.w;
     out.velocity = vec4<f32>(motion, 0.0, 1.0);
     out.depth = pack_depth(in.clip_position.z);
+    // The map is white where the material has none, so this is the factor either way.
+    let roughness = material.params.y
+        * material_map(metallic_roughness_texture, MAP_METALLIC_ROUGHNESS, in.uv, in.uv1).g;
+    out.normal = vec4<f32>(
+        octahedral_encode(motion_normal(in, front_facing)),
+        clamp(roughness, 0.0, 1.0),
+        1.0,
+    );
     return out;
 }
 
 @fragment
-fn fs_motion(in: MotionOut) -> MotionTargets {
-    return motion_targets(in);
+fn fs_motion(in: MotionOut, @builtin(front_facing) front_facing: bool) -> MotionTargets {
+    return motion_targets(in, front_facing);
 }
 
 @fragment
-fn fs_motion_masked(in: MotionOut) -> MotionTargets {
+fn fs_motion_masked(in: MotionOut, @builtin(front_facing) front_facing: bool) -> MotionTargets {
+    material_screen_gradients(in.uv, in.uv1);
     if material_albedo(in.uv, in.uv1).a < material.alpha.x {
         discard;
     }
-    return motion_targets(in);
+    return motion_targets(in, front_facing);
 }

@@ -12,6 +12,7 @@ publish = false
 ackee_asset.workspace = true
 ackee_scene.workspace = true
 glam.workspace = true
+ackee_core.workspace = true
 rayon.workspace = true
 
 [lints]

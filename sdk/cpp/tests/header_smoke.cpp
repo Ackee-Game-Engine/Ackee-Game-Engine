@@ -25,7 +25,8 @@ constinit ackee::ApiVersion k_module_built_against = ackee::api_version;
 } // namespace
 
 int main() {
-    constexpr ackee::ApiVersion host{.major = 1, .minor = 9};
+    // A host one minor ahead of this SDK: a module built against an older ABI must load.
+    constexpr ackee::ApiVersion host{.major = 1, .minor = ACKEE_API_VERSION_MINOR + 1};
     static_assert(ackee::api_version.is_compatible_with_host(host));
     static_assert(!ackee::ApiVersion{.major = 2, .minor = 0}.is_compatible_with_host(host));
     static_assert(ackee::api_version < host);

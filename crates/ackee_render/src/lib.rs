@@ -15,29 +15,41 @@ pub mod animation;
 mod caps;
 pub mod clustered;
 mod components;
+pub mod ddgi;
 pub mod debug_lines;
 mod environment;
 mod error;
 pub mod foliage;
+mod geometry;
 mod gpu_scene;
 mod gpu_timing;
 pub mod graph;
+pub mod meshlets;
 mod overlay;
 pub mod particles;
 mod pipeline_cache;
 mod post;
 mod probes;
+mod ray_reflections;
+mod ray_scene;
+pub mod reflection_probes;
 mod renderer;
 mod screen_space;
 pub mod shader;
 pub mod shadows;
 pub mod terrain;
 pub mod ui;
+mod virtual_cull;
+pub mod virtual_geometry;
+mod virtual_geometry_cpu;
+mod virtual_raster;
+mod virtual_software;
+pub mod voxel;
 
 pub use caps::{RenderCaps, Tier};
 pub use components::{
     Camera, Camera2d, DirectionalLight, MAX_DIRECTIONAL_LIGHTS, MAX_JOINTS, MeshRenderer,
-    PointLight, SkinnedMeshRenderer, SpotLight, Sprite,
+    PointLight, ReflectionProbe, SkinnedMeshRenderer, SpotLight, Sprite, VirtualMeshRenderer,
 };
 pub use debug_lines::DebugLine;
 pub use error::RenderError;
@@ -48,7 +60,11 @@ pub use foliage::{
 pub use gpu_scene::{OBJECT_CHUNK, RenderStats};
 pub use particles::ParticleEmitter;
 pub use pipeline_cache::set_pipeline_cache_directory;
-pub use post::{AmbientOcclusion, AntiAliasing, PostSettings};
+pub use post::{
+    AmbientOcclusion, AntiAliasing, PostSettings, RAY_TRACED_MAX_ROUGHNESS, ReflectionMode,
+    ReflectionResolution, Reflections,
+};
+pub use reflection_probes::{MAX_REFLECTION_PROBES, REFLECTION_PROBE_SIZE};
 pub use renderer::{DebugView, MaterialTemplate};
 pub use renderer::{
     GpuMesh, GpuTexture, Material, MaterialDesc, MaterialTexture, Readback, Renderer, RendererInfo,
@@ -57,6 +73,18 @@ pub use renderer::{
 pub use terrain::{
     GpuTerrain, TerrainDesc, TerrainLayerLook, TerrainLayerTextures, TerrainRenderer,
     TerrainTextureMisfit,
+};
+pub use virtual_geometry::{
+    PAGE_BYTES, PAGE_WORDS, StreamingSettings, VirtualMesh, VirtualSettings,
+};
+
+pub use ddgi::{
+    PROBE_CASCADES, PROBE_COUNTS, PROBE_IRRADIANCE_SIZE, PROBE_MAX_OFFSET, PROBE_RAYS,
+    PROBE_UPDATE_FRACTION, ProbeCascade, ProbeSettings, ProbeSnapshot,
+};
+pub use voxel::{
+    VOXEL_CASCADES, VOXEL_RESOLUTION, VOXELS_PER_CASCADE, VoxelCascade, VoxelSettings,
+    VoxelSnapshot,
 };
 
 /// Re-exported so applications can pass wgpu surface targets without a direct dependency.

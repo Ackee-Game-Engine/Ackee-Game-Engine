@@ -36,6 +36,15 @@ frames = 180
 package = true
 
 [[sample]]
+name = "gi"
+# The probes need a few dozen frames to settle after the door opens at frame 90; the
+# screenshot at 420 is well past that.
+frames = 420
+replay = "gi_assets/replays/tour.ron"
+simulate_frames = 540
+package = true
+
+[[sample]]
 name = "ragdoll_playground"
 frames = 300
 replay = "ragdoll_playground_assets/replays/play.ron"
@@ -60,4 +69,42 @@ name = "terrain"
 frames = 300
 replay = "terrain_assets/replays/walk.ron"
 simulate_frames = 480
+package = true
+
+[[sample]]
+# The reflections showroom. The denoiser accumulates over frames, so the screenshot is taken
+# well past the start: at 300 the camera is a fifth of the way round the hall, the water is
+# near full and the robot is part way along.
+name = "showroom"
+frames = 300
+replay = "showroom_assets/replays/tour.ron"
+simulate_frames = 600
+package = true
+
+[[sample]]
+name = "character"
+frames = 300
+replay = "character_assets/replays/studio.ron"
+simulate_frames = 600
+package = true
+
+[[sample]]
+# The GPU-driven warehouse. The camera is part way down the middle aisle at frame 240, with
+# racking stretching away on both sides and the forklift in the frame; the engine simulates 600
+# so the camera has left the aisle, crossed the ends and come back by the end of the report.
+name = "warehouse"
+frames = 240
+replay = "warehouse_assets/replays/flythrough.ron"
+simulate_frames = 600
+package = true
+
+[[sample]]
+# The virtual geometry gallery. At frame 240 the curator is part way up the first side with a
+# statue close by on the left and the far row down the hall, which is the frame where one asset
+# is being drawn at two very different levels of detail at once; the engine simulates 600 so the
+# curator has turned the end and come back down the other side by the end of the report.
+name = "gallery"
+frames = 240
+replay = "gallery_assets/replays/tour.ron"
+simulate_frames = 600
 package = true

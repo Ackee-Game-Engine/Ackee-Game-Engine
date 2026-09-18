@@ -135,6 +135,19 @@ pub(crate) struct HostState {
     pub(crate) events: Vec<ScriptEvent>,
     /// Text read from engine components, kept alive until the callbacks finish.
     pub(crate) engine_text: Vec<String>,
+    /// Set while this state belongs to a worker running a chunk of a parallel type's ticks.
+    ///
+    /// The engine API is then **refused by default**: only the calls explicitly marked
+    /// parallel-safe go through, and everything else returns its default and is recorded in
+    /// `refused`. Refusing by default is the only safe way round: a call nobody has audited
+    /// could reach another entity's component, and a data race is a worse outcome than a
+    /// feature that does not work in a parallel tick.
+    pub(crate) parallel: bool,
+    /// Type names whose callback reached for something the parallel subset does not allow.
+    /// The host logs each one once, after the chunks are merged.
+    pub(crate) refused: Vec<String>,
+    /// The type whose callback is running, for that message.
+    pub(crate) current_type: Option<String>,
 }
 
 /// The vectors a callback pass fills and empties, kept by the host between passes so that a
@@ -166,6 +179,9 @@ impl HostState {
             active_entities: buffers.active_entities,
             events: buffers.events,
             engine_text: buffers.engine_text,
+            parallel: false,
+            refused: Vec::new(),
+            current_type: None,
         }
     }
 
@@ -182,6 +198,28 @@ impl HostState {
             active_entities: self.active_entities,
             events: self.events,
             engine_text: self.engine_text,
+        }
+    }
+
+    /// A state for one worker running a chunk of a parallel type's entities.
+    ///
+    /// # Safety
+    /// `world` must stay valid for the chunk, and every other worker's callbacks must touch
+    /// only their own entities — which is what the parallel subset enforces.
+    pub(crate) unsafe fn for_chunk(host: &ScriptHost, world: *mut World, type_name: &str) -> Self {
+        let mut state = Self::new(host);
+        state.world = world;
+        state.parallel = true;
+        state.current_type = Some(type_name.to_owned());
+        state
+    }
+
+    /// Records that a callback reached outside the parallel subset.
+    pub(crate) fn refuse(&mut self) {
+        if let Some(name) = &self.current_type
+            && !self.refused.contains(name)
+        {
+            self.refused.push(name.clone());
         }
     }
 
@@ -208,9 +246,62 @@ impl HostState {
         status
     }
 
+    /// [`HostState::call_object`] for a worker whose world pointer is already set.
+    pub(crate) fn call_object_raw(
+        &mut self,
+        entity: Entity,
+        object: *mut u8,
+        callback: impl FnOnce(*const AckeeContext) -> AckeeStatus,
+    ) -> AckeeStatus {
+        self.active_objects.push(object);
+        self.active_entities.push(entity);
+        let context = AckeeContext {
+            api: &HOST_API,
+            host: (self as *mut Self).cast::<c_void>(),
+            entity: to_abi_entity(entity),
+        };
+        let status = callback(&context);
+        self.active_objects.pop();
+        self.active_entities.pop();
+        status
+    }
+
+    /// What this worker queued, for the caller to merge.
+    pub(crate) fn into_queues(mut self) -> (Vec<Entity>, Vec<ScriptEvent>, Vec<String>) {
+        (
+            std::mem::take(&mut self.despawns),
+            std::mem::take(&mut self.events),
+            std::mem::take(&mut self.refused),
+        )
+    }
+
+    /// Merges one worker's queues, keeping the order the chunks were produced in.
+    pub(crate) fn merge_from_chunk(
+        &mut self,
+        despawns: Vec<Entity>,
+        events: Vec<ScriptEvent>,
+        refused: Vec<String>,
+    ) {
+        for entity in despawns {
+            if !self.despawns.contains(&entity) {
+                self.despawns.push(entity);
+            }
+        }
+        self.events.extend(events);
+        for name in refused {
+            if !self.refused.contains(&name) {
+                self.refused.push(name);
+            }
+        }
+    }
+
     /// The entity whose callback is running.
     pub(crate) fn current_entity(&self) -> Option<Entity> {
         self.active_entities.last().copied()
+    }
+
+    pub(crate) fn take_refusals(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.refused)
     }
 
     pub(crate) fn take_despawns(&mut self) -> Vec<Entity> {
@@ -219,9 +310,50 @@ impl HostState {
 }
 
 /// Runs `f` with the host state and world, catching panics (which must not unwind into C).
+///
+/// **Refused inside a parallel tick.** Most of the engine API can reach any entity, and a
+/// parallel tick may only touch its own, so anything that has not been audited and marked
+/// [`with_host_parallel_safe`] returns its default there. See [`HostState::parallel`].
 pub(crate) fn with_host<T>(
     host: *mut c_void,
     default: T,
+    f: impl FnOnce(&mut HostState, &mut World) -> T,
+) -> T {
+    with_host_inner(host, default, false, f)
+}
+
+/// [`with_host`] for a call that is safe inside a parallel tick: it reads shared state, or it
+/// touches only the callback's own entity, or it queues a request in this worker's own state.
+pub(crate) fn with_host_parallel_safe<T>(
+    host: *mut c_void,
+    default: T,
+    f: impl FnOnce(&mut HostState, &mut World) -> T,
+) -> T {
+    with_host_inner(host, default, true, f)
+}
+
+/// [`with_host_parallel_safe`] for a call that names an entity: allowed in a parallel tick
+/// only when that entity is the one whose callback is running.
+pub(crate) fn with_host_own_entity<T: Clone>(
+    host: *mut c_void,
+    entity: Entity,
+    default: T,
+    f: impl FnOnce(&mut HostState, &mut World) -> T,
+) -> T {
+    let fallback = default.clone();
+    with_host_inner(host, default, true, move |state, world| {
+        if state.parallel && state.current_entity() != Some(entity) {
+            state.refuse();
+            return fallback;
+        }
+        f(state, world)
+    })
+}
+
+fn with_host_inner<T>(
+    host: *mut c_void,
+    default: T,
+    parallel_safe: bool,
     f: impl FnOnce(&mut HostState, &mut World) -> T,
 ) -> T {
     if host.is_null() {
@@ -234,7 +366,12 @@ pub(crate) fn with_host<T>(
         if state.world.is_null() {
             return None;
         }
-        // SAFETY: as above; the host holds no other references into the world meanwhile.
+        if state.parallel && !parallel_safe {
+            state.refuse();
+            return None;
+        }
+        // SAFETY: as above. In a parallel tick the callbacks that reach here touch only their
+        // own entity or read shared state, so the workers' worlds do not overlap.
         let world = unsafe { &mut *state.world };
         Some(f(state, world))
     }))
@@ -243,7 +380,7 @@ pub(crate) fn with_host<T>(
     .unwrap_or(default)
 }
 
-/// ABI 1.9: which world this callback belongs to. Reads the id from the `ScriptHost` running
+/// ABI 1.10: which world this callback belongs to. Reads the id from the `ScriptHost` running
 /// the callback, so it needs no world and works in any callback the host makes.
 unsafe extern "C" fn host_world_id(host: *mut c_void) -> u64 {
     if host.is_null() {
@@ -288,7 +425,7 @@ unsafe extern "C" fn host_log(
 }
 
 unsafe extern "C" fn host_time_elapsed(host: *mut c_void) -> f64 {
-    with_host(host, 0.0, |state, world| {
+    with_host_parallel_safe(host, 0.0, |state, world| {
         world
             .resource::<Time>()
             .map_or(state.elapsed, |t| f64::from(t.elapsed_secs()))
@@ -296,7 +433,7 @@ unsafe extern "C" fn host_time_elapsed(host: *mut c_void) -> f64 {
 }
 
 unsafe extern "C" fn host_entity_is_alive(host: *mut c_void, entity: AckeeEntity) -> bool {
-    with_host(host, false, |_, world| {
+    with_host_parallel_safe(host, false, |_, world| {
         world.is_alive(from_abi_entity(entity))
     })
 }
@@ -308,7 +445,8 @@ unsafe extern "C" fn host_spawn(host: *mut c_void) -> AckeeEntity {
 }
 
 unsafe extern "C" fn host_despawn(host: *mut c_void, entity: AckeeEntity) -> AckeeStatus {
-    with_host(host, ACKEE_ERROR, |state, world| {
+    // The despawn is queued in this worker's own state and merged in entity order afterwards.
+    with_host_parallel_safe(host, ACKEE_ERROR, |state, world| {
         let entity = from_abi_entity(entity);
         if !world.is_alive(entity) {
             return ACKEE_ERROR;
@@ -328,16 +466,28 @@ unsafe extern "C" fn host_get_transform(
     if out.is_null() {
         return ACKEE_ERROR;
     }
-    with_host(host, ACKEE_ERROR, |_, world| {
-        match ackee_scene::hierarchy::world_transform(world, from_abi_entity(entity)) {
-            Some(t) => {
-                // SAFETY: `out` is non-null and the module guarantees it is writable.
-                unsafe { out.write(to_abi_transform(&t)) };
-                ACKEE_OK
+    with_host_own_entity(
+        host,
+        from_abi_entity(entity),
+        ACKEE_ERROR,
+        |state, world| {
+            let entity = from_abi_entity(entity);
+            // Composing a world transform walks the parents, and another worker may be writing
+            // one of them. A parallel tick may read its own transform only when it is a root.
+            if state.parallel && world.has::<ackee_scene::Parent>(entity) {
+                state.refuse();
+                return ACKEE_ERROR;
             }
-            None => ACKEE_ERROR,
-        }
-    })
+            match ackee_scene::hierarchy::world_transform(world, entity) {
+                Some(t) => {
+                    // SAFETY: `out` is non-null and the module guarantees it is writable.
+                    unsafe { out.write(to_abi_transform(&t)) };
+                    ACKEE_OK
+                }
+                None => ACKEE_ERROR,
+            }
+        },
+    )
 }
 
 unsafe extern "C" fn host_set_transform(
@@ -350,22 +500,36 @@ unsafe extern "C" fn host_set_transform(
     }
     // SAFETY: `value` is non-null and the module guarantees it is readable.
     let value = unsafe { value.read() };
-    with_host(host, ACKEE_ERROR, |_, world| {
-        let entity = from_abi_entity(entity);
-        let transform = from_abi_transform(&value);
-        if world.has::<ackee_scene::Parent>(entity) {
-            ackee_scene::hierarchy::set_world_transform(world, entity, transform);
-            return ACKEE_OK;
-        }
-        if let Some(existing) = world.get_mut::<Transform>(entity) {
-            *existing = transform;
-            return ACKEE_OK;
-        }
-        match world.insert(entity, transform) {
-            Ok(()) => ACKEE_OK,
-            Err(_) => ACKEE_ERROR,
-        }
-    })
+    with_host_own_entity(
+        host,
+        from_abi_entity(entity),
+        ACKEE_ERROR,
+        |state, world| {
+            let entity = from_abi_entity(entity);
+            let transform = from_abi_transform(&value);
+            // In a parallel tick: only its own transform, only if it is a root (a parented write
+            // goes up the hierarchy) and only if there is one already (adding a component moves
+            // the entity between archetypes, which no worker may do).
+            if state.parallel
+                && (world.has::<ackee_scene::Parent>(entity) || !world.has::<Transform>(entity))
+            {
+                state.refuse();
+                return ACKEE_ERROR;
+            }
+            if world.has::<ackee_scene::Parent>(entity) {
+                ackee_scene::hierarchy::set_world_transform(world, entity, transform);
+                return ACKEE_OK;
+            }
+            if let Some(existing) = world.get_mut::<Transform>(entity) {
+                *existing = transform;
+                return ACKEE_OK;
+            }
+            match world.insert(entity, transform) {
+                Ok(()) => ACKEE_OK,
+                Err(_) => ACKEE_ERROR,
+            }
+        },
+    )
 }
 
 unsafe extern "C" fn host_key_down(host: *mut c_void, key: u32) -> bool {

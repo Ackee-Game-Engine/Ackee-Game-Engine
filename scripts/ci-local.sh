@@ -22,8 +22,9 @@
 #                 (scripts/cpp-sdk-matrix.sh; through WSL on Windows)
 #   wasm-check    `cargo check --target wasm32-unknown-unknown` for the runtime crates the web
 #                 player needs (with and without deterministic physics)
-#   downlevel-gl  the lights sample in C++ and Rust on the Downlevel tier through wgpu's GL
-#                 backend and Mesa llvmpipe (scripts/downlevel-gl.sh; through WSL on Windows)
+#   downlevel-gl  the lights and terrain samples in C++ and Rust on the Downlevel tier through
+#                 wgpu's GL backend and Mesa llvmpipe (scripts/downlevel-gl.sh; through WSL on
+#                 Windows)
 #
 # Logs and screenshots go to target/ci-local/ (override with ACKEE_CI_OUT). The script
 # runs every requested step and exits non-zero if any failed.
@@ -112,6 +113,33 @@ step_parity() {
 
     "$ackee" edit samples/demo_rust --screenshot "$out/editor_rust.png" --select Player
     "$ackee" edit samples/demo_cpp --screenshot "$out/editor_cpp.png" --select GameManager
+
+    # Phase 15: the same samples on one thread, and every report and screenshot compared with
+    # the run above. The engine is allowed to use as many cores as it likes; it is not allowed
+    # to produce a different frame because of it.
+    local single="$out/threads-1"
+    rm -rf "$single"
+    mkdir -p "$single"
+    ACKEE_THREADS=1 "$ackee" parity --out "$single"
+
+    local differed=0
+    local name
+    for file in "$single"/*.json "$single"/*.png; do
+        [[ -e "$file" ]] || continue
+        name=$(basename "$file")
+        if [[ ! -e "$out/$name" ]]; then
+            echo "only the single-threaded run produced $name"
+            differed=1
+        elif ! cmp -s "$file" "$out/$name"; then
+            echo "$name differs between ACKEE_THREADS=1 and $(nproc 2>/dev/null || echo many) threads"
+            differed=1
+        fi
+    done
+    if [[ $differed -ne 0 ]]; then
+        echo "the thread count changed the output; see $single"
+        return 1
+    fi
+    echo "every parity report and screenshot is identical on 1 thread and on many"
 }
 
 # The reference hash in crates/ackee_physics/tests/determinism.rs must match on every
@@ -157,9 +185,9 @@ step_cpp_sdk_linux() {
     MSYS_NO_PATHCONV=1 wsl.exe -d "$distro" -- bash "$wsl_root/scripts/cpp-sdk-matrix.sh" | tr -d '\r'
 }
 
-# The lights sample on llvmpipe (scripts/downlevel-gl.sh): natively on Linux, in WSL on Windows,
-# where it builds into its own target directory on the Linux filesystem (`ACKEE_WSL_TARGET`,
-# default ~/ackee-ci-target) instead of sharing Windows' build output.
+# The Downlevel-tier samples on llvmpipe (scripts/downlevel-gl.sh): natively on Linux, in WSL on
+# Windows, where they build into their own target directory on the Linux filesystem
+# (`ACKEE_WSL_TARGET`, default ~/ackee-ci-target) instead of sharing Windows' build output.
 step_downlevel_gl() {
     if ! is_windows; then
         bash scripts/downlevel-gl.sh "$out/downlevel-gl"
@@ -167,15 +195,18 @@ step_downlevel_gl() {
     fi
     local distro=${ACKEE_WSL_DISTRO:-Ubuntu}
     local wsl_root wsl_out
+    # Their own directory, as on Linux: these samples share their names with the ones the
+    # parity step renders, and flattening them into $out would overwrite those.
+    mkdir -p "$out/downlevel-gl"
     wsl_root=$(MSYS_NO_PATHCONV=1 wsl.exe -d "$distro" -- wslpath -a "$(cygpath -m "$root")" | tr -d '\r')
-    wsl_out=$(MSYS_NO_PATHCONV=1 wsl.exe -d "$distro" -- wslpath -a "$(cygpath -m "$out")" | tr -d '\r')
+    wsl_out=$(MSYS_NO_PATHCONV=1 wsl.exe -d "$distro" -- wslpath -a "$(cygpath -m "$out/downlevel-gl")" | tr -d '\r')
     if [[ -z $wsl_root ]]; then
         echo "WSL distribution '$distro' is not available (set ACKEE_WSL_DISTRO)"
         return 1
     fi
     local target=${ACKEE_WSL_TARGET:-'$HOME/ackee-ci-target'}
     MSYS_NO_PATHCONV=1 wsl.exe -d "$distro" -- bash -lc \
-        "export CARGO_TARGET_DIR=\"$target\" CARGO_PROFILE_DEV_DEBUG=line-tables-only && cd '$wsl_root' && bash scripts/downlevel-gl.sh /tmp/ackee-downlevel-gl && cp /tmp/ackee-downlevel-gl/lights_* '$wsl_out/'" |
+        "export CARGO_TARGET_DIR=\"$target\" CARGO_PROFILE_DEV_DEBUG=line-tables-only && cd '$wsl_root' && bash scripts/downlevel-gl.sh /tmp/ackee-downlevel-gl && find /tmp/ackee-downlevel-gl -maxdepth 1 \( -name '*.png' -o -name '*.json' \) -exec cp -t '$wsl_out/' {} +" |
         tr -d '\r'
 }
 

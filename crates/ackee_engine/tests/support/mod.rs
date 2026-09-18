@@ -122,6 +122,15 @@ pub fn orchestrate_module(name: &str) -> Option<PathBuf> {
     modules.into_iter().next()
 }
 
+/// The entity with this `Name`, which the scene must have.
+pub fn named(world: &World, name: &str) -> Entity {
+    world
+        .query_ref::<(Entity, &ackee_engine::scene::Name)>()
+        .find(|(_, n)| n.0 == name)
+        .map(|(e, _)| e)
+        .unwrap_or_else(|| panic!("no entity named {name}"))
+}
+
 /// A fresh directory under `target/ackee-test-scratch`.
 pub fn scratch(group: &str, name: &str) -> PathBuf {
     let dir = root()

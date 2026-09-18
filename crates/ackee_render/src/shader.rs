@@ -5,8 +5,15 @@
 //! - `#include "path.wgsl"`: pastes another file, relative to the shader directory. Each
 //!   file is included once per shader; including a file from itself is an error.
 //! - `#define NAME`, `#ifdef NAME`, `#ifndef NAME`, `#else`, `#endif`: conditional code.
-//!   The renderer defines `TIER_FULL` or `TIER_DOWNLEVEL`, and `DEPTH_PACKED` on GPUs without
-//!   renderable 32-bit float textures (see [`crate::RenderCaps`]).
+//!   The renderer defines `TIER_FULL` or `TIER_DOWNLEVEL`, `DEPTH_PACKED` on GPUs without
+//!   renderable 32-bit float textures, and `RAY_QUERY` where the GPU can trace acceleration
+//!   structures (see [`crate::RenderCaps`]).
+//!
+//! WGSL wants every `enable` directive at the top of the module, before any declaration, but
+//! the shader that needs one is usually an included library (`common/ray_scene.wgsl` asks for
+//! `enable wgpu_ray_query;`). So `enable` lines are **hoisted**: wherever a kept line says
+//! `enable ...;`, it is lifted out of the expansion and written once, in order, at the top of
+//! the result. A file can therefore ask for what it needs where it is read.
 
 use std::collections::HashSet;
 use std::fmt;
@@ -43,6 +50,42 @@ pub const BUILTIN_SHADERS: &[(&str, &str)] = &[
         include_str!("shaders/common/foliage.wgsl"),
     ),
     (
+        "common/meshlet.wgsl",
+        include_str!("shaders/common/meshlet.wgsl"),
+    ),
+    (
+        "common/virtual_geometry.wgsl",
+        include_str!("shaders/common/virtual_geometry.wgsl"),
+    ),
+    (
+        "virtual_cull.wgsl",
+        include_str!("shaders/virtual_cull.wgsl"),
+    ),
+    (
+        "virtual_raster.wgsl",
+        include_str!("shaders/virtual_raster.wgsl"),
+    ),
+    (
+        "virtual_software.wgsl",
+        include_str!("shaders/virtual_software.wgsl"),
+    ),
+    (
+        "common/voxel.wgsl",
+        include_str!("shaders/common/voxel.wgsl"),
+    ),
+    (
+        "common/probes.wgsl",
+        include_str!("shaders/common/probes.wgsl"),
+    ),
+    (
+        "common/probe_read.wgsl",
+        include_str!("shaders/common/probe_read.wgsl"),
+    ),
+    (
+        "common/octahedral.wgsl",
+        include_str!("shaders/common/octahedral.wgsl"),
+    ),
+    (
         "clustered/common.wgsl",
         include_str!("shaders/clustered/common.wgsl"),
     ),
@@ -68,6 +111,11 @@ pub const BUILTIN_SHADERS: &[(&str, &str)] = &[
     ),
     ("motion.wgsl", include_str!("shaders/motion.wgsl")),
     ("ao.wgsl", include_str!("shaders/ao.wgsl")),
+    ("ssr.wgsl", include_str!("shaders/ssr.wgsl")),
+    (
+        "reflection_probe.wgsl",
+        include_str!("shaders/reflection_probe.wgsl"),
+    ),
     ("taa.wgsl", include_str!("shaders/taa.wgsl")),
     ("terrain.wgsl", include_str!("shaders/terrain.wgsl")),
     (
@@ -90,6 +138,64 @@ pub const BUILTIN_SHADERS: &[(&str, &str)] = &[
     (
         "foliage_cull.wgsl",
         include_str!("shaders/foliage_cull.wgsl"),
+    ),
+    ("hzb.wgsl", include_str!("shaders/hzb.wgsl")),
+    (
+        "meshlet_cull.wgsl",
+        include_str!("shaders/meshlet_cull.wgsl"),
+    ),
+    (
+        "meshlet_draw.wgsl",
+        include_str!("shaders/meshlet_draw.wgsl"),
+    ),
+    (
+        "meshlet_mesh.wgsl",
+        include_str!("shaders/meshlet_mesh.wgsl"),
+    ),
+    (
+        "meshlet_motion.wgsl",
+        include_str!("shaders/meshlet_motion.wgsl"),
+    ),
+    (
+        "meshlet_shadow.wgsl",
+        include_str!("shaders/meshlet_shadow.wgsl"),
+    ),
+    ("probe_rays.wgsl", include_str!("shaders/probe_rays.wgsl")),
+    ("probe_blend.wgsl", include_str!("shaders/probe_blend.wgsl")),
+    (
+        "probe_classify.wgsl",
+        include_str!("shaders/probe_classify.wgsl"),
+    ),
+    ("probe_debug.wgsl", include_str!("shaders/probe_debug.wgsl")),
+    ("voxel_clear.wgsl", include_str!("shaders/voxel_clear.wgsl")),
+    ("voxel_scene.wgsl", include_str!("shaders/voxel_scene.wgsl")),
+    (
+        "voxel_terrain.wgsl",
+        include_str!("shaders/voxel_terrain.wgsl"),
+    ),
+    (
+        "voxel_resolve.wgsl",
+        include_str!("shaders/voxel_resolve.wgsl"),
+    ),
+    (
+        "voxel_inject.wgsl",
+        include_str!("shaders/voxel_inject.wgsl"),
+    ),
+    ("voxel_debug.wgsl", include_str!("shaders/voxel_debug.wgsl")),
+    (
+        "common/ray_scene.wgsl",
+        include_str!("shaders/common/ray_scene.wgsl"),
+    ),
+    (
+        "ray_reflections.wgsl",
+        include_str!("shaders/ray_reflections.wgsl"),
+    ),
+    ("ray_denoise.wgsl", include_str!("shaders/ray_denoise.wgsl")),
+    ("ray_skin.wgsl", include_str!("shaders/ray_skin.wgsl")),
+    ("ray_terrain.wgsl", include_str!("shaders/ray_terrain.wgsl")),
+    (
+        "probe_rays_traced.wgsl",
+        include_str!("shaders/probe_rays_traced.wgsl"),
     ),
 ];
 
@@ -163,10 +269,26 @@ pub fn preprocess(
         defines: defines.iter().map(|d| (*d).to_owned()).collect(),
         included: HashSet::new(),
         stack: Vec::new(),
+        enables: Vec::new(),
         out: String::new(),
     };
     state.file(name, None)?;
-    Ok(state.out)
+    if state.enables.is_empty() {
+        return Ok(state.out);
+    }
+    let mut out = String::new();
+    for directive in &state.enables {
+        out.push_str(directive);
+        out.push('\n');
+    }
+    out.push_str(&state.out);
+    Ok(out)
+}
+
+/// Whether a line is a WGSL `enable` directive (`enable a, b;`, possibly with a comment after).
+fn is_enable(line: &str) -> bool {
+    line.strip_prefix("enable")
+        .is_some_and(|rest| rest.starts_with(char::is_whitespace) && rest.contains(';'))
 }
 
 struct State<'a> {
@@ -174,6 +296,8 @@ struct State<'a> {
     defines: HashSet<String>,
     included: HashSet<String>,
     stack: Vec<String>,
+    /// `enable ...;` lines in the order they were first met, hoisted to the top.
+    enables: Vec<String>,
     out: String,
 }
 
@@ -211,6 +335,15 @@ impl State<'_> {
             let trimmed = line.trim();
             let Some(directive) = trimmed.strip_prefix('#') else {
                 if active {
+                    // WGSL only accepts `enable` before any declaration, so it goes to the
+                    // top of the finished module rather than where the file asked for it.
+                    if is_enable(trimmed) {
+                        let directive = trimmed.to_owned();
+                        if !self.enables.contains(&directive) {
+                            self.enables.push(directive);
+                        }
+                        continue;
+                    }
                     self.out.push_str(line);
                     self.out.push('\n');
                 }
@@ -292,6 +425,11 @@ mod tests {
             "open.wgsl" => "#ifdef A\n",
             "bad.wgsl" => "x\n#pragma once\n",
             "missing.wgsl" => "\n#include \"nope.wgsl\"\n",
+            "traced.wgsl" => "#include \"ray.wgsl\"\nfn main() {}\n#include \"ray2.wgsl\"\n",
+            "ray.wgsl" => "fn a() {}\nenable wgpu_ray_query;\nfn b() {}\n",
+            "ray2.wgsl" => {
+                "enable wgpu_ray_query;\nenable dual_source_blending;\n#ifdef NEVER\nenable f16;\n#endif\n"
+            }
             _ => return Err(format!("no shader named `{name}`")),
         }
         .to_owned())
@@ -310,6 +448,26 @@ mod tests {
         assert_eq!(
             preprocess("main.wgsl", &files, &["QUIET"]).unwrap(),
             "fn lib() {}\nlib_defined\nfn main() {}\nslow\n"
+        );
+    }
+
+    #[test]
+    fn enable_directives_are_hoisted_and_deduplicated() {
+        // WGSL wants them before any declaration; `fn a()` was written before the `enable`.
+        assert_eq!(
+            preprocess("traced.wgsl", &files, &[]).unwrap(),
+            "enable wgpu_ray_query;
+enable dual_source_blending;
+fn a() {}
+fn b() {}
+fn main() {}
+"
+        );
+        // A shader that asks for nothing keeps its text exactly as it was.
+        assert!(
+            !preprocess("main.wgsl", &files, &[])
+                .unwrap()
+                .contains("enable")
         );
     }
 

@@ -66,11 +66,15 @@ pub struct Manifest {
     #[serde(default)]
     pub window: WindowSection,
     #[serde(default)]
+    pub engine: EngineSection,
+    #[serde(default)]
     pub physics: PhysicsSection,
     #[serde(default)]
     pub net: NetSection,
     #[serde(default)]
     pub cook: CookSection,
+    #[serde(default)]
+    pub mcp: McpSection,
     /// `[[graphs]]`: directories of graph assets loaded as modules after the project's
     /// module, in order.
     #[serde(default)]
@@ -175,6 +179,22 @@ impl Default for CookSection {
     }
 }
 
+/// `[engine]`: engine-wide settings that are not about one subsystem.
+///
+/// ```toml
+/// [engine]
+/// threads = 8  # worker threads; omitted, the engine uses available parallelism minus one
+/// ```
+///
+/// `ACKEE_THREADS` overrides this, and `threads = 1` runs the engine single-threaded (no
+/// pool at all), which is what the parity and determinism tests compare against.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EngineSection {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub threads: Option<usize>,
+}
+
 /// Simulation settings.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
@@ -263,6 +283,41 @@ impl NetSection {
             ));
         }
         Ok(())
+    }
+}
+
+/// `[mcp]`: what an assistant connected through `ackee mcp` may do in this project.
+///
+/// ```toml
+/// [mcp]
+/// allow = ["read", "edit", "code", "build", "run"]
+/// ```
+///
+/// `read` looks at the project, `edit` changes scenes and assets, `code` reads and writes
+/// the source tree, `build` runs the compiler and the packager, `run` runs the game, and
+/// `live` drives an editor someone has open. The default is everything but `live`, so a
+/// server never takes hold of a window unless the project says it may. `--allow` on the
+/// command line replaces whatever this says.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct McpSection {
+    pub allow: Vec<String>,
+}
+
+impl Default for McpSection {
+    fn default() -> Self {
+        Self {
+            allow: ["read", "edit", "code", "build", "run"]
+                .map(str::to_string)
+                .to_vec(),
+        }
+    }
+}
+
+impl McpSection {
+    /// The permissions as written, as one comma-separated list.
+    pub fn allow_list(&self) -> String {
+        self.allow.join(",")
     }
 }
 

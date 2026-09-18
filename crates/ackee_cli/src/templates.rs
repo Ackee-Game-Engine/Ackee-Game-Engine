@@ -34,7 +34,11 @@ pub fn create(
                     .replace("{engine}", &engine),
             ),
             ("src/lib.rs", RUST_LIB.replace("{name}", name)),
-            (".gitignore", "/target/\n/build-static/\n/dist/\n".into()),
+            (".mcp.json", MCP_CONFIG.into()),
+            (
+                ".gitignore",
+                "/target/\n/build-static/\n/dist/\n/.ackee/\n".into(),
+            ),
         ],
         Language::Cpp => vec![
             ("ackee.toml", manifest(name, "cpp", "Rotator")),
@@ -45,9 +49,10 @@ pub fn create(
                     .replace("{engine}", &engine),
             ),
             ("src/rotator.cpp", CPP_SOURCE.into()),
+            (".mcp.json", MCP_CONFIG.into()),
             (
                 ".gitignore",
-                "/build/\n/build-release/\n/build-static/\n/dist/\n".into(),
+                "/build/\n/build-release/\n/build-static/\n/dist/\n/.ackee/\n".into(),
             ),
         ],
         Language::Graph => vec![
@@ -59,6 +64,7 @@ pub fn create(
                 ),
             ),
             ("graphs/Rotator.graph.ron", GRAPH_ROTATOR.into()),
+            (".mcp.json", MCP_CONFIG.into()),
             (".gitignore", "/dist/\n/.ackee/\n".into()),
         ],
         Language::Orchestrate => vec![
@@ -131,6 +137,19 @@ on message(name: string, payload: string) {
 // }
 
 orchestrator main() {}
+"#;
+
+/// What an assistant reads to find the project's MCP server. Claude Code picks this up
+/// from the project directory on its own; Claude Desktop and Cursor take the same
+/// `mcpServers` entry in their own configuration, with the project's path in place of `.`.
+const MCP_CONFIG: &str = r#"{
+  "mcpServers": {
+    "ackee": {
+      "command": "ackee",
+      "args": ["mcp", "."]
+    }
+  }
+}
 "#;
 
 const RUST_CARGO: &str = r#"[package]

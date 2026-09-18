@@ -145,6 +145,11 @@ pub struct GpuTerrain {
     /// Uploaded tiles: their slot and node bounds.
     tiles: HashMap<(u32, u32), (u32, TileBounds)>,
     free: Vec<u32>,
+    /// Bumped whenever a tile's heights are written, so what is built from them (the ray
+    /// scene's grids) can tell a tile that has changed from one that has not.
+    versions: HashMap<(u32, u32), u64>,
+    /// The next version to hand out; monotonic across the terrain.
+    version: u64,
 }
 
 impl GpuTerrain {
@@ -155,6 +160,31 @@ impl GpuTerrain {
 
     pub fn has_tile(&self, x: u32, z: u32) -> bool {
         self.tiles.contains_key(&(x, z))
+    }
+
+    /// How many times this tile's heights have been written, counted across the terrain. A
+    /// tile that has streamed out and back is a new version, since its slot may be another
+    /// tile's by then.
+    pub(crate) fn tile_version(&self, x: u32, z: u32) -> u64 {
+        self.versions.get(&(x, z)).copied().unwrap_or_default()
+    }
+
+    /// Records that a tile's heights have changed.
+    fn bump_version(&mut self, x: u32, z: u32) {
+        self.version += 1;
+        self.versions.insert((x, z), self.version);
+    }
+
+    /// Every uploaded tile and the texture slot it sits in, in tile order (the map they come
+    /// from has none, and the clipmap's dispatches should not depend on it).
+    pub(crate) fn tile_slots(&self) -> Vec<crate::voxel::TileSlot> {
+        let mut tiles: Vec<crate::voxel::TileSlot> = self
+            .tiles
+            .iter()
+            .map(|(&tile, &(slot, _))| (tile, slot))
+            .collect();
+        tiles.sort_unstable();
+        tiles
     }
 
     pub fn desc(&self) -> &TerrainDesc {
@@ -323,12 +353,24 @@ pub(crate) struct TerrainPipelineInputs<'a> {
     pub depth_format: wgpu::TextureFormat,
     pub velocity_format: wgpu::TextureFormat,
     pub depth_copy_format: wgpu::TextureFormat,
+    /// The pre-pass's normal and roughness target.
+    pub normal_format: wgpu::TextureFormat,
     pub cache: Option<&'a wgpu::PipelineCache>,
 }
 
 impl TerrainGpu {
-    pub fn new(device: &wgpu::Device) -> Self {
+    /// `compute` makes the terrain bind group visible to compute shaders as well, for the
+    /// voxel clipmap's ground pass (the Full tier; the Downlevel tier has no compute at all,
+    /// and its GL backend rejects the flag).
+    pub fn new(device: &wgpu::Device, compute: bool) -> Self {
         use wgpu::util::DeviceExt;
+        let with_compute = |stages: wgpu::ShaderStages| {
+            if compute {
+                stages | wgpu::ShaderStages::COMPUTE
+            } else {
+                stages
+            }
+        };
         let texture = |binding, sample_type, visibility| wgpu::BindGroupLayoutEntry {
             binding,
             visibility,
@@ -344,7 +386,7 @@ impl TerrainGpu {
             entries: &[
                 wgpu::BindGroupLayoutEntry {
                     binding: 0,
-                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    visibility: with_compute(wgpu::ShaderStages::VERTEX_FRAGMENT),
                     ty: wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Uniform,
                         has_dynamic_offset: false,
@@ -355,42 +397,42 @@ impl TerrainGpu {
                 texture(
                     1,
                     wgpu::TextureSampleType::Uint,
-                    wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    with_compute(wgpu::ShaderStages::VERTEX_FRAGMENT),
                 ),
                 texture(
                     2,
                     wgpu::TextureSampleType::Uint,
-                    wgpu::ShaderStages::FRAGMENT,
+                    with_compute(wgpu::ShaderStages::FRAGMENT),
                 ),
                 texture(
                     3,
                     wgpu::TextureSampleType::Float { filterable: true },
-                    wgpu::ShaderStages::FRAGMENT,
+                    with_compute(wgpu::ShaderStages::FRAGMENT),
                 ),
                 wgpu::BindGroupLayoutEntry {
                     binding: 4,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    visibility: with_compute(wgpu::ShaderStages::FRAGMENT),
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
                 texture(
                     5,
                     wgpu::TextureSampleType::Float { filterable: true },
-                    wgpu::ShaderStages::FRAGMENT,
+                    with_compute(wgpu::ShaderStages::FRAGMENT),
                 ),
                 texture(
                     6,
                     wgpu::TextureSampleType::Float { filterable: true },
-                    wgpu::ShaderStages::FRAGMENT,
+                    with_compute(wgpu::ShaderStages::FRAGMENT),
                 ),
                 texture(
                     7,
                     wgpu::TextureSampleType::Float { filterable: true },
-                    wgpu::ShaderStages::FRAGMENT,
+                    with_compute(wgpu::ShaderStages::FRAGMENT),
                 ),
                 wgpu::BindGroupLayoutEntry {
                     binding: 8,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    visibility: with_compute(wgpu::ShaderStages::FRAGMENT),
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
@@ -555,6 +597,7 @@ impl TerrainGpu {
                 targets: &[
                     target(inputs.velocity_format),
                     target(inputs.depth_copy_format),
+                    target(inputs.normal_format),
                 ],
             }),
             multiview_mask: None,
@@ -596,14 +639,19 @@ impl TerrainGpu {
         let heights = array(
             "ackee terrain heights",
             VERTEX_RESOLUTION,
-            slots,
+            array_layers(slots),
             HEIGHT_FORMAT,
         );
-        let holes = array("ackee terrain holes", CELL_RESOLUTION, slots, HOLE_FORMAT);
+        let holes = array(
+            "ackee terrain holes",
+            CELL_RESOLUTION,
+            array_layers(slots),
+            HOLE_FORMAT,
+        );
         let splat = array(
             "ackee terrain splat",
             VERTEX_RESOLUTION,
-            slots * 2,
+            array_layers(slots * 2),
             SPLAT_FORMAT,
         );
         let uniform = device.create_buffer(&wgpu::BufferDescriptor {
@@ -632,6 +680,8 @@ impl TerrainGpu {
             bind_group,
             tiles: HashMap::new(),
             free: (0..slots).rev().collect(),
+            versions: HashMap::new(),
+            version: 0,
         }
     }
 
@@ -947,10 +997,26 @@ fn create_instance_buffer(device: &wgpu::Device, capacity: u64) -> wgpu::Buffer 
     })
 }
 
-/// Layers in a terrain's texture arrays: one per splat layer, and at least two (see
-/// [`TerrainGpu::create`]).
+/// Layers in a terrain's texture arrays: one per splat layer, at least two (see
+/// [`TerrainGpu::create`]) and never a count [`array_layers`] rejects.
 fn layer_count(desc: &TerrainDesc) -> usize {
-    desc.layers.len().clamp(2, MAX_LAYERS)
+    array_layers(desc.layers.len().clamp(2, MAX_LAYERS) as u32) as usize
+}
+
+/// The layers to give a square texture array, so wgpu's GL backend doesn't take it for a cube
+/// map.
+///
+/// When the GLES backend creates a texture it has only the descriptor to go on, and a square
+/// 2D texture with a multiple of six layers is cube compatible, so it makes a cube map array.
+/// The 2D array view the shader then asks for binds the wrong target, wgpu-hal logs that its
+/// heuristics assumed a cube array, and the terrain doesn't draw at all. One layer more than
+/// asked for costs that layer's memory and keeps every array a plain 2D array on every
+/// backend.
+fn array_layers(layers: u32) -> u32 {
+    match layers.is_multiple_of(6) {
+        true => layers + 1,
+        false => layers,
+    }
 }
 
 /// A texture array's contents, built on the CPU.
@@ -1226,6 +1292,7 @@ pub(crate) fn upload_tile(
         );
     }
     terrain.tiles.insert((x, z), (slot, TileBounds::new(tile)));
+    terrain.bump_version(x, z);
     true
 }
 
@@ -1304,6 +1371,7 @@ pub(crate) fn update_tile_region(
         write(&terrain.splat, slot * 2 + map as u32, rect, &splat, 4);
     }
     *bounds = TileBounds::new(tile);
+    terrain.bump_version(x, z);
     true
 }
 
@@ -1312,6 +1380,8 @@ pub(crate) fn remove_tile(terrain: &mut GpuTerrain, x: u32, z: u32) -> bool {
     match terrain.tiles.remove(&(x, z)) {
         Some((slot, _)) => {
             terrain.free.push(slot);
+            // The slot is another tile's now, so anything built from this one is stale.
+            terrain.bump_version(x, z);
             true
         }
         None => false,
@@ -1321,6 +1391,26 @@ pub(crate) fn remove_tile(terrain: &mut GpuTerrain, x: u32, z: u32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The terrain's texture arrays must never look cube compatible to wgpu's GL backend,
+    /// which would bind them as cube map arrays and leave the terrain undrawn. The island
+    /// sample's 24 tile slots (and the 48 splat layers that follow) are exactly that case.
+    #[test]
+    fn texture_arrays_never_have_a_cube_compatible_layer_count() {
+        for layers in 1..200u32 {
+            let given = array_layers(layers);
+            assert!(given >= layers, "{layers} layers became {given}");
+            assert!(
+                !given.is_multiple_of(6),
+                "{layers} layers became {given}, which wgpu takes for a cube map"
+            );
+        }
+        assert_eq!(array_layers(24), 25);
+        assert_eq!(array_layers(48), 49);
+        // Counts that are already fine are left alone, so nothing else changes size.
+        assert_eq!(array_layers(4), 4);
+        assert_eq!(array_layers(64), 64);
+    }
 
     #[test]
     fn the_grid_splits_cells_like_physics_and_has_skirts() {

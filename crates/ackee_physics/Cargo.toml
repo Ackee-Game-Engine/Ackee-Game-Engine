@@ -12,7 +12,7 @@ publish = false
 ackee_core.workspace = true
 ackee_ecs.workspace = true
 ackee_scene.workspace = true
-rapier3d = { workspace = true, features = ["debug-render"] }
+rapier3d = { workspace = true, features = ["debug-render", "parallel"] }
 tracing.workspace = true
 
 [dev-dependencies]

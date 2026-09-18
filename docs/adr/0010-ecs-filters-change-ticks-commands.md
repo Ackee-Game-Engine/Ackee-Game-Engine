@@ -1,6 +1,6 @@
 # ADR 0010: Query filters, change ticks, command queues and non-Send resources
 
-- **Status:** Accepted
+- **Status:** Accepted (change ticks and command queues extended by [ADR 0034](0034-parallel-schedule.md): a stage assigns every system its `this_run` tick before it starts, in serial order, and each parallel system fills its own command queue, merged in that same order)
 - **Date:** 2026-09-13
 
 ## Context

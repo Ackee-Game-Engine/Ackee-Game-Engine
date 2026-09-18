@@ -8,6 +8,8 @@
 
 mod support;
 
+use support::named;
+
 use ackee_engine::cook::{CookKind, CookOptions, cook, cook_to_file};
 use ackee_engine::game::{capture_scene, clear_scene, load_scene_file};
 use ackee_engine::prelude::*;
@@ -87,6 +89,7 @@ fn scenes_place_terrains_and_cooking_packs_them() {
         scene: Some(level.clone()),
         input: None,
         compress_textures: false,
+        cache: None,
     };
     let pack_path = dir.join("game.ackpak");
     let report = cook_to_file(&options, &pack_path).unwrap();
@@ -282,6 +285,7 @@ fn terrain_layer_textures_cook_compressed_and_must_share_a_size() {
         scene: Some(level.clone()),
         input: None,
         compress_textures: true,
+        cache: None,
     };
     let pack_path = dir.join("game.ackpak");
     let report = cook_to_file(&options, &pack_path).unwrap();
@@ -343,14 +347,6 @@ const FIELD: &str = r#"(
         ),
     ],
 )"#;
-
-fn named(world: &World, name: &str) -> Entity {
-    world
-        .query_ref::<(Entity, &ackee_engine::scene::Name)>()
-        .find(|(_, n)| n.0 == name)
-        .map(|(e, _)| e)
-        .unwrap_or_else(|| panic!("no entity named {name}"))
-}
 
 /// Tiles near streaming sources (and under dynamic bodies) get colliders in a headless game,
 /// lose them once out of reach (past the hysteresis), and go with their terrain.
@@ -660,6 +656,7 @@ fn painted_trees_collide_and_foliage_files_cook() {
         scene: Some(level),
         input: None,
         compress_textures: false,
+        cache: None,
     };
     let report = cook_to_file(&options, &dir.join("woods.ackpak")).unwrap();
     assert_eq!(report.count(CookKind::Foliage), 2);

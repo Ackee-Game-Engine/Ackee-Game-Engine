@@ -64,8 +64,171 @@ pub struct EnvironmentDesc {
     /// How edges are smoothed.
     #[serde(skip_serializing_if = "is_default")]
     pub anti_aliasing: AntiAliasingDesc,
+    /// Indirect light that follows the scene as it changes, from probes tracing a voxel
+    /// clipmap around the camera. Off by default, and ignored on WebGL2-class GPUs, which
+    /// keep their baked light probe volumes.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub dynamic_gi: bool,
+    /// Reflections on smooth surfaces, over the reflection probes and the sky. Off by
+    /// default, and ignored on WebGL2-class GPUs. `reflections: true` in an older scene file
+    /// still reads, as the defaults.
+    #[serde(
+        default,
+        deserialize_with = "reflections_field",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub reflections: Option<ReflectionsDesc>,
+    /// How virtual geometry picks its cut of a cluster DAG and how many pages it keeps
+    /// resident. The defaults are what a scene without the section gets, so a scene with a
+    /// virtual model needs nothing here.
+    #[serde(skip_serializing_if = "is_default")]
+    pub virtual_geometry: VirtualGeometryDesc,
     /// Seed for gameplay random numbers and particles, so runs repeat exactly.
     pub seed: u32,
+}
+
+/// Scene-wide settings for virtual geometry ([`MeshDesc::Virtual`]).
+///
+/// These live in the scene's `environment` because that is where every other scene-wide
+/// rendering setting lives; `ackee.toml` describes the project and the window, not the frame.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VirtualGeometryDesc {
+    /// The screen error in pixels a cluster is allowed before the traversal expands it.
+    ///
+    /// One pixel is the default and is what "as fine as the screen can show" means: a cluster
+    /// whose simplification moved the surface by less than a pixel cannot be told from its
+    /// children. Raising it trades detail for triangles, which is the one dial a scene that
+    /// misses its frame budget should reach for.
+    pub error: f32,
+    /// Cluster pages kept resident at most, in mebibytes. Pages are 128 KiB, so the default is
+    /// four thousand of them.
+    ///
+    /// The renderer keeps this under what the device will bind as one storage buffer and says
+    /// so when it has to; a budget past that is a wish, not a promise.
+    pub page_budget_mib: u32,
+    /// Page reads running at once. Low enough that a burst of requests does not swamp the I/O
+    /// workers the rest of the engine shares.
+    pub max_pending_reads: u32,
+    /// Whether clusters that come out only a few pixels across are rasterized in a compute
+    /// shader rather than drawn.
+    ///
+    /// Past a certain size a triangle costs more to set up than it covers, which is what a
+    /// compute rasterizer is for. Off by default all the same: in the gallery the small bin
+    /// measures four times cheaper through the hardware pipeline than walked by hand, because a
+    /// cluster there is tens of pixels across rather than a handful (`docs/perf.md`). Turn it on
+    /// for a scene of many tiny clusters, and measure — the two paths draw the same picture and
+    /// only their cost differs, which is what `the_compute_rasterizer_draws_what_the_hardware_
+    /// draws` holds them to.
+    pub software_raster: bool,
+}
+
+impl Default for VirtualGeometryDesc {
+    fn default() -> Self {
+        Self {
+            error: 1.0,
+            page_budget_mib: 512,
+            max_pending_reads: 8,
+            software_raster: false,
+        }
+    }
+}
+
+/// How reflections are traced.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ReflectionModeDesc {
+    /// Ray traced where the GPU has ray queries, and screen space everywhere else.
+    #[default]
+    Auto,
+    /// Always the screen-space trace, even on a GPU that could trace the scene.
+    ScreenSpace,
+    /// Ray traced. On a GPU without ray queries the screen-space trace stands in.
+    RayTraced,
+}
+
+/// Rays per pixel for the ray-traced reflections.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ReflectionResolutionDesc {
+    /// A ray per 2x2 pixels, denoised back up.
+    #[default]
+    Half,
+    /// A ray per pixel.
+    Full,
+}
+
+/// Reflections on smooth surfaces. The Full tier only.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ReflectionsDesc {
+    pub mode: ReflectionModeDesc,
+    /// Ray traced: rays per pixel.
+    pub resolution: ReflectionResolutionDesc,
+    /// Ray traced: how far a ray travels, and how far from the camera a mesh joins the ray
+    /// scene, in meters.
+    pub distance: f32,
+    /// Roughness at which a surface stops taking the traced reflection and keeps only the
+    /// environment's. The ray-traced path reaches further than this on its own.
+    pub max_roughness: f32,
+}
+
+impl Default for ReflectionsDesc {
+    fn default() -> Self {
+        Self {
+            mode: ReflectionModeDesc::Auto,
+            resolution: ReflectionResolutionDesc::Half,
+            distance: 250.0,
+            max_roughness: 0.4,
+        }
+    }
+}
+
+/// Reads `reflections:` from a scene file. Scenes written before Phase 16 say `true`, which
+/// there is no reason to make them stop saying, so this takes a flag as well as the settings:
+///
+/// - `reflections: true` — the defaults, which are `Auto`: traced wherever the GPU can.
+/// - `reflections: false` — off, as leaving the field out is.
+/// - `reflections: (mode: RayTraced, distance: 80.0)` — the settings, the rest defaulted.
+/// - `reflections: Some((...))` and `None` — what the editor writes back, since the field is
+///   an `Option` and that is how serde spells one.
+fn reflections_field<'de, D>(deserializer: D) -> Result<Option<ReflectionsDesc>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    struct Field;
+
+    impl<'de> serde::de::Visitor<'de> for Field {
+        type Value = Option<ReflectionsDesc>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("`true`, `false`, or reflection settings")
+        }
+
+        fn visit_bool<E: serde::de::Error>(self, on: bool) -> Result<Self::Value, E> {
+            Ok(on.then(ReflectionsDesc::default))
+        }
+
+        fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+
+        fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+
+        fn visit_some<D: serde::Deserializer<'de>>(
+            self,
+            deserializer: D,
+        ) -> Result<Self::Value, D::Error> {
+            ReflectionsDesc::deserialize(deserializer).map(Some)
+        }
+
+        fn visit_map<A: serde::de::MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+            ReflectionsDesc::deserialize(serde::de::value::MapAccessDeserializer::new(map))
+                .map(Some)
+        }
+    }
+
+    deserializer.deserialize_any(Field)
 }
 
 /// Screen-space ambient occlusion settings.
@@ -110,6 +273,9 @@ impl Default for EnvironmentDesc {
             tonemapping: true,
             ambient_occlusion: None,
             anti_aliasing: AntiAliasingDesc::None,
+            dynamic_gi: false,
+            reflections: None,
+            virtual_geometry: VirtualGeometryDesc::default(),
             seed: 1,
         }
     }
@@ -149,6 +315,9 @@ pub struct EntityDesc {
     /// Baked indirect light for the area around the entity (see `ackee bake`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub light_probes: Option<LightProbesDesc>,
+    /// What smooth surfaces around the entity reflect (see the rendering chapter).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reflection_probe: Option<ReflectionProbeDesc>,
     /// Tiled heightmap ground centered on the entity (see the terrain chapter).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub terrain: Option<TerrainDesc>,
@@ -285,6 +454,98 @@ pub enum MeshDesc {
     Capsule { radius: f32, half_height: f32 },
     /// First primitive of a glTF file, relative to the scene's directory.
     Gltf(String),
+    /// A glTF file drawn as virtual geometry: every primitive of it, cut into a cluster DAG at
+    /// cook time and streamed a page at a time, so a source mesh of millions of triangles
+    /// costs what it covers on the screen rather than what it holds.
+    ///
+    /// The path is the model's, the same as [`MeshDesc::Gltf`]; what changes is how it is
+    /// cooked and drawn. A `<model>.model.ron` beside the file with `virtual: true` does the
+    /// same thing for every reference to it at once ([`ModelSettings`]).
+    Virtual(String),
+}
+
+impl MeshDesc {
+    /// The glTF file this mesh comes from, for the two variants that name one.
+    ///
+    /// [`MeshDesc::Gltf`] and [`MeshDesc::Virtual`] differ in how a model is cooked and drawn
+    /// and not in where it is, so everything that only wants the file — the hull cook, the
+    /// light bake, the editor's bounds — asks here instead of matching both.
+    pub fn model(&self) -> Option<&str> {
+        match self {
+            Self::Gltf(path) | Self::Virtual(path) => Some(path.as_str()),
+            _ => None,
+        }
+    }
+
+    /// Whether the mesh is drawn as virtual geometry.
+    pub fn is_virtual(&self) -> bool {
+        matches!(self, Self::Virtual(_))
+    }
+}
+
+/// `<model>.model.ron`: how a glTF file is cooked, beside the file it is about.
+///
+/// The only settings a model has so far are about virtual geometry. Naming a model
+/// [`MeshDesc::Virtual`] in one scene and `Gltf` in another would have `ackee cook` build both
+/// forms of it; a settings file says it once, for every reference there is, which is what a
+/// model of two million triangles wants — nothing should be able to put it on the vertex path
+/// by accident.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct ModelSettings {
+    /// Cook the model as virtual geometry, whatever the scenes call it.
+    #[serde(rename = "virtual")]
+    pub virtual_geometry: bool,
+    /// The screen error in pixels this model's clusters are picked at, overriding
+    /// `[rendering] virtual_geometry_error`. Below a pixel is finer than the screen can show;
+    /// above it trades detail for triangles, which is what a background model wants.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<f32>,
+}
+
+/// The suffix of a model settings file.
+pub const MODEL_SETTINGS_SUFFIX: &str = ".model.ron";
+
+impl ModelSettings {
+    /// The settings file that belongs to a model, whether or not it exists: the model's path
+    /// with [`MODEL_SETTINGS_SUFFIX`] appended, so `statue.gltf` is
+    /// `statue.gltf.model.ron` and a `.glb` and a `.gltf` of the same name keep their own.
+    pub fn path_for(model: &Path) -> std::path::PathBuf {
+        let mut name = model.as_os_str().to_owned();
+        name.push(MODEL_SETTINGS_SUFFIX);
+        name.into()
+    }
+
+    /// Loads a model's settings, or the defaults when it has no settings file.
+    pub fn load_for(model: &Path) -> Result<Self, SceneError> {
+        let path = Self::path_for(model);
+        match ackee_vfs::read_to_string(&path) {
+            Ok(text) => Self::parse(&text, &path),
+            Err(_) => Ok(Self::default()),
+        }
+    }
+
+    pub fn parse(text: &str, path: &Path) -> Result<Self, SceneError> {
+        let settings: Self = ron::from_str(text).map_err(|e| SceneError::Parse {
+            path: path.into(),
+            message: e.to_string(),
+        })?;
+        if settings
+            .error
+            .is_some_and(|error| error <= 0.0 || !error.is_finite())
+        {
+            return Err(SceneError::Parse {
+                path: path.into(),
+                message: "`error` is a screen error in pixels and must be above zero".into(),
+            });
+        }
+        Ok(settings)
+    }
+
+    pub fn to_ron(&self) -> String {
+        let config = ron::ser::PrettyConfig::new().struct_names(false);
+        ron::ser::to_string_pretty(self, config).expect("model settings always serialize")
+    }
 }
 
 /// How a material shades and blends.
@@ -480,6 +741,30 @@ impl Default for LightDesc {
             intensity: 3.0,
             ambient: [0.08, 0.09, 0.12],
             shadows: true,
+        }
+    }
+}
+
+/// A reflection probe centered on the entity: smooth surfaces inside its box mirror a cube map
+/// traced from the entity's position, wherever a screen-space reflection has nothing to show.
+/// The Full tier only, and only while the scene's `dynamic_gi` is on -- the cube map is traced
+/// from the voxel clipmap that setting builds.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Reflect)]
+#[serde(default)]
+pub struct ReflectionProbeDesc {
+    /// Size of the box it answers for, in meters.
+    #[reflect(step = 0.5)]
+    pub size: [f32; 3],
+    /// How far inside the box's edge it fades into whatever is behind it, in meters.
+    #[reflect(step = 0.1, range(0.0, 50.0))]
+    pub blend: f32,
+}
+
+impl Default for ReflectionProbeDesc {
+    fn default() -> Self {
+        Self {
+            size: [10.0, 6.0, 10.0],
+            blend: 1.0,
         }
     }
 }
@@ -1798,7 +2083,8 @@ fn resolve_entity(
 
 /// Applies an instance on top of a prefab template.
 ///
-/// - `name`, `mesh`, `material`, `camera`, light and physics settings: the instance wins when set.
+/// - `name` and every optional section (mesh, material, camera, lights, physics, ragdoll,
+///   replication and the rest): the instance wins when set.
 /// - Transform: the instance's placement, with scales multiplied.
 /// - Components: the template's, with the instance's property overrides merged by type;
 ///   component types only on the instance are appended.
@@ -1828,6 +2114,7 @@ pub fn merge_prefab(template: EntityDesc, instance: &EntityDesc) -> EntityDesc {
         point_light,
         spot_light,
         light_probes,
+        reflection_probe,
         terrain,
         streaming_source,
         rigid_body,
@@ -1837,7 +2124,9 @@ pub fn merge_prefab(template: EntityDesc, instance: &EntityDesc) -> EntityDesc {
         sprite,
         camera_2d,
         particles,
-        animator
+        animator,
+        ragdoll,
+        replicated
     );
     for component in &instance.components {
         match merged
@@ -1856,6 +2145,54 @@ pub fn merge_prefab(template: EntityDesc, instance: &EntityDesc) -> EntityDesc {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `reflections: true` is what every scene written before Phase 16 says, and it has to go
+    /// on meaning what it meant: reflections, at the defaults.
+    #[test]
+    fn the_old_reflections_flag_still_reads() {
+        let on: EnvironmentDesc = ron::from_str("(reflections: true)").unwrap();
+        assert_eq!(on.reflections, Some(ReflectionsDesc::default()));
+        let off: EnvironmentDesc = ron::from_str("(reflections: false)").unwrap();
+        assert_eq!(off.reflections, None, "and `false` still means off");
+        let absent: EnvironmentDesc = ron::from_str("()").unwrap();
+        assert_eq!(absent.reflections, None);
+
+        let settings: EnvironmentDesc =
+            ron::from_str("(reflections: (mode: RayTraced, distance: 80.0))").unwrap();
+        let settings = settings.reflections.expect("the field was given");
+        assert_eq!(settings.mode, ReflectionModeDesc::RayTraced);
+        assert_eq!(settings.distance, 80.0);
+        assert_eq!(
+            settings.max_roughness,
+            ReflectionsDesc::default().max_roughness,
+            "what the file leaves out keeps its default"
+        );
+
+        // And what the editor writes back — an `Option`, as serde spells one — reads as itself.
+        let environment = EnvironmentDesc {
+            reflections: Some(settings),
+            ..Default::default()
+        };
+        let written = ron::to_string(&environment).unwrap();
+        let again: EnvironmentDesc = ron::from_str(&written).unwrap();
+        assert_eq!(again.reflections, Some(settings));
+    }
+
+    /// And the sample the phase was written for asks for the traced path by name.
+    #[test]
+    fn the_showroom_asks_for_reflections() {
+        let level = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../samples/showroom_assets/level.ron");
+        let text = std::fs::read_to_string(&level).expect("the showroom's level");
+        let scene: SceneFile = ron::from_str(&text).expect("the showroom's level parses");
+        let reflections = scene
+            .environment
+            .reflections
+            .expect("a showroom without reflections is a room");
+        assert_eq!(reflections.mode, ReflectionModeDesc::Auto);
+        assert_eq!(reflections.resolution, ReflectionResolutionDesc::Half);
+        assert_eq!(reflections.distance, 60.0);
+    }
 
     #[test]
     fn joints_parse_with_defaults() {
@@ -2341,6 +2678,46 @@ mod tests {
         }
         assert_eq!(ids, [4, 5, 6, 1099511627777]);
         assert!(!scene.assign_missing_ids());
+    }
+
+    #[test]
+    fn instances_override_ragdoll_and_replication() {
+        let template = EntityDesc {
+            name: Some("Robot".into()),
+            mesh: Some(MeshDesc::Gltf("models/robot.gltf".into())),
+            ..Default::default()
+        };
+        let instance = EntityDesc {
+            ragdoll: Some(RagdollDesc {
+                mode: RagdollModeDesc::Dynamic,
+                network: RagdollNetworkDesc::Replicated,
+                ..Default::default()
+            }),
+            replicated: Some(ReplicatedDesc {
+                relevancy: RelevancyDesc::Distance,
+                predict: PredictDesc::Owner,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let merged = merge_prefab(template.clone(), &instance);
+        assert_eq!(
+            merged.ragdoll, instance.ragdoll,
+            "the instance's ragdoll wins"
+        );
+        assert_eq!(
+            merged.replicated, instance.replicated,
+            "the instance's replication wins"
+        );
+        assert_eq!(
+            merged.mesh, template.mesh,
+            "untouched sections are inherited"
+        );
+
+        // The other direction: an instance that says nothing inherits both sections.
+        let inherited = merge_prefab(instance.clone(), &EntityDesc::default());
+        assert_eq!(inherited.ragdoll, instance.ragdoll);
+        assert_eq!(inherited.replicated, instance.replicated);
     }
 
     #[test]

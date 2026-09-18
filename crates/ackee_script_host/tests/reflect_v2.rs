@@ -330,7 +330,7 @@ fn engine_functions_share_the_registry() {
     assert!(host.call_native(&mut world, "nope", &[]).is_err());
 }
 
-/// ABI 1.9: a module library is loaded once per process, but its components live in worlds, so
+/// ABI 1.10: a module library is loaded once per process, but its components live in worlds, so
 /// a module keeping state per world (an Orchestrate program's runtime, a connection, a pool)
 /// needs to tell them apart. The engine gives each world an id that is unique in the process,
 /// never reused, and stable for the world's life.

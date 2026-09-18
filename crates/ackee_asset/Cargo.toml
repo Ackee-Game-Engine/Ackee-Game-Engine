@@ -9,6 +9,8 @@ authors.workspace = true
 publish = false
 
 [dependencies]
+ackee_core.workspace = true
+ackee_geometry.workspace = true
 ackee_vfs.workspace = true
 bevy_mikktspace.workspace = true
 block_compression.workspace = true

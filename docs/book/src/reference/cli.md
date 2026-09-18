@@ -31,6 +31,7 @@ A graph project compiles its graph modules to report errors, after building any 
 
 ```text
 ackee run [project-dir] [--frames N] [--screenshot out.png] [--no-hot-reload] [--mute]
+          [--release] [--headless-size WxH] [--frame-times WARMUP]
           [--replay input.ron] [--record input.ron] [--report report.json] [--profile trace.json]
           [--listen addr:port | --connect host:port]
 ackee run [project-dir] --server [--listen addr:port] [--frames N] [--report report.json]
@@ -43,6 +44,9 @@ scene).
 |---|---|
 | `--frames N` | Quit after N frames |
 | `--screenshot out.png` | Render headless (no window) and save the last frame |
+| `--headless-size WxH` | The size a `--screenshot` run renders at (default 1280x720) |
+| `--frame-times WARMUP` | Time every headless frame past the first WARMUP and print mean, median, 99th percentile and worst. Each frame waits for the GPU to finish, so the times cover its work too |
+| `--release` | Build the gameplay module in release, like a shipped game, and don't hot reload |
 | `--replay` / `--record` | Play back or record keyboard input ([Input](../input.md)) |
 | `--report report.json` | Write globals, entity positions and sounds played when the game exits |
 | `--profile trace.json` | Record a Chrome trace ([Profiling](../profiling.md)) |
@@ -115,6 +119,7 @@ graph and Orchestrate versions are excluded from static-link checks.
 | `ACKEE_ENGINE_ROOT` | The engine checkout that `ackee new` points projects at and `ackee package --static` builds against (default: the tree `ackee` was built from) |
 | `ACKEE_PLAYER` | The player `ackee run` and `ackee package` use (default: `ackee_player` next to `ackee`) |
 | `ACKEE_SERVER` | The dedicated server `ackee run --server` and `ackee package --server` use (default: `ackee_server` next to `ackee`) |
+| `ACKEE_THREADS` | Engine worker threads, overriding `[engine] threads` in `ackee.toml` (default: available parallelism minus one). `ACKEE_THREADS=1` runs the engine single-threaded, which is what parity and determinism compare against |
 | `CARGO` | The Cargo executable used to build Rust modules and static players (default: `cargo`) |
 | `ACKEE_ORCHESTRATE` | The OrchestrateLang compiler `ackee build` uses (default: `orchestrate` on the `PATH`) |
 | `CARGO_TARGET_DIR` | Honored when building Rust and OrchestrateLang modules |
@@ -129,6 +134,7 @@ ackee_player --module <path>... [--graph name=dir]... [--scene level.ron [--inpu
              [--replay r.ron] [--record r.ron] [--report r.json] [--save-dir dir]
              [--frames N] [--screenshot out.png | --simulate] [--no-hot-reload] [--mute]
              [--title T] [--window-size WxH] [--no-vsync] [--profile trace.json]
+             [--headless-size WxH] [--frame-times WARMUP]   (with --screenshot)
              [--project ackee.toml] [--physics-debug] [--require-deterministic]
              [--listen addr:port | --connect host:port]
 ackee_player [--game game.toml] [options]
@@ -150,6 +156,31 @@ them in any running game.
 `--simulate` runs without a window or GPU (physics, gameplay and audio bookkeeping only), which
 is how tests compare games quickly. With `--pack`, `--scene` and `--input` are names inside the
 pack.
+
+`--screenshot` renders offscreen at 1280x720, or at `--headless-size WxH`; `--window-size` is
+for windows only, so a packaged game's configured size doesn't change what a screenshot run
+renders. `--frame-times WARMUP` also times each of those frames, waiting for the GPU before it
+does, and prints a summary — how `docs/perf.md` measures whole samples.
+
+## `ackee mcp`
+
+Serves the Model Context Protocol, so an assistant can work on the project. See
+[AI assistants](../assistants.md) for how to point one at it, and
+[MCP tools](mcp-tools.md) for everything it offers.
+
+```text
+ackee mcp [project-dir] [--scene level.ron] [--allow read,edit,code,build,run,live]
+ackee mcp --attach [project-dir]
+```
+
+The protocol goes over stdin and stdout; the server's own logs go to stderr. `--scene` opens
+a scene other than the project's startup one. `--allow` replaces `[mcp] allow` from
+`ackee.toml` for this run; the default is everything but `live`.
+
+`--attach` does not serve anything itself: it connects to the editor already open on the
+project (`ackee edit --mcp`) and passes bytes between this process's stdin and stdout and
+that editor's socket, so an assistant that speaks stdio can drive a window. The editor writes
+where to find it, and the token to use, to `<project>/.ackee/mcp.json`.
 
 ## The dedicated server
 

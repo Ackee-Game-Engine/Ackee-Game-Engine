@@ -4,6 +4,7 @@
 #include "common/material.wgsl"
 #include "common/depth.wgsl"
 #include "common/foliage.wgsl"
+#include "common/octahedral.wgsl"
 
 struct MotionView {
     view_proj: mat4x4<f32>,
@@ -19,6 +20,7 @@ struct MotionOut {
     @location(1) previous: vec4<f32>,
     @location(2) uv: vec2<f32>,
     @location(3) uv1: vec2<f32>,
+    @location(4) normal: vec3<f32>,
 };
 
 @vertex
@@ -31,12 +33,16 @@ fn vs_foliage_motion(v: FoliageVertex) -> MotionOut {
     out.previous = view.previous * previous;
     out.uv = v.uv;
     out.uv1 = v.uv1;
+    // Scaling is uniform, so turning the normal is enough (as in foliage.wgsl).
+    out.normal = rotate_by(v.rotation, v.normal);
     return out;
 }
 
 struct MotionTargets {
     @location(0) velocity: vec4<f32>,
     @location(1) depth: vec4<f32>,
+    // rg: the octahedral normal, b: the roughness.
+    @location(2) normal: vec4<f32>,
 };
 
 fn motion_targets(in: MotionOut) -> MotionTargets {
@@ -44,6 +50,13 @@ fn motion_targets(in: MotionOut) -> MotionTargets {
     let motion = in.current.xy / in.current.w - in.previous.xy / in.previous.w;
     out.velocity = vec4<f32>(motion, 0.0, 1.0);
     out.depth = pack_depth(in.clip_position.z);
+    // The leaf's own normal and the material's roughness factor; a blade of grass is rough
+    // enough to sit past the reflection cut either way.
+    out.normal = vec4<f32>(
+        octahedral_encode(normalize(in.normal)),
+        clamp(material.params.y, 0.0, 1.0),
+        1.0,
+    );
     return out;
 }
 
@@ -54,6 +67,7 @@ fn fs_foliage_motion(in: MotionOut) -> MotionTargets {
 
 @fragment
 fn fs_foliage_motion_masked(in: MotionOut) -> MotionTargets {
+    material_screen_gradients(in.uv, in.uv1);
     if material_albedo(in.uv, in.uv1).a < material.alpha.x {
         discard;
     }

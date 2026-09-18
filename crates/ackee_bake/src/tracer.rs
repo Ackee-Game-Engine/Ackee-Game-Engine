@@ -55,13 +55,18 @@ pub fn bake_volume(
         probes: Vec::new(),
     };
     let count = ProbeVolumeData::probe_count(counts);
-    let probes = (0..count)
-        .into_par_iter()
-        .map(|index| {
-            let position = volume.position(volume.cell(index));
-            bake_probe(scene, position, volume.max_distance(), index, settings)
-        })
-        .collect();
+    // On the engine's pool rather than rayon's global one, so a bake shares the machine with
+    // whatever else the editor or the CLI is doing instead of competing with it. Each probe
+    // seeds its own generator from its index, so the split changes nothing.
+    let probes = ackee_core::tasks::install(|| {
+        (0..count)
+            .into_par_iter()
+            .map(|index| {
+                let position = volume.position(volume.cell(index));
+                bake_probe(scene, position, volume.max_distance(), index, settings)
+            })
+            .collect()
+    });
     volume.probes = probes;
     volume
 }
@@ -161,7 +166,10 @@ fn trace_path(
         if material.albedo == Vec3::ZERO {
             break;
         }
-        radiance += throughput * material.albedo * scene.direct_light(position, normal);
+        // What a Lambertian surface sends back: what arrives, times what it reflects, over
+        // pi -- the same `albedo / PI` the forward shader uses, so a baked probe and a lit
+        // pixel agree about how bright a bounce is.
+        radiance += throughput * material.albedo * scene.direct_light(position, normal) / PI;
         if depth == bounces {
             break;
         }

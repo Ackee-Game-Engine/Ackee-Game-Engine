@@ -193,7 +193,7 @@ impl MeshBounds {
                 half_height + radius,
                 *radius,
             ))),
-            MeshDesc::Gltf(file) => {
+            MeshDesc::Gltf(file) | MeshDesc::Virtual(file) => {
                 let path = asset_root.join(file);
                 *self.models.entry(path.clone()).or_insert_with(|| {
                     let model = ackee_engine::asset::load_gltf(&path).ok()?;

@@ -35,10 +35,23 @@ struct Shell {
     log: LogBuffer,
     running: Option<Running>,
     error: Option<String>,
+    /// Set when `ackee edit --mcp` asked for a socket; the inner list replaces the
+    /// project's `[mcp] allow`.
+    mcp: Option<Option<Vec<ackee_mcp::Permission>>>,
 }
 
 /// Opens the editor window and runs until it is closed (or for `frame_limit` frames).
 pub fn run(options: EditorOptions, log: LogBuffer, frame_limit: Option<u64>) -> Result<(), String> {
+    run_with_mcp(options, log, frame_limit, None)
+}
+
+/// The same, with a socket an assistant can attach to (`ackee edit --mcp`).
+pub fn run_with_mcp(
+    options: EditorOptions,
+    log: LogBuffer,
+    frame_limit: Option<u64>,
+    mcp: Option<Option<Vec<ackee_mcp::Permission>>>,
+) -> Result<(), String> {
     let event_loop = EventLoop::new().map_err(|e| e.to_string())?;
     let mut shell = Shell {
         options: Some(options),
@@ -47,6 +60,7 @@ pub fn run(options: EditorOptions, log: LogBuffer, frame_limit: Option<u64>) -> 
         log,
         running: None,
         error: None,
+        mcp,
     };
     event_loop.run_app(&mut shell).map_err(|e| e.to_string())?;
     shell.error.map_or(Ok(()), Err)
@@ -115,7 +129,16 @@ impl Shell {
             config,
             egui,
             painter,
-            app: EditorApp::new(editor, self.log.clone()),
+            app: {
+                let mut app = EditorApp::new(editor, self.log.clone());
+                if let Some(allow) = self.mcp.clone() {
+                    match app.serve_mcp(allow) {
+                        Ok(port) => println!("mcp: attach with `ackee mcp --attach` (port {port})"),
+                        Err(error) => eprintln!("error: cannot serve MCP: {error}"),
+                    }
+                }
+                app
+            },
             last_frame: Instant::now(),
             frame_index: 0,
             title: String::new(),

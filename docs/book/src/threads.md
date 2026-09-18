@@ -1,0 +1,171 @@
+# Threads
+
+The engine uses every core it is given, and produces the same frame whether it was given one
+core or sixteen. That second half is not a nice-to-have: replays, the C++/Rust parity reports
+and the determinism hash all depend on it, and CI checks it by cooking and rendering every
+sample twice.
+
+## How many threads
+
+In order of precedence:
+
+1. `ACKEE_THREADS`, if it is a number of at least 1.
+2. `[engine] threads` in `ackee.toml`, or `--threads` on the player and the server.
+3. Available parallelism minus one — the calling thread does its share.
+
+```toml
+[engine]
+threads = 8
+```
+
+**`ACKEE_THREADS=1` means no pool at all.** Work runs inline on the calling thread: same thread,
+same thread-locals, same order. It is not "the parallel engine with one worker" but the
+single-threaded engine, which is what makes it something to compare against.
+
+Disk reads stay on their own small pool (`ackee-io-N`) and never occupy a compute worker; a
+blocking read parked on one would hold a core the frame is waiting for.
+
+## What runs beside what
+
+A system that takes the whole world can do anything, so the schedule has to run it alone. A
+system that **declares** what it touches can be proved not to collide with its neighbours, and
+those run together.
+
+Each stage has two orders. The **serial order** comes from `before` and `after` alone, and is
+what the stage means: the order commands merge in, the order change ticks are handed out in,
+and what one thread runs. **Layers** come from that order plus the declarations — walking the
+serial order, each system lands in the first layer after everything earlier it must follow or
+could see.
+
+`cargo run -p ackee_engine --example describe_schedule` prints the current schedule:
+
+```text
+FixedUpdate
+  layer 0
+    interpolation [Transform, Parent, Interpolated]
+    net input [InputMap, LocalView, ServerSession, ClientSession, TickInputReplay, Input]
+  layer 1
+    scripts fixed [exclusive]
+  layer 2
+    animation fixed [Animator, FixedTime]
+  layer 3
+    ragdoll drive [exclusive]
+  layer 4
+    terrain colliders [Terrain, TerrainStream, TerrainFoliage, StreamingSource, Camera,
+                       CharacterController, RigidBody, Transform, Parent, Physics]
+  layer 5
+    physics [exclusive]
+```
+
+`interpolation` and `net input` share a layer because one touches components only and the other
+resources only, so neither can observe the other. `scripts fixed` is exclusive — gameplay can do
+anything — so it is a barrier, and everything after it is in a later layer.
+
+Being declared is not the same as gaining concurrency. `animation fixed` and `terrain colliders`
+both declare, and still cannot pair: `ragdoll drive` sits between them and writes both the
+animators and the physics world.
+
+## Declaring a system
+
+```rust
+use ackee_ecs::SystemAccess;
+use ackee_engine::schedule::{Stage, parallel_system};
+
+app.add_system_to(
+    Stage::Update,
+    parallel_system(
+        SystemAccess::new()
+            .writes::<Health>()
+            .reads::<Poison>()
+            .resource::<Time>()
+            .commands(),
+        |world: &mut ackee_ecs::SystemWorld<'_>| {
+            let dt = world.resource::<Time>().map_or(0.0, Time::delta_secs);
+            for (health, poison) in world.query::<(&mut Health, &Poison)>() {
+                health.0 -= poison.rate * dt;
+            }
+        },
+    )
+    .label("poison"),
+);
+```
+
+In a debug build every query and resource fetch is checked against the declaration, and reaching
+for something undeclared panics naming the system. Release builds take the declaration at its
+word, so run your tests in debug.
+
+Two things a declared system may **not** do, because they change the world's shape while other
+systems are reading it: spawning or despawning, and adding or removing a component. Both go
+through `world.commands()`, which the stage applies once every system has finished — in serial
+order, so a command means the same thing at any thread count.
+
+`SystemWorld::with_resource_mut` hands out a declared resource *and* the rest of the view at
+once, for a system that has to hold one while it walks components.
+
+## Walking a query in parallel
+
+```rust
+world.query::<&mut Animator>().par_for_each(128, |chunk| {
+    for animator in chunk {
+        animator.advance(dt);
+    }
+});
+```
+
+A chunk never spans two archetypes, and `par_map` returns results **in chunk order**, never
+completion order — so anything built from a parallel walk is what a serial walk would have
+built. Take per-element seeds from `chunk.offset()` rather than a running counter, or two thread
+counts will diverge.
+
+## Gameplay components
+
+A component type can opt its ticks into running on several threads at once:
+
+```rust
+#[derive(Component, Default)]
+#[component(parallel)]
+struct Mover { speed: f32 }
+```
+
+```cpp
+ACKEE_REGISTER(Mover, ackee::parallel);
+```
+
+The engine then ticks the type's entities in row chunks across the workers. **This is a promise
+you are making, and nothing can check it for you:** the callbacks may touch their own entity and
+their own fields and queue engine requests, and nothing else. No `static`, no global, no other
+entity's components.
+
+Inside a parallel tick the engine API is refused by default — a call that has not been audited
+as safe returns its default and is logged once for the type. If you see
+
+```text
+WARN a parallel component reached for something a parallel tick may not do
+```
+
+then either the work belongs in a request, or the type should not be `parallel`.
+
+`on_begin_play` always runs on the main thread, because constructing an instance can change the
+world's shape. Graph components are always serial.
+
+## Physics, cooking and baking
+
+Physics solves its islands on the engine's workers. It is bit-stable: the world hash after 3,600
+ticks is the same on one thread and on eight, so `[physics] deterministic` does not need to force
+anything. What it is worth depends on the scene — rapier splits *within* an island, so one large
+pile gains and many tiny ones do not. See [perf.md](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/perf.md).
+
+`ackee cook` cooks files on the pool and writes them into the pack in the order the file list
+gives, so a pack is byte-identical however many threads cooked it. Light baking shares the same
+pool rather than starting its own.
+
+## Profiling
+
+Each worker is named `ackee-worker-N` and appears as its own track in Chrome traces and as its
+own table in the editor's Profiler tab. See [Profiling](profiling.md).
+
+## Further reading
+
+[ADR 0034](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0034-parallel-schedule.md)
+records why the design is what it is — in particular why change ticks are assigned before a
+stage starts, and why a parallel tick refuses by default.

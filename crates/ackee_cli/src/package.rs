@@ -10,6 +10,8 @@
 //!   blaster_rust.ackpak    the cooked assets
 //!   graphs/<name>/         each graph module's `*.graph.ron` files, if the project has any
 //!   game.toml              how the player starts the game
+//!   dxcompiler.dll         Windows only, when this installation has them: the shader
+//!   dxil.dll               compiler D3D12 needs to trace rays (see [`dxc`])
 //! ```
 //!
 //! With `--static` the module is linked into the executable instead (see
@@ -30,6 +32,15 @@ use crate::builder::{self, Profile};
 
 pub fn default_dist(project: &Project) -> PathBuf {
     project.dir.join("dist")
+}
+
+/// Where `ackee cook` keeps built virtual geometry between runs, keyed by content hash.
+///
+/// Under `target/`, which a project's `.gitignore` already covers and which `cargo clean`
+/// already empties — the cache is derived data and should go wherever the rest of the derived
+/// data goes. Building a gallery's DAGs takes minutes; a cook of a changed scene should not.
+pub fn cook_cache(project: &Project) -> PathBuf {
+    project.dir.join("target").join("ackee-cook-cache")
 }
 
 pub fn pack_file_name(project: &Project) -> String {
@@ -71,6 +82,7 @@ pub fn cook(project: &Project, out: &Path) -> Result<CookReport, String> {
             scene: Some(files.scene),
             input: files.input,
             compress_textures: project.manifest.cook.compress_textures,
+            cache: Some(cook_cache(project)),
         },
         out,
     )
@@ -82,6 +94,8 @@ pub struct Packaged {
     pub executable: PathBuf,
     pub pack: PathBuf,
     pub report: CookReport,
+    /// The DXC libraries copied in beside the player, if any (see [`dxc`]).
+    pub dxc: Vec<PathBuf>,
 }
 
 /// Builds, cooks and assembles the game in `out`, which must be empty or a previous package.
@@ -132,6 +146,7 @@ pub fn package(project: &Project, player: &Player, out: &Path) -> Result<Package
             scene: Some(files.scene.clone()),
             input: files.input.clone(),
             compress_textures: project.manifest.cook.compress_textures,
+            cache: Some(cook_cache(project)),
         },
         &pack,
     )?;
@@ -159,6 +174,7 @@ pub fn package(project: &Project, player: &Player, out: &Path) -> Result<Package
         }
     };
 
+    let dxc = dxc(out)?;
     let graphs = copy_graph_modules(project, out)?;
 
     let window = &project.manifest.window;
@@ -193,7 +209,54 @@ pub fn package(project: &Project, player: &Player, out: &Path) -> Result<Package
         executable,
         pack,
         report,
+        dxc,
     })
+}
+
+/// The notice `scripts/fetch-dxc.ps1` writes beside the DXC libraries, naming the terms they
+/// are redistributed under.
+const DXC_NOTICE: &str = "DXC-LICENSE.txt";
+
+/// Whether the game's startup scene asks for reflections, which is what makes a missing DXC
+/// worth mentioning. An unreadable scene answers `false`: this decides a note, not a build,
+/// and cooking has already reported anything really wrong with it.
+pub fn wants_reflections(project: &Project) -> bool {
+    let Ok(files) = game_files(project) else {
+        return false;
+    };
+    ackee_engine::scene::format::SceneFile::load(&files.scene)
+        .is_ok_and(|scene| scene.environment.reflections.is_some())
+}
+
+/// Copies `dxcompiler.dll` and `dxil.dll` into a package, so the game traces rays on D3D12
+/// rather than falling back to the screen-space reflections.
+///
+/// They come from the Windows SDK (`scripts/fetch-dxc.ps1` puts them beside `ackee_player`),
+/// whose licence lists both by name as redistributable with a Classic Windows application.
+/// An installation without them packages a game without them: the player then says at startup
+/// why it is not tracing, and everything else is the same.
+fn dxc(out: &Path) -> Result<Vec<PathBuf>, String> {
+    let Some(libraries) = crate::paths::dxc_libraries() else {
+        return Ok(Vec::new());
+    };
+    let mut copied = Vec::new();
+    for library in &libraries {
+        let name = library
+            .file_name()
+            .ok_or("the DXC library path has no file name")?;
+        let to = out.join(name);
+        copy(library, &to)?;
+        copied.push(to);
+    }
+    // The notice travels with them: displaying it is one of the SDK licence's conditions for
+    // redistributing these files, and the game is what reaches a player, not this checkout.
+    let notice = libraries[0].with_file_name(DXC_NOTICE);
+    if notice.is_file() {
+        let to = out.join(DXC_NOTICE);
+        copy(&notice, &to)?;
+        copied.push(to);
+    }
+    Ok(copied)
 }
 
 /// Adds the dedicated server to a package: `server` renamed after the game, and `server.toml`
@@ -303,15 +366,38 @@ fn copy(from: &Path, to: &Path) -> Result<(), String> {
     })
 }
 
-/// "24 files (1 model, 5 textures, 4 sounds): 1.2 MB -> 0.9 MB in <pack>"
+/// "24 files (1 model, 5 textures, 4 sounds; 312 meshlets, 37k triangles;
+/// 18k clusters 9 deep in 44 pages): 1.2 MB -> 0.9 MB in <pack>"
+///
+/// The meshlet counts are what the GPU-driven path will have to cull and the cluster counts
+/// what the virtual geometry path will have to traverse. Both are only here when there are
+/// any: a pack of nothing but skinned models has no meshlets, most packs have no virtual
+/// geometry at all, and saying "0 meshlets" would read as a fault rather than as a fact about
+/// the assets.
 pub fn summary(report: &CookReport, pack: &Path) -> String {
     let packed = std::fs::metadata(pack).map_or(0, |m| m.len());
     let count = |kind, singular: &str| {
         let n = report.count(kind);
         format!("{n} {singular}{}", if n == 1 { "" } else { "s" })
     };
+    let (meshlets, triangles) = report.meshlets();
+    let meshlets = if meshlets > 0 {
+        format!("; {meshlets} meshlets, {} triangles", thousands(triangles))
+    } else {
+        String::new()
+    };
+    let (clusters, levels) = report.clusters();
+    let clusters = if clusters > 0 {
+        format!(
+            "; {} clusters {levels} deep in {} pages",
+            thousands(clusters),
+            report.geometry_pages()
+        )
+    } else {
+        String::new()
+    };
     format!(
-        "{} files ({}, {}, {}): {} -> {} in {}",
+        "{} files ({}, {}, {}{meshlets}{clusters}): {} -> {} in {}",
         report.files.len(),
         count(CookKind::Model, "model"),
         count(CookKind::Texture, "texture"),
@@ -320,6 +406,15 @@ pub fn summary(report: &CookReport, pack: &Path) -> String {
         megabytes(packed),
         pack.display()
     )
+}
+
+/// A count in thousands past ten thousand, which is where the exact number stops being read.
+fn thousands(count: u32) -> String {
+    if count >= 10_000 {
+        format!("{}k", count / 1000)
+    } else {
+        count.to_string()
+    }
 }
 
 fn megabytes(bytes: u64) -> String {

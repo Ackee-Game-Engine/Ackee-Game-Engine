@@ -529,6 +529,11 @@ impl Editor {
         &self.history
     }
 
+    /// The gameplay modules the editor loaded (C++ or Rust libraries).
+    pub fn modules(&self) -> &[PathBuf] {
+        &self.modules
+    }
+
     pub fn project(&self) -> Option<&Project> {
         self.project.as_ref()
     }
@@ -541,6 +546,12 @@ impl Editor {
     /// inherited from prefabs get runtime ids that don't).
     pub fn saved_scene_id(&self, entity: Entity) -> Option<u64> {
         ids::scene_id_of(&self.world, entity).filter(|&id| id < RUNTIME_IDS_START)
+    }
+
+    /// The id an entity is addressed by, including the runtime ids entities inherited from
+    /// prefabs are given. [`Editor::saved_scene_id`] is the one that lasts.
+    pub fn scene_id(&self, entity: Entity) -> Option<u64> {
+        ids::scene_id_of(&self.world, entity)
     }
 
     /// The live entity with a scene id.
@@ -1727,12 +1738,20 @@ impl Editor {
                     ..instance
                 }
             }
-            crate::assets::AssetKind::Model => EntityDesc {
-                name: Some(stem),
-                mesh: Some(MeshDesc::Gltf(relative)),
-                transform,
-                ..Default::default()
-            },
+            // A model marked virtual is placed as virtual geometry: that is what the mark is
+            // for, and placing it the ordinary way would put millions of triangles on the
+            // vertex path.
+            kind @ (crate::assets::AssetKind::Model | crate::assets::AssetKind::VirtualMesh) => {
+                EntityDesc {
+                    name: Some(stem),
+                    mesh: Some(match kind.is_virtual_mesh() {
+                        true => MeshDesc::Virtual(relative),
+                        false => MeshDesc::Gltf(relative),
+                    }),
+                    transform,
+                    ..Default::default()
+                }
+            }
             kind => {
                 return Err(format!(
                     "a {} can't be placed in the scene",
@@ -2011,6 +2030,62 @@ impl Editor {
     /// background. Call [`Editor::reload_light_probes`] when it has finished.
     pub fn bake_lighting(&self) -> crate::bake::BakeJob {
         crate::bake::BakeJob::spawn(self.document.clone(), self.asset_root().to_owned())
+    }
+
+    /// Bakes the scene's light probe volumes from the dynamic probes as they stand, instead
+    /// of tracing the scene on the CPU: milliseconds rather than seconds, and it captures the
+    /// light that is actually in the room. The files it writes are the ones `ackee bake`
+    /// writes, so the Downlevel tier -- which has no clipmap and no probes -- reads them
+    /// without knowing the difference.
+    ///
+    /// Returns what it wrote, or why it could not: the viewport has to be tracing the probes
+    /// (the scene's `dynamic_gi`, on a GPU with the Full tier) and the scene has to have a
+    /// light probe volume to fill.
+    pub fn bake_from_dynamic_gi(&mut self) -> Result<Vec<PathBuf>, String> {
+        let Some(renderer) = self.world.resource::<ackee_engine::render::Renderer>() else {
+            return Err("no renderer".into());
+        };
+        let Some(probes) = renderer.read_probes(0) else {
+            return Err(
+                "the dynamic probes are not running: turn on Dynamic GI, on a GPU that has the                  full tier"
+                    .into(),
+            );
+        };
+        let root = self.asset_root().to_owned();
+        let volumes: Vec<_> = self
+            .document
+            .entities
+            .iter()
+            .filter_map(|entity| {
+                let desc = entity.light_probes.as_ref()?;
+                let centre = Vec3::from(entity.transform.translation);
+                let half = Vec3::from(desc.size) * 0.5;
+                let counts = ackee_engine::asset::probes::ProbeVolumeData::counts_for(
+                    desc.size,
+                    desc.spacing,
+                );
+                Some((root.join(&desc.file), centre - half, centre + half, counts))
+            })
+            .collect();
+        if volumes.is_empty() {
+            return Err("the scene has no light probe volume to bake into".into());
+        }
+        let mut written = Vec::new();
+        for (path, min, max, counts) in volumes {
+            let data = probes.bake_volume(min, max, counts);
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| format!("cannot create `{}`: {e}", parent.display()))?;
+            }
+            std::fs::write(
+                &path,
+                ackee_engine::asset::cooked::encode_light_probes(&data),
+            )
+            .map_err(|e| format!("cannot write `{}`: {e}", path.display()))?;
+            written.push(path);
+        }
+        self.reload_light_probes();
+        Ok(written)
     }
 
     /// Loads freshly baked light probe files into the renderer.
@@ -2763,6 +2838,37 @@ impl Editor {
         }
     }
 
+    /// Hot-reloads gameplay modules whose libraries (or graph directories) have changed,
+    /// rebuilding the scene when the set of component types changed. Returns one report per
+    /// module that was reloaded, and the error for one that could not be.
+    ///
+    /// [`Editor::update`] calls this every frame in edit mode; tools call it after a build.
+    pub fn reload_modules(&mut self) -> Vec<Result<ackee_engine::ReloadReport, String>> {
+        let reports = self
+            .world
+            .resource_scope::<ScriptHost, _>(|world, host| host.poll_hot_reload(world));
+        let mut types_changed = false;
+        let reports: Vec<Result<ackee_engine::ReloadReport, String>> = reports
+            .into_iter()
+            .map(|report| match report {
+                Ok(report) => {
+                    ackee_engine::core::log::info!(module = %report.module, "reloaded gameplay module");
+                    types_changed |=
+                        !report.types_added.is_empty() || !report.types_removed.is_empty();
+                    Ok(report)
+                }
+                Err(error) => {
+                    ackee_engine::core::log::error!(%error, "module reload failed");
+                    Err(error.to_string())
+                }
+            })
+            .collect();
+        if types_changed {
+            self.rebuild();
+        }
+        reports
+    }
+
     /// Advances the editor by `delta`: gameplay while playing; in edit mode, reloading
     /// rebuilt gameplay modules and changed textures and models.
     pub fn update(&mut self, delta: Duration) {
@@ -2773,25 +2879,7 @@ impl Editor {
                 if let Some(time) = self.world.resource_mut::<Time>() {
                     time.update_with_delta(delta);
                 }
-                let reports = self
-                    .world
-                    .resource_scope::<ScriptHost, _>(|world, host| host.poll_hot_reload(world));
-                let mut types_changed = false;
-                for report in reports {
-                    match report {
-                        Ok(report) => {
-                            ackee_engine::core::log::info!(module = %report.module, "reloaded gameplay module");
-                            types_changed |=
-                                !report.types_added.is_empty() || !report.types_removed.is_empty();
-                        }
-                        Err(error) => {
-                            ackee_engine::core::log::error!(%error, "module reload failed")
-                        }
-                    }
-                }
-                if types_changed {
-                    self.rebuild();
-                }
+                let _ = self.reload_modules();
                 reload_changed_render_assets(&mut self.world);
                 hierarchy::propagate_transforms(&mut self.world);
             }

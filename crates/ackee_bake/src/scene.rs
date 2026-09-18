@@ -256,7 +256,7 @@ impl Gathered {
                 radius,
                 half_height,
             } => (MeshData::capsule(*radius, *half_height, 24, 8), None),
-            MeshDesc::Gltf(path) => {
+            MeshDesc::Gltf(path) | MeshDesc::Virtual(path) => {
                 let mut model =
                     ackee_asset::load_gltf(asset_root.join(path)).map_err(|e| e.to_string())?;
                 if model.primitives.is_empty() {

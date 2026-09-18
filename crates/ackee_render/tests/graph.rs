@@ -61,18 +61,28 @@ fn render(renderer: &mut Renderer, world: &World) -> ackee_asset::ImageData {
     renderer.read_pixels().unwrap()
 }
 
+/// The tiers render the same frame with reflections off. They no longer do with them on:
+/// Phase 13's screen-space trace and Phase 16's traced one are both the Full tier's, and a
+/// Downlevel GPU keeps the reflection probes and the sky. The scene here asks for neither.
 #[test]
-fn the_downlevel_tier_renders_the_same_frame_today() {
+fn the_tiers_render_the_same_frame_with_reflections_off() {
     let Some(mut renderer) = headless_renderer(96, 64) else {
         return;
     };
     let world = scene(&mut renderer);
+    assert!(
+        renderer.post_settings().reflections.is_none(),
+        "the default settings have no reflections"
+    );
     let detected = renderer.info().tier;
     let before = render(&mut renderer, &world);
     renderer.set_tier(Tier::Downlevel).unwrap();
     assert_eq!(renderer.info().tier, Tier::Downlevel);
     assert!(!renderer.caps().compute_shaders && !renderer.caps().storage_buffers);
-    // No feature differs between the tiers yet, so the image must not change.
+    assert!(
+        !renderer.caps().ray_query,
+        "ray queries are an axis on top of Full and go with it"
+    );
     assert_eq!(render(&mut renderer, &world).rgba8, before.rgba8);
     if detected == Tier::Full {
         renderer.set_tier(Tier::Full).unwrap();

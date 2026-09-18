@@ -144,15 +144,19 @@ pub(crate) fn batch<K: Copy + Eq>(
 /// Draw counts from the last frame, for tests and profiling.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct RenderStats {
-    /// Meshes in the camera's view (drawn in the forward pass).
+    /// Meshes the forward pass was given: those in the camera's view, plus every one the GPU
+    /// culls for itself, which is offered whether the camera can see it or not.
     pub visible: u32,
-    /// Meshes outside the camera's view.
+    /// Meshes the CPU dropped because they were outside the camera's view. Nothing the GPU
+    /// drives is counted here — it is culled per meshlet instead; see
+    /// [`RenderStats::meshlets_culled`].
     pub culled: u32,
-    /// Draw calls in the forward pass.
+    /// Draw calls in the forward pass, on the vertex path. The GPU-driven path's are one per
+    /// bucket and phase, whatever the counts in them come to.
     pub forward_draws: u32,
-    /// Mesh draws into shadow maps, summed over the shadow views.
+    /// Mesh draws into shadow maps, summed over the shadow views, on the vertex path.
     pub shadow_casters: u32,
-    /// Draw calls in the shadow passes.
+    /// Draw calls in the shadow passes, on the vertex path.
     pub shadow_draws: u32,
     /// Cascades the main light's shadow used.
     pub shadow_cascades: u32,
@@ -168,6 +172,46 @@ pub struct RenderStats {
     pub gpu_particles: bool,
     /// Debug line segments drawn.
     pub debug_lines: u32,
+    /// Whether the frame's static meshes were culled and drawn by the GPU (the meshlet path).
+    pub gpu_driven: bool,
+    /// Whether task and mesh shaders drew them, rather than a compute cull writing indirect
+    /// arguments. The two draw the same frame; this says which one did.
+    pub mesh_shader_draws: bool,
+    /// Meshlets the frame offered the GPU, over every static draw.
+    pub meshlets: u32,
+    /// Meshlets the GPU dropped: outside the view, facing away, or behind something.
+    /// Counted on the GPU and read back a frame or two late, so it is a number from a recent
+    /// frame rather than this one.
+    pub meshlets_culled: u32,
+    /// Of those, the ones the depth pyramid dropped.
+    pub meshlets_occluded: u32,
+    /// Virtual geometry: cluster pages in the resident buffer. Multiply by
+    /// [`PAGE_BYTES`](crate::PAGE_BYTES) for what they cost.
+    pub vg_pages_resident: u32,
+    /// Cluster pages the traversal asked for and could not have, from a frame or two ago.
+    /// A number that stays high through a still frame is page thrash; one that settles to
+    /// nothing is streaming that has caught up.
+    pub vg_pages_requested: u32,
+    /// Cluster pages the budget allows, after the device's storage binding limit was taken
+    /// into account — which is what `docs/perf.md` should report rather than what a scene
+    /// asked for.
+    pub vg_page_budget: u32,
+    /// Virtual models the frame offered the traversal.
+    pub vg_instances: u32,
+    /// Clusters the traversal's cut came to, counted on the GPU and read back a frame or two
+    /// late. This is what a virtual model costs a frame: not the triangles its file holds.
+    pub vg_clusters: u32,
+    /// Of those, the ones drawn coarser than the cut asked for because a child's page had not
+    /// arrived. A number that stays above zero while the camera is still is a budget too
+    /// small or a disk too slow.
+    pub vg_clusters_coarse: u32,
+    /// How the cut split between the two rasterizers: large clusters through the mesh or
+    /// vertex pipeline, small ones through the compute rasterizer.
+    pub vg_clusters_hardware: u32,
+    pub vg_clusters_software: u32,
+    /// Clusters drawn into the shadow cascades, summed over them. Coarser than the camera's
+    /// cut, because a shadow edge is a few texels of blur wide.
+    pub vg_shadow_clusters: u32,
     /// Terrain quadtree nodes drawn in the forward pass.
     pub terrain_nodes: u32,
     /// Terrain nodes drawn into the shadow cascades, summed over the cascades.
@@ -178,6 +222,16 @@ pub struct RenderStats {
     pub foliage_instances: u32,
     /// Foliage instances drawn into the shadow cascades, summed over the cascades.
     pub foliage_shadow_instances: u32,
+    /// Meshes in this frame's top-level acceleration structure (0 when nothing traced).
+    pub ray_instances: u32,
+    /// Bottom-level acceleration structures built or refitted this frame: one per mesh the
+    /// first time it is traced and again whenever the geometry arena moves under it, one per
+    /// skinned character every frame, and one per terrain tile as it streams in or is edited.
+    pub blas_builds: u32,
+    /// Skinned characters posed into the geometry arena for the ray scene.
+    pub ray_skinned: u32,
+    /// Terrain tiles in the ray scene.
+    pub ray_terrain_tiles: u32,
 }
 
 /// Where per-object data lives on the GPU.

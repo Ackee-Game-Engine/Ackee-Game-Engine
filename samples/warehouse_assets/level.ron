@@ -1,0 +1,109 @@
+// The warehouse, shared by samples/warehouse_rust and samples/warehouse_cpp.
+//
+// Twenty rows of racking fifty bays long, four shelves high, five props to a shelf: twenty
+// thousand crates, barrels and pipe bundles on a thousand bays of steel. None of it is in this
+// file. The `Warehouse` component builds it at begin-play from the prefabs
+// `make_warehouse_assets` wrote, because a scene naming each instance would be two megabytes of
+// RON saying the same thing ninety-six ways — and because the point of the sample is what the
+// *GPU* does with twenty thousand draws, not what a scene loader does with them.
+//
+// It is a warehouse because a warehouse is the one scene where every kind of culling has
+// something to do at the same time. Down an aisle, most of the building is off the sides of the
+// frame (frustum); every crate shows the camera one face of six (cones); and the wall of racking
+// beside it hides every aisle past it (occlusion, and the thing a depth pyramid is for). The
+// fly-through runs the length of one aisle, crosses the end past every other aisle's mouth, and
+// comes back up the aisle six over — so a run sees the case where everything is hidden and the
+// case where it all opens up at once.
+//
+// The forklift and the conveyor crates are here so the scene is not all still geometry: they
+// move every frame, through the same draws, and their shadows move with them.
+(
+    environment: (
+        exposure: 1.1,
+        bloom_threshold: 1.6,
+        bloom_intensity: 0.12,
+        ambient_occlusion: Some((radius: 0.5, intensity: 0.9)),
+        seed: 17,
+    ),
+    globals: { "props": 0.0, "camera_z": 0.0, "forklift": 0.0 },
+    entities: [
+        // ----- Environment -------------------------------------------------------------------
+        (
+            name: Some("Roof lights"),
+            transform: (rotation: (-64.0, 18.0, 0.0)),
+            directional_light: Some((color: (1.0, 0.97, 0.92), intensity: 2.6, ambient: (0.11, 0.115, 0.13))),
+        ),
+        (
+            name: Some("Camera"),
+            transform: (translation: (0.0, 1.8, 112.0), look_at: Some((0.0, 1.8, 0.0))),
+            camera: Some((fov_degrees: 70.0, near: 0.1, far: 320.0, clear_color: (0.04, 0.045, 0.055, 1.0))),
+            // A loop of four legs: down one aisle, across the far end, up the aisle six over,
+            // and back across. `across` is a multiple of the aisle pitch, so the second aisle
+            // leg is down an aisle rather than through a rack.
+            components: [(type: "FlyThrough", properties: {
+                "speed": 13.0, "height": 1.8, "reach": 118.0, "across": 42.0,
+            })],
+        ),
+        (
+            name: Some("Hud"),
+            components: [(type: "WarehouseHud")],
+        ),
+
+        // ----- The floor ---------------------------------------------------------------------
+        // Three hundred metres square: the racking is a hundred and thirty across and two
+        // hundred and thirty deep, and the floor reaches past it so the far end is not an edge
+        // in the air.
+        (
+            name: Some("Floor"),
+            transform: (scale: (300.0, 1.0, 300.0)),
+            mesh: Some(Plane(uv_repeat: 75.0)),
+            material: Some((base_color: (0.22, 0.225, 0.235, 1.0), roughness: 0.75, metallic: 0.05)),
+        ),
+
+        // ----- The racking and everything on it ------------------------------------------------
+        // Spawns 1,000 bays of racking and 20,000 props at begin-play. The shelf numbers here
+        // are the ones make_warehouse_assets built the rack model around; changing one without
+        // the other leaves the crates hanging in the air.
+        (
+            name: Some("Warehouse"),
+            components: [(type: "Warehouse", properties: {
+                "aisles": 20.0, "bays": 50.0, "shelves": 4.0, "slots": 5.0,
+                "aisle_pitch": 7.0, "bay_pitch": 4.6, "slot_pitch": 0.85,
+                "shelf_base": 0.9, "shelf_height": 1.05,
+            })],
+        ),
+
+        // ----- The things that move --------------------------------------------------------
+        (
+            name: Some("Forklift"),
+            transform: (translation: (0.0, 0.0, 90.0)),
+            mesh: Some(Gltf("models/forklift.gltf")),
+            material: Some((roughness: 0.45, metallic: 0.3)),
+            components: [(type: "Forklift", properties: {
+                "speed": 7.0, "from": -95.0, "to": 95.0, "heading": -1.0, "at": 90.0,
+            })],
+        ),
+        // Three crates going the other way along the aisle, at shelf height, as if on a belt.
+        (
+            name: Some("Belt1"),
+            transform: (translation: (1.6, 1.05, -60.0)),
+            mesh: Some(Gltf("models/props/prop03.gltf")),
+            material: Some((roughness: 0.85)),
+            components: [(type: "Conveyor", properties: { "speed": 4.5, "from": -100.0, "to": 100.0, "at": -60.0 })],
+        ),
+        (
+            name: Some("Belt2"),
+            transform: (translation: (1.6, 1.05, -30.0)),
+            mesh: Some(Gltf("models/props/prop11.gltf")),
+            material: Some((roughness: 0.85)),
+            components: [(type: "Conveyor", properties: { "speed": 4.5, "from": -100.0, "to": 100.0, "at": -30.0 })],
+        ),
+        (
+            name: Some("Belt3"),
+            transform: (translation: (1.6, 1.05, 0.0)),
+            mesh: Some(Gltf("models/props/prop19.gltf")),
+            material: Some((roughness: 0.85)),
+            components: [(type: "Conveyor", properties: { "speed": 4.5, "from": -100.0, "to": 100.0, "at": 0.0 })],
+        ),
+    ],
+)

@@ -90,6 +90,15 @@ pub trait Component: Default + 'static {
     const FIELD_EXTS: &'static [__private::FieldExt] = &[];
     /// Events the component can emit (`#[event(...)]`).
     const EVENTS: &'static [__private::EventEntry] = &[];
+    /// `#[component(parallel)]`: the engine may run this type's `on_tick` and `on_fixed_tick`
+    /// for several entities at once, on different threads.
+    ///
+    /// Opting in is a promise about the callbacks: they may read and write **their own**
+    /// entity and fields and queue engine requests (despawning, sounds, events, logging), and
+    /// nothing else. Any other call returns its default and is logged once for the type. A
+    /// callback that touches a `static`, a global, or another entity's component must not be
+    /// flagged — nothing can check that for you.
+    const PARALLEL: bool = false;
     /// Adds the enums and structs the component's properties and events use.
     fn register_types(_types: &mut __private::TypeRegistry) {}
 }
@@ -473,6 +482,11 @@ pub mod __private {
                 on_rep_notify: Some(on_rep_notify::<T>),
                 on_client_connected: Some(on_client_connected::<T>),
                 on_client_disconnected: Some(on_client_disconnected::<T>),
+                flags: if T::PARALLEL {
+                    ACKEE_COMPONENT_PARALLEL
+                } else {
+                    0
+                },
             },
             register_types: register_component_types::<T>,
             register_function_types: functions.register,

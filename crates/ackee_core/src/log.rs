@@ -16,6 +16,16 @@ pub fn init() {
 /// memory (for an in-app console such as the editor's). Returns `None` if a logger was
 /// already installed.
 pub fn init_with_capture(capacity: usize) -> Option<LogBuffer> {
+    capture(capacity, Stream::Stdout)
+}
+
+/// The same, printing to stderr. `ackee mcp` speaks JSON-RPC on stdout, so a line of logging
+/// there would corrupt the protocol.
+pub fn init_with_capture_to_stderr(capacity: usize) -> Option<LogBuffer> {
+    capture(capacity, Stream::Stderr)
+}
+
+fn capture(capacity: usize, stream: Stream) -> Option<LogBuffer> {
     let buffer = LogBuffer::new(capacity);
     let writer = buffer.clone();
     tracing_subscriber::fmt()
@@ -24,10 +34,18 @@ pub fn init_with_capture(capacity: usize) -> Option<LogBuffer> {
         .with_writer(move || TeeWriter {
             buffer: writer.clone(),
             line: Vec::new(),
+            stream,
         })
         .try_init()
         .ok()
         .map(|()| buffer)
+}
+
+/// Which console stream a captured logger also prints to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stream {
+    Stdout,
+    Stderr,
 }
 
 /// The most recent log lines, shared between the logger and readers.
@@ -64,20 +82,27 @@ impl LogBuffer {
     }
 }
 
-/// Writes one formatted event to stdout and, when dropped, to the buffer.
+/// Writes one formatted event to the console and, when dropped, to the buffer.
 struct TeeWriter {
     buffer: LogBuffer,
     line: Vec<u8>,
+    stream: Stream,
 }
 
 impl Write for TeeWriter {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
         self.line.extend_from_slice(bytes);
-        std::io::stdout().write(bytes)
+        match self.stream {
+            Stream::Stdout => std::io::stdout().write(bytes),
+            Stream::Stderr => std::io::stderr().write(bytes),
+        }
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
-        std::io::stdout().flush()
+        match self.stream {
+            Stream::Stdout => std::io::stdout().flush(),
+            Stream::Stderr => std::io::stderr().flush(),
+        }
     }
 }
 
@@ -113,6 +138,7 @@ mod tests {
             let mut writer = TeeWriter {
                 buffer: buffer.clone(),
                 line: Vec::new(),
+                stream: Stream::Stderr,
             };
             writer.write_all(b"INFO first part").unwrap();
             writer.write_all(b", second part\n").unwrap();

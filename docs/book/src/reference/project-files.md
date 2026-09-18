@@ -19,6 +19,10 @@ width = 1280
 height = 720
 vsync = true
 
+[engine]
+threads = 8                # engine worker threads; omitted, available parallelism minus one.
+                           # ACKEE_THREADS overrides it; 1 runs the engine single-threaded.
+
 [physics]
 deterministic = false      # cross-platform deterministic physics (needs a matching player)
 
@@ -56,6 +60,22 @@ keeps everything else, including comments.
 The **asset directory** is the scene's directory. Paths in scenes and prefabs, and the paths
 gameplay code passes to `spawn_prefab`, `play_sound` or `ui_image`, are relative to it. The
 input map must be inside it for the game to be packaged.
+
+### `[mcp]`
+
+What an assistant connected through `ackee mcp` may do in this project.
+
+```toml
+[mcp]
+allow = ["read", "edit", "code", "build", "run"]
+```
+
+`read` looks at the project, `edit` changes scenes and assets, `code` reads and writes the
+source tree, `build` runs the compiler and the packager, `run` runs the game, and `live`
+drives an editor you have open. The default is the list above — everything but `live` — so a
+server never takes hold of a window unless the project says it may. `ackee mcp --allow` (and
+`ackee edit --mcp --allow`) replaces it for one run. See
+[AI assistants](../assistants.md).
 
 ## `game.toml`
 

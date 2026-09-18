@@ -239,6 +239,9 @@ pub struct MaterialDesc {
     pub layer_texture: Option<MaterialTexture>,
     /// `KHR_texture_transform` on every map of this material.
     pub texture_transform: ackee_asset::TextureTransform,
+    /// How light scatters inside this surface. `None` is a surface light bounces off rather
+    /// than a volume it enters, which is what every material was before there were profiles.
+    pub subsurface: Option<crate::subsurface::DiffusionProfile>,
 }
 
 impl Default for MaterialDesc {
@@ -266,6 +269,7 @@ impl Default for MaterialDesc {
             sheen_texture: None,
             layer_texture: None,
             texture_transform: Default::default(),
+            subsurface: None,
         }
     }
 }
@@ -595,6 +599,9 @@ struct MaterialUniform {
     transform: [f32; 4],
     /// x: sin of the transform's rotation, y: cos, z: a bit per layer that is present
     transform_extra: [f32; 4],
+    /// rgb: what tints light that goes all the way through a thin part, w: the thickness
+    /// scale. Both come from the material's diffusion profile.
+    subsurface: [f32; 4],
 }
 
 /// Maps a material binds: the five core ones plus clearcoat, sheen and the packed layer map.
@@ -793,6 +800,8 @@ pub struct Renderer {
     parameters: crate::parameters::MaterialParameterTable,
     /// Depth of field and motion blur.
     camera_effects: crate::camera_effects::CameraEffectsGpu,
+    /// The diffusion profiles a scene uses, and the blur that scatters by them.
+    subsurface: crate::subsurface::SubsurfaceGpu,
     /// Downlevel: a chunk of objects in a uniform buffer, bound with a dynamic offset.
     object_chunk_layout: wgpu::BindGroupLayout,
     /// Full: every object in a storage buffer (only where storage buffers work).
@@ -1234,6 +1243,7 @@ impl Renderer {
             !caps.float_render_targets,
             cache,
         );
+        let subsurface = crate::subsurface::SubsurfaceGpu::new(&device, &shaders.subsurface, cache);
         // Before the pipelines: the meshlet draws bind its tables as group 3, so their layout
         // has to exist before a pipeline layout can name it.
         let meshlet_modules = |device: &wgpu::Device| {
@@ -1574,6 +1584,7 @@ impl Renderer {
             material_layout,
             parameters,
             camera_effects,
+            subsurface,
             objects,
             object_chunk_layout,
             object_storage_layout,
@@ -2390,6 +2401,13 @@ impl Renderer {
             !self.caps.float_render_targets,
             cache,
         );
+        // The profiles the scene has are kept; only the passes that blur by them are rebuilt.
+        let profiles = self.subsurface.profiles().to_vec();
+        self.subsurface =
+            crate::subsurface::SubsurfaceGpu::new(&self.device, &shaders.subsurface, cache);
+        for profile in profiles {
+            self.subsurface.profile_index(profile);
+        }
         self.environment.sky_pipeline = sky_pipeline;
         if particle_compute.is_some() {
             self.particle_compute = particle_compute;
@@ -2654,6 +2672,22 @@ impl Renderer {
     pub fn set_display_brightness(&mut self, brightness: crate::grading::DisplayBrightness) {
         self.post.brightness = brightness;
         self.post.write_grading(&self.queue);
+    }
+
+    /// The index a diffusion profile has, adding it if the scene has not used it yet.
+    ///
+    /// A material scatters by naming an index, so this is what turns a `*.diffusion.ron` into
+    /// something a `MaterialDesc` can carry. Indices are never given up.
+    pub fn diffusion_profile(
+        &mut self,
+        profile: crate::subsurface::DiffusionProfile,
+    ) -> Option<u32> {
+        self.subsurface.profile_index(profile)
+    }
+
+    /// The diffusion profiles the scene has, in index order.
+    pub fn diffusion_profiles(&self) -> &[crate::subsurface::DiffusionProfile] {
+        self.subsurface.profiles()
     }
 
     /// Tonemapping, colour grading and the film effects.
@@ -3054,7 +3088,8 @@ impl Renderer {
 
     /// Creates a material. Stale texture handles sample as if the map were missing.
     pub fn create_material(&mut self, desc: MaterialDesc) -> Handle<Material> {
-        let material = self.build_material(desc);
+        let profile = self.subsurface_index(&desc);
+        let material = self.build_material(desc, profile);
         self.material_table_dirty = true;
         self.materials.insert(material)
     }
@@ -3065,7 +3100,8 @@ impl Renderer {
         if !self.materials.contains(handle) {
             return false;
         }
-        let rebuilt = self.build_material(desc);
+        let profile = self.subsurface_index(&desc);
+        let rebuilt = self.build_material(desc, profile);
         *self.materials.get_mut(handle).expect("checked above") = rebuilt;
         self.material_table_dirty = true;
         true
@@ -3089,7 +3125,15 @@ impl Renderer {
         self.materials.len()
     }
 
-    fn build_material(&self, desc: MaterialDesc) -> Material {
+    /// The index a material's diffusion profile has, giving it one if the scene has not used
+    /// it yet. Separate from `build_material` because taking an index is the one part of
+    /// building a material that changes the renderer.
+    fn subsurface_index(&mut self, desc: &MaterialDesc) -> Option<u32> {
+        desc.subsurface
+            .and_then(|profile| self.subsurface.profile_index(profile))
+    }
+
+    fn build_material(&self, desc: MaterialDesc, subsurface: Option<u32>) -> Material {
         let maps = desc
             .maps()
             .map(|map| map.filter(|m| self.textures.contains(m.texture)));
@@ -3150,7 +3194,10 @@ impl Renderer {
                         crate::parameters::slot_code(desc.base_color_parameter),
                         crate::parameters::slot_code(desc.roughness_parameter),
                         crate::parameters::slot_code(desc.emissive_parameter),
-                        0,
+                        // The diffusion profile, as index + 1 so that zero is "this surface
+                        // does not scatter". The pre-pass writes it into its normal target,
+                        // which is how the blur knows where to run.
+                        crate::parameters::slot_code(subsurface),
                     ],
                     layers: [
                         e.clearcoat.clamp(0.0, 1.0),
@@ -3194,6 +3241,15 @@ impl Renderer {
                         transform.offset[0],
                         transform.offset[1],
                     ],
+                    subsurface: {
+                        let profile = desc.subsurface.unwrap_or_default();
+                        [
+                            profile.transmission_tint[0],
+                            profile.transmission_tint[1],
+                            profile.transmission_tint[2],
+                            profile.thickness_scale,
+                        ]
+                    },
                     transform_extra: [
                         transform.rotation.sin(),
                         transform.rotation.cos(),
@@ -3307,7 +3363,8 @@ impl Renderer {
             .map(|(h, m)| (h, m.desc))
             .collect();
         for (material_handle, desc) in affected {
-            let rebuilt = self.build_material(desc);
+            let profile = self.subsurface_index(&desc);
+            let rebuilt = self.build_material(desc, profile);
             *self
                 .materials
                 .get_mut(material_handle)
@@ -4072,8 +4129,16 @@ impl Renderer {
                 _ => 0,
             },
         };
-        let pre_pass =
-            taa || ambient_occlusion.is_some() || reflections.is_some() || effects.wanted();
+        // A surface that scatters is marked in the pre-pass's normal target, and the blur
+        // reads that mark: asking for subsurface scattering asks for the pre-pass, the way
+        // every other screen-space effect does. The Full tier only -- the Downlevel one wraps
+        // its lighting in the forward shader instead and needs no pass at all.
+        let subsurface = self.caps.tier == Tier::Full && self.subsurface.any();
+        let pre_pass = taa
+            || ambient_occlusion.is_some()
+            || reflections.is_some()
+            || effects.wanted()
+            || subsurface;
         if effects.wanted() {
             self.camera_effects
                 .ensure_targets(&self.device, self.width, self.height);
@@ -5149,6 +5214,7 @@ impl Renderer {
             ref mut ui,
             ref post,
             ref camera_effects,
+            subsurface: ref mut subsurface_gpu,
             ref meshes,
             ref materials,
             ref shadow_maps,
@@ -5918,6 +5984,41 @@ impl Renderer {
                 },
             );
         }
+        // Light that went into a surface and came out a little way away: the lit frame blurred
+        // across the pixels that share a diffusion profile. Before TAA, because it is part of
+        // what the surface looks like rather than something done to the picture of it.
+        if let (true, Some((scene_depth, _, normals))) = (subsurface, motion_targets) {
+            let (width, height) = (self.width, self.height);
+            let (near, far) = (camera.near, camera.far);
+            // The vertical field of view, back out of the projection: the blur is in world
+            // millimeters, and how many pixels one covers depends on how much world the frame
+            // sees.
+            let fov_y = 2.0 * (1.0 / camera.projection.y_axis.y).atan();
+            let packed = screen_space.packed_depth();
+            graph.add_pass(
+                "subsurface scattering",
+                &[hdr, scene_depth, normals],
+                &[hdr],
+                move |ctx| {
+                    subsurface_gpu.record(
+                        device,
+                        queue,
+                        ctx.encoder,
+                        crate::subsurface::SubsurfaceView {
+                            hdr: &post.hdr_view,
+                            depth: screen_space.depth_view(),
+                            normal: screen_space.normal_view(),
+                            width,
+                            height,
+                            near,
+                            far,
+                            fov_y,
+                            packed_depth: packed,
+                        },
+                    );
+                },
+            );
+        }
         // The lens and the shutter, after TAA so the history stays sharp, and before the
         // composite so the grade and the bloom see a blurred frame rather than making one.
         if let (true, Some((scene_depth, velocity, _))) = (effects.wanted(), motion_targets) {
@@ -6544,6 +6645,7 @@ struct BuiltShaders {
     post: String,
     exposure: String,
     camera_effects: String,
+    subsurface: String,
     overlay: String,
     ui: String,
     debug_lines: String,
@@ -6622,6 +6724,7 @@ impl BuiltShaders {
             post: sources.build("post.wgsl", defines)?,
             exposure: sources.build("exposure.wgsl", defines)?,
             camera_effects: sources.build("camera_effects.wgsl", defines)?,
+            subsurface: sources.build("subsurface.wgsl", defines)?,
             overlay: sources.build("overlay.wgsl", defines)?,
             ui: sources.build("ui.wgsl", defines)?,
             debug_lines: sources.build("debug_lines.wgsl", defines)?,

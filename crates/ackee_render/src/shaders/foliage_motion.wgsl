@@ -55,7 +55,7 @@ fn motion_targets(in: MotionOut) -> MotionTargets {
     out.normal = vec4<f32>(
         octahedral_encode(normalize(in.normal)),
         clamp(material_roughness_factor(), 0.0, 1.0),
-        1.0,
+        material_subsurface_code(),
     );
     return out;
 }

@@ -36,6 +36,8 @@ struct Material {
     // number rather than as bits -- a bit pattern of 2 is a subnormal float, and a GPU that
     // flushes subnormals reads it as nothing at all
     transform_extra: vec4<f32>,
+    // rgb: what tints light that goes all the way through a thin part, w: the thickness scale
+    subsurface: vec4<f32>,
 };
 
 // Which layers this material has (renderer.rs). A material with none of them takes exactly
@@ -234,6 +236,28 @@ fn material_iridescence(layer_map: vec4<f32>) -> vec2<f32> {
     }
     let thickness = mix(material.iridescence.z, material.iridescence.w, layer_map.b);
     return vec2<f32>(clamp(material.iridescence.x, 0.0, 1.0), thickness);
+}
+
+// The diffusion profile this material scatters with, as index + 1 (0: it does not scatter).
+//
+// The pre-pass writes this into the alpha of its normal target, which is how the subsurface
+// blur knows which pixels share a profile without a stencil buffer.
+fn material_subsurface_code() -> f32 {
+    return f32(material.parameters.w);
+}
+
+fn material_scatters() -> bool {
+    return material.parameters.w != 0u;
+}
+
+// What tints light that goes all the way through a thin part -- an ear, a leaf, a hand over
+// a torch -- and how thick the material's map says that part is.
+fn material_transmission_tint() -> vec3<f32> {
+    return material.subsurface.rgb;
+}
+
+fn material_thickness_scale() -> f32 {
+    return material.subsurface.w;
 }
 
 // The reflectance of the base slab at normal incidence.

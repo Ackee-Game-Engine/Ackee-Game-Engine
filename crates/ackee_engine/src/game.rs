@@ -2598,6 +2598,20 @@ fn build_material_desc(
             emissive_parameter: parameter_slot(renderer, m.emissive_parameter.as_deref()),
             // A scene's own layers win over the model's, the way every other field does.
             extensions: scene_layers(&m.layers),
+            subsurface: m.diffusion.as_deref().and_then(|file| {
+                match ackee_scene::format::DiffusionProfileDesc::load(&asset_root.join(file)) {
+                    Ok(profile) => Some(ackee_render::DiffusionProfile {
+                        scattering_distance: profile.scattering_distance,
+                        scattering_color: profile.scattering_color,
+                        transmission_tint: profile.transmission_tint,
+                        thickness_scale: profile.thickness_scale,
+                    }),
+                    Err(error) => {
+                        ackee_core::log::error!(%error, "cannot load a diffusion profile");
+                        None
+                    }
+                }
+            }),
             ..with_maps
         },
         (None, Some(m)) => MaterialDesc {

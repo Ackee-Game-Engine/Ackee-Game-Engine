@@ -41,6 +41,7 @@ mod renderer;
 mod screen_space;
 pub mod shader;
 pub mod shadows;
+mod subsurface;
 pub mod terrain;
 pub mod ui;
 mod virtual_cull;
@@ -84,6 +85,7 @@ pub use renderer::{
     GpuMesh, GpuTexture, Material, MaterialDesc, MaterialTexture, Readback, Renderer, RendererInfo,
     TextureOptions, read_texture, read_texture_async,
 };
+pub use subsurface::{DiffusionProfile, MAX_DIFFUSION_PROFILES};
 pub use terrain::{
     GpuTerrain, TerrainDesc, TerrainLayerLook, TerrainLayerTextures, TerrainRenderer,
     TerrainTextureMisfit,

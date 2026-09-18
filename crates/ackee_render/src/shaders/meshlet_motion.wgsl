@@ -156,7 +156,9 @@ fn motion_targets(in: MotionOut, front_facing: bool) -> MotionTargets {
     out.normal = vec4<f32>(
         octahedral_encode(motion_normal(in, front_facing)),
         clamp(roughness, 0.0, 1.0),
-        1.0,
+        // The alpha is the diffusion profile this surface scatters with, as index + 1: the
+        // subsurface blur reads it to know which pixels share a profile.
+        material_subsurface_code(),
     );
     return out;
 }

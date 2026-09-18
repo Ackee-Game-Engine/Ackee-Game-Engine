@@ -672,6 +672,75 @@ pub struct MaterialDesc {
     #[serde(skip_serializing_if = "is_default")]
     #[reflect(skip)]
     pub layers: MaterialLayersDesc,
+    /// A `*.diffusion.ron` profile, relative to the asset directory: light goes into this
+    /// surface and comes out a little way away rather than bouncing off it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[reflect(asset, label = "Diffusion profile")]
+    pub diffusion: Option<String>,
+}
+
+/// `*.diffusion.ron`: how light scatters inside a material.
+///
+/// The same shape HDRP's Diffusion Profiles have, because it is the shape an artist can
+/// reason about: how far the light gets, what colour comes back, and how much goes all the
+/// way through a thin part.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DiffusionProfileDesc {
+    /// How far light wanders inside the surface before it comes back out, in millimeters,
+    /// per channel. Skin is about (4.8, 1.7, 1.1): red gets much further than blue, which is
+    /// why a lit ear is red at its edge.
+    pub scattering_distance: [f32; 3],
+    /// The colour that survives the trip.
+    pub scattering_color: [f32; 3],
+    /// What tints light that goes all the way through a thin part.
+    pub transmission_tint: [f32; 3],
+    /// Multiplies the thickness the material's map gives.
+    pub thickness_scale: f32,
+}
+
+impl Default for DiffusionProfileDesc {
+    /// Skin, which is what a profile that says nothing is.
+    fn default() -> Self {
+        Self {
+            scattering_distance: [4.8, 1.7, 1.1],
+            scattering_color: [0.94, 0.62, 0.48],
+            transmission_tint: [0.9, 0.3, 0.2],
+            thickness_scale: 1.0,
+        }
+    }
+}
+
+/// The suffix of a diffusion profile file.
+pub const DIFFUSION_SUFFIX: &str = ".diffusion.ron";
+
+impl DiffusionProfileDesc {
+    pub fn load(path: &Path) -> Result<Self, SceneError> {
+        let text = ackee_vfs::read_to_string(path).map_err(|source| SceneError::Io {
+            path: path.into(),
+            source,
+        })?;
+        Self::parse(&text, path)
+    }
+
+    pub fn parse(text: &str, path: &Path) -> Result<Self, SceneError> {
+        let profile: Self = ron::from_str(text).map_err(|e| SceneError::Parse {
+            path: path.into(),
+            message: e.to_string(),
+        })?;
+        if profile.scattering_distance.iter().any(|d| *d < 0.0) {
+            return Err(SceneError::Parse {
+                path: path.into(),
+                message: "a scattering distance is millimeters and cannot be negative".into(),
+            });
+        }
+        Ok(profile)
+    }
+
+    pub fn to_ron(&self) -> String {
+        let config = ron::ser::PrettyConfig::new().struct_names(false);
+        ron::ser::to_string_pretty(self, config).expect("diffusion profiles always serialize")
+    }
 }
 
 /// The glTF material extensions, as a material file writes them.
@@ -813,6 +882,7 @@ impl Default for MaterialDesc {
             roughness_parameter: None,
             emissive_parameter: None,
             layers: MaterialLayersDesc::default(),
+            diffusion: None,
         }
     }
 }

@@ -103,6 +103,41 @@ fn debug_color(in: VertexOut, albedo: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
     }
 }
 
+// Light that went into a thin part and came out the other side.
+//
+// A leaf held up to the sun, an ear against a window, a hand over a torch: the light is
+// behind the surface, so `n . l` is negative and the direct term is zero, and yet the surface
+// glows. The term is a lobe about `-l` -- what is straight behind is brightest -- falling off
+// through the thickness the material's map gives.
+fn translucency(
+    n: vec3<f32>,
+    v: vec3<f32>,
+    l: vec3<f32>,
+    radiance: vec3<f32>,
+    thickness: f32,
+) -> vec3<f32> {
+    // Looking towards the light through the surface is the bright direction.
+    let back = pow(clamp(dot(v, -l), 0.0, 1.0), 4.0) + 0.25;
+    // How much survives the trip: thicker is dimmer, exponentially.
+    let through = exp(-max(thickness, 0.0) * 4.0);
+    return material_transmission_tint() * radiance * back * through;
+}
+
+// Wrap lighting: the terminator softened and reddened, which is what a diffusion profile does
+// seen from one pixel rather than across a neighbourhood.
+//
+// The Downlevel tier has no second pass to spend on a screen-space blur, so it does this
+// instead. It is the same idea -- light arriving from just past the terminator still lights
+// this pixel, in the colour that survived the trip -- done locally.
+fn wrap_diffuse(n_dot_l: f32, radiance: vec3<f32>, albedo: vec3<f32>) -> vec3<f32> {
+    let wrap = 0.5;
+    let wrapped = clamp((n_dot_l + wrap) / ((1.0 + wrap) * (1.0 + wrap)), 0.0, 1.0);
+    // The colour that survives is the profile's, weighted towards where the wrap is doing the
+    // work: at the terminator, where `n . l` is near zero.
+    let tint = mix(vec3<f32>(1.0), material_transmission_tint(), clamp(1.0 - n_dot_l * 2.0, 0.0, 1.0));
+    return albedo * radiance * wrapped * tint / PI;
+}
+
 // What a transmissive surface shows through itself.
 //
 // The view direction is bent by the index of refraction, and where the bent ray leaves the
@@ -266,6 +301,27 @@ fn shade_lit(in: VertexOut, front_facing: bool, screen_ao: f32) -> vec4<f32> {
     }
     // The dynamic probes, where they reach, over whichever of those answered.
     ambient = dynamic_ambient(ambient, in.clip_position, in.world_position, n, v, albedo.rgb, metallic, shading_roughness, f0) * occlusion;
+
+    // A surface light goes into rather than off: what came through the thin parts, and --
+    // where there is no screen-space blur to do it across a neighbourhood -- the terminator
+    // softened and reddened in place.
+    if material_scatters() {
+        let thickness = material_thickness(layer_map) * material_thickness_scale();
+        direct += translucency(n, v, l, frame.light_color.rgb, thickness);
+        for (var i = 0u; i < frame.light_counts.x; i++) {
+            direct += translucency(
+                n,
+                v,
+                normalize(-frame.extra_directions[i].xyz),
+                frame.extra_colors[i].rgb,
+                thickness,
+            );
+        }
+#ifndef TIER_FULL
+        direct += wrap_diffuse(dot(n, l), frame.light_color.rgb, albedo.rgb)
+            * shadow_factor(in.world_position, geometry_normal, n_dot_l, view_depth);
+#endif
+    }
 
     var color = direct * PI + ambient + material_emissive_factor() * emissive_map;
     var alpha = albedo.a;

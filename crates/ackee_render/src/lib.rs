@@ -39,12 +39,14 @@ pub mod shader;
 pub mod shadows;
 pub mod terrain;
 pub mod ui;
+pub mod virtual_geometry;
+mod virtual_geometry_cpu;
 pub mod voxel;
 
 pub use caps::{RenderCaps, Tier};
 pub use components::{
     Camera, Camera2d, DirectionalLight, MAX_DIRECTIONAL_LIGHTS, MAX_JOINTS, MeshRenderer,
-    PointLight, ReflectionProbe, SkinnedMeshRenderer, SpotLight, Sprite,
+    PointLight, ReflectionProbe, SkinnedMeshRenderer, SpotLight, Sprite, VirtualMeshRenderer,
 };
 pub use debug_lines::DebugLine;
 pub use error::RenderError;
@@ -68,6 +70,9 @@ pub use renderer::{
 pub use terrain::{
     GpuTerrain, TerrainDesc, TerrainLayerLook, TerrainLayerTextures, TerrainRenderer,
     TerrainTextureMisfit,
+};
+pub use virtual_geometry::{
+    PAGE_BYTES, PAGE_WORDS, StreamingSettings, VirtualMesh, VirtualSettings,
 };
 
 pub use ddgi::{

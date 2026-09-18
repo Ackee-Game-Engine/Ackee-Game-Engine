@@ -78,8 +78,48 @@ pub struct EnvironmentDesc {
         skip_serializing_if = "Option::is_none"
     )]
     pub reflections: Option<ReflectionsDesc>,
+    /// How virtual geometry picks its cut of a cluster DAG and how many pages it keeps
+    /// resident. The defaults are what a scene without the section gets, so a scene with a
+    /// virtual model needs nothing here.
+    #[serde(skip_serializing_if = "is_default")]
+    pub virtual_geometry: VirtualGeometryDesc,
     /// Seed for gameplay random numbers and particles, so runs repeat exactly.
     pub seed: u32,
+}
+
+/// Scene-wide settings for virtual geometry ([`MeshDesc::Virtual`]).
+///
+/// These live in the scene's `environment` because that is where every other scene-wide
+/// rendering setting lives; `ackee.toml` describes the project and the window, not the frame.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VirtualGeometryDesc {
+    /// The screen error in pixels a cluster is allowed before the traversal expands it.
+    ///
+    /// One pixel is the default and is what "as fine as the screen can show" means: a cluster
+    /// whose simplification moved the surface by less than a pixel cannot be told from its
+    /// children. Raising it trades detail for triangles, which is the one dial a scene that
+    /// misses its frame budget should reach for.
+    pub error: f32,
+    /// Cluster pages kept resident at most, in mebibytes. Pages are 128 KiB, so the default is
+    /// four thousand of them.
+    ///
+    /// The renderer keeps this under what the device will bind as one storage buffer and says
+    /// so when it has to; a budget past that is a wish, not a promise.
+    pub page_budget_mib: u32,
+    /// Page reads running at once. Low enough that a burst of requests does not swamp the I/O
+    /// workers the rest of the engine shares.
+    pub max_pending_reads: u32,
+}
+
+impl Default for VirtualGeometryDesc {
+    fn default() -> Self {
+        Self {
+            error: 1.0,
+            page_budget_mib: 512,
+            max_pending_reads: 8,
+        }
+    }
 }
 
 /// How reflections are traced.
@@ -223,6 +263,7 @@ impl Default for EnvironmentDesc {
             anti_aliasing: AntiAliasingDesc::None,
             dynamic_gi: false,
             reflections: None,
+            virtual_geometry: VirtualGeometryDesc::default(),
             seed: 1,
         }
     }
@@ -477,7 +518,10 @@ impl ModelSettings {
             path: path.into(),
             message: e.to_string(),
         })?;
-        if settings.error.is_some_and(|error| error <= 0.0 || !error.is_finite()) {
+        if settings
+            .error
+            .is_some_and(|error| error <= 0.0 || !error.is_finite())
+        {
             return Err(SceneError::Parse {
                 path: path.into(),
                 message: "`error` is a screen error in pixels and must be above zero".into(),

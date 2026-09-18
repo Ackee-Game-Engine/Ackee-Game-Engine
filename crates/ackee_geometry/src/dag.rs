@@ -87,6 +87,22 @@ pub struct Cluster {
     /// the same test a meshlet's cone is ([`meshlet_cone_culled`] in `common/meshlet.wgsl`).
     pub cone_axis: [f32; 3],
     pub cone_cutoff: f32,
+    /// The sphere the cluster's **error** is measured against, which is the sphere of the
+    /// whole group that produced it rather than the cluster's own.
+    ///
+    /// This is what makes a cut consistent. Whether a cluster is fine enough is decided by
+    /// projecting its error onto the screen, and every cluster a group produced has to reach
+    /// the same answer — if one of them were expanded and its neighbour were not, the boundary
+    /// between them would be interior to the group, where nothing was locked, and there would
+    /// be a crack. Sharing the error is not enough: a shared *distance* is needed too, so the
+    /// sphere is the group's.
+    ///
+    /// The spheres nest — a group's contains its children's — which is what makes the
+    /// projected error monotonic towards the root as well as the error itself. Without that,
+    /// a parent group could project *below* a child's and the traversal would stop at a level
+    /// it had already decided was too coarse.
+    pub lod_center: [f32; 3],
+    pub lod_radius: f32,
     /// How far this cluster's geometry has drifted from the source mesh, in the mesh's own
     /// units: the largest of the simplification that produced it and the errors of the
     /// clusters it replaced. Zero at level 0, which holds the source triangles themselves.
@@ -290,6 +306,8 @@ struct RawCluster {
     triangles: Vec<[u8; 3]>,
     center: Vec3,
     radius: f32,
+    lod_center: Vec3,
+    lod_radius: f32,
     cone_axis: Vec3,
     cone_cutoff: f32,
     error: f32,
@@ -358,6 +376,23 @@ impl Built {
                 .fold(0.0f32, |most, &c| most.max(self.clusters[c as usize].error));
             // Monotonic by construction: a parent's error is at least every child's.
             let error = child_error.max(result.error);
+            // The sphere the whole group's error is measured against: one that contains every
+            // child's own sphere *and* every child's LOD sphere, so the spheres nest all the
+            // way to the root and a coarser level can never project a smaller error.
+            let (lod_center, lod_radius) = {
+                let mut bounds = Bounds::EMPTY;
+                for &child in &children {
+                    let child = &self.clusters[child as usize];
+                    for (center, radius) in [
+                        (child.center, child.radius),
+                        (child.lod_center, child.lod_radius),
+                    ] {
+                        bounds.grow(center - Vec3::splat(radius));
+                        bounds.grow(center + Vec3::splat(radius));
+                    }
+                }
+                bounds.bounding_sphere()
+            };
 
             let mut triangles: Vec<[u32; 3]> = result.mesh.triangles().collect();
             let positions: Vec<Vec3> = result
@@ -391,6 +426,8 @@ impl Built {
                 let cluster = emit(&group, &result.mesh.vertices, depth, material, error);
                 self.clusters.push(RawCluster {
                     group: group_index,
+                    lod_center,
+                    lod_radius,
                     ..cluster
                 });
             }
@@ -456,6 +493,8 @@ impl Built {
             clusters.push(Cluster {
                 center: raw.center.to_array(),
                 radius: raw.radius,
+                lod_center: raw.lod_center.to_array(),
+                lod_radius: raw.lod_radius,
                 cone_axis: raw.cone_axis.to_array(),
                 cone_cutoff: raw.cone_cutoff,
                 error: raw.error,
@@ -566,6 +605,11 @@ fn emit(
         triangles: indices,
         center,
         radius,
+        // A level 0 cluster has no group behind it and an error of zero, so its LOD sphere is
+        // never projected against anything; its own is the honest answer and the one the
+        // nesting is built up from.
+        lod_center: center,
+        lod_radius: radius,
         cone_axis,
         cone_cutoff,
         error,
@@ -796,6 +840,50 @@ mod tests {
         wanted.sort_unstable();
         assert_eq!(seen, wanted, "level 0 is the source mesh");
         assert_eq!(dag.source_triangles as usize, mesh.triangle_count());
+    }
+
+    /// The projected error has to be monotonic as well as the error: a group's LOD sphere
+    /// contains its children's, so a coarser level is never *further* away and can never
+    /// project a smaller error than the level it replaced.
+    #[test]
+    fn lod_spheres_nest_towards_the_root() {
+        let dag = build(&[part(grid(64))]).expect("a DAG");
+        for group in &dag.groups {
+            let children =
+                &dag.group_children[group.first_child as usize..][..group.child_count as usize];
+            // Every cluster a group produced shares the group's sphere, or two of them could
+            // disagree about whether to expand and leave a crack between them.
+            let parents: Vec<&Cluster> = dag
+                .clusters
+                .iter()
+                .filter(|c| {
+                    c.group != NO_GROUP && std::ptr::eq(&dag.groups[c.group as usize], group)
+                })
+                .collect();
+            for pair in parents.windows(2) {
+                assert_eq!(pair[0].lod_center, pair[1].lod_center);
+                assert_eq!(pair[0].lod_radius, pair[1].lod_radius);
+                assert_eq!(pair[0].error, pair[1].error);
+            }
+            let Some(parent) = parents.first() else {
+                continue;
+            };
+            let centre = Vec3::from(parent.lod_center);
+            for &child in children {
+                let child = &dag.clusters[child as usize];
+                for (center, radius) in [
+                    (child.center, child.radius),
+                    (child.lod_center, child.lod_radius),
+                ] {
+                    let distance = centre.distance(Vec3::from(center)) + radius;
+                    assert!(
+                        distance <= parent.lod_radius + 1e-3,
+                        "a child's sphere reaches {distance} outside its group's {}",
+                        parent.lod_radius
+                    );
+                }
+            }
+        }
     }
 
     #[test]

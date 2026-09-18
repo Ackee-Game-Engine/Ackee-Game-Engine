@@ -19,7 +19,7 @@ use ackee_render::{
     Camera, Camera2d, DirectionalLight, GpuMesh, GpuTexture, Material, MaterialDesc,
     MaterialTemplate, MaterialTexture, MeshRenderer, ParticleEmitter, PointLight, Renderer,
     SkinnedMeshRenderer, SpotLight, Sprite, TerrainDesc, TerrainLayerLook, TerrainLayerTextures,
-    TerrainRenderer, TextureOptions,
+    TerrainRenderer, TextureOptions, VirtualMeshRenderer,
 };
 use ackee_scene::format::MaterialDesc as SceneMaterial;
 use ackee_scene::format::{
@@ -1001,6 +1001,19 @@ fn apply_environment_in(world: &mut World, environment: EnvironmentDesc, asset_r
         if renderer.probe_settings() != probes {
             renderer.set_probe_settings(probes);
         }
+        let virtual_geometry = ackee_render::VirtualSettings {
+            error: environment.virtual_geometry.error,
+            streaming: ackee_render::StreamingSettings {
+                // The budget is written in mebibytes, which is how a person thinks about
+                // memory; the streamer counts pages, which is how it spends it.
+                page_budget: (u64::from(environment.virtual_geometry.page_budget_mib) * 1024 * 1024
+                    / ackee_render::PAGE_BYTES) as u32,
+                max_pending_reads: environment.virtual_geometry.max_pending_reads,
+            },
+        };
+        if renderer.virtual_geometry_settings() != virtual_geometry {
+            renderer.set_virtual_geometry(virtual_geometry);
+        }
     }
     if let Some(physics) = world.resource_mut::<Physics>() {
         physics.set_gravity(Vec3::from(environment.gravity));
@@ -1585,6 +1598,8 @@ struct RenderAssetCache {
     material_files: HashMap<PathBuf, SceneMaterial>,
     /// Meshes loaded from glTF files.
     model_meshes: HashMap<PathBuf, Handle<GpuMesh>>,
+    /// Cluster DAGs loaded from `*.ackgeo` files, by the model they belong to.
+    virtual_meshes: HashMap<PathBuf, Handle<ackee_render::VirtualMesh>>,
     models: HashMap<PathBuf, ModelData>,
     /// Skeletons and clips of skinned glTF models, shared by their animators.
     skinned: HashMap<PathBuf, SharedAnimation>,
@@ -1813,6 +1828,37 @@ pub fn reload_changed_render_assets(world: &mut World) {
     world.insert_resource(cache);
 }
 
+/// Loads (once) a model's cluster DAG and takes it into the renderer.
+///
+/// `None` where the device cannot drive itself, where the model was never cooked as virtual
+/// geometry, or where the file will not decode — all of which are "draw it the ordinary way"
+/// rather than errors, so a scene is never blank because of them.
+///
+/// The materials handed over are empty: a cluster's material index then falls back to the one
+/// its entity names, which is the only material a single-material model has. Per-material
+/// virtual models wait for the pass that bins a frame by material.
+fn virtual_mesh(
+    cache: &mut RenderAssetCache,
+    renderer: &mut Renderer,
+    model: &Path,
+) -> Option<Handle<ackee_render::VirtualMesh>> {
+    if let Some(handle) = cache.virtual_meshes.get(model) {
+        return Some(*handle);
+    }
+    let name = ackee_geometry::geometry_name(&model.to_string_lossy());
+    let bytes = ackee_vfs::read(&name).ok()?;
+    let header = match ackee_geometry::decode(&bytes) {
+        Ok(header) => header,
+        Err(error) => {
+            ackee_core::log::warn!(%error, asset = %name, "cannot load virtual geometry");
+            return None;
+        }
+    };
+    let handle = renderer.upload_virtual_mesh(&name, &header, Vec::new())?;
+    cache.virtual_meshes.insert(model.to_owned(), handle);
+    Some(handle)
+}
+
 fn mesh_desc_path(mesh: &MeshDesc) -> Option<&str> {
     mesh.model()
 }
@@ -1986,6 +2032,26 @@ fn attach_mesh(
         .remove_resource::<RenderAssetCache>()
         .expect("inserted above");
     let renderer = world.resource_mut::<Renderer>().expect("checked above");
+
+    // A virtual model is a cluster DAG rather than a mesh, wherever the device can draw one.
+    // Where it cannot — a Downlevel GPU, or a pack cooked before the model was made virtual —
+    // it falls through to the vertex path below and draws its source mesh, which is the same
+    // picture at a cost the phase exists to avoid.
+    if let MeshDesc::Virtual(path) = mesh
+        && let Some(asset) = virtual_mesh(&mut cache, renderer, &asset_root.join(path))
+    {
+        let model_path = asset_root.join(path);
+        let material = shared_material(
+            &mut cache,
+            renderer,
+            asset_root,
+            desc.material.as_ref(),
+            Some(&model_path),
+        );
+        let _ = world.insert(entity, VirtualMeshRenderer { asset, material });
+        world.insert_resource(cache);
+        return;
+    }
 
     let key = format!("{mesh:?}");
     let mesh_handle = match cache.meshes.get(&key) {

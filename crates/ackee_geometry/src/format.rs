@@ -26,7 +26,7 @@ pub const GEOMETRY_VERSION: u32 = 1;
 pub const PAGE_WORDS: usize = 32 * 1024;
 
 /// Fields a [`Cluster`] is written as, which is also how many words one takes.
-const CLUSTER_WORDS: usize = 18;
+const CLUSTER_WORDS: usize = 22;
 
 /// The suffix of a virtual geometry asset, beside the model it was built from.
 pub const GEOMETRY_SUFFIX: &str = ".ackgeo";
@@ -66,6 +66,8 @@ pub fn encode(geometry: &VirtualGeometry) -> Vec<u8> {
     for cluster in &geometry.clusters {
         w.f32s(&cluster.center);
         w.f32(cluster.radius);
+        w.f32s(&cluster.lod_center);
+        w.f32(cluster.lod_radius);
         w.f32s(&cluster.cone_axis);
         w.f32(cluster.cone_cutoff);
         w.f32(cluster.error);
@@ -170,6 +172,8 @@ pub fn decode(bytes: &[u8]) -> Result<GeometryHeader, String> {
             Ok(Cluster {
                 center: r.f32s()?,
                 radius: r.f32()?,
+                lod_center: r.f32s()?,
+                lod_radius: r.f32()?,
                 cone_axis: r.f32s()?,
                 cone_cutoff: r.f32()?,
                 error: r.f32()?,
@@ -418,9 +422,9 @@ mod tests {
         // A cluster pointing past its page must be caught here, not by a shader.
         let mut past = bytes.clone();
         // The header is the magic, five counts, the bounds and five more counts; the first
-        // cluster's `vertex_offset` is its fifteenth word.
+        // cluster's `vertex_offset` is its nineteenth word.
         let cluster = 8 + 5 * 4 + 24 + 5 * 4;
-        past[cluster + 14 * 4..cluster + 15 * 4].copy_from_slice(&u32::MAX.to_le_bytes());
+        past[cluster + 18 * 4..cluster + 19 * 4].copy_from_slice(&u32::MAX.to_le_bytes());
         assert!(decode(&past).is_err());
     }
 }

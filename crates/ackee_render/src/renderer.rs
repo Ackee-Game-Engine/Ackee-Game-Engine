@@ -17,7 +17,7 @@ use crate::clustered::gpu::{ClusterData, ClusterShaders, FrameResources, frame_l
 use crate::clustered::{BoundsInputs, CLUSTER_DIMS, CullLight, LightClusters};
 use crate::components::{
     Camera, Camera2d, DirectionalLight, MAX_DIRECTIONAL_LIGHTS, MAX_JOINTS, MeshRenderer,
-    PointLight, SkinnedMeshRenderer, SpotLight, Sprite,
+    PointLight, SkinnedMeshRenderer, SpotLight, Sprite, VirtualMeshRenderer,
 };
 use crate::ddgi::{ProbeSettings, ProbeShaders, ProbeSnapshot, ProbeVolumes};
 use crate::error::RenderError;
@@ -36,6 +36,9 @@ use crate::screen_space::{MotionVertexLayouts, MotionView, ScreenShaders, Screen
 use crate::shader::{ShaderError, ShaderSources};
 use crate::shadows::{
     CASCADE_SIZE, LOCAL_SHADOW_LAYERS_PER_LIGHT, LOCAL_SHADOW_SIZE, MAX_SHADOW_VIEWS, ShadowMaps,
+};
+use crate::virtual_geometry::{
+    StreamingSettings, VirtualGeometryRenderer, VirtualMesh, VirtualSettings,
 };
 use crate::voxel::{
     VoxelClipmap, VoxelGround, VoxelObject, VoxelPipelineLayouts, VoxelSettings, VoxelShaders,
@@ -599,6 +602,8 @@ pub(crate) struct FramePacket<'w> {
 #[derive(Default)]
 pub(crate) struct FrameContent<'w> {
     meshes: Vec<(Option<Entity>, Mat4, MeshRenderer)>,
+    /// Virtual geometry instances: the DAG each one names, and where it is.
+    virtual_meshes: Vec<(Option<Entity>, Mat4, VirtualMeshRenderer)>,
     skinned: Vec<(Option<Entity>, Mat4, &'w SkinnedMeshRenderer)>,
     sprites: Vec<(Mat4, Sprite)>,
     particles: Vec<&'w ParticleEmitter>,
@@ -686,6 +691,9 @@ pub struct Renderer {
     sampler: wgpu::Sampler,
 
     meshes: Pool<GpuMesh>,
+    /// Loaded virtual geometry assets: a cluster DAG each, whose descriptors are resident
+    /// and whose pages stream.
+    virtual_meshes: Pool<VirtualMesh>,
     textures: Pool<GpuTexture>,
     materials: Pool<Material>,
     white_texture: Handle<GpuTexture>,
@@ -763,6 +771,11 @@ pub struct Renderer {
     /// The GPU-driven meshlet path: the culling passes and the buffers they fill. `None` where
     /// the device cannot drive itself, which is every Downlevel one.
     meshlets: Option<MeshletRenderer>,
+    /// Virtual geometry's resident clusters and its page streamer. `None` where the device
+    /// cannot drive itself, which is where a virtual model falls back to the vertex path.
+    virtual_geometry: Option<VirtualGeometryRenderer>,
+    /// How virtual geometry picks its cut and how many pages it keeps, from the scene.
+    virtual_settings: VirtualSettings,
     /// What the meshlet path came to this frame, from the extraction to the draw.
     meshlet_frame: MeshletFrame,
     /// The buckets this frame's meshlet draws were grouped into, in draw order.
@@ -1084,6 +1097,12 @@ impl Renderer {
             cull.zip(hzb)
         };
         let meshlet_shaders = meshlet_modules(&device);
+        // Virtual geometry needs compute, storage buffers and indirect draws, which is what
+        // `gpu_driven` is. Built up front and left empty: a scene without a virtual model
+        // pays a few kilobytes of descriptors and nothing else.
+        let virtual_geometry = caps
+            .gpu_driven
+            .then(|| VirtualGeometryRenderer::new(&device, StreamingSettings::default()));
         let meshlets = meshlet_shaders.as_ref().map(|(cull, hzb)| {
             MeshletRenderer::new(
                 &device,
@@ -1348,6 +1367,7 @@ impl Renderer {
             frame_bind_group,
             sampler,
             meshes: Pool::new(),
+            virtual_meshes: Pool::new(),
             textures: Pool::new(),
             materials: Pool::new(),
             white_texture: Handle::from_raw_parts(u32::MAX, 0),
@@ -1378,6 +1398,8 @@ impl Renderer {
             geometry,
             ray_scene,
             meshlets,
+            virtual_geometry,
+            virtual_settings: VirtualSettings::default(),
             meshlet_frame: MeshletFrame::default(),
             meshlet_buckets: Vec::new(),
             meshlet_views,
@@ -2326,6 +2348,67 @@ impl Renderer {
 
     /// Uploads a mesh. Tangents are generated if it has none, and a missing second UV set
     /// repeats the first.
+    /// Takes a cooked cluster DAG for drawing, and returns the handle a
+    /// [`VirtualMeshRenderer`](crate::VirtualMeshRenderer) names it by.
+    ///
+    /// `name` is the pack name of the `*.ackgeo` header, which is what the streamer reads the
+    /// pages by; `materials` are the engine materials the DAG's own material indices select
+    /// from. `None` where the device cannot drive itself: a Downlevel GPU has no resident page
+    /// buffer, and a virtual model there draws its source mesh through the vertex path.
+    pub fn upload_virtual_mesh(
+        &mut self,
+        name: &str,
+        header: &ackee_geometry::GeometryHeader,
+        materials: Vec<Handle<Material>>,
+    ) -> Option<Handle<VirtualMesh>> {
+        let asset = self
+            .virtual_geometry
+            .as_mut()?
+            .insert(&self.device, &self.queue, name, header);
+        Some(
+            self.virtual_meshes
+                .insert(VirtualMesh::new(header.clone(), asset, materials)),
+        )
+    }
+
+    /// A loaded virtual geometry asset: its clusters, levels and pages, for the inspector and
+    /// the tools.
+    pub fn virtual_mesh(&self, handle: Handle<VirtualMesh>) -> Option<&VirtualMesh> {
+        self.virtual_meshes.get(handle)
+    }
+
+    /// Blocks until every cluster page read in progress has finished and been written in.
+    ///
+    /// For tools and tests that want a finished picture rather than a frame: a screenshot of a
+    /// scene whose pages were still arriving would show whatever had got there, and
+    /// `ackee parity` compares screenshots.
+    pub fn finish_virtual_streaming(&mut self) {
+        if let Some(virtual_geometry) = self.virtual_geometry.as_mut() {
+            virtual_geometry.finish_streaming(&self.queue);
+        }
+    }
+
+    /// Cluster page reads started since the renderer was made, which is what a test watching
+    /// the request loop settle counts.
+    pub fn virtual_page_reads(&self) -> u64 {
+        self.virtual_geometry
+            .as_ref()
+            .map_or(0, VirtualGeometryRenderer::reads_started)
+    }
+
+    /// How virtual geometry picks its cut of a DAG and how many pages it keeps resident, from
+    /// the scene's `environment`.
+    pub fn set_virtual_geometry(&mut self, settings: VirtualSettings) {
+        self.virtual_settings = settings;
+        if let Some(virtual_geometry) = self.virtual_geometry.as_mut() {
+            virtual_geometry.set_streaming(settings.streaming);
+        }
+    }
+
+    pub fn virtual_geometry_settings(&self) -> VirtualSettings {
+        self.virtual_settings
+    }
+
     pub fn upload_mesh(&mut self, mesh: &MeshData) -> Handle<GpuMesh> {
         let generated;
         let tangents = if mesh.has_tangents() {
@@ -2939,6 +3022,16 @@ impl Renderer {
                 )>()
                 .map(|(e, t, g, i, r)| (Some(e), render_transform(t, g, i, alpha).matrix(), *r))
                 .collect(),
+            virtual_meshes: world
+                .query_ref::<(
+                    Entity,
+                    &Transform,
+                    Option<&GlobalTransform>,
+                    Option<&Interpolated>,
+                    &VirtualMeshRenderer,
+                )>()
+                .map(|(e, t, g, i, r)| (Some(e), render_transform(t, g, i, alpha).matrix(), *r))
+                .collect(),
             skinned: world
                 .query_ref::<(
                     Entity,
@@ -3011,6 +3104,51 @@ impl Renderer {
             .view
     }
 
+    /// The cluster pages this frame's virtual geometry wants, over every instance of it.
+    ///
+    /// The traversal runs per instance, in the model's own space, so an instance's own
+    /// transform decides how fine its cut is: two copies of the same statue at different
+    /// distances pick different cuts of the same DAG and ask for different pages.
+    fn virtual_page_requests(
+        &self,
+        camera: &FrameCamera,
+        content: &FrameContent<'_>,
+    ) -> Vec<crate::virtual_geometry::PageId> {
+        let Some(virtual_geometry) = self.virtual_geometry.as_ref() else {
+            return Vec::new();
+        };
+        // Pixels one world unit covers at one unit from the camera: the projection's vertical
+        // scale times half the screen. An orthographic frame has no distance falloff to speak
+        // of and takes the same scale, which errs towards drawing finer clusters.
+        let pixels = camera.projection.y_axis.y * self.height as f32 * 0.5;
+        let mut requests = Vec::new();
+        for (_, model, renderer) in &content.virtual_meshes {
+            let Some(mesh) = self.virtual_meshes.get(renderer.asset) else {
+                continue;
+            };
+            let inverse = model.inverse();
+            // The largest the model scales an axis, which is what a model-space error becomes
+            // on the screen. Taking the largest keeps the cut conservative under a non-uniform
+            // scale.
+            let scale = [model.x_axis, model.y_axis, model.z_axis]
+                .iter()
+                .map(|axis| axis.truncate().length())
+                .fold(0.0f32, f32::max);
+            let view = crate::virtual_geometry_cpu::ClusterView {
+                camera: inverse.transform_point3(camera.position),
+                scale: pixels * scale,
+                error: self.virtual_settings.error.max(1e-3),
+                frustum: Some(Frustum::new(&(camera.view_proj * *model))),
+            };
+            let asset = mesh.asset();
+            let selection = crate::virtual_geometry_cpu::select(mesh.header(), &view, &|page| {
+                virtual_geometry.resident_page(asset, page)
+            });
+            requests.extend(selection.requested.into_iter().map(|page| (asset, page)));
+        }
+        requests
+    }
+
     fn draw(
         &mut self,
         camera: &FrameCamera,
@@ -3043,6 +3181,14 @@ impl Renderer {
             },
             Target::Offscreen { .. } => None,
         };
+
+        // Cluster pages the last frames asked for, read on the VFS workers and written into
+        // the resident buffer. Before anything else in the frame: a page that arrives now is
+        // a page this frame's traversal can expand into.
+        let virtual_requests = self.virtual_page_requests(camera, &content);
+        if let Some(virtual_geometry) = self.virtual_geometry.as_mut() {
+            virtual_geometry.stream(&self.device, &self.queue, &virtual_requests);
+        }
 
         let color = light.color.map(|c| c * light.intensity);
         let (view_proj, camera_position, clear_color) =
@@ -3815,6 +3961,18 @@ impl Renderer {
                 self.meshlet_frame.meshlets.saturating_sub(counts.visible)
             }),
             meshlets_occluded: meshlet_counts.map_or(0, |counts| counts.occluded),
+            vg_pages_resident: self
+                .virtual_geometry
+                .as_ref()
+                .map_or(0, VirtualGeometryRenderer::resident),
+            vg_pages_requested: self
+                .virtual_geometry
+                .as_ref()
+                .map_or(0, VirtualGeometryRenderer::requested),
+            vg_page_budget: self
+                .virtual_geometry
+                .as_ref()
+                .map_or(0, VirtualGeometryRenderer::budget),
             forward_draws: forward_batches.len() as u32,
             shadow_casters: shadow_casters.iter().map(|c| c.len() as u32).sum(),
             shadow_draws: shadow_batches.iter().map(|b| b.len() as u32).sum(),
@@ -4819,6 +4977,9 @@ impl Renderer {
             .execute_timed(device, &mut encoder, graph_pool, timer)
             .expect("the frame graph is well formed");
         // The counters, copied out where the next frame can read them without waiting.
+        if let Some(virtual_geometry) = self.virtual_geometry.as_ref() {
+            virtual_geometry.record_readback(&mut encoder);
+        }
         if let Some(meshlets) = self
             .meshlets
             .as_ref()
@@ -4837,6 +4998,9 @@ impl Renderer {
             .filter(|_| !self.meshlet_frame.is_empty())
         {
             meshlets.start_readback();
+        }
+        if let Some(virtual_geometry) = self.virtual_geometry.as_mut() {
+            virtual_geometry.start_readback();
         }
         if let (Some(timer), Some(timestamps)) = (self.gpu_timer.as_mut(), timestamps) {
             timer.submitted(timestamps);

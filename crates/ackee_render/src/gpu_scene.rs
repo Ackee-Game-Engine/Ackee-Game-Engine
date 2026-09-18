@@ -196,6 +196,19 @@ pub struct RenderStats {
     /// into account — which is what `docs/perf.md` should report rather than what a scene
     /// asked for.
     pub vg_page_budget: u32,
+    /// Virtual models the frame offered the traversal.
+    pub vg_instances: u32,
+    /// Clusters the traversal's cut came to, counted on the GPU and read back a frame or two
+    /// late. This is what a virtual model costs a frame: not the triangles its file holds.
+    pub vg_clusters: u32,
+    /// Of those, the ones drawn coarser than the cut asked for because a child's page had not
+    /// arrived. A number that stays above zero while the camera is still is a budget too
+    /// small or a disk too slow.
+    pub vg_clusters_coarse: u32,
+    /// How the cut split between the two rasterizers: large clusters through the mesh or
+    /// vertex pipeline, small ones through the compute rasterizer.
+    pub vg_clusters_hardware: u32,
+    pub vg_clusters_software: u32,
     /// Terrain quadtree nodes drawn in the forward pass.
     pub terrain_nodes: u32,
     /// Terrain nodes drawn into the shadow cascades, summed over the cascades.

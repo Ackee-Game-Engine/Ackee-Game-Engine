@@ -584,6 +584,32 @@ impl MeshletRenderer {
         &self.draw_layout
     }
 
+    /// The depth pyramid as virtual geometry's traversal is told about it, or `None` until a
+    /// frame has filled one. The two paths draw into the same targets, so what hid a meshlet
+    /// hides a cluster and there is no reason to build a second pyramid.
+    pub fn virtual_pyramid(&self) -> Option<crate::virtual_cull::VirtualPyramid> {
+        let shape = self.pyramid.as_ref().and_then(DepthPyramid::view)?;
+        Some(crate::virtual_cull::VirtualPyramid {
+            size: shape.size,
+            levels: shape.levels,
+            view_proj: shape.view_proj,
+        })
+    }
+
+    /// The pyramid's texture, or the 1x1 stand-in, so a bind group has the same shape whether
+    /// there is a pyramid or not.
+    pub fn pyramid_or_empty(&self) -> &wgpu::TextureView {
+        match self.pyramid.as_ref().filter(|p| p.filled) {
+            Some(pyramid) => &pyramid.view,
+            None => &self.empty_pyramid,
+        }
+    }
+
+    /// Bumped whenever the pyramid is remade, so a bind group holding the old one is rebuilt.
+    pub fn pyramid_generation(&self) -> u64 {
+        self.pyramid_generation
+    }
+
     /// The counts the GPU last reported.
     pub fn counts(&self) -> MeshletCounts {
         self.counts

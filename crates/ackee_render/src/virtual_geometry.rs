@@ -117,6 +117,8 @@ pub struct VirtualMesh {
     header: GeometryHeader,
     /// Which asset this is in the streamer's list, which is what a page id names.
     asset: u32,
+    /// Where it landed in the shared resident arrays.
+    placed: InsertedAsset,
     /// Model-space bounds, for culling the whole thing at once.
     bounds: Aabb,
     /// The materials its clusters' material indices select from, from the model the DAG was
@@ -128,7 +130,7 @@ impl VirtualMesh {
     /// A loaded asset, from its header and where the resident buffers put it.
     pub(crate) fn new(
         header: GeometryHeader,
-        asset: u32,
+        placed: InsertedAsset,
         materials: Vec<Handle<Material>>,
     ) -> Self {
         Self {
@@ -137,9 +139,15 @@ impl VirtualMesh {
                 max: header.bounds_max.into(),
             },
             header,
-            asset,
+            asset: placed.asset,
+            placed,
             materials,
         }
+    }
+
+    /// Where the asset's clusters, groups and roots sit in the shared arrays.
+    pub(crate) fn placed(&self) -> &InsertedAsset {
+        &self.placed
     }
 
     pub fn bounds(&self) -> Aabb {
@@ -549,6 +557,30 @@ impl PageStreamer {
     }
 }
 
+/// The buffers a traversal and a draw bind.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct VirtualBuffers<'a> {
+    pub page_table: &'a wgpu::Buffer,
+    pub clusters: &'a wgpu::Buffer,
+    pub groups: &'a wgpu::Buffer,
+    pub children: &'a wgpu::Buffer,
+}
+
+/// Where an asset landed in the resident arrays.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct InsertedAsset {
+    pub asset: u32,
+    pub cluster_offset: u32,
+    pub group_offset: u32,
+    /// Groups the asset has, which is how many claim words an instance of it needs.
+    pub group_count: u32,
+    /// Its first entry in the page table.
+    pub page_offset: u32,
+    /// Its roots, in the child array.
+    pub root_offset: u32,
+    pub root_count: u32,
+}
+
 /// Reads one page through the VFS and checks it is the length the header said.
 fn read_page(name: &str, words: usize) -> Result<Vec<u32>, String> {
     let bytes = ackee_vfs::read(name).map_err(|e| format!("cannot read `{name}`: {e}"))?;
@@ -798,14 +830,6 @@ mod tests {
     }
 }
 
-/// Page requests the traversal can write in one frame. Past that a request is dropped and the
-/// frame draws a coarser cluster, which is what a frame that wants more than it can have
-/// should do anyway.
-const MAX_REQUESTS: u32 = 4096;
-
-/// Words the request buffer holds: a count, then a pair per request.
-const REQUEST_WORDS: u64 = 1 + MAX_REQUESTS as u64 * 2;
-
 /// The resident side of virtual geometry: the buffers a traversal reads, and the streamer that
 /// keeps them filled.
 ///
@@ -828,29 +852,14 @@ pub(crate) struct VirtualGeometryRenderer {
     children: wgpu::Buffer,
     child_capacity: u32,
     child_count: u32,
-    /// What the traversal could not draw: a count, then a pair of asset and page per request.
-    requests: wgpu::Buffer,
-    /// A copy of the requests, mapped without blocking.
-    readback: wgpu::Buffer,
-    readback_state: RequestState,
-    readback_ready: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    /// The last requests that arrived, which is a frame or two old.
-    wanted: Vec<PageId>,
     streamer: PageStreamer,
     /// Where each asset's block of the page table starts.
     asset_pages: Vec<u32>,
     /// Pages the device will bind as one storage buffer.
     device_pages: u32,
     /// Bumped whenever a buffer is reallocated: every bind group made against the old one is
-    /// stale. Read by the traversal, which binds them.
-    #[allow(dead_code, reason = "the traversal that binds these buffers reads it")]
+    /// stale.
     generation: u64,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum RequestState {
-    Idle,
-    Mapping,
 }
 
 impl VirtualGeometryRenderer {
@@ -885,23 +894,6 @@ impl VirtualGeometryRenderer {
             children: storage(device, "ackee cluster children", 256),
             child_capacity: 64,
             child_count: 0,
-            requests: device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("ackee cluster page requests"),
-                size: REQUEST_WORDS * 4,
-                usage: wgpu::BufferUsages::STORAGE
-                    | wgpu::BufferUsages::COPY_DST
-                    | wgpu::BufferUsages::COPY_SRC,
-                mapped_at_creation: false,
-            }),
-            readback: device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("ackee cluster page requests readback"),
-                size: REQUEST_WORDS * 4,
-                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-                mapped_at_creation: false,
-            }),
-            readback_state: RequestState::Idle,
-            readback_ready: std::sync::Arc::default(),
-            wanted: Vec::new(),
             streamer,
             asset_pages: Vec::new(),
             device_pages,
@@ -955,7 +947,7 @@ impl VirtualGeometryRenderer {
         queue: &wgpu::Queue,
         name: &str,
         header: &GeometryHeader,
-    ) -> u32 {
+    ) -> InsertedAsset {
         let asset = self.streamer.add(name, header);
         let first_page = self.page_table_len;
         self.asset_pages.push(first_page);
@@ -1000,11 +992,16 @@ impl VirtualGeometryRenderer {
                 pad: 0,
             })
             .collect();
+        // The groups' children, and then the asset's roots, in the same array: the traversal
+        // is only promised eight storage buffers and needs every one of them, so the roots
+        // ride along behind the children rather than taking a binding of their own.
         let children: Vec<u32> = header
             .group_children
             .iter()
+            .chain(&header.roots)
             .map(|&child| cluster_offset + child)
             .collect();
+        let root_offset = child_offset + header.group_children.len() as u32;
 
         self.reserve(device, queue, clusters.len(), groups.len(), children.len());
         // A fresh page table block, with every page not resident yet.
@@ -1024,7 +1021,31 @@ impl VirtualGeometryRenderer {
         let roots: Vec<PageId> = self.streamer.root_pages(asset).collect();
         let changed = self.streamer.update(&[], &roots);
         self.apply(queue, &changed);
-        asset
+
+        InsertedAsset {
+            asset,
+            cluster_offset,
+            group_offset,
+            group_count: groups.len() as u32,
+            page_offset: first_page,
+            root_offset,
+            root_count: header.roots.len() as u32,
+        }
+    }
+
+    /// The buffers a traversal and a draw bind.
+    pub fn buffers(&self) -> VirtualBuffers<'_> {
+        VirtualBuffers {
+            page_table: &self.page_table,
+            clusters: &self.clusters,
+            groups: &self.groups,
+            children: &self.children,
+        }
+    }
+
+    /// Bumped when a buffer moves; bind groups older than this are stale.
+    pub fn generation(&self) -> u64 {
+        self.generation
     }
 
     /// Whether a page of an asset is in the resident buffer, which is what a traversal asks
@@ -1035,28 +1056,19 @@ impl VirtualGeometryRenderer {
 
     /// Advances streaming and writes what arrived into the resident buffer.
     ///
-    /// `requests` are what this frame's traversal wanted and could not have; they are taken
-    /// together with the ones the GPU wrote a frame or two ago, so a page is asked for by
-    /// whichever noticed first.
+    /// `requests` are what the traversal wanted and could not have, read back from the GPU a
+    /// frame or two ago ([`crate::virtual_cull`]).
     pub fn stream(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, requests: &[PageId]) {
-        self.poll_requests(device);
         // Room for what is wanted, up to the budget and what the device will bind.
         let slots = self.streamer.slot_target(
-            (self.streamer.resident_count() + requests.len() as u32 + self.wanted.len() as u32)
-                .next_power_of_two(),
+            (self.streamer.resident_count() + requests.len() as u32).next_power_of_two(),
             self.device_pages,
         );
         if slots > self.streamer.slots() {
             self.grow_pages(device, queue, slots);
         }
-        let mut wanted = std::mem::take(&mut self.wanted);
-        wanted.extend_from_slice(requests);
-        let changed = self.streamer.update(&wanted, &[]);
-        wanted.truncate(wanted.len() - requests.len());
-        self.wanted = wanted;
+        let changed = self.streamer.update(requests, &[]);
         self.apply(queue, &changed);
-        // The count goes back to nothing for the frame that is about to be recorded.
-        queue.write_buffer(&self.requests, 0, &0u32.to_le_bytes());
     }
 
     /// Writes an update's pages into their slots and the page table.
@@ -1077,54 +1089,6 @@ impl VirtualGeometryRenderer {
     fn write_table(&self, queue: &wgpu::Queue, (asset, page): PageId, slot: u32) {
         let at = self.asset_pages[asset as usize] + page;
         queue.write_buffer(&self.page_table, u64::from(at) * 4, &slot.to_le_bytes());
-    }
-
-    /// Copies the requests out, at the end of a frame.
-    pub fn record_readback(&self, encoder: &mut wgpu::CommandEncoder) {
-        if self.readback_state == RequestState::Idle {
-            encoder.copy_buffer_to_buffer(&self.requests, 0, &self.readback, 0, REQUEST_WORDS * 4);
-        }
-    }
-
-    /// Asks for the copy to be mapped, once the frame that made it has been submitted.
-    pub fn start_readback(&mut self) {
-        if self.readback_state != RequestState::Idle {
-            return;
-        }
-        self.readback_state = RequestState::Mapping;
-        let ready = self.readback_ready.clone();
-        ready.store(false, std::sync::atomic::Ordering::Release);
-        self.readback
-            .map_async(wgpu::MapMode::Read, .., move |result| {
-                ready.store(result.is_ok(), std::sync::atomic::Ordering::Release);
-            });
-    }
-
-    /// Takes whatever the last copy holds, without waiting for one that has not arrived.
-    fn poll_requests(&mut self, device: &wgpu::Device) {
-        if self.readback_state != RequestState::Mapping {
-            return;
-        }
-        let _ = device.poll(wgpu::PollType::Poll);
-        if !self
-            .readback_ready
-            .load(std::sync::atomic::Ordering::Acquire)
-        {
-            return;
-        }
-        {
-            let Ok(view) = self.readback.get_mapped_range(..) else {
-                return;
-            };
-            let words: &[u32] = bytemuck::cast_slice(&view);
-            // The count is what the traversal appended, which may be past the room there was.
-            let count = words[0].min(MAX_REQUESTS) as usize;
-            self.wanted.clear();
-            self.wanted
-                .extend((0..count).map(|at| (words[1 + at * 2], words[2 + at * 2])));
-        }
-        self.readback.unmap();
-        self.readback_state = RequestState::Idle;
     }
 
     /// Grows the resident page buffer, keeping the slots that are filled.

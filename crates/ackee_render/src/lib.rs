@@ -39,6 +39,7 @@ pub mod shader;
 pub mod shadows;
 pub mod terrain;
 pub mod ui;
+mod virtual_cull;
 pub mod virtual_geometry;
 mod virtual_geometry_cpu;
 pub mod voxel;

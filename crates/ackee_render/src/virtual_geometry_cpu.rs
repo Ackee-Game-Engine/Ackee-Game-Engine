@@ -43,9 +43,27 @@ pub(crate) struct ClusterView {
     /// The view frustum, in the model's own space. `None` culls nothing, which is what a
     /// test comparing the two traversals uses to take the frustum out of the question.
     pub frustum: Option<Frustum>,
+    /// Whether the normal cone may drop a cluster that is being drawn, as it may on the GPU.
+    /// Off for a shadow view, whose caster is drawn from both sides.
+    pub cone_culling: bool,
 }
 
 impl ClusterView {
+    /// Whether every triangle of a cluster faces away, widened by the angle its sphere
+    /// subtends — the same test `vg_cone_culled` makes.
+    pub fn cone_culled(&self, cluster: &ackee_geometry::Cluster) -> bool {
+        if !self.cone_culling || cluster.cone_cutoff >= 1.0 {
+            return false;
+        }
+        let to_cluster = Vec3::from(cluster.center) - self.camera;
+        let distance = to_cluster.length();
+        if distance <= cluster.radius {
+            return false;
+        }
+        (to_cluster / distance).dot(Vec3::from(cluster.cone_axis))
+            > cluster.cone_cutoff + cluster.radius / distance
+    }
+
     /// Pixels a cluster's error covers from this camera.
     ///
     /// The distance is to the *near side* of the cluster's bounding sphere, so a cluster the
@@ -107,7 +125,11 @@ pub(crate) fn select(
                 cluster.error,
             ) <= view.error;
             if fine_enough {
-                selection.drawn.push(index);
+                // The cone only ever drops a cluster that is being *drawn*: a coarse cluster
+                // that is expanded has children facing other ways.
+                if !view.cone_culled(cluster) {
+                    selection.drawn.push(index);
+                }
                 continue;
             }
             let group = header
@@ -194,6 +216,7 @@ mod tests {
             scale,
             error,
             frustum: None,
+            cone_culling: false,
         }
     }
 
@@ -218,6 +241,7 @@ mod tests {
                     scale: distance,
                     error: threshold,
                     frustum: None,
+                    cone_culling: false,
                 },
                 &|_| true,
             );
@@ -373,6 +397,7 @@ mod tests {
                 scale: 900.0,
                 error: 0.01,
                 frustum: Some(Frustum::new(&(projection * away))),
+                cone_culling: false,
             },
             &|_| true,
         );

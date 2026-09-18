@@ -3735,10 +3735,12 @@ impl Renderer {
                 } else {
                     crate::meshlets::MeshletPath::Compute
                 };
-                // The camera first, then each cascade. A cascade's cones are not tested: a
-                // shadow caster is drawn from both sides, so a cluster whose triangles all
-                // face away from the light still writes the depth the far side would, and
-                // dropping it would let light through a wall.
+                // The camera first, then each cascade. Every view culls the same way and
+                // draws through the same path; what differs is the frustum, and two things a
+                // cascade does not do. Its cones are not tested: a shadow caster is drawn from
+                // both sides, so a cluster whose triangles all face away from the light still
+                // writes the depth the far side would, and dropping it would let light through
+                // a wall. And it has no pyramid of its own to be occluded against.
                 let mut views = vec![MeshletView {
                     frustum: camera_frustum,
                     view_proj,
@@ -3746,7 +3748,6 @@ impl Renderer {
                     cone_culling: true,
                     occlusion,
                     show_occluded: self.debug_view == DebugView::Occlusion,
-                    path,
                 }];
                 views.extend(cascade_view_projs.iter().map(|view_proj| MeshletView {
                     frustum: Frustum::new(view_proj),
@@ -3755,9 +3756,6 @@ impl Renderer {
                     cone_culling: false,
                     occlusion: false,
                     show_occluded: false,
-                    // A cascade is depth only, and the mesh-shader path's saving is in what it
-                    // does not emit. Its pipelines are the compute path's.
-                    path: crate::meshlets::MeshletPath::Compute,
                 }));
                 meshlets.prepare(
                     &self.device,
@@ -3765,6 +3763,7 @@ impl Renderer {
                     &meshlet_draws,
                     meshlet_buckets.len() as u32,
                     &views,
+                    path,
                 )
             }
             None => MeshletFrame::default(),

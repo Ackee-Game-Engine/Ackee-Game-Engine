@@ -588,6 +588,7 @@ impl MeshletRenderer {
         draws: &[MeshletDraw],
         buckets: u32,
         view: &[MeshletView],
+        path: MeshletPath,
     ) -> MeshletFrame {
         self.poll_counts(device);
         if draws.is_empty() || buckets == 0 || view.is_empty() {
@@ -736,12 +737,7 @@ impl MeshletRenderer {
                 u32::from(against.is_some()),
             ],
             pyramid: against.map_or([0.0; 4], |p| [p.size[0], p.size[1], p.levels as f32, 0.0]),
-            flags: [
-                bucket_offset,
-                u32::from(one.show_occluded),
-                u32::from(one.path == MeshletPath::MeshShader),
-                0,
-            ],
+            flags: [bucket_offset, u32::from(one.show_occluded), 0, 0],
             offsets: [index * instance_count, index * CONTROL_WORDS as u32, 0, 0],
             pyramid_view_proj: against
                 .map_or(one.view_proj, |p| p.view_proj)
@@ -780,7 +776,7 @@ impl MeshletRenderer {
             meshlets,
             instances: instance_count,
             views,
-            path: camera.path,
+            path,
             instance_groups: instance_count.div_ceil(CULL_WORKGROUP),
         }
     }
@@ -1257,8 +1253,6 @@ pub(crate) struct MeshletView {
     pub occlusion: bool,
     /// Draw what the pyramid culled instead of what it kept (the Occlusion debug view).
     pub show_occluded: bool,
-    /// Which of the two paths draws the meshlets that survive.
-    pub path: MeshletPath,
 }
 
 /// A depth pyramid a cull tests against.

@@ -50,7 +50,12 @@ pub struct EnvironmentDesc {
     /// Multiplies the sky image, for the skybox and its lighting.
     #[serde(skip_serializing_if = "is_one_f32")]
     pub sky_intensity: f32,
+    /// The manual exposure multiplier, and what `exposure_mode: None` means. Every scene
+    /// written before the physical camera has only this, and renders exactly as it did.
     pub exposure: f32,
+    /// The camera's photographic settings, or a meter, instead of the multiplier above.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exposure_mode: Option<ExposureModeDesc>,
     /// HDR luminance above which pixels bloom.
     pub bloom_threshold: f32,
     pub bloom_intensity: f32,
@@ -272,6 +277,7 @@ impl Default for EnvironmentDesc {
             skybox: None,
             sky_intensity: 1.0,
             exposure: 1.0,
+            exposure_mode: None,
             bloom_threshold: 1.0,
             bloom_intensity: 0.35,
             gravity: [0.0, -9.81, 0.0],
@@ -726,6 +732,8 @@ impl Default for MaterialDesc {
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Reflect)]
 #[serde(default)]
 pub struct CameraDesc {
+    /// The vertical field of view. A `physical` section overrides it, because a lens and a
+    /// sensor already say what the field of view is.
     #[reflect(label = "Field of view", range(10.0, 120.0))]
     pub fov_degrees: f32,
     #[reflect(step = 0.01)]
@@ -734,6 +742,12 @@ pub struct CameraDesc {
     pub far: f32,
     #[reflect(color, label = "Clear color")]
     pub clear_color: [f32; 4],
+    /// A camera set the way a camera is set: aperture, shutter, ISO, focal length and sensor
+    /// height, plus where it is focused and how many stops to add. A scene without one has a
+    /// field of view and nothing else, exactly as before.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[reflect(skip)]
+    pub physical: Option<PhysicalCameraDesc>,
 }
 
 impl Default for CameraDesc {
@@ -743,6 +757,89 @@ impl Default for CameraDesc {
             near: 0.1,
             far: 500.0,
             clear_color: [0.02, 0.025, 0.04, 1.0],
+            physical: None,
+        }
+    }
+}
+
+/// A camera's photographic settings.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Reflect)]
+#[serde(default)]
+pub struct PhysicalCameraDesc {
+    /// The f-stop.
+    #[reflect(step = 0.1, range(0.7, 32.0))]
+    pub aperture: f32,
+    /// Shutter time in seconds.
+    #[reflect(step = 0.0005)]
+    pub shutter: f32,
+    /// Sensor sensitivity.
+    #[reflect(step = 50.0, range(25.0, 25600.0))]
+    pub iso: f32,
+    /// Lens focal length in millimeters; with `sensor_height`, the field of view.
+    #[reflect(label = "Focal length", step = 1.0, range(4.0, 800.0))]
+    pub focal_length: f32,
+    /// Sensor height in millimeters (24 is full frame).
+    #[reflect(label = "Sensor height", step = 0.5, range(1.0, 70.0))]
+    pub sensor_height: f32,
+    /// Where the lens is focused, in meters.
+    #[reflect(label = "Focus distance", step = 0.1)]
+    pub focus_distance: f32,
+    /// Stops added to whatever the exposure worked out to.
+    #[reflect(label = "Exposure compensation", step = 0.1, range(-8.0, 8.0))]
+    pub exposure_compensation: f32,
+}
+
+impl Default for PhysicalCameraDesc {
+    fn default() -> Self {
+        Self {
+            aperture: 5.6,
+            shutter: 1.0 / 125.0,
+            iso: 100.0,
+            focal_length: 35.0,
+            sensor_height: 24.0,
+            focus_distance: 10.0,
+            exposure_compensation: 0.0,
+        }
+    }
+}
+
+/// How much light reaches the image, when it is not the `exposure` multiplier.
+///
+/// A scene without this section uses `exposure` as a plain multiplier, which is what every
+/// scene written before the physical camera does, and renders byte for byte as it did.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub enum ExposureModeDesc {
+    /// From the camera's aperture, shutter and ISO. Needs a `physical` camera section to mean
+    /// anything other than the defaults.
+    Physical,
+    /// Metered from the frame, moving towards putting it at middle grey.
+    Auto(AutoExposureDesc),
+}
+
+/// Auto-exposure: the range it may settle in and how fast it gets there.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AutoExposureDesc {
+    /// The darkest scene the meter will open up for, as EV100.
+    pub min_ev: f32,
+    /// The brightest it will stop down for.
+    pub max_ev: f32,
+    /// How fast it adapts to a brighter scene, per second.
+    pub speed_up: f32,
+    /// How fast it adapts to a darker one, per second.
+    pub speed_down: f32,
+    /// Stops added to what the meter decided.
+    pub compensation: f32,
+}
+
+impl Default for AutoExposureDesc {
+    fn default() -> Self {
+        Self {
+            min_ev: -4.0,
+            max_ev: 17.0,
+            speed_up: 3.0,
+            speed_down: 1.0,
+            compensation: 0.0,
         }
     }
 }
@@ -2491,6 +2588,61 @@ mod tests {
         let text = tuned.to_ron();
         assert!(text.contains("exposure: 1.5"), "{text}");
         assert_eq!(SceneFile::parse(&text, Path::new("x.ron")).unwrap(), tuned);
+    }
+
+    /// Every scene written before the physical camera says `exposure: 1.0`, and must keep
+    /// meaning what it meant; the modes beside it are a section of their own.
+    #[test]
+    fn exposure_stays_a_number_and_gains_a_mode_beside_it() {
+        let plain = SceneFile::parse(
+            "(environment: (exposure: 2.5), entities: [])",
+            Path::new("x.ron"),
+        )
+        .expect("parses");
+        assert_eq!(plain.environment.exposure, 2.5);
+        assert_eq!(plain.environment.exposure_mode, None, "a plain multiplier");
+
+        let metered = SceneFile::parse(
+            "(environment: (exposure_mode: Some(Auto((min_ev: 2.0)))), entities: [])",
+            Path::new("x.ron"),
+        )
+        .expect("parses");
+        let Some(ExposureModeDesc::Auto(auto)) = metered.environment.exposure_mode else {
+            panic!(
+                "expected a meter, got {:?}",
+                metered.environment.exposure_mode
+            );
+        };
+        assert_eq!(auto.min_ev, 2.0);
+        assert_eq!(
+            auto.max_ev,
+            AutoExposureDesc::default().max_ev,
+            "the rest of the meter is defaulted"
+        );
+
+        let physical = SceneFile::parse(
+            "(environment: (exposure_mode: Some(Physical)), entities: [])",
+            Path::new("x.ron"),
+        )
+        .expect("parses");
+        assert_eq!(
+            physical.environment.exposure_mode,
+            Some(ExposureModeDesc::Physical)
+        );
+
+        // And a camera can be set the way a camera is set.
+        let camera = SceneFile::parse(
+            "(entities: [(camera: Some((physical: Some((focal_length: 85.0)))))])",
+            Path::new("x.ron"),
+        )
+        .expect("parses");
+        let physical = camera.entities[0]
+            .camera
+            .expect("a camera")
+            .physical
+            .expect("a lens");
+        assert_eq!(physical.focal_length, 85.0);
+        assert_eq!(physical.aperture, PhysicalCameraDesc::default().aperture);
     }
 
     #[test]

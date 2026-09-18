@@ -403,10 +403,14 @@ pub enum DebugView {
     /// A colour per resident page, so a fly-through shows what is streaming: patches that
     /// change colour are pages arriving, and patches that keep changing are page thrash.
     Pages,
+    /// How far each pixel is from the exposure, in stops: grey at middle grey, warm above it,
+    /// cool below, white where the highlights clip and black where the shadows crush. The one
+    /// debug view that is exposed and tonemapped, because it is about the exposure.
+    Exposure,
 }
 
 impl DebugView {
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 16] = [
         Self::None,
         Self::Albedo,
         Self::Normals,
@@ -422,6 +426,7 @@ impl DebugView {
         Self::Clusters,
         Self::ClusterLevel,
         Self::Pages,
+        Self::Exposure,
     ];
 
     pub fn label(self) -> &'static str {
@@ -441,6 +446,7 @@ impl DebugView {
             Self::Clusters => "Clusters",
             Self::ClusterLevel => "Cluster level",
             Self::Pages => "Cluster pages",
+            Self::Exposure => "Exposure",
         }
     }
 
@@ -448,7 +454,9 @@ impl DebugView {
     /// scene, so the forward shader draws that frame normally.
     fn code(self) -> u32 {
         match self {
-            Self::Voxels | Self::Probes => 0,
+            // These are passes of their own over the finished scene (or, for the exposure,
+            // part of the composite), so the forward shader draws the frame normally.
+            Self::Voxels | Self::Probes | Self::Exposure => 0,
             other => other as u32,
         }
     }
@@ -700,6 +708,11 @@ pub struct Renderer {
     shader_sources: ShaderSources,
     /// The newest modification time in the shader directory when shaders were last built.
     shader_stamp: Option<std::time::SystemTime>,
+    /// The frame's time step in seconds, for anything that adapts over time (auto-exposure).
+    /// Read from the world's `Time`, so a fixed-step replay adapts in fixed steps.
+    frame_delta: f32,
+    /// The active camera's photographic settings this frame, for a physical exposure.
+    frame_camera_physical: Option<crate::exposure::PhysicalCamera>,
 
     scene: ScenePipelines,
     /// The frame bind group layout per tier (Full only where the GPU has it).
@@ -1424,11 +1437,15 @@ impl Renderer {
 
         let post = crate::post::PostProcess::new(
             &device,
-            color_format,
             width,
             height,
-            &shaders.post,
-            cache,
+            crate::post::PostInputs {
+                output_format: color_format,
+                post: &shaders.post,
+                exposure: &shaders.exposure,
+                compute: caps.compute_shaders,
+                cache,
+            },
         );
 
         let mut renderer = Self {
@@ -1438,6 +1455,8 @@ impl Renderer {
             graph_pool: TexturePool::new(),
             shader_sources,
             shader_stamp: None,
+            frame_delta: 1.0 / 60.0,
+            frame_camera_physical: None,
             frame_layout_full,
             frame_layout_downlevel,
             shadow_sampler,
@@ -1863,6 +1882,7 @@ impl Renderer {
         }
         self.debug_view = view;
         self.post.debug = view != DebugView::None;
+        self.post.debug_exposure = view == DebugView::Exposure;
         self.post.resize(&self.device, self.width, self.height);
     }
 
@@ -2156,11 +2176,15 @@ impl Renderer {
             );
         let mut post = crate::post::PostProcess::new(
             &self.device,
-            self.color_format,
             self.width,
             self.height,
-            &shaders.post,
-            cache,
+            crate::post::PostInputs {
+                output_format: self.color_format,
+                post: &shaders.post,
+                exposure: &shaders.exposure,
+                compute: self.caps.compute_shaders,
+                cache,
+            },
         );
         // Lights and cluster lists move between buffers and textures with the tier.
         let mut clusters = None;
@@ -3092,6 +3116,11 @@ impl Renderer {
         world: &World,
         camera: Option<(Transform, Camera)>,
     ) -> Result<(), RenderError> {
+        // What adapts over time adapts by the world's step, so a fixed-step replay repeats.
+        self.frame_delta = world
+            .resource::<ackee_core::Time>()
+            .map_or(1.0 / 60.0, ackee_core::Time::delta_secs);
+        self.frame_camera_physical = camera.and_then(|(_, camera)| camera.physical);
         let packet = self.extract(world, camera);
         self.draw(
             &packet.camera,
@@ -3185,7 +3214,7 @@ impl Renderer {
             (Some((transform, camera)), _) => {
                 // wgpu clip space matches DirectX: depth in [0, 1], Y up.
                 let proj = ackee_core::math::camera::rh::proj::directx::perspective(
-                    camera.fov_y_radians,
+                    camera.fov_y(),
                     aspect,
                     camera.near,
                     camera.far,
@@ -4858,6 +4887,11 @@ impl Renderer {
             &self.queued_debug_lines,
         ) as u32;
         self.queued_debug_lines.clear();
+        // The camera's photographic settings and the frame's step: the exposure the composite
+        // applies follows both, and neither is known when the settings were last written.
+        self.post
+            .write_frame_params(&self.queue, self.frame_camera_physical.as_ref());
+        let delta = self.frame_delta;
         let Self {
             ref device,
             ref queue,
@@ -5667,7 +5701,7 @@ impl Renderer {
         }
         graph.add_pass("post-processing", &[hdr], &[output], |ctx| {
             let target = ctx.view(output);
-            post.run(ctx.encoder, target);
+            post.run(queue, ctx.encoder, target, delta);
         });
         if debug_lines.has_lines() {
             graph.add_pass("debug lines", &[depth], &[output], |ctx| {
@@ -6224,6 +6258,7 @@ struct BuiltShaders {
     cluster_bounds: String,
     cluster_cull: String,
     post: String,
+    exposure: String,
     overlay: String,
     ui: String,
     debug_lines: String,
@@ -6288,6 +6323,11 @@ impl BuiltShaders {
         if caps.mesh_shaders {
             define_list.push("MESH_SHADERS");
         }
+        // The metering has a compute path and a fragment path, and which one is built is the
+        // one thing about it that is not the same on both tiers.
+        if caps.compute_shaders {
+            define_list.push("EXPOSURE_COMPUTE");
+        }
         let defines: &[&str] = &define_list;
         Ok(Self {
             forward: sources.build("forward.wgsl", defines)?,
@@ -6295,6 +6335,7 @@ impl BuiltShaders {
             cluster_bounds: sources.build("clustered/bounds.wgsl", defines)?,
             cluster_cull: sources.build("clustered/cull.wgsl", defines)?,
             post: sources.build("post.wgsl", defines)?,
+            exposure: sources.build("exposure.wgsl", defines)?,
             overlay: sources.build("overlay.wgsl", defines)?,
             ui: sources.build("ui.wgsl", defines)?,
             debug_lines: sources.build("debug_lines.wgsl", defines)?,

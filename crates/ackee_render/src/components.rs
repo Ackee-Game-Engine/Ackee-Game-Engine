@@ -8,6 +8,8 @@ use crate::renderer::{GpuMesh, Material};
 /// A perspective camera. Uses the entity's `Transform` for its position and orientation.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Camera {
+    /// The vertical field of view. `physical` overrides it where it is set, because a lens and
+    /// a sensor already say what the field of view is.
     pub fov_y_radians: f32,
     pub near: f32,
     pub far: f32,
@@ -15,6 +17,10 @@ pub struct Camera {
     pub clear_color: [f64; 4],
     /// The first active camera found is used to render the frame.
     pub active: bool,
+    /// Aperture, shutter, ISO, focal length and sensor height: a camera set the way a camera
+    /// is set. Without it the camera has a field of view and nothing else, as before, and an
+    /// [`Exposure::Physical`](crate::Exposure::Physical) scene falls back to the defaults.
+    pub physical: Option<crate::exposure::PhysicalCamera>,
 }
 
 impl Component for Camera {}
@@ -27,7 +33,16 @@ impl Default for Camera {
             far: 1000.0,
             clear_color: [0.02, 0.025, 0.04, 1.0],
             active: true,
+            physical: None,
         }
+    }
+}
+
+impl Camera {
+    /// The vertical field of view in force: the lens's where there is one.
+    pub fn fov_y(&self) -> f32 {
+        self.physical
+            .map_or(self.fov_y_radians, |physical| physical.fov_y())
     }
 }
 

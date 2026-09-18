@@ -140,7 +140,8 @@ pub struct PostSettings {
     /// HDR luminance above which pixels contribute to bloom.
     pub bloom_threshold: f32,
     pub bloom_intensity: f32,
-    pub exposure: f32,
+    /// A multiplier, the camera's photographic settings, or metered from the frame.
+    pub exposure: crate::exposure::Exposure,
     /// ACES filmic tonemapping; off clamps instead, keeping exact colors (2D games).
     pub tonemapping: bool,
     pub anti_aliasing: AntiAliasing,
@@ -155,7 +156,7 @@ impl Default for PostSettings {
         Self {
             bloom_threshold: 1.0,
             bloom_intensity: 0.35,
-            exposure: 1.0,
+            exposure: crate::exposure::Exposure::Manual(1.0),
             tonemapping: true,
             anti_aliasing: AntiAliasing::None,
             ambient_occlusion: None,
@@ -172,7 +173,20 @@ struct Params {
     intensity: f32,
     exposure: f32,
     tonemap: f32,
-    _pad: [f32; 2],
+    /// 1 when the exposure comes from the metered 1 x 1 texture rather than `exposure`.
+    metered: f32,
+    /// 1 for the exposure debug view: stops away from the exposure, as a ramp.
+    debug_exposure: f32,
+}
+
+/// What the post-processing is built from: the two shaders, the surface it writes and
+/// whether the device has compute (which decides which metering path is built).
+pub(crate) struct PostInputs<'a> {
+    pub output_format: wgpu::TextureFormat,
+    pub post: &'a str,
+    pub exposure: &'a str,
+    pub compute: bool,
+    pub cache: Option<&'a wgpu::PipelineCache>,
 }
 
 struct Pass {
@@ -199,6 +213,14 @@ pub(crate) struct PostProcess {
     pub(crate) hdr_texture: Option<wgpu::Texture>,
     /// A debug view is showing: no bloom, exposure or tonemapping, so its colors are exact.
     pub(crate) debug: bool,
+    /// The exposure debug view: the composite draws stops away from the exposure as a ramp.
+    pub(crate) debug_exposure: bool,
+    /// Metering, where the exposure is [`crate::exposure::Exposure::Auto`].
+    pub(crate) exposure: crate::exposure::ExposureGpu,
+    /// The composite's uniform as last written, so a frame can change the exposure in it
+    /// without rebuilding anything. Behind a lock because the frame graph holds this by
+    /// shared reference and the renderer must stay `Sync`; it is taken once a frame.
+    composite_params: std::sync::Mutex<Params>,
     mips: Vec<wgpu::TextureView>,
     down_passes: Vec<Pass>,
     up_passes: Vec<Pass>,
@@ -210,12 +232,17 @@ pub(crate) struct PostProcess {
 impl PostProcess {
     pub(crate) fn new(
         device: &wgpu::Device,
-        output_format: wgpu::TextureFormat,
         width: u32,
         height: u32,
-        shader_source: &str,
-        cache: Option<&wgpu::PipelineCache>,
+        inputs: PostInputs<'_>,
     ) -> Self {
+        let PostInputs {
+            output_format,
+            post: shader_source,
+            exposure: exposure_source,
+            compute,
+            cache,
+        } = inputs;
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("ackee post shader"),
             source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(shader_source)),
@@ -244,7 +271,8 @@ impl PostProcess {
         });
         let bloom_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("ackee post bloom layout"),
-            entries: &[texture_entry(0)],
+            // The bloom the composite adds, and the 1 x 1 texture the metering wrote.
+            entries: &[texture_entry(0), texture_entry(1)],
         });
         let single = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("ackee post layout"),
@@ -326,13 +354,20 @@ impl PostProcess {
 
         let placeholder = create_target(device, 1, 1, "placeholder");
         let dummy_buffer = uniform(device, Params::zeroed());
+        let exposure = crate::exposure::ExposureGpu::new(device, exposure_source, compute, cache);
         let dummy_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None,
             layout: &bloom_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: wgpu::BindingResource::TextureView(&placeholder),
-            }],
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&placeholder),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&exposure.result_view),
+                },
+            ],
         });
         let mut post = Self {
             sampler,
@@ -348,6 +383,9 @@ impl PostProcess {
             hdr_view: placeholder,
             hdr_texture: None,
             debug: false,
+            debug_exposure: false,
+            exposure,
+            composite_params: std::sync::Mutex::new(Params::zeroed()),
             mips: Vec::new(),
             down_passes: Vec::new(),
             up_passes: Vec::new(),
@@ -404,33 +442,30 @@ impl PostProcess {
                 .push(self.pass(device, source, target, params));
         }
 
-        let params = Params {
-            texel_size: size_of_view(&self.hdr_view),
-            intensity: if self.mips.is_empty() || self.debug {
-                0.0
-            } else {
-                self.settings.bloom_intensity
-            },
-            exposure: if self.debug {
-                1.0
-            } else {
-                self.settings.exposure
-            },
-            tonemap: f32::from(u8::from(self.settings.tonemapping && !self.debug)),
-            ..Params::zeroed()
-        };
+        let params = self.composite_params(size_of_view(&self.hdr_view), None);
+        *self.composite_params.lock().expect("not poisoned") = params;
         let buffer = uniform(device, params);
         let scene_group = self.source_group(device, &self.hdr_view, &buffer);
         let bloom_view = self.mips.first().unwrap_or(&self.hdr_view);
         let bloom_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("ackee composite bloom"),
             layout: &self.bloom_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: wgpu::BindingResource::TextureView(bloom_view),
-            }],
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(bloom_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&self.exposure.result_view),
+                },
+            ],
         });
         self.composite_pass = (scene_group, bloom_group, buffer);
+        // Both metering paths read the HDR scene: the compute one counts every texel into a
+        // histogram, the fragment one samples a grid of it.
+        self.exposure.set_source(device, &self.hdr_view);
+        self.exposure.reset();
 
         self.fxaa_pass = (self.settings.anti_aliasing == AntiAliasing::Fxaa).then(|| {
             let target = device
@@ -457,6 +492,58 @@ impl PostProcess {
             let pass = self.pass(device, &target, 0, params);
             (target, pass)
         });
+    }
+
+    /// The composite's uniform for the settings in force.
+    fn composite_params(
+        &self,
+        texel_size: [f32; 2],
+        physical: Option<&crate::exposure::PhysicalCamera>,
+    ) -> Params {
+        let metered = self.settings.exposure.is_metered() && !self.debug;
+        Params {
+            texel_size,
+            intensity: if self.mips.is_empty() || self.debug {
+                0.0
+            } else {
+                self.settings.bloom_intensity
+            },
+            // A debug view shows exact colours, so it is not exposed -- except the exposure
+            // view, which is about the exposure and would show nothing without it.
+            exposure: if self.debug && !self.debug_exposure {
+                1.0
+            } else {
+                self.settings.exposure.multiplier(physical)
+            },
+            tonemap: f32::from(u8::from(
+                self.settings.tonemapping && (!self.debug || self.debug_exposure),
+            )),
+            metered: f32::from(u8::from(metered || self.debug_exposure)),
+            debug_exposure: f32::from(u8::from(self.debug_exposure)),
+            ..Params::zeroed()
+        }
+    }
+
+    /// Writes this frame's exposure into the composite's uniform. The camera can change every
+    /// frame and the metered value changes on the GPU, so this is written per frame rather
+    /// than only when the settings do.
+    pub(crate) fn write_frame_params(
+        &self,
+        queue: &wgpu::Queue,
+        physical: Option<&crate::exposure::PhysicalCamera>,
+    ) {
+        let mut current = self.composite_params.lock().expect("not poisoned");
+        let params = self.composite_params(current.texel_size, physical);
+        if params.exposure == current.exposure
+            && params.metered == current.metered
+            && params.debug_exposure == current.debug_exposure
+            && params.tonemap == current.tonemap
+            && params.intensity == current.intensity
+        {
+            return;
+        }
+        *current = params;
+        queue.write_buffer(&self.composite_pass.2, 0, bytemuck::bytes_of(&params));
     }
 
     fn pass(
@@ -500,8 +587,17 @@ impl PostProcess {
         })
     }
 
-    /// Runs bloom and writes the tonemapped image into `output`.
-    pub(crate) fn run(&self, encoder: &mut wgpu::CommandEncoder, output: &wgpu::TextureView) {
+    /// Runs bloom, the metering and the tonemapped composite into `output`.
+    ///
+    /// `delta` is the frame's time step in seconds, which is what auto-exposure adapts by, so
+    /// a replay stepped at a fixed rate settles on the same exposure every run.
+    pub(crate) fn run(
+        &self,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        output: &wgpu::TextureView,
+        delta: f32,
+    ) {
         for pass in &self.down_passes {
             let pipeline = if pass.target == 0 {
                 &self.bright
@@ -524,6 +620,16 @@ impl PostProcess {
                 &self.upsample,
                 &[&pass.bind_group],
             );
+        }
+        // The metering, before the composite that reads it.
+        if let crate::exposure::Exposure::Auto(auto) = self.settings.exposure
+            && !self.debug
+        {
+            self.exposure.record(queue, encoder, &auto, delta);
+        } else if self.debug_exposure {
+            // The exposure view meters whatever the settings are, so the ramp has a middle.
+            let auto = crate::exposure::AutoExposure::default();
+            self.exposure.record(queue, encoder, &auto, delta);
         }
         let composite_target = self.fxaa_pass.as_ref().map_or(output, |(target, _)| target);
         fullscreen(
@@ -617,6 +723,8 @@ fn uniform(device: &wgpu::Device, params: Params) -> wgpu::Buffer {
     device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: Some("ackee post params"),
         contents: bytemuck::bytes_of(&params),
-        usage: wgpu::BufferUsages::UNIFORM,
+        // The composite's copy is written again each frame: the exposure follows the camera
+        // and the meter, neither of which is known when the passes are built.
+        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
     })
 }

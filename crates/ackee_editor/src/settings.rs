@@ -5,8 +5,8 @@ use ackee_editor_core::Editor;
 use ackee_engine::render::RenderVolume;
 use ackee_engine::render_volumes::blended_settings_at;
 use ackee_engine::scene::format::{
-    AmbientOcclusionDesc, AntiAliasingDesc, ReflectionModeDesc, ReflectionResolutionDesc,
-    ReflectionsDesc,
+    AmbientOcclusionDesc, AntiAliasingDesc, AutoExposureDesc, ExposureModeDesc, ReflectionModeDesc,
+    ReflectionResolutionDesc, ReflectionsDesc,
 };
 use egui::RichText;
 
@@ -58,7 +58,15 @@ fn settings_in_force(ui: &mut egui::Ui, editor: &Editor) {
                         "Sky intensity",
                         format!("{:.3}", settings.sky_intensity),
                     );
-                    row("exposure", "Exposure", format!("{:.3}", settings.exposure));
+                    row(
+                        "exposure",
+                        "Exposure",
+                        match settings.exposure_mode {
+                            None => format!("{:.3}", settings.exposure),
+                            Some(ExposureModeDesc::Physical) => "physical".to_owned(),
+                            Some(ExposureModeDesc::Auto(_)) => "metered".to_owned(),
+                        },
+                    );
                     row(
                         "bloom_threshold",
                         "Bloom threshold",
@@ -117,9 +125,65 @@ pub fn scene_settings(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiStat
                 ui.label("Sky intensity");
                 ui.add(egui::Slider::new(&mut environment.sky_intensity, 0.0..=4.0));
                 ui.end_row();
-                ui.label("Exposure");
-                ui.add(egui::Slider::new(&mut environment.exposure, 0.1..=4.0));
+                ui.label("Exposure").on_hover_text(
+                    "A multiplier, the camera's own aperture and shutter, or metered from                      the frame",
+                );
+                let mut mode = match environment.exposure_mode {
+                    None => 0,
+                    Some(ExposureModeDesc::Physical) => 1,
+                    Some(ExposureModeDesc::Auto(_)) => 2,
+                };
+                egui::ComboBox::from_id_salt("exposure_mode")
+                    .selected_text(["Manual", "Physical", "Auto"][mode])
+                    .show_ui(ui, |ui| {
+                        for (index, label) in ["Manual", "Physical", "Auto"].into_iter().enumerate()
+                        {
+                            ui.selectable_value(&mut mode, index, label);
+                        }
+                    });
                 ui.end_row();
+                environment.exposure_mode = match (mode, environment.exposure_mode) {
+                    (1, _) => Some(ExposureModeDesc::Physical),
+                    (2, Some(ExposureModeDesc::Auto(auto))) => Some(ExposureModeDesc::Auto(auto)),
+                    (2, _) => Some(ExposureModeDesc::Auto(AutoExposureDesc::default())),
+                    _ => None,
+                };
+                match &mut environment.exposure_mode {
+                    None => {
+                        ui.label("Exposure multiplier");
+                        ui.add(egui::Slider::new(&mut environment.exposure, 0.1..=4.0));
+                        ui.end_row();
+                    }
+                    Some(ExposureModeDesc::Physical) => {
+                        ui.label("");
+                        ui.label(
+                            RichText::new("From the active camera's physical settings")
+                                .small()
+                                .weak(),
+                        );
+                        ui.end_row();
+                    }
+                    Some(ExposureModeDesc::Auto(auto)) => {
+                        ui.label("Darkest (EV)")
+                            .on_hover_text("The darkest scene the meter will open up for");
+                        ui.add(egui::Slider::new(&mut auto.min_ev, -8.0..=20.0));
+                        ui.end_row();
+                        ui.label("Brightest (EV)");
+                        ui.add(egui::Slider::new(&mut auto.max_ev, -8.0..=20.0));
+                        ui.end_row();
+                        ui.label("Adapt faster")
+                            .on_hover_text("Stopping down, as the scene brightens");
+                        ui.add(egui::Slider::new(&mut auto.speed_up, 0.1..=10.0));
+                        ui.end_row();
+                        ui.label("Adapt slower")
+                            .on_hover_text("Opening up, as the scene darkens");
+                        ui.add(egui::Slider::new(&mut auto.speed_down, 0.1..=10.0));
+                        ui.end_row();
+                        ui.label("Compensation (EV)");
+                        ui.add(egui::Slider::new(&mut auto.compensation, -4.0..=4.0));
+                        ui.end_row();
+                    }
+                }
                 ui.label("Bloom threshold");
                 ui.add(egui::Slider::new(
                     &mut environment.bloom_threshold,

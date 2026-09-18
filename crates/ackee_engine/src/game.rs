@@ -23,8 +23,9 @@ use ackee_render::{
 };
 use ackee_scene::format::MaterialDesc as SceneMaterial;
 use ackee_scene::format::{
-    AntiAliasingDesc, EntityDesc, EnvironmentDesc, MeshDesc, PropertyLiteral, RagdollDesc,
-    RagdollModeDesc, ReflectionModeDesc, ReflectionResolutionDesc, SceneFile, TransformDesc,
+    AntiAliasingDesc, EntityDesc, EnvironmentDesc, ExposureModeDesc, MeshDesc, PropertyLiteral,
+    RagdollDesc, RagdollModeDesc, ReflectionModeDesc, ReflectionResolutionDesc, SceneFile,
+    TransformDesc,
 };
 use ackee_scene::ui::{UiCanvas, UiCommand};
 use ackee_scene::{
@@ -1017,7 +1018,19 @@ pub(crate) fn post_settings_from(
     settings: &ackee_scene::volume::RenderSettings,
 ) -> ackee_render::PostSettings {
     ackee_render::PostSettings {
-        exposure: settings.exposure,
+        exposure: match settings.exposure_mode {
+            None => ackee_render::Exposure::Manual(settings.exposure),
+            Some(ExposureModeDesc::Physical) => ackee_render::Exposure::Physical,
+            Some(ExposureModeDesc::Auto(auto)) => {
+                ackee_render::Exposure::Auto(ackee_render::AutoExposure {
+                    min_ev: auto.min_ev,
+                    max_ev: auto.max_ev,
+                    speed_up: auto.speed_up,
+                    speed_down: auto.speed_down,
+                    compensation: auto.compensation,
+                })
+            }
+        },
         bloom_threshold: settings.bloom_threshold,
         bloom_intensity: settings.bloom_intensity,
         tonemapping: settings.tonemapping,
@@ -1257,6 +1270,15 @@ pub fn attach_entity(world: &mut World, entity: Entity, desc: &EntityDesc, asset
                 far: camera.far,
                 clear_color: camera.clear_color.map(f64::from),
                 active: true,
+                physical: camera.physical.map(|p| ackee_render::PhysicalCamera {
+                    aperture: p.aperture,
+                    shutter: p.shutter,
+                    iso: p.iso,
+                    focal_length: p.focal_length,
+                    sensor_height: p.sensor_height,
+                    focus_distance: p.focus_distance,
+                    exposure_compensation: p.exposure_compensation,
+                }),
             },
         );
     }

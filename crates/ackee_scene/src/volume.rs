@@ -22,7 +22,8 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::format::{
-    AmbientOcclusionDesc, AntiAliasingDesc, EnvironmentDesc, ReflectionsDesc, SceneError,
+    AmbientOcclusionDesc, AntiAliasingDesc, EnvironmentDesc, ExposureModeDesc, ReflectionsDesc,
+    SceneError,
 };
 
 /// The suffix of a render profile file.
@@ -68,6 +69,10 @@ pub struct RenderProfile {
     pub sky_intensity: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub exposure: Option<f32>,
+    /// The camera's settings or a meter instead of the multiplier. `Some(None)` is an
+    /// override back to the plain multiplier, which is why this is a nested option.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exposure_mode: Option<Option<ExposureModeDesc>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bloom_threshold: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -123,6 +128,7 @@ impl RenderProfile {
         Self {
             sky_intensity: other.sky_intensity.or(self.sky_intensity),
             exposure: other.exposure.or(self.exposure),
+            exposure_mode: other.exposure_mode.or(self.exposure_mode),
             bloom_threshold: other.bloom_threshold.or(self.bloom_threshold),
             bloom_intensity: other.bloom_intensity.or(self.bloom_intensity),
             tonemapping: other.tonemapping.or(self.tonemapping),
@@ -144,6 +150,7 @@ impl RenderProfile {
         Self {
             sky_intensity: Some(environment.sky_intensity),
             exposure: Some(environment.exposure),
+            exposure_mode: Some(environment.exposure_mode),
             bloom_threshold: Some(environment.bloom_threshold),
             bloom_intensity: Some(environment.bloom_intensity),
             tonemapping: Some(environment.tonemapping),
@@ -161,6 +168,7 @@ impl RenderProfile {
 pub struct RenderSettings {
     pub sky_intensity: f32,
     pub exposure: f32,
+    pub exposure_mode: Option<ExposureModeDesc>,
     pub bloom_threshold: f32,
     pub bloom_intensity: f32,
     pub tonemapping: bool,
@@ -184,6 +192,7 @@ impl RenderSettings {
         Self {
             sky_intensity: environment.sky_intensity,
             exposure: environment.exposure,
+            exposure_mode: environment.exposure_mode,
             bloom_threshold: environment.bloom_threshold,
             bloom_intensity: environment.bloom_intensity,
             tonemapping: environment.tonemapping,
@@ -314,6 +323,12 @@ pub fn blend(base: &RenderSettings, volumes: &[BlendedVolume]) -> (RenderSetting
         if let Some(value) = p.exposure {
             settings.exposure = lerp(settings.exposure, value, t);
             from("exposure");
+        }
+        if let Some(value) = p.exposure_mode
+            && t >= 0.5
+        {
+            settings.exposure_mode = value;
+            from("exposure_mode");
         }
         if let Some(value) = p.bloom_threshold {
             settings.bloom_threshold = lerp(settings.bloom_threshold, value, t);

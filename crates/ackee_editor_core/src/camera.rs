@@ -62,6 +62,9 @@ impl EditorCamera {
             far: self.far,
             clear_color: [0.11, 0.12, 0.14, 1.0],
             active: true,
+            // The editor's camera is an orbit, not a lens: it has a field of view and
+            // nothing photographic behind it.
+            physical: None,
         }
     }
 

@@ -168,7 +168,7 @@ fn main() {
             .expect("every GPU has the Downlevel tier");
     }
     renderer.set_post_settings(PostSettings {
-        exposure: 1.5,
+        exposure: ackee_render::Exposure::Manual(1.5),
         anti_aliasing: AntiAliasing::Taa,
         ambient_occlusion: Some(AmbientOcclusion::default()),
         ..Default::default()

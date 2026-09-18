@@ -1161,12 +1161,14 @@ fn set_environment(session: &mut Session, args: &Args) -> Result<ToolOutput, Too
 /// names a client is told about.
 fn environment_fields() -> Vec<String> {
     use ackee_engine::scene::format::{
-        AmbientOcclusionDesc, AntiAliasingDesc, ReflectionsDesc, VirtualGeometryDesc,
+        AmbientOcclusionDesc, AntiAliasingDesc, ExposureModeDesc, ReflectionsDesc,
+        VirtualGeometryDesc,
     };
     let probe = EnvironmentDesc {
         skybox: Some("probe".into()),
         sky_intensity: 2.0,
         exposure: 2.0,
+        exposure_mode: Some(ExposureModeDesc::Physical),
         bloom_threshold: 2.0,
         bloom_intensity: 2.0,
         gravity: [0.0, -1.0, 0.0],
@@ -1181,6 +1183,7 @@ fn environment_fields() -> Vec<String> {
             max_pending_reads: 4,
             software_raster: false,
         },
+        parameters: std::collections::BTreeMap::from([("probe".to_owned(), [1.0; 4])]),
         seed: 1,
     };
     serde_json::to_value(&probe)

@@ -12,8 +12,10 @@ struct Params {
     exposure: f32,
     // Composite: 1 = ACES tonemapping, 0 = clamp (exact colors, for 2D).
     tonemap: f32,
-    _pad1: f32,
-    _pad2: f32,
+    // Composite: 1 = the exposure comes from the metered 1 x 1 texture, not `exposure`.
+    metered: f32,
+    // Composite: 1 = the exposure debug view.
+    debug_exposure: f32,
 };
 
 struct VertexOut {
@@ -91,6 +93,35 @@ fn fs_upsample(in: VertexOut) -> @location(0) vec4<f32> {
 }
 
 @group(1) @binding(0) var bloom: texture_2d<f32>;
+// 1 x 1: red is log2 of the metered exposure, green the luminance the meter read.
+@group(1) @binding(1) var metered_exposure: texture_2d<f32>;
+
+// This frame's exposure multiplier: the metered one where the scene is metered, else the
+// number the settings gave.
+fn composite_exposure() -> f32 {
+    if params.metered > 0.5 {
+        return exp2(textureLoad(metered_exposure, vec2<i32>(0, 0), 0).r);
+    }
+    return params.exposure;
+}
+
+// The exposure debug view: how far each pixel is from the exposure, in stops. Middle grey is
+// grey, each stop over is warmer and each stop under cooler, and anything past four stops
+// either way -- clipped highlights, crushed shadows -- is white or black.
+fn exposure_ramp(exposed: vec3<f32>) -> vec3<f32> {
+    let stops = log2(max(luminance(exposed), 1e-6) / 0.18);
+    if stops > 4.0 {
+        return vec3<f32>(1.0);
+    }
+    if stops < -4.0 {
+        return vec3<f32>(0.0);
+    }
+    let t = clamp(stops / 4.0, -1.0, 1.0);
+    let warm = vec3<f32>(0.95, 0.55, 0.2);
+    let cool = vec3<f32>(0.2, 0.45, 0.95);
+    let grey = vec3<f32>(0.45);
+    return mix(grey, select(cool, warm, t > 0.0), abs(t));
+}
 
 // Narkowicz's ACES filmic curve fit.
 fn tonemap_aces(x: vec3<f32>) -> vec3<f32> {
@@ -108,7 +139,10 @@ fn tonemap_aces(x: vec3<f32>) -> vec3<f32> {
 fn fs_composite(in: VertexOut) -> @location(0) vec4<f32> {
     let scene = textureSample(source, linear_sampler, in.uv).rgb;
     let glow = textureSample(bloom, linear_sampler, in.uv).rgb;
-    let color = (scene + glow * params.intensity) * params.exposure;
+    let color = (scene + glow * params.intensity) * composite_exposure();
+    if params.debug_exposure > 0.5 {
+        return vec4<f32>(exposure_ramp(color), 1.0);
+    }
     if params.tonemap > 0.5 {
         return vec4<f32>(tonemap_aces(color), 1.0);
     }

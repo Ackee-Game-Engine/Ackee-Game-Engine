@@ -313,9 +313,9 @@ fn occlusion_culling_drops_nothing_visible() {
 
 /// Most of an aisle is behind something, and the GPU should be dropping most of it.
 ///
-/// The counts come back from the GPU a frame or two late, so this renders enough frames for a
-/// number to have arrived, and it is a floor rather than an exact figure: what it is testing is
-/// that the culling is doing work at all, which a path that quietly kept everything would fail.
+/// The counts come back from the GPU a frame or two late, so this renders until one has
+/// arrived, and it is a floor rather than an exact figure: what it is testing is that the
+/// culling is doing work at all, which a path that quietly kept everything would fail.
 #[test]
 fn an_aisle_is_mostly_culled() {
     let Some(mut renderer) = headless_renderer() else {
@@ -328,7 +328,18 @@ fn an_aisle_is_mostly_culled() {
     let world = aisle(&mut renderer);
     renderer.set_post_settings(with_pre_pass());
     render(&mut renderer, &world, 12);
-    let stats = renderer.stats();
+    // A fixed number of frames is not enough on a busy machine. The readback is polled rather
+    // than waited for, so under load it lands later and what is read is the first frame's
+    // counters — taken before there was a pyramid to occlude anything against, which reads as
+    // a cull that is not working. So: render on until the occlusion count arrives.
+    let mut stats = renderer.stats();
+    for _ in 0..64 {
+        if stats.meshlets_occluded > 0 {
+            break;
+        }
+        render(&mut renderer, &world, 1);
+        stats = renderer.stats();
+    }
     assert!(stats.gpu_driven, "the frame took the GPU-driven path");
     assert!(stats.meshlets > 0, "the frame offered meshlets to cull");
     let culled = stats.meshlets_culled as f32 / stats.meshlets as f32;

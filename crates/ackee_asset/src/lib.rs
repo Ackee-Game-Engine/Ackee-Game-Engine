@@ -9,6 +9,7 @@ mod cooked_texture;
 pub mod environment;
 mod gltf_import;
 mod loader;
+pub mod lut;
 mod mesh;
 pub mod meshlets;
 pub mod probes;

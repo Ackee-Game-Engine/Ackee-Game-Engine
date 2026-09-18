@@ -118,6 +118,11 @@ fn apply(world: &mut World, active: ActiveRenderSettings) {
     {
         return;
     }
+    let root = world
+        .resource::<crate::game::GameAssets>()
+        .map(|assets| assets.root.clone())
+        .unwrap_or_default();
+    let grade = Some(crate::game::grading_from(&active.settings.grading, &root));
     if let Some(renderer) = world.resource_mut::<Renderer>() {
         let settings = &active.settings;
         let post = crate::game::post_settings_from(settings);
@@ -134,6 +139,13 @@ fn apply(world: &mut World, active: ActiveRenderSettings) {
         }
         for (name, value) in &settings.parameters {
             renderer.set_material_parameter(name, *value);
+        }
+        // The grade's own lookup table is loaded where the asset root is known, so the
+        // renderer keeps the one it has unless the volumes asked for a different grade.
+        if grade.as_ref() != Some(renderer.grading())
+            && let Some(grade) = grade
+        {
+            renderer.set_grading(grade);
         }
     }
     world.insert_resource(active);

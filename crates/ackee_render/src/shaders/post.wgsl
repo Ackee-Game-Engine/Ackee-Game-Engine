@@ -123,6 +123,41 @@ fn exposure_ramp(exposed: vec3<f32>) -> vec3<f32> {
     return mix(grey, select(cool, warm, t > 0.0), abs(t));
 }
 
+// ----- tonemapping, grading and the film effects ---------------------------------------
+//
+// The order is the one a colourist expects: tonemap the exposed scene, grade the display
+// values that come out, add the lens and film effects, then dither and quantize. A lookup
+// table is last of all, because a table is written against display values.
+//
+// Every curve and every dial here has a twin in grading.rs, which is what the tests check
+// against.
+
+struct Grading {
+    // rgb: white balance multipliers, w: the tonemapper (Tonemapper in grading.rs)
+    balance: vec4<f32>,
+    // rgb: lift, w: saturation
+    lift: vec4<f32>,
+    // rgb: 1 / gamma, w: contrast
+    gamma: vec4<f32>,
+    // rgb: gain, w: 1 when a lookup table is bound
+    gain: vec4<f32>,
+    shadows: vec4<f32>,
+    midtones: vec4<f32>,
+    // rgb: highlights, w: where the shadows end
+    highlights: vec4<f32>,
+    // x: vignette, y: vignette roundness, z: chromatic aberration, w: where highlights begin
+    film: vec4<f32>,
+    // x: grain, y: grain size, z: the frame's seed, w: 1 to dither before quantizing
+    grain: vec4<f32>,
+    // x: the display encoding (DisplayOutput in grading.rs), y: SDR white in nits, z: the
+    // headroom the tonemapper is driven over
+    display: vec4<f32>,
+};
+
+@group(1) @binding(2) var<uniform> grading: Grading;
+@group(1) @binding(3) var grade_lut: texture_3d<f32>;
+@group(1) @binding(4) var grade_lut_sampler: sampler;
+
 // Narkowicz's ACES filmic curve fit.
 fn tonemap_aces(x: vec3<f32>) -> vec3<f32> {
     let a = 2.51;
@@ -133,20 +168,256 @@ fn tonemap_aces(x: vec3<f32>) -> vec3<f32> {
     return clamp((x * (a * x + b)) / (x * (c * x + d) + e), vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
-// Final image: scene + bloom, exposure, tonemap. The output target is sRGB, so the
-// GPU applies the gamma encoding.
+// AgX (Troy Sobotka), as Blender ships it: into a log space over its dynamic range, through a
+// sigmoid, back out. The inset matrix is what desaturates a clipping colour rather than
+// hue-shifting it, and the outset undoes it after the curve.
+fn tonemap_agx(color: vec3<f32>) -> vec3<f32> {
+    let min_ev = -12.47393;
+    let max_ev = 4.026069;
+    let inset = mat3x3<f32>(
+        vec3<f32>(0.842479, 0.0423282, 0.0423756),
+        vec3<f32>(0.0784336, 0.878468, 0.0784336),
+        vec3<f32>(0.0792237, 0.0791661, 0.879142),
+    );
+    let outset = mat3x3<f32>(
+        vec3<f32>(1.19687, -0.0528968, -0.0529716),
+        vec3<f32>(-0.0980209, 1.15190, -0.0980435),
+        vec3<f32>(-0.0990297, -0.0989612, 1.15107),
+    );
+    let mixed = inset * max(color, vec3<f32>(0.0));
+    let span = max_ev - min_ev;
+    let logged = (clamp(log2(max(mixed, vec3<f32>(1e-10))), vec3<f32>(min_ev), vec3<f32>(max_ev))
+        - min_ev) / span;
+    let x = clamp(logged, vec3<f32>(0.0), vec3<f32>(1.0));
+    let x2 = x * x;
+    let x4 = x2 * x2;
+    let curved = clamp(
+        15.5 * x4 * x2 - 40.14 * x4 * x + 31.96 * x4 - 6.868 * x2 * x + 0.4298 * x2
+            + 0.1191 * x - 0.00232,
+        vec3<f32>(0.0),
+        vec3<f32>(1.0),
+    );
+    return clamp(outset * curved, vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+// The Khronos PBR neutral curve: in-gamut colours stay put, and only what would clip is
+// compressed.
+fn tonemap_neutral(input: vec3<f32>) -> vec3<f32> {
+    let start_compression = 0.8 - 0.04;
+    let desaturation = 0.15;
+    var color = max(input, vec3<f32>(0.0));
+    let darkest = min(color.r, min(color.g, color.b));
+    var offset = 0.04;
+    if darkest < 0.08 {
+        offset = darkest - 6.25 * darkest * darkest;
+    }
+    color -= offset;
+    let peak = max(color.r, max(color.g, color.b));
+    if peak < start_compression {
+        return clamp(color, vec3<f32>(0.0), vec3<f32>(1.0));
+    }
+    let d = 1.0 - start_compression;
+    let new_peak = 1.0 - d * d / (peak + d - start_compression);
+    color *= new_peak / max(peak, 1e-6);
+    let g = 1.0 - 1.0 / (desaturation * (peak - new_peak) + 1.0);
+    return clamp(mix(color, vec3<f32>(new_peak), g), vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+fn tonemap_curve(color: vec3<f32>) -> vec3<f32> {
+    let curve = u32(grading.balance.w + 0.5);
+    switch curve {
+        case 1u: { return tonemap_agx(color); }
+        case 2u: { return tonemap_neutral(color); }
+        case 3u: { return clamp(color, vec3<f32>(0.0), vec3<f32>(1.0)); }
+        default: { return tonemap_aces(color); }
+    }
+}
+
+// The curve, driven over the display's headroom.
+//
+// Every curve above lands in 0 to 1, which is a sheet of paper. A display with headroom is
+// asked for the same picture with its highlights let out: the scene is divided by the
+// headroom before the curve and multiplied by it after, so the midtones come out where they
+// were and what would have clipped at white goes on up to the display's peak. An SDR display
+// has a headroom of one and this is exactly the curve.
+fn tonemap(color: vec3<f32>) -> vec3<f32> {
+    let headroom = max(grading.display.z, 1.0);
+    if headroom <= 1.0 {
+        return tonemap_curve(color);
+    }
+    return tonemap_curve(color / headroom) * headroom;
+}
+
+// Rec.709 to Rec.2020, for the PQ encoding.
+fn rec2020_from_rec709(color: vec3<f32>) -> vec3<f32> {
+    let m = mat3x3<f32>(
+        vec3<f32>(0.627404, 0.069097, 0.016391),
+        vec3<f32>(0.329283, 0.919540, 0.088013),
+        vec3<f32>(0.043313, 0.011362, 0.895595),
+    );
+    return max(m * color, vec3<f32>(0.0));
+}
+
+// SMPTE ST 2084, the inverse EOTF: nits in, a code value out.
+fn pq_encode(nits: vec3<f32>) -> vec3<f32> {
+    let m1 = 0.1593017578125;
+    let m2 = 78.84375;
+    let c1 = 0.8359375;
+    let c2 = 18.8515625;
+    let c3 = 18.6875;
+    let y = pow(clamp(nits / 10000.0, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(m1));
+    return pow((c1 + c2 * y) / (1.0 + c3 * y), vec3<f32>(m2));
+}
+
+// The display values, in whatever the surface takes.
+//
+// An sRGB surface takes them as they are and the GPU encodes them. The two HDR encodings are
+// written in real units: scRGB is linear Rec.709 where 1.0 is 80 nits, and PQ is Rec.2020
+// through ST 2084. Both start from the same picture, scaled so that display white -- 1.0 out
+// of the grade -- is SDR white on the display.
+fn encode_display(color: vec3<f32>) -> vec3<f32> {
+    let encoding = u32(grading.display.x + 0.5);
+    let paper_white = max(grading.display.y, 1.0);
+    switch encoding {
+        case 1u: { return color * (paper_white / 80.0); }
+        case 2u: { return pq_encode(rec2020_from_rec709(color) * paper_white); }
+        default: { return color; }
+    }
+}
+
+// The grade, on display values: lift, gamma and gain, then the tint wheels, then contrast and
+// saturation about middle grey, then the lookup table.
+fn grade(input: vec3<f32>) -> vec3<f32> {
+    var color = clamp(input, vec3<f32>(0.0), vec3<f32>(1.0));
+    // Lift raises the floor, gain scales the ceiling, gamma bends between them.
+    color = color * (grading.gain.rgb - grading.lift.rgb) + grading.lift.rgb;
+    color = pow(max(color, vec3<f32>(0.0)), grading.gamma.rgb);
+
+    // The three wheels, weighted by where the pixel sits.
+    let l = luminance(color);
+    let shadow_end = grading.highlights.w;
+    let highlight_start = grading.film.w;
+    let shadow_weight = 1.0 - smoothstep(0.0, shadow_end, l);
+    let highlight_weight = smoothstep(highlight_start, 1.0, l);
+    let midtone_weight = max(1.0 - shadow_weight - highlight_weight, 0.0);
+    color *= grading.shadows.rgb * shadow_weight
+        + grading.midtones.rgb * midtone_weight
+        + grading.highlights.rgb * highlight_weight;
+
+    // Contrast about middle grey, then saturation about the pixel's own luminance.
+    color = (color - 0.18) * grading.gamma.w + 0.18;
+    color = mix(vec3<f32>(luminance(max(color, vec3<f32>(0.0)))), color, grading.lift.w);
+    color = clamp(color, vec3<f32>(0.0), vec3<f32>(1.0));
+
+    if grading.gain.w > 0.5 {
+        // Half a texel in from each face, so the sampler interpolates inside the cube rather
+        // than clamping at its edge. LUT_SIZE in lut.rs.
+        let size = 32.0;
+        let uvw = color * ((size - 1.0) / size) + 0.5 / size;
+        color = textureSampleLevel(grade_lut, grade_lut_sampler, uvw, 0.0).rgb;
+    }
+    return color;
+}
+
+// A hash for the grain and the dither: one float from two, repeatable for a given seed.
+fn grade_hash(p: vec2<f32>) -> f32 {
+    let h = dot(p, vec2<f32>(127.1, 311.7));
+    return fract(sin(h) * 43758.5453);
+}
+
+// The pixel this fragment is, in whole pixels.
+fn grade_pixel(uv: vec2<f32>) -> vec2<f32> {
+    return floor(uv / max(params.texel_size, vec2<f32>(1e-6)));
+}
+
+// Triangular probability density dither: the difference of two uniform samples, which spreads
+// quantization error evenly instead of leaving the banding a single uniform sample does.
+//
+// It does not move with the frame, unlike the grain. A dither that changed every frame would
+// be a shimmer on every flat surface, and it would mean two captures of the same frame were
+// different files -- which is what a parity run compares.
+fn dither(uv: vec2<f32>) -> f32 {
+    if grading.grain.w < 0.5 {
+        return 0.0;
+    }
+    let p = grade_pixel(uv);
+    let a = grade_hash(p);
+    let b = grade_hash(p + 17.0);
+    return (a - b) / 255.0;
+}
+
+// Vignette, grain and the quantization dither, in screen space.
+fn film_effects(input: vec3<f32>, uv: vec2<f32>) -> vec3<f32> {
+    var color = input;
+    if grading.film.x > 0.0 {
+        let d = (uv - 0.5) * 2.0;
+        let r = pow(length(d) * 0.70710678, max(grading.film.y, 0.1) * 2.0);
+        color *= clamp(1.0 - grading.film.x * r, 0.0, 1.0);
+    }
+    if grading.grain.x > 0.0 {
+        let p = floor(grade_pixel(uv) / max(grading.grain.y, 0.5));
+        let n = grade_hash(p + grading.grain.z) - 0.5;
+        // Grain is strongest in the midtones, as film is: it has nothing to modulate in the
+        // black and nothing left in the white.
+        let l = luminance(color);
+        color += n * grading.grain.x * 0.2 * (1.0 - abs(l * 2.0 - 1.0));
+    }
+    // The ceiling is display white on an SDR display and the display's peak on an HDR one.
+    let ceiling = max(grading.display.z, 1.0);
+    return clamp(color + dither(uv), vec3<f32>(0.0), vec3<f32>(ceiling));
+}
+
+// The grade, with the headroom an HDR display has.
+//
+// A grade is written against display values: its wheels, its contrast and above all its
+// lookup table are defined on 0 to 1, and there is no entry in a cube for "twice white". So
+// the picture is split -- what fits on a sheet of paper is graded, and the headroom above it
+// carries through with the gain and nothing else.
+fn grade_display(color: vec3<f32>) -> vec3<f32> {
+    let ceiling = max(grading.display.z, 1.0);
+    if ceiling <= 1.0 {
+        return grade(color);
+    }
+    let sdr = min(color, vec3<f32>(1.0));
+    let over = max(color - vec3<f32>(1.0), vec3<f32>(0.0));
+    return grade(sdr) + over * grading.gain.rgb;
+}
+
+// Chromatic aberration: the channels sampled at slightly different distances from the centre,
+// further apart towards the edge of the frame, as a lens does it.
+fn scene_with_aberration(uv: vec2<f32>) -> vec3<f32> {
+    let amount = grading.film.z;
+    if amount <= 0.0 {
+        return textureSample(source, linear_sampler, uv).rgb;
+    }
+    // Written in pixels at 1080p, so a frame of another height gets the same picture.
+    let offset = (uv - 0.5) * amount * params.texel_size.y * 1.08;
+    return vec3<f32>(
+        textureSample(source, linear_sampler, uv + offset).r,
+        textureSample(source, linear_sampler, uv).g,
+        textureSample(source, linear_sampler, uv - offset).b,
+    );
+}
+
+// Final image: scene + bloom, exposure, white balance, tonemap, grade, film. The output
+// target is sRGB, so the GPU applies the gamma encoding.
 @fragment
 fn fs_composite(in: VertexOut) -> @location(0) vec4<f32> {
-    let scene = textureSample(source, linear_sampler, in.uv).rgb;
+    let scene = scene_with_aberration(in.uv);
     let glow = textureSample(bloom, linear_sampler, in.uv).rgb;
-    let color = (scene + glow * params.intensity) * composite_exposure();
+    var color = (scene + glow * params.intensity) * composite_exposure();
     if params.debug_exposure > 0.5 {
         return vec4<f32>(exposure_ramp(color), 1.0);
     }
+    // White balance is scene-referred: it is about the light, not about the picture.
+    color *= grading.balance.rgb;
     if params.tonemap > 0.5 {
-        return vec4<f32>(tonemap_aces(color), 1.0);
+        color = tonemap(color);
+    } else {
+        color = clamp(color, vec3<f32>(0.0), vec3<f32>(max(grading.display.z, 1.0)));
     }
-    return vec4<f32>(clamp(color, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
+    let graded = film_effects(grade_display(color), in.uv);
+    return vec4<f32>(encode_display(graded), 1.0);
 }
 
 // FXAA (after Timothy Lottes' FXAA 3.11, quality variant) on the tonemapped image. Luma is

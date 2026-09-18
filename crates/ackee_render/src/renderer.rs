@@ -880,6 +880,20 @@ impl Renderer {
         height: u32,
         vsync: bool,
     ) -> Result<Self, RenderError> {
+        Self::with_surface_hdr(target, width, height, vsync, false).await
+    }
+
+    /// [`Renderer::with_surface`], taking an HDR surface where the display offers one.
+    ///
+    /// `hdr` is what `[window] hdr` in `ackee.toml` asks for. A display that has no HDR
+    /// format gets the sRGB one it always had, because a game must render either way.
+    pub async fn with_surface_hdr(
+        target: impl Into<wgpu::SurfaceTarget<'static>>,
+        width: u32,
+        height: u32,
+        vsync: bool,
+        hdr: bool,
+    ) -> Result<Self, RenderError> {
         let instance = Self::create_instance();
         let surface = instance
             .create_surface(target)
@@ -888,12 +902,7 @@ impl Renderer {
         let (device, queue) = request_device(&adapter).await?;
 
         let caps = surface.get_capabilities(&adapter);
-        let format = caps
-            .formats
-            .iter()
-            .copied()
-            .find(|f| f.is_srgb())
-            .or(caps.formats.first().copied());
+        let format = crate::grading::surface_format(&caps.formats, hdr);
         let mut config = surface
             .get_default_config(&adapter, width.max(1), height.max(1))
             .ok_or(RenderError::SurfaceUnsupported)?;
@@ -1437,6 +1446,7 @@ impl Renderer {
 
         let post = crate::post::PostProcess::new(
             &device,
+            &queue,
             width,
             height,
             crate::post::PostInputs {
@@ -2176,6 +2186,7 @@ impl Renderer {
             );
         let mut post = crate::post::PostProcess::new(
             &self.device,
+            &self.queue,
             self.width,
             self.height,
             crate::post::PostInputs {
@@ -2522,6 +2533,34 @@ impl Renderer {
             }
         }
         self.post.resize(&self.device, width, height);
+    }
+
+    /// What the surface takes: sRGB, or one of the two HDR encodings.
+    ///
+    /// An offscreen target -- every screenshot, every parity capture, every test -- is always
+    /// sRGB, which is why a capture of an HDR window is the SDR picture.
+    pub fn display_output(&self) -> crate::grading::DisplayOutput {
+        self.post.display
+    }
+
+    /// How bright the display is taken to be, for the HDR encodings.
+    pub fn display_brightness(&self) -> crate::grading::DisplayBrightness {
+        self.post.brightness
+    }
+
+    pub fn set_display_brightness(&mut self, brightness: crate::grading::DisplayBrightness) {
+        self.post.brightness = brightness;
+        self.post.write_grading(&self.queue);
+    }
+
+    /// Tonemapping, colour grading and the film effects.
+    pub fn grading(&self) -> &crate::grading::ColorGrading {
+        &self.post.grading
+    }
+
+    /// Sets the grade. A lookup table is uploaded here, so this is not a per-frame call.
+    pub fn set_grading(&mut self, grading: crate::grading::ColorGrading) {
+        self.post.set_grading(&self.device, &self.queue, grading);
     }
 
     /// The slot a global material parameter has, giving it one if it has none.

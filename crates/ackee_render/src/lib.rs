@@ -24,6 +24,7 @@ pub mod foliage;
 mod geometry;
 mod gpu_scene;
 mod gpu_timing;
+pub mod grading;
 pub mod graph;
 pub mod meshlets;
 mod overlay;
@@ -64,6 +65,10 @@ pub use foliage::{
     GpuFoliage, MAX_FOLIAGE_LODS,
 };
 pub use gpu_scene::{OBJECT_CHUNK, RenderStats};
+pub use grading::{
+    ColorGrading, DisplayBrightness, DisplayOutput, FilmEffects, LiftGammaGain,
+    ShadowsMidtonesHighlights, Tonemapper, white_balance,
+};
 pub use parameters::MAX_MATERIAL_PARAMETERS;
 pub use particles::ParticleEmitter;
 pub use pipeline_cache::set_pipeline_cache_directory;

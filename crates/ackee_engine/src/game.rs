@@ -969,6 +969,9 @@ fn apply_environment_in(world: &mut World, environment: EnvironmentDesc, asset_r
         asset_root,
     );
     let base = ackee_scene::volume::RenderSettings::from_environment(&environment);
+    // The grade is built while the renderer is borrowed and applied after, because loading a
+    // lookup table needs the asset root and setting one needs the renderer.
+    let mut grade = None;
     if let Some(renderer) = world.resource_mut::<Renderer>() {
         let settings = post_settings_from(&base);
         if renderer.post_settings() != settings {
@@ -978,6 +981,7 @@ fn apply_environment_in(world: &mut World, environment: EnvironmentDesc, asset_r
         for (name, value) in &base.parameters {
             renderer.set_material_parameter(name, *value);
         }
+        grade = Some(grading_from(&base.grading, asset_root));
         let probes = ackee_render::ProbeSettings {
             enabled: environment.dynamic_gi,
             ..renderer.probe_settings()
@@ -1003,6 +1007,9 @@ fn apply_environment_in(world: &mut World, environment: EnvironmentDesc, asset_r
     if let Some(physics) = world.resource_mut::<Physics>() {
         physics.set_gravity(Vec3::from(environment.gravity));
     }
+    if let (Some(grade), Some(renderer)) = (grade, world.resource_mut::<Renderer>()) {
+        renderer.set_grading(grade);
+    }
     world.insert_resource(GameRandom(Rng::new(u64::from(environment.seed))));
     world.insert_resource(SceneEnvironment(environment));
     // The volumes blend on top of this next frame; until then the scene's own settings are
@@ -1011,6 +1018,57 @@ fn apply_environment_in(world: &mut World, environment: EnvironmentDesc, asset_r
         settings: base,
         sources: Default::default(),
     });
+}
+
+/// The renderer's grade for the settings in force, with the lookup table loaded.
+///
+/// A table that will not load is a warning and a neutral grade rather than a failure: a
+/// missing `.cube` should not stop a scene from rendering.
+pub(crate) fn grading_from(
+    grading: &ackee_scene::format::GradingDesc,
+    asset_root: &Path,
+) -> ackee_render::ColorGrading {
+    use ackee_scene::format::TonemapperDesc;
+    let lut = grading.lut.as_deref().and_then(|file| {
+        match ackee_asset::lut::load_lut(&asset_root.join(file)) {
+            Ok(lut) => Some(lut),
+            Err(error) => {
+                ackee_core::log::error!(%error, "cannot load a colour lookup table");
+                None
+            }
+        }
+    });
+    ackee_render::ColorGrading {
+        tonemapper: match grading.tonemapper {
+            TonemapperDesc::Aces => ackee_render::Tonemapper::Aces,
+            TonemapperDesc::AgX => ackee_render::Tonemapper::AgX,
+            TonemapperDesc::Neutral => ackee_render::Tonemapper::Neutral,
+            TonemapperDesc::Clamp => ackee_render::Tonemapper::Clamp,
+        },
+        temperature: grading.temperature,
+        tint: grading.tint,
+        lift_gamma_gain: ackee_render::LiftGammaGain {
+            lift: grading.lift,
+            gamma: grading.gamma,
+            gain: grading.gain,
+        },
+        saturation: grading.saturation,
+        contrast: grading.contrast,
+        smh: ackee_render::ShadowsMidtonesHighlights {
+            shadows: grading.shadows,
+            midtones: grading.midtones,
+            highlights: grading.highlights,
+            ..Default::default()
+        },
+        film: ackee_render::FilmEffects {
+            vignette: grading.vignette,
+            chromatic_aberration: grading.chromatic_aberration,
+            grain: grading.grain,
+            ..Default::default()
+        },
+        lut,
+        dither: grading.dither,
+    }
 }
 
 /// The renderer's post-processing settings for the scene-wide settings in force.

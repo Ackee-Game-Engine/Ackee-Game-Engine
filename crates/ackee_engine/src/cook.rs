@@ -78,6 +78,7 @@ pub enum CookKind {
     Foliage,
     Terrain,
     TerrainTile,
+    Lut,
     InputMap,
     Font,
     Data,
@@ -94,6 +95,7 @@ impl CookKind {
             Self::ModelSettings => "model settings",
             Self::Texture => "texture",
             Self::Environment => "environment",
+            Self::Lut => "colour lookup table",
             Self::LightProbes => "light probes",
             Self::Sound => "sound",
             Self::Scene => "scene",
@@ -377,6 +379,11 @@ fn cook_one(
                 true,
             )
         }
+        "cube" => {
+            let text = utf8(name, &bytes)?;
+            let lut = ackee_asset::lut::parse_cube(text).map_err(|e| format!("`{name}`: {e}"))?;
+            (CookKind::Lut, ackee_asset::lut::encode_lut(&lut), true)
+        }
         "probes" => {
             ackee_asset::cooked::decode_light_probes(&bytes)
                 .map_err(|e| format!("`{name}`: {e}"))?;
@@ -401,6 +408,7 @@ fn cook_one(
                     .iter()
                     .flat_map(asset_references)
                     .chain(scene.environment.skybox.as_deref())
+                    .chain(scene.environment.grading.lut.as_deref())
                     .collect(),
             )?;
             (CookKind::Scene, bytes, true)
@@ -889,8 +897,8 @@ pub fn cook_to_file(options: &CookOptions, out: &Path) -> Result<CookReport, Str
 
 /// File types that go into a pack; anything else is skipped.
 const PACKED_EXTENSIONS: &[&str] = &[
-    "gltf", "glb", "png", "jpg", "jpeg", "hdr", "probes", "tile", "wav", "ogg", "flac", "mp3",
-    "ttf", "otf", "ron", "txt", "json", "toml", "csv",
+    "gltf", "glb", "png", "jpg", "jpeg", "hdr", "cube", "probes", "tile", "wav", "ogg", "flac",
+    "mp3", "ttf", "otf", "ron", "txt", "json", "toml", "csv",
 ];
 
 fn collect(

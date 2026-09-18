@@ -6,7 +6,7 @@ use ackee_engine::render::RenderVolume;
 use ackee_engine::render_volumes::blended_settings_at;
 use ackee_engine::scene::format::{
     AmbientOcclusionDesc, AntiAliasingDesc, AutoExposureDesc, ExposureModeDesc, ReflectionModeDesc,
-    ReflectionResolutionDesc, ReflectionsDesc,
+    ReflectionResolutionDesc, ReflectionsDesc, TonemapperDesc,
 };
 use egui::RichText;
 
@@ -328,6 +328,92 @@ pub fn scene_settings(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiStat
                 });
                 ui.end_row();
             });
+        egui::CollapsingHeader::new(RichText::new("Grading").strong())
+            .id_salt("grading")
+            .default_open(false)
+            .show(ui, |ui| {
+                let grading = &mut environment.grading;
+                egui::Grid::new("grading").num_columns(2).show(ui, |ui| {
+                    ui.label("Tonemapper").on_hover_text(
+                        "ACES is what Ackee has always used; AgX keeps a bright colour in its                          hue; Neutral leaves in-gamut colours where they are; Clamp is no curve",
+                    );
+                    egui::ComboBox::from_id_salt("tonemapper")
+                        .selected_text(format!("{:?}", grading.tonemapper))
+                        .show_ui(ui, |ui| {
+                            for curve in [
+                                TonemapperDesc::Aces,
+                                TonemapperDesc::AgX,
+                                TonemapperDesc::Neutral,
+                                TonemapperDesc::Clamp,
+                            ] {
+                                ui.selectable_value(
+                                    &mut grading.tonemapper,
+                                    curve,
+                                    format!("{curve:?}"),
+                                );
+                            }
+                        });
+                    ui.end_row();
+                    ui.label("Temperature").on_hover_text(
+                        "The colour of the light being corrected for, so above 6500 cools                          the image",
+                    );
+                    ui.add(
+                        egui::Slider::new(&mut grading.temperature, 1667.0..=25000.0).suffix(" K"),
+                    );
+                    ui.end_row();
+                    ui.label("Tint")
+                        .on_hover_text("Green and magenta, which a temperature cannot reach");
+                    ui.add(egui::Slider::new(&mut grading.tint, -1.0..=1.0));
+                    ui.end_row();
+                    ui.label("Saturation");
+                    ui.add(egui::Slider::new(&mut grading.saturation, 0.0..=2.0));
+                    ui.end_row();
+                    ui.label("Contrast");
+                    ui.add(egui::Slider::new(&mut grading.contrast, 0.0..=2.0));
+                    ui.end_row();
+                    for (label, value) in [
+                        ("Lift", &mut grading.lift),
+                        ("Gamma", &mut grading.gamma),
+                        ("Gain", &mut grading.gain),
+                        ("Shadows", &mut grading.shadows),
+                        ("Midtones", &mut grading.midtones),
+                        ("Highlights", &mut grading.highlights),
+                    ] {
+                        ui.label(label);
+                        ui.color_edit_button_rgb(value);
+                        ui.end_row();
+                    }
+                    ui.label("Vignette");
+                    ui.add(egui::Slider::new(&mut grading.vignette, 0.0..=1.0));
+                    ui.end_row();
+                    ui.label("Chromatic aberration")
+                        .on_hover_text("Pixels at 1080p, at the edge of the frame");
+                    ui.add(egui::Slider::new(
+                        &mut grading.chromatic_aberration,
+                        0.0..=8.0,
+                    ));
+                    ui.end_row();
+                    ui.label("Film grain");
+                    ui.add(egui::Slider::new(&mut grading.grain, 0.0..=1.0));
+                    ui.end_row();
+                    ui.label("Dither").on_hover_text(
+                        "Triangular dither before quantizing: a banded gradient becomes a                          smooth one, at the cost of a step of noise",
+                    );
+                    ui.checkbox(&mut grading.dither, "");
+                    ui.end_row();
+                    ui.label("Lookup table")
+                        .on_hover_text("A .cube file in the asset directory, applied last");
+                    let mut lut = grading.lut.clone().unwrap_or_default();
+                    if ui
+                        .add(egui::TextEdit::singleline(&mut lut).hint_text("grades/warm.cube"))
+                        .lost_focus()
+                    {
+                        grading.lut = (!lut.trim().is_empty()).then(|| lut.trim().to_owned());
+                    }
+                    ui.end_row();
+                });
+            });
+
         if environment != before {
             let result = editor.set_environment(environment, Some("environment".into()));
             state.report(result);

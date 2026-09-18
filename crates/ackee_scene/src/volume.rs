@@ -22,8 +22,8 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::format::{
-    AmbientOcclusionDesc, AntiAliasingDesc, EnvironmentDesc, ExposureModeDesc, ReflectionsDesc,
-    SceneError,
+    AmbientOcclusionDesc, AntiAliasingDesc, EnvironmentDesc, ExposureModeDesc, GradingDesc,
+    ReflectionsDesc, SceneError,
 };
 
 /// The suffix of a render profile file.
@@ -87,6 +87,10 @@ pub struct RenderProfile {
     pub reflections: Option<EffectOverride<ReflectionsDesc>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dynamic_gi: Option<bool>,
+    /// The whole grade, which a volume replaces rather than blends field by field: a grade is
+    /// a look, and half of one look mixed into half of another is neither.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub grading: Option<GradingDesc>,
     /// Global material parameters this profile moves. Unlike the fields above, this is a map
     /// rather than one value, and a parameter it does not name is left where it was — so an
     /// interior volume can raise `dust` without saying anything about `wetness`.
@@ -136,6 +140,7 @@ impl RenderProfile {
             ambient_occlusion: other.ambient_occlusion.or(self.ambient_occlusion),
             reflections: other.reflections.or(self.reflections),
             dynamic_gi: other.dynamic_gi.or(self.dynamic_gi),
+            grading: other.grading.clone().or_else(|| self.grading.clone()),
             parameters: {
                 let mut parameters = self.parameters.clone();
                 parameters.extend(other.parameters.clone());
@@ -158,6 +163,7 @@ impl RenderProfile {
             ambient_occlusion: Some(environment.ambient_occlusion.into()),
             reflections: Some(environment.reflections.into()),
             dynamic_gi: Some(environment.dynamic_gi),
+            grading: Some(environment.grading.clone()),
             parameters: environment.parameters.clone(),
         }
     }
@@ -176,6 +182,7 @@ pub struct RenderSettings {
     pub ambient_occlusion: Option<AmbientOcclusionDesc>,
     pub reflections: Option<ReflectionsDesc>,
     pub dynamic_gi: bool,
+    pub grading: GradingDesc,
     /// Global material parameters in force, by name.
     pub parameters: BTreeMap<String, [f32; 4]>,
 }
@@ -200,6 +207,7 @@ impl RenderSettings {
             ambient_occlusion: environment.ambient_occlusion,
             reflections: environment.reflections,
             dynamic_gi: environment.dynamic_gi,
+            grading: environment.grading.clone(),
             parameters: environment.parameters.clone(),
         }
     }
@@ -379,6 +387,12 @@ pub fn blend(base: &RenderSettings, volumes: &[BlendedVolume]) -> (RenderSetting
         {
             settings.dynamic_gi = value;
             from("dynamic_gi");
+        }
+        if let Some(value) = &p.grading
+            && t >= 0.5
+        {
+            settings.grading = value.clone();
+            from("grading");
         }
         for (name, target) in &p.parameters {
             // A parameter the base never mentioned starts at one, which is what a material

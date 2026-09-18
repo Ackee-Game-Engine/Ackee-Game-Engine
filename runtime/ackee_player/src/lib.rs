@@ -6,7 +6,7 @@
 //!              [--input input.ron] [--replay replay.ron] [--record replay.ron]
 //!              [--report report.json] [--save-dir dir]
 //!              [--frames N] [--screenshot out.png | --simulate] [--no-hot-reload] [--mute]
-//!              [--title T] [--window-size WxH] [--no-vsync] [--profile trace.json]
+//!              [--title T] [--window-size WxH] [--no-vsync] [--hdr] [--profile trace.json]
 //!              [--threads N]           (engine worker threads; 1 runs single-threaded)
 //!              [--headless-size WxH] [--frame-times WARMUP]   (with --screenshot)
 //!              [--pack game.ackpak]    (scene and input are names inside the pack)
@@ -52,7 +52,7 @@ pub struct StaticModule {
 const USAGE: &str = "usage: ackee_player --module <path>... [--graph name=dir]... [--scene level.ron [--input input.ron]] [--pack game.ackpak] \
                      [--component <Type|module.Type>]... [--replay r.ron] [--record r.ron] [--report r.json] \
                      [--save-dir dir] [--frames N] [--screenshot out.png | --simulate] [--no-hot-reload] [--mute] \
-                     [--title T] [--window-size WxH] [--no-vsync] [--profile trace.json] [--project ackee.toml] [--physics-debug] [--threads N]
+                     [--title T] [--window-size WxH] [--no-vsync] [--hdr] [--profile trace.json] [--project ackee.toml] [--physics-debug] [--threads N]
                      [--headless-size WxH] [--frame-times WARMUP]   (with --screenshot)
                      [--connect host:port | --listen addr:port]
        ackee_player [--game game.toml] [options]   (packaged game; default: game.toml next to the player)";
@@ -81,6 +81,8 @@ struct Args {
     /// Time every headless frame, leaving this many warm-up frames out of the summary.
     frame_times: Option<u64>,
     vsync: bool,
+    /// `[window] hdr` from the project, or `--hdr` on the command line.
+    hdr: bool,
     profile: Option<PathBuf>,
     pack: Option<PathBuf>,
     game: Option<PathBuf>,
@@ -108,6 +110,7 @@ fn parse_args() -> Result<Args, String> {
     let mut args = Args {
         hot_reload: true,
         vsync: true,
+        hdr: false,
         ..Default::default()
     };
     let mut it = std::env::args().skip(1);
@@ -169,6 +172,7 @@ fn parse_args() -> Result<Args, String> {
                 );
             }
             "--no-vsync" => args.vsync = false,
+            "--hdr" => args.hdr = true,
             "--physics-debug" => args.physics_debug = true,
             "--profile" => args.profile = Some(value("--profile")?.into()),
             "--pack" => args.pack = Some(value("--pack")?.into()),
@@ -266,6 +270,7 @@ fn apply_launcher(args: &mut Args, path: &Path) -> Result<(), String> {
     args.window_size
         .get_or_insert((config.window.width, config.window.height));
     args.vsync &= config.window.vsync;
+    args.hdr = config.window.hdr;
     if args.save_dir.is_none() {
         args.save_dir =
             Some(user_save_dir(&config.game.name).unwrap_or_else(|| base.join("saves")));
@@ -426,6 +431,7 @@ fn window_config(args: &Args, default_title: String) -> WindowConfig {
         width,
         height,
         vsync: args.vsync,
+        hdr: args.hdr,
         ..defaults
     }
 }

@@ -88,6 +88,10 @@ pub struct EnvironmentDesc {
     /// virtual model needs nothing here.
     #[serde(skip_serializing_if = "is_default")]
     pub virtual_geometry: VirtualGeometryDesc,
+    /// Tonemapping, colour grading and the film effects. A scene without this section gets
+    /// the ACES curve and a neutral grade, which is what it had before there was a section.
+    #[serde(skip_serializing_if = "is_default")]
+    pub grading: GradingDesc,
     /// Global material parameters the scene starts with: named `vec4`s that materials,
     /// terrain and gameplay share (see [`crate::volume`] for overriding them per volume).
     /// A parameter nobody sets reads one, so naming a parameter changes nothing by itself.
@@ -287,6 +291,7 @@ impl Default for EnvironmentDesc {
             dynamic_gi: false,
             reflections: None,
             virtual_geometry: VirtualGeometryDesc::default(),
+            grading: GradingDesc::default(),
             parameters: BTreeMap::new(),
             seed: 1,
         }
@@ -799,6 +804,80 @@ impl Default for PhysicalCameraDesc {
             sensor_height: 24.0,
             focus_distance: 10.0,
             exposure_compensation: 0.0,
+        }
+    }
+}
+
+/// The curve that turns exposed scene light into display values.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TonemapperDesc {
+    /// The ACES filmic fit Ackee has always used.
+    #[default]
+    Aces,
+    /// AgX: desaturates towards white instead of hue-shifting, so a bright blue stays blue.
+    AgX,
+    /// The Khronos PBR neutral curve: in-gamut colours stay put.
+    Neutral,
+    /// No curve, just a clamp. The same thing as `tonemapping: false`.
+    Clamp,
+}
+
+/// Tonemapping, colour grading and the film effects, applied after the exposure.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GradingDesc {
+    pub tonemapper: TonemapperDesc,
+    /// White balance in Kelvin; 6500 changes nothing. The number is the colour of the light
+    /// being corrected for, so above 6500 cools the image.
+    pub temperature: f32,
+    /// Green and magenta, the axis a temperature alone cannot reach.
+    pub tint: f32,
+    /// Added to the shadows.
+    pub lift: [f32; 3],
+    /// A power on the midtones.
+    pub gamma: [f32; 3],
+    /// A multiplier on the highlights.
+    pub gain: [f32; 3],
+    pub saturation: f32,
+    pub contrast: f32,
+    /// Tints on the three luminance ranges, as a colourist wheel does it.
+    pub shadows: [f32; 3],
+    pub midtones: [f32; 3],
+    pub highlights: [f32; 3],
+    /// How far the corners are darkened, 0 to 1.
+    pub vignette: f32,
+    /// How far apart the channels are pulled at the edge of the frame, in pixels at 1080p.
+    pub chromatic_aberration: f32,
+    /// How much film grain, 0 to 1.
+    pub grain: f32,
+    /// A `.cube` lookup table, relative to the asset directory, applied last.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lut: Option<String>,
+    /// Triangular dither before quantizing, which turns a banded gradient into a smooth one.
+    /// Off by default: it is a step of noise spread where the banding was, and a scene that
+    /// is compared byte for byte should not get it without asking.
+    pub dither: bool,
+}
+
+impl Default for GradingDesc {
+    fn default() -> Self {
+        Self {
+            tonemapper: TonemapperDesc::Aces,
+            temperature: 6500.0,
+            tint: 0.0,
+            lift: [0.0; 3],
+            gamma: [1.0; 3],
+            gain: [1.0; 3],
+            saturation: 1.0,
+            contrast: 1.0,
+            shadows: [1.0; 3],
+            midtones: [1.0; 3],
+            highlights: [1.0; 3],
+            vignette: 0.0,
+            chromatic_aberration: 0.0,
+            grain: 0.0,
+            lut: None,
+            dither: false,
         }
     }
 }

@@ -226,12 +226,31 @@ pub(crate) struct PostProcess {
     up_passes: Vec<Pass>,
     /// Scene bind group, bloom bind group, and the params buffer they use.
     composite_pass: (wgpu::BindGroup, wgpu::BindGroup, wgpu::Buffer),
+    /// Tonemapping, grading and the film effects.
+    pub(crate) grading: crate::grading::ColorGrading,
+    /// The grade as the composite reads it, written whenever the grade changes.
+    grading_buffer: wgpu::Buffer,
+    /// The cooked lookup table, or the identity cube when the grade names none.
+    lut_view: wgpu::TextureView,
+    lut_sampler: wgpu::Sampler,
+    /// Whether `lut_view` is a table worth sampling.
+    has_lut: bool,
+    /// Counts frames, so the grain moves and the dither does not stand still.
+    frame: std::sync::atomic::AtomicU32,
+    /// The size the passes were built for, so a new lookup table can rebuild them.
+    width: u32,
+    height: u32,
+    /// What the surface takes: sRGB, or one of the two HDR encodings.
+    pub(crate) display: crate::grading::DisplayOutput,
+    /// How bright the display is, for the encodings written in real units.
+    pub(crate) brightness: crate::grading::DisplayBrightness,
     pub(crate) settings: PostSettings,
 }
 
 impl PostProcess {
     pub(crate) fn new(
         device: &wgpu::Device,
+        queue: &wgpu::Queue,
         width: u32,
         height: u32,
         inputs: PostInputs<'_>,
@@ -271,8 +290,38 @@ impl PostProcess {
         });
         let bloom_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("ackee post bloom layout"),
-            // The bloom the composite adds, and the 1 x 1 texture the metering wrote.
-            entries: &[texture_entry(0), texture_entry(1)],
+            // The bloom the composite adds, the 1 x 1 texture the metering wrote, and the
+            // grade: its uniform, its lookup cube and the sampler that reads the cube.
+            entries: &[
+                texture_entry(0),
+                texture_entry(1),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D3,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
         });
         let single = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("ackee post layout"),
@@ -355,6 +404,25 @@ impl PostProcess {
         let placeholder = create_target(device, 1, 1, "placeholder");
         let dummy_buffer = uniform(device, Params::zeroed());
         let exposure = crate::exposure::ExposureGpu::new(device, exposure_source, compute, cache);
+        let grading = crate::grading::ColorGrading::default();
+        let grading_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("ackee grading"),
+            size: size_of::<crate::grading::GradingUniform>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        // The identity cube stands in where a scene names no table, so the bind group always
+        // has one and the shader flag is the only thing that decides.
+        let lut_view = upload_lut(device, queue, &ackee_asset::lut::Lut::identity());
+        let lut_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("ackee grading lut"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            address_mode_w: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
         let dummy_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None,
             layout: &bloom_layout,
@@ -366,6 +434,18 @@ impl PostProcess {
                 wgpu::BindGroupEntry {
                     binding: 1,
                     resource: wgpu::BindingResource::TextureView(&exposure.result_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: grading_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(&lut_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::Sampler(&lut_sampler),
                 },
             ],
         });
@@ -390,6 +470,17 @@ impl PostProcess {
             down_passes: Vec::new(),
             up_passes: Vec::new(),
             composite_pass: (dummy_group.clone(), dummy_group, dummy_buffer),
+            grading,
+            grading_buffer,
+            lut_view,
+            lut_sampler,
+            has_lut: false,
+            frame: std::sync::atomic::AtomicU32::new(0),
+            width,
+            height,
+            // An offscreen target is always sRGB; a surface says otherwise by its format.
+            display: crate::grading::DisplayOutput::for_format(output_format),
+            brightness: Default::default(),
             settings: PostSettings::default(),
         };
         post.resize(device, width, height);
@@ -397,6 +488,8 @@ impl PostProcess {
     }
 
     pub(crate) fn resize(&mut self, device: &wgpu::Device, width: u32, height: u32) {
+        self.width = width;
+        self.height = height;
         let hdr = create_texture(device, width, height, "ackee hdr scene");
         self.hdr_view = hdr.create_view(&Default::default());
         self.hdr_texture = Some(hdr);
@@ -459,6 +552,18 @@ impl PostProcess {
                     binding: 1,
                     resource: wgpu::BindingResource::TextureView(&self.exposure.result_view),
                 },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: self.grading_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(&self.lut_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::Sampler(&self.lut_sampler),
+                },
             ],
         });
         self.composite_pass = (scene_group, bloom_group, buffer);
@@ -492,6 +597,59 @@ impl PostProcess {
             let pass = self.pass(device, &target, 0, params);
             (target, pass)
         });
+    }
+
+    /// Sets the grade, uploading its lookup table if it has one.
+    ///
+    /// A grade that changes nothing leaves the table unbound, so the composite skips the
+    /// lookup entirely and a frame that grades nothing keeps its exact colours.
+    pub(crate) fn set_grading(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        grading: crate::grading::ColorGrading,
+    ) {
+        if self.grading == grading {
+            return;
+        }
+        let table = grading.lut.as_ref().filter(|lut| !lut.is_identity());
+        let changed = table.is_some() != self.has_lut
+            || table != self.grading.lut.as_ref().filter(|lut| !lut.is_identity());
+        if changed {
+            let lut = table
+                .cloned()
+                .unwrap_or_else(ackee_asset::lut::Lut::identity);
+            self.lut_view = upload_lut(device, queue, &lut);
+            self.has_lut = table.is_some();
+        }
+        self.grading = grading;
+        if changed {
+            // Only a new table needs the bind group again; every dial is in the uniform.
+            self.resize(device, self.width, self.height);
+        } else {
+            self.write_grading(queue);
+        }
+    }
+
+    /// Writes the grade into its uniform. Called whenever it changes, and once a frame so the
+    /// grain and the dither move.
+    pub(crate) fn write_grading(&self, queue: &wgpu::Queue) {
+        let frame = self
+            .frame
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        // A seed the grain and dither vary with. It counts frames rather than reading a clock,
+        // so a replay of the same frames gets the same grain.
+        let seed = (frame % 4096) as f32 * 0.6180339;
+        let uniform = crate::grading::GradingUniform::new(
+            &self.grading,
+            self.has_lut,
+            seed,
+            // A debug view wants its exact colours, whatever the grade asked for.
+            self.grading.dither && !self.debug,
+            self.display,
+            self.brightness,
+        );
+        queue.write_buffer(&self.grading_buffer, 0, bytemuck::bytes_of(&uniform));
     }
 
     /// The composite's uniform for the settings in force.
@@ -532,6 +690,7 @@ impl PostProcess {
         queue: &wgpu::Queue,
         physical: Option<&crate::exposure::PhysicalCamera>,
     ) {
+        self.write_grading(queue);
         let mut current = self.composite_params.lock().expect("not poisoned");
         let params = self.composite_params(current.texel_size, physical);
         if params.exposure == current.exposure
@@ -716,6 +875,55 @@ fn create_texture(device: &wgpu::Device, width: u32, height: u32, label: &str) -
                 // The reflections keep a copy of the lit frame to march next frame.
                 | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
+    })
+}
+
+/// Uploads a lookup table as a `LUT_SIZE³` `Rgba16Float` 3D texture.
+fn upload_lut(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    lut: &ackee_asset::lut::Lut,
+) -> wgpu::TextureView {
+    let size = ackee_asset::lut::LUT_SIZE as u32;
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("ackee grading lut"),
+        size: wgpu::Extent3d {
+            width: size,
+            height: size,
+            depth_or_array_layers: size,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D3,
+        format: HDR_FORMAT,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    let texels: Vec<u16> = lut
+        .entries
+        .iter()
+        .flat_map(|[r, g, b]| {
+            [
+                crate::environment::half(*r),
+                crate::environment::half(*g),
+                crate::environment::half(*b),
+                crate::environment::half(1.0),
+            ]
+        })
+        .collect();
+    queue.write_texture(
+        texture.as_image_copy(),
+        bytemuck::cast_slice(&texels),
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(size * 8),
+            rows_per_image: Some(size),
+        },
+        texture.size(),
+    );
+    texture.create_view(&wgpu::TextureViewDescriptor {
+        dimension: Some(wgpu::TextureViewDimension::D3),
+        ..Default::default()
     })
 }
 

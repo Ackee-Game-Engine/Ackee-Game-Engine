@@ -9,7 +9,7 @@ use std::ffi::{c_char, c_void};
 
 use ackee_ecs::World;
 use ackee_render::{ReflectionMode, Renderer};
-use ackee_scene::EngineRequests;
+use ackee_scene::PendingResolution;
 use ackee_script_api::*;
 
 use crate::api::with_host;
@@ -164,13 +164,12 @@ pub(crate) unsafe extern "C" fn resolution_set(host: *mut c_void, width: u32, he
         return false;
     }
     with_host(host, false, |_, world| {
-        // The runner owns the window; it picks the request up at the end of the frame.
-        match world.resource_mut::<EngineRequests>() {
-            Some(requests) => {
-                requests.resolution = Some((width, height));
-                true
-            }
-            None => false,
+        // The runner owns the window; it picks the request up at the end of the frame. Without
+        // a renderer there is no window to ask, so the request would go nowhere.
+        if world.resource::<Renderer>().is_none() {
+            return false;
         }
+        world.insert_resource(PendingResolution(Some((width, height))));
+        true
     })
 }

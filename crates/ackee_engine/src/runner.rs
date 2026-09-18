@@ -150,8 +150,8 @@ impl ApplicationHandler for Runner {
                 if let Some((width, height)) = self
                     .app
                     .world
-                    .resource_mut::<ackee_scene::EngineRequests>()
-                    .and_then(|requests| requests.resolution.take())
+                    .resource_mut::<ackee_scene::PendingResolution>()
+                    .and_then(|pending| pending.0.take())
                     && let Some(window) = &self.window
                 {
                     let _ = window.request_inner_size(winit::dpi::PhysicalSize::new(width, height));

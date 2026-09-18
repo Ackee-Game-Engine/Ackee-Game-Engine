@@ -67,10 +67,15 @@ pub struct EngineRequests {
     pub load: Option<String>,
     /// Particle bursts: entity and particle count.
     pub particle_bursts: Vec<(ackee_ecs::Entity, u32)>,
-    /// A window size gameplay asked for, in physical pixels (ABI 1.11). The runner takes it at
-    /// the end of the frame; the change arrives with the platform's own resize event.
-    pub resolution: Option<(u32, u32)>,
 }
+
+/// A window size gameplay asked for, in physical pixels (ABI 1.11).
+///
+/// This is deliberately not a field of [`EngineRequests`]: that is drained with `mem::take`
+/// part way through the frame, and skipped entirely when the game has no assets, so a request
+/// parked there would never reach the runner that owns the window.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct PendingResolution(pub Option<(u32, u32)>);
 
 /// The seeded random number generator gameplay code draws from (so replays repeat).
 #[derive(Debug, Clone, PartialEq, Eq)]

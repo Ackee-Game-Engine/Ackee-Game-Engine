@@ -1179,6 +1179,7 @@ fn environment_fields() -> Vec<String> {
             error: 2.0,
             page_budget_mib: 256,
             max_pending_reads: 4,
+            software_raster: false,
         },
         seed: 1,
     };

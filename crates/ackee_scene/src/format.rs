@@ -110,6 +110,14 @@ pub struct VirtualGeometryDesc {
     /// Page reads running at once. Low enough that a burst of requests does not swamp the I/O
     /// workers the rest of the engine shares.
     pub max_pending_reads: u32,
+    /// Whether clusters that come out only a few pixels across are rasterized in a compute
+    /// shader rather than drawn.
+    ///
+    /// On by default: past a certain size a triangle costs more to set up than it covers, and
+    /// the finest levels of a cluster DAG are all of that size. Turning it off leaves them to
+    /// the hardware pipeline, which draws the same clusters the same way as the large ones —
+    /// slower, and the picture it produces is what the compute rasterizer is checked against.
+    pub software_raster: bool,
 }
 
 impl Default for VirtualGeometryDesc {
@@ -118,6 +126,7 @@ impl Default for VirtualGeometryDesc {
             error: 1.0,
             page_budget_mib: 512,
             max_pending_reads: 8,
+            software_raster: true,
         }
     }
 }

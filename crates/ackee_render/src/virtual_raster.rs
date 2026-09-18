@@ -498,15 +498,16 @@ impl VirtualRasterer {
     /// Draws every selected cluster into the visibility buffer, clearing the depth the rest of
     /// the frame goes on using.
     ///
-    /// Both of the traversal's bins go through this pipeline. The split is there so a compute
-    /// rasterizer can take the small clusters — where fixed-function triangle setup costs more
-    /// than the pixels are worth — and until it does, the bin is simply a second draw. Which
-    /// leaves the two paths comparable rather than alternatives.
+    /// `bins` is how many of the traversal's two bins this pipeline draws. One, and the small
+    /// clusters are left to the compute rasterizer, which merges its pixels in afterwards; two,
+    /// and they are simply a second indirect draw. Which is what keeps the two comparable
+    /// rather than alternatives: the same clusters either way, and a test that says so.
     pub fn record_raster(
         &self,
         encoder: &mut wgpu::CommandEncoder,
         depth: &wgpu::TextureView,
         frame_group: &wgpu::BindGroup,
+        bins: u32,
     ) {
         let (Some(visibility), Some(group)) =
             (self.visibility.as_ref(), self.raster_group.as_ref())
@@ -538,7 +539,7 @@ impl VirtualRasterer {
         });
         pass.set_pipeline(&self.raster);
         pass.set_bind_group(0, frame_group, &[]);
-        for bin in 0..BINS {
+        for bin in 0..bins.min(BINS) {
             pass.set_bind_group(3, group, &[self.uniform_offset(bin)]);
             pass.draw_indirect(&self.draw_args, u64::from(bin) * 16);
         }

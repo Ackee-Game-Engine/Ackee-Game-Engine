@@ -42,6 +42,7 @@ use crate::virtual_geometry::{
     StreamingSettings, VirtualGeometryRenderer, VirtualMesh, VirtualSettings,
 };
 use crate::virtual_raster::{RasterFrame, RasterShaders, VirtualRasterer};
+use crate::virtual_software::{SoftwareFrame, SoftwareShaders, VirtualSoftware};
 use crate::voxel::{
     VoxelClipmap, VoxelGround, VoxelObject, VoxelPipelineLayouts, VoxelSettings, VoxelShaders,
     VoxelSnapshot, VoxelView,
@@ -799,8 +800,12 @@ pub struct Renderer {
     virtual_culler: Option<VirtualCuller>,
     /// The rasterizer that draws the cut into a visibility buffer and shades it.
     virtual_rasterer: Option<VirtualRasterer>,
+    /// The compute rasterizer that takes the cut's small clusters off it.
+    virtual_software: Option<VirtualSoftware>,
     /// What the rasterizer came to this frame, and the materials its resolve shades.
     virtual_raster_frame: RasterFrame,
+    /// What the compute rasterizer came to this frame.
+    virtual_software_frame: SoftwareFrame,
     virtual_buckets: Vec<Handle<Material>>,
     /// What the traversal came to this frame, from the preparation to the recording.
     virtual_frame: VirtualFrame,
@@ -1150,6 +1155,23 @@ impl Renderer {
             }
             _ => None,
         };
+        // The compute rasterizer wants no scene layouts at all — it reads the pages and writes
+        // a buffer — so it only needs the two formats its merge pass has to match.
+        let virtual_software = shaders.virtual_software.as_ref().map(|source| {
+            let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("ackee virtual software shader"),
+                source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(source)),
+            });
+            VirtualSoftware::new(
+                &device,
+                &SoftwareShaders {
+                    module: &module,
+                    visibility_format: crate::virtual_raster::VISIBILITY_FORMAT,
+                    depth_format: DEPTH_FORMAT,
+                },
+                cache,
+            )
+        });
         let meshlet_shaders = meshlet_modules(&device);
         // Virtual geometry needs compute, storage buffers and indirect draws, which is what
         // `gpu_driven` is. Built up front and left empty: a scene without a virtual model
@@ -1462,7 +1484,9 @@ impl Renderer {
             virtual_geometry,
             virtual_culler,
             virtual_rasterer,
+            virtual_software,
             virtual_raster_frame: RasterFrame::default(),
+            virtual_software_frame: SoftwareFrame::default(),
             virtual_buckets: Vec::new(),
             virtual_frame: VirtualFrame::default(),
             virtual_settings: VirtualSettings::default(),
@@ -1893,6 +1917,26 @@ impl Renderer {
                     hdr_format: crate::post::HDR_FORMAT,
                     depth_format: DEPTH_FORMAT,
                     shadow_format: DEPTH_FORMAT,
+                },
+                cache,
+            );
+        }
+        if let (Some(software), Some(source)) = (
+            self.virtual_software.as_mut(),
+            shaders.virtual_software.as_ref(),
+        ) {
+            let module = self
+                .device
+                .create_shader_module(wgpu::ShaderModuleDescriptor {
+                    label: Some("ackee virtual software shader"),
+                    source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(source)),
+                });
+            software.rebuild_pipelines(
+                &self.device,
+                &SoftwareShaders {
+                    module: &module,
+                    visibility_format: crate::virtual_raster::VISIBILITY_FORMAT,
+                    depth_format: DEPTH_FORMAT,
                 },
                 cache,
             );
@@ -3346,6 +3390,45 @@ impl Renderer {
         frame
     }
 
+    /// Lays out the frame's compute raster: the camera's small bin, and the buffer it draws it
+    /// into.
+    ///
+    /// Only the camera's. A cascade renders depth alone, which is the one thing fixed-function
+    /// hardware is unambiguously good at and where a visibility id has nothing to say — so the
+    /// shadow views keep drawing both of their bins the ordinary way.
+    fn prepare_virtual_software(&mut self, view_proj: &Mat4) -> SoftwareFrame {
+        let (Some(software), Some(culler), Some(resident)) = (
+            self.virtual_software.as_mut(),
+            self.virtual_culler.as_ref(),
+            self.virtual_geometry.as_ref(),
+        ) else {
+            return SoftwareFrame::default();
+        };
+        let draws = self.virtual_settings.software_raster
+            && !self.virtual_frame.is_empty()
+            && !self.virtual_buckets.is_empty();
+        let frame = software.prepare(
+            &self.device,
+            &self.queue,
+            (self.width, self.height),
+            (culler.bin_offsets(0).1, culler.bin_capacity()),
+            view_proj,
+            draws,
+        );
+        if !frame.is_empty() {
+            software.ensure_groups(
+                &self.device,
+                resident.buffers(),
+                resident.generation(),
+                culler.instances(),
+                culler.lists(),
+                self.objects.buffer(),
+                culler.generation(),
+            );
+        }
+        frame
+    }
+
     /// The cut of an asset's DAG the traversal's CPU mirror picks, as the asset's own cluster
     /// indices, and the pages it wanted and could not have.
     ///
@@ -4316,6 +4399,7 @@ impl Renderer {
             .chain(cascade_view_projs.iter().copied())
             .collect();
         self.virtual_raster_frame = self.prepare_virtual_raster(&virtual_view_projs);
+        self.virtual_software_frame = self.prepare_virtual_software(&view_proj);
         let foliage_frame = self.foliage.prepare(
             &self.device,
             &self.queue,
@@ -4665,7 +4749,9 @@ impl Renderer {
             ref objects,
             ref virtual_culler,
             ref virtual_rasterer,
+            ref virtual_software,
             virtual_raster_frame,
+            virtual_software_frame,
             ref virtual_buckets,
             ref indirect_buffer,
             ref skin_bind_group,
@@ -4726,14 +4812,38 @@ impl Renderer {
             virtual_rasterer.zip(virtual_rasterer.and_then(VirtualRasterer::visibility))
         {
             let seen = graph.import("visibility", visibility);
-            let culler = virtual_culler.as_ref();
+            // The compute rasterizer takes the small bin when it is on, and the hardware
+            // pipeline draws one bin instead of two.
+            let software = virtual_software
+                .as_ref()
+                .filter(|_| !virtual_software_frame.is_empty())
+                .zip(virtual_culler.as_ref());
+            let bins = if software.is_some() { 1 } else { 2 };
             graph.add_pass("virtual raster", &[], &[seen, depth], move |ctx| {
-                let Some(culler) = culler else {
-                    return;
-                };
-                let _ = culler;
-                rasterer.record_raster(ctx.encoder, ctx.view(depth), frame_bind_group);
+                rasterer.record_raster(ctx.encoder, ctx.view(depth), frame_bind_group, bins);
             });
+            if let Some((software, culler)) = software {
+                // Declared rather than a texture: the pixels live in a storage buffer. It is
+                // here so the graph keeps the compute passes — a pass whose results nothing
+                // reads is culled, and what reads these is the merge.
+                let pixels = graph.declare("software pixels");
+                graph.add_pass("virtual software", &[], &[pixels], move |ctx| {
+                    software.record_raster(
+                        ctx.encoder,
+                        &virtual_software_frame,
+                        culler.control(),
+                        culler.bin_counters(0).1,
+                    );
+                });
+                graph.add_pass("virtual merge", &[pixels], &[seen, depth], move |ctx| {
+                    software.record_merge(
+                        ctx.encoder,
+                        ctx.view(seen),
+                        ctx.view(depth),
+                        &virtual_software_frame,
+                    );
+                });
+            }
             graph.add_pass("virtual resolve", &[seen], &[hdr], move |ctx| {
                 let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("ackee virtual resolve"),
@@ -6013,6 +6123,7 @@ struct BuiltShaders {
     /// itself.
     virtual_cull: Option<String>,
     virtual_raster: Option<String>,
+    virtual_software: Option<String>,
     /// Built with `DEPTH_PACKED`: the pre-pass depth goes into 8-bit channels.
     packed_depth: bool,
 }
@@ -6116,6 +6227,10 @@ impl BuiltShaders {
             virtual_raster: caps
                 .gpu_driven
                 .then(|| sources.build("virtual_raster.wgsl", defines))
+                .transpose()?,
+            virtual_software: caps
+                .gpu_driven
+                .then(|| sources.build("virtual_software.wgsl", defines))
                 .transpose()?,
             packed_depth,
         })

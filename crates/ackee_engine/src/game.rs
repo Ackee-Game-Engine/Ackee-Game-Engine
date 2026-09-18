@@ -1003,6 +1003,7 @@ fn apply_environment_in(world: &mut World, environment: EnvironmentDesc, asset_r
         }
         let virtual_geometry = ackee_render::VirtualSettings {
             error: environment.virtual_geometry.error,
+            software_raster: environment.virtual_geometry.software_raster,
             streaming: ackee_render::StreamingSettings {
                 // The budget is written in mebibytes, which is how a person thinks about
                 // memory; the streamer counts pages, which is how it spends it.

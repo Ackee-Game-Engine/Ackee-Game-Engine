@@ -576,3 +576,77 @@ fn a_virtual_model_casts_a_shadow() {
         "the cascades selected no clusters"
     );
 }
+
+/// The two rasterizers draw the same picture.
+///
+/// The traversal sorts its cut into two bins by how large a cluster came out on the screen, and
+/// the small one is there because past a certain size a triangle costs more to set up than it
+/// covers. Which rasterizer fills it is a setting, and that is deliberate: the hardware
+/// pipeline can draw the small bin too, so the compute rasterizer has something to be checked
+/// against that is not a screenshot from last week.
+///
+/// Every part of what a fixed-function rasterizer does for free is under test here — the fill
+/// rule, the winding, the depth it interpolates, the id it resolves ties with — because the
+/// same clusters go through both paths and anything either does differently is a difference in
+/// the frame.
+#[test]
+fn the_compute_rasterizer_draws_what_the_hardware_draws() {
+    let Some(mut renderer) = headless_renderer() else {
+        return;
+    };
+    if renderer.caps().tier != Tier::Full {
+        eprintln!("skipping: virtual geometry needs the Full tier");
+        return;
+    }
+    let Some(asset) = upload(&mut renderer, "software", sphere(48, 64)) else {
+        panic!("the renderer would not take the asset on a Full tier");
+    };
+    let world = world(&mut renderer, asset, 3.0);
+
+    let mut frames = Vec::new();
+    let mut software_clusters = 0;
+    for software_raster in [true, false] {
+        renderer.set_virtual_geometry(VirtualSettings {
+            software_raster,
+            ..renderer.virtual_geometry_settings()
+        });
+        settle(&mut renderer, &world);
+        if software_raster {
+            software_clusters = renderer.stats().vg_clusters_software;
+        }
+        frames.push(renderer.read_pixels().unwrap());
+    }
+    if let Some(dir) = std::env::var_os("ACKEE_TEST_OUTPUT") {
+        let dir = std::path::PathBuf::from(dir);
+        frames[0].save_png(dir.join("virtual_software.png")).unwrap();
+        frames[1].save_png(dir.join("virtual_hardware.png")).unwrap();
+    }
+    // A sphere three metres away is most of a screen of clusters a few pixels across, so this
+    // is not a test that quietly passes because nothing took the compute path.
+    assert!(
+        software_clusters > 0,
+        "no cluster came out small enough for the compute rasterizer"
+    );
+
+    let total: u64 = frames[0]
+        .rgba8
+        .chunks(4)
+        .zip(frames[1].rgba8.chunks(4))
+        .map(|(a, b)| {
+            a[..3]
+                .iter()
+                .zip(&b[..3])
+                .map(|(p, q)| u64::from(p.abs_diff(*q)))
+                .sum::<u64>()
+        })
+        .sum();
+    let error = total as f32 / (frames[0].rgba8.len() / 4 * 3) as f32;
+    // Not byte for byte: the two disagree along a silhouette, where a pixel centre falls on the
+    // edge of a triangle and the two fill rules round it differently. A statue's worth of those
+    // is a fraction of a level averaged over the frame; a rasterizer that had the winding or
+    // the depth wrong would be tens.
+    assert!(
+        error < 1.0,
+        "the compute rasterizer and the hardware one differ by {error:.3} levels per channel"
+    );
+}

@@ -43,6 +43,7 @@ mod virtual_cull;
 pub mod virtual_geometry;
 mod virtual_geometry_cpu;
 mod virtual_raster;
+mod virtual_software;
 pub mod voxel;
 
 pub use caps::{RenderCaps, Tier};

@@ -210,6 +210,10 @@ pub struct VirtualSettings {
     /// The screen error in pixels a cluster is allowed before the traversal expands it. One
     /// pixel is as fine as the screen can show.
     pub error: f32,
+    /// Whether the clusters that came out small on the screen are rasterized in compute rather
+    /// than drawn. Off leaves them to the hardware pipeline as a second indirect draw, which is
+    /// what makes the two comparable: the same bin, the same frame, two ways of filling it.
+    pub software_raster: bool,
     pub streaming: StreamingSettings,
 }
 
@@ -217,6 +221,7 @@ impl Default for VirtualSettings {
     fn default() -> Self {
         Self {
             error: 1.0,
+            software_raster: true,
             streaming: StreamingSettings::default(),
         }
     }

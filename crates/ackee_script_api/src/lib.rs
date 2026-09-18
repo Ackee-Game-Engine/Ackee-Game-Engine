@@ -46,7 +46,7 @@ use std::ffi::{c_char, c_void};
 /// Major ABI version. Bumped only for breaking changes.
 pub const ACKEE_API_VERSION_MAJOR: u32 = 1;
 /// Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-pub const ACKEE_API_VERSION_MINOR: u32 = 10;
+pub const ACKEE_API_VERSION_MINOR: u32 = 11;
 
 /// First minor version whose [`AckeeModuleDesc`] has the `ext` field.
 pub const ACKEE_MODULE_EXT_MINOR: u32 = 3;
@@ -1305,6 +1305,31 @@ pub struct AckeeApi {
     /// resolution back in the same frame still gives the old one. False when the game has no
     /// window (a headless run, a server, or the editor's viewport).
     pub resolution_set: unsafe extern "C" fn(host: *mut c_void, width: u32, height: u32) -> bool,
+    /// How far the mouse moved this frame, in the device's own counts (ABI 1.12).
+    ///
+    /// This is raw motion, not the cursor: it keeps arriving when the cursor is captured and
+    /// pinned against the window's edge, which is what a first-person camera needs and what
+    /// `mouse_position` cannot give.
+    pub mouse_delta: unsafe extern "C" fn(host: *mut c_void, out: *mut AckeeVec2),
+    /// Captures the mouse for the window - confined and hidden - or releases it. A game with
+    /// menus releases it while they are up. The request reaches the window at the end of the
+    /// frame; without a window it does nothing.
+    pub mouse_capture: unsafe extern "C" fn(host: *mut c_void, captured: bool),
+    /// Looks inside a save slot without loading it (ABI 1.12): false when the slot holds no
+    /// save, otherwise true with the named global as it was saved (0 if the save has no such
+    /// global) in `out`. A slot menu uses it to tell empty from used and to say what is in
+    /// each. `name` may be empty and `out` null to ask only whether the slot exists.
+    pub save_peek: unsafe extern "C" fn(
+        host: *mut c_void,
+        slot: *const c_char,
+        slot_length: usize,
+        name: *const c_char,
+        name_length: usize,
+        out: *mut f64,
+    ) -> bool,
+    /// Closes the game after this frame (ABI 1.12). A game that keeps Escape for its own menu
+    /// (`close_on_escape = false`) has no other way out.
+    pub quit: unsafe extern "C" fn(host: *mut c_void),
 }
 
 /// Result of [`AckeeApi::move_character`].

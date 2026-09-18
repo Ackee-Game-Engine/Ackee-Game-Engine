@@ -1,4 +1,5 @@
-//! ABI 1.11 engine functions: named graphics settings and the window's resolution.
+//! ABI 1.11 and 1.12 engine functions: named graphics settings, the window's resolution, raw
+//! mouse motion and capture, looking inside save slots, and quitting.
 //!
 //! A game that wants an options menu needs to read and write the settings a scene's
 //! `environment` sets up, while it runs. Settings are named rather than enumerated because the
@@ -8,8 +9,9 @@
 use std::ffi::{c_char, c_void};
 
 use ackee_ecs::World;
+use ackee_platform::Input;
 use ackee_render::{ReflectionMode, Renderer};
-use ackee_scene::PendingResolution;
+use ackee_scene::{PendingMouseCapture, PendingResolution, QuitRequested, SavePeek};
 use ackee_script_api::*;
 
 use crate::api::with_host;
@@ -172,4 +174,65 @@ pub(crate) unsafe extern "C" fn resolution_set(host: *mut c_void, width: u32, he
         world.insert_resource(PendingResolution(Some((width, height))));
         true
     })
+}
+
+pub(crate) unsafe extern "C" fn mouse_delta(host: *mut c_void, out: *mut AckeeVec2) {
+    let delta = with_host(host, [0.0, 0.0], |_, world| {
+        world.resource::<Input>().map_or([0.0, 0.0], |input| {
+            let motion = input.mouse_motion();
+            [motion.x, motion.y]
+        })
+    });
+    if !out.is_null() {
+        // SAFETY: the module passes a writable `AckeeVec2`.
+        unsafe {
+            *out = AckeeVec2 {
+                x: delta[0],
+                y: delta[1],
+            }
+        };
+    }
+}
+
+pub(crate) unsafe extern "C" fn mouse_capture(host: *mut c_void, captured: bool) {
+    with_host(host, (), |_, world| {
+        world.insert_resource(PendingMouseCapture(Some(captured)));
+    });
+}
+
+pub(crate) unsafe extern "C" fn save_peek(
+    host: *mut c_void,
+    slot: *const c_char,
+    slot_length: usize,
+    name: *const c_char,
+    name_length: usize,
+    out: *mut f64,
+) -> bool {
+    // SAFETY: the module passes readable strings of the given lengths.
+    let Some(slot) = (unsafe { text(slot, slot_length) }) else {
+        return false;
+    };
+    // SAFETY: as above; an empty or missing name only asks whether the slot exists.
+    let name = unsafe { text(name, name_length) }.unwrap_or_default();
+    let found = with_host(host, None, |_, world| {
+        world
+            .resource::<SavePeek>()
+            .and_then(|peek| (peek.0)(&slot, &name))
+    });
+    match found {
+        Some(value) => {
+            if !out.is_null() {
+                // SAFETY: the module passes null or a writable f64.
+                unsafe { *out = value };
+            }
+            true
+        }
+        None => false,
+    }
+}
+
+pub(crate) unsafe extern "C" fn quit(host: *mut c_void) {
+    with_host(host, (), |_, world| {
+        world.insert_resource(QuitRequested);
+    });
 }

@@ -16,7 +16,7 @@
 #define ACKEE_API_VERSION_MAJOR 1
 
 // Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-#define ACKEE_API_VERSION_MINOR 10
+#define ACKEE_API_VERSION_MINOR 11
 
 // First minor version whose [`AckeeModuleDesc`] has the `ext` field.
 #define ACKEE_MODULE_EXT_MINOR 3
@@ -864,6 +864,29 @@ typedef struct {
     // resolution back in the same frame still gives the old one. False when the game has no
     // window (a headless run, a server, or the editor's viewport).
     bool (*resolution_set)(void *host, uint32_t width, uint32_t height);
+    // How far the mouse moved this frame, in the device's own counts (ABI 1.12).
+    //
+    // This is raw motion, not the cursor: it keeps arriving when the cursor is captured and
+    // pinned against the window's edge, which is what a first-person camera needs and what
+    // `mouse_position` cannot give.
+    void (*mouse_delta)(void *host, AckeeVec2 *out);
+    // Captures the mouse for the window - confined and hidden - or releases it. A game with
+    // menus releases it while they are up. The request reaches the window at the end of the
+    // frame; without a window it does nothing.
+    void (*mouse_capture)(void *host, bool captured);
+    // Looks inside a save slot without loading it (ABI 1.12): false when the slot holds no
+    // save, otherwise true with the named global as it was saved (0 if the save has no such
+    // global) in `out`. A slot menu uses it to tell empty from used and to say what is in
+    // each. `name` may be empty and `out` null to ask only whether the slot exists.
+    bool (*save_peek)(void *host,
+                      const char *slot,
+                      size_t slot_length,
+                      const char *name,
+                      size_t name_length,
+                      double *out);
+    // Closes the game after this frame (ABI 1.12). A game that keeps Escape for its own menu
+    // (`close_on_escape = false`) has no other way out.
+    void (*quit)(void *host);
 } AckeeApi;
 
 // Per-call context handed to component callbacks.

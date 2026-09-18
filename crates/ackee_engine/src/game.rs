@@ -586,6 +586,7 @@ impl GamePlugin {
         });
         world.insert_resource(Globals::default());
         world.insert_resource(EngineRequests::default());
+        world.insert_resource(save_peeker(self.assets.clone()));
         world.insert_resource(StatusText::default());
         world.insert_resource(SceneEnvironment::default());
         world.insert_resource(GameRandom(Rng::new(1)));
@@ -724,6 +725,26 @@ pub fn end_ui_frame(world: &mut World) {
             ];
         }
     }
+}
+
+/// What gameplay uses to look inside a save slot without loading it (ABI 1.12).
+///
+/// A save is a scene file, so this reads its `globals`. A slot menu asks every frame it is
+/// open, so what a file held is remembered until the file changes.
+fn save_peeker(assets: GameAssets) -> ackee_scene::SavePeek {
+    type Seen = HashMap<PathBuf, (SystemTime, std::collections::BTreeMap<String, f64>)>;
+    let seen: std::sync::Mutex<Seen> = std::sync::Mutex::new(HashMap::new());
+    ackee_scene::SavePeek(Box::new(move |slot, name| {
+        let path = assets.save_path(slot);
+        let modified = std::fs::metadata(&path).ok()?.modified().ok()?;
+        let mut seen = seen.lock().ok()?;
+        if seen.get(&path).is_none_or(|(at, _)| *at != modified) {
+            let globals = SceneFile::load(&path).ok()?.globals;
+            seen.insert(path.clone(), (modified, globals));
+        }
+        let (_, globals) = seen.get(&path)?;
+        Some(globals.get(name).copied().unwrap_or(0.0))
+    }))
 }
 
 /// Applies [`EngineRequests`] made by gameplay code this frame.

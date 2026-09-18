@@ -52,6 +52,8 @@ pub struct Input {
     buttons_released: HashSet<MouseButton>,
     cursor_position: Option<Vec2>,
     cursor_delta: Vec2,
+    /// Raw device motion this frame, which keeps coming when the cursor cannot move.
+    mouse_motion: Vec2,
     scroll_delta: Vec2,
     window_size: Option<Vec2>,
 }
@@ -92,6 +94,17 @@ impl Input {
     /// Cursor movement since last frame, in physical pixels.
     pub fn cursor_delta(&self) -> Vec2 {
         self.cursor_delta
+    }
+
+    /// Raw mouse motion this frame, in device counts. Unlike [`Input::cursor_delta`] it does
+    /// not stop when a captured cursor reaches the edge of the window.
+    pub fn mouse_motion(&self) -> Vec2 {
+        self.mouse_motion
+    }
+
+    /// Feeds raw device motion (`DeviceEvent::MouseMotion`).
+    pub fn add_mouse_motion(&mut self, delta: Vec2) {
+        self.mouse_motion += delta;
     }
 
     /// Scroll since last frame, in lines.
@@ -198,6 +211,7 @@ impl Input {
         self.buttons_pressed.clear();
         self.buttons_released.clear();
         self.cursor_delta = Vec2::ZERO;
+        self.mouse_motion = Vec2::ZERO;
         self.scroll_delta = Vec2::ZERO;
     }
 }

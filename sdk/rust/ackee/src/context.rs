@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicPtr, Ordering};
 
 use ackee_script_api::*;
 
-use glam::Vec3;
+use glam::{Vec2, Vec3};
 
 use crate::{Key, Transform};
 
@@ -437,6 +437,63 @@ impl<'a> Context<'a> {
     pub fn set_resolution(&mut self, width: u32, height: u32) -> bool {
         // SAFETY: no pointers.
         unsafe { (self.api().resolution_set)(self.raw.host, width, height) }
+    }
+
+    /// How far the mouse moved this frame, in the device's own counts. Raw motion rather than
+    /// the cursor, so it keeps arriving while a captured cursor is pinned to the window's edge:
+    /// what a first-person camera turns with.
+    pub fn mouse_delta(&self) -> Vec2 {
+        let mut out = AckeeVec2 { x: 0.0, y: 0.0 };
+        // SAFETY: `out` is writable.
+        unsafe { (self.api().mouse_delta)(self.raw.host, &mut out) };
+        Vec2::new(out.x, out.y)
+    }
+
+    /// Captures the mouse for the window - confined and hidden - or releases it. Release it
+    /// while a menu is up.
+    pub fn capture_mouse(&mut self, captured: bool) {
+        // SAFETY: no pointers.
+        unsafe { (self.api().mouse_capture)(self.raw.host, captured) };
+    }
+
+    /// Whether a save slot holds a save.
+    pub fn save_exists(&self, slot: &str) -> bool {
+        // SAFETY: `slot` is valid for its length; an empty name and a null `out` only ask
+        // whether the slot exists.
+        unsafe {
+            (self.api().save_peek)(
+                self.raw.host,
+                slot.as_ptr().cast(),
+                slot.len(),
+                std::ptr::null(),
+                0,
+                std::ptr::null_mut(),
+            )
+        }
+    }
+
+    /// A global as a save slot holds it, without loading the save: `None` when the slot is
+    /// empty, 0 when the save has no such global. What a slot menu shows beside each slot.
+    pub fn save_peek(&self, slot: &str, name: &str) -> Option<f64> {
+        let mut out = 0.0;
+        // SAFETY: both strings are valid for their lengths and `out` is writable.
+        let found = unsafe {
+            (self.api().save_peek)(
+                self.raw.host,
+                slot.as_ptr().cast(),
+                slot.len(),
+                name.as_ptr().cast(),
+                name.len(),
+                &mut out,
+            )
+        };
+        found.then_some(out)
+    }
+
+    /// Closes the game after this frame.
+    pub fn quit(&mut self) {
+        // SAFETY: no pointers.
+        unsafe { (self.api().quit)(self.raw.host) };
     }
 
     /// Spawns a prefab; its components are added at the end of this frame's script update.

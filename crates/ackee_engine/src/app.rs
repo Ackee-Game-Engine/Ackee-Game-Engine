@@ -188,7 +188,12 @@ impl App {
                     .wait_for_gpu()?;
                 times.push(started.elapsed());
             }
-            if self.world.resource::<AppExit>().is_some() {
+            if self.world.resource::<AppExit>().is_some()
+                || self
+                    .world
+                    .resource::<ackee_scene::QuitRequested>()
+                    .is_some()
+            {
                 break;
             }
         }
@@ -298,7 +303,12 @@ impl App {
         self.run_startup();
         for _ in 0..frames {
             self.frame()?;
-            if self.world.resource::<AppExit>().is_some() {
+            if self.world.resource::<AppExit>().is_some()
+                || self
+                    .world
+                    .resource::<ackee_scene::QuitRequested>()
+                    .is_some()
+            {
                 break;
             }
         }

@@ -77,6 +77,30 @@ pub struct EngineRequests {
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct PendingResolution(pub Option<(u32, u32)>);
 
+/// Whether gameplay wants the mouse captured - confined to the window and hidden (ABI 1.12).
+/// The runner owns the window and applies it at the end of the frame.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct PendingMouseCapture(pub Option<bool>);
+
+/// Gameplay asked to close the game (ABI 1.12). The runner and the headless loops treat it as
+/// they treat the engine's own exit request.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct QuitRequested;
+
+/// A function that looks inside a save slot: `None` when the slot is empty, otherwise the named
+/// global as saved.
+pub type SavePeekFn = Box<dyn Fn(&str, &str) -> Option<f64> + Send + Sync>;
+
+/// Looks inside a save slot without loading it (ABI 1.12). The engine provides it, because only
+/// the engine knows where saves live; the script host calls it on gameplay's behalf.
+pub struct SavePeek(pub SavePeekFn);
+
+impl std::fmt::Debug for SavePeek {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SavePeek")
+    }
+}
+
 /// The seeded random number generator gameplay code draws from (so replays repeat).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GameRandom(pub Rng);

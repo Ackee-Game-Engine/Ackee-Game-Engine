@@ -4,7 +4,7 @@
 use std::borrow::Cow;
 
 use ackee_asset::{ColorSpace, CookedTexture, ImageData, MeshData, TextureData, TextureEncoding};
-use ackee_core::math::{Mat4, Vec3};
+use ackee_core::math::{Mat4, Vec2, Vec3};
 use ackee_core::{Handle, Pool};
 use ackee_ecs::{Entity, World};
 use ackee_scene::hierarchy::render_transform;
@@ -1097,6 +1097,9 @@ pub struct Renderer {
     shadow_maps: ShadowMaps,
     /// How far the shadows reach, how finely they are sampled and how soft they are.
     shadow_settings: crate::shadows::ShadowSettings,
+    /// Where inside its pixel an offline capture is placing this sub-frame, in clip space.
+    /// `None` leaves the jitter to the temporal filter, which is what a game wants.
+    capture_jitter: Option<Vec2>,
     /// Every shadow view's matrix, at [`Renderer::shadow_view_stride`] (dynamic offsets).
     shadow_bind_group: wgpu::BindGroup,
     shadow_light_buffer: wgpu::Buffer,
@@ -1872,6 +1875,7 @@ impl Renderer {
             shadow_light_layout,
             shadow_maps,
             shadow_settings,
+            capture_jitter: None,
             shadow_bind_group,
             shadow_light_buffer,
             shadow_view_stride,
@@ -3152,6 +3156,14 @@ impl Renderer {
         normal: Option<&ackee_asset::ImageData>,
     ) -> Option<u32> {
         self.decals.as_mut()?.image(&self.queue, albedo, normal)
+    }
+
+    /// Places the next frame's sub-pixel sample, for an offline capture that accumulates
+    /// several of them into one image. `None` gives the jitter back to the temporal filter.
+    ///
+    /// The offset is in clip space, so half a pixel is `1 / width` across.
+    pub fn set_capture_jitter(&mut self, jitter: Option<Vec2>) {
+        self.capture_jitter = jitter;
     }
 
     /// The fog the scene is under.
@@ -4863,11 +4875,16 @@ impl Renderer {
             self.frame_textures = frame_textures;
             self.rebuild_frame_bind_group();
         }
-        let draw_view_proj = if taa {
-            let jitter = self.screen_space.jitter(self.width, self.height);
-            Mat4::from_translation(jitter.extend(0.0)) * view_proj
-        } else {
-            view_proj
+        let draw_view_proj = match (taa, self.capture_jitter) {
+            // An offline capture places the sub-frame itself: the temporal filter's own
+            // sequence is eight phases long and a capture may want sixteen samples or
+            // sixty-four, and they have to be the same every run.
+            (_, Some(jitter)) => Mat4::from_translation(jitter.extend(0.0)) * view_proj,
+            (true, None) => {
+                let jitter = self.screen_space.jitter(self.width, self.height);
+                Mat4::from_translation(jitter.extend(0.0)) * view_proj
+            }
+            (false, None) => view_proj,
         };
         let [tiles_x, tiles_y, slices] = CLUSTER_DIMS.map(|d| d as f32);
         let cluster_params = [

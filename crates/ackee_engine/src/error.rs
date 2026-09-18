@@ -7,6 +7,9 @@ pub enum EngineError {
     EventLoop(winit::error::EventLoopError),
     Window(winit::error::OsError),
     Render(RenderError),
+    /// Something the engine was asked to do that is not a window or a GPU: writing a captured
+    /// frame to disk, and whatever else the offline paths need to report.
+    Message(String),
 }
 
 impl fmt::Display for EngineError {
@@ -15,6 +18,7 @@ impl fmt::Display for EngineError {
             Self::EventLoop(e) => write!(f, "event loop error: {e}"),
             Self::Window(e) => write!(f, "failed to create window: {e}"),
             Self::Render(e) => write!(f, "{e}"),
+            Self::Message(message) => write!(f, "{message}"),
         }
     }
 }

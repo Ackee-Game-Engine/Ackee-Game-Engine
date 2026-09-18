@@ -65,6 +65,10 @@ struct Args {
     components: Vec<String>,
     frames: Option<u64>,
     screenshot: Option<PathBuf>,
+    /// Where an offline capture writes its frames, one PNG each.
+    capture: Option<PathBuf>,
+    /// Sub-frames accumulated into each captured frame.
+    capture_samples: Option<u32>,
     hot_reload: bool,
     scene: Option<PathBuf>,
     input: Option<PathBuf>,
@@ -132,6 +136,15 @@ fn parse_args() -> Result<Args, String> {
                 );
             }
             "--screenshot" => args.screenshot = Some(value("--screenshot")?.into()),
+            "--capture" => args.capture = Some(value("--capture")?.into()),
+            "--capture-samples" => {
+                let value = value("--capture-samples")?;
+                args.capture_samples = Some(
+                    value
+                        .parse()
+                        .map_err(|_| format!("--capture-samples wants a number, not `{value}`"))?,
+                );
+            }
             "--no-hot-reload" => args.hot_reload = false,
             "--scene" => args.scene = Some(value("--scene")?.into()),
             "--input" => args.input = Some(value("--input")?.into()),
@@ -543,7 +556,7 @@ fn run(static_modules: &[StaticModule]) -> Result<(), String> {
         .map(|name| resolve_component(host, name))
         .collect::<Result<Vec<_>, _>>()?;
 
-    let headless = args.screenshot.is_some() || args.simulate;
+    let headless = args.screenshot.is_some() || args.simulate || args.capture.is_some();
     let content = args.pack.as_deref().map(mount_pack).transpose()?;
     match &args.scene {
         Some(scene) => {
@@ -701,6 +714,30 @@ fn run(static_modules: &[StaticModule]) -> Result<(), String> {
         let frames = args.frames.unwrap_or(600);
         app.run_simulation(frames).map_err(|e| e.to_string())?;
         println!("simulated {frames} frames");
+        return Ok(());
+    }
+    if let Some(directory) = args.capture {
+        // A capture is a screenshot run that keeps every frame, at whatever resolution and
+        // however many samples someone is willing to wait for.
+        let (width, height) = args.headless_size.unwrap_or((1920, 1080));
+        let frames = args.frames.unwrap_or(60);
+        let samples = args.capture_samples.unwrap_or(1).max(1);
+        std::fs::create_dir_all(&directory)
+            .map_err(|e| format!("cannot make {}: {e}", directory.display()))?;
+        let mut written = 0u64;
+        app.run_capture(width, height, frames, samples, |frame, image| {
+            let path = directory.join(format!("frame_{frame:05}.png"));
+            image.save_png(&path).map_err(|e| {
+                ackee_engine::EngineError::Message(format!("cannot write {}: {e}", path.display()))
+            })?;
+            written += 1;
+            Ok(())
+        })
+        .map_err(|e| e.to_string())?;
+        println!(
+            "captured {written} frames at {width}x{height}, {samples} samples each, into {}",
+            directory.display()
+        );
         return Ok(());
     }
     match args.screenshot {

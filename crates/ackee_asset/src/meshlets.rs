@@ -106,9 +106,11 @@ pub fn build(mesh: &MeshData) -> Option<MeshletData> {
     }
     let triangles: Vec<[u32; 3]> = mesh
         .indices
-        .chunks_exact(3)
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .copied()
         .filter(|t| t.iter().all(|&i| (i as usize) < mesh.positions.len()))
-        .map(|t| [t[0], t[1], t[2]])
         .collect();
     if triangles.is_empty() {
         return None;
@@ -306,11 +308,7 @@ mod tests {
             .iter()
             .flat_map(|m| data.triangles_of(m))
             .collect();
-        let mut wanted: Vec<[u32; 3]> = mesh
-            .indices
-            .chunks_exact(3)
-            .map(|t| [t[0], t[1], t[2]])
-            .collect();
+        let mut wanted: Vec<[u32; 3]> = mesh.indices.as_chunks::<3>().0.to_vec();
         assert_eq!(seen.len(), wanted.len(), "no triangle twice, none missing");
         seen.sort_unstable();
         wanted.sort_unstable();
@@ -463,11 +461,13 @@ mod tests {
     /// A mesh of one vertex repeated has no split to make; the builder must still end.
     #[test]
     fn degenerate_meshes_do_not_spin_forever() {
-        let mut mesh = MeshData::default();
-        mesh.positions = vec![[0.0, 0.0, 0.0]; 600];
-        mesh.normals = vec![[0.0, 1.0, 0.0]; 600];
-        mesh.uvs = vec![[0.0, 0.0]; 600];
-        mesh.indices = (0..600).collect();
+        let mesh = MeshData {
+            positions: vec![[0.0, 0.0, 0.0]; 600],
+            normals: vec![[0.0, 1.0, 0.0]; 600],
+            uvs: vec![[0.0, 0.0]; 600],
+            indices: (0..600).collect(),
+            ..Default::default()
+        };
         let data = build(&mesh).expect("meshlets");
         assert_eq!(data.triangle_count(), 200);
         assert!(

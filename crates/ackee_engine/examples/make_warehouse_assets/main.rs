@@ -18,7 +18,7 @@ mod mesh;
 
 use std::path::{Path, PathBuf};
 
-use mesh::Mesh;
+use mesh::{Barrel, Mesh};
 
 /// Prop variants. Three families of the same count, so a family is `index / PER_FAMILY`.
 const PROPS: usize = 96;
@@ -111,13 +111,23 @@ fn crate_prop(mesh: &mut Mesh, wide: f32, tall: f32) {
 fn barrel_prop(mesh: &mut Mesh, wide: f32, tall: f32, step: usize) {
     let radius = 0.3 * wide;
     let height = 0.95 * tall;
-    let painted = step % 2 == 0;
+    let painted = step.is_multiple_of(2);
     let (body, band) = if painted {
         (PAINT, PAINT_DARK)
     } else {
         (STEEL, STEEL_DARK)
     };
-    mesh.barrel(0.0, height, radius * 0.88, radius, 64, 14, body);
+    mesh.barrel(
+        Barrel {
+            bottom: 0.0,
+            top: height,
+            end_radius: radius * 0.88,
+            middle_radius: radius,
+            sides: 64,
+            rings: 14,
+        },
+        body,
+    );
     for hoop in 0..3 {
         let y = height * (0.18 + 0.32 * hoop as f32);
         mesh.hoop(y, radius * 1.03, height * 0.018, 64, band);
@@ -145,7 +155,17 @@ fn bundle_prop(mesh: &mut Mesh, wide: f32, tall: f32, step: usize) {
             let at = mesh.mark();
             // A pipe lies along X, so it is built upright and laid down by hand: the builder's
             // shapes are all around Y, and rotating here keeps it to one place.
-            mesh.barrel(-length, length, radius, radius, 28, 1, STEEL);
+            mesh.barrel(
+                Barrel {
+                    bottom: -length,
+                    top: length,
+                    end_radius: radius,
+                    middle_radius: radius,
+                    sides: 28,
+                    rings: 1,
+                },
+                STEEL,
+            );
             lay_along_x(mesh, at);
             mesh.translate(at, [0.0, y, z]);
         }
@@ -234,7 +254,17 @@ fn forklift(root: &Path) -> usize {
     }
     for &(sx, sz) in &[(-1.0, -0.6), (1.0, -0.6), (-1.0, 0.45), (1.0, 0.45)] {
         let at = mesh.mark();
-        mesh.barrel(-0.09, 0.09, 0.26, 0.28, 20, 1, STEEL_DARK);
+        mesh.barrel(
+            Barrel {
+                bottom: -0.09,
+                top: 0.09,
+                end_radius: 0.26,
+                middle_radius: 0.28,
+                sides: 20,
+                rings: 1,
+            },
+            STEEL_DARK,
+        );
         mesh.rotate_y_to_x(at);
         mesh.translate(at, [sx * 0.55, 0.28, sz]);
     }

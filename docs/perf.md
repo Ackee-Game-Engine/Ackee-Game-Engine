@@ -386,6 +386,12 @@ estimate behind that number.
 | GPU-driven, indirect draws (`ACKEE_MESH_SHADERS=off`) | 38.13 ms | 38.20 ms | 39.91 ms |
 | CPU-culled vertex path (`ACKEE_GPU_DRIVEN=off`) | 25.43 ms | 25.51 ms | 27.91 ms |
 
+**The frame is CPU-bound, in all three configurations.** 14.43 ms of GPU work against a 25.11 ms
+frame leaves about 10–11 ms of CPU a frame — gameplay, extraction and submission for 21,000
+entities — and it is the same 10–11 ms on the vertex path, so halving the camera's GPU work barely
+moves the frame rate. That is why the table below is per-pass GPU time and not frames a second:
+the fly-through's frame rate measures the scene's entity count, not this phase.
+
 The GPU passes, per frame, from the profiles:
 
 | Pass | Vertex path | Mesh shaders | Indirect draws |

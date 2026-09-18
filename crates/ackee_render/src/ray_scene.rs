@@ -805,20 +805,17 @@ impl RayScene {
             if stale && let Some(posed) = self.skinned.remove(&skinned.entity) {
                 arena.remove(posed.vertices);
             }
-            if !self.skinned.contains_key(&skinned.entity) {
+            self.skinned.entry(skinned.entity).or_insert_with(|| {
                 let range = arena.reserve(device, queue, &source);
-                self.skinned.insert(
-                    skinned.entity,
-                    SkinnedInstance {
-                        mesh: skinned.instance.mesh,
-                        vertices: range,
-                        blas: create_blas(device, &range, true),
-                        size: blas_size(&range),
-                        built: false,
-                        seen: frame.frame,
-                    },
-                );
-            }
+                SkinnedInstance {
+                    mesh: skinned.instance.mesh,
+                    vertices: range,
+                    blas: create_blas(device, &range, true),
+                    size: blas_size(&range),
+                    built: false,
+                    seen: frame.frame,
+                }
+            });
             let params_index = u32::try_from(self.dispatches.len()).expect("a dispatch a mesh");
             self.reserve_params(device, params_index + 1);
             let posed = self

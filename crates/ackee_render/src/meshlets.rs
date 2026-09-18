@@ -190,6 +190,20 @@ pub(crate) struct MeshletFrame {
     instance_groups: u32,
 }
 
+/// What one frame needs each of the cull's buffers to hold. Every field is a count of the
+/// buffer's own unit — instances, meshlets, draw entries, words — and [`MeshletRenderer::grow`]
+/// rounds each up to a power of two before it reallocates.
+#[derive(Debug, Clone, Copy)]
+struct Capacities {
+    instances: u32,
+    visible: u32,
+    draws: u32,
+    scratch: u32,
+    control: u32,
+    cull_uniforms: u32,
+    dispatches: u32,
+}
+
 impl MeshletFrame {
     pub fn is_empty(&self) -> bool {
         self.buckets == 0 || self.instances == 0
@@ -651,13 +665,15 @@ impl MeshletRenderer {
         let instance_count = instances.len() as u32;
         self.grow(
             device,
-            instance_count,
-            meshlets * (views + 1),
-            entries,
-            views * instance_count + meshlets,
-            views * CONTROL_WORDS as u32,
-            views * 2,
-            views + 1,
+            Capacities {
+                instances: instance_count,
+                visible: meshlets * (views + 1),
+                draws: entries,
+                scratch: views * instance_count + meshlets,
+                control: views * CONTROL_WORDS as u32,
+                cull_uniforms: views * 2,
+                dispatches: views + 1,
+            },
         );
 
         let mut args = Vec::with_capacity(entries as usize);
@@ -782,17 +798,16 @@ impl MeshletRenderer {
     }
 
     /// Grows the frame's buffers, which invalidates the bind groups over them.
-    fn grow(
-        &mut self,
-        device: &wgpu::Device,
-        instances: u32,
-        visible: u32,
-        draws: u32,
-        scratch: u32,
-        control: u32,
-        cull_uniforms: u32,
-        dispatches: u32,
-    ) {
+    fn grow(&mut self, device: &wgpu::Device, want: Capacities) {
+        let Capacities {
+            instances,
+            visible,
+            draws,
+            scratch,
+            control,
+            cull_uniforms,
+            dispatches,
+        } = want;
         let mut moved = false;
         if instances > self.instance_capacity {
             self.instance_capacity = instances.next_power_of_two();
@@ -1477,7 +1492,11 @@ mod tests {
             CONTROL_VISIBLE, 7,
             "past both dispatches and the deferred count"
         );
-        assert!(CONTROL_OCCLUDED > CONTROL_VISIBLE);
+        assert_eq!(
+            CONTROL_OCCLUDED,
+            CONTROL_VISIBLE + 1,
+            "the counters are adjacent"
+        );
         assert_eq!(CONTROL_WORDS as usize, CONTROL_OCCLUDED + 1);
     }
 }

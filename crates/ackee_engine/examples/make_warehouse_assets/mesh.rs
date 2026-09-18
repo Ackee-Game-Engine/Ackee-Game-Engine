@@ -22,6 +22,18 @@ pub struct Mesh {
     palette: Vec<[u8; 3]>,
 }
 
+/// The profile of a [`Mesh::barrel`]: a ring of staves from `bottom` to `top`, `end_radius`
+/// at both ends and `middle_radius` half way up, in `sides` around and `rings` tall.
+#[derive(Debug, Clone, Copy)]
+pub struct Barrel {
+    pub bottom: f32,
+    pub top: f32,
+    pub end_radius: f32,
+    pub middle_radius: f32,
+    pub sides: usize,
+    pub rings: usize,
+}
+
 impl Mesh {
     pub fn new(palette: &[[u8; 3]]) -> Self {
         Self {
@@ -122,16 +134,15 @@ impl Mesh {
     /// A ring of `sides` staves around Y, bulging to `middle_radius` half way up: a barrel.
     /// The sides share their vertices around the circumference, so the curve shades smooth
     /// rather than faceted — which is the one place in a warehouse that wants it.
-    pub fn barrel(
-        &mut self,
-        bottom: f32,
-        top: f32,
-        end_radius: f32,
-        middle_radius: f32,
-        sides: usize,
-        rings: usize,
-        color: usize,
-    ) {
+    pub fn barrel(&mut self, shape: Barrel, color: usize) {
+        let Barrel {
+            bottom,
+            top,
+            end_radius,
+            middle_radius,
+            sides,
+            rings,
+        } = shape;
         let angle = |i: usize| std::f32::consts::TAU * i as f32 / sides as f32;
         let height = top - bottom;
         // A cosine bulge: widest in the middle, back to `end_radius` at both ends.

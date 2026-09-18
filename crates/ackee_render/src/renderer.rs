@@ -1141,8 +1141,10 @@ impl Renderer {
         let screen_space = ScreenSpace::new(
             &device,
             &queue,
-            caps.tier == Tier::Full,
-            caps.mesh_shaders,
+            crate::screen_space::ScreenCaps {
+                full: caps.tier == Tier::Full,
+                mesh_shaders: caps.mesh_shaders,
+            },
             &shaders.screen(),
             &material_layout,
             &motion_vertex_layouts(),
@@ -1151,11 +1153,13 @@ impl Renderer {
         let meshlet_views = create_meshlet_view_pipelines(
             &device,
             &shaders,
-            &material_layout,
-            &shadow_light_layout,
-            object_layout,
+            &MeshletViewLayouts {
+                material: &material_layout,
+                shadow_light: &shadow_light_layout,
+                object: object_layout,
+                meshlet: meshlets.as_ref().map(MeshletRenderer::draw_layout),
+            },
             &screen_space,
-            meshlets.as_ref().map(MeshletRenderer::draw_layout),
             caps.mesh_shaders,
             cache,
         );
@@ -1868,8 +1872,10 @@ impl Renderer {
             Some(ScreenSpace::new(
                 &self.device,
                 &self.queue,
-                full,
-                self.caps.mesh_shaders,
+                crate::screen_space::ScreenCaps {
+                    full,
+                    mesh_shaders: self.caps.mesh_shaders,
+                },
                 &shaders.screen(),
                 &self.material_layout,
                 &motion_vertex_layouts(),
@@ -1892,11 +1898,13 @@ impl Renderer {
         let meshlet_views = create_meshlet_view_pipelines(
             &self.device,
             &shaders,
-            &self.material_layout,
-            &self.shadow_light_layout,
-            self.object_layout(),
+            &MeshletViewLayouts {
+                material: &self.material_layout,
+                shadow_light: &self.shadow_light_layout,
+                object: self.object_layout(),
+                meshlet: self.meshlets.as_ref().map(MeshletRenderer::draw_layout),
+            },
             screen_space.as_ref().unwrap_or(&self.screen_space),
-            self.meshlets.as_ref().map(MeshletRenderer::draw_layout),
             full && self.caps.mesh_shaders,
             cache,
         );
@@ -5616,18 +5624,33 @@ impl MeshletViewPipelines {
     }
 }
 
+/// The bind group layouts a pre-pass or cascade meshlet pipeline binds, which travel
+/// together because they are always found together.
+#[derive(Debug, Clone, Copy)]
+struct MeshletViewLayouts<'a> {
+    material: &'a wgpu::BindGroupLayout,
+    shadow_light: &'a wgpu::BindGroupLayout,
+    object: &'a wgpu::BindGroupLayout,
+    /// `None` where the device does not drive itself, which is what makes the whole thing
+    /// `None`.
+    meshlet: Option<&'a wgpu::BindGroupLayout>,
+}
+
 /// Builds them. `None` where the device does not drive itself.
 fn create_meshlet_view_pipelines(
     device: &wgpu::Device,
     shaders: &BuiltShaders,
-    material_layout: &wgpu::BindGroupLayout,
-    shadow_light_layout: &wgpu::BindGroupLayout,
-    object_layout: &wgpu::BindGroupLayout,
+    layouts: &MeshletViewLayouts<'_>,
     screen_space: &ScreenSpace,
-    meshlet_layout: Option<&wgpu::BindGroupLayout>,
     mesh_shaders: bool,
     cache: Option<&wgpu::PipelineCache>,
 ) -> Option<MeshletViewPipelines> {
+    let MeshletViewLayouts {
+        material: material_layout,
+        shadow_light: shadow_light_layout,
+        object: object_layout,
+        meshlet: meshlet_layout,
+    } = *layouts;
     let meshlet_layout = meshlet_layout?;
     let motion_source = shaders.meshlet_motion.as_ref()?;
     let shadow_source = shaders.meshlet_shadow.as_ref()?;

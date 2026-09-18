@@ -106,6 +106,16 @@ pub(crate) struct ScreenShaders<'a> {
 }
 
 /// Vertex layouts the pre-pass reads: the mesh vertex buffer and the skinning buffer.
+/// What the pre-pass's own pipelines need to know about the device. `full` picks the object
+/// binding (a storage buffer, or uniform chunks on Downlevel) and `mesh_shaders` says whether
+/// the meshlet tables are visible to the mesh stage as well as the vertex one; asking for that
+/// stage on an adapter without the feature is a validation error.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ScreenCaps {
+    pub full: bool,
+    pub mesh_shaders: bool,
+}
+
 pub(crate) struct MotionVertexLayouts<'a> {
     pub vertex_stride: u64,
     pub position: wgpu::VertexAttribute,
@@ -183,8 +193,7 @@ impl ScreenSpace {
     pub fn new(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        full: bool,
-        mesh_shaders: bool,
+        caps: ScreenCaps,
         shaders: &ScreenShaders<'_>,
         material_layout: &wgpu::BindGroupLayout,
         vertex: &MotionVertexLayouts<'_>,
@@ -201,6 +210,7 @@ impl ScreenSpace {
             count: None,
         };
         let uniform = wgpu::BufferBindingType::Uniform;
+        let ScreenCaps { full, mesh_shaders } = caps;
         let object_type = if full {
             wgpu::BufferBindingType::Storage { read_only: true }
         } else {

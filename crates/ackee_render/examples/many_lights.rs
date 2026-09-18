@@ -141,6 +141,7 @@ fn scene(renderer: &mut Renderer, count: usize) -> World {
                     inner_angle: 0.4,
                     outer_angle: 0.7,
                     shadows: false,
+                    ..Default::default()
                 },
             ));
         } else {
@@ -151,6 +152,7 @@ fn scene(renderer: &mut Renderer, count: usize) -> World {
                     intensity: random.range(500.0, 3000.0),
                     range,
                     shadows: false,
+                    ..Default::default()
                 },
             ));
         }

@@ -65,6 +65,7 @@ fn sphere_world(renderer: &mut Renderer, desc: MaterialDesc) -> World {
             color: [1.0; 3],
             ambient: [0.0; 3],
             shadows: false,
+            ..Default::default()
         },
     ));
     world.spawn_bundle((

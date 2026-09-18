@@ -1359,6 +1359,8 @@ pub fn attach_entity(world: &mut World, entity: Entity, desc: &EntityDesc, asset
                 intensity: light.intensity,
                 ambient: light.ambient,
                 shadows: light.shadows,
+                temperature: light.temperature,
+                angular_diameter: light.angular_diameter,
             },
         );
     }
@@ -1370,10 +1372,17 @@ pub fn attach_entity(world: &mut World, entity: Entity, desc: &EntityDesc, asset
                 intensity: light.intensity,
                 range: light.range,
                 shadows: light.shadows,
+                temperature: light.temperature,
+                radius: light.radius,
             },
         );
     }
-    if let Some(light) = desc.spot_light {
+    if let Some(light) = &desc.spot_light {
+        // The photometric profile, cooked to a small table the shader multiplies by.
+        let profile = light
+            .profile
+            .as_deref()
+            .and_then(|file| load_photometric_profile(world, &asset_root.join(file)));
         let _ = world.insert(
             entity,
             SpotLight {
@@ -1383,6 +1392,35 @@ pub fn attach_entity(world: &mut World, entity: Entity, desc: &EntityDesc, asset
                 inner_angle: light.inner_degrees.to_radians(),
                 outer_angle: light.outer_degrees.to_radians(),
                 shadows: light.shadows,
+                temperature: light.temperature,
+                radius: light.radius,
+                profile,
+            },
+        );
+    }
+    if let Some(light) = desc.rect_light {
+        let _ = world.insert(
+            entity,
+            ackee_render::RectLight {
+                color: light.color,
+                intensity: light.intensity,
+                size: light.size,
+                range: light.range,
+                two_sided: light.two_sided,
+                temperature: light.temperature,
+            },
+        );
+    }
+    if let Some(light) = desc.disc_light {
+        let _ = world.insert(
+            entity,
+            ackee_render::DiscLight {
+                color: light.color,
+                intensity: light.intensity,
+                radius: light.radius,
+                range: light.range,
+                two_sided: light.two_sided,
+                temperature: light.temperature,
             },
         );
     }
@@ -2634,6 +2672,22 @@ fn build_material_desc(
         },
         (None, None) => with_maps,
     }
+}
+
+/// Loads an `.ies` photometric profile into the renderer's atlas and gives back its layer.
+///
+/// The profile is a shape and not an amount -- the light keeps its own intensity -- so the
+/// table is normalized to its peak before it is uploaded.
+fn load_photometric_profile(world: &mut World, path: &Path) -> Option<u32> {
+    let profile = match ackee_asset::ies::load_ies(path) {
+        Ok(profile) => profile,
+        Err(error) => {
+            ackee_core::log::error!(%error, "cannot load a photometric profile");
+            return None;
+        }
+    };
+    let renderer = world.resource_mut::<Renderer>()?;
+    renderer.photometric_profile(&profile)
 }
 
 /// A scene material's layers, in the renderer's terms.

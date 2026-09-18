@@ -350,6 +350,7 @@ fn a_point_light_reaches_the_voxels_within_its_range() {
             intensity: 2000.0,
             range: 5.0,
             shadows: false,
+            ..Default::default()
         },
     ));
     let Some(clipmap) = voxelize(&mut renderer, &world) else {

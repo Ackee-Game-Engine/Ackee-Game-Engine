@@ -11,7 +11,7 @@ use super::{
 };
 
 /// Bytes per light in the shaders' `LocalLight`.
-pub(crate) const LIGHT_BYTES: usize = 64;
+pub(crate) const LIGHT_BYTES: usize = 96;
 /// Downlevel: cluster ranges are a texture this wide (one row per depth slice).
 const RANGE_TEXTURE_WIDTH: u32 = 144;
 /// Downlevel: cluster light indices are a texture this wide.
@@ -201,9 +201,20 @@ pub(crate) fn frame_layout(
     if full && ray_query {
         entries.push(atlas(19));
     }
-    // The lit frame, for what a transmissive surface shows through itself.
+    // The lit frame, for what a transmissive surface shows through itself, and the
+    // photometric profiles a spot light can be shaped by.
     if full {
         entries.push(atlas(20));
+        entries.push(wgpu::BindGroupLayoutEntry {
+            binding: 21,
+            visibility: fragment,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::D2Array,
+                multisampled: false,
+            },
+            count: None,
+        });
     }
     device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some(if full {
@@ -238,6 +249,9 @@ pub(crate) struct FrameResources<'a> {
     /// The lit frame a transmissive surface shows through itself. The Full tier only, like
     /// the probes; `None` leaves binding 20 out.
     pub scene_colour: Option<&'a wgpu::TextureView>,
+    /// The photometric profiles spot lights can be shaped by, as an array texture. The Full
+    /// tier only; `None` leaves binding 21 out.
+    pub photometric_profiles: Option<&'a wgpu::TextureView>,
 }
 
 /// The compute shaders' preprocessed sources.
@@ -465,6 +479,7 @@ impl ClusterData {
             reflection_probes,
             traced_reflections,
             scene_colour,
+            photometric_profiles,
         } = resources;
         let views;
         let cluster_entries: [wgpu::BindingResource<'_>; 3] = match self {
@@ -567,6 +582,12 @@ impl ClusterData {
             entries.push(wgpu::BindGroupEntry {
                 binding: 20,
                 resource: wgpu::BindingResource::TextureView(scene_colour),
+            });
+        }
+        if let Some(profiles) = photometric_profiles {
+            entries.push(wgpu::BindGroupEntry {
+                binding: 21,
+                resource: wgpu::BindingResource::TextureView(profiles),
             });
         }
         if let Some((probe_frame, atlases)) = probes {

@@ -277,6 +277,23 @@ pub fn white_balance(temperature: f32, tint: f32) -> [f32; 3] {
 /// labels its middle.
 pub const NEUTRAL_TEMPERATURE: f32 = 6500.0;
 
+/// The colour of light at a temperature in Kelvin, normalized so that
+/// [`NEUTRAL_TEMPERATURE`] is white.
+///
+/// The opposite direction from [`white_balance`]: that one corrects *for* a light of this
+/// colour, this one *is* a light of this colour. A tungsten lamp at 2700 K comes out orange,
+/// an overcast sky at 7500 K blue, and 6500 K is exactly white -- which is what makes a light
+/// that says nothing about its temperature identical to one that says 6500.
+pub fn color_from_temperature(kelvin: f32) -> [f32; 3] {
+    let light = locus(kelvin, 0.0);
+    let neutral = locus(NEUTRAL_TEMPERATURE, 0.0);
+    let scaled: [f32; 3] = std::array::from_fn(|i| (light[i] / neutral[i].max(1e-4)).max(0.0));
+    // Normalized to keep the light's intensity where it was: a temperature is a colour, not a
+    // brightness, and a lamp does not get dimmer for being warm.
+    let luminance = 0.2126 * scaled[0] + 0.7152 * scaled[1] + 0.0722 * scaled[2];
+    scaled.map(|c| c / luminance.max(1e-4))
+}
+
 /// The chromaticity of a colour temperature, as linear sRGB.
 ///
 /// Below 4000 K this is the Planckian locus (Kim's approximation), which is where a tungsten
@@ -617,6 +634,36 @@ mod tests {
         let green = white_balance(NEUTRAL_TEMPERATURE, 1.0);
         let magenta = white_balance(NEUTRAL_TEMPERATURE, -1.0);
         assert!(green[1] / green[0] != magenta[1] / magenta[0]);
+    }
+
+    #[test]
+    fn a_light_at_6500_kelvin_is_white() {
+        let white = color_from_temperature(NEUTRAL_TEMPERATURE);
+        for channel in white {
+            assert!(
+                (channel - 1.0).abs() < 1e-4,
+                "6500 K is white, got {white:?}"
+            );
+        }
+        // A tungsten lamp is orange and an overcast sky is blue, both at the same brightness.
+        let tungsten = color_from_temperature(2700.0);
+        assert!(
+            tungsten[0] > 1.0 && tungsten[2] < 1.0,
+            "2700 K is warm: {tungsten:?}"
+        );
+        let overcast = color_from_temperature(7500.0);
+        assert!(
+            overcast[2] > 1.0 && overcast[0] < 1.0,
+            "7500 K is cool: {overcast:?}"
+        );
+        // And neither changed how much light there is.
+        for color in [tungsten, overcast] {
+            let luminance = 0.2126 * color[0] + 0.7152 * color[1] + 0.0722 * color[2];
+            assert!(
+                (luminance - 1.0).abs() < 1e-3,
+                "a temperature is a colour, not a brightness: {color:?}"
+            );
+        }
     }
 
     #[test]

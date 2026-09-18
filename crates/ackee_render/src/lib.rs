@@ -54,9 +54,9 @@ pub mod voxel;
 pub use camera_effects::{DepthOfField, MotionBlur, circle_of_confusion};
 pub use caps::{RenderCaps, Tier};
 pub use components::{
-    Camera, Camera2d, DirectionalLight, MAX_DIRECTIONAL_LIGHTS, MAX_JOINTS, MaterialParameter,
-    MeshRenderer, PointLight, ReflectionProbe, RenderVolume, SkinnedMeshRenderer, SpotLight,
-    Sprite, VirtualMeshRenderer,
+    Camera, Camera2d, DirectionalLight, DiscLight, MAX_DIRECTIONAL_LIGHTS, MAX_JOINTS,
+    MaterialParameter, MeshRenderer, PointLight, RectLight, ReflectionProbe, RenderVolume,
+    SkinnedMeshRenderer, SpotLight, Sprite, VirtualMeshRenderer,
 };
 pub use debug_lines::DebugLine;
 pub use error::RenderError;
@@ -70,7 +70,8 @@ pub use foliage::{
 pub use gpu_scene::{OBJECT_CHUNK, RenderStats};
 pub use grading::{
     ColorGrading, DisplayBrightness, DisplayOutput, FilmEffects, LiftGammaGain,
-    ShadowsMidtonesHighlights, Tonemapper, white_balance,
+    NEUTRAL_TEMPERATURE, ShadowsMidtonesHighlights, Tonemapper, color_from_temperature,
+    white_balance,
 };
 pub use parameters::MAX_MATERIAL_PARAMETERS;
 pub use particles::ParticleEmitter;
@@ -80,7 +81,7 @@ pub use post::{
     ReflectionResolution, Reflections,
 };
 pub use reflection_probes::{MAX_REFLECTION_PROBES, REFLECTION_PROBE_SIZE};
-pub use renderer::{DebugView, MaterialTemplate};
+pub use renderer::{DebugView, MAX_PHOTOMETRIC_PROFILES, MaterialTemplate};
 pub use renderer::{
     GpuMesh, GpuTexture, Material, MaterialDesc, MaterialTexture, Readback, Renderer, RendererInfo,
     TextureOptions, read_texture, read_texture_async,

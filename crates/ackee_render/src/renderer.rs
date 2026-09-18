@@ -16,8 +16,9 @@ use crate::caps::{RenderCaps, Tier};
 use crate::clustered::gpu::{ClusterData, ClusterShaders, FrameResources, frame_layout};
 use crate::clustered::{BoundsInputs, CLUSTER_DIMS, CullLight, LightClusters};
 use crate::components::{
-    Camera, Camera2d, DirectionalLight, MAX_DIRECTIONAL_LIGHTS, MAX_JOINTS, MeshRenderer,
-    PointLight, SkinnedMeshRenderer, SpotLight, Sprite, VirtualMeshRenderer,
+    Camera, Camera2d, DirectionalLight, DiscLight, MAX_DIRECTIONAL_LIGHTS, MAX_JOINTS,
+    MeshRenderer, PointLight, RectLight, SkinnedMeshRenderer, SpotLight, Sprite,
+    VirtualMeshRenderer,
 };
 use crate::ddgi::{ProbeSettings, ProbeShaders, ProbeSnapshot, ProbeVolumes};
 use crate::error::RenderError;
@@ -149,6 +150,12 @@ impl TextureOptions {
     /// Sprites and UI images: sRGB, one level (what [`Renderer::upload_texture`] uses).
     pub const SPRITE: Self = Self {
         color_space: ColorSpace::Srgb,
+        mipmaps: false,
+    };
+    /// A measured table -- a photometric profile, a lookup -- rather than a picture: linear,
+    /// and one level, because a mip chain would blur the shape it measured away.
+    pub const TABLE: Self = Self {
+        color_space: ColorSpace::Linear,
         mipmaps: false,
     };
 }
@@ -507,6 +514,120 @@ impl DebugView {
     }
 }
 
+/// Photometric profiles a scene can have. Eight distinct luminaires is more than any room
+/// has needed; a ninth reuses the last.
+pub const MAX_PHOTOMETRIC_PROFILES: usize = 8;
+
+/// Every photometric profile a spot light has asked for, in one array texture.
+///
+/// A clustered forward renderer shades hundreds of lights in one pass and cannot bind a
+/// texture per light, so the profiles live in an array and a light carries the layer it uses.
+struct PhotometricAtlas {
+    texture: wgpu::Texture,
+    view: wgpu::TextureView,
+    /// The profiles in layer order, so the same one asked for twice takes one layer.
+    profiles: Vec<ackee_asset::ies::IesProfile>,
+}
+
+impl PhotometricAtlas {
+    fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("ackee photometric profiles"),
+            size: wgpu::Extent3d {
+                width: ackee_asset::ies::IES_WIDTH as u32,
+                height: ackee_asset::ies::IES_HEIGHT as u32,
+                depth_or_array_layers: MAX_PHOTOMETRIC_PROFILES as u32,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::R16Float,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        // Every layer starts at one, so a light pointing at a layer nothing wrote is the
+        // plain cone rather than darkness.
+        let texels = ackee_asset::ies::IES_WIDTH * ackee_asset::ies::IES_HEIGHT;
+        let white = vec![crate::environment::half(1.0); texels];
+        for layer in 0..MAX_PHOTOMETRIC_PROFILES {
+            write_profile_layer(queue, &texture, layer, &white);
+        }
+        let view = texture.create_view(&wgpu::TextureViewDescriptor {
+            dimension: Some(wgpu::TextureViewDimension::D2Array),
+            ..Default::default()
+        });
+        Self {
+            texture,
+            view,
+            profiles: Vec::new(),
+        }
+    }
+
+    /// The layer a profile has, uploading it if the scene has not used it yet.
+    fn layer(
+        &mut self,
+        queue: &wgpu::Queue,
+        profile: &ackee_asset::ies::IesProfile,
+    ) -> Option<u32> {
+        if let Some(index) = self.profiles.iter().position(|p| p == profile) {
+            return Some(index as u32);
+        }
+        if self.profiles.len() == MAX_PHOTOMETRIC_PROFILES {
+            ackee_core::log::warn!(
+                limit = MAX_PHOTOMETRIC_PROFILES,
+                "too many photometric profiles; this light keeps its plain cone"
+            );
+            return None;
+        }
+        let texels: Vec<u16> = profile
+            .samples
+            .iter()
+            .map(|value| crate::environment::half(*value))
+            .collect();
+        let layer = self.profiles.len();
+        write_profile_layer(queue, &self.texture, layer, &texels);
+        self.profiles.push(profile.clone());
+        Some(layer as u32)
+    }
+}
+
+fn write_profile_layer(queue: &wgpu::Queue, texture: &wgpu::Texture, layer: usize, texels: &[u16]) {
+    let width = ackee_asset::ies::IES_WIDTH as u32;
+    let height = ackee_asset::ies::IES_HEIGHT as u32;
+    queue.write_texture(
+        wgpu::TexelCopyTextureInfo {
+            texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d {
+                x: 0,
+                y: 0,
+                z: layer as u32,
+            },
+            aspect: wgpu::TextureAspect::All,
+        },
+        bytemuck::cast_slice(texels),
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(width * 2),
+            rows_per_image: Some(height),
+        },
+        wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+    );
+}
+
+/// A light's colour times the colour of its temperature.
+///
+/// A light that says 6500 K -- which is what every light says unless it says otherwise -- is
+/// tinted by white and comes out exactly the colour it was.
+fn tinted(color: [f32; 3], temperature: f32) -> [f32; 3] {
+    let tint = crate::grading::color_from_temperature(temperature);
+    std::array::from_fn(|i| color[i] * tint[i])
+}
+
 /// The renderer's light unit is the kilolux; lumens and candela convert with this.
 const LUX_PER_LIGHT_UNIT: f32 = 1000.0;
 
@@ -516,18 +637,34 @@ const LUX_PER_LIGHT_UNIT: f32 = 1000.0;
 struct LocalLightUniform {
     /// xyz: world position, w: range
     position_range: [f32; 4],
-    /// rgb: color times intensity in candela / 1000, w: 1 for spot lights
+    /// rgb: color times intensity in candela / 1000, w: the kind ([`LightKind`])
     color: [f32; 4],
-    /// xyz: spot direction (where it points)
+    /// xyz: spot direction (where it points), w: the source radius in meters
     direction: [f32; 4],
     /// x: angle scale, y: angle offset (spot lights), z: first shadow layer + 1 (0: no
     /// shadow), w: shadow texel size at 1 m
     spot: [f32; 4],
+    /// Area lights: xyz the rectangle's local X axis in world space, w its half width (or,
+    /// for a disc, its radius)
+    axis_x: [f32; 4],
+    /// Area lights: xyz the local Y axis, w the half height; the sign of w is -1 when the
+    /// light shines from both sides
+    axis_y: [f32; 4],
 }
 
-/// A point or spot light gathered from the world.
+/// What shape a local light is, as `color.w`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LightKind {
+    Point = 0,
+    Spot = 1,
+    Rect = 2,
+    Disc = 3,
+}
+
+/// A point, spot or area light gathered from the world.
 #[derive(Debug, Clone, Copy)]
 struct LocalLight {
+    kind: LightKind,
     position: Vec3,
     direction: Vec3,
     color: [f32; 3],
@@ -539,30 +676,85 @@ struct LocalLight {
     /// Spot lights: the outer half-angle.
     outer_angle: f32,
     shadows: bool,
+    /// How big the source is: a bulb's radius, or an area light's half extents.
+    radius: f32,
+    /// Area lights: the light's own X and Y axes in world space, and their half extents.
+    axis_x: Vec3,
+    axis_y: Vec3,
+    half_size: [f32; 2],
+    two_sided: bool,
+    /// Spot lights: the photometric profile's layer.
+    profile: Option<u32>,
+}
+
+impl Default for LocalLight {
+    fn default() -> Self {
+        Self {
+            kind: LightKind::Point,
+            position: Vec3::ZERO,
+            direction: Vec3::NEG_Z,
+            color: [1.0; 3],
+            intensity: 0.0,
+            range: 1.0,
+            cone: None,
+            outer_angle: 0.0,
+            shadows: false,
+            radius: 0.0,
+            axis_x: Vec3::X,
+            axis_y: Vec3::Y,
+            half_size: [0.0; 2],
+            two_sided: false,
+            profile: None,
+        }
+    }
 }
 
 impl LocalLight {
     fn uniform(&self) -> LocalLightUniform {
         let scale = self.intensity / LUX_PER_LIGHT_UNIT;
-        let (spot, angle_scale, angle_offset) = match self.cone {
+        let (angle_scale, angle_offset) = match self.cone {
             // Filament's smooth angular falloff.
             Some((cos_inner, cos_outer)) => {
                 let angle_scale = 1.0 / (cos_inner - cos_outer).max(1e-4);
-                (1.0, angle_scale, -cos_outer * angle_scale)
+                (angle_scale, -cos_outer * angle_scale)
             }
-            None => (0.0, 0.0, 0.0),
+            None => (0.0, 0.0),
         };
+        let sided = if self.two_sided { -1.0 } else { 1.0 };
         LocalLightUniform {
             position_range: self.position.extend(self.range.max(1e-3)).to_array(),
             color: [
                 self.color[0] * scale,
                 self.color[1] * scale,
                 self.color[2] * scale,
-                spot,
+                self.kind as u32 as f32,
             ],
-            direction: self.direction.extend(0.0).to_array(),
+            direction: self.direction.extend(self.radius.max(0.0)).to_array(),
             spot: [angle_scale, angle_offset, 0.0, 0.0],
+            // A spot light has no area axes, so the first one carries its photometric
+            // profile's layer plus one (0: the plain cone).
+            axis_x: self
+                .axis_x
+                .extend(match self.kind {
+                    LightKind::Spot => self.profile.map_or(0.0, |layer| layer as f32 + 1.0),
+                    _ => self.half_size[0],
+                })
+                .to_array(),
+            axis_y: self.axis_y.extend(self.half_size[1] * sided).to_array(),
         }
+    }
+
+    /// How far the light reaches from its position, for the cluster cull.
+    ///
+    /// An area light's own extent counts: a two-metre panel lights a surface two metres
+    /// beyond where a point at its centre would.
+    fn cull_radius(&self) -> f32 {
+        let extent = match self.kind {
+            LightKind::Rect => (self.half_size[0].powi(2) + self.half_size[1].powi(2)).sqrt(),
+            LightKind::Disc => self.half_size[0],
+            _ => self.radius,
+        };
+        self.range + extent
     }
 }
 
@@ -802,6 +994,8 @@ pub struct Renderer {
     camera_effects: crate::camera_effects::CameraEffectsGpu,
     /// The diffusion profiles a scene uses, and the blur that scatters by them.
     subsurface: crate::subsurface::SubsurfaceGpu,
+    /// Every photometric profile a spot light has asked for, as one array texture.
+    photometric_profiles: PhotometricAtlas,
     /// Downlevel: a chunk of objects in a uniform buffer, bound with a dynamic offset.
     object_chunk_layout: wgpu::BindGroupLayout,
     /// Full: every object in a storage buffer (only where storage buffers work).
@@ -1243,7 +1437,9 @@ impl Renderer {
             !caps.float_render_targets,
             cache,
         );
-        let subsurface = crate::subsurface::SubsurfaceGpu::new(&device, &shaders.subsurface, cache);
+        let subsurface =
+            crate::subsurface::SubsurfaceGpu::new(&device, &shaders.subsurface, cache);
+        let photometric_profiles = PhotometricAtlas::new(&device, &queue);
         // Before the pipelines: the meshlet draws bind its tables as group 3, so their layout
         // has to exist before a pipeline layout can name it.
         let meshlet_modules = |device: &wgpu::Device| {
@@ -1509,6 +1705,8 @@ impl Renderer {
                     .map(|traced| traced.resolved_view(frame_textures.traced_reflections)),
                 scene_colour: (caps.tier == Tier::Full)
                     .then(|| screen_space.previous_colour_view()),
+                photometric_profiles: (caps.tier == Tier::Full)
+                    .then_some(&photometric_profiles.view),
             },
         );
 
@@ -1585,6 +1783,7 @@ impl Renderer {
             parameters,
             camera_effects,
             subsurface,
+            photometric_profiles,
             objects,
             object_chunk_layout,
             object_storage_layout,
@@ -1825,8 +2024,17 @@ impl Renderer {
                     .reflection_view(self.frame_textures.reflections),
                 traced_reflections: self.traced_reflections_view(),
                 scene_colour: self.scene_colour_view(),
+                photometric_profiles: self.photometric_view(),
             },
         );
+    }
+
+    /// The photometric profiles a spot light can be shaped by, as one array texture.
+    ///
+    /// The Full tier only: the Downlevel layout has no binding for it, and a spot light with
+    /// a profile there is the plain cone it always was.
+    fn photometric_view(&self) -> Option<&wgpu::TextureView> {
+        (self.caps.tier == Tier::Full).then_some(&self.photometric_profiles.view)
     }
 
     /// The lit frame a transmissive surface shows through itself.
@@ -2366,6 +2574,7 @@ impl Renderer {
                         .reflection_view(self.frame_textures.reflections),
                     traced_reflections: self.traced_reflections_view(),
                     scene_colour: self.scene_colour_view(),
+                    photometric_profiles: self.photometric_view(),
                 },
             );
             self.clusters = clusters;
@@ -2672,6 +2881,16 @@ impl Renderer {
     pub fn set_display_brightness(&mut self, brightness: crate::grading::DisplayBrightness) {
         self.post.brightness = brightness;
         self.post.write_grading(&self.queue);
+    }
+
+    /// The layer a photometric profile has, uploading it if the scene has not used it yet.
+    ///
+    /// A spot light names a layer rather than a texture: a clustered forward pass shades
+    /// hundreds of lights at once and cannot bind a texture per light, so every profile lives
+    /// in one array. `None` once [`MAX_PHOTOMETRIC_PROFILES`] are in use, and such a light
+    /// keeps its plain cone.
+    pub fn photometric_profile(&mut self, profile: &ackee_asset::ies::IesProfile) -> Option<u32> {
+        self.photometric_profiles.layer(&self.queue, profile)
     }
 
     /// The index a diffusion profile has, adding it if the scene has not used it yet.
@@ -3453,15 +3672,16 @@ impl Renderer {
                 &PointLight,
             )>()
             .map(|(t, g, i, l)| LocalLight {
+                kind: LightKind::Point,
                 position: render_transform(t, g, i, alpha).translation,
                 direction: Vec3::NEG_Z,
-                color: l.color,
+                color: tinted(l.color, l.temperature),
                 // Lumens spread over the whole sphere.
                 intensity: l.intensity / (4.0 * std::f32::consts::PI),
                 range: l.range,
-                cone: None,
-                outer_angle: 0.0,
                 shadows: l.shadows,
+                radius: l.radius,
+                ..Default::default()
             });
         let spots = world
             .query_ref::<(
@@ -3474,17 +3694,73 @@ impl Renderer {
                 let transform = render_transform(t, g, i, alpha);
                 let outer = l.outer_angle.clamp(1e-3, std::f32::consts::FRAC_PI_2);
                 LocalLight {
+                    kind: LightKind::Spot,
                     position: transform.translation,
                     direction: transform.forward(),
-                    color: l.color,
+                    color: tinted(l.color, l.temperature),
                     intensity: l.intensity,
                     range: l.range,
                     cone: Some((l.inner_angle.clamp(0.0, outer).cos(), outer.cos())),
                     outer_angle: outer,
                     shadows: l.shadows,
+                    radius: l.radius,
+                    profile: l.profile,
+                    ..Default::default()
                 }
             });
-        let local_lights: Vec<LocalLight> = points.chain(spots).collect();
+        let rects = world
+            .query_ref::<(
+                &Transform,
+                Option<&GlobalTransform>,
+                Option<&Interpolated>,
+                &RectLight,
+            )>()
+            .map(|(t, g, i, l)| {
+                let transform = render_transform(t, g, i, alpha);
+                let half = [l.size[0].max(0.0) * 0.5, l.size[1].max(0.0) * 0.5];
+                let area = (4.0 * half[0] * half[1]).max(1e-6f32);
+                LocalLight {
+                    kind: LightKind::Rect,
+                    position: transform.translation,
+                    direction: transform.forward(),
+                    color: tinted(l.color, l.temperature),
+                    // Lumens over the rectangle's area, into the hemisphere in front of it:
+                    // the luminance a surface of that size and power has.
+                    intensity: l.intensity / (std::f32::consts::PI * area),
+                    range: l.range,
+                    axis_x: transform.right(),
+                    axis_y: transform.up(),
+                    half_size: half,
+                    two_sided: l.two_sided,
+                    ..Default::default()
+                }
+            });
+        let discs = world
+            .query_ref::<(
+                &Transform,
+                Option<&GlobalTransform>,
+                Option<&Interpolated>,
+                &DiscLight,
+            )>()
+            .map(|(t, g, i, l)| {
+                let transform = render_transform(t, g, i, alpha);
+                let radius = l.radius.max(1e-4);
+                let area = std::f32::consts::PI * radius * radius;
+                LocalLight {
+                    kind: LightKind::Disc,
+                    position: transform.translation,
+                    direction: transform.forward(),
+                    color: tinted(l.color, l.temperature),
+                    intensity: l.intensity / (std::f32::consts::PI * area),
+                    range: l.range,
+                    axis_x: transform.right(),
+                    axis_y: transform.up(),
+                    half_size: [radius, radius],
+                    two_sided: l.two_sided,
+                    ..Default::default()
+                }
+            });
+        let local_lights: Vec<LocalLight> = points.chain(spots).chain(rects).chain(discs).collect();
         let aspect = self.width as f32 / self.height as f32;
         let camera_2d = world
             .query_ref::<(
@@ -4085,7 +4361,9 @@ impl Renderer {
                 .iter()
                 .map(|l| {
                     let spot = l.cone.map(|(_, cos_outer)| (l.direction, cos_outer));
-                    CullLight::new(&view, l.position, l.range, spot)
+                    // The bounding sphere, not the range: an area light reaches its own
+                    // extent further than a point at its centre would.
+                    CullLight::new(&view, l.position, l.cull_radius(), spot)
                 })
                 .collect();
             let inputs = BoundsInputs::new(&camera.projection, camera.near, camera.far);

@@ -72,6 +72,7 @@ fn wax_world(renderer: &mut Renderer, profile: Option<DiffusionProfile>) -> Worl
             color: [1.0; 3],
             ambient: [0.0; 3],
             shadows: false,
+            ..Default::default()
         },
     ));
     world.spawn_bundle((
@@ -198,6 +199,7 @@ fn a_back_lit_leaf_is_brighter_than_an_unlit_one() {
                     color: [1.0; 3],
                     ambient: [0.0; 3],
                     shadows: false,
+                    ..Default::default()
                 },
             ));
             world.spawn_bundle((

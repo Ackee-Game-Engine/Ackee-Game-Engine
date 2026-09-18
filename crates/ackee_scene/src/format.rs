@@ -338,6 +338,12 @@ pub struct EntityDesc {
     pub point_light: Option<PointLightDesc>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub spot_light: Option<SpotLightDesc>,
+    /// A rectangle of light in the entity's local XY plane.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rect_light: Option<RectLightDesc>,
+    /// A disc of light facing the entity's forward.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub disc_light: Option<DiscLightDesc>,
     /// Baked indirect light for the area around the entity (see `ackee bake`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub light_probes: Option<LightProbesDesc>,
@@ -1134,6 +1140,14 @@ pub struct LightDesc {
     #[reflect(color)]
     pub ambient: [f32; 3],
     pub shadows: bool,
+    /// The colour of the light in Kelvin, multiplying `color`. 6500 is white; the sun is
+    /// about 5500 near noon and 2000 at the horizon.
+    #[reflect(step = 100.0, range(1667.0, 25000.0))]
+    pub temperature: f32,
+    /// How wide the sun is in the sky, in degrees. The real one is about half a degree, which
+    /// is what makes a shadow soften with distance from what casts it.
+    #[reflect(label = "Angular diameter", step = 0.05, range(0.0, 20.0))]
+    pub angular_diameter: f32,
 }
 
 impl Default for LightDesc {
@@ -1143,6 +1157,8 @@ impl Default for LightDesc {
             intensity: 3.0,
             ambient: [0.08, 0.09, 0.12],
             shadows: true,
+            temperature: 6500.0,
+            angular_diameter: 0.5,
         }
     }
 }
@@ -1279,6 +1295,13 @@ pub struct PointLightDesc {
     /// Cast shadows (the nearest few shadowed lights get them).
     #[serde(skip_serializing_if = "is_default")]
     pub shadows: bool,
+    /// The colour of the light in Kelvin, multiplying `color`. 6500 is white.
+    #[reflect(step = 100.0, range(1667.0, 25000.0))]
+    pub temperature: f32,
+    /// The radius of the bulb in meters: a point light with one is a sphere light, and its
+    /// highlight is a disc rather than a point.
+    #[reflect(step = 0.01, range(0.0, 5.0))]
+    pub radius: f32,
 }
 
 impl Default for PointLightDesc {
@@ -1288,12 +1311,14 @@ impl Default for PointLightDesc {
             intensity: 800.0,
             range: 10.0,
             shadows: false,
+            temperature: 6500.0,
+            radius: 0.0,
         }
     }
 }
 
 /// A cone of light along the entity's forward (-Z) direction.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Reflect)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Reflect)]
 #[serde(default)]
 pub struct SpotLightDesc {
     #[reflect(color)]
@@ -1313,6 +1338,17 @@ pub struct SpotLightDesc {
     /// Cast shadows (the nearest few shadowed lights get them).
     #[serde(skip_serializing_if = "is_default")]
     pub shadows: bool,
+    /// The colour of the light in Kelvin, multiplying `color`. 6500 is white.
+    #[reflect(step = 100.0, range(1667.0, 25000.0))]
+    pub temperature: f32,
+    /// The radius of the lamp in meters, which softens its highlight.
+    #[reflect(step = 0.01, range(0.0, 5.0))]
+    pub radius: f32,
+    /// An `.ies` photometric profile, relative to the asset directory: the shape a real
+    /// luminaire throws, instead of a cone with a soft edge.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[reflect(asset, label = "Photometric profile")]
+    pub profile: Option<String>,
 }
 
 impl Default for SpotLightDesc {
@@ -1324,6 +1360,83 @@ impl Default for SpotLightDesc {
             inner_degrees: 20.0,
             outer_degrees: 30.0,
             shadows: false,
+            temperature: 6500.0,
+            radius: 0.0,
+            profile: None,
+        }
+    }
+}
+
+/// A rectangle of light in the entity's local XY plane, shining along its forward (-Z): a
+/// panel, a window, a softbox.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Reflect)]
+#[serde(default)]
+pub struct RectLightDesc {
+    #[reflect(color)]
+    pub color: [f32; 3],
+    /// Luminous power in lumens over the whole rectangle.
+    #[reflect(step = 50.0)]
+    pub intensity: f32,
+    /// Width and height in meters.
+    #[reflect(step = 0.05)]
+    pub size: [f32; 2],
+    /// Distance in meters at which the light has faded to nothing.
+    #[reflect(step = 0.1)]
+    pub range: f32,
+    /// Light from the back as well as the front.
+    #[serde(skip_serializing_if = "is_default")]
+    #[reflect(label = "Two sided")]
+    pub two_sided: bool,
+    /// The colour of the light in Kelvin, multiplying `color`. 6500 is white.
+    #[reflect(step = 100.0, range(1667.0, 25000.0))]
+    pub temperature: f32,
+}
+
+impl Default for RectLightDesc {
+    fn default() -> Self {
+        Self {
+            color: [1.0; 3],
+            intensity: 1200.0,
+            size: [1.0, 0.5],
+            range: 12.0,
+            two_sided: false,
+            temperature: 6500.0,
+        }
+    }
+}
+
+/// A disc of light, shining along the entity's forward (-Z): a downlight, a ring.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Reflect)]
+#[serde(default)]
+pub struct DiscLightDesc {
+    #[reflect(color)]
+    pub color: [f32; 3],
+    /// Luminous power in lumens over the whole disc.
+    #[reflect(step = 50.0)]
+    pub intensity: f32,
+    /// Radius in meters.
+    #[reflect(step = 0.05)]
+    pub radius: f32,
+    /// Distance in meters at which the light has faded to nothing.
+    #[reflect(step = 0.1)]
+    pub range: f32,
+    #[serde(skip_serializing_if = "is_default")]
+    #[reflect(label = "Two sided")]
+    pub two_sided: bool,
+    /// The colour of the light in Kelvin, multiplying `color`. 6500 is white.
+    #[reflect(step = 100.0, range(1667.0, 25000.0))]
+    pub temperature: f32,
+}
+
+impl Default for DiscLightDesc {
+    fn default() -> Self {
+        Self {
+            color: [1.0; 3],
+            intensity: 900.0,
+            radius: 0.4,
+            range: 10.0,
+            two_sided: false,
+            temperature: 6500.0,
         }
     }
 }

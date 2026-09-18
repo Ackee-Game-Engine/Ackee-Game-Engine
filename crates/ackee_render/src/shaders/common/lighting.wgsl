@@ -45,17 +45,31 @@ struct Frame {
     debug: vec4<u32>,
 };
 
-// A point or spot light.
+// A point, spot or area light.
 struct LocalLight {
     // xyz: world position, w: range
     position_range: vec4<f32>,
-    // rgb: color * candela / 1000, w: 1 for spot lights
+    // rgb: color * candela / 1000, w: the kind (LightKind in renderer.rs)
     color: vec4<f32>,
-    // xyz: where a spot light points
+    // xyz: where a spot light points, w: the source radius in meters
     direction: vec4<f32>,
     // x: angle scale, y: angle offset
     spot: vec4<f32>,
+    // Area lights: xyz the light's own X axis in world space, w its half width (a disc's
+    // radius). Spot lights: w is the photometric profile's layer plus one (0: a plain cone).
+    axis_x: vec4<f32>,
+    // Area lights: xyz the Y axis, w the half height, negative when the light is two-sided
+    axis_y: vec4<f32>,
 };
+
+const LIGHT_POINT: u32 = 0u;
+const LIGHT_SPOT: u32 = 1u;
+const LIGHT_RECT: u32 = 2u;
+const LIGHT_DISC: u32 = 3u;
+
+fn light_kind(light: LocalLight) -> u32 {
+    return u32(light.color.w + 0.5);
+}
 
 // The light clusters (see clustered/mod.rs): a 16 x 9 x 24 grid; each cluster's range is an
 // offset and a count into the cluster light indices.
@@ -82,7 +96,7 @@ fn cluster_light(i: u32) -> u32 {
 #else
 // DOWNLEVEL_LIGHTS in clustered/mod.rs.
 struct LocalLights {
-    lights: array<LocalLight, 256>,
+    lights: array<LocalLight, 170>,
 };
 
 @group(0) @binding(3) var<uniform> local_lights: LocalLights;
@@ -166,6 +180,9 @@ struct ReflectionProbeBoxes {
 // is the same copy the screen-space reflections march. A forward pass cannot read the target
 // it is writing, so refraction is a frame behind; with a still camera it is exact.
 @group(0) @binding(20) var scene_colour: texture_2d<f32>;
+// The photometric profiles a spot light can be shaped by: one layer each, vertical angle down
+// the rows and horizontal across (ies.rs).
+@group(0) @binding(21) var photometric_profiles: texture_2d_array<f32>;
 #endif
 #endif
 
@@ -523,6 +540,10 @@ fn layered_light_contribution(
 // A point or spot light's contribution at `position`: inverse-square falloff windowed to its
 // range, and for spot lights a smooth cone.
 fn local_light_contribution(light: LocalLight, position: vec3<f32>, n: vec3<f32>, v: vec3<f32>, albedo: vec3<f32>, metallic: f32, roughness: f32, f0: vec3<f32>) -> vec3<f32> {
+    let kind = light_kind(light);
+    if kind >= LIGHT_RECT {
+        return area_light_contribution(light, position, n, v, albedo, metallic, roughness, f0);
+    }
     let to_light = light.position_range.xyz - position;
     let distance_squared = max(dot(to_light, to_light), 1e-4);
     let l = to_light * inverseSqrt(distance_squared);
@@ -530,11 +551,174 @@ fn local_light_contribution(light: LocalLight, position: vec3<f32>, n: vec3<f32>
     let ratio = distance_squared / (range * range);
     let window = clamp(1.0 - ratio * ratio, 0.0, 1.0);
     var attenuation = window * window / distance_squared * local_shadow(light, position, n);
-    if light.color.w > 0.5 {
+    if kind == LIGHT_SPOT {
         let cone = clamp(dot(-l, light.direction.xyz) * light.spot.x + light.spot.y, 0.0, 1.0);
         attenuation *= cone * cone;
+#ifdef TIER_FULL
+        // A photometric profile replaces the cone's shape with a real luminaire's: the
+        // vertical angle from the light's axis picks a row, and the horizontal angle about it
+        // picks a column. The cone still bounds it, so a profile cannot light what is behind
+        // the lamp.
+        let layer = i32(light.axis_x.w + 0.5) - 1;
+        if layer >= 0 {
+            let axis = light.direction.xyz;
+            let vertical = acos(clamp(dot(-l, axis), -1.0, 1.0)) / 3.14159265;
+            // Any two axes across the lamp's own direction; which is which only rotates the
+            // profile about its axis, and a luminaire has no preferred roll.
+            let side = normalize(cross(axis, select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(axis.y) > 0.9)));
+            let up = cross(axis, side);
+            let horizontal = (atan2(dot(-l, up), dot(-l, side)) / 6.2831853) + 0.5;
+            attenuation *= textureSampleLevel(
+                photometric_profiles,
+                environment_sampler,
+                vec2<f32>(horizontal, vertical),
+                layer,
+                0.0,
+            ).r;
+        }
+#endif
+    }
+    // A bulb with a radius is a sphere light: its highlight is a disc rather than a point.
+    // Karis' representative point moves the light to the closest point on the sphere to the
+    // reflected ray and widens the lobe by how much of it the sphere covers, which is the
+    // cheap way to make a lamp look like a lamp instead of a pinprick.
+    let radius = light.direction.w;
+    if radius > 0.0 {
+        let reflected = reflect(-v, n);
+        let centre_to_ray = dot(to_light, reflected) * reflected - to_light;
+        let closest = to_light + centre_to_ray
+            * clamp(radius * inverseSqrt(max(dot(centre_to_ray, centre_to_ray), 1e-8)), 0.0, 1.0);
+        let l_area = normalize(closest);
+        let widened = clamp(roughness + radius / (2.0 * sqrt(distance_squared)), 0.0, 1.0);
+        // The wider lobe spreads the same energy over more of the surface.
+        let normalization = roughness / max(widened, 1e-4);
+        let spread = normalization * normalization;
+        let diffuse_part = light_contribution(n, v, l, light.color.rgb * attenuation, albedo, metallic, 1.0, vec3<f32>(0.0));
+        let specular_part = light_contribution(n, v, l_area, light.color.rgb * attenuation * spread, vec3<f32>(0.0), 1.0, widened, f0);
+        return diffuse_part + specular_part;
     }
     return light_contribution(n, v, l, light.color.rgb * attenuation, albedo, metallic, roughness, f0);
+}
+
+// The irradiance a rectangle of unit luminance puts on a surface: the solid angle it covers,
+// weighted by the cosine, by Lambert's formula for a polygon.
+//
+// Exact for a Lambertian surface, which is what makes "a rect light's illuminance at its
+// normal matches the analytic value" a thing a test can check rather than a thing to eyeball.
+fn polygon_irradiance(n: vec3<f32>, corners: array<vec3<f32>, 4>) -> f32 {
+    var sum = 0.0;
+    for (var i = 0; i < 4; i++) {
+        let a = corners[i];
+        let b = corners[(i + 1) % 4];
+        // The angle the edge subtends, about the axis perpendicular to it.
+        let cos_theta = clamp(dot(a, b), -1.0, 1.0);
+        let theta = acos(cos_theta);
+        let axis = normalize(cross(a, b));
+        sum += theta * dot(axis, n);
+    }
+    return max(sum * 0.5, 0.0);
+}
+
+// A rectangle or a disc of light.
+//
+// The diffuse term is the exact cosine-weighted solid angle the shape covers -- a polygon for
+// a rectangle, a closed form for a disc -- so the light a surface receives is the light the
+// shape actually sends it. The specular term is the representative point: the closest point
+// on the shape to the reflected ray, with the lobe widened by how much of it the shape covers.
+// That is an approximation where a linearly transformed cosine would be exact, and it is the
+// one part of this that is a stand-in rather than the real thing.
+fn area_light_contribution(light: LocalLight, position: vec3<f32>, n: vec3<f32>, v: vec3<f32>, albedo: vec3<f32>, metallic: f32, roughness: f32, f0: vec3<f32>) -> vec3<f32> {
+    let centre = light.position_range.xyz;
+    let to_light = centre - position;
+    let distance_squared = max(dot(to_light, to_light), 1e-4);
+    let range = light.position_range.w;
+    let ratio = distance_squared / (range * range);
+    let window = clamp(1.0 - ratio * ratio, 0.0, 1.0);
+    let falloff = window * window;
+    if falloff <= 0.0 {
+        return vec3<f32>(0.0);
+    }
+    let two_sided = light.axis_y.w < 0.0;
+    let forward = light.direction.xyz;
+    // A one-sided light shines out of its front face only.
+    let facing = dot(-to_light, forward);
+    if !two_sided && facing <= 0.0 {
+        return vec3<f32>(0.0);
+    }
+    let half_x = abs(light.axis_x.w);
+    let half_y = abs(light.axis_y.w);
+    let ex = light.axis_x.xyz * half_x;
+    let ey = light.axis_y.xyz * half_y;
+
+    var irradiance = 0.0;
+    var closest = centre;
+    if light_kind(light) == LIGHT_RECT {
+        let corners = array<vec3<f32>, 4>(
+            normalize(centre - ex - ey - position),
+            normalize(centre + ex - ey - position),
+            normalize(centre + ex + ey - position),
+            normalize(centre - ex + ey - position),
+        );
+        irradiance = polygon_irradiance(n, corners);
+        // The representative point: the reflected ray where it meets the rectangle's plane,
+        // clamped into it.
+        let reflected = reflect(-v, n);
+        let denom = dot(reflected, forward);
+        var on_plane = centre;
+        if abs(denom) > 1e-4 {
+            let t = dot(centre - position, forward) / denom;
+            if t > 0.0 {
+                on_plane = position + reflected * t;
+            }
+        }
+        let local = on_plane - centre;
+        closest = centre
+            + light.axis_x.xyz * clamp(dot(local, light.axis_x.xyz), -half_x, half_x)
+            + light.axis_y.xyz * clamp(dot(local, light.axis_y.xyz), -half_y, half_y);
+    } else {
+        // A disc: the solid angle of a sphere cap, cosine weighted. Exact when the disc faces
+        // the surface and close enough when it does not, which is the usual treatment.
+        let radius = half_x;
+        let distance = sqrt(distance_squared);
+        let l = to_light / distance;
+        let sin_sigma = clamp(radius / max(distance, radius + 1e-4), 0.0, 1.0);
+        let solid_angle = 3.14159265 * sin_sigma * sin_sigma;
+        let tilt = select(1.0, abs(dot(l, forward)), true);
+        irradiance = solid_angle * max(dot(n, l), 0.0) * tilt;
+        let reflected = reflect(-v, n);
+        let centre_to_ray = dot(to_light, reflected) * reflected - to_light;
+        closest = centre + centre_to_ray
+            * clamp(radius * inverseSqrt(max(dot(centre_to_ray, centre_to_ray), 1e-8)), 0.0, 1.0);
+    }
+    if irradiance <= 0.0 && !two_sided {
+        return vec3<f32>(0.0);
+    }
+
+    let radiance = light.color.rgb * falloff * local_shadow(light, position, n);
+    // Diffuse: the irradiance the shape sends, times the surface's albedo over pi. The `n . l`
+    // is already inside the irradiance, so `light_contribution` is not the right tool and the
+    // term is written out.
+    let diffuse = albedo * (1.0 - metallic) * radiance * abs(irradiance) / 3.14159265;
+
+    // Specular: the representative point, with the lobe widened by the shape's own size.
+    let to_closest = closest - position;
+    let closest_distance = sqrt(max(dot(to_closest, to_closest), 1e-4));
+    let l_spec = to_closest / closest_distance;
+    let extent = max(half_x, half_y);
+    let widened = clamp(roughness + extent / (2.0 * closest_distance), 0.0, 1.0);
+    let normalization = roughness / max(widened, 1e-4);
+    let spread = normalization * normalization;
+    let specular = light_contribution(
+        n,
+        v,
+        l_spec,
+        radiance * abs(irradiance) * spread / 3.14159265,
+        vec3<f32>(0.0),
+        1.0,
+        widened,
+        f0,
+    );
+    return diffuse + specular;
 }
 
 // Irradiance / PI from the environment's spherical harmonics (sh_basis in environment.rs).

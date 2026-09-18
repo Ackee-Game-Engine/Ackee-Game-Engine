@@ -143,6 +143,12 @@ pub struct DirectionalLight {
     pub ambient: [f32; 3],
     /// Cast shadows from meshes around the camera.
     pub shadows: bool,
+    /// The colour of the light in Kelvin, multiplying `color`. 6500 is white; the sun is
+    /// about 5500 near noon and 2000 at the horizon.
+    pub temperature: f32,
+    /// How wide the sun is in the sky, in degrees. The real one is about half a degree, which
+    /// is what makes a shadow soften with distance from what casts it.
+    pub angular_diameter: f32,
 }
 
 impl Component for DirectionalLight {}
@@ -154,6 +160,8 @@ impl Default for DirectionalLight {
             intensity: 1.15,
             ambient: [0.10, 0.11, 0.14],
             shadows: true,
+            temperature: crate::grading::NEUTRAL_TEMPERATURE,
+            angular_diameter: 0.5,
         }
     }
 }
@@ -172,6 +180,11 @@ pub struct PointLight {
     pub range: f32,
     /// Cast shadows (six faces; the nearest few shadowed lights get them).
     pub shadows: bool,
+    /// The colour of the light in Kelvin, multiplying `color`. 6500 is white.
+    pub temperature: f32,
+    /// The radius of the bulb, in meters. A point light with a radius is a sphere light: its
+    /// highlight is a disc rather than a point and its shadow has a penumbra.
+    pub radius: f32,
 }
 
 impl Component for PointLight {}
@@ -183,6 +196,8 @@ impl Default for PointLight {
             intensity: 800.0,
             range: 10.0,
             shadows: false,
+            temperature: crate::grading::NEUTRAL_TEMPERATURE,
+            radius: 0.0,
         }
     }
 }
@@ -202,6 +217,15 @@ pub struct SpotLight {
     pub outer_angle: f32,
     /// Cast shadows (the nearest few shadowed lights get them).
     pub shadows: bool,
+    /// The colour of the light in Kelvin, multiplying `color`. 6500 is white.
+    pub temperature: f32,
+    /// The radius of the lamp, in meters, which softens its highlight and its shadow.
+    pub radius: f32,
+    /// A photometric profile ([`ackee_asset::ies`]) shaping the cone into what a real
+    /// luminaire throws, as the layer
+    /// [`Renderer::photometric_profile`](crate::Renderer::photometric_profile) gave it.
+    /// `None` is the plain cone with a soft edge.
+    pub profile: Option<u32>,
 }
 
 impl Component for SpotLight {}
@@ -215,6 +239,79 @@ impl Default for SpotLight {
             inner_angle: 20f32.to_radians(),
             outer_angle: 30f32.to_radians(),
             shadows: false,
+            temperature: crate::grading::NEUTRAL_TEMPERATURE,
+            radius: 0.0,
+            profile: None,
+        }
+    }
+}
+
+/// A rectangle of light: a panel, a window, a softbox.
+///
+/// The rectangle lies in the entity's local XY plane and shines along its forward (-Z). A
+/// surface it lights sees the *shape* of it, which is what a point light can never do: the
+/// highlight on a kettle is a rectangle, and the shadow of a table leg is soft in proportion
+/// to how much of the panel the leg hides.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RectLight {
+    /// Linear RGB colour.
+    pub color: [f32; 3],
+    /// Luminous power in lumens over the whole rectangle.
+    pub intensity: f32,
+    /// Width and height in meters.
+    pub size: [f32; 2],
+    /// Distance at which the light has smoothly faded to nothing.
+    pub range: f32,
+    /// Light from the back as well as the front.
+    pub two_sided: bool,
+    /// The colour of the light in Kelvin, multiplying `color`. 6500 is white.
+    pub temperature: f32,
+}
+
+impl Component for RectLight {}
+
+impl Default for RectLight {
+    fn default() -> Self {
+        Self {
+            color: [1.0; 3],
+            intensity: 1200.0,
+            size: [1.0, 0.5],
+            range: 12.0,
+            two_sided: false,
+            temperature: crate::grading::NEUTRAL_TEMPERATURE,
+        }
+    }
+}
+
+/// A disc of light, shining along the entity's forward (-Z): a downlight, a ring, a sun
+/// through a porthole.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DiscLight {
+    /// Linear RGB colour.
+    pub color: [f32; 3],
+    /// Luminous power in lumens over the whole disc.
+    pub intensity: f32,
+    /// Radius in meters.
+    pub radius: f32,
+    /// Distance at which the light has smoothly faded to nothing.
+    pub range: f32,
+    /// Light from the back as well as the front.
+    pub two_sided: bool,
+    /// The colour of the light in Kelvin, multiplying `color`. 6500 is white.
+    pub temperature: f32,
+}
+
+impl Component for DiscLight {}
+
+impl Default for DiscLight {
+    fn default() -> Self {
+        Self {
+            color: [1.0; 3],
+            intensity: 900.0,
+            radius: 0.4,
+            range: 10.0,
+            two_sided: false,
+            temperature: crate::grading::NEUTRAL_TEMPERATURE,
         }
     }
 }

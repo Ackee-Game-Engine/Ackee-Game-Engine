@@ -13,6 +13,7 @@ use ackee_engine::scene::Transform;
 use ackee_engine::scene::format::{
     AxisMode, ColliderDesc, JointAxisDesc, JointDesc, JointKind, LightProbesDesc, ShapeDesc,
 };
+use ackee_engine::scene::volume::{RenderVolumeDesc, VolumeShapeDesc};
 
 use crate::Editor;
 
@@ -25,6 +26,10 @@ pub enum GizmoShape {
     InnerCone,
     /// A light probe volume's box.
     ProbeVolume,
+    /// A render volume's shape: where its profile begins to apply.
+    RenderVolume,
+    /// Where a render volume's profile applies in full, inside its blend distance.
+    RenderVolumeInner,
     /// A collider's shape.
     Collider,
     /// A joint's anchor cross and axis.
@@ -130,6 +135,76 @@ pub fn probe_volume_lines(center: Vec3, probes: &LightProbesDesc) -> Vec<GizmoLi
             }
         }
     }
+    lines
+}
+
+/// A render volume's shape, and the inner surface its profile applies in full inside.
+///
+/// Two outlines, not one: a volume is a boundary and a blend distance, and only drawing the
+/// boundary hides the half of it that decides what the camera actually sees.
+pub fn render_volume_lines(transform: &Transform, volume: &RenderVolumeDesc) -> Vec<GizmoLine> {
+    let matrix = transform.matrix();
+    let mut lines = Vec::new();
+    let blend = volume.blend.max(0.0);
+    match volume.shape {
+        VolumeShapeDesc::Global => {}
+        VolumeShapeDesc::Box { size } => {
+            let half = Vec3::from(size).abs() * 0.5;
+            lines.extend(box_lines(&matrix, half, GizmoShape::RenderVolume));
+            // The inner box is the outer one pulled in by the blend distance, and vanishes
+            // once the blend distance is more than half the box.
+            let inner = half - Vec3::splat(blend);
+            if blend > 0.0 && inner.min_element() > 0.0 {
+                lines.extend(box_lines(&matrix, inner, GizmoShape::RenderVolumeInner));
+            }
+        }
+        VolumeShapeDesc::Sphere { radius } => {
+            let radius = radius.abs();
+            lines.extend(sphere_lines(&matrix, radius, GizmoShape::RenderVolume));
+            if blend > 0.0 && radius - blend > 0.0 {
+                lines.extend(sphere_lines(
+                    &matrix,
+                    radius - blend,
+                    GizmoShape::RenderVolumeInner,
+                ));
+            }
+        }
+    }
+    lines
+}
+
+/// The twelve edges of a box with these half extents, in a transform's space.
+fn box_lines(matrix: &Mat4, half: Vec3, shape: GizmoShape) -> Vec<GizmoLine> {
+    let corner = |i: usize| {
+        matrix.transform_point3(Vec3::new(
+            if i & 1 == 0 { -half.x } else { half.x },
+            if i & 2 == 0 { -half.y } else { half.y },
+            if i & 4 == 0 { -half.z } else { half.z },
+        ))
+    };
+    let mut lines = Vec::with_capacity(12);
+    for i in 0..8 {
+        for bit in [1, 2, 4] {
+            if i & bit == 0 {
+                lines.push(GizmoLine {
+                    from: corner(i),
+                    to: corner(i | bit),
+                    shape,
+                });
+            }
+        }
+    }
+    lines
+}
+
+/// Three great circles of a sphere, in a transform's space.
+fn sphere_lines(matrix: &Mat4, radius: f32, shape: GizmoShape) -> Vec<GizmoLine> {
+    let center = matrix.transform_point3(Vec3::ZERO);
+    let axis = |v: Vec3| matrix.transform_vector3(v).normalize_or_zero();
+    let (x, y, z) = (axis(Vec3::X), axis(Vec3::Y), axis(Vec3::Z));
+    let mut lines = circle(center, x, y, radius, shape);
+    lines.extend(circle(center, y, z, radius, shape));
+    lines.extend(circle(center, z, x, radius, shape));
     lines
 }
 
@@ -556,6 +631,9 @@ impl Editor {
         if let Some(desc) = self.description(entity) {
             if let Some(probes) = &desc.light_probes {
                 lines.extend(probe_volume_lines(transform.translation, probes));
+            }
+            if let Some(volume) = &desc.render_volume {
+                lines.extend(render_volume_lines(&transform, volume));
             }
             if let Some(collider) = &desc.collider {
                 lines.extend(collider_lines(&transform, collider));

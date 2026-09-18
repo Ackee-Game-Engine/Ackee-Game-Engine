@@ -281,7 +281,7 @@ impl Default for EnvironmentDesc {
     }
 }
 
-fn is_default<T: Default + PartialEq>(value: &T) -> bool {
+pub(crate) fn is_default<T: Default + PartialEq>(value: &T) -> bool {
     *value == T::default()
 }
 
@@ -318,6 +318,10 @@ pub struct EntityDesc {
     /// What smooth surfaces around the entity reflect (see the rendering chapter).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reflection_probe: Option<ReflectionProbeDesc>,
+    /// Overrides of the scene-wide rendering settings, in force where the camera is inside
+    /// the volume (see [`crate::volume`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub render_volume: Option<crate::volume::RenderVolumeDesc>,
     /// Tiled heightmap ground centered on the entity (see the terrain chapter).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub terrain: Option<TerrainDesc>,

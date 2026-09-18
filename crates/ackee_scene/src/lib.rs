@@ -9,6 +9,7 @@ pub mod hierarchy;
 pub mod ids;
 pub mod reflected;
 pub mod ui;
+pub mod volume;
 
 use ackee_core::math::{Mat4, Quat, Vec3};
 use ackee_ecs::Component;

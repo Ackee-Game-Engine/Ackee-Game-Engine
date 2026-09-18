@@ -56,6 +56,38 @@ impl Default for ReflectionProbe {
     }
 }
 
+/// Overrides of the scene-wide rendering settings that apply where the camera is inside the
+/// volume.
+///
+/// The scene's `environment` is the global profile every scene has; this is how a second one
+/// is written. The volumes containing the camera are blended each frame by priority and by
+/// how far inside them the camera is (see [`ackee_scene::volume`]), and the result is what
+/// the renderer's post settings, sky intensity and probe settings are set from.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RenderVolume {
+    /// The overrides, already merged from the profile file and the entity's own.
+    pub profile: ackee_scene::volume::RenderProfile,
+    /// Everywhere, or inside a box or sphere centered on the entity.
+    pub shape: ackee_scene::volume::VolumeShapeDesc,
+    /// How far inside the shape's edge the profile fades in, in meters.
+    pub blend: f32,
+    /// Higher priorities are blended last, so they win where volumes overlap.
+    pub priority: i32,
+}
+
+impl Component for RenderVolume {}
+
+impl Default for RenderVolume {
+    fn default() -> Self {
+        Self {
+            profile: Default::default(),
+            shape: Default::default(),
+            blend: 1.0,
+            priority: 0,
+        }
+    }
+}
+
 /// A light shining along the entity's forward (-Z) direction.
 ///
 /// The first one with `shadows` (or else the first one) is the main light: it casts the

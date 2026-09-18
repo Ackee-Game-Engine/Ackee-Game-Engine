@@ -416,6 +416,10 @@ pub(crate) fn gizmo_stroke(shape: GizmoShape) -> Stroke {
             Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 214, 90, 120))
         }
         GizmoShape::ProbeVolume => Stroke::new(1.5, Color32::from_rgb(90, 220, 230)),
+        GizmoShape::RenderVolume => Stroke::new(1.5, Color32::from_rgb(200, 160, 255)),
+        GizmoShape::RenderVolumeInner => {
+            Stroke::new(1.0, Color32::from_rgb(200, 160, 255).gamma_multiply(0.5))
+        }
         GizmoShape::Collider => Stroke::new(1.2, Color32::from_rgb(120, 230, 120)),
         GizmoShape::JointAnchor => Stroke::new(1.8, Color32::from_rgb(255, 150, 60)),
         GizmoShape::JointLimit => {

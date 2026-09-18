@@ -1,0 +1,114 @@
+//! Blending the render volumes the camera is inside, once a frame.
+//!
+//! The scene's `environment` is the base; every [`RenderVolume`] containing the camera adds
+//! its overrides on top, by priority and by how far inside it the camera is. What comes out
+//! is [`ackee_scene::volume::RenderSettings`], which is what the renderer's post settings,
+//! sky intensity and probe settings are set from — so a setting is written in one place and
+//! read from one place, whether or not the scene has a single volume in it.
+
+use ackee_core::math::Vec3;
+use ackee_ecs::World;
+use ackee_render::{Camera, RenderVolume, Renderer};
+use ackee_scene::volume::{BlendedVolume, RenderSettings, SettingSources, blend};
+use ackee_scene::{GlobalTransform, Name, Transform};
+
+/// This frame's blended settings, and which volume each one came from.
+///
+/// A setting absent from `sources` came from the scene's `environment`. The editor's Settings
+/// panel reads both: the value in force, and why.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ActiveRenderSettings {
+    pub settings: RenderSettings,
+    pub sources: SettingSources,
+}
+
+/// Blends the volumes the camera is inside and applies the result to the renderer.
+///
+/// Runs after the transforms so the camera's world position is this frame's. A world with no
+/// renderer still gets the resource, which is what the headless tests read.
+pub fn update_render_volumes(world: &mut World) {
+    let Some(active) = blended_settings(world) else {
+        return;
+    };
+    apply(world, active);
+}
+
+/// The settings in force, without touching anything: the scene's `environment` blended with
+/// the volumes around `viewpoint`.
+///
+/// `None` for the viewpoint uses the active `Camera` entity, which is what a running game
+/// has. The editor has a camera that is not an entity, so it passes its own position and sees
+/// what a player standing there would see.
+pub fn blended_settings_at(world: &World, viewpoint: Option<Vec3>) -> Option<ActiveRenderSettings> {
+    let base = world
+        .resource::<crate::game::SceneEnvironment>()
+        .map(|e| RenderSettings::from_environment(&e.0))?;
+    let Some(camera) = viewpoint.or_else(|| camera_position(world)) else {
+        // No camera, nothing to be inside of: the scene's own settings stand.
+        return Some(ActiveRenderSettings {
+            settings: base,
+            sources: SettingSources::new(),
+        });
+    };
+    let volumes: Vec<BlendedVolume> = world
+        .query_ref::<(
+            &Transform,
+            Option<&GlobalTransform>,
+            Option<&Name>,
+            &RenderVolume,
+        )>()
+        .map(|(transform, global, name, volume)| {
+            let world_transform = global.map_or(*transform, |g| g.0);
+            // The weight is measured in the volume's own space, so a rotated or scaled box is
+            // the box it looks like in the editor.
+            let local = world_transform.matrix().inverse().transform_point3(camera);
+            BlendedVolume {
+                profile: volume.profile.clone(),
+                weight: volume.shape.weight(local.to_array(), volume.blend),
+                priority: volume.priority,
+                source: name.map_or_else(|| "Render volume".to_owned(), |n| n.0.clone()),
+            }
+        })
+        .collect();
+    let (settings, sources) = blend(&base, &volumes);
+    Some(ActiveRenderSettings { settings, sources })
+}
+
+/// [`blended_settings_at`] from the active camera.
+pub fn blended_settings(world: &World) -> Option<ActiveRenderSettings> {
+    blended_settings_at(world, None)
+}
+
+/// The active 3D camera's world position.
+fn camera_position(world: &World) -> Option<Vec3> {
+    world
+        .query_ref::<(&Transform, Option<&GlobalTransform>, &Camera)>()
+        .find(|(.., camera)| camera.active)
+        .map(|(transform, global, _)| global.map_or(*transform, |g| g.0).translation)
+}
+
+/// Stores the settings and pushes the parts of them the renderer holds.
+fn apply(world: &mut World, active: ActiveRenderSettings) {
+    if world
+        .resource::<ActiveRenderSettings>()
+        .is_some_and(|current| *current == active)
+    {
+        return;
+    }
+    if let Some(renderer) = world.resource_mut::<Renderer>() {
+        let settings = &active.settings;
+        let post = crate::game::post_settings_from(settings);
+        if renderer.post_settings() != post {
+            renderer.set_post_settings(post);
+        }
+        renderer.set_environment_intensity(settings.sky_intensity);
+        let probes = ackee_render::ProbeSettings {
+            enabled: settings.dynamic_gi,
+            ..renderer.probe_settings()
+        };
+        if renderer.probe_settings() != probes {
+            renderer.set_probe_settings(probes);
+        }
+    }
+    world.insert_resource(active);
+}

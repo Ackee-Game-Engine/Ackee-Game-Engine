@@ -2,6 +2,8 @@
 //! (saved in `ackee.toml`).
 
 use ackee_editor_core::Editor;
+use ackee_engine::render::RenderVolume;
+use ackee_engine::render_volumes::blended_settings_at;
 use ackee_engine::scene::format::{
     AmbientOcclusionDesc, AntiAliasingDesc, ReflectionModeDesc, ReflectionResolutionDesc,
     ReflectionsDesc,
@@ -9,6 +11,88 @@ use ackee_engine::scene::format::{
 use egui::RichText;
 
 use crate::app::{UiState, scene_files};
+
+/// What the renderer is actually being given, and why.
+///
+/// The environment grid above is what the scene *says*; this is what the volumes containing
+/// the viewpoint blended it into. Where they differ, the volume that last moved a value is
+/// named beside it — which is the answer to "why is it dark in here", and the reason volume
+/// blending is worth having a panel for at all.
+fn settings_in_force(ui: &mut egui::Ui, editor: &Editor) {
+    let viewpoint = editor.camera.transform().translation;
+    let Some(active) = blended_settings_at(editor.world(), Some(viewpoint)) else {
+        return;
+    };
+    let volumes = editor.world().query_ref::<&RenderVolume>().count();
+    egui::CollapsingHeader::new(RichText::new("In force").strong())
+        .id_salt("settings in force")
+        .default_open(volumes > 0)
+        .show(ui, |ui| {
+            if volumes == 0 {
+                ui.label(
+                    RichText::new("No render volumes: the scene's environment, as written.")
+                        .small()
+                        .weak(),
+                );
+                return;
+            }
+            let settings = &active.settings;
+            egui::Grid::new("settings in force")
+                .num_columns(3)
+                .show(ui, |ui| {
+                    let mut row = |name: &'static str, label: &str, value: String| {
+                        ui.label(label);
+                        ui.label(value);
+                        match active.sources.get(name) {
+                            Some(source) => {
+                                ui.label(RichText::new(source).small().weak());
+                            }
+                            None => {
+                                ui.label(RichText::new("scene").small().weak());
+                            }
+                        }
+                        ui.end_row();
+                    };
+                    row(
+                        "sky_intensity",
+                        "Sky intensity",
+                        format!("{:.3}", settings.sky_intensity),
+                    );
+                    row("exposure", "Exposure", format!("{:.3}", settings.exposure));
+                    row(
+                        "bloom_threshold",
+                        "Bloom threshold",
+                        format!("{:.3}", settings.bloom_threshold),
+                    );
+                    row(
+                        "bloom_intensity",
+                        "Bloom intensity",
+                        format!("{:.3}", settings.bloom_intensity),
+                    );
+                    row(
+                        "tonemapping",
+                        "Tonemapping",
+                        settings.tonemapping.to_string(),
+                    );
+                    row(
+                        "anti_aliasing",
+                        "Anti-aliasing",
+                        format!("{:?}", settings.anti_aliasing),
+                    );
+                    row(
+                        "ambient_occlusion",
+                        "Ambient occlusion",
+                        settings.ambient_occlusion.is_some().to_string(),
+                    );
+                    row(
+                        "reflections",
+                        "Reflections",
+                        settings.reflections.is_some().to_string(),
+                    );
+                    row("dynamic_gi", "Dynamic GI", settings.dynamic_gi.to_string());
+                });
+        });
+}
 
 pub fn scene_settings(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
     let editing = editor.is_editing();
@@ -184,7 +268,12 @@ pub fn scene_settings(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiStat
             let result = editor.set_environment(environment, Some("environment".into()));
             state.report(result);
         }
+    });
 
+    ui.add_space(8.0);
+    settings_in_force(ui, editor);
+
+    ui.add_enabled_ui(editing, |ui| {
         ui.add_space(8.0);
         ui.label(RichText::new("Globals").strong())
             .on_hover_text("Named numbers gameplay code reads and writes (score, flags, ...)");

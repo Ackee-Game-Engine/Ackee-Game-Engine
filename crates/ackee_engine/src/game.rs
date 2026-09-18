@@ -160,6 +160,8 @@ pub mod labels {
     pub const SCENE_RELOAD: &str = "scene hot reload";
     /// Post-update: recomputes `GlobalTransform` of entities in hierarchies.
     pub const TRANSFORMS: &str = "transforms";
+    /// Post-update, after transforms: blends the render volumes the camera is inside.
+    pub const RENDER_VOLUMES: &str = "render volumes";
     /// Pre-update: reads the network (a server admits clients, a client applies snapshots).
     pub const NET_RECEIVE: &str = "net receive";
     /// Pre-update, after receiving: a client moves remote entities to their interpolated pose.
@@ -426,6 +428,12 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
     schedule.add_system(
         Stage::PostUpdate,
         system(ackee_scene::hierarchy::propagate_transforms).label(TRANSFORMS),
+    );
+    schedule.add_system(
+        Stage::PostUpdate,
+        system(crate::render_volumes::update_render_volumes)
+            .label(RENDER_VOLUMES)
+            .after(TRANSFORMS),
     );
 }
 
@@ -959,38 +967,9 @@ fn apply_environment_in(world: &mut World, environment: EnvironmentDesc, asset_r
         environment.sky_intensity,
         asset_root,
     );
+    let base = ackee_scene::volume::RenderSettings::from_environment(&environment);
     if let Some(renderer) = world.resource_mut::<Renderer>() {
-        let settings = ackee_render::PostSettings {
-            exposure: environment.exposure,
-            bloom_threshold: environment.bloom_threshold,
-            bloom_intensity: environment.bloom_intensity,
-            tonemapping: environment.tonemapping,
-            anti_aliasing: match environment.anti_aliasing {
-                AntiAliasingDesc::None => ackee_render::AntiAliasing::None,
-                AntiAliasingDesc::Fxaa => ackee_render::AntiAliasing::Fxaa,
-                AntiAliasingDesc::Taa => ackee_render::AntiAliasing::Taa,
-            },
-            ambient_occlusion: environment.ambient_occlusion.map(|ao| {
-                ackee_render::AmbientOcclusion {
-                    radius: ao.radius,
-                    intensity: ao.intensity,
-                }
-            }),
-            reflections: environment.reflections.map(|r| ackee_render::Reflections {
-                mode: match r.mode {
-                    ReflectionModeDesc::Auto => ackee_render::ReflectionMode::Auto,
-                    ReflectionModeDesc::ScreenSpace => ackee_render::ReflectionMode::ScreenSpace,
-                    ReflectionModeDesc::RayTraced => ackee_render::ReflectionMode::RayTraced,
-                },
-                resolution: match r.resolution {
-                    ReflectionResolutionDesc::Half => ackee_render::ReflectionResolution::Half,
-                    ReflectionResolutionDesc::Full => ackee_render::ReflectionResolution::Full,
-                },
-                distance: r.distance,
-                max_roughness: r.max_roughness,
-                ..Default::default()
-            }),
-        };
+        let settings = post_settings_from(&base);
         if renderer.post_settings() != settings {
             renderer.set_post_settings(settings);
         }
@@ -1021,6 +1000,49 @@ fn apply_environment_in(world: &mut World, environment: EnvironmentDesc, asset_r
     }
     world.insert_resource(GameRandom(Rng::new(u64::from(environment.seed))));
     world.insert_resource(SceneEnvironment(environment));
+    // The volumes blend on top of this next frame; until then the scene's own settings are
+    // what is in force, and a scene with no volumes never leaves this state.
+    world.insert_resource(crate::render_volumes::ActiveRenderSettings {
+        settings: base,
+        sources: Default::default(),
+    });
+}
+
+/// The renderer's post-processing settings for the scene-wide settings in force.
+pub(crate) fn post_settings_from(
+    settings: &ackee_scene::volume::RenderSettings,
+) -> ackee_render::PostSettings {
+    ackee_render::PostSettings {
+        exposure: settings.exposure,
+        bloom_threshold: settings.bloom_threshold,
+        bloom_intensity: settings.bloom_intensity,
+        tonemapping: settings.tonemapping,
+        anti_aliasing: match settings.anti_aliasing {
+            AntiAliasingDesc::None => ackee_render::AntiAliasing::None,
+            AntiAliasingDesc::Fxaa => ackee_render::AntiAliasing::Fxaa,
+            AntiAliasingDesc::Taa => ackee_render::AntiAliasing::Taa,
+        },
+        ambient_occlusion: settings
+            .ambient_occlusion
+            .map(|ao| ackee_render::AmbientOcclusion {
+                radius: ao.radius,
+                intensity: ao.intensity,
+            }),
+        reflections: settings.reflections.map(|r| ackee_render::Reflections {
+            mode: match r.mode {
+                ReflectionModeDesc::Auto => ackee_render::ReflectionMode::Auto,
+                ReflectionModeDesc::ScreenSpace => ackee_render::ReflectionMode::ScreenSpace,
+                ReflectionModeDesc::RayTraced => ackee_render::ReflectionMode::RayTraced,
+            },
+            resolution: match r.resolution {
+                ReflectionResolutionDesc::Half => ackee_render::ReflectionResolution::Half,
+                ReflectionResolutionDesc::Full => ackee_render::ReflectionResolution::Full,
+            },
+            distance: r.distance,
+            max_roughness: r.max_roughness,
+            ..Default::default()
+        }),
+    }
 }
 
 /// The sky image the renderer's environment came from (relative to the asset root), so it only
@@ -1280,6 +1302,27 @@ pub fn attach_entity(world: &mut World, entity: Entity, desc: &EntityDesc, asset
             ackee_render::ReflectionProbe {
                 half_extents: Vec3::from(probe.size) * 0.5,
                 blend: probe.blend,
+            },
+        );
+    }
+    if let Some(volume) = &desc.render_volume {
+        let profile = match &volume.profile {
+            Some(path) => match ackee_scene::volume::RenderProfile::load(&asset_root.join(path)) {
+                Ok(profile) => profile,
+                Err(error) => {
+                    ackee_core::log::error!(%error, "cannot load a render profile");
+                    Default::default()
+                }
+            },
+            None => Default::default(),
+        };
+        let _ = world.insert(
+            entity,
+            ackee_render::RenderVolume {
+                profile: profile.over(&volume.overrides),
+                shape: volume.shape,
+                blend: volume.blend,
+                priority: volume.priority,
             },
         );
     }

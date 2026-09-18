@@ -49,7 +49,8 @@ pub mod voxel;
 pub use caps::{RenderCaps, Tier};
 pub use components::{
     Camera, Camera2d, DirectionalLight, MAX_DIRECTIONAL_LIGHTS, MAX_JOINTS, MeshRenderer,
-    PointLight, ReflectionProbe, SkinnedMeshRenderer, SpotLight, Sprite, VirtualMeshRenderer,
+    PointLight, ReflectionProbe, RenderVolume, SkinnedMeshRenderer, SpotLight, Sprite,
+    VirtualMeshRenderer,
 };
 pub use debug_lines::DebugLine;
 pub use error::RenderError;

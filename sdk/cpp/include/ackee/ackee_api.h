@@ -846,6 +846,24 @@ typedef struct {
     // reads as ones, because a material multiplying by an unset parameter is a material that
     // has not changed.
     AckeeStatus (*material_parameter_get)(void *host, const char *name, size_t length, float *value);
+    // A named graphics setting, so a game can put its own options menu on screen (ABI 1.11).
+    //
+    // Settings are named rather than enumerated because the renderer keeps gaining them and a
+    // name costs no ABI. The names are `dynamic_gi`, `reflections`, `ray_traced_reflections`,
+    // `ambient_occlusion`, `bloom`, `tonemapping`, `anti_aliasing` and `exposure`; a switch
+    // reads back 0 or 1. An unknown name reads 0 and writes false, so a game built against a
+    // later engine degrades rather than breaking.
+    float (*graphics_get)(void *host, const char *name, size_t length);
+    // Sets a named graphics setting. False if the name is unknown, or the GPU cannot do it
+    // (ray tracing without ray queries, anything but the Full tier for GI and reflections).
+    bool (*graphics_set)(void *host, const char *name, size_t length, float value);
+    // The size of the window the game is drawing into, in physical pixels (ABI 1.11).
+    void (*resolution_get)(void *host, AckeeVec2 *out);
+    // Asks the window for a size, in physical pixels. The request reaches the window at the
+    // end of the frame and the change arrives with the platform's own resize, so reading the
+    // resolution back in the same frame still gives the old one. False when the game has no
+    // window (a headless run, a server, or the editor's viewport).
+    bool (*resolution_set)(void *host, uint32_t width, uint32_t height);
 } AckeeApi;
 
 // Per-call context handed to component callbacks.

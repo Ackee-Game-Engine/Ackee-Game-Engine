@@ -405,6 +405,40 @@ impl<'a> Context<'a> {
         unsafe { (self.api().set_status_text)(self.raw.host, text.as_ptr().cast(), text.len()) };
     }
 
+    /// A named graphics setting, for a game that puts its own options menu on screen.
+    ///
+    /// `dynamic_gi`, `reflections`, `ray_traced_reflections`, `ambient_occlusion`,
+    /// `tonemapping` read back 0 or 1; `bloom`, `exposure` and `virtual_geometry_error` read
+    /// their value; `anti_aliasing` is 0 off, 1 FXAA, 2 TAA. An unknown name reads 0.
+    pub fn graphics(&self, name: &str) -> f32 {
+        // SAFETY: `name` is valid for its length.
+        unsafe { (self.api().graphics_get)(self.raw.host, name.as_ptr().cast(), name.len()) }
+    }
+
+    /// Sets a named graphics setting. False for a name the engine doesn't know, or a setting
+    /// this GPU can't do — ray tracing without ray queries, or anything but the Full tier for
+    /// global illumination and reflections.
+    pub fn set_graphics(&mut self, name: &str, value: f32) -> bool {
+        // SAFETY: `name` is valid for its length.
+        unsafe { (self.api().graphics_set)(self.raw.host, name.as_ptr().cast(), name.len(), value) }
+    }
+
+    /// The size of the window the game is drawing into, in physical pixels.
+    pub fn resolution(&self) -> (u32, u32) {
+        let mut out = AckeeVec2 { x: 0.0, y: 0.0 };
+        // SAFETY: `out` is writable.
+        unsafe { (self.api().resolution_get)(self.raw.host, &mut out) };
+        (out.x as u32, out.y as u32)
+    }
+
+    /// Asks the window for a size, in physical pixels. The request reaches the window at the
+    /// end of the frame, so reading the resolution back in the same frame still gives the old
+    /// one. False without a window: a headless run, a server, or the editor's viewport.
+    pub fn set_resolution(&mut self, width: u32, height: u32) -> bool {
+        // SAFETY: no pointers.
+        unsafe { (self.api().resolution_set)(self.raw.host, width, height) }
+    }
+
     /// Spawns a prefab; its components are added at the end of this frame's script update.
     pub fn spawn_prefab(&mut self, path: &str, transform: &Transform) -> Entity {
         let raw = transform.to_raw();

@@ -1,0 +1,176 @@
+//! ABI 1.11 engine functions: named graphics settings and the window's resolution.
+//!
+//! A game that wants an options menu needs to read and write the settings a scene's
+//! `environment` sets up, while it runs. Settings are named rather than enumerated because the
+//! renderer keeps gaining them and a name costs no ABI; an unknown name reads 0 and writes
+//! false, so gameplay built against a later engine degrades instead of breaking.
+
+use std::ffi::{c_char, c_void};
+
+use ackee_ecs::World;
+use ackee_render::{ReflectionMode, Renderer};
+use ackee_scene::EngineRequests;
+use ackee_script_api::*;
+
+use crate::api::with_host;
+use crate::api_gameplay::text;
+
+/// Reads a setting off the live renderer. Switches read back as 0 or 1.
+fn get(world: &World, name: &str) -> f32 {
+    let Some(renderer) = world.resource::<Renderer>() else {
+        return 0.0;
+    };
+    let post = renderer.post_settings();
+    match name {
+        "dynamic_gi" => f32::from(renderer.probe_settings().enabled),
+        "reflections" => f32::from(post.reflections.is_some()),
+        "ray_traced_reflections" => {
+            f32::from(post.reflections.is_some_and(|r| {
+                matches!(r.mode, ReflectionMode::RayTraced | ReflectionMode::Auto)
+            }))
+        }
+        "ambient_occlusion" => f32::from(post.ambient_occlusion.is_some()),
+        "bloom" => post.bloom_intensity,
+        "tonemapping" => f32::from(post.tonemapping),
+        "anti_aliasing" => match post.anti_aliasing {
+            ackee_render::AntiAliasing::None => 0.0,
+            ackee_render::AntiAliasing::Fxaa => 1.0,
+            ackee_render::AntiAliasing::Taa => 2.0,
+        },
+        "exposure" => post.exposure,
+        "virtual_geometry_error" => renderer.virtual_geometry_settings().error,
+        _ => 0.0,
+    }
+}
+
+/// Writes a setting to the live renderer. False for a name the engine doesn't know, or a
+/// setting this GPU can't do.
+fn set(world: &mut World, name: &str, value: f32) -> bool {
+    let Some(renderer) = world.resource_mut::<Renderer>() else {
+        return false;
+    };
+    let full_tier = renderer.caps().tier == ackee_render::Tier::Full;
+    let traces = renderer.caps().ray_query;
+    let mut post = renderer.post_settings();
+    let on = value != 0.0;
+    match name {
+        "dynamic_gi" => {
+            if !full_tier {
+                return false;
+            }
+            let probes = ackee_render::ProbeSettings {
+                enabled: on,
+                ..renderer.probe_settings()
+            };
+            renderer.set_probe_settings(probes);
+            // The clipmap is what probes trace where the GPU has no ray queries; it also backs
+            // the reflection probes, so it follows the probes rather than being its own switch.
+            let voxels = ackee_render::VoxelSettings {
+                enabled: on,
+                ..renderer.voxel_settings()
+            };
+            renderer.set_voxel_settings(voxels);
+            return true;
+        }
+        "reflections" => {
+            if !full_tier {
+                return false;
+            }
+            post.reflections = on.then(|| post.reflections.unwrap_or_default());
+        }
+        "ray_traced_reflections" => {
+            if !full_tier || (on && !traces) {
+                return false;
+            }
+            let mut reflections = post.reflections.unwrap_or_default();
+            reflections.mode = if on {
+                ReflectionMode::RayTraced
+            } else {
+                ReflectionMode::ScreenSpace
+            };
+            post.reflections = Some(reflections);
+        }
+        "ambient_occlusion" => {
+            post.ambient_occlusion = on.then(|| post.ambient_occlusion.unwrap_or_default());
+        }
+        "bloom" => post.bloom_intensity = value.max(0.0),
+        "tonemapping" => post.tonemapping = on,
+        "anti_aliasing" => {
+            post.anti_aliasing = match value as i32 {
+                0 => ackee_render::AntiAliasing::None,
+                1 => ackee_render::AntiAliasing::Fxaa,
+                2 => ackee_render::AntiAliasing::Taa,
+                _ => return false,
+            };
+        }
+        "exposure" => post.exposure = value.max(0.0),
+        "virtual_geometry_error" => {
+            let mut settings = renderer.virtual_geometry_settings();
+            settings.error = value.max(0.0);
+            renderer.set_virtual_geometry(settings);
+            return true;
+        }
+        _ => return false,
+    }
+    renderer.set_post_settings(post);
+    true
+}
+
+pub(crate) unsafe extern "C" fn graphics_get(
+    host: *mut c_void,
+    name: *const c_char,
+    length: usize,
+) -> f32 {
+    // SAFETY: the module passes a readable name of `length` bytes.
+    let Some(name) = (unsafe { text(name, length) }) else {
+        return 0.0;
+    };
+    with_host(host, 0.0, |_, world| get(world, &name))
+}
+
+pub(crate) unsafe extern "C" fn graphics_set(
+    host: *mut c_void,
+    name: *const c_char,
+    length: usize,
+    value: f32,
+) -> bool {
+    // SAFETY: as above.
+    let Some(name) = (unsafe { text(name, length) }) else {
+        return false;
+    };
+    with_host(host, false, |_, world| set(world, &name, value))
+}
+
+pub(crate) unsafe extern "C" fn resolution_get(host: *mut c_void, out: *mut AckeeVec2) {
+    let size = with_host(host, [0.0, 0.0], |_, world| {
+        world.resource::<Renderer>().map_or([0.0, 0.0], |r| {
+            let (width, height) = r.size();
+            [width as f32, height as f32]
+        })
+    });
+    if !out.is_null() {
+        // SAFETY: the module passes a writable `AckeeVec2`.
+        unsafe {
+            *out = AckeeVec2 {
+                x: size[0],
+                y: size[1],
+            }
+        };
+    }
+}
+
+pub(crate) unsafe extern "C" fn resolution_set(host: *mut c_void, width: u32, height: u32) -> bool {
+    if width == 0 || height == 0 {
+        return false;
+    }
+    with_host(host, false, |_, world| {
+        // The runner owns the window; it picks the request up at the end of the frame.
+        match world.resource_mut::<EngineRequests>() {
+            Some(requests) => {
+                requests.resolution = Some((width, height));
+                true
+            }
+            None => false,
+        }
+    })
+}

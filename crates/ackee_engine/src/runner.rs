@@ -144,6 +144,18 @@ impl ApplicationHandler for Runner {
                     };
                     window.set_title(&title);
                 }
+                // A size gameplay asked for this frame (ABI 1.11). The window answers with its
+                // own resize event, which is what actually reconfigures the surface, so a
+                // request that the platform trims or refuses still leaves everything agreeing.
+                if let Some((width, height)) = self
+                    .app
+                    .world
+                    .resource_mut::<ackee_scene::EngineRequests>()
+                    .and_then(|requests| requests.resolution.take())
+                    && let Some(window) = &self.window
+                {
+                    let _ = window.request_inner_size(winit::dpi::PhysicalSize::new(width, height));
+                }
                 let limit_reached = self
                     .app
                     .frame_limit

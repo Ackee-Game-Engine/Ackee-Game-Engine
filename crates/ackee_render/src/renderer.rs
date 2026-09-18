@@ -227,6 +227,18 @@ pub struct MaterialDesc {
     pub roughness_parameter: Option<u32>,
     /// A slot whose rgb multiplies the emissive factor.
     pub emissive_parameter: Option<u32>,
+    /// The glTF material extensions: the layers over the base slab. All at their defaults is
+    /// a plain metallic-roughness material, which takes the path it always took.
+    pub extensions: ackee_asset::MaterialExtensions,
+    /// Linear: clearcoat in R, its roughness in G.
+    pub clearcoat_texture: Option<MaterialTexture>,
+    /// sRGB sheen colour, linear sheen roughness in A.
+    pub sheen_texture: Option<MaterialTexture>,
+    /// Linear: transmission in R, volume thickness in G, iridescence thickness in B,
+    /// anisotropy strength in A.
+    pub layer_texture: Option<MaterialTexture>,
+    /// `KHR_texture_transform` on every map of this material.
+    pub texture_transform: ackee_asset::TextureTransform,
 }
 
 impl Default for MaterialDesc {
@@ -249,19 +261,28 @@ impl Default for MaterialDesc {
             base_color_parameter: None,
             roughness_parameter: None,
             emissive_parameter: None,
+            extensions: Default::default(),
+            clearcoat_texture: None,
+            sheen_texture: None,
+            layer_texture: None,
+            texture_transform: Default::default(),
         }
     }
 }
 
 impl MaterialDesc {
-    /// The maps in bind order (base color, normal, metallic-roughness, occlusion, emissive).
-    pub(crate) fn maps(&self) -> [Option<MaterialTexture>; 5] {
+    /// The maps in bind order: the five core ones, then clearcoat, sheen and the packed
+    /// layer map.
+    pub(crate) fn maps(&self) -> [Option<MaterialTexture>; MATERIAL_MAPS] {
         [
             self.base_color_texture,
             self.normal_texture,
             self.metallic_roughness_texture,
             self.occlusion_texture,
             self.emissive_texture,
+            self.clearcoat_texture,
+            self.sheen_texture,
+            self.layer_texture,
         ]
     }
 
@@ -557,7 +578,36 @@ struct MaterialUniform {
     /// The global material parameters this material multiplies by, as slot + 1 (0: none):
     /// x base colour, y roughness, z emissive.
     parameters: [u32; 4],
+    /// x: clearcoat, y: clearcoat roughness, z: sheen roughness, w: specular
+    layers: [f32; 4],
+    /// rgb: sheen colour, w: the dielectric F0 the index of refraction gives
+    sheen: [f32; 4],
+    /// rgb: specular colour, w: emissive strength
+    specular: [f32; 4],
+    /// x: anisotropy, y: its rotation, z: transmission, w: volume thickness
+    anisotropy: [f32; 4],
+    /// rgb: the Beer-Lambert coefficient per meter, w: 1 when the volume attenuates
+    volume: [f32; 4],
+    /// x: iridescence, y: its index of refraction, z and w: the film's thickness in
+    /// nanometers where its map is black and where it is white
+    iridescence: [f32; 4],
+    /// xy: the texture transform's scale, zw: its offset
+    transform: [f32; 4],
+    /// x: sin of the transform's rotation, y: cos, z: a bit per layer that is present
+    transform_extra: [f32; 4],
 }
+
+/// Maps a material binds: the five core ones plus clearcoat, sheen and the packed layer map.
+pub(crate) const MATERIAL_MAPS: usize = 8;
+
+/// The bits of `transform_extra.z`: which layers this material has. The shader branches on
+/// them so a plain material pays for none of it.
+const LAYER_CLEARCOAT: u32 = 1;
+const LAYER_SHEEN: u32 = 2;
+const LAYER_ANISOTROPY: u32 = 4;
+const LAYER_TRANSMISSION: u32 = 8;
+const LAYER_IRIDESCENCE: u32 = 16;
+const LAYER_TRANSFORM: u32 = 32;
 
 /// Which forward pipeline draws a mesh.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -1087,6 +1137,10 @@ impl Renderer {
                 material_texture_entry(6),
                 // The global material parameters: one buffer every material points at.
                 uniform_entry(7, wgpu::ShaderStages::FRAGMENT, false),
+                // The extension maps: clearcoat, sheen, and the packed layer map.
+                material_texture_entry(8),
+                material_texture_entry(9),
+                material_texture_entry(10),
             ],
         });
         // What a mesh shader reads is visible to that stage as well, where the adapter has
@@ -1443,6 +1497,8 @@ impl Renderer {
                 traced_reflections: ray_reflections
                     .as_ref()
                     .map(|traced| traced.resolved_view(frame_textures.traced_reflections)),
+                scene_colour: (caps.tier == Tier::Full)
+                    .then(|| screen_space.previous_colour_view()),
             },
         );
 
@@ -1757,8 +1813,23 @@ impl Renderer {
                     .screen_space
                     .reflection_view(self.frame_textures.reflections),
                 traced_reflections: self.traced_reflections_view(),
+                scene_colour: self.scene_colour_view(),
             },
         );
+    }
+
+    /// The lit frame a transmissive surface shows through itself.
+    ///
+    /// It is the frame before this one -- the same copy the screen-space reflections march --
+    /// because the forward pass draws its transparent surfaces in the same render pass as its
+    /// opaque ones, and a pass cannot read the target it is writing. A frame of lag on what
+    /// is seen through glass is the usual trade in a forward renderer, and the alternative is
+    /// splitting the forward pass in two.
+    ///
+    /// The Full tier only: the Downlevel layout has no binding 20, and refraction there falls
+    /// back to the environment in the refracted direction.
+    fn scene_colour_view(&self) -> Option<&wgpu::TextureView> {
+        (self.caps.tier == Tier::Full).then(|| self.screen_space.previous_colour_view())
     }
 
     /// The traced reflections the frame bind group binds: the denoised target on a device that
@@ -2283,6 +2354,7 @@ impl Renderer {
                         .screen_space
                         .reflection_view(self.frame_textures.reflections),
                     traced_reflections: self.traced_reflections_view(),
+                    scene_colour: self.scene_colour_view(),
                 },
             );
             self.clusters = clusters;
@@ -3021,7 +3093,7 @@ impl Renderer {
         let maps = desc
             .maps()
             .map(|map| map.filter(|m| self.textures.contains(m.texture)));
-        let views: [&wgpu::TextureView; 5] = std::array::from_fn(|i| {
+        let views: [&wgpu::TextureView; MATERIAL_MAPS] = std::array::from_fn(|i| {
             let fallback = if i == 1 {
                 self.flat_normal_texture
             } else {
@@ -3035,6 +3107,30 @@ impl Renderer {
             .enumerate()
             .filter(|(_, m)| m.is_some_and(|m| m.uv_set == 1))
             .fold(0, |bits, (i, _)| bits | (1 << i));
+        let e = &desc.extensions;
+        let attenuation = e.attenuation();
+        let transform = desc.texture_transform;
+        // Which layers the shader has to run at all. A plain material sets none of them and
+        // takes exactly the path it took before there were layers.
+        let mut layer_flags = 0u32;
+        if e.clearcoat > 0.0 || desc.clearcoat_texture.is_some() {
+            layer_flags |= LAYER_CLEARCOAT;
+        }
+        if e.sheen_color != [0.0; 3] || desc.sheen_texture.is_some() {
+            layer_flags |= LAYER_SHEEN;
+        }
+        if e.anisotropy != 0.0 {
+            layer_flags |= LAYER_ANISOTROPY;
+        }
+        if e.transmission > 0.0 {
+            layer_flags |= LAYER_TRANSMISSION;
+        }
+        if e.iridescence > 0.0 {
+            layer_flags |= LAYER_IRIDESCENCE;
+        }
+        if !transform.is_identity() {
+            layer_flags |= LAYER_TRANSFORM;
+        }
         let uniform = self
             .device
             .create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -3055,6 +3151,57 @@ impl Renderer {
                         crate::parameters::slot_code(desc.roughness_parameter),
                         crate::parameters::slot_code(desc.emissive_parameter),
                         0,
+                    ],
+                    layers: [
+                        e.clearcoat.clamp(0.0, 1.0),
+                        e.clearcoat_roughness.clamp(0.0, 1.0),
+                        e.sheen_roughness.clamp(0.0, 1.0),
+                        e.specular.clamp(0.0, 1.0),
+                    ],
+                    sheen: [
+                        e.sheen_color[0],
+                        e.sheen_color[1],
+                        e.sheen_color[2],
+                        e.dielectric_f0(),
+                    ],
+                    specular: [
+                        e.specular_color[0],
+                        e.specular_color[1],
+                        e.specular_color[2],
+                        e.emissive_strength,
+                    ],
+                    anisotropy: [
+                        e.anisotropy.clamp(-1.0, 1.0),
+                        e.anisotropy_rotation,
+                        e.transmission.clamp(0.0, 1.0),
+                        e.thickness.max(0.0),
+                    ],
+                    volume: [
+                        attenuation[0],
+                        attenuation[1],
+                        attenuation[2],
+                        f32::from(u8::from(attenuation != [0.0; 3])),
+                    ],
+                    iridescence: [
+                        e.iridescence.clamp(0.0, 1.0),
+                        e.iridescence_ior.max(1.0),
+                        e.iridescence_thickness_min,
+                        e.iridescence_thickness_max,
+                    ],
+                    transform: [
+                        transform.scale[0],
+                        transform.scale[1],
+                        transform.offset[0],
+                        transform.offset[1],
+                    ],
+                    transform_extra: [
+                        transform.rotation.sin(),
+                        transform.rotation.cos(),
+                        // The flags count, they are not bits: `f32::from_bits(2)` is a
+                        // subnormal, and a GPU that flushes subnormals to zero reads it as no
+                        // layers at all. Every flag fits exactly in a float as a number.
+                        layer_flags as f32,
+                        0.0,
                     ],
                 }),
                 usage: wgpu::BufferUsages::UNIFORM,
@@ -3094,6 +3241,18 @@ impl Renderer {
                 wgpu::BindGroupEntry {
                     binding: 7,
                     resource: self.parameters.buffer().as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 8,
+                    resource: wgpu::BindingResource::TextureView(views[5]),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 9,
+                    resource: wgpu::BindingResource::TextureView(views[6]),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 10,
+                    resource: wgpu::BindingResource::TextureView(views[7]),
                 },
             ],
         });
@@ -6238,14 +6397,19 @@ async fn request_device(
         limits.max_binding_array_elements_per_shader_stage = adapter_limits
             .max_binding_array_elements_per_shader_stage
             .min(MAX_BINDLESS_TEXTURES);
-        // The traced reflections are a seventeenth sampled texture in the frame bind group,
-        // and WebGPU-class GPUs are promised sixteen. That promise is what the Full tier is
-        // written to; ray queries exist only past it, on desktop Vulkan, where the adapter has
-        // far more, so the limit is raised here and nowhere else.
-        limits.max_sampled_textures_per_shader_stage = limits
-            .max_sampled_textures_per_shader_stage
-            .max(adapter_limits.max_sampled_textures_per_shader_stage.min(24));
     }
+    // The WebGPU-class guarantee is sixteen sampled textures a stage, and the forward pass is
+    // past it: eleven in the frame group on the Full tier, eight in the material group once a
+    // material can have layers over its base slab. Every device that runs the Full tier has
+    // far more -- the guarantee is a floor, not a ceiling -- so the limit is raised to what
+    // the adapter offers, up to what the forward pass can use.
+    limits.max_sampled_textures_per_shader_stage =
+        limits.max_sampled_textures_per_shader_stage.max(
+            adapter
+                .limits()
+                .max_sampled_textures_per_shader_stage
+                .min(32),
+        );
     // wgpu gates its `EXPERIMENTAL_*` features behind a token the caller constructs unsafely,
     // as an acknowledgement that the implementation may still have soundness bugs. Ray queries
     // are one of them; the token permits asking for them and nothing else.

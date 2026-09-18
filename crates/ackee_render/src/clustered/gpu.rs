@@ -201,6 +201,10 @@ pub(crate) fn frame_layout(
     if full && ray_query {
         entries.push(atlas(19));
     }
+    // The lit frame, for what a transmissive surface shows through itself.
+    if full {
+        entries.push(atlas(20));
+    }
     device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some(if full {
             "ackee frame layout (full)"
@@ -231,6 +235,9 @@ pub(crate) struct FrameResources<'a> {
     /// The ray-traced reflections, denoised, on a device that has ray queries. `None` leaves
     /// binding 19 out, as a layout built without the capability does.
     pub traced_reflections: Option<&'a wgpu::TextureView>,
+    /// The lit frame a transmissive surface shows through itself. The Full tier only, like
+    /// the probes; `None` leaves binding 20 out.
+    pub scene_colour: Option<&'a wgpu::TextureView>,
 }
 
 /// The compute shaders' preprocessed sources.
@@ -457,6 +464,7 @@ impl ClusterData {
             reflections,
             reflection_probes,
             traced_reflections,
+            scene_colour,
         } = resources;
         let views;
         let cluster_entries: [wgpu::BindingResource<'_>; 3] = match self {
@@ -553,6 +561,12 @@ impl ClusterData {
             entries.push(wgpu::BindGroupEntry {
                 binding: 19,
                 resource: wgpu::BindingResource::TextureView(traced_reflections),
+            });
+        }
+        if let Some(scene_colour) = scene_colour {
+            entries.push(wgpu::BindGroupEntry {
+                binding: 20,
+                resource: wgpu::BindingResource::TextureView(scene_colour),
             });
         }
         if let Some((probe_frame, atlases)) = probes {

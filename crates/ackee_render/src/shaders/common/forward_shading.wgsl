@@ -103,6 +103,56 @@ fn debug_color(in: VertexOut, albedo: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
     }
 }
 
+// What a transmissive surface shows through itself.
+//
+// The view direction is bent by the index of refraction, and where the bent ray leaves the
+// surface is where the frame is read. Roughness widens the read into a disk of taps rather
+// than a mip level: the copy has one level, and a handful of taps is what glass wants anyway
+// -- smooth glass takes one.
+fn scene_behind(
+    clip_position: vec4<f32>,
+    n: vec3<f32>,
+    v: vec3<f32>,
+    roughness: f32,
+    thickness: f32,
+) -> vec3<f32> {
+    // Snell, with the index the material's own: the ray bends towards the normal on the way
+    // in, and how far it has travelled by the time it leaves is the thickness.
+    let ior = max(material.sheen.w, 1e-4);
+    let eta = 1.0 / (1.0 + sqrt(ior) / (1.0 - sqrt(ior) + 1e-4));
+    let refracted = refract(-v, n, clamp(eta, 0.3, 1.0));
+    let exit = refracted * max(thickness, 0.0);
+#ifdef TIER_FULL
+    let size = vec2<f32>(textureDimensions(scene_colour));
+    let uv = clip_position.xy / size;
+    // The exit point, projected: where the bent ray comes out, in screen space.
+    let offset = (frame.view_proj * vec4<f32>(exit, 0.0)).xy * vec2<f32>(0.5, -0.5);
+    let base = clamp(uv + offset, vec2<f32>(0.0), vec2<f32>(1.0));
+    let spread = roughness * roughness * 24.0;
+    if spread < 0.5 {
+        return textureLoad(scene_colour, vec2<i32>(base * size), 0).rgb;
+    }
+    // Eight taps on a ring, which is enough for frosted glass and cheap enough for a pane.
+    var sum = textureLoad(scene_colour, vec2<i32>(base * size), 0).rgb;
+    for (var i = 0; i < 8; i++) {
+        let angle = f32(i) * 0.7853981634;
+        let tap = base + vec2<f32>(cos(angle), sin(angle)) * spread / size;
+        sum += textureLoad(
+            scene_colour,
+            clamp(vec2<i32>(tap * size), vec2<i32>(0), vec2<i32>(size) - 1),
+            0,
+        ).rgb;
+    }
+    return sum / 9.0;
+#else
+    // No copy of the frame on this tier: the environment in the refracted direction, which is
+    // right for a sky behind glass and wrong for a wall behind it.
+    let mip = roughness * frame.environment.y;
+    return textureSampleLevel(environment_specular, environment_sampler, refracted, mip).rgb
+        * frame.environment.x;
+#endif
+}
+
 // Lit shading. Back faces (of double-sided materials) shade with the normal flipped.
 // `screen_ao` darkens ambient light (screen-space ambient occlusion; 1 for none).
 fn shade_lit(in: VertexOut, front_facing: bool, screen_ao: f32) -> vec4<f32> {
@@ -112,21 +162,32 @@ fn shade_lit(in: VertexOut, front_facing: bool, screen_ao: f32) -> vec4<f32> {
     let metallic_roughness = material_map(metallic_roughness_texture, MAP_METALLIC_ROUGHNESS, in.uv, in.uv1);
     let occlusion_map = material_map(occlusion_texture, MAP_OCCLUSION, in.uv, in.uv1).r;
     let emissive_map = material_map(emissive_texture, MAP_EMISSIVE, in.uv, in.uv1).rgb;
+    // The layers, sampled here for the same reason: implicit-derivative sampling cannot sit
+    // in a branch, and a material with no layers reads white maps and ignores them.
+    let coat = material_clearcoat(in.uv, in.uv1);
+    let sheen = material_sheen(in.uv, in.uv1);
+    let layer_map = material_layer_map(in.uv, in.uv1);
 
     let metallic = material.params.x * metallic_roughness.b;
     let roughness = max(material_roughness_factor() * metallic_roughness.g, 0.04);
     // Written so a white occlusion map gives exactly 1.
     let occlusion = (1.0 + (occlusion_map - 1.0) * material.params.w) * screen_ao;
 
-    var n = normalize(select(-in.world_normal, in.world_normal, front_facing));
+    let geometry_normal = normalize(select(-in.world_normal, in.world_normal, front_facing));
+    var n = geometry_normal;
+    // The tangent frame, which the normal map and the anisotropic lobe both need.
+    var tangent = normalize(in.world_tangent.xyz - n * dot(n, in.world_tangent.xyz));
+    var bitangent = cross(n, tangent) * in.world_tangent.w;
     if material.maps.x != 0u {
         // Gram-Schmidt the interpolated tangent against the normal, then leave tangent space.
-        let t = normalize(in.world_tangent.xyz - n * dot(n, in.world_tangent.xyz));
-        let b = cross(n, t) * in.world_tangent.w;
+        let t = tangent;
+        let b = bitangent;
         // Z from the unit length, before scaling (glTF scales X and Y only).
         let normal_z = sqrt(max(1.0 - dot(normal_xy, normal_xy), 0.0));
         let scaled = vec3<f32>(normal_xy * material.params.z, normal_z);
         n = normalize(t * scaled.x + b * scaled.y + n * scaled.z);
+        tangent = normalize(t - n * dot(n, t));
+        bitangent = cross(n, tangent) * in.world_tangent.w;
     }
     if frame.debug.x != 0u {
         return vec4<f32>(debug_color(in, albedo.rgb, n), albedo.a);
@@ -136,17 +197,58 @@ fn shade_lit(in: VertexOut, front_facing: bool, screen_ao: f32) -> vec4<f32> {
     let n_dot_l = max(dot(n, l), 0.0);
     let view_depth = dot(in.world_position - frame.camera_position.xyz, frame.camera_forward.xyz);
 
-    let f0 = mix(vec3<f32>(0.04), albedo.rgb, metallic);
-    var direct = light_contribution(n, v, l, frame.light_color.rgb, albedo.rgb, metallic, roughness, f0)
-        * shadow_factor(in.world_position, normalize(in.world_normal), n_dot_l, view_depth);
-    for (var i = 0u; i < frame.light_counts.x; i++) {
-        direct += light_contribution(n, v, normalize(-frame.extra_directions[i].xyz), frame.extra_colors[i].rgb, albedo.rgb, metallic, roughness, f0);
+    // The reflectance of the base slab: the index of refraction and KHR_materials_specular
+    // where the material said so, tinted by a thin film where it has one. The defaults are
+    // the 0.04 this line used to hard-code.
+    var f0 = material_f0(albedo.rgb, metallic);
+    let film = material_iridescence(layer_map);
+    if film.x > 0.0 {
+        let n_dot_v_film = max(dot(n, v), 1e-4);
+        f0 = mix(f0, iridescent_f0(f0, n_dot_v_film, material.iridescence.y, film.y), film.x);
+    }
+    // A surface whose normal varies quickly across a pixel is, to that pixel, a rougher one:
+    // filtering the roughness by that variation is what stops a specular edge shimmering.
+    let shading_roughness = filter_roughness(n, roughness);
+
+    let anisotropy = material_anisotropy(layer_map);
+    var surface: LayeredSurface;
+    surface.normal = n;
+    surface.albedo = albedo.rgb;
+    surface.metallic = metallic;
+    surface.roughness = shading_roughness;
+    surface.f0 = f0;
+    // The anisotropy's own direction, turned within the tangent plane.
+    surface.tangent = normalize(tangent * anisotropy.x + bitangent * anisotropy.y);
+    surface.bitangent = cross(n, surface.tangent);
+    surface.anisotropy = anisotropy.z;
+    surface.clearcoat = coat.x;
+    surface.clearcoat_roughness = coat.y;
+    // A coat follows the geometry, not the base slab's normal map: lacquer is smooth over the
+    // bumps under it, which is most of why a coated surface reads as coated.
+    surface.clearcoat_normal = geometry_normal;
+    surface.sheen_color = sheen.rgb;
+    surface.sheen_roughness = sheen.a;
+
+    let layered = material_layers() != 0u;
+    var direct: vec3<f32>;
+    if layered {
+        direct = layered_light_contribution(surface, v, l, frame.light_color.rgb)
+            * shadow_factor(in.world_position, geometry_normal, n_dot_l, view_depth);
+        for (var i = 0u; i < frame.light_counts.x; i++) {
+            direct += layered_light_contribution(surface, v, normalize(-frame.extra_directions[i].xyz), frame.extra_colors[i].rgb);
+        }
+    } else {
+        direct = light_contribution(n, v, l, frame.light_color.rgb, albedo.rgb, metallic, shading_roughness, f0)
+            * shadow_factor(in.world_position, geometry_normal, n_dot_l, view_depth);
+        for (var i = 0u; i < frame.light_counts.x; i++) {
+            direct += light_contribution(n, v, normalize(-frame.extra_directions[i].xyz), frame.extra_colors[i].rgb, albedo.rgb, metallic, shading_roughness, f0);
+        }
     }
     if frame.light_counts.y > 0u {
         let range = cluster_range(cluster_of(in.clip_position, in.world_position));
         for (var i = 0u; i < range.y; i++) {
             let light = local_light(cluster_light(range.x + i));
-            direct += local_light_contribution(light, in.world_position, n, v, albedo.rgb, metallic, roughness, f0);
+            direct += local_light_contribution(light, in.world_position, n, v, albedo.rgb, metallic, shading_roughness, f0);
         }
     }
 
@@ -163,10 +265,31 @@ fn shade_lit(in: VertexOut, front_facing: bool, screen_ao: f32) -> vec4<f32> {
             + ambient_specular(in.clip_position, in.world_position, n, v, roughness, f0);
     }
     // The dynamic probes, where they reach, over whichever of those answered.
-    ambient = dynamic_ambient(ambient, in.clip_position, in.world_position, n, v, albedo.rgb, metallic, roughness, f0) * occlusion;
+    ambient = dynamic_ambient(ambient, in.clip_position, in.world_position, n, v, albedo.rgb, metallic, shading_roughness, f0) * occlusion;
 
-    let color = direct * PI + ambient + material_emissive_factor() * emissive_map;
-    return vec4<f32>(color, albedo.a);
+    var color = direct * PI + ambient + material_emissive_factor() * emissive_map;
+    var alpha = albedo.a;
+
+    // Transmission: what is behind the surface, refracted, dimmed by Beer-Lambert over the
+    // distance it travelled through the volume, and tinted by the base colour. It replaces
+    // the diffuse rather than adding to it, because the light that goes through is the light
+    // that did not scatter back.
+    let transmission = material_transmission(layer_map);
+    if transmission > 0.0 {
+        let thickness = material_thickness(layer_map);
+        let behind = scene_behind(in.clip_position, n, v, shading_roughness, thickness);
+        var through = behind * albedo.rgb;
+        if material.volume.w > 0.5 {
+            // Beer-Lambert over the path through the volume. A thin surface -- a window pane
+            // -- has no thickness and so nothing to absorb in.
+            through *= exp(-material.volume.rgb * max(thickness, 0.0));
+        }
+        color = mix(color, through + material_emissive_factor() * emissive_map, transmission);
+        // A transmissive surface is opaque to the blend: what is behind it is already in the
+        // colour, so letting the target show through as well would count it twice.
+        alpha = mix(alpha, 1.0, transmission);
+    }
+    return vec4<f32>(color, alpha);
 }
 
 @fragment

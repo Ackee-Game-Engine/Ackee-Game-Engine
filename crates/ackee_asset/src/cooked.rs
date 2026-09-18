@@ -16,8 +16,9 @@ use crate::meshlets::{Meshlet, MeshletData};
 
 pub const MODEL_MAGIC: &[u8; 8] = b"ACKMODEL";
 /// Version 2 added tangents, the second UV set and the material maps; version 3 cooked
-/// images; version 4 alpha modes and double-sided materials; version 5 meshlets.
-pub const MODEL_VERSION: u32 = 5;
+/// images; version 4 alpha modes and double-sided materials; version 5 meshlets; version 6
+/// the glTF material extensions and their maps.
+pub const MODEL_VERSION: u32 = 6;
 
 pub const TEXTURE_MAGIC: &[u8; 8] = b"ACKTEXTR";
 pub const TEXTURE_VERSION: u32 = 1;
@@ -303,6 +304,32 @@ pub fn encode_model(model: &ModelData) -> Vec<u8> {
         });
         w.f32(material.alpha_cutoff);
         w.u8(u8::from(material.double_sided));
+        let e = &material.extensions;
+        w.f32(e.clearcoat);
+        w.f32(e.clearcoat_roughness);
+        w.f32s(&e.sheen_color);
+        w.f32(e.sheen_roughness);
+        w.f32(e.specular);
+        w.f32s(&e.specular_color);
+        w.f32(e.ior);
+        w.f32(e.emissive_strength);
+        w.f32(e.anisotropy);
+        w.f32(e.anisotropy_rotation);
+        w.f32(e.transmission);
+        w.f32(e.thickness);
+        w.f32(e.attenuation_distance);
+        w.f32s(&e.attenuation_color);
+        w.f32(e.iridescence);
+        w.f32(e.iridescence_ior);
+        w.f32(e.iridescence_thickness_min);
+        w.f32(e.iridescence_thickness_max);
+        w.opt_texture(material.clearcoat_texture);
+        w.opt_texture(material.sheen_texture);
+        w.opt_texture(material.layer_texture);
+        let t = &material.texture_transform;
+        w.f32s(&t.offset);
+        w.f32(t.rotation);
+        w.f32s(&t.scale);
     }
     w.len(model.primitives.len());
     for primitive in &model.primitives {
@@ -435,6 +462,34 @@ pub fn decode_model(bytes: &[u8]) -> Result<ModelData, String> {
             },
             alpha_cutoff: r.f32()?,
             double_sided: r.u8()? != 0,
+            extensions: crate::extensions::MaterialExtensions {
+                clearcoat: r.f32()?,
+                clearcoat_roughness: r.f32()?,
+                sheen_color: r.f32s()?,
+                sheen_roughness: r.f32()?,
+                specular: r.f32()?,
+                specular_color: r.f32s()?,
+                ior: r.f32()?,
+                emissive_strength: r.f32()?,
+                anisotropy: r.f32()?,
+                anisotropy_rotation: r.f32()?,
+                transmission: r.f32()?,
+                thickness: r.f32()?,
+                attenuation_distance: r.f32()?,
+                attenuation_color: r.f32s()?,
+                iridescence: r.f32()?,
+                iridescence_ior: r.f32()?,
+                iridescence_thickness_min: r.f32()?,
+                iridescence_thickness_max: r.f32()?,
+            },
+            clearcoat_texture: r.opt_texture()?,
+            sheen_texture: r.opt_texture()?,
+            layer_texture: r.opt_texture()?,
+            texture_transform: crate::extensions::TextureTransform {
+                offset: r.f32s()?,
+                rotation: r.f32()?,
+                scale: r.f32s()?,
+            },
         });
     }
     for _ in 0..r.len()? {
@@ -789,6 +844,39 @@ mod tests {
                 alpha_mode: AlphaMode::Mask,
                 alpha_cutoff: 0.25,
                 double_sided: true,
+                // Every extension at a value that is not its default, so the round trip has
+                // something to lose if a field is dropped from the format.
+                extensions: crate::extensions::MaterialExtensions {
+                    clearcoat: 0.7,
+                    clearcoat_roughness: 0.2,
+                    sheen_color: [0.3, 0.4, 0.5],
+                    sheen_roughness: 0.6,
+                    specular: 0.8,
+                    specular_color: [0.9, 0.8, 0.7],
+                    ior: 1.7,
+                    emissive_strength: 3.0,
+                    anisotropy: 0.5,
+                    anisotropy_rotation: 1.1,
+                    transmission: 0.9,
+                    thickness: 0.05,
+                    attenuation_distance: 2.5,
+                    attenuation_color: [0.1, 0.9, 0.2],
+                    iridescence: 0.4,
+                    iridescence_ior: 1.35,
+                    iridescence_thickness_min: 120.0,
+                    iridescence_thickness_max: 450.0,
+                },
+                clearcoat_texture: Some(TextureRef::new(1)),
+                sheen_texture: Some(TextureRef {
+                    image: 0,
+                    uv_set: 1,
+                }),
+                layer_texture: Some(TextureRef::new(0)),
+                texture_transform: crate::extensions::TextureTransform {
+                    offset: [0.25, 0.5],
+                    rotation: 0.3,
+                    scale: [2.0, 3.0],
+                },
             }],
             images: vec![
                 TextureData::Image(ImageData {

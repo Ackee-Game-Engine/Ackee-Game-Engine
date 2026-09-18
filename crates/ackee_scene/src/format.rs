@@ -666,6 +666,79 @@ pub struct MaterialDesc {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[reflect(label = "Emissive parameter")]
     pub emissive_parameter: Option<String>,
+    /// The layers over the base slab: clearcoat, sheen, transmission and the rest of the
+    /// glTF material extensions. A material without this section is the plain
+    /// metallic-roughness material it always was.
+    #[serde(skip_serializing_if = "is_default")]
+    #[reflect(skip)]
+    pub layers: MaterialLayersDesc,
+}
+
+/// The glTF material extensions, as a material file writes them.
+///
+/// Every field defaults to the value that means "this layer is not there", which is what
+/// makes a material without the section identical to one from before there was one.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MaterialLayersDesc {
+    /// A thin lacquer over the surface, with its own roughness and its own highlight.
+    pub clearcoat: f32,
+    pub clearcoat_roughness: f32,
+    /// The retroreflective glow cloth has at grazing angles. Black is no sheen.
+    pub sheen_color: [f32; 3],
+    pub sheen_roughness: f32,
+    /// How much specular reflection a dielectric has, and what colour.
+    pub specular: f32,
+    pub specular_color: [f32; 3],
+    /// The index of refraction, which decides a dielectric's reflectance. 1.5 is plastic and
+    /// glass, and is the 0.04 a metallic-roughness shader hard-codes.
+    pub ior: f32,
+    /// A multiplier on `emissive`, so a material can emit more than one unit.
+    pub emissive_strength: f32,
+    /// How stretched the highlight is along the tangent, and which way the tangent is turned.
+    pub anisotropy: f32,
+    pub anisotropy_rotation: f32,
+    /// How much light passes through rather than reflecting. Zero is opaque.
+    pub transmission: f32,
+    /// How thick the volume behind the surface is, in meters. Zero is a thin surface with no
+    /// volume at all -- a window pane rather than a bottle.
+    pub thickness: f32,
+    /// How far light travels in the volume before it is attenuated to 1/e, and what colour
+    /// remains. `None` is no attenuation.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attenuation_distance: Option<f32>,
+    pub attenuation_color: [f32; 3],
+    /// A thin film over the surface, its index of refraction, and how thick it is in
+    /// nanometers where its map is black and where it is white.
+    pub iridescence: f32,
+    pub iridescence_ior: f32,
+    pub iridescence_thickness_min: f32,
+    pub iridescence_thickness_max: f32,
+}
+
+impl Default for MaterialLayersDesc {
+    fn default() -> Self {
+        Self {
+            clearcoat: 0.0,
+            clearcoat_roughness: 0.0,
+            sheen_color: [0.0; 3],
+            sheen_roughness: 0.0,
+            specular: 1.0,
+            specular_color: [1.0; 3],
+            ior: 1.5,
+            emissive_strength: 1.0,
+            anisotropy: 0.0,
+            anisotropy_rotation: 0.0,
+            transmission: 0.0,
+            thickness: 0.0,
+            attenuation_distance: None,
+            attenuation_color: [1.0; 3],
+            iridescence: 0.0,
+            iridescence_ior: 1.3,
+            iridescence_thickness_min: 100.0,
+            iridescence_thickness_max: 400.0,
+        }
+    }
 }
 
 fn is_one_f32(value: &f32) -> bool {
@@ -739,6 +812,7 @@ impl Default for MaterialDesc {
             base_color_parameter: None,
             roughness_parameter: None,
             emissive_parameter: None,
+            layers: MaterialLayersDesc::default(),
         }
     }
 }

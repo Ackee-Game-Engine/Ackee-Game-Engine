@@ -160,6 +160,13 @@ struct ReflectionProbeBoxes {
 // is promised sixteen sampled textures a stage and the terrain shader already uses them all.
 @group(0) @binding(19) var traced_reflections: texture_2d<f32>;
 #endif
+
+#ifdef TIER_FULL
+// The lit frame a transmissive surface shows through itself: the frame before this one, which
+// is the same copy the screen-space reflections march. A forward pass cannot read the target
+// it is writing, so refraction is a frame behind; with a still camera it is exact.
+@group(0) @binding(20) var scene_colour: texture_2d<f32>;
+#endif
 #endif
 
 fn screen_occlusion(frag_coord: vec4<f32>) -> f32 {
@@ -199,6 +206,112 @@ fn geometry_smith(n_dot_v: f32, n_dot_l: f32, roughness: f32) -> f32 {
     let gv = n_dot_v / (n_dot_v * (1.0 - k) + k);
     let gl = n_dot_l / (n_dot_l * (1.0 - k) + k);
     return gv * gl;
+}
+
+// Height-correlated Smith visibility (Heitz 2014), with the 1 / (4 n.v n.l) of the microfacet
+// denominator folded in. It accounts for the shadowing and the masking being correlated --
+// the same bumps hide a facet from the light and from the eye -- which the separable form
+// above does not, and which shows up as too little light at grazing angles.
+fn visibility_smith(n_dot_v: f32, n_dot_l: f32, roughness: f32) -> f32 {
+    let a2 = roughness * roughness * roughness * roughness;
+    let v = n_dot_l * sqrt(n_dot_v * n_dot_v * (1.0 - a2) + a2);
+    let l = n_dot_v * sqrt(n_dot_l * n_dot_l * (1.0 - a2) + a2);
+    return 0.5 / max(v + l, 1e-5);
+}
+
+// Anisotropic GGX: the roughness differs along the tangent and the bitangent, so the highlight
+// stretches into a streak rather than staying a disk. `at` and `ab` are the two roughnesses.
+fn distribution_ggx_anisotropic(
+    t_dot_h: f32,
+    b_dot_h: f32,
+    n_dot_h: f32,
+    at: f32,
+    ab: f32,
+) -> f32 {
+    let a = vec3<f32>(ab * t_dot_h, at * b_dot_h, at * ab * n_dot_h);
+    let a2 = dot(a, a);
+    let w = at * ab / max(a2, 1e-8);
+    return at * ab * w * w / PI;
+}
+
+// The two roughnesses an anisotropy gives. Strength runs -1 to 1: positive stretches along
+// the tangent, negative across it.
+fn anisotropic_roughness(roughness: f32, strength: f32) -> vec2<f32> {
+    let a = max(roughness * roughness, 1e-4);
+    let s = clamp(abs(strength), 0.0, 0.95);
+    let at = clamp(a * (1.0 + s), 1e-4, 1.0);
+    let ab = clamp(a * (1.0 - s), 1e-4, 1.0);
+    return select(vec2<f32>(ab, at), vec2<f32>(at, ab), strength >= 0.0);
+}
+
+// The energy a single-scattering GGX lobe loses, put back (Fdez-Aguera 2019).
+//
+// A microfacet BRDF that bounces light once loses more of it the rougher the surface is --
+// a rough metal comes out visibly too dark. The split-sum table already knows how much is
+// lost; this is the multiplier that returns it.
+fn energy_compensation(f0: vec3<f32>, dfg: vec2<f32>) -> vec3<f32> {
+    let single = dfg.x + dfg.y;
+    return vec3<f32>(1.0) + f0 * (1.0 / max(single, 1e-3) - 1.0);
+}
+
+// Estevez and Kulla's "Charlie" sheen distribution: the retroreflective glow cloth has at
+// grazing angles, where a GGX lobe has nothing.
+fn distribution_charlie(n_dot_h: f32, roughness: f32) -> f32 {
+    let a = max(roughness, 0.07);
+    let inv = 1.0 / a;
+    let sin2 = max(1.0 - n_dot_h * n_dot_h, 1e-5);
+    return (2.0 + inv) * pow(sin2, inv * 0.5) / (2.0 * PI);
+}
+
+// Ashikhmin's visibility term for the sheen lobe: cheap, and what glTF's sample viewer uses.
+fn visibility_sheen(n_dot_v: f32, n_dot_l: f32) -> f32 {
+    return 1.0 / max(4.0 * (n_dot_l + n_dot_v - n_dot_l * n_dot_v), 1e-4);
+}
+
+// Thin-film interference over a surface, after Belcour and Barla, as a tint on the
+// reflectance rather than a full spectral integration.
+//
+// A film of thickness d over a substrate makes the two reflections -- off the film and off
+// what is under it -- interfere. Which wavelengths cancel depends on the path difference, so
+// the reflection takes on a colour that shifts with the angle: the oil-on-water look.
+fn iridescent_f0(f0: vec3<f32>, n_dot_v: f32, film_ior: f32, thickness_nm: f32) -> vec3<f32> {
+    if thickness_nm <= 0.0 {
+        return f0;
+    }
+    // The angle inside the film, by Snell.
+    let sin2 = (1.0 - n_dot_v * n_dot_v) / max(film_ior * film_ior, 1e-4);
+    if sin2 >= 1.0 {
+        return f0;
+    }
+    let cos_film = sqrt(1.0 - sin2);
+    // Optical path difference, and the phase it is at the three primaries. The wavelengths
+    // are the usual stand-ins for red, green and blue.
+    let opd = 2.0 * film_ior * thickness_nm * cos_film;
+    let wavelengths = vec3<f32>(610.0, 550.0, 465.0);
+    let phase = 2.0 * PI * opd / wavelengths;
+    // Two reflections interfering: the amplitude is 1 + cos(phase), normalized to average one
+    // so the film tints the reflection rather than brightening it.
+    let interference = 0.5 + 0.5 * cos(phase);
+    return clamp(f0 * (0.5 + interference), vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+// Roughness raised so that a normal map's variation across a pixel does not alias.
+//
+// A surface whose normal changes quickly across one pixel is, to that pixel, a rougher
+// surface than its roughness says: the sub-pixel normals scatter the highlight the way the
+// microfacets do. Kaplanyan's filter measures that variation from the screen-space
+// derivatives of the normal and folds it into the roughness, which turns a shimmering
+// specular edge into a slightly duller steady one.
+fn filter_roughness(normal: vec3<f32>, roughness: f32) -> f32 {
+    let dx = dpdx(normal);
+    let dy = dpdy(normal);
+    let variance = 0.25 * (dot(dx, dx) + dot(dy, dy));
+    if variance <= 0.0 {
+        return roughness;
+    }
+    let a = roughness * roughness;
+    let kernel = min(2.0 * variance, 0.18);
+    return clamp(sqrt(sqrt(a * a + kernel)), roughness, 1.0);
 }
 
 fn fresnel_schlick(cos_theta: f32, f0: vec3<f32>) -> vec3<f32> {
@@ -297,16 +410,114 @@ fn local_shadow(light: LocalLight, world_position: vec3<f32>, normal: vec3<f32>)
 }
 
 // Cook-Torrance GGX for one light: radiance arriving from direction `l`, times n.l.
+//
+// Height-correlated Smith rather than the separable form, and the energy a single bounce
+// loses put back from the split-sum table: both are the same BRDF said more accurately, so
+// they apply to every lit surface rather than only to the ones with layers on them.
 fn light_contribution(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, radiance: vec3<f32>, albedo: vec3<f32>, metallic: f32, roughness: f32, f0: vec3<f32>) -> vec3<f32> {
     let h = normalize(l + v);
     let n_dot_l = max(dot(n, l), 0.0);
     let n_dot_v = max(dot(n, v), 1e-4);
     let n_dot_h = max(dot(n, h), 0.0);
     let fresnel = fresnel_schlick(max(dot(h, v), 0.0), f0);
-    let specular = distribution_ggx(n_dot_h, roughness) * geometry_smith(n_dot_v, n_dot_l, roughness) * fresnel
-        / max(4.0 * n_dot_v * n_dot_l, 1e-4);
+    let dfg = textureSampleLevel(brdf_lut, environment_sampler, vec2<f32>(n_dot_v, roughness), 0.0).rg;
+    let specular = distribution_ggx(n_dot_h, roughness)
+        * visibility_smith(n_dot_v, n_dot_l, roughness)
+        * fresnel
+        * energy_compensation(f0, dfg);
     let diffuse = (vec3<f32>(1.0) - fresnel) * (1.0 - metallic) * albedo / PI;
     return (diffuse + specular) * radiance * n_dot_l;
+}
+
+// A surface with layers on it: the base slab, and whatever a material's extensions put over
+// it. Everything here is already the value at this pixel -- factor times map -- so the
+// shading does not have to know where any of it came from.
+struct LayeredSurface {
+    // The base slab.
+    normal: vec3<f32>,
+    albedo: vec3<f32>,
+    metallic: f32,
+    roughness: f32,
+    f0: vec3<f32>,
+    // Tangent frame, for the anisotropic lobe.
+    tangent: vec3<f32>,
+    bitangent: vec3<f32>,
+    anisotropy: f32,
+    // The clearcoat: its weight, its roughness, and its own normal.
+    clearcoat: f32,
+    clearcoat_roughness: f32,
+    clearcoat_normal: vec3<f32>,
+    // The sheen: its colour and its roughness.
+    sheen_color: vec3<f32>,
+    sheen_roughness: f32,
+};
+
+// One light on a layered surface.
+//
+// The order is the physical one: light meets the clearcoat first, so what passes it is
+// attenuated by the coat's Fresnel; the sheen sits over the base slab and takes its own share;
+// and the base -- anisotropic where the material asked for it -- gets what is left.
+fn layered_light_contribution(
+    surface: LayeredSurface,
+    v: vec3<f32>,
+    l: vec3<f32>,
+    radiance: vec3<f32>,
+) -> vec3<f32> {
+    let n = surface.normal;
+    let h = normalize(l + v);
+    let n_dot_l = max(dot(n, l), 0.0);
+    let n_dot_v = max(dot(n, v), 1e-4);
+    let n_dot_h = max(dot(n, h), 0.0);
+    let v_dot_h = max(dot(v, h), 0.0);
+    let fresnel = fresnel_schlick(v_dot_h, surface.f0);
+    let dfg = textureSampleLevel(brdf_lut, environment_sampler, vec2<f32>(n_dot_v, surface.roughness), 0.0).rg;
+
+    // The base slab's specular lobe, stretched along the tangent where it is anisotropic.
+    var distribution = distribution_ggx(n_dot_h, surface.roughness);
+    if surface.anisotropy != 0.0 {
+        let ab = anisotropic_roughness(surface.roughness, surface.anisotropy);
+        distribution = distribution_ggx_anisotropic(
+            dot(surface.tangent, h),
+            dot(surface.bitangent, h),
+            n_dot_h,
+            ab.x,
+            ab.y,
+        );
+    }
+    var specular = distribution
+        * visibility_smith(n_dot_v, n_dot_l, surface.roughness)
+        * fresnel
+        * energy_compensation(surface.f0, dfg);
+    var diffuse = (vec3<f32>(1.0) - fresnel) * (1.0 - surface.metallic) * surface.albedo / PI;
+    var color = (diffuse + specular) * n_dot_l;
+
+    // The sheen, over the base slab. Its own lobe, and the base dimmed by what it took.
+    if any(surface.sheen_color > vec3<f32>(0.0)) {
+        let sheen = surface.sheen_color
+            * distribution_charlie(n_dot_h, surface.sheen_roughness)
+            * visibility_sheen(n_dot_v, n_dot_l);
+        // The albedo-scaling a sheen lobe owes the layer under it: what the fuzz reflects is
+        // not available to the slab.
+        let taken = max(max(surface.sheen_color.r, surface.sheen_color.g), surface.sheen_color.b);
+        color = color * (1.0 - taken * 0.157) + sheen * n_dot_l;
+    }
+
+    // The clearcoat, over everything. Light meets it first and what gets past is dimmed by
+    // its Fresnel, which is why a coated surface looks darker as well as shinier.
+    if surface.clearcoat > 0.0 {
+        let cn = surface.clearcoat_normal;
+        let cn_dot_l = max(dot(cn, l), 0.0);
+        let cn_dot_v = max(dot(cn, v), 1e-4);
+        let cn_dot_h = max(dot(cn, h), 0.0);
+        // A lacquer is a dielectric at an index of about 1.5, so its reflectance is 0.04.
+        let coat_fresnel = 0.04 + 0.96 * pow(clamp(1.0 - v_dot_h, 0.0, 1.0), 5.0);
+        let coat = distribution_ggx(cn_dot_h, max(surface.clearcoat_roughness, 0.03))
+            * visibility_smith(cn_dot_v, cn_dot_l, max(surface.clearcoat_roughness, 0.03))
+            * coat_fresnel
+            * surface.clearcoat;
+        color = color * (1.0 - surface.clearcoat * coat_fresnel) + vec3<f32>(coat) * cn_dot_l;
+    }
+    return color * radiance;
 }
 
 // A point or spot light's contribution at `position`: inverse-square falloff windowed to its

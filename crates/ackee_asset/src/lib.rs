@@ -7,6 +7,7 @@ pub mod animation;
 pub mod cooked;
 mod cooked_texture;
 pub mod environment;
+pub mod extensions;
 mod gltf_import;
 mod loader;
 pub mod lut;
@@ -18,6 +19,7 @@ mod texture;
 pub mod virtual_geometry;
 
 pub use cooked_texture::{CookedTexture, TextureData, TextureEncoding, TextureUsage};
+pub use extensions::{MaterialExtensions, TextureTransform};
 pub use gltf_import::load_gltf;
 pub use loader::{AssetLoader, Decode, LoadState};
 pub use tangents::generate_tangents;

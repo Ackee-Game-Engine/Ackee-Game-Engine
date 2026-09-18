@@ -2596,6 +2596,8 @@ fn build_material_desc(
             base_color_parameter: parameter_slot(renderer, m.base_color_parameter.as_deref()),
             roughness_parameter: parameter_slot(renderer, m.roughness_parameter.as_deref()),
             emissive_parameter: parameter_slot(renderer, m.emissive_parameter.as_deref()),
+            // A scene's own layers win over the model's, the way every other field does.
+            extensions: scene_layers(&m.layers),
             ..with_maps
         },
         (None, Some(m)) => MaterialDesc {
@@ -2612,9 +2614,37 @@ fn build_material_desc(
             normal_scale: m.normal_scale,
             occlusion_strength: m.occlusion_strength,
             emissive: m.emissive_factor,
+            extensions: m.extensions,
+            texture_transform: m.texture_transform,
             ..with_maps
         },
         (None, None) => with_maps,
+    }
+}
+
+/// A scene material's layers, in the renderer's terms.
+fn scene_layers(
+    layers: &ackee_scene::format::MaterialLayersDesc,
+) -> ackee_asset::MaterialExtensions {
+    ackee_asset::MaterialExtensions {
+        clearcoat: layers.clearcoat,
+        clearcoat_roughness: layers.clearcoat_roughness,
+        sheen_color: layers.sheen_color,
+        sheen_roughness: layers.sheen_roughness,
+        specular: layers.specular,
+        specular_color: layers.specular_color,
+        ior: layers.ior,
+        emissive_strength: layers.emissive_strength,
+        anisotropy: layers.anisotropy,
+        anisotropy_rotation: layers.anisotropy_rotation,
+        transmission: layers.transmission,
+        thickness: layers.thickness,
+        attenuation_distance: layers.attenuation_distance.unwrap_or(f32::INFINITY),
+        attenuation_color: layers.attenuation_color,
+        iridescence: layers.iridescence,
+        iridescence_ior: layers.iridescence_ior,
+        iridescence_thickness_min: layers.iridescence_thickness_min,
+        iridescence_thickness_max: layers.iridescence_thickness_max,
     }
 }
 

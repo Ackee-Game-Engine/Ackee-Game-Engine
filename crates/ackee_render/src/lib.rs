@@ -85,7 +85,7 @@ pub use post::{
     AmbientOcclusion, AntiAliasing, PostSettings, RAY_TRACED_MAX_ROUGHNESS, ReflectionMode,
     ReflectionResolution, Reflections,
 };
-pub use reflection_probes::{MAX_REFLECTION_PROBES, REFLECTION_PROBE_SIZE};
+pub use reflection_probes::{MAX_REFLECTION_PROBES, REFLECTION_PROBE_MIPS, REFLECTION_PROBE_SIZE};
 pub use renderer::{DebugView, MAX_PHOTOMETRIC_PROFILES, MaterialTemplate};
 pub use renderer::{
     GpuMesh, GpuTexture, Material, MaterialDesc, MaterialTexture, Readback, Renderer, RendererInfo,

@@ -862,7 +862,11 @@ in it:
 Smooth surfaces inside the box then reflect a cube map traced from the probe's position, and it
 keeps up with the scene: turn the lights down and the reflections dim with them. The probe
 fades out over the last `blend` metres inside its box, so walking out of one doesn't pop, and
-where the probe saw nothing at all — through a window, say — the sky shows through.
+where the probe saw nothing at all — through a window, say — the sky shows through. The fade
+reaches nothing at the box's edge, so size the box to the room *and a little of its walls*,
+with `blend` smaller than that margin: a box drawn exactly along the walls' faces has faded out
+on every one of them. Rough surfaces read blurrier copies of the cube map, prefiltered the way
+the sky's is, so a matte wall picks up a soft glow from a bright panel rather than its outline.
 
 Probes nest: the smallest box containing a surface is the one it uses, so a small probe in a
 corner overrides the big one covering the hall.

@@ -2289,6 +2289,23 @@ impl Renderer {
         Some(probes.face_colour(&self.device, &self.queue, probe, face))
     }
 
+    /// Reads one face of a reflection probe's prefiltered cube map at one mip, row by row, for
+    /// tests (blocks on the GPU). `None` without the Full tier's probes.
+    pub fn read_reflection_probe_mip(
+        &self,
+        probe: usize,
+        face: u32,
+        mip: u32,
+    ) -> Option<Vec<[f32; 4]>> {
+        let probes = self.reflection_probes.as_ref().filter(|_| {
+            self.caps.compute_shaders
+                && probe < crate::MAX_REFLECTION_PROBES
+                && face < 6
+                && mip < crate::REFLECTION_PROBE_MIPS
+        })?;
+        Some(probes.face_texels(&self.device, &self.queue, probe, face, mip))
+    }
+
     /// Whether frames update the probes: this GPU can (the Full tier's compute passes) and
     /// [`ProbeSettings::enabled`] asked for it.
     pub fn has_probes(&self) -> bool {

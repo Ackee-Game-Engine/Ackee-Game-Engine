@@ -368,7 +368,9 @@ fn keep_triangles(mesh: &mut MeshData, keep: impl Fn(Vec3) -> bool) {
     let positions = &mesh.positions;
     mesh.indices = mesh
         .indices
-        .chunks_exact(3)
+        .as_chunks::<3>()
+        .0
+        .iter()
         .filter(|tri| tri.iter().all(|&i| keep(Vec3::from(positions[i as usize]))))
         .flatten()
         .copied()

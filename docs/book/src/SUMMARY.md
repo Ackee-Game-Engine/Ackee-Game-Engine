@@ -42,5 +42,6 @@
 - [Command-line tool](reference/cli.md)
 - [MCP tools](reference/mcp-tools.md)
 - [Project files](reference/project-files.md)
+- [Character side-car files](reference/character-sidecars.md)
 - [The C ABI and versioning](reference/abi.md)
 - [Architecture](reference/architecture.md)

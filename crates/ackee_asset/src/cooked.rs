@@ -751,7 +751,7 @@ pub fn decode_model(bytes: &[u8]) -> Result<ModelData, String> {
         let uvs = r.vec(|r| r.f32s())?;
         let uvs1 = r.vec(|r| r.f32s())?;
         let indices = r.vec(|r| r.u32())?;
-        let mut influences = || -> Result<(Vec<[u16; 4]>, Vec<[f32; 4]>), String> {
+        let mut influences = || -> Result<Influences, String> {
             let joints = r.vec(|r| {
                 let mut out = [0u16; 4];
                 for j in &mut out {
@@ -917,6 +917,9 @@ pub fn decode_model(bytes: &[u8]) -> Result<ModelData, String> {
     }
     Ok(model)
 }
+
+/// One set of four influences per vertex: the joints and their weights.
+type Influences = (Vec<[u16; 4]>, Vec<[f32; 4]>);
 
 struct Writer(Vec<u8>);
 

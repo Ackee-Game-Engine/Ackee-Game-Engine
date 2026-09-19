@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Ackee Engine
+#
+# The extension manifest, for Blender 4.2 and newer. The add-on also carries a
+# bl_info block, so the legacy installer takes it too.
+
+schema_version = "1.0.0"
+
+id = "ackee_character"
+name = "Ackee Character"
+version = "1.0.0"
+tagline = "Export characters and side-cars for the Ackee engine"
+maintainer = "Ackee Engine <ackee@example.invalid>"
+type = "add-on"
+
+license = ["SPDX:GPL-3.0-or-later"]
+copyright = ["2026 Ackee Engine"]
+
+blender_version_min = "4.2.0"
+
+tags = ["Import-Export", "Rigging", "Pipeline"]
+
+# The add-on reads and writes files beside the .glb it exports, and nothing else:
+# no network, no subprocesses.
+[permissions]
+files = "Write the exported glTF and its side-car files"

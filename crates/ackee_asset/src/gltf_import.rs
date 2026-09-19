@@ -576,7 +576,7 @@ fn pose(node: &gltf::Node<'_>) -> JointPose {
 
 /// Cubic spline keys store (in-tangent, value, out-tangent) one after another.
 fn spline_keys<T: Copy>(values: Vec<T>) -> Vec<[T; 3]> {
-    values.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect()
+    values.as_chunks::<3>().0.to_vec()
 }
 
 fn convert_animation(

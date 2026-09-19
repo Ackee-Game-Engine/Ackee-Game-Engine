@@ -37,6 +37,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "ackee_anim"
+version = "0.1.0"
+dependencies = [
+ "ackee_asset",
+ "glam 0.33.7",
+ "ron",
+ "serde",
+]
+
+[[package]]
 name = "ackee_asset"
 version = "0.1.0"
 dependencies = [
@@ -159,6 +169,7 @@ dependencies = [
  "ackee_vfs",
  "image",
  "pollster",
+ "serde",
  "winit",
 ]
 

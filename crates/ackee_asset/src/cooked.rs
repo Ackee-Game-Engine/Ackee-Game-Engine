@@ -592,6 +592,22 @@ pub fn encode_model(model: &ModelData) -> Vec<u8> {
             w.u8(u8::from(channel.step));
             w.len(channel.times.len());
             channel.times.iter().for_each(|&t| w.f32(t));
+            // A channel whose every value sits on the 16-bit grids (see
+            // `animation_compression`) is written short; kinds 6 to 8 are 0 to 2 that way.
+            if let Some((scale, keys)) = crate::animation_compression::quantized_keys(channel) {
+                let (kind, width) = match &channel.values {
+                    Keyframes::Translation(_) => (6, 3),
+                    Keyframes::Rotation(_) => (7, 4),
+                    _ => (8, 3),
+                };
+                w.u8(kind);
+                w.len(keys.len() / width);
+                if kind != 7 {
+                    w.f32(scale);
+                }
+                keys.iter().for_each(|&q| w.i16(q));
+                continue;
+            }
             match &channel.values {
                 Keyframes::Translation(values) => {
                     w.u8(0);
@@ -871,6 +887,32 @@ pub fn decode_model(bytes: &[u8]) -> Result<ModelData, String> {
             let step = r.u8()? != 0;
             let times = r.vec(|r| r.f32())?;
             let values = match r.u8()? {
+                kind @ (6 | 8) => {
+                    let count = r.len()?;
+                    let scale = r.f32()?;
+                    if count.saturating_mul(6) > r.0.len() {
+                        return Err("cooked model is truncated".into());
+                    }
+                    let values = (0..count)
+                        .map(|_| {
+                            let q = r.i16s::<3>()?;
+                            Ok(Vec3::from_array(q.map(|q| {
+                                crate::animation_compression::from_scaled16(q, scale)
+                            })))
+                        })
+                        .collect::<Result<Vec<_>, String>>()?;
+                    if kind == 6 {
+                        Keyframes::Translation(values)
+                    } else {
+                        Keyframes::Scale(values)
+                    }
+                }
+                7 => Keyframes::Rotation(r.vec(|r| {
+                    Ok(Quat::from_array(
+                        r.i16s::<4>()?
+                            .map(crate::animation_compression::from_snorm16),
+                    ))
+                })?),
                 0 => Keyframes::Translation(r.vec(|r| Ok(Vec3::from_array(r.f32s()?)))?),
                 1 => Keyframes::Rotation(r.vec(|r| Ok(Quat::from_array(r.f32s()?)))?),
                 2 => Keyframes::Scale(r.vec(|r| Ok(Vec3::from_array(r.f32s()?)))?),
@@ -1411,6 +1453,42 @@ mod tests {
         let mut again = snapped.clone();
         quantize_character_meshes(&mut again);
         assert_eq!(again, snapped, "quantizing twice changes nothing");
+    }
+
+    /// Compressed clips take the short keyframe kinds and come back bit for bit.
+    #[test]
+    fn compressed_animations_cook_smaller_and_round_trip_exactly() {
+        let mut model = ModelData {
+            animations: crate::test_human::test_human(Default::default()).animations,
+            ..Default::default()
+        };
+        // Bake the walk the way an exporter would: a key on every frame.
+        let walk = &mut model.animations[0];
+        let swing = walk.channels[0].clone();
+        let times: Vec<f32> = (0..=60).map(|i| i as f32 / 60.0).collect();
+        let mut poses = vec![JointPose::default(); 256];
+        let values = times
+            .iter()
+            .map(|&t| {
+                walk.sample(t, &mut poses);
+                poses[swing.joint].rotation
+            })
+            .collect();
+        walk.channels[0] = Channel {
+            times,
+            values: Keyframes::Rotation(values),
+            ..swing
+        };
+        let raw = encode_model(&model);
+        assert_eq!(decode_model(&raw).unwrap(), model);
+
+        crate::animation_compression::compress_animations(
+            &mut model.animations,
+            &Default::default(),
+        );
+        let small = encode_model(&model);
+        assert_eq!(decode_model(&small).unwrap(), model, "bit for bit");
+        assert!(small.len() * 2 < raw.len(), "{} -> {}", raw.len(), small.len());
     }
 
     #[test]

@@ -4,6 +4,7 @@
 //! [`AssetLoader`] loads and decodes in the background instead of blocking the caller.
 
 pub mod animation;
+pub mod animation_compression;
 pub mod atmosphere;
 pub mod cooked;
 mod cooked_texture;

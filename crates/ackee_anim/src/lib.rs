@@ -11,6 +11,9 @@
 //!   tool's names, and clips baked from one humanoid onto another.
 //! - [`ik`] -- two-bone IK, reaching chains, look-at with limits, foot alignment and spring
 //!   chains, as corrections to a pose.
+//! - [`rig`] -- `*.rig.ron`: which chains of a skeleton those solvers work on, their targets
+//!   and their state.
+//! - [`xpbd`] -- cloth and hair strands on the CPU: fixed-step, seeded, bit-for-bit repeatable.
 //!
 //! The crate knows nothing of the ECS, the renderer or the graph VM: it takes a skeleton and
 //! clips from `ackee_asset` and gives poses back, which keeps it testable to the bit and
@@ -22,7 +25,9 @@ pub mod humanoid;
 pub mod ik;
 pub mod pose;
 pub mod retarget;
+pub mod rig;
 pub mod state_machine;
+pub mod xpbd;
 
 pub use graph::{
     ClipEvent, ClipSet, FiredEvent, GraphState, PoseArena, PoseExpr, PoseHandle, REST, TickOutput,
@@ -30,4 +35,5 @@ pub use graph::{
 pub use humanoid::HumanoidRole;
 pub use pose::{Pose, RootMotion};
 pub use retarget::{RETARGET_SUFFIX, RetargetProfile, retarget_clip};
+pub use rig::{IkTarget, RIG_SUFFIX, Rig, RigAsset};
 pub use state_machine::{MachineState, StateMachineDef, TransitionDef};

@@ -326,6 +326,12 @@ Every field defaults to the value that means *this layer is not there*, so a mat
 `layers` section is exactly the material it was. A layer costs what it is used for and nothing
 where it is not: they switch on uniform flags in one shader rather than on a pipeline each.
 
+Clearcoat and sheen take maps of their own. Transmission, thickness, iridescence thickness and
+anisotropy share one packed map, which is the Full tier's: a WebGL2-class device is promised
+sixteen sampled textures a stage and the forward pass has spent all sixteen. There those four
+are their factors alone, so the glass is still glass and the brushed metal still stretches --
+uniformly, rather than varying across the surface.
+
 Transmission reads a copy of the scene taken after the opaque pass, so green glass tints the red
 cube behind it. Thick transmission (`thickness` above zero) absorbs along the path through the
 volume, which is what makes a bottle darker at its shoulders than at its wall.

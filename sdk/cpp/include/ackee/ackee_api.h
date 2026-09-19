@@ -540,23 +540,6 @@ typedef struct {
     uint32_t (*overlaps)(void *host, AckeeEntity entity, AckeeEntity *out, uint32_t capacity);
     // Plays a sound file, relative to the game's asset directory. `volume` is linear.
     AckeeStatus (*play_sound)(void *host, const char *path, size_t length, float volume);
-    // ABI 1.10: sets the physical camera's focus distance, in metres, on `entity`. Fails
-    // where the entity has no camera or the camera has no physical section: a lens that does
-    // not exist cannot be focused.
-    AckeeStatus (*camera_set_focus_distance)(void *host, AckeeEntity entity, float metres);
-    // ABI 1.10: sets the camera's exposure compensation, in stops. Positive opens up.
-    AckeeStatus (*camera_set_exposure_compensation)(void *host, AckeeEntity entity, float stops);
-    // ABI 1.10: sets a global material parameter, the four floats at `value`. Every material
-    // that names it multiplies by the new value on the next frame, and none of them is
-    // rebuilt. A name nobody has used yet takes a slot of its own.
-    AckeeStatus (*material_parameter_set)(void *host,
-                                          const char *name,
-                                          size_t length,
-                                          const float *value);
-    // ABI 1.10: reads one back into the four floats at `value`. A parameter nobody has set
-    // reads as ones, because a material multiplying by an unset parameter is a material that
-    // has not changed.
-    AckeeStatus (*material_parameter_get)(void *host, const char *name, size_t length, float *value);
     // Short status line shown by the player (window title); replaces the previous one.
     void (*set_status_text)(void *host, const char *text, size_t length);
     // Spawns a prefab (relative to the asset directory) at `transform`. The returned entity
@@ -846,6 +829,23 @@ typedef struct {
                                 char *out_name,
                                 size_t capacity,
                                 size_t *out_name_length);
+    // ABI 1.10: sets the physical camera's focus distance, in metres, on `entity`. Fails
+    // where the entity has no camera or the camera has no physical section: a lens that does
+    // not exist cannot be focused.
+    AckeeStatus (*camera_set_focus_distance)(void *host, AckeeEntity entity, float metres);
+    // ABI 1.10: sets the camera's exposure compensation, in stops. Positive opens up.
+    AckeeStatus (*camera_set_exposure_compensation)(void *host, AckeeEntity entity, float stops);
+    // ABI 1.10: sets a global material parameter, the four floats at `value`. Every material
+    // that names it multiplies by the new value on the next frame, and none of them is
+    // rebuilt. A name nobody has used yet takes a slot of its own.
+    AckeeStatus (*material_parameter_set)(void *host,
+                                          const char *name,
+                                          size_t length,
+                                          const float *value);
+    // ABI 1.10: reads one back into the four floats at `value`. A parameter nobody has set
+    // reads as ones, because a material multiplying by an unset parameter is a material that
+    // has not changed.
+    AckeeStatus (*material_parameter_get)(void *host, const char *name, size_t length, float *value);
 } AckeeApi;
 
 // Per-call context handed to component callbacks.

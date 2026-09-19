@@ -34,6 +34,29 @@ pub(crate) fn frame_layout(
     ray_query: bool,
     mesh_shaders: bool,
 ) -> wgpu::BindGroupLayout {
+    let entries = frame_layout_entries(full, ray_query, mesh_shaders);
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some(if full {
+            "ackee frame layout (full)"
+        } else {
+            "ackee frame layout (downlevel)"
+        }),
+        entries: &entries,
+    })
+}
+
+/// The frame group's entries, without a device to build them into.
+///
+/// Its own function so the tier's sampled-texture budget can be counted without a GPU. The
+/// Downlevel tier is promised sixteen a fragment stage and the forward pass binds this group
+/// and the material group, so the two together have to fit. A layout that does not fit is a
+/// device that cannot create the forward pipeline at all -- and the devices it happens on are
+/// exactly the ones a desktop test machine does not have.
+pub(crate) fn frame_layout_entries(
+    full: bool,
+    ray_query: bool,
+    mesh_shaders: bool,
+) -> Vec<wgpu::BindGroupLayoutEntry> {
     // The Full tier lights the voxel clipmap from this group in a compute pass
     // (`voxel_inject.wgsl`), so its entries are visible there too. The Downlevel tier has no
     // compute at all, and its GL backend rejects the flag.
@@ -258,14 +281,7 @@ pub(crate) fn frame_layout(
         entries.push(decal_array(29));
         entries.push(decal_array(30));
     }
-    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-        label: Some(if full {
-            "ackee frame layout (full)"
-        } else {
-            "ackee frame layout (downlevel)"
-        }),
-        entries: &entries,
-    })
+    entries
 }
 
 /// The frame bind group's resources besides the lights and cluster lists.

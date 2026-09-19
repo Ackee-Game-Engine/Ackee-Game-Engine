@@ -43,10 +43,6 @@ pub(crate) static HOST_API: AckeeApi = AckeeApi {
     raycast: api_gameplay::raycast,
     overlaps: api_gameplay::overlaps,
     play_sound: api_gameplay::play_sound,
-    camera_set_focus_distance: api_gameplay::camera_set_focus_distance,
-    camera_set_exposure_compensation: api_gameplay::camera_set_exposure_compensation,
-    material_parameter_set: api_gameplay::material_parameter_set,
-    material_parameter_get: api_gameplay::material_parameter_get,
     set_status_text: api_gameplay::set_status_text,
     spawn_prefab: api_gameplay::spawn_prefab,
     request_save: api_gameplay::request_save,
@@ -119,6 +115,10 @@ pub(crate) static HOST_API: AckeeApi = AckeeApi {
     terrain_height_at: api_terrain::terrain_height_at,
     terrain_normal_at: api_terrain::terrain_normal_at,
     terrain_layer_at: api_terrain::terrain_layer_at,
+    camera_set_focus_distance: api_gameplay::camera_set_focus_distance,
+    camera_set_exposure_compensation: api_gameplay::camera_set_exposure_compensation,
+    material_parameter_set: api_gameplay::material_parameter_set,
+    material_parameter_get: api_gameplay::material_parameter_get,
 };
 
 /// State behind the opaque `host` pointer during script callbacks.

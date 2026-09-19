@@ -334,6 +334,13 @@ fn distance_turns_a_surface_the_colour_of_the_air_in_front_of_it() {
     let Some(mut renderer) = headless_renderer() else {
         return;
     };
+    // The aerial-perspective table is a 3D texture and the Downlevel tier has no sampled-texture
+    // slot to spare for one, so there the air in front of a wall does nothing and this has
+    // nothing to measure. Every other test in this file runs on both tiers.
+    if renderer.caps().tier != ackee_render::Tier::Full {
+        eprintln!("skipping: aerial perspective needs the Full tier");
+        return;
+    }
     // Two hundred metres up: from exactly sea level a horizontal ray meets the ground within
     // a few kilometres, and there is no twenty kilometres of air to look through.
     renderer.set_atmosphere(Some(AtmosphereSettings {

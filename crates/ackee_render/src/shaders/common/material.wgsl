@@ -84,10 +84,10 @@ const MAP_LAYERS: u32 = 128u;
 @group(1) @binding(8) var clearcoat_texture: texture_2d<f32>;
 // sRGB sheen colour, linear sheen roughness in A.
 @group(1) @binding(9) var sheen_texture: texture_2d<f32>;
+#ifdef TIER_FULL
 // Linear: transmission in R, volume thickness in G, iridescence thickness in B, anisotropy
 // strength in A. One map for four extensions, the way the ORM map is one for three channels.
 @group(1) @binding(10) var layer_texture: texture_2d<f32>;
-#ifdef TIER_FULL
 // R: how far below the surface each texel sits, from 0 at the bottom of the relief to 1 at
 // the top. Parallax walks it; without one the surface is flat and the walk is skipped.
 @group(1) @binding(11) var height_texture: texture_2d<f32>;
@@ -292,8 +292,16 @@ fn material_sheen(uv: vec2<f32>, uv1: vec2<f32>) -> vec4<f32> {
 }
 
 // The packed layer map: transmission, thickness, iridescence thickness, anisotropy.
+//
+// White on the Downlevel tier, which has no slot to bind it in: every reader multiplies a
+// factor by a channel, so white is the factor on its own. The glass is still glass; what is
+// lost is glass that is thicker in one place than another.
 fn material_layer_map(uv: vec2<f32>, uv1: vec2<f32>) -> vec4<f32> {
+#ifdef TIER_FULL
     return material_map(layer_texture, MAP_LAYERS, uv, uv1);
+#else
+    return vec4<f32>(1.0, 1.0, 1.0, 1.0);
+#endif
 }
 
 // How much light passes through the surface rather than reflecting off it.

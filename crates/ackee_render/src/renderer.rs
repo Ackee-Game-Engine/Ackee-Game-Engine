@@ -1391,43 +1391,10 @@ impl Renderer {
             .as_ref()
             .unwrap_or(&frame_layout_downlevel);
         let parameters = crate::parameters::MaterialParameterTable::new(&device);
+        let material_entries = material_layout_entries(caps.tier == Tier::Full);
         let material_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("ackee material layout"),
-            entries: &[
-                uniform_entry(0, wgpu::ShaderStages::FRAGMENT, false),
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 2,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                },
-                material_texture_entry(3),
-                material_texture_entry(4),
-                material_texture_entry(5),
-                material_texture_entry(6),
-                // The global material parameters: one buffer every material points at.
-                uniform_entry(7, wgpu::ShaderStages::FRAGMENT, false),
-                // The extension maps: clearcoat, sheen, and the packed layer map.
-                material_texture_entry(8),
-                material_texture_entry(9),
-                material_texture_entry(10),
-                // The height map parallax walks and the detail normal over it. The Full tier
-                // only: between the frame group and this one the Downlevel tier is at the
-                // sixteen sampled textures a stage it is promised, and a flat surface is the
-                // trade it makes everywhere else too.
-                material_texture_entry(11),
-                material_texture_entry(12),
-            ],
+            entries: &material_entries,
         });
         // What a mesh shader reads is visible to that stage as well, where the adapter has
         // one: the GPU-driven path emits its vertices there rather than in a vertex shader,
@@ -3767,63 +3734,59 @@ impl Renderer {
                 }),
                 usage: wgpu::BufferUsages::UNIFORM,
             });
+        let mut entries = vec![
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: uniform.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::TextureView(views[0]),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: wgpu::BindingResource::Sampler(&self.sampler),
+            },
+            wgpu::BindGroupEntry {
+                binding: 3,
+                resource: wgpu::BindingResource::TextureView(views[1]),
+            },
+            wgpu::BindGroupEntry {
+                binding: 4,
+                resource: wgpu::BindingResource::TextureView(views[2]),
+            },
+            wgpu::BindGroupEntry {
+                binding: 5,
+                resource: wgpu::BindingResource::TextureView(views[3]),
+            },
+            wgpu::BindGroupEntry {
+                binding: 6,
+                resource: wgpu::BindingResource::TextureView(views[4]),
+            },
+            wgpu::BindGroupEntry {
+                binding: 7,
+                resource: self.parameters.buffer().as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 8,
+                resource: wgpu::BindingResource::TextureView(views[5]),
+            },
+            wgpu::BindGroupEntry {
+                binding: 9,
+                resource: wgpu::BindingResource::TextureView(views[6]),
+            },
+        ];
+        // The three the Downlevel tier's layout leaves out (see `material_layout`).
+        if self.caps.tier == Tier::Full {
+            entries.extend((10..=12).map(|binding| wgpu::BindGroupEntry {
+                binding,
+                resource: wgpu::BindingResource::TextureView(views[binding as usize - 3]),
+            }));
+        }
         let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("ackee material bind group"),
             layout: &self.material_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: uniform.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(views[0]),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::Sampler(&self.sampler),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: wgpu::BindingResource::TextureView(views[1]),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 4,
-                    resource: wgpu::BindingResource::TextureView(views[2]),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 5,
-                    resource: wgpu::BindingResource::TextureView(views[3]),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 6,
-                    resource: wgpu::BindingResource::TextureView(views[4]),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 7,
-                    resource: self.parameters.buffer().as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 8,
-                    resource: wgpu::BindingResource::TextureView(views[5]),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 9,
-                    resource: wgpu::BindingResource::TextureView(views[6]),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 10,
-                    resource: wgpu::BindingResource::TextureView(views[7]),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 11,
-                    resource: wgpu::BindingResource::TextureView(views[8]),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 12,
-                    resource: wgpu::BindingResource::TextureView(views[9]),
-                },
-            ],
+            entries: &entries,
         });
         Material {
             bind_group,
@@ -8696,6 +8659,59 @@ fn view_proj_view(camera: &FrameCamera) -> Mat4 {
 }
 
 /// A filterable 2D texture visible to fragment shaders.
+/// The material group's entries.
+///
+/// The Downlevel tier is promised sixteen sampled textures a fragment stage, and the forward
+/// pass binds this group and the frame group, so between them they have to fit. The frame
+/// group spends nine of it; this spends seven, and the three maps the Full tier adds are the
+/// ones it has room for.
+///
+/// The Downlevel tier keeps every material extension and loses only the per-texel variation of
+/// four of them: without the packed layer map a material's transmission, thickness, iridescence
+/// thickness and anisotropy are its factors alone, so its glass is still glass and its brushed
+/// metal still stretches -- uniformly. Parallax and the detail normal go with it. That is the
+/// same trade the tier makes for decals, the aerial perspective and the fog's shadows.
+pub(crate) fn material_layout_entries(full: bool) -> Vec<wgpu::BindGroupLayoutEntry> {
+    let uniform = |binding| wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Buffer {
+            ty: wgpu::BufferBindingType::Uniform,
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        },
+        count: None,
+    };
+    let mut entries = vec![
+        uniform(0),
+        material_texture_entry(1),
+        wgpu::BindGroupLayoutEntry {
+            binding: 2,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+            count: None,
+        },
+        material_texture_entry(3),
+        material_texture_entry(4),
+        material_texture_entry(5),
+        material_texture_entry(6),
+        // The global material parameters: one buffer every material points at.
+        uniform(7),
+        // The extension maps a material of any tier can have: clearcoat and sheen.
+        material_texture_entry(8),
+        material_texture_entry(9),
+    ];
+    if full {
+        // The packed layer map, the height map parallax walks, and the detail normal over it.
+        entries.extend([
+            material_texture_entry(10),
+            material_texture_entry(11),
+            material_texture_entry(12),
+        ]);
+    }
+    entries
+}
+
 fn material_texture_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry {
         binding,

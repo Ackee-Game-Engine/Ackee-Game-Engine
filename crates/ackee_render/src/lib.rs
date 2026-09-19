@@ -46,6 +46,7 @@ pub mod shader;
 pub mod shadows;
 mod subsurface;
 pub mod terrain;
+pub mod testing;
 pub mod ui;
 mod virtual_cull;
 pub mod virtual_geometry;

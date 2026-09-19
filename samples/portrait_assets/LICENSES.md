@@ -1,12 +1,20 @@
 # What is in `samples/portrait_assets`, and where it came from
 
-Everything here was written or generated for this repository. **Nothing was downloaded, scanned,
-bought or adapted from anywhere else**: there is no Mixamo animation, no MakeHuman or Blender
-Studio mesh, no purchased character pack, no photographed HDRI, no captured face and no stock
-texture. Ada is arithmetic — her body, her face, her skin, her eyes, her hair and her dress are
-all built by the code in `crates/ackee_character`, and everything that moves her is built by the
-code in `crates/ackee_engine/examples/make_portrait_assets`. There is nothing in this directory
-that cannot be redistributed under the engine's own licence.
+**Everything here can be redistributed under the engine's own licence**, and there are two
+reasons for it rather than one.
+
+Ada's *body* — her mesh, her rig, her skin, her eyes, her teeth, her brows, her lashes and her
+dress — is baked out of `content/humans`, which is a processed subset of **MakeHuman's CC0 asset
+library**. Every piece of it was explicitly released as CC0 by its authors, who are credited in
+`content/humans/LICENSES.md`; the processing that turned it into this character is this
+repository's own code and is likewise CC0. MakeHuman's *application* code is AGPL-3.0 and MPFB's
+is GPL, and none of either was read or ported: what `ackee_character::makehuman` implements is
+file formats.
+
+Everything that *moves* her is still written for this repository and owes nothing to anybody:
+there is no Mixamo animation, no purchased character pack, no photographed HDRI, no captured
+face and no stock texture. The performance is synthesised, the graph is written by hand, the
+clips are arithmetic and the lawn is a heightfield.
 
 Everything but the four files at the bottom of the table is written by
 
@@ -14,18 +22,20 @@ Everything but the four files at the bottom of the table is written by
 cargo run --release -p ackee_engine --example make_portrait_assets
 ```
 
-which writes the same bytes on every machine and every run, and comes to 4.8 MiB.
+which writes the same bytes on every machine and every run, and comes to 15.79 MiB — most of
+it the 2K painted skin, embedded in the model and written loose beside it.
 
 | File | What it is |
 |---|---|
-| `Ada.glb` | Ada herself: the morphed body with the triangles under her dress taken out, the dress fitted to it as a bodice and a skirt, her eyes, teeth and lashes, the fifty-two ARKit shapes, her 23-joint skeleton, her skin and eye maps embedded, the two wardrobe variants, and five clips. Baked by `ackee_character::bake` from the recipe below and the creator's own pack. |
-| `Ada.creator.ron` | The recipe she was baked from: thirteen sliders, the olive skin preset, green eyes, the bob groom and the dress. A hundred and forty bytes that rebuild the eight megabytes above. |
+| `Ada.glb` | Ada herself: the morphed body with the triangles under her dress taken out, the dress fitted to it as a bodice and a skirt, her eyes, teeth, tongue, brows and lashes, the fifty-two ARKit shapes, her 163-joint skeleton, her skin and eye maps embedded, the two wardrobe variants, and five clips. Baked by `ackee_character::bake` from the recipe below and `content/humans`. |
+| `Ada.creator.ron` | The recipe she was baked from: thirteen sliders, the olive skin preset, green eyes, the bob groom and the dress. A few hundred bytes that rebuild everything above. |
 | `Ada.character.ron` | The file that names all of it — model, ragdoll, rig, retarget profile, grooms, cloth region, materials, face joints, shapes, the animation graph she plays, the variant she starts in and where her feet land in the walk cycle. |
 | `Ada.rig.ron`, `Ada.retarget.ron`, `Ada.ragdoll.ron` | Her IK and look-at chains, which joint plays which humanoid role, and the bodies and joints she falls as. All three are worked out from her skeleton by the bake. |
 | `Ada.shapes.ron`, `Ada.cloth.ron`, `Ada.lods.ron` | Which of her morph targets each ARKit shape is (and which of the fifty-two she cannot make), the skirt of the dress, which is the piece that is simulated as cloth, and her one level of detail. |
-| `Ada.bob.ackhair`, `Ada.brows.ackhair`, `Ada.lashes.ackhair` | Guide strands grown on her scalp and brow by `ackee_character::hair` and re-rooted onto the head her sliders gave her. No hair card, no groom file and no scan. |
-| `Ada.Skin.material.ron`, `Ada.Eyes.material.ron`, `Ada.Teeth.material.ron` | The three face materials: skin with a diffusion profile and a pore map, an eye with cornea refraction, and teeth. |
-| `Ada_skin_base_colour.png`, `Ada_skin_occlusion_roughness.png`, `Ada_skin_pores.png`, `Ada_eye.png` | Her maps at 1K, painted by `ackee_character::skin` out of value noise from a fixed seed. They are what a `*.material.ron` names; the `.glb` keeps its own embedded copies so it is a whole character on its own. |
+| `Ada.bob.ackhair` | Guide strands grown on her scalp by `ackee_character::hair` and re-rooted onto the head her sliders gave her. Her brows and lashes are not here: they are geometry on the base now, fitted to her face by the library that drew them. |
+| `Ada.Skin.material.ron`, `Ada.Eyes.material.ron`, `Ada.Teeth.material.ron`, `Ada.Tongue.material.ron`, `Ada.Brows.material.ron`, `Ada.Lashes.material.ron` | One per material the base carries: skin with a diffusion profile and a pore map, an eye with cornea refraction, teeth, a tongue, and the two alpha-cut card sheets. |
+| `Ada_skin_base_colour.png`, `Ada_eye.png` | Her skin and her eye, painted. They come out of `content/humans`, which took them from MakeHuman's CC0 library and scaled them down; the eye was rewritten into the chart the eye material reads. |
+| `Ada_skin_occlusion_roughness.png`, `Ada_skin_pores.png`, `Ada_brows.png`, `Ada_lashes.png` | Her roughness and her pores, generated by `ackee_character::skin` out of value noise from a fixed seed, and the two card sheets, from the CC0 library. They are what a `*.material.ron` names; the `.glb` keeps its own embedded copies so it is a whole character on its own. |
 | `portrait.animgraph.ron` | Her animation graph: an idle, a blend space on `speed` for the stroll, a get-up, and the breath added over all three. Written by `ackee_graph`'s own serializer, so the committed text is the canonical one and the graph editor reopens it unchanged. |
 | `hello.facecap.ron` | The facial performance. **Synthesised, not captured**: a viseme sequence through `ackee_anim::face::visemes_to_performance` for the mouth, with blinks, brows and a smile written over it. Nobody was filmed; no Live Link Face or MediaPipe recording is in this repository. |
 | `terrain/portrait.terrain.ron`, `terrain/portrait_tiles/0_0.tile` | The lawn: one 257 × 257 heightfield tile over 48 m, flat where the room stands and rising 2.2 m past it, with two untextured splat layers. Generated, and small enough to commit — the island in `samples/terrain_assets` is 46 MB and is not copied here. |

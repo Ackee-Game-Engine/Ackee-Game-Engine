@@ -92,11 +92,22 @@ fn hashed(name: &str) -> f64 {
     f64::from(hash)
 }
 
+/// The joints this scene measures, under the names the base's own rig gives them. The base is
+/// MakeHuman's, so they are MakeHuman's: `root` where another rig would say `hips`, `foot.L` for
+/// the ankle and `lowerleg01.L` for the knee, with a twist bone under each that takes no part.
+const HIPS: &str = "root";
+const KNEE: [&str; 2] = ["lowerleg01.L", "lowerleg01.R"];
+const FOOT: [&str; 2] = ["foot.L", "foot.R"];
+
+/// How far the ankle joint rides above the sole in the base's rest pose, in metres. It is what
+/// `Ada.rig.ron` measured and what the foot solver plants the foot by.
+const ANKLE_HEIGHT: f32 = 0.08;
+
 /// Where along the knee-to-ankle segment the ragdoll's shin capsule begins and ends, as
-/// fractions of it. `Ada.ragdoll.ron` puts a 67 mm capsule of 287 mm centred 211 mm below the
-/// knee on a 420 mm shin, so the capsule covers the middle of the leg and stops short of both
-/// joints, where the thigh's capsule and the foot take over.
-const SHIN_CAPSULE: (f32, f32) = (0.16, 0.84);
+/// fractions of it. `Ada.ragdoll.ron` puts a 229 mm capsule of 93 mm radius centred 113 mm
+/// below the knee, which on this base's 420 mm shin reaches from the knee to just past halfway
+/// down; below that the foot's own body takes over.
+const SHIN_CAPSULE: (f32, f32) = (0.0, 0.55);
 
 /// How far a point is from the segment `a`-`b`.
 fn distance_to_segment(point: Vec3, a: Vec3, b: Vec3) -> f32 {
@@ -199,7 +210,7 @@ fn run() -> Observed {
         // The feet, while she is walking up the slope. The lower of the two is the planted
         // one, and the ground under it is the heightfield the foot rays hit.
         if STROLL.contains(&frame) {
-            let planted = ["leftFoot", "rightFoot"]
+            let planted = FOOT
                 .iter()
                 .filter_map(|joint| socket_transform(world, ada, joint))
                 .map(|(position, _)| position)
@@ -207,14 +218,13 @@ fn run() -> Observed {
             if let Some(planted) = planted
                 && let Some(ground) = terrain_sample(world, planted.x, planted.z)
             {
-                // The ankle joint rides 85 mm above the sole in the base's rest pose.
-                out.soles.push(planted.y - ground.height - 0.085);
+                out.soles.push(planted.y - ground.height - ANKLE_HEIGHT);
             }
 
             // The skirt against her shins. The solver's capsules are the ragdoll's, so the
             // axis to measure against is the segment from each knee to the ankle below it.
             let shins: Vec<(Vec3, Vec3)> =
-                [("leftLowerLeg", "leftFoot"), ("rightLowerLeg", "rightFoot")]
+                [(KNEE[0], FOOT[0]), (KNEE[1], FOOT[1])]
                     .iter()
                     .filter_map(|(knee, ankle)| {
                         let (knee, _) = socket_transform(world, ada, knee)?;
@@ -240,7 +250,7 @@ fn run() -> Observed {
         }
 
         // The knockdown, measured from the ground under her hips rather than from zero.
-        if let Some((hips, _)) = socket_transform(world, ada, "hips")
+        if let Some((hips, _)) = socket_transform(world, ada, HIPS)
             && let Some(ground) = terrain_sample(world, hips.x, hips.z)
         {
             let above = hips.y - ground.height;
@@ -603,10 +613,10 @@ fn a_foot_ray_should_not_stop_in_the_characters_own_ragdoll() {
     }
     let world = game.world();
     let ada = support::named(world, "Ada");
-    for joint in ["leftFoot", "rightFoot"] {
+    for joint in FOOT {
         let (ankle, _) = socket_transform(world, ada, joint).expect("an ankle");
         let ground = terrain_sample(world, ankle.x, ankle.z).expect("ground under her");
-        let sole = ankle.y - 0.085 - ground.height;
+        let sole = ankle.y - ANKLE_HEIGHT - ground.height;
         assert!(
             sole.abs() < 0.02,
             "the {joint} sole is {sole} m off the flat lawn she is standing on"

@@ -11,6 +11,8 @@
 
 use std::fmt;
 
+use ackee_asset::animation::Skeleton;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Side {
     Left,
@@ -162,6 +164,19 @@ impl HumanoidRole {
     /// The role a tool's bone name stands for, across the conventions of Mixamo, Blender
     /// (Rigify and plain `.L`/`.R` names), Unreal's mannequin and VRM.
     pub fn from_name(name: &str) -> Option<Self> {
+        Self::from_name_in(name, Dialect::Common)
+    }
+
+    /// The same, for a skeleton whose dialect is already known.
+    pub fn from_name_in(name: &str, dialect: Dialect) -> Option<Self> {
+        if dialect == Dialect::MakeHuman {
+            // `Some(None)` is a name the MakeHuman rig has and no role wants — a twist bone, a
+            // second neck segment, a face muscle. It must stop here rather than fall through,
+            // or the common rules claim `shoulder01.L` as a shoulder on top of `clavicle.L`.
+            if let Some(role) = makehuman(name) {
+                return role;
+            }
+        }
         let lower = name.to_ascii_lowercase();
         // Namespaces and rig prefixes: `mixamorig:`, `Armature|`, `DEF-`, `J_Bip_L_`.
         let lower = lower.rsplit([':', '|']).next().unwrap_or(&lower);
@@ -215,6 +230,144 @@ impl HumanoidRole {
         };
         limb.or_else(|| finger(side, stem, number))
     }
+}
+
+/// A naming convention that one bone name cannot be told apart from another's.
+///
+/// Almost every rig can be recognised a bone at a time, which is what [`HumanoidRole::from_name`]
+/// does. MakeHuman's cannot, for one reason: its spine is numbered **from the pelvis up**, so
+/// `spine01` is the bone the clavicles hang off and `spine05` is the lumbar one — the exact
+/// opposite of Unreal's `spine_01`, which is the lumbar one. The same five characters mean two
+/// different bones, and no rule over that name alone can be right for both.
+///
+/// So the convention is decided once, over the whole skeleton, and every name is then read in
+/// it. [`Dialect::detect`] asks for three bones that no other rig in the wild has together.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum Dialect {
+    /// Mixamo, Rigify, Blender `.L`/`.R`, Unreal's mannequin, VRM.
+    #[default]
+    Common,
+    /// MakeHuman's default rig, and the variants it ships beside it.
+    MakeHuman,
+}
+
+impl Dialect {
+    /// The convention a set of joint names is written in.
+    pub fn detect<'a>(names: impl IntoIterator<Item = &'a str>) -> Self {
+        let (mut spine05, mut upperarm, mut root) = (false, false, false);
+        for name in names {
+            spine05 |= name.eq_ignore_ascii_case("spine05");
+            upperarm |= name.eq_ignore_ascii_case("upperarm01.L");
+            root |= name.eq_ignore_ascii_case("root");
+        }
+        match spine05 && upperarm && root {
+            true => Self::MakeHuman,
+            false => Self::Common,
+        }
+    }
+
+    /// The convention a skeleton is written in.
+    pub fn of(skeleton: &Skeleton) -> Self {
+        Self::detect(skeleton.joints.iter().map(|joint| joint.name.as_str()))
+    }
+}
+
+/// MakeHuman's default rig, bone by bone.
+///
+/// `None` means "not a MakeHuman name, try the usual rules"; `Some(None)` means "a MakeHuman
+/// bone that plays no humanoid role", which is most of them — the rig is 163 bones and over
+/// fifty of those are face muscles, a tongue and a pair of breasts.
+///
+/// The choices that are choices rather than transcription:
+///
+/// - `root` is the hips. MakeHuman's rig has no bone called hips or pelvis at the base of the
+///   spine; `pelvis.L` and `pelvis.R` are the two hip helpers that carry the legs.
+/// - Of the five spine bones, `spine05` (the lumbar one, at the pelvis), `spine03` and
+///   `spine01` (which carries the clavicles) are the spine, the chest and the upper chest. The
+///   two in between play no role of their own: there are three roles and five bones.
+/// - Of `neck01`, `neck02` and `neck03`, the first is the neck.
+/// - `upperarm02`, `lowerarm02`, `upperleg02` and `lowerleg02` are twist bones and take no
+///   role, or a clip retargeted onto the arm would be applied to it twice.
+/// - `shoulder01.L` sits between the clavicle and the arm and is likewise skipped; the
+///   shoulder role is `clavicle.L`, which is the bone a shoulder-shrug curve means.
+/// - `toe1-1` — the base of the big toe — is the toes. MakeHuman has no single ball-of-the-foot
+///   bone, and five toes of three segments each cannot all be one role.
+fn makehuman(name: &str) -> Option<Option<HumanoidRole>> {
+    use HumanoidRole as R;
+    let (side, core) = match name.rsplit_once('.') {
+        Some((core, "L")) => (Some(Side::Left), core),
+        Some((core, "R")) => (Some(Side::Right), core),
+        _ => (None, name),
+    };
+    let Some(side) = side else {
+        return match core {
+            "root" => Some(Some(R::Hips)),
+            "spine05" => Some(Some(R::Spine)),
+            "spine03" => Some(Some(R::Chest)),
+            "spine01" => Some(Some(R::UpperChest)),
+            "neck01" => Some(Some(R::Neck)),
+            "head" => Some(Some(R::Head)),
+            "jaw" => Some(Some(R::Jaw)),
+            "spine02" | "spine04" | "neck02" | "neck03" | "special01" | "special03"
+            | "special04" | "oris01" | "oris02" | "oris05" | "oris06" | "tongue00" | "tongue01"
+            | "tongue02" | "tongue03" | "tongue04" => Some(None),
+            _ => None,
+        };
+    };
+    if let Some(finger) = makehuman_finger(side, core) {
+        return Some(Some(finger));
+    }
+    match core {
+        "eye" => Some(Some(R::Eye(side))),
+        "clavicle" => Some(Some(R::Shoulder(side))),
+        "upperarm01" => Some(Some(R::UpperArm(side))),
+        "lowerarm01" => Some(Some(R::LowerArm(side))),
+        "wrist" => Some(Some(R::Hand(side))),
+        "upperleg01" => Some(Some(R::UpperLeg(side))),
+        "lowerleg01" => Some(Some(R::LowerLeg(side))),
+        "foot" => Some(Some(R::Foot(side))),
+        "toe1-1" => Some(Some(R::Toes(side))),
+        "shoulder01" | "upperarm02" | "lowerarm02" | "upperleg02" | "lowerleg02" | "pelvis"
+        | "breast" => Some(None),
+        _ if MAKEHUMAN_UNUSED
+            .iter()
+            .any(|prefix| core.starts_with(prefix)) =>
+        {
+            Some(None)
+        }
+        _ => None,
+    }
+}
+
+/// The families of MakeHuman bone that no humanoid role wants: the other toes, the palm, the
+/// face muscles and the tongue.
+const MAKEHUMAN_UNUSED: [&str; 10] = [
+    "toe",
+    "metacarpal",
+    "special",
+    "oris",
+    "oculi",
+    "levator",
+    "orbicularis",
+    "risorius",
+    "temporalis",
+    "tongue",
+];
+
+/// `finger<N>-<S>`: the thumb is 1 and the little finger 5, and the segment counts from the
+/// palm.
+fn makehuman_finger(side: Side, core: &str) -> Option<HumanoidRole> {
+    let (number, segment) = core.strip_prefix("finger")?.split_once('-')?;
+    let finger = match number {
+        "1" => Finger::Thumb,
+        "2" => Finger::Index,
+        "3" => Finger::Middle,
+        "4" => Finger::Ring,
+        "5" => Finger::Little,
+        _ => return None,
+    };
+    let segment: u8 = segment.parse().ok()?;
+    Some(HumanoidRole::Finger(side, finger, segment.clamp(1, 3) - 1))
 }
 
 /// The side a name carries as a prefix (`left`, `l_`) or a suffix (`.l`, `_r`, `-l`), and

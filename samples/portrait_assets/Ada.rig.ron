@@ -2,62 +2,62 @@
     limbs: [
         (
             name: "left_arm",
-            root: "leftUpperArm",
-            mid: "leftLowerArm",
-            end: "leftHand",
+            root: "upperarm01.L",
+            mid: "lowerarm01.L",
+            end: "wrist.L",
             pole: (0.0, -0.3, 1.0),
         ),
         (
             name: "left_leg",
-            root: "leftUpperLeg",
-            mid: "leftLowerLeg",
-            end: "leftFoot",
+            root: "upperleg01.L",
+            mid: "lowerleg01.L",
+            end: "foot.L",
             pole: (0.0, 0.0, -1.0),
         ),
         (
             name: "right_arm",
-            root: "rightUpperArm",
-            mid: "rightLowerArm",
-            end: "rightHand",
+            root: "upperarm01.R",
+            mid: "lowerarm01.R",
+            end: "wrist.R",
             pole: (0.0, -0.3, 1.0),
         ),
         (
             name: "right_leg",
-            root: "rightUpperLeg",
-            mid: "rightLowerLeg",
-            end: "rightFoot",
+            root: "upperleg01.R",
+            mid: "lowerleg01.R",
+            end: "foot.R",
             pole: (0.0, 0.0, -1.0),
         ),
     ],
     feet: [
         (
             limb: "left_leg",
-            toes: Some("leftToes"),
+            toes: Some("toe1-1.L"),
             ankle_height: 0.08,
             max_step: 0.35,
             max_slope: 0.7,
         ),
         (
             limb: "right_leg",
-            toes: Some("rightToes"),
+            toes: Some("toe1-1.R"),
             ankle_height: 0.08,
             max_step: 0.35,
             max_slope: 0.7,
         ),
     ],
-    pelvis: Some("hips"),
+    pelvis: Some("root"),
     pelvis_max_drop: 0.25,
     look_at: [
         (
             name: "head",
             joints: [
                 (
-                    joint: "upperChest",
+                    joint: "spine01",
                     share: 0.15,
                     limit: 0.25,
                 ),
                 (
-                    joint: "neck",
+                    joint: "neck01",
                     share: 0.4,
                     limit: 0.5,
                 ),
@@ -73,7 +73,7 @@
             name: "left_eye",
             joints: [
                 (
-                    joint: "leftEye",
+                    joint: "eye.L",
                     share: 1.0,
                     limit: 0.6,
                 ),
@@ -84,7 +84,7 @@
             name: "right_eye",
             joints: [
                 (
-                    joint: "rightEye",
+                    joint: "eye.R",
                     share: 1.0,
                     limit: 0.6,
                 ),

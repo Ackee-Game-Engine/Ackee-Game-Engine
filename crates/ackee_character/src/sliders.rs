@@ -193,8 +193,41 @@ pub const SLIDERS: [Slider; 16] = [
     },
 ];
 
-/// The slider of that name, if the base has one.
+/// Sliders a base may carry that the generated figure cannot draw.
+///
+/// The generated figure is arithmetic, and there is no honest arithmetic for "twenty years
+/// older" or "more male" — those are shapes somebody measured off people. The MakeHuman base
+/// has both, as macro targets, so the creator needs to know their labels and their panels
+/// without [`SLIDERS`] growing entries that [`field`] would have to answer for. A base says
+/// which sliders it has by the morph targets it carries; this table only says what to call
+/// them.
+pub const EXTRA_SLIDERS: [Slider; 2] = [
+    Slider {
+        name: "gender",
+        label: "Gender",
+        group: Group::Body,
+        region: Region::Whole,
+        two_sided: true,
+    },
+    Slider {
+        name: "age",
+        label: "Age",
+        group: Group::Body,
+        region: Region::Whole,
+        two_sided: true,
+    },
+];
+
+/// The slider of that name, if any base has one.
 pub fn slider(name: &str) -> Option<&'static Slider> {
+    SLIDERS
+        .iter()
+        .chain(EXTRA_SLIDERS.iter())
+        .find(|s| s.name == name)
+}
+
+/// The slider of that name the *generated* figure has, which is the set [`field`] answers for.
+pub fn generated(name: &str) -> Option<&'static Slider> {
     SLIDERS.iter().find(|s| s.name == name)
 }
 

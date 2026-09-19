@@ -1,7 +1,7 @@
 # The character creator
 
 A character starts as a **base** — one skinned model with sliders — and becomes a person through a
-**recipe**: sixteen numbers, a skin, an eye colour, a haircut and an outfit. Baking the recipe
+**recipe**: eighteen numbers, a skin, an eye colour, a haircut and an outfit. Baking the recipe
 writes a self-contained character: a glTF, its levels of detail, a ragdoll, a rig, a retarget
 profile, its materials, its maps, its grooms and the `*.character.ron` that names them all.
 
@@ -12,7 +12,8 @@ what follows is the API and the file formats, which is all of it.
 
 ## The pack
 
-`content/humans` is a content pack: a base, an index, three outfits and six grooms.
+`content/humans` is a content pack: a base, an index, six painted skins, five painted eye maps,
+three outfits and four grooms.
 
 ```ron
 // content/humans/pack.ron
@@ -20,54 +21,93 @@ what follows is the API and the file formats, which is all of it.
     name: "ackee",
     base: "base.humanbase.glb",
     sliders: [
-        (name: "height", label: "Height", group: Body, region: Whole,
-         minimum: -1.0, maximum: 1.0, two_sided: false),
-        // ... fifteen more
+        (name: "gender", label: "Gender", group: Body, region: Whole,
+         minimum: -1.0, maximum: 1.0, two_sided: true),
+        // ... seventeen more
     ],
     skins: [
-        (name: "porcelain", label: "Porcelain", melanin: 0.06, redness: 0.55, roughness: 0.48),
+        (name: "porcelain", label: "Porcelain", melanin: 0.06, redness: 0.55, roughness: 0.48,
+         texture: Some("skins/porcelain.png")),
         // ... five more
     ],
     eyes: [
-        (name: "brown", colour: (0.135, 0.07, 0.03)),
+        (name: "brown", colour: (0.135, 0.07, 0.03), texture: Some("eyes/brown.png")),
         // ... five more
     ],
     grooms: [
-        (name: "short_crop", file: "hair/short_crop.ackhair", joint: "head", always: false),
-        (name: "brows", file: "hair/brows.ackhair", joint: "head", always: true),
-        (name: "lashes", file: "hair/lashes.ackhair", joint: "head", always: true),
+        (name: "bob", file: "hair/bob.ackhair", joint: "head", always: false),
         // ... three more hairstyles
     ],
     outfits: [
-        (name: "casual", label: "T-shirt and trousers", file: "outfits/casual.glb"),
-        (name: "dress", label: "Dress", file: "outfits/dress.glb", cloth: Some((
-            mesh: "dress", stiffness: 0.85, bending: 0.12, damping: 0.03,
-            max_distance: 0.22, self_collision: false, wind: 1.0,
-        ))),
-        (name: "jacket", label: "Jacket", file: "outfits/jacket.glb"),
+        (name: "casual", label: "Casual suit", file: "outfits/casual.glb"),
+        (name: "dress", label: "Elegant dress", file: "outfits/dress.glb", cloth: [
+            (mesh: "skirt", stiffness: 0.85, bending: 0.12, damping: 0.03,
+             max_distance: 0.22, self_collision: false, wind: 1.0),
+        ]),
+        (name: "jacket", label: "Sports jacket", file: "outfits/jacket.glb"),
+    ],
+    parts: [
+        (material: "Brows", template: Masked, base_color: (1.0, 1.0, 1.0, 1.0), roughness: 0.45,
+         double_sided: true, alpha_cutoff: 0.06, texture: Some("brows")),
+        // ... Eyes, Teeth, Tongue and Lashes
+    ],
+    credits: [
+        "Copyright (C) 2020 Data Collection AB, https://www.datacollection.se",
+        // ... the other two the base's own files name
     ],
 )
 ```
 
-A groom with `always: true` is worn by every character whatever the recipe says — brows and lashes.
-An outfit with a `cloth` block is simulated where it is painted; only the dress is.
+A `texture` on a skin or an eye colour is an image inside the pack, used in place of the atlas
+those numbers would otherwise have generated. `parts` says how to shade each material the base
+carries beside the skin — the eyes, the teeth, the tongue, the brows and the lashes — and
+`credits` is whoever the pack's own files credit, which its `LICENSES.md` repeats.
 
-**Everything in the pack is generated**, by `crates/ackee_engine/examples/make_human_assets`, which
-is code in this repository. The base human is arithmetic, its skin and eyes are arithmetic, its
-clothes are offset shells of its own surface and its hair is curves grown on its scalp. Nothing
-was downloaded, scanned, bought or adapted, so every file is this repository's own work and is
-CC0 — which is what `content/humans/LICENSES.md` says, file by file.
+An outfit's `cloth` is a list, one entry per piece of the garment that simulates. Only the dress
+has one, and it names the `skirt` piece rather than the whole dress.
 
-Regenerating it is one command:
+**No groom in this pack is `always: true`.** Brows and lashes are geometry on the base — alpha-cut
+card sheets fitted through their own proxy files — rather than strand grooms, so nothing is worn
+whatever the recipe says. The field stays because a pack that grooms its brows can still set it.
+
+The three outfits are MakeHuman garments fitted through their `.mhclo`: `casual` is
+`female_casualsuit01`, `dress` is `female_elegantsuit01` and `jacket` is `female_sportsuit01`. The
+dress is cut at the hip into a skinned `dress` piece and a simulated `skirt` piece of 256 vertices
+and 252 particles. The names `casual`, `dress` and `jacket`, and the piece names `dress` and
+`skirt`, are the ones they always were.
+
+### Where the pack comes from
+
+`content/humans` is a **processed subset of MakeHuman's CC0 asset library**, built by
+`crates/ackee_engine/examples/make_human_assets`. The library itself is not committed:
+`scripts/fetch-makehuman.ps1` (or `scripts/fetch-makehuman.sh`) unpacks it into
+`target/makehuman-src/` — MakeHuman's system asset pack, the `skins01`, `faceunits01`,
+`eyebrows01` and `eyelashes01` community packs, and MPFB's `src/mpfb/data/` directory by sparse
+clone. The scripts are run by hand: nothing in the build, the tests or CI downloads anything.
+
+Everything used was explicitly released as CC0, which is what `content/humans/LICENSES.md` says,
+file by file. MakeHuman's application code is AGPL-3.0 and MPFB's is GPL, and **none of either was
+read or ported**: `crates/ackee_character/src/makehuman/` implements six file formats — Wavefront
+OBJ with groups, `.target` and `.target.gz`, `.mhclo`, `.mhmat`, and the rig and skin-weight
+JSON — from the data files themselves and from the published description of each.
+
+Rebuilding the pack is two commands, the first of them once:
 
 ```sh
+scripts/fetch-makehuman.ps1   # or scripts/fetch-makehuman.sh
 cargo run --release -p ackee_engine --example make_human_assets
 ```
 
 It prints the base's vertex, triangle, joint, primitive and morph-target counts, each groom's
-strands, each outfit's vertices and how many body vertices it hides, then every file it wrote with
-its size, and asserts the whole pack stays inside 12 MiB — it is committed, so it has to stay
-small. It then bakes one sample character as a check that it can be, and writes nothing.
+strands, each outfit's pieces and vertices and how much of the body it hides, then every file it
+wrote with its size, and asserts the whole pack stays inside 40 MiB — it is committed, so it has
+to stay small. It then bakes one sample character as a check that it can be, and writes nothing.
+The pack as committed is 37.14 MiB, 30 of which are the six 2048² skins.
+
+With no library on the disk the generator falls back to the base `ackee_character` builds out of
+arithmetic: a figure whose surface, skin, eyes, clothes and hair are all computed, which needs
+nothing downloaded and is what the crate's own tests use. That fallback writes a different and
+much smaller pack, so the generator says which of the two it is doing, loudly.
 
 ## The base
 
@@ -79,6 +119,14 @@ A base is a `.glb`. It opens in any viewer, and its morph targets are exactly tw
 A target whose name is neither is refused when the base is read, because a creator that silently
 ignored a shape would bake a character missing it.
 
+The shipped base is MakeHuman's hm08 mesh: 20,421 vertices and 35,944 triangles in six primitives
+— `Body`, `Eyes`, `Teeth`, `Tongue`, `Brows` and `Lashes` — on 163 joints, 1.659 m tall, with 88
+morph targets, which is eighteen sliders as thirty-six targets and the fifty-two ARKit
+expressions. MakeHuman's own naming survives on the skeleton (`root`, `spine01`–`spine05`,
+`neck01`–`neck03`, `head`, `jaw`, `eye.L`, `clavicle.L`, `upperarm01.L`, `wrist.L`,
+`upperleg01.L`, `foot.L`, `finger2-1.L` and the rest), and all fifty-five humanoid roles resolve
+on it.
+
 A slider is a **displacement field**: a function from a point in the figure's space to the metres
 that point moves, never a scale on a joint. Two things follow. Vertices that share a position get
 the same displacement, so the seams between the body, the head and an outfit stay shut. And a
@@ -86,32 +134,48 @@ shape can be evaluated on a mesh it was not authored on, which is how outfits an
 the body.
 
 A slider with no `-` target applies its `+` target at a negative weight, which is exactly the
-opposite shape. Two of them have their own: **weight** and **muscle**, because being thin is not
-being heavy backwards.
+opposite shape. Every slider of the shipped base has one, because MakeHuman has a real shape in
+both directions: being thin is not being heavy backwards, and a short figure is not a tall one
+run in reverse either.
 
-The sixteen sliders of the shipped base, each from −1 to 1:
+The eighteen sliders of the shipped base, each from −1 to 1:
 
 | Panel | Sliders |
 |---|---|
-| Body | `height`, `weight`, `muscle`, `shoulderWidth`, `hipWidth`, `legLength`, `headSize` |
+| Body | `gender`, `age`, `height`, `weight`, `muscle`, `shoulderWidth`, `hipWidth`, `legLength`, `headSize` |
 | Face | `jawWidth`, `chinLength`, `noseLength`, `noseWidth`, `eyeSize`, `eyeSpacing`, `lipFullness`, `cheekbones`, `browHeight` |
 
-Each names a **region** — face, body or whole — and its shape is multiplied by that region's weight
-(a smoothstep across a band from the neck to the jaw) **before it is stored**. That is the one
-liberty the base takes with the plan, and it is worth taking: the target in the file is then the
-shape the slider actually applies, so the base is correct in any viewer, and `face.headSize+` does
-not store a displacement over the whole body that would be multiplied away a moment later.
+`gender` and `age` are the two the older sixteen did not have: `gender` runs the whole figure from
+MakeHuman's female shape to its male one, and `age` from a child's proportions to an old person's.
+The other sixteen keep their names exactly, so a recipe written against the earlier pack still
+loads.
 
-Nine of the fifty-two expressions are named and empty on the generated base: the eight `eyeLook*`
-shapes, because the eyes turn on their own joints and a shape duplicating that would fight it,
-and `tongueOut`, because the figure has no tongue. All fifty-two names exist, so a performance
-addresses them all.
+Five of them — `gender`, `age`, `height`, `weight` and `muscle` — are **macro** sliders, and they
+are built differently from the rest. MakeHuman states a macro as the whole figure at one corner of
+its space rather than as a displacement, so the base is baked at MakeHuman's own default human
+(every factor at a half, the three ethnicities at a third each) and each macro target is the
+figure at that slider's corner minus that neutral figure. That is exact for one slider at a time
+and approximate for two at once, which `crates/ackee_character/src/makehuman/build.rs` sets out in
+full. The face sliders are MakeHuman's detail targets, which are additive displacement fields
+already and carry across unchanged.
+
+Each slider names a **region** — face, body or whole — and its shape is multiplied by that
+region's weight (a smoothstep across a band from the neck to the jaw) **before it is stored**.
+That is the one liberty the base takes with the plan, and it is worth taking: the target in the
+file is then the shape the slider actually applies, so the base is correct in any viewer, and
+`face.headSize+` does not store a displacement over the whole body that would be multiplied away
+a moment later.
+
+Eight of the fifty-two expressions are named and empty on the shipped base: the four `eyeLook*`
+pairs, because the eyes turn on their own joints and a shape duplicating that would fight it.
+`tongueOut` has a shape, because the base has a tongue. All fifty-two names exist, so a
+performance addresses them all.
 
 ## A recipe
 
 A `*.creator.ron` is not a character — it is the instructions for one. Keeping the two apart is
-what lets a character be rebuilt when the base improves, and what makes a saved character a
-hundred bytes rather than eight megabytes.
+what lets a character be rebuilt when the base improves, and what makes a saved character a few
+hundred bytes rather than several megabytes.
 
 ```ron
 // Ada.creator.ron
@@ -136,7 +200,7 @@ hundred bytes rather than eight megabytes.
 | `sliders` | Slider values by name. A slider not mentioned is at zero |
 | `skin` | A preset name, with optional `melanin`, `redness` and `roughness` overriding it |
 | `eyes` | A colour name, with an optional linear-RGB `tint` in its place |
-| `hair` | The groom on the head, with optional root and tip colours. Brows and lashes come with the base |
+| `hair` | The groom on the head, with optional root and tip colours. Brows and lashes are part of the base mesh and are not chosen here |
 | `outfits` | Outfits of the pack, worn together, in the order listed |
 
 **Nothing is clamped.** A slider outside its range, a groom the pack does not have, a skin preset
@@ -167,7 +231,7 @@ let written = baked.write(Path::new("assets/characters"))?;
 | `sizes` | 1024 / 256 / 256 | The skin atlas, the pore map and the iris chart |
 | `levels` | `[0.5, 0.2]` | The fraction of the triangles each level below the first keeps |
 | `screen_heights` | `[1.0, 0.4, 0.15]` | Where each level starts being used, the first included; one longer than `levels` |
-| `micro_tiling` | 16.0 | How many times the pore map repeats across the skin atlas |
+| `micro_tiling` | 52.0 | How many times the pore map repeats across the skin atlas |
 | `mass` | 70.0 | What the ragdoll weighs, in kilograms |
 
 `BakeOptions::small()` is the same thing with 64/32/32 maps and one level — a bake a test can
@@ -177,7 +241,7 @@ For a recipe named `Ada`, a default bake writes:
 
 | File | |
 |---|---|
-| `Ada.glb` | The character: five primitives, one skeleton, the sliders applied, the fifty-two expressions kept |
+| `Ada.glb` | The character: eight meshes (the base's six and the dress's two), one skeleton, the sliders applied, the fifty-two expressions kept |
 | `Ada_lod1.glb`, `Ada_lod2.glb` | The lower levels |
 | `Ada.lods.ron` | Which level starts at which screen height |
 | `Ada.shapes.ron` | Which morph target each ARKit shape is, and which the rig cannot make |
@@ -185,16 +249,16 @@ For a recipe named `Ada`, a default bake writes:
 | `Ada.retarget.ron` | The humanoid roles its joints play |
 | `Ada.rig.ron` | The IK chains, look-at chains and feet |
 | `Ada.ragdoll.ron` | Bone shapes, masses, limits and drives |
-| `Ada.bob.ackhair`, `Ada.brows.ackhair`, `Ada.lashes.ackhair` | The grooms, re-rooted onto this character's head |
-| `Ada.Skin.material.ron`, `Ada.Eyes.material.ron`, `Ada.Teeth.material.ron` | The face materials |
-| `Ada_skin_base_colour.png`, `Ada_skin_occlusion_roughness.png`, `Ada_skin_pores.png`, `Ada_eye.png` | The generated maps, loose beside the character for the material files to name |
+| `Ada.bob.ackhair` | The groom, re-rooted onto this character's head; one file per groom worn |
+| `Ada.Skin.material.ron`, `Ada.Eyes.material.ron`, `Ada.Teeth.material.ron`, `Ada.Tongue.material.ron`, `Ada.Brows.material.ron`, `Ada.Lashes.material.ron` | One per material the base carries |
+| `Ada_skin_base_colour.png`, `Ada_skin_occlusion_roughness.png`, `Ada_skin_pores.png`, `Ada_eye.png`, `Ada_brows.png`, `Ada_lashes.png` | The maps, loose beside the character for the material files to name |
 | `Ada.creator.ron` | The recipe, so the character can be rebuilt |
 | `Ada.character.ron` | The list that names all of the above |
 | `LICENSES.md` | What each file is and that it is CC0 |
 
-A character at 1K maps comes to under 8 MiB across about twenty files, the images being most of
-it — they are embedded in the `.glb` and written loose beside it, the loose copies being what the
-material files point at.
+A character at 1K maps comes to 18.84 MiB across 24 files, the images being most of it — they are
+embedded in the `.glb` and written loose beside it, the loose copies being what the material files
+point at.
 
 The `*.creator.ron` is deliberately **not** one of the character's references, so `ackee cook`
 leaves it out of the pack: it is what the character was made from rather than part of one, and
@@ -232,11 +296,15 @@ Grooms move **rigidly by the displacement of their root**. Moving each point by 
 vertex would stretch a ponytail towards whatever part of the head happened to be closest to its
 tip; moving the whole strand by its root keeps the cut.
 
-Skin and eyes are generated from three numbers and a colour: a base colour atlas, an
-occlusion-and-roughness map (occlusion in red, roughness in green), a tiling pore normal map, and
-an iris chart that is both the sclera and the iris the `Eye` template wants. A generated map is a
-map this repository owns, and it is the only way a slider can change skin tone without shipping
-six atlases.
+Skin and eyes are painted where the pack paints them and generated where it does not. A skin
+preset or an eye colour may name a texture — this pack paints all six skins at 2048² and five eye
+maps for its six colours, amber and hazel sharing MakeHuman's light brown, which is the one it
+does not paint — and the bake writes that image in place of the atlas it would otherwise have
+generated. Where there is no texture, the three numbers (melanin, redness, roughness) and the iris
+colour generate a base colour atlas and an iris chart instead, which is how a skin tone moved off
+its preset still has a map. The occlusion-and-roughness map (occlusion in red, roughness in
+green), the tiling pore normal map, and the brow and lash sheets the base carries are written
+either way. The eye image is both the sclera and the iris the `Eye` template wants.
 
 The lower levels come from a simplifier of the creator's own, not the engine's. The virtual
 geometry simplifier is free to put the survivor of an edge collapse at the midpoint of the edge,
@@ -301,9 +369,10 @@ every model it names, and `ackee cook` packs the lot.
 
 ## Bringing your own base
 
-MakeHuman's base mesh and target library, and Blender Studio's human base meshes, are CC0 and
-either makes a fine base for the creator. **They are not in this repository.** Fetch them yourself
-and point `ackee_character::makehuman_import` at them with a `*.humanbase.ron` table:
+The shipped pack is one base, and a base somebody already has is another. Blender Studio's human
+base meshes are CC0, so is MakeHuman's target library laid out by hand, and either makes a fine
+base for the creator. **Those files are not in this repository.** Fetch them yourself and point
+`ackee_character::makehuman_import` at them with a `*.humanbase.ron` table:
 
 ```ron
 // mh.humanbase.ron
@@ -341,17 +410,17 @@ the same proxy binding an outfit is fitted with.
 let base = ackee_character::makehuman_import::import(Path::new("mh.humanbase.ron"), "mh")?;
 ```
 
-Two formats are implemented here and nothing else. Wavefront OBJ is a published format older than
-most of us; a `.target` is one `<vertex index> <dx> <dy> <dz>` per line with `#` comments, which
-this module implements from that sentence. Vertices are deliberately **not** split by texture
-coordinate, because a `.target` addresses the OBJ's vertex numbers and splitting them would put
-the deltas on the wrong vertices.
+Two formats are implemented on this path and nothing else. Wavefront OBJ is a published format
+older than most of us; a `.target` is one `<vertex index> <dx> <dy> <dz>` per line with `#`
+comments, which this module implements from that sentence. Vertices are deliberately **not** split
+by texture coordinate, because a `.target` addresses the OBJ's vertex numbers and splitting them
+would put the deltas on the wrong vertices.
 
 **MakeHuman's application code is AGPL-3.0 and MPFB's is GPL. None of it was read and none of it
-was ported.** Community-made clothes and hair are licensed one by one and are never assumed to be
-free, which is the other reason this pack's outfits and grooms are generated rather than
-collected. Whatever you fetch, list it and its licence in a `LICENSES.md` beside it — `ackee
-import` warns when a model is not in one.
+was ported.** Community-made clothes and hair outside the packs that were released as CC0 are
+licensed one by one and are never assumed to be free, which is why `content/humans` is built from
+those packs and nothing else. Whatever you fetch, list it and its licence in a `LICENSES.md`
+beside it — `ackee import` warns when a model is not in one.
 
 ## What is not there yet
 
@@ -362,5 +431,5 @@ import` warns when a model is not in one.
   [3D rendering](rendering.md#skin-eyes-and-teeth)); the bake writes a base colour, an
   occlusion-and-roughness map, a pore normal and an iris, and a material that wants the other two
   names files of its own.
-- **One base, one body type.** The shipped pack is a single 1.75 m figure with sixteen sliders.
+- **One base, one body type.** The shipped pack is a single 1.659 m figure with eighteen sliders.
   Bringing a richer base is the import path above.

@@ -112,6 +112,8 @@ gltf = { version = "1.4", features = [
 kira = { version = "0.12", default-features = false, features = ["cpal", "wav", "pcm"] }
 libloading = "0.8.9"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "hdr"] }
+# MakeHuman ships its morph target library gzipped, and the character importer reads it.
+flate2 = "1.1"
 pollster = "1.0"
 # Light baking runs probes in parallel.
 rayon = "1.11"

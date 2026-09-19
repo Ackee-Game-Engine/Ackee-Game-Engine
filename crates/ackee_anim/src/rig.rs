@@ -322,11 +322,16 @@ impl Rig {
                 mid: find(&limb.name, &limb.mid)?,
                 end: find(&limb.name, &limb.end)?,
             };
-            if skeleton.joints[chain.mid].parent != Some(chain.root)
-                || skeleton.joints[chain.end].parent != Some(chain.mid)
+            // Descendant rather than child: a rig that came with an asset library puts twist
+            // bones between the shoulder and the elbow, and a limb whose three joints had to
+            // be adjacent would refuse every one of them. The solver never needed adjacency —
+            // it reads the three joints' model-space positions and writes back model-space
+            // rotations, so whatever sits between them comes along with its own local rotation
+            // untouched, which is what a twist bone is for.
+            if !skeleton.is_below(chain.mid, chain.root) || !skeleton.is_below(chain.end, chain.mid)
             {
                 return Err(format!(
-                    "rig limb `{}`: `{}`, `{}` and `{}` must be parent, child and grandchild",
+                    "rig limb `{}`: `{}`, `{}` and `{}` must be a chain, each under the last",
                     limb.name, limb.root, limb.mid, limb.end
                 ));
             }
@@ -559,12 +564,20 @@ mod tests {
             error.contains("`left_arm`") && error.contains("`leftElbow`"),
             "{error}"
         );
+        // The three joints have to be a chain, each under the last. A limb whose middle is its
+        // own end is not one, however adjacent they are.
+        // The three joints have to be a chain, each under the last; the other arm is not one.
         let mut asset = RigAsset::detect(&skeleton);
-        asset.limbs[0].mid = "leftHand".into();
+        asset.limbs[0].mid = "rightLowerArm".into();
         assert!(
             Rig::new(&asset, &skeleton)
                 .unwrap_err()
-                .contains("parent, child")
+                .contains("must be a chain")
         );
+        // Joints between them are allowed, which is what every rig that came with an asset
+        // library has: a twist bone between the shoulder and the elbow, and another below it.
+        let mut asset = RigAsset::detect(&skeleton);
+        asset.limbs[0].end = "leftMiddleProximal".into();
+        assert!(Rig::new(&asset, &skeleton).is_ok());
     }
 }

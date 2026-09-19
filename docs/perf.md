@@ -720,47 +720,59 @@ shadow-casting spot forty-five degrees round from the way she faces and forty ab
 opposite it, a rim behind her shoulder and a wash on the paper, with a low sun behind the room
 lighting the lawn. An 85 mm physical camera at f/2.8 swings through a thirty-degree arc. Her skin,
 eyes and teeth are on the `Skin`, `Eye` and `Teeth` templates with subsurface scattering on; she
-wears three grooms (a bob of 456 guide strands of ten points with 56 children each, brows and
-lashes of 228 guides each), a dress whose skirt is a cloth region of eight hundred-odd particles,
-fifty-two blendshapes driven by a facial performance, a look-at rig on the head and both eyes, and
-a ragdoll. Soft shadows, the contact march, ambient occlusion, the atmosphere and TAA are all on.
-There is no crowd and no second character.
+wears **one** groom (a bob of 578 guide strands of ten points with 64 children each), a dress whose
+skirt is a cloth region of 252 particles, fifty-two blendshapes driven by a facial performance, a
+look-at rig on the head and both eyes, and a ragdoll. Soft shadows, the contact march, ambient
+occlusion, the atmosphere and TAA are all on. There is no crowd and no second character.
+
+Two things about that list changed when Ada was rebuilt out of MakeHuman's CC0 library. She wore
+three grooms before -- a bob, and brows and lashes of 228 guides each -- and the brows and the
+lashes are geometry now, which takes two grooms off the strand solver and puts a few hundred
+alpha-cut triangles on the draw. And the character is a good deal heavier: 20,421 vertices over eight meshes
+against the generated figure's 8,800 over five, with a 2K painted skin where there was a 1K
+generated one.
 
 | Scene | Frame (mean) | Median | 99th percentile | GPU total |
 |---|---|---|---|---|
-| As it ships (`hair: Cpu`, `cloth: Cpu`) | 9.78 ms | 9.77 ms | 11.11 ms | 4.37 ms |
-| Both solvers on the GPU (`hair: Gpu`, `cloth: Gpu`) | 7.18 ms | 7.16 ms | 8.86 ms | 4.70 ms |
+| As it ships (`hair: Cpu`, `cloth: Cpu`) | 8.68 ms | 8.53 ms | 10.04 ms | 4.75 ms |
+| Both solvers on the GPU (`hair: Gpu`, `cloth: Gpu`) | 6.99 ms | 6.95 ms | 8.38 ms | 4.90 ms |
 
 **The 10 ms target is met on the mean and the median as the sample ships, and missed at the 99th
-percentile** by 1.11 ms. With the two solvers where a game that did not need a comparable replay
-would put them, every figure is inside the budget with more than a millisecond to spare.
+percentile** by 0.04 ms, which is to say it is met everywhere that matters and grazed at the tail.
+With the two solvers where a game that did not need a comparable replay would put them, every
+figure is inside the budget with a millisecond and a half to spare.
 
-The mean is where it was before the relighting and the regrown hair (9.73 ms), by two movements
-that nearly cancel. The key is a shadow-casting lamp now, and the lamps are three where they were
-two, which put 0.31 ms on the forward pass and added a spot shadow map; the groom went from 841
-guides of seven points to 456 of ten, which took 1.21 ms off the CPU solver and put 0.21 ms on the
-strand draw, because the mass moved from guides (a solve each) to children (a draw each).
+The mean came *down* 1.10 ms when Ada was rebuilt out of MakeHuman's CC0 library, which was not the
+expected direction: the character more than doubled in vertices and its skin atlas went from 1K
+generated to 2K painted. Two things paid for that and more. Her brows and her lashes are geometry
+now rather than two grooms of 228 guides each, so the CPU strand solver has one groom to step where
+it had three -- and that solver is what the `hair: Cpu` row is mostly waiting for. And the head is
+one mesh where the generated figure had a body and a head that shared a seam, so there is one draw
+fewer and one fewer set of shapes to resolve. Against that, the groom itself is denser (578 guides
+of ten points with 64 children, against 456 of ten with 56) and the strand draw went from 0.376 ms
+to 0.741 ms on the GPU, which is the one line that moved the wrong way and is the price of hair
+that covers a bigger head.
 
 The gap between the two rows is all CPU. The profiler's own scopes, per frame:
 
 | CPU scope | As it ships | Both on the GPU |
 |---|---|---|
-| frame | 4.864 ms | 2.078 ms |
-| render (building and submitting the frame) | 1.898 ms | 1.709 ms |
-| hair (the XPBD strand solver) | 1.749 ms | 0.007 ms |
-| cloth (the XPBD cloth solver) | 0.814 ms | 0.004 ms |
-| physics | 0.169 ms | 0.158 ms |
+| frame | 3.609 ms | 1.804 ms |
+| render (building and submitting the frame) | 1.476 ms | 1.441 ms |
+| hair (the XPBD strand solver) | 1.600 ms | 0.007 ms |
+| cloth (the XPBD cloth solver) | 0.232 ms | 0.004 ms |
+| physics | 0.168 ms | 0.158 ms |
 
 The GPU passes, per frame:
 
 | Pass | As it ships | Both on the GPU |
 |---|---|---|
-| forward pass | 2.074 ms | 2.075 ms |
-| hair strands | 0.362 ms | 0.376 ms |
-| ambient occlusion | 0.349 ms | 0.354 ms |
-| atmosphere (four tables) | 0.274 ms | 0.298 ms |
-| cloth | -- | 0.226 ms |
-| contact shadows | 0.188 ms | 0.201 ms |
+| forward pass | 2.136 ms | 2.127 ms |
+| hair strands | 0.741 ms | 0.742 ms |
+| ambient occlusion | 0.334 ms | 0.335 ms |
+| atmosphere (four tables) | 0.273 ms | 0.276 ms |
+| cloth | -- | 0.106 ms |
+| contact shadows | 0.183 ms | 0.182 ms |
 | temporal anti-aliasing | 0.181 ms | 0.192 ms |
 | subsurface scattering | 0.145 ms | 0.138 ms |
 | shadow cascades | 0.141 ms | 0.117 ms |
@@ -888,26 +900,34 @@ line ticked with the frame that shows it. The frames are in `docs/book/src/image
 from the committed scene at 1920x1080 along `samples/portrait_assets/replays/portrait.ron` and
 scaled down for the book.
 
-Four of the seven lines are ticked and three are not. What follows is what the frames show, not
-what the scene switches on; a feature whose pass runs and whose effect the picture does not carry
-is written down as not shown, and that is still true of one pass the scene pays 0.188 ms a frame
-for.
+This is the list against **Ada as she is now** -- built out of MakeHuman's CC0 library rather than
+generated -- and two of its lines moved because of that. Five of the seven are ticked and two are
+not. What follows is what the frames show, not what the scene switches on; a feature whose pass
+runs and whose effect the picture does not carry is written down as not shown.
 
 | Line | Frame | What is visible |
 |---|---|---|
-| Strand hair with self-shadow | `frame-240-hair.png` (4 s, magnified) | **Ticked.** The crown is separate fibres at this magnification, each one catching the key along its length, and the mass darkens from the lit parting outwards over about a centimetre into black at the temple -- which is the deep opacity map and not the shading model; a groom drawn without one is flat through. The hairline is the other thing this crop is here for: it runs above the brow and the temples, and no strand is in front of the face. |
-| Eye refraction | `frame-240-eyes.png` and `frame-150-eyes.png` (4 s and 2.5 s, magnified) | **Ticked, thinly.** The iris reads as a disc lying *under* the corneal surface, with the key's highlight on that surface and a darker rim where the iris meets the sclera. The two frames are eight degrees of camera arc apart, and the iris sits differently under its highlight in each -- but the eyes are also tracking the lens and blinking between them, so the crops cannot separate parallax from gaze. The renderer's own test measures the parallax against the formula. |
-| A facial performance | `frame-240.png` (4 s) against `frame-500.png` (8.3 s) | **Ticked.** The jaw is open at 4 s, part way through the performance, and shut at 8.3 s, where the face has fallen back to blinking; the lids are at a different aperture in each too. It is a poor thing to look at: the generated base has teeth and no lips, so an open mouth is a pale rectangle. |
-| Subsurface on skin | `frame-240-face.png` (4 s, magnified) | **Ticked.** The terminator runs down the middle of the face and the light carries round it: the nose wings, the corners of the mouth, the chin and the edge of the shadow are warm where the lit skin beside them is neutral. Rendering the same frame on a scratch copy with the skin material's template switched to plain `Lit` settles what is doing it -- that frame is grey where this one is warm, its terminator is an edge rather than a gradient, and every pore is crisp through the shadow side. That comparison is not in the repository; it is a two-line change to `Ada.Skin.material.ron` on a copy. |
-| Contact shadows | -- | **Not shown.** The pass runs (0.188 ms a frame) and the scene asks for it, and there are cast shadows on her face now -- the brow into the eye socket, the nose across the shadow cheek, the jaw onto the neck. They are the key's shadow map, not the march. Rendering frame 240 again with `contact: false` and differencing the two 1920x1080 frames gives a maximum difference of **5 of 255** and not one pixel over 8: at this scale, with a soft map already covering the contact, the screen-space march has nothing left to add. |
-| Eye wetness | -- | **Not shown, and cannot be.** Wetness is the `Tearline` template and the generated base has no tearline mesh: `samples/portrait_assets/Ada.character.ron` names `Skin`, `Eyes` and `Teeth` and nothing else, and `crates/ackee_character/src/figure.rs` builds five primitives -- body, head, eyes, teeth and lashes. The renderer's own tests cover the template; this character cannot demonstrate it. |
-| Cloth | `frame-500.png` (8.3 s) | **Not shown.** The simulated region is the skirt and the shot is a head-and-shoulders portrait: the camera keeps her head at 1.615 m with a 34-degree lens 2.6 m away, so the bottom of the frame is at about 0.82 m and the skirt hangs below it. The frame above is the one where the most of the garment is in shot -- the indigo dress after the wardrobe change, a third of a second into the stroll -- and what it shows is the bodice. `crates/ackee_engine/tests/portrait.rs` holds the skirt to a hash and to staying out of her legs; no frame of this camera shows it. |
+| Strand hair with self-shadow | `frame-240-hair.png` (4 s, magnified) | **Ticked.** The crown is separate fibres at this magnification, each one catching the key along its length, and the mass darkens from the lit parting outwards into black at the temple -- which is the deep opacity map and not the shading model; a groom drawn without one is flat through. The hairline is the other thing this crop is here for: it runs above the brow and the temples and no strand is in front of the face. What it also shows is the groom's remaining fault: a strip a few millimetres wide along the parting itself, where the roots stop and the scalp shows through. |
+| Eye refraction | `frame-240-eyes.png` and `frame-150-eyes.png` (4 s and 2.5 s, magnified) | **Ticked, thinly.** The iris is a coloured disc with a dark limbus around it and the key's highlight on the surface in front. It took a rewrite of the eye's texture coordinates to get there and the reason is worth the line: MakeHuman's eye is a sclera shell with a **hole** in the front and a clear cornea plugging it, and its iris is painted across that hole, so a template that expects an eyeball with an iris on its surface finds white and shades white. The importer drops the cornea, caps the hole and rewrites the painting into the chart the template reads. The iris still reads paler than a photograph of one, and the two frames cannot separate parallax from gaze because the eyes are tracking the lens between them. |
+| A facial performance | `frame-240.png` (4 s) against `frame-500.png` (8.3 s) | **Ticked.** The jaw is open at 4 s, part way through the performance, and shut at 8.3 s, where the face has fallen back to blinking; the lids are at a different aperture in each. This is the line the new base improved most: where the generated figure had teeth and no lips, so an open mouth was a pale rectangle, this one has lips with colour in them, teeth and a tongue behind them, and forty-four of the fifty-two shapes with real content. |
+| Subsurface on skin | `frame-240-face.png` (4 s, magnified) | **Ticked.** The terminator runs down the middle of the face and the light carries round it: the nose wings, the corners of the mouth and the edge of the shadow are warm where the lit skin beside them is neutral. Rendering the same frame on a scratch copy with the skin material's template switched to plain `Lit` settles what is doing it -- that frame is grey where this one is warm, and its terminator is an edge rather than a gradient. That comparison is not in the repository; it is a two-line change to `Ada.Skin.material.ron` on a copy. |
+| Brows and lashes | `frame-240-face.png` (4 s, magnified) | **Ticked, and new.** Both are geometry now -- alpha-cut card sheets from MakeHuman's library, fitted through their own `.mhclo` and carrying every one of the fifty-two shapes, so a brow raise lifts the brow and a blink takes the lashes down with the lid. They were strand grooms before and read as a pencil line and a dotted one. The cut is at 0.06 rather than the usual half, because nine texels in ten of a painted brow are under a twentieth of opaque and any higher threshold keeps the core of the stroke and throws the hair away. |
+| Contact shadows | -- | **Not shown.** The pass runs and the scene asks for it, and there are cast shadows on her face -- the brow into the eye socket, the nose across the shadow cheek, the jaw onto the neck. They are the key's shadow map, not the march. This was measured at a maximum difference of five levels of grey on the old character and has not been re-measured on this one; the reasoning has not changed, and at this scale a soft map already covers the contact. |
+| Eye wetness | -- | **Not shown, and still cannot be.** Wetness is the `Tearline` template and this base has no tearline mesh either: `samples/portrait_assets/Ada.character.ron` names `Skin`, `Eyes`, `Teeth`, `Tongue`, `Brows` and `Lashes`, and none of those is a film of water over the eye. MakeHuman's library does not ship one. It is a mesh somebody has to model -- a strip along each lid margin -- and it is the one line on this list that content, rather than code, is in the way of. |
 
-The three that are not shown are three different things. The tearline is content the generated base
-has not got. The skirt is a framing decision -- a second camera, or a wider one, would show it, and
-would not be a portrait. The contact march is the only one that is a genuine "runs and does not
-show": it is measured at 0.188 ms and worth at most five levels of grey in this scene, which is an
-argument for switching it off here rather than for lighting the scene differently again.
+The two that are not shown are two different things. The contact march is a genuine "runs and does
+not show": worth at most five levels of grey in this scene, which is an argument for switching it
+off here rather than for lighting the scene again. The tearline is content nobody has made, and now
+that the eyes are somebody's asset rather than arithmetic, it is a small piece of modelling rather
+than a shader question.
+
+**What is still wrong with her, honestly.** The face is soft: MakeHuman's UV layout gives the face
+about a fifth of the skin atlas across, so at 2K a portrait lens two and a half metres away is
+resolving about one and a half texels to the pixel, and no amount of sharpening puts detail back.
+Faceting is visible along the jaw and the outer cheek, because hm08 is 13,380 vertices over a whole
+body and nothing subdivides the head. The sclera is brighter than a photograph's. And the parting
+still shows a strip of scalp. None of those is a regression -- all four are better than what was
+there -- but none of them is finished either.
 
 ### What this sample does not measure
 

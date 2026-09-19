@@ -1256,7 +1256,7 @@ Returns: the creator's state.
 
 Picks a groom and the colours its strands fade between.
 
-Leaving `groom` out takes the hair off; brows and lashes come with the base whatever this says.
+Leaving `groom` out takes the hair off; brows and lashes are part of the base mesh whatever this says.
 
 Permission: `edit`
 
@@ -1322,7 +1322,7 @@ Returns: the path written.
 
 Turns the recipe into a self-contained character at the asset root.
 
-A bake writes a glTF, its levels of detail, a ragdoll, a rig, a retarget profile, the grooms, the shape and cloth side-cars, the skin, eye and teeth materials, the recipe and a `LICENSES.md`, all naming each other by their bare names — which is why they go at the asset root and nowhere else. Two bakes of one recipe write the same bytes. The files themselves are not undoable; `place` is, like any other scene edit.
+A bake writes a glTF, its levels of detail, a ragdoll, a rig, a retarget profile, the grooms, the shape and cloth side-cars, a material file per material the base carries, the maps they name, the recipe and a `LICENSES.md`, all naming each other by their bare names — which is why they go at the asset root and nowhere else. Two bakes of one recipe write the same bytes. The files themselves are not undoable; `place` is, like any other scene edit.
 
 Permission: `edit`. Streams progress and can be cancelled
 

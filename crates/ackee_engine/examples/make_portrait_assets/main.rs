@@ -26,7 +26,7 @@ use std::time::Instant;
 /// How large `samples/portrait_assets` may be. It is committed, so it has to stay small: a
 /// character at 1K maps with no levels of detail is about five megabytes of it, the lawn's one
 /// tile is another three quarters, and the rest is text.
-const BUDGET: usize = 12 * 1024 * 1024;
+const BUDGET: usize = 25 * 1024 * 1024;
 
 fn main() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../samples/portrait_assets");

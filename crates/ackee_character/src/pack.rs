@@ -23,6 +23,7 @@ use crate::outfit::{self, ClothRegion, Outfit, OutfitOptions};
 use crate::recipe::{CharacterRecipe, RecipeError};
 use crate::skin::{EYE_COLOURS, SKIN_PRESETS};
 use crate::sliders::{Group, Region};
+use ackee_scene::format::{EyeDesc, MaterialTemplate};
 
 /// The pack's index.
 pub const PACK_INDEX: &str = "pack.ron";
@@ -51,6 +52,11 @@ pub struct SkinEntry {
     pub melanin: f32,
     pub redness: f32,
     pub roughness: f32,
+    /// A painted skin inside the pack, which the bake uses in place of the atlas the three
+    /// numbers above would have generated. The numbers stay, because the roughness of the
+    /// generated occlusion map is still read from them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub texture: Option<String>,
 }
 
 /// One eye colour, as linear RGB.
@@ -59,6 +65,9 @@ pub struct SkinEntry {
 pub struct EyeEntry {
     pub name: String,
     pub colour: [f32; 3],
+    /// A painted eye inside the pack, in place of the chart the colour would have generated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub texture: Option<String>,
 }
 
 /// One groom.
@@ -71,6 +80,37 @@ pub struct GroomEntry {
     pub joint: String,
     /// Whether every character wears it, whatever the recipe says: brows and lashes.
     pub always: bool,
+}
+
+/// One material file a base wants beside the skin, the eyes and the teeth.
+///
+/// The image it names is the one the base's own glTF material carries, so the pack holds it
+/// once rather than twice: this entry says how to shade it, and the `.glb` says what it is.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PartEntry {
+    /// The glTF material's name.
+    pub material: String,
+    pub template: MaterialTemplate,
+    pub base_color: [f32; 4],
+    pub roughness: f32,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub double_sided: bool,
+    #[serde(default = "half", skip_serializing_if = "is_half")]
+    pub alpha_cutoff: f32,
+    /// What the PNG written beside a baked character is called, after its stem.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub texture: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub eye: Option<EyeDesc>,
+}
+
+fn half() -> f32 {
+    0.5
+}
+
+fn is_half(value: &f32) -> bool {
+    *value == 0.5
 }
 
 /// One outfit.
@@ -97,6 +137,12 @@ pub struct PackIndex {
     pub eyes: Vec<EyeEntry>,
     pub grooms: Vec<GroomEntry>,
     pub outfits: Vec<OutfitEntry>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parts: Vec<PartEntry>,
+    /// Whoever the pack's own files credit. Empty on a pack this repository generated, which
+    /// is what makes its `LICENSES.md` the shorter of the two.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub credits: Vec<String>,
 }
 
 impl PackIndex {
@@ -170,6 +216,8 @@ pub struct HumanPack {
     pub base: HumanBase,
     pub grooms: BTreeMap<String, Groom>,
     pub outfits: BTreeMap<String, Outfit>,
+    /// Painted maps the index names, by their path inside the pack.
+    pub textures: BTreeMap<String, ackee_asset::ImageData>,
 }
 
 impl HumanPack {
@@ -211,6 +259,7 @@ impl HumanPack {
                     melanin: preset.melanin,
                     redness: preset.redness,
                     roughness: preset.roughness,
+                    texture: None,
                 })
                 .collect(),
             eyes: EYE_COLOURS
@@ -218,6 +267,7 @@ impl HumanPack {
                 .map(|(name, colour)| EyeEntry {
                     name: (*name).into(),
                     colour: *colour,
+                    texture: None,
                 })
                 .collect(),
             grooms: hair::STYLES
@@ -238,13 +288,28 @@ impl HumanPack {
                     cloth: outfit.cloth_regions(),
                 })
                 .collect(),
+            parts: Vec::new(),
+            credits: Vec::new(),
         };
         Self {
             index,
             base,
             grooms,
             outfits,
+            textures: BTreeMap::new(),
         }
+    }
+
+    /// The painted skin a preset names, if it has one.
+    pub fn skin_texture(&self, preset: &str) -> Option<&ackee_asset::ImageData> {
+        let entry = self.index.skins.iter().find(|skin| skin.name == preset)?;
+        self.textures.get(entry.texture.as_deref()?)
+    }
+
+    /// The painted eye a colour names, if it has one.
+    pub fn eye_texture(&self, colour: &str) -> Option<&ackee_asset::ImageData> {
+        let entry = self.index.eyes.iter().find(|eye| eye.name == colour)?;
+        self.textures.get(entry.texture.as_deref()?)
     }
 
     /// The grooms a recipe may choose from.
@@ -310,6 +375,9 @@ impl HumanPack {
                 );
             }
         }
+        for (name, image) in &self.textures {
+            files.insert(name.clone(), crate::bake::png(image));
+        }
         files.insert(PACK_INDEX.to_owned(), self.index.to_ron().into_bytes());
         files.insert("LICENSES.md".to_owned(), licenses(&self.index).into_bytes());
         files
@@ -357,11 +425,34 @@ impl HumanPack {
                 message: e.to_string(),
             }
         })?;
-        let base =
+        let mut base =
             HumanBase::from_model(index.name.clone(), model).map_err(|e| PackError::Parse {
                 path: base_path.clone(),
                 message: e.to_string(),
             })?;
+        base.parts = index
+            .parts
+            .iter()
+            .map(|entry| crate::base::PartMaterial {
+                material: entry.material.clone(),
+                template: entry.template,
+                base_color: entry.base_color,
+                roughness: entry.roughness,
+                double_sided: entry.double_sided,
+                alpha_cutoff: entry.alpha_cutoff,
+                texture: entry.texture.clone().and_then(|name| {
+                    let material = base
+                        .model
+                        .materials
+                        .iter()
+                        .find(|m| m.name.as_deref() == Some(entry.material.as_str()))?;
+                    let slot = material.base_color_texture.as_ref()?.image;
+                    Some((name, base.model.images.get(slot)?.image().into_owned()))
+                }),
+                eye: entry.eye.clone(),
+            })
+            .collect();
+        base.credits = index.credits.clone();
 
         let mut grooms = BTreeMap::new();
         for entry in &index.grooms {
@@ -420,11 +511,30 @@ impl HumanPack {
             outfits.insert(entry.name.clone(), outfit);
         }
 
+        let mut textures = BTreeMap::new();
+        for name in index
+            .skins
+            .iter()
+            .filter_map(|skin| skin.texture.clone())
+            .chain(index.eyes.iter().filter_map(|eye| eye.texture.clone()))
+        {
+            if textures.contains_key(&name) {
+                continue;
+            }
+            let path = root.join(&name);
+            let image = ackee_asset::load_image(&path).map_err(|e| PackError::Parse {
+                path: path.clone(),
+                message: e.to_string(),
+            })?;
+            textures.insert(name, image);
+        }
+
         Ok(Self {
             index,
             base,
             grooms,
             outfits,
+            textures,
         })
     }
 }
@@ -456,25 +566,82 @@ fn outfit_model(outfit: &Outfit) -> ackee_asset::ModelData {
 
 /// The pack's `LICENSES.md`.
 pub fn licenses(index: &PackIndex) -> String {
+    let makehuman = !index.credits.is_empty();
     let mut text = String::new();
     text.push_str("# What is in `content/humans`, and where it came from\n\n");
-    text.push_str(
-        "Everything here was generated by \
-         `crates/ackee_engine/examples/make_human_assets`, which is code in this repository. \
-         Nothing was downloaded, scanned, bought or adapted from anywhere else: the base human \
-         is arithmetic, its skin and its eyes are arithmetic, its clothes are offset shells of \
-         its own surface and its hair is curves grown on its scalp. Every file below is \
-         therefore this repository's own work and is released under \
-         [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/): use it for anything, \
-         with or without credit.\n\n",
-    );
+    if makehuman {
+        text.push_str(
+            "This pack is a processed subset of **MakeHuman's CC0 asset library**, put together \
+             by `crates/ackee_engine/examples/make_human_assets`, which is code in this \
+             repository. The base mesh, the morph targets, the rig and the skin weights come \
+             from MPFB2's copy of MakeHuman's data; the eyes, the teeth, the tongue, the brows, \
+             the lashes and the clothes from MakeHuman's system asset pack; the painted skins \
+             from the community `skins01` pack; and the fifty-two ARKit expressions from the \
+             `faceunits01` pack. **Every one of those was explicitly released as CC0**, which \
+             is why they can be here at all.\n\n\
+             What this repository adds is the processing: the mesh is turned the right way up \
+             and scaled to metres, the sliders are differences between MakeHuman's own macro \
+             corners, the skeleton is measured off the shaped figure, the parts are fitted \
+             through their `.mhclo` proxies, the maps are cropped and scaled down, and the hair \
+             is grown on the scalp by `ackee_character::hair`. All of that is this repository's \
+             own work and is likewise released under \
+             [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/), so every file below \
+             is CC0 whichever half of it you look at: use it for anything, with or without \
+             credit.\n\n\
+             **MakeHuman's application code is AGPL-3.0 and MPFB's is GPL, and none of either \
+             was read or ported.** What `ackee_character::makehuman` implements is six file \
+             formats — Wavefront OBJ, `.target`, `.mhclo`, `.mhmat` and two JSON tables — from \
+             the data files themselves and from the published description of each. Nothing here \
+             downloads anything: `scripts/fetch-makehuman.ps1` and `scripts/fetch-makehuman.sh` \
+             fetch the five packs and MPFB2's data directory into `target/makehuman-src/` for \
+             whoever wants to rebuild this from source, and they are run by hand.\n\n",
+        );
+    } else {
+        text.push_str(
+            "Everything here was generated by \
+             `crates/ackee_engine/examples/make_human_assets`, which is code in this \
+             repository. Nothing was downloaded, scanned, bought or adapted from anywhere \
+             else: the base human is arithmetic, its skin and its eyes are arithmetic, its \
+             clothes are offset shells of its own surface and its hair is curves grown on its \
+             scalp. Every file below is therefore this repository's own work and is released \
+             under [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/): use it for \
+             anything, with or without credit.\n\n",
+        );
+    }
     text.push_str("| File | What it is |\n|---|---|\n");
+    let source = match makehuman {
+        true => "From MakeHuman's CC0 library, processed here; CC0.",
+        false => "Generated and CC0.",
+    };
     text.push_str(&format!(
-        "| `{}` | The base human: a 1.75 m figure in five meshes with {} sliders and the \
-         fifty-two ARKit expression shapes. Generated and CC0. |\n",
+        "| `{}` | The base human: the figure in {} meshes with {} sliders and the fifty-two \
+         ARKit expression shapes. {source} |\n",
         index.base,
+        index.parts.len() + 1,
         index.sliders.len()
     ));
+    for skin in &index.skins {
+        if let Some(file) = &skin.texture {
+            text.push_str(&format!(
+                "| `{file}` | The `{}` skin, painted. From MakeHuman's CC0 library, scaled \
+                 down here; CC0. |\n",
+                skin.name
+            ));
+        }
+    }
+    let mut eyes: Vec<&str> = index
+        .eyes
+        .iter()
+        .filter_map(|eye| eye.texture.as_deref())
+        .collect();
+    eyes.sort_unstable();
+    eyes.dedup();
+    for file in eyes {
+        text.push_str(&format!(
+            "| `{file}` | An eye, painted. From MakeHuman's CC0 library, rewritten here into \
+             the chart the eye material reads; CC0. |\n"
+        ));
+    }
     for groom in &index.grooms {
         text.push_str(&format!(
             "| `{}` | The `{}` groom: guide strands grown on the base's scalp. Generated and \
@@ -484,7 +651,7 @@ pub fn licenses(index: &PackIndex) -> String {
     }
     for outfit in &index.outfits {
         text.push_str(&format!(
-            "| `{}` | The `{}` outfit, built around the base body. Generated and CC0. |\n",
+            "| `{}` | The `{}` outfit, fitted to the base body. {source} |\n",
             outfit.file, outfit.label
         ));
     }
@@ -493,19 +660,37 @@ pub fn licenses(index: &PackIndex) -> String {
          presets, the eye colours, the grooms and the outfits. |\n"
     ));
     text.push_str("| `LICENSES.md` | This file. |\n");
-    text.push_str(
-        "\n## Bases this pack does not ship\n\n\
-         MakeHuman's base mesh and target library and Blender Studio's human base meshes are \
-         CC0, and either makes a fine base for the creator — but they are not here. Fetch them \
-         yourself and point `ackee_character::makehuman_import` at them with a \
-         `*.humanbase.ron` table: it reads a Wavefront OBJ and a directory of `.target` files, \
-         both plain text formats, and maps each target onto a slider or an expression.\n\n\
-         MakeHuman's **application code** is AGPL-3.0 and MPFB's is GPL. None of it was read \
-         and none of it was ported into this engine; what the importer implements is two file \
-         formats, from their documentation. Community-made clothes and hair are licensed one \
-         by one and are never assumed to be free, which is the other reason the outfits and \
-         grooms here are generated rather than collected.\n",
-    );
+    if makehuman {
+        text.push_str("\n## Credited in the files this was built from\n\n");
+        text.push_str(
+            "The `.mhmat` and `.mhclo` headers of the assets used name these copyright \
+             holders, who released the work as CC0. They are reproduced because a CC0 \
+             dedication does not require credit and giving it anyway costs nothing.\n\n",
+        );
+        for credit in &index.credits {
+            text.push_str(&format!("- {credit}\n"));
+        }
+        text.push_str(
+            "\nThe community packs credit their authors in the pack's own JSON: the painted \
+             skins are by *onlytheghosts*, *callharvey3d*, *cutoff3d* and MakeHuman's own \
+             system pack; the face units are the `faceunits01` pack. The `skins01`, \
+             `faceunits01`, `eyebrows01` and `eyelashes01` packs and MakeHuman's system assets \
+             are all CC0 as published on `files2.makehumancommunity.org`.\n",
+        );
+    } else {
+        text.push_str(
+            "\n## Bases this pack does not ship\n\n\
+             MakeHuman's base mesh and target library and Blender Studio's human base meshes \
+             are CC0, and either makes a fine base for the creator. `ackee_character::makehuman` \
+             reads MakeHuman's whole library where it is unpacked; \
+             `ackee_character::makehuman_import` reads a Wavefront OBJ and a directory of \
+             `.target` files through a `*.humanbase.ron` table, which is the smaller door into \
+             the same room.\n\n\
+             MakeHuman's **application code** is AGPL-3.0 and MPFB's is GPL. None of it was \
+             read and none of it was ported into this engine; what the importer implements is \
+             file formats, from their documentation.\n",
+        );
+    }
     text
 }
 

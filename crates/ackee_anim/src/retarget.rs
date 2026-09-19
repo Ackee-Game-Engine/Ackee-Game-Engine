@@ -34,9 +34,10 @@ impl RetargetProfile {
     /// role. What the engine uses when a character names no profile, and what the editor
     /// offers to start a hand-made one from.
     pub fn detect(skeleton: &Skeleton) -> Self {
+        let dialect = crate::humanoid::Dialect::of(skeleton);
         let mut roles = BTreeMap::new();
         for joint in &skeleton.joints {
-            if let Some(role) = HumanoidRole::from_name(&joint.name) {
+            if let Some(role) = HumanoidRole::from_name_in(&joint.name, dialect) {
                 roles
                     .entry(role.to_string())
                     .or_insert_with(|| joint.name.clone());

@@ -1,10 +1,19 @@
 //! Generates the character creator's content pack in `content/humans`: the base human with
-//! all its morph targets, the strand library, the outfits, the index of sliders and presets,
-//! and a `LICENSES.md` that says where every file came from.
+//! all its morph targets, the strand library, the outfits, the painted skins and eyes, the
+//! index of sliders and presets, and a `LICENSES.md` that says where every file came from.
 //!
-//! Everything is built by `ackee_character` out of arithmetic — no scanned data, no downloaded
-//! assets, nothing copyleft — so running this again on any machine writes the same bytes, and
-//! the pack is this repository's own work and CC0.
+//! The pack is built out of **MakeHuman's CC0 asset library**, which this repository does not
+//! commit: `scripts/fetch-makehuman.ps1` (or the `.sh`) unpacks it into `target/makehuman-src`,
+//! and this generator reads it from there. What is committed is the processed subset the
+//! engine, the samples and the tests load.
+//!
+//! With no library on the disk it falls back to the base `ackee_character` generates out of
+//! arithmetic, which is what the crate's own tests use and what the pack was before Phase 20's
+//! last pass. That fallback writes a different, smaller pack: run it by accident and the
+//! committed one is overwritten with a mannequin, so it says so loudly.
+//!
+//! Either way it is a pure function of its input — nothing here reads the clock or a random
+//! source — so running it again on any machine writes the same bytes.
 //!
 //! cargo run --release -p ackee_engine --example make_human_assets
 
@@ -12,18 +21,36 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use ackee_character::bake::{BakeOptions, bake};
+use ackee_character::makehuman::Library;
 use ackee_character::pack::{HumanPack, PackOptions};
 use ackee_character::recipe::{CharacterRecipe, HairChoice};
 
-/// How large the whole pack may be. It is committed, so it has to stay small.
-const BUDGET: usize = 12 * 1024 * 1024;
+/// How large the whole pack may be. It is committed, so it has to stay small: the six painted
+/// skins are most of it and each is a 2K atlas.
+const BUDGET: usize = 40 * 1024 * 1024;
 
 fn main() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../content/humans");
+    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let root = manifest.join("../../content/humans");
+    let library = manifest.join("../../target/makehuman-src");
     let started = Instant::now();
 
     let options = PackOptions::default();
-    let pack = HumanPack::generate(&options);
+    let pack = match Library::is_at(&library) {
+        true => {
+            println!("building from {}", library.display());
+            let mut library = Library::at(&library).expect("open the library");
+            library.pack(&options).expect("build the pack")
+        }
+        false => {
+            println!(
+                "!! {} is not there, so this is the generated fallback base and NOT the pack\n\
+                 !! this repository commits. Run scripts/fetch-makehuman.ps1 (or the .sh) first.",
+                library.display()
+            );
+            HumanPack::generate(&options)
+        }
+    };
     let base = &pack.base;
     let vertices: usize = base
         .model
@@ -48,6 +75,20 @@ fn main() {
         base.empty_expressions.len(),
         started.elapsed()
     );
+    if let Some(skeleton) = base.skeleton() {
+        let height = base.model.primitives[base.body_primitive()]
+            .mesh
+            .positions
+            .iter()
+            .map(|p| p[1])
+            .fold(f32::MIN, f32::max);
+        println!(
+            "     {height:.3} m tall, {} humanoid roles resolved",
+            ackee_anim::retarget::RetargetProfile::detect(skeleton)
+                .roles
+                .len()
+        );
+    }
     for groom in pack.grooms.values() {
         println!(
             "groom {}: {} guide strands, {} points",

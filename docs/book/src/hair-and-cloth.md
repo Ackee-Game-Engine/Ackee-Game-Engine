@@ -72,7 +72,7 @@ A `.ackhair` is a binary groom; a `.cloth.ron` is a list of the meshes that simu
 ```ron
 (
     regions: [
-        (mesh: "dress", stiffness: 0.85, bending: 0.12, damping: 0.03, max_distance: 0.22, self_collision: false, wind: 1.0),
+        (mesh: "skirt", stiffness: 0.85, bending: 0.12, damping: 0.03, max_distance: 0.22, self_collision: false, wind: 1.0),
     ],
 )
 ```
@@ -93,9 +93,7 @@ A character names its grooms and its cloth side-cars in its `*.character.ron`:
     model: "Ada.glb",
     ragdoll: "Ada.ragdoll.ron",
     hair: [
-        (groom: "Ada.bob.ackhair", joint: "head", colour: Some((root: (0.09, 0.05, 0.03), tip: (0.20, 0.12, 0.07)))),
-        (groom: "Ada.brows.ackhair", joint: "head", simulate: Some(false)),
-        (groom: "Ada.lashes.ackhair", joint: "head", simulate: Some(false)),
+        (groom: "Ada.bob.ackhair", joint: "head", simulate: Some(true)),
     ],
     cloth: ["Ada.cloth.ron"],
 )
@@ -199,8 +197,8 @@ stable order, read the fixed step and nothing else, and touch no clock, camera o
 and per garment:
 
 ```json
-"hair": { "Ada/Ada.bob": 12297399750742513541 },
-"cloth": { "Ada/dress": 4837460293847261950 }
+"hair": { "Ada/Ada.bob": … },
+"cloth": { "Ada/skirt": … }
 ```
 
 A character's hair is the character's name and the groom file's stem; its cloth is the character's

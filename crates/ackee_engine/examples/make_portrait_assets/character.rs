@@ -24,7 +24,7 @@ use std::time::Instant;
 
 use ackee_asset::{MaterialData, ModelData, export_glb, load_gltf_slice};
 use ackee_character::bake::{BakeOptions, bake};
-use ackee_character::pack::{HumanPack, PackOptions};
+use ackee_character::pack::HumanPack;
 use ackee_character::recipe::{CharacterRecipe, EyeChoice, HairChoice, SkinChoice};
 use ackee_scene::character::{CHARACTER_SUFFIX, CharacterAsset, ClipEvent};
 
@@ -56,12 +56,16 @@ const FOOTSTEPS: [f32; 2] = [0.04, 0.54];
 /// A bake names its files by their bare names because they name each other that way, so all of
 /// this belongs at the root of `samples/portrait_assets` rather than in a directory of its own.
 pub fn build(started: &Instant) -> BTreeMap<String, Vec<u8>> {
-    let pack = HumanPack::generate(&PackOptions::default());
+    // The committed pack, rather than one generated here: `content/humans` is now the processed
+    // subset of MakeHuman's CC0 library, which no amount of arithmetic reproduces.
+    let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../content/humans");
+    let pack = HumanPack::load(&root).expect("load content/humans");
     println!(
-        "pack: {} sliders, {} grooms, {} outfits ({:.1?})",
+        "pack: {} sliders, {} grooms, {} outfits, {} painted maps ({:.1?})",
         pack.base.sliders.len(),
         pack.grooms.len(),
         pack.outfits.len(),
+        pack.textures.len(),
         started.elapsed()
     );
 

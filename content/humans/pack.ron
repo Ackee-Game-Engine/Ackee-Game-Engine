@@ -3,13 +3,31 @@
     base: "base.humanbase.glb",
     sliders: [
         (
+            name: "gender",
+            label: "Gender",
+            group: Body,
+            region: Whole,
+            minimum: -1.0,
+            maximum: 1.0,
+            two_sided: true,
+        ),
+        (
+            name: "age",
+            label: "Age",
+            group: Body,
+            region: Whole,
+            minimum: -1.0,
+            maximum: 1.0,
+            two_sided: true,
+        ),
+        (
             name: "height",
             label: "Height",
             group: Body,
             region: Whole,
             minimum: -1.0,
             maximum: 1.0,
-            two_sided: false,
+            two_sided: true,
         ),
         (
             name: "weight",
@@ -36,7 +54,7 @@
             region: Body,
             minimum: -1.0,
             maximum: 1.0,
-            two_sided: false,
+            two_sided: true,
         ),
         (
             name: "hipWidth",
@@ -45,7 +63,7 @@
             region: Body,
             minimum: -1.0,
             maximum: 1.0,
-            two_sided: false,
+            two_sided: true,
         ),
         (
             name: "legLength",
@@ -54,7 +72,7 @@
             region: Body,
             minimum: -1.0,
             maximum: 1.0,
-            two_sided: false,
+            two_sided: true,
         ),
         (
             name: "headSize",
@@ -63,7 +81,7 @@
             region: Face,
             minimum: -1.0,
             maximum: 1.0,
-            two_sided: false,
+            two_sided: true,
         ),
         (
             name: "jawWidth",
@@ -72,7 +90,7 @@
             region: Face,
             minimum: -1.0,
             maximum: 1.0,
-            two_sided: false,
+            two_sided: true,
         ),
         (
             name: "chinLength",
@@ -81,7 +99,7 @@
             region: Face,
             minimum: -1.0,
             maximum: 1.0,
-            two_sided: false,
+            two_sided: true,
         ),
         (
             name: "noseLength",
@@ -90,7 +108,7 @@
             region: Face,
             minimum: -1.0,
             maximum: 1.0,
-            two_sided: false,
+            two_sided: true,
         ),
         (
             name: "noseWidth",
@@ -99,7 +117,7 @@
             region: Face,
             minimum: -1.0,
             maximum: 1.0,
-            two_sided: false,
+            two_sided: true,
         ),
         (
             name: "eyeSize",
@@ -108,7 +126,7 @@
             region: Face,
             minimum: -1.0,
             maximum: 1.0,
-            two_sided: false,
+            two_sided: true,
         ),
         (
             name: "eyeSpacing",
@@ -117,7 +135,7 @@
             region: Face,
             minimum: -1.0,
             maximum: 1.0,
-            two_sided: false,
+            two_sided: true,
         ),
         (
             name: "lipFullness",
@@ -126,7 +144,7 @@
             region: Face,
             minimum: -1.0,
             maximum: 1.0,
-            two_sided: false,
+            two_sided: true,
         ),
         (
             name: "cheekbones",
@@ -144,7 +162,7 @@
             region: Face,
             minimum: -1.0,
             maximum: 1.0,
-            two_sided: false,
+            two_sided: true,
         ),
     ],
     skins: [
@@ -154,6 +172,7 @@
             melanin: 0.06,
             redness: 0.55,
             roughness: 0.48,
+            texture: Some("skins/porcelain.png"),
         ),
         (
             name: "fair",
@@ -161,6 +180,7 @@
             melanin: 0.2,
             redness: 0.45,
             roughness: 0.5,
+            texture: Some("skins/fair.png"),
         ),
         (
             name: "olive",
@@ -168,6 +188,7 @@
             melanin: 0.38,
             redness: 0.3,
             roughness: 0.52,
+            texture: Some("skins/olive.png"),
         ),
         (
             name: "tan",
@@ -175,6 +196,7 @@
             melanin: 0.55,
             redness: 0.26,
             roughness: 0.54,
+            texture: Some("skins/tan.png"),
         ),
         (
             name: "brown",
@@ -182,6 +204,7 @@
             melanin: 0.74,
             redness: 0.2,
             roughness: 0.56,
+            texture: Some("skins/brown.png"),
         ),
         (
             name: "deep",
@@ -189,41 +212,42 @@
             melanin: 0.92,
             redness: 0.15,
             roughness: 0.58,
+            texture: Some("skins/deep.png"),
         ),
     ],
     eyes: [
         (
             name: "brown",
             colour: (0.135, 0.07, 0.03),
+            texture: Some("eyes/brown.png"),
         ),
         (
             name: "hazel",
             colour: (0.22, 0.145, 0.055),
+            texture: Some("eyes/brownlight.png"),
         ),
         (
             name: "amber",
             colour: (0.32, 0.19, 0.045),
+            texture: Some("eyes/brownlight.png"),
         ),
         (
             name: "green",
             colour: (0.09, 0.18, 0.085),
+            texture: Some("eyes/green.png"),
         ),
         (
             name: "blue",
             colour: (0.075, 0.14, 0.23),
+            texture: Some("eyes/blue.png"),
         ),
         (
             name: "grey",
             colour: (0.17, 0.185, 0.2),
+            texture: Some("eyes/grey.png"),
         ),
     ],
     grooms: [
-        (
-            name: "short_crop",
-            file: "hair/short_crop.ackhair",
-            joint: "head",
-            always: false,
-        ),
         (
             name: "bob",
             file: "hair/bob.ackhair",
@@ -243,27 +267,21 @@
             always: false,
         ),
         (
-            name: "brows",
-            file: "hair/brows.ackhair",
+            name: "short_crop",
+            file: "hair/short_crop.ackhair",
             joint: "head",
-            always: true,
-        ),
-        (
-            name: "lashes",
-            file: "hair/lashes.ackhair",
-            joint: "head",
-            always: true,
+            always: false,
         ),
     ],
     outfits: [
         (
             name: "casual",
-            label: "T-shirt and trousers",
+            label: "Casual suit",
             file: "outfits/casual.glb",
         ),
         (
             name: "dress",
-            label: "Dress",
+            label: "Elegant dress",
             file: "outfits/dress.glb",
             cloth: [
                 (
@@ -279,8 +297,64 @@
         ),
         (
             name: "jacket",
-            label: "Jacket",
+            label: "Sports jacket",
             file: "outfits/jacket.glb",
         ),
+    ],
+    parts: [
+        (
+            material: "Eyes",
+            template: Eye,
+            base_color: (0.74, 0.74, 0.74, 1.0),
+            roughness: 0.22,
+            eye: Some((
+                iris_depth: 0.09,
+                cornea_ior: 1.376,
+                iris_centre: (0.75, 0.5),
+                iris_radius: 0.105,
+                limbus_width: 0.02,
+                texture_pupil: 0.48,
+                pupil_min: 0.17,
+                pupil_max: 0.66,
+                caustic: 0.15,
+                veins: 0.0,
+                occlusion_strength: 0.6,
+            )),
+        ),
+        (
+            material: "Teeth",
+            template: Teeth,
+            base_color: (0.93, 0.91, 0.87, 1.0),
+            roughness: 0.28,
+        ),
+        (
+            material: "Tongue",
+            template: Lit,
+            base_color: (0.42, 0.14, 0.13, 1.0),
+            roughness: 0.32,
+        ),
+        (
+            material: "Brows",
+            template: Masked,
+            base_color: (1.0, 1.0, 1.0, 1.0),
+            roughness: 0.45,
+            double_sided: true,
+            alpha_cutoff: 0.06,
+            texture: Some("brows"),
+        ),
+        (
+            material: "Lashes",
+            template: Masked,
+            base_color: (1.0, 1.0, 1.0, 1.0),
+            roughness: 0.45,
+            double_sided: true,
+            alpha_cutoff: 0.06,
+            texture: Some("lashes"),
+        ),
+    ],
+    credits: [
+        "Copyright (C) 2020 Data Collection AB, https://www.datacollection.se",
+        "Copyright (C) 2020 Joel Palmius",
+        "Copyright (C) 2020 Jonas Hauquier",
     ],
 )

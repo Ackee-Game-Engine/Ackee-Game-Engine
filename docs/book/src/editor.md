@@ -136,8 +136,9 @@ Double-clicking a `*.creator.ron` opens it here.
   and the selections, not a character.
 - **Bake character** writes a self-contained character at the asset root: the glTF, its levels
   of detail, a ragdoll, a rig, a retarget profile, the grooms, the shape and cloth side-cars,
-  the skin, eye and teeth materials, the recipe and a `LICENSES.md`. They name each other by
-  their bare names, which is why they go at the root of an asset directory and nowhere else.
+  a material file per material the base carries with the maps they name, the recipe and a
+  `LICENSES.md`. They name each other by their bare names, which is why they go at the root of
+  an asset directory and nowhere else.
   Two bakes of one recipe write the same bytes, so a baked character can be committed.
   **Bake and place** also puts it in the open scene, as one undo step.
 

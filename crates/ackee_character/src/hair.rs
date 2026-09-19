@@ -76,7 +76,7 @@ pub struct GroomOptions {
 impl Default for GroomOptions {
     fn default() -> Self {
         Self {
-            resolution: 19,
+            resolution: 23,
             points: 10,
         }
     }
@@ -89,6 +89,256 @@ impl GroomOptions {
             resolution: 6,
             points: 5,
         }
+    }
+}
+
+// ----- The scalp ----------------------------------------------------------------------------
+
+/// How many cells around and down a mesh scalp is measured into. Sixty-four by thirty-two is
+/// about a centimetre a cell on a human head, which is finer than a hairline is sharp.
+const SCALP_AROUND: usize = 64;
+const SCALP_DOWN: usize = 32;
+
+/// The surface a groom is grown on.
+///
+/// The generated figure's head is a function — [`crate::figure::head_surface`] — and the
+/// library was written against it. A base that arrived as a mesh has no such function, so the
+/// mesh is measured into the same two things the generator ever asks of a head: **how far the
+/// surface is** in a direction from the head's centre, and **whether hair grows there**. Every
+/// style, every path over the scalp and every "do not go through the skull" clamp then works
+/// the same on either.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Scalp {
+    /// The generated figure's analytic head.
+    Figure,
+    /// A head that arrived as a mesh, measured.
+    Mesh(MeshScalp),
+}
+
+/// A head mesh, as far as growing hair on it needs one.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MeshScalp {
+    centre: Vec3,
+    /// Half the head's own bounds, and where its eyes are. Between them they carry a point of
+    /// this head into the generated one's space -- the same place on a head of that size, lined
+    /// up at the eyes -- which is how a hairline drawn for one lands on the other.
+    radii: Vec3,
+    eyes: Vec3,
+    /// How far the surface is from the centre, over a longitude-latitude lattice.
+    radius: Vec<f32>,
+}
+
+impl Scalp {
+    /// Measures a head from the vertices of the head itself — the skull, the face and the ears,
+    /// down to about the jaw.
+    ///
+    /// Two things come out of it. The **radius** in a direction is measured, so a strand lies on
+    /// this head's own surface. The **hairline** is not: [`crate::figure::scalp_cover`] is a
+    /// statement about where hair grows on a human head, written in the head's own space, and
+    /// there is nothing in a mesh of a bald head that says where its owner's hairline is. So the
+    /// point is carried into the generated head's space — the same place on a head of that size
+    /// — and asked there.
+    ///
+    /// The two heads are lined up at the **eyes** rather than at their middles, because that is
+    /// the landmark the hairline is a fixed distance above and the one a head's proportions are
+    /// drawn from. Lining them up at their bounding boxes instead put this base's hairline two
+    /// fingers below its own brow.
+    pub fn head(points: &[[f32; 3]], eyes: Vec3) -> Self {
+        Self::Mesh(MeshScalp::measure(points, eyes))
+    }
+
+    /// Where the head's middle is: the origin every direction is taken from, every cut line is
+    /// measured down from and a ponytail is gathered behind.
+    pub fn centre(&self) -> Vec3 {
+        match self {
+            Self::Figure => figure::HEAD_CENTRE,
+            Self::Mesh(mesh) => mesh.centre,
+        }
+    }
+
+    /// The surface in a direction from the centre.
+    pub fn surface(&self, direction: Vec3) -> Vec3 {
+        match self {
+            Self::Figure => head_surface(direction),
+            Self::Mesh(mesh) => mesh.centre + direction * mesh.radius_towards(direction),
+        }
+    }
+
+    /// The surface and its outward normal at a longitude and latitude.
+    fn at(&self, u: f32, v: f32) -> (Vec3, Vec3) {
+        match self {
+            Self::Figure => (head_surface(head_direction(u, v)), head_normal(u, v)),
+            Self::Mesh(mesh) => {
+                let point = self.surface(head_direction(u, v));
+                // A difference of two neighbours a hundredth of the lattice apart, which is a
+                // normal of the measured surface rather than of the sphere under it.
+                const STEP: f32 = 0.004;
+                let du = self.surface(head_direction(u + STEP, v)) - point;
+                let dv = self.surface(head_direction(u, v + STEP)) - point;
+                let normal = du.cross(dv).normalize_or_zero();
+                let outward = (point - mesh.centre).normalize_or(Vec3::Y);
+                let normal = match normal.dot(outward) < 0.0 {
+                    true => -normal,
+                    false => normal,
+                };
+                (point, normal.normalize_or(outward))
+            }
+        }
+    }
+
+    /// Whether hair grows at a point on the surface.
+    fn cover(&self, point: Vec3) -> f32 {
+        match self {
+            Self::Figure => scalp_cover(point),
+            Self::Mesh(mesh) => scalp_cover(mesh.as_generated(point)),
+        }
+    }
+
+    /// Pushes a point that has ended up inside the head back out to its surface.
+    fn outside(&self, point: Vec3) -> Vec3 {
+        let centre = self.centre();
+        let q = point - centre;
+        let Some(direction) = q.try_normalize() else {
+            return point;
+        };
+        let least = (self.surface(direction) - centre).length() + CLEARANCE;
+        match q.length() < least {
+            true => centre + direction * least,
+            false => point,
+        }
+    }
+}
+
+impl MeshScalp {
+    fn measure(points: &[[f32; 3]], eyes: Vec3) -> Self {
+        // The middle of the head's own bounds, with the left and right halves assumed to
+        // balance: a centroid would follow wherever the mesh happens to be finely divided.
+        let mut low = Vec3::splat(f32::MAX);
+        let mut high = Vec3::splat(f32::MIN);
+        for point in points {
+            low = low.min(Vec3::from(*point));
+            high = high.max(Vec3::from(*point));
+        }
+        let centre = Vec3::new(0.0, (low.y + high.y) * 0.5, (low.z + high.z) * 0.5);
+        // Across and front to back, half the head's own bounds. Up, the distance from the eyes
+        // to the crown, which is what the generated head's own half-height is -- its centre is
+        // its eye line. Measuring the height off the bounds instead counts whatever of the jaw
+        // was included and carries the hairline two fingers down the forehead.
+        let radii = Vec3::new(
+            (high.x - low.x) * 0.5,
+            high.y - eyes.y,
+            (high.z - low.z) * 0.5,
+        )
+        .max(Vec3::splat(0.001));
+        let measured = Self {
+            centre,
+            radii,
+            eyes,
+            radius: Vec::new(),
+        };
+
+        // Every vertex of the head is measured, the face included. Measuring only the scalp and
+        // filling the rest in from it was tried and is worse in a way that is worth writing
+        // down: what fills in is the crown's radius, so the head the hair wraps becomes a
+        // sphere a third wider than the head that is there, and the groom stands off it like a
+        // wig on a stand.
+        let cells = SCALP_AROUND * SCALP_DOWN;
+        let mut radius = vec![0.0f32; cells];
+        for point in points {
+            let point = Vec3::from(*point);
+            let q = point - centre;
+            let Some(direction) = q.try_normalize() else {
+                continue;
+            };
+            let cell = Self::cell(direction);
+            radius[cell] = radius[cell].max(q.length());
+        }
+        // A cell no scalp vertex landed in takes its neighbours' mean, which both fills the
+        // gaps a mesh coarser than the lattice leaves and continues the skull downwards past
+        // the hairline. It runs until nothing is left empty -- a cell still at zero is a
+        // direction in which the head is at its own centre, and a strand asked to keep out of a
+        // head like that folds in on itself.
+        while radius.iter().any(|value| *value <= 0.0) {
+            let before = radius.iter().filter(|value| **value > 0.0).count();
+            let previous = radius.clone();
+            for index in 0..cells {
+                if previous[index] > 0.0 {
+                    continue;
+                }
+                let (mut total, mut count) = (0.0f32, 0.0f32);
+                for neighbour in Self::neighbours(index) {
+                    if previous[neighbour] > 0.0 {
+                        total += previous[neighbour];
+                        count += 1.0;
+                    }
+                }
+                if count > 0.0 {
+                    radius[index] = total / count;
+                }
+            }
+            if radius.iter().filter(|value| **value > 0.0).count() == before {
+                break;
+            }
+        }
+        Self { radius, ..measured }
+    }
+
+    /// The same place on the generated figure's head: lined up at the eyes and scaled by the
+    /// ratio of the two heads' bounds.
+    fn as_generated(&self, point: Vec3) -> Vec3 {
+        let anchor = figure::HEAD_CENTRE + figure::EYE.with_x(0.0);
+        anchor + (point - self.eyes) * (figure::HEAD_RADII / self.radii)
+    }
+
+    /// The cell a direction falls in: longitude around Y, latitude from the crown.
+    fn cell(direction: Vec3) -> usize {
+        let (u, v) = Self::coordinates(direction);
+        let iu = ((u * SCALP_AROUND as f32) as usize).min(SCALP_AROUND - 1);
+        let iv = ((v * SCALP_DOWN as f32) as usize).min(SCALP_DOWN - 1);
+        iv * SCALP_AROUND + iu
+    }
+
+    fn coordinates(direction: Vec3) -> (f32, f32) {
+        let longitude = direction.z.atan2(direction.x);
+        let u = (longitude / std::f32::consts::TAU).rem_euclid(1.0);
+        let v = direction.y.clamp(-1.0, 1.0).acos() / std::f32::consts::PI;
+        (u, v.clamp(0.0, 1.0))
+    }
+
+    fn neighbours(index: usize) -> [usize; 4] {
+        let (iu, iv) = (index % SCALP_AROUND, index / SCALP_AROUND);
+        let left = (iu + SCALP_AROUND - 1) % SCALP_AROUND;
+        let right = (iu + 1) % SCALP_AROUND;
+        let up = iv.saturating_sub(1);
+        let down = (iv + 1).min(SCALP_DOWN - 1);
+        [
+            iv * SCALP_AROUND + left,
+            iv * SCALP_AROUND + right,
+            up * SCALP_AROUND + iu,
+            down * SCALP_AROUND + iu,
+        ]
+    }
+
+    /// A lattice read smoothly: bilinear over the four cells around the direction, wrapping the
+    /// way round and clamping at the poles.
+    fn sample(lattice: &[f32], direction: Vec3) -> f32 {
+        let (u, v) = Self::coordinates(direction);
+        let fu = u * SCALP_AROUND as f32 - 0.5;
+        let fv = (v * SCALP_DOWN as f32 - 0.5).clamp(0.0, SCALP_DOWN as f32 - 1.0);
+        let (u0, v0) = (fu.floor(), fv.floor());
+        let (tu, tv) = (fu - u0, fv - v0);
+        let iu = |offset: i32| {
+            ((u0 as i32 + offset).rem_euclid(SCALP_AROUND as i32)) as usize % SCALP_AROUND
+        };
+        let iv = |offset: i32| ((v0 as i32 + offset).max(0) as usize).min(SCALP_DOWN - 1);
+        let at = |du: i32, dv: i32| lattice[iv(dv) * SCALP_AROUND + iu(du)];
+        let top = at(0, 0) * (1.0 - tu) + at(1, 0) * tu;
+        let bottom = at(0, 1) * (1.0 - tu) + at(1, 1) * tu;
+        top * (1.0 - tv) + bottom * tv
+    }
+
+    fn radius_towards(&self, direction: Vec3) -> f32 {
+        Self::sample(&self.radius, direction)
     }
 }
 
@@ -111,6 +361,10 @@ const PARTING: f32 = 0.02;
 /// the corner off the curve they were sampled from — a centimetre of chord on a skull sags
 /// rather over a millimetre, which this covers.
 const CLEARANCE: f32 = 0.0025;
+
+/// How far a strand has risen off the scalp by the time it leaves it: the thickness of the hair
+/// under it.
+const VOLUME: f32 = 0.009;
 
 /// Where a strand stops.
 #[derive(Debug, Clone, Copy)]
@@ -141,7 +395,7 @@ struct Shape {
     under: f32,
 }
 
-fn shape(style: Style) -> Shape {
+fn shape(style: Style, centre: Vec3) -> Shape {
     match style {
         // Short enough that it never leaves the skull: the cut is a length, not a line.
         Style::ShortCrop => Shape {
@@ -157,7 +411,7 @@ fn shape(style: Style) -> Shape {
         Style::Bob => Shape {
             cut: Cut::Level(-0.103),
             gather: None,
-            cover: 0.40,
+            cover: 0.38,
             ragged: 0.007,
             fall: 0.85,
             under: 0.34,
@@ -165,14 +419,14 @@ fn shape(style: Style) -> Shape {
         Style::LongStraight => Shape {
             cut: Cut::Level(-0.330),
             gather: None,
-            cover: 0.40,
+            cover: 0.38,
             ragged: 0.013,
             fall: 0.90,
             under: 0.16,
         },
         Style::Ponytail => Shape {
             cut: Cut::Level(-0.250),
-            gather: Some(figure::HEAD_CENTRE + Vec3::new(0.0, -0.030, 0.108)),
+            gather: Some(centre + Vec3::new(0.0, -0.030, 0.108)),
             cover: 0.40,
             ragged: 0.011,
             fall: 0.50,
@@ -197,18 +451,28 @@ fn fibres(style: Style) -> (f32, f32, f32, f32, u32) {
     match style {
         // root width, tip width, clump, frizz, children
         Style::Brows | Style::Lashes => (0.000_12, 0.000_03, 0.70, 0.05, 8),
-        Style::ShortCrop => (0.000_10, 0.000_05, 0.62, 0.10, 56),
-        Style::Bob | Style::LongStraight | Style::Ponytail => (0.000_10, 0.000_04, 0.58, 0.09, 56),
+        Style::ShortCrop => (0.000_10, 0.000_05, 0.54, 0.10, 64),
+        Style::Bob | Style::LongStraight | Style::Ponytail => (0.000_10, 0.000_04, 0.50, 0.09, 64),
     }
 }
 
-/// Grows a groom.
+/// Grows a groom on the generated figure's head.
 pub fn generate(name: &str, style: Style, options: GroomOptions) -> Groom {
+    generate_on(name, style, options, &Scalp::Figure)
+}
+
+/// Grows a groom on a head.
+///
+/// Brows and lashes are grown against the generated figure's own face whatever the scalp says,
+/// because they are placed off its eye sockets and its brow ridge rather than off a surface. A
+/// base whose head arrived as a mesh does not grow them at all: it brings its own, as geometry
+/// its library already fitted to the face.
+pub fn generate_on(name: &str, style: Style, options: GroomOptions, scalp: &Scalp) -> Groom {
     let mut groom = Groom::new(name);
     match style {
         Style::Brows => brows(&mut groom, options),
         Style::Lashes => lashes(&mut groom, options),
-        _ => scalp(&mut groom, style, options),
+        _ => self::scalp(&mut groom, style, options, scalp),
     }
     let (root, tip) = match style {
         Style::Brows | Style::Lashes => ([0.055, 0.032, 0.020], [0.085, 0.052, 0.032]),
@@ -227,8 +491,8 @@ pub fn generate(name: &str, style: Style, options: GroomOptions) -> Groom {
 
 /// Roots on the scalp, row by row from the crown down to the shed ring, with each row carrying
 /// as many roots as its circumference asks for.
-fn scalp(groom: &mut Groom, style: Style, options: GroomOptions) {
-    let shape = shape(style);
+fn scalp(groom: &mut Groom, style: Style, options: GroomOptions, scalp: &Scalp) {
+    let shape = shape(style, scalp.centre());
     let rows = options.resolution.max(3);
     for i in 0..rows {
         let v = (i as f32 + 0.5) / rows as f32 * SHED;
@@ -239,11 +503,11 @@ fn scalp(groom: &mut Groom, style: Style, options: GroomOptions) {
         for j in 0..across {
             // Every other row is offset by half a step, so the rows do not line up into seams.
             let u = (j as f32 + 0.5 * (i % 2) as f32) / across as f32;
-            let root = head_surface(head_direction(u, v));
-            if scalp_cover(root) < shape.cover {
+            let root = scalp.surface(head_direction(u, v));
+            if scalp.cover(root) < shape.cover {
                 continue;
             }
-            let points = strand(u, v, &shape, options.points.max(3));
+            let points = strand(u, v, &shape, options.points.max(3), scalp);
             groom.push_strand(&points);
         }
     }
@@ -254,15 +518,15 @@ fn scalp(groom: &mut Groom, style: Style, options: GroomOptions) {
 /// The path is built densely and resampled, because neither half has a length known in advance:
 /// how far a strand travels over the head depends on where it is rooted and how far it hangs
 /// depends on where the cut line is.
-fn strand(u: f32, v: f32, shape: &Shape, points: usize) -> Vec<[f32; 3]> {
-    let mut path = scalp_path(u, v, shape);
-    hang(&mut path, shape, u, v);
-    cut(&mut path, shape, u, v);
+fn strand(u: f32, v: f32, shape: &Shape, points: usize, scalp: &Scalp) -> Vec<[f32; 3]> {
+    let mut path = scalp_path(u, v, shape, scalp);
+    hang(&mut path, shape, u, v, scalp);
+    cut(&mut path, shape, u, v, scalp);
     // Resampling chords the curve the path was sampled from, which on a scalp means chording
     // into the skull; pushing the points it lands on back out leaves the chord itself clear.
     resample(&path, points)
         .into_iter()
-        .map(|p| outside_the_head(Vec3::from(p)).to_array())
+        .map(|p| scalp.outside(Vec3::from(p)).to_array())
         .collect()
 }
 
@@ -271,23 +535,34 @@ fn strand(u: f32, v: f32, shape: &Shape, points: usize) -> Vec<[f32; 3]> {
 ///
 /// The longitude is carried to [`shed_longitude`] first and the latitude is let down after, so a
 /// strand rooted at the front of the hairline goes round the temple rather than over the brow.
-fn scalp_path(u: f32, v: f32, shape: &Shape) -> Vec<Vec3> {
+fn scalp_path(u: f32, v: f32, shape: &Shape, scalp: &Scalp) -> Vec<Vec3> {
     const STEPS: usize = 18;
     let shed = shed_longitude(u);
     let end = SHED.max(v);
     let mut path = Vec::with_capacity(STEPS + 1);
     for i in 0..=STEPS {
         let t = i as f32 / STEPS as f32;
+        // The sweep starts a fifth of the way along rather than at the root. Carrying a
+        // strand sideways from the moment it leaves the scalp bares the parting it was rooted
+        // beside, which is what a centre parting two fingers wide looks like.
         let uu = u + (shed - u) * smoothstep(0.0, 0.62, t);
         let vv = v + (end - v) * smoothstep(0.26, 1.0, t);
-        path.push(head_surface(head_direction(uu, vv)) + head_normal(uu, vv) * CLEARANCE);
+        // Lifting off the skin as it travels is what gives a head of hair its volume: at the
+        // root a strand is on the scalp, and by the time it leaves it is riding on all the hair
+        // under it. Without this the scalp strands lie flat, are seen end on, and the skin
+        // reads straight through the top of the head.
+        let (point, normal) = scalp.at(uu, vv);
+        // How much hair is under this one, which is what it rides on: none at the hairline,
+        // where there is nothing in front of it, and all of it once it is well onto the scalp.
+        let under = smoothstep(0.45, 0.85, scalp.cover(point));
+        path.push(point + normal * (CLEARANCE + VOLUME * smoothstep(0.0, 0.7, t) * under));
         if let Some(gather) = shape.gather {
             // A gathered style is pulled in towards the tie as it travels, and is at it by the
             // time it leaves the scalp. Pulled round the skull rather than through it: the
             // straight line from a temple to a tie at the back of the head goes inside.
             let pull = smoothstep(0.15, 1.0, t);
             let last = path.len() - 1;
-            path[last] = outside_the_head(path[last].lerp(gather, pull));
+            path[last] = scalp.outside(path[last].lerp(gather, pull));
         }
     }
     path
@@ -295,7 +570,7 @@ fn scalp_path(u: f32, v: f32, shape: &Shape) -> Vec<Vec3> {
 
 /// The part of a strand that hangs: on in the direction it left the scalp, turning towards the
 /// ground, until it is well past any cut line.
-fn hang(path: &mut Vec<Vec3>, shape: &Shape, u: f32, v: f32) {
+fn hang(path: &mut Vec<Vec3>, shape: &Shape, u: f32, v: f32, scalp: &Scalp) {
     const STEP: f32 = 0.006;
     const STEPS: usize = 72;
     let Some(&last) = path.last() else { return };
@@ -308,7 +583,7 @@ fn hang(path: &mut Vec<Vec3>, shape: &Shape, u: f32, v: f32) {
         0.0,
         noise2(u * 13.0, v * 29.0, 11) - 0.5,
     ) * 0.06;
-    let axis = figure::HEAD_CENTRE.with_y(0.0);
+    let axis = scalp.centre().with_y(0.0);
     for _ in 0..STEPS {
         let inwards = (axis - point.with_y(0.0)).normalize_or_zero() * shape.under;
         direction = direction
@@ -318,32 +593,17 @@ fn hang(path: &mut Vec<Vec3>, shape: &Shape, u: f32, v: f32) {
             )
             .normalize_or(Vec3::NEG_Y);
         point += direction * STEP;
-        point = outside_the_head(point);
+        point = scalp.outside(point);
         path.push(point);
     }
 }
 
-/// Pushes a point that has ended up inside the head back out to its surface. Hair lies on a
-/// skull; it does not go through one.
-fn outside_the_head(point: Vec3) -> Vec3 {
-    let q = point - figure::HEAD_CENTRE;
-    let Some(direction) = q.try_normalize() else {
-        return point;
-    };
-    let surface = head_surface(direction) - figure::HEAD_CENTRE;
-    let least = surface.length() + CLEARANCE;
-    match q.length() < least {
-        true => figure::HEAD_CENTRE + direction * least,
-        false => point,
-    }
-}
-
 /// Cuts the path at the style's cut, with a little value noise so the ends are not a blade.
-fn cut(path: &mut Vec<Vec3>, shape: &Shape, u: f32, v: f32) {
+fn cut(path: &mut Vec<Vec3>, shape: &Shape, u: f32, v: f32, scalp: &Scalp) {
     let ragged = (noise2(u * 23.0, v * 19.0, 3) - 0.5) * 2.0 * shape.ragged;
     match shape.cut {
         Cut::Level(level) => {
-            let level = figure::HEAD_CENTRE.y + level + ragged;
+            let level = scalp.centre().y + level + ragged;
             if let Some(end) = path.iter().position(|p| p.y <= level) {
                 path.truncate((end + 1).max(2));
             }
@@ -453,7 +713,8 @@ fn brows(groom: &mut Groom, options: GroomOptions) {
             let root = figure::face_point(x.abs(), y);
             let root = Vec3::new(root.x.copysign(side), root.y, root.z);
             let outward = Vec3::new(side * 0.55, -0.12, -0.82).normalize();
-            groom.push_strand(&bristle(root, outward, &shape(Style::Brows), 3));
+            let shape = shape(Style::Brows, figure::HEAD_CENTRE);
+            groom.push_strand(&bristle(root, outward, &shape, 3));
         }
     }
 }
@@ -469,7 +730,8 @@ fn lashes(groom: &mut Groom, options: GroomOptions) {
             let root = figure::lash_root(left, angle);
             let out = (root - (figure::HEAD_CENTRE + eye_of(left))).normalize_or(Vec3::NEG_Z);
             let direction = (out + Vec3::new(0.0, 0.55, -0.35)).normalize();
-            groom.push_strand(&bristle(root, direction, &shape(Style::Lashes), 3));
+            let shape = shape(Style::Lashes, figure::HEAD_CENTRE);
+            groom.push_strand(&bristle(root, direction, &shape, 3));
         }
     }
 }
@@ -518,9 +780,16 @@ pub fn refit(groom: &mut Groom, before: &[[f32; 3]], after: &[[f32; 3]]) {
 
 /// Every groom of the library, in the order the pack writes them.
 pub fn library(options: GroomOptions) -> Vec<Groom> {
+    library_on(options, &Scalp::Figure)
+}
+
+/// The same, on a head that arrived as a mesh: the four scalp styles only, since brows and
+/// lashes come with such a head as geometry rather than as strands.
+pub fn library_on(options: GroomOptions, scalp: &Scalp) -> Vec<Groom> {
     STYLES
         .iter()
-        .map(|&(name, style)| generate(name, style, options))
+        .filter(|(_, style)| matches!(scalp, Scalp::Figure) || swings(*style))
+        .map(|&(name, style)| generate_on(name, style, options, scalp))
         .collect()
 }
 
@@ -630,7 +899,11 @@ mod tests {
     #[test]
     fn every_scalp_root_lies_where_the_hairline_says_hair_grows() {
         for (name, groom) in scalp_grooms() {
-            let cover = shape(style(name).expect("a style of the library")).cover;
+            let cover = shape(
+                style(name).expect("a style of the library"),
+                figure::HEAD_CENTRE,
+            )
+            .cover;
             for index in 0..groom.strand_count() {
                 let root = Vec3::from(groom.strand(index)[0]);
                 assert!(

@@ -10,9 +10,12 @@
 //! `<vertex index> <dx> <dy> <dz>` per line with `#` comments, which this module implements
 //! from that sentence.
 //!
-//! **This repository ships none of that data.** `content/humans` holds a base this engine
-//! generates, and nothing here downloads anything. The table below names files on the user's
-//! own disk.
+//! **This is the smaller of two doors into the same room.** [`crate::makehuman`] reads
+//! MakeHuman's whole library where somebody has unpacked it — the mesh with its groups, the
+//! rig, the skin weights, the proxy-fitted parts and the garments — and is what the pack in
+//! `content/humans` is built with. This module reads an OBJ and a directory of targets and
+//! nothing else, which is what somebody with a base of their own has. Neither downloads
+//! anything; the table below names files on the user's own disk.
 //!
 //! # The table
 //!

@@ -348,6 +348,33 @@ pub fn occlusion_roughness(settings: &SkinSettings, size: u32) -> ImageData {
     }
 }
 
+/// The same, for a base whose texture coordinates are not the generated figure's.
+///
+/// [`occlusion_roughness`] paints the eye sockets and the armpits by knowing where the charts
+/// put them, and a base that arrived with its own layout puts them somewhere else — so an atlas
+/// painted for the generated figure would darken a shoulder and gloss a shin. What is left that
+/// is still true is the preset's roughness and a little grain, so that is all this writes:
+/// occlusion at one, roughness from the numbers, and noise fine enough not to be a pattern.
+pub fn plain_occlusion_roughness(settings: &SkinSettings, size: u32) -> ImageData {
+    let mut rgba8 = Vec::with_capacity((size * size * 4) as usize);
+    for y in 0..size {
+        for x in 0..size {
+            let uv = [
+                (x as f32 + 0.5) / size as f32,
+                (y as f32 + 0.5) / size as f32,
+            ];
+            let roughness =
+                settings.roughness + 0.05 * (noise2(uv[0] * 26.0, uv[1] * 26.0, 47) - 0.5);
+            rgba8.extend_from_slice(&[255, to_byte(roughness), 0, 255]);
+        }
+    }
+    ImageData {
+        width: size,
+        height: size,
+        rgba8,
+    }
+}
+
 /// A tiling tangent-space normal map of pores.
 ///
 /// The pores are a fixed set of centres measured with wrapped distance, so the map meets

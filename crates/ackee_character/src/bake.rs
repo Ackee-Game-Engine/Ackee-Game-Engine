@@ -18,11 +18,11 @@
 //! every sum of floats happens in a fixed order, so two bakes of one recipe are the same bytes
 //! and a character can be committed.
 //!
-//! **Size.** The budget is 8 MiB for a character at 1K maps: the glTF, its two levels of
-//! detail and every side-car together. The pack's own sample comes to 6.78 MiB of that across
-//! 21 files: the embedded PNGs at each level, and the four written loose beside the character
-//! for its material files to name. [`BakedCharacter::total_bytes`] is what to measure it with,
-//! and the generator prints it.
+//! **Size.** A character is mostly its maps, so what it weighs is what its pack paints. The
+//! sample baked from `content/humans` comes to 18.84 MiB across 24 files, at 1K generated maps
+//! and a 2K painted skin: the glTF, its two levels of detail, the maps embedded at each level,
+//! and the same maps written loose beside the character for its material files to name.
+//! [`BakedCharacter::total_bytes`] is what to measure it with, and the generator prints it.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -65,7 +65,7 @@ impl Default for BakeOptions {
             sizes: MapSizes::default(),
             levels: vec![0.5, 0.2],
             screen_heights: vec![1.0, 0.4, 0.15],
-            micro_tiling: 16.0,
+            micro_tiling: 52.0,
             mass: 70.0,
         }
     }
@@ -186,17 +186,31 @@ pub fn bake(
     }
     cloth.regions.sort_by(|a, b| a.mesh.cmp(&b.mesh));
 
-    // Skin and eyes.
+    // Skin and eyes. A pack that ships painted maps supplies them here, in place of the ones
+    // three numbers and a colour would have generated: the numbers still say how rough the skin
+    // is, and the colour is still what a pack without a painting falls back to.
     let settings = recipe.skin.settings().expect("the recipe has been checked");
     let iris = recipe.eyes.rgb().expect("the recipe has been checked");
-    let maps = skin::bake(&settings, iris, options.sizes);
-    model.images = vec![
+    let mut maps = skin::bake(&settings, iris, options.sizes);
+    if let Some(painted) = pack.skin_texture(&recipe.skin.preset) {
+        maps.base_colour = painted.clone();
+        // The generated occlusion knows where the generated figure's charts put an eye socket,
+        // and a painted skin is laid out by whoever painted it.
+        maps.occlusion_roughness = skin::plain_occlusion_roughness(&settings, options.sizes.atlas);
+    }
+    if let Some(painted) = pack.eye_texture(&recipe.eyes.colour) {
+        maps.iris = painted.clone();
+    }
+    // The base has images of its own and its materials already point at them, so the four maps
+    // go on the end of the list rather than over the front of it.
+    let first_map = model.images.len();
+    model.images.extend([
         TextureData::Image(maps.base_colour.clone()),
         TextureData::Image(maps.occlusion_roughness.clone()),
         TextureData::Image(maps.micro_normal.clone()),
         TextureData::Image(maps.iris.clone()),
-    ];
-    dress_materials(&mut model.materials);
+    ]);
+    dress_materials(&mut model.materials, first_map, base);
     // The pore map repeats through the second texture coordinate; the atlas keeps the first.
     for primitive in &mut model.primitives {
         if primitive.material == Some(SKIN_MATERIAL) {
@@ -341,7 +355,7 @@ pub fn bake(
     // beside them as PNGs, because a `*.material.ron` names files rather than reaching into a
     // glTF's image list; the glb keeps its own embedded copies so that the `.glb` on its own is
     // still a whole character.
-    let materials = face_materials(&stem, &maps, options, &mut files);
+    let materials = face_materials(&stem, base, &maps, options, &mut files);
 
     // The recipe it was baked from, so the creator can reopen this character rather than
     // rebuild it from memory. The cook leaves it out of the pack: it is what a character was
@@ -389,9 +403,9 @@ pub fn bake(
         variant: None,
         face: Some(CharacterFace {
             map: None,
-            jaw: Some("jaw".into()),
-            left_eye: Some("leftEye".into()),
-            right_eye: Some("rightEye".into()),
+            jaw: face_joint(&model, "jaw"),
+            left_eye: face_joint(&model, "leftEye"),
+            right_eye: face_joint(&model, "rightEye"),
         }),
         sockets: Vec::new(),
         morphs: BTreeMap::new(),
@@ -436,6 +450,7 @@ const SKIN_MATERIAL: usize = 0;
 /// detail gets the same treatment without naming anything.
 fn face_materials(
     stem: &str,
+    base: &HumanBase,
     maps: &skin::SkinMaps,
     options: &BakeOptions,
     files: &mut BTreeMap<String, Vec<u8>>,
@@ -444,6 +459,7 @@ fn face_materials(
     let orm = format!("{stem}_skin_occlusion_roughness.png");
     let pores = format!("{stem}_skin_pores.png");
     let eye = format!("{stem}_eye.png");
+    let eye_file = eye.clone();
     for (name, image) in [
         (&base_colour, &maps.base_colour),
         (&orm, &maps.occlusion_roughness),
@@ -468,7 +484,7 @@ fn face_materials(
         skin: Some(ackee_scene::format::SkinDesc {
             // The same repeat the glb's second UV set bakes in, done in the shader instead.
             micro_tiling: options.micro_tiling,
-            micro_strength: 0.6,
+            micro_strength: 0.22,
             // A cheek is oilier than a forehead by a little, and this is the little. Without a
             // region mask the four numbers all apply at once, so they stay at one.
             fuzz: 0.25,
@@ -504,11 +520,41 @@ fn face_materials(
         teeth: Some(Default::default()),
         ..Default::default()
     };
+    let mut descriptions: BTreeMap<String, ackee_scene::format::MaterialDesc> = BTreeMap::from([
+        ("Skin".to_owned(), skin),
+        ("Eyes".to_owned(), eyes),
+        ("Teeth".to_owned(), teeth),
+    ]);
+    // What the base asks for on top: a tongue, a sheet of alpha-cut brow cards, and an eye
+    // whose iris is where its own painting put it rather than where the generated chart does.
+    for part in &base.parts {
+        let mut desc = ackee_scene::format::MaterialDesc {
+            template: part.template,
+            base_color: part.base_color,
+            metallic: 0.0,
+            roughness: part.roughness,
+            double_sided: part.double_sided,
+            alpha_cutoff: part.alpha_cutoff,
+            eye: part.eye.clone(),
+            ..Default::default()
+        };
+        if let Some((suffix, image)) = &part.texture {
+            let file = format!("{stem}_{suffix}.png");
+            files.insert(file.clone(), png(image));
+            desc.texture = Some(file);
+        }
+        if part.template == ackee_scene::format::MaterialTemplate::Eye {
+            desc.texture = Some(eye_file.clone());
+            desc.region_map = Some(eye_file.clone());
+        }
+        descriptions.insert(part.material.clone(), desc);
+    }
+
     let mut named = BTreeMap::new();
-    for (material_name, desc) in [("Skin", skin), ("Eyes", eyes), ("Teeth", teeth)] {
+    for (material_name, desc) in descriptions {
         let file = format!("{stem}.{material_name}.material.ron");
         files.insert(file.clone(), desc.to_ron().into_bytes());
-        named.insert(material_name.to_owned(), file);
+        named.insert(material_name, file);
     }
     named
 }
@@ -516,7 +562,7 @@ fn face_materials(
 /// An image as PNG bytes, encoded exactly the way `ackee_asset::export_glb` encodes the copies
 /// it embeds -- the same encoder with the same settings -- so a map written twice is written
 /// the same twice and two bakes of one recipe stay byte-identical.
-fn png(image: &ImageData) -> Vec<u8> {
+pub(crate) fn png(image: &ImageData) -> Vec<u8> {
     use image::ImageEncoder;
     let mut bytes = Vec::new();
     image::codecs::png::PngEncoder::new(&mut bytes)
@@ -530,28 +576,45 @@ fn png(image: &ImageData) -> Vec<u8> {
     bytes
 }
 
-/// Hangs the generated maps on the base's materials.
-fn dress_materials(materials: &mut [MaterialData]) {
-    if let Some(skin) = materials.get_mut(0) {
+/// Hangs the generated maps on the base's materials, which begin at `first` in the image list.
+fn dress_materials(materials: &mut [MaterialData], first: usize, base: &HumanBase) {
+    if let Some(skin) = materials.get_mut(SKIN_MATERIAL) {
         skin.base_color_factor = [1.0, 1.0, 1.0, 1.0];
-        skin.base_color_texture = Some(TextureRef::new(0));
+        skin.base_color_texture = Some(TextureRef::new(first));
         skin.metallic_factor = 0.0;
         skin.roughness_factor = 1.0;
-        skin.metallic_roughness_texture = Some(TextureRef::new(1));
-        skin.occlusion_texture = Some(TextureRef::new(1));
+        skin.metallic_roughness_texture = Some(TextureRef::new(first + 1));
+        skin.occlusion_texture = Some(TextureRef::new(first + 1));
         skin.occlusion_strength = 1.0;
         // The pores tile, so they are sampled with the second set.
         skin.normal_texture = Some(TextureRef {
-            image: 2,
+            image: first + 2,
             uv_set: 1,
         });
-        skin.normal_scale = 0.6;
+        skin.normal_scale = 0.22;
     }
-    if let Some(eyes) = materials.get_mut(1) {
-        eyes.base_color_factor = [1.0, 1.0, 1.0, 1.0];
-        eyes.base_color_texture = Some(TextureRef::new(3));
-        eyes.roughness_factor = 0.08;
+    // Whichever material the eyes wear, found by the primitive name: the generated base puts it
+    // second and a base that also has a tongue and a sheet of brows does not.
+    let eyes = base
+        .model
+        .primitives
+        .iter()
+        .find(|primitive| primitive.name.as_deref() == Some("Eyes"))
+        .and_then(|primitive| primitive.material)
+        .unwrap_or(1);
+    if let Some(eyes) = materials.get_mut(eyes) {
+        eyes.base_color_texture = Some(TextureRef::new(first + 3));
     }
+}
+
+/// The joint that plays a humanoid role, for a `*.character.ron` face.
+///
+/// By role rather than by name, because a base built from somebody else's library calls its
+/// eyes `eye.L` and `eye.R`, and a face that named joints the skeleton has not got would turn
+/// nothing and say nothing about it.
+fn face_joint(model: &ModelData, role: &str) -> Option<String> {
+    let skeleton = model.skeleton.as_ref()?;
+    RetargetProfile::detect(skeleton).roles.get(role).cloned()
 }
 
 /// Turns each primitive's expression targets into the fifty-two, and returns the ARKit shapes
@@ -978,7 +1041,7 @@ mod tests {
             skin.occlusion_map, skin.metallic_roughness_map,
             "occlusion in red and roughness in green is one image read twice"
         );
-        assert_eq!(skin.skin.as_ref().unwrap().micro_tiling, 16.0);
+        assert_eq!(skin.skin.as_ref().unwrap().micro_tiling, 52.0);
         let eyes = read("Ada.Eyes.material.ron");
         assert_eq!(eyes.template, MaterialTemplate::Eye);
         assert_eq!(eyes.texture, eyes.region_map, "the sclera and the iris");

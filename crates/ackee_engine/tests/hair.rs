@@ -437,8 +437,10 @@ fn skinned_head(world: &World, entity: Entity) -> Vec<Vec3> {
     let head = model
         .primitives
         .iter()
-        .find(|primitive| primitive.name.as_deref() == Some("Head"))
-        .expect("the base has a head of its own");
+        // The head is part of the body on this base, as it is on most: the scalp is found
+        // by height below rather than by which primitive it is in.
+        .find(|primitive| primitive.name.as_deref() == Some("Body"))
+        .expect("the base has a body");
     let animator = world.get::<Animator>(entity).expect("an animator");
     let palette = animator.skeleton().palette(&animator.final_pose());
     let place = entity_matrix(world, entity);

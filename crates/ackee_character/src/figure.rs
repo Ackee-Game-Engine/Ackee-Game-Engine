@@ -57,7 +57,9 @@ pub const JOINTS: usize = 25;
 
 /// The head's centre and the radii of the ellipsoid the face is sculpted out of.
 pub const HEAD_CENTRE: Vec3 = Vec3::new(0.0, 1.638, 0.004);
-const HEAD_RADII: Vec3 = Vec3::new(0.0765, 0.1120, 0.0965);
+/// The generated head's half-extents. A mesh head is carried into this one's space so that
+/// the hairline and the ears land where they would on a head of that size.
+pub const HEAD_RADII: Vec3 = Vec3::new(0.0765, 0.1120, 0.0965);
 /// The left eye's centre relative to [`HEAD_CENTRE`]; the right is mirrored.
 pub const EYE: Vec3 = Vec3::new(-0.0315, 0.0000, -0.0672);
 pub const EYE_RADIUS: f32 = 0.0122;

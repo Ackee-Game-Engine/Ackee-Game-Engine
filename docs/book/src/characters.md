@@ -135,7 +135,7 @@ finds and checks whether the file name appears in it. Adding a line settles it:
 ```markdown
 | File | What it is |
 |---|---|
-| `models/guard.glb` | Built in the character creator from `content/humans`; generated, CC0. |
+| `models/guard.glb` | Baked in the character creator from `content/humans`, which is MakeHuman's CC0 assets processed; CC0. |
 ```
 
 The same rule is why the engine's own `content/humans` carries a `LICENSES.md` naming every file

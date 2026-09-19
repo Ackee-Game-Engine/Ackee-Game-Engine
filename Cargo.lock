@@ -89,10 +89,12 @@ dependencies = [
  "ackee_asset",
  "ackee_ragdoll",
  "ackee_scene",
+ "flate2",
  "glam 0.33.7",
  "image",
  "ron",
  "serde",
+ "serde_json",
 ]
 
 [[package]]

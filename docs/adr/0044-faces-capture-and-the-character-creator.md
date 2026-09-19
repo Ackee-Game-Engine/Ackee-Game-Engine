@@ -15,8 +15,10 @@ to ship**, which is a stricter thing than free of charge, and it rules out most 
 
 What is left is: a published vocabulary of blendshape names that every free tool already emits; a
 CSV; a couple of Apache-2.0 Python libraries and an MIT command-line program, both of which live
-on the user's machine rather than in this repository; and a base human that this repository can
-generate for itself, because a mesh it computes is a mesh it owns.
+on the user's machine rather than in this repository; a base human that this repository can
+generate for itself, because a mesh it computes is a mesh it owns; and MakeHuman's asset library,
+which its authors released as CC0 in September 2020 and which is therefore free to process, to
+commit and to ship.
 
 ## Decision
 
@@ -178,7 +180,7 @@ neither is *refused* (`BaseError::StrayTarget`), because a creator that silently
 would bake a character missing it.
 
 That is the whole of the format. There is no creator-specific container: a base is a `.glb`, it
-opens in any viewer, and the sixteen sliders are shape keys an artist can look at. The index
+opens in any viewer, and the eighteen sliders are shape keys an artist can look at. The index
 beside it (`pack.ron`) says which target is which slider, what its label and range are, and which
 panel it belongs to.
 
@@ -187,8 +189,18 @@ that point moves — never a scale on a joint. Two things follow: vertices that 
 the same displacement, so seams between the body, the head and an outfit stay shut; and a shape
 can be evaluated on a mesh it was not authored on, which is how outfits and grooms follow the
 body. A slider with no `-` target applies its `+` target at a negative weight, which is exactly
-the opposite shape; the two that have one — weight and muscle, where being thin is not being heavy
-backwards — apply the authored shape instead.
+the opposite shape; a slider that has one applies the authored shape instead, and on the shipped
+base every one of the eighteen does, because MakeHuman has a real shape in both directions and
+being thin is not being heavy backwards.
+
+Five of them — gender, age, height, weight and muscle — are **macro** sliders, and MakeHuman
+states a macro as the whole figure at one corner of its space rather than as a displacement. The
+base is therefore baked at MakeHuman's own default human (every factor at a half, the three
+ethnicities at a third each) and each macro target is the figure at that slider's corner minus
+that neutral figure. It is exact for one slider at a time and approximate for two at once, which
+is the price of keeping the format one kind of thing; `makehuman/build.rs` says so where it does
+it. The face sliders are MakeHuman's detail targets, which are additive displacement fields
+already.
 
 ### Region blending is folded into the target
 Each slider names a region (face, body or whole) and its shape is multiplied by that region's
@@ -210,15 +222,19 @@ Nothing else would do. A skeleton left where it was would put the knee of a shor
 halfway down its shin, and a ragdoll and an IK chain generated from that skeleton would both be
 wrong in the same way.
 
-### Skin and iris are generated, not painted
+### Skin and iris are painted where the pack paints them, generated where it does not
 `skin::bake` writes four images from three numbers (melanin, redness, roughness) and an iris
 colour: a base colour atlas, an occlusion-and-roughness map (occlusion in red, roughness in
 green), a tiling pore normal map, and an iris chart. Sizes default to 1024 / 256 / 256.
 
-A generated map is a map this repository owns, which is the licensing argument, and it is also the
-only way a slider can change skin tone without shipping six atlases. The eye image serves as both
-the `texture` and the `region_map` of the eye material, because the shader wants the sclera in one
-and the iris in the other and one chart holds both.
+A `SkinEntry` or an `EyeEntry` may name a texture, and where it does the bake uses that image in
+place of the atlas the numbers would have generated. `content/humans` names one for all six skin
+presets (2048² apiece, and thirty of the pack's thirty-seven megabytes) and five painted eye maps
+for its six colours — amber and hazel share MakeHuman's light brown, the only colour it does not
+paint. The generated path is what remains for a base with no painted skin and for a tone moved
+off its preset, and it is still the only way a number can change skin tone without an atlas per
+value. The eye image serves as both the `texture` and the `region_map` of the eye material,
+because the shader wants the sclera in one and the iris in the other and one chart holds both.
 
 ### Outfits are fitted by proxy; grooms are re-rooted
 Each cloth vertex is tied, at authoring time, to the three nearest vertices of the base body
@@ -238,6 +254,15 @@ morph targets and the levels of detail are indexed by them.
 A groom moves **rigidly by the displacement of its root**. Moving each point by its own nearest
 vertex would stretch a ponytail towards whatever part of the head happened to be closest to its
 tip; moving the whole strand by its root keeps the cut and puts it where the head now is.
+
+The shipped pack's outfits and its brows and lashes are MakeHuman garments and parts, fitted at
+*pack build* time through the `.mhclo` each of them carries, which ties its vertices to the
+base's. What the pack commits is the fitted mesh; the binding the creator fits an outfit with is
+rebuilt from the two meshes when the pack loads, exactly as before, so nothing above depends on
+where a garment came from. The dress is the one garment cut in two: a skinned `dress` piece and a
+`skirt` piece of 256 vertices that simulates. Brows and lashes are alpha-cut card sheets and
+therefore **geometry on the base**, not grooms, so `hair::ALWAYS` applies to no groom in this
+pack and the four it ships are all hairstyles.
 
 ### A second simplifier, because the first one invents vertices
 `ackee_geometry::simplify` is the engine's simplifier (ADR 0036) and is the wrong one here. It
@@ -273,29 +298,52 @@ something to commit.
 
 A bake writes the character's `.glb`, a `.glb` per lower level, `*.lods.ron`, `*.shapes.ron`,
 `*.cloth.ron` (only where something is painted), `*.retarget.ron`, `*.rig.ron`, `*.ragdoll.ron`,
-one `*.ackhair` per groom, a `*.material.ron` per glTF material, the four generated maps as loose
+one `*.ackhair` per groom, a `*.material.ron` per glTF material, the character's maps as loose
 PNGs, the `*.creator.ron` recipe, the `*.character.ron` that names all of it, and a `LICENSES.md`.
 
 The recipe is written but is deliberately **not** among the character's references, so the cook
 leaves it out of the pack: it is what a character was made from rather than part of one, and
 requiring it would make a baked character impossible to ship without its source.
 
-### Free by construction
-`content/humans` is generated by `crates/ackee_engine/examples/make_human_assets`, which is code in
-this repository. The base human is arithmetic, its skin and eyes are arithmetic, its clothes are
-offset shells of its own surface and its hair is curves grown on its scalp. Every file is
-therefore this repository's own work and is released under CC0, and that is what its `LICENSES.md`
-says, file by file. The generator asserts a 12 MiB budget on the pack, because it is committed.
+### The pack is built from MakeHuman's CC0 asset library, and what that costs
+`content/humans` is a **processed subset of MakeHuman's CC0 asset library**, built by
+`crates/ackee_engine/examples/make_human_assets` out of an unpacked copy in `target/makehuman-src`.
+The library is not committed and is not fetched by anything that runs on its own:
+`scripts/fetch-makehuman.ps1` and `scripts/fetch-makehuman.sh` take MakeHuman's system asset pack,
+the `skins01`, `faceunits01`, `eyebrows01` and `eyelashes01` community packs, and MPFB's
+`src/mpfb/data/` by sparse clone, and a person runs them by hand. Nothing in the build, the tests
+or CI downloads anything.
 
-`makehuman_import` is a **reader for two plain-text formats** and nothing else: Wavefront OBJ, and
-a `.target` file, which is one `<vertex index> <dx> <dy> <dz>` per line with `#` comments. A
-`*.humanbase.ron` table says where the OBJ is, what scale and up-axis it uses, and which target
-file is which slider or expression. MakeHuman's and Blender Studio's CC0 *data* is a fine base for
-the creator and **is not in this repository**: the table names files on the user's own disk, and
-nothing downloads anything.
+The argument for it is that the alternative was worse in the way that matters. A generated figure
+is free and is nobody: it has no tongue, one body type, a skin that is arithmetic rather than a
+photograph of skin, and sixteen sliders that move a mannequin. MakeHuman's assets were released
+as CC0 in September 2020 — the hm08 mesh, the target library, the rigs and skin weights, and the
+eyes, teeth, brows, lashes, painted skins and clothes of the packs above — which makes them as
+free to ship as something this repository computed, and they are a *human*.
 
-MakeHuman's application code is AGPL-3.0 and MPFB's is GPL. None of either was read and none was
-ported. What is implemented is two file formats, from their documentation.
+What it costs, and each of these is the price rather than a surprise:
+
+- **37 MiB committed**, against a budget the generator now asserts at 40. Thirty of the
+  thirty-seven are the six 2048² skins, and a smaller pack is a pack with fewer skin tones in it.
+- **A licence audit per asset.** Every file used had to be checked as explicitly CC0 rather than
+  assumed to be, and the pack's `LICENSES.md` records each one and the credits its own files
+  carry. Community assets outside those packs are licensed one by one and none of them is in here.
+- **A fetch script and a step that is not the build.** A fresh checkout cannot rebuild the pack
+  until somebody runs the script. The generator falls back to the generated base when the library
+  is absent, writes a different and much smaller pack, and says so loudly, because writing the
+  mannequin over the committed pack by accident is the obvious way to get this wrong.
+
+The generated base has not been deleted and is not vestigial: it is what `ackee_character`'s own
+tests bake, because they must run on a machine with nothing fetched.
+
+`crates/ackee_character/src/makehuman/` implements **six file formats** — Wavefront OBJ with its
+groups, `.target` and `.target.gz`, `.mhclo`, `.mhmat`, and the rig and skin-weight JSON — from the
+data files themselves and from the published description of each. `makehuman_import` is the older
+and smaller path, a reader for two of those formats for a base somebody has as a plain OBJ and a
+directory of targets, named by a `*.humanbase.ron` table pointing at the user's own disk.
+
+MakeHuman's application code is AGPL-3.0 and MPFB's is GPL. **None of either was read and none was
+ported**, which is what makes reading their data a licensing question about the data alone.
 
 ## Consequences
 
@@ -326,11 +374,19 @@ because blinking is a thing a face does. A character with no face component cost
 face is only attached when the character file asks for one — a `face:` section, a rig, or an
 animation graph.
 
-**Eight of the fifty-two shapes are deliberately empty on the generated base** (`eyeLookDown*`,
+**Eight of the fifty-two shapes are deliberately empty on the shipped base** (`eyeLookDown*`,
 `eyeLookIn*`, `eyeLookOut*`, `eyeLookUp*`), because the eyes turn on their own joints and a shape
-duplicating that would fight it, and `tongueOut` is empty because the figure has no tongue. All
-fifty-two names exist on the model, so a performance addresses them all and nine of them do
-nothing. The import report says which.
+duplicating that would fight it. All fifty-two names exist on the model, so a performance
+addresses them all and eight of them do nothing. `tongueOut` is no longer one of them: the base
+has a tongue. The import report says which.
+
+**A skeleton now arrives under somebody else's naming, so the humanoid rules take a dialect.**
+MakeHuman numbers its spine from the pelvis upwards, so its `spine01` is the opposite end of the
+back from Unreal's `spine_01`, and no rule written over one of those names can be right for both.
+`ackee_anim::humanoid` therefore carries a `Dialect` — `Common` or `MakeHuman` — and
+`ackee_ragdoll::generate` makes the same distinction. A rig limb's three joints also only have to
+be a *chain* now, each below the last, rather than adjacent, because MakeHuman puts twist bones
+between them. All fifty-five humanoid roles resolve on the shipped base.
 
 ## Alternatives considered
 
@@ -357,10 +413,12 @@ nothing. The import report says which.
 - **Putting the character calls in a crate both the host and the engine depend on.** That crate ends
   up containing the animation runtime, the rig, the face and the renderer's `Animator`. The trait is
   seventeen methods and one `Box<dyn>`.
-- **Shipping MakeHuman's CC0 base and targets.** Legally fine and practically a large binary blob in
-  a repository that already worries about its size, plus a per-asset licence audit for every piece of
-  community clothing anybody wanted to add. Generating the base makes the whole question go away and
-  makes the pack this repository's own.
+- **Shipping a processed subset of MakeHuman's CC0 assets. Taken.** It was first rejected for the
+  obvious reasons — a large binary blob in a repository that already worries about its size, and a
+  per-asset licence audit — and both of those came true: 37 MiB committed, and every file checked
+  as explicitly CC0 rather than assumed. What the rejection undervalued is that a generated figure
+  is a mannequin, and that the difference between a mannequin and a human is most of what this
+  phase is for. See the decision above for the fetch script, the budget and the fallback.
 - **Reusing `ackee_geometry::simplify` for character LODs.** It invents vertices, and a character's
   vertices carry eight bone weights and fifty-two deltas each. See the decision.
 - **Bundling Rhubarb.** MIT permits it. It is still a binary this project would be redistributing and

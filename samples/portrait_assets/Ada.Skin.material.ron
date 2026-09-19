@@ -10,8 +10,8 @@
     skin: Some((
         lobe_ratio: 2.5,
         lobe_mix: 0.15,
-        micro_tiling: 16.0,
-        micro_strength: 0.6,
+        micro_tiling: 52.0,
+        micro_strength: 0.22,
         micro_fade: 2.0,
         cavity_strength: 1.0,
         specular_occlusion: 1.0,

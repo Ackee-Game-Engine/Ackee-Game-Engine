@@ -36,6 +36,22 @@ impl HumanoidBone {
     /// `leftLowerArm`) and Blender (`forearm.L`). `None` for fingers, toes, twist bones,
     /// props and anything else.
     pub fn from_name(name: &str) -> Option<Self> {
+        Self::from_name_in(name, false)
+    }
+
+    /// The same, told whether the skeleton is MakeHuman's.
+    ///
+    /// MakeHuman numbers its spine from the pelvis up, so `spine01` is the bone the clavicles
+    /// hang off where every other convention means the lumbar one, and no rule over that name
+    /// alone can be right for both. The rig is recognised as a whole instead, by
+    /// [`is_makehuman`], and then read in its own terms. The five spine bones are more than the
+    /// three this ragdoll has roles for, so `spine05`, `spine03` and `spine01` take them and
+    /// the two in between get no body; likewise the twist bones, whose capsule would be the
+    /// arm's capsule a second time.
+    pub fn from_name_in(name: &str, makehuman: bool) -> Option<Self> {
+        if makehuman && let Some(role) = Self::makehuman(name) {
+            return role;
+        }
         let lower = name.to_ascii_lowercase();
         let lower = lower.rsplit(':').next().unwrap_or(&lower);
         let lower = lower.strip_prefix("mixamorig").unwrap_or(lower);
@@ -87,6 +103,60 @@ impl HumanoidBone {
             "foot" => Self::Foot(side),
             _ => return None,
         })
+    }
+
+    /// MakeHuman's default rig. `None` is "not one of its names"; `Some(None)` is one of its
+    /// names that gets no body.
+    fn makehuman(name: &str) -> Option<Option<Self>> {
+        let (side, core) = match name.rsplit_once('.') {
+            Some((core, "L")) => (Some(Side::Left), core),
+            Some((core, "R")) => (Some(Side::Right), core),
+            _ => (None, name),
+        };
+        let Some(side) = side else {
+            return match core {
+                "root" => Some(Some(Self::Hips)),
+                "spine05" => Some(Some(Self::Spine)),
+                "spine03" => Some(Some(Self::Chest)),
+                "neck01" => Some(Some(Self::Neck)),
+                "head" => Some(Some(Self::Head)),
+                _ if core.starts_with("spine")
+                    || core.starts_with("neck")
+                    || core.starts_with("special")
+                    || core.starts_with("oris")
+                    || core.starts_with("tongue")
+                    || core == "jaw" =>
+                {
+                    Some(None)
+                }
+                _ => None,
+            };
+        };
+        match core {
+            "upperarm01" => Some(Some(Self::UpperArm(side))),
+            "lowerarm01" => Some(Some(Self::LowerArm(side))),
+            "wrist" => Some(Some(Self::Hand(side))),
+            "upperleg01" => Some(Some(Self::UpperLeg(side))),
+            "lowerleg01" => Some(Some(Self::LowerLeg(side))),
+            "foot" => Some(Some(Self::Foot(side))),
+            "clavicle" | "shoulder01" | "upperarm02" | "lowerarm02" | "upperleg02"
+            | "lowerleg02" | "pelvis" | "breast" | "eye" => Some(None),
+            _ if core.starts_with("finger")
+                || core.starts_with("toe")
+                || core.starts_with("metacarpal")
+                || core.starts_with("special")
+                || core.starts_with("oris")
+                || core.starts_with("oculi")
+                || core.starts_with("levator")
+                || core.starts_with("orbicularis")
+                || core.starts_with("risorius")
+                || core.starts_with("temporalis")
+                || core.starts_with("tongue") =>
+            {
+                Some(None)
+            }
+            _ => None,
+        }
     }
 
     /// Fraction of the body's mass, before normalization.
@@ -141,6 +211,13 @@ fn strip_side_suffix(name: &str, side: char) -> Option<&str> {
     name.strip_suffix(side)?.strip_suffix(['.', '_', '-'])
 }
 
+/// Whether a skeleton is MakeHuman's default rig: three bones no other rig in the wild has
+/// together.
+pub fn is_makehuman(skeleton: &Skeleton) -> bool {
+    let has = |wanted: &str| skeleton.joints.iter().any(|joint| joint.name == wanted);
+    has("spine05") && has("upperarm01.L") && has("root")
+}
+
 /// Options for [`generate`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct GenerateOptions {
@@ -176,10 +253,11 @@ pub fn generate(
     options: &GenerateOptions,
 ) -> Option<RagdollAsset> {
     let globals = skeleton.global_poses(&skeleton.rest_pose());
+    let makehuman = is_makehuman(skeleton);
     let roles: Vec<Option<HumanoidBone>> = skeleton
         .joints
         .iter()
-        .map(|j| HumanoidBone::from_name(&j.name))
+        .map(|j| HumanoidBone::from_name_in(&j.name, makehuman))
         .collect();
     let humanoid = roles.iter().any(Option::is_some);
     let bounds = mesh.map(|mesh| skin_bounds(skeleton, mesh, &globals));
@@ -246,12 +324,19 @@ pub fn generate(
             .filter(|r| *r > options.min_radius)
             .unwrap_or(length * options.radius_ratio)
             .max(options.min_radius);
-        let center = direction * (length * 0.5);
+        let mut center = direction * (length * 0.5);
         let rotation = Quat::from_rotation_arc(Vec3::Y, direction);
         let shape = match role {
-            Some(HumanoidBone::Head) => RagdollShape::Sphere {
-                radius: (length * 0.5).max(radius),
-            },
+            Some(HumanoidBone::Head) => {
+                let (middle, ball) = match weighted {
+                    Some(bounds) => bounds.sphere(),
+                    None => (center, (length * 0.5).max(radius)),
+                };
+                center = middle;
+                RagdollShape::Sphere {
+                    radius: ball.max(options.min_radius),
+                }
+            }
             Some(HumanoidBone::Hips | HumanoidBone::Spine | HumanoidBone::Chest) => {
                 let (width, depth) = weighted
                     .map(|b| b.box_extents(direction))
@@ -365,6 +450,30 @@ impl SkinBounds {
             .iter()
             .map(|p| (*p - direction * p.dot(direction)).length())
             .fold(0.0, f32::max)
+    }
+
+    /// The smallest sphere about the middle of the skin's own bounds that holds all of it.
+    ///
+    /// A head is the one bone whose shape is not a bone: it is a ball on the end of a neck,
+    /// sitting well forward of and above the joint it hangs from. Sizing it the way every other
+    /// bone is sized -- along the parent's direction and across it -- measures the back of the
+    /// skull against the axis through the neck and comes out half as big again as the head is,
+    /// which is a ragdoll that cannot lie on its side and, far worse, a collider that holds the
+    /// character's own hair a finger's width off her scalp.
+    fn sphere(&self) -> (Vec3, f32) {
+        let mut low = Vec3::splat(f32::MAX);
+        let mut high = Vec3::splat(f32::MIN);
+        for point in &self.points {
+            low = low.min(*point);
+            high = high.max(*point);
+        }
+        let centre = (low + high) * 0.5;
+        let radius = self
+            .points
+            .iter()
+            .map(|point| point.distance(centre))
+            .fold(0.0, f32::max);
+        (centre, radius)
     }
 
     /// Half extents across the bone: sideways (the wider one) and front to back.

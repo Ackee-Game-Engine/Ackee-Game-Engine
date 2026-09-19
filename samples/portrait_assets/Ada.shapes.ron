@@ -43,6 +43,7 @@
         "mouthUpperUpRight": "mouthUpperUpRight",
         "noseSneerLeft": "noseSneerLeft",
         "noseSneerRight": "noseSneerRight",
+        "tongueOut": "tongueOut",
     },
     missing: [
         "eyeLookDownLeft",
@@ -53,6 +54,5 @@
         "eyeLookOutRight",
         "eyeLookUpLeft",
         "eyeLookUpRight",
-        "tongueOut",
     ],
 )

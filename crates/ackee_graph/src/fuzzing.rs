@@ -324,7 +324,7 @@ fn check(fixture: &Fixture, asset: &GraphAsset) -> Outcome {
 struct Obliging;
 
 impl vm::Host for Obliging {
-    fn call_native(&mut self, _: &str, _: &[Value]) -> Result<Option<Value>, String> {
+    fn call_native(&mut self, _: u32, _: &str, _: &[Value]) -> Result<Option<Value>, String> {
         Ok(Some(Value::Entity(0)))
     }
     fn call_component(

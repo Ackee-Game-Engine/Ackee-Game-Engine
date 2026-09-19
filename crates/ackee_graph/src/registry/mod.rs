@@ -299,7 +299,12 @@ pub enum NodeOp {
     /// A function or custom event of this graph.
     CallSelf(String),
     ExpandSelfMacro(String),
-    CallNative(String),
+    /// An engine function: its name, and its index in the host's native table (see
+    /// [`NodeRegistry::add_natives`]).
+    CallNative {
+        name: String,
+        native: u32,
+    },
     /// A component function, on the entity given by the `Target` pin (0 for this entity).
     CallComponent {
         component: String,
@@ -480,7 +485,10 @@ pub struct CustomEvent {
 #[derive(Debug, Clone, Default)]
 pub struct NodeRegistry {
     fixed: BTreeMap<String, NodeDef>,
-    natives: BTreeMap<String, FunctionDesc>,
+    /// Graph-callable engine functions by name, each with its position in the list the host
+    /// registered them from -- the host's own native table -- so a compiled call carries the
+    /// index and the host needs no lookup at run time.
+    natives: BTreeMap<String, (u32, FunctionDesc)>,
     components: BTreeMap<String, ComponentDesc>,
     libraries: BTreeMap<String, Vec<FunctionDesc>>,
     macro_libraries: BTreeMap<String, Vec<Macro>>,
@@ -515,9 +523,11 @@ impl NodeRegistry {
     /// Engine functions (`ScriptHost::native_functions`) that are graph-callable, as
     /// `native.<name>`.
     pub fn add_natives(&mut self, functions: &[FunctionDesc]) {
-        for function in functions {
+        for (index, function) in functions.iter().enumerate() {
             if function.flags.contains(FunctionFlags::GRAPH_CALLABLE) {
-                self.natives.insert(function.name.clone(), function.clone());
+                let index = u32::try_from(index).expect("fewer than 2^32 natives");
+                self.natives
+                    .insert(function.name.clone(), (index, function.clone()));
             }
         }
     }
@@ -788,14 +798,17 @@ impl NodeRegistry {
     }
 
     fn native_node(&self, name: &str) -> Result<NodeDef, ResolveError> {
-        let function = self.natives.get(name).ok_or(ResolveError::Unknown)?;
+        let (native, function) = self.natives.get(name).ok_or(ResolveError::Unknown)?;
         Ok(self.function_node(
             format!("native.{name}"),
             name.to_owned(),
             "Engine",
             function,
             false,
-            NodeOp::CallNative(name.to_owned()),
+            NodeOp::CallNative {
+                name: name.to_owned(),
+                native: *native,
+            },
         ))
     }
 

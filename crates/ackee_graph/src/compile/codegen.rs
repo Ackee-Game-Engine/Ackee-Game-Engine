@@ -365,7 +365,7 @@ impl<'a> Codegen<'a> {
                 });
             }
             op @ (NodeOp::CallSelf(_)
-            | NodeOp::CallNative(_)
+            | NodeOp::CallNative { .. }
             | NodeOp::CallComponent { .. }
             | NodeOp::CallLibrary { .. }) => {
                 let op = op.clone();
@@ -392,11 +392,16 @@ impl<'a> Codegen<'a> {
                     self.emit(Instr::CallEvent { event, args });
                 }
             }
-            NodeOp::CallNative(name) => {
+            NodeOp::CallNative { name, native } => {
                 let args = self.value_inputs(id).into_boxed_slice();
                 let out = self.value_outputs(id).first().copied();
                 let name = self.pools.name(name);
-                self.emit(Instr::CallNative { name, args, out });
+                self.emit(Instr::CallNative {
+                    name,
+                    native: *native,
+                    args,
+                    out,
+                });
             }
             NodeOp::CallComponent {
                 component,
@@ -635,7 +640,7 @@ impl<'a> Codegen<'a> {
                 self.tail(id, "then")
             }
             op @ (NodeOp::CallSelf(_)
-            | NodeOp::CallNative(_)
+            | NodeOp::CallNative { .. }
             | NodeOp::CallComponent { .. }
             | NodeOp::CallLibrary { .. }) => {
                 let op = op.clone();

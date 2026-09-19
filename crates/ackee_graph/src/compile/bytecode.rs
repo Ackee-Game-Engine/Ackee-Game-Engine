@@ -125,6 +125,10 @@ pub enum Instr {
     },
     CallNative {
         name: NameId,
+        /// The function's index in the host's native table, resolved when the graph was
+        /// compiled; the host checks it against the name, so a program compiled against
+        /// another table still runs, just slower.
+        native: u32,
         args: Box<[Operand]>,
         out: Option<Reg>,
     },
@@ -439,7 +443,9 @@ impl fmt::Display for Disasm<'_> {
                 };
                 write!(f, "CallEvent {name} ({})", self.operands(args))
             }
-            Instr::CallNative { name, args, out } => write!(
+            Instr::CallNative {
+                name, args, out, ..
+            } => write!(
                 f,
                 "CallNative {} ({}) -> ({})",
                 self.name(*name),

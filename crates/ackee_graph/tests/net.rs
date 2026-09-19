@@ -227,7 +227,7 @@ struct Net {
 }
 
 impl Host for Net {
-    fn call_native(&mut self, _: &str, args: &[Value]) -> Result<Option<Value>, String> {
+    fn call_native(&mut self, _: u32, _: &str, args: &[Value]) -> Result<Option<Value>, String> {
         self.log.push(args[0].to_string());
         Ok(None)
     }
@@ -276,7 +276,7 @@ impl Host for Net {
 struct Standalone(Vec<String>);
 
 impl Host for Standalone {
-    fn call_native(&mut self, _: &str, args: &[Value]) -> Result<Option<Value>, String> {
+    fn call_native(&mut self, _: u32, _: &str, args: &[Value]) -> Result<Option<Value>, String> {
         self.0.push(args[0].to_string());
         Ok(None)
     }

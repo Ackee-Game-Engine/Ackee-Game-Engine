@@ -918,32 +918,45 @@ struct Reached {
 }
 
 impl vm::Host for GraphHost<'_> {
-    fn call_native(&mut self, name: &str, args: &[Value]) -> Result<Option<Value>, String> {
+    fn call_native(
+        &mut self,
+        native: u32,
+        name: &str,
+        args: &[Value],
+    ) -> Result<Option<Value>, String> {
         thread_local! {
             /// The converted arguments, kept between calls so converting them allocates
             /// nothing. Taken out for the call and put back after, so a native that runs
             /// another graph (which calls natives of its own) simply gets a fresh vector.
             static ARGS: std::cell::Cell<Vec<PropertyValue>> = const { std::cell::Cell::new(Vec::new()) };
         }
-        let native = crate::natives::native_by_name(name)
+        // The index the registry gave the call when the graph was compiled, checked against
+        // the name; a program compiled against another table falls back to the lookup.
+        let native = crate::natives::natives()
+            .get(native as usize)
+            .filter(|n| n.desc.name == name)
+            .or_else(|| crate::natives::native_by_name(name))
             .ok_or_else(|| format!("no engine function `{name}`"))?;
         let mut converted = ARGS.take();
         converted.clear();
         converted.extend(args.iter().map(PropertyValue::from));
-        let result = native
-            .desc
-            .check_args(&converted)
-            .and_then(|()| match native.call {
-                crate::natives::NativeCall::World(call) => {
-                    with_host(self.host, Err("no world".to_owned()), |_, world| {
-                        call(world, &converted).map(|v| v.map(Value::from))
-                    })
-                }
-                // SAFETY: `host` is the live host pointer of the callback running this graph.
-                crate::natives::NativeCall::Context(call) => unsafe {
-                    call(self.host, self.entity, &converted).map(|v| v.map(Value::from))
-                },
-            });
+        // The compiler typed every pin against the function's signature, so the arguments
+        // are right by construction; the check stays for debug builds.
+        debug_assert!(
+            native.desc.check_args(&converted).is_ok(),
+            "{name}: {converted:?}"
+        );
+        let result = match native.call {
+            crate::natives::NativeCall::World(call) => {
+                with_host(self.host, Err("no world".to_owned()), |_, world| {
+                    call(world, &converted).map(|v| v.map(Value::from))
+                })
+            }
+            // SAFETY: `host` is the live host pointer of the callback running this graph.
+            crate::natives::NativeCall::Context(call) => unsafe {
+                call(self.host, self.entity, &converted).map(|v| v.map(Value::from))
+            },
+        };
         converted.clear();
         ARGS.set(converted);
         result

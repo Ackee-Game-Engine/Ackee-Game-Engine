@@ -40,7 +40,14 @@ pub const MAX_CALL_DEPTH: usize = 256;
 /// What a graph can ask of the engine. Entity arguments are entity bits, with 0 meaning the
 /// graph's own entity.
 pub trait Host {
-    fn call_native(&mut self, name: &str, args: &[Value]) -> Result<Option<Value>, String>;
+    /// Calls the engine function `name`; `native` is its index in the host's native table as
+    /// the registry numbered it when the graph was compiled (check it against the name).
+    fn call_native(
+        &mut self,
+        native: u32,
+        name: &str,
+        args: &[Value],
+    ) -> Result<Option<Value>, String>;
 
     fn call_component(
         &mut self,
@@ -102,7 +109,7 @@ pub trait Host {
 pub struct NoHost;
 
 impl Host for NoHost {
-    fn call_native(&mut self, name: &str, _: &[Value]) -> Result<Option<Value>, String> {
+    fn call_native(&mut self, _: u32, name: &str, _: &[Value]) -> Result<Option<Value>, String> {
         Err(format!("no engine function `{name}`"))
     }
 
@@ -1269,11 +1276,16 @@ impl Exec<'_> {
                     args,
                 }))));
             }
-            Instr::CallNative { name, args, out } => {
+            Instr::CallNative {
+                name,
+                native,
+                args,
+                out,
+            } => {
                 let program = self.program;
                 let name: &str = &program.graph.names[name.0 as usize];
                 let values = self.gather_args(instance, frame, args);
-                let result = self.host.call_native(name, &values);
+                let result = self.host.call_native(*native, name, &values);
                 Self::release_args(instance, values);
                 let result = result.map_err(|e| self.error(frame, RuntimeErrorKind::Host(e)))?;
                 if let (Some(out), Some(value)) = (out, result) {

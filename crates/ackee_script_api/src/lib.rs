@@ -1368,10 +1368,9 @@ pub struct AckeeApi {
     // asset directory as every path in a scene is.
     //
     // All of it is simulation, not drawing: none of these calls reads the renderer, so a
-    // `--simulate` run does exactly what a windowed one does. The one exception is
-    // [`AckeeApi::character_set_variant`], which rebuilds materials and says so. Every call
-    // fails with [`ACKEE_ERROR`] for a name that is not UTF-8, and each says below which
-    // component the entity must have.
+    // `--simulate` run does exactly what a windowed one does. Every call fails with
+    // [`ACKEE_ERROR`] for a name that is not UTF-8, and each says below which component the
+    // entity must have.
     /// Sets one parameter of the entity's animation graph, by the name the graph gives it.
     ///
     /// The value is an [`AckeeValue`], as reflection v2's `component_set_field` takes one, rather
@@ -1557,10 +1556,10 @@ pub struct AckeeApi {
     pub face_stop: unsafe extern "C" fn(host: *mut c_void, entity: AckeeEntity) -> AckeeStatus,
     /// Wears one of the model's material variants — a uniform, a season, a faction's colours.
     ///
-    /// The one call in this block that is not pure simulation: wearing a variant rebuilds the
-    /// entity's materials, so it needs a renderer. Fails for an entity that is not a character,
-    /// for a variant its model has not got, and in a run that is drawing nothing at all (a
-    /// dedicated server, `--simulate`), where there are no materials to rebuild.
+    /// Which outfit a character has on is simulation: the variant is recorded on the character
+    /// whether or not anything is drawing, and a run that is drawing also rebuilds the entity's
+    /// materials. Fails for an entity that is not a character and for a variant its model has
+    /// not got.
     pub character_set_variant: unsafe extern "C" fn(
         host: *mut c_void,
         entity: AckeeEntity,

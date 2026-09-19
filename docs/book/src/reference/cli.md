@@ -102,7 +102,7 @@ ackee facecap <capture.csv> [--rate N] [--out file.facecap.ron]
 Converts a facial capture CSV into a `*.facecap.ron` a character can play. The CSV needs
 columns named after ARKit blendshapes; which capture tool wrote it does not matter, and the
 names are read as loosely as the tools spell them. Live Link Face's recordings work, so does
-what `tools/face_capture.py` writes from MediaPipe's Face Landmarker, and so does a
+what `tools/face_capture/face_capture.py` writes from MediaPipe's Face Landmarker, and so does a
 spreadsheet somebody typed.
 
 The times come from a `Timecode`, `time`, `seconds`, `timestamp_ms` or `frame` column; a file

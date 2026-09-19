@@ -82,7 +82,7 @@ USAGE:
         -- too many joints for the Downlevel tier, a texture over 4096, no line in
         LICENSES.md -- is a warning and still exits zero. --json prints the same reports.
     ackee facecap <capture.csv> [--rate N] [--out file.facecap.ron]
-        Convert a facial capture CSV -- Live Link Face's, tools/face_capture.py's from
+        Convert a facial capture CSV -- Live Link Face's, tools/face_capture/face_capture.py's from
         MediaPipe, or anything else with ARKit blendshape column names -- into a
         *.facecap.ron a character can play. --rate is the capture's frames per second
         where the file has no time column (default 60); the clip is stored at 60.

@@ -2,7 +2,7 @@
 //! them gives each.
 //!
 //! The weights are the whole of it; the evaluator does the blending, and keeps the clips in
-//! step by advancing them on a shared phase (see `eval.rs`), so a walk and a run put the
+//! step by advancing them on a shared phase (see `graph.rs`), so a walk and a run put the
 //! same foot down at the same moment whatever the mix.
 
 /// The weight of each sample for `x` on a line. Between two samples the nearer gets more;

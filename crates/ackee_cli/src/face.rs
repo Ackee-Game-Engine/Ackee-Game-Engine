@@ -1,7 +1,7 @@
 //! `ackee facecap` and `ackee lipsync`: the two ways a face gets a performance without an
 //! artist keying one.
 //!
-//! **facecap** converts a capture CSV -- Live Link Face's, `tools/face_capture.py`'s from
+//! **facecap** converts a capture CSV -- Live Link Face's, `tools/face_capture/face_capture.py`'s from
 //! MediaPipe, or anything else with ARKit column names -- into a `*.facecap.ron`.
 //!
 //! **lipsync** turns speech into mouth shapes with [Rhubarb Lip Sync][rhubarb], which is MIT

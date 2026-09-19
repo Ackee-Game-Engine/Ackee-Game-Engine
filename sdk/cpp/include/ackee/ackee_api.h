@@ -1054,10 +1054,10 @@ typedef struct {
     AckeeStatus (*face_stop)(void *host, AckeeEntity entity);
     // Wears one of the model's material variants — a uniform, a season, a faction's colours.
     //
-    // The one call in this block that is not pure simulation: wearing a variant rebuilds the
-    // entity's materials, so it needs a renderer. Fails for an entity that is not a character,
-    // for a variant its model has not got, and in a run that is drawing nothing at all (a
-    // dedicated server, `--simulate`), where there are no materials to rebuild.
+    // Which outfit a character has on is simulation: the variant is recorded on the character
+    // whether or not anything is drawing, and a run that is drawing also rebuilds the entity's
+    // materials. Fails for an entity that is not a character and for a variant its model has
+    // not got.
     AckeeStatus (*character_set_variant)(void *host,
                                          AckeeEntity entity,
                                          const char *name,

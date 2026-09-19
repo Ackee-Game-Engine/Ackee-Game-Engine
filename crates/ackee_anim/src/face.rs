@@ -2,7 +2,7 @@
 //! they come from, and how they reach a character that may not have every shape.
 //!
 //! Everything a performance passes through is free and replaceable. Capture is a CSV: the
-//! one Live Link Face records, or the plain one `tools/face_capture.py` writes from
+//! one Live Link Face records, or the plain one `tools/face_capture/face_capture.py` writes from
 //! MediaPipe's Face Landmarker, or anything else with ARKit column names. Lip sync is the
 //! text Rhubarb Lip Sync prints. Nothing here links to any of them; they are file formats.
 //!

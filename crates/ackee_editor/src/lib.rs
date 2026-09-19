@@ -10,6 +10,7 @@
 mod app;
 mod console;
 mod content;
+mod debugger;
 mod gpu;
 mod graph;
 mod hierarchy;
@@ -17,6 +18,7 @@ mod history;
 pub mod icons;
 mod inspector;
 mod network;
+mod palette;
 mod profiler;
 mod settings;
 mod terrain;
@@ -27,8 +29,9 @@ mod window;
 
 use std::time::Duration;
 
-pub use app::{ClientView, EditorApp, GizmoKind, Tab, ViewCamera};
+pub use app::{ClientView, EditorApp, GizmoKind, PendingAction, Tab, ViewCamera};
 pub use graph::{GraphTab, GraphTabs, View as GraphView};
+pub use palette::{Action as PaletteAction, Command, Palette};
 pub use window::{run, run_with_mcp};
 
 use ackee_editor_core::{Editor, EditorOptions};

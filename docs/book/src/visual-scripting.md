@@ -408,5 +408,11 @@ orange one, hovering an output pin shows its value, and **F5**, **F10**, **F11**
 recently; the canvas highlights the nodes and wires that ran in the last frames. You can debug every instance of a graph, or only the
 components of one entity.
 
+The **Debugger** panel is the same state as lists. It comes forward by itself when a graph
+stops, and holds the **Continue** and step buttons, the **call stack**, the paused
+component's **variables** with what they hold at that moment, every **breakpoint** (with a
+button to remove it), and the nodes that **ran before** the stop, newest first. Clicking a row
+opens its graph with that node selected and centered, whether or not the graph was open.
+
 A graph can't stop inside a function that another component or the engine called (they wait
 for its outputs); a breakpoint there is counted as missed, and the function runs through.

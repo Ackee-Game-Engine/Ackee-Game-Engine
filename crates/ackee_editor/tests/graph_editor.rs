@@ -87,6 +87,102 @@ fn keys(app: &EditorApp, id: u32) -> Vec<String> {
         .collect()
 }
 
+/// A graph stopping at a breakpoint brings the debugger panel forward, and a row of its call
+/// stack opens the graph at the node.
+#[test]
+fn the_debugger_panel_follows_a_pause() {
+    use ackee_editor::PendingAction;
+    use ackee_editor_core::PlayState;
+    use ackee_editor_core::graph_debug::{GraphBreakpoint, GraphSection};
+    use ackee_engine::graph::vm::StepMode;
+    use ackee_engine::graph::{NodeId, Section};
+
+    let dir = root().join("target/ackee-test-scratch/editor-ui/debugger");
+    let _ = std::fs::remove_dir_all(&dir);
+    copy_dir(
+        &root().join("samples/demo_assets"),
+        &dir.join("demo_assets"),
+    );
+    copy_dir(&root().join("samples/demo_graph"), &dir.join("demo_graph"));
+    let editor = Editor::new(
+        World::new(),
+        EditorOptions {
+            project: Some(dir.join("demo_graph")),
+            ..Default::default()
+        },
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    let context = egui::Context::default();
+    ackee_editor::style(&context);
+    let mut h = Harness {
+        context,
+        app: EditorApp::new(editor, LogBuffer::new(100)),
+        frame: 0,
+    };
+    // Closed, so the pause has to open it as well as bring it forward.
+    let debugger = h
+        .app
+        .dock
+        .find_tab(&Tab::Debugger)
+        .expect("in the default layout");
+    h.app.dock.remove_tab(debugger);
+    h.run(Vec::new());
+
+    h.app.editor.set_graph_breakpoint(
+        GraphBreakpoint {
+            graph: "demo_graph.ScoreManager".into(),
+            section: GraphSection::EventGraph("EventGraph".into()),
+            node: 4,
+        },
+        true,
+    );
+    h.app.editor.play();
+    h.app.editor.update(std::time::Duration::from_millis(16));
+    assert_eq!(h.app.editor.state(), PlayState::Paused);
+    let pause = h
+        .app
+        .editor
+        .graph_pause()
+        .expect("paused in a graph")
+        .clone();
+    for _ in 0..3 {
+        h.run(Vec::new());
+    }
+    assert!(
+        h.app.dock.find_tab(&Tab::Debugger).is_some(),
+        "the pause opened the debugger"
+    );
+
+    // What clicking the call stack's top row asks for.
+    h.app.ui.pending = Some(PendingAction::ShowGraphNode {
+        graph: pause.type_name.clone(),
+        section: pause.stack[0].section.clone(),
+        node: pause.stack[0].node,
+    });
+    for _ in 0..3 {
+        h.run(Vec::new());
+    }
+    let tab = h
+        .app
+        .ui
+        .graphs
+        .tab_of_type("demo_graph.ScoreManager")
+        .expect("the graph opened");
+    assert_eq!(tab.section, Section::EventGraph("EventGraph".into()));
+    assert!(tab.selection.contains(&NodeId(4)), "{:?}", tab.selection);
+
+    h.app.editor.graph_step(StepMode::Continue);
+    h.app.editor.set_graph_breakpoint(
+        GraphBreakpoint {
+            graph: "demo_graph.ScoreManager".into(),
+            section: GraphSection::EventGraph("EventGraph".into()),
+            node: 4,
+        },
+        false,
+    );
+    h.app.editor.stop();
+}
+
 #[test]
 fn graphs_edit_through_the_editor_ui() {
     let dir = root().join("target/ackee-test-scratch/editor-ui/graph");

@@ -32,6 +32,8 @@ pub enum Tab {
     Terrain,
     /// The scene's undo steps, the assistant's among them.
     History,
+    /// The graph debugger: call stack, variables, breakpoints and stepping.
+    Debugger,
     /// A client world's view in networked play (opened by Play, closed by Stop).
     Client(u8),
     /// A graph open in the graph editor, by its id in `UiState::graphs`.
@@ -40,7 +42,7 @@ pub enum Tab {
 
 impl Tab {
     /// The panels the Window menu opens (client views come and go with networked play).
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::Viewport,
         Self::Hierarchy,
         Self::Inspector,
@@ -51,6 +53,7 @@ impl Tab {
         Self::Network,
         Self::Terrain,
         Self::History,
+        Self::Debugger,
     ];
 
     pub fn title(self) -> &'static str {
@@ -65,6 +68,7 @@ impl Tab {
             Self::Network => "Network",
             Self::Terrain => "Terrain",
             Self::History => "History",
+            Self::Debugger => "Debugger",
             Self::Client(_) => "Client",
             Self::Graph(_) => "Graph",
         }
@@ -80,8 +84,11 @@ pub fn default_layout() -> DockState<Tab> {
     let [_hierarchy, _history] = surface.split_below(left, 0.72, vec![Tab::History]);
     let [center, _right] =
         surface.split_right(center, 0.74, vec![Tab::Inspector, Tab::Scene, Tab::Terrain]);
-    let [_viewport, _bottom] =
-        surface.split_below(center, 0.7, vec![Tab::Content, Tab::Console, Tab::Profiler]);
+    let [_viewport, _bottom] = surface.split_below(
+        center,
+        0.7,
+        vec![Tab::Content, Tab::Console, Tab::Profiler, Tab::Debugger],
+    );
     dock
 }
 
@@ -122,6 +129,13 @@ pub enum PendingAction {
     PreviewRagdoll(Entity),
     /// Drop the selected bodies into place with two seconds of physics.
     SimulateSelection,
+    /// Open the graph that defines a component type, at one of its nodes.
+    ShowGraphNode {
+        /// The component type's name, as a breakpoint or a paused run has it.
+        graph: String,
+        section: ackee_engine::graph::Section,
+        node: ackee_engine::graph::NodeId,
+    },
 }
 
 impl PendingAction {
@@ -208,6 +222,10 @@ pub struct UiState {
     pub console_collapse: bool,
     /// The content browser lists only this kind of asset (and folders).
     pub content_kind: Option<ackee_editor_core::assets::AssetKind>,
+    /// The command palette, while it is open.
+    pub palette: Option<crate::palette::Palette>,
+    /// A graph was stopped at a breakpoint last frame (so the debugger comes forward once).
+    pub graph_was_paused: bool,
     /// Ranges of undo step ids recorded while an assistant had the editor.
     pub assistant_edits: Vec<std::ops::Range<u64>>,
     pub log: LogBuffer,
@@ -361,6 +379,8 @@ impl EditorApp {
                 console_levels: [true; 4],
                 console_collapse: true,
                 content_kind: None,
+                palette: None,
+                graph_was_paused: false,
                 assistant_edits: Vec::new(),
                 log,
                 build: None,
@@ -424,6 +444,61 @@ impl EditorApp {
             self.dock.set_focused_node_and_surface(found.node_path());
         }
         Some(id)
+    }
+
+    /// Opens the graph that defines the component type `graph` and centers `node`.
+    fn show_graph_node(
+        &mut self,
+        graph: &str,
+        section: ackee_engine::graph::Section,
+        node: ackee_engine::graph::NodeId,
+    ) {
+        let open = self
+            .ui
+            .graphs
+            .tab_of_type(graph)
+            .map(|tab| tab.doc.path().to_path_buf());
+        let path = open.or_else(|| {
+            self.editor
+                .graph_files()
+                .into_iter()
+                .map(|(_, path)| path)
+                .find(|path| {
+                    self.editor
+                        .graph_type_name(path)
+                        .is_some_and(|name| name == graph || name.rsplit('.').next() == Some(graph))
+                })
+        });
+        let Some(path) = path else {
+            self.ui
+                .error(format!("no graph in the project defines `{graph}`"));
+            return;
+        };
+        if let Some(id) = self.open_graph(&path)
+            && let Some(tab) = self.ui.graphs.tab_mut(id)
+        {
+            tab.open_section(section);
+            tab.selection = [node].into_iter().collect();
+            tab.focus_node = Some(node);
+        }
+    }
+
+    /// Brings the debugger forward when a graph stops at a breakpoint, opening it beside the
+    /// console if it was closed.
+    fn follow_graph_pause(&mut self) {
+        let paused = self.editor.graph_pause().is_some();
+        if paused && !self.ui.graph_was_paused {
+            if self.dock.find_tab(&Tab::Debugger).is_none() {
+                if let Some(console) = self.dock.find_tab(&Tab::Console) {
+                    self.dock.set_focused_node_and_surface(console.node_path());
+                }
+                self.dock.push_to_focused_leaf(Tab::Debugger);
+            }
+            if let Some(found) = self.dock.find_tab(&Tab::Debugger) {
+                let _ = self.dock.set_active_tab(found);
+            }
+        }
+        self.ui.graph_was_paused = paused;
     }
 
     /// The graph tab the keyboard works in: the focused dock tab, when it's a graph.
@@ -631,6 +706,7 @@ impl EditorApp {
     pub fn ui(&mut self, ui: &mut egui::Ui, painter_texture: Option<egui::TextureId>) {
         self.ui.viewport_texture = painter_texture;
         self.sync_client_tabs();
+        self.follow_graph_pause();
         self.shortcuts(ui.ctx());
 
         let window = ui.max_rect();
@@ -680,6 +756,10 @@ impl EditorApp {
                     0.0,
                     theme::STOP,
                 );
+        }
+
+        if let Some(action) = crate::palette::show(ui.ctx(), &mut self.ui.palette, &self.editor) {
+            self.run_palette(action);
         }
 
         if let Some(action) = self.ui.pending.take() {
@@ -834,6 +914,11 @@ impl EditorApp {
             PendingAction::OpenGraph(path) => {
                 let _ = self.open_graph(&path);
             }
+            PendingAction::ShowGraphNode {
+                graph,
+                section,
+                node,
+            } => self.show_graph_node(&graph, section, node),
             PendingAction::GenerateRagdoll(entity) => {
                 self.ui.ragdoll_panel = None;
                 if let Some(path) = self.ui.report(self.editor.generate_ragdoll(entity)) {
@@ -968,6 +1053,11 @@ impl EditorApp {
         let command = |key| KeyboardShortcut::new(Modifiers::COMMAND, key);
         let command_shift = |key| KeyboardShortcut::new(Modifiers::COMMAND | Modifiers::SHIFT, key);
         let pressed = |shortcut: KeyboardShortcut| ctx.input_mut(|i| i.consume_shortcut(&shortcut));
+
+        // The palette opens from anywhere, a graph tab included.
+        if pressed(command(Key::K)) {
+            self.toggle_palette();
+        }
 
         // In a graph tab, saving and undo work on the graph; its canvas handles the rest.
         if let Some(id) = self.focused_graph() {
@@ -1184,21 +1274,7 @@ impl EditorApp {
                     .add_enabled(editing, egui::Button::new(preset.label()))
                     .clicked()
                 {
-                    let mut desc = preset.entity();
-                    if !matches!(
-                        preset,
-                        ackee_editor_core::Preset::DirectionalLight
-                            | ackee_editor_core::Preset::Camera
-                    ) {
-                        // Presets like lights sit above the point they're placed at.
-                        let offset = ackee_engine::prelude::Vec3::from(desc.transform.translation);
-                        desc.transform.translation =
-                            (self.editor.placement_point() + offset).to_array();
-                    }
-                    let result = self
-                        .editor
-                        .create(desc, &format!("Create {}", preset.label()));
-                    self.ui.report(result);
+                    self.create_preset(preset);
                 }
             }
         });
@@ -1283,8 +1359,141 @@ impl EditorApp {
 
         self.breadcrumb(ui, bar);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if crate::widgets::button(
+                ui,
+                Some(crate::icons::Icon::Search),
+                "Search or run    Ctrl+K",
+                crate::widgets::ButtonKind::Normal,
+            )
+            .on_hover_text("Run any command, create, select an entity, open an asset or a panel")
+            .clicked()
+            {
+                self.toggle_palette();
+            }
             self.assistant_pill(ui);
         });
+    }
+
+    /// Creates a preset entity where the camera is looking.
+    pub fn create_preset(&mut self, preset: ackee_editor_core::Preset) {
+        let mut desc = preset.entity();
+        if !matches!(
+            preset,
+            ackee_editor_core::Preset::DirectionalLight | ackee_editor_core::Preset::Camera
+        ) {
+            // Presets like lights sit above the point they're placed at.
+            let offset = ackee_engine::prelude::Vec3::from(desc.transform.translation);
+            desc.transform.translation = (self.editor.placement_point() + offset).to_array();
+        }
+        let result = self
+            .editor
+            .create(desc, &format!("Create {}", preset.label()));
+        self.ui.report(result);
+    }
+
+    /// Opens the command palette, or closes it.
+    pub fn toggle_palette(&mut self) {
+        self.ui.palette = match self.ui.palette {
+            Some(_) => None,
+            None => Some(crate::palette::Palette::open(self.editor.asset_root())),
+        };
+    }
+
+    /// Brings a panel to the front, opening it if it was closed.
+    pub fn show_tab(&mut self, tab: Tab) {
+        if self.dock.find_tab(&tab).is_none() {
+            self.dock.push_to_focused_leaf(tab);
+        }
+        if let Some(found) = self.dock.find_tab(&tab) {
+            let _ = self.dock.set_active_tab(found);
+        }
+    }
+
+    /// Does what a row of the command palette stands for.
+    pub fn run_palette(&mut self, action: crate::palette::Action) {
+        use crate::palette::{Action, Command};
+        let editing = self.editor.is_editing();
+        // The scene is read-only while the game runs, whatever asks.
+        let needs_editing = match &action {
+            Action::Create(_) => true,
+            Action::Run(command) => matches!(
+                command,
+                Command::Save
+                    | Command::SaveAs
+                    | Command::NewScene
+                    | Command::Undo
+                    | Command::Redo
+                    | Command::Duplicate
+                    | Command::Delete
+            ),
+            _ => false,
+        };
+        if needs_editing && !editing {
+            self.ui.error("stop play mode to change the scene");
+            return;
+        }
+        match action {
+            Action::Create(preset) => self.create_preset(preset),
+            Action::Select(entity) => {
+                self.editor.select(Some(entity));
+                self.editor.frame_selection();
+            }
+            Action::Show(tab) => self.show_tab(tab),
+            Action::Open(entry) => {
+                if entry.kind == ackee_editor_core::assets::AssetKind::Folder {
+                    self.show_tab(Tab::Content);
+                }
+                crate::content::open(&mut self.editor, &mut self.ui, entry);
+            }
+            Action::Run(command) => match command {
+                Command::Save => self.save(),
+                Command::SaveAs => self.ui.dialog = Some(Dialog::SaveAs(self.default_save_name())),
+                Command::NewScene => self.guarded(PendingAction::NewScene),
+                Command::Undo => {
+                    let result = self.editor.undo();
+                    self.ui.report(result);
+                }
+                Command::Redo => {
+                    let result = self.editor.redo();
+                    self.ui.report(result);
+                }
+                Command::Duplicate => {
+                    let result = self.editor.duplicate_selection();
+                    self.ui.report(result);
+                }
+                Command::Delete => {
+                    let result = self.editor.delete_selection();
+                    self.ui.report(result);
+                }
+                Command::FrameSelection => self.editor.frame_selection(),
+                Command::PlayOrStop => self.toggle_play(),
+                Command::PauseOrResume => match self.editor.state() {
+                    PlayState::Playing => self.editor.pause(),
+                    PlayState::Paused => self.editor.play(),
+                    PlayState::Editing => {}
+                },
+                Command::StepFrame => {
+                    if self.editor.state() == PlayState::Paused {
+                        self.editor.step();
+                    }
+                }
+                Command::MoveTool => self.ui.gizmo_kind = GizmoKind::Translate,
+                Command::RotateTool => self.ui.gizmo_kind = GizmoKind::Rotate,
+                Command::ScaleTool => self.ui.gizmo_kind = GizmoKind::Scale,
+                Command::ToggleSnap => self.ui.snapping = !self.ui.snapping,
+                Command::ToggleLocalAxes => self.ui.gizmo_local = !self.ui.gizmo_local,
+                Command::SceneView => self.ui.view = ViewCamera::Scene,
+                Command::GameView => self.ui.view = ViewCamera::Game,
+                Command::TogglePhysicsOverlay => self.ui.physics_debug = !self.ui.physics_debug,
+                Command::BuildModule => self.build_module(),
+                Command::PackageGame => self.package_game(),
+                Command::BakeLighting => self.bake_lighting(),
+                Command::BakeFromDynamicGi => self.bake_from_dynamic_gi(),
+                Command::ProjectSettings => self.ui.dialog = Some(Dialog::ProjectSettings),
+                Command::ResetLayout => self.dock = default_layout(),
+                Command::About => self.ui.dialog = Some(Dialog::About),
+            },
+        }
     }
 
     /// The project and the open document, in the middle of the menu bar, with a dot while
@@ -1301,7 +1510,15 @@ impl EditorApp {
         let scene = self.editor.scene_title();
         let scene = scene.trim_end_matches('*');
         let (lead, lead_color, name_color) = if playing {
-            ("PLAYING  ".to_owned(), theme::LIVE, theme::LIVE)
+            (
+                if self.editor.state() == PlayState::Paused {
+                    "PAUSED  ".to_owned()
+                } else {
+                    "PLAYING  ".to_owned()
+                },
+                theme::LIVE,
+                theme::LIVE,
+            )
         } else {
             (project, theme::TEXT_TERTIARY, theme::TEXT)
         };
@@ -1768,6 +1985,7 @@ impl TabViewer for Panels<'_> {
             Tab::Network => crate::network::panel(ui, self.editor, self.ui),
             Tab::Terrain => crate::terrain::panel(ui, self.editor, self.ui),
             Tab::History => crate::history::show(ui, self.editor, self.ui),
+            Tab::Debugger => crate::debugger::show(ui, self.editor, self.ui),
             Tab::Client(index) => {
                 crate::network::client_view(ui, self.editor, self.ui, usize::from(*index))
             }
@@ -1818,7 +2036,8 @@ impl TabViewer for Panels<'_> {
             | Tab::Inspector
             | Tab::Content
             | Tab::Console
-            | Tab::History => [false, false],
+            | Tab::History
+            | Tab::Debugger => [false, false],
             _ => [true, true],
         }
     }

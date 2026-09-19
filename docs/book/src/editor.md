@@ -24,6 +24,17 @@ live in one module, `ackee_editor::theme`, which every panel draws from. The int
 in Hanken Grotesk, and numbers, paths and code in Azeret Mono, the face of the Ackee wordmark;
 both are bundled under the SIL Open Font License (`crates/ackee_editor/fonts/`).
 
+## The command palette
+
+**Ctrl+K** (or **Search or run** in the menu bar) opens one field that does anything with a
+name: run a command (save, play, build, bake, the tools, the view), create any preset in
+front of the camera, select and frame an entity, open an asset as a double-click in the
+Content panel would (scenes and graphs open, prefabs and models are placed, a folder is shown),
+or bring a panel forward. Typing matches loosely ("pl" finds Point Light) and the best match
+leads; **Up** and **Down** move, **Enter** runs the lit row, **Tab** narrows the list to one
+kind of thing, **Esc** closes it. Changing the scene from it is refused while the game runs,
+as it is everywhere else.
+
 ## Panels
 
 - **Viewport:** the scene camera, or the game camera while playing. Right-drag to look (with
@@ -100,6 +111,8 @@ both are bundled under the SIL Open Font License (`crates/ackee_editor/fonts/`).
   [assistant](assistants.md) made carry its mark, and the menu bar shows when one is
   attached; click that to switch it between editing and read-only.
 - **Profiler:** frame times and a per-scope breakdown ([Profiling](profiling.md)).
+- **Debugger:** the graph debugger's call stack, live variables, breakpoints and stepping; see
+  [Debugging graphs](visual-scripting.md#debugging-graphs).
 - **Terrain:** creates terrains, and sculpts, paints and plants the selected one with brushes in
   the viewport, with heightmap import and export; see [Terrain](terrain.md#editing-terrain).
 

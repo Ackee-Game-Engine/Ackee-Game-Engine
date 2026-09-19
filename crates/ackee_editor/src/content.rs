@@ -226,7 +226,8 @@ fn tile(ui: &mut egui::Ui, entry: &AssetEntry) -> egui::Response {
     response
 }
 
-fn open(editor: &mut Editor, state: &mut UiState, entry: AssetEntry) {
+/// What double-clicking an asset does, which the command palette does too.
+pub(crate) fn open(editor: &mut Editor, state: &mut UiState, entry: AssetEntry) {
     match entry.kind {
         AssetKind::Folder => state.content_dir = Some(entry.path),
         AssetKind::Scene => {
@@ -261,7 +262,7 @@ fn open(editor: &mut Editor, state: &mut UiState, entry: AssetEntry) {
 }
 
 /// The icon and the color a kind of asset wears.
-fn look(kind: AssetKind) -> (Icon, Color32) {
+pub(crate) fn look(kind: AssetKind) -> (Icon, Color32) {
     match kind {
         AssetKind::Folder => (Icon::Folder, Color32::from_rgb(220, 190, 110)),
         AssetKind::Scene => (Icon::Mountain, Color32::from_rgb(120, 200, 140)),

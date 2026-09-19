@@ -513,3 +513,167 @@ fn green_glass_tints_a_red_cube_behind_it() {
         "the glass absorbed the red: {middle:?} -> {tinted:?}"
     );
 }
+
+// ----- the layers under a lamp and a panel --------------------------------------------------
+
+/// The same sphere, lit by a lamp instead of by the sun.
+///
+/// A point light rather than a directional one, because that is the path the layers did not
+/// reach: `local_light_contribution` took the unlayered signature, so a coated sphere under a
+/// lamp was shaded as though it had no coat.
+fn lamplit_sphere_world(renderer: &mut Renderer, desc: MaterialDesc) -> World {
+    let sphere = renderer.upload_mesh(&MeshData::sphere(1.0, 64, 32));
+    let material = renderer.create_material(desc);
+    let mut world = World::new();
+    world.spawn_bundle((
+        Transform::from_xyz(0.0, 0.0, 3.0).looking_at(Vec3::ZERO, Vec3::Y),
+        Camera {
+            fov_y_radians: 45f32.to_radians(),
+            clear_color: [0.0, 0.0, 0.0, 1.0],
+            ..Default::default()
+        },
+    ));
+    // A sun that shines nothing, which is how the frame's ambient is turned off: without it the
+    // hemisphere term lights the sphere and the lamp is not what the test is measuring.
+    world.spawn_bundle((
+        Transform::default().looking_to(Vec3::NEG_Z, Vec3::Y),
+        DirectionalLight {
+            intensity: 0.0,
+            color: [1.0; 3],
+            ambient: [0.0; 3],
+            shadows: false,
+            ..Default::default()
+        },
+    ));
+    // Off to one side and above, so the highlight is on the sphere rather than on its rim, at
+    // the lumens that put about the same light on it as the directional version's kilolux.
+    world.spawn_bundle((
+        Transform::from_xyz(1.6, 1.6, 2.6),
+        ackee_render::PointLight {
+            color: [1.0; 3],
+            intensity: 12000.0,
+            range: 40.0,
+            shadows: false,
+            radius: 0.0,
+            ..Default::default()
+        },
+    ));
+    world.spawn_bundle((
+        Transform::default(),
+        MeshRenderer {
+            mesh: sphere,
+            material,
+        },
+    ));
+    world
+}
+
+#[test]
+fn a_clearcoat_sphere_shows_its_coat_highlight_under_a_lamp_as_well() {
+    let _guard = gpu_lock();
+    let Some(mut renderer) = headless_renderer(Tier::Full) else {
+        return;
+    };
+    let base = MaterialDesc {
+        base_color: [0.5, 0.0, 0.0, 1.0],
+        roughness: 0.75,
+        metallic: 0.0,
+        ..Default::default()
+    };
+    let world = lamplit_sphere_world(&mut renderer, base);
+    let plain = render(&mut renderer, &world);
+
+    let coated = MaterialDesc {
+        extensions: MaterialExtensions {
+            clearcoat: 1.0,
+            clearcoat_roughness: 0.03,
+            ..Default::default()
+        },
+        ..base
+    };
+    let world = lamplit_sphere_world(&mut renderer, coated);
+    let lacquered = render(&mut renderer, &world);
+
+    let brightest = |image: &ImageData| {
+        (0..SIZE)
+            .flat_map(|y| (0..SIZE).map(move |x| (x, y)))
+            .map(|(x, y)| image.pixel(x, y)[0])
+            .max()
+            .unwrap_or(0)
+    };
+    assert!(
+        u32::from(brightest(&lacquered)) > u32::from(brightest(&plain)) + 20,
+        "a lamp brings the coat's highlight out too: {} -> {}",
+        brightest(&plain),
+        brightest(&lacquered),
+    );
+    // And it is a tight spot inside the base's broad one, as it is under the sun.
+    let above = |image: &ImageData, threshold: u8| {
+        (0..SIZE)
+            .flat_map(|y| (0..SIZE).map(move |x| (x, y)))
+            .filter(|&(x, y)| image.pixel(x, y)[0] > threshold)
+            .count()
+    };
+    let tight = above(&lacquered, 130);
+    let broad = above(&lacquered, 50);
+    assert!(tight > 0, "the coat has a highlight at all");
+    assert!(
+        broad > tight * 4,
+        "and it is a tight spot inside a broad one: {tight} pixels at the top of {broad} lit ones",
+    );
+}
+
+/// A material with no layers is shaded by the unlayered path under a lamp and a panel as well,
+/// and that path is untouched by the layered one beside it.
+///
+/// The same check `a_plain_material_renders_as_it_did_before_there_were_layers` makes of the
+/// directional path, made of the local and area ones: saying the defaults out loud is the same
+/// picture as saying nothing, down to the byte.
+#[test]
+fn a_plain_material_under_a_lamp_and_a_panel_is_the_frame_it_always_was() {
+    let _guard = gpu_lock();
+    let Some(mut renderer) = headless_renderer(Tier::Full) else {
+        return;
+    };
+    let plain = MaterialDesc {
+        base_color: [0.6, 0.2, 0.2, 1.0],
+        roughness: 0.4,
+        ..Default::default()
+    };
+    let with_lights = |renderer: &mut Renderer, desc: MaterialDesc| {
+        let mut world = lamplit_sphere_world(renderer, desc);
+        world.spawn_bundle((
+            Transform::from_xyz(-1.8, 0.4, 2.4).looking_at(Vec3::ZERO, Vec3::Y),
+            ackee_render::RectLight {
+                color: [1.0; 3],
+                intensity: 600.0,
+                size: [1.2, 0.8],
+                range: 40.0,
+                two_sided: false,
+                ..Default::default()
+            },
+        ));
+        render(renderer, &world)
+    };
+    let before = with_lights(&mut renderer, plain);
+    let spelled_out = MaterialDesc {
+        base_color: [0.6, 0.2, 0.2, 1.0],
+        roughness: 0.4,
+        extensions: MaterialExtensions::default(),
+        ..Default::default()
+    };
+    let after = with_lights(&mut renderer, spelled_out);
+    assert_eq!(
+        after.rgba8, before.rgba8,
+        "a lamp and a panel move a pixel of an unlayered sphere",
+    );
+    // And the frame is actually lit by them, so the comparison is of something.
+    let lit = before
+        .rgba8
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|p| p[0] > 8 || p[1] > 8 || p[2] > 8)
+        .count();
+    assert!(lit > 200, "the lamp and the panel lit the sphere: {lit} px");
+}

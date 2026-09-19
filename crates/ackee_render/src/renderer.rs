@@ -1223,8 +1223,10 @@ pub(crate) struct FrameContent<'w> {
     ///
     /// The palette rather than a matrix, because [`HairRoot::Joint`](crate::HairRoot) is the
     /// self-contained way to say where a groom's root is: the renderer already has a
-    /// character's skinning matrices, and multiplying one by the joint's bind-space global
-    /// gives that joint's model-space transform without the engine pushing anything in.
+    /// character's skinning matrices, and a skinning matrix is exactly what carries a groom
+    /// from the character's space to where the joint has taken it, with nothing pushed in per
+    /// frame. This entry's own palette; [`HairRoot::JointOf`](crate::HairRoot) reaches another
+    /// entity's, out of `skinned`.
     hair: Vec<(Entity, Mat4, &'w HairRenderer, Option<&'w [Mat4]>)>,
     /// Cloth, and where the entity wearing it is.
     cloth: Vec<(Entity, Mat4, &'w crate::cloth::ClothRenderer)>,
@@ -4115,26 +4117,63 @@ impl Renderer {
 
     /// This frame's grooms, as the hair passes want them: the world-space root each one is
     /// pinned to, its capsules in world space, and how big it is on screen.
+    ///
+    /// `skinned` is here for [`HairRoot::JointOf`], which reaches a joint of an entity other
+    /// than the one wearing the groom. That is the ordinary case for a character: a groom is a
+    /// component, several grooms means several entities, and they all ride one skeleton. The
+    /// palettes are gathered by entity rather than looked up one at a time because a crowd is
+    /// many grooms over few skeletons.
     fn hair_entries<'w>(
         &self,
         content: &[(Entity, Mat4, &'w HairRenderer, Option<&'w [Mat4]>)],
+        skinned: &[SkinnedEntry<'w>],
         view: &FrameCamera,
     ) -> Vec<HairEntry<'w>> {
+        let wanted = content
+            .iter()
+            .any(|(_, _, hair, _)| matches!(hair.root, HairRoot::JointOf { .. }));
+        let palettes: std::collections::HashMap<Entity, (Mat4, &'w [Mat4])> = match wanted {
+            false => std::collections::HashMap::new(),
+            true => skinned
+                .iter()
+                .filter_map(|(entity, model, renderer, ..)| {
+                    Some(((*entity)?, (*model, renderer.joints.as_slice())))
+                })
+                .collect(),
+        };
+        // A groom's points are in the character's space, so what puts them on a head is that
+        // joint's *skinning* matrix -- the joint's global times its inverse bind, which is what
+        // a palette entry already is. `bind_global` is whatever takes the groom's own points
+        // into that bind space, and is the identity for every groom that came out of a side-car.
+        let joint = |palette: Option<&[Mat4]>, index: u32, bind_global: Mat4| {
+            palette
+                .and_then(|palette| palette.get(index as usize))
+                .map_or(bind_global, |skinning| *skinning * bind_global)
+        };
         content
             .iter()
             .filter_map(|(entity, model, hair, palette)| {
                 let groom = self.grooms.get(hair.groom)?;
-                // `Joint` recovers the joint's model-space transform from the palette the
-                // character is already skinned by: a palette entry is the joint's global times
-                // its inverse bind, so multiplying by the bind-space global undoes the second
-                // and leaves the first.
-                let local = match hair.root {
-                    HairRoot::Transform(matrix) => matrix,
-                    HairRoot::Joint { index, bind_global } => palette
-                        .and_then(|palette| palette.get(index as usize))
-                        .map_or(bind_global, |skinning| *skinning * bind_global),
+                // The model matrix is the wearer's, except where the groom rides another
+                // entity's joint: then it is that entity's, because the joint and the palette
+                // it came from are in that entity's model space and nothing else would agree.
+                let (model, local) = match hair.root {
+                    HairRoot::Transform(matrix) => (*model, matrix),
+                    HairRoot::Joint { index, bind_global } => {
+                        (*model, joint(*palette, index, bind_global))
+                    }
+                    HairRoot::JointOf {
+                        entity,
+                        index,
+                        bind_global,
+                    } => match palettes.get(&entity) {
+                        Some((other, palette)) => {
+                            (*other, joint(Some(palette), index, bind_global))
+                        }
+                        None => (*model, bind_global),
+                    },
                 };
-                let root = *model * local;
+                let root = model * local;
                 let bounds = Aabb {
                     min: groom.centre - Vec3::splat(groom.radius),
                     max: groom.centre + Vec3::splat(groom.radius),
@@ -4149,10 +4188,13 @@ impl Renderer {
                         .map(|capsule| crate::hair::HairCapsule {
                             a: model.transform_point3(capsule.a),
                             b: model.transform_point3(capsule.b),
-                            radius: capsule.radius * model_scale(model),
+                            radius: capsule.radius * model_scale(&model),
                         })
                         .collect(),
-                    screen_size: screen_size(view, &root, &bounds),
+                    // In pixels, which is the unit `lod_cards` and `lod_strands` are written in:
+                    // `screen_size` gives a fraction of the view's height, and what decides
+                    // whether a fibre is worth drawing is how many pixels it has to cover.
+                    screen_size: screen_size(view, &root, &bounds) * self.height.max(1) as f32,
                 })
             })
             .collect()
@@ -7542,7 +7584,7 @@ impl Renderer {
         // is laid out here, on the CPU, and the passes below only record it. A frame with no
         // grooms lays out nothing and adds no passes at all, which is what keeps a scene
         // without hair the frame it always was.
-        let hair_entries = self.hair_entries(&content.hair, camera);
+        let hair_entries = self.hair_entries(&content.hair, &content.skinned, camera);
         let hair_inputs = HairFrameInputs {
             view_proj: draw_view_proj,
             motion_view_proj: view_proj,

@@ -1864,6 +1864,13 @@ struct GuideWrite {
     previous_root: Mat4,
 }
 
+/// A groom's seed as the shaders take it: its low sixteen bits, which a `f32` carries exactly
+/// and which is far more than a crowd has heads. Zero stays zero, so a groom that sets no seed
+/// gusts and dithers exactly as it always did.
+fn groom_seed(seed: u32) -> f32 {
+    f32::from(u16::try_from(seed & 0xffff).expect("sixteen bits fit in a u16"))
+}
+
 /// Everything one groom's buffers need this frame: the expansion's parameters, the guides
 /// themselves where something is moving them, the solver's own numbers, and the card centre
 /// lines where the engine's simulation is what moves those.
@@ -1892,7 +1899,12 @@ fn write_guides(
             f32::from(u8::from(write.live)),
             entry.hair.material.width_scale,
         ],
-        widths: [groom.root_width, groom.tip_width, 0.0, 0.0],
+        widths: [
+            groom.root_width,
+            groom.tip_width,
+            groom_seed(entry.hair.seed) / 65536.0,
+            0.0,
+        ],
     };
     queue.write_buffer(&instance.expand_params, 0, bytemuck::bytes_of(&expand));
 
@@ -1951,7 +1963,7 @@ fn write_guides(
                     groom.guide_count as f32,
                     entry.capsules.len().min(MAX_HAIR_CAPSULES) as f32,
                 ],
-                gust: [0.0, instance.time, 0.0, 0.0],
+                gust: [groom_seed(entry.hair.seed), instance.time, 0.0, 0.0],
                 ..Default::default()
             };
             for (slot, capsule) in entry.capsules.iter().take(MAX_HAIR_CAPSULES).enumerate() {

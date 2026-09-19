@@ -868,3 +868,512 @@ fn guides_handed_in_by_the_engine_render_the_same_frame_twice() {
         "the renderer stepped nothing"
     );
 }
+
+// ----- where a groom is rooted --------------------------------------------------------------
+
+/// The same groom raised into a character's space: every point moved up by `height`.
+///
+/// `docs/book/src/reference/character-sidecars.md` has `.ackhair` positions in the character's
+/// space -- the armature's own, the one the skin is in -- so the bob a scalp joint wears is a
+/// ring of points at head height and not a ring around the origin. Every groom this repository
+/// ships is like that, and it is the whole reason a groom's root is a joint's *skinning* matrix
+/// rather than the joint's transform: the joint's height is already in the points.
+fn in_character_space(mut groom: GroomData, height: f32) -> GroomData {
+    for point in &mut groom.positions {
+        point[1] += height;
+    }
+    groom
+}
+
+/// How high the test character's scalp is, in its own space.
+const SCALP: f32 = 0.9;
+
+/// Where the character stands and how far round it is turned. Away from the origin and rotated,
+/// because at the origin every wrong answer lands in the same place as the right one.
+fn body_transform() -> Transform {
+    Transform {
+        translation: Vec3::new(0.6, 0.0, 0.0),
+        rotation: ackee_core::math::Quat::from_rotation_y(0.7),
+        ..Transform::IDENTITY
+    }
+}
+
+/// A character with the head its hair belongs on, and a child entity for the groom to ride the
+/// way an engine hosts one.
+///
+/// The entity carrying the [`HairRenderer`] has an identity local transform and reaches the
+/// world through the parent chain, which is the shape `ackee_engine::hair` spawns: one child per
+/// groom, because a groom is a component and a character wears several.
+struct Character {
+    world: World,
+    groom: Entity,
+}
+
+fn character(renderer: &mut Renderer, handle: Handle<GpuGroom>, root: HairRoot) -> Character {
+    use ackee_scene::hierarchy::{propagate_transforms, set_parent};
+    let mut world = World::new();
+    world.spawn_bundle((
+        Transform::from_xyz(0.35, 0.8, 1.15).looking_at(Vec3::new(0.45, 0.72, 0.0), Vec3::Y),
+        Camera {
+            fov_y_radians: 55f32.to_radians(),
+            near: 0.02,
+            far: 8.0,
+            clear_color: [0.0, 0.0, 0.0, 1.0],
+            ..Default::default()
+        },
+    ));
+    world.spawn_bundle((
+        Transform::default().looking_to(Vec3::new(-0.4, -1.0, -0.6).normalize(), Vec3::Y),
+        DirectionalLight {
+            intensity: 3.0,
+            ambient: [0.02, 0.02, 0.025],
+            shadows: false,
+            ..Default::default()
+        },
+    ));
+    let material = renderer.create_material(MaterialDesc {
+        base_color: [0.05, 0.05, 0.06, 1.0],
+        roughness: 0.9,
+        ..Default::default()
+    });
+    let head = renderer.upload_mesh(&sphere(0.1, 24));
+    let body = world.spawn_bundle(body_transform());
+    let skull = world.spawn_bundle((
+        Transform::from_xyz(0.0, SCALP, 0.0),
+        MeshRenderer {
+            mesh: head,
+            material,
+        },
+    ));
+    let groom = world.spawn_bundle((
+        Transform::default(),
+        HairRenderer {
+            groom: handle,
+            simulate: false,
+            root,
+            material: HairMaterial {
+                lod_cards: 0.0,
+                lod_strands: 1.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    ));
+    for child in [skull, groom] {
+        set_parent(&mut world, child, Some(body), false).expect("the child parents");
+    }
+    propagate_transforms(&mut world);
+    Character { world, groom }
+}
+
+/// The pixels a frame with the groom has and the same frame without it does not: how many, and
+/// where their centre is.
+fn hair_pixels(with: &ImageData, without: &ImageData) -> (u32, f64, f64) {
+    let luma = |image: &ImageData, x: u32, y: u32| {
+        let p = image.pixel(x, y);
+        0.299 * f64::from(p[0]) + 0.587 * f64::from(p[1]) + 0.114 * f64::from(p[2])
+    };
+    let (mut count, mut sx, mut sy) = (0u32, 0.0, 0.0);
+    for y in 0..with.height {
+        for x in 0..with.width {
+            if (luma(with, x, y) - luma(without, x, y)).abs() > 6.0 {
+                count += 1;
+                sx += f64::from(x);
+                sy += f64::from(y);
+            }
+        }
+    }
+    (
+        count,
+        sx / f64::from(count.max(1)),
+        sy / f64::from(count.max(1)),
+    )
+}
+
+/// Where everything lit in a frame is, as a centroid.
+fn lit_centroid(image: &ImageData) -> (f64, f64) {
+    let (mut count, mut sx, mut sy) = (0u32, 0.0, 0.0);
+    for y in 0..image.height {
+        for x in 0..image.width {
+            let p = image.pixel(x, y);
+            let luma = 0.299 * f64::from(p[0]) + 0.587 * f64::from(p[1]) + 0.114 * f64::from(p[2]);
+            if luma > 4.0 {
+                count += 1;
+                sx += f64::from(x);
+                sy += f64::from(y);
+            }
+        }
+    }
+    assert!(count > 0, "the frame has something lit in it");
+    (sx / f64::from(count), sy / f64::from(count))
+}
+
+/// A groom on a child entity grows from the head, and not from the entity's own origin nor from
+/// a height above it.
+///
+/// This is the shape an engine hosts a character's grooms in, and the shape the renderer has to
+/// place from the parent chain alone. It also pins the space: the points are already in the
+/// character's space, so what carries them is the pose's own motion -- the identity while the
+/// head is at rest -- and handing in the scalp's transform instead adds its height a second time
+/// and leaves the bob floating above the head it belongs to.
+#[test]
+fn a_groom_on_a_child_entity_grows_from_the_head_and_not_from_the_origin() {
+    let _lock = gpu_lock();
+    let Some(mut renderer) = headless(Tier::Full, SIZE) else {
+        return;
+    };
+    let groom = in_character_space(scalp(5, 36, 10, 0.1), SCALP);
+    let handle = renderer.upload_groom(&groom);
+
+    // The head on its own, which is what the hair is measured against.
+    let mut bare = character(&mut renderer, handle, HairRoot::default());
+    if let Some(hair) = bare.world.get_mut::<HairRenderer>(bare.groom) {
+        hair.visible = false;
+    }
+    let without = render(&mut renderer, &bare.world);
+    save(&without, "hair-child-bare.png");
+    let (head_x, head_y) = lit_centroid(&without);
+
+    let right = character(&mut renderer, handle, HairRoot::Transform(Mat4::IDENTITY));
+    let on_the_head = render(&mut renderer, &right.world);
+    save(&on_the_head, "hair-child-on-the-head.png");
+    let (count, x, y) = hair_pixels(&on_the_head, &without);
+    assert!(count > 400, "the groom is in the frame: {count} pixels");
+    assert!(
+        (x - head_x).abs() < f64::from(SIZE) * 0.15 && (y - head_y).abs() < f64::from(SIZE) * 0.15,
+        "the hair is over the head: hair at ({x:.0}, {y:.0}), head at ({head_x:.0}, {head_y:.0})",
+    );
+
+    // And the failure this is here for: the scalp's own transform, which is what a caller that
+    // takes a groom for joint-space hands in.
+    let twice = character(
+        &mut renderer,
+        handle,
+        HairRoot::Transform(Mat4::from_translation(Vec3::new(0.0, SCALP, 0.0))),
+    );
+    let floating = render(&mut renderer, &twice.world);
+    save(&floating, "hair-child-placed-twice.png");
+    let (floating_count, _, floating_y) = hair_pixels(&floating, &without);
+    assert!(
+        floating_count == 0 || floating_y < y - f64::from(SIZE) * 0.15,
+        "placing it twice lifts it off the head: {floating_count} pixels centred at \
+         {floating_y:.0}, against the head's hair at {y:.0}",
+    );
+}
+
+/// Guides an engine stepped itself, handed in in world space, land where the rooted groom does.
+///
+/// The renderer takes a supplied list as given, so this is what says the two paths agree about
+/// where a character's head is rather than each having an opinion.
+#[test]
+fn guides_handed_in_in_world_space_land_where_the_rooted_groom_does() {
+    let _lock = gpu_lock();
+    let Some(mut renderer) = headless(Tier::Full, SIZE) else {
+        return;
+    };
+    let groom = in_character_space(scalp(5, 36, 10, 0.1), SCALP);
+    let handle = renderer.upload_groom(&groom);
+
+    let rooted = character(&mut renderer, handle, HairRoot::Transform(Mat4::IDENTITY));
+    let on_the_head = render(&mut renderer, &rooted.world);
+
+    // What an engine hands in on its first tick: the rest guides, in the character's space,
+    // carried into the world by the character's own transform.
+    let body = body_transform().matrix();
+    let supplied: Arc<[Vec3]> = renderer
+        .groom_guides(handle)
+        .expect("the groom is uploaded")
+        .iter()
+        .map(|point| body.transform_point3(*point))
+        .collect::<Vec<_>>()
+        .into();
+    let mut handed = character(&mut renderer, handle, HairRoot::Transform(Mat4::IDENTITY));
+    if let Some(hair) = handed.world.get_mut::<HairRenderer>(handed.groom) {
+        hair.guides = Some(supplied);
+    }
+    let from_guides = render(&mut renderer, &handed.world);
+    save(&from_guides, "hair-child-from-guides.png");
+    assert_eq!(renderer.stats().hair.cpu_guides, 1);
+
+    let mut bare = character(&mut renderer, handle, HairRoot::default());
+    if let Some(hair) = bare.world.get_mut::<HairRenderer>(bare.groom) {
+        hair.visible = false;
+    }
+    let without = render(&mut renderer, &bare.world);
+    let (rooted_count, rooted_x, rooted_y) = hair_pixels(&on_the_head, &without);
+    let (guided_count, guided_x, guided_y) = hair_pixels(&from_guides, &without);
+    assert!(guided_count > 400, "the guides drew: {guided_count} pixels");
+    assert!(
+        (guided_x - rooted_x).abs() < 3.0 && (guided_y - rooted_y).abs() < 3.0,
+        "the two paths put the hair in one place: ({guided_x:.0}, {guided_y:.0}) against \
+         ({rooted_x:.0}, {rooted_y:.0}); {guided_count} pixels against {rooted_count}",
+    );
+}
+
+/// A groom rides a joint of the entity above it: the child carries the component, the character
+/// carries the skeleton, and the renderer puts the two together.
+///
+/// Without it a character wearing several grooms has to have a matrix pushed into each of them
+/// on every fixed tick, because [`HairRoot::Joint`] only ever reached the owning entity's own
+/// palette and a groom on a child entity has none.
+#[test]
+fn a_groom_rides_a_joint_of_the_entity_above_it() {
+    use ackee_scene::hierarchy::{propagate_transforms, set_parent};
+    let _lock = gpu_lock();
+    let Some(mut renderer) = headless(Tier::Full, SIZE) else {
+        return;
+    };
+    let groom = in_character_space(scalp(5, 36, 10, 0.1), SCALP);
+    let handle = renderer.upload_groom(&groom);
+    let material = renderer.create_material(MaterialDesc {
+        base_color: [0.05, 0.05, 0.06, 1.0],
+        roughness: 0.9,
+        ..Default::default()
+    });
+    // A one-joint skinned head, bound entirely to joint zero, whose bind global is the scalp.
+    // Its palette entry is the joint's global times the inverse bind, so it is the identity at
+    // rest and the pose's own motion once the joint moves.
+    let mut head = sphere(0.1, 24);
+    for position in &mut head.positions {
+        position[1] += SCALP;
+    }
+    head.joints = vec![[0; 4]; head.positions.len()];
+    head.weights = vec![[1.0, 0.0, 0.0, 0.0]; head.positions.len()];
+    let head = renderer.upload_mesh(&head);
+    let inverse_bind = Mat4::from_translation(Vec3::new(0.0, -SCALP, 0.0));
+
+    let frame = |renderer: &mut Renderer, lift: f32, on_a_child: bool| {
+        let joint = Mat4::from_translation(Vec3::new(0.0, SCALP + lift, 0.0)) * inverse_bind;
+        let mut world = World::new();
+        world.spawn_bundle((
+            Transform::from_xyz(0.35, 0.8, 1.15).looking_at(Vec3::new(0.45, 0.72, 0.0), Vec3::Y),
+            Camera {
+                fov_y_radians: 55f32.to_radians(),
+                near: 0.02,
+                far: 8.0,
+                clear_color: [0.0, 0.0, 0.0, 1.0],
+                ..Default::default()
+            },
+        ));
+        world.spawn_bundle((
+            Transform::default().looking_to(Vec3::new(-0.4, -1.0, -0.6).normalize(), Vec3::Y),
+            DirectionalLight {
+                intensity: 3.0,
+                ambient: [0.02, 0.02, 0.025],
+                shadows: false,
+                ..Default::default()
+            },
+        ));
+        let body = world.spawn_bundle((
+            body_transform(),
+            ackee_render::SkinnedMeshRenderer {
+                mesh: head,
+                material,
+                joints: vec![joint],
+            },
+        ));
+        // The identity, because a side-car groom is already in the character's space: all the
+        // joint has to do is carry it wherever the pose took it.
+        let hair = HairRenderer {
+            groom: handle,
+            simulate: false,
+            root: match on_a_child {
+                true => HairRoot::JointOf {
+                    entity: body,
+                    index: 0,
+                    bind_global: Mat4::IDENTITY,
+                },
+                false => HairRoot::Joint {
+                    index: 0,
+                    bind_global: Mat4::IDENTITY,
+                },
+            },
+            material: HairMaterial {
+                lod_cards: 0.0,
+                lod_strands: 1.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        match on_a_child {
+            true => {
+                let child = world.spawn_bundle((Transform::default(), hair));
+                set_parent(&mut world, child, Some(body), false).expect("the child parents");
+            }
+            false => {
+                let _ = world.insert(body, hair);
+            }
+        }
+        propagate_transforms(&mut world);
+        render(renderer, &world)
+    };
+
+    let own = frame(&mut renderer, 0.0, false);
+    let child = frame(&mut renderer, 0.0, true);
+    save(&child, "hair-joint-of.png");
+    assert_eq!(
+        own.rgba8, child.rgba8,
+        "a groom on a child entity rides its character's joint the way its own does",
+    );
+
+    // And it follows the joint: lifting the joint takes the hair with it.
+    let lifted = frame(&mut renderer, 0.1, true);
+    save(&lifted, "hair-joint-of-lifted.png");
+    let (count, _, y) = hair_pixels(&lifted, &child);
+    assert!(
+        count > 200,
+        "lifting the joint moved the hair: {count} pixels",
+    );
+    let (_, base_y) = lit_centroid(&child);
+    assert!(
+        y < base_y,
+        "and moved it up: the difference is centred at {y:.0}, the head at {base_y:.0}",
+    );
+}
+
+/// The stock level of detail draws strands on a head that fills the frame, and cards on one
+/// across the street.
+///
+/// `lod_cards` and `lod_strands` are documented in pixels and default to 140 and 260, so what
+/// they are measured against has to be a count of pixels. Against a fraction of the screen's
+/// height neither is ever reached, and a groom with the stock material would be cards at every
+/// distance there is -- which is a bald character in every scene that did not override them.
+#[test]
+fn the_stock_level_of_detail_draws_strands_near_to_and_cards_far_from_the_camera() {
+    let _lock = gpu_lock();
+    // The portrait's own framing: an 85 mm lens on a head, rendered tall.
+    let Some(mut renderer) = headless(Tier::Full, 900) else {
+        return;
+    };
+    let groom = in_character_space(scalp(5, 36, 10, 0.1), SCALP);
+    let handle = renderer.upload_groom(&groom);
+    let at = |renderer: &mut Renderer, distance: f32| {
+        let mut world = World::new();
+        world.spawn_bundle((
+            Transform::from_xyz(0.0, SCALP, distance)
+                .looking_at(Vec3::new(0.0, SCALP, 0.0), Vec3::Y),
+            Camera {
+                fov_y_radians: 34f32.to_radians(),
+                near: 0.05,
+                far: 120.0,
+                clear_color: [0.0, 0.0, 0.0, 1.0],
+                ..Default::default()
+            },
+        ));
+        world.spawn_bundle((
+            Transform::default().looking_to(Vec3::new(-0.4, -1.0, -0.6).normalize(), Vec3::Y),
+            DirectionalLight {
+                intensity: 3.0,
+                ambient: [0.02, 0.02, 0.025],
+                shadows: false,
+                ..Default::default()
+            },
+        ));
+        world.spawn_bundle((
+            Transform::default(),
+            HairRenderer {
+                groom: handle,
+                simulate: false,
+                // Nothing overridden: what a character that says nothing about its hair gets.
+                material: HairMaterial::default(),
+                ..Default::default()
+            },
+        ));
+        let frame = render(renderer, &world);
+        (frame, renderer.stats().hair)
+    };
+
+    let (near, stats) = at(&mut renderer, 1.8);
+    save(&near, "hair-stock-lod-near.png");
+    assert_eq!(stats.grooms, 1, "the groom is in the frame: {stats:?}");
+    assert!(
+        stats.strands > 0 && stats.cards == 0,
+        "a head this big on screen is worth strands with the stock material: {stats:?}",
+    );
+
+    let (far, stats) = at(&mut renderer, 40.0);
+    save(&far, "hair-stock-lod-far.png");
+    assert_eq!(stats.grooms, 1, "and is still in the frame: {stats:?}");
+    assert!(
+        stats.cards > 0 && stats.strands == 0,
+        "and a head twenty metres further off is worth cards: {stats:?}",
+    );
+}
+
+/// A crowd is one groom on many heads, and many heads whose hair gusts on one beat read as
+/// copies rather than as people. The seed is what tells them apart, and leaving it at zero
+/// leaves the gust exactly as it was.
+#[test]
+fn two_grooms_with_different_seeds_do_not_gust_in_unison() {
+    let _lock = gpu_lock();
+    let Some(mut renderer) = headless(Tier::Full, 64) else {
+        return;
+    };
+    let groom = scalp(4, 20, 4, 0.1);
+    let handle = renderer.upload_groom(&groom);
+    let physics = HairPhysics {
+        wind: 4.0,
+        ..Default::default()
+    };
+    let mut world = World::new();
+    world.spawn_bundle((
+        Transform::from_xyz(0.0, 0.0, 0.6).looking_at(Vec3::ZERO, Vec3::Y),
+        Camera {
+            far: 8.0,
+            ..Default::default()
+        },
+    ));
+    world.spawn_bundle((
+        Transform::default().looking_to(Vec3::new(-0.3, -1.0, -0.5).normalize(), Vec3::Y),
+        DirectionalLight::default(),
+    ));
+    let wearer = |world: &mut World, seed: u32| {
+        world.spawn_bundle((
+            Transform::default(),
+            HairRenderer {
+                groom: handle,
+                simulate: true,
+                physics,
+                seed,
+                wind: Vec3::new(1.0, 0.0, 0.3),
+                root: HairRoot::Transform(Mat4::IDENTITY),
+                material: HairMaterial {
+                    lod_cards: 0.0,
+                    lod_strands: 1.0,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        ))
+    };
+    let plain = wearer(&mut world, 0);
+    let same = wearer(&mut world, 0);
+    let seeded = wearer(&mut world, 137);
+    for _ in 0..40 {
+        renderer.step_hair(1.0 / 60.0);
+        renderer.render_world(&world).expect("a frame renders");
+    }
+    let (Some(plain), Some(same), Some(seeded)) = (
+        renderer.read_hair_guides(plain),
+        renderer.read_hair_guides(same),
+        renderer.read_hair_guides(seeded),
+    ) else {
+        eprintln!("skipping: the guides could not be read back");
+        return;
+    };
+    assert_eq!(plain, same, "two grooms of one seed blow together");
+    assert_ne!(
+        plain, seeded,
+        "and a seeded one does not blow with an unseeded one",
+    );
+    // A different gust, not a different groom: the strands are still on the same head.
+    let drift: f32 = plain
+        .iter()
+        .zip(&seeded)
+        .map(|(a, b)| a.distance(*b))
+        .fold(0.0, f32::max);
+    assert!(
+        (1e-5..0.3).contains(&drift),
+        "the seed moves the gust and not the groom: {drift} metres at most",
+    );
+}

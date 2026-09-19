@@ -1053,14 +1053,29 @@ are grown from; `Renderer::upload_groom` reads it, resamples every guide to eigh
 the children from an integer hash of their indices (so two uploads give the same hair), and
 builds a card mesh over the guides so that every groom has a far level of detail without an
 artist having made one. An entity wears one through a `HairRenderer`: which groom, how it is
-shaded (`HairMaterial`), how it moves (`HairPhysics`), what it is rooted to (`HairRoot`), and
-the capsules it collides with.
+shaded (`HairMaterial`), how it moves (`HairPhysics`), what it is rooted to (`HairRoot`), the
+capsules it collides with, and a `seed` that tells one head of a crowd from the next -- it
+offsets the solver's gust and the noise each strand is given, so thirty copies of one groom do
+not all blow on the same beat. Zero is the seed everything has, and changes nothing.
 
-**Where the root is.** Hair rides on a joint of a character that is being animated.
-`HairRoot::Joint { index, bind_global }` is the usual answer: the renderer already has the
-character's skinning palette, and a palette entry times the joint's bind-space global is that
-joint's model-space transform, so nothing has to be pushed in per frame.
-`HairRoot::Transform` is there for hair on something that is not skinned.
+**Where the root is.** A groom's points are in the **character's space**, which is what
+[the side-car page](reference/character-sidecars.md) specifies and what every `.ackhair` in the
+repository holds: a bob is a ring of points at head height, not a ring around the origin. So the
+matrix that puts a groom where the pose has taken it is the head joint's **skinning matrix** --
+the joint's global times its inverse bind, which is exactly what the renderer already has in the
+character's palette.
+
+`HairRoot::Joint { index, bind_global }` is `palette[index] * bind_global`, where `bind_global`
+is whatever takes the groom's own points into the character's bind space: the identity for a
+side-car groom, and that joint's bind-space global for a groom authored around the joint. Handing
+in the joint's bind global while the points are already in the character's space adds the joint's
+height and rotation a second time, and leaves the bob floating above the head.
+
+`HairRoot::JointOf { entity, index, bind_global }` is the same against *another* entity's palette
+and model matrix. A character wears several grooms and a groom is a component, so the grooms sit
+on child entities; this is what lets each of them ride the character's head with nothing rewritten
+per tick. `HairRoot::Transform` is the matrix said outright, for hair on something that is not
+skinned and for an engine that would rather work it out itself.
 
 **Strands, on the Full tier.** A compute pass grows the guides and their stored child offsets
 into points, with last frame's position beside each one; a second pass draws each strand as a
@@ -1090,7 +1105,7 @@ groom is a dark groom with highlights on it. What an artist sets:
 | `scatter`, `scatter_depth` | 1.0, 1.4 | The multiple-scattering term, and how many fibres the light is assumed to have crossed. |
 | `self_shadow` | 1.6 | How opaque the groom is to its own shadow. |
 | `width_scale`, `card_width` | 1.0, 1.15 | Strand widths, and how wide a generated card is against the guides it stands for. |
-| `lod_cards`, `lod_strands` | 140, 260 px | The sizes on screen between which strands give way to cards. |
+| `lod_cards`, `lod_strands` | 140, 260 px | The groom's bounding sphere on screen, in pixels of its diameter, between which strands give way to cards: below `lod_cards` it is all cards and above `lod_strands` all strands. Measured against the height the frame is rendered at, so the same head at the same distance is worth strands at 4K and cards on a phone. |
 
 **Self-shadow** is a pair of **deep opacity maps** from the main light: the front-most hair, then
 four layers of coverage accumulated behind it, so a point's transmittance is a lookup rather than

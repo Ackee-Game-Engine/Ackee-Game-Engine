@@ -16,8 +16,8 @@ use ackee_core::math::Vec3;
 use ackee_ecs::World;
 use ackee_render::{
     Camera, DiffusionProfile, DirectionalLight, Exposure, EyeParams, Material, MaterialDesc,
-    MeshRenderer, MorphWeights, PostSettings, RenderError, Renderer, SkinParams, SurfaceKind,
-    TeethParams, TextureOptions, Tier, WrinkleDrive,
+    MeshRenderer, MorphWeights, PointLight, PostSettings, RectLight, RenderError, Renderer,
+    SkinParams, SurfaceKind, TeethParams, TextureOptions, Tier, WrinkleDrive,
 };
 use ackee_scene::Transform;
 
@@ -872,5 +872,167 @@ fn a_scene_with_no_faces_in_it_is_the_frame_it_always_was() {
     assert!(
         renderer.diffusion_profiles().is_empty(),
         "and a material that is not a face takes no profile",
+    );
+}
+
+// ----- the layers under a lamp and a panel --------------------------------------------------
+
+/// How wide the highlight is where it has fallen to `share` of its peak, on the row through the
+/// middle of the sphere, and the peak itself.
+///
+/// The same measurement the directional version of this makes, at a share of the peak rather
+/// than at a fixed value so a dimmer light and a brighter one stay comparable. A fiftieth rather
+/// than a tenth: a point source's lobe at this roughness is a dozen pixels wide at a tenth, and
+/// a dozen pixels has no room in it to be wider.
+fn skirt(image: &ImageData, share: f64) -> (usize, f64) {
+    let row = SIZE / 2;
+    let values: Vec<f64> = (0..SIZE)
+        .map(|x| f64::from(image.pixel(x, row)[1]))
+        .collect();
+    let peak = values.iter().copied().fold(0.0, f64::max);
+    (values.iter().filter(|v| **v >= peak * share).count(), peak)
+}
+
+/// A dark skin sphere with one lobe or two, lit by whatever `light` puts in the world.
+///
+/// Dark, so what the frame shows is the highlight rather than the diffuse under it, and head on,
+/// so the highlight is a disc in the middle of the sphere and a row through it crosses the whole
+/// of the skirt.
+fn skin_skirt_under(
+    renderer: &mut Renderer,
+    lobe_mix: f32,
+    share: f64,
+    light: &dyn Fn(&mut World),
+) -> (usize, f64, ImageData) {
+    let material = renderer.create_material(MaterialDesc {
+        surface_kind: SurfaceKind::Skin,
+        // Almost black, so what the row crosses is the highlight and not the diffuse under it:
+        // a shape of light spreads its diffuse over the whole facing hemisphere, and at a
+        // portrait's albedo that floor would sit above a tenth of the peak on its own.
+        base_color: [0.005, 0.005, 0.005, 1.0],
+        roughness: 0.2,
+        metallic: 0.0,
+        skin: SkinParams {
+            lobe_mix,
+            lobe_ratio: 3.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    let mut world = World::new();
+    camera(&mut world, Vec3::new(0.0, 0.0, 0.12), Vec3::ZERO);
+    // A sun that shines nothing, which is how the frame's ambient is turned off: without it the
+    // hemisphere term lights the sphere and the skirt being measured is not the lamp's.
+    key_light(&mut world, -Vec3::Z, 0.0, [0.0; 3]);
+    light(&mut world);
+    let sphere = renderer.upload_mesh(&MeshData::sphere(0.04, 96, 48));
+    world.spawn_bundle((
+        Transform::default(),
+        MeshRenderer {
+            mesh: sphere,
+            material,
+        },
+    ));
+    let frame = render(renderer, &world);
+    let (width, peak) = skirt(&frame, share);
+    (width, peak, frame)
+}
+
+/// The second lobe under a lamp, not only under the sun.
+///
+/// `local_light_contribution` took the unlayered signature, so a point light shaded skin with a
+/// single GGX lobe and no fuzz however much the material asked for two. A portrait is lit by
+/// lamps and panels rather than by a directional light, so that was most scenes.
+#[test]
+fn a_dual_lobe_highlight_has_a_broader_skirt_under_a_point_light() {
+    let _guard = gpu_lock();
+    let Some(mut renderer) = headless(Tier::Full, SIZE) else {
+        return;
+    };
+    renderer.set_post_settings(PostSettings {
+        bloom_intensity: 0.0,
+        tonemapping: false,
+        exposure: Exposure::Manual(0.02),
+        ..Default::default()
+    });
+    // A bare bulb head on, twelve centimetres out, at the lumens that put roughly the same light
+    // on the sphere as the directional version's two kilolux.
+    let lamp = |world: &mut World| {
+        world.spawn_bundle((
+            Transform::from_xyz(0.0, 0.0, 0.12),
+            PointLight {
+                color: [1.0; 3],
+                intensity: 360.0,
+                range: 4.0,
+                shadows: false,
+                radius: 0.0,
+                ..Default::default()
+            },
+        ));
+    };
+    // A fiftieth of the peak: a point source's lobe at this roughness is a dozen pixels wide at
+    // a tenth, and a dozen pixels has no room in it to be wider.
+    let (single_width, single_peak, single_frame) =
+        skin_skirt_under(&mut renderer, 0.0, 0.02, &lamp);
+    let (dual_width, dual_peak, dual_frame) = skin_skirt_under(&mut renderer, 0.15, 0.02, &lamp);
+    save(&single_frame, "skin_single_lobe_point.png");
+    save(&dual_frame, "skin_dual_lobe_point.png");
+    for peak in [single_peak, dual_peak] {
+        assert!(
+            (10.0..250.0).contains(&peak),
+            "the highlight is there to measure and is not clipped: {peak}",
+        );
+    }
+    assert!(
+        dual_width > single_width,
+        "the second lobe widens a lamp's highlight too: {dual_width} px against {single_width} \
+         at a tenth of the peak (peaks {dual_peak} and {single_peak})",
+    );
+}
+
+/// And under a panel, which is what the portrait is lit by.
+#[test]
+fn a_dual_lobe_highlight_has_a_broader_skirt_under_a_rect_light() {
+    let _guard = gpu_lock();
+    let Some(mut renderer) = headless(Tier::Full, SIZE) else {
+        return;
+    };
+    renderer.set_post_settings(PostSettings {
+        bloom_intensity: 0.0,
+        tonemapping: false,
+        exposure: Exposure::Manual(0.02),
+        ..Default::default()
+    });
+    let panel = |world: &mut World| {
+        world.spawn_bundle((
+            Transform::from_xyz(0.0, 0.0, 0.5).looking_to(Vec3::NEG_Z, Vec3::Y),
+            RectLight {
+                color: [1.0; 3],
+                intensity: 20000.0,
+                size: [0.05, 0.05],
+                range: 4.0,
+                two_sided: false,
+                ..Default::default()
+            },
+        ));
+    };
+    // A tenth here rather than a fiftieth: a panel's lobe is already widened by the panel's own
+    // size, so at a fiftieth of the peak it covers the whole sphere and there is nothing to
+    // measure either side of.
+    let (single_width, single_peak, single_frame) =
+        skin_skirt_under(&mut renderer, 0.0, 0.1, &panel);
+    let (dual_width, dual_peak, dual_frame) = skin_skirt_under(&mut renderer, 0.15, 0.1, &panel);
+    save(&single_frame, "skin_single_lobe_rect.png");
+    save(&dual_frame, "skin_dual_lobe_rect.png");
+    for peak in [single_peak, dual_peak] {
+        assert!(
+            (10.0..250.0).contains(&peak),
+            "the highlight is there to measure and is not clipped: {peak}",
+        );
+    }
+    assert!(
+        dual_width > single_width,
+        "the second lobe widens a panel's highlight too: {dual_width} px against {single_width} \
+         at a tenth of the peak (peaks {dual_peak} and {single_peak})",
     );
 }

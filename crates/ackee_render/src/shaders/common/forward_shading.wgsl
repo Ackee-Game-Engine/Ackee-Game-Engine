@@ -477,7 +477,13 @@ fn shade_lit(in: VertexOut, front_facing: bool, screen_ao: f32) -> vec4<f32> {
         let range = cluster_range(cluster_of(in.clip_position, in.world_position));
         for (var i = 0u; i < range.y; i++) {
             let light = local_light(cluster_light(range.x + i));
-            direct += local_light_contribution(light, in.world_position, n, v, albedo.rgb, metallic, shading_roughness, f0);
+            // The same branch the directional lights took: a lamp or a panel has to see the
+            // layers too, or a portrait lit by a softbox is shaded as though it had none.
+            if layered {
+                direct += layered_local_light_contribution(surface, light, in.world_position, v);
+            } else {
+                direct += local_light_contribution(light, in.world_position, n, v, albedo.rgb, metallic, shading_roughness, f0);
+            }
         }
     }
 

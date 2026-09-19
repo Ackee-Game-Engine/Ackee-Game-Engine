@@ -14,7 +14,7 @@ struct HairExpand {
     previous_root: mat4x4<f32>,
     // strands, guides, whether the guide buffers hold live positions, how much widths scale by.
     counts: vec4<f32>,
-    // the root width and the tip width, in metres.
+    // the root width and the tip width in metres, this groom's seed in 0..1, and one spare.
     widths: vec4<f32>,
 };
 
@@ -98,7 +98,10 @@ fn cs_expand(@builtin(global_invocation_id) id: vec3<u32>) {
     point.previous = here[1];
     point.tangent = tangent;
     point.along = along;
-    point.seed = f32(record.seed & 0xffffu) / 65536.0;
+    // The strand's own seed turned past the groom's, so the same groom on thirty heads does not
+    // give all thirty the same strand for strand. A groom seed of zero leaves it untouched: the
+    // strand seed is already under one, so the wrap takes nothing off it.
+    point.seed = fract(f32(record.seed & 0xffffu) / 65536.0 + expand.widths.z);
     point.width = max(
         mix(expand.widths.x, expand.widths.y, along) * record.width * expand.counts.w,
         1e-6,

@@ -19,7 +19,7 @@
 
 use ackee_core::Handle;
 use ackee_core::math::{Mat4, Vec3};
-use ackee_ecs::Component;
+use ackee_ecs::{Component, Entity};
 use bytemuck::{Pod, Zeroable};
 
 /// Points every strand is resampled to on its way to the GPU.
@@ -46,8 +46,13 @@ const VERSION: u32 = 1;
 /// The header's length, and the offset of `first_point`.
 const HEADER: usize = 64;
 
-/// A groom as its file holds it: guide strands in the root joint's space, and the parameters
-/// the children are grown from.
+/// A groom as its file holds it: guide strands in the character's space, and the parameters the
+/// children are grown from.
+///
+/// The character's space, not the joint's: `docs/book/src/reference/character-sidecars.md` has
+/// every side-car's positions in the armature's own space, the space the skin is in. What puts
+/// a groom on a head is therefore the head joint's *skinning* matrix rather than its global
+/// transform -- see [`HairRoot`].
 ///
 /// The `.ackhair` file carries no name (its file name does), so [`GroomData::decode`] leaves it
 /// empty and [`GroomData::named`] fills it in. The name is only ever used in a warning.
@@ -56,7 +61,7 @@ pub struct GroomData {
     pub name: String,
     /// Where each guide strand's points begin, strictly increasing from zero.
     pub first_point: Vec<u32>,
-    /// Every guide's points end to end, root first, in the root joint's space, in metres.
+    /// Every guide's points end to end, root first, in the character's space, in metres.
     pub positions: Vec<[f32; 3]>,
     /// The strand's width where it leaves the scalp and at its tip, in metres.
     pub root_width: f32,
@@ -632,18 +637,45 @@ pub(crate) fn tangent_at(points: &[Vec3], k: usize) -> Vec3 {
 ///
 /// Hair rides on a joint of a character that is being animated, and the renderer has that
 /// character's *palette* -- skinning matrices, which are the joint's global transform times its
-/// inverse bind. [`HairRoot::Joint`] is the self-contained answer: the component carries the
-/// joint's bind-space global (the inverse of the inverse bind, which a rig knows and a frame
-/// does not), the renderer multiplies the palette entry by it, and the joint's model-space
-/// transform falls out with nothing being pushed in per frame. [`HairRoot::Transform`] is there
-/// for hair on something that is not skinned at all, and for an engine that would rather say.
+/// inverse bind. A skinning matrix is exactly the thing a groom wants: it carries a point from
+/// where the character was bound to where the joint has taken it, which is what a scalp does to
+/// the hair growing out of it. So [`HairRoot::Joint`] is `palette[index] * bind_global`, where
+/// `bind_global` is whatever takes the groom's own points into the character's bind space.
+///
+/// That second matrix is the identity for every groom that comes out of a side-car, because
+/// `docs/book/src/reference/character-sidecars.md` has `.ackhair` positions in the *character's*
+/// space -- the armature's own, the space the skin is in -- and not in the joint's. A groom
+/// authored around a joint's origin instead passes that joint's bind-space global, and the two
+/// meet in the same posed model space. Handing in the joint's *bind global* while the points are
+/// already in the character's space adds the joint's position and rotation a second time, which
+/// puts a bob a joint's height above the head it belongs to.
+///
+/// [`HairRoot::Transform`] is there for hair on something that is not skinned at all, and for an
+/// engine that would rather say; it is the same matrix by the same rule, worked out by the
+/// caller. [`HairRoot::JointOf`] is [`HairRoot::Joint`] for a joint of *another* entity, which is
+/// what a character wearing several grooms on child entities of its own needs.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum HairRoot {
-    /// A transform in the entity's model space, which the caller sets.
+    /// A transform in the entity's model space, which the caller sets: what carries the groom's
+    /// own points to where they are now, before the entity's model matrix.
     Transform(Mat4),
     /// A joint of the entity's own [`SkinnedMeshRenderer`](crate::SkinnedMeshRenderer):
-    /// `palette[index] * bind_global` is the joint's model-space transform.
+    /// `palette[index] * bind_global`, with `bind_global` taking the groom's points into the
+    /// character's bind space (the identity for a side-car groom).
     Joint { index: u32, bind_global: Mat4 },
+    /// A joint of *another* entity's palette, and that entity's model matrix rather than this
+    /// one's.
+    ///
+    /// A character wears several grooms, and a groom is a component: several of them means
+    /// several entities. The renderer resolves this against `entity`'s render-interpolated
+    /// transform and the palette it was skinned by this frame, so a groom on a child entity
+    /// rides its character's head with nothing rewritten per tick. An `entity` with no palette
+    /// this frame leaves the groom where it was groomed.
+    JointOf {
+        entity: Entity,
+        index: u32,
+        bind_global: Mat4,
+    },
 }
 
 impl Default for HairRoot {
@@ -721,9 +753,13 @@ pub struct HairMaterial {
     pub card_width: f32,
     /// How opaque the hair is to the light in its own shadow, per unit of accumulated coverage.
     pub self_shadow: f32,
-    /// The size on screen, in pixels of the groom's bounding sphere, at which strands give way
-    /// to cards. Below `lod_cards` it is all cards, above `lod_strands` all strands, and in
-    /// between the two cross-fade.
+    /// The size on screen, in pixels of the groom's bounding sphere's diameter, at which strands
+    /// give way to cards. Below `lod_cards` it is all cards, above `lod_strands` all strands, and
+    /// in between the two cross-fade.
+    ///
+    /// Pixels rather than a fraction of the screen, because what a strand has to be worth is a
+    /// number of pixels: the same head at the same distance is worth strands at 4K and cards on
+    /// a phone. [`Renderer`](crate::Renderer) measures it against the height it is rendering at.
     pub lod_cards: f32,
     pub lod_strands: f32,
 }
@@ -810,6 +846,13 @@ pub struct HairRenderer {
     pub simulate: bool,
     /// The wind, in metres a second, in world space. Phase 21 drives it.
     pub wind: Vec3,
+    /// What tells this groom apart from the one beside it, where the two are the same groom.
+    ///
+    /// A crowd is one bob on thirty heads, and thirty heads whose hair gusts on the same beat
+    /// read as thirty copies rather than thirty people. The seed offsets the solver's gust and
+    /// the noise the expansion gives each strand, so the same groom blows differently on each
+    /// of them. Zero is the seed everything has had, and leaves both exactly as they were.
+    pub seed: u32,
     pub visible: bool,
 }
 
@@ -824,6 +867,7 @@ impl Default for HairRenderer {
             guides: None,
             simulate: true,
             wind: Vec3::ZERO,
+            seed: 0,
             visible: true,
         }
     }

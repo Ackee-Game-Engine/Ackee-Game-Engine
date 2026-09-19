@@ -1015,13 +1015,29 @@ fn layered_light_contribution(
     return color * radiance;
 }
 
-// A point or spot light's contribution at `position`: inverse-square falloff windowed to its
+// Everything a point or spot light comes to at one surface point with no BRDF in it: where its
+// light arrives from, how much survives the falloff, the cone, the profile and the shadow, and
+// -- for a bulb with a radius -- the representative point its highlight is taken from.
+//
+// A slab and a layered surface want exactly this same geometry and differ only in what they do
+// with it afterwards, so it is worked out once here rather than twice below.
+struct PunctualGeometry {
+    l: vec3<f32>,
+    // Where the specular lobe is taken from, which is `l` unless the bulb has a radius.
+    l_spec: vec3<f32>,
+    attenuation: f32,
+    // The roughness the widened lobe uses, and what widening it costs its energy.
+    widened: f32,
+    spread: f32,
+    // Whether the highlight is a disc rather than a point, which is what splits the shading in
+    // two: the diffuse from the centre of the bulb, the specular from the representative point.
+    sphere: bool,
+};
+
+// The geometry of a point or spot light at `position`: inverse-square falloff windowed to its
 // range, and for spot lights a smooth cone.
-fn local_light_contribution(light: LocalLight, position: vec3<f32>, n: vec3<f32>, v: vec3<f32>, albedo: vec3<f32>, metallic: f32, roughness: f32, f0: vec3<f32>) -> vec3<f32> {
+fn punctual_geometry(light: LocalLight, position: vec3<f32>, n: vec3<f32>, v: vec3<f32>, roughness: f32) -> PunctualGeometry {
     let kind = light_kind(light);
-    if kind >= LIGHT_RECT {
-        return area_light_contribution(light, position, n, v, albedo, metallic, roughness, f0);
-    }
     let to_light = light.position_range.xyz - position;
     let distance_squared = max(dot(to_light, to_light), 1e-4);
     let l = to_light * inverseSqrt(distance_squared);
@@ -1056,6 +1072,9 @@ fn local_light_contribution(light: LocalLight, position: vec3<f32>, n: vec3<f32>
         }
 #endif
     }
+    var geometry: PunctualGeometry;
+    geometry.l = l;
+    geometry.attenuation = attenuation;
     // A bulb with a radius is a sphere light: its highlight is a disc rather than a point.
     // Karis' representative point moves the light to the closest point on the sphere to the
     // reflected ray and widens the lobe by how much of it the sphere covers, which is the
@@ -1071,11 +1090,85 @@ fn local_light_contribution(light: LocalLight, position: vec3<f32>, n: vec3<f32>
         // The wider lobe spreads the same energy over more of the surface.
         let normalization = roughness / max(widened, 1e-4);
         let spread = normalization * normalization;
-        let diffuse_part = light_contribution(n, v, l, light.color.rgb * attenuation, albedo, metallic, 1.0, vec3<f32>(0.0));
-        let specular_part = light_contribution(n, v, l_area, light.color.rgb * attenuation * spread, vec3<f32>(0.0), 1.0, widened, f0);
+        geometry.l_spec = l_area;
+        geometry.widened = widened;
+        geometry.spread = spread;
+        geometry.sphere = true;
+    } else {
+        geometry.l_spec = l;
+        geometry.widened = roughness;
+        geometry.spread = 1.0;
+        geometry.sphere = false;
+    }
+    return geometry;
+}
+
+// A point or spot light on an ordinary surface.
+fn local_light_contribution(light: LocalLight, position: vec3<f32>, n: vec3<f32>, v: vec3<f32>, albedo: vec3<f32>, metallic: f32, roughness: f32, f0: vec3<f32>) -> vec3<f32> {
+    let kind = light_kind(light);
+    if kind >= LIGHT_RECT {
+        return area_light_contribution(light, position, n, v, albedo, metallic, roughness, f0);
+    }
+    let geometry = punctual_geometry(light, position, n, v, roughness);
+    if geometry.sphere {
+        let diffuse_part = light_contribution(n, v, geometry.l, light.color.rgb * geometry.attenuation, albedo, metallic, 1.0, vec3<f32>(0.0));
+        let specular_part = light_contribution(n, v, geometry.l_spec, light.color.rgb * geometry.attenuation * geometry.spread, vec3<f32>(0.0), 1.0, geometry.widened, f0);
         return diffuse_part + specular_part;
     }
-    return light_contribution(n, v, l, light.color.rgb * attenuation, albedo, metallic, roughness, f0);
+    return light_contribution(n, v, geometry.l, light.color.rgb * geometry.attenuation, albedo, metallic, roughness, f0);
+}
+
+// The same surface with everything but its diffuse taken off it.
+//
+// A shape of light is shaded in two halves -- the diffuse from where the shape is, the specular
+// from the point on it the view reflects towards -- and this is the half that carries the
+// albedo. `f0` of zero leaves the Fresnel at zero, so the specular lobe multiplies out to
+// nothing and the diffuse is what an unlayered slab's would have been.
+fn diffuse_slab(surface: LayeredSurface) -> LayeredSurface {
+    var only = surface;
+    only.f0 = vec3<f32>(0.0);
+    only.roughness = 1.0;
+    only.anisotropy = 0.0;
+    only.lobe_mix = 0.0;
+    only.clearcoat = 0.0;
+    only.sheen_color = vec3<f32>(0.0);
+    return only;
+}
+
+// And the half that carries the lobes: no albedo, and every lobe widened by as much as the
+// shape of light widened the base one.
+//
+// The coat and the sheen are widened by the same amount rather than left alone, because it is
+// the light's size that widens a highlight and the coat is under the same panel as the skin is.
+// Skin's second lobe follows on its own: it is a fraction of the base roughness.
+fn specular_lobes(surface: LayeredSurface, widened: f32) -> LayeredSurface {
+    let by = widened - surface.roughness;
+    var only = surface;
+    only.albedo = vec3<f32>(0.0);
+    only.metallic = 1.0;
+    only.roughness = widened;
+    only.clearcoat_roughness = clamp(surface.clearcoat_roughness + by, 0.0, 1.0);
+    only.sheen_roughness = clamp(surface.sheen_roughness + by, 0.0, 1.0);
+    return only;
+}
+
+// A point or spot light on a layered surface: the same geometry, shaded through every layer the
+// material has rather than through the base slab alone.
+//
+// Without this a rect panel or a lamp would light skin with one specular lobe and no fuzz, and
+// a clearcoat with no coat -- which is to say a portrait lit by a softbox would be shaded as
+// though the extensions were not there at all.
+fn layered_local_light_contribution(surface: LayeredSurface, light: LocalLight, position: vec3<f32>, v: vec3<f32>) -> vec3<f32> {
+    let kind = light_kind(light);
+    if kind >= LIGHT_RECT {
+        return layered_area_light_contribution(surface, light, position, v);
+    }
+    let geometry = punctual_geometry(light, position, surface.normal, v, surface.roughness);
+    if geometry.sphere {
+        return layered_light_contribution(diffuse_slab(surface), v, geometry.l, light.color.rgb * geometry.attenuation)
+            + layered_light_contribution(specular_lobes(surface, geometry.widened), v, geometry.l_spec, light.color.rgb * geometry.attenuation * geometry.spread);
+    }
+    return layered_light_contribution(surface, v, geometry.l, light.color.rgb * geometry.attenuation);
 }
 
 // The irradiance a rectangle of unit luminance puts on a surface: the solid angle it covers,
@@ -1097,6 +1190,22 @@ fn polygon_irradiance(n: vec3<f32>, corners: array<vec3<f32>, 4>) -> f32 {
     return max(sum * 0.5, 0.0);
 }
 
+// What a rectangle or a disc of light comes to at one surface point, with no BRDF in it.
+//
+// The same split as [`PunctualGeometry`] and for the same reason: a slab and a layered surface
+// want one set of numbers out of the shape and differ only in what they shade with them.
+struct AreaGeometry {
+    // Whether the shape lights this point at all: out of range, behind a one-sided panel, or
+    // turned away from it are all "no", and the caller returns black.
+    lit: bool,
+    radiance: vec3<f32>,
+    // The cosine-weighted solid angle the shape covers, which already has the `n . l` in it.
+    irradiance: f32,
+    l_spec: vec3<f32>,
+    widened: f32,
+    spread: f32,
+};
+
 // A rectangle or a disc of light.
 //
 // The diffuse term is the exact cosine-weighted solid angle the shape covers -- a polygon for
@@ -1105,7 +1214,9 @@ fn polygon_irradiance(n: vec3<f32>, corners: array<vec3<f32>, 4>) -> f32 {
 // on the shape to the reflected ray, with the lobe widened by how much of it the shape covers.
 // That is an approximation where a linearly transformed cosine would be exact, and it is the
 // one part of this that is a stand-in rather than the real thing.
-fn area_light_contribution(light: LocalLight, position: vec3<f32>, n: vec3<f32>, v: vec3<f32>, albedo: vec3<f32>, metallic: f32, roughness: f32, f0: vec3<f32>) -> vec3<f32> {
+fn area_geometry(light: LocalLight, position: vec3<f32>, n: vec3<f32>, v: vec3<f32>, roughness: f32) -> AreaGeometry {
+    var geometry: AreaGeometry;
+    geometry.lit = false;
     let centre = light.position_range.xyz;
     let to_light = centre - position;
     let distance_squared = max(dot(to_light, to_light), 1e-4);
@@ -1114,14 +1225,14 @@ fn area_light_contribution(light: LocalLight, position: vec3<f32>, n: vec3<f32>,
     let window = clamp(1.0 - ratio * ratio, 0.0, 1.0);
     let falloff = window * window;
     if falloff <= 0.0 {
-        return vec3<f32>(0.0);
+        return geometry;
     }
     let two_sided = light.axis_y.w < 0.0;
     let forward = light.direction.xyz;
     // A one-sided light shines out of its front face only.
     let facing = dot(-to_light, forward);
     if !two_sided && facing <= 0.0 {
-        return vec3<f32>(0.0);
+        return geometry;
     }
     let half_x = abs(light.axis_x.w);
     let half_y = abs(light.axis_y.w);
@@ -1169,16 +1280,12 @@ fn area_light_contribution(light: LocalLight, position: vec3<f32>, n: vec3<f32>,
             * clamp(radius * inverseSqrt(max(dot(centre_to_ray, centre_to_ray), 1e-8)), 0.0, 1.0);
     }
     if irradiance <= 0.0 && !two_sided {
-        return vec3<f32>(0.0);
+        return geometry;
     }
 
     let radiance = light.color.rgb * falloff * local_shadow(light, position, n);
-    // Diffuse: the irradiance the shape sends, times the surface's albedo over pi. The `n . l`
-    // is already inside the irradiance, so `light_contribution` is not the right tool and the
-    // term is written out.
-    let diffuse = albedo * (1.0 - metallic) * radiance * abs(irradiance) / 3.14159265;
 
-    // Specular: the representative point, with the lobe widened by the shape's own size.
+    // The representative point, with the lobe widened by the shape's own size.
     let to_closest = closest - position;
     let closest_distance = sqrt(max(dot(to_closest, to_closest), 1e-4));
     let l_spec = to_closest / closest_distance;
@@ -1186,15 +1293,56 @@ fn area_light_contribution(light: LocalLight, position: vec3<f32>, n: vec3<f32>,
     let widened = clamp(roughness + extent / (2.0 * closest_distance), 0.0, 1.0);
     let normalization = roughness / max(widened, 1e-4);
     let spread = normalization * normalization;
+    geometry.lit = true;
+    geometry.radiance = radiance;
+    geometry.irradiance = irradiance;
+    geometry.l_spec = l_spec;
+    geometry.widened = widened;
+    geometry.spread = spread;
+    return geometry;
+}
+
+// A rectangle or a disc of light on an ordinary surface.
+fn area_light_contribution(light: LocalLight, position: vec3<f32>, n: vec3<f32>, v: vec3<f32>, albedo: vec3<f32>, metallic: f32, roughness: f32, f0: vec3<f32>) -> vec3<f32> {
+    let geometry = area_geometry(light, position, n, v, roughness);
+    if !geometry.lit {
+        return vec3<f32>(0.0);
+    }
+    // Diffuse: the irradiance the shape sends, times the surface's albedo over pi. The `n . l`
+    // is already inside the irradiance, so `light_contribution` is not the right tool and the
+    // term is written out.
+    let diffuse = albedo * (1.0 - metallic) * geometry.radiance * abs(geometry.irradiance) / 3.14159265;
     let specular = light_contribution(
         n,
         v,
-        l_spec,
-        radiance * abs(irradiance) * spread / 3.14159265,
+        geometry.l_spec,
+        geometry.radiance * abs(geometry.irradiance) * geometry.spread / 3.14159265,
         vec3<f32>(0.0),
         1.0,
-        widened,
+        geometry.widened,
         f0,
+    );
+    return diffuse + specular;
+}
+
+// A rectangle or a disc of light on a layered surface.
+//
+// The diffuse half stays as it is above: the shape's own irradiance already carries the cosine,
+// so it is written out rather than run through a BRDF that would apply one again. The specular
+// half goes through every lobe the material has, at the widened roughness the shape's size asks
+// for -- which is what gives skin under a softbox its broad second highlight and its fuzz, and
+// a lacquered surface under the same panel its coat.
+fn layered_area_light_contribution(surface: LayeredSurface, light: LocalLight, position: vec3<f32>, v: vec3<f32>) -> vec3<f32> {
+    let geometry = area_geometry(light, position, surface.normal, v, surface.roughness);
+    if !geometry.lit {
+        return vec3<f32>(0.0);
+    }
+    let diffuse = surface.albedo * (1.0 - surface.metallic) * geometry.radiance * abs(geometry.irradiance) / 3.14159265;
+    let specular = layered_light_contribution(
+        specular_lobes(surface, geometry.widened),
+        v,
+        geometry.l_spec,
+        geometry.radiance * abs(geometry.irradiance) * geometry.spread / 3.14159265,
     );
     return diffuse + specular;
 }

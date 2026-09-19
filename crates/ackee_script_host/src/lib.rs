@@ -225,6 +225,22 @@ pub trait CharacterApi: Send + Sync + std::fmt::Debug {
     fn play_graph(&self, world: &mut World, entity: Entity, path: &str) -> bool;
     /// The state one of the graph's machines is in, once a tick has reached it.
     fn current_state(&self, world: &World, entity: Entity, machine: &str) -> Option<String>;
+    /// How many clip events the entity's graph fired during its most recent evaluation.
+    ///
+    /// Reading takes nothing away: the list stands until that entity's graph is evaluated again,
+    /// so every component that polls this entity in the same step sees the same events.
+    fn animation_event_count(&self, world: &World, entity: Entity) -> usize;
+    /// One of those events as (clip, name), by its place in the order they fired. `None` for an
+    /// entity with no graph and for an index past the count.
+    ///
+    /// It hands back owned strings rather than borrowing, because the trait object cannot promise
+    /// where the engine keeps them and the ABI copies into the caller's buffers anyway.
+    fn animation_event(
+        &self,
+        world: &World,
+        entity: Entity,
+        index: usize,
+    ) -> Option<(String, String)>;
     /// Points a rig chain at a world-space position, and at a rotation where one is given.
     fn ik_set_target(
         &self,

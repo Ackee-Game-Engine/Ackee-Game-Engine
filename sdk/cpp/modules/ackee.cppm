@@ -44,6 +44,7 @@ using ackee::PropertyValue;
 using ackee::TransformRef;
 
 // Characters (ABI 1.14).
+using ackee::AnimationEvent;
 using ackee::AnimationParameter;
 using ackee::SocketTransform;
 

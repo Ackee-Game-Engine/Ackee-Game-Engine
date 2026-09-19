@@ -919,6 +919,15 @@ pub struct Actor {
     variant: bool,
     #[property]
     missing_is_refused: bool,
+    /// How many `Footstep` notifies `watch` has seen, counted the way a footstep handler counts.
+    #[property]
+    footsteps: i32,
+    /// The same tally from `animation_event_fired`, which must agree with it.
+    #[property]
+    footsteps_by_name: i32,
+    /// Which clip the last footstep came from.
+    #[property]
+    footstep_clip: AString,
 }
 
 #[ackee::functions]
@@ -961,7 +970,7 @@ impl Actor {
 
         ctx.set_morph_weight(me, "jawOpen", 0.25);
         self.face = f32::from(ctx.set_face_weight(me, "eyeBlinkLeft", 0.8));
-        self.variant = ctx.set_character_variant(me, "Winter");
+        self.variant = ctx.set_character_variant(me, "Formal");
 
         // Names nothing has: every one of them is refused rather than quietly accepted.
         self.missing_is_refused = !ctx.set_animation_parameter(me, "nope", 1.0f32)
@@ -982,6 +991,23 @@ impl Actor {
         self.morph = ctx.morph_weight(me, "jawOpen");
         self.state
             .set(&ctx.animation_state(me, "Locomotion").unwrap_or_default());
+    }
+
+    /// Polls this entity's clip events the way a footstep handler does, once for each step the
+    /// test takes. The two tallies are kept apart so that a test can see the list and the
+    /// by-name question agree on how many footsteps there were.
+    #[function]
+    fn watch(&mut self, ctx: &mut Context<'_>) {
+        let me = ctx.entity();
+        for event in ctx.animation_events(me) {
+            if event.name == "Footstep" {
+                self.footsteps += 1;
+                self.footstep_clip.set(&event.clip);
+            }
+        }
+        if ctx.animation_event_fired(me, "Footstep") {
+            self.footsteps_by_name += 1;
+        }
     }
 
     /// Releases what `perform` set, so a test can see the character go back to its animation.

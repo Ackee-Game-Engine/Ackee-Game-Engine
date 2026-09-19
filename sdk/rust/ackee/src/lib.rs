@@ -51,7 +51,7 @@ mod transform;
 use std::ffi::CStr;
 
 pub use ackee_macros::{Component, Enum, Struct, functions};
-pub use characters::{AnimationParameter, IntoAnimationParameter};
+pub use characters::{AnimationEvent, AnimationParameter, IntoAnimationParameter};
 pub use context::{CharacterMove, Context, Entity, LogLevel, RayHit, TransformMut, log};
 pub use functions::OwnedValue;
 pub use glam::{Mat4, Quat, Vec2, Vec3, Vec4};

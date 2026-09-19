@@ -225,6 +225,51 @@ pub(crate) unsafe extern "C" fn animation_state(
     }
 }
 
+pub(crate) unsafe extern "C" fn animation_event_count(
+    host: *mut c_void,
+    entity: AckeeEntity,
+) -> u32 {
+    let count = with_characters(host, 0, |api, world| {
+        api.animation_event_count(world, from_abi_entity(entity))
+    });
+    u32::try_from(count).unwrap_or(u32::MAX)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) unsafe extern "C" fn animation_event(
+    host: *mut c_void,
+    entity: AckeeEntity,
+    index: u32,
+    clip_out: *mut c_char,
+    clip_capacity: usize,
+    name_out: *mut c_char,
+    name_capacity: usize,
+    out_clip_len: *mut usize,
+    out_name_len: *mut usize,
+) -> AckeeStatus {
+    let found = with_characters(host, None, |api, world| {
+        api.animation_event(world, from_abi_entity(entity), index as usize)
+    });
+    // Nothing is written for an index nobody fired, so a caller that ignores the status cannot
+    // mistake a stale buffer for an event.
+    let Some((clip, name)) = found else {
+        return ACKEE_ERROR;
+    };
+    // SAFETY: the module guarantees each output is null or writable for its capacity, and each
+    // length pointer is null or writable.
+    unsafe {
+        let clip_length = write_text(&clip, clip_out, clip_capacity);
+        let name_length = write_text(&name, name_out, name_capacity);
+        if !out_clip_len.is_null() {
+            out_clip_len.write(clip_length);
+        }
+        if !out_name_len.is_null() {
+            out_name_len.write(name_length);
+        }
+    }
+    ACKEE_OK
+}
+
 // ----- Rigs ---------------------------------------------------------------------------------
 
 pub(crate) unsafe extern "C" fn ik_set_target(

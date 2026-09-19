@@ -325,6 +325,19 @@ struct SocketTransform {
     Quat rotation;
 };
 
+/// A named moment a clip passed over: the clip it belongs to and the moment's own name.
+///
+/// A character file names where they are (`events: {"Walk": [(time: 0.15, name: "Footstep")]}`),
+/// the graph fires them as it passes them, and gameplay reads them back with
+/// `Component::animation_events`.
+struct AnimationEvent {
+    /// The clip the moment belongs to, so that one handler can tell a walk's step from a run's.
+    std::string clip;
+    std::string name;
+
+    friend bool operator==(const AnimationEvent&, const AnimationEvent&) = default;
+};
+
 // ----- Components --------------------------------------------------------------------------
 
 class Component;
@@ -846,6 +859,44 @@ protected:
         api().animation_state(context().host, e.raw(), machine.data(), machine.size(), state.data(), length);
         return state;
     }
+    /// The clip events the entity's animation graph fired during its most recent evaluation, in
+    /// the order they fired. Empty for an entity with no graph.
+    ///
+    /// They are polled rather than delivered to a callback, so that every language and every run
+    /// sees the same footsteps in the same order. They stand until that entity's graph is
+    /// evaluated again - one fixed step - and reading them takes nothing away from anything else
+    /// that reads them, so a component may poll from `on_fixed_tick` or from `on_tick` and will
+    /// see each event exactly once either way. Gameplay's fixed tick runs before the animation
+    /// graphs of the same step, so `on_fixed_tick` sees the previous step's events.
+    [[nodiscard]] std::vector<AnimationEvent> animation_events(Entity e) const {
+        std::vector<AnimationEvent> events;
+        if (!has_characters()) {
+            return events;
+        }
+        const std::uint32_t count = api().animation_event_count(context().host, e.raw());
+        events.reserve(count);
+        for (std::uint32_t index = 0; index < count; ++index) {
+            if (std::optional<AnimationEvent> event = animation_event(e, index)) {
+                events.push_back(std::move(*event));
+            }
+        }
+        return events;
+    }
+    /// Whether the entity's graph fired an event of this name in its most recent evaluation - what
+    /// a footstep handler asks when it does not care which clip the step came from.
+    [[nodiscard]] bool animation_event_fired(Entity e, std::string_view name) const {
+        if (!has_characters()) {
+            return false;
+        }
+        const std::uint32_t count = api().animation_event_count(context().host, e.raw());
+        for (std::uint32_t index = 0; index < count; ++index) {
+            const std::optional<AnimationEvent> event = animation_event(e, index);
+            if (event && event->name == name) {
+                return true;
+            }
+        }
+        return false;
+    }
     /// Points a chain of the entity's rig at a world-space position, and at a rotation where one
     /// is given. `weight` is how much of the way there the chain goes; zero releases it.
     ///
@@ -1308,6 +1359,23 @@ private:
         return *ctx_;
     }
     [[nodiscard]] const AckeeApi& api() const { return *context().api; }
+
+    /// One clip event by index, asked for twice as every string this ABI returns is: once with no
+    /// buffers for the lengths and once to fill them.
+    [[nodiscard]] std::optional<AnimationEvent> animation_event(Entity e, std::uint32_t index) const {
+        std::size_t clip_length = 0;
+        std::size_t name_length = 0;
+        if (api().animation_event(context().host, e.raw(), index, nullptr, 0, nullptr, 0, &clip_length,
+                                  &name_length) != ACKEE_OK) {
+            return std::nullopt;
+        }
+        AnimationEvent event{std::string(clip_length, '\0'), std::string(name_length, '\0')};
+        if (api().animation_event(context().host, e.raw(), index, event.clip.data(), clip_length, event.name.data(),
+                                  name_length, nullptr, nullptr) != ACKEE_OK) {
+            return std::nullopt;
+        }
+        return event;
+    }
 
     /// Gathers the entities an engine function writes into a buffer of `capacity` entities,
     /// returning the total count: a small buffer first, then one of the right size.

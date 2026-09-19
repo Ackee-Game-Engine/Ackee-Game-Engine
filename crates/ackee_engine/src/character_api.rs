@@ -99,6 +99,21 @@ impl CharacterApi for EngineCharacters {
         animation_graph::current_state(world, entity, machine)
     }
 
+    fn animation_event_count(&self, world: &World, entity: Entity) -> usize {
+        animation_graph::animation_events(world, entity).len()
+    }
+
+    fn animation_event(
+        &self,
+        world: &World,
+        entity: Entity,
+        index: usize,
+    ) -> Option<(String, String)> {
+        animation_graph::animation_events(world, entity)
+            .get(index)
+            .map(|event| (event.clip.to_string(), event.name.clone()))
+    }
+
     fn ik_set_target(
         &self,
         world: &mut World,

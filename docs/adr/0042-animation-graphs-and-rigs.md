@@ -103,8 +103,29 @@ not stamp its feet.
 They are published into the script host's ordinary event registry under the component name
 `animation` (`ANIMATION_EVENTS`), with the clip's name as the single argument — the same path
 physics contacts take — and `drain_animation_events` gives engine code the same list as a queue.
-Reusing the registry rather than adding a notify channel is what makes an animation event
-indistinguishable from any other event once it has been raised.
+That path reaches engine code alone: `ScriptHost::subscribe` and `ScriptHost::take_events`, which
+is a game's own Rust systems, the editor and a recorder.
+
+### Gameplay polls clip events rather than being called back
+Reusing the event registry does not, on its own, reach a module or a component graph: a module's
+event tables declare what it *emits* and there is no receive callback, and a graph's
+`on.<Type>.<event>` node exists only for a component the registry has a description of. An
+animation event's name is the clip author's word, so no description could list one and no fixed
+set of event nodes (as `physics` has) could either.
+
+So gameplay reads them instead: the last evaluation's events are kept on the `AnimationGraph`
+component, `animation_events(world, entity)` reads them, and ABI 1.14's `animation_event_count`
+and `animation_event` poll them by count and index in every language. A count and an index are the
+same in all three and the same on every run; a callback would have arrived in whatever order the
+types were loaded in, which is exactly the kind of order a replay and a `--simulate` run must not
+depend on.
+
+The list is replaced by each evaluation and drained by nobody, so an event is offered for exactly
+one fixed step and every reader of that entity sees it — a footstep audible to the sound component
+and to the animation-debug overlay at once. Gameplay's fixed tick runs before the animation graphs
+of the same step, so `on_fixed_tick` sees the step before's; that is why the lifetime is stated as
+"until the graph is evaluated again" rather than "this step", and why it does not matter which
+side of the graphs a component runs on.
 
 Root motion is off by default (`root_motion: false` on the character), because a clip that walks
 on the spot is the older behaviour and turning this on for it would leave the character standing
@@ -212,12 +233,15 @@ is drawn interpolated like everything else the simulation owns.
 and the character keeps the pose it had, rather than snapping to rest. One bad graph makes a
 character stiff, not epileptic.
 
-**Clip events are raised but not yet reachable from gameplay.** They reach the event registry and
-`drain_animation_events`, which engine code reads. A module cannot subscribe — the ABI has no
-receive callback, only declarations of what a component emits — and the graph registry offers an
-`on.<Type>.<event>` node only for components it has a description of, which `animation` is not. So
-today they are an engine-side signal; a `physics`-style set of fixed event nodes, or a receive
-callback, is what would close it, and the events themselves would not change.
+**A clip event is offered for one fixed step and must be polled within it.** A component that
+polls less often than the simulation steps will miss one, which is the price of a list that is
+replaced rather than queued; a queue would instead make a character that nobody is listening to
+grow one, and would make what a component sees depend on when it last read. A component that wants
+every footstep polls in `on_fixed_tick`, which runs once per step.
+
+**The published `animation` events still reach engine code only.** Nothing subscribes to them
+from gameplay and nothing can: the publish is kept because `ScriptHost::subscribe` and
+`take_events` are a real reader, not because a module could ever be one.
 
 **A pose node the engine does not implement would compile and quietly do nothing**, so
 `ackee_engine::animation_graph::HANDLED_NATIVES` lists every native the engine answers and is

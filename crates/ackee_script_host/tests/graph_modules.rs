@@ -564,6 +564,9 @@ use std::sync::{Arc, Mutex};
 #[derive(Debug, Clone, Default)]
 struct RecordingCharacters {
     calls: Arc<Mutex<Vec<String>>>,
+    /// What the last evaluation of the graph fired, as (clip, name). A test moves this on to say
+    /// that the animation graphs have run again.
+    events: Arc<Mutex<Vec<(String, String)>>>,
 }
 
 impl RecordingCharacters {
@@ -574,6 +577,15 @@ impl RecordingCharacters {
 
     fn taken(&self) -> Vec<String> {
         self.calls.lock().unwrap().clone()
+    }
+
+    /// Stands in for one evaluation of the entity's animation graph: what it fired replaces what
+    /// the evaluation before it fired, which is what the engine's component does.
+    fn fire(&self, events: &[(&str, &str)]) {
+        *self.events.lock().unwrap() = events
+            .iter()
+            .map(|(clip, name)| ((*clip).to_owned(), (*name).to_owned()))
+            .collect();
     }
 }
 
@@ -603,6 +615,14 @@ impl CharacterApi for RecordingCharacters {
 
     fn current_state(&self, _: &World, _: Entity, machine: &str) -> Option<String> {
         (machine == "Locomotion").then(|| "Move".to_owned())
+    }
+
+    fn animation_event_count(&self, _: &World, _: Entity) -> usize {
+        self.events.lock().unwrap().len()
+    }
+
+    fn animation_event(&self, _: &World, _: Entity, index: usize) -> Option<(String, String)> {
+        self.events.lock().unwrap().get(index).cloned()
     }
 
     fn ik_set_target(
@@ -765,6 +785,10 @@ fn graphs_drive_characters_through_the_character_nodes() {
 
     // Every character node is in the registry graphs and the editor read from.
     for name in [
+        "animation_event_count",
+        "animation_event_name",
+        "animation_event_clip",
+        "animation_event_fired",
         "set_animation_parameter_f32",
         "set_animation_parameter_bool",
         "set_animation_parameter_i32",
@@ -798,4 +822,118 @@ fn graphs_drive_characters_through_the_character_nodes() {
             "`native.{name}` is missing from the node catalogue",
         );
     }
+}
+
+/// A graph that counts footsteps: every tick it asks whether its own entity's graph fired one and
+/// adds to a tally when it did, and records what the last evaluation fired for a test to read.
+const WALKER_GRAPH: &str = r#"(
+    version: 1,
+    kind: Component,
+    variables: [
+        (name: "steps", type: "i32"),
+        (name: "fired", type: "i32"),
+        (name: "clip", type: "string"),
+        (name: "name", type: "string"),
+    ],
+    event_graphs: [
+        (
+            name: "EventGraph",
+            nodes: [
+                (id: 1, key: "event.Tick"),
+                (id: 2, key: "native.animation_event_fired", pins: {"name": "Footstep"}),
+                (id: 3, key: "flow.Branch"),
+                (id: 4, key: "self.get.steps"),
+                (id: 5, key: "math.Add.i32", pins: {"B": 1.0}),
+                (id: 6, key: "self.set.steps"),
+                (id: 7, key: "native.animation_event_count"),
+                (id: 8, key: "self.set.fired"),
+                (id: 9, key: "native.animation_event_clip", pins: {"index": 0.0}),
+                (id: 10, key: "self.set.clip"),
+                (id: 11, key: "native.animation_event_name", pins: {"index": 0.0}),
+                (id: 12, key: "self.set.name"),
+            ],
+            links: [
+                (from: (1, "then"), to: (3, "exec")),
+                (from: (2, "Result"), to: (3, "Condition")),
+                (from: (3, "True"), to: (6, "exec")),
+                (from: (4, "Value"), to: (5, "A")),
+                (from: (5, "Result"), to: (6, "Value")),
+                (from: (6, "then"), to: (8, "exec")),
+                (from: (7, "Result"), to: (8, "Value")),
+                (from: (8, "then"), to: (10, "exec")),
+                (from: (9, "Result"), to: (10, "Value")),
+                (from: (10, "then"), to: (12, "exec")),
+                (from: (11, "Result"), to: (12, "Value")),
+            ],
+        ),
+    ],
+)"#;
+
+/// A component graph hears a clip's notify, and hears it once.
+///
+/// The events of an evaluation stand until the next one replaces them, so a graph that ticks
+/// twice between evaluations would tally the same footstep twice if the once-ness were the
+/// reader's business rather than the engine's. Here the recorder is moved on between updates the
+/// way `update_animation_graphs` moves the component's list on, and the tally stays at one.
+#[test]
+fn a_graph_hears_a_clip_notify_exactly_once() {
+    const WALKER: &str = "graphs.Walker";
+    let (mut world, mut host, _dir) = setup("notifies", &[("Walker", WALKER_GRAPH)]);
+    let recorder = RecordingCharacters::default();
+    host.set_character_api(Some(Box::new(recorder.clone())));
+    let entity = world.spawn_bundle(Transform::default());
+    host.add_script(&mut world, entity, WALKER).unwrap();
+
+    // Nothing has been played yet, so nothing has fired.
+    host.update(&mut world, 0.1);
+    assert_eq!(
+        property(&host, &world, entity, WALKER, "steps"),
+        PropertyValue::I32(0),
+        "a graph that fired nothing gives the tally nothing",
+    );
+
+    // One evaluation fires a footstep. The graph sees it, and sees which clip it came from.
+    recorder.fire(&[("Walk", "Footstep")]);
+    host.update(&mut world, 0.1);
+    assert_eq!(
+        property(&host, &world, entity, WALKER, "steps"),
+        PropertyValue::I32(1)
+    );
+    assert_eq!(
+        property(&host, &world, entity, WALKER, "fired"),
+        PropertyValue::I32(1),
+        "the count node saw one event",
+    );
+    assert_eq!(
+        property(&host, &world, entity, WALKER, "clip"),
+        PropertyValue::String("Walk".into())
+    );
+    assert_eq!(
+        property(&host, &world, entity, WALKER, "name"),
+        PropertyValue::String("Footstep".into())
+    );
+
+    // The next evaluation fires nothing, and the tally stays where it was: the footstep was
+    // offered for one evaluation and is gone.
+    recorder.fire(&[]);
+    host.update(&mut world, 0.1);
+    assert_eq!(
+        property(&host, &world, entity, WALKER, "steps"),
+        PropertyValue::I32(1),
+        "the footstep was counted once, not once a tick",
+    );
+    assert_eq!(
+        property(&host, &world, entity, WALKER, "fired"),
+        PropertyValue::I32(1),
+        "and the branch did not run again, so the count it recorded stands",
+    );
+
+    // An event of another name is not a footstep.
+    recorder.fire(&[("Run", "Shout")]);
+    host.update(&mut world, 0.1);
+    assert_eq!(
+        property(&host, &world, entity, WALKER, "steps"),
+        PropertyValue::I32(1),
+        "a notify of another name is another notify",
+    );
 }

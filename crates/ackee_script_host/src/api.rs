@@ -147,6 +147,8 @@ pub(crate) static HOST_API: AckeeApi = AckeeApi {
     face_play_performance: api_characters::face_play_performance,
     face_stop: api_characters::face_stop,
     character_set_variant: api_characters::character_set_variant,
+    animation_event_count: api_characters::animation_event_count,
+    animation_event: api_characters::animation_event,
 };
 
 /// State behind the opaque `host` pointer during script callbacks.
@@ -833,6 +835,27 @@ mod tests {
             assert_eq!(
                 (HOST_API.character_set_variant)(null, entity, c"Winter".as_ptr(), 6),
                 ACKEE_ERROR
+            );
+            assert_eq!((HOST_API.animation_event_count)(null, entity), 0);
+            let (mut clip_length, mut name_length) = (7usize, 7usize);
+            assert_eq!(
+                (HOST_API.animation_event)(
+                    null,
+                    entity,
+                    0,
+                    std::ptr::null_mut(),
+                    0,
+                    std::ptr::null_mut(),
+                    0,
+                    &mut clip_length,
+                    &mut name_length
+                ),
+                ACKEE_ERROR
+            );
+            assert_eq!(
+                (clip_length, name_length),
+                (7, 7),
+                "an event nobody fired sets no length"
             );
             // A name that is not UTF-8 is refused wherever one is taken, whatever the host.
             let bad = [0xffu8, 0xfe];

@@ -158,6 +158,7 @@ fn assets(name: &str) -> PathBuf {
           animation_graph: Some(\"hero.animgraph.ron\"), \
           rig: Some(\"hero.rig.ron\"), \
           face: Some(()), \
+          events: {\"March\": [(time: 0.05, name: \"Footstep\")]}, \
           sockets: [(name: \"Grip\", joint: \"rightHand\", translation: (0.0, 0.1, 0.0))])",
     )
     .unwrap();
@@ -325,6 +326,81 @@ fn a_variant_worn_with_no_renderer_is_recorded_on_the_character() {
             .set_variant(world, hero, "Winter")),
         Some(false),
         "a variant the model has not got is refused, renderer or no renderer",
+    );
+}
+
+/// A clip's notify reaches gameplay through the bridge, which is the only way a script or a
+/// graph can hear one: the engine publishes animation events to engine-side subscribers, and
+/// polling these two calls is what a C++, Rust or graph component does instead.
+///
+/// The fixed steps are taken here rather than left to `Simulation::step`, whose frame runs as
+/// many of them as the clock asks for: an event stands for one evaluation, so a test that cannot
+/// say how many evaluations happened cannot say what it should see.
+#[test]
+fn a_clip_notify_is_polled_through_the_host() {
+    let dir = assets("notify");
+    let mut game = game(&dir);
+    game.step().unwrap();
+    let hero = named(game.world(), "Hero");
+
+    /// One fixed step of the graphs, as the engine's schedule takes one.
+    fn fixed_step(world: &mut World) {
+        if let Some(time) = world.resource_mut::<ackee_engine::core::FixedTime>() {
+            time.begin_step();
+        }
+        ackee_engine::animation_graph::update_animation_graphs(world);
+    }
+
+    assert_eq!(
+        through_host(game.world_mut(), |api, world| api
+            .animation_event_count(world, hero)),
+        Some(0),
+        "standing still fires nothing",
+    );
+
+    through_host(game.world_mut(), |api, world| {
+        assert!(api.set_parameter(world, hero, "is_moving", CharacterParameter::Bool(true)));
+    });
+
+    // March's footstep is at 0.05s. Poll after every step, as a component's fixed tick would.
+    let mut seen = Vec::new();
+    for _ in 0..30 {
+        fixed_step(game.world_mut());
+        let count = through_host(game.world_mut(), |api, world| {
+            api.animation_event_count(world, hero)
+        })
+        .unwrap_or(0);
+        for index in 0..count {
+            let event = through_host(game.world_mut(), |api, world| {
+                api.animation_event(world, hero, index)
+            })
+            .flatten();
+            seen.push(event.expect("an index the count offered has an event"));
+        }
+    }
+    assert_eq!(
+        seen,
+        [("March".to_owned(), "Footstep".to_owned())],
+        "the footstep came through once, naming the clip it belongs to",
+    );
+
+    // An index past the end has no event, and neither has an entity with no graph.
+    let count = through_host(game.world_mut(), |api, world| {
+        api.animation_event_count(world, hero)
+    })
+    .unwrap_or(0);
+    assert_eq!(
+        through_host(game.world_mut(), |api, world| api
+            .animation_event(world, hero, count))
+        .flatten(),
+        None,
+    );
+    let nobody = game.world_mut().spawn_bundle(Transform::default());
+    assert_eq!(
+        through_host(game.world_mut(), |api, world| api
+            .animation_event_count(world, nobody)),
+        Some(0),
+        "an entity that is not a character has no events",
     );
 }
 

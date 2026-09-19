@@ -744,6 +744,8 @@ struct FakeCharacter {
     std::string performance;
     bool performance_looping = false;
     std::string variant;
+    // What the last evaluation of the graph fired, as (clip, name) in the order they fired.
+    std::vector<std::pair<std::string, std::string>> events{{"Walk", "Footstep"}, {"Walk", "Shout"}};
     // The text a `Text` parameter points at, kept alive as the engine keeps its own.
     std::string text;
 };
@@ -920,6 +922,30 @@ AckeeStatus fake_character_set_variant(void*, AckeeEntity e, const char* name, s
     g_character.variant = wanted;
     return ACKEE_OK;
 }
+std::uint32_t fake_animation_event_count(void*, AckeeEntity e) {
+    return is_character(e) ? static_cast<std::uint32_t>(g_character.events.size()) : 0;
+}
+AckeeStatus fake_animation_event(void*, AckeeEntity e, std::uint32_t index, char* clip_out, std::size_t clip_capacity,
+                                 char* name_out, std::size_t name_capacity, std::size_t* out_clip_len,
+                                 std::size_t* out_name_len) {
+    if (!is_character(e) || index >= g_character.events.size()) {
+        return ACKEE_ERROR;
+    }
+    const auto& [clip, name] = g_character.events[index];
+    if (clip_out != nullptr) {
+        std::memcpy(clip_out, clip.data(), std::min(clip_capacity, clip.size()));
+    }
+    if (name_out != nullptr) {
+        std::memcpy(name_out, name.data(), std::min(name_capacity, name.size()));
+    }
+    if (out_clip_len != nullptr) {
+        *out_clip_len = clip.size();
+    }
+    if (out_name_len != nullptr) {
+        *out_name_len = name.size();
+    }
+    return ACKEE_OK;
+}
 
 // A component of its own, unregistered: every engine call on `ackee::Component` is
 // protected, because only a component's own code has a context to make one with. A derived
@@ -953,6 +979,8 @@ struct FrontEndProbe : ackee::Component {
 
 // ABI 1.14: every character wrapper, so the fakes above see the arguments the SDK sent.
 struct CharacterProbe : ackee::Component {
+    using ackee::Component::animation_event_fired;
+    using ackee::Component::animation_events;
     using ackee::Component::animation_parameter;
     using ackee::Component::animation_state;
     using ackee::Component::clear_ik_target;
@@ -1105,6 +1133,8 @@ const AckeeApi g_api{
     fake_face_play_performance,
     fake_face_stop,
     fake_character_set_variant,
+    fake_animation_event_count,
+    fake_animation_event,
 };
 
 const AckeeComponentInfo* find(const AckeeModuleDesc& desc, std::string_view name) {
@@ -1351,6 +1381,16 @@ int main() {
         check(probe.set_character_variant(hero, "Winter") && g_character.variant == "Winter",
               "set_character_variant wears one");
         check(!probe.set_character_variant(hero, "NoSuchVariant"), "a variant the model has not got");
+
+        const std::vector<ackee::AnimationEvent> events = probe.animation_events(hero);
+        check(events.size() == 2 && events[0] == ackee::AnimationEvent{"Walk", "Footstep"} &&
+                  events[1] == ackee::AnimationEvent{"Walk", "Shout"},
+              "animation_events reads the clip and the name of each, in the order they fired");
+        check(probe.animation_events(hero) == events, "and reading them again takes none of them away");
+        check(probe.animation_event_fired(hero, "Footstep") && !probe.animation_event_fired(hero, "Reload"),
+              "animation_event_fired asks for one by name");
+        check(probe.animation_events(nobody).empty() && !probe.animation_event_fired(nobody, "Footstep"),
+              "an entity with no animation graph fired nothing");
         ackee::detail::ComponentAccess::set_context(probe, nullptr);
     }
 

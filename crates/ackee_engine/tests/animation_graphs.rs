@@ -12,8 +12,8 @@ use std::path::{Path, PathBuf};
 
 use ackee_engine::animation::Animator;
 use ackee_engine::animation_graph::{
-    AnimationGraph, ParameterValue, current_state, drain_animation_events, parameter, play_graph,
-    set_parameter, update_animation_graphs,
+    AnimationGraph, ParameterValue, animation_events, current_state, drain_animation_events,
+    parameter, play_graph, set_parameter, update_animation_graphs,
 };
 use ackee_engine::asset::animation::{AnimationClip, Channel, Keyframes, Skeleton};
 use ackee_engine::asset::test_human::{TestHumanOptions, test_human};
@@ -438,6 +438,97 @@ fn a_state_machine_transitions_on_a_variable_and_a_notify_fires_exactly_once() {
     }
     // A machine the graph has not got has no state to report.
     assert_eq!(current_state(&world, hero, "Nowhere"), None);
+}
+
+/// What gameplay polls: a notify stays on the entity until that entity's graph is evaluated
+/// again, so a component reads it whether it runs before or after the graphs in the fixed step,
+/// and reading it takes it from nobody.
+#[test]
+fn a_notify_stays_on_the_entity_until_the_graph_is_evaluated_again() {
+    let dir = scratch("notify_polling");
+    write_human(&dir, |skeleton| {
+        vec![
+            held(skeleton, "Stroll", "leftUpperLeg", 10.0),
+            held(skeleton, "Sprint", "leftUpperLeg", 60.0),
+        ]
+    });
+    write(&dir, "hero.animgraph.ron", MACHINE);
+    write(
+        &dir,
+        "hero.character.ron",
+        "(model: \"models/human.glb\", animation_graph: Some(\"hero.animgraph.ron\"), \
+         events: {\"Sprint\": [(time: 0.05, name: \"Footstep\")]})",
+    );
+    let mut world = world_with(&dir, SCENE);
+    let hero = named(&world, "Hero");
+
+    // Standing still fires nothing, and an entity that is not a character has no list at all.
+    step(&mut world);
+    assert!(animation_events(&world, hero).is_empty());
+    let nobody = world.spawn_bundle(Transform::default());
+    assert!(animation_events(&world, nobody).is_empty());
+
+    assert!(set_parameter(
+        &mut world,
+        hero,
+        "is_moving",
+        ParameterValue::Bool(true)
+    ));
+
+    // Step until the footstep at 0.05s is passed; it is offered by exactly one evaluation.
+    let mut steps_with_a_footstep = 0;
+    let mut when = 0;
+    for tick in 1..=30 {
+        step(&mut world);
+        let events = animation_events(&world, hero);
+        if events.iter().any(|event| event.name == "Footstep") {
+            steps_with_a_footstep += 1;
+            when = tick;
+        }
+    }
+    assert_eq!(
+        steps_with_a_footstep, 1,
+        "one evaluation offered the footstep, and the next replaced it"
+    );
+    assert!(when > 1, "the clip had to run before it reached the moment");
+
+    // Read the step it was offered on again, twice: polling takes nothing away, which is what
+    // lets two components on the same entity both hear the same footstep.
+    let dir = scratch("notify_polling_reread");
+    write_human(&dir, |skeleton| {
+        vec![
+            held(skeleton, "Stroll", "leftUpperLeg", 10.0),
+            held(skeleton, "Sprint", "leftUpperLeg", 60.0),
+        ]
+    });
+    write(&dir, "hero.animgraph.ron", MACHINE);
+    write(
+        &dir,
+        "hero.character.ron",
+        "(model: \"models/human.glb\", animation_graph: Some(\"hero.animgraph.ron\"), \
+         events: {\"Sprint\": [(time: 0.05, name: \"Footstep\")]})",
+    );
+    let mut world = world_with(&dir, SCENE);
+    let hero = named(&world, "Hero");
+    assert!(set_parameter(
+        &mut world,
+        hero,
+        "is_moving",
+        ParameterValue::Bool(true)
+    ));
+    for _ in 0..when {
+        step(&mut world);
+    }
+    let first: Vec<(String, String)> = animation_events(&world, hero)
+        .iter()
+        .map(|event| (event.clip.to_string(), event.name.clone()))
+        .collect();
+    assert_eq!(first, [("Sprint".to_owned(), "Footstep".to_owned())]);
+    let second: Vec<(String, String)> = animation_events(&world, hero)
+        .iter()
+        .map(|event| (event.clip.to_string(), event.name.clone()))
+        .collect();
+    assert_eq!(first, second, "reading them does not consume them");
 }
 
 #[test]

@@ -522,6 +522,12 @@ public:
     ACKEE_PROPERTY(float, face) = 0.0f;
     ACKEE_PROPERTY(bool, variant) = false;
     ACKEE_PROPERTY(bool, missing_is_refused) = false;
+    // How many `Footstep` notifies `watch` has seen, counted the way a footstep handler counts.
+    ACKEE_PROPERTY(std::int32_t, footsteps) = 0;
+    // The same tally from `animation_event_fired`, which must agree with it.
+    ACKEE_PROPERTY(std::int32_t, footsteps_by_name) = 0;
+    // Which clip the last footstep came from.
+    ACKEE_PROPERTY(ackee::String, footstep_clip);
 
     void perform() {
         const ackee::Entity me = entity();
@@ -549,7 +555,7 @@ public:
 
         set_morph_weight(me, "jawOpen", 0.25f);
         face = set_face_weight(me, "eyeBlinkLeft", 0.8f) ? 1.0f : 0.0f;
-        variant = set_character_variant(me, "Winter");
+        variant = set_character_variant(me, "Formal");
 
         // Names nothing has: every one of them is refused rather than quietly accepted.
         missing_is_refused = !set_animation_parameter(me, "nope", 1.0f) &&
@@ -568,6 +574,22 @@ public:
         state = animation_state(me, "Locomotion").value_or(std::string());
     }
 
+    // Polls this entity's clip events the way a footstep handler does, once for each step the
+    // test takes. The two tallies are kept apart so that a test can see the list and the by-name
+    // question agree on how many footsteps there were.
+    void watch() {
+        const ackee::Entity me = entity();
+        for (const ackee::AnimationEvent& event : animation_events(me)) {
+            if (event.name == "Footstep") {
+                footsteps = footsteps + 1;
+                footstep_clip = event.clip;
+            }
+        }
+        if (animation_event_fired(me, "Footstep")) {
+            footsteps_by_name = footsteps_by_name + 1;
+        }
+    }
+
     void release() {
         const ackee::Entity me = entity();
         clear_ik_target(me, "left_arm");
@@ -581,7 +603,8 @@ public:
 
     bool speak(std::string_view path) { return play_face_performance(entity(), path, false); }
 
-    ACKEE_FUNCTIONS(ACKEE_FUNCTION(perform), ACKEE_FUNCTION(observe), ACKEE_FUNCTION(release),
-                    ACKEE_FUNCTION(hold, ackee::params("other")), ACKEE_FUNCTION(speak, ackee::params("path")))
+    ACKEE_FUNCTIONS(ACKEE_FUNCTION(perform), ACKEE_FUNCTION(observe), ACKEE_FUNCTION(watch),
+                    ACKEE_FUNCTION(release), ACKEE_FUNCTION(hold, ackee::params("other")),
+                    ACKEE_FUNCTION(speak, ackee::params("path")))
 };
 ACKEE_REGISTER(CppActor);

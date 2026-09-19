@@ -70,6 +70,18 @@ impl AnimationParameter {
     }
 }
 
+/// A named moment a clip passed over: the clip it belongs to and the moment's own name.
+///
+/// A character file names where they are (`events: {"Walk": [(time: 0.15, name: "Footstep")]}`),
+/// the graph fires them as it passes them, and gameplay reads them back with
+/// [`Context::animation_events`].
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct AnimationEvent {
+    /// The clip the moment belongs to, so that one handler can tell a walk's step from a run's.
+    pub clip: String,
+    pub name: String,
+}
+
 /// What can be passed to [`Context::set_animation_parameter`]: the parameter types themselves,
 /// so `ctx.set_animation_parameter(e, "Speed", 3.2f32)` needs no wrapper at the call site.
 pub trait IntoAnimationParameter {
@@ -302,6 +314,95 @@ impl Context<'_> {
             )
         };
         String::from_utf8(buffer).ok()
+    }
+
+    /// The clip events the entity's animation graph fired during its most recent evaluation, in
+    /// the order they fired. Empty for an entity with no graph.
+    ///
+    /// They are **polled**, not delivered to a callback, so that every language and every run sees
+    /// the same footsteps in the same order. They stand until that entity's graph is evaluated
+    /// again — one fixed step — and reading them takes nothing away from anything else that reads
+    /// them, so a component may poll from `on_fixed_tick` or from `on_tick` and will see each
+    /// event exactly once either way. Gameplay's fixed tick runs *before* the animation graphs of
+    /// the same step, so `on_fixed_tick` sees the previous step's events.
+    ///
+    /// ```ignore
+    /// for event in ctx.animation_events(me) {
+    ///     if event.name == "Footstep" {
+    ///         ctx.play_sound("sounds/step.wav", 0.6);
+    ///     }
+    /// }
+    /// ```
+    pub fn animation_events(&self, entity: Entity) -> Vec<AnimationEvent> {
+        if !self.has_characters() {
+            return Vec::new();
+        }
+        // SAFETY: no pointers.
+        let count = unsafe { (self.api().animation_event_count)(self.raw.host, entity.0) };
+        (0..count)
+            .filter_map(|index| self.animation_event(entity, index))
+            .collect()
+    }
+
+    /// Whether the entity's graph fired an event of this name in its most recent evaluation —
+    /// what a footstep handler asks when it does not care which clip the step came from.
+    pub fn animation_event_fired(&self, entity: Entity, name: &str) -> bool {
+        if !self.has_characters() {
+            return false;
+        }
+        // SAFETY: no pointers.
+        let count = unsafe { (self.api().animation_event_count)(self.raw.host, entity.0) };
+        (0..count).any(|index| {
+            self.animation_event(entity, index)
+                .is_some_and(|event| event.name == name)
+        })
+    }
+
+    /// One event by index, asked for twice as every string this ABI returns is: once for the
+    /// lengths and once to fill the buffers.
+    fn animation_event(&self, entity: Entity, index: u32) -> Option<AnimationEvent> {
+        let call = self.api().animation_event;
+        let (mut clip_length, mut name_length) = (0usize, 0usize);
+        // SAFETY: null buffers ask only for the lengths; both length pointers are writable.
+        let status = unsafe {
+            call(
+                self.raw.host,
+                entity.0,
+                index,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                0,
+                &mut clip_length,
+                &mut name_length,
+            )
+        };
+        if status != ACKEE_OK {
+            return None;
+        }
+        let mut clip = vec![0u8; clip_length];
+        let mut name = vec![0u8; name_length];
+        // SAFETY: both buffers are writable for the lengths the call just reported.
+        let status = unsafe {
+            call(
+                self.raw.host,
+                entity.0,
+                index,
+                clip.as_mut_ptr().cast(),
+                clip.len(),
+                name.as_mut_ptr().cast(),
+                name.len(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        };
+        if status != ACKEE_OK {
+            return None;
+        }
+        Some(AnimationEvent {
+            clip: String::from_utf8(clip).ok()?,
+            name: String::from_utf8(name).ok()?,
+        })
     }
 
     /// Points a chain of the entity's rig at a world-space position, and at a rotation when one

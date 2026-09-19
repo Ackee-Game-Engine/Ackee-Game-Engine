@@ -309,9 +309,59 @@ The graph fires them as it passes them, and only from branches whose weight can 
 output — a state fading out at weight zero does not stamp its feet. A moment is fired **once** as
 the clip passes it, including across a loop, however many ticks the frame was behind.
 
-They go into the ordinary event registry under the component name **`animation`**, with the clip's
-name as their one argument, exactly as [physics](physics.md#physics-events) events go under
-`physics`. Engine code reads them either by subscribing or by taking the tick's list:
+### Hearing them from gameplay
+
+Gameplay **polls** an entity for what its graph just fired, rather than being called back. A
+callback would arrive in whatever order the types happened to be loaded in and would have to be
+pushed at three languages; a count and an index read the same in all of them and the same on every
+run, which is what a replay and a `--simulate` run are made of.
+
+The events are the last evaluation's, and they stand until that entity's graph is evaluated again
+— one fixed step. Reading them takes them from nobody, so two components on the same character
+both hear the same footstep, and each hears it once because nothing else empties the list. Note
+that gameplay's fixed tick runs **before** the animation graphs of the same step, so `on_fixed_tick`
+sees the step before's events; `on_tick` sees those of the frame's last fixed step.
+
+```rust
+// Rust
+fn on_fixed_tick(&mut self, ctx: &mut Context<'_>, _step: f32) {
+    let me = ctx.entity();
+    for event in ctx.animation_events(me) {
+        if event.name == "Footstep" {
+            // `event.clip` tells a walk's step from a run's.
+            let volume = if event.clip == "Run" { 0.9 } else { 0.6 };
+            ctx.play_sound("sounds/step.wav", volume);
+        }
+    }
+}
+```
+
+```cpp
+// C++
+void on_fixed_tick(float) override {
+    const ackee::Entity me = entity();
+    for (const ackee::AnimationEvent& event : animation_events(me)) {
+        if (event.name == "Footstep") {
+            // `event.clip` tells a walk's step from a run's.
+            play_sound("sounds/step.wav", event.clip == "Run" ? 0.9f : 0.6f);
+        }
+    }
+}
+```
+
+Where the clip does not matter, `ctx.animation_event_fired(me, "Footstep")` (`animation_event_fired`
+in C++) answers the same question in one line. A component graph asks with
+`native.animation_event_fired`, and reads the list with `native.animation_event_count`,
+`native.animation_event_name` and `native.animation_event_clip`. There is no `on.animation.Footstep`
+entry node and no module callback: an event node exists for a component the registry has a
+description of, and a clip's moments are named by whoever authored the character rather than by any
+description.
+
+Engine code has a second way in. Every tick's events also go through the script host's event
+registry under the component name **`animation`**, with the clip's name as their one argument,
+which reaches `ScriptHost::subscribe` and `ScriptHost::take_events` — a game's own Rust systems,
+the editor, a recorder. That path does **not** reach a C++ or Rust module or a component graph;
+those poll. Engine code can also take the tick's list outright:
 
 ```rust
 // engine code
@@ -322,25 +372,9 @@ for event in ackee_engine::animation_graph::drain_animation_events(&mut world) {
 }
 ```
 
-**There is no gameplay-side handler for them yet.** A C++ or Rust component declares the events it
-*emits* and has no callback for receiving another component's, and the graph registry offers an
-`on.<Type>.<event>` node only for components it has a description of, which `animation` is not. So
-until that lands, a component that wants footsteps either gets them from engine code, or watches
-the state machine and the clip time itself:
-
-```rust
-// Rust
-if ctx.animation_state(me, "Locomotion").as_deref() == Some("Ground") && landed_this_step {
-    ctx.play_sound("sounds/step.wav", 0.6);
-}
-```
-
-```cpp
-// C++
-if (animation_state(me, "Locomotion") == "Ground" && landed_this_step) {
-    play_sound("sounds/step.wav", 0.6f);
-}
-```
+`drain_animation_events` empties the queue for everyone, which is why it is engine code's and not
+gameplay's; `ackee_engine::animation_graph::animation_events(&world, entity)` reads one entity's
+list without taking it.
 
 ## Root motion
 

@@ -325,6 +325,66 @@ fn read_parameter(
     }
 }
 
+/// One clip event the entity's graph fired, as (clip, name), or `None` for an index nobody fired.
+///
+/// Asked for twice, as every string-returning call in this table is: once with no buffers for the
+/// lengths and once to fill them. A graph pin holds an index as an `i32`, so a negative one is a
+/// mistake in the graph rather than an event and answers like an index past the end.
+///
+/// # Safety
+/// As for [`ContextFn`].
+unsafe fn animation_event(
+    host: *mut c_void,
+    entity: AckeeEntity,
+    index: &PropertyValue,
+) -> Option<(String, String)> {
+    let index = match index {
+        PropertyValue::I32(value) => u32::try_from(*value).ok()?,
+        _ => return None,
+    };
+    let (mut clip_length, mut name_length) = (0usize, 0usize);
+    // SAFETY: caller contract; null buffers ask only for the lengths.
+    let status = unsafe {
+        (HOST_API.animation_event)(
+            host,
+            entity,
+            index,
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null_mut(),
+            0,
+            &mut clip_length,
+            &mut name_length,
+        )
+    };
+    if status != ACKEE_OK {
+        return None;
+    }
+    let mut clip = vec![0u8; clip_length];
+    let mut name = vec![0u8; name_length];
+    // SAFETY: both buffers are writable for the lengths the call just reported.
+    let status = unsafe {
+        (HOST_API.animation_event)(
+            host,
+            entity,
+            index,
+            clip.as_mut_ptr().cast(),
+            clip.len(),
+            name.as_mut_ptr().cast(),
+            name.len(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    if status != ACKEE_OK {
+        return None;
+    }
+    Some((
+        String::from_utf8_lossy(&clip).into_owned(),
+        String::from_utf8_lossy(&name).into_owned(),
+    ))
+}
+
 /// The character nodes, in a stable order.
 fn character_natives() -> Vec<Native> {
     let pure = FunctionFlags::PURE;
@@ -395,6 +455,63 @@ fn character_natives() -> Vec<Native> {
                     }
                     buffer.resize(length, 0);
                 }
+            },
+        ),
+        context(
+            "animation_event_count",
+            pure,
+            &[entity()],
+            Some(TypeDesc::I32),
+            |host, me, args| {
+                // SAFETY: context function contract.
+                let count = unsafe { (HOST_API.animation_event_count)(host, target(me, &args[0])) };
+                Ok(Some(PropertyValue::I32(
+                    i32::try_from(count).unwrap_or(i32::MAX),
+                )))
+            },
+        ),
+        context(
+            "animation_event_name",
+            pure,
+            &[entity(), ("index", TypeDesc::I32)],
+            Some(TypeDesc::String),
+            |host, me, args| {
+                // SAFETY: context function contract.
+                let event = unsafe { animation_event(host, target(me, &args[0]), &args[1]) };
+                Ok(Some(PropertyValue::String(
+                    event.map(|(_, name)| name).unwrap_or_default(),
+                )))
+            },
+        ),
+        context(
+            "animation_event_clip",
+            pure,
+            &[entity(), ("index", TypeDesc::I32)],
+            Some(TypeDesc::String),
+            |host, me, args| {
+                // SAFETY: context function contract.
+                let event = unsafe { animation_event(host, target(me, &args[0]), &args[1]) };
+                Ok(Some(PropertyValue::String(
+                    event.map(|(clip, _)| clip).unwrap_or_default(),
+                )))
+            },
+        ),
+        context(
+            "animation_event_fired",
+            pure,
+            &[entity(), ("name", TypeDesc::String)],
+            Some(TypeDesc::Bool),
+            |host, me, args| {
+                let who = target(me, &args[0]);
+                let wanted = text(&args[1]);
+                // SAFETY: context function contract.
+                let count = unsafe { (HOST_API.animation_event_count)(host, who) };
+                let fired = (0..count).any(|index| {
+                    // SAFETY: as above; the index is one the count offered.
+                    unsafe { animation_event(host, who, &PropertyValue::I32(index as i32)) }
+                        .is_some_and(|(_, name)| name == wanted)
+                });
+                Ok(Some(PropertyValue::Bool(fired)))
             },
         ),
         context(

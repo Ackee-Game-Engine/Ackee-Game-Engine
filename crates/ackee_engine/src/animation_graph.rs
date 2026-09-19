@@ -7,7 +7,8 @@
 //! [`update_animation_graphs`] runs the graph, evaluates the pose expression it built, and
 //! hands the result to the entity's [`Animator`] as a graph pose (see
 //! [`Animator::set_graph_pose`]), its morph weights to [`MorphWeights`], its root motion to
-//! the character controller or the transform, and its events to whoever is listening.
+//! the character controller or the transform, and its events to the engine-side queue and to
+//! gameplay, which polls them with [`animation_events`].
 //!
 //! **Running the graph does not touch a joint.** Every `anim.*` native the VM calls adds one
 //! [`PoseExpr`] to a [`PoseArena`] and hands back a handle; the arena is walked afterwards from
@@ -46,7 +47,12 @@ use ackee_scene::character::CharacterAsset;
 /// authored at, and above it the extra keys only cost memory.
 pub const RETARGET_RATE: f32 = 60.0;
 
-/// The component name animation events are published to scripts under.
+/// The component name animation events are published under, for engine-side subscribers.
+///
+/// It is not a component gameplay can subscribe to: the registry hands a published event to
+/// `ScriptHost::subscribe` and `ScriptHost::take_events`, which is engine code, and never to a
+/// module or a component graph. A script or a graph hears a notify by polling
+/// [`animation_events`].
 pub const ANIMATION_EVENTS: &str = "animation";
 
 /// How long the ragdoll takes to fade in or out when a graph's `Ragdoll Blend` asks for it.
@@ -115,12 +121,12 @@ pub struct AnimationEvent {
     pub name: String,
 }
 
-/// This tick's animation events, waiting to be read.
+/// This tick's animation events, waiting to be read by engine code.
 ///
 /// The queue is filled by [`update_animation_graphs`] and emptied by
-/// [`drain_animation_events`]; the same events also reach gameplay through the script host's
-/// event tables under the component name [`ANIMATION_EVENTS`], which is where a graph or a
-/// script subscribes to them.
+/// [`drain_animation_events`], so whoever takes it takes it from everyone else. That is why it is
+/// engine code's queue and not gameplay's: a script or a graph reads its own entity's events with
+/// [`animation_events`], which takes nothing away from anyone.
 #[derive(Debug, Default)]
 pub struct AnimationEvents(pub Vec<AnimationEvent>);
 
@@ -130,6 +136,19 @@ pub fn drain_animation_events(world: &mut World) -> Vec<AnimationEvent> {
         .resource_mut::<AnimationEvents>()
         .map(|queue| std::mem::take(&mut queue.0))
         .unwrap_or_default()
+}
+
+/// The events one entity's graph fired during its most recent evaluation, in the order they
+/// fired. Empty for an entity with no graph, and for a graph whose last tick failed.
+///
+/// This is what the ABI 1.14 polling calls answer from, and reading it takes nothing away: the
+/// list stays as it is until [`update_animation_graphs`] evaluates that entity's graph again, so
+/// every reader of that entity sees the same footstep once, whether it runs before or after the
+/// graphs in the fixed step.
+pub fn animation_events(world: &World, entity: Entity) -> &[FiredEvent] {
+    world
+        .get::<AnimationGraph>(entity)
+        .map_or(&[], |graph| &graph.events)
 }
 
 /// An animation graph playing on an entity.
@@ -153,6 +172,9 @@ pub struct AnimationGraph {
     /// Whether the character's root travel moves the entity.
     pub root_motion: bool,
     ragdoll_weight: Option<f32>,
+    /// What the last evaluation fired, kept rather than drained so that gameplay can poll it (see
+    /// [`animation_events`]). Each evaluation replaces the lot, so an event is offered for exactly
+    /// one fixed step however many components read it, and a tick that failed leaves none.
     events: Vec<FiredEvent>,
     /// Whether a runtime error has been reported for this entity; one line per graph, not one
     /// a tick.
@@ -725,8 +747,18 @@ fn apply_root_motion(world: &mut World, entity: Entity, root: RootMotion, step: 
     }
 }
 
-/// Puts this tick's events in the queue and, where there is a script host, through its event
-/// tables under [`ANIMATION_EVENTS`], which is how a script or a gameplay graph hears them.
+/// Puts this tick's events in the queue and, where there is a script host, through the event
+/// registry under [`ANIMATION_EVENTS`].
+///
+/// **Who that reaches.** The registry hands a published event to engine-side subscribers
+/// (`ScriptHost::subscribe`) and to `ScriptHost::take_events`, which is what a game's own Rust
+/// code, the editor and a recorder use. It does not reach a C++ or Rust module — a module's event
+/// tables declare what it *emits* and it has no callback for receiving one — and it does not reach
+/// a component graph, because a graph's `on.<Type>.<event>` node exists only for a component the
+/// registry has a description of, and an animation event's name is the clip author's word rather
+/// than anything a description could list. Gameplay in any of the three languages hears a notify
+/// by polling [`animation_events`] instead, which is the same in all of them and the same on every
+/// run.
 fn publish_events(world: &mut World, events: Vec<AnimationEvent>) {
     if events.is_empty() {
         return;

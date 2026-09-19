@@ -40,8 +40,9 @@
 //! compensation and the global material parameters. 1.11 adds named graphics settings and the
 //! window's resolution, 1.12 raw mouse motion, mouse capture, looking inside a save slot and
 //! quitting, and 1.13 player settings and reloading the startup scene. 1.14 adds characters:
-//! animation-graph parameters and states, rigs (inverse kinematics, look-at and foot placement),
-//! socket transforms, blendshape weights, facial performances and character variants.
+//! animation-graph parameters and states, the clip events a graph fired, rigs (inverse kinematics,
+//! look-at and foot placement), socket transforms, blendshape weights, facial performances and
+//! character variants.
 
 #![allow(non_camel_case_types)]
 
@@ -1565,6 +1566,47 @@ pub struct AckeeApi {
         entity: AckeeEntity,
         name: *const c_char,
         length: usize,
+    ) -> AckeeStatus,
+    /// How many clip events (footsteps, the frame a sword connects) the entity's animation graph
+    /// fired during its most recent evaluation.
+    ///
+    /// The events are **polled**, not delivered. A callback would have to be pushed at gameplay in
+    /// whatever language it is written and in whatever order the schedule happens to run, and the
+    /// order two modules saw the same footstep in would then be the order their types were loaded
+    /// in; a count and an index are the same in every language and the same on every run, which is
+    /// what a replay and a `--simulate` run are made of.
+    ///
+    /// They are the last evaluation's, and they stay readable until that entity's graph is
+    /// evaluated again — one fixed step, whether or not anything read them. Gameplay runs its
+    /// fixed tick *before* the animation graphs of that same step, so a component polling in
+    /// `on_fixed_tick` sees the step before's events, and one polling in `on_tick` sees those of
+    /// the last fixed step of the frame. Either way every event is offered exactly once, because
+    /// nothing else empties the list.
+    ///
+    /// Zero for an entity with no animation graph, which is the same answer as a graph that fired
+    /// nothing: an entity that cannot have a footstep and one that did not take a step both have
+    /// no footstep to act on.
+    pub animation_event_count: unsafe extern "C" fn(host: *mut c_void, entity: AckeeEntity) -> u32,
+    /// One of those events, by its position in the order they fired.
+    ///
+    /// Writes up to `clip_capacity` bytes of the clip's UTF-8 name to `clip_out` and up to
+    /// `name_capacity` bytes of the event's own name to `name_out`, and reports each full length
+    /// through `out_clip_len` and `out_name_len` where those are not null — so a caller asks with
+    /// both buffers null for the lengths, allocates, and asks again. Either buffer may be null on
+    /// its own; a caller that only wants the name need not spell the clip out.
+    ///
+    /// Fails for an entity with no animation graph and for an index at or past
+    /// [`AckeeApi::animation_event_count`]; nothing is then written and neither length is set.
+    pub animation_event: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        index: u32,
+        clip_out: *mut c_char,
+        clip_capacity: usize,
+        name_out: *mut c_char,
+        name_capacity: usize,
+        out_clip_len: *mut usize,
+        out_name_len: *mut usize,
     ) -> AckeeStatus,
 }
 

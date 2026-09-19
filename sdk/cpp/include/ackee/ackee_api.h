@@ -1062,6 +1062,45 @@ typedef struct {
                                          AckeeEntity entity,
                                          const char *name,
                                          size_t length);
+    // How many clip events (footsteps, the frame a sword connects) the entity's animation graph
+    // fired during its most recent evaluation.
+    //
+    // The events are **polled**, not delivered. A callback would have to be pushed at gameplay in
+    // whatever language it is written and in whatever order the schedule happens to run, and the
+    // order two modules saw the same footstep in would then be the order their types were loaded
+    // in; a count and an index are the same in every language and the same on every run, which is
+    // what a replay and a `--simulate` run are made of.
+    //
+    // They are the last evaluation's, and they stay readable until that entity's graph is
+    // evaluated again — one fixed step, whether or not anything read them. Gameplay runs its
+    // fixed tick *before* the animation graphs of that same step, so a component polling in
+    // `on_fixed_tick` sees the step before's events, and one polling in `on_tick` sees those of
+    // the last fixed step of the frame. Either way every event is offered exactly once, because
+    // nothing else empties the list.
+    //
+    // Zero for an entity with no animation graph, which is the same answer as a graph that fired
+    // nothing: an entity that cannot have a footstep and one that did not take a step both have
+    // no footstep to act on.
+    uint32_t (*animation_event_count)(void *host, AckeeEntity entity);
+    // One of those events, by its position in the order they fired.
+    //
+    // Writes up to `clip_capacity` bytes of the clip's UTF-8 name to `clip_out` and up to
+    // `name_capacity` bytes of the event's own name to `name_out`, and reports each full length
+    // through `out_clip_len` and `out_name_len` where those are not null — so a caller asks with
+    // both buffers null for the lengths, allocates, and asks again. Either buffer may be null on
+    // its own; a caller that only wants the name need not spell the clip out.
+    //
+    // Fails for an entity with no animation graph and for an index at or past
+    // [`AckeeApi::animation_event_count`]; nothing is then written and neither length is set.
+    AckeeStatus (*animation_event)(void *host,
+                                   AckeeEntity entity,
+                                   uint32_t index,
+                                   char *clip_out,
+                                   size_t clip_capacity,
+                                   char *name_out,
+                                   size_t name_capacity,
+                                   size_t *out_clip_len,
+                                   size_t *out_name_len);
 } AckeeApi;
 
 // Per-call context handed to component callbacks.

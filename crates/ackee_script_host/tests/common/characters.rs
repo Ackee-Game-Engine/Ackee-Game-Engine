@@ -159,14 +159,17 @@ fn write_assets(dir: &Path) {
     let rig = ackee_engine::anim::RigAsset::detect(&skeleton);
     std::fs::write(dir.join("hero.rig.ron"), rig.to_ron()).unwrap();
     std::fs::write(dir.join("hero.animgraph.ron"), GRAPH).unwrap();
-    // A socket on the right hand, and a face with no map (the figure's morph targets are the
-    // fifty-two ARKit shapes, so the identity map drives each one by its own name).
+    // A socket on the right hand, a face with no map (the figure's morph targets are the
+    // fifty-two ARKit shapes, so the identity map drives each one by its own name), and a
+    // footstep early in the March clip -- early enough that a handful of steps in the Move state
+    // pass it, and far enough from the clip's end that a loop cannot reach it again.
     std::fs::write(
         dir.join("hero.character.ron"),
         "(model: \"models/human.glb\", \
           animation_graph: Some(\"hero.animgraph.ron\"), \
           rig: Some(\"hero.rig.ron\"), \
           face: Some(()), \
+          events: {\"March\": [(time: 0.05, name: \"Footstep\")]}, \
           sockets: [(name: \"Grip\", joint: \"rightHand\", translation: (0.0, 0.1, 0.0))])",
     )
     .unwrap();
@@ -233,6 +236,10 @@ pub fn check_character(host: &mut ScriptHost, world: &mut World, type_name: &str
     let flag = |host: &ScriptHost, world: &World, name: &str| {
         matches!(get(host, world, name), PropertyValue::Bool(true))
     };
+    let count = |host: &ScriptHost, world: &World, name: &str| match get(host, world, name) {
+        PropertyValue::I32(v) => v,
+        other => panic!("expected an i32 from {name}, got {other:?}"),
+    };
     let text = |host: &ScriptHost, world: &World, name: &str| match get(host, world, name) {
         PropertyValue::String(s) => s,
         other => panic!("expected a string from {name}, got {other:?}"),
@@ -289,12 +296,11 @@ pub fn check_character(host: &mut ScriptHost, world: &mut World, type_name: &str
         1.0,
         "{type_name}: set_face_weight"
     );
-    // The figure's outfits are Casual and Formal, so the probe's "Winter" is a name its model
-    // has not got -- refused here for that reason and for no other, because wearing a variant is
-    // simulation and a run with no renderer answers this call like any other.
+    // The figure's outfits are Casual and Formal, and wearing one is simulation, so this run
+    // answers the call although nothing is drawing: the probe asks for Formal and gets it.
     assert!(
-        !flag(host, world, "variant"),
-        "{type_name}: a variant the model has not got"
+        flag(host, world, "variant"),
+        "{type_name}: set_character_variant wears a variant the model has"
     );
     assert!(
         flag(host, world, "missing_is_refused"),
@@ -319,6 +325,48 @@ pub fn check_character(host: &mut ScriptHost, world: &mut World, type_name: &str
         world.get::<MorphWeights>(hero).unwrap().weights[blink],
         0.8,
         "{type_name}: the face shape held over the blinking"
+    );
+
+    // Clip events. The machine is in Move now, so March is playing; its footstep is at 0.05s,
+    // which is three steps in. The module polls once for each step, as a footstep handler would,
+    // and must end up with exactly one however many steps it was offered the same list for.
+    assert!(
+        animation_graph::animation_events(world, hero).is_empty(),
+        "{type_name}: the clip has not reached its footstep yet"
+    );
+    let mut engine_footsteps = 0;
+    for _ in 0..30 {
+        step(world);
+        engine_footsteps += animation_graph::animation_events(world, hero)
+            .iter()
+            .filter(|event| event.name == "Footstep")
+            .count();
+        call(host, world, "watch", &[]);
+    }
+    assert_eq!(
+        engine_footsteps, 1,
+        "{type_name}: the engine fired the March footstep once"
+    );
+    assert_eq!(
+        count(host, world, "footsteps"),
+        1,
+        "{type_name}: the module saw the footstep exactly once, not once a step"
+    );
+    assert_eq!(
+        count(host, world, "footsteps_by_name"),
+        1,
+        "{type_name}: and `animation_event_fired` agreed with the list"
+    );
+    assert_eq!(
+        text(host, world, "footstep_clip"),
+        "March",
+        "{type_name}: the event names the clip it came from"
+    );
+    // The character that has no module on it plays the same graph, so the events are per entity
+    // rather than per world: the mate fired its own footstep and nobody read it.
+    assert!(
+        animation_graph::animation_events(world, mate).is_empty(),
+        "{type_name}: the mate is still standing, so it has no footstep"
     );
 
     // A hand on the other character's socket, and a performance.

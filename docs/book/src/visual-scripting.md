@@ -154,6 +154,12 @@ Component nodes have a `Target` pin: the entity to act on, or nothing for the gr
 entity. Types can be written with their module (`call.keypad_rust.Keypad.CheckCode`) or
 without it while only one module has that name.
 
+There is no entry node for an animation clip's events. A physics event has one because the six
+kinds are the engine's own and can be listed; a clip's moments are named by whoever authored the
+character, so `on.<Type>.<event>` has nothing to offer a node for. A graph asks for them instead,
+with `native.animation_event_fired` and the three nodes beside it — see
+[Clip events](animation-graphs.md#clip-events).
+
 ### Engine functions
 
 `native.*` nodes are the engine's functions. The ones that act for the graph's component go
@@ -177,6 +183,8 @@ functions; an `entity` pin left empty means the graph's own entity.
 | `set_animation_parameter_f32`, `_bool`, `_i32`, `_vec3`, `_text` | One parameter of the entity's animation graph; a pin has one type, so there is one node per type |
 | `animation_parameter_f32`, `_bool`, `_i32`, `_vec3`, `_text` | Reads one back; a parameter the graph holds as another type reads as that type's zero |
 | `play_animation_graph`, `animation_state` | Swaps the graph; the state a machine is in |
+| `animation_event_fired` | Whether the entity's graph fired a clip event of that name in its most recent evaluation — what a footstep asks |
+| `animation_event_count`, `animation_event_name`, `animation_event_clip` | How many it fired, and the name and clip of one by index |
 | `set_ik_target`, `set_ik_target_rotated`, `clear_ik_target` | Points a rig chain at a world position, with or without a rotation, and releases it |
 | `set_ik_target_socket` | A chain's end on another entity's socket, kept there as both move |
 | `look_at`, `clear_look_at`, `set_foot_placement` | A look-at chain; feet that follow the ground |

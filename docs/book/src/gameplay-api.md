@@ -179,6 +179,8 @@ They answer nothing off the terrain, over holes, or where a tile hasn't streamed
 | `ctx.animation_parameter(e, "Speed")` | `animation_parameter(e, "Speed")` | Reads one back as an `AnimationParameter`: `as_f32()`, `as_bool()`, `as_str()` and so on |
 | `ctx.play_animation_graph(e, path)` | `play_animation_graph(e, path)` | Swaps the graph, keeping the clips; parameters start at the new graph's defaults |
 | `ctx.animation_state(e, "Locomotion")` | `animation_state(e, "Locomotion")` | The state a machine is in, once a tick has reached it |
+| `ctx.animation_events(e)` | `animation_events(e)` | The clip events the entity's graph fired in its most recent evaluation, each an `AnimationEvent { clip, name }` |
+| `ctx.animation_event_fired(e, "Footstep")` | `animation_event_fired(e, "Footstep")` | Whether one of them has that name — the short way to ask |
 | `ctx.ik_target(e, "RightHand", position, rotation, weight)` | `ik_target(e, "RightHand", position, rotation, weight)` | Points a chain at a world-space position; the rotation is optional |
 | `ctx.clear_ik_target(e, chain)` | `clear_ik_target(e, chain)` | Gives the chain back to the animation |
 | `ctx.ik_target_socket(e, chain, other, "Grip", weight)` | `ik_target_socket(e, chain, other, "Grip", weight)` | A hand on another character's socket, resolved every step |
@@ -200,8 +202,13 @@ shapes and the entity has a face, so it holds over a clip and over a performance
 target is written straight into the entity's weights, where the next clip- or face-driven write
 to that same target replaces it. Nothing else drives a body slider, so a body slider holds.
 
-Animation events need no call of their own: a clip's named moments arrive through the ordinary
-event tables under the component name `animation`, with the clip's name as their one argument.
+A clip's named moments — a footstep, the frame a sword connects — are **polled** rather than
+delivered to a callback, so that every language and every run sees the same ones in the same
+order. `animation_events(e)` is what the entity's graph fired during its most recent evaluation,
+and the list stands until that graph is evaluated again — one fixed step — however many components
+read it. Gameplay's fixed tick runs before the animation graphs of the same step, so
+`on_fixed_tick` sees the step before's events and `on_tick` those of the frame's last fixed step;
+either way each is offered exactly once. See [Clip events](animation-graphs.md#clip-events).
 
 ## Sound, sprites, particles, animation and UI
 

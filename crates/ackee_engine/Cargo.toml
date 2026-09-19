@@ -9,6 +9,7 @@ authors.workspace = true
 publish = false
 
 [dependencies]
+ackee_anim.workspace = true
 ackee_asset.workspace = true
 ackee_geometry.workspace = true
 ackee_audio.workspace = true

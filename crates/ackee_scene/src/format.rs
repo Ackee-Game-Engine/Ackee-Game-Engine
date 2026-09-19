@@ -2124,6 +2124,11 @@ pub struct AnimatorDesc {
     pub speed: f32,
     pub looping: bool,
     pub playing: bool,
+    /// An `*.animgraph.ron` to play instead of a clip, overriding the one the entity's
+    /// character names. Left out of a written scene when it is unset, so every scene written
+    /// before animation graphs existed keeps its bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub graph: Option<String>,
 }
 
 impl Default for AnimatorDesc {
@@ -2133,6 +2138,7 @@ impl Default for AnimatorDesc {
             speed: 1.0,
             looping: true,
             playing: true,
+            graph: None,
         }
     }
 }
@@ -2150,6 +2156,12 @@ pub struct CharacterDesc {
     pub asset: String,
     /// The `KHR_materials_variants` variant worn, overriding the file's own.
     pub variant: Option<String>,
+    /// Whether the character's feet follow the ground under them. Off by default and left out
+    /// of a written scene while it is off, so every scene written before it existed keeps its
+    /// bytes -- and because it costs a ray per foot per fixed step, which a crowd of extras in
+    /// the distance should not be paying.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub foot_placement: bool,
 }
 
 /// Where a child entity rides on the skeleton of the entity above it.
@@ -3858,6 +3870,7 @@ mod tests {
             Some(CharacterDesc {
                 asset: "characters/guard.character.ron".into(),
                 variant: None,
+                foot_placement: false,
             })
         );
         assert_eq!(
@@ -3871,6 +3884,7 @@ mod tests {
             character: Some(CharacterDesc {
                 asset: "characters/guard.character.ron".into(),
                 variant: Some("Formal".into()),
+                foot_placement: false,
             }),
             ..Default::default()
         };

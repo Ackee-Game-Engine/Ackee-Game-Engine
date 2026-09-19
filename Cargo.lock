@@ -98,6 +98,7 @@ dependencies = [
 name = "ackee_cli"
 version = "0.1.0"
 dependencies = [
+ "ackee_anim",
  "ackee_bake",
  "ackee_engine",
  "ackee_mcp",
@@ -162,6 +163,7 @@ dependencies = [
 name = "ackee_engine"
 version = "0.1.0"
 dependencies = [
+ "ackee_anim",
  "ackee_asset",
  "ackee_audio",
  "ackee_bake",

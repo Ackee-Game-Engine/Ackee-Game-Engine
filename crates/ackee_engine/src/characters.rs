@@ -118,7 +118,9 @@ pub fn socket_access() -> SystemAccess {
         .writes::<Socket>()
         .writes::<Transform>()
         .reads::<Parent>()
-        .reads::<Animator>()
+        // Written, not read: a parent that carries a socket is marked as one whose pose the
+        // simulation looks at, so the frame-rate level of detail never skips it.
+        .writes::<Animator>()
         .reads::<Character>()
 }
 
@@ -141,9 +143,12 @@ pub fn update_sockets(world: &mut impl WorldView) {
         return;
     }
     let mut hosts: HashMap<Entity, Host> = world
-        .query::<(Entity, &Animator)>()
+        .query::<(Entity, &mut Animator)>()
         .filter(|(entity, _)| parents.contains(entity))
         .map(|(entity, animator)| {
+            // Something hangs off this skeleton, so where its joints are is simulation: the
+            // animation level of detail must not skip a frame of it.
+            animator.always_sample = true;
             let host = Host {
                 joints: animator.skeleton().global_poses(&animator.final_pose()),
                 skeleton: animator.skeleton().clone(),

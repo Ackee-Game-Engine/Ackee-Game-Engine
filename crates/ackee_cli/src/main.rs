@@ -10,6 +10,9 @@
 //! ackee edit [project-dir] [--scene level.ron] [--screenshot out.png] [--select Name]
 //!            [--mcp [--allow <list>]]
 //! ackee import <model.glb | file.character.ron> [--json]
+//! ackee facecap <capture.csv> [--rate N] [--out file.facecap.ron]
+//! ackee lipsync <audio.wav> [--rhubarb path] [--cues file.tsv] [--blend 0.06]
+//!               [--out file.facecap.ron]
 //! ackee bake [project-dir] [--scene level.ron]
 //! ackee cook [project-dir] [--out game.ackpak]
 //! ackee package [project-dir] [--out dir] [--static | --server]
@@ -19,6 +22,7 @@
 //! ```
 
 mod builder;
+mod face;
 mod mcp;
 mod package;
 mod parity;
@@ -77,6 +81,21 @@ USAGE:
         A model that cannot be imported is an error; anything that merely wants looking at
         -- too many joints for the Downlevel tier, a texture over 4096, no line in
         LICENSES.md -- is a warning and still exits zero. --json prints the same reports.
+    ackee facecap <capture.csv> [--rate N] [--out file.facecap.ron]
+        Convert a facial capture CSV -- Live Link Face's, tools/face_capture.py's from
+        MediaPipe, or anything else with ARKit blendshape column names -- into a
+        *.facecap.ron a character can play. --rate is the capture's frames per second
+        where the file has no time column (default 60); the clip is stored at 60.
+        Prints the frames, the duration, which of the 52 ARKit shapes move and whether
+        head and eye rotation was captured. Default output: beside the CSV.
+    ackee lipsync <audio.wav> [--rhubarb <path>] [--cues <file.tsv>] [--blend 0.06]
+                  [--out file.facecap.ron]
+        Turn speech into mouth shapes. Runs Rhubarb Lip Sync (`rhubarb -f tsv -q`) on the
+        WAV and converts its cues into a *.facecap.ron. Rhubarb is MIT licensed and is
+        neither bundled nor downloaded: it is looked for at --rhubarb, then in RHUBARB,
+        then on PATH, and an error says where to get it. --cues converts a TSV somebody
+        else produced and needs no executable. --blend is the cross-fade into each shape
+        in seconds. The duration comes from the WAV header, or the last cue without one.
     ackee bake [project-dir] [--scene level.ron]
         Bake the light probe volumes of the startup scene (or --scene, relative to the
         project): trace the scene's light at every probe and write each volume's file.
@@ -129,6 +148,8 @@ fn run(args: &[String]) -> Result<(), String> {
         "edit" => cmd_edit(rest),
         "render" => cmd_render(rest),
         "import" => cmd_import(rest),
+        "facecap" => face::cmd_facecap(rest, USAGE),
+        "lipsync" => face::cmd_lipsync(rest, USAGE),
         "bake" => cmd_bake(rest),
         "cook" => cmd_cook(rest),
         "package" => cmd_package(rest),

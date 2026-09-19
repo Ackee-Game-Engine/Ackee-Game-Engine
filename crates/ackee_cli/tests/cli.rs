@@ -1184,3 +1184,140 @@ fn import_fails_on_a_skeleton_over_the_joint_limit() {
     assert!(!out.status.success());
     assert!(text(&out).contains("needs one model"), "{}", text(&out));
 }
+
+#[test]
+fn facecap_turns_a_capture_csv_into_a_performance() {
+    let dir = scratch("facecap");
+    // A tiny capture: a jaw that opens over four frames, and a head that turns.
+    let csv = "Timecode,BlendShapeCount,jawOpen,mouthSmile_L,HeadYaw,HeadPitch,HeadRoll\n\
+               00:00:00:00.000,2,0.0,0.0,0.0,0.0,0.0\n\
+               00:00:00:01.000,2,0.5,0.0,0.1,0.0,0.0\n\
+               00:00:00:02.000,2,1.0,0.0,0.2,0.0,0.0\n\
+               00:00:00:03.000,2,0.0,0.0,0.0,0.0,0.0\n";
+    std::fs::write(dir.join("take.csv"), csv).unwrap();
+    let out = ackee(&["facecap", "take.csv"], &dir);
+    assert!(out.status.success(), "{}", text(&out));
+    let said = text(&out);
+    assert!(
+        said.contains("jawOpen"),
+        "it names the shapes that move: {said}"
+    );
+    assert!(
+        !said.contains("mouthSmileLeft"),
+        "and not the ones that stay at zero: {said}"
+    );
+    assert!(
+        said.contains("head and eye rotation: present"),
+        "the head turned: {said}"
+    );
+
+    // Beside the CSV, and it is a performance that loads again.
+    let written = dir.join("take.facecap.ron");
+    assert!(written.is_file(), "{said}");
+    let text_of = std::fs::read_to_string(&written).unwrap();
+    let performance = ackee_anim::face::FacePerformance::parse(&text_of, &written)
+        .unwrap_or_else(|e| panic!("{e}"));
+    let jaw = ackee_engine::asset::face::arkit_index("jawOpen").unwrap();
+    let peak = performance
+        .frames
+        .iter()
+        .map(|frame| frame.weights[jaw])
+        .fold(0.0f32, f32::max);
+    assert!(peak > 0.9, "the jaw opened: {peak}");
+
+    // A file with no ARKit column at all is an error that says so, not an empty clip.
+    std::fs::write(dir.join("wrong.csv"), "time,x\n0,1\n").unwrap();
+    let out = ackee(&["facecap", "wrong.csv"], &dir);
+    assert!(!out.status.success());
+    assert!(text(&out).contains("ARKit"), "{}", text(&out));
+}
+
+#[test]
+fn lipsync_converts_rhubarb_cues_and_says_where_to_get_rhubarb() {
+    let dir = scratch("lipsync");
+    // Rhubarb's own output format: seconds, a tab, a mouth shape.
+    let cues = "0.00\tX\n0.10\tB\n0.25\tF\n0.40\tX\n";
+    std::fs::write(dir.join("line.tsv"), cues).unwrap();
+    // A half-second of silence, so the duration comes from the header rather than the cues.
+    std::fs::write(dir.join("line.wav"), wav_of_silence(8000, 4000)).unwrap();
+
+    let out = ackee(
+        &[
+            "lipsync",
+            "line.wav",
+            "--cues",
+            "line.tsv",
+            "--out",
+            "line.facecap.ron",
+        ],
+        &dir,
+    );
+    assert!(out.status.success(), "{}", text(&out));
+    let said = text(&out);
+    assert!(said.contains("4 mouth cue(s)"), "{said}");
+    assert!(
+        said.contains("0.50s"),
+        "the WAV header, not the last cue: {said}"
+    );
+    let written = dir.join("line.facecap.ron");
+    let performance = ackee_anim::face::FacePerformance::parse(
+        &std::fs::read_to_string(&written).unwrap(),
+        &written,
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    assert!(
+        (performance.duration() - 0.5).abs() < 0.05,
+        "{}",
+        performance.duration()
+    );
+    let jaw = ackee_engine::asset::face::arkit_index("jawOpen").unwrap();
+    assert!(
+        performance
+            .frames
+            .iter()
+            .any(|frame| frame.weights[jaw] > 0.0),
+        "the F shape opens the jaw a little",
+    );
+
+    // Without cues and without Rhubarb, the error is the one that tells you what to install.
+    let out = ackee(
+        &["lipsync", "line.wav", "--rhubarb", "nowhere/rhubarb"],
+        &dir,
+    );
+    assert!(!out.status.success());
+    let said = text(&out);
+    assert!(said.contains("MIT"), "{said}");
+    assert!(said.contains("rhubarb-lip-sync"), "{said}");
+    assert!(
+        said.contains("--cues"),
+        "and how to work without it: {said}"
+    );
+
+    // Both commands are in the usage text.
+    let usage = text(&ackee(&["--help"], &dir));
+    assert!(usage.contains("ackee facecap"), "{usage}");
+    assert!(usage.contains("ackee lipsync"), "{usage}");
+}
+
+/// A 16-bit mono RIFF/WAVE of `samples` silent frames at `rate`.
+fn wav_of_silence(rate: u32, samples: u32) -> Vec<u8> {
+    let block_align = 2u32;
+    let byte_rate = rate * block_align;
+    let data_len = samples * block_align;
+    let mut out = Vec::new();
+    out.extend(b"RIFF");
+    out.extend((36 + data_len).to_le_bytes());
+    out.extend(b"WAVE");
+    out.extend(b"fmt ");
+    out.extend(16u32.to_le_bytes());
+    out.extend(1u16.to_le_bytes());
+    out.extend(1u16.to_le_bytes());
+    out.extend(rate.to_le_bytes());
+    out.extend(byte_rate.to_le_bytes());
+    out.extend((block_align as u16).to_le_bytes());
+    out.extend(16u16.to_le_bytes());
+    out.extend(b"data");
+    out.extend(data_len.to_le_bytes());
+    out.extend(std::iter::repeat_n(0u8, data_len as usize));
+    out
+}

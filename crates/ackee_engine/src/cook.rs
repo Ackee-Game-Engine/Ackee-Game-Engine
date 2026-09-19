@@ -25,6 +25,13 @@
 //!   neighbouring tiles share their edges. Tiles (`.tile`) are checked and stored. The
 //!   foliage files the manifest names must exist.
 //! - Foliage layers (`*.foliage.ron`) are parsed, and the meshes they name must exist.
+//! - The character's animation files are parsed so that a broken one fails the cook rather
+//!   than the shipped game: animation graphs (`*.animgraph.ron`) are compiled against the
+//!   animation node table, and rigs (`*.rig.ron`), retarget profiles (`*.retarget.ron`),
+//!   facial performances (`*.facecap.ron`) and face maps (`*.facemap.ron`) are parsed. Unlike
+//!   the `*.graph.ron` modules -- which are code, and ship beside the pack so they can be
+//!   reloaded -- an animation graph is an asset of the character, so it goes **inside** the
+//!   pack with everything else the character names.
 //! - `saves/`, hidden files and unknown file types are left out.
 //!
 //! A packaged player mounts the pack with [`ackee_vfs::mount`] at the directory the scene
@@ -81,6 +88,11 @@ pub enum CookKind {
     PhysicsMaterial,
     Character,
     Ragdoll,
+    AnimationGraph,
+    Rig,
+    Retarget,
+    FaceCapture,
+    FaceMap,
     Foliage,
     Terrain,
     TerrainTile,
@@ -110,6 +122,11 @@ impl CookKind {
             Self::PhysicsMaterial => "physics material",
             Self::Character => "character",
             Self::Ragdoll => "ragdoll",
+            Self::AnimationGraph => "animation graph",
+            Self::Rig => "rig",
+            Self::Retarget => "retarget profile",
+            Self::FaceCapture => "facial performance",
+            Self::FaceMap => "face map",
             Self::Foliage => "foliage",
             Self::Terrain => "terrain",
             Self::TerrainTile => "terrain tile",
@@ -448,6 +465,34 @@ fn cook_one(
             let text = utf8(name, &bytes)?;
             ackee_ragdoll::RagdollAsset::parse(text, path).map_err(|e| e.to_string())?;
             (CookKind::Ragdoll, bytes, true)
+        }
+        // Compiled, not merely parsed: an animation graph that will not compile is a
+        // character that stands at rest, and the diagnostics are what say why.
+        "ron" if name.ends_with(ackee_graph::ANIMATION_GRAPH_EXTENSION) => {
+            crate::animation_graph::compile_animation_graph(path)
+                .map_err(|e| format!("`{name}`: {e}"))?;
+            (CookKind::AnimationGraph, bytes, true)
+        }
+        "ron" if name.ends_with(ackee_anim::RIG_SUFFIX) => {
+            let text = utf8(name, &bytes)?;
+            ackee_anim::RigAsset::parse(text, path).map_err(|e| format!("`{name}`: {e}"))?;
+            (CookKind::Rig, bytes, true)
+        }
+        "ron" if name.ends_with(ackee_anim::RETARGET_SUFFIX) => {
+            let text = utf8(name, &bytes)?;
+            ackee_anim::RetargetProfile::parse(text, path).map_err(|e| format!("`{name}`: {e}"))?;
+            (CookKind::Retarget, bytes, true)
+        }
+        "ron" if name.ends_with(ackee_anim::face::FACECAP_SUFFIX) => {
+            let text = utf8(name, &bytes)?;
+            ackee_anim::face::FacePerformance::parse(text, path)
+                .map_err(|e| format!("`{name}`: {e}"))?;
+            (CookKind::FaceCapture, bytes, true)
+        }
+        "ron" if name.ends_with(ackee_anim::face::FACEMAP_SUFFIX) => {
+            let text = utf8(name, &bytes)?;
+            ackee_anim::face::FaceMap::parse(text, path).map_err(|e| format!("`{name}`: {e}"))?;
+            (CookKind::FaceMap, bytes, true)
         }
         "ron" if name.ends_with(ackee_terrain::FOLIAGE_SUFFIX) => {
             let text = utf8(name, &bytes)?;
@@ -953,7 +998,10 @@ fn collect(
         let name = relative_name(root, &path);
         if file_name.starts_with('.') {
             skipped.push((name, "hidden"));
-        } else if file_name.ends_with(".graph.ron") {
+        } else if file_name.ends_with(ackee_graph::GRAPH_EXTENSION) {
+            // `*.animgraph.ron` deliberately does not match: a component graph is code and
+            // ships beside the pack as a module, an animation graph is one of a character's
+            // assets and belongs in it.
             skipped.push((name, "graphs ship as modules beside the pack"));
         } else if entry.file_type()?.is_dir() {
             if dir == root && file_name == "saves" {

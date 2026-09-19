@@ -139,6 +139,15 @@ pub mod labels {
     pub const SCRIPTS_FIXED: &str = "scripts fixed";
     /// Fixed update: samples animators with `fixed_step` set (before physics).
     pub const ANIMATION_FIXED: &str = "animation fixed";
+    /// Fixed update, after the fixed-step animators: evaluates every animation graph and gives
+    /// its pose, morph weights, root motion and events to the entity.
+    pub const ANIMATION_GRAPHS: &str = "animation graphs";
+    /// Fixed update, after the graphs: plays facial performances and blinks, over the graph's
+    /// morph weights and on top of its pose.
+    pub const FACES: &str = "faces";
+    /// Fixed update, after the faces and before the ragdolls: inverse kinematics, look-at and
+    /// foot placement correct the pose.
+    pub const CHARACTER_RIGS: &str = "character rigs";
     /// Fixed update: builds ragdolls and drives their bodies from the animation.
     pub const RAGDOLL_DRIVE: &str = "ragdoll drive";
     /// Fixed update: gives terrain tiles near streaming sources colliders (before physics).
@@ -301,7 +310,28 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
         )
         .add_system(
             Stage::FixedUpdate,
-            system(ackee_ragdoll::drive_ragdolls).label(RAGDOLL_DRIVE),
+            system(crate::animation_graph::update_animation_graphs)
+                .label(ANIMATION_GRAPHS)
+                .after(ANIMATION_FIXED),
+        )
+        .add_system(
+            Stage::FixedUpdate,
+            system(crate::faces::update_faces)
+                .label(FACES)
+                .after(ANIMATION_GRAPHS),
+        )
+        .add_system(
+            Stage::FixedUpdate,
+            system(crate::rigs::update_rigs)
+                .label(CHARACTER_RIGS)
+                .after(FACES)
+                .before(RAGDOLL_DRIVE),
+        )
+        .add_system(
+            Stage::FixedUpdate,
+            system(ackee_ragdoll::drive_ragdolls)
+                .label(RAGDOLL_DRIVE)
+                .after(ANIMATION_GRAPHS),
         )
         .add_system(
             Stage::FixedUpdate,
@@ -390,7 +420,11 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
                     .writes::<ParticleEmitter>()
                     .reads::<Transform>()
                     .reads::<ackee_scene::Parent>()
+                    // The animation level of detail measures each animator against the active
+                    // cameras and staggers it by the frame.
+                    .reads::<Camera>()
                     .resource::<Time>()
+                    .resource::<ackee_render::animation::AnimationLod>()
                     .commands(),
                 |view: &mut ackee_ecs::SystemWorld<'_>| {
                     let seconds = view.resource::<Time>().map_or(0.0, Time::delta_secs);
@@ -1235,6 +1269,76 @@ fn load_lods(
             0.0 => ackee_scene::format::DEFAULT_LOD_FADE,
             fade => fade,
         },
+    })
+}
+
+/// The levels of detail a character file names, for a skinned renderer.
+///
+/// A level replaces the **primary** mesh only: a character's further primitives are drawn from
+/// its [`MeshParts`] at every level, because they carry their own materials and the renderer
+/// picks one level for the whole entity. That is why a multi-primitive character only gets
+/// levels when the level's model has the same primitives as the original -- a coarse body
+/// beside the original's eyes and teeth is the model somebody made, and a level with a
+/// different count is one where the primitives no longer line up and the eyes would be drawn
+/// twice. Such a level is skipped, with one line saying so.
+///
+/// The primitives beyond the first are not swapped: doing that needs a level per part, which is
+/// what the LOD file beside a baked character is for in a later milestone.
+fn character_lods(
+    cache: &mut RenderAssetCache,
+    renderer: &mut Renderer,
+    asset_root: &Path,
+    character: &Character,
+) -> Option<ackee_render::MeshLods> {
+    if character.asset.lods.is_empty() {
+        return None;
+    }
+    let base_path = asset_root.join(&character.model);
+    let base_primitives = load_model(cache, &base_path)?.primitives.len();
+    let base_mesh = *cache.primitive_meshes.get(&base_path)?.first()?;
+    let mut levels = vec![ackee_render::LodLevel {
+        mesh: base_mesh,
+        material: None,
+        screen_size: 1.0,
+    }];
+    let mut skipped = 0usize;
+    for lod in &character.asset.lods {
+        let path = asset_root.join(&lod.model);
+        let Some(model) = load_model(cache, &path) else {
+            skipped += 1;
+            continue;
+        };
+        if model.primitives.len() != base_primitives {
+            skipped += 1;
+            continue;
+        }
+        let data = model.primitives[0].mesh.clone();
+        let morph_names = model.morph_names.clone();
+        let mesh = match cache.model_meshes.get(&path) {
+            Some(handle) => *handle,
+            None => {
+                let handle = renderer.upload_mesh_with_morphs(&data, &morph_names);
+                cache.model_meshes.insert(path.clone(), handle);
+                handle
+            }
+        };
+        levels.push(ackee_render::LodLevel {
+            mesh,
+            material: None,
+            screen_size: lod.screen_height,
+        });
+    }
+    if skipped > 0 {
+        ackee_core::log::warn!(
+            character = %character.model,
+            skipped,
+            "level(s) of detail whose model does not have the character's primitives; \
+             the character draws at full detail at those distances",
+        );
+    }
+    (levels.len() > 1).then_some(ackee_render::MeshLods {
+        levels,
+        fade_band: ackee_scene::format::DEFAULT_LOD_FADE,
     })
 }
 
@@ -2220,6 +2324,12 @@ struct RenderAssetCache {
     models: HashMap<PathBuf, ModelData>,
     /// Skeletons and clips of skinned glTF models, shared by their animators.
     skinned: HashMap<PathBuf, SharedAnimation>,
+    /// Compiled `*.animgraph.ron` files, shared by the entities that play them. Compiling is
+    /// the expensive half of loading a graph and it depends on nothing but the file, so a
+    /// crowd of a hundred of one character compiles once.
+    animation_graphs: HashMap<PathBuf, std::sync::Arc<ackee_graph::Program>>,
+    /// Loaded `*.facecap.ron` performances, shared by the faces playing them.
+    face_performances: HashMap<PathBuf, std::sync::Arc<ackee_anim::face::FacePerformance>>,
     /// Modification times of loaded files, for hot reload.
     watched: HashMap<PathBuf, Option<SystemTime>>,
 }
@@ -2238,6 +2348,58 @@ struct SharedMaterial {
     /// Which of that model's materials it was built from.
     slot: ModelMaterial,
     asset_root: PathBuf,
+}
+
+/// A compiled animation graph from the cache, if it has been compiled.
+pub(crate) fn cached_animation_graph(
+    world: &mut World,
+    path: &Path,
+) -> Option<std::sync::Arc<ackee_graph::Program>> {
+    world
+        .resource::<RenderAssetCache>()?
+        .animation_graphs
+        .get(path)
+        .cloned()
+}
+
+/// Keeps a compiled animation graph for the next entity that plays it.
+pub(crate) fn cache_animation_graph(
+    world: &mut World,
+    path: &Path,
+    program: std::sync::Arc<ackee_graph::Program>,
+) {
+    if world.resource::<RenderAssetCache>().is_none() {
+        world.insert_resource(RenderAssetCache::default());
+    }
+    if let Some(cache) = world.resource_mut::<RenderAssetCache>() {
+        cache.animation_graphs.insert(path.to_owned(), program);
+    }
+}
+
+/// A loaded facial performance from the cache, if it has been loaded.
+pub(crate) fn cached_face_performance(
+    world: &mut World,
+    path: &Path,
+) -> Option<std::sync::Arc<ackee_anim::face::FacePerformance>> {
+    world
+        .resource::<RenderAssetCache>()?
+        .face_performances
+        .get(path)
+        .cloned()
+}
+
+/// Keeps a loaded facial performance for the next face that plays it.
+pub(crate) fn cache_face_performance(
+    world: &mut World,
+    path: &Path,
+    performance: std::sync::Arc<ackee_anim::face::FacePerformance>,
+) {
+    if world.resource::<RenderAssetCache>().is_none() {
+        world.insert_resource(RenderAssetCache::default());
+    }
+    if let Some(cache) = world.resource_mut::<RenderAssetCache>() {
+        cache.face_performances.insert(path.to_owned(), performance);
+    }
 }
 
 impl RenderAssetCache {
@@ -2761,23 +2923,28 @@ fn attach_mesh(
         Some(handle) => Some(*handle),
         None => {
             let data = match mesh {
-                MeshDesc::Cube => Some(MeshData::cube(1.0)),
-                MeshDesc::Sphere => Some(MeshData::sphere(0.5, 32, 16)),
-                MeshDesc::Plane { uv_repeat } => Some(MeshData::plane(1.0, *uv_repeat)),
+                MeshDesc::Cube => Some((MeshData::cube(1.0), Vec::new())),
+                MeshDesc::Sphere => Some((MeshData::sphere(0.5, 32, 16), Vec::new())),
+                MeshDesc::Plane { uv_repeat } => {
+                    Some((MeshData::plane(1.0, *uv_repeat), Vec::new()))
+                }
                 MeshDesc::Capsule {
                     radius,
                     half_height,
-                } => Some(MeshData::capsule(*radius, *half_height, 24, 8)),
+                } => Some((MeshData::capsule(*radius, *half_height, 24, 8), Vec::new())),
                 // A virtual model's own geometry, until the renderer can stream its cluster
                 // pages: the file is the same one, and this is what the model looked like on
                 // the vertex path before this phase started.
                 MeshDesc::Gltf(path) | MeshDesc::Virtual(path) => {
                     load_model(&mut cache, &asset_root.join(path))
-                        .map(|m| m.primitives[0].mesh.clone())
+                        .map(|m| (m.primitives[0].mesh.clone(), m.morph_names.clone()))
                 }
             };
-            data.map(|data| {
-                let handle = renderer.upload_mesh(&data);
+            data.map(|(data, morph_names)| {
+                // With the model's shape names, so that a primitive whose own blendshapes are a
+                // subset of the model's -- lashes and a beard that key `browInnerUp` and
+                // nothing else -- answers to the same weights the head does.
+                let handle = renderer.upload_mesh_with_morphs(&data, &morph_names);
                 cache.meshes.insert(key, handle);
                 if let Some(path) = mesh.model() {
                     cache.model_meshes.insert(asset_root.join(path), handle);
@@ -2828,6 +2995,8 @@ fn attach_mesh(
         }
         match skinned {
             Some((skeleton, clips)) => {
+                let lods =
+                    character.and_then(|c| character_lods(&mut cache, renderer, asset_root, c));
                 let mut animator = new_animator(desc, skeleton, clips);
                 let joints = animator.update(0.0);
                 let _ = world.insert(
@@ -2849,6 +3018,9 @@ fn attach_mesh(
                     character,
                 );
                 let _ = world.insert(entity, animator);
+                if let Some(lods) = lods {
+                    let _ = world.insert(entity, lods);
+                }
             }
             None => {
                 // The coarser versions of the model, if it has any beside it. A skinned mesh
@@ -2873,6 +3045,7 @@ fn attach_mesh(
         }
     }
     world.insert_resource(cache);
+    attach_character_runtime(world, entity, desc, asset_root, character);
 }
 
 /// The primitives of a model beyond its first: each one's mesh uploaded once per file, and
@@ -2972,12 +3145,17 @@ fn primitive_meshes(
             .cloned()
             .unwrap_or_default();
     }
+    let morph_names = data.morph_names.clone();
     let rest: Vec<MeshData> = data.primitives[uploaded..]
         .iter()
         .map(|primitive| primitive.mesh.clone())
         .collect();
-    let handles: Vec<Handle<GpuMesh>> =
-        rest.iter().map(|mesh| renderer.upload_mesh(mesh)).collect();
+    // Every primitive is told the model's shape names, so the lashes and the beard follow the
+    // head's `MorphWeights` rather than their own indices into a shorter list.
+    let handles: Vec<Handle<GpuMesh>> = rest
+        .iter()
+        .map(|mesh| renderer.upload_mesh_with_morphs(mesh, &morph_names))
+        .collect();
     let all = cache.primitive_meshes.entry(model.to_owned()).or_default();
     all.extend(handles);
     all.clone()
@@ -3119,6 +3297,262 @@ fn attach_headless_animator(
         let _ = world.insert(entity, animator);
     }
     world.insert_resource(cache);
+    attach_character_runtime(world, entity, desc, asset_root, character);
+}
+
+/// Gives a spawned character everything Phase 20 puts on it: the animation graph it plays, the
+/// rig that corrects its pose, and its face.
+///
+/// Runs after the animator is on the entity and after the asset cache has been put back, so it
+/// can load the clip libraries, the graph and the face map itself. An entity that is not a
+/// character, or is one that names none of these, comes out of here untouched -- which is what
+/// keeps a scene that uses none of Phase 20 simulating exactly as it did.
+fn attach_character_runtime(
+    world: &mut World,
+    entity: Entity,
+    desc: &EntityDesc,
+    asset_root: &Path,
+    character: Option<&Character>,
+) {
+    use ackee_anim::{RetargetProfile, RigAsset};
+
+    let Some(animator) = world.get::<Animator>(entity) else {
+        return;
+    };
+    let skeleton = animator.skeleton().clone();
+    let clips = animator.clips().clone();
+    let empty = CharacterAsset::default();
+    let asset = character.map_or(&empty, |c| c.asset.as_ref());
+    let graph_file = desc
+        .animator
+        .as_ref()
+        .and_then(|a| a.graph.clone())
+        .or_else(|| asset.animation_graph.clone());
+    // A rig is attached when the character asks for one -- it names a `*.rig.ron`, it wants its
+    // feet on the ground, or it plays a graph. A character that does none of those is left
+    // exactly as it was: the detected rig would sit there solving nothing, and the entity would
+    // still turn up in the report's pose hashes, which would change what a scene written before
+    // this milestone reports. Gameplay that wants a rig on such a character asks for one with
+    // [`crate::rigs::CharacterRig::for_skeleton`].
+    let foot_placement = desc
+        .character
+        .as_ref()
+        .is_some_and(|character| character.foot_placement);
+    let wants_rig =
+        character.is_some() && (asset.rig.is_some() || foot_placement || graph_file.is_some());
+    // A face comes with the rig, and also on its own for a character whose file has a `face`
+    // section: naming a face map is asking for one.
+    let wants_face = character.is_some() && (wants_rig || asset.face.is_some());
+    if graph_file.is_none() && !wants_rig && !wants_face {
+        return;
+    }
+
+    // The retarget profile the character names, else the one its joint names suggest.
+    let profile = asset.retarget.as_deref().and_then(|file| {
+        let path = asset_root.join(file);
+        match ackee_vfs::read_to_string(&path)
+            .map_err(|e| e.to_string())
+            .and_then(|text| RetargetProfile::parse(&text, &path))
+        {
+            Ok(profile) => Some(profile),
+            Err(error) => {
+                ackee_core::log::error!(%error, "cannot load a retarget profile");
+                None
+            }
+        }
+    });
+
+    if let Some(file) = graph_file {
+        let morph_names = model_morph_names(world, character);
+        let libraries = clip_libraries(world, asset, asset_root);
+        let set = std::sync::Arc::new(crate::animation_graph::build_clip_set(
+            skeleton.clone(),
+            clips,
+            morph_names.len(),
+            asset,
+            &libraries,
+            profile.as_ref(),
+        ));
+        match crate::animation_graph::cached_program(world, &asset_root.join(&file)) {
+            Ok(program) => {
+                let mut graph = crate::animation_graph::AnimationGraph::new(
+                    file.clone(),
+                    asset_root,
+                    program,
+                    set,
+                );
+                graph.root_motion = asset.root_motion;
+                let _ = world.insert(entity, graph);
+            }
+            Err(error) => ackee_core::log::error!(%error, "cannot load an animation graph"),
+        }
+    }
+
+    if wants_rig {
+        let rig_asset = asset.rig.as_deref().and_then(|file| {
+            let path = asset_root.join(file);
+            match ackee_vfs::read_to_string(&path)
+                .map_err(|e| e.to_string())
+                .and_then(|text| RigAsset::parse(&text, &path))
+            {
+                Ok(asset) => Some(asset),
+                Err(error) => {
+                    ackee_core::log::error!(%error, "cannot load a rig");
+                    None
+                }
+            }
+        });
+        match crate::rigs::CharacterRig::for_skeleton(rig_asset.as_ref(), &skeleton) {
+            Ok(Some(mut rig)) => {
+                rig.feet.enabled = foot_placement;
+                let _ = world.insert(entity, rig);
+            }
+            Ok(None) => {}
+            Err(error) => ackee_core::log::warn!(%error, "rig skipped"),
+        }
+    }
+    if wants_face {
+        attach_face(world, entity, asset, asset_root, &skeleton, character);
+    }
+
+    if (world.has::<crate::animation_graph::AnimationGraph>(entity)
+        || world.has::<crate::rigs::CharacterRig>(entity)
+        || world.has::<crate::faces::FacePlayer>(entity))
+        && let Some(animator) = world.get_mut::<Animator>(entity)
+    {
+        {
+            // Everything here reads the pose from the simulation, so the frame-rate level of
+            // detail must never skip this animator.
+            animator.always_sample = true;
+            animator.fixed_step = true;
+        }
+    }
+}
+
+/// The face of a character: its map resolved against the model's shapes, and the joints the
+/// head, jaw and eyes are.
+fn attach_face(
+    world: &mut World,
+    entity: Entity,
+    asset: &CharacterAsset,
+    asset_root: &Path,
+    skeleton: &std::sync::Arc<ackee_asset::animation::Skeleton>,
+    character: Option<&Character>,
+) {
+    use ackee_anim::HumanoidRole;
+
+    let morph_names = model_morph_names(world, character);
+    if morph_names.is_empty() {
+        return;
+    }
+    let map_file = asset
+        .face
+        .as_ref()
+        .and_then(|face| face.map.as_deref())
+        .map(|file| asset_root.join(file));
+    let map = crate::faces::resolve_face_map(map_file.as_deref(), &morph_names);
+    // Named in the character file, else by the role the joint plays.
+    let detected = ackee_anim::RetargetProfile::detect(skeleton);
+    let by_role = |role: HumanoidRole| {
+        detected
+            .roles
+            .get(&role.to_string())
+            .and_then(|joint| skeleton.joint_index(joint))
+    };
+    let named = |name: Option<&String>| name.and_then(|n| skeleton.joint_index(n));
+    let face = asset.face.as_ref();
+    let joints = crate::faces::FaceJoints {
+        head: by_role(HumanoidRole::Head),
+        jaw: named(face.and_then(|f| f.jaw.as_ref())).or_else(|| by_role(HumanoidRole::Jaw)),
+        left_eye: named(face.and_then(|f| f.left_eye.as_ref()))
+            .or_else(|| by_role(HumanoidRole::Eye(ackee_anim::humanoid::Side::Left))),
+        right_eye: named(face.and_then(|f| f.right_eye.as_ref()))
+            .or_else(|| by_role(HumanoidRole::Eye(ackee_anim::humanoid::Side::Right))),
+    };
+    let _ = world.insert(
+        entity,
+        crate::faces::FacePlayer::new(map, joints, asset_root),
+    );
+}
+
+/// The morph target names of a character's model, from the cache.
+fn model_morph_names(world: &mut World, character: Option<&Character>) -> Vec<String> {
+    let Some(character) = character else {
+        return Vec::new();
+    };
+    let path = character.asset_root.join(&character.model);
+    if world.resource::<RenderAssetCache>().is_none() {
+        world.insert_resource(RenderAssetCache::default());
+    }
+    let mut cache = world
+        .remove_resource::<RenderAssetCache>()
+        .expect("inserted above");
+    let names = load_model(&mut cache, &path)
+        .map(|model| model.morph_names.clone())
+        .unwrap_or_default();
+    world.insert_resource(cache);
+    names
+}
+
+/// The skeletons and clips of the models a character borrows its animations from.
+fn clip_libraries(
+    world: &mut World,
+    asset: &CharacterAsset,
+    asset_root: &Path,
+) -> Vec<SharedAnimation> {
+    if asset.animations.is_empty() {
+        return Vec::new();
+    }
+    if world.resource::<RenderAssetCache>().is_none() {
+        world.insert_resource(RenderAssetCache::default());
+    }
+    let mut cache = world
+        .remove_resource::<RenderAssetCache>()
+        .expect("inserted above");
+    let mut libraries = Vec::new();
+    for file in &asset.animations {
+        let path = asset_root.join(file);
+        // A clip library is often a model with a skeleton and no skin, which never reaches
+        // `cache.skinned`; both are read from the model itself.
+        let found = load_model(&mut cache, &path).and_then(|model| {
+            let skeleton = model.skeleton.as_ref()?;
+            Some((
+                std::sync::Arc::new(skeleton.clone()),
+                std::sync::Arc::new(model.animations.clone()),
+            ))
+        });
+        match found {
+            Some(library) => libraries.push(library),
+            None => ackee_core::log::warn!(
+                model = %file,
+                "an animation library has no skeleton; its clips are not playable",
+            ),
+        }
+    }
+    world.insert_resource(cache);
+    libraries
+}
+
+/// FNV-1a over the bits of every joint of an animator's final pose, in skeleton order: what
+/// the skinning palette is built from, so everything that touched the pose is in it.
+fn joint_pose_hash(animator: &Animator) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut write = |x: f32| {
+        for byte in x.to_bits().to_le_bytes() {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(0x0100_0000_01b3);
+        }
+    };
+    for joint in animator.final_pose() {
+        joint
+            .translation
+            .to_array()
+            .into_iter()
+            .for_each(&mut write);
+        joint.rotation.to_array().into_iter().for_each(&mut write);
+        joint.scale.to_array().into_iter().for_each(&mut write);
+    }
+    hash
 }
 
 /// FNV-1a over the bits of every bone's world position and rotation, in bone order.
@@ -3748,6 +4182,15 @@ pub struct GameReport {
     /// A hash of every named ragdoll's bone poses (the exact bits, in bone order), so two runs
     /// with the same ragdoll poses report the same number.
     pub ragdolls: std::collections::BTreeMap<String, u64>,
+    /// A hash of the final pose of every named entity driven by an animation graph or a rig
+    /// (the exact bits of every joint, in skeleton order). A graph, a blend space, a
+    /// retargeted clip, a foot on a ramp and a face all end up in this one number, which is
+    /// what makes two runs comparable without a picture.
+    ///
+    /// Hair and cloth get hashes of their own beside this one in a later milestone; they are
+    /// separate maps rather than more of this one, so that a change to either can be told from
+    /// a change to the skeleton.
+    pub poses: std::collections::BTreeMap<String, u64>,
 }
 
 impl GameReport {
@@ -3769,6 +4212,14 @@ impl GameReport {
             ragdolls: world
                 .query_ref::<(&Name, &Ragdoll)>()
                 .map(|(name, ragdoll)| (name.0.clone(), bone_pose_hash(ragdoll)))
+                .collect(),
+            poses: world
+                .query_ref::<(Entity, &Name, &Animator)>()
+                .filter(|(entity, _, _)| {
+                    world.has::<crate::animation_graph::AnimationGraph>(*entity)
+                        || world.has::<crate::rigs::CharacterRig>(*entity)
+                })
+                .map(|(_, name, animator)| (name.0.clone(), joint_pose_hash(animator)))
                 .collect(),
             sounds: world
                 .resource::<Audio>()
@@ -3801,24 +4252,24 @@ impl GameReport {
             .map(|(k, v)| format!("    {k:?}: [{}, {}, {}]", v.x, v.y, v.z))
             .collect();
         let sounds: Vec<String> = self.sounds.iter().map(|s| format!("{s:?}")).collect();
-        // Ragdolls only appear when there are any, so older reports read the same.
-        let ragdolls = if self.ragdolls.is_empty() {
-            String::new()
-        } else {
-            let entries: Vec<String> = self
-                .ragdolls
-                .iter()
-                .map(|(k, v)| format!("    {k:?}: {v}"))
-                .collect();
-            format!(",\n  \"ragdolls\": {{\n{}\n  }}", entries.join(",\n"))
+        // Ragdolls and poses only appear when there are any, so older reports read the same.
+        let hashes = |name: &str, map: &std::collections::BTreeMap<String, u64>| {
+            if map.is_empty() {
+                return String::new();
+            }
+            let entries: Vec<String> = map.iter().map(|(k, v)| format!("    {k:?}: {v}")).collect();
+            format!(",\n  \"{name}\": {{\n{}\n  }}", entries.join(",\n"))
         };
+        let ragdolls = hashes("ragdolls", &self.ragdolls);
+        let poses = hashes("poses", &self.poses);
         format!(
-            "{{\n  \"frames\": {},\n  \"globals\": {{\n{}\n  }},\n  \"positions\": {{\n{}\n  }},\n  \"sounds\": [{}]{}\n}}\n",
+            "{{\n  \"frames\": {},\n  \"globals\": {{\n{}\n  }},\n  \"positions\": {{\n{}\n  }},\n  \"sounds\": [{}]{}{}\n}}\n",
             self.frames,
             globals.join(",\n"),
             positions.join(",\n"),
             sounds.join(", "),
-            ragdolls
+            ragdolls,
+            poses
         )
     }
 }

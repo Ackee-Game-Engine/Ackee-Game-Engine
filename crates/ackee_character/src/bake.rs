@@ -362,6 +362,10 @@ pub fn bake(
         }),
         sockets: Vec::new(),
         morphs: BTreeMap::new(),
+        events: BTreeMap::new(),
+        root_motion: false,
+        recipe: None,
+        shapes: Some(format!("{stem}{}", crate::arkit::SHAPES_SUFFIX)),
     };
     files.insert(
         format!("{stem}{}", ackee_scene::character::CHARACTER_SUFFIX),

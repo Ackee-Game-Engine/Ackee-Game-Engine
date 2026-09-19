@@ -2709,6 +2709,35 @@ impl Editor {
         files
     }
 
+    /// The project's animation graphs, sorted by path.
+    ///
+    /// Unlike [`Editor::graph_files`], these come out of the **asset** directory rather than
+    /// the graph modules: an animation graph is one of a character's assets, not a component
+    /// type, so it is not in a module, has no `module.File` type name, and ships inside the
+    /// content pack.
+    pub fn animation_graph_files(&self) -> Vec<PathBuf> {
+        fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
+            let Ok(entries) = std::fs::read_dir(dir) else {
+                return;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    collect(&path, out);
+                } else if path
+                    .to_string_lossy()
+                    .ends_with(ackee_engine::graph::ANIMATION_GRAPH_EXTENSION)
+                {
+                    out.push(path);
+                }
+            }
+        }
+        let mut files = Vec::new();
+        collect(&self.asset_root, &mut files);
+        files.sort();
+        files
+    }
+
     /// The component type a graph file defines (`module.File`), when it is in one of the
     /// project's graph modules.
     pub fn graph_type_name(&self, path: &Path) -> Option<String> {

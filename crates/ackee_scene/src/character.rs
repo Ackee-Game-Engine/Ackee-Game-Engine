@@ -59,6 +59,19 @@ fn identity_rotation() -> [f32; 4] {
     [0.0, 0.0, 0.0, 1.0]
 }
 
+/// A named moment in one of the character's clips: a footstep, the frame a sword connects.
+///
+/// The same shape as `ackee_anim::ClipEvent`, written here because the scene crate sits
+/// below the animation runtime and a character file has to be readable by the editor and the
+/// cook without either of them linking an evaluator.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClipEvent {
+    /// Seconds from the clip's start.
+    pub time: f32,
+    pub name: String,
+}
+
 /// The face: which file maps a performance onto this character's shapes, and which joints
 /// are its jaw and eyes.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -99,6 +112,16 @@ pub struct CharacterAsset {
     /// A `*.retarget.ron`: which joint plays which humanoid role.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub retarget: Option<String>,
+    /// Named moments in the character's clips, by clip name. The animation graph fires them
+    /// as it passes them, which is why they belong to the character rather than to the graph:
+    /// one graph plays many characters, and where a footstep falls is the clip's business.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub events: BTreeMap<String, Vec<ClipEvent>>,
+    /// Whether the travel the clips bake into the root joint moves the entity instead of the
+    /// pose. Off by default, because a clip that walks on the spot is the older behaviour and
+    /// turning this on for it would leave the character standing still.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub root_motion: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub hair: Vec<CharacterHair>,
     /// `*.cloth.ron` side-cars: painted regions of the model's meshes that are simulated.
@@ -118,6 +141,13 @@ pub struct CharacterAsset {
     /// Morph weights to begin with, by target name: a body shape, a resting expression.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub morphs: BTreeMap<String, f32>,
+    /// The `*.creator.ron` recipe this character was baked from, for the editor to reopen.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recipe: Option<String>,
+    /// A `*.shapes.ron`: which of the model's morph targets each ARKit shape is, and which
+    /// of the fifty-two this character cannot make.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shapes: Option<String>,
 }
 
 impl CharacterAsset {
@@ -187,6 +217,10 @@ impl CharacterAsset {
         files.extend(self.cloth.iter().map(String::as_str));
         files.extend(self.materials.values().map(String::as_str));
         files.extend(self.face.as_ref().and_then(|face| face.map.as_deref()));
+        files.extend(self.shapes.as_deref());
+        // Not the recipe: it is what the character was made from, which the editor reopens and
+        // a shipped game never reads, so requiring it in a pack would make a baked character
+        // impossible to ship without its source.
         files
     }
 
@@ -251,12 +285,29 @@ mod tests {
                 rotation: identity_rotation(),
             }],
             morphs: BTreeMap::from([("bodyHeavy".into(), 0.3)]),
+            events: BTreeMap::from([(
+                "Walk".into(),
+                vec![
+                    ClipEvent {
+                        time: 0.15,
+                        name: "Footstep".into(),
+                    },
+                    ClipEvent {
+                        time: 0.65,
+                        name: "Footstep".into(),
+                    },
+                ],
+            )]),
+            root_motion: true,
+            recipe: Some("hero.creator.ron".into()),
+            shapes: Some("hero.shapes.ron".into()),
         };
         let text = full.to_ron();
         assert_eq!(CharacterAsset::parse(&text, path).unwrap(), full);
         // Model, two levels of detail, ragdoll, clip library, animation graph, rig, retarget,
-        // groom and its material, cloth, material and face map.
-        assert_eq!(full.references().len(), 13);
+        // groom and its material, cloth, material, face map and shapes. The recipe is not a
+        // reference: a shipped game never opens it.
+        assert_eq!(full.references().len(), 14);
         assert_eq!(full.models().len(), 4);
     }
 

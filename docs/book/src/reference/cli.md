@@ -93,6 +93,56 @@ the command still succeeds:
 
 `--json` prints the same thing as a JSON array of reports, one per model.
 
+## `ackee facecap`
+
+```text
+ackee facecap <capture.csv> [--rate N] [--out file.facecap.ron]
+```
+
+Converts a facial capture CSV into a `*.facecap.ron` a character can play. The CSV needs
+columns named after ARKit blendshapes; which capture tool wrote it does not matter, and the
+names are read as loosely as the tools spell them. Live Link Face's recordings work, so does
+what `tools/face_capture.py` writes from MediaPipe's Face Landmarker, and so does a
+spreadsheet somebody typed.
+
+The times come from a `Timecode`, `time`, `seconds`, `timestamp_ms` or `frame` column; a file
+with none of them is read as rows `--rate` apart (60 by default). Head and eye rotations are
+read from `HeadYaw`/`HeadPitch`/`HeadRoll` and the `LeftEye*`/`RightEye*` triples, in radians
+unless one of them passes a full turn, in which case the file is read as degrees. The clip is
+resampled to 60 frames a second and stored as 8-bit run-length curves, so a minute of face is a
+few tens of kilobytes.
+
+The command prints how many frames it wrote and how long they last, which of the 52 ARKit
+shapes actually move, and whether head and eye rotation was captured. Without `--out` the file
+is written beside the CSV.
+
+## `ackee lipsync`
+
+```text
+ackee lipsync <audio.wav> [--rhubarb <path>] [--cues <file.tsv>] [--blend 0.06]
+              [--out file.facecap.ron]
+```
+
+Turns recorded speech into mouth shapes. It runs [Rhubarb Lip Sync][rhubarb] as
+`rhubarb -f tsv -q <wav>` and converts the mouth cues it prints into a `*.facecap.ron`, holding
+each shape until the next and cross-fading into it over `--blend` seconds.
+
+**Rhubarb is not bundled and not downloaded.** It is MIT licensed, which means it could be, and
+that is not the same as it being ours to ship: an engine that quietly pulls a binary off the
+internet during a build is a supply chain nobody asked for. Install it from
+[github.com/DanielSWolf/rhubarb-lip-sync][rhubarb] and put it on `PATH`, or pass `--rhubarb
+<path>`, or set the `RHUBARB` environment variable; the command looks in that order and says
+all of this when it finds nothing.
+
+`--cues <file.tsv>` converts cues that already exist and runs nothing, which is how the
+command works on a machine without Rhubarb and how it is tested.
+
+The recording's length comes from the WAV's own header (the `fmt ` chunk's byte rate against
+the `data` chunk's length), so the performance lasts as long as the audio does rather than
+stopping on the last cue. A file that is not a WAV falls back to the last cue's time.
+
+[rhubarb]: https://github.com/DanielSWolf/rhubarb-lip-sync
+
 ## `ackee bake`
 
 ```text

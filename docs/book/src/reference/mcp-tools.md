@@ -681,7 +681,7 @@ Permission: `read`
 
 | Argument | Type | | Description |
 |---|---|---|---|
-| `path` | path | required | The `*.graph.ron` file, relative to the project |
+| `path` | path | required | The `*.graph.ron` or `*.animgraph.ron` file, relative to the project |
 
 Returns: the graph as `graph.describe` reports it.
 
@@ -689,14 +689,14 @@ Returns: the graph as `graph.describe` reports it.
 
 Writes a new graph asset and opens it.
 
-A component graph is a gameplay component: its variables are its properties. A function or macro library holds pieces other graphs use.
+A component graph is a gameplay component: its variables are its properties. A function or macro library holds pieces other graphs use. An animation graph reads parameters and produces one pose, and is written as `*.animgraph.ron`.
 
 Permission: `edit`
 
 | Argument | Type | | Description |
 |---|---|---|---|
 | `path` | path | required | Where to write it |
-| `kind` | component \| function_library \| macro_library | optional | What it holds; a component by default |
+| `kind` | component \| function_library \| macro_library \| animation | optional | What it holds; a component by default |
 
 Returns: the graph as `graph.describe` reports it.
 

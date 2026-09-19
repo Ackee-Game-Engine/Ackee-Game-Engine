@@ -145,6 +145,13 @@ fn badge(kind: AssetKind) -> (&'static str, Color32) {
             ("[input]", Color32::from_rgb(190, 190, 190))
         }
         AssetKind::Graph => ("[graph]", Color32::from_rgb(230, 130, 200)),
+        AssetKind::AnimationGraph => ("[animgraph]", Color32::from_rgb(230, 150, 210)),
+        AssetKind::Rig => ("[rig]", Color32::from_rgb(200, 180, 140)),
+        AssetKind::Retarget => ("[retarget]", Color32::from_rgb(190, 170, 200)),
+        AssetKind::FaceCapture => ("[facecap]", Color32::from_rgb(240, 170, 190)),
+        AssetKind::FaceMap => ("[facemap]", Color32::from_rgb(220, 160, 180)),
+        AssetKind::CharacterRecipe => ("[recipe]", Color32::from_rgb(235, 195, 160)),
+        AssetKind::Groom => ("[groom]", Color32::from_rgb(190, 150, 120)),
         AssetKind::Other => ("[file]", Color32::from_rgb(150, 150, 150)),
     }
 }

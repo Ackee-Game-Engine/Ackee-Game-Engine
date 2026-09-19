@@ -62,8 +62,10 @@ fn the_registry_lists_engine_state_and_replicated_gameplay_fields() {
     assert_eq!(
         names(&registry),
         [
+            "AnimationGraph",
             "Animator",
             "CharacterController",
+            "Face",
             "Ragdoll",
             "Transform",
             "Velocity",
@@ -71,6 +73,22 @@ fn the_registry_lists_engine_state_and_replicated_gameplay_fields() {
             "probe_rust.Netter"
         ]
     );
+    // A graph sends its parameters and which graph is playing; no pose ever crosses the wire,
+    // because a client evaluates its own.
+    let graph = registry.index_of("AnimationGraph").unwrap();
+    let fields: Vec<&str> = registry
+        .component(graph)
+        .unwrap()
+        .fields()
+        .iter()
+        .map(|field| field.name.as_str())
+        .collect();
+    assert_eq!(fields, ["bools", "floats", "graph", "ints"]);
+    // A face is the fifty-two weights, at six bits each.
+    let face = registry.index_of("Face").unwrap();
+    let weights = &registry.component(face).unwrap().fields()[0];
+    assert_eq!(weights.name, "weights");
+    assert_eq!(weights.meta.quantization.map(|q| q.bits), Some(6));
     let inventory = registry.index_of("probe_rust.Inventory").unwrap();
     let component = registry.component(inventory).unwrap();
     let fields: Vec<&str> = component.fields().iter().map(|f| f.name.as_str()).collect();
@@ -213,7 +231,7 @@ fn velocities_and_controllers_replicate_from_a_running_game() {
     let registry = world
         .remove_resource::<ReplicationRegistry>()
         .expect("the game plugin builds the registry");
-    assert_eq!(registry.len(), 7, "{:?}", names(&registry));
+    assert_eq!(registry.len(), 9, "{:?}", names(&registry));
 
     let crate_ = find(&world, "Crate");
     let velocity = registry.index_of("Velocity").unwrap();

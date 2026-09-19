@@ -26,6 +26,20 @@ pub enum AssetKind {
     InputRecording,
     /// A visual script (`*.graph.ron`).
     Graph,
+    /// An animation graph (`*.animgraph.ron`): a character's pose tree, not a component.
+    AnimationGraph,
+    /// A `*.rig.ron`: the chains inverse kinematics and look-at work on.
+    Rig,
+    /// A `*.retarget.ron`: which joint plays which humanoid role.
+    Retarget,
+    /// A `*.facecap.ron`: a recorded facial performance.
+    FaceCapture,
+    /// A `*.facemap.ron`: which of a character's shapes each ARKit shape drives.
+    FaceMap,
+    /// A `*.creator.ron`: the recipe a character was baked from.
+    CharacterRecipe,
+    /// An `.ackhair` groom: the guide strands of a head of hair.
+    Groom,
     Other,
 }
 
@@ -49,6 +63,13 @@ impl AssetKind {
             Self::InputMap => "Input map",
             Self::InputRecording => "Input recording",
             Self::Graph => "Graph",
+            Self::AnimationGraph => "Animation graph",
+            Self::Rig => "Rig",
+            Self::Retarget => "Retarget profile",
+            Self::FaceCapture => "Facial performance",
+            Self::FaceMap => "Face map",
+            Self::CharacterRecipe => "Character recipe",
+            Self::Groom => "Groom",
             Self::Other => "File",
         }
     }
@@ -89,6 +110,7 @@ pub fn classify(path: &Path) -> AssetKind {
             true => AssetKind::VirtualMesh,
             false => AssetKind::Model,
         },
+        "ackhair" => AssetKind::Groom,
         "png" | "jpg" | "jpeg" => AssetKind::Texture,
         "wav" | "ogg" | "mp3" | "flac" => AssetKind::Sound,
         "ron"
@@ -110,6 +132,15 @@ pub fn classify(path: &Path) -> AssetKind {
         "ron" if path.to_string_lossy().ends_with(".ragdoll.ron") => AssetKind::Ragdoll,
         "ron" if path.to_string_lossy().ends_with(".terrain.ron") => AssetKind::Terrain,
         "ron" if path.to_string_lossy().ends_with(".foliage.ron") => AssetKind::Foliage,
+        // Before the component-graph arm: `*.animgraph.ron` does not end with `.graph.ron`,
+        // but reading the two together is what makes that easy to see.
+        "ron"
+            if path
+                .to_string_lossy()
+                .ends_with(ackee_engine::graph::ANIMATION_GRAPH_EXTENSION) =>
+        {
+            AssetKind::AnimationGraph
+        }
         "ron"
             if path
                 .to_string_lossy()
@@ -117,6 +148,35 @@ pub fn classify(path: &Path) -> AssetKind {
         {
             AssetKind::Graph
         }
+        "ron"
+            if path
+                .to_string_lossy()
+                .ends_with(ackee_engine::anim::RIG_SUFFIX) =>
+        {
+            AssetKind::Rig
+        }
+        "ron"
+            if path
+                .to_string_lossy()
+                .ends_with(ackee_engine::anim::RETARGET_SUFFIX) =>
+        {
+            AssetKind::Retarget
+        }
+        "ron"
+            if path
+                .to_string_lossy()
+                .ends_with(ackee_engine::anim::face::FACECAP_SUFFIX) =>
+        {
+            AssetKind::FaceCapture
+        }
+        "ron"
+            if path
+                .to_string_lossy()
+                .ends_with(ackee_engine::anim::face::FACEMAP_SUFFIX) =>
+        {
+            AssetKind::FaceMap
+        }
+        "ron" if path.to_string_lossy().ends_with(".creator.ron") => AssetKind::CharacterRecipe,
         "ron" => std::fs::read_to_string(path)
             .map(|text| classify_ron(&text))
             .unwrap_or(AssetKind::Other),

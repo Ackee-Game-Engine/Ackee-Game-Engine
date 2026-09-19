@@ -347,9 +347,23 @@ fn check(kind: AssetKind, text: &str, path: &Path) -> Result<(), ToolError> {
         AssetKind::Terrain => ackee_engine::terrain::TerrainManifest::parse(text, path)
             .map(drop)
             .or_else(|e| refuse(e.to_string())),
-        AssetKind::Graph => ackee_engine::graph::GraphAsset::parse(text, path)
+        AssetKind::Graph | AssetKind::AnimationGraph => {
+            ackee_engine::graph::GraphAsset::parse(text, path)
+                .map(drop)
+                .or_else(|e| refuse(e.to_string()))
+        }
+        AssetKind::Rig => ackee_engine::anim::RigAsset::parse(text, path)
             .map(drop)
-            .or_else(|e| refuse(e.to_string())),
+            .or_else(refuse),
+        AssetKind::Retarget => ackee_engine::anim::RetargetProfile::parse(text, path)
+            .map(drop)
+            .or_else(refuse),
+        AssetKind::FaceCapture => ackee_engine::anim::face::FacePerformance::parse(text, path)
+            .map(drop)
+            .or_else(refuse),
+        AssetKind::FaceMap => ackee_engine::anim::face::FaceMap::parse(text, path)
+            .map(drop)
+            .or_else(refuse),
         AssetKind::InputMap => ron::from_str::<ackee_engine::platform::InputMap>(text)
             .map(drop)
             .or_else(|e| refuse(format!("invalid input map: {e}"))),
@@ -361,7 +375,11 @@ fn check(kind: AssetKind, text: &str, path: &Path) -> Result<(), ToolError> {
             .or_else(|e| refuse(e.to_string())),
         // A model, texture or sound is not text, and `Other` has no format to check. A virtual
         // mesh is a model with a settings file beside it, so it is not text either.
-        AssetKind::Model | AssetKind::VirtualMesh | AssetKind::Texture | AssetKind::Sound => {
+        AssetKind::Model
+        | AssetKind::VirtualMesh
+        | AssetKind::Texture
+        | AssetKind::Sound
+        | AssetKind::Groom => {
             Err(ToolError::new(format!(
                 "`{}` is a {} and is not written as text",
                 path.display(),
@@ -370,6 +388,11 @@ fn check(kind: AssetKind, text: &str, path: &Path) -> Result<(), ToolError> {
         }
         // A `.ron` file of no particular type still has to be RON, or nothing will read it.
         AssetKind::Other if is_ron(path) => ron::from_str::<ron::Value>(text)
+            .map(drop)
+            .or_else(|e| refuse(format!("invalid RON: {e}"))),
+        // A recipe is the character creator's own file; it is RON, and its shape is the
+        // creator's business rather than this tool's.
+        AssetKind::CharacterRecipe => ron::from_str::<ron::Value>(text)
             .map(drop)
             .or_else(|e| refuse(format!("invalid RON: {e}"))),
         AssetKind::Folder | AssetKind::Other => Ok(()),

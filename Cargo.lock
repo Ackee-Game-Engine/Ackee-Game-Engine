@@ -130,6 +130,7 @@ dependencies = [
 name = "ackee_editor"
 version = "0.1.0"
 dependencies = [
+ "ackee_character",
  "ackee_editor_core",
  "ackee_engine",
  "ackee_geometry",
@@ -142,6 +143,7 @@ dependencies = [
  "image",
  "pollster",
  "ron",
+ "serde_json",
  "transform-gizmo-egui",
  "wgpu",
  "winit",
@@ -152,6 +154,7 @@ name = "ackee_editor_core"
 version = "0.1.0"
 dependencies = [
  "ackee_bake",
+ "ackee_character",
  "ackee_engine",
  "ackee_project",
  "image",
@@ -224,6 +227,7 @@ dependencies = [
 name = "ackee_mcp"
 version = "0.1.0"
 dependencies = [
+ "ackee_character",
  "ackee_core",
  "ackee_editor_core",
  "ackee_engine",

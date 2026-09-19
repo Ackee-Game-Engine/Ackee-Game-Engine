@@ -406,6 +406,8 @@ pub struct Editor {
     pub(crate) terrains: HashMap<PathBuf, crate::terrain::TerrainDocument>,
     /// The terrain brush stroke in progress.
     pub(crate) terrain_stroke: Option<crate::terrain::TerrainStroke>,
+    /// The model the inspector is previewing, on an entity of its own or on a scene one.
+    pub(crate) preview: Option<crate::model_inspector::ModelPreview>,
 }
 
 impl std::fmt::Debug for Editor {
@@ -503,6 +505,7 @@ impl Editor {
             graph_pause: None,
             terrains: HashMap::new(),
             terrain_stroke: None,
+            preview: None,
         };
         match scene_path {
             Some(path) => editor.open_scene(&path)?,
@@ -1311,6 +1314,9 @@ impl Editor {
         if let Edit::Graph { .. } = edit {
             return Err("graph edits belong to a graph document".into());
         }
+        if let Edit::Recipe { .. } = edit {
+            return Err("recipe edits belong to a character creator session".into());
+        }
         if let Edit::TerrainPatch {
             terrain,
             tile,
@@ -1389,8 +1395,11 @@ impl Editor {
                 }
             }
             Edit::Batch(_) => unreachable!("batches are applied edit by edit"),
-            Edit::File { .. } | Edit::Graph { .. } | Edit::TerrainPatch { .. } => {
-                unreachable!("file, graph and terrain edits don't reach the world here")
+            Edit::File { .. }
+            | Edit::Graph { .. }
+            | Edit::Recipe { .. }
+            | Edit::TerrainPatch { .. } => {
+                unreachable!("file, graph, recipe and terrain edits don't reach the world here")
             }
         }
     }

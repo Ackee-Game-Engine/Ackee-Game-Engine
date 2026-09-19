@@ -1198,6 +1198,7 @@ fn environment_fields() -> Vec<String> {
             density: 0.01,
             ..Default::default()
         },
+        hair: ackee_engine::scene::format::HairModeDesc::Cpu,
         parameters: std::collections::BTreeMap::from([("probe".to_owned(), [1.0; 4])]),
         seed: 1,
     };

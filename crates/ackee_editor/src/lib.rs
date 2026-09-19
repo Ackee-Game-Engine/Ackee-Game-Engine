@@ -8,12 +8,14 @@
 //! `ackee edit <project>`.
 
 mod app;
+mod character;
 mod console;
 mod content;
 mod gpu;
 mod graph;
 mod hierarchy;
 mod inspector;
+mod model;
 mod network;
 mod profiler;
 mod settings;

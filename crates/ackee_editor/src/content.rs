@@ -100,7 +100,33 @@ pub fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
                     state.error("stop play mode before opening another scene");
                 }
             }
-            AssetKind::Graph => state.pending = Some(PendingAction::OpenGraph(entry.path)),
+            // Both graph kinds go to the graph editor: an animation graph is the same
+            // document with pose pins.
+            AssetKind::Graph | AssetKind::AnimationGraph => {
+                state.pending = Some(PendingAction::OpenGraph(entry.path))
+            }
+            AssetKind::CharacterRecipe => {
+                state.pending = Some(PendingAction::OpenCreator(Some(entry.path)))
+            }
+            AssetKind::Character => state.pending = Some(PendingAction::OpenModel(entry.path)),
+            AssetKind::FaceCapture => {
+                // A performance needs a face to play on, so it goes to whatever the Model
+                // view is already previewing.
+                let relative = entry
+                    .path
+                    .strip_prefix(editor.asset_root())
+                    .unwrap_or(&entry.path)
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                match editor.play_face_performance(&relative, 0.0) {
+                    Ok(preview) => {
+                        state.model.face_file = relative;
+                        state.model.face = Some(preview);
+                        state.notify("Playing the performance on the model preview");
+                    }
+                    Err(error) => state.error(error),
+                }
+            }
             AssetKind::Prefab | AssetKind::Model | AssetKind::VirtualMesh => {
                 let point = editor.placement_point();
                 let result = editor.instantiate(&entry.path, point);
@@ -171,7 +197,12 @@ fn hint(kind: AssetKind) -> &'static str {
         AssetKind::Ragdoll => "\nName it in an entity's ragdoll field",
         AssetKind::Terrain => "\nName it in an entity's terrain field",
         AssetKind::Foliage => "\nName it in a terrain manifest's grass or trees",
-        AssetKind::Graph => "\nDouble-click to open in the graph editor",
+        AssetKind::Graph | AssetKind::AnimationGraph => {
+            "\nDouble-click to open in the graph editor"
+        }
+        AssetKind::Character => "\nDouble-click to inspect and preview it",
+        AssetKind::CharacterRecipe => "\nDouble-click to open it in the character creator",
+        AssetKind::FaceCapture => "\nDouble-click to play it on the model preview",
         _ => "",
     }
 }

@@ -56,11 +56,18 @@ pub const TOOLS: &[ToolDesc] = &[
         name: "graph.list",
         title: "Graphs",
         summary: "Lists the project's graph files and which one is open.",
-        details: "",
+        details: "Two kinds of file live in a project. A component graph (`*.graph.ron`) is \
+                  in a graph module and defines a component type; an animation graph \
+                  (`*.animgraph.ron`) is one of a character's assets and lives under the \
+                  asset root, so it has no module. Both are listed by default.",
         permission: Permission::Read,
-        params: &[],
-        result: "one entry per graph with its path, its graph module and whether it is open \
-                 and unsaved.",
+        params: &[Param::optional(
+            "kind",
+            ParamType::Enum(&["component", "animation"]),
+            "List only graphs of this kind; both otherwise",
+        )],
+        result: "one entry per graph with its path, its kind, its graph module (component \
+                 graphs only) and whether it is open and unsaved.",
         read_only: true,
         long_running: false,
     },
@@ -734,7 +741,7 @@ impl ToolSet for GraphTools {
         _ctx: &CallCtx<'_>,
     ) -> Result<ToolOutput, ToolError> {
         match desc.name {
-            "graph.list" => return self.list(),
+            "graph.list" => return self.list(args),
             "graph.open" => {
                 let name = self.open_graph(args.text("path")?)?;
                 let document = self.open.get(&name).expect("just opened");
@@ -996,26 +1003,42 @@ impl ToolSet for GraphTools {
 }
 
 impl GraphTools {
-    fn list(&self) -> Result<ToolOutput, ToolError> {
+    fn list(&self, args: &Args) -> Result<ToolOutput, ToolError> {
+        let kind = args.opt_text("kind")?;
         let session = self.session.borrow();
         let root = session.root().to_path_buf();
-        let graphs: Vec<Value> = session
-            .editor()
-            .graph_files()
-            .iter()
-            .map(|(module, path)| {
-                let name = crate::paths::relative(&root, path);
-                compact([
-                    ("path", json!(name)),
-                    ("module", json!(module)),
-                    ("open", json!(self.open.contains_key(&name))),
-                    (
-                        "dirty",
-                        json!(self.open.get(&name).is_some_and(GraphDocument::is_dirty)),
-                    ),
-                ])
-            })
-            .collect();
+        let entry = |kind: &'static str, module: Option<&String>, path: &std::path::Path| {
+            let name = crate::paths::relative(&root, path);
+            compact([
+                ("path", json!(name)),
+                ("kind", json!(kind)),
+                ("module", maybe(module.cloned())),
+                ("open", json!(self.open.contains_key(&name))),
+                (
+                    "dirty",
+                    json!(self.open.get(&name).is_some_and(GraphDocument::is_dirty)),
+                ),
+            ])
+        };
+        let mut graphs: Vec<Value> = Vec::new();
+        if kind != Some("animation") {
+            graphs.extend(
+                session
+                    .editor()
+                    .graph_files()
+                    .iter()
+                    .map(|(module, path)| entry("component", Some(module), path)),
+            );
+        }
+        if kind != Some("component") {
+            graphs.extend(
+                session
+                    .editor()
+                    .animation_graph_files()
+                    .iter()
+                    .map(|path| entry("animation", None, path)),
+            );
+        }
         Ok(ToolOutput::json(compact([
             ("graphs", json!(graphs)),
             ("current", maybe(self.current.clone())),

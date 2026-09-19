@@ -112,6 +112,7 @@ pub fn instance_overrides(template: &EntityDesc, prefab: &str, edited: &EntityDe
         particles: differs(&template.particles, &edited.particles),
         animator: differs(&template.animator, &edited.animator),
         character: differs(&template.character, &edited.character),
+        hair: differs(&template.hair, &edited.hair),
         socket: differs(&template.socket, &edited.socket),
         ragdoll: differs(&template.ragdoll, &edited.ragdoll),
         replicated: differs(&template.replicated, &edited.replicated),

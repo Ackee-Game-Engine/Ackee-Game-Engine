@@ -379,13 +379,11 @@ fn check(kind: AssetKind, text: &str, path: &Path) -> Result<(), ToolError> {
         | AssetKind::VirtualMesh
         | AssetKind::Texture
         | AssetKind::Sound
-        | AssetKind::Groom => {
-            Err(ToolError::new(format!(
-                "`{}` is a {} and is not written as text",
-                path.display(),
-                kind.label().to_lowercase()
-            )))
-        }
+        | AssetKind::Groom => Err(ToolError::new(format!(
+            "`{}` is a {} and is not written as text",
+            path.display(),
+            kind.label().to_lowercase()
+        ))),
         // A `.ron` file of no particular type still has to be RON, or nothing will read it.
         AssetKind::Other if is_ron(path) => ron::from_str::<ron::Value>(text)
             .map(drop)

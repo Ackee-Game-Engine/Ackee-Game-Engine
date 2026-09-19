@@ -67,7 +67,9 @@ generated from the server's own tables.
 | `scene.*` | The open scene: its hierarchy, entities, components, properties, environment and saves |
 | `terrain.*` | Making terrains, sculpting and painting them, heightmaps |
 | `code.*` | Scaffolding components, the source tree, building and hot-reloading |
-| `graph.*` | Visual scripts: the catalog, nodes, wires, variables, functions, compiling |
+| `graph.*` | Visual scripts and animation graphs: the catalog, nodes, wires, variables, functions, compiling |
+| `character.*` | What a model holds, its import report, and a preview of it playing |
+| `creator.*` | The character creator: the pack's sliders, skin, eyes, hair, outfits, the bake |
 | `game.*`, `test.*`, `profile.*`, `build.*` | Running the game, replays, screenshots, parity, profiles, cooking and packaging |
 | `editor.*` | A running editor: selection, camera, play mode, the graph debugger |
 | `logs.*` | What the engine has been saying |

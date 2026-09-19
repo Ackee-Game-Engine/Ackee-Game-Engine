@@ -80,6 +80,12 @@ pub struct TerrainLayerLook {
     pub normal_scale: f32,
     /// Meters one texture repeat covers.
     pub size: f32,
+    /// A global material parameter slot
+    /// ([`Renderer::material_parameter_slot`](crate::Renderer::material_parameter_slot))
+    /// whose rgb multiplies `albedo`.
+    pub albedo_parameter: Option<u32>,
+    /// A slot whose x multiplies `roughness`.
+    pub roughness_parameter: Option<u32>,
 }
 
 impl Default for TerrainLayerLook {
@@ -89,6 +95,8 @@ impl Default for TerrainLayerLook {
             roughness: 1.0,
             normal_scale: 1.0,
             size: 4.0,
+            albedo_parameter: None,
+            roughness_parameter: None,
         }
     }
 }
@@ -325,6 +333,8 @@ pub(crate) struct TerrainDraw {
 /// The renderer's terrain state: layouts, pipelines, the node mesh and the frame's instances.
 pub(crate) struct TerrainGpu {
     pub layout: wgpu::BindGroupLayout,
+    /// The global material parameters, bound into every terrain's group.
+    parameters: wgpu::Buffer,
     sampler: wgpu::Sampler,
     layer_sampler: wgpu::Sampler,
     pipelines: Option<TerrainPipelines>,
@@ -362,7 +372,7 @@ impl TerrainGpu {
     /// `compute` makes the terrain bind group visible to compute shaders as well, for the
     /// voxel clipmap's ground pass (the Full tier; the Downlevel tier has no compute at all,
     /// and its GL backend rejects the flag).
-    pub fn new(device: &wgpu::Device, compute: bool) -> Self {
+    pub fn new(device: &wgpu::Device, compute: bool, parameters: &wgpu::Buffer) -> Self {
         use wgpu::util::DeviceExt;
         let with_compute = |stages: wgpu::ShaderStages| {
             if compute {
@@ -436,6 +446,17 @@ impl TerrainGpu {
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
+                // The global material parameters, the same buffer the materials bind.
+                wgpu::BindGroupLayoutEntry {
+                    binding: 9,
+                    visibility: with_compute(wgpu::ShaderStages::FRAGMENT),
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
             ],
         });
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
@@ -469,6 +490,7 @@ impl TerrainGpu {
         let instance_capacity = 256;
         Self {
             layout,
+            parameters: parameters.clone(),
             sampler,
             layer_sampler,
             pipelines: None,
@@ -768,6 +790,10 @@ impl TerrainGpu {
                     binding: 8,
                     resource: wgpu::BindingResource::Sampler(&self.layer_sampler),
                 },
+                wgpu::BindGroupEntry {
+                    binding: 9,
+                    resource: self.parameters.as_entire_binding(),
+                },
             ],
         })
     }
@@ -829,7 +855,14 @@ impl TerrainGpu {
                 let [r, g, b] = look.albedo;
                 TerrainLayerUniform {
                     look: [r, g, b, look.roughness],
-                    tiling: [1.0 / look.size.max(1e-3), look.normal_scale, 0.0, 0.0],
+                    tiling: [
+                        1.0 / look.size.max(1e-3),
+                        look.normal_scale,
+                        // Bit-cast: the parameter codes are integers riding in a float
+                        // uniform, as the two spare tiling slots always were.
+                        f32::from_bits(crate::parameters::slot_code(look.albedo_parameter)),
+                        f32::from_bits(crate::parameters::slot_code(look.roughness_parameter)),
+                    ],
                 }
             });
             let uniform = TerrainUniform {

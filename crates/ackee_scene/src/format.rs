@@ -40,21 +40,33 @@ pub struct SceneFile {
 }
 
 /// Scene-wide settings: sky, post-processing and physics.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Reflect)]
 #[serde(default)]
 pub struct EnvironmentDesc {
     /// An equirectangular HDR image (`.hdr`, relative to the asset directory) shown as the sky
     /// and lighting the scene (image-based lighting).
+    #[reflect(asset, label = "Sky")]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub skybox: Option<String>,
     /// Multiplies the sky image, for the skybox and its lighting.
+    #[reflect(range(0.0, 4.0))]
     #[serde(skip_serializing_if = "is_one_f32")]
     pub sky_intensity: f32,
+    /// The manual exposure multiplier, and what `exposure_mode: None` means. Every scene
+    /// written before the physical camera has only this, and renders exactly as it did.
+    #[reflect(range(0.1, 4.0), label = "Exposure multiplier")]
     pub exposure: f32,
+    /// The camera's photographic settings, or a meter, instead of the multiplier above.
+    #[reflect(skip)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exposure_mode: Option<ExposureModeDesc>,
     /// HDR luminance above which pixels bloom.
+    #[reflect(range(0.0, 4.0))]
     pub bloom_threshold: f32,
+    #[reflect(range(0.0, 2.0))]
     pub bloom_intensity: f32,
     /// Meters per second squared.
+    #[reflect(step = 0.05)]
     pub gravity: [f32; 3],
     /// ACES tonemapping of the lit scene. 2D games usually turn it off to keep exact colors.
     pub tonemapping: bool,
@@ -62,11 +74,13 @@ pub struct EnvironmentDesc {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ambient_occlusion: Option<AmbientOcclusionDesc>,
     /// How edges are smoothed.
+    #[reflect(label = "Anti-aliasing")]
     #[serde(skip_serializing_if = "is_default")]
     pub anti_aliasing: AntiAliasingDesc,
     /// Indirect light that follows the scene as it changes, from probes tracing a voxel
     /// clipmap around the camera. Off by default, and ignored on WebGL2-class GPUs, which
     /// keep their baked light probe volumes.
+    #[reflect(label = "Dynamic GI")]
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub dynamic_gi: bool,
     /// Reflections on smooth surfaces, over the reflection probes and the sky. Off by
@@ -83,6 +97,30 @@ pub struct EnvironmentDesc {
     /// virtual model needs nothing here.
     #[serde(skip_serializing_if = "is_default")]
     pub virtual_geometry: VirtualGeometryDesc,
+    /// Tonemapping, colour grading and the film effects. A scene without this section gets
+    /// the ACES curve and a neutral grade, which is what it had before there was a section.
+    #[serde(skip_serializing_if = "is_default")]
+    pub grading: GradingDesc,
+    /// The lens's depth of field. Off by default; the camera's `physical` section is what
+    /// decides where the focus plane is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub depth_of_field: Option<DepthOfFieldDesc>,
+    /// Motion blur from the frame's motion vectors. Off by default.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub motion_blur: Option<MotionBlurDesc>,
+    /// How far the main light's shadows reach and how they are filtered. A scene that says
+    /// nothing gets the cascades it always had, hard.
+    #[serde(skip_serializing_if = "is_default")]
+    pub shadows: ShadowsDesc,
+    /// The fog the whole scene is under, before any volume adds to it. Density zero is none.
+    #[serde(skip_serializing_if = "is_default")]
+    pub fog: FogDesc,
+    /// Global material parameters the scene starts with: named `vec4`s that materials,
+    /// terrain and gameplay share (see [`crate::volume`] for overriding them per volume).
+    /// A parameter nobody sets reads one, so naming a parameter changes nothing by itself.
+    #[reflect(skip)]
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub parameters: BTreeMap<String, [f32; 4]>,
     /// Seed for gameplay random numbers and particles, so runs repeat exactly.
     pub seed: u32,
 }
@@ -91,7 +129,7 @@ pub struct EnvironmentDesc {
 ///
 /// These live in the scene's `environment` because that is where every other scene-wide
 /// rendering setting lives; `ackee.toml` describes the project and the window, not the frame.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Reflect)]
 #[serde(default)]
 pub struct VirtualGeometryDesc {
     /// The screen error in pixels a cluster is allowed before the traversal expands it.
@@ -100,12 +138,14 @@ pub struct VirtualGeometryDesc {
     /// whose simplification moved the surface by less than a pixel cannot be told from its
     /// children. Raising it trades detail for triangles, which is the one dial a scene that
     /// misses its frame budget should reach for.
+    #[reflect(range(0.25, 16.0), label = "Cluster error")]
     pub error: f32,
     /// Cluster pages kept resident at most, in mebibytes. Pages are 128 KiB, so the default is
     /// four thousand of them.
     ///
     /// The renderer keeps this under what the device will bind as one storage buffer and says
     /// so when it has to; a budget past that is a wish, not a promise.
+    #[reflect(range(16, 2048), label = "Cluster pages")]
     pub page_budget_mib: u32,
     /// Page reads running at once. Low enough that a burst of requests does not swamp the I/O
     /// workers the rest of the engine shares.
@@ -120,6 +160,7 @@ pub struct VirtualGeometryDesc {
     /// for a scene of many tiny clusters, and measure — the two paths draw the same picture and
     /// only their cost differs, which is what `the_compute_rasterizer_draws_what_the_hardware_
     /// draws` holds them to.
+    #[reflect(label = "Compute rasterizer")]
     pub software_raster: bool,
 }
 
@@ -135,7 +176,7 @@ impl Default for VirtualGeometryDesc {
 }
 
 /// How reflections are traced.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Reflect)]
 pub enum ReflectionModeDesc {
     /// Ray traced where the GPU has ray queries, and screen space everywhere else.
     #[default]
@@ -147,7 +188,7 @@ pub enum ReflectionModeDesc {
 }
 
 /// Rays per pixel for the ray-traced reflections.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Reflect)]
 pub enum ReflectionResolutionDesc {
     /// A ray per 2x2 pixels, denoised back up.
     #[default]
@@ -157,7 +198,7 @@ pub enum ReflectionResolutionDesc {
 }
 
 /// Reflections on smooth surfaces. The Full tier only.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Reflect)]
 #[serde(default)]
 pub struct ReflectionsDesc {
     pub mode: ReflectionModeDesc,
@@ -165,9 +206,11 @@ pub struct ReflectionsDesc {
     pub resolution: ReflectionResolutionDesc,
     /// Ray traced: how far a ray travels, and how far from the camera a mesh joins the ray
     /// scene, in meters.
+    #[reflect(range(10.0, 1000.0))]
     pub distance: f32,
     /// Roughness at which a surface stops taking the traced reflection and keeps only the
     /// environment's. The ray-traced path reaches further than this on its own.
+    #[reflect(range(0.0, 1.0))]
     pub max_roughness: f32,
 }
 
@@ -232,12 +275,14 @@ where
 }
 
 /// Screen-space ambient occlusion settings.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Reflect)]
 #[serde(default)]
 pub struct AmbientOcclusionDesc {
     /// How far occluders reach, in meters.
+    #[reflect(range(0.05, 4.0))]
     pub radius: f32,
     /// Above 1 darkens the occlusion, below 1 lightens it.
+    #[reflect(range(0.0, 4.0))]
     pub intensity: f32,
 }
 
@@ -251,7 +296,7 @@ impl Default for AmbientOcclusionDesc {
 }
 
 /// Edge smoothing.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Reflect)]
 pub enum AntiAliasingDesc {
     #[default]
     None,
@@ -267,6 +312,7 @@ impl Default for EnvironmentDesc {
             skybox: None,
             sky_intensity: 1.0,
             exposure: 1.0,
+            exposure_mode: None,
             bloom_threshold: 1.0,
             bloom_intensity: 0.35,
             gravity: [0.0, -9.81, 0.0],
@@ -276,12 +322,18 @@ impl Default for EnvironmentDesc {
             dynamic_gi: false,
             reflections: None,
             virtual_geometry: VirtualGeometryDesc::default(),
+            grading: GradingDesc::default(),
+            depth_of_field: None,
+            motion_blur: None,
+            shadows: ShadowsDesc::default(),
+            fog: FogDesc::default(),
+            parameters: BTreeMap::new(),
             seed: 1,
         }
     }
 }
 
-fn is_default<T: Default + PartialEq>(value: &T) -> bool {
+pub(crate) fn is_default<T: Default + PartialEq>(value: &T) -> bool {
     *value == T::default()
 }
 
@@ -312,12 +364,32 @@ pub struct EntityDesc {
     pub point_light: Option<PointLightDesc>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub spot_light: Option<SpotLightDesc>,
+    /// A rectangle of light in the entity's local XY plane.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rect_light: Option<RectLightDesc>,
+    /// A disc of light facing the entity's forward.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub disc_light: Option<DiscLightDesc>,
     /// Baked indirect light for the area around the entity (see `ackee bake`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub light_probes: Option<LightProbesDesc>,
     /// What smooth surfaces around the entity reflect (see the rendering chapter).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reflection_probe: Option<ReflectionProbeDesc>,
+    /// Overrides of the scene-wide rendering settings, in force where the camera is inside
+    /// the volume (see [`crate::volume`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub render_volume: Option<crate::volume::RenderVolumeDesc>,
+    /// A physically based sky in place of the cube-map one (see the rendering chapter). One
+    /// entity in a scene carries it; the sun is whichever directional light casts the shadows.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sky_atmosphere: Option<AtmosphereDesc>,
+    /// A box or a sphere of thicker air around the entity (see the rendering chapter).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fog_volume: Option<FogVolumeDesc>,
+    /// A box that paints the surfaces inside it (see the rendering chapter).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub decal: Option<DecalDesc>,
     /// Tiled heightmap ground centered on the entity (see the terrain chapter).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub terrain: Option<TerrainDesc>,
@@ -483,6 +555,20 @@ impl MeshDesc {
     }
 }
 
+/// One coarser version of a model, and how small on screen the model has to get before it is
+/// used instead.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct LodDesc {
+    /// The glTF file for this level, relative to the asset root. A level with no file is the
+    /// model itself, which is what the first entry usually is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// The fraction of the screen's height the model's bounding sphere covers, at or above
+    /// which this level is used. Levels are written finest first, so this falls down the list.
+    pub screen_size: f32,
+}
+
 /// `<model>.model.ron`: how a glTF file is cooked, beside the file it is about.
 ///
 /// The only settings a model has so far are about virtual geometry. Naming a model
@@ -490,12 +576,25 @@ impl MeshDesc {
 /// forms of it; a settings file says it once, for every reference there is, which is what a
 /// model of two million triangles wants — nothing should be able to put it on the vertex path
 /// by accident.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct ModelSettings {
     /// Cook the model as virtual geometry, whatever the scenes call it.
     #[serde(rename = "virtual")]
     pub virtual_geometry: bool,
+    /// Coarser versions of the model, finest first, each with the size on screen it takes
+    /// over at. A model with none of these is drawn at one level however small it gets, which
+    /// is what every model in the engine did before this.
+    ///
+    /// Virtual geometry needs none of this -- its whole point is that the cut through its DAG
+    /// is the level of detail -- so a model that is both keeps the DAG and ignores the list.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub lods: Vec<LodDesc>,
+    /// How wide the crossover between two levels is, as a fraction of the threshold. Inside
+    /// it both levels are drawn, dithered, so the change happens over a few frames of walking
+    /// rather than in one.
+    #[serde(skip_serializing_if = "is_default_fade")]
+    pub lod_fade: f32,
     /// The screen error in pixels this model's clusters are picked at, overriding
     /// `[rendering] virtual_geometry_error`. Below a pixel is finer than the screen can show;
     /// above it trades detail for triangles, which is what a background model wants.
@@ -505,6 +604,13 @@ pub struct ModelSettings {
 
 /// The suffix of a model settings file.
 pub const MODEL_SETTINGS_SUFFIX: &str = ".model.ron";
+
+/// The crossover a model gets when its settings say nothing.
+pub const DEFAULT_LOD_FADE: f32 = 0.1;
+
+fn is_default_fade(fade: &f32) -> bool {
+    *fade == 0.0 || *fade == DEFAULT_LOD_FADE
+}
 
 impl ModelSettings {
     /// The settings file that belongs to a model, whether or not it exists: the model's path
@@ -538,6 +644,24 @@ impl ModelSettings {
                 path: path.into(),
                 message: "`error` is a screen error in pixels and must be above zero".into(),
             });
+        }
+        // Levels are written finest first, and a list that does not fall is one where a level
+        // below the first can never be reached.
+        let mut previous = f32::INFINITY;
+        for level in &settings.lods {
+            if !(level.screen_size.is_finite() && level.screen_size >= 0.0) {
+                return Err(SceneError::Parse {
+                    path: path.into(),
+                    message: "a level of detail's `screen_size` is a fraction of the screen".into(),
+                });
+            }
+            if level.screen_size > previous {
+                return Err(SceneError::Parse {
+                    path: path.into(),
+                    message: "levels of detail go finest first, so `screen_size` must fall".into(),
+                });
+            }
+            previous = level.screen_size;
         }
         Ok(settings)
     }
@@ -611,6 +735,31 @@ pub struct MaterialDesc {
     #[serde(skip_serializing_if = "is_one_f32")]
     #[reflect(range(0.0, 2.0))]
     pub normal_scale: f32,
+    /// Height in R (linear), 0 at the deepest point and 1 at the surface. Parallax walks it
+    /// to find where the eye really lands on a bumpy surface, which is the difference between
+    /// a normal map and something with depth in it. The Full tier's; Downlevel ignores it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[reflect(asset, label = "Height map")]
+    pub height_map: Option<String>,
+    /// How deep the height map goes, in UV units. A twentieth is a brick course; past a tenth
+    /// the silhouette gives the flat surface away.
+    #[serde(skip_serializing_if = "is_height_scale")]
+    #[reflect(range(0.0, 0.2), step = 0.005)]
+    pub height_scale: f32,
+    /// Tangent-space normals (linear) tiled over the surface for the grain a base normal map
+    /// has no resolution for: pores, concrete, brushed metal. The Full tier's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[reflect(asset, label = "Detail normal map")]
+    pub detail_normal_map: Option<String>,
+    /// How many times the detail normal tiles across the base UVs.
+    #[serde(skip_serializing_if = "is_detail_scale")]
+    #[reflect(range(1.0, 64.0), step = 1.0)]
+    pub detail_scale: f32,
+    /// How strongly it counts. Zero is the detail normal off, which is the default, so a
+    /// material that names one still has to say how much of it it wants.
+    #[serde(skip_serializing_if = "is_zero_f32")]
+    #[reflect(range(0.0, 2.0))]
+    pub detail_strength: f32,
     /// 0 ignores the occlusion map, 1 applies it fully.
     #[serde(skip_serializing_if = "is_one_f32")]
     #[reflect(range(0.0, 1.0))]
@@ -622,10 +771,180 @@ pub struct MaterialDesc {
     /// Draws back faces too (with flipped normals).
     #[serde(skip_serializing_if = "is_default")]
     pub double_sided: bool,
+    /// A global material parameter (`environment.parameters`, or set from gameplay) whose
+    /// rgba multiplies `base_color`. One value can then tint or darken every material that
+    /// names it, in the frame it changes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[reflect(label = "Base color parameter")]
+    pub base_color_parameter: Option<String>,
+    /// A global material parameter whose x multiplies `roughness`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[reflect(label = "Roughness parameter")]
+    pub roughness_parameter: Option<String>,
+    /// A global material parameter whose rgb multiplies `emissive`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[reflect(label = "Emissive parameter")]
+    pub emissive_parameter: Option<String>,
+    /// The layers over the base slab: clearcoat, sheen, transmission and the rest of the
+    /// glTF material extensions. A material without this section is the plain
+    /// metallic-roughness material it always was.
+    #[serde(skip_serializing_if = "is_default")]
+    #[reflect(skip)]
+    pub layers: MaterialLayersDesc,
+    /// A `*.diffusion.ron` profile, relative to the asset directory: light goes into this
+    /// surface and comes out a little way away rather than bouncing off it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[reflect(asset, label = "Diffusion profile")]
+    pub diffusion: Option<String>,
+}
+
+/// `*.diffusion.ron`: how light scatters inside a material.
+///
+/// The same shape HDRP's Diffusion Profiles have, because it is the shape an artist can
+/// reason about: how far the light gets, what colour comes back, and how much goes all the
+/// way through a thin part.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DiffusionProfileDesc {
+    /// How far light wanders inside the surface before it comes back out, in millimeters,
+    /// per channel. Skin is about (4.8, 1.7, 1.1): red gets much further than blue, which is
+    /// why a lit ear is red at its edge.
+    pub scattering_distance: [f32; 3],
+    /// The colour that survives the trip.
+    pub scattering_color: [f32; 3],
+    /// What tints light that goes all the way through a thin part.
+    pub transmission_tint: [f32; 3],
+    /// Multiplies the thickness the material's map gives.
+    pub thickness_scale: f32,
+}
+
+impl Default for DiffusionProfileDesc {
+    /// Skin, which is what a profile that says nothing is.
+    fn default() -> Self {
+        Self {
+            scattering_distance: [4.8, 1.7, 1.1],
+            scattering_color: [0.94, 0.62, 0.48],
+            transmission_tint: [0.9, 0.3, 0.2],
+            thickness_scale: 1.0,
+        }
+    }
+}
+
+/// The suffix of a diffusion profile file.
+pub const DIFFUSION_SUFFIX: &str = ".diffusion.ron";
+
+impl DiffusionProfileDesc {
+    pub fn load(path: &Path) -> Result<Self, SceneError> {
+        let text = ackee_vfs::read_to_string(path).map_err(|source| SceneError::Io {
+            path: path.into(),
+            source,
+        })?;
+        Self::parse(&text, path)
+    }
+
+    pub fn parse(text: &str, path: &Path) -> Result<Self, SceneError> {
+        let profile: Self = ron::from_str(text).map_err(|e| SceneError::Parse {
+            path: path.into(),
+            message: e.to_string(),
+        })?;
+        if profile.scattering_distance.iter().any(|d| *d < 0.0) {
+            return Err(SceneError::Parse {
+                path: path.into(),
+                message: "a scattering distance is millimeters and cannot be negative".into(),
+            });
+        }
+        Ok(profile)
+    }
+
+    pub fn to_ron(&self) -> String {
+        let config = ron::ser::PrettyConfig::new().struct_names(false);
+        ron::ser::to_string_pretty(self, config).expect("diffusion profiles always serialize")
+    }
+}
+
+/// The glTF material extensions, as a material file writes them.
+///
+/// Every field defaults to the value that means "this layer is not there", which is what
+/// makes a material without the section identical to one from before there was one.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MaterialLayersDesc {
+    /// A thin lacquer over the surface, with its own roughness and its own highlight.
+    pub clearcoat: f32,
+    pub clearcoat_roughness: f32,
+    /// The retroreflective glow cloth has at grazing angles. Black is no sheen.
+    pub sheen_color: [f32; 3],
+    pub sheen_roughness: f32,
+    /// How much specular reflection a dielectric has, and what colour.
+    pub specular: f32,
+    pub specular_color: [f32; 3],
+    /// The index of refraction, which decides a dielectric's reflectance. 1.5 is plastic and
+    /// glass, and is the 0.04 a metallic-roughness shader hard-codes.
+    pub ior: f32,
+    /// A multiplier on `emissive`, so a material can emit more than one unit.
+    pub emissive_strength: f32,
+    /// How stretched the highlight is along the tangent, and which way the tangent is turned.
+    pub anisotropy: f32,
+    pub anisotropy_rotation: f32,
+    /// How much light passes through rather than reflecting. Zero is opaque.
+    pub transmission: f32,
+    /// How thick the volume behind the surface is, in meters. Zero is a thin surface with no
+    /// volume at all -- a window pane rather than a bottle.
+    pub thickness: f32,
+    /// How far light travels in the volume before it is attenuated to 1/e, and what colour
+    /// remains. `None` is no attenuation.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attenuation_distance: Option<f32>,
+    pub attenuation_color: [f32; 3],
+    /// A thin film over the surface, its index of refraction, and how thick it is in
+    /// nanometers where its map is black and where it is white.
+    pub iridescence: f32,
+    pub iridescence_ior: f32,
+    pub iridescence_thickness_min: f32,
+    pub iridescence_thickness_max: f32,
+}
+
+impl Default for MaterialLayersDesc {
+    fn default() -> Self {
+        Self {
+            clearcoat: 0.0,
+            clearcoat_roughness: 0.0,
+            sheen_color: [0.0; 3],
+            sheen_roughness: 0.0,
+            specular: 1.0,
+            specular_color: [1.0; 3],
+            ior: 1.5,
+            emissive_strength: 1.0,
+            anisotropy: 0.0,
+            anisotropy_rotation: 0.0,
+            transmission: 0.0,
+            thickness: 0.0,
+            attenuation_distance: None,
+            attenuation_color: [1.0; 3],
+            iridescence: 0.0,
+            iridescence_ior: 1.3,
+            iridescence_thickness_min: 100.0,
+            iridescence_thickness_max: 400.0,
+        }
+    }
 }
 
 fn is_one_f32(value: &f32) -> bool {
     *value == 1.0
+}
+
+fn is_zero_f32(value: &f32) -> bool {
+    *value == 0.0
+}
+
+/// The renderer's own default depth, so a material that never mentions parallax does not
+/// write a number for it.
+fn is_height_scale(value: &f32) -> bool {
+    *value == 0.05
+}
+
+fn is_detail_scale(value: &f32) -> bool {
+    *value == 8.0
 }
 
 fn is_half(value: &f32) -> bool {
@@ -661,15 +980,17 @@ impl MaterialDesc {
         ron::ser::to_string_pretty(self, config).expect("materials always serialize")
     }
 
-    /// The texture files the material names: base color, normal, metallic-roughness,
-    /// occlusion and emissive maps.
-    pub fn texture_files(&self) -> [Option<&str>; 5] {
+    /// The texture files the material names, in this order: base colour, normal,
+    /// metallic-roughness, occlusion, emissive, height and detail normal.
+    pub fn texture_files(&self) -> [Option<&str>; 7] {
         [
             self.texture.as_deref(),
             self.normal_map.as_deref(),
             self.metallic_roughness_map.as_deref(),
             self.occlusion_map.as_deref(),
             self.emissive_map.as_deref(),
+            self.height_map.as_deref(),
+            self.detail_normal_map.as_deref(),
         ]
     }
 }
@@ -689,9 +1010,19 @@ impl Default for MaterialDesc {
             occlusion_map: None,
             emissive_map: None,
             normal_scale: 1.0,
+            height_map: None,
+            height_scale: 0.05,
+            detail_normal_map: None,
+            detail_scale: 8.0,
+            detail_strength: 0.0,
             occlusion_strength: 1.0,
             alpha_cutoff: 0.5,
             double_sided: false,
+            base_color_parameter: None,
+            roughness_parameter: None,
+            emissive_parameter: None,
+            layers: MaterialLayersDesc::default(),
+            diffusion: None,
         }
     }
 }
@@ -699,6 +1030,8 @@ impl Default for MaterialDesc {
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Reflect)]
 #[serde(default)]
 pub struct CameraDesc {
+    /// The vertical field of view. A `physical` section overrides it, because a lens and a
+    /// sensor already say what the field of view is.
     #[reflect(label = "Field of view", range(10.0, 120.0))]
     pub fov_degrees: f32,
     #[reflect(step = 0.01)]
@@ -707,6 +1040,12 @@ pub struct CameraDesc {
     pub far: f32,
     #[reflect(color, label = "Clear color")]
     pub clear_color: [f32; 4],
+    /// A camera set the way a camera is set: aperture, shutter, ISO, focal length and sensor
+    /// height, plus where it is focused and how many stops to add. A scene without one has a
+    /// field of view and nothing else, exactly as before.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[reflect(skip)]
+    pub physical: Option<PhysicalCameraDesc>,
 }
 
 impl Default for CameraDesc {
@@ -716,6 +1055,454 @@ impl Default for CameraDesc {
             near: 0.1,
             far: 500.0,
             clear_color: [0.02, 0.025, 0.04, 1.0],
+            physical: None,
+        }
+    }
+}
+
+/// A camera's photographic settings.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Reflect)]
+#[serde(default)]
+pub struct PhysicalCameraDesc {
+    /// The f-stop.
+    #[reflect(step = 0.1, range(0.7, 32.0))]
+    pub aperture: f32,
+    /// Shutter time in seconds.
+    #[reflect(step = 0.0005)]
+    pub shutter: f32,
+    /// Sensor sensitivity.
+    #[reflect(step = 50.0, range(25.0, 25600.0))]
+    pub iso: f32,
+    /// Lens focal length in millimeters; with `sensor_height`, the field of view.
+    #[reflect(label = "Focal length", step = 1.0, range(4.0, 800.0))]
+    pub focal_length: f32,
+    /// Sensor height in millimeters (24 is full frame).
+    #[reflect(label = "Sensor height", step = 0.5, range(1.0, 70.0))]
+    pub sensor_height: f32,
+    /// Where the lens is focused, in meters.
+    #[reflect(label = "Focus distance", step = 0.1)]
+    pub focus_distance: f32,
+    /// Stops added to whatever the exposure worked out to.
+    #[reflect(label = "Exposure compensation", step = 0.1, range(-8.0, 8.0))]
+    pub exposure_compensation: f32,
+}
+
+impl Default for PhysicalCameraDesc {
+    fn default() -> Self {
+        Self {
+            aperture: 5.6,
+            shutter: 1.0 / 125.0,
+            iso: 100.0,
+            focal_length: 35.0,
+            sensor_height: 24.0,
+            focus_distance: 10.0,
+            exposure_compensation: 0.0,
+        }
+    }
+}
+
+/// A decal: a box that paints whatever surface is inside it.
+///
+/// The box is the entity's own unit cube scaled by its transform, and the decal projects down
+/// the entity's forward (-Z) -- so a decal on a floor is an entity looking down at it. What is
+/// painted follows the surface, so a number stencilled across a curved panel bends with it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DecalDesc {
+    /// The image it paints, relative to the asset root. Without one it paints `base_color`
+    /// over the whole box, which is what a plain wet patch or scorch mark wants.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
+    /// A tangent-space normal map beside it, for a decal with relief: a dent, a tyre tread.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub normal: Option<String>,
+    /// Multiplies the image. The fourth component is how opaque the decal is over and above
+    /// whatever the image's own alpha says.
+    pub base_color: [f32; 4],
+    pub roughness: f32,
+    pub metallic: f32,
+    /// How strongly the normal map counts, from 0 (flat) to 1.
+    pub normal_strength: f32,
+    /// How much of the surface's own base colour it replaces, and how much of its roughness
+    /// and metallic. A puddle changes the roughness and leaves the colour where it was.
+    pub color_blend: f32,
+    pub surface_blend: f32,
+    /// How far from facing the projector a surface may be and still take the decal, in
+    /// degrees. Sixty keeps a mark on a floor off the skirting beside it.
+    pub angle_fade: f32,
+    /// How far in from the box's faces the decal fades up, as a fraction of the box. Without
+    /// it the decal has a visible edge where the box ends.
+    pub edge_fade: f32,
+}
+
+impl Default for DecalDesc {
+    fn default() -> Self {
+        Self {
+            image: None,
+            normal: None,
+            base_color: [1.0; 4],
+            roughness: 0.5,
+            metallic: 0.0,
+            normal_strength: 1.0,
+            color_blend: 1.0,
+            surface_blend: 1.0,
+            angle_fade: 60.0,
+            edge_fade: 0.1,
+        }
+    }
+}
+
+/// Fog: the air close enough to the camera to see the light scattering in it.
+///
+/// The atmosphere is the same idea over kilometres; this is the mist in a valley, the smoke in
+/// a room and the haze a searchlight cuts through. Density zero is no fog, which is the
+/// default and renders exactly the frame a scene without fog always did.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Reflect)]
+#[serde(default)]
+pub struct FogDesc {
+    /// How much fog there is per world unit, at `height`. A hundredth is a light haze over a
+    /// hundred metres; a tenth is a room you cannot see across.
+    #[reflect(range(0.0, 0.5), step = 0.001)]
+    pub density: f32,
+    /// The height the density is quoted at. Below it the fog does not thicken further, so a
+    /// valley floor is as thick as the fog gets.
+    #[reflect(range(-100.0, 500.0))]
+    pub height: f32,
+    /// How fast it thins going up, per world unit.
+    #[reflect(range(0.0, 1.0), step = 0.001)]
+    pub falloff: f32,
+    /// What colour it scatters: white for water vapour, brown for dust, whatever for smoke.
+    #[reflect(color)]
+    pub albedo: [f32; 3],
+    /// How forward it scatters, from 0 to just under 1. Real fog scatters mildly forward,
+    /// which is why headlights glare and why the fog around a lamp is brightest behind it.
+    #[reflect(range(-0.9, 0.9))]
+    pub anisotropy: f32,
+}
+
+impl Default for FogDesc {
+    fn default() -> Self {
+        Self {
+            density: 0.0,
+            height: 0.0,
+            falloff: 0.1,
+            albedo: [1.0; 3],
+            anisotropy: 0.3,
+        }
+    }
+}
+
+/// A box or a sphere of thicker (or differently coloured) air, placed on an entity.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FogVolumeDesc {
+    /// Where it applies. A global one is the scene's own fog said twice and is ignored.
+    pub shape: crate::volume::VolumeShapeDesc,
+    /// How far in from its edge the fog fades up to full, in world units. Without this a
+    /// volume has a visible face.
+    pub blend: f32,
+    /// The fog inside it, added to whatever the scene already has there.
+    pub fog: FogDesc,
+}
+
+impl Default for FogVolumeDesc {
+    fn default() -> Self {
+        Self {
+            shape: crate::volume::VolumeShapeDesc::default(),
+            blend: 1.0,
+            fog: FogDesc {
+                density: 0.05,
+                ..Default::default()
+            },
+        }
+    }
+}
+
+/// The air a scene is under: a sky computed from what light does in it, rather than an image
+/// of one.
+///
+/// The defaults are Earth's, at the numbers Hillaire's paper uses, so a scene that writes
+/// `sky_atmosphere: ()` gets a clear day at sea level. The coefficients are per kilometre and
+/// the distances are kilometres, which is how the literature writes them.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AtmosphereDesc {
+    /// How strongly air scatters red, green and blue. This is why the sky is blue: the short
+    /// wavelengths are turned aside far more than the long ones.
+    pub rayleigh: [f32; 3],
+    /// The height the air thins by a factor of e over, in kilometres.
+    pub rayleigh_height: f32,
+    /// How strongly aerosols scatter, and how much they absorb on top of that. Haze, dust and
+    /// smoke: raise it for a humid afternoon or a city, lower it for high desert air.
+    pub mie: f32,
+    pub mie_absorption: f32,
+    /// The height they thin over. They sit far lower than the air itself.
+    pub mie_height: f32,
+    /// How forward-scattering they are, from 0 to just under 1. This is the white glare
+    /// around the sun, and how tight it is.
+    pub mie_anisotropy: f32,
+    /// How strongly ozone absorbs. It takes out the middle of the spectrum, which is what
+    /// keeps a twilight sky blue instead of letting it go grey.
+    pub ozone: [f32; 3],
+    /// Where the ozone layer sits and how far it reaches either side, in kilometres.
+    pub ozone_centre: f32,
+    pub ozone_width: f32,
+    /// What the ground reflects back into the sky. A snowfield lifts the whole sky; the open
+    /// sea barely touches it.
+    pub ground_albedo: [f32; 3],
+    /// The planet, in kilometres. Earth is 6360 with 100 kilometres of air over it.
+    pub planet_radius: f32,
+    pub atmosphere_height: f32,
+    /// How high the camera is above the ground, in kilometres. A scene in metres near the
+    /// origin leaves this at zero and is at sea level.
+    pub altitude: f32,
+    /// How wide the sun looks, in degrees. The real one is about half a degree.
+    pub sun_angular_diameter: f32,
+    /// How much darker the sun's rim is than its centre, from 0 to 1: a star is a ball of gas
+    /// and its edge is seen through more of itself.
+    pub limb_darkening: f32,
+    /// How wide the moon looks, in degrees. The second directional light is the moon, and it
+    /// gets a flat disc of this size; zero draws none.
+    pub moon_angular_diameter: f32,
+}
+
+impl Default for AtmosphereDesc {
+    fn default() -> Self {
+        Self {
+            rayleigh: [5.802e-3, 13.558e-3, 33.1e-3],
+            rayleigh_height: 8.0,
+            mie: 3.996e-3,
+            mie_absorption: 4.4e-3,
+            mie_height: 1.2,
+            mie_anisotropy: 0.8,
+            ozone: [0.650e-3, 1.881e-3, 0.085e-3],
+            ozone_centre: 25.0,
+            ozone_width: 15.0,
+            ground_albedo: [0.3; 3],
+            planet_radius: 6360.0,
+            atmosphere_height: 100.0,
+            altitude: 0.0,
+            sun_angular_diameter: 0.545,
+            limb_darkening: 0.6,
+            moon_angular_diameter: 0.52,
+        }
+    }
+}
+
+/// How far the main light's shadows reach, how finely they are sampled and how soft they are.
+///
+/// `soft` and `contact` are the Full tier's: Downlevel keeps its 3x3 PCF and has no depth copy
+/// to march. Both default to off, so a scene written before they existed renders as it did.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Reflect)]
+#[serde(default)]
+pub struct ShadowsDesc {
+    /// How far from the camera the main light casts, in metres.
+    #[reflect(range(10.0, 2000.0))]
+    pub distance: f32,
+    /// Cascades across that distance. 0 is the tier's own count, and more than it has is
+    /// clamped to that.
+    #[reflect(range(0, 4))]
+    pub cascades: u32,
+    /// Width and height of each cascade's map, rounded to a multiple of 256 and clamped to
+    /// 4096.
+    #[reflect(range(256, 4096), step = 256)]
+    pub resolution: u32,
+    /// Percentage-closer soft shadows: a penumbra that widens with the gap between a surface
+    /// and what shadows it, from the sun's `angular_diameter` and a local light's `radius`.
+    pub soft: bool,
+    /// Screen-space contact shadows for the main light: the dark line where an object meets
+    /// the floor, which a cascade covering eighty metres cannot resolve.
+    pub contact: bool,
+}
+
+impl Default for ShadowsDesc {
+    fn default() -> Self {
+        Self {
+            distance: 80.0,
+            cascades: 0,
+            resolution: 2048,
+            soft: false,
+            contact: false,
+        }
+    }
+}
+
+/// Depth of field, from the active camera's lens.
+///
+/// What is in focus comes from the camera's `physical` section -- its aperture, focal length
+/// and focus distance -- so this says only how far the blur is allowed to go and how finely it
+/// is gathered.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Reflect)]
+#[serde(default)]
+pub struct DepthOfFieldDesc {
+    /// The largest circle of confusion, in pixels at the frame's height.
+    #[reflect(range(2.0, 64.0))]
+    pub max_radius: f32,
+    /// Taps in the gather.
+    #[reflect(range(4, 64))]
+    pub samples: u32,
+}
+
+impl Default for DepthOfFieldDesc {
+    fn default() -> Self {
+        Self {
+            max_radius: 24.0,
+            samples: 32,
+        }
+    }
+}
+
+/// Motion blur from the frame's motion vectors.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Reflect)]
+#[serde(default)]
+pub struct MotionBlurDesc {
+    /// How much of the frame the shutter is open for, 0 to 1. One is a full shutter: a thing
+    /// moving a hundred pixels a frame smears a hundred pixels.
+    #[reflect(range(0.0, 1.0))]
+    pub shutter: f32,
+    /// Samples along the smear.
+    #[reflect(range(4, 64))]
+    pub samples: u32,
+    /// The longest smear, in pixels.
+    #[reflect(range(8.0, 256.0))]
+    pub max_pixels: f32,
+}
+
+impl Default for MotionBlurDesc {
+    fn default() -> Self {
+        Self {
+            shutter: 0.5,
+            samples: 16,
+            max_pixels: 96.0,
+        }
+    }
+}
+
+/// The curve that turns exposed scene light into display values.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Reflect)]
+pub enum TonemapperDesc {
+    /// The ACES filmic fit Ackee has always used.
+    #[default]
+    Aces,
+    /// AgX: desaturates towards white instead of hue-shifting, so a bright blue stays blue.
+    AgX,
+    /// The Khronos PBR neutral curve: in-gamut colours stay put.
+    Neutral,
+    /// No curve, just a clamp. The same thing as `tonemapping: false`.
+    Clamp,
+}
+
+/// Tonemapping, colour grading and the film effects, applied after the exposure.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Reflect)]
+#[serde(default)]
+pub struct GradingDesc {
+    pub tonemapper: TonemapperDesc,
+    /// White balance in Kelvin; 6500 changes nothing. The number is the colour of the light
+    /// being corrected for, so above 6500 cools the image.
+    #[reflect(range(1667.0, 25000.0))]
+    pub temperature: f32,
+    /// Green and magenta, the axis a temperature alone cannot reach.
+    #[reflect(range(-1.0, 1.0))]
+    pub tint: f32,
+    /// Added to the shadows.
+    #[reflect(color)]
+    pub lift: [f32; 3],
+    /// A power on the midtones.
+    #[reflect(color)]
+    pub gamma: [f32; 3],
+    /// A multiplier on the highlights.
+    #[reflect(color)]
+    pub gain: [f32; 3],
+    #[reflect(range(0.0, 2.0))]
+    pub saturation: f32,
+    #[reflect(range(0.0, 2.0))]
+    pub contrast: f32,
+    /// Tints on the three luminance ranges, as a colourist wheel does it.
+    #[reflect(color)]
+    pub shadows: [f32; 3],
+    #[reflect(color)]
+    pub midtones: [f32; 3],
+    #[reflect(color)]
+    pub highlights: [f32; 3],
+    /// How far the corners are darkened, 0 to 1.
+    #[reflect(range(0.0, 1.0))]
+    pub vignette: f32,
+    /// How far apart the channels are pulled at the edge of the frame, in pixels at 1080p.
+    #[reflect(range(0.0, 8.0))]
+    pub chromatic_aberration: f32,
+    /// How much film grain, 0 to 1.
+    #[reflect(range(0.0, 1.0))]
+    pub grain: f32,
+    /// A `.cube` lookup table, relative to the asset directory, applied last.
+    #[reflect(asset, label = "Lookup table")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lut: Option<String>,
+    /// Triangular dither before quantizing, which turns a banded gradient into a smooth one.
+    /// Off by default: it is a step of noise spread where the banding was, and a scene that
+    /// is compared byte for byte should not get it without asking.
+    pub dither: bool,
+}
+
+impl Default for GradingDesc {
+    fn default() -> Self {
+        Self {
+            tonemapper: TonemapperDesc::Aces,
+            temperature: 6500.0,
+            tint: 0.0,
+            lift: [0.0; 3],
+            gamma: [1.0; 3],
+            gain: [1.0; 3],
+            saturation: 1.0,
+            contrast: 1.0,
+            shadows: [1.0; 3],
+            midtones: [1.0; 3],
+            highlights: [1.0; 3],
+            vignette: 0.0,
+            chromatic_aberration: 0.0,
+            grain: 0.0,
+            lut: None,
+            dither: false,
+        }
+    }
+}
+
+/// How much light reaches the image, when it is not the `exposure` multiplier.
+///
+/// A scene without this section uses `exposure` as a plain multiplier, which is what every
+/// scene written before the physical camera does, and renders byte for byte as it did.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub enum ExposureModeDesc {
+    /// From the camera's aperture, shutter and ISO. Needs a `physical` camera section to mean
+    /// anything other than the defaults.
+    Physical,
+    /// Metered from the frame, moving towards putting it at middle grey.
+    Auto(AutoExposureDesc),
+}
+
+/// Auto-exposure: the range it may settle in and how fast it gets there.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AutoExposureDesc {
+    /// The darkest scene the meter will open up for, as EV100.
+    pub min_ev: f32,
+    /// The brightest it will stop down for.
+    pub max_ev: f32,
+    /// How fast it adapts to a brighter scene, per second.
+    pub speed_up: f32,
+    /// How fast it adapts to a darker one, per second.
+    pub speed_down: f32,
+    /// Stops added to what the meter decided.
+    pub compensation: f32,
+}
+
+impl Default for AutoExposureDesc {
+    fn default() -> Self {
+        Self {
+            min_ev: -4.0,
+            max_ev: 17.0,
+            speed_up: 3.0,
+            speed_down: 1.0,
+            compensation: 0.0,
         }
     }
 }
@@ -732,6 +1519,14 @@ pub struct LightDesc {
     #[reflect(color)]
     pub ambient: [f32; 3],
     pub shadows: bool,
+    /// The colour of the light in Kelvin, multiplying `color`. 6500 is white; the sun is
+    /// about 5500 near noon and 2000 at the horizon.
+    #[reflect(step = 100.0, range(1667.0, 25000.0))]
+    pub temperature: f32,
+    /// How wide the sun is in the sky, in degrees. The real one is about half a degree, which
+    /// is what makes a shadow soften with distance from what casts it.
+    #[reflect(label = "Angular diameter", step = 0.05, range(0.0, 20.0))]
+    pub angular_diameter: f32,
 }
 
 impl Default for LightDesc {
@@ -741,6 +1536,8 @@ impl Default for LightDesc {
             intensity: 3.0,
             ambient: [0.08, 0.09, 0.12],
             shadows: true,
+            temperature: 6500.0,
+            angular_diameter: 0.5,
         }
     }
 }
@@ -877,6 +1674,13 @@ pub struct PointLightDesc {
     /// Cast shadows (the nearest few shadowed lights get them).
     #[serde(skip_serializing_if = "is_default")]
     pub shadows: bool,
+    /// The colour of the light in Kelvin, multiplying `color`. 6500 is white.
+    #[reflect(step = 100.0, range(1667.0, 25000.0))]
+    pub temperature: f32,
+    /// The radius of the bulb in meters: a point light with one is a sphere light, and its
+    /// highlight is a disc rather than a point.
+    #[reflect(step = 0.01, range(0.0, 5.0))]
+    pub radius: f32,
 }
 
 impl Default for PointLightDesc {
@@ -886,12 +1690,14 @@ impl Default for PointLightDesc {
             intensity: 800.0,
             range: 10.0,
             shadows: false,
+            temperature: 6500.0,
+            radius: 0.0,
         }
     }
 }
 
 /// A cone of light along the entity's forward (-Z) direction.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Reflect)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Reflect)]
 #[serde(default)]
 pub struct SpotLightDesc {
     #[reflect(color)]
@@ -911,6 +1717,17 @@ pub struct SpotLightDesc {
     /// Cast shadows (the nearest few shadowed lights get them).
     #[serde(skip_serializing_if = "is_default")]
     pub shadows: bool,
+    /// The colour of the light in Kelvin, multiplying `color`. 6500 is white.
+    #[reflect(step = 100.0, range(1667.0, 25000.0))]
+    pub temperature: f32,
+    /// The radius of the lamp in meters, which softens its highlight.
+    #[reflect(step = 0.01, range(0.0, 5.0))]
+    pub radius: f32,
+    /// An `.ies` photometric profile, relative to the asset directory: the shape a real
+    /// luminaire throws, instead of a cone with a soft edge.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[reflect(asset, label = "Photometric profile")]
+    pub profile: Option<String>,
 }
 
 impl Default for SpotLightDesc {
@@ -922,6 +1739,83 @@ impl Default for SpotLightDesc {
             inner_degrees: 20.0,
             outer_degrees: 30.0,
             shadows: false,
+            temperature: 6500.0,
+            radius: 0.0,
+            profile: None,
+        }
+    }
+}
+
+/// A rectangle of light in the entity's local XY plane, shining along its forward (-Z): a
+/// panel, a window, a softbox.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Reflect)]
+#[serde(default)]
+pub struct RectLightDesc {
+    #[reflect(color)]
+    pub color: [f32; 3],
+    /// Luminous power in lumens over the whole rectangle.
+    #[reflect(step = 50.0)]
+    pub intensity: f32,
+    /// Width and height in meters.
+    #[reflect(step = 0.05)]
+    pub size: [f32; 2],
+    /// Distance in meters at which the light has faded to nothing.
+    #[reflect(step = 0.1)]
+    pub range: f32,
+    /// Light from the back as well as the front.
+    #[serde(skip_serializing_if = "is_default")]
+    #[reflect(label = "Two sided")]
+    pub two_sided: bool,
+    /// The colour of the light in Kelvin, multiplying `color`. 6500 is white.
+    #[reflect(step = 100.0, range(1667.0, 25000.0))]
+    pub temperature: f32,
+}
+
+impl Default for RectLightDesc {
+    fn default() -> Self {
+        Self {
+            color: [1.0; 3],
+            intensity: 1200.0,
+            size: [1.0, 0.5],
+            range: 12.0,
+            two_sided: false,
+            temperature: 6500.0,
+        }
+    }
+}
+
+/// A disc of light, shining along the entity's forward (-Z): a downlight, a ring.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Reflect)]
+#[serde(default)]
+pub struct DiscLightDesc {
+    #[reflect(color)]
+    pub color: [f32; 3],
+    /// Luminous power in lumens over the whole disc.
+    #[reflect(step = 50.0)]
+    pub intensity: f32,
+    /// Radius in meters.
+    #[reflect(step = 0.05)]
+    pub radius: f32,
+    /// Distance in meters at which the light has faded to nothing.
+    #[reflect(step = 0.1)]
+    pub range: f32,
+    #[serde(skip_serializing_if = "is_default")]
+    #[reflect(label = "Two sided")]
+    pub two_sided: bool,
+    /// The colour of the light in Kelvin, multiplying `color`. 6500 is white.
+    #[reflect(step = 100.0, range(1667.0, 25000.0))]
+    pub temperature: f32,
+}
+
+impl Default for DiscLightDesc {
+    fn default() -> Self {
+        Self {
+            color: [1.0; 3],
+            intensity: 900.0,
+            radius: 0.4,
+            range: 10.0,
+            two_sided: false,
+            temperature: 6500.0,
         }
     }
 }
@@ -2146,6 +3040,72 @@ pub fn merge_prefab(template: EntityDesc, instance: &EntityDesc) -> EntityDesc {
 mod tests {
     use super::*;
 
+    /// The editor's environment panel is drawn from this description rather than written out
+    /// by hand, which is how `tonemapping` and `seed` came to be in the scene format for
+    /// years and in the panel never. Anything reflected here is editable there.
+    ///
+    /// Two fields are deliberately not: `exposure_mode` is an enum carrying a struct and
+    /// `parameters` is a map, and the derive reflects neither. The panel draws the first with
+    /// its own combo, and volume profiles are where the second is edited. A field added to
+    /// `EnvironmentDesc` fails this test, which is the point -- decide which of the two it is.
+    #[test]
+    fn the_environment_panel_cannot_fall_behind_the_format() {
+        use ackee_reflect::{PropertyType, TypeDesc};
+
+        let TypeDesc::Struct(desc) = EnvironmentDesc::type_desc() else {
+            panic!("a struct");
+        };
+        let reflected: Vec<&str> = desc.fields.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(
+            reflected,
+            [
+                "skybox",
+                "sky_intensity",
+                "exposure",
+                "bloom_threshold",
+                "bloom_intensity",
+                "gravity",
+                "tonemapping",
+                "ambient_occlusion",
+                "anti_aliasing",
+                "dynamic_gi",
+                "reflections",
+                "virtual_geometry",
+                "grading",
+                "depth_of_field",
+                "motion_blur",
+                "shadows",
+                "fog",
+                "seed",
+            ],
+        );
+
+        // And the metadata the panel draws with, which is on the fields rather than in it.
+        let field = |name: &str| {
+            desc.fields
+                .iter()
+                .find(|f| f.name == name)
+                .unwrap_or_else(|| panic!("{name}"))
+                .clone()
+        };
+        assert_eq!(field("sky_intensity").meta.range, Some((0.0, 4.0)));
+        assert_eq!(
+            field("skybox").ty,
+            TypeDesc::Asset,
+            "an empty path is how the asset widget says none, so the option folds away",
+        );
+        assert_eq!(
+            field("ambient_occlusion").meta.hint.as_deref(),
+            Some("optional"),
+            "but a section that is there or not keeps its checkbox",
+        );
+        assert!(
+            field("tonemapping").meta.tooltip.is_some(),
+            "the doc comment is the tooltip",
+        );
+        assert_eq!(field("fog").ty.kind(), PropertyType::Struct);
+    }
+
     /// `reflections: true` is what every scene written before Phase 16 says, and it has to go
     /// on meaning what it meant: reflections, at the defaults.
     #[test]
@@ -2303,6 +3263,53 @@ mod tests {
         );
         let default = MaterialDesc::default().to_ron();
         assert!(!default.contains("template"), "{default}");
+    }
+
+    /// A surface with depth in it: the renderer has had a height map slot and a detail normal
+    /// slot since 19l, and until a material file could name one, nothing but a test could fill
+    /// them. The maps have to reach `texture_files`, because that is the list `ackee package`
+    /// walks -- a texture the cooker never hears about is a texture the game ships without.
+    #[test]
+    fn a_material_can_name_a_height_map_and_a_detail_normal() {
+        let path = Path::new("brick.material.ron");
+        let brick = MaterialDesc::parse(
+            r#"(
+                texture: Some("brick/albedo.png"),
+                normal_map: Some("brick/normal.png"),
+                height_map: Some("brick/height.png"),
+                height_scale: 0.04,
+                detail_normal_map: Some("brick/grain.png"),
+                detail_scale: 16.0,
+                detail_strength: 0.6,
+            )"#,
+            path,
+        )
+        .unwrap();
+        assert_eq!(brick.height_scale, 0.04);
+        assert_eq!(
+            brick.texture_files()[5..],
+            [Some("brick/height.png"), Some("brick/grain.png")],
+        );
+        assert_eq!(MaterialDesc::parse(&brick.to_ron(), path).unwrap(), brick);
+
+        // And a material that says nothing about either writes nothing about either, so every
+        // material file written before this still round-trips to itself.
+        let plain = MaterialDesc::parse("(roughness: 0.9)", path).unwrap();
+        let text = plain.to_ron();
+        assert!(
+            !text.contains("height") && !text.contains("detail"),
+            "{text}",
+        );
+        assert_eq!(plain.texture_files()[5..], [None, None]);
+        assert_eq!(
+            (
+                plain.height_scale,
+                plain.detail_scale,
+                plain.detail_strength
+            ),
+            (0.05, 8.0, 0.0),
+            "the renderer's own defaults, and a detail normal off until it is asked for",
+        );
     }
 
     const SCENE: &str = r#"(
@@ -2464,6 +3471,61 @@ mod tests {
         let text = tuned.to_ron();
         assert!(text.contains("exposure: 1.5"), "{text}");
         assert_eq!(SceneFile::parse(&text, Path::new("x.ron")).unwrap(), tuned);
+    }
+
+    /// Every scene written before the physical camera says `exposure: 1.0`, and must keep
+    /// meaning what it meant; the modes beside it are a section of their own.
+    #[test]
+    fn exposure_stays_a_number_and_gains_a_mode_beside_it() {
+        let plain = SceneFile::parse(
+            "(environment: (exposure: 2.5), entities: [])",
+            Path::new("x.ron"),
+        )
+        .expect("parses");
+        assert_eq!(plain.environment.exposure, 2.5);
+        assert_eq!(plain.environment.exposure_mode, None, "a plain multiplier");
+
+        let metered = SceneFile::parse(
+            "(environment: (exposure_mode: Some(Auto((min_ev: 2.0)))), entities: [])",
+            Path::new("x.ron"),
+        )
+        .expect("parses");
+        let Some(ExposureModeDesc::Auto(auto)) = metered.environment.exposure_mode else {
+            panic!(
+                "expected a meter, got {:?}",
+                metered.environment.exposure_mode
+            );
+        };
+        assert_eq!(auto.min_ev, 2.0);
+        assert_eq!(
+            auto.max_ev,
+            AutoExposureDesc::default().max_ev,
+            "the rest of the meter is defaulted"
+        );
+
+        let physical = SceneFile::parse(
+            "(environment: (exposure_mode: Some(Physical)), entities: [])",
+            Path::new("x.ron"),
+        )
+        .expect("parses");
+        assert_eq!(
+            physical.environment.exposure_mode,
+            Some(ExposureModeDesc::Physical)
+        );
+
+        // And a camera can be set the way a camera is set.
+        let camera = SceneFile::parse(
+            "(entities: [(camera: Some((physical: Some((focal_length: 85.0)))))])",
+            Path::new("x.ron"),
+        )
+        .expect("parses");
+        let physical = camera.entities[0]
+            .camera
+            .expect("a camera")
+            .physical
+            .expect("a lens");
+        assert_eq!(physical.focal_length, 85.0);
+        assert_eq!(physical.aperture, PhysicalCameraDesc::default().aperture);
     }
 
     #[test]

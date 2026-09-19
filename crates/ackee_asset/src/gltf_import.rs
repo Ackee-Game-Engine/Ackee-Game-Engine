@@ -357,6 +357,159 @@ fn convert_material(material: gltf::Material<'_>) -> MaterialData {
         },
         alpha_cutoff: material.alpha_cutoff().unwrap_or(0.5),
         double_sided: material.double_sided(),
+        extensions: convert_extensions(&material),
+        clearcoat_texture: raw_texture(&material, "KHR_materials_clearcoat", "clearcoatTexture"),
+        sheen_texture: raw_texture(&material, "KHR_materials_sheen", "sheenColorTexture"),
+        layer_texture: material
+            .transmission()
+            .and_then(|t| t.transmission_texture())
+            .map(info)
+            .or_else(|| {
+                material
+                    .volume()
+                    .and_then(|v| v.thickness_texture())
+                    .map(info)
+            }),
+        texture_transform: pbr
+            .base_color_texture()
+            .and_then(|info| info.texture_transform())
+            .map(|t| crate::extensions::TextureTransform {
+                offset: t.offset(),
+                rotation: t.rotation(),
+                scale: t.scale(),
+            })
+            .unwrap_or_default(),
+    }
+}
+
+/// One number out of a raw extension object, or the default where the extension is absent.
+fn raw_f32(material: &gltf::Material<'_>, extension: &str, field: &str, default: f32) -> f32 {
+    material
+        .extensions()
+        .and_then(|map| map.get(extension))
+        .and_then(|value| value.get(field))
+        .and_then(gltf::json::Value::as_f64)
+        .map_or(default, |v| v as f32)
+}
+
+/// Three numbers out of a raw extension object.
+fn raw_rgb(
+    material: &gltf::Material<'_>,
+    extension: &str,
+    field: &str,
+    default: [f32; 3],
+) -> [f32; 3] {
+    let Some(array) = material
+        .extensions()
+        .and_then(|map| map.get(extension))
+        .and_then(|value| value.get(field))
+        .and_then(gltf::json::Value::as_array)
+    else {
+        return default;
+    };
+    let mut out = default;
+    for (slot, value) in out.iter_mut().zip(array) {
+        if let Some(number) = value.as_f64() {
+            *slot = number as f32;
+        }
+    }
+    out
+}
+
+/// A texture named inside a raw extension object.
+fn raw_texture(material: &gltf::Material<'_>, extension: &str, field: &str) -> Option<TextureRef> {
+    let object = material.extensions()?.get(extension)?.get(field)?;
+    let index = object.get("index")?.as_u64()? as usize;
+    let uv_set = object
+        .get("texCoord")
+        .and_then(gltf::json::Value::as_u64)
+        .unwrap_or(0) as u32;
+    // The extension names a *texture*; the image behind it is what Ackee stores.
+    Some(TextureRef {
+        image: index,
+        uv_set,
+    })
+}
+
+/// The material extensions, from the crate's typed accessors where it has them and from the
+/// raw extension objects where it does not.
+fn convert_extensions(material: &gltf::Material<'_>) -> crate::extensions::MaterialExtensions {
+    use crate::extensions::MaterialExtensions;
+    let defaults = MaterialExtensions::default();
+    let specular = material.specular();
+    let transmission = material.transmission();
+    let volume = material.volume();
+    MaterialExtensions {
+        clearcoat: raw_f32(material, "KHR_materials_clearcoat", "clearcoatFactor", 0.0),
+        clearcoat_roughness: raw_f32(
+            material,
+            "KHR_materials_clearcoat",
+            "clearcoatRoughnessFactor",
+            0.0,
+        ),
+        sheen_color: raw_rgb(
+            material,
+            "KHR_materials_sheen",
+            "sheenColorFactor",
+            [0.0; 3],
+        ),
+        sheen_roughness: raw_f32(material, "KHR_materials_sheen", "sheenRoughnessFactor", 0.0),
+        specular: specular
+            .as_ref()
+            .map_or(defaults.specular, |s| s.specular_factor()),
+        specular_color: specular
+            .as_ref()
+            .map_or(defaults.specular_color, |s| s.specular_color_factor()),
+        ior: material.ior().unwrap_or(defaults.ior),
+        emissive_strength: material
+            .emissive_strength()
+            .unwrap_or(defaults.emissive_strength),
+        anisotropy: raw_f32(
+            material,
+            "KHR_materials_anisotropy",
+            "anisotropyStrength",
+            0.0,
+        ),
+        anisotropy_rotation: raw_f32(
+            material,
+            "KHR_materials_anisotropy",
+            "anisotropyRotation",
+            0.0,
+        ),
+        transmission: transmission
+            .as_ref()
+            .map_or(0.0, |t| t.transmission_factor()),
+        thickness: volume.as_ref().map_or(0.0, |v| v.thickness_factor()),
+        attenuation_distance: volume
+            .as_ref()
+            .map_or(defaults.attenuation_distance, |v| v.attenuation_distance()),
+        attenuation_color: volume
+            .as_ref()
+            .map_or(defaults.attenuation_color, |v| v.attenuation_color()),
+        iridescence: raw_f32(
+            material,
+            "KHR_materials_iridescence",
+            "iridescenceFactor",
+            0.0,
+        ),
+        iridescence_ior: raw_f32(
+            material,
+            "KHR_materials_iridescence",
+            "iridescenceIor",
+            defaults.iridescence_ior,
+        ),
+        iridescence_thickness_min: raw_f32(
+            material,
+            "KHR_materials_iridescence",
+            "iridescenceThicknessMinimum",
+            defaults.iridescence_thickness_min,
+        ),
+        iridescence_thickness_max: raw_f32(
+            material,
+            "KHR_materials_iridescence",
+            "iridescenceThicknessMaximum",
+            defaults.iridescence_thickness_max,
+        ),
     }
 }
 

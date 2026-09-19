@@ -1,0 +1,380 @@
+// The villa, shared by samples/villa_rust and samples/villa_cpp.
+//
+// A terrace at golden hour and the room behind it, built to show Phase 19 doing all of its
+// work at once rather than one feature at a time:
+//
+//   * The sky is computed, not photographed: `sky_atmosphere` puts the sun four degrees up,
+//     which is why everything here is orange and why the shadows run the length of the floor.
+//     Move the sun and the sky, the ambient light, the haze and the colour of the shadows all
+//     follow, because all four are read from the same tables.
+//   * A colonnade stands between the sun and the terrace, and the terrace is full of fog. The
+//     gaps between the columns are where the light gets through, so the shafts are what the
+//     froxel volume works out rather than anything anyone placed.
+//   * The props are the material extensions, one each: a clearcoat car panel, chrome, green
+//     glass that tints what is behind it and the floor under it, a sheen sofa, a wax candle
+//     that scatters light through itself, and an iridescent bowl.
+//   * Indoors there is a rect panel over the sofa and an IES downlight by the door, and a
+//     render volume across the doorway that drops the exposure two stops and thins the fog on
+//     the way in -- which is what walking indoors looks like to an eye and to a camera.
+//   * The robot walks the terrace while the camera pulls focus from the colonnade to it.
+//
+// Everything in it is a primitive with a material on it, except the robot. Nothing here needs
+// an artist, which is the point: a sample that needs a content pipeline is a sample nobody
+// runs.
+(
+    environment: (
+        // The camera is physical, so the exposure is metered rather than dialled: see the
+        // `physical` section on the camera below. The number here is what a scene without one
+        // would use, and the volume indoors moves it.
+        exposure: 1.0,
+        exposure_mode: Some(Physical),
+        bloom_threshold: 1.6,
+        bloom_intensity: 0.22,
+        ambient_occlusion: Some((radius: 0.5, intensity: 0.9)),
+        // Soft shadows and the contact march: at four degrees the sun throws shadows the
+        // length of the terrace, and a hard edge on a shadow that long is the one thing that
+        // would give the whole picture away.
+        shadows: (distance: 90.0, soft: true, contact: true),
+        // Golden hour light is warm and the grade leans into it, a little: the tonemapper is
+        // AgX, which keeps a sun this bright from going to white paper.
+        grading: (
+            tonemapper: AgX,
+            temperature: 6900.0,
+            contrast: 1.04,
+            saturation: 1.06,
+        ),
+        depth_of_field: Some((max_radius: 18.0)),
+        motion_blur: Some((shutter: 0.6)),
+        // The terrace is in fog; the volume by the door thins it indoors.
+        fog: (density: 0.045, height: 1.2, falloff: 0.22, albedo: (1.0, 0.94, 0.86), anisotropy: 0.55),
+        seed: 19,
+    ),
+    globals: { "focus": 0.0, "fan": 0.0 },
+    entities: [
+        // ----- Sky and sun -------------------------------------------------------------------
+        (
+            name: Some("Sky"),
+            // One entity carries the atmosphere. The sun is whichever directional light casts
+            // the shadows, which is the one below.
+            sky_atmosphere: Some((
+                // A little more haze than a clear day: it is what makes the shafts visible at
+                // all, and what puts the glow around the sun.
+                mie: 6.0e-3,
+                mie_anisotropy: 0.76,
+                sun_angular_diameter: 0.545,
+            )),
+        ),
+        (
+            name: Some("Sun"),
+            // Four degrees up and across the colonnade, so the shadows run the length of the
+            // terrace and the light comes through the gaps rather than over the top.
+            transform: (rotation: (-4.0, 74.0, 0.0)),
+            directional_light: Some((
+                color: (1.0, 1.0, 1.0),
+                // Kilolux. A low sun is far dimmer than a high one, and the atmosphere reddens
+                // it on the way in rather than this doing it by hand.
+                intensity: 12.0,
+                // The sky is the ambient light here, so this is only what is left where the
+                // sky cannot see: nothing.
+                ambient: (0.0, 0.0, 0.0),
+                shadows: true,
+                temperature: 5100.0,
+                angular_diameter: 0.545,
+            )),
+        ),
+
+        // ----- The camera --------------------------------------------------------------------
+        (
+            name: Some("Camera"),
+            transform: (translation: (7.0, 1.75, 9.0), look_at: Some((0.0, 1.4, -2.0))),
+            camera: Some((
+                fov_degrees: 42.0,
+                near: 0.1,
+                far: 240.0,
+                clear_color: (0.0, 0.0, 0.0, 1.0),
+                // A 35 mm lens wide open on a full frame: shallow enough that a focus pull is
+                // something you can see, and slow enough that the whole terrace is not mush.
+                // f/2 at a thousandth, ISO 100: EV100 12, which is what a terrace lit by a
+                // four-degree sun actually meters at once the atmosphere has taken its share
+                // of the light. It shipped at 1/125 and ISO 200 -- an indoor exposure, seven
+                // stops open -- and the sample was a white rectangle until `docs/perf.md`
+                // needed a frame of it.
+                physical: Some((
+                    aperture: 2.0,
+                    shutter: 0.001,
+                    iso: 100.0,
+                    focal_length: 35.0,
+                    sensor_height: 24.0,
+                    focus_distance: 14.0,
+                    exposure_compensation: 0.0,
+                )),
+            )),
+            components: [(type: "Photographer", properties: {
+                // A slow dolly along the terrace, then the focus pull: the camera starts
+                // focused on the colonnade and ends on the robot.
+                "seconds": 20.0,
+                "from_focus": 16.0,
+                "to_focus": 5.0,
+                "pull_start": 6.0,
+                "pull_seconds": 6.0,
+                "dolly": 5.0,
+            })],
+        ),
+
+        // ----- The terrace and the room ------------------------------------------------------
+        (
+            name: Some("Terrace"),
+            transform: (translation: (0.0, 0.0, 0.0), scale: (40.0, 1.0, 40.0)),
+            mesh: Some(Plane(uv_repeat: 8.0)),
+            // Worn limestone: bright, rough, and light enough that the sun's colour is what
+            // the floor's colour looks like.
+            material: Some((base_color: (0.62, 0.58, 0.52, 1.0), roughness: 0.82, metallic: 0.0)),
+        ),
+        (
+            name: Some("Back wall"),
+            transform: (translation: (0.0, 2.6, -8.0), scale: (24.0, 5.2, 0.4)),
+            mesh: Some(Cube),
+            material: Some((base_color: (0.58, 0.55, 0.5, 1.0), roughness: 0.85)),
+        ),
+        (
+            name: Some("Room ceiling"),
+            transform: (translation: (0.0, 5.0, -11.0), scale: (24.0, 0.4, 6.4)),
+            mesh: Some(Cube),
+            material: Some((base_color: (0.5, 0.48, 0.45, 1.0), roughness: 0.9)),
+        ),
+        (
+            name: Some("Room back"),
+            transform: (translation: (0.0, 2.6, -14.0), scale: (24.0, 5.2, 0.4)),
+            mesh: Some(Cube),
+            material: Some((base_color: (0.5, 0.48, 0.45, 1.0), roughness: 0.9)),
+        ),
+        (
+            name: Some("Doorway left"),
+            transform: (translation: (-5.0, 2.6, -8.0), scale: (14.0, 5.2, 0.5)),
+            mesh: Some(Cube),
+            material: Some((base_color: (0.58, 0.55, 0.5, 1.0), roughness: 0.85)),
+        ),
+        (
+            name: Some("Doorway right"),
+            transform: (translation: (5.0, 2.6, -8.0), scale: (14.0, 5.2, 0.5)),
+            mesh: Some(Cube),
+            material: Some((base_color: (0.58, 0.55, 0.5, 1.0), roughness: 0.85)),
+        ),
+
+        // ----- The colonnade -----------------------------------------------------------------
+        //
+        // Seven columns between the sun and the terrace. The gaps are the shafts, and the
+        // shafts are the fog's doing: nothing here is a light.
+        (
+            name: Some("Column 1"),
+            transform: (translation: (-9.0, 2.4, 3.0), scale: (0.8, 4.8, 0.8)),
+            mesh: Some(Cube),
+            material: Some((base_color: (0.66, 0.62, 0.56, 1.0), roughness: 0.75)),
+        ),
+        (
+            name: Some("Column 2"),
+            transform: (translation: (-6.0, 2.4, 3.0), scale: (0.8, 4.8, 0.8)),
+            mesh: Some(Cube),
+            material: Some((base_color: (0.66, 0.62, 0.56, 1.0), roughness: 0.75)),
+        ),
+        (
+            name: Some("Column 3"),
+            transform: (translation: (-3.0, 2.4, 3.0), scale: (0.8, 4.8, 0.8)),
+            mesh: Some(Cube),
+            material: Some((base_color: (0.66, 0.62, 0.56, 1.0), roughness: 0.75)),
+        ),
+        (
+            name: Some("Column 4"),
+            transform: (translation: (0.0, 2.4, 3.0), scale: (0.8, 4.8, 0.8)),
+            mesh: Some(Cube),
+            material: Some((base_color: (0.66, 0.62, 0.56, 1.0), roughness: 0.75)),
+        ),
+        (
+            name: Some("Column 5"),
+            transform: (translation: (3.0, 2.4, 3.0), scale: (0.8, 4.8, 0.8)),
+            mesh: Some(Cube),
+            material: Some((base_color: (0.66, 0.62, 0.56, 1.0), roughness: 0.75)),
+        ),
+        (
+            name: Some("Column 6"),
+            transform: (translation: (6.0, 2.4, 3.0), scale: (0.8, 4.8, 0.8)),
+            mesh: Some(Cube),
+            material: Some((base_color: (0.66, 0.62, 0.56, 1.0), roughness: 0.75)),
+        ),
+        (
+            name: Some("Column 7"),
+            transform: (translation: (9.0, 2.4, 3.0), scale: (0.8, 4.8, 0.8)),
+            mesh: Some(Cube),
+            material: Some((base_color: (0.66, 0.62, 0.56, 1.0), roughness: 0.75)),
+        ),
+        (
+            name: Some("Architrave"),
+            transform: (translation: (0.0, 5.0, 3.0), scale: (20.0, 0.5, 1.2)),
+            mesh: Some(Cube),
+            material: Some((base_color: (0.66, 0.62, 0.56, 1.0), roughness: 0.75)),
+        ),
+
+        // ----- The props, one material extension each -----------------------------------------
+        (
+            name: Some("Car panel"),
+            // A lacquered panel: a deep red under a clear coat, which is why it has two
+            // highlights -- one the colour of the paint and one the colour of the sun.
+            transform: (translation: (-6.5, 0.9, -1.5), rotation: (0.0, 18.0, 0.0), scale: (3.2, 1.8, 0.3)),
+            mesh: Some(Cube),
+            material: Some((
+                base_color: (0.42, 0.03, 0.05, 1.0),
+                roughness: 0.34,
+                metallic: 0.0,
+                layers: (clearcoat: 1.0, clearcoat_roughness: 0.04, ior: 1.5),
+            )),
+        ),
+        (
+            name: Some("Chrome ball"),
+            transform: (translation: (-3.6, 0.8, -2.2), scale: (1.6, 1.6, 1.6)),
+            mesh: Some(Sphere),
+            material: Some((base_color: (0.95, 0.95, 0.96, 1.0), roughness: 0.04, metallic: 1.0)),
+        ),
+        (
+            name: Some("Green glass"),
+            // Transmission with a volume: what is behind it comes through green, and the
+            // shadow it throws is green as well, because a transparent caster paints the
+            // coloured shadow layer rather than only punching a hole in the depth map.
+            transform: (translation: (-1.0, 1.2, -1.0), scale: (1.4, 2.4, 0.16)),
+            mesh: Some(Cube),
+            material: Some((
+                template: Transparent,
+                base_color: (0.25, 0.85, 0.42, 0.35),
+                roughness: 0.03,
+                layers: (
+                    transmission: 0.95,
+                    thickness: 0.16,
+                    ior: 1.52,
+                    attenuation_distance: Some(0.6),
+                    attenuation_color: (0.3, 0.9, 0.45),
+                ),
+            )),
+        ),
+        (
+            name: Some("Sofa"),
+            // Velvet: a sheen layer over a dull base, so it is brightest where the surface
+            // turns away and dullest where it faces you. It is indoors, under the panel.
+            transform: (translation: (1.5, 0.45, -11.0), scale: (3.6, 0.9, 1.4)),
+            mesh: Some(Cube),
+            material: Some((
+                base_color: (0.11, 0.07, 0.16, 1.0),
+                roughness: 0.9,
+                layers: (sheen_color: (0.62, 0.42, 0.75), sheen_roughness: 0.3),
+            )),
+        ),
+        (
+            name: Some("Candle"),
+            // Wax: light goes in and comes out a centimetre away, so the lit side bleeds into
+            // the shadow side instead of stopping at the terminator.
+            transform: (translation: (-1.6, 0.9, -11.2), scale: (0.34, 0.9, 0.34)),
+            mesh: Some(Capsule(radius: 0.5, half_height: 0.5)),
+            material: Some((
+                base_color: (0.95, 0.9, 0.78, 1.0),
+                roughness: 0.55,
+                diffusion: Some("wax.diffusion.ron"),
+            )),
+        ),
+        (
+            name: Some("Bowl"),
+            // A thin film over metal: the colour depends on the angle, so it is blue at the
+            // rim and gold at the top, and it changes as the camera moves.
+            transform: (translation: (3.4, 0.5, -1.6), scale: (1.1, 0.5, 1.1)),
+            mesh: Some(Sphere),
+            material: Some((
+                base_color: (0.72, 0.73, 0.74, 1.0),
+                roughness: 0.14,
+                metallic: 1.0,
+                layers: (
+                    iridescence: 1.0,
+                    iridescence_ior: 1.45,
+                    iridescence_thickness_min: 210.0,
+                    iridescence_thickness_max: 640.0,
+                ),
+            )),
+        ),
+
+        // ----- The lights indoors --------------------------------------------------------------
+        (
+            name: Some("Panel"),
+            // A softbox over the sofa: an area light, so what it throws has a penumbra that
+            // grows with the distance to what casts it.
+            transform: (translation: (1.5, 4.4, -11.0), rotation: (-90.0, 0.0, 0.0)),
+            rect_light: Some((
+                color: (1.0, 0.97, 0.94),
+                intensity: 5200.0,
+                size: (2.4, 1.2),
+                range: 14.0,
+                temperature: 4200.0,
+            )),
+        ),
+        (
+            name: Some("Downlight"),
+            // A real luminaire's beam: the profile is a ring, so the floor under it is darker
+            // than the ring around it, which a cone with a soft edge cannot do.
+            transform: (translation: (-4.5, 4.6, -10.0), rotation: (-90.0, 0.0, 0.0)),
+            spot_light: Some((
+                color: (1.0, 0.93, 0.84),
+                intensity: 9000.0,
+                range: 16.0,
+                inner_degrees: 26.0,
+                outer_degrees: 46.0,
+                shadows: true,
+                temperature: 3000.0,
+                radius: 0.08,
+                profile: Some("downlight.ies"),
+            )),
+        ),
+
+        // ----- Indoors: a volume that changes the look ------------------------------------------
+        (
+            name: Some("Indoors"),
+            // Two stops down and almost no fog: walking in from a terrace at golden hour is
+            // exactly this, and the blend distance is what makes it happen over a stride
+            // rather than at a line on the floor.
+            transform: (translation: (0.0, 2.5, -11.0)),
+            render_volume: Some((
+                shape: Box(size: (22.0, 5.0, 6.0)),
+                blend: 1.5,
+                priority: 10,
+                overrides: (
+                    exposure: Some(0.25),
+                    fog: Some((density: 0.004, height: 1.0, falloff: 0.4, albedo: (0.9, 0.9, 0.95), anisotropy: 0.2)),
+                ),
+            )),
+        ),
+
+        // ----- The fan and the robot -------------------------------------------------------------
+        (
+            name: Some("Fan"),
+            transform: (translation: (1.5, 4.6, -11.0)),
+            components: [(type: "FanSpin", properties: { "turns_per_second": 0.45 })],
+            children: [
+                (
+                    name: Some("Fan blade A"),
+                    transform: (scale: (2.2, 0.06, 0.34)),
+                    mesh: Some(Cube),
+                    material: Some((base_color: (0.24, 0.2, 0.17, 1.0), roughness: 0.7)),
+                ),
+                (
+                    name: Some("Fan blade B"),
+                    transform: (rotation: (0.0, 90.0, 0.0), scale: (2.2, 0.06, 0.34)),
+                    mesh: Some(Cube),
+                    material: Some((base_color: (0.24, 0.2, 0.17, 1.0), roughness: 0.7)),
+                ),
+            ],
+        ),
+        (
+            name: Some("Robot"),
+            transform: (translation: (4.5, 0.0, 5.5), rotation: (0.0, 180.0, 0.0), scale: (0.6, 0.6, 0.6)),
+            mesh: Some(Gltf("models/robot.gltf")),
+            animator: Some((clip: Some("Walk"))),
+            components: [(type: "Stroll", properties: {
+                "from": 5.5, "to": -5.5, "speed": 1.1, "heading": -1.0, "at": 5.5,
+            })],
+        ),
+    ],
+)

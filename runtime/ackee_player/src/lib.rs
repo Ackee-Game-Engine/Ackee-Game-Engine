@@ -6,7 +6,7 @@
 //!              [--input input.ron] [--replay replay.ron] [--record replay.ron]
 //!              [--report report.json] [--save-dir dir]
 //!              [--frames N] [--screenshot out.png | --simulate] [--no-hot-reload] [--mute]
-//!              [--title T] [--window-size WxH] [--no-vsync] [--profile trace.json]
+//!              [--title T] [--window-size WxH] [--no-vsync] [--hdr] [--profile trace.json]
 //!              [--threads N]           (engine worker threads; 1 runs single-threaded)
 //!              [--headless-size WxH] [--frame-times WARMUP]   (with --screenshot)
 //!              [--pack game.ackpak]    (scene and input are names inside the pack)
@@ -52,7 +52,7 @@ pub struct StaticModule {
 const USAGE: &str = "usage: ackee_player --module <path>... [--graph name=dir]... [--scene level.ron [--input input.ron]] [--pack game.ackpak] \
                      [--component <Type|module.Type>]... [--replay r.ron] [--record r.ron] [--report r.json] \
                      [--save-dir dir] [--frames N] [--screenshot out.png | --simulate] [--no-hot-reload] [--mute] \
-                     [--title T] [--window-size WxH] [--no-vsync] [--profile trace.json] [--project ackee.toml] [--physics-debug] [--threads N]
+                     [--title T] [--window-size WxH] [--no-vsync] [--hdr] [--profile trace.json] [--project ackee.toml] [--physics-debug] [--threads N]
                      [--headless-size WxH] [--frame-times WARMUP]   (with --screenshot)
                      [--connect host:port | --listen addr:port]
        ackee_player [--game game.toml] [options]   (packaged game; default: game.toml next to the player)";
@@ -65,6 +65,10 @@ struct Args {
     components: Vec<String>,
     frames: Option<u64>,
     screenshot: Option<PathBuf>,
+    /// Where an offline capture writes its frames, one PNG each.
+    capture: Option<PathBuf>,
+    /// Sub-frames accumulated into each captured frame.
+    capture_samples: Option<u32>,
     hot_reload: bool,
     scene: Option<PathBuf>,
     input: Option<PathBuf>,
@@ -81,6 +85,8 @@ struct Args {
     /// Time every headless frame, leaving this many warm-up frames out of the summary.
     frame_times: Option<u64>,
     vsync: bool,
+    /// `[window] hdr` from the project, or `--hdr` on the command line.
+    hdr: bool,
     profile: Option<PathBuf>,
     pack: Option<PathBuf>,
     game: Option<PathBuf>,
@@ -108,6 +114,7 @@ fn parse_args() -> Result<Args, String> {
     let mut args = Args {
         hot_reload: true,
         vsync: true,
+        hdr: false,
         ..Default::default()
     };
     let mut it = std::env::args().skip(1);
@@ -129,6 +136,15 @@ fn parse_args() -> Result<Args, String> {
                 );
             }
             "--screenshot" => args.screenshot = Some(value("--screenshot")?.into()),
+            "--capture" => args.capture = Some(value("--capture")?.into()),
+            "--capture-samples" => {
+                let value = value("--capture-samples")?;
+                args.capture_samples = Some(
+                    value
+                        .parse()
+                        .map_err(|_| format!("--capture-samples wants a number, not `{value}`"))?,
+                );
+            }
             "--no-hot-reload" => args.hot_reload = false,
             "--scene" => args.scene = Some(value("--scene")?.into()),
             "--input" => args.input = Some(value("--input")?.into()),
@@ -169,6 +185,7 @@ fn parse_args() -> Result<Args, String> {
                 );
             }
             "--no-vsync" => args.vsync = false,
+            "--hdr" => args.hdr = true,
             "--physics-debug" => args.physics_debug = true,
             "--profile" => args.profile = Some(value("--profile")?.into()),
             "--pack" => args.pack = Some(value("--pack")?.into()),
@@ -266,6 +283,7 @@ fn apply_launcher(args: &mut Args, path: &Path) -> Result<(), String> {
     args.window_size
         .get_or_insert((config.window.width, config.window.height));
     args.vsync &= config.window.vsync;
+    args.hdr = config.window.hdr;
     if args.save_dir.is_none() {
         args.save_dir =
             Some(user_save_dir(&config.game.name).unwrap_or_else(|| base.join("saves")));
@@ -426,6 +444,7 @@ fn window_config(args: &Args, default_title: String) -> WindowConfig {
         width,
         height,
         vsync: args.vsync,
+        hdr: args.hdr,
         ..defaults
     }
 }
@@ -473,16 +492,18 @@ fn run(static_modules: &[StaticModule]) -> Result<(), String> {
     if args.connect.is_some() && args.listen.is_some() {
         return Err("--connect and --listen can't be used together".into());
     }
-    // Both only mean anything for the offscreen render a screenshot run does.
-    if args.screenshot.is_none() {
-        for (given, name) in [
-            (args.headless_size.is_some(), "--headless-size"),
-            (args.frame_times.is_some(), "--frame-times"),
-        ] {
-            if given {
-                return Err(format!("{name} needs --screenshot"));
-            }
+    // Both only mean anything for an offscreen render. A screenshot is one; so is a capture,
+    // which is the same loop keeping every frame -- and `ackee render` passes `--headless-size`
+    // with `--capture` and nothing else, so leaving a capture out here made that command
+    // impossible to run at all.
+    if args.screenshot.is_none() && args.capture.is_none() {
+        if args.headless_size.is_some() {
+            return Err("--headless-size needs --screenshot or --capture".into());
         }
+    }
+    // Frame times are the screenshot run's alone: a capture is not timing anything.
+    if args.screenshot.is_none() && args.frame_times.is_some() {
+        return Err("--frame-times needs --screenshot".into());
     }
     // Resolve the server's address now, so a bad name fails before a window opens.
     let connect = args
@@ -537,7 +558,7 @@ fn run(static_modules: &[StaticModule]) -> Result<(), String> {
         .map(|name| resolve_component(host, name))
         .collect::<Result<Vec<_>, _>>()?;
 
-    let headless = args.screenshot.is_some() || args.simulate;
+    let headless = args.screenshot.is_some() || args.simulate || args.capture.is_some();
     let content = args.pack.as_deref().map(mount_pack).transpose()?;
     match &args.scene {
         Some(scene) => {
@@ -695,6 +716,30 @@ fn run(static_modules: &[StaticModule]) -> Result<(), String> {
         let frames = args.frames.unwrap_or(600);
         app.run_simulation(frames).map_err(|e| e.to_string())?;
         println!("simulated {frames} frames");
+        return Ok(());
+    }
+    if let Some(directory) = args.capture {
+        // A capture is a screenshot run that keeps every frame, at whatever resolution and
+        // however many samples someone is willing to wait for.
+        let (width, height) = args.headless_size.unwrap_or((1920, 1080));
+        let frames = args.frames.unwrap_or(60);
+        let samples = args.capture_samples.unwrap_or(1).max(1);
+        std::fs::create_dir_all(&directory)
+            .map_err(|e| format!("cannot make {}: {e}", directory.display()))?;
+        let mut written = 0u64;
+        app.run_capture(width, height, frames, samples, |frame, image| {
+            let path = directory.join(format!("frame_{frame:05}.png"));
+            image.save_png(&path).map_err(|e| {
+                ackee_engine::EngineError::Message(format!("cannot write {}: {e}", path.display()))
+            })?;
+            written += 1;
+            Ok(())
+        })
+        .map_err(|e| e.to_string())?;
+        println!(
+            "captured {written} frames at {width}x{height}, {samples} samples each, into {}",
+            directory.display()
+        );
         return Ok(());
     }
     match args.screenshot {

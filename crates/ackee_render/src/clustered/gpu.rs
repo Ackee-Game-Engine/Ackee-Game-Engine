@@ -11,7 +11,7 @@ use super::{
 };
 
 /// Bytes per light in the shaders' `LocalLight`.
-pub(crate) const LIGHT_BYTES: usize = 64;
+pub(crate) const LIGHT_BYTES: usize = 96;
 /// Downlevel: cluster ranges are a texture this wide (one row per depth slice).
 const RANGE_TEXTURE_WIDTH: u32 = 144;
 /// Downlevel: cluster light indices are a texture this wide.
@@ -34,6 +34,29 @@ pub(crate) fn frame_layout(
     ray_query: bool,
     mesh_shaders: bool,
 ) -> wgpu::BindGroupLayout {
+    let entries = frame_layout_entries(full, ray_query, mesh_shaders);
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some(if full {
+            "ackee frame layout (full)"
+        } else {
+            "ackee frame layout (downlevel)"
+        }),
+        entries: &entries,
+    })
+}
+
+/// The frame group's entries, without a device to build them into.
+///
+/// Its own function so the tier's sampled-texture budget can be counted without a GPU. The
+/// Downlevel tier is promised sixteen a fragment stage and the forward pass binds this group
+/// and the material group, so the two together have to fit. A layout that does not fit is a
+/// device that cannot create the forward pipeline at all -- and the devices it happens on are
+/// exactly the ones a desktop test machine does not have.
+pub(crate) fn frame_layout_entries(
+    full: bool,
+    ray_query: bool,
+    mesh_shaders: bool,
+) -> Vec<wgpu::BindGroupLayoutEntry> {
     // The Full tier lights the voxel clipmap from this group in a compute pass
     // (`voxel_inject.wgsl`), so its entries are visible there too. The Downlevel tier has no
     // compute at all, and its GL backend rejects the flag.
@@ -201,14 +224,64 @@ pub(crate) fn frame_layout(
     if full && ray_query {
         entries.push(atlas(19));
     }
-    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-        label: Some(if full {
-            "ackee frame layout (full)"
-        } else {
-            "ackee frame layout (downlevel)"
-        }),
-        entries: &entries,
-    })
+    // The lit frame, for what a transmissive surface shows through itself; the photometric
+    // profiles a spot light can be shaped by; what the contact march left of the main light;
+    // and what a transparent caster tinted of it, per cascade.
+    if full {
+        let array = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: fragment,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::D2Array,
+                multisampled: false,
+            },
+            count: None,
+        };
+        entries.push(atlas(20));
+        entries.push(array(21));
+        entries.push(atlas(22));
+        entries.push(array(23));
+    }
+    // The sky-view table lights both tiers; the two froxel volumes -- the atmosphere's and
+    // the fog's -- are read only by the Full tier's shading, and the Downlevel tier's sixteen
+    // sampled textures a stage are too few to spend on ones nothing samples.
+    entries.push(atlas(24));
+    entries.push(wgpu::BindGroupLayoutEntry {
+        binding: 26,
+        visibility: fragment,
+        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+        count: None,
+    });
+    if full {
+        let froxels = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: fragment,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::D3,
+                multisampled: false,
+            },
+            count: None,
+        };
+        entries.push(froxels(25));
+        entries.push(froxels(27));
+        // The decals: the list, and the two arrays their images live in.
+        entries.push(buffer(28, wgpu::BufferBindingType::Uniform));
+        let decal_array = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: fragment,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::D2Array,
+                multisampled: false,
+            },
+            count: None,
+        };
+        entries.push(decal_array(29));
+        entries.push(decal_array(30));
+    }
+    entries
 }
 
 /// The frame bind group's resources besides the lights and cluster lists.
@@ -231,6 +304,33 @@ pub(crate) struct FrameResources<'a> {
     /// The ray-traced reflections, denoised, on a device that has ray queries. `None` leaves
     /// binding 19 out, as a layout built without the capability does.
     pub traced_reflections: Option<&'a wgpu::TextureView>,
+    /// The lit frame a transmissive surface shows through itself. The Full tier only, like
+    /// the probes; `None` leaves binding 20 out.
+    pub scene_colour: Option<&'a wgpu::TextureView>,
+    /// The photometric profiles spot lights can be shaped by, as an array texture. The Full
+    /// tier only; `None` leaves binding 21 out.
+    pub photometric_profiles: Option<&'a wgpu::TextureView>,
+    /// What the screen-space contact march left of the main light, or a 1x1 white texture
+    /// where it did not run. The Full tier only; `None` leaves binding 22 out.
+    pub contact_shadows: Option<&'a wgpu::TextureView>,
+    /// What a transparent caster left of the main light, one layer per cascade. The Full tier
+    /// only; `None` leaves binding 23 out.
+    pub shadow_tint: Option<&'a wgpu::TextureView>,
+    /// The procedural sky as a lat-long table, the aerial-perspective froxels, and the sampler
+    /// both are read with. Bound on every tier; 1x1 where a scene has no atmosphere.
+    pub sky_view: &'a wgpu::TextureView,
+    /// The aerial-perspective froxels and the fog's, the Full tier only: `None` leaves
+    /// bindings 25 and 27 out, as the Downlevel layout does.
+    pub aerial_perspective: Option<&'a wgpu::TextureView>,
+    pub sky_sampler: &'a wgpu::Sampler,
+    pub fog: Option<&'a wgpu::TextureView>,
+    /// The frame's decals and the two arrays their images live in. The Full tier only;
+    /// `None` leaves bindings 28 to 30 out.
+    pub decals: Option<(
+        &'a wgpu::Buffer,
+        &'a wgpu::TextureView,
+        &'a wgpu::TextureView,
+    )>,
 }
 
 /// The compute shaders' preprocessed sources.
@@ -457,6 +557,15 @@ impl ClusterData {
             reflections,
             reflection_probes,
             traced_reflections,
+            scene_colour,
+            photometric_profiles,
+            contact_shadows,
+            shadow_tint,
+            sky_view,
+            aerial_perspective,
+            sky_sampler,
+            fog,
+            decals,
         } = resources;
         let views;
         let cluster_entries: [wgpu::BindingResource<'_>; 3] = match self {
@@ -553,6 +662,64 @@ impl ClusterData {
             entries.push(wgpu::BindGroupEntry {
                 binding: 19,
                 resource: wgpu::BindingResource::TextureView(traced_reflections),
+            });
+        }
+        if let Some(scene_colour) = scene_colour {
+            entries.push(wgpu::BindGroupEntry {
+                binding: 20,
+                resource: wgpu::BindingResource::TextureView(scene_colour),
+            });
+        }
+        if let Some(profiles) = photometric_profiles {
+            entries.push(wgpu::BindGroupEntry {
+                binding: 21,
+                resource: wgpu::BindingResource::TextureView(profiles),
+            });
+        }
+        if let Some(contact) = contact_shadows {
+            entries.push(wgpu::BindGroupEntry {
+                binding: 22,
+                resource: wgpu::BindingResource::TextureView(contact),
+            });
+        }
+        if let Some(tint) = shadow_tint {
+            entries.push(wgpu::BindGroupEntry {
+                binding: 23,
+                resource: wgpu::BindingResource::TextureView(tint),
+            });
+        }
+        entries.push(wgpu::BindGroupEntry {
+            binding: 24,
+            resource: wgpu::BindingResource::TextureView(sky_view),
+        });
+        entries.push(wgpu::BindGroupEntry {
+            binding: 26,
+            resource: wgpu::BindingResource::Sampler(sky_sampler),
+        });
+        if let Some(aerial) = aerial_perspective {
+            entries.push(wgpu::BindGroupEntry {
+                binding: 25,
+                resource: wgpu::BindingResource::TextureView(aerial),
+            });
+        }
+        if let Some(fog) = fog {
+            entries.push(wgpu::BindGroupEntry {
+                binding: 27,
+                resource: wgpu::BindingResource::TextureView(fog),
+            });
+        }
+        if let Some((list, albedo, normal)) = decals {
+            entries.push(wgpu::BindGroupEntry {
+                binding: 28,
+                resource: list.as_entire_binding(),
+            });
+            entries.push(wgpu::BindGroupEntry {
+                binding: 29,
+                resource: wgpu::BindingResource::TextureView(albedo),
+            });
+            entries.push(wgpu::BindGroupEntry {
+                binding: 30,
+                resource: wgpu::BindingResource::TextureView(normal),
             });
         }
         if let Some((probe_frame, atlases)) = probes {

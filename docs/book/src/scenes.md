@@ -32,7 +32,7 @@ game's *asset directory*. Keep everything the game loads inside it: that directo
 
 | Field | Default | Meaning |
 |---|---|---|
-| `skybox` | none | An equirectangular `.hdr` image: the sky, and the light it gives ([Rendering](rendering.md#sky-and-image-based-lighting)) |
+| `skybox` | none | An equirectangular `.hdr` image: the sky, and the light it gives ([Rendering](rendering.md#an-hdr-image)) |
 | `sky_intensity` | `1.0` | Brightness multiplier for the sky and its light |
 | `exposure` | `1.0` | Brightness multiplier before tonemapping |
 | `bloom_threshold` | `1.0` | HDR brightness where bloom starts |
@@ -42,10 +42,20 @@ game's *asset directory*. Keep everything the game loads inside it: that directo
 | `anti_aliasing` | `None` | `Fxaa` or `Taa` smooth jagged edges ([Rendering](rendering.md#ambient-occlusion-and-anti-aliasing)) |
 | `dynamic_gi` | `false` | Indirect light that follows the scene as it changes ([Rendering](rendering.md#turning-it-on)). Ignored on WebGL2-class GPUs |
 | `reflections` | `false` | Smooth surfaces mirror what is on the screen ([Rendering](rendering.md#reflections)). Ignored on WebGL2-class GPUs |
-
-An entity can also carry `reflection_probe: Some((size: (10.0, 6.0, 10.0), blend: 1.0))`: smooth surfaces in that box reflect the room around the probe rather than the sky ([Rendering](rendering.md#reflection-probes)).
+| `exposure_mode` | none | `Physical` meters from the camera's lens, `Auto((min_ev: -2.0, max_ev: 16.0))` from the frame ([Rendering](rendering.md#exposure)) |
+| `grading` | neutral | The tonemapper, the colour grade and the film effects ([Rendering](rendering.md#the-exposure-the-curve-and-the-grade)) |
+| `depth_of_field` | none | `Some((max_radius: 18.0))`; the camera's `focus_distance` is where the focus plane is ([Rendering](rendering.md#depth-of-field-and-motion-blur)) |
+| `motion_blur` | none | `Some((shutter: 0.5))` ([Rendering](rendering.md#depth-of-field-and-motion-blur)) |
+| `shadows` | `(distance: 80.0)` | How far the main light casts, and whether its shadows are soft and have contact ([Rendering](rendering.md#softer-and-in-contact)) |
+| `fog` | none | `(density: 0.02, albedo: (1.0, 1.0, 1.0))`; density 0 is no fog ([Rendering](rendering.md#fog)) |
+| `virtual_geometry` | defaults | Cluster error and page budget ([GPU-driven rendering](gpu-driven.md)) |
+| `parameters` | none | Named `vec4`s materials multiply by ([Rendering](rendering.md#global-material-parameters)) |
 | `gravity` | `(0.0, -9.81, 0.0)` | Physics gravity |
 | `seed` | `1` | Seed of the gameplay random generator |
+
+An entity can also carry `reflection_probe: Some((size: (10.0, 6.0, 10.0), blend: 1.0))`: smooth surfaces in that box reflect the room around the probe rather than the sky ([Rendering](rendering.md#reflection-probes)).
+
+Every one of these can be overridden inside a box or a sphere by a [render volume](rendering.md#volumes-and-profiles), which is how a scene changes its look when the camera walks indoors.
 
 ## Globals
 
@@ -64,6 +74,11 @@ Every field is optional.
 | `transform` | `translation`, `rotation` (Euler degrees: pitch, yaw, roll), `scale`, `look_at` |
 | `mesh`, `material` | [3D rendering](rendering.md) |
 | `camera`, `directional_light`, `point_light`, `spot_light` | [3D rendering](rendering.md) |
+| `rect_light`, `disc_light` | [Area lights](rendering.md#area-lights) |
+| `sky_atmosphere` | [A computed sky](rendering.md#a-computed-one) |
+| `render_volume` | [Volumes and profiles](rendering.md#volumes-and-profiles) |
+| `fog_volume` | [Fog volumes](rendering.md#fog-volumes) |
+| `decal` | [Decals](rendering.md#decals) |
 | `light_probes` | [Baked lighting](rendering.md#baked-lighting) |
 | `camera_2d`, `sprite` | [2D games and sprites](sprites.md) |
 | `particles` | [Particles](particles.md) |

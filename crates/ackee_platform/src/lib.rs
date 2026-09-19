@@ -23,6 +23,9 @@ pub struct WindowConfig {
     /// Wait for the display's refresh when presenting.
     pub vsync: bool,
     pub resizable: bool,
+    /// Take an HDR surface where the display offers one. A display that has none gets the
+    /// sRGB surface it always had, so this is a preference rather than a requirement.
+    pub hdr: bool,
 }
 
 impl Default for WindowConfig {
@@ -33,6 +36,7 @@ impl Default for WindowConfig {
             height: 720,
             vsync: true,
             resizable: true,
+            hdr: false,
         }
     }
 }

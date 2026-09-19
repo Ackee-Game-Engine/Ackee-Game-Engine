@@ -190,8 +190,8 @@ fn shaders_reload_from_disk_and_bad_edits_keep_the_old_shaders() {
     let shading = dir.join("common/forward_shading.wgsl");
     edit(
         &shading,
-        "let color = direct * PI + ambient + material.emissive.rgb * emissive_map;",
-        "let color = vec3<f32>(0.0, 0.5, 0.0);",
+        "var color = direct * PI + ambient + material_emissive_factor() * emissive_map;",
+        "var color = vec3<f32>(0.0, 0.5, 0.0);",
         Duration::from_secs(2),
     );
     assert!(renderer.poll_shader_changes());
@@ -205,8 +205,8 @@ fn shaders_reload_from_disk_and_bad_edits_keep_the_old_shaders() {
     // A WGSL error is reported and rendering keeps the green shader.
     edit(
         &shading,
-        "let color = vec3<f32>(0.0, 0.5, 0.0);",
-        "let color = oops;",
+        "var color = vec3<f32>(0.0, 0.5, 0.0);",
+        "var color = oops;",
         Duration::from_secs(4),
     );
     assert!(renderer.poll_shader_changes());

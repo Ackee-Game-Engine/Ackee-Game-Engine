@@ -54,6 +54,9 @@ pub(crate) struct RayMaterial {
     /// x: the emissive map's slot, y: a bit per map that uses the second UV set, z: the
     /// template (`MaterialTemplate as u32`), w: 1 when the material is double sided
     extra: [u32; 4],
+    /// The global material parameters this material multiplies by, as slot + 1 (0: none):
+    /// x base colour, y roughness, z emissive. The same codes the rasterized path uses.
+    parameters: [u32; 4],
 }
 
 /// What a [`RayMaterial`] texture slot holds when the material has no map of that kind.
@@ -71,6 +74,7 @@ impl RayMaterial {
             params: [0.0, 0.95, 1.0, 1.0],
             textures: [NO_TEXTURE; 4],
             extra: [NO_TEXTURE, 0, 0, 0],
+            parameters: [0; 4],
         }
     }
 }
@@ -111,6 +115,12 @@ impl RayMaterial {
                 uv1,
                 desc.template as u32,
                 u32::from(desc.double_sided),
+            ],
+            parameters: [
+                crate::parameters::slot_code(desc.base_color_parameter),
+                crate::parameters::slot_code(desc.roughness_parameter),
+                crate::parameters::slot_code(desc.emissive_parameter),
+                0,
             ],
         }
     }
@@ -548,6 +558,7 @@ impl RayScene {
         device: &wgpu::Device,
         arena: &GeometryArena,
         textures: &[&wgpu::TextureView],
+        parameters: &wgpu::Buffer,
     ) -> wgpu::BindGroup {
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("ackee ray scene"),
@@ -580,6 +591,10 @@ impl RayScene {
                 wgpu::BindGroupEntry {
                     binding: 6,
                     resource: self.tlas.as_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 7,
+                    resource: parameters.as_entire_binding(),
                 },
             ],
         })
@@ -1252,6 +1267,10 @@ fn scene_layout(device: &wgpu::Device, texture_capacity: u32) -> wgpu::BindGroup
                 },
                 count: None,
             },
+            // The global material parameters, the same buffer the rasterized materials bind --
+            // as storage here, because a bind group may not hold both a binding array (the
+            // bindless textures above) and a uniform buffer.
+            storage(7),
         ],
     })
 }
@@ -1346,12 +1365,17 @@ mod tests {
             params: [0.0, 0.6, 1.0, 1.0],
             textures: [NO_TEXTURE; 4],
             extra: [NO_TEXTURE, 0, 0, 0],
+            parameters: [0; 4],
         };
         assert!(bare.textures.iter().all(|&slot| slot == NO_TEXTURE));
         assert_eq!(bare.extra[0], NO_TEXTURE);
+        assert!(
+            bare.parameters.iter().all(|&code| code == 0),
+            "a material that names no global parameter multiplies by nothing"
+        );
         // The shader reads the table as a tightly packed array, so its stride must be the
         // struct's size with no padding surprises.
-        assert_eq!(size_of::<RayMaterial>(), 80);
+        assert_eq!(size_of::<RayMaterial>(), 96);
         assert_eq!(align_of::<RayMaterial>(), 4);
     }
 

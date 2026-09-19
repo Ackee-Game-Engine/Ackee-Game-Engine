@@ -1,0 +1,768 @@
+//! The procedural sky's tables, rebuilt on the GPU each frame.
+//!
+//! The model is Hillaire's and lives in `shaders/atmosphere.wgsl`; this owns the textures it
+//! writes into, the pipelines that write them and the order they run in. There are four:
+//!
+//! | table | size | what it holds |
+//! |---|---|---|
+//! | transmittance | 256 x 64 | what survives the trip out of the air, by altitude and angle |
+//! | multiple scattering | 32 x 32 | the light that has already bounced, as a factor |
+//! | sky view | 256 x 128, 8 mips | the sky itself, lat-long; its mips are the blurred sky |
+//! | aerial perspective | 32 x 32 x 32 | what the air between here and there adds and takes |
+//!
+//! Each reads the ones above it, so they run in that order, and none of them is expensive: the
+//! whole chain is about three million steps of a ray march spread over four tiny targets.
+//!
+//! Both tiers build them with fragment passes. The Full tier could use compute and would save
+//! a little, but the saving is under a tenth of a millisecond on tables this size and one code
+//! path is worth more than that.
+
+use ackee_core::math::{Mat4, Vec3};
+use bytemuck::{Pod, Zeroable};
+
+/// The transmittance table: cosine with straight up across, altitude down.
+pub const TRANSMITTANCE_SIZE: (u32, u32) = (256, 64);
+/// The multiple-scattering table, on the same axes.
+pub const MULTISCATTER_SIZE: u32 = 32;
+/// The sky itself, as a lat-long image with the horizon stretched.
+pub const SKY_VIEW_SIZE: (u32, u32) = (256, 128);
+/// Mips of it. The last is two texels, which is the sky averaged over each half of the world,
+/// and the ambient light reads a mip a little below that.
+pub const SKY_VIEW_MIPS: u32 = 8;
+/// The aerial-perspective froxels: a cube of the view frustum.
+pub const AERIAL_SIZE: u32 = 32;
+/// How far it reaches, in kilometres. Past this a surface takes the furthest slice, which is
+/// what a mountain on the horizon should look like anyway.
+pub const AERIAL_DISTANCE_KM: f32 = 32.0;
+
+const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+
+/// The sky the renderer draws, as a scene describes it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AtmosphereSettings {
+    pub air: ackee_asset::atmosphere::Atmosphere,
+    /// How high the camera is above the ground, in kilometres. A scene in metres near the
+    /// origin leaves this at zero and is at sea level.
+    pub altitude_km: f32,
+    /// How wide the sun looks, in degrees. The real one is about half a degree.
+    pub sun_angular_diameter: f32,
+    /// How much darker the sun's rim is than its middle, from 0 (a flat disc) to 1.
+    pub limb_darkening: f32,
+    /// How wide the moon looks, in degrees. Zero draws no moon.
+    pub moon_angular_diameter: f32,
+}
+
+impl Default for AtmosphereSettings {
+    fn default() -> Self {
+        Self {
+            air: ackee_asset::atmosphere::Atmosphere::default(),
+            altitude_km: 0.0,
+            sun_angular_diameter: 0.545,
+            limb_darkening: 0.6,
+            moon_angular_diameter: 0.52,
+        }
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct Params {
+    inverse_view_proj: [[f32; 4]; 4],
+    rayleigh: [f32; 4],
+    mie: [f32; 4],
+    ozone: [f32; 4],
+    ground: [f32; 4],
+    planet: [f32; 4],
+    sun: [f32; 4],
+    sun_colour: [f32; 4],
+    moon: [f32; 4],
+    moon_colour: [f32; 4],
+    camera: [f32; 4],
+    fog: [f32; 4],
+}
+
+/// What a frame tells the tables about where the sun is and who is looking.
+pub(crate) struct AtmosphereFrame {
+    pub settings: AtmosphereSettings,
+    pub view_proj: Mat4,
+    pub camera: Vec3,
+    /// The direction towards the sun, and its colour times its intensity.
+    pub sun: Vec3,
+    pub sun_colour: [f32; 3],
+    /// The same for a second directional light, if the scene has one: the moon.
+    pub moon: Option<(Vec3, [f32; 3])>,
+    /// The frame's size, and whether there is fog between the camera and the sky.
+    pub size: (u32, u32),
+    pub fog: bool,
+}
+
+/// The tables, and everything that writes them.
+pub(crate) struct AtmosphereGpu {
+    params: wgpu::Buffer,
+    /// One buffer per aerial slice: a queue write lands before every command recorded this
+    /// frame, so thirty-two slices cannot share one.
+    slice_params: Vec<wgpu::Buffer>,
+    transmittance: wgpu::TextureView,
+    multiscatter: wgpu::TextureView,
+    sky_view: wgpu::TextureView,
+    sky_view_mips: Vec<wgpu::TextureView>,
+    aerial: wgpu::TextureView,
+    /// 1x1 black, bound where a scene has no atmosphere: sampling it costs a texel and reads
+    /// as "no sky", which is what the shading should see.
+    empty_2d: wgpu::TextureView,
+    empty_3d: wgpu::TextureView,
+    sampler: wgpu::Sampler,
+    transmittance_group: wgpu::BindGroup,
+    multiscatter_group: wgpu::BindGroup,
+    sky_group: wgpu::BindGroup,
+    slice_groups: Vec<wgpu::BindGroup>,
+    background_group: wgpu::BindGroup,
+    downsample_groups: Vec<wgpu::BindGroup>,
+    pipelines: Pipelines,
+    /// Whether the scene has asked for a procedural sky.
+    pub enabled: bool,
+}
+
+struct Pipelines {
+    transmittance: wgpu::RenderPipeline,
+    multiscatter: wgpu::RenderPipeline,
+    sky_view: wgpu::RenderPipeline,
+    aerial: wgpu::RenderPipeline,
+    background: wgpu::RenderPipeline,
+    downsample: wgpu::RenderPipeline,
+}
+
+/// The four preprocessed variants of `atmosphere.wgsl`. They differ only in which tables they
+/// are allowed to read, which is what keeps a pass from sampling the target it is writing.
+pub(crate) struct AtmosphereShaders<'a> {
+    pub transmittance: &'a str,
+    pub multiscatter: &'a str,
+    pub sky: &'a str,
+    pub background: &'a str,
+}
+
+impl AtmosphereGpu {
+    pub fn new(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        fog: &wgpu::TextureView,
+        shaders: &AtmosphereShaders<'_>,
+        cache: Option<&wgpu::PipelineCache>,
+    ) -> Self {
+        let table = |label, width: u32, height: u32, mips: u32| {
+            device.create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size: wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: mips,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: FORMAT,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            })
+        };
+        let transmittance = table(
+            "ackee atmosphere transmittance",
+            TRANSMITTANCE_SIZE.0,
+            TRANSMITTANCE_SIZE.1,
+            1,
+        );
+        let multiscatter = table(
+            "ackee atmosphere multiple scattering",
+            MULTISCATTER_SIZE,
+            MULTISCATTER_SIZE,
+            1,
+        );
+        let sky_view = table(
+            "ackee sky view",
+            SKY_VIEW_SIZE.0,
+            SKY_VIEW_SIZE.1,
+            SKY_VIEW_MIPS,
+        );
+        let aerial = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("ackee aerial perspective"),
+            size: wgpu::Extent3d {
+                width: AERIAL_SIZE,
+                height: AERIAL_SIZE,
+                depth_or_array_layers: AERIAL_SIZE,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D3,
+            format: FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+
+        let mip = |texture: &wgpu::Texture, level: u32| {
+            texture.create_view(&wgpu::TextureViewDescriptor {
+                base_mip_level: level,
+                mip_level_count: Some(1),
+                ..Default::default()
+            })
+        };
+        let sky_view_mips: Vec<wgpu::TextureView> =
+            (0..SKY_VIEW_MIPS).map(|l| mip(&sky_view, l)).collect();
+        // Every mip but the last, as a source: the downsample chain reads level n and writes
+        // level n + 1, and a view of one level is what keeps those apart.
+        let transmittance_view = transmittance.create_view(&Default::default());
+        let multiscatter_view = multiscatter.create_view(&Default::default());
+        let sky_view_view = sky_view.create_view(&Default::default());
+        let aerial_view = aerial.create_view(&wgpu::TextureViewDescriptor {
+            dimension: Some(wgpu::TextureViewDimension::D3),
+            ..Default::default()
+        });
+
+        let params = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("ackee atmosphere params"),
+            size: size_of::<Params>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let slice_params: Vec<wgpu::Buffer> = (0..AERIAL_SIZE)
+            .map(|i| {
+                device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some(&format!("ackee aerial slice {i}")),
+                    size: size_of::<Params>() as u64,
+                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                })
+            })
+            .collect();
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("ackee atmosphere sampler"),
+            // Clamped on every axis. The transmittance and multiple-scattering tables run
+            // from straight down to straight up, and a wrap there would answer a lookup at
+            // the zenith with the value for a ray into the ground -- which is black, and was
+            // exactly the bug that halved the light under a midday sun. The sky-view table
+            // wraps in azimuth, but its first and last columns are the same direction, so
+            // clamping them costs a texel of blending at the seam and nothing else.
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            address_mode_w: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            ..Default::default()
+        });
+
+        let empty = crate::environment::empty_texture(device, queue);
+        let empty_3d = crate::environment::empty_3d_texture(device, queue);
+
+        let layouts = Layouts::new(device);
+        let group = |label, layout: &wgpu::BindGroupLayout, entries: Vec<wgpu::BindGroupEntry>| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some(label),
+                layout,
+                entries: &entries,
+            })
+        };
+        let sampler_entry = sampler_entry(&sampler);
+        let transmittance_group = group(
+            "ackee atmosphere transmittance",
+            &layouts.params_only,
+            vec![uniform(&params), sampler_entry.clone()],
+        );
+        let multiscatter_group = group(
+            "ackee atmosphere multiple scattering",
+            &layouts.with_transmittance,
+            vec![
+                uniform(&params),
+                sampler_entry.clone(),
+                texture_entry(2, &transmittance_view),
+            ],
+        );
+        let sky_group = group(
+            "ackee sky view",
+            &layouts.with_both,
+            vec![
+                uniform(&params),
+                sampler_entry.clone(),
+                texture_entry(2, &transmittance_view),
+                texture_entry(3, &multiscatter_view),
+            ],
+        );
+        let slice_groups = slice_params
+            .iter()
+            .map(|buffer| {
+                group(
+                    "ackee aerial perspective slice",
+                    &layouts.with_both,
+                    vec![
+                        uniform(buffer),
+                        sampler_entry.clone(),
+                        texture_entry(2, &transmittance_view),
+                        texture_entry(3, &multiscatter_view),
+                    ],
+                )
+            })
+            .collect();
+        let background_group = group(
+            "ackee sky background",
+            &layouts.with_sky_view,
+            vec![
+                uniform(&params),
+                sampler_entry.clone(),
+                texture_entry(2, &transmittance_view),
+                texture_entry(4, &sky_view_view),
+                texture_entry(5, fog),
+            ],
+        );
+        let downsample_groups = (0..SKY_VIEW_MIPS - 1)
+            .map(|level| {
+                group(
+                    "ackee sky view downsample",
+                    &layouts.downsample,
+                    vec![
+                        uniform(&params),
+                        sampler_entry.clone(),
+                        texture_entry(4, &sky_view_mips[level as usize]),
+                    ],
+                )
+            })
+            .collect();
+
+        let pipelines = Pipelines::new(device, shaders, &layouts, cache);
+        Self {
+            params,
+            slice_params,
+            transmittance: transmittance_view,
+            multiscatter: multiscatter_view,
+            sky_view: sky_view_view,
+            sky_view_mips,
+            aerial: aerial_view,
+            empty_2d: empty,
+            empty_3d,
+            sampler,
+            transmittance_group,
+            multiscatter_group,
+            sky_group,
+            slice_groups,
+            background_group,
+            downsample_groups,
+            pipelines,
+            enabled: false,
+        }
+    }
+
+    /// Rebuilds the pipelines from new shader source, for a shader reload.
+    pub fn rebuild_pipelines(
+        &mut self,
+        device: &wgpu::Device,
+        shaders: &AtmosphereShaders<'_>,
+        cache: Option<&wgpu::PipelineCache>,
+    ) {
+        let layouts = Layouts::new(device);
+        self.pipelines = Pipelines::new(device, shaders, &layouts, cache);
+    }
+
+    /// The sky as a lat-long image, or 1x1 black where the scene has no atmosphere.
+    pub fn sky_view(&self) -> &wgpu::TextureView {
+        match self.enabled {
+            true => &self.sky_view,
+            false => &self.empty_2d,
+        }
+    }
+
+    /// The aerial-perspective froxels, or a 1x1x1 that adds nothing and takes nothing.
+    pub fn aerial(&self) -> &wgpu::TextureView {
+        match self.enabled {
+            true => &self.aerial,
+            false => &self.empty_3d,
+        }
+    }
+
+    pub fn sampler(&self) -> &wgpu::Sampler {
+        &self.sampler
+    }
+
+    /// Writes this frame's parameters, including one copy per aerial slice.
+    pub fn prepare(&self, queue: &wgpu::Queue, frame: &AtmosphereFrame) {
+        let air = &frame.settings.air;
+        let moon = frame.moon.unwrap_or((Vec3::NEG_Y, [0.0; 3]));
+        let mut params = Params {
+            inverse_view_proj: frame.view_proj.inverse().to_cols_array_2d(),
+            rayleigh: [
+                air.rayleigh_scattering[0],
+                air.rayleigh_scattering[1],
+                air.rayleigh_scattering[2],
+                air.rayleigh_height.max(1e-3),
+            ],
+            mie: [
+                air.mie_scattering,
+                air.mie_absorption,
+                air.mie_height.max(1e-3),
+                air.mie_anisotropy,
+            ],
+            ozone: [
+                air.ozone_absorption[0],
+                air.ozone_absorption[1],
+                air.ozone_absorption[2],
+                air.ozone_centre,
+            ],
+            ground: [
+                air.ground_albedo[0],
+                air.ground_albedo[1],
+                air.ground_albedo[2],
+                air.ozone_width.max(1e-3),
+            ],
+            planet: [
+                air.planet_radius,
+                air.top_radius(),
+                frame.settings.altitude_km.max(0.0),
+                AERIAL_DISTANCE_KM,
+            ],
+            sun: [
+                frame.sun.x,
+                frame.sun.y,
+                frame.sun.z,
+                frame.settings.sun_angular_diameter.to_radians(),
+            ],
+            sun_colour: [
+                frame.sun_colour[0],
+                frame.sun_colour[1],
+                frame.sun_colour[2],
+                frame.settings.limb_darkening.clamp(0.0, 1.0),
+            ],
+            moon: [
+                moon.0.x,
+                moon.0.y,
+                moon.0.z,
+                match frame.moon.is_some() {
+                    true => frame.settings.moon_angular_diameter.to_radians(),
+                    false => 0.0,
+                },
+            ],
+            moon_colour: [moon.1[0], moon.1[1], moon.1[2], 0.0],
+            camera: [frame.camera.x, frame.camera.y, frame.camera.z, 0.0],
+            fog: [
+                1.0 / frame.size.0.max(1) as f32,
+                1.0 / frame.size.1.max(1) as f32,
+                f32::from(u8::from(frame.fog)),
+                0.0,
+            ],
+        };
+        queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&params));
+        for (slice, buffer) in self.slice_params.iter().enumerate() {
+            params.camera[3] = slice as f32;
+            queue.write_buffer(buffer, 0, bytemuck::bytes_of(&params));
+        }
+    }
+
+    /// Builds every table, in the order each depends on the one before.
+    pub fn record(&self, encoder: &mut wgpu::CommandEncoder) {
+        pass(
+            encoder,
+            "ackee atmosphere transmittance",
+            &self.transmittance,
+            None,
+            &self.pipelines.transmittance,
+            &self.transmittance_group,
+        );
+        pass(
+            encoder,
+            "ackee atmosphere multiple scattering",
+            &self.multiscatter,
+            None,
+            &self.pipelines.multiscatter,
+            &self.multiscatter_group,
+        );
+        pass(
+            encoder,
+            "ackee sky view",
+            &self.sky_view_mips[0],
+            None,
+            &self.pipelines.sky_view,
+            &self.sky_group,
+        );
+        // The blurred sky, a mip at a time: this is what a rough surface reflects and what the
+        // ambient light reads, so it is part of the sky and not a nicety.
+        for (level, group) in self.downsample_groups.iter().enumerate() {
+            pass(
+                encoder,
+                "ackee sky view downsample",
+                &self.sky_view_mips[level + 1],
+                None,
+                &self.pipelines.downsample,
+                group,
+            );
+        }
+        for (slice, group) in self.slice_groups.iter().enumerate() {
+            pass(
+                encoder,
+                "ackee aerial perspective",
+                &self.aerial,
+                Some(slice as u32),
+                &self.pipelines.aerial,
+                group,
+            );
+        }
+    }
+
+    /// Draws the sky behind everything else. Call inside the forward pass, where the cube-map
+    /// skybox would otherwise go.
+    pub fn draw_background(&self, pass: &mut wgpu::RenderPass<'_>) {
+        pass.set_pipeline(&self.pipelines.background);
+        pass.set_bind_group(0, &self.background_group, &[]);
+        pass.draw(0..3, 0..1);
+    }
+}
+
+fn uniform<'a>(buffer: &'a wgpu::Buffer) -> wgpu::BindGroupEntry<'a> {
+    wgpu::BindGroupEntry {
+        binding: 0,
+        resource: buffer.as_entire_binding(),
+    }
+}
+
+fn sampler_entry(sampler: &wgpu::Sampler) -> wgpu::BindGroupEntry<'_> {
+    wgpu::BindGroupEntry {
+        binding: 1,
+        resource: wgpu::BindingResource::Sampler(sampler),
+    }
+}
+
+fn texture_entry(binding: u32, view: &wgpu::TextureView) -> wgpu::BindGroupEntry<'_> {
+    wgpu::BindGroupEntry {
+        binding,
+        resource: wgpu::BindingResource::TextureView(view),
+    }
+}
+
+fn pass(
+    encoder: &mut wgpu::CommandEncoder,
+    label: &str,
+    target: &wgpu::TextureView,
+    depth_slice: Option<u32>,
+    pipeline: &wgpu::RenderPipeline,
+    group: &wgpu::BindGroup,
+) {
+    let mut render = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some(label),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: target,
+            depth_slice,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                store: wgpu::StoreOp::Store,
+            },
+        })],
+        depth_stencil_attachment: None,
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    });
+    render.set_pipeline(pipeline);
+    render.set_bind_group(0, group, &[]);
+    render.draw(0..3, 0..1);
+}
+
+struct Layouts {
+    params_only: wgpu::BindGroupLayout,
+    with_transmittance: wgpu::BindGroupLayout,
+    with_both: wgpu::BindGroupLayout,
+    with_sky_view: wgpu::BindGroupLayout,
+    downsample: wgpu::BindGroupLayout,
+}
+
+impl Layouts {
+    fn new(device: &wgpu::Device) -> Self {
+        let fragment = wgpu::ShaderStages::FRAGMENT;
+        let uniform = wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: fragment,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        };
+        let sampler = wgpu::BindGroupLayoutEntry {
+            binding: 1,
+            visibility: fragment,
+            ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+            count: None,
+        };
+        let texture = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: fragment,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        };
+        let make = |label, entries: Vec<wgpu::BindGroupLayoutEntry>| {
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some(label),
+                entries: &entries,
+            })
+        };
+        Self {
+            params_only: make("ackee atmosphere params", vec![uniform, sampler]),
+            with_transmittance: make(
+                "ackee atmosphere with transmittance",
+                vec![uniform, sampler, texture(2)],
+            ),
+            with_both: make(
+                "ackee atmosphere with both tables",
+                vec![uniform, sampler, texture(2), texture(3)],
+            ),
+            with_sky_view: make(
+                "ackee atmosphere with the sky view",
+                vec![
+                    uniform,
+                    sampler,
+                    texture(2),
+                    texture(4),
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 5,
+                        visibility: fragment,
+                        ty: wgpu::BindingType::Texture {
+                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                            view_dimension: wgpu::TextureViewDimension::D3,
+                            multisampled: false,
+                        },
+                        count: None,
+                    },
+                ],
+            ),
+            downsample: make(
+                "ackee sky view downsample",
+                vec![uniform, sampler, texture(4)],
+            ),
+        }
+    }
+}
+
+impl Pipelines {
+    fn new(
+        device: &wgpu::Device,
+        shaders: &AtmosphereShaders<'_>,
+        layouts: &Layouts,
+        cache: Option<&wgpu::PipelineCache>,
+    ) -> Self {
+        let module = |label: &str, source: &str| {
+            device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some(label),
+                source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Borrowed(source)),
+            })
+        };
+        let transmittance_module = module("ackee atmosphere transmittance", shaders.transmittance);
+        let multiscatter_module = module("ackee atmosphere multiscatter", shaders.multiscatter);
+        let sky_module = module("ackee atmosphere sky", shaders.sky);
+        let background_module = module("ackee atmosphere background", shaders.background);
+        let build = |label: &str,
+                     shader: &wgpu::ShaderModule,
+                     layout: &wgpu::BindGroupLayout,
+                     entry: &str| {
+            let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some(label),
+                bind_group_layouts: &[Some(layout)],
+                immediate_size: 0,
+            });
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: shader,
+                    entry_point: Some("vs_fullscreen"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                primitive: Default::default(),
+                depth_stencil: None,
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: shader,
+                    entry_point: Some(entry),
+                    compilation_options: Default::default(),
+                    targets: &[Some(FORMAT.into())],
+                }),
+                multiview_mask: None,
+                cache,
+            })
+        };
+        Self {
+            transmittance: build(
+                "ackee atmosphere transmittance",
+                &transmittance_module,
+                &layouts.params_only,
+                "fs_transmittance",
+            ),
+            multiscatter: build(
+                "ackee atmosphere multiple scattering",
+                &multiscatter_module,
+                &layouts.with_transmittance,
+                "fs_multiple_scattering",
+            ),
+            sky_view: build(
+                "ackee sky view",
+                &sky_module,
+                &layouts.with_both,
+                "fs_sky_view",
+            ),
+            aerial: build(
+                "ackee aerial perspective",
+                &sky_module,
+                &layouts.with_both,
+                "fs_aerial",
+            ),
+            // The background is the one pass that draws into the frame rather than into a
+            // table of its own, so it takes the forward pass's depth and colour formats.
+            background: {
+                let pipeline_layout =
+                    device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                        label: Some("ackee sky background"),
+                        bind_group_layouts: &[Some(&layouts.with_sky_view)],
+                        immediate_size: 0,
+                    });
+                device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some("ackee sky background"),
+                    layout: Some(&pipeline_layout),
+                    vertex: wgpu::VertexState {
+                        module: &background_module,
+                        entry_point: Some("vs_sky_background"),
+                        compilation_options: Default::default(),
+                        buffers: &[],
+                    },
+                    primitive: Default::default(),
+                    depth_stencil: Some(wgpu::DepthStencilState {
+                        format: wgpu::TextureFormat::Depth32Float,
+                        depth_write_enabled: Some(false),
+                        depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                        stencil: Default::default(),
+                        bias: Default::default(),
+                    }),
+                    multisample: Default::default(),
+                    fragment: Some(wgpu::FragmentState {
+                        module: &background_module,
+                        entry_point: Some("fs_background"),
+                        compilation_options: Default::default(),
+                        targets: &[Some(wgpu::ColorTargetState {
+                            format: crate::post::HDR_FORMAT,
+                            blend: Some(wgpu::BlendState::REPLACE),
+                            write_mask: wgpu::ColorWrites::ALL,
+                        })],
+                    }),
+                    multiview_mask: None,
+                    cache,
+                })
+            },
+            downsample: build(
+                "ackee sky view downsample",
+                &background_module,
+                &layouts.downsample,
+                "fs_downsample",
+            ),
+        }
+    }
+}

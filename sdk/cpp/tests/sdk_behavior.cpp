@@ -612,6 +612,61 @@ std::int32_t fake_terrain_layer(void*, float x, float, char* name, std::size_t c
     return x > 50.0f ? 3 : 1;
 }
 
+// ABI 1.10
+struct FakeRender {
+    float focus = 0.0f;
+    float compensation = 0.0f;
+    std::string parameter;
+    std::array<float, 4> value{};
+    bool has_camera = true;
+};
+FakeRender g_render;
+
+AckeeStatus fake_camera_focus(void*, AckeeEntity, float metres) {
+    if (!g_render.has_camera) {
+        return ACKEE_ERROR;
+    }
+    g_render.focus = metres;
+    return ACKEE_OK;
+}
+AckeeStatus fake_camera_compensation(void*, AckeeEntity, float stops) {
+    if (!g_render.has_camera) {
+        return ACKEE_ERROR;
+    }
+    g_render.compensation = stops;
+    return ACKEE_OK;
+}
+AckeeStatus fake_parameter_set(void*, const char* name, std::size_t length, const float* value) {
+    g_render.parameter.assign(name, length);
+    std::memcpy(g_render.value.data(), value, sizeof(g_render.value));
+    return ACKEE_OK;
+}
+AckeeStatus fake_parameter_get(void*, const char* name, std::size_t length, float* value) {
+    if (g_render.parameter != std::string_view(name, length)) {
+        // A parameter nobody has set reads as ones, which is what the host does.
+        for (std::size_t i = 0; i < 4; ++i) {
+            value[i] = 1.0f;
+        }
+        return ACKEE_OK;
+    }
+    std::memcpy(value, g_render.value.data(), sizeof(g_render.value));
+    return ACKEE_OK;
+}
+
+// A component of its own, unregistered: every engine call on `ackee::Component` is
+// protected, because only a component's own code has a context to make one with. A derived
+// class is how gameplay reaches them and so is how a test does.
+struct RenderProbe : ackee::Component {
+    bool focus(ackee::Entity e, float metres) { return set_camera_focus(e, metres); }
+    bool compensate(ackee::Entity e, float stops) {
+        return set_camera_exposure_compensation(e, stops);
+    }
+    bool write(std::string_view name, const float (&value)[4]) {
+        return set_material_parameter(name, value);
+    }
+    std::array<float, 4> read(std::string_view name) { return material_parameter(name); }
+};
+
 const AckeeApi g_api{
     ACKEE_API_VERSION_MAJOR,
     ACKEE_API_VERSION_MINOR,
@@ -711,6 +766,10 @@ const AckeeApi g_api{
     fake_terrain_height,
     fake_terrain_normal,
     fake_terrain_layer,
+    fake_camera_focus,
+    fake_camera_compensation,
+    fake_parameter_set,
+    fake_parameter_get,
 };
 
 const AckeeComponentInfo* find(const AckeeModuleDesc& desc, std::string_view name) {
@@ -809,6 +868,30 @@ int main() {
     check(mover->on_tick(memory.get(), &ctx, 0.5f) == ACKEE_ERROR, "exception becomes ACKEE_ERROR");
     check(!g_engine.logs.empty() && g_engine.logs.back().find("Mover::on_tick threw: boom") != std::string::npos,
           "exception message logged");
+
+    // ABI 1.10: the physical camera, and the global material parameters.
+    {
+        RenderProbe probe;
+        ackee::detail::ComponentAccess::set_context(probe, &ctx);
+        const ackee::Entity camera{AckeeEntity{7, 1}};
+        check(probe.focus(camera, 4.5f) && g_render.focus == 4.5f,
+              "set_camera_focus passes the distance through");
+        check(probe.compensate(camera, -1.5f) && g_render.compensation == -1.5f,
+              "set_camera_exposure_compensation passes the stops through");
+        g_render.has_camera = false;
+        check(!probe.focus(camera, 4.5f), "a camera with no lens cannot be focused");
+        g_render.has_camera = true;
+
+        const float wetness[4]{0.25f, 0.5f, 0.75f, 1.0f};
+        const std::array<float, 4> expected{0.25f, 0.5f, 0.75f, 1.0f};
+        check(probe.write("wetness", wetness) && g_render.parameter == "wetness" &&
+                  g_render.value == expected,
+              "set_material_parameter passes the name and the four floats");
+        check(probe.read("wetness") == expected, "material_parameter reads one back");
+        check(probe.read("dustiness") == std::array<float, 4>{1.0f, 1.0f, 1.0f, 1.0f},
+              "a parameter nobody has set reads as ones");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+    }
 
     check(mover->on_end_play(memory.get(), &ctx) == ACKEE_OK, "end play");
     check(g_engine.despawned.size() == 1 && g_engine.despawned[0].index == 7, "despawn used the context entity");

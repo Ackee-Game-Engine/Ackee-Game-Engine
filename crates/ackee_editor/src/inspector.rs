@@ -11,10 +11,12 @@ use ackee_engine::reflect::{FieldDesc, FieldFlags, FieldMeta, PropertyValue, Ref
 use ackee_engine::scene::format::{
     AnimatorDesc, AxisMode, Camera2dDesc, CameraDesc, CharacterControllerDesc, ColliderDesc,
     CombineRule, DEFAULT_LAYER, EntityDesc, JointAxisDesc, JointDesc, JointKind, JointMotorDesc,
-    JointSolver, LightDesc, LightProbesDesc, MaterialDesc, MeshDesc, ParticlesDesc, PointLightDesc,
-    RagdollDesc, RagdollModeDesc, RagdollNetworkDesc, ReplicatedDesc, RigidBodyDesc, ShapeDesc,
-    SpotLightDesc, SpriteDesc, StreamingSourceDesc, TerrainDesc, TransformDesc,
+    JointSolver, LightDesc, LightProbesDesc, MaterialDesc, MeshDesc, ParticlesDesc,
+    PhysicalCameraDesc, PointLightDesc, RagdollDesc, RagdollModeDesc, RagdollNetworkDesc,
+    ReplicatedDesc, RigidBodyDesc, ShapeDesc, SpotLightDesc, SpriteDesc, StreamingSourceDesc,
+    TerrainDesc, TransformDesc,
 };
+use ackee_engine::scene::volume::{RenderProfile, RenderVolumeDesc, VolumeShapeDesc};
 use egui::{Color32, RichText, Ui};
 
 use crate::app::{PendingAction, UiState};
@@ -72,7 +74,10 @@ pub fn show(ui: &mut Ui, editor: &mut Editor, state: &mut UiState) {
                     "Camera",
                     &mut desc.camera,
                     !inherited(|t| t.camera.is_some()),
-                    |ui, camera| reflected_ui(ui, "camera", camera, editor.asset_root()),
+                    |ui, camera| {
+                        reflected_ui(ui, "camera", camera, editor.asset_root());
+                        camera_lens(ui, camera, editor.asset_root());
+                    },
                 );
                 optional(
                     ui,
@@ -101,6 +106,13 @@ pub fn show(ui: &mut Ui, editor: &mut Editor, state: &mut UiState) {
                     &mut desc.light_probes,
                     !inherited(|t| t.light_probes.is_some()),
                     |ui, probes| reflected_ui(ui, "light probes", probes, editor.asset_root()),
+                );
+                optional(
+                    ui,
+                    "Render Volume",
+                    &mut desc.render_volume,
+                    !inherited(|t| t.render_volume.is_some()),
+                    |ui, volume| render_volume_ui(ui, volume, editor.asset_root()),
                 );
                 optional(
                     ui,
@@ -256,6 +268,49 @@ fn header(
     ui.separator();
 }
 
+/// The camera's lens and sensor, under the rest of it.
+///
+/// Its own block rather than a row in the grid above: seven photographic numbers do not fit in
+/// a grid cell, and the checkbox is the difference between a camera with a field of view and a
+/// camera with a lens. `CameraDesc::physical` is `#[reflect(skip)]` for that reason, and this
+/// is what stands in for the row.
+fn camera_lens(ui: &mut Ui, camera: &mut CameraDesc, asset_root: &Path) {
+    let mut lens = camera.physical.is_some();
+    if ui
+        .checkbox(&mut lens, "Physical camera")
+        .on_hover_text(
+            "A lens and a sensor: aperture, shutter, ISO, focal length and sensor height. \
+             With one, the field of view above is whatever the lens and the sensor say it is, \
+             the scene's Physical exposure is metered from the three numbers that set it, and \
+             depth of field has a focus plane to blur away from",
+        )
+        .changed()
+    {
+        camera.physical = lens.then(PhysicalCameraDesc::default);
+    }
+    let Some(physical) = &mut camera.physical else {
+        return;
+    };
+    reflected_ui(ui, "physical camera", physical, asset_root);
+    // What the numbers above come to, which is the thing a photographer actually reads: the
+    // field of view the lens gives on that sensor, and the exposure value of the aperture and
+    // shutter. Both are derived, so they are text rather than another row to edit.
+    let vertical = 2.0
+        * (physical.sensor_height / (2.0 * physical.focal_length))
+            .atan()
+            .to_degrees();
+    let ev = (physical.aperture * physical.aperture / physical.shutter.max(1e-6)).log2();
+    ui.label(
+        RichText::new(format!(
+            "{vertical:.0}\u{b0} vertical, EV {ev:.1} at ISO {:.0}",
+            physical.iso,
+        ))
+        .small()
+        .weak(),
+    )
+    .on_hover_text("What the lens and the exposure triangle above come to");
+}
+
 fn section(ui: &mut Ui, title: &str, enabled: bool, add: impl FnOnce(&mut Ui)) {
     egui::CollapsingHeader::new(RichText::new(title).strong())
         .id_salt(title)
@@ -292,6 +347,122 @@ fn optional<T>(
     if remove {
         *value = None;
     }
+}
+
+/// A render volume: where it applies, and the overrides it carries.
+///
+/// Each override is a checkbox and a value, as HDRP's volume inspector is: unchecked is not a
+/// value at all but a silence, and the difference is the whole point of a profile.
+fn render_volume_ui(ui: &mut Ui, volume: &mut RenderVolumeDesc, asset_root: &Path) {
+    grid(ui, "render volume", |ui| {
+        ui.label("Profile");
+        let mut path = volume.profile.clone().unwrap_or_default();
+        if ui.text_edit_singleline(&mut path).changed() {
+            volume.profile = (!path.trim().is_empty()).then(|| path.trim().to_owned());
+        }
+        ui.end_row();
+        let _ = asset_root;
+
+        ui.label("Shape");
+        let mut kind = match volume.shape {
+            VolumeShapeDesc::Global => 0,
+            VolumeShapeDesc::Box { .. } => 1,
+            VolumeShapeDesc::Sphere { .. } => 2,
+        };
+        egui::ComboBox::from_id_salt("volume shape")
+            .selected_text(["Global", "Box", "Sphere"][kind])
+            .show_ui(ui, |ui| {
+                for (index, label) in ["Global", "Box", "Sphere"].into_iter().enumerate() {
+                    ui.selectable_value(&mut kind, index, label);
+                }
+            });
+        ui.end_row();
+        volume.shape = match (kind, volume.shape) {
+            (1, VolumeShapeDesc::Box { size }) => VolumeShapeDesc::Box { size },
+            (1, _) => VolumeShapeDesc::Box { size: [10.0; 3] },
+            (2, VolumeShapeDesc::Sphere { radius }) => VolumeShapeDesc::Sphere { radius },
+            (2, _) => VolumeShapeDesc::Sphere { radius: 5.0 },
+            _ => VolumeShapeDesc::Global,
+        };
+        match &mut volume.shape {
+            VolumeShapeDesc::Global => {}
+            VolumeShapeDesc::Box { size } => vec3(ui, "Size", size, 0.1),
+            VolumeShapeDesc::Sphere { radius } => drag(ui, "Radius", radius, 0.1),
+        }
+        if !matches!(volume.shape, VolumeShapeDesc::Global) {
+            drag(ui, "Blend", &mut volume.blend, 0.05);
+        }
+        ui.label("Priority");
+        ui.add(egui::DragValue::new(&mut volume.priority).speed(1.0));
+        ui.end_row();
+    });
+    ui.add_space(4.0);
+    ui.label(RichText::new("Overrides").strong());
+    render_profile_ui(ui, &mut volume.overrides);
+}
+
+/// The overrides of a profile: a checkbox per field, and its value when it is checked.
+fn render_profile_ui(ui: &mut Ui, profile: &mut RenderProfile) {
+    grid(ui, "render profile", |ui| {
+        override_f32(ui, "Sky intensity", &mut profile.sky_intensity, 1.0, 0.05);
+        override_f32(ui, "Exposure", &mut profile.exposure, 1.0, 0.02);
+        override_f32(
+            ui,
+            "Bloom threshold",
+            &mut profile.bloom_threshold,
+            1.0,
+            0.05,
+        );
+        override_f32(
+            ui,
+            "Bloom intensity",
+            &mut profile.bloom_intensity,
+            0.35,
+            0.01,
+        );
+        override_bool(ui, "Tonemapping", &mut profile.tonemapping, true);
+        override_bool(ui, "Dynamic GI", &mut profile.dynamic_gi, false);
+    });
+}
+
+/// One numeric override: a checkbox that turns it into an override, and the value.
+fn override_f32(ui: &mut Ui, label: &str, value: &mut Option<f32>, default: f32, speed: f32) {
+    let mut on = value.is_some();
+    ui.horizontal(|ui| {
+        if ui.checkbox(&mut on, "").changed() {
+            *value = on.then_some(default);
+        }
+        ui.label(label);
+    });
+    match value {
+        Some(value) => {
+            ui.add(egui::DragValue::new(value).speed(speed).max_decimals(3));
+        }
+        None => {
+            ui.label(RichText::new("from the scene").small().weak());
+        }
+    }
+    ui.end_row();
+}
+
+/// One flag override.
+fn override_bool(ui: &mut Ui, label: &str, value: &mut Option<bool>, default: bool) {
+    let mut on = value.is_some();
+    ui.horizontal(|ui| {
+        if ui.checkbox(&mut on, "").changed() {
+            *value = on.then_some(default);
+        }
+        ui.label(label);
+    });
+    match value {
+        Some(value) => {
+            ui.checkbox(value, "");
+        }
+        None => {
+            ui.label(RichText::new("from the scene").small().weak());
+        }
+    }
+    ui.end_row();
 }
 
 fn grid(ui: &mut Ui, id: &str, add: impl FnOnce(&mut Ui)) {
@@ -1372,7 +1543,23 @@ fn combine_rule_ui(ui: &mut Ui, label: &str, id: &str, rule: &mut CombineRule) {
 
 /// An engine component edited through its reflected description. Mesh and collider shapes
 /// keep their own editors; everything else comes from the fields' types and metadata.
-fn reflected_ui<T: Reflect>(ui: &mut Ui, id: &str, target: &mut T, asset_root: &Path) {
+pub(crate) fn reflected_ui<T: Reflect>(ui: &mut Ui, id: &str, target: &mut T, asset_root: &Path) {
+    reflected_ui_except(ui, id, target, asset_root, &[]);
+}
+
+/// The same, without the named fields.
+///
+/// The scene settings panel uses it: a field it draws itself (an enum carrying a struct, which
+/// the derive will not reflect) or gives a section of its own is named here, and everything
+/// else comes from the description -- so a field added to `EnvironmentDesc` turns up in the
+/// editor without anyone remembering to add a row for it.
+pub(crate) fn reflected_ui_except<T: Reflect>(
+    ui: &mut Ui,
+    id: &str,
+    target: &mut T,
+    asset_root: &Path,
+    except: &[&str],
+) {
     let env = WidgetEnv {
         asset_root,
         entity_name: &|_| None,
@@ -1389,7 +1576,7 @@ fn reflected_ui<T: Reflect>(ui: &mut Ui, id: &str, target: &mut T, asset_root: &
             let Some(field) = desc.fields.iter().find(|f| &f.name == name) else {
                 continue;
             };
-            if field.meta.flags.contains(FieldFlags::HIDDEN) {
+            if field.meta.flags.contains(FieldFlags::HIDDEN) || except.contains(&name.as_str()) {
                 continue;
             }
             let label = ui.label(field_label(field));
@@ -1805,7 +1992,7 @@ fn add_component_menu(
     ui.menu_button("Add Component", |ui| {
         ui.label(RichText::new("Engine").weak());
         type AddComponent = fn(&mut EntityDesc);
-        let engine: [(&str, bool, AddComponent); 18] = [
+        let engine: [(&str, bool, AddComponent); 19] = [
             ("Mesh", desc.mesh.is_some(), |d| {
                 d.mesh = Some(MeshDesc::Cube)
             }),
@@ -1826,6 +2013,9 @@ fn add_component_menu(
             }),
             ("Light Probes", desc.light_probes.is_some(), |d| {
                 d.light_probes = Some(LightProbesDesc::default());
+            }),
+            ("Render Volume", desc.render_volume.is_some(), |d| {
+                d.render_volume = Some(RenderVolumeDesc::default())
             }),
             ("Terrain", desc.terrain.is_some(), |d| {
                 d.terrain = Some(TerrainDesc::default())

@@ -906,6 +906,32 @@ protected:
         api().play_sound(context().host, path.data(), path.size(), volume);
     }
     /// Replaces the status line shown by the player.
+    /// Focuses an entity's physical camera, in metres. A focus pull is this called every
+    /// tick with a number that moves. False where the entity has no camera with a lens.
+    bool set_camera_focus(Entity entity, float metres) {
+        return api().camera_set_focus_distance(context().host, entity.raw(), metres) == ACKEE_OK;
+    }
+
+    /// Turns an entity's exposure compensation dial, in stops. Positive opens up.
+    bool set_camera_exposure_compensation(Entity entity, float stops) {
+        return api().camera_set_exposure_compensation(context().host, entity.raw(), stops)
+            == ACKEE_OK;
+    }
+
+    /// Sets a global material parameter: one vec4 every material that names it multiplies
+    /// by, changed for the next frame without a material being rebuilt.
+    bool set_material_parameter(std::string_view name, const float (&value)[4]) {
+        return api().material_parameter_set(context().host, name.data(), name.size(), value)
+            == ACKEE_OK;
+    }
+
+    /// Reads one back. A parameter nobody has set reads as ones.
+    std::array<float, 4> material_parameter(std::string_view name) {
+        std::array<float, 4> value{1.0f, 1.0f, 1.0f, 1.0f};
+        api().material_parameter_get(context().host, name.data(), name.size(), value.data());
+        return value;
+    }
+
     void set_status(std::string_view text) { api().set_status_text(context().host, text.data(), text.size()); }
     /// Spawns a prefab; its components are added at the end of this frame's script update.
     Entity spawn_prefab(std::string_view path, const Transform& transform) {

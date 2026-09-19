@@ -285,6 +285,7 @@ fn fs_vg_resolve(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f3
     // The cluster, so the Meshlets debug view gives a cluster one colour. It is the arena-wide
     // index, which is stable for as long as the asset is loaded.
     out.meshlet = index;
+    out.fade = 1.0;
 
     // Which way the triangle faces on screen, which is what `front_facing` would have been.
     //
@@ -411,9 +412,14 @@ fn fs_vg_motion(@builtin(position) position: vec4<f32>) -> VgMotionTargets {
         n = normalize(t * scaled.x + bt * scaled.y + n * sqrt(max(1.0 - dot(scaled, scaled), 0.0)));
     }
     // The map is white where the material has none, so this is the factor either way.
-    let roughness = material.params.y
+    let roughness = material_roughness_factor()
         * material_map(metallic_roughness_texture, MAP_METALLIC_ROUGHNESS, uv, uv1).g;
-    out.normal = vec4<f32>(octahedral_encode(n), clamp(roughness, 0.0, 1.0), 1.0);
+    out.normal = vec4<f32>(
+        octahedral_encode(n),
+        clamp(roughness, 0.0, 1.0),
+        // The diffusion profile, as index + 1, for the subsurface blur.
+        material_subsurface_code(),
+    );
     return out;
 }
 

@@ -73,6 +73,24 @@ fn vs_shadow_masked_skinned(
     return out;
 }
 
+// The coloured shadow layer: what a transparent caster leaves of the light behind it.
+//
+// A depth map can only say "something is here"; a pane of red glass is not something, it is a
+// filter. So transparent casters are drawn a second time into a colour layer, multiplying what
+// they transmit into it, and the shading multiplies the light by what it finds there.
+//
+// What gets through is the base colour where the surface is opaque and white where it is not:
+// a sheet at alpha 0 tints nothing, one at alpha 1 tints fully. It is not Beer-Lambert through
+// a thickness -- the layer has one value per texel and no depth to integrate over -- but it is
+// the difference between a red window and a black rectangle.
+@fragment
+fn fs_shadow_tint(in: MaskedOut) -> @location(0) vec4<f32> {
+    material_screen_gradients(in.uv, in.uv1);
+    let albedo = material_albedo(in.uv, in.uv1);
+    let transmitted = mix(vec3<f32>(1.0), albedo.rgb, clamp(albedo.a, 0.0, 1.0));
+    return vec4<f32>(transmitted, 1.0);
+}
+
 @fragment
 fn fs_shadow_masked(in: MaskedOut) {
     material_screen_gradients(in.uv, in.uv1);

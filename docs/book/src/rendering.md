@@ -1,9 +1,14 @@
 # 3D rendering
 
-The renderer uses [wgpu](https://wgpu.rs), running on DirectX 12 or Vulkan. Each frame culls
-the scene, sorts point and spot lights into clusters, renders shadow maps, optionally a depth
-and motion pre-pass with ambient occlusion, then the scene into an HDR target, then TAA, bloom,
-tonemapping and FXAA, and finally the [UI](ui.md).
+The renderer uses [wgpu](https://wgpu.rs), running on DirectX 12 or Vulkan. Each frame blends
+the [volumes](#volumes-and-profiles) the camera is in into one set of settings, culls the scene,
+sorts point and spot lights into clusters, renders shadow maps, builds the sky's tables and the
+fog's froxels, optionally a depth and motion pre-pass with ambient occlusion, then the scene
+into an HDR target, then TAA, motion blur, depth of field, bloom, the exposure, the tonemapper,
+the grade and FXAA, and finally the [UI](ui.md).
+
+This chapter goes roughly in that order: what you put in a scene, then what the camera does with
+it, then what happens to the light on the way out.
 
 ## Meshes
 
@@ -19,6 +24,193 @@ glTF files bring their own materials (factors, texture maps, alpha mode and doub
 tangents and a second UV set. When a file has no tangents, the importer generates
 them with MikkTSpace, as the glTF specification asks. Skinned glTF models animate; see
 [Skeletal animation](animation.md).
+
+### Levels of detail
+
+A model can carry coarser versions of itself and switch between them by how big it is on the
+screen. Put them in a `*.model.ron` beside the file, so every scene that names the model gets
+them:
+
+```ron
+// models/statue.model.ron
+(
+    lods: [
+        (screen_size: 0.25),                          // no file: the model itself
+        (model: Some("models/statue_mid.gltf"), screen_size: 0.10),
+        (model: Some("models/statue_low.gltf"), screen_size: 0.0),
+    ],
+    lod_fade: 0.15,
+)
+```
+
+`screen_size` is the fraction of the screen's height the model's bounding sphere covers, at or
+above which that level is used; levels go finest first, so it falls down the list, and the last
+one should be `0.0` or the model disappears in the distance. glTF's `MSFT_lod` extension is read
+too, for files that carry their levels themselves.
+
+`lod_fade` is how wide the crossover is, as a fraction of the threshold. Inside it both levels
+draw at once, each with half the pixels of a dither pattern and each with the *other* half, so
+the two together are a whole surface and TAA resolves the change over a few frames of walking
+rather than in one pop. Set it to `0.0` for a hard switch.
+
+Virtual geometry ([GPU-driven rendering](gpu-driven.md)) needs none of this — choosing the cut
+through its cluster DAG *is* the level of detail — so a model that is both keeps the DAG and
+ignores the list.
+
+## Volumes and profiles
+
+A scene's `environment` sets every scene-wide rendering setting: the exposure, the fog, the
+grade, the shadow distance, all of it. That is the right shape for a scene that looks the same
+everywhere, and no use at all for one that does not. Walking indoors should cost two stops and
+thin the fog; standing under the colonnade on the way should cost neither.
+
+A **profile** is a file of *overrides* — a `*.volume.ron` in which every field is optional:
+
+```ron
+// volumes/indoors.volume.ron
+(
+    exposure: Some(0.25),
+    fog: Some((density: 0.004, height: 1.0, falloff: 0.4, albedo: (0.9, 0.9, 0.95))),
+)
+```
+
+A field left out is not "off". It is silence: whatever the scene, or a lower-priority volume,
+already said stays. That is the whole point of a profile, and it is why this one can thin the
+fog without also asserting a tonemapper it has no opinion about.
+
+A **volume** is an entity section that says where a profile applies:
+
+```ron
+(
+    name: Some("Indoors"),
+    transform: (translation: (0.0, 2.5, -11.0)),
+    render_volume: Some((
+        shape: Box(size: (22.0, 5.0, 6.0)),   // or Sphere(radius: 8.0), or Global
+        blend: 1.5,                            // metres to fade in over, from the edge
+        priority: 10,                          // higher wins where two overlap
+        overrides: (exposure: Some(0.25)),     // or profile: Some("volumes/indoors.volume.ron")
+    )),
+),
+```
+
+Each frame, the volumes containing the camera are folded into the scene's `environment`, lowest
+priority first, each weighted by how far inside its `blend` distance the camera is. `blend` is
+what makes walking indoors happen over a stride rather than at a line on the floor.
+
+Continuous settings blend. Settings with no halfway — a tonemapper, an exposure mode, an
+anti-aliasing mode — switch when the weight passes half.
+
+**A scene with no volumes renders exactly what it rendered before.** The `environment` section
+*is* the default global profile, so nothing here changes a scene that does not ask for it.
+
+In the editor, the Settings panel shows the scene's `environment` at the top and, under it, what
+the renderer is actually being given, with the volume that last moved each value named beside it
+— which is the answer to "why is it dark in here". Volume bounds draw in the viewport.
+
+Effects that are themselves off-or-on take three states rather than two, so a volume can turn
+one *off* and not only configure it:
+
+```ron
+overrides: (
+    ambient_occlusion: Some(Off),                          // off in here
+    depth_of_field: Some(On((max_radius: 24.0))),          // on, with these settings
+    // motion_blur left out entirely: no opinion, whatever the scene says
+),
+```
+
+## Cameras
+
+```ron
+camera: Some((fov_degrees: 60.0, near: 0.1, far: 500.0, clear_color: (0.36, 0.52, 0.72, 1.0))),
+```
+
+The first entity with a camera renders the scene. Place it with the transform (`look_at` is
+handy) and move it from gameplay code, like the demo's `CameraFollow`.
+
+### A physical camera
+
+Add a `physical` section and the camera stops being a field of view and becomes a lens and a
+sensor:
+
+```ron
+camera: Some((
+    near: 0.1,
+    far: 240.0,
+    physical: Some((
+        aperture: 2.0,            // the f-stop
+        shutter: 0.008,           // seconds
+        iso: 200.0,
+        focal_length: 35.0,       // millimetres
+        sensor_height: 24.0,      // millimetres; 24 is full frame
+        focus_distance: 14.0,     // metres
+        exposure_compensation: 0.0,  // stops; positive opens up
+    )),
+)),
+```
+
+**With a `physical` section, `fov_degrees` is ignored.** A 35 mm lens on a full-frame sensor
+already says what the field of view is, and two sources for one number is two sources that
+disagree. The editor's camera inspector prints what the lens and sensor come to — the vertical
+angle, and the exposure value of the aperture and shutter — under the numbers that set them.
+
+The lens is what [depth of field](#post-processing) blurs away from, and the shutter is what
+[motion blur](#post-processing) smears along.
+
+### Exposure
+
+Three ways to decide how much light reaches the image, set in the `environment` (or overridden
+by a volume):
+
+```ron
+environment: (exposure: 1.0),                       // Manual: a multiplier
+environment: (exposure_mode: Some(Physical)),       // from the camera's aperture, shutter, ISO
+environment: (exposure_mode: Some(Auto((min_ev: -2.0, max_ev: 16.0)))),   // metered
+```
+
+`Manual` is what every scene had before there was a choice, and a scene that says only
+`exposure: 1.0` renders exactly as it did.
+
+`Physical` works it out the way a photographer would. The scene is lit in real units — kilolux,
+lumens, candela — so the camera can be set in real ones too, and an 18 % grey card under a known
+illuminance reads 0.18.
+
+`Auto` meters the frame and moves towards putting it at middle grey, within an EV range, at a
+speed that differs by direction because an eye opens up more slowly than it stops down:
+
+```ron
+exposure_mode: Some(Auto((
+    min_ev: -2.0, max_ev: 16.0,     // the darkest and brightest scenes it will adapt to
+    speed_up: 3.0,                  // stopping down, as the scene brightens
+    speed_down: 1.0,                // opening up, as it darkens
+    compensation: 0.0,              // stops on top of whatever it metered
+))),
+```
+
+The meter runs on the GPU and nothing is read back, so nothing stalls, and adaptation advances
+by the frame's own step — which means a replay settles on the same value every run.
+
+Pick **Exposure** in the editor's view menu to see the frame in stops from the exposure: grey at
+middle grey, warm above it, cool below, white where the highlights clip and black where the
+shadows crush.
+
+### Focus pulls from gameplay
+
+A camera can be focused and stopped from gameplay, which is what a shot does and a scene cannot:
+
+```rust
+ctx.set_camera_focus(entity, metres);
+ctx.set_camera_exposure_compensation(entity, stops);
+```
+
+```cpp
+ctx.set_camera_focus(entity, metres);
+ctx.set_camera_exposure_compensation(entity, stops);
+```
+
+Both return `false` where the entity has no camera, or its camera has no `physical` section: a
+lens that does not exist cannot be focused. [`samples/villa_rust`](samples.md) has a
+`Photographer` that dollies along a terrace and pulls focus from the colonnade to a robot,
+written both ways.
 
 ## Materials
 
@@ -100,16 +292,154 @@ source, share one GPU material. Editing a material file while the game or the ed
 updates every entity that uses it. In the editor, drag a material file from the content
 browser onto the Material file field, or double-click it to assign it to the selection.
 
-## Cameras
+### Layers
+
+The base material is metallic-roughness, which is one specular lobe and nothing behind the
+surface. Clear lacquer over car paint is two lobes; cloth is a lobe GGX does not have; glass is
+light that keeps going. `layers` adds those, using the names glTF's material extensions use — so
+a model exported with them arrives with them:
 
 ```ron
-camera: Some((fov_degrees: 60.0, near: 0.1, far: 500.0, clear_color: (0.36, 0.52, 0.72, 1.0))),
+material: Some((
+    base_color: (0.7, 0.1, 0.1, 1.0),
+    roughness: 0.35,
+    layers: (
+        clearcoat: 1.0,              // a thin lacquer with its own highlight
+        clearcoat_roughness: 0.04,
+    ),
+)),
 ```
 
-The first entity with a camera renders the scene. Place it with the transform (`look_at` is
-handy) and move it from gameplay code, like the demo's `CameraFollow`.
+| Field | What it is |
+|---|---|
+| `clearcoat`, `clearcoat_roughness` | A lacquer over the surface, with a highlight of its own |
+| `sheen_color`, `sheen_roughness` | The retroreflective glow cloth has at grazing angles |
+| `specular`, `specular_color` | How much specular reflection a dielectric has, and what colour |
+| `ior` | The index of refraction. 1.5 is glass and plastic — the 0.04 a plain shader hard-codes |
+| `emissive_strength` | Multiplies `emissive`, so a surface can emit more than one unit |
+| `anisotropy`, `anisotropy_rotation` | Stretches the highlight along the tangent: brushed metal, hair |
+| `transmission`, `thickness` | How much light passes through, and how deep the volume behind it is |
+| `attenuation_distance`, `attenuation_color` | How far light gets in that volume before it is absorbed, and what colour survives |
+| `iridescence`, `iridescence_ior`, `iridescence_thickness_min`, `iridescence_thickness_max` | A thin film: soap, oil, anodized metal |
 
-## Lights
+Every field defaults to the value that means *this layer is not there*, so a material without a
+`layers` section is exactly the material it was. A layer costs what it is used for and nothing
+where it is not: they switch on uniform flags in one shader rather than on a pipeline each.
+
+Clearcoat and sheen take maps of their own. Transmission, thickness, iridescence thickness and
+anisotropy share one packed map, which is the Full tier's: a WebGL2-class device is promised
+sixteen sampled textures a stage and the forward pass has spent all sixteen. There those four
+are their factors alone, so the glass is still glass and the brushed metal still stretches --
+uniformly, rather than varying across the surface.
+
+Transmission reads a copy of the scene taken after the opaque pass, so green glass tints the red
+cube behind it. Thick transmission (`thickness` above zero) absorbs along the path through the
+volume, which is what makes a bottle darker at its shoulders than at its wall.
+
+### Surface detail
+
+A height map for parallax and a tiled normal map for the grain the base map has no resolution
+for:
+
+```ron
+material: Some((
+    texture: Some("textures/bricks_color.png"),
+    normal_map: Some("textures/bricks_normal.png"),
+    height_map: Some("textures/bricks_height.png"),   // linear, 0 deepest, 1 at the surface
+    height_scale: 0.04,                                // in UV units
+    detail_normal_map: Some("textures/grain.png"),
+    detail_scale: 16.0,                                // tiles across the base UVs
+    detail_strength: 0.6,                              // 0 by default: off until you ask
+)),
+```
+
+Parallax walks the height map to find where the eye really lands on a bumpy surface, which is
+the difference between a normal map and something with depth in it. A twentieth of a UV unit is
+a brick course; past a tenth the silhouette gives the flat surface away. Both are Full-tier
+only, and both are ignored on WebGL2-class GPUs rather than being errors.
+
+### Subsurface scattering
+
+Skin, wax, marble and milk are not surfaces that reflect light; they are volumes light goes
+into, wanders in, and comes out of somewhere else, reddened by what it passed through. Give the
+material a diffusion profile:
+
+```ron
+// materials/skin.diffusion.ron
+(
+    scattering_distance: (4.8, 1.7, 1.1),   // millimetres per channel; red gets furthest
+    scattering_color: (0.9, 0.62, 0.5),
+    transmission_tint: (0.9, 0.3, 0.2),     // what tints light through a thin part
+    thickness_scale: 1.0,
+)
+```
+
+```ron
+material: Some((base_color: (0.9, 0.7, 0.6, 1.0), diffusion: Some("materials/skin.diffusion.ron"))),
+```
+
+A lit ear is red at its edge because red light gets millimetres further through skin than blue
+does, and that is what `scattering_distance` says. On Full-tier GPUs the lit frame is blurred
+across the pixels sharing a profile; on WebGL2-class ones the lighting wraps round the
+terminator instead, which is the same idea done in one place rather than across a neighbourhood.
+
+### Decals
+
+A bullet hole, a puddle, a scorch mark, a stencilled number on a crate. A decal is a box that
+paints whatever surface is inside it:
+
+```ron
+(
+    name: Some("Puddle"),
+    transform: (translation: (2.0, 0.02, -3.0), scale: (1.6, 0.4, 1.6)),
+    decal: Some((
+        image: Some("decals/puddle.png"),
+        roughness: 0.05,
+        color_blend: 0.2,      // how much of the surface's own colour it replaces
+        surface_blend: 1.0,    // how much of its roughness and metallic
+        angle_fade: 60.0,      // degrees from facing the projector
+        edge_fade: 0.15,       // fraction of the box to fade up over
+    )),
+),
+```
+
+The box is the entity's unit cube, scaled and rotated by the transform, and it projects along
+the entity's -Z. `angle_fade` is what keeps a mark on a floor off the skirting beside it, and
+`edge_fade` is what keeps the box from having a visible edge. A puddle changes the roughness and
+leaves the colour where it was, which is `surface_blend: 1.0` with a low `color_blend`.
+
+Sixteen decals a frame, on Full-tier GPUs. WebGL2-class ones draw none.
+
+### Global material parameters
+
+How wet the street is, or how far into the night it is, is one number many materials multiply
+by. Name them in the scene and have materials reference them:
+
+```ron
+environment: (parameters: { "wetness": (1.0, 1.0, 1.0, 1.0) }),
+```
+
+```ron
+material: Some((roughness: 0.8, roughness_parameter: Some("wetness"))),
+```
+
+Writing the parameter changes every material that names it, in the frame it changes, without a
+single one being rebuilt. `base_color_parameter` (rgba), `roughness_parameter` (x) and
+`emissive_parameter` (rgb) are the three slots a material has. Volumes override parameters by
+name, so a street can be wet in one district and dry in the next, and gameplay writes them too:
+
+```rust
+ctx.set_material_parameter("wetness", [1.0, 1.0, 1.0, 1.0]);
+```
+
+```cpp
+ctx.set_material_parameter("wetness", {1.0f, 1.0f, 1.0f, 1.0f});
+```
+
+A parameter nobody has set reads as ones, so a material that multiplies by one nothing has
+written is a material that has not changed. Thirty-two named slots a scene.
+
+## Lights and shadows
 
 Light values use physical units, with the kilolux as the renderer's unit of illuminance.
 
@@ -121,7 +451,7 @@ directional_light: Some((color: (1.0, 0.95, 0.85), intensity: 1.1, ambient: (0.1
 ```
 
 Up to four light a scene. The main one, the first with `shadows` (or else the first), casts
-cascaded [shadows](#shadows) and gives the ambient light (unless a [sky](#sky-and-image-based-lighting)
+cascaded [shadows](#shadows) and gives the ambient light (unless a [sky](#sky-and-atmosphere)
 or [light probes](#baked-lighting) light the scene); the others only add direct light.
 
 **Point lights** shine in every direction from the entity. `intensity` is luminous power in
@@ -146,6 +476,53 @@ shading), so each pixel only considers the lights near it: Full-tier GPUs shade 
 and spot lights a frame, WebGL2-class GPUs up to 256 (the nearest to the camera when there are
 more).
 
+### Area lights
+
+A point light is a point, and what it casts has a hard edge. Real lights have a size, and the
+size is where a penumbra comes from. Every light can have one:
+
+```ron
+point_light: Some((intensity: 800.0, range: 8.0, radius: 0.1)),         // a bulb, not a point
+spot_light: Some((intensity: 9000.0, range: 16.0, radius: 0.08)),
+directional_light: Some((intensity: 12.0, angular_diameter: 0.545)),    // the sun, in degrees
+```
+
+and two sections are area lights outright — a rectangle and a disc, shaded against the whole
+shape rather than a point on it:
+
+```ron
+rect_light: Some((intensity: 5200.0, size: (2.4, 1.2), range: 14.0, two_sided: false)),
+disc_light: Some((intensity: 3000.0, radius: 0.5, range: 10.0)),
+```
+
+Both shine along the entity's forward direction (-Z), and `intensity` is luminous power in
+lumens over the whole shape. They light a scene the way a softbox does: the highlight on a
+sphere is the shape of the light, and what they throw has a penumbra that widens with the
+distance to what casts it.
+
+### Photometric profiles and colour temperature
+
+A real luminaire does not throw a cone with a soft edge; it throws whatever its reflector makes.
+Manufacturers publish that as an `.ies` file, and a spot or point light can wear one:
+
+```ron
+spot_light: Some((intensity: 9000.0, range: 16.0, profile: Some("downlight.ies"))),
+```
+
+The profile is a *shape* and not an amount — the light keeps its own `intensity` — so swapping
+profiles changes where the light goes and not how much of it there is. A downlight whose profile
+is a ring puts a dark patch directly under itself, which a cone cannot do.
+
+Every light also has a `temperature` in Kelvin, which multiplies `color`:
+
+```ron
+directional_light: Some((intensity: 12.0, temperature: 5100.0)),   // a low sun
+point_light: Some((intensity: 800.0, temperature: 2700.0)),        // a warm bulb
+```
+
+6500 K is white and leaves `color` alone. Below it warms and above it cools, on the blackbody
+curve, so a scene can be lit in the units a gaffer would use.
+
 ### Shadows
 
 The main directional light casts shadows up to 80 m from the camera, in cascades: nearby
@@ -160,7 +537,37 @@ spot_light: Some((intensity: 600.0, range: 12.0, outer_degrees: 35.0, shadows: t
 The eight shadowed point and spot lights nearest the camera get shadows (two on WebGL2-class
 GPUs); the rest light without them. Masked materials cut their holes into shadows too.
 
-### Sky and image-based lighting
+#### Softer, and in contact
+
+```ron
+environment: (shadows: (distance: 90.0, cascades: 4, resolution: 2048, soft: true, contact: true)),
+```
+
+`distance` is how far from the camera the main light casts (80 m by default), `cascades` how
+many slices that is cut into (`0` means the tier's own count) and `resolution` the size of each
+one.
+
+`soft: true` turns on percentage-closer soft shadows: the shadow looks for what is casting it,
+and widens the filter by how far away that turned out to be. The width comes from the light's
+own size — the sun's `angular_diameter`, a local light's `radius` — so a shadow's edge is sharp
+where it meets the thing casting it and soft a few metres away, which is what a shadow does.
+
+`contact: true` adds a short screen-space march towards the light for the dark line where an
+object meets the floor. A cascade covering eighty metres has nothing like the resolution for
+that, and without it everything looks very slightly as though it is floating.
+
+**Both default off**, so a scene that says nothing about shadows gets exactly the cascades it
+always had. Turn them on in a volume to pay for them only where the camera can see the
+difference.
+
+Transparent casters tint rather than block: a green glass panel throws a green shadow, which is
+what light through glass does.
+
+## Sky and atmosphere
+
+There are two skies. One is a photograph and one is computed.
+
+### An HDR image
 
 Name an equirectangular HDR image (`.hdr`, the usual "lat-long" panorama) in the scene's
 `environment` to put a sky behind everything and light the scene with it:
@@ -178,6 +585,47 @@ overhead.
 
 Filtering the image takes a moment, so [cooking](packaging.md) does it ahead of time; loose files
 are filtered when the scene loads. Both GPU tiers draw the sky and its light the same way.
+
+### A computed one
+
+The trouble with a photograph is that the sun in it is wherever it was when the photograph was
+taken. Move the scene's directional light and the shadows move while the sky stays put, and a
+time of day becomes a folder of images and a cross-fade.
+
+Put a `sky_atmosphere` section on an entity instead and the sky is *computed*, from air:
+
+```ron
+(
+    name: Some("Sky"),
+    sky_atmosphere: Some((
+        mie: 6.0e-3,               // haze: what puts the glow around the sun
+        mie_anisotropy: 0.76,      // how tight that glow is
+        sun_angular_diameter: 0.545,
+    )),
+),
+```
+
+Everything else has a default that is Earth on a clear day: Rayleigh scattering (why the sky is
+blue), an ozone layer (why twilight stays blue instead of going grey), a ground albedo, a planet
+radius and the height of the air over it.
+
+Whichever directional light casts the shadows is the sun. Point it four degrees above the
+horizon and the whole scene goes orange — the sky, the ambient light, the haze between you and
+the colonnade, and the colour of what the sun is still reaching — because all of it is read from
+the same tables rather than dialled in separately. The second directional light is the moon and
+gets a disc of its own.
+
+**The sky lights the scene.** The reflections and the ambient light are re-derived from the sky
+itself every frame, so a procedural sky needs no bake, and the light in the frame is the light in
+the picture by construction rather than by someone matching them.
+
+Both GPU tiers build it. WebGL2-class ones leave out the aerial-perspective table, so distant
+objects take the haze without the sun's colour bleeding across them.
+
+## Global illumination and reflections
+
+Direct light is what a light sends at a surface. Everything below is what happens after that:
+light that has bounced, and light that arrives as a reflection.
 
 ### Baked lighting
 
@@ -393,6 +841,66 @@ actually in the room rather than tracing it again.
 
 WebGL2-class GPUs don't trace reflections at all, in either sense.
 
+## Fog
+
+Fog is not a fade to grey in the distance. Fog is the light that scatters *towards* the eye from
+places the eye is not looking at, which is why fog gives you a shaft through a window and a cone
+under a lamp, and why a function of the pixel's own depth cannot.
+
+Set it in the scene's `environment`:
+
+```ron
+environment: (fog: (
+    density: 0.045,            // per world unit, at `height`. 0 is no fog
+    height: 1.2,               // the height the density is quoted at
+    falloff: 0.22,             // how fast it thins going up, per world unit
+    albedo: (1.0, 0.94, 0.86), // what it scatters: white for vapour, brown for dust
+    anisotropy: 0.55,          // how forward it scatters, 0 to just under 1
+)),
+```
+
+`anisotropy` is why headlights glare and why the fog around a lamp is brightest *behind* it:
+real fog scatters mildly forward, and at zero it would scatter evenly and look like smoke.
+
+A hundredth of a unit of density is a light haze over a hundred metres. A tenth is a room you
+cannot see across.
+
+On Full-tier GPUs the fog is a volume: the frustum is cut into froxels out to 200 m, the sun is
+injected through the shadow cascades, every lamp through its own shadows, and the result is
+integrated along the view. That is where the shafts come from — a column between the sun and the
+terrace shadows the *air*, not only the floor. It applies to opaque surfaces, transparent ones,
+particles and the sky alike.
+
+WebGL2-class GPUs get analytic height fog with a single scattering term for the sun: the same
+fog with no shadows in it. No shafts, and a lamp lights no cone.
+
+### Fog volumes
+
+A box or sphere of thicker, or differently coloured, air:
+
+```ron
+(
+    name: Some("Steam"),
+    transform: (translation: (0.0, 1.0, -4.0)),
+    fog_volume: Some((
+        shape: Box(size: (6.0, 3.0, 6.0)),
+        blend: 0.8,     // world units to fade up over, in from the edge
+        fog: (density: 0.08, albedo: (0.95, 0.95, 1.0), anisotropy: 0.2),
+    )),
+),
+```
+
+A volume **adds** to whatever fog is already there rather than replacing it, so two overlapping
+volumes are a question with an answer and the scene's own fog keeps applying underneath. To
+*thin* the fog somewhere — indoors, say — use a [render volume](#volumes-and-profiles) with a
+`fog` override instead, which is a setting rather than a quantity of stuff.
+
+Pick **Fog** in the editor's view menu to see the in-scattered light on its own, with nothing of
+the surfaces in it, and **Fog froxels** to see what the fog has taken out of what is behind it.
+
+`density: 0.0` takes the fog passes out of the frame entirely, so a scene that does not ask for
+fog costs nothing for it.
+
 ## Ambient occlusion and anti-aliasing
 
 Both are off by default and set in the scene's `environment`:
@@ -414,9 +922,106 @@ GTAO, WebGL2-class GPUs a cheaper SSAO; both run at half resolution.
 
 ## Post-processing
 
-Set in the scene's `environment` ([Scenes](scenes.md#environment)): `exposure`,
-`bloom_threshold`, `bloom_intensity` and `tonemapping`. Emissive materials, additive particles
-and bright sprites above the threshold glow.
+What happens to the light after it leaves the scene, in the order it happens in.
+
+### Depth of field and motion blur
+
+Both come from the camera's [`physical` section](#a-physical-camera), and both are off by
+default:
+
+```ron
+environment: (
+    depth_of_field: Some((max_radius: 18.0, samples: 32)),   // pixels at the frame's height
+    motion_blur: Some((shutter: 0.6, samples: 16, max_pixels: 96.0)),
+),
+```
+
+Depth of field is the lens's own blur, and *where* the focus plane is comes from the camera's
+`focus_distance` rather than from here — this says only how far the blur is allowed to go and
+how finely it is gathered. A point at twice the focus distance blurs by what the aperture and
+the focal length say it should, which is what makes a focus pull look like one.
+
+`shutter` is how much of the frame the shutter is open for. One is a full shutter: a thing
+moving a hundred pixels a frame smears a hundred pixels.
+
+Pick **Circle of confusion** in the editor's view menu to see what is in focus — warm behind the
+plane, cool in front of it, black at it — and **Velocity** to see what is moving.
+
+### Bloom
+
+```ron
+environment: (bloom_threshold: 1.6, bloom_intensity: 0.22),
+```
+
+Emissive materials, additive particles and bright sprites above the threshold glow.
+
+### The exposure, the curve and the grade
+
+After the exposure ([Cameras](#exposure)) comes the display-referred tail, and the order matters:
+tonemap, then grade, then the film effects, then dither. A lift applies to the *picture*, not to
+scene light, and a lookup table is written against display values — so neither means anything
+before the curve.
+
+```ron
+environment: (grading: (
+    tonemapper: AgX,            // Aces (default), AgX, Neutral or Clamp
+    temperature: 6900.0,        // the light being corrected for: above 6500 cools the image
+    tint: 0.0,                  // green and magenta, which a temperature cannot reach
+    contrast: 1.04,
+    saturation: 1.06,
+    lift: (0.0, 0.0, 0.0),      // the shadows, the midtones and the highlights, as colours
+    gamma: (1.0, 1.0, 1.0),
+    gain: (1.0, 1.0, 1.0),
+    vignette: 0.0,
+    chromatic_aberration: 0.0,  // pixels at 1080p, at the edge of the frame
+    grain: 0.0,
+    dither: true,               // a banded gradient becomes a smooth one
+    lut: Some("grades/warm.cube"),   // applied last
+)),
+```
+
+| Tonemapper | What it does |
+|---|---|
+| `Aces` (default) | The filmic fit Ackee has always used, unchanged |
+| `AgX` | Desaturates towards white instead of hue-shifting, so a bright blue light stays blue |
+| `Neutral` | The Khronos PBR neutral curve: leaves in-gamut colours where they are |
+| `Clamp` | No curve at all, which is what a 2D game wants. `tonemapping: false` is the same thing |
+
+Every default here is a no-op: a scene with no `grading` section renders byte for byte what it
+rendered before there was one.
+
+## Cinematic capture
+
+The player renders what fits in sixteen milliseconds. `ackee render` renders what a replay is
+worth:
+
+```sh
+ackee render my_game --replay walk.ron --frames 240 --out frames/ \
+    --size 3840x2160 --samples 16
+```
+
+No window, no frame budget, and none of the temporal filtering a game leans on to hide what it
+could not afford. Each output frame is accumulated from `--samples` sub-frames; every sub-frame
+is a real step of the simulation, of a fraction of the frame's own step, jittered inside its
+pixel. Averaging them is both the anti-aliasing and the motion blur, because a shutter open for
+the whole frame *is* several steps of it averaged together.
+
+The accumulation is in linear light. Averaging the eight-bit values a frame is stored as would
+put a bright fringe along every edge.
+
+At `--samples 1` the capture places no jitter and takes the frame's own step, so it is the frame
+the player's `--screenshot` would have given, byte for byte. Nothing in it reads a clock: two
+runs of the same replay write the same files.
+
+The player can do the same thing while it plays a replay:
+
+```sh
+ackee run my_game --replay walk.ron --capture frames/ --capture-samples 4
+```
+
+PNG sequences only for now. The readback gives the display-referred frame the post chain
+produced, so an EXR of it would be a PNG with more bytes in it; real EXR wants the HDR target
+read back before tonemapping, which is a change to the renderer rather than to this loop.
 
 ## GPU tiers
 
@@ -523,3 +1128,22 @@ Shaders can share code and branch per tier:
 // uniform-buffer path
 #endif
 ```
+
+## Further reading
+
+Why the renderer is built the way it is, including what was tried and did not work:
+
+- [ADR 0003](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0003-wgpu-renderer.md) and
+  [ADR 0015](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0015-render-graph-and-tiers.md) — wgpu, the frame graph and the two
+  tiers.
+- [ADR 0037](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0037-render-volumes-and-profiles.md) — why a profile holds overrides
+  rather than values, and why an effect needs three states and not two.
+- [ADR 0038](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0038-physical-camera.md) — the one constant that ties the renderer's
+  kilolux to a real luminance, and why the meter never reads back.
+- [ADR 0039](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0039-post-and-material-extensions.md) — why the display-referred tail
+  has that order, and why eight optional layers are uniform flags rather than 256 pipelines.
+- [ADR 0040](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0040-atmosphere-and-volumetrics.md) — why the sky is computed on both
+  tiers, and the sampler wrap that quietly halved the midday light.
+- [`docs/perf.md`](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/perf.md) — what the samples measure.
+- [The samples](samples.md) — `villa_rust` and `villa_cpp` are the scene most of this chapter
+  describes.

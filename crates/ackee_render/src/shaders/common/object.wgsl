@@ -7,9 +7,17 @@
 
 struct Object {
     model: mat4x4<f32>,
-    // Inverse-transpose of the model matrix (upper 3x3 used).
+    // Inverse-transpose of the model matrix (upper 3x3 used). Its fourth column is
+    // [0, 0, 0, 1] for every affine transform and no shader reads it, so the level-of-detail
+    // fade rides in its first component (gpu_scene.rs).
     normal_matrix: mat4x4<f32>,
 };
+
+// How much of an object's dither survives: 1 draws it whole.
+fn object_fade(object: Object) -> f32 {
+    return object.normal_matrix[3].x;
+}
+
 
 #ifdef TIER_FULL
 // Every object of the frame.

@@ -30,6 +30,10 @@ pub const BUILTIN_SHADERS: &[(&str, &str)] = &[
         include_str!("shaders/common/material.wgsl"),
     ),
     (
+        "common/parameters.wgsl",
+        include_str!("shaders/common/parameters.wgsl"),
+    ),
+    (
         "common/lighting.wgsl",
         include_str!("shaders/common/lighting.wgsl"),
     ),
@@ -100,6 +104,12 @@ pub const BUILTIN_SHADERS: &[(&str, &str)] = &[
     ("forward.wgsl", include_str!("shaders/forward.wgsl")),
     ("shadow.wgsl", include_str!("shaders/shadow.wgsl")),
     ("post.wgsl", include_str!("shaders/post.wgsl")),
+    ("exposure.wgsl", include_str!("shaders/exposure.wgsl")),
+    ("subsurface.wgsl", include_str!("shaders/subsurface.wgsl")),
+    (
+        "camera_effects.wgsl",
+        include_str!("shaders/camera_effects.wgsl"),
+    ),
     ("overlay.wgsl", include_str!("shaders/overlay.wgsl")),
     ("ui.wgsl", include_str!("shaders/ui.wgsl")),
     ("debug_lines.wgsl", include_str!("shaders/debug_lines.wgsl")),
@@ -110,7 +120,13 @@ pub const BUILTIN_SHADERS: &[(&str, &str)] = &[
         include_str!("shaders/lit_particles.wgsl"),
     ),
     ("motion.wgsl", include_str!("shaders/motion.wgsl")),
+    ("atmosphere.wgsl", include_str!("shaders/atmosphere.wgsl")),
+    ("fog.wgsl", include_str!("shaders/fog.wgsl")),
     ("ao.wgsl", include_str!("shaders/ao.wgsl")),
+    (
+        "contact_shadows.wgsl",
+        include_str!("shaders/contact_shadows.wgsl"),
+    ),
     ("ssr.wgsl", include_str!("shaders/ssr.wgsl")),
     (
         "reflection_probe.wgsl",

@@ -100,6 +100,7 @@ fn point_lights_follow_the_inverse_square_law_and_end_at_their_range() {
                 intensity: lumens,
                 range: 100.0,
                 shadows: false,
+                ..Default::default()
             },
         ));
         render(renderer, &world)
@@ -125,6 +126,7 @@ fn point_lights_follow_the_inverse_square_law_and_end_at_their_range() {
             intensity: lumens,
             range: 3.0,
             shadows: false,
+            ..Default::default()
         },
     ));
     let ranged = render(&mut renderer, &world);
@@ -152,6 +154,7 @@ fn spot_lights_light_a_cone() {
             inner_angle: 10f32.to_radians(),
             outer_angle: 20f32.to_radians(),
             shadows: false,
+            ..Default::default()
         },
     ));
     let image = render(&mut renderer, &world);
@@ -174,6 +177,7 @@ fn directional_lights_add_up_and_the_shadowed_one_is_the_main_light() {
         intensity,
         ambient,
         shadows,
+        ..Default::default()
     };
     let world = floor_world(&mut renderer, Some(sun(0.4, [0.0; 3], false)));
     let one = render(&mut renderer, &world);
@@ -212,6 +216,7 @@ fn lights_outside_the_view_are_skipped_and_tiers_agree() {
                 intensity: 2000.0,
                 range: 4.0,
                 shadows: false,
+                ..Default::default()
             },
         ));
     }

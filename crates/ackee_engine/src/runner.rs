@@ -104,11 +104,13 @@ impl ApplicationHandler for Runner {
 
         let size = window.inner_size();
         let vsync = self.app.window.vsync;
-        let future = Box::pin(Renderer::with_surface(
+        let hdr = self.app.window.hdr;
+        let future = Box::pin(Renderer::with_surface_hdr(
             window.clone(),
             size.width,
             size.height,
             vsync,
+            hdr,
         ));
         self.pending = Some((window, future));
         self.poll_renderer(event_loop);

@@ -62,6 +62,7 @@ fn main() {
         "ragdoll_playground_assets",
         "net_arena_assets",
         "terrain_assets",
+        "villa_assets",
     ] {
         let model = root.join("..").join(assets).join("models/robot.gltf");
         std::fs::create_dir_all(model.parent().unwrap()).unwrap();

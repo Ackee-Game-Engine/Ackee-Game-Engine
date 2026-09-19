@@ -86,5 +86,10 @@ fn fs_lit_particle(in: VertexOut) -> @location(0) vec4<f32> {
         ambient = frame.ambient_color.rgb * (0.6 + 0.4 * n.y) * albedo;
     }
     ambient = dynamic_ambient(ambient, in.clip_position, position, n, v, albedo, 0.0, 1.0, f0);
-    return vec4<f32>(direct * PI + ambient, texel.a);
+    // Fog in front of a particle as much as in front of a wall: a spark in smoke is dimmer
+    // than a spark in clear air, and the smoke between glows.
+    var colour = direct * PI + ambient;
+    let fog = fog_at(in.clip_position, position, view_depth);
+    colour = colour * fog.a + fog.rgb;
+    return vec4<f32>(colour, texel.a);
 }

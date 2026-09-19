@@ -85,6 +85,7 @@ fn ms_meshlet(
         // The meshlet's place in the arena, which is stable for as long as the mesh is loaded,
         // so the Meshlets debug view gives a cluster the same colour from frame to frame.
         out.meshlet = at;
+        out.fade = object_fade(object);
         mesh_out.vertices[lane] = out;
     }
     // 124 triangles over 64 lanes: two rounds, the second of which is half empty.

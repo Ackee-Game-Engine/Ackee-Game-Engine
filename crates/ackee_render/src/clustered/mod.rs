@@ -28,8 +28,12 @@ pub const CLUSTER_COUNT: usize = (CLUSTER_DIMS[0] * CLUSTER_DIMS[1] * CLUSTER_DI
 /// Lights the Full tier shades per frame.
 pub const FULL_LIGHTS: usize = 4096;
 pub const FULL_LIGHTS_PER_CLUSTER: usize = 128;
-/// Lights the Downlevel tier shades per frame (a 16 KiB uniform block).
-pub const DOWNLEVEL_LIGHTS: usize = 256;
+/// Lights the Downlevel tier shades per frame.
+///
+/// A 16 KiB uniform block, which is what a WebGPU-class device promises, divided by the
+/// ninety-six bytes a light takes now that it can be a rectangle or a disc as well as a point.
+/// It was 256 when a light was sixty-four bytes.
+pub const DOWNLEVEL_LIGHTS: usize = 170;
 pub const DOWNLEVEL_LIGHTS_PER_CLUSTER: usize = 32;
 
 /// A cluster's index from its tile and slice.

@@ -23,8 +23,9 @@ use ackee_render::{
 };
 use ackee_scene::format::MaterialDesc as SceneMaterial;
 use ackee_scene::format::{
-    AntiAliasingDesc, EntityDesc, EnvironmentDesc, MeshDesc, PropertyLiteral, RagdollDesc,
-    RagdollModeDesc, ReflectionModeDesc, ReflectionResolutionDesc, SceneFile, TransformDesc,
+    AntiAliasingDesc, EntityDesc, EnvironmentDesc, ExposureModeDesc, MeshDesc, PropertyLiteral,
+    RagdollDesc, RagdollModeDesc, ReflectionModeDesc, ReflectionResolutionDesc, SceneFile,
+    TransformDesc,
 };
 use ackee_scene::ui::{UiCanvas, UiCommand};
 use ackee_scene::{
@@ -160,6 +161,8 @@ pub mod labels {
     pub const SCENE_RELOAD: &str = "scene hot reload";
     /// Post-update: recomputes `GlobalTransform` of entities in hierarchies.
     pub const TRANSFORMS: &str = "transforms";
+    /// Post-update, after transforms: blends the render volumes the camera is inside.
+    pub const RENDER_VOLUMES: &str = "render volumes";
     /// Pre-update: reads the network (a server admits clients, a client applies snapshots).
     pub const NET_RECEIVE: &str = "net receive";
     /// Pre-update, after receiving: a client moves remote entities to their interpolated pose.
@@ -426,6 +429,12 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
     schedule.add_system(
         Stage::PostUpdate,
         system(ackee_scene::hierarchy::propagate_transforms).label(TRANSFORMS),
+    );
+    schedule.add_system(
+        Stage::PostUpdate,
+        system(crate::render_volumes::update_render_volumes)
+            .label(RENDER_VOLUMES)
+            .after(TRANSFORMS),
     );
 }
 
@@ -959,41 +968,20 @@ fn apply_environment_in(world: &mut World, environment: EnvironmentDesc, asset_r
         environment.sky_intensity,
         asset_root,
     );
+    let base = ackee_scene::volume::RenderSettings::from_environment(&environment);
+    // The grade is built while the renderer is borrowed and applied after, because loading a
+    // lookup table needs the asset root and setting one needs the renderer.
+    let mut grade = None;
     if let Some(renderer) = world.resource_mut::<Renderer>() {
-        let settings = ackee_render::PostSettings {
-            exposure: environment.exposure,
-            bloom_threshold: environment.bloom_threshold,
-            bloom_intensity: environment.bloom_intensity,
-            tonemapping: environment.tonemapping,
-            anti_aliasing: match environment.anti_aliasing {
-                AntiAliasingDesc::None => ackee_render::AntiAliasing::None,
-                AntiAliasingDesc::Fxaa => ackee_render::AntiAliasing::Fxaa,
-                AntiAliasingDesc::Taa => ackee_render::AntiAliasing::Taa,
-            },
-            ambient_occlusion: environment.ambient_occlusion.map(|ao| {
-                ackee_render::AmbientOcclusion {
-                    radius: ao.radius,
-                    intensity: ao.intensity,
-                }
-            }),
-            reflections: environment.reflections.map(|r| ackee_render::Reflections {
-                mode: match r.mode {
-                    ReflectionModeDesc::Auto => ackee_render::ReflectionMode::Auto,
-                    ReflectionModeDesc::ScreenSpace => ackee_render::ReflectionMode::ScreenSpace,
-                    ReflectionModeDesc::RayTraced => ackee_render::ReflectionMode::RayTraced,
-                },
-                resolution: match r.resolution {
-                    ReflectionResolutionDesc::Half => ackee_render::ReflectionResolution::Half,
-                    ReflectionResolutionDesc::Full => ackee_render::ReflectionResolution::Full,
-                },
-                distance: r.distance,
-                max_roughness: r.max_roughness,
-                ..Default::default()
-            }),
-        };
+        let settings = post_settings_from(&base);
         if renderer.post_settings() != settings {
             renderer.set_post_settings(settings);
         }
+        // The scene's own global material parameters, before any volume or script has a say.
+        for (name, value) in &base.parameters {
+            renderer.set_material_parameter(name, *value);
+        }
+        grade = Some(grading_from(&base.grading, asset_root));
         let probes = ackee_render::ProbeSettings {
             enabled: environment.dynamic_gi,
             ..renderer.probe_settings()
@@ -1019,8 +1007,236 @@ fn apply_environment_in(world: &mut World, environment: EnvironmentDesc, asset_r
     if let Some(physics) = world.resource_mut::<Physics>() {
         physics.set_gravity(Vec3::from(environment.gravity));
     }
+    if let (Some(grade), Some(renderer)) = (grade, world.resource_mut::<Renderer>()) {
+        renderer.set_grading(grade);
+    }
     world.insert_resource(GameRandom(Rng::new(u64::from(environment.seed))));
     world.insert_resource(SceneEnvironment(environment));
+    // And *not* `ActiveRenderSettings`. Seeding it here with `base` used to look like a
+    // helpful head start and was the opposite: `update_render_volumes` skips its work when the
+    // settings it blended equal the ones already in force, so a scene with no volumes -- which
+    // blends to exactly `base` -- pushed nothing at all. Everything the load path above sets
+    // itself was fine; everything only the volume path sets, which is the fog and the shadow
+    // settings, silently never reached the renderer. The first `PostUpdate` applies them now.
+    world.remove_resource::<crate::render_volumes::ActiveRenderSettings>();
+}
+
+/// The renderer's grade for the settings in force, with the lookup table loaded.
+///
+/// A table that will not load is a warning and a neutral grade rather than a failure: a
+/// missing `.cube` should not stop a scene from rendering.
+pub(crate) fn grading_from(
+    grading: &ackee_scene::format::GradingDesc,
+    asset_root: &Path,
+) -> ackee_render::ColorGrading {
+    use ackee_scene::format::TonemapperDesc;
+    let lut = grading.lut.as_deref().and_then(|file| {
+        match ackee_asset::lut::load_lut(&asset_root.join(file)) {
+            Ok(lut) => Some(lut),
+            Err(error) => {
+                ackee_core::log::error!(%error, "cannot load a colour lookup table");
+                None
+            }
+        }
+    });
+    ackee_render::ColorGrading {
+        tonemapper: match grading.tonemapper {
+            TonemapperDesc::Aces => ackee_render::Tonemapper::Aces,
+            TonemapperDesc::AgX => ackee_render::Tonemapper::AgX,
+            TonemapperDesc::Neutral => ackee_render::Tonemapper::Neutral,
+            TonemapperDesc::Clamp => ackee_render::Tonemapper::Clamp,
+        },
+        temperature: grading.temperature,
+        tint: grading.tint,
+        lift_gamma_gain: ackee_render::LiftGammaGain {
+            lift: grading.lift,
+            gamma: grading.gamma,
+            gain: grading.gain,
+        },
+        saturation: grading.saturation,
+        contrast: grading.contrast,
+        smh: ackee_render::ShadowsMidtonesHighlights {
+            shadows: grading.shadows,
+            midtones: grading.midtones,
+            highlights: grading.highlights,
+            ..Default::default()
+        },
+        film: ackee_render::FilmEffects {
+            vignette: grading.vignette,
+            chromatic_aberration: grading.chromatic_aberration,
+            grain: grading.grain,
+            ..Default::default()
+        },
+        lut,
+        dither: grading.dither,
+    }
+}
+
+/// The renderer's post-processing settings for the scene-wide settings in force.
+/// A model's levels of detail, from the `lods` beside it. `None` where it has none, or where
+/// it has one level, which is the same thing said twice.
+fn load_lods(
+    cache: &mut RenderAssetCache,
+    renderer: &mut Renderer,
+    asset_root: &Path,
+    model: &Path,
+    base: ackee_core::Handle<ackee_render::GpuMesh>,
+) -> Option<ackee_render::MeshLods> {
+    let settings = ackee_scene::format::ModelSettings::load_for(model).ok()?;
+    if settings.lods.len() < 2 || settings.virtual_geometry {
+        return None;
+    }
+    let mut levels = Vec::with_capacity(settings.lods.len());
+    for level in &settings.lods {
+        let mesh = match &level.model {
+            None => base,
+            Some(path) => {
+                let path = asset_root.join(path);
+                match cache.model_meshes.get(&path) {
+                    Some(handle) => *handle,
+                    None => {
+                        let data = load_model(cache, &path)?.primitives[0].mesh.clone();
+                        let handle = renderer.upload_mesh(&data);
+                        cache.model_meshes.insert(path, handle);
+                        handle
+                    }
+                }
+            }
+        };
+        levels.push(ackee_render::LodLevel {
+            mesh,
+            material: None,
+            screen_size: level.screen_size,
+        });
+    }
+    Some(ackee_render::MeshLods {
+        levels,
+        fade_band: match settings.lod_fade {
+            0.0 => ackee_scene::format::DEFAULT_LOD_FADE,
+            fade => fade,
+        },
+    })
+}
+
+/// A decal's image, or nothing with a line in the log: a missing decal is a mark that does
+/// not appear, and that should not take the scene down with it.
+fn load_decal_image(path: &Path) -> Option<ackee_asset::ImageData> {
+    match ackee_asset::load_image(path) {
+        Ok(image) => Some(image),
+        Err(error) => {
+            ackee_core::log::error!(%error, path = %path.display(), "cannot load a decal image");
+            None
+        }
+    }
+}
+
+/// The renderer's fog from a scene's or a profile's.
+pub(crate) fn fog_from(fog: &ackee_scene::format::FogDesc) -> ackee_render::fog::FogSettings {
+    ackee_render::fog::FogSettings {
+        density: fog.density,
+        height: fog.height,
+        falloff: fog.falloff,
+        albedo: fog.albedo,
+        anisotropy: fog.anisotropy,
+    }
+}
+
+/// The renderer's atmosphere from a scene's `sky_atmosphere` section.
+pub(crate) fn atmosphere_from(
+    sky: &ackee_scene::format::AtmosphereDesc,
+) -> ackee_render::atmosphere::AtmosphereSettings {
+    ackee_render::atmosphere::AtmosphereSettings {
+        air: ackee_asset::atmosphere::Atmosphere {
+            rayleigh_scattering: sky.rayleigh,
+            rayleigh_height: sky.rayleigh_height,
+            mie_scattering: sky.mie,
+            mie_absorption: sky.mie_absorption,
+            mie_height: sky.mie_height,
+            mie_anisotropy: sky.mie_anisotropy,
+            ozone_absorption: sky.ozone,
+            ozone_centre: sky.ozone_centre,
+            ozone_width: sky.ozone_width,
+            ground_albedo: sky.ground_albedo,
+            planet_radius: sky.planet_radius,
+            atmosphere_height: sky.atmosphere_height,
+        },
+        altitude_km: sky.altitude,
+        sun_angular_diameter: sky.sun_angular_diameter,
+        limb_darkening: sky.limb_darkening,
+        moon_angular_diameter: sky.moon_angular_diameter,
+    }
+}
+
+/// The renderer's shadow settings from a scene's or a profile's.
+pub(crate) fn shadow_settings_from(
+    shadows: &ackee_scene::format::ShadowsDesc,
+) -> ackee_render::shadows::ShadowSettings {
+    ackee_render::shadows::ShadowSettings {
+        distance: shadows.distance,
+        cascades: shadows.cascades,
+        resolution: shadows.resolution,
+        soft: shadows.soft,
+        contact: shadows.contact,
+    }
+}
+
+pub(crate) fn post_settings_from(
+    settings: &ackee_scene::volume::RenderSettings,
+) -> ackee_render::PostSettings {
+    ackee_render::PostSettings {
+        exposure: match settings.exposure_mode {
+            None => ackee_render::Exposure::Manual(settings.exposure),
+            Some(ExposureModeDesc::Physical) => ackee_render::Exposure::Physical,
+            Some(ExposureModeDesc::Auto(auto)) => {
+                ackee_render::Exposure::Auto(ackee_render::AutoExposure {
+                    min_ev: auto.min_ev,
+                    max_ev: auto.max_ev,
+                    speed_up: auto.speed_up,
+                    speed_down: auto.speed_down,
+                    compensation: auto.compensation,
+                })
+            }
+        },
+        bloom_threshold: settings.bloom_threshold,
+        bloom_intensity: settings.bloom_intensity,
+        tonemapping: settings.tonemapping,
+        anti_aliasing: match settings.anti_aliasing {
+            AntiAliasingDesc::None => ackee_render::AntiAliasing::None,
+            AntiAliasingDesc::Fxaa => ackee_render::AntiAliasing::Fxaa,
+            AntiAliasingDesc::Taa => ackee_render::AntiAliasing::Taa,
+        },
+        ambient_occlusion: settings
+            .ambient_occlusion
+            .map(|ao| ackee_render::AmbientOcclusion {
+                radius: ao.radius,
+                intensity: ao.intensity,
+            }),
+        reflections: settings.reflections.map(|r| ackee_render::Reflections {
+            mode: match r.mode {
+                ReflectionModeDesc::Auto => ackee_render::ReflectionMode::Auto,
+                ReflectionModeDesc::ScreenSpace => ackee_render::ReflectionMode::ScreenSpace,
+                ReflectionModeDesc::RayTraced => ackee_render::ReflectionMode::RayTraced,
+            },
+            resolution: match r.resolution {
+                ReflectionResolutionDesc::Half => ackee_render::ReflectionResolution::Half,
+                ReflectionResolutionDesc::Full => ackee_render::ReflectionResolution::Full,
+            },
+            distance: r.distance,
+            max_roughness: r.max_roughness,
+            ..Default::default()
+        }),
+        depth_of_field: settings
+            .depth_of_field
+            .map(|dof| ackee_render::DepthOfField {
+                max_radius: dof.max_radius,
+                samples: dof.samples,
+            }),
+        motion_blur: settings.motion_blur.map(|blur| ackee_render::MotionBlur {
+            shutter: blur.shutter,
+            samples: blur.samples,
+            max_pixels: blur.max_pixels,
+        }),
+    }
 }
 
 /// The sky image the renderer's environment came from (relative to the asset root), so it only
@@ -1231,6 +1447,15 @@ pub fn attach_entity(world: &mut World, entity: Entity, desc: &EntityDesc, asset
                 far: camera.far,
                 clear_color: camera.clear_color.map(f64::from),
                 active: true,
+                physical: camera.physical.map(|p| ackee_render::PhysicalCamera {
+                    aperture: p.aperture,
+                    shutter: p.shutter,
+                    iso: p.iso,
+                    focal_length: p.focal_length,
+                    sensor_height: p.sensor_height,
+                    focus_distance: p.focus_distance,
+                    exposure_compensation: p.exposure_compensation,
+                }),
             },
         );
     }
@@ -1242,6 +1467,8 @@ pub fn attach_entity(world: &mut World, entity: Entity, desc: &EntityDesc, asset
                 intensity: light.intensity,
                 ambient: light.ambient,
                 shadows: light.shadows,
+                temperature: light.temperature,
+                angular_diameter: light.angular_diameter,
             },
         );
     }
@@ -1253,10 +1480,17 @@ pub fn attach_entity(world: &mut World, entity: Entity, desc: &EntityDesc, asset
                 intensity: light.intensity,
                 range: light.range,
                 shadows: light.shadows,
+                temperature: light.temperature,
+                radius: light.radius,
             },
         );
     }
-    if let Some(light) = desc.spot_light {
+    if let Some(light) = &desc.spot_light {
+        // The photometric profile, cooked to a small table the shader multiplies by.
+        let profile = light
+            .profile
+            .as_deref()
+            .and_then(|file| load_photometric_profile(world, &asset_root.join(file)));
         let _ = world.insert(
             entity,
             SpotLight {
@@ -1266,6 +1500,35 @@ pub fn attach_entity(world: &mut World, entity: Entity, desc: &EntityDesc, asset
                 inner_angle: light.inner_degrees.to_radians(),
                 outer_angle: light.outer_degrees.to_radians(),
                 shadows: light.shadows,
+                temperature: light.temperature,
+                radius: light.radius,
+                profile,
+            },
+        );
+    }
+    if let Some(light) = desc.rect_light {
+        let _ = world.insert(
+            entity,
+            ackee_render::RectLight {
+                color: light.color,
+                intensity: light.intensity,
+                size: light.size,
+                range: light.range,
+                two_sided: light.two_sided,
+                temperature: light.temperature,
+            },
+        );
+    }
+    if let Some(light) = desc.disc_light {
+        let _ = world.insert(
+            entity,
+            ackee_render::DiscLight {
+                color: light.color,
+                intensity: light.intensity,
+                radius: light.radius,
+                range: light.range,
+                two_sided: light.two_sided,
+                temperature: light.temperature,
             },
         );
     }
@@ -1280,6 +1543,73 @@ pub fn attach_entity(world: &mut World, entity: Entity, desc: &EntityDesc, asset
             ackee_render::ReflectionProbe {
                 half_extents: Vec3::from(probe.size) * 0.5,
                 blend: probe.blend,
+            },
+        );
+    }
+    if let Some(decal) = &desc.decal {
+        // The images go into the renderer's own atlas, which is what a per-fragment decal loop
+        // can read: there is no binding a texture per decal when the loop is inside a shader
+        // that has already bound its material.
+        let layer = decal.image.as_ref().and_then(|path| {
+            let albedo = load_decal_image(&asset_root.join(path))?;
+            let normal = decal
+                .normal
+                .as_ref()
+                .and_then(|path| load_decal_image(&asset_root.join(path)));
+            world
+                .resource_mut::<ackee_render::Renderer>()?
+                .decal_image(&albedo, normal.as_ref())
+        });
+        let _ = world.insert(
+            entity,
+            ackee_render::Decal {
+                desc: ackee_render::decals::DecalDesc {
+                    base_color: decal.base_color,
+                    roughness: decal.roughness,
+                    metallic: decal.metallic,
+                    normal_strength: decal.normal_strength,
+                    color_blend: decal.color_blend,
+                    surface_blend: decal.surface_blend,
+                    angle_fade: decal.angle_fade,
+                    edge_fade: decal.edge_fade,
+                    image: layer,
+                },
+            },
+        );
+    }
+    if let Some(volume) = &desc.fog_volume {
+        let _ = world.insert(
+            entity,
+            ackee_render::FogVolume {
+                shape: volume.shape,
+                blend: volume.blend,
+                fog: fog_from(&volume.fog),
+            },
+        );
+    }
+    if let Some(sky) = &desc.sky_atmosphere
+        && let Some(renderer) = world.resource_mut::<ackee_render::Renderer>()
+    {
+        renderer.set_atmosphere(Some(atmosphere_from(sky)));
+    }
+    if let Some(volume) = &desc.render_volume {
+        let profile = match &volume.profile {
+            Some(path) => match ackee_scene::volume::RenderProfile::load(&asset_root.join(path)) {
+                Ok(profile) => profile,
+                Err(error) => {
+                    ackee_core::log::error!(%error, "cannot load a render profile");
+                    Default::default()
+                }
+            },
+            None => Default::default(),
+        };
+        let _ = world.insert(
+            entity,
+            ackee_render::RenderVolume {
+                profile: profile.over(&volume.overrides),
+                shape: volume.shape,
+                blend: volume.blend,
+                priority: volume.priority,
             },
         );
     }
@@ -2005,6 +2335,8 @@ fn attach_terrain_renderer(
                 roughness: layer.roughness,
                 normal_scale: layer.normal_scale,
                 size: layer.size,
+                albedo_parameter: parameter_slot(renderer, layer.albedo_parameter.as_deref()),
+                roughness_parameter: parameter_slot(renderer, layer.roughness_parameter.as_deref()),
             })
             .collect(),
         height_blend: manifest.height_blend,
@@ -2175,7 +2507,17 @@ fn attach_mesh(
                 let _ = world.insert(entity, animator);
             }
             None => {
+                // The coarser versions of the model, if it has any beside it. A skinned mesh
+                // gets none: its levels would each need their own palette, and that is Phase
+                // 20's problem. The meshes are uploaded first, while the renderer is still
+                // borrowed, and inserted after -- the world cannot be touched until it is not.
+                let lods = model_path
+                    .as_deref()
+                    .and_then(|path| load_lods(&mut cache, renderer, asset_root, path, mesh));
                 let _ = world.insert(entity, MeshRenderer { mesh, material });
+                if let Some(lods) = lods {
+                    let _ = world.insert(entity, lods);
+                }
             }
         }
     }
@@ -2431,6 +2773,8 @@ fn build_material_desc(
         metallic_roughness_texture,
         occlusion_texture,
         emissive_texture,
+        height_texture,
+        detail_normal_texture,
     ] = maps;
     let with_maps = MaterialDesc {
         base_color_texture,
@@ -2438,6 +2782,8 @@ fn build_material_desc(
         metallic_roughness_texture,
         occlusion_texture,
         emissive_texture,
+        height_texture,
+        detail_normal_texture,
         ..Default::default()
     };
     match (scene, &model_material) {
@@ -2449,8 +2795,32 @@ fn build_material_desc(
             metallic: m.metallic,
             roughness: m.roughness,
             normal_scale: m.normal_scale,
+            height_scale: m.height_scale,
+            detail_scale: m.detail_scale,
+            detail_strength: m.detail_strength,
             occlusion_strength: m.occlusion_strength,
             emissive: m.emissive,
+            // A material names its parameters; the renderer hands out the slots, and keeps
+            // them, so a material built before anything set the parameter still reads it.
+            base_color_parameter: parameter_slot(renderer, m.base_color_parameter.as_deref()),
+            roughness_parameter: parameter_slot(renderer, m.roughness_parameter.as_deref()),
+            emissive_parameter: parameter_slot(renderer, m.emissive_parameter.as_deref()),
+            // A scene's own layers win over the model's, the way every other field does.
+            extensions: scene_layers(&m.layers),
+            subsurface: m.diffusion.as_deref().and_then(|file| {
+                match ackee_scene::format::DiffusionProfileDesc::load(&asset_root.join(file)) {
+                    Ok(profile) => Some(ackee_render::DiffusionProfile {
+                        scattering_distance: profile.scattering_distance,
+                        scattering_color: profile.scattering_color,
+                        transmission_tint: profile.transmission_tint,
+                        thickness_scale: profile.thickness_scale,
+                    }),
+                    Err(error) => {
+                        ackee_core::log::error!(%error, "cannot load a diffusion profile");
+                        None
+                    }
+                }
+            }),
             ..with_maps
         },
         (None, Some(m)) => MaterialDesc {
@@ -2467,10 +2837,59 @@ fn build_material_desc(
             normal_scale: m.normal_scale,
             occlusion_strength: m.occlusion_strength,
             emissive: m.emissive_factor,
+            extensions: m.extensions,
+            texture_transform: m.texture_transform,
             ..with_maps
         },
         (None, None) => with_maps,
     }
+}
+
+/// Loads an `.ies` photometric profile into the renderer's atlas and gives back its layer.
+///
+/// The profile is a shape and not an amount -- the light keeps its own intensity -- so the
+/// table is normalized to its peak before it is uploaded.
+fn load_photometric_profile(world: &mut World, path: &Path) -> Option<u32> {
+    let profile = match ackee_asset::ies::load_ies(path) {
+        Ok(profile) => profile,
+        Err(error) => {
+            ackee_core::log::error!(%error, "cannot load a photometric profile");
+            return None;
+        }
+    };
+    let renderer = world.resource_mut::<Renderer>()?;
+    renderer.photometric_profile(&profile)
+}
+
+/// A scene material's layers, in the renderer's terms.
+fn scene_layers(
+    layers: &ackee_scene::format::MaterialLayersDesc,
+) -> ackee_asset::MaterialExtensions {
+    ackee_asset::MaterialExtensions {
+        clearcoat: layers.clearcoat,
+        clearcoat_roughness: layers.clearcoat_roughness,
+        sheen_color: layers.sheen_color,
+        sheen_roughness: layers.sheen_roughness,
+        specular: layers.specular,
+        specular_color: layers.specular_color,
+        ior: layers.ior,
+        emissive_strength: layers.emissive_strength,
+        anisotropy: layers.anisotropy,
+        anisotropy_rotation: layers.anisotropy_rotation,
+        transmission: layers.transmission,
+        thickness: layers.thickness,
+        attenuation_distance: layers.attenuation_distance.unwrap_or(f32::INFINITY),
+        attenuation_color: layers.attenuation_color,
+        iridescence: layers.iridescence,
+        iridescence_ior: layers.iridescence_ior,
+        iridescence_thickness_min: layers.iridescence_thickness_min,
+        iridescence_thickness_max: layers.iridescence_thickness_max,
+    }
+}
+
+/// The slot a material's named global parameter has, giving it one if it has none.
+fn parameter_slot(renderer: &mut Renderer, name: Option<&str>) -> Option<u32> {
+    renderer.material_parameter_slot(name?)
 }
 
 /// The texture maps a material has, in [`MaterialDesc`] terms.
@@ -2481,21 +2900,31 @@ enum MaterialMap {
     MetallicRoughness,
     Occlusion,
     Emissive,
+    /// Parallax's height map. glTF has no such texture, so only a scene material names one.
+    Height,
+    /// The tiled grain over the base normal map. glTF has none of these either.
+    DetailNormal,
 }
 
 impl MaterialMap {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 7] = [
         Self::BaseColor,
         Self::Normal,
         Self::MetallicRoughness,
         Self::Occlusion,
         Self::Emissive,
+        Self::Height,
+        Self::DetailNormal,
     ];
 
     fn color_space(self) -> ColorSpace {
         match self {
             Self::BaseColor | Self::Emissive => ColorSpace::Srgb,
-            Self::Normal | Self::MetallicRoughness | Self::Occlusion => ColorSpace::Linear,
+            Self::Normal
+            | Self::MetallicRoughness
+            | Self::Occlusion
+            | Self::Height
+            | Self::DetailNormal => ColorSpace::Linear,
         }
     }
 
@@ -2506,6 +2935,8 @@ impl MaterialMap {
             Self::MetallicRoughness => desc.metallic_roughness_map.as_deref(),
             Self::Occlusion => desc.occlusion_map.as_deref(),
             Self::Emissive => desc.emissive_map.as_deref(),
+            Self::Height => desc.height_map.as_deref(),
+            Self::DetailNormal => desc.detail_normal_map.as_deref(),
         }
     }
 
@@ -2516,6 +2947,9 @@ impl MaterialMap {
             Self::MetallicRoughness => material.metallic_roughness_texture,
             Self::Occlusion => material.occlusion_texture,
             Self::Emissive => material.emissive_texture,
+            // glTF has neither, so a model never supplies one and a scene material is the
+            // only way to a bumpy surface.
+            Self::Height | Self::DetailNormal => None,
         }
     }
 }

@@ -95,6 +95,14 @@ pub struct TerrainLayer {
     /// Occlusion (red), roughness (green) and metallic (blue).
     #[serde(default)]
     pub orm_texture: Option<String>,
+    /// A global material parameter whose rgb multiplies this layer's albedo, so one value can
+    /// darken the ground along with everything else that names it.
+    #[serde(default)]
+    pub albedo_parameter: Option<String>,
+    /// A global material parameter whose x multiplies this layer's roughness -- which is what
+    /// a `wetness` parameter reaches for first.
+    #[serde(default)]
+    pub roughness_parameter: Option<String>,
 }
 
 fn default_albedo() -> [f32; 3] {
@@ -129,6 +137,8 @@ impl TerrainLayer {
             albedo_texture: None,
             normal_texture: None,
             orm_texture: None,
+            albedo_parameter: None,
+            roughness_parameter: None,
         }
     }
 

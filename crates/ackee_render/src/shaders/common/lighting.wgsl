@@ -21,7 +21,7 @@ struct Frame {
     // x: near distance, y: slices per unit of ln(depth / near), z: tiles per pixel across,
     // w: tiles per pixel down
     cluster_params: vec4<f32>,
-    // x: extra directional lights, y: local lights
+    // x: extra directional lights, y: local lights, z: decals
     light_counts: vec4<u32>,
     // Directional lights after the main one: direction they travel, and color * intensity.
     extra_directions: array<vec4<f32>, 3>,
@@ -43,19 +43,47 @@ struct Frame {
     reflections: vec4<f32>,
     // x: the debug view (DebugView in renderer.rs; 0 draws the scene)
     debug: vec4<u32>,
+    // x: how wide the sun's penumbra grows per metre between a surface and what shadows it
+    // (0: hard shadows), y: 1 when a local light's radius softens its shadow, z: how far the
+    // contact shadows march, in metres (0: off), w: the near plane of a local light's shadow
+    // projection, which turns its depth back into metres.
+    soft_shadows: vec4<f32>,
+    // x: 1 when a procedural sky lights the scene, y: how far the aerial-perspective froxels
+    // reach in world units, z: the mip of the sky-view table the ambient light reads, w: the
+    // last mip there is
+    atmosphere: vec4<f32>,
+    // x: the fog's density, y: the height it is quoted at, z: how fast it thins going up,
+    // w: how forward it scatters
+    fog: vec4<f32>,
+    // rgb: what the fog scatters, w: how far the froxels reach in world units (0: no fog)
+    fog_albedo: vec4<f32>,
 };
 
-// A point or spot light.
+// A point, spot or area light.
 struct LocalLight {
     // xyz: world position, w: range
     position_range: vec4<f32>,
-    // rgb: color * candela / 1000, w: 1 for spot lights
+    // rgb: color * candela / 1000, w: the kind (LightKind in renderer.rs)
     color: vec4<f32>,
-    // xyz: where a spot light points
+    // xyz: where a spot light points, w: the source radius in meters
     direction: vec4<f32>,
     // x: angle scale, y: angle offset
     spot: vec4<f32>,
+    // Area lights: xyz the light's own X axis in world space, w its half width (a disc's
+    // radius). Spot lights: w is the photometric profile's layer plus one (0: a plain cone).
+    axis_x: vec4<f32>,
+    // Area lights: xyz the Y axis, w the half height, negative when the light is two-sided
+    axis_y: vec4<f32>,
 };
+
+const LIGHT_POINT: u32 = 0u;
+const LIGHT_SPOT: u32 = 1u;
+const LIGHT_RECT: u32 = 2u;
+const LIGHT_DISC: u32 = 3u;
+
+fn light_kind(light: LocalLight) -> u32 {
+    return u32(light.color.w + 0.5);
+}
 
 // The light clusters (see clustered/mod.rs): a 16 x 9 x 24 grid; each cluster's range is an
 // offset and a count into the cluster light indices.
@@ -82,7 +110,7 @@ fn cluster_light(i: u32) -> u32 {
 #else
 // DOWNLEVEL_LIGHTS in clustered/mod.rs.
 struct LocalLights {
-    lights: array<LocalLight, 256>,
+    lights: array<LocalLight, 170>,
 };
 
 @group(0) @binding(3) var<uniform> local_lights: LocalLights;
@@ -160,6 +188,21 @@ struct ReflectionProbeBoxes {
 // is promised sixteen sampled textures a stage and the terrain shader already uses them all.
 @group(0) @binding(19) var traced_reflections: texture_2d<f32>;
 #endif
+
+#ifdef TIER_FULL
+// The lit frame a transmissive surface shows through itself: the frame before this one, which
+// is the same copy the screen-space reflections march. A forward pass cannot read the target
+// it is writing, so refraction is a frame behind; with a still camera it is exact.
+@group(0) @binding(20) var scene_colour: texture_2d<f32>;
+// The photometric profiles a spot light can be shaped by: one layer each, vertical angle down
+// the rows and horizontal across (ies.rs).
+@group(0) @binding(21) var photometric_profiles: texture_2d_array<f32>;
+// How much of the main light reaches each pixel after the screen-space contact march
+// (contact_shadows.wgsl): 1 where nothing short of the shadow map's reach blocked it.
+@group(0) @binding(22) var contact_shadow_mask: texture_2d<f32>;
+// What a transparent caster left of the light, per cascade: white where nothing tinted it.
+@group(0) @binding(23) var shadow_tint_maps: texture_2d_array<f32>;
+#endif
 #endif
 
 fn screen_occlusion(frag_coord: vec4<f32>) -> f32 {
@@ -179,6 +222,203 @@ fn cluster_of(frag_coord: vec4<f32>, world_position: vec3<f32>) -> u32 {
 @group(0) @binding(0) var<uniform> frame: Frame;
 @group(0) @binding(1) var shadow_map: texture_depth_2d_array;
 @group(0) @binding(2) var shadow_sampler: sampler_comparison;
+// The procedural sky (atmosphere.wgsl): the sky itself as a lat-long table whose mips are the
+// blurred sky, and what the air between the camera and a surface adds and takes away. 1x1
+// black where a scene has no atmosphere, which reads as no sky and no haze.
+@group(0) @binding(24) var sky_view_table: texture_2d<f32>;
+@group(0) @binding(26) var sky_sampler: sampler;
+#ifdef TIER_FULL
+@group(0) @binding(25) var aerial_perspective: texture_3d<f32>;
+#endif
+// The volumetric fog, integrated along the view (fog.wgsl): rgb is what scattered in before
+// this point and a is what is left of what comes from it. 1x1x1 on the Downlevel tier and
+// wherever a scene has no fog, which reads as nothing scattered and nothing lost.
+#ifdef TIER_FULL
+@group(0) @binding(27) var fog_volume: texture_3d<f32>;
+
+// Decals: a box projected onto whatever surface is inside it (decals.rs). The Full tier's,
+// because a decal is a per-fragment loop over a uniform array and two array textures, and
+// the Downlevel tier has neither the buffer nor the texture budget.
+// Decals a frame can carry (decals.rs).
+const MAX_DECALS: u32 = 16u;
+
+struct Decal {
+    // World space into the projector's own, where the box is the unit cube and the projection
+    // runs down -Z.
+    world_to_local: mat4x4<f32>,
+    // rgba: the colour it paints, times its texture
+    colour: vec4<f32>,
+    // x: roughness, y: metallic, z: how strongly its normal map counts, w: its atlas layer
+    // plus one (0: no texture)
+    surface: vec4<f32>,
+    // x: how much of the base colour it replaces, y: how much of the roughness and metallic,
+    // z: the cosine below which a surface is too edge-on to take it, w: how far in from the
+    // box's faces it fades
+    blend: vec4<f32>,
+};
+
+@group(0) @binding(28) var<uniform> decals: array<Decal, MAX_DECALS>;
+@group(0) @binding(29) var decal_albedo: texture_2d_array<f32>;
+@group(0) @binding(30) var decal_normal: texture_2d_array<f32>;
+
+// What the decals in this frame do to a surface, in place.
+//
+// Every decal is tested against every shaded fragment, which sounds worse than it is: the box
+// test rejects in a handful of instructions, and a scene has sixteen decals at most. A
+// clustered list would be the answer for hundreds, and this is where that would go.
+struct Decalled {
+    albedo: vec4<f32>,
+    roughness: f32,
+    metallic: f32,
+    normal: vec3<f32>,
+};
+
+fn apply_decals(
+    world_position: vec3<f32>,
+    geometry_normal: vec3<f32>,
+    tangent: vec3<f32>,
+    bitangent: vec3<f32>,
+    albedo_in: vec4<f32>,
+    roughness_in: f32,
+    metallic_in: f32,
+    normal_in: vec3<f32>,
+) -> Decalled {
+    var out: Decalled;
+    out.albedo = albedo_in;
+    out.roughness = roughness_in;
+    out.metallic = metallic_in;
+    out.normal = normal_in;
+    let count = frame.light_counts.z;
+    for (var i = 0u; i < count; i++) {
+        let decal = decals[i];
+        let local = (decal.world_to_local * vec4<f32>(world_position, 1.0)).xyz;
+        if any(abs(local) > vec3<f32>(1.0)) {
+            continue;
+        }
+        // A decal sticks to surfaces facing its projector and not to the walls of the hole it
+        // would otherwise paint down: the sticker on a floor must not run up the skirting.
+        //
+        // The matrix is world-to-local, so its rows are the projector's axes: the third row is
+        // the projector's own +Z in world space, which is the way a surface has to face to be
+        // looking back at a projector that points down -Z.
+        let towards = normalize(vec3<f32>(
+            decal.world_to_local[0].z,
+            decal.world_to_local[1].z,
+            decal.world_to_local[2].z,
+        ));
+        let facing = dot(geometry_normal, towards);
+        if facing < decal.blend.z {
+            continue;
+        }
+        let angle_fade = smoothstep(decal.blend.z, min(decal.blend.z + 0.3, 1.0), facing);
+        // Fade in from the faces of the box, so a decal has no visible edge where it ends.
+        let inset = decal.blend.w;
+        let edge = min(
+            min(1.0 - smoothstep(1.0 - inset, 1.0, abs(local.x)),
+                1.0 - smoothstep(1.0 - inset, 1.0, abs(local.y))),
+            1.0 - smoothstep(1.0 - inset, 1.0, abs(local.z)),
+        );
+        let uv = local.xy * vec2<f32>(0.5, -0.5) + vec2<f32>(0.5);
+        var colour = decal.colour;
+        var mapped_normal = vec3<f32>(0.0, 0.0, 1.0);
+        let layer = i32(decal.surface.w + 0.5) - 1;
+        if layer >= 0 {
+            colour *= textureSampleLevel(decal_albedo, environment_sampler, uv, layer, 0.0);
+            mapped_normal = normalize(
+                textureSampleLevel(decal_normal, environment_sampler, uv, layer, 0.0).xyz * 2.0 - 1.0,
+            );
+        }
+        let coverage = clamp(colour.a * angle_fade * edge, 0.0, 1.0);
+        if coverage <= 0.0 {
+            continue;
+        }
+        out.albedo = vec4<f32>(
+            mix(out.albedo.rgb, colour.rgb, coverage * decal.blend.x),
+            out.albedo.a,
+        );
+        out.roughness = mix(out.roughness, decal.surface.x, coverage * decal.blend.y);
+        out.metallic = mix(out.metallic, decal.surface.y, coverage * decal.blend.y);
+        if decal.surface.z > 0.0 && layer >= 0 {
+            // The decal's normal is in its own tangent frame, which is the surface's: a dent
+            // painted on a curved panel bends with the panel.
+            let world_normal = normalize(
+                tangent * mapped_normal.x + bitangent * mapped_normal.y + out.normal * mapped_normal.z,
+            );
+            out.normal = normalize(mix(out.normal, world_normal, coverage * decal.surface.z));
+        }
+    }
+    return out;
+}
+#endif
+
+// Where a direction falls in the sky-view table. The horizon is stretched, so the few degrees
+// either side of it -- which is where a sky does everything interesting -- get the rows.
+fn sky_table_uv(direction: vec3<f32>) -> vec2<f32> {
+    let elevation = asin(clamp(direction.y, -1.0, 1.0));
+    let azimuth = atan2(direction.x, -direction.z);
+    let l = elevation / 1.5707963;
+    return vec2<f32>(azimuth / 6.2831853 + 0.5, sqrt(abs(l)) * sign(l) * 0.5 + 0.5);
+}
+
+// The sky in a direction, blurred by `mip`: mip 0 is the sky as it is, and the higher mips are
+// the sky averaged over wider and wider cones, which is what a rough surface reflects.
+fn sky_radiance_at(direction: vec3<f32>, mip: f32) -> vec3<f32> {
+    return textureSampleLevel(sky_view_table, sky_sampler, sky_table_uv(direction), mip).rgb;
+}
+
+// Whether a procedural sky is what lights this frame.
+fn has_atmosphere() -> bool {
+    return frame.atmosphere.x > 0.5;
+}
+
+// The sky's own irradiance over pi, which is what the rest of the ambient path expects.
+//
+// One blurred tap along the normal is not it: a cone around the normal is not a hemisphere,
+// and for a wall it would miss the bright band along the horizon entirely. So this is eight
+// cosine-weighted directions over the hemisphere -- the same weighting the integral wants, so
+// each one counts the same -- read off a mip blurred enough that eight taps cover the sky.
+fn sky_ambient(n: vec3<f32>) -> vec3<f32> {
+    // Any two axes across the normal; which is which only spins the samples about it.
+    var helper = vec3<f32>(0.0, 1.0, 0.0);
+    if abs(n.y) > 0.9 {
+        helper = vec3<f32>(1.0, 0.0, 0.0);
+    }
+    let tangent = normalize(cross(helper, n));
+    let bitangent = cross(n, tangent);
+    let mip = frame.atmosphere.z;
+    var total = vec3<f32>(0.0);
+    let count = 8u;
+    for (var i = 0u; i < count; i++) {
+        let t = (f32(i) + 0.5) / f32(count);
+        let radius = sqrt(t);
+        let phi = f32(i) * 3.14159265 * (3.0 - sqrt(5.0));
+        let direction = tangent * (radius * cos(phi))
+            + bitangent * (radius * sin(phi))
+            + n * sqrt(max(1.0 - t, 0.0));
+        total += sky_radiance_at(direction, mip);
+    }
+    return total / f32(count);
+}
+
+// What the air between the camera and a point does to what is behind it: rgb is what it
+// scattered in on the way, and a is what is left of the light that started there.
+//
+// The froxels are square in distance, so the near slices -- where a metre of air matters most
+// -- are packed together and the far ones are spread out.
+fn aerial_haze(frag_coord: vec4<f32>, view_depth: f32) -> vec4<f32> {
+#ifdef TIER_FULL
+    if !has_atmosphere() {
+        return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    }
+    let slice = sqrt(clamp(view_depth / max(frame.atmosphere.y, 1e-3), 0.0, 1.0));
+    let uv = frag_coord.xy * frame.screen.xy;
+    return textureSampleLevel(aerial_perspective, sky_sampler, vec3<f32>(uv, slice), 0.0);
+#else
+    // The Downlevel tier has no froxel table to read. Its sky is still the real one; what it
+    // loses is the air in front of the hills, which is the same trade its fog makes.
+    return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+#endif
+}
 
 #ifdef TIER_FULL
 #include "common/probes.wgsl"
@@ -199,6 +439,112 @@ fn geometry_smith(n_dot_v: f32, n_dot_l: f32, roughness: f32) -> f32 {
     let gv = n_dot_v / (n_dot_v * (1.0 - k) + k);
     let gl = n_dot_l / (n_dot_l * (1.0 - k) + k);
     return gv * gl;
+}
+
+// Height-correlated Smith visibility (Heitz 2014), with the 1 / (4 n.v n.l) of the microfacet
+// denominator folded in. It accounts for the shadowing and the masking being correlated --
+// the same bumps hide a facet from the light and from the eye -- which the separable form
+// above does not, and which shows up as too little light at grazing angles.
+fn visibility_smith(n_dot_v: f32, n_dot_l: f32, roughness: f32) -> f32 {
+    let a2 = roughness * roughness * roughness * roughness;
+    let v = n_dot_l * sqrt(n_dot_v * n_dot_v * (1.0 - a2) + a2);
+    let l = n_dot_v * sqrt(n_dot_l * n_dot_l * (1.0 - a2) + a2);
+    return 0.5 / max(v + l, 1e-5);
+}
+
+// Anisotropic GGX: the roughness differs along the tangent and the bitangent, so the highlight
+// stretches into a streak rather than staying a disk. `at` and `ab` are the two roughnesses.
+fn distribution_ggx_anisotropic(
+    t_dot_h: f32,
+    b_dot_h: f32,
+    n_dot_h: f32,
+    at: f32,
+    ab: f32,
+) -> f32 {
+    let a = vec3<f32>(ab * t_dot_h, at * b_dot_h, at * ab * n_dot_h);
+    let a2 = dot(a, a);
+    let w = at * ab / max(a2, 1e-8);
+    return at * ab * w * w / PI;
+}
+
+// The two roughnesses an anisotropy gives. Strength runs -1 to 1: positive stretches along
+// the tangent, negative across it.
+fn anisotropic_roughness(roughness: f32, strength: f32) -> vec2<f32> {
+    let a = max(roughness * roughness, 1e-4);
+    let s = clamp(abs(strength), 0.0, 0.95);
+    let at = clamp(a * (1.0 + s), 1e-4, 1.0);
+    let ab = clamp(a * (1.0 - s), 1e-4, 1.0);
+    return select(vec2<f32>(ab, at), vec2<f32>(at, ab), strength >= 0.0);
+}
+
+// The energy a single-scattering GGX lobe loses, put back (Fdez-Aguera 2019).
+//
+// A microfacet BRDF that bounces light once loses more of it the rougher the surface is --
+// a rough metal comes out visibly too dark. The split-sum table already knows how much is
+// lost; this is the multiplier that returns it.
+fn energy_compensation(f0: vec3<f32>, dfg: vec2<f32>) -> vec3<f32> {
+    let single = dfg.x + dfg.y;
+    return vec3<f32>(1.0) + f0 * (1.0 / max(single, 1e-3) - 1.0);
+}
+
+// Estevez and Kulla's "Charlie" sheen distribution: the retroreflective glow cloth has at
+// grazing angles, where a GGX lobe has nothing.
+fn distribution_charlie(n_dot_h: f32, roughness: f32) -> f32 {
+    let a = max(roughness, 0.07);
+    let inv = 1.0 / a;
+    let sin2 = max(1.0 - n_dot_h * n_dot_h, 1e-5);
+    return (2.0 + inv) * pow(sin2, inv * 0.5) / (2.0 * PI);
+}
+
+// Ashikhmin's visibility term for the sheen lobe: cheap, and what glTF's sample viewer uses.
+fn visibility_sheen(n_dot_v: f32, n_dot_l: f32) -> f32 {
+    return 1.0 / max(4.0 * (n_dot_l + n_dot_v - n_dot_l * n_dot_v), 1e-4);
+}
+
+// Thin-film interference over a surface, after Belcour and Barla, as a tint on the
+// reflectance rather than a full spectral integration.
+//
+// A film of thickness d over a substrate makes the two reflections -- off the film and off
+// what is under it -- interfere. Which wavelengths cancel depends on the path difference, so
+// the reflection takes on a colour that shifts with the angle: the oil-on-water look.
+fn iridescent_f0(f0: vec3<f32>, n_dot_v: f32, film_ior: f32, thickness_nm: f32) -> vec3<f32> {
+    if thickness_nm <= 0.0 {
+        return f0;
+    }
+    // The angle inside the film, by Snell.
+    let sin2 = (1.0 - n_dot_v * n_dot_v) / max(film_ior * film_ior, 1e-4);
+    if sin2 >= 1.0 {
+        return f0;
+    }
+    let cos_film = sqrt(1.0 - sin2);
+    // Optical path difference, and the phase it is at the three primaries. The wavelengths
+    // are the usual stand-ins for red, green and blue.
+    let opd = 2.0 * film_ior * thickness_nm * cos_film;
+    let wavelengths = vec3<f32>(610.0, 550.0, 465.0);
+    let phase = 2.0 * PI * opd / wavelengths;
+    // Two reflections interfering: the amplitude is 1 + cos(phase), normalized to average one
+    // so the film tints the reflection rather than brightening it.
+    let interference = 0.5 + 0.5 * cos(phase);
+    return clamp(f0 * (0.5 + interference), vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+// Roughness raised so that a normal map's variation across a pixel does not alias.
+//
+// A surface whose normal changes quickly across one pixel is, to that pixel, a rougher
+// surface than its roughness says: the sub-pixel normals scatter the highlight the way the
+// microfacets do. Kaplanyan's filter measures that variation from the screen-space
+// derivatives of the normal and folds it into the roughness, which turns a shimmering
+// specular edge into a slightly duller steady one.
+fn filter_roughness(normal: vec3<f32>, roughness: f32) -> f32 {
+    let dx = dpdx(normal);
+    let dy = dpdy(normal);
+    let variance = 0.25 * (dot(dx, dx) + dot(dy, dy));
+    if variance <= 0.0 {
+        return roughness;
+    }
+    let a = roughness * roughness;
+    let kernel = min(2.0 * variance, 0.18);
+    return clamp(sqrt(sqrt(a * a + kernel)), roughness, 1.0);
 }
 
 fn fresnel_schlick(cos_theta: f32, f0: vec3<f32>) -> vec3<f32> {
@@ -222,12 +568,140 @@ fn pcf(maps: texture_depth_2d_array, layer: u32, clip: vec4<f32>, bias: f32, tex
     return lit / 9.0;
 }
 
+// A point of a disk of `count` points, spiralling out at the golden angle: an even cover with
+// no repeats and no table. The phase is fixed, so two renders of a frame agree bit for bit --
+// a rotation per pixel would trade this ring's faint banding for noise, and Ackee's frames
+// have to repeat.
+fn vogel_disk(index: u32, count: u32) -> vec2<f32> {
+    let angle = f32(index) * 2.3999632;
+    let radius = sqrt((f32(index) + 0.5) / f32(count));
+    return vec2<f32>(cos(angle), sin(angle)) * radius;
+}
+
+#ifdef TIER_FULL
+// Taps of the blocker search, and of the filter that follows it.
+const BLOCKER_TAPS: u32 = 16u;
+const PENUMBRA_TAPS: u32 = 24u;
+// How wide a penumbra the filter will resolve, in texels of the map it reads. Past this the
+// shadow stops softening rather than growing a kernel no frame can afford.
+const MAX_PENUMBRA: f32 = 20.0;
+
+// Where a uv falls in a shadow map of `size` texels, clamped inside it.
+fn shadow_texel(uv: vec2<f32>, offset: vec2<f32>, size: f32) -> vec2<i32> {
+    return clamp(
+        vec2<i32>(uv * size + offset),
+        vec2<i32>(0, 0),
+        vec2<i32>(i32(size) - 1, i32(size) - 1),
+    );
+}
+
+// Percentage-closer soft shadows in one cascade of the main light.
+//
+// A real shadow is sharp where an object touches the floor and soft far from it, because the
+// sun is a disc and not a point: the penumbra is as wide as the sun looks, times the distance
+// to what casts the shadow. So the filter is sized by what it finds -- the average of the
+// blockers in a search radius -- rather than being the same 3x3 everywhere.
+fn pcss_cascade(
+    cascade: u32,
+    clip: vec4<f32>,
+    bias: f32,
+    texel_world: f32,
+    depth_range: f32,
+) -> f32 {
+    let ndc = clip.xyz / clip.w;
+    let uv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+    if uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0 || ndc.z > 1.0 || ndc.z < 0.0 {
+        return 1.0;
+    }
+    let receiver = ndc.z - bias;
+    let size = 1.0 / frame.shadow_params.z;
+    let scale = frame.soft_shadows.x;
+    // Look as far as the widest penumbra this cascade could resolve: a blocker past that gives
+    // a kernel the clamp below would cut back anyway.
+    let search = clamp(scale * depth_range / texel_world, 1.0, MAX_PENUMBRA);
+    var sum = 0.0;
+    var found = 0.0;
+    for (var i = 0u; i < BLOCKER_TAPS; i++) {
+        let at = shadow_texel(uv, vogel_disk(i, BLOCKER_TAPS) * search, size);
+        let depth = textureLoad(shadow_map, at, i32(cascade), 0);
+        if depth < receiver {
+            sum += depth;
+            found += 1.0;
+        }
+    }
+    // Nothing between the surface and the sun: lit, and no filter to run.
+    if found == 0.0 {
+        return 1.0;
+    }
+    // How far away the blocker is, in metres, and the half-width of the penumbra it throws.
+    let blocker = (receiver - sum / found) * depth_range;
+    let radius = clamp(scale * blocker * 0.5 / texel_world, 0.75, MAX_PENUMBRA);
+    var lit = 0.0;
+    for (var i = 0u; i < PENUMBRA_TAPS; i++) {
+        let offset = vogel_disk(i, PENUMBRA_TAPS) * radius * frame.shadow_params.z;
+        lit += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + offset, i32(cascade), receiver);
+    }
+    return lit / f32(PENUMBRA_TAPS);
+}
+
+// The same, for a spot or point light whose bulb has a radius. Its projection is perspective,
+// so a depth has to be turned back into metres before a penumbra means anything: the curve is
+// z = a + b / d, which is 0 at the near plane and 1 at the light's range.
+fn pcss_local(light: LocalLight, layer: u32, clip: vec4<f32>, axis_depth: f32) -> f32 {
+    let ndc = clip.xyz / clip.w;
+    let uv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+    if uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0 || ndc.z > 1.0 || ndc.z < 0.0 {
+        return 1.0;
+    }
+    let near = max(frame.soft_shadows.w, 1e-4);
+    let far = max(light.position_range.w, near * 2.0);
+    let a = far / (far - near);
+    let b = -near * far / (far - near);
+    let receiver = ndc.z - 0.0001;
+    let size = 1.0 / frame.shadow_params.w;
+    // A texel of this map covers `spot.w` metres per metre of distance, so the search radius
+    // is the bulb itself, measured in texels at the surface.
+    let bulb = light.direction.w;
+    let texel_world = max(axis_depth * light.spot.w, 1e-6);
+    let search = clamp(bulb / texel_world, 1.0, MAX_PENUMBRA);
+    var sum = 0.0;
+    var found = 0.0;
+    for (var i = 0u; i < BLOCKER_TAPS; i++) {
+        let at = shadow_texel(uv, vogel_disk(i, BLOCKER_TAPS) * search, size);
+        let depth = textureLoad(local_shadow_maps, at, i32(layer), 0);
+        if depth < receiver {
+            sum += depth;
+            found += 1.0;
+        }
+    }
+    if found == 0.0 {
+        return 1.0;
+    }
+    let blocker = b / (sum / found - a);
+    // The similar triangles a bulb of radius `bulb` makes: the penumbra grows with the gap
+    // behind the blocker and shrinks as the blocker approaches the surface.
+    let penumbra = bulb * max(axis_depth - blocker, 0.0) / max(blocker, 1e-4);
+    let radius = clamp(penumbra * 0.5 / texel_world, 0.75, MAX_PENUMBRA);
+    var lit = 0.0;
+    for (var i = 0u; i < PENUMBRA_TAPS; i++) {
+        let offset = vogel_disk(i, PENUMBRA_TAPS) * radius * frame.shadow_params.w;
+        lit += textureSampleCompareLevel(local_shadow_maps, shadow_sampler, uv + offset, i32(layer), receiver);
+    }
+    return lit / f32(PENUMBRA_TAPS);
+}
+#endif
+
 // 0 = fully shadowed, 1 = lit, in one cascade of the main light's shadow. The sample point moves
 // out along the normal by a texel or so, and slope-scaled depth bias covers the rest.
 fn cascade_shadow(cascade: u32, world_position: vec3<f32>, normal: vec3<f32>, n_dot_l: f32) -> f32 {
     let params = frame.cascade_params[cascade];
     let clip = frame.cascade_view_proj[cascade] * vec4<f32>(world_position + normal * params.y * 1.5, 1.0);
     let bias = params.y * (1.0 + 2.0 * (1.0 - n_dot_l)) / params.z;
+#ifdef TIER_FULL
+    if frame.soft_shadows.x > 0.0 {
+        return pcss_cascade(cascade, clip, bias, params.y, params.z);
+    }
+#endif
     return pcf(shadow_map, cascade, clip, bias, frame.shadow_params.z);
 }
 
@@ -293,25 +767,241 @@ fn local_shadow(light: LocalLight, world_position: vec3<f32>, normal: vec3<f32>)
     }
     let offset = normal * length(to_surface) * light.spot.w * 1.5;
     let clip = local_shadow_views.matrices[layer] * vec4<f32>(world_position + offset, 1.0);
+#ifdef TIER_FULL
+    // A bulb with a size throws a penumbra; a point does not, and neither does a light the
+    // scene left at radius zero.
+    if frame.soft_shadows.y > 0.0 && light.direction.w > 0.0 {
+        // How far along the shadow projection's own axis the surface is. A point light's
+        // faces look down the six axes, so the face this layer belongs to is the one the
+        // largest component of the offset picks -- which is the component itself.
+        var axis_depth = dot(to_surface, light.direction.xyz);
+        if light.color.w < 0.5 {
+            axis_depth = max(max(abs(to_surface.x), abs(to_surface.y)), abs(to_surface.z));
+        }
+        return pcss_local(light, layer, clip, max(axis_depth, 1e-4));
+    }
+#endif
     return pcf(local_shadow_maps, layer, clip, 0.0001, frame.shadow_params.w);
 }
 
+// How much of the main light survives the screen-space contact march at this pixel.
+//
+// A cascade covering eighty metres in 2048 texels cannot resolve the gap where a box meets the
+// floor: the bias that stops the floor shadowing itself is wider than the gap. The march walks
+// the depth buffer towards the light instead, and finds what the map could not.
+fn contact_shadow(clip_position: vec4<f32>) -> f32 {
+#ifdef TIER_FULL
+    if frame.soft_shadows.z > 0.0 {
+        return textureLoad(contact_shadow_mask, vec2<i32>(clip_position.xy), 0).r;
+    }
+#endif
+    return 1.0;
+}
+
+// What a transparent caster left of the main light here: white where nothing did.
+//
+// The shadow map holds only depths, so a pane of glass is either a caster or it is not; the
+// tint layer is drawn separately, every transparent caster multiplying what it transmits into
+// it. Red glass leaves a red shadow.
+fn shadow_tint(world_position: vec3<f32>, depth: f32) -> vec3<f32> {
+#ifdef TIER_FULL
+    let count = u32(frame.shadow_params.y);
+    if frame.shadow_params.x < 0.5 || count == 0u {
+        return vec3<f32>(1.0);
+    }
+    let cascade = cascade_index(depth);
+    if cascade == count {
+        return vec3<f32>(1.0);
+    }
+    let clip = frame.cascade_view_proj[cascade] * vec4<f32>(world_position, 1.0);
+    let ndc = clip.xyz / clip.w;
+    let uv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+    if uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0 {
+        return vec3<f32>(1.0);
+    }
+    return textureSampleLevel(shadow_tint_maps, environment_sampler, uv, i32(cascade), 0.0).rgb;
+#else
+    return vec3<f32>(1.0);
+#endif
+}
+
+// What the fog between the camera and a point does to what comes from it: rgb is what
+// scattered in on the way, a is what is left of what started there.
+//
+// On the Full tier this is one texel of the froxel volume, with the shadows and the lamps
+// already in it. On Downlevel there is no volume to read, so it is exponential height fog
+// integrated in closed form with one scattering term for the sun: the same fog, without the
+// shadows -- no shafts of light, and a lamp lights no cone.
+fn fog_at(frag_coord: vec4<f32>, world_position: vec3<f32>, view_depth: f32) -> vec4<f32> {
+    if frame.fog_albedo.w <= 0.0 {
+        return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    }
+#ifdef TIER_FULL
+    let slice = sqrt(clamp(view_depth / frame.fog_albedo.w, 0.0, 1.0));
+    let uv = frag_coord.xy * frame.screen.xy;
+    return textureSampleLevel(fog_volume, sky_sampler, vec3<f32>(uv, slice), 0.0);
+#else
+    let camera = frame.camera_position.xyz;
+    let offset = world_position - camera;
+    let distance = length(offset);
+    if distance < 1e-4 {
+        return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    }
+    // The integral of density * exp(-k * (y - h)) along the segment, which has a closed form
+    // because the only thing that varies is the height.
+    let k = max(frame.fog.z, 1e-6);
+    let start = exp(-max(camera.y - frame.fog.y, 0.0) * k);
+    let end = exp(-max(world_position.y - frame.fog.y, 0.0) * k);
+    let rise = (world_position.y - camera.y) * k;
+    var optical = frame.fog.x * distance * start;
+    if abs(rise) > 1e-4 {
+        optical = frame.fog.x * distance * (start - end) / rise;
+    }
+    let transmittance = exp(-max(optical, 0.0));
+    // What the sun puts into the view along the way. One term, no shadow: the closed form has
+    // no room for one.
+    let view = offset / distance;
+    let to_sun = normalize(-frame.light_direction.xyz);
+    let cos_theta = dot(view, to_sun);
+    let g = clamp(frame.fog.w, -0.9, 0.9);
+    let denominator = 1.0 + g * g - 2.0 * g * cos_theta;
+    let phase = (1.0 - g * g) / (12.566371 * pow(max(denominator, 1e-4), 1.5));
+    let in_scatter = frame.fog_albedo.rgb * frame.light_color.rgb * phase * (1.0 - transmittance);
+    return vec4<f32>(in_scatter, transmittance);
+#endif
+}
+
+// Everything between the main light and this surface, as the colour that reaches it: the
+// cascades, the contact march and whatever a transparent caster tinted on the way.
+fn main_light_shadow(
+    clip_position: vec4<f32>,
+    world_position: vec3<f32>,
+    normal: vec3<f32>,
+    n_dot_l: f32,
+    depth: f32,
+) -> vec3<f32> {
+    let shadow = shadow_factor(world_position, normal, n_dot_l, depth) * contact_shadow(clip_position);
+    return vec3<f32>(shadow) * shadow_tint(world_position, depth);
+}
+
 // Cook-Torrance GGX for one light: radiance arriving from direction `l`, times n.l.
+//
+// Height-correlated Smith rather than the separable form, and the energy a single bounce
+// loses put back from the split-sum table: both are the same BRDF said more accurately, so
+// they apply to every lit surface rather than only to the ones with layers on them.
 fn light_contribution(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, radiance: vec3<f32>, albedo: vec3<f32>, metallic: f32, roughness: f32, f0: vec3<f32>) -> vec3<f32> {
     let h = normalize(l + v);
     let n_dot_l = max(dot(n, l), 0.0);
     let n_dot_v = max(dot(n, v), 1e-4);
     let n_dot_h = max(dot(n, h), 0.0);
     let fresnel = fresnel_schlick(max(dot(h, v), 0.0), f0);
-    let specular = distribution_ggx(n_dot_h, roughness) * geometry_smith(n_dot_v, n_dot_l, roughness) * fresnel
-        / max(4.0 * n_dot_v * n_dot_l, 1e-4);
+    let dfg = textureSampleLevel(brdf_lut, environment_sampler, vec2<f32>(n_dot_v, roughness), 0.0).rg;
+    let specular = distribution_ggx(n_dot_h, roughness)
+        * visibility_smith(n_dot_v, n_dot_l, roughness)
+        * fresnel
+        * energy_compensation(f0, dfg);
     let diffuse = (vec3<f32>(1.0) - fresnel) * (1.0 - metallic) * albedo / PI;
     return (diffuse + specular) * radiance * n_dot_l;
+}
+
+// A surface with layers on it: the base slab, and whatever a material's extensions put over
+// it. Everything here is already the value at this pixel -- factor times map -- so the
+// shading does not have to know where any of it came from.
+struct LayeredSurface {
+    // The base slab.
+    normal: vec3<f32>,
+    albedo: vec3<f32>,
+    metallic: f32,
+    roughness: f32,
+    f0: vec3<f32>,
+    // Tangent frame, for the anisotropic lobe.
+    tangent: vec3<f32>,
+    bitangent: vec3<f32>,
+    anisotropy: f32,
+    // The clearcoat: its weight, its roughness, and its own normal.
+    clearcoat: f32,
+    clearcoat_roughness: f32,
+    clearcoat_normal: vec3<f32>,
+    // The sheen: its colour and its roughness.
+    sheen_color: vec3<f32>,
+    sheen_roughness: f32,
+};
+
+// One light on a layered surface.
+//
+// The order is the physical one: light meets the clearcoat first, so what passes it is
+// attenuated by the coat's Fresnel; the sheen sits over the base slab and takes its own share;
+// and the base -- anisotropic where the material asked for it -- gets what is left.
+fn layered_light_contribution(
+    surface: LayeredSurface,
+    v: vec3<f32>,
+    l: vec3<f32>,
+    radiance: vec3<f32>,
+) -> vec3<f32> {
+    let n = surface.normal;
+    let h = normalize(l + v);
+    let n_dot_l = max(dot(n, l), 0.0);
+    let n_dot_v = max(dot(n, v), 1e-4);
+    let n_dot_h = max(dot(n, h), 0.0);
+    let v_dot_h = max(dot(v, h), 0.0);
+    let fresnel = fresnel_schlick(v_dot_h, surface.f0);
+    let dfg = textureSampleLevel(brdf_lut, environment_sampler, vec2<f32>(n_dot_v, surface.roughness), 0.0).rg;
+
+    // The base slab's specular lobe, stretched along the tangent where it is anisotropic.
+    var distribution = distribution_ggx(n_dot_h, surface.roughness);
+    if surface.anisotropy != 0.0 {
+        let ab = anisotropic_roughness(surface.roughness, surface.anisotropy);
+        distribution = distribution_ggx_anisotropic(
+            dot(surface.tangent, h),
+            dot(surface.bitangent, h),
+            n_dot_h,
+            ab.x,
+            ab.y,
+        );
+    }
+    var specular = distribution
+        * visibility_smith(n_dot_v, n_dot_l, surface.roughness)
+        * fresnel
+        * energy_compensation(surface.f0, dfg);
+    var diffuse = (vec3<f32>(1.0) - fresnel) * (1.0 - surface.metallic) * surface.albedo / PI;
+    var color = (diffuse + specular) * n_dot_l;
+
+    // The sheen, over the base slab. Its own lobe, and the base dimmed by what it took.
+    if any(surface.sheen_color > vec3<f32>(0.0)) {
+        let sheen = surface.sheen_color
+            * distribution_charlie(n_dot_h, surface.sheen_roughness)
+            * visibility_sheen(n_dot_v, n_dot_l);
+        // The albedo-scaling a sheen lobe owes the layer under it: what the fuzz reflects is
+        // not available to the slab.
+        let taken = max(max(surface.sheen_color.r, surface.sheen_color.g), surface.sheen_color.b);
+        color = color * (1.0 - taken * 0.157) + sheen * n_dot_l;
+    }
+
+    // The clearcoat, over everything. Light meets it first and what gets past is dimmed by
+    // its Fresnel, which is why a coated surface looks darker as well as shinier.
+    if surface.clearcoat > 0.0 {
+        let cn = surface.clearcoat_normal;
+        let cn_dot_l = max(dot(cn, l), 0.0);
+        let cn_dot_v = max(dot(cn, v), 1e-4);
+        let cn_dot_h = max(dot(cn, h), 0.0);
+        // A lacquer is a dielectric at an index of about 1.5, so its reflectance is 0.04.
+        let coat_fresnel = 0.04 + 0.96 * pow(clamp(1.0 - v_dot_h, 0.0, 1.0), 5.0);
+        let coat = distribution_ggx(cn_dot_h, max(surface.clearcoat_roughness, 0.03))
+            * visibility_smith(cn_dot_v, cn_dot_l, max(surface.clearcoat_roughness, 0.03))
+            * coat_fresnel
+            * surface.clearcoat;
+        color = color * (1.0 - surface.clearcoat * coat_fresnel) + vec3<f32>(coat) * cn_dot_l;
+    }
+    return color * radiance;
 }
 
 // A point or spot light's contribution at `position`: inverse-square falloff windowed to its
 // range, and for spot lights a smooth cone.
 fn local_light_contribution(light: LocalLight, position: vec3<f32>, n: vec3<f32>, v: vec3<f32>, albedo: vec3<f32>, metallic: f32, roughness: f32, f0: vec3<f32>) -> vec3<f32> {
+    let kind = light_kind(light);
+    if kind >= LIGHT_RECT {
+        return area_light_contribution(light, position, n, v, albedo, metallic, roughness, f0);
+    }
     let to_light = light.position_range.xyz - position;
     let distance_squared = max(dot(to_light, to_light), 1e-4);
     let l = to_light * inverseSqrt(distance_squared);
@@ -319,11 +1009,174 @@ fn local_light_contribution(light: LocalLight, position: vec3<f32>, n: vec3<f32>
     let ratio = distance_squared / (range * range);
     let window = clamp(1.0 - ratio * ratio, 0.0, 1.0);
     var attenuation = window * window / distance_squared * local_shadow(light, position, n);
-    if light.color.w > 0.5 {
+    if kind == LIGHT_SPOT {
         let cone = clamp(dot(-l, light.direction.xyz) * light.spot.x + light.spot.y, 0.0, 1.0);
         attenuation *= cone * cone;
+#ifdef TIER_FULL
+        // A photometric profile replaces the cone's shape with a real luminaire's: the
+        // vertical angle from the light's axis picks a row, and the horizontal angle about it
+        // picks a column. The cone still bounds it, so a profile cannot light what is behind
+        // the lamp.
+        let layer = i32(light.axis_x.w + 0.5) - 1;
+        if layer >= 0 {
+            let axis = light.direction.xyz;
+            let vertical = acos(clamp(dot(-l, axis), -1.0, 1.0)) / 3.14159265;
+            // Any two axes across the lamp's own direction; which is which only rotates the
+            // profile about its axis, and a luminaire has no preferred roll.
+            let side = normalize(cross(axis, select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(axis.y) > 0.9)));
+            let up = cross(axis, side);
+            let horizontal = (atan2(dot(-l, up), dot(-l, side)) / 6.2831853) + 0.5;
+            attenuation *= textureSampleLevel(
+                photometric_profiles,
+                environment_sampler,
+                vec2<f32>(horizontal, vertical),
+                layer,
+                0.0,
+            ).r;
+        }
+#endif
+    }
+    // A bulb with a radius is a sphere light: its highlight is a disc rather than a point.
+    // Karis' representative point moves the light to the closest point on the sphere to the
+    // reflected ray and widens the lobe by how much of it the sphere covers, which is the
+    // cheap way to make a lamp look like a lamp instead of a pinprick.
+    let radius = light.direction.w;
+    if radius > 0.0 {
+        let reflected = reflect(-v, n);
+        let centre_to_ray = dot(to_light, reflected) * reflected - to_light;
+        let closest = to_light + centre_to_ray
+            * clamp(radius * inverseSqrt(max(dot(centre_to_ray, centre_to_ray), 1e-8)), 0.0, 1.0);
+        let l_area = normalize(closest);
+        let widened = clamp(roughness + radius / (2.0 * sqrt(distance_squared)), 0.0, 1.0);
+        // The wider lobe spreads the same energy over more of the surface.
+        let normalization = roughness / max(widened, 1e-4);
+        let spread = normalization * normalization;
+        let diffuse_part = light_contribution(n, v, l, light.color.rgb * attenuation, albedo, metallic, 1.0, vec3<f32>(0.0));
+        let specular_part = light_contribution(n, v, l_area, light.color.rgb * attenuation * spread, vec3<f32>(0.0), 1.0, widened, f0);
+        return diffuse_part + specular_part;
     }
     return light_contribution(n, v, l, light.color.rgb * attenuation, albedo, metallic, roughness, f0);
+}
+
+// The irradiance a rectangle of unit luminance puts on a surface: the solid angle it covers,
+// weighted by the cosine, by Lambert's formula for a polygon.
+//
+// Exact for a Lambertian surface, which is what makes "a rect light's illuminance at its
+// normal matches the analytic value" a thing a test can check rather than a thing to eyeball.
+fn polygon_irradiance(n: vec3<f32>, corners: array<vec3<f32>, 4>) -> f32 {
+    var sum = 0.0;
+    for (var i = 0; i < 4; i++) {
+        let a = corners[i];
+        let b = corners[(i + 1) % 4];
+        // The angle the edge subtends, about the axis perpendicular to it.
+        let cos_theta = clamp(dot(a, b), -1.0, 1.0);
+        let theta = acos(cos_theta);
+        let axis = normalize(cross(a, b));
+        sum += theta * dot(axis, n);
+    }
+    return max(sum * 0.5, 0.0);
+}
+
+// A rectangle or a disc of light.
+//
+// The diffuse term is the exact cosine-weighted solid angle the shape covers -- a polygon for
+// a rectangle, a closed form for a disc -- so the light a surface receives is the light the
+// shape actually sends it. The specular term is the representative point: the closest point
+// on the shape to the reflected ray, with the lobe widened by how much of it the shape covers.
+// That is an approximation where a linearly transformed cosine would be exact, and it is the
+// one part of this that is a stand-in rather than the real thing.
+fn area_light_contribution(light: LocalLight, position: vec3<f32>, n: vec3<f32>, v: vec3<f32>, albedo: vec3<f32>, metallic: f32, roughness: f32, f0: vec3<f32>) -> vec3<f32> {
+    let centre = light.position_range.xyz;
+    let to_light = centre - position;
+    let distance_squared = max(dot(to_light, to_light), 1e-4);
+    let range = light.position_range.w;
+    let ratio = distance_squared / (range * range);
+    let window = clamp(1.0 - ratio * ratio, 0.0, 1.0);
+    let falloff = window * window;
+    if falloff <= 0.0 {
+        return vec3<f32>(0.0);
+    }
+    let two_sided = light.axis_y.w < 0.0;
+    let forward = light.direction.xyz;
+    // A one-sided light shines out of its front face only.
+    let facing = dot(-to_light, forward);
+    if !two_sided && facing <= 0.0 {
+        return vec3<f32>(0.0);
+    }
+    let half_x = abs(light.axis_x.w);
+    let half_y = abs(light.axis_y.w);
+    let ex = light.axis_x.xyz * half_x;
+    let ey = light.axis_y.xyz * half_y;
+
+    var irradiance = 0.0;
+    var closest = centre;
+    if light_kind(light) == LIGHT_RECT {
+        let corners = array<vec3<f32>, 4>(
+            normalize(centre - ex - ey - position),
+            normalize(centre + ex - ey - position),
+            normalize(centre + ex + ey - position),
+            normalize(centre - ex + ey - position),
+        );
+        irradiance = polygon_irradiance(n, corners);
+        // The representative point: the reflected ray where it meets the rectangle's plane,
+        // clamped into it.
+        let reflected = reflect(-v, n);
+        let denom = dot(reflected, forward);
+        var on_plane = centre;
+        if abs(denom) > 1e-4 {
+            let t = dot(centre - position, forward) / denom;
+            if t > 0.0 {
+                on_plane = position + reflected * t;
+            }
+        }
+        let local = on_plane - centre;
+        closest = centre
+            + light.axis_x.xyz * clamp(dot(local, light.axis_x.xyz), -half_x, half_x)
+            + light.axis_y.xyz * clamp(dot(local, light.axis_y.xyz), -half_y, half_y);
+    } else {
+        // A disc: the solid angle of a sphere cap, cosine weighted. Exact when the disc faces
+        // the surface and close enough when it does not, which is the usual treatment.
+        let radius = half_x;
+        let distance = sqrt(distance_squared);
+        let l = to_light / distance;
+        let sin_sigma = clamp(radius / max(distance, radius + 1e-4), 0.0, 1.0);
+        let solid_angle = 3.14159265 * sin_sigma * sin_sigma;
+        let tilt = select(1.0, abs(dot(l, forward)), true);
+        irradiance = solid_angle * max(dot(n, l), 0.0) * tilt;
+        let reflected = reflect(-v, n);
+        let centre_to_ray = dot(to_light, reflected) * reflected - to_light;
+        closest = centre + centre_to_ray
+            * clamp(radius * inverseSqrt(max(dot(centre_to_ray, centre_to_ray), 1e-8)), 0.0, 1.0);
+    }
+    if irradiance <= 0.0 && !two_sided {
+        return vec3<f32>(0.0);
+    }
+
+    let radiance = light.color.rgb * falloff * local_shadow(light, position, n);
+    // Diffuse: the irradiance the shape sends, times the surface's albedo over pi. The `n . l`
+    // is already inside the irradiance, so `light_contribution` is not the right tool and the
+    // term is written out.
+    let diffuse = albedo * (1.0 - metallic) * radiance * abs(irradiance) / 3.14159265;
+
+    // Specular: the representative point, with the lobe widened by the shape's own size.
+    let to_closest = closest - position;
+    let closest_distance = sqrt(max(dot(to_closest, to_closest), 1e-4));
+    let l_spec = to_closest / closest_distance;
+    let extent = max(half_x, half_y);
+    let widened = clamp(roughness + extent / (2.0 * closest_distance), 0.0, 1.0);
+    let normalization = roughness / max(widened, 1e-4);
+    let spread = normalization * normalization;
+    let specular = light_contribution(
+        n,
+        v,
+        l_spec,
+        radiance * abs(irradiance) * spread / 3.14159265,
+        vec3<f32>(0.0),
+        1.0,
+        widened,
+        f0,
+    );
+    return diffuse + specular;
 }
 
 // Irradiance / PI from the environment's spherical harmonics (sh_basis in environment.rs).
@@ -345,7 +1198,13 @@ fn sh_irradiance(n: vec3<f32>) -> vec3<f32> {
 fn environment_light(frag_coord: vec4<f32>, position: vec3<f32>, n: vec3<f32>, v: vec3<f32>, albedo: vec3<f32>, metallic: f32, roughness: f32, f0: vec3<f32>) -> vec3<f32> {
     let n_dot_v = max(dot(n, v), 1e-4);
     let fresnel = f0 + (max(vec3<f32>(1.0 - roughness), f0) - f0) * pow(1.0 - n_dot_v, 5.0);
-    let diffuse = max(sh_irradiance(n), vec3<f32>(0.0)) * albedo * (vec3<f32>(1.0) - fresnel) * (1.0 - metallic) * frame.environment.x;
+    var irradiance = max(sh_irradiance(n), vec3<f32>(0.0)) * frame.environment.x;
+    if has_atmosphere() {
+        // The sky, not a cube map baked from one: a procedural sky changes with the sun, and
+        // spherical harmonics fitted at load time would be yesterday's light.
+        irradiance = sky_ambient(n);
+    }
+    let diffuse = irradiance * albedo * (vec3<f32>(1.0) - fresnel) * (1.0 - metallic);
     return diffuse + ambient_specular(frag_coord, position, n, v, roughness, f0);
 }
 
@@ -358,7 +1217,13 @@ fn luminance(c: vec3<f32>) -> f32 {
 fn ambient_specular(frag_coord: vec4<f32>, position: vec3<f32>, n: vec3<f32>, v: vec3<f32>, roughness: f32, f0: vec3<f32>) -> vec3<f32> {
     let n_dot_v = max(dot(n, v), 1e-4);
     var reflected: vec3<f32>;
-    if frame.environment.x <= 0.0 {
+    if has_atmosphere() {
+        // A lat-long table is an environment map like any other: the mip stands in for the
+        // width of the lobe, and the split-sum BRDF is the same.
+        let prefiltered = sky_radiance_at(reflect(-v, n), roughness * frame.atmosphere.w);
+        let brdf = textureSampleLevel(brdf_lut, environment_sampler, vec2<f32>(n_dot_v, roughness), 0.0).rg;
+        reflected = prefiltered * (f0 * brdf.x + brdf.y);
+    } else if frame.environment.x <= 0.0 {
         reflected = frame.ambient_color.rgb * f0 * 0.5;
     } else {
         let prefiltered = textureSampleLevel(environment_specular, environment_sampler, reflect(-v, n), roughness * frame.environment.y).rgb;

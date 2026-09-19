@@ -38,20 +38,39 @@ impl Behaviour for Spinner {
 
 ## What you get
 
-- **Components with lifecycle callbacks** (`on_begin_play`, `on_tick`, `on_end_play`) and
-  **reflected properties** that show up in the editor and in save games.
+- **Components with lifecycle callbacks** (`on_begin_play`, `on_fixed_tick`, `on_tick`,
+  `on_end_play`) and **reflected properties, functions and events** that show up in the editor
+  and in save games.
 - **Scenes and prefabs** in readable RON files.
-- **3D rendering:** physically based materials with texture maps and material files,
-  directional, point and spot lights, cascaded shadows, sky lighting and baked light probes,
-  ambient occlusion and anti-aliasing, HDR, bloom, tonemapping, and skinned glTF models with
-  animation blending.
+- **3D rendering:** physically based materials with texture maps, material files and the glTF
+  material extensions, subsurface scattering, directional, point, spot and area lights with
+  IES profiles, cascaded and local shadows that can be soft and in contact, sky lighting, baked
+  light probes and dynamic global illumination, screen-space and hardware ray-traced
+  reflections, a computed sky and atmosphere, volumetric fog, decals, mesh LODs, ambient
+  occlusion and anti-aliasing, and skinned glTF models with animation blending.
+- **Cameras and post-processing:** a physical camera, exposure that can meter itself, depth of
+  field, motion blur, bloom, a choice of tonemappers, colour grading and film effects, and
+  render volumes that blend all of it by where the camera stands.
+- **Geometry at scale:** the GPU culls and draws a scene one [meshlet](gpu-driven.md) at a
+  time, and [virtual geometry](virtual-geometry.md) streams meshes of millions of triangles at
+  the detail the frame can resolve.
 - **2D rendering:** sprites, sprite sheets and animations, and an orthographic camera.
-- **Particles**, **in-game UI** (text, rectangles, images), **physics** (rapier), **audio**
-  (kira), **input action maps**, and recording and replaying input.
-- **An editor** with a viewport, gizmos, hierarchy, inspector, content browser, play-in-editor,
-  undo/redo and a profiler.
+- **Terrain:** streamed heightfield tiles with splat layers, grass and trees, and ground
+  queries for gameplay code.
+- **Particles**, **in-game UI** (text, rectangles, images), **physics** (rapier) with joints,
+  motors and **ragdolls**, **audio** (kira), **input action maps**, and recording and replaying
+  input.
+- **Networking:** server-authoritative replication with client prediction, interpolation, RPCs
+  and lag compensation, and a dedicated server.
+- **Visual scripting:** graphs as a third gameplay language, beside native code or on their
+  own, with a graph editor and a debugger.
+- **An editor** with a viewport, gizmos, hierarchy, inspector, content browser, play-in-editor
+  (networked too), terrain tools, undo/redo and a profiler.
+- **AI assistants:** an [MCP server](assistants.md) through which an assistant reads and edits
+  a project, builds it and runs it.
 - **Shipping:** `ackee package` builds a release module, cooks the assets into one content pack
-  and assembles a game folder you can zip and hand out.
+  and assembles a game folder you can zip and hand out; `ackee render` renders a replay offline
+  at any resolution.
 
 ## How it fits together
 
@@ -61,14 +80,16 @@ that ABI. The engine and your module are built separately, with any supported co
 be swapped while the game runs.
 
 ```text
- Your game (C++ module  |  Rust module)
+ Your game (C++ module  |  Rust module  |  graphs)
         │  C++ SDK                │  Rust SDK
         └──── stable C ABI (ackee_api.h) ────┘
- Engine (Rust): scenes · ECS · rendering · physics · audio · assets · input
+ Engine (Rust): scenes · ECS · rendering · physics · audio · assets · input · networking
  Platform: winit · wgpu (DirectX 12 / Vulkan)
 ```
 
-Ackee runs on **Windows** and **Linux**.
+Ackee runs on **Windows** and **Linux**. The renderer has two tiers: Full, on DirectX 12 and
+Vulkan, and Downlevel, for WebGL2-class GPUs, which stands in cheaper techniques for the same
+scenes ([GPU tiers](rendering.md#gpu-tiers)).
 
 ## About this book
 

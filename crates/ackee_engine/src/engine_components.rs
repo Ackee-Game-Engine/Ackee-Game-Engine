@@ -11,7 +11,8 @@ use ackee_physics::{CharacterController, Collider, RigidBody};
 use ackee_reflect::{PropertyValue, Reflect};
 use ackee_render::animation::Animator;
 use ackee_render::{
-    Camera, Camera2d, DirectionalLight, ParticleEmitter, PointLight, SpotLight, Sprite,
+    Camera, Camera2d, DirectionalLight, MaterialParameter, ParticleEmitter, PointLight, SpotLight,
+    Sprite,
 };
 use ackee_scene::format::{CharacterControllerDesc, ParticlesDesc, ReplicatedDesc, RigidBodyDesc};
 use ackee_scene::{EngineComponent, EngineComponents};
@@ -28,6 +29,9 @@ pub fn engine_components() -> EngineComponents {
     registry.register(mirrored::<PointLight, PointLightFields>("PointLight"));
     registry.register(mirrored::<SpotLight, SpotLightFields>("SpotLight"));
     registry.register(mirrored::<Sprite, SpriteFields>("Sprite"));
+    registry.register(mirrored::<MaterialParameter, MaterialParameterFields>(
+        "MaterialParameter",
+    ));
     registry.register(mirrored::<ParticleEmitter, EmitterFields>(
         "ParticleEmitter",
     ));
@@ -55,6 +59,29 @@ impl WritableMirror<Replicated> for ReplicatedDesc {
     /// The owner is not a field: gameplay changes it through the network API.
     fn write(self, c: &mut Replicated) {
         c.apply_desc(&self);
+    }
+}
+
+/// One global material parameter, driven from gameplay.
+#[derive(Debug, Clone, Default, PartialEq, Reflect)]
+struct MaterialParameterFields {
+    name: String,
+    value: [f32; 4],
+}
+
+impl Mirror<MaterialParameter> for MaterialParameterFields {
+    fn read(p: &MaterialParameter) -> Self {
+        Self {
+            name: p.name.clone(),
+            value: p.value,
+        }
+    }
+}
+
+impl WritableMirror<MaterialParameter> for MaterialParameterFields {
+    fn write(self, p: &mut MaterialParameter) {
+        p.name = self.name;
+        p.value = self.value;
     }
 }
 
@@ -150,27 +177,63 @@ struct CameraFields {
     #[reflect(color)]
     clear_color: [f64; 4],
     active: bool,
+    /// The photographic settings, where the camera has them. Writing one of these to a camera
+    /// that has none gives it the defaults with that field changed -- which is what a script
+    /// pulling focus is doing, and it should not have to build a whole lens to do it.
+    #[reflect(label = "Focus distance", step = 0.1)]
+    focus_distance: f32,
+    #[reflect(step = 0.1, range(0.7, 32.0))]
+    aperture: f32,
+    #[reflect(label = "Focal length", step = 1.0, range(4.0, 800.0))]
+    focal_length: f32,
+    #[reflect(label = "Exposure compensation", step = 0.1, range(-8.0, 8.0))]
+    exposure_compensation: f32,
 }
 
 impl Mirror<Camera> for CameraFields {
     fn read(c: &Camera) -> Self {
+        let physical = c.physical.unwrap_or_default();
         Self {
-            fov_degrees: c.fov_y_radians.to_degrees(),
+            fov_degrees: c.fov_y().to_degrees(),
             near: c.near,
             far: c.far,
             clear_color: c.clear_color,
             active: c.active,
+            focus_distance: physical.focus_distance,
+            aperture: physical.aperture,
+            focal_length: physical.focal_length,
+            exposure_compensation: physical.exposure_compensation,
         }
     }
 }
 
 impl WritableMirror<Camera> for CameraFields {
     fn write(self, c: &mut Camera) {
-        c.fov_y_radians = self.fov_degrees.to_radians();
         c.near = self.near;
         c.far = self.far;
         c.clear_color = self.clear_color;
         c.active = self.active;
+        let before = c.physical.unwrap_or_default();
+        let physical = ackee_render::PhysicalCamera {
+            focus_distance: self.focus_distance,
+            aperture: self.aperture,
+            focal_length: self.focal_length,
+            exposure_compensation: self.exposure_compensation,
+            ..before
+        };
+        // A camera with no lens keeps its field of view; one with a lens takes it from the
+        // focal length, so writing `fov_degrees` to it would be writing to a derived value.
+        match c.physical {
+            Some(_) => c.physical = Some(physical),
+            None if physical != ackee_render::PhysicalCamera::default() => {
+                c.physical = Some(ackee_render::PhysicalCamera {
+                    // The lens it is given frames what the camera already framed.
+                    focal_length: physical.focal_length,
+                    ..physical
+                });
+            }
+            None => c.fov_y_radians = self.fov_degrees.to_radians(),
+        }
     }
 }
 

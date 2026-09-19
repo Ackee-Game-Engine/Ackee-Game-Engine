@@ -53,6 +53,16 @@ pub enum Sky {
     Hemisphere(Vec3),
     /// A blurred environment cube map, times its intensity.
     Environment(CubeMap, f32),
+    /// The procedural sky, evaluated where a ray leaves the scene: the same model the renderer
+    /// builds its tables from, so a bake and a frame are lit by the same sky rather than by
+    /// two guesses at one. The sun's direction and colour come with it, because the sky is the
+    /// sun scattered and a table of one without the other means nothing.
+    Atmosphere {
+        air: Box<ackee_asset::atmosphere::Atmosphere>,
+        altitude_km: f32,
+        sun: Vec3,
+        sun_colour: Vec3,
+    },
 }
 
 impl Sky {
@@ -61,6 +71,12 @@ impl Sky {
             Self::None => Vec3::ZERO,
             Self::Hemisphere(ambient) => *ambient * (0.6 + 0.4 * direction.y),
             Self::Environment(cube, intensity) => cube.sample(direction) * *intensity,
+            Self::Atmosphere {
+                air,
+                altitude_km,
+                sun,
+                sun_colour,
+            } => air.radiance(*altitude_km, direction, *sun) * *sun_colour,
         }
     }
 }
@@ -147,8 +163,43 @@ pub fn gather(
     }
 
     let environment = &scene.environment;
-    let sky = match &environment.skybox {
-        Some(skybox) => {
+    // A procedural sky wins over a cube map: a scene that has both is one that was given an
+    // atmosphere and kept its old skybox, and the atmosphere is the one the renderer draws.
+    let atmosphere = scene
+        .entities
+        .iter()
+        .find_map(|entity| entity.sky_atmosphere.as_ref());
+    let sky = match (&environment.skybox, atmosphere) {
+        (_, Some(sky)) => {
+            let sun = gathered
+                .suns
+                .iter()
+                .find(|(_, shadows)| *shadows)
+                .or(gathered.suns.first());
+            let (direction, colour) = sun.map_or((Vec3::Y, Vec3::ONE), |((sun, _), _)| {
+                (-sun.direction, sun.radiance)
+            });
+            Sky::Atmosphere {
+                air: Box::new(ackee_asset::atmosphere::Atmosphere {
+                    rayleigh_scattering: sky.rayleigh,
+                    rayleigh_height: sky.rayleigh_height,
+                    mie_scattering: sky.mie,
+                    mie_absorption: sky.mie_absorption,
+                    mie_height: sky.mie_height,
+                    mie_anisotropy: sky.mie_anisotropy,
+                    ozone_absorption: sky.ozone,
+                    ozone_centre: sky.ozone_centre,
+                    ozone_width: sky.ozone_width,
+                    ground_albedo: sky.ground_albedo,
+                    planet_radius: sky.planet_radius,
+                    atmosphere_height: sky.atmosphere_height,
+                }),
+                altitude_km: sky.altitude,
+                sun: direction.normalize_or(Vec3::Y),
+                sun_colour: colour,
+            }
+        }
+        (Some(skybox), None) => {
             let loaded = ackee_asset::load_environment(asset_root.join(skybox))
                 .map_err(|e| e.to_string())?;
             // A blurred mip: probes keep only low frequencies, and it needs fewer samples.
@@ -162,7 +213,7 @@ pub fn gather(
         }
         // The renderer's main light, the first with shadows or else the first, gives the
         // ambient light.
-        None => gathered
+        (None, None) => gathered
             .suns
             .iter()
             .find(|(_, shadows)| *shadows)

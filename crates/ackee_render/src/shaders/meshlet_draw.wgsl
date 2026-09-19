@@ -70,6 +70,7 @@ fn meshlet_degenerate() -> VertexOut {
     out.world_tangent = vec4<f32>(1.0, 0.0, 0.0, 1.0);
     out.uv1 = vec2<f32>(0.0);
     out.meshlet = MESHLET_NONE;
+    out.fade = 1.0;
     return out;
 }
 
@@ -101,5 +102,6 @@ fn vs_meshlet(
     // The meshlet's place in the arena, which is stable for as long as the mesh is loaded, so
     // the Meshlets debug view gives a cluster the same colour from frame to frame.
     out.meshlet = instance.data.z + pair.y;
+    out.fade = object_fade(object);
     return out;
 }

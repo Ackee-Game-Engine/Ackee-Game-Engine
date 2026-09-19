@@ -8,6 +8,8 @@ use crate::renderer::{GpuMesh, Material};
 /// A perspective camera. Uses the entity's `Transform` for its position and orientation.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Camera {
+    /// The vertical field of view. `physical` overrides it where it is set, because a lens and
+    /// a sensor already say what the field of view is.
     pub fov_y_radians: f32,
     pub near: f32,
     pub far: f32,
@@ -15,6 +17,10 @@ pub struct Camera {
     pub clear_color: [f64; 4],
     /// The first active camera found is used to render the frame.
     pub active: bool,
+    /// Aperture, shutter, ISO, focal length and sensor height: a camera set the way a camera
+    /// is set. Without it the camera has a field of view and nothing else, as before, and an
+    /// [`Exposure::Physical`](crate::Exposure::Physical) scene falls back to the defaults.
+    pub physical: Option<crate::exposure::PhysicalCamera>,
 }
 
 impl Component for Camera {}
@@ -27,7 +33,16 @@ impl Default for Camera {
             far: 1000.0,
             clear_color: [0.02, 0.025, 0.04, 1.0],
             active: true,
+            physical: None,
         }
+    }
+}
+
+impl Camera {
+    /// The vertical field of view in force: the lens's where there is one.
+    pub fn fov_y(&self) -> f32 {
+        self.physical
+            .map_or(self.fov_y_radians, |physical| physical.fov_y())
     }
 }
 
@@ -56,6 +71,181 @@ impl Default for ReflectionProbe {
     }
 }
 
+/// Overrides of the scene-wide rendering settings that apply where the camera is inside the
+/// volume.
+///
+/// The scene's `environment` is the global profile every scene has; this is how a second one
+/// is written. The volumes containing the camera are blended each frame by priority and by
+/// how far inside them the camera is (see [`ackee_scene::volume`]), and the result is what
+/// the renderer's post settings, sky intensity and probe settings are set from.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RenderVolume {
+    /// The overrides, already merged from the profile file and the entity's own.
+    pub profile: ackee_scene::volume::RenderProfile,
+    /// Everywhere, or inside a box or sphere centered on the entity.
+    pub shape: ackee_scene::volume::VolumeShapeDesc,
+    /// How far inside the shape's edge the profile fades in, in meters.
+    pub blend: f32,
+    /// Higher priorities are blended last, so they win where volumes overlap.
+    pub priority: i32,
+}
+
+impl Component for RenderVolume {}
+
+impl Default for RenderVolume {
+    fn default() -> Self {
+        Self {
+            profile: Default::default(),
+            shape: Default::default(),
+            blend: 1.0,
+            priority: 0,
+        }
+    }
+}
+
+/// Drives one global material parameter from gameplay.
+///
+/// A parameter is a named `vec4` every material shader can multiply by (see
+/// [`Renderer::set_material_parameter`](crate::Renderer::set_material_parameter)); this is how
+/// a script owns one. It is applied after the render volumes have blended, so a script that
+/// sets `wetness` while it rains beats whatever a volume said about it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MaterialParameter {
+    /// The parameter's name, as materials and profiles spell it.
+    pub name: String,
+    /// The value, as rgba or xyzw depending on what reads it.
+    pub value: [f32; 4],
+}
+
+impl Component for MaterialParameter {}
+
+impl Default for MaterialParameter {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            value: [1.0; 4],
+        }
+    }
+}
+
+/// One level of a model's detail: the mesh to draw, optionally its own material, and how
+/// much of the screen the model has to cover for this level to be the one.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LodLevel {
+    pub mesh: ackee_core::Handle<crate::GpuMesh>,
+    /// `None` keeps the [`MeshRenderer`]'s material, which is the usual case: a simplified
+    /// mesh is the same object with fewer triangles.
+    pub material: Option<ackee_core::Handle<crate::Material>>,
+    /// The fraction of the screen's height the model's bounding sphere covers, at or above
+    /// which this level is used. The first level is the finest and wants the largest number.
+    pub screen_size: f32,
+}
+
+/// The levels a model has, beside its [`MeshRenderer`].
+///
+/// A model of two hundred thousand triangles is worth every one of them when it fills the
+/// screen and none of them when it is forty pixels across. The renderer measures how much of
+/// the screen the model covers and picks the first level whose `screen_size` that reaches.
+///
+/// Levels do not snap. Within `fade_band` of a threshold both levels are drawn, each with a
+/// dither that keeps a fraction of its pixels, so the change happens over a few frames of
+/// walking rather than in one -- and the temporal filter turns the dither into a blend. It is
+/// the same trick hair and foliage use, for the same reason: a stipple that moves is cheaper
+/// to hide than a pop.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MeshLods {
+    pub levels: Vec<LodLevel>,
+    /// How wide the crossover is, as a fraction of the threshold. A tenth is a few frames of
+    /// walking; zero snaps.
+    pub fade_band: f32,
+}
+
+impl Component for MeshLods {}
+
+impl Default for MeshLods {
+    fn default() -> Self {
+        Self {
+            levels: Vec::new(),
+            fade_band: 0.1,
+        }
+    }
+}
+
+impl MeshLods {
+    /// The level a model covering `screen_size` of the screen uses, and how much of the level
+    /// after it shows through: `(index, fade)` where `fade` is 1 for the level alone.
+    ///
+    /// Screen size falls as a model goes away, so the levels are walked finest first and the
+    /// first one the model is still big enough for wins.
+    pub fn select(&self, screen_size: f32) -> (usize, f32) {
+        if self.levels.is_empty() {
+            return (0, 1.0);
+        }
+        let last = self.levels.len() - 1;
+        for (index, level) in self.levels.iter().enumerate() {
+            if index == last {
+                break;
+            }
+            // Still big enough for this level: it alone.
+            if screen_size >= level.screen_size {
+                return (index, 1.0);
+            }
+            // Just under its threshold: this level and the next one, sharing the pixels. The
+            // band sits below the threshold, so a model shrinking past it fades out rather
+            // than vanishing at it.
+            let band = (level.screen_size * self.fade_band).max(1e-6);
+            let floor = level.screen_size - band;
+            if screen_size > floor {
+                return (index, (screen_size - floor) / band);
+            }
+        }
+        (last, 1.0)
+    }
+}
+
+/// A box that paints whatever surface is inside it: a bullet hole, a puddle, a scorch mark.
+///
+/// The box is the entity's own unit cube, scaled by its transform, and the decal projects down
+/// the entity's forward (-Z). A surface too far from facing that direction does not take it,
+/// which is what keeps a mark on a floor from running up the wall beside it.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Decal {
+    pub desc: crate::decals::DecalDesc,
+}
+
+impl Component for Decal {}
+
+/// A box or a sphere of thicker air, placed on an entity.
+///
+/// The scene's own fog is everywhere; this is the mist over the lake, the smoke in the one
+/// room, the steam off the vent. It adds to whatever fog is already there and takes over the
+/// colour where there is more of it than of the rest, so walking into red smoke turns the fog
+/// red rather than averaging it into pink.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FogVolume {
+    /// Where it applies, in the entity's own space.
+    pub shape: ackee_scene::volume::VolumeShapeDesc,
+    /// How far in from its edge the fog fades up to full, in world units.
+    pub blend: f32,
+    /// The fog inside it.
+    pub fog: crate::fog::FogSettings,
+}
+
+impl Component for FogVolume {}
+
+impl Default for FogVolume {
+    fn default() -> Self {
+        Self {
+            shape: ackee_scene::volume::VolumeShapeDesc::default(),
+            blend: 1.0,
+            fog: crate::fog::FogSettings {
+                density: 0.05,
+                ..Default::default()
+            },
+        }
+    }
+}
+
 /// A light shining along the entity's forward (-Z) direction.
 ///
 /// The first one with `shadows` (or else the first one) is the main light: it casts the
@@ -71,6 +261,12 @@ pub struct DirectionalLight {
     pub ambient: [f32; 3],
     /// Cast shadows from meshes around the camera.
     pub shadows: bool,
+    /// The colour of the light in Kelvin, multiplying `color`. 6500 is white; the sun is
+    /// about 5500 near noon and 2000 at the horizon.
+    pub temperature: f32,
+    /// How wide the sun is in the sky, in degrees. The real one is about half a degree, which
+    /// is what makes a shadow soften with distance from what casts it.
+    pub angular_diameter: f32,
 }
 
 impl Component for DirectionalLight {}
@@ -82,6 +278,8 @@ impl Default for DirectionalLight {
             intensity: 1.15,
             ambient: [0.10, 0.11, 0.14],
             shadows: true,
+            temperature: crate::grading::NEUTRAL_TEMPERATURE,
+            angular_diameter: 0.5,
         }
     }
 }
@@ -100,6 +298,11 @@ pub struct PointLight {
     pub range: f32,
     /// Cast shadows (six faces; the nearest few shadowed lights get them).
     pub shadows: bool,
+    /// The colour of the light in Kelvin, multiplying `color`. 6500 is white.
+    pub temperature: f32,
+    /// The radius of the bulb, in meters. A point light with a radius is a sphere light: its
+    /// highlight is a disc rather than a point and its shadow has a penumbra.
+    pub radius: f32,
 }
 
 impl Component for PointLight {}
@@ -111,6 +314,8 @@ impl Default for PointLight {
             intensity: 800.0,
             range: 10.0,
             shadows: false,
+            temperature: crate::grading::NEUTRAL_TEMPERATURE,
+            radius: 0.0,
         }
     }
 }
@@ -130,6 +335,15 @@ pub struct SpotLight {
     pub outer_angle: f32,
     /// Cast shadows (the nearest few shadowed lights get them).
     pub shadows: bool,
+    /// The colour of the light in Kelvin, multiplying `color`. 6500 is white.
+    pub temperature: f32,
+    /// The radius of the lamp, in meters, which softens its highlight and its shadow.
+    pub radius: f32,
+    /// A photometric profile ([`ackee_asset::ies`]) shaping the cone into what a real
+    /// luminaire throws, as the layer
+    /// [`Renderer::photometric_profile`](crate::Renderer::photometric_profile) gave it.
+    /// `None` is the plain cone with a soft edge.
+    pub profile: Option<u32>,
 }
 
 impl Component for SpotLight {}
@@ -143,6 +357,79 @@ impl Default for SpotLight {
             inner_angle: 20f32.to_radians(),
             outer_angle: 30f32.to_radians(),
             shadows: false,
+            temperature: crate::grading::NEUTRAL_TEMPERATURE,
+            radius: 0.0,
+            profile: None,
+        }
+    }
+}
+
+/// A rectangle of light: a panel, a window, a softbox.
+///
+/// The rectangle lies in the entity's local XY plane and shines along its forward (-Z). A
+/// surface it lights sees the *shape* of it, which is what a point light can never do: the
+/// highlight on a kettle is a rectangle, and the shadow of a table leg is soft in proportion
+/// to how much of the panel the leg hides.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RectLight {
+    /// Linear RGB colour.
+    pub color: [f32; 3],
+    /// Luminous power in lumens over the whole rectangle.
+    pub intensity: f32,
+    /// Width and height in meters.
+    pub size: [f32; 2],
+    /// Distance at which the light has smoothly faded to nothing.
+    pub range: f32,
+    /// Light from the back as well as the front.
+    pub two_sided: bool,
+    /// The colour of the light in Kelvin, multiplying `color`. 6500 is white.
+    pub temperature: f32,
+}
+
+impl Component for RectLight {}
+
+impl Default for RectLight {
+    fn default() -> Self {
+        Self {
+            color: [1.0; 3],
+            intensity: 1200.0,
+            size: [1.0, 0.5],
+            range: 12.0,
+            two_sided: false,
+            temperature: crate::grading::NEUTRAL_TEMPERATURE,
+        }
+    }
+}
+
+/// A disc of light, shining along the entity's forward (-Z): a downlight, a ring, a sun
+/// through a porthole.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DiscLight {
+    /// Linear RGB colour.
+    pub color: [f32; 3],
+    /// Luminous power in lumens over the whole disc.
+    pub intensity: f32,
+    /// Radius in meters.
+    pub radius: f32,
+    /// Distance at which the light has smoothly faded to nothing.
+    pub range: f32,
+    /// Light from the back as well as the front.
+    pub two_sided: bool,
+    /// The colour of the light in Kelvin, multiplying `color`. 6500 is white.
+    pub temperature: f32,
+}
+
+impl Component for DiscLight {}
+
+impl Default for DiscLight {
+    fn default() -> Self {
+        Self {
+            color: [1.0; 3],
+            intensity: 900.0,
+            radius: 0.4,
+            range: 10.0,
+            two_sided: false,
+            temperature: crate::grading::NEUTRAL_TEMPERATURE,
         }
     }
 }

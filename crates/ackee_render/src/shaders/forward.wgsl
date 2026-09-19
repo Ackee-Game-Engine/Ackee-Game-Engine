@@ -39,6 +39,7 @@ fn vs_main(in: VertexIn) -> VertexOut {
     out.world_tangent = vec4<f32>((object.model * vec4<f32>(in.tangent.xyz, 0.0)).xyz, in.tangent.w);
     out.uv1 = in.uv1;
     out.meshlet = MESHLET_NONE;
+    out.fade = object_fade(object);
     return out;
 }
 
@@ -61,5 +62,6 @@ fn vs_skinned(
     out.world_tangent = vec4<f32>(tangent.xyz, in.tangent.w);
     out.uv1 = in.uv1;
     out.meshlet = MESHLET_NONE;
+    out.fade = object_fade(object);
     return out;
 }

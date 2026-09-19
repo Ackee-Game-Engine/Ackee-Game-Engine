@@ -344,6 +344,62 @@ impl<'a> Context<'a> {
     }
 
     /// Replaces the status line shown by the player.
+    /// Focuses an entity's physical camera, in metres. A focus pull is this called every
+    /// tick with a number that moves.
+    ///
+    /// False where the entity has no camera, or where its camera has no `physical` section:
+    /// a lens that does not exist cannot be focused, and the scene is where one is given.
+    pub fn set_camera_focus(&mut self, entity: Entity, metres: f32) -> bool {
+        // SAFETY: the host validates the entity.
+        unsafe {
+            (self.api().camera_set_focus_distance)(self.raw.host, entity.0, metres) == ACKEE_OK
+        }
+    }
+
+    /// Turns an entity's exposure compensation dial, in stops. Positive opens up.
+    pub fn set_camera_exposure_compensation(&mut self, entity: Entity, stops: f32) -> bool {
+        // SAFETY: the host validates the entity.
+        unsafe {
+            (self.api().camera_set_exposure_compensation)(self.raw.host, entity.0, stops)
+                == ACKEE_OK
+        }
+    }
+
+    /// Sets a global material parameter: one `vec4` every material that names it
+    /// multiplies by, changed for the next frame without a material being rebuilt.
+    ///
+    /// This is how gameplay says how wet the street is, or how far into the night it is, in
+    /// one place for the whole scene. Materials name the parameters they use in their own
+    /// files; see the rendering chapter of the book.
+    pub fn set_material_parameter(&mut self, name: &str, value: [f32; 4]) -> bool {
+        // SAFETY: the host copies the name and reads four floats.
+        let status = unsafe {
+            (self.api().material_parameter_set)(
+                self.raw.host,
+                name.as_ptr().cast(),
+                name.len(),
+                value.as_ptr(),
+            )
+        };
+        status == ackee_script_api::ACKEE_OK
+    }
+
+    /// Reads one back. A parameter nobody has set reads as ones, because a material
+    /// multiplying by an unset parameter is a material that has not changed.
+    pub fn material_parameter(&mut self, name: &str) -> [f32; 4] {
+        let mut value = [1.0f32; 4];
+        // SAFETY: the host copies the name and writes four floats.
+        unsafe {
+            (self.api().material_parameter_get)(
+                self.raw.host,
+                name.as_ptr().cast(),
+                name.len(),
+                value.as_mut_ptr(),
+            );
+        }
+        value
+    }
+
     pub fn set_status(&mut self, text: &str) {
         // SAFETY: `text` is valid for its length.
         unsafe { (self.api().set_status_text)(self.raw.host, text.as_ptr().cast(), text.len()) };

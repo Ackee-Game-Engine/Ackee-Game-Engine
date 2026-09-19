@@ -22,7 +22,7 @@
 #                 (scripts/cpp-sdk-matrix.sh; through WSL on Windows)
 #   wasm-check    `cargo check --target wasm32-unknown-unknown` for the runtime crates the web
 #                 player needs (with and without deterministic physics)
-#   downlevel-gl  the lights and terrain samples in C++ and Rust on the Downlevel tier through
+#   downlevel-gl  the lights, terrain and villa samples in C++ and Rust on the Downlevel tier through
 #                 wgpu's GL backend and Mesa llvmpipe (scripts/downlevel-gl.sh; through WSL on
 #                 Windows)
 #

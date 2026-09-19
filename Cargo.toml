@@ -43,6 +43,7 @@ members = [
     "samples/showroom_rust",
     "samples/warehouse_rust",
     "samples/gallery_rust",
+    "samples/villa_rust",
     "crates/ackee_script_host/test_modules/probe_rust",
     "crates/ackee_script_host/test_modules/probe_abi_1_1",
 ]
@@ -88,7 +89,18 @@ bevy_mikktspace = "1.0"
 block_compression = { version = "0.10", default-features = false, features = ["bc15", "bc7"] }
 bytemuck = { version = "1.25", features = ["derive"] }
 glam = { version = "0.33", features = ["bytemuck"] }
-gltf = "1.4"
+gltf = { version = "1.4", features = [
+    # The material extensions Phase 19 reads. The four the crate has no typed API for --
+    # clearcoat, sheen, anisotropy and iridescence -- come out of the raw `extensions` map.
+    "extensions",
+    "KHR_materials_emissive_strength",
+    "KHR_materials_ior",
+    "KHR_materials_specular",
+    "KHR_materials_transmission",
+    "KHR_materials_variants",
+    "KHR_materials_volume",
+    "KHR_texture_transform",
+] }
 kira = { version = "0.12", default-features = false, features = ["cpal", "wav", "pcm"] }
 libloading = "0.8.9"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "hdr"] }

@@ -4,7 +4,7 @@
 use std::borrow::Cow;
 
 use ackee_asset::{ColorSpace, CookedTexture, ImageData, MeshData, TextureData, TextureEncoding};
-use ackee_core::math::{Mat4, Vec3};
+use ackee_core::math::{Mat4, Vec2, Vec3};
 use ackee_core::{Handle, Pool};
 use ackee_ecs::{Entity, World};
 use ackee_scene::hierarchy::render_transform;
@@ -16,8 +16,9 @@ use crate::caps::{RenderCaps, Tier};
 use crate::clustered::gpu::{ClusterData, ClusterShaders, FrameResources, frame_layout};
 use crate::clustered::{BoundsInputs, CLUSTER_DIMS, CullLight, LightClusters};
 use crate::components::{
-    Camera, Camera2d, DirectionalLight, MAX_DIRECTIONAL_LIGHTS, MAX_JOINTS, MeshRenderer,
-    PointLight, SkinnedMeshRenderer, SpotLight, Sprite, VirtualMeshRenderer,
+    Camera, Camera2d, DirectionalLight, DiscLight, MAX_DIRECTIONAL_LIGHTS, MAX_JOINTS,
+    MeshRenderer, PointLight, RectLight, SkinnedMeshRenderer, SpotLight, Sprite,
+    VirtualMeshRenderer,
 };
 use crate::ddgi::{ProbeSettings, ProbeShaders, ProbeSnapshot, ProbeVolumes};
 use crate::error::RenderError;
@@ -35,7 +36,7 @@ use crate::reflection_probes::{PlacedProbe, ReflectionProbes, ReflectionShaders}
 use crate::screen_space::{MotionVertexLayouts, MotionView, ScreenShaders, ScreenSpace};
 use crate::shader::{ShaderError, ShaderSources};
 use crate::shadows::{
-    CASCADE_SIZE, LOCAL_SHADOW_LAYERS_PER_LIGHT, LOCAL_SHADOW_SIZE, MAX_SHADOW_VIEWS, ShadowMaps,
+    LOCAL_SHADOW_LAYERS_PER_LIGHT, LOCAL_SHADOW_SIZE, MAX_SHADOW_VIEWS, ShadowMaps,
 };
 use crate::virtual_cull::{VirtualCuller, VirtualDraw, VirtualFrame, VirtualView};
 use crate::virtual_geometry::{
@@ -151,6 +152,12 @@ impl TextureOptions {
         color_space: ColorSpace::Srgb,
         mipmaps: false,
     };
+    /// A measured table -- a photometric profile, a lookup -- rather than a picture: linear,
+    /// and one level, because a mip chain would blur the shape it measured away.
+    pub const TABLE: Self = Self {
+        color_space: ColorSpace::Linear,
+        mipmaps: false,
+    };
 }
 
 /// A texture a material samples, and the UV set it uses.
@@ -213,12 +220,48 @@ pub struct MaterialDesc {
     pub normal_scale: f32,
     /// Linear: ambient occlusion in R. Darkens ambient light only.
     pub occlusion_texture: Option<MaterialTexture>,
+    /// Linear: height in R, from 0 at the deepest point to 1 at the surface. Parallax walks
+    /// this to find where the eye really lands on a bumpy surface, which is the difference
+    /// between a normal map and something with depth in it.
+    pub height_texture: Option<MaterialTexture>,
+    /// How deep the height map goes, in UV units. A twentieth is a brick course; past a tenth
+    /// the silhouette gives the flat surface away.
+    pub height_scale: f32,
+    /// Tangent-space normals tiled over the surface at `detail_scale`, for the grain a base
+    /// normal map has no resolution for: pores, concrete, brushed metal.
+    pub detail_normal_texture: Option<MaterialTexture>,
+    /// How many times the detail normal tiles across the base UVs, and how strongly it counts.
+    pub detail_scale: f32,
+    pub detail_strength: f32,
     /// 0 ignores the occlusion map, 1 applies it fully.
     pub occlusion_strength: f32,
     /// Linear RGB light emitted by the surface.
     pub emissive: [f32; 3],
     /// sRGB; multiplies `emissive`.
     pub emissive_texture: Option<MaterialTexture>,
+    /// A global material parameter slot ([`Renderer::material_parameter_slot`]) whose rgba
+    /// multiplies the base colour, so one value can tint or darken every material that names
+    /// it without any of them being rebuilt.
+    pub base_color_parameter: Option<u32>,
+    /// A slot whose x multiplies the roughness factor.
+    pub roughness_parameter: Option<u32>,
+    /// A slot whose rgb multiplies the emissive factor.
+    pub emissive_parameter: Option<u32>,
+    /// The glTF material extensions: the layers over the base slab. All at their defaults is
+    /// a plain metallic-roughness material, which takes the path it always took.
+    pub extensions: ackee_asset::MaterialExtensions,
+    /// Linear: clearcoat in R, its roughness in G.
+    pub clearcoat_texture: Option<MaterialTexture>,
+    /// sRGB sheen colour, linear sheen roughness in A.
+    pub sheen_texture: Option<MaterialTexture>,
+    /// Linear: transmission in R, volume thickness in G, iridescence thickness in B,
+    /// anisotropy strength in A.
+    pub layer_texture: Option<MaterialTexture>,
+    /// `KHR_texture_transform` on every map of this material.
+    pub texture_transform: ackee_asset::TextureTransform,
+    /// How light scatters inside this surface. `None` is a surface light bounces off rather
+    /// than a volume it enters, which is what every material was before there were profiles.
+    pub subsurface: Option<crate::subsurface::DiffusionProfile>,
 }
 
 impl Default for MaterialDesc {
@@ -236,21 +279,41 @@ impl Default for MaterialDesc {
             normal_scale: 1.0,
             occlusion_texture: None,
             occlusion_strength: 1.0,
+            height_texture: None,
+            height_scale: 0.05,
+            detail_normal_texture: None,
+            detail_scale: 8.0,
+            detail_strength: 0.0,
             emissive: [0.0; 3],
             emissive_texture: None,
+            base_color_parameter: None,
+            roughness_parameter: None,
+            emissive_parameter: None,
+            extensions: Default::default(),
+            clearcoat_texture: None,
+            sheen_texture: None,
+            layer_texture: None,
+            texture_transform: Default::default(),
+            subsurface: None,
         }
     }
 }
 
 impl MaterialDesc {
-    /// The maps in bind order (base color, normal, metallic-roughness, occlusion, emissive).
-    pub(crate) fn maps(&self) -> [Option<MaterialTexture>; 5] {
+    /// The maps in bind order: the five core ones, then clearcoat, sheen, the packed layer
+    /// map, the height map parallax steps through and the detail normal over it.
+    pub(crate) fn maps(&self) -> [Option<MaterialTexture>; MATERIAL_MAPS] {
         [
             self.base_color_texture,
             self.normal_texture,
             self.metallic_roughness_texture,
             self.occlusion_texture,
             self.emissive_texture,
+            self.clearcoat_texture,
+            self.sheen_texture,
+            self.layer_texture,
+            self.height_texture,
+            self.detail_normal_texture,
         ]
     }
 
@@ -315,7 +378,7 @@ struct FrameUniform {
     /// x: near distance, y: depth slices per unit of ln(depth / near), z: tiles per pixel
     /// across, w: tiles per pixel down
     cluster_params: [f32; 4],
-    /// x: extra directional lights, y: local (point and spot) lights
+    /// x: extra directional lights, y: local (point and spot) lights, z: decals
     light_counts: [u32; 4],
     /// Directional lights after the main one: direction they travel...
     extra_directions: [[f32; 4]; MAX_DIRECTIONAL_LIGHTS - 1],
@@ -339,6 +402,20 @@ struct FrameUniform {
     reflections: [f32; 4],
     /// x: the debug view
     debug: [u32; 4],
+    /// x: how wide the sun's penumbra grows per metre between a surface and what shadows it
+    /// (0 for hard shadows), y: 1 when a local light's radius softens its shadow, z: how far
+    /// the contact shadows march in metres (0 when off), w: the near plane of a local light's
+    /// shadow projection
+    soft_shadows: [f32; 4],
+    /// x: 1 when a procedural sky lights the scene (0 leaves the cube map to it), y: how far
+    /// the aerial-perspective froxels reach, in world units, z: the mip of the sky-view table
+    /// the ambient light reads, w: the last mip there is
+    atmosphere: [f32; 4],
+    /// x: the fog's density, y: the height it is quoted at, z: how fast it thins going up,
+    /// w: how forward it scatters
+    fog: [f32; 4],
+    /// rgb: what the fog scatters, w: how far the froxels reach in world units (0: no fog)
+    fog_albedo: [f32; 4],
 }
 
 /// What the scene view shows instead of the lit scene, to inspect how a frame is built.
@@ -392,10 +469,27 @@ pub enum DebugView {
     /// A colour per resident page, so a fly-through shows what is streaming: patches that
     /// change colour are pages arriving, and patches that keep changing are page thrash.
     Pages,
+    /// How far each pixel is from the exposure, in stops: grey at middle grey, warm above it,
+    /// cool below, white where the highlights clip and black where the shadows crush. The one
+    /// debug view that is exposed and tonemapped, because it is about the exposure.
+    Exposure,
+    /// The lens's circle of confusion: warm behind the focus plane, cool in front of it, black
+    /// at it, brighter the further out of focus. Needs a perspective camera.
+    CircleOfConfusion,
+    /// This frame's motion vectors: direction in red and green, length in brightness, black
+    /// where nothing moved.
+    Velocity,
+    /// The volumetric fog's in-scattered light on its own, with nothing of the surfaces in it:
+    /// the shafts through a window and the glow round a lamp, and nothing else.
+    Fog,
+    /// How much the fog has taken out of what is behind it: black where it has taken
+    /// everything, white where there is no fog. This is the froxel grid, so its slices and its
+    /// jitter show here if they show anywhere.
+    Froxels,
 }
 
 impl DebugView {
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 20] = [
         Self::None,
         Self::Albedo,
         Self::Normals,
@@ -411,6 +505,11 @@ impl DebugView {
         Self::Clusters,
         Self::ClusterLevel,
         Self::Pages,
+        Self::Exposure,
+        Self::CircleOfConfusion,
+        Self::Velocity,
+        Self::Fog,
+        Self::Froxels,
     ];
 
     pub fn label(self) -> &'static str {
@@ -430,6 +529,11 @@ impl DebugView {
             Self::Clusters => "Clusters",
             Self::ClusterLevel => "Cluster level",
             Self::Pages => "Cluster pages",
+            Self::Exposure => "Exposure",
+            Self::CircleOfConfusion => "Circle of confusion",
+            Self::Velocity => "Velocity",
+            Self::Fog => "Fog",
+            Self::Froxels => "Fog froxels",
         }
     }
 
@@ -437,7 +541,13 @@ impl DebugView {
     /// scene, so the forward shader draws that frame normally.
     fn code(self) -> u32 {
         match self {
-            Self::Voxels | Self::Probes => 0,
+            // These are passes of their own over the finished scene (or, for the exposure,
+            // part of the composite), so the forward shader draws the frame normally.
+            Self::Voxels
+            | Self::Probes
+            | Self::Exposure
+            | Self::CircleOfConfusion
+            | Self::Velocity => 0,
             other => other as u32,
         }
     }
@@ -449,6 +559,120 @@ impl DebugView {
     }
 }
 
+/// Photometric profiles a scene can have. Eight distinct luminaires is more than any room
+/// has needed; a ninth reuses the last.
+pub const MAX_PHOTOMETRIC_PROFILES: usize = 8;
+
+/// Every photometric profile a spot light has asked for, in one array texture.
+///
+/// A clustered forward renderer shades hundreds of lights in one pass and cannot bind a
+/// texture per light, so the profiles live in an array and a light carries the layer it uses.
+struct PhotometricAtlas {
+    texture: wgpu::Texture,
+    view: wgpu::TextureView,
+    /// The profiles in layer order, so the same one asked for twice takes one layer.
+    profiles: Vec<ackee_asset::ies::IesProfile>,
+}
+
+impl PhotometricAtlas {
+    fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("ackee photometric profiles"),
+            size: wgpu::Extent3d {
+                width: ackee_asset::ies::IES_WIDTH as u32,
+                height: ackee_asset::ies::IES_HEIGHT as u32,
+                depth_or_array_layers: MAX_PHOTOMETRIC_PROFILES as u32,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::R16Float,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        // Every layer starts at one, so a light pointing at a layer nothing wrote is the
+        // plain cone rather than darkness.
+        let texels = ackee_asset::ies::IES_WIDTH * ackee_asset::ies::IES_HEIGHT;
+        let white = vec![crate::environment::half(1.0); texels];
+        for layer in 0..MAX_PHOTOMETRIC_PROFILES {
+            write_profile_layer(queue, &texture, layer, &white);
+        }
+        let view = texture.create_view(&wgpu::TextureViewDescriptor {
+            dimension: Some(wgpu::TextureViewDimension::D2Array),
+            ..Default::default()
+        });
+        Self {
+            texture,
+            view,
+            profiles: Vec::new(),
+        }
+    }
+
+    /// The layer a profile has, uploading it if the scene has not used it yet.
+    fn layer(
+        &mut self,
+        queue: &wgpu::Queue,
+        profile: &ackee_asset::ies::IesProfile,
+    ) -> Option<u32> {
+        if let Some(index) = self.profiles.iter().position(|p| p == profile) {
+            return Some(index as u32);
+        }
+        if self.profiles.len() == MAX_PHOTOMETRIC_PROFILES {
+            ackee_core::log::warn!(
+                limit = MAX_PHOTOMETRIC_PROFILES,
+                "too many photometric profiles; this light keeps its plain cone"
+            );
+            return None;
+        }
+        let texels: Vec<u16> = profile
+            .samples
+            .iter()
+            .map(|value| crate::environment::half(*value))
+            .collect();
+        let layer = self.profiles.len();
+        write_profile_layer(queue, &self.texture, layer, &texels);
+        self.profiles.push(profile.clone());
+        Some(layer as u32)
+    }
+}
+
+fn write_profile_layer(queue: &wgpu::Queue, texture: &wgpu::Texture, layer: usize, texels: &[u16]) {
+    let width = ackee_asset::ies::IES_WIDTH as u32;
+    let height = ackee_asset::ies::IES_HEIGHT as u32;
+    queue.write_texture(
+        wgpu::TexelCopyTextureInfo {
+            texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d {
+                x: 0,
+                y: 0,
+                z: layer as u32,
+            },
+            aspect: wgpu::TextureAspect::All,
+        },
+        bytemuck::cast_slice(texels),
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(width * 2),
+            rows_per_image: Some(height),
+        },
+        wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+    );
+}
+
+/// A light's colour times the colour of its temperature.
+///
+/// A light that says 6500 K -- which is what every light says unless it says otherwise -- is
+/// tinted by white and comes out exactly the colour it was.
+fn tinted(color: [f32; 3], temperature: f32) -> [f32; 3] {
+    let tint = crate::grading::color_from_temperature(temperature);
+    std::array::from_fn(|i| color[i] * tint[i])
+}
+
 /// The renderer's light unit is the kilolux; lumens and candela convert with this.
 const LUX_PER_LIGHT_UNIT: f32 = 1000.0;
 
@@ -458,18 +682,34 @@ const LUX_PER_LIGHT_UNIT: f32 = 1000.0;
 struct LocalLightUniform {
     /// xyz: world position, w: range
     position_range: [f32; 4],
-    /// rgb: color times intensity in candela / 1000, w: 1 for spot lights
+    /// rgb: color times intensity in candela / 1000, w: the kind ([`LightKind`])
     color: [f32; 4],
-    /// xyz: spot direction (where it points)
+    /// xyz: spot direction (where it points), w: the source radius in meters
     direction: [f32; 4],
     /// x: angle scale, y: angle offset (spot lights), z: first shadow layer + 1 (0: no
     /// shadow), w: shadow texel size at 1 m
     spot: [f32; 4],
+    /// Area lights: xyz the rectangle's local X axis in world space, w its half width (or,
+    /// for a disc, its radius)
+    axis_x: [f32; 4],
+    /// Area lights: xyz the local Y axis, w the half height; the sign of w is -1 when the
+    /// light shines from both sides
+    axis_y: [f32; 4],
 }
 
-/// A point or spot light gathered from the world.
+/// What shape a local light is, as `color.w`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LightKind {
+    Point = 0,
+    Spot = 1,
+    Rect = 2,
+    Disc = 3,
+}
+
+/// A point, spot or area light gathered from the world.
 #[derive(Debug, Clone, Copy)]
 struct LocalLight {
+    kind: LightKind,
     position: Vec3,
     direction: Vec3,
     color: [f32; 3],
@@ -481,30 +721,85 @@ struct LocalLight {
     /// Spot lights: the outer half-angle.
     outer_angle: f32,
     shadows: bool,
+    /// How big the source is: a bulb's radius, or an area light's half extents.
+    radius: f32,
+    /// Area lights: the light's own X and Y axes in world space, and their half extents.
+    axis_x: Vec3,
+    axis_y: Vec3,
+    half_size: [f32; 2],
+    two_sided: bool,
+    /// Spot lights: the photometric profile's layer.
+    profile: Option<u32>,
+}
+
+impl Default for LocalLight {
+    fn default() -> Self {
+        Self {
+            kind: LightKind::Point,
+            position: Vec3::ZERO,
+            direction: Vec3::NEG_Z,
+            color: [1.0; 3],
+            intensity: 0.0,
+            range: 1.0,
+            cone: None,
+            outer_angle: 0.0,
+            shadows: false,
+            radius: 0.0,
+            axis_x: Vec3::X,
+            axis_y: Vec3::Y,
+            half_size: [0.0; 2],
+            two_sided: false,
+            profile: None,
+        }
+    }
 }
 
 impl LocalLight {
     fn uniform(&self) -> LocalLightUniform {
         let scale = self.intensity / LUX_PER_LIGHT_UNIT;
-        let (spot, angle_scale, angle_offset) = match self.cone {
+        let (angle_scale, angle_offset) = match self.cone {
             // Filament's smooth angular falloff.
             Some((cos_inner, cos_outer)) => {
                 let angle_scale = 1.0 / (cos_inner - cos_outer).max(1e-4);
-                (1.0, angle_scale, -cos_outer * angle_scale)
+                (angle_scale, -cos_outer * angle_scale)
             }
-            None => (0.0, 0.0, 0.0),
+            None => (0.0, 0.0),
         };
+        let sided = if self.two_sided { -1.0 } else { 1.0 };
         LocalLightUniform {
             position_range: self.position.extend(self.range.max(1e-3)).to_array(),
             color: [
                 self.color[0] * scale,
                 self.color[1] * scale,
                 self.color[2] * scale,
-                spot,
+                self.kind as u32 as f32,
             ],
-            direction: self.direction.extend(0.0).to_array(),
+            direction: self.direction.extend(self.radius.max(0.0)).to_array(),
             spot: [angle_scale, angle_offset, 0.0, 0.0],
+            // A spot light has no area axes, so the first one carries its photometric
+            // profile's layer plus one (0: the plain cone).
+            axis_x: self
+                .axis_x
+                .extend(match self.kind {
+                    LightKind::Spot => self.profile.map_or(0.0, |layer| layer as f32 + 1.0),
+                    _ => self.half_size[0],
+                })
+                .to_array(),
+            axis_y: self.axis_y.extend(self.half_size[1] * sided).to_array(),
         }
+    }
+
+    /// How far the light reaches from its position, for the cluster cull.
+    ///
+    /// An area light's own extent counts: a two-metre panel lights a surface two metres
+    /// beyond where a point at its centre would.
+    fn cull_radius(&self) -> f32 {
+        let extent = match self.kind {
+            LightKind::Rect => (self.half_size[0].powi(2) + self.half_size[1].powi(2)).sqrt(),
+            LightKind::Disc => self.half_size[0],
+            _ => self.radius,
+        };
+        self.range + extent
     }
 }
 
@@ -521,7 +816,45 @@ struct MaterialUniform {
     maps: [u32; 4],
     /// x: alpha cutoff
     alpha: [f32; 4],
+    /// The global material parameters this material multiplies by, as slot + 1 (0: none):
+    /// x base colour, y roughness, z emissive.
+    parameters: [u32; 4],
+    /// x: clearcoat, y: clearcoat roughness, z: sheen roughness, w: specular
+    layers: [f32; 4],
+    /// rgb: sheen colour, w: the dielectric F0 the index of refraction gives
+    sheen: [f32; 4],
+    /// rgb: specular colour, w: emissive strength
+    specular: [f32; 4],
+    /// x: anisotropy, y: its rotation, z: transmission, w: volume thickness
+    anisotropy: [f32; 4],
+    /// rgb: the Beer-Lambert coefficient per meter, w: 1 when the volume attenuates
+    volume: [f32; 4],
+    /// x: iridescence, y: its index of refraction, z and w: the film's thickness in
+    /// nanometers where its map is black and where it is white
+    iridescence: [f32; 4],
+    /// xy: the texture transform's scale, zw: its offset
+    transform: [f32; 4],
+    /// x: sin of the transform's rotation, y: cos, z: a bit per layer that is present
+    transform_extra: [f32; 4],
+    /// rgb: what tints light that goes all the way through a thin part, w: the thickness
+    /// scale. Both come from the material's diffusion profile.
+    subsurface: [f32; 4],
+    /// x: how deep the height map goes in UV units (0: no parallax), y: how many times the
+    /// detail normal tiles, z: how strongly it counts
+    surface: [f32; 4],
 }
+
+/// Maps a material binds: the five core ones plus clearcoat, sheen and the packed layer map.
+pub(crate) const MATERIAL_MAPS: usize = 10;
+
+/// The bits of `transform_extra.z`: which layers this material has. The shader branches on
+/// them so a plain material pays for none of it.
+const LAYER_CLEARCOAT: u32 = 1;
+const LAYER_SHEEN: u32 = 2;
+const LAYER_ANISOTROPY: u32 = 4;
+const LAYER_TRANSMISSION: u32 = 8;
+const LAYER_IRIDESCENCE: u32 = 16;
+const LAYER_TRANSFORM: u32 = 32;
 
 /// Which forward pipeline draws a mesh.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -578,6 +911,9 @@ struct Draw {
     model: Mat4,
     /// Skinned meshes: the joint palette's offset.
     skin_offset: Option<u32>,
+    /// How much of this draw's dither survives: 1 for everything but a model crossing between
+    /// two levels of detail, where the two share the pixels between them.
+    fade: f32,
 }
 
 /// What forward draws must share to be one instanced draw.
@@ -623,7 +959,9 @@ pub(crate) struct FramePacket<'w> {
 /// Everything drawn in a frame, gathered from the world.
 #[derive(Default)]
 pub(crate) struct FrameContent<'w> {
-    meshes: Vec<(Option<Entity>, Mat4, MeshRenderer)>,
+    /// Each mesh, where it is, and how much of its dither survives: 1 for a model at one
+    /// level of detail, and a pair of fractions for one crossing between two.
+    meshes: Vec<(Option<Entity>, Mat4, MeshRenderer, f32)>,
     /// Virtual geometry instances: the DAG each one names, and where it is.
     virtual_meshes: Vec<(Option<Entity>, Mat4, VirtualMeshRenderer)>,
     skinned: Vec<(Option<Entity>, Mat4, &'w SkinnedMeshRenderer)>,
@@ -639,6 +977,10 @@ pub(crate) struct FrameContent<'w> {
     foliage: Vec<Handle<crate::foliage::GpuFoliage>>,
     /// Reflection probes, at the positions their entities give them.
     reflection_probes: Vec<PlacedProbe>,
+    /// Boxes and spheres of thicker air, where their entities put them.
+    fog_volumes: Vec<crate::fog::PlacedFogVolume>,
+    /// Decals, where their entities put them.
+    decals: Vec<crate::decals::PlacedDecal>,
 }
 
 enum Target {
@@ -657,6 +999,8 @@ enum Target {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct FrameTextures {
     ambient_occlusion: bool,
+    /// Whether the contact march's mask is bound rather than the 1x1 white one.
+    contact_shadows: bool,
     /// Whether the screen-space reflections' target is bound rather than the 1x1 empty one.
     reflections: bool,
     /// The screen-space targets' generation.
@@ -686,6 +1030,11 @@ pub struct Renderer {
     shader_sources: ShaderSources,
     /// The newest modification time in the shader directory when shaders were last built.
     shader_stamp: Option<std::time::SystemTime>,
+    /// The frame's time step in seconds, for anything that adapts over time (auto-exposure).
+    /// Read from the world's `Time`, so a fixed-step replay adapts in fixed steps.
+    frame_delta: f32,
+    /// The active camera's photographic settings this frame, for a physical exposure.
+    frame_camera_physical: Option<crate::exposure::PhysicalCamera>,
 
     scene: ScenePipelines,
     /// The frame bind group layout per tier (Full only where the GPU has it).
@@ -698,6 +1047,35 @@ pub struct Renderer {
     last_cluster_inputs: Option<(BoundsInputs, Vec<CullLight>)>,
     shadow_light_layout: wgpu::BindGroupLayout,
     material_layout: wgpu::BindGroupLayout,
+    /// Whether [`Self::material_layout`] has the packed layer map, the height map and the
+    /// detail normal in it -- the three the Downlevel tier has no sampled-texture slots for.
+    ///
+    /// Decided once, when the layout is built, and never read from `caps` again.
+    /// `set_tier(Downlevel)` on a device that detected Full moves the tier and leaves the
+    /// layout where it was, so a bind group that followed the tier would be built with ten
+    /// entries against a layout of thirteen and the device would refuse it.
+    material_surface_maps: bool,
+    /// Named values every material shader reads, in one uniform every material points at.
+    parameters: crate::parameters::MaterialParameterTable,
+    /// Depth of field and motion blur.
+    camera_effects: crate::camera_effects::CameraEffectsGpu,
+    /// The diffusion profiles a scene uses, and the blur that scatters by them.
+    subsurface: crate::subsurface::SubsurfaceGpu,
+    /// Every photometric profile a spot light has asked for, as one array texture.
+    photometric_profiles: PhotometricAtlas,
+    /// The decals a scene paints with, and the images they paint. `None` on the Downlevel
+    /// tier, whose frame group has neither the storage buffer nor the texture budget.
+    decals: Option<crate::decals::DecalGpu>,
+    /// The volumetric fog's froxel volume. `None` on the Downlevel tier, which has no
+    /// compute to fill one and falls back to analytic height fog in the shading.
+    fog: Option<crate::fog::FogGpu>,
+    /// What the scene says the fog is. The volumes of thicker air in it come with the frame,
+    /// like every other placed thing.
+    fog_settings: crate::fog::FogSettings,
+    /// The procedural sky's tables, and whether a scene has asked for them.
+    atmosphere: crate::atmosphere::AtmosphereGpu,
+    /// What the scene says the air is made of. `None` leaves the cube-map sky alone.
+    atmosphere_settings: Option<crate::atmosphere::AtmosphereSettings>,
     /// Downlevel: a chunk of objects in a uniform buffer, bound with a dynamic offset.
     object_chunk_layout: wgpu::BindGroupLayout,
     /// Full: every object in a storage buffer (only where storage buffers work).
@@ -725,6 +1103,11 @@ pub struct Renderer {
     post: crate::post::PostProcess,
     /// Cascade and spot/point shadow maps for the current tier.
     shadow_maps: ShadowMaps,
+    /// How far the shadows reach, how finely they are sampled and how soft they are.
+    shadow_settings: crate::shadows::ShadowSettings,
+    /// Where inside its pixel an offline capture is placing this sub-frame, in clip space.
+    /// `None` leaves the jitter to the temporal filter, which is what a game wants.
+    capture_jitter: Option<Vec2>,
     /// Every shadow view's matrix, at [`Renderer::shadow_view_stride`] (dynamic offsets).
     shadow_bind_group: wgpu::BindGroup,
     shadow_light_buffer: wgpu::Buffer,
@@ -851,6 +1234,20 @@ impl Renderer {
         height: u32,
         vsync: bool,
     ) -> Result<Self, RenderError> {
+        Self::with_surface_hdr(target, width, height, vsync, false).await
+    }
+
+    /// [`Renderer::with_surface`], taking an HDR surface where the display offers one.
+    ///
+    /// `hdr` is what `[window] hdr` in `ackee.toml` asks for. A display that has no HDR
+    /// format gets the sRGB one it always had, because a game must render either way.
+    pub async fn with_surface_hdr(
+        target: impl Into<wgpu::SurfaceTarget<'static>>,
+        width: u32,
+        height: u32,
+        vsync: bool,
+        hdr: bool,
+    ) -> Result<Self, RenderError> {
         let instance = Self::create_instance();
         let surface = instance
             .create_surface(target)
@@ -859,12 +1256,7 @@ impl Renderer {
         let (device, queue) = request_device(&adapter).await?;
 
         let caps = surface.get_capabilities(&adapter);
-        let format = caps
-            .formats
-            .iter()
-            .copied()
-            .find(|f| f.is_srgb())
-            .or(caps.formats.first().copied());
+        let format = crate::grading::surface_format(&caps.formats, hdr);
         let mut config = surface
             .get_default_config(&adapter, width.max(1), height.max(1))
             .ok_or(RenderError::SurfaceUnsupported)?;
@@ -1006,31 +1398,12 @@ impl Renderer {
         let frame_layout = frame_layout_full
             .as_ref()
             .unwrap_or(&frame_layout_downlevel);
+        let parameters = crate::parameters::MaterialParameterTable::new(&device);
+        let material_surface_maps = caps.tier == Tier::Full;
+        let material_entries = material_layout_entries(material_surface_maps);
         let material_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("ackee material layout"),
-            entries: &[
-                uniform_entry(0, wgpu::ShaderStages::FRAGMENT, false),
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 2,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                },
-                material_texture_entry(3),
-                material_texture_entry(4),
-                material_texture_entry(5),
-                material_texture_entry(6),
-            ],
+            entries: &material_entries,
         });
         // What a mesh shader reads is visible to that stage as well, where the adapter has
         // one: the GPU-driven path emits its vertices there rather than in a vertex shader,
@@ -1066,7 +1439,8 @@ impl Renderer {
             _ => &object_chunk_layout,
         };
 
-        let shadow_maps = ShadowMaps::new(&device, caps.tier == Tier::Full);
+        let shadow_settings = crate::shadows::ShadowSettings::default();
+        let shadow_maps = ShadowMaps::new(&device, caps.tier == Tier::Full, &shadow_settings);
         let shadow_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("ackee shadow sampler"),
             address_mode_u: wgpu::AddressMode::ClampToEdge,
@@ -1116,6 +1490,32 @@ impl Renderer {
         let pipeline_cache =
             crate::pipeline_cache::PipelineCacheFile::open(&device, &adapter.get_info());
         let cache = pipeline_cache.as_ref().map(|file| &file.cache);
+        let camera_effects = crate::camera_effects::CameraEffectsGpu::new(
+            &device,
+            &shaders.camera_effects,
+            caps.tier == Tier::Full,
+            !caps.float_render_targets,
+            cache,
+        );
+        let subsurface = crate::subsurface::SubsurfaceGpu::new(&device, &shaders.subsurface, cache);
+        let photometric_profiles = PhotometricAtlas::new(&device, &queue);
+        let decals =
+            (caps.tier == Tier::Full).then(|| crate::decals::DecalGpu::new(&device, &queue));
+        // Before the sky, which samples it: the background is where a shaft of light shows.
+        let fog = (caps.tier == Tier::Full)
+            .then(|| crate::fog::FogGpu::new(&device, frame_layout, &shaders.fog, cache));
+        let empty_fog = crate::environment::empty_3d_texture(&device, &queue);
+        let fog_view = match fog.as_ref() {
+            Some(fog) => fog.view(),
+            None => &empty_fog,
+        };
+        let atmosphere = crate::atmosphere::AtmosphereGpu::new(
+            &device,
+            &queue,
+            fog_view,
+            &shaders.atmosphere(),
+            cache,
+        );
         // Before the pipelines: the meshlet draws bind its tables as group 3, so their layout
         // has to exist before a pipeline layout can name it.
         let meshlet_modules = |device: &wgpu::Device| {
@@ -1208,6 +1608,7 @@ impl Renderer {
                 skin: &skin_layout,
                 meshlet: meshlets.as_ref().map(MeshletRenderer::draw_layout),
                 mesh_shaders: caps.mesh_shaders,
+                coloured_shadows: caps.tier == Tier::Full,
             },
             &shaders,
             cache,
@@ -1246,7 +1647,7 @@ impl Renderer {
         let clusters =
             ClusterData::new(&device, caps.tier == Tier::Full, &shaders.clusters(), cache);
         let environment =
-            crate::environment::EnvironmentGpu::new(&device, &queue, &shaders.sky, cache);
+            crate::environment::EnvironmentGpu::new(&device, &queue, fog_view, &shaders.sky, cache);
         let light_probes = crate::probes::LightProbesGpu::new(&device, &queue);
         let screen_space = ScreenSpace::new(
             &device,
@@ -1273,7 +1674,8 @@ impl Renderer {
             caps.mesh_shaders,
             cache,
         );
-        let mut terrain = crate::terrain::TerrainGpu::new(&device, mesh_storage);
+        let mut terrain =
+            crate::terrain::TerrainGpu::new(&device, mesh_storage, parameters.buffer());
         // The ray scene follows the device, not the tier, like the clipmap below it: forcing
         // the Downlevel tier and back must not have to refill the arena. It is built before the
         // probes, which trace it wherever they can.
@@ -1378,6 +1780,22 @@ impl Renderer {
                 traced_reflections: ray_reflections
                     .as_ref()
                     .map(|traced| traced.resolved_view(frame_textures.traced_reflections)),
+                scene_colour: (caps.tier == Tier::Full)
+                    .then(|| screen_space.previous_colour_view()),
+                photometric_profiles: (caps.tier == Tier::Full)
+                    .then_some(&photometric_profiles.view),
+                // Nothing has marched yet, and nothing has tinted: white on both counts.
+                contact_shadows: (caps.tier == Tier::Full)
+                    .then(|| screen_space.contact_view(false)),
+                shadow_tint: shadow_maps.tint_array.as_ref(),
+                sky_view: atmosphere.sky_view(),
+                aerial_perspective: (caps.tier == Tier::Full).then(|| atmosphere.aerial()),
+                sky_sampler: atmosphere.sampler(),
+                // Nothing has been filled yet, and the Downlevel tier never will be.
+                fog: fog.as_ref().map(crate::fog::FogGpu::view),
+                decals: decals
+                    .as_ref()
+                    .map(|decals| (decals.buffer(), decals.albedo(), decals.normal())),
             },
         );
 
@@ -1404,11 +1822,16 @@ impl Renderer {
 
         let post = crate::post::PostProcess::new(
             &device,
-            color_format,
+            &queue,
             width,
             height,
-            &shaders.post,
-            cache,
+            crate::post::PostInputs {
+                output_format: color_format,
+                post: &shaders.post,
+                exposure: &shaders.exposure,
+                compute: caps.compute_shaders,
+                cache,
+            },
         );
 
         let mut renderer = Self {
@@ -1418,6 +1841,8 @@ impl Renderer {
             graph_pool: TexturePool::new(),
             shader_sources,
             shader_stamp: None,
+            frame_delta: 1.0 / 60.0,
+            frame_camera_physical: None,
             frame_layout_full,
             frame_layout_downlevel,
             shadow_sampler,
@@ -1425,6 +1850,8 @@ impl Renderer {
             last_cluster_inputs: None,
             shadow_light_layout,
             shadow_maps,
+            shadow_settings,
+            capture_jitter: None,
             shadow_bind_group,
             shadow_light_buffer,
             shadow_view_stride,
@@ -1444,6 +1871,16 @@ impl Renderer {
             height,
             scene,
             material_layout,
+            material_surface_maps,
+            parameters,
+            camera_effects,
+            subsurface,
+            photometric_profiles,
+            decals,
+            fog,
+            fog_settings: crate::fog::FogSettings::default(),
+            atmosphere,
+            atmosphere_settings: None,
             objects,
             object_chunk_layout,
             object_storage_layout,
@@ -1683,8 +2120,78 @@ impl Renderer {
                     .screen_space
                     .reflection_view(self.frame_textures.reflections),
                 traced_reflections: self.traced_reflections_view(),
+                scene_colour: self.scene_colour_view(),
+                photometric_profiles: self.photometric_view(),
+                contact_shadows: self.contact_shadow_view(),
+                shadow_tint: self.shadow_tint_view(),
+                sky_view: self.atmosphere.sky_view(),
+                aerial_perspective: self.aerial_view(),
+                sky_sampler: self.atmosphere.sampler(),
+                fog: self.fog_view(),
+                decals: self.decal_resources(),
             },
         );
+    }
+
+    /// The volumetric fog's froxels, or a 1x1x1 that adds nothing and takes nothing away.
+    /// The Downlevel tier has no volume at all and always gets the latter.
+    fn fog_view(&self) -> Option<&wgpu::TextureView> {
+        // The volumes outlive a tier switch, but the binding does not: only the Full layout
+        // has one, so a group built for Downlevel must leave it out even though the texture
+        // is still there.
+        self.fog
+            .as_ref()
+            .filter(|_| self.caps.tier == Tier::Full)
+            .map(crate::fog::FogGpu::view)
+    }
+
+    /// The frame's decal list and its two image arrays, the Full tier only.
+    fn decal_resources(&self) -> Option<(&wgpu::Buffer, &wgpu::TextureView, &wgpu::TextureView)> {
+        self.decals
+            .as_ref()
+            .filter(|_| self.caps.tier == Tier::Full)
+            .map(|decals| (decals.buffer(), decals.albedo(), decals.normal()))
+    }
+
+    /// The aerial-perspective froxels, the Full tier only.
+    fn aerial_view(&self) -> Option<&wgpu::TextureView> {
+        (self.caps.tier == Tier::Full).then(|| self.atmosphere.aerial())
+    }
+
+    /// What the contact march left of the main light, or white where it is off. The Full
+    /// tier only, and white there too until a frame has both the pre-pass and the setting.
+    fn contact_shadow_view(&self) -> Option<&wgpu::TextureView> {
+        (self.caps.tier == Tier::Full).then(|| {
+            self.screen_space
+                .contact_view(self.frame_textures.contact_shadows)
+        })
+    }
+
+    /// The coloured shadow layer a transparent caster writes. The Full tier only.
+    fn shadow_tint_view(&self) -> Option<&wgpu::TextureView> {
+        self.shadow_maps.tint_array.as_ref()
+    }
+
+    /// The photometric profiles a spot light can be shaped by, as one array texture.
+    ///
+    /// The Full tier only: the Downlevel layout has no binding for it, and a spot light with
+    /// a profile there is the plain cone it always was.
+    fn photometric_view(&self) -> Option<&wgpu::TextureView> {
+        (self.caps.tier == Tier::Full).then_some(&self.photometric_profiles.view)
+    }
+
+    /// The lit frame a transmissive surface shows through itself.
+    ///
+    /// It is the frame before this one -- the same copy the screen-space reflections march --
+    /// because the forward pass draws its transparent surfaces in the same render pass as its
+    /// opaque ones, and a pass cannot read the target it is writing. A frame of lag on what
+    /// is seen through glass is the usual trade in a forward renderer, and the alternative is
+    /// splitting the forward pass in two.
+    ///
+    /// The Full tier only: the Downlevel layout has no binding 20, and refraction there falls
+    /// back to the environment in the refracted direction.
+    fn scene_colour_view(&self) -> Option<&wgpu::TextureView> {
+        (self.caps.tier == Tier::Full).then(|| self.screen_space.previous_colour_view())
     }
 
     /// The traced reflections the frame bind group binds: the denoised target on a device that
@@ -1842,6 +2349,7 @@ impl Renderer {
         }
         self.debug_view = view;
         self.post.debug = view != DebugView::None;
+        self.post.debug_exposure = view == DebugView::Exposure;
         self.post.resize(&self.device, self.width, self.height);
     }
 
@@ -1983,6 +2491,7 @@ impl Renderer {
                 skin: &self.skin_layout,
                 meshlet: self.meshlets.as_ref().map(MeshletRenderer::draw_layout),
                 mesh_shaders: full && self.caps.mesh_shaders,
+                coloured_shadows: full,
             },
             &shaders,
             cache,
@@ -2035,6 +2544,22 @@ impl Renderer {
             );
         }
         let ui = crate::ui::UiRenderer::new(&self.device, self.color_format, &shaders.ui, cache);
+        self.atmosphere
+            .rebuild_pipelines(&self.device, &shaders.atmosphere(), cache);
+        // The fog's compute shaders are built against the frame layout, and that changes with
+        // the tier. Its volumes do not: the frame group and both sky groups hold them, and
+        // handing those a new texture nothing has written is exactly the bug that made a
+        // scene go black after a tier switch. So the pipelines are rebuilt and the volumes
+        // stay where they are.
+        if let Some(fog) = self.fog.as_mut() {
+            // Only against a Full frame layout. A Downlevel one makes its group visible to the
+            // fragment stage alone, and a compute pipeline built against it is a validation
+            // error -- which is fine, because the pass it would drive never runs there.
+            if full {
+                fog.rebuild_pipelines(&self.device, frame_layout, &shaders.fog, cache);
+            }
+            fog.enabled = full && self.fog_settings.any();
+        }
         self.debug_lines.rebuild_pipelines(
             &self.device,
             self.color_format,
@@ -2135,18 +2660,23 @@ impl Renderer {
             );
         let mut post = crate::post::PostProcess::new(
             &self.device,
-            self.color_format,
+            &self.queue,
             self.width,
             self.height,
-            &shaders.post,
-            cache,
+            crate::post::PostInputs {
+                output_format: self.color_format,
+                post: &shaders.post,
+                exposure: &shaders.exposure,
+                compute: self.caps.compute_shaders,
+                cache,
+            },
         );
         // Lights and cluster lists move between buffers and textures with the tier.
         let mut clusters = None;
         if self.clusters.is_full() != full {
             clusters = Some((
                 ClusterData::new(&self.device, full, &shaders.clusters(), cache),
-                ShadowMaps::new(&self.device, full),
+                ShadowMaps::new(&self.device, full, &self.shadow_settings),
             ));
         } else if full {
             self.clusters
@@ -2203,6 +2733,17 @@ impl Renderer {
                         .screen_space
                         .reflection_view(self.frame_textures.reflections),
                     traced_reflections: self.traced_reflections_view(),
+                    scene_colour: self.scene_colour_view(),
+                    photometric_profiles: self.photometric_view(),
+                    // The maps being swapped in, not the ones being replaced: a tier that
+                    // has no tint layer must not have its binding either.
+                    contact_shadows: self.contact_shadow_view(),
+                    shadow_tint: shadow_maps.tint_array.as_ref(),
+                    sky_view: self.atmosphere.sky_view(),
+                    aerial_perspective: self.aerial_view(),
+                    sky_sampler: self.atmosphere.sampler(),
+                    fog: self.fog_view(),
+                    decals: self.decal_resources(),
                 },
             );
             self.clusters = clusters;
@@ -2231,6 +2772,20 @@ impl Renderer {
         self.overlay = overlay;
         self.ui = ui;
         self.post = post;
+        self.camera_effects = crate::camera_effects::CameraEffectsGpu::new(
+            &self.device,
+            &shaders.camera_effects,
+            self.caps.tier == Tier::Full,
+            !self.caps.float_render_targets,
+            cache,
+        );
+        // The profiles the scene has are kept; only the passes that blur by them are rebuilt.
+        let profiles = self.subsurface.profiles().to_vec();
+        self.subsurface =
+            crate::subsurface::SubsurfaceGpu::new(&self.device, &shaders.subsurface, cache);
+        for profile in profiles {
+            self.subsurface.profile_index(profile);
+        }
         self.environment.sky_pipeline = sky_pipeline;
         if particle_compute.is_some() {
             self.particle_compute = particle_compute;
@@ -2479,7 +3034,174 @@ impl Renderer {
         self.post.resize(&self.device, width, height);
     }
 
+    /// What the surface takes: sRGB, or one of the two HDR encodings.
+    ///
+    /// An offscreen target -- every screenshot, every parity capture, every test -- is always
+    /// sRGB, which is why a capture of an HDR window is the SDR picture.
+    pub fn display_output(&self) -> crate::grading::DisplayOutput {
+        self.post.display
+    }
+
+    /// How bright the display is taken to be, for the HDR encodings.
+    pub fn display_brightness(&self) -> crate::grading::DisplayBrightness {
+        self.post.brightness
+    }
+
+    pub fn set_display_brightness(&mut self, brightness: crate::grading::DisplayBrightness) {
+        self.post.brightness = brightness;
+        self.post.write_grading(&self.queue);
+    }
+
+    /// The layer a photometric profile has, uploading it if the scene has not used it yet.
+    ///
+    /// A spot light names a layer rather than a texture: a clustered forward pass shades
+    /// hundreds of lights at once and cannot bind a texture per light, so every profile lives
+    /// in one array. `None` once [`MAX_PHOTOMETRIC_PROFILES`] are in use, and such a light
+    /// keeps its plain cone.
+    pub fn photometric_profile(&mut self, profile: &ackee_asset::ies::IesProfile) -> Option<u32> {
+        self.photometric_profiles.layer(&self.queue, profile)
+    }
+
+    /// The index a diffusion profile has, adding it if the scene has not used it yet.
+    ///
+    /// A material scatters by naming an index, so this is what turns a `*.diffusion.ron` into
+    /// something a `MaterialDesc` can carry. Indices are never given up.
+    pub fn diffusion_profile(
+        &mut self,
+        profile: crate::subsurface::DiffusionProfile,
+    ) -> Option<u32> {
+        self.subsurface.profile_index(profile)
+    }
+
+    /// The diffusion profiles the scene has, in index order.
+    pub fn diffusion_profiles(&self) -> &[crate::subsurface::DiffusionProfile] {
+        self.subsurface.profiles()
+    }
+
+    /// Tonemapping, colour grading and the film effects.
+    pub fn grading(&self) -> &crate::grading::ColorGrading {
+        &self.post.grading
+    }
+
+    /// Sets the grade. A lookup table is uploaded here, so this is not a per-frame call.
+    pub fn set_grading(&mut self, grading: crate::grading::ColorGrading) {
+        self.post.set_grading(&self.device, &self.queue, grading);
+    }
+
+    /// The slot a global material parameter has, giving it one if it has none.
+    ///
+    /// A material names its parameters by slot, so this is what turns a name in a material
+    /// file into something a `MaterialDesc` can carry. A slot is never given up, so a material
+    /// created before anything ever set the parameter still reads the right one afterwards.
+    /// `None` once [`MAX_MATERIAL_PARAMETERS`](crate::MAX_MATERIAL_PARAMETERS) names are in
+    /// use.
+    pub fn material_parameter_slot(&mut self, name: &str) -> Option<u32> {
+        self.parameters.slot(name)
+    }
+
+    /// Sets a global material parameter, giving it a slot if it has none.
+    ///
+    /// Every material that named it multiplies by the new value on the next frame: this
+    /// writes four floats into one uniform buffer and rebuilds nothing.
+    pub fn set_material_parameter(&mut self, name: &str, value: [f32; 4]) {
+        self.parameters.set(name, value);
+    }
+
+    /// A global material parameter's value, if anything has ever set it or named it.
+    pub fn material_parameter(&self, name: &str) -> Option<[f32; 4]> {
+        self.parameters.get(name)
+    }
+
+    /// Every global material parameter with a slot, in the order the slots were handed out.
+    pub fn material_parameters(&self) -> Vec<(String, [f32; 4])> {
+        self.parameters
+            .iter()
+            .map(|(name, value)| (name.to_owned(), value))
+            .collect()
+    }
+
     /// Bloom and exposure settings.
+    /// Uploads a decal's images and gives back the layer they went into, for a
+    /// [`crate::decals::DecalDesc`] to name. `None` on the Downlevel tier, which has no
+    /// decals, or once the atlas is full.
+    ///
+    /// Both images are resampled to [`crate::decals::DECAL_IMAGE_SIZE`] square. A decal is a
+    /// mark on a wall; a wall's own texture is the place for a texture budget.
+    pub fn decal_image(
+        &mut self,
+        albedo: &ackee_asset::ImageData,
+        normal: Option<&ackee_asset::ImageData>,
+    ) -> Option<u32> {
+        self.decals.as_mut()?.image(&self.queue, albedo, normal)
+    }
+
+    /// Places the next frame's sub-pixel sample, for an offline capture that accumulates
+    /// several of them into one image. `None` gives the jitter back to the temporal filter.
+    ///
+    /// The offset is in clip space, so half a pixel is `1 / width` across.
+    pub fn set_capture_jitter(&mut self, jitter: Option<Vec2>) {
+        self.capture_jitter = jitter;
+    }
+
+    /// The fog the scene is under.
+    pub fn fog(&self) -> crate::fog::FogSettings {
+        self.fog_settings
+    }
+
+    /// Sets it. Density zero is no fog, and renders the frame a scene without fog always did.
+    pub fn set_fog(&mut self, settings: crate::fog::FogSettings) {
+        if settings == self.fog_settings {
+            return;
+        }
+        self.fog_settings = settings;
+        if let Some(fog) = self.fog.as_mut() {
+            fog.enabled = settings.any();
+        }
+    }
+
+    /// The air the scene is under, or `None` for the cube-map sky.
+    pub fn atmosphere(&self) -> Option<crate::atmosphere::AtmosphereSettings> {
+        self.atmosphere_settings
+    }
+
+    /// Sets it. A procedural sky replaces the skybox and lights the scene from its own tables,
+    /// so a scene with both keeps its cube map for nothing; `None` goes back to it.
+    pub fn set_atmosphere(&mut self, settings: Option<crate::atmosphere::AtmosphereSettings>) {
+        if settings == self.atmosphere_settings {
+            return;
+        }
+        self.atmosphere_settings = settings;
+        let enabled = settings.is_some();
+        if self.atmosphere.enabled != enabled {
+            self.atmosphere.enabled = enabled;
+            // The frame group holds the sky-view and froxel views, and which of them is bound
+            // is what `enabled` decides.
+            self.rebuild_frame_bind_group();
+        }
+    }
+
+    /// How far the main light's shadows reach, how finely they are sampled and how soft
+    /// they are.
+    pub fn shadow_settings(&self) -> crate::shadows::ShadowSettings {
+        self.shadow_settings
+    }
+
+    /// Sets them. A change of resolution or cascade count rebuilds the shadow maps and the
+    /// frame bind group that holds them, so this is not a per-frame call; the distance and the
+    /// two filters are read afresh each frame and cost nothing to change.
+    pub fn set_shadow_settings(&mut self, settings: crate::shadows::ShadowSettings) {
+        if settings == self.shadow_settings {
+            return;
+        }
+        let rebuild = settings.reallocates(&self.shadow_settings);
+        self.shadow_settings = settings;
+        if rebuild {
+            self.shadow_maps =
+                ShadowMaps::new(&self.device, self.caps.tier == Tier::Full, &settings);
+            self.rebuild_frame_bind_group();
+        }
+    }
+
     pub fn post_settings(&self) -> crate::post::PostSettings {
         self.post.settings
     }
@@ -2835,7 +3557,8 @@ impl Renderer {
 
     /// Creates a material. Stale texture handles sample as if the map were missing.
     pub fn create_material(&mut self, desc: MaterialDesc) -> Handle<Material> {
-        let material = self.build_material(desc);
+        let profile = self.subsurface_index(&desc);
+        let material = self.build_material(desc, profile);
         self.material_table_dirty = true;
         self.materials.insert(material)
     }
@@ -2846,7 +3569,8 @@ impl Renderer {
         if !self.materials.contains(handle) {
             return false;
         }
-        let rebuilt = self.build_material(desc);
+        let profile = self.subsurface_index(&desc);
+        let rebuilt = self.build_material(desc, profile);
         *self.materials.get_mut(handle).expect("checked above") = rebuilt;
         self.material_table_dirty = true;
         true
@@ -2870,11 +3594,19 @@ impl Renderer {
         self.materials.len()
     }
 
-    fn build_material(&self, desc: MaterialDesc) -> Material {
+    /// The index a material's diffusion profile has, giving it one if the scene has not used
+    /// it yet. Separate from `build_material` because taking an index is the one part of
+    /// building a material that changes the renderer.
+    fn subsurface_index(&mut self, desc: &MaterialDesc) -> Option<u32> {
+        desc.subsurface
+            .and_then(|profile| self.subsurface.profile_index(profile))
+    }
+
+    fn build_material(&self, desc: MaterialDesc, subsurface: Option<u32>) -> Material {
         let maps = desc
             .maps()
             .map(|map| map.filter(|m| self.textures.contains(m.texture)));
-        let views: [&wgpu::TextureView; 5] = std::array::from_fn(|i| {
+        let views: [&wgpu::TextureView; MATERIAL_MAPS] = std::array::from_fn(|i| {
             let fallback = if i == 1 {
                 self.flat_normal_texture
             } else {
@@ -2888,6 +3620,30 @@ impl Renderer {
             .enumerate()
             .filter(|(_, m)| m.is_some_and(|m| m.uv_set == 1))
             .fold(0, |bits, (i, _)| bits | (1 << i));
+        let e = &desc.extensions;
+        let attenuation = e.attenuation();
+        let transform = desc.texture_transform;
+        // Which layers the shader has to run at all. A plain material sets none of them and
+        // takes exactly the path it took before there were layers.
+        let mut layer_flags = 0u32;
+        if e.clearcoat > 0.0 || desc.clearcoat_texture.is_some() {
+            layer_flags |= LAYER_CLEARCOAT;
+        }
+        if e.sheen_color != [0.0; 3] || desc.sheen_texture.is_some() {
+            layer_flags |= LAYER_SHEEN;
+        }
+        if e.anisotropy != 0.0 {
+            layer_flags |= LAYER_ANISOTROPY;
+        }
+        if e.transmission > 0.0 {
+            layer_flags |= LAYER_TRANSMISSION;
+        }
+        if e.iridescence > 0.0 {
+            layer_flags |= LAYER_IRIDESCENCE;
+        }
+        if !transform.is_identity() {
+            layer_flags |= LAYER_TRANSFORM;
+        }
         let uniform = self
             .device
             .create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -2903,42 +3659,144 @@ impl Renderer {
                     emissive: [desc.emissive[0], desc.emissive[1], desc.emissive[2], 0.0],
                     maps: [u32::from(maps[1].is_some()), uv1_maps, 0, 0],
                     alpha: [desc.alpha_cutoff, 0.0, 0.0, 0.0],
+                    parameters: [
+                        crate::parameters::slot_code(desc.base_color_parameter),
+                        crate::parameters::slot_code(desc.roughness_parameter),
+                        crate::parameters::slot_code(desc.emissive_parameter),
+                        // The diffusion profile, as index + 1 so that zero is "this surface
+                        // does not scatter". The pre-pass writes it into its normal target,
+                        // which is how the blur knows where to run.
+                        crate::parameters::slot_code(subsurface),
+                    ],
+                    layers: [
+                        e.clearcoat.clamp(0.0, 1.0),
+                        e.clearcoat_roughness.clamp(0.0, 1.0),
+                        e.sheen_roughness.clamp(0.0, 1.0),
+                        e.specular.clamp(0.0, 1.0),
+                    ],
+                    sheen: [
+                        e.sheen_color[0],
+                        e.sheen_color[1],
+                        e.sheen_color[2],
+                        e.dielectric_f0(),
+                    ],
+                    specular: [
+                        e.specular_color[0],
+                        e.specular_color[1],
+                        e.specular_color[2],
+                        e.emissive_strength,
+                    ],
+                    anisotropy: [
+                        e.anisotropy.clamp(-1.0, 1.0),
+                        e.anisotropy_rotation,
+                        e.transmission.clamp(0.0, 1.0),
+                        e.thickness.max(0.0),
+                    ],
+                    volume: [
+                        attenuation[0],
+                        attenuation[1],
+                        attenuation[2],
+                        f32::from(u8::from(attenuation != [0.0; 3])),
+                    ],
+                    iridescence: [
+                        e.iridescence.clamp(0.0, 1.0),
+                        e.iridescence_ior.max(1.0),
+                        e.iridescence_thickness_min,
+                        e.iridescence_thickness_max,
+                    ],
+                    transform: [
+                        transform.scale[0],
+                        transform.scale[1],
+                        transform.offset[0],
+                        transform.offset[1],
+                    ],
+                    subsurface: {
+                        let profile = desc.subsurface.unwrap_or_default();
+                        [
+                            profile.transmission_tint[0],
+                            profile.transmission_tint[1],
+                            profile.transmission_tint[2],
+                            profile.thickness_scale,
+                        ]
+                    },
+                    surface: [
+                        // Parallax costs nothing without a height map to walk.
+                        match desc.height_texture.is_some() {
+                            true => desc.height_scale.max(0.0),
+                            false => 0.0,
+                        },
+                        desc.detail_scale.max(1e-3),
+                        match desc.detail_normal_texture.is_some() {
+                            true => desc.detail_strength.clamp(0.0, 1.0),
+                            false => 0.0,
+                        },
+                        0.0,
+                    ],
+                    transform_extra: [
+                        transform.rotation.sin(),
+                        transform.rotation.cos(),
+                        // The flags count, they are not bits: `f32::from_bits(2)` is a
+                        // subnormal, and a GPU that flushes subnormals to zero reads it as no
+                        // layers at all. Every flag fits exactly in a float as a number.
+                        layer_flags as f32,
+                        0.0,
+                    ],
                 }),
                 usage: wgpu::BufferUsages::UNIFORM,
             });
+        let mut entries = vec![
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: uniform.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::TextureView(views[0]),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: wgpu::BindingResource::Sampler(&self.sampler),
+            },
+            wgpu::BindGroupEntry {
+                binding: 3,
+                resource: wgpu::BindingResource::TextureView(views[1]),
+            },
+            wgpu::BindGroupEntry {
+                binding: 4,
+                resource: wgpu::BindingResource::TextureView(views[2]),
+            },
+            wgpu::BindGroupEntry {
+                binding: 5,
+                resource: wgpu::BindingResource::TextureView(views[3]),
+            },
+            wgpu::BindGroupEntry {
+                binding: 6,
+                resource: wgpu::BindingResource::TextureView(views[4]),
+            },
+            wgpu::BindGroupEntry {
+                binding: 7,
+                resource: self.parameters.buffer().as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 8,
+                resource: wgpu::BindingResource::TextureView(views[5]),
+            },
+            wgpu::BindGroupEntry {
+                binding: 9,
+                resource: wgpu::BindingResource::TextureView(views[6]),
+            },
+        ];
+        // The three the Downlevel tier's layout leaves out (see `material_surface_maps`).
+        if self.material_surface_maps {
+            entries.extend((10..=12).map(|binding| wgpu::BindGroupEntry {
+                binding,
+                resource: wgpu::BindingResource::TextureView(views[binding as usize - 3]),
+            }));
+        }
         let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("ackee material bind group"),
             layout: &self.material_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: uniform.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(views[0]),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::Sampler(&self.sampler),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: wgpu::BindingResource::TextureView(views[1]),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 4,
-                    resource: wgpu::BindingResource::TextureView(views[2]),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 5,
-                    resource: wgpu::BindingResource::TextureView(views[3]),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 6,
-                    resource: wgpu::BindingResource::TextureView(views[4]),
-                },
-            ],
+            entries: &entries,
         });
         Material {
             bind_group,
@@ -2991,7 +3849,8 @@ impl Renderer {
             .map(|(h, m)| (h, m.desc))
             .collect();
         for (material_handle, desc) in affected {
-            let rebuilt = self.build_material(desc);
+            let profile = self.subsurface_index(&desc);
+            let rebuilt = self.build_material(desc, profile);
             *self
                 .materials
                 .get_mut(material_handle)
@@ -3029,6 +3888,11 @@ impl Renderer {
         world: &World,
         camera: Option<(Transform, Camera)>,
     ) -> Result<(), RenderError> {
+        // What adapts over time adapts by the world's step, so a fixed-step replay repeats.
+        self.frame_delta = world
+            .resource::<ackee_core::Time>()
+            .map_or(1.0 / 60.0, ackee_core::Time::delta_secs);
+        self.frame_camera_physical = camera.and_then(|(_, camera)| camera.physical);
         let packet = self.extract(world, camera);
         self.draw(
             &packet.camera,
@@ -3036,6 +3900,58 @@ impl Renderer {
             &packet.light,
             packet.content,
         )
+    }
+
+    /// The draws one mesh turns into: itself, or the level of detail its size on screen
+    /// picks, or the two either side of a crossover each dithered to a fraction.
+    fn levels_for(
+        &self,
+        view: &FrameCamera,
+        entity: Option<Entity>,
+        model: Mat4,
+        renderer: MeshRenderer,
+        lods: Option<&crate::components::MeshLods>,
+    ) -> Vec<(Option<Entity>, Mat4, MeshRenderer, f32)> {
+        let Some(lods) = lods.filter(|lods| lods.levels.len() > 1) else {
+            return vec![(entity, model, renderer, 1.0)];
+        };
+        let Some(mesh) = self.meshes.get(renderer.mesh) else {
+            return vec![(entity, model, renderer, 1.0)];
+        };
+        let bounds = mesh.bounds;
+        // How much of the screen's height the model's bounding sphere covers. An orthographic
+        // camera has no distance in it, so the sphere is simply its size over the view's.
+        let centre = model.transform_point3((bounds.min + bounds.max) * 0.5);
+        let radius = ((bounds.max - bounds.min) * 0.5).length() * model_scale(&model);
+        let screen_size = match view.perspective {
+            true => {
+                let distance = (centre - view.position).dot(view.forward).max(view.near);
+                radius / distance * view.projection.y_axis.y
+            }
+            // The orthographic projection's Y scale is two over the view's height.
+            false => radius * view.projection.y_axis.y,
+        };
+        let (index, fade) = lods.select(screen_size);
+        let at = |level: &crate::components::LodLevel, fade: f32| {
+            (
+                entity,
+                model,
+                MeshRenderer {
+                    mesh: level.mesh,
+                    material: level.material.unwrap_or(renderer.material),
+                },
+                fade,
+            )
+        };
+        let level = &lods.levels[index];
+        if fade >= 1.0 || index + 1 >= lods.levels.len() {
+            return vec![at(level, 1.0)];
+        }
+        // Mid-crossover: both levels. The fine one keeps the dither cells below `fade`; the
+        // coarse one is given the negative of the same number, which is how it is told to keep
+        // the cells the other left. Two draws each keeping "half" would otherwise keep the
+        // same half, and the coarse level would never appear at all.
+        vec![at(level, fade), at(&lods.levels[index + 1], fade - 1.0)]
     }
 
     /// Reads one frame out of the world. Touches no GPU state, so it can run while the GPU is
@@ -3075,15 +3991,16 @@ impl Renderer {
                 &PointLight,
             )>()
             .map(|(t, g, i, l)| LocalLight {
+                kind: LightKind::Point,
                 position: render_transform(t, g, i, alpha).translation,
                 direction: Vec3::NEG_Z,
-                color: l.color,
+                color: tinted(l.color, l.temperature),
                 // Lumens spread over the whole sphere.
                 intensity: l.intensity / (4.0 * std::f32::consts::PI),
                 range: l.range,
-                cone: None,
-                outer_angle: 0.0,
                 shadows: l.shadows,
+                radius: l.radius,
+                ..Default::default()
             });
         let spots = world
             .query_ref::<(
@@ -3096,17 +4013,73 @@ impl Renderer {
                 let transform = render_transform(t, g, i, alpha);
                 let outer = l.outer_angle.clamp(1e-3, std::f32::consts::FRAC_PI_2);
                 LocalLight {
+                    kind: LightKind::Spot,
                     position: transform.translation,
                     direction: transform.forward(),
-                    color: l.color,
+                    color: tinted(l.color, l.temperature),
                     intensity: l.intensity,
                     range: l.range,
                     cone: Some((l.inner_angle.clamp(0.0, outer).cos(), outer.cos())),
                     outer_angle: outer,
                     shadows: l.shadows,
+                    radius: l.radius,
+                    profile: l.profile,
+                    ..Default::default()
                 }
             });
-        let local_lights: Vec<LocalLight> = points.chain(spots).collect();
+        let rects = world
+            .query_ref::<(
+                &Transform,
+                Option<&GlobalTransform>,
+                Option<&Interpolated>,
+                &RectLight,
+            )>()
+            .map(|(t, g, i, l)| {
+                let transform = render_transform(t, g, i, alpha);
+                let half = [l.size[0].max(0.0) * 0.5, l.size[1].max(0.0) * 0.5];
+                let area = (4.0 * half[0] * half[1]).max(1e-6f32);
+                LocalLight {
+                    kind: LightKind::Rect,
+                    position: transform.translation,
+                    direction: transform.forward(),
+                    color: tinted(l.color, l.temperature),
+                    // Lumens over the rectangle's area, into the hemisphere in front of it:
+                    // the luminance a surface of that size and power has.
+                    intensity: l.intensity / (std::f32::consts::PI * area),
+                    range: l.range,
+                    axis_x: transform.right(),
+                    axis_y: transform.up(),
+                    half_size: half,
+                    two_sided: l.two_sided,
+                    ..Default::default()
+                }
+            });
+        let discs = world
+            .query_ref::<(
+                &Transform,
+                Option<&GlobalTransform>,
+                Option<&Interpolated>,
+                &DiscLight,
+            )>()
+            .map(|(t, g, i, l)| {
+                let transform = render_transform(t, g, i, alpha);
+                let radius = l.radius.max(1e-4);
+                let area = std::f32::consts::PI * radius * radius;
+                LocalLight {
+                    kind: LightKind::Disc,
+                    position: transform.translation,
+                    direction: transform.forward(),
+                    color: tinted(l.color, l.temperature),
+                    intensity: l.intensity / (std::f32::consts::PI * area),
+                    range: l.range,
+                    axis_x: transform.right(),
+                    axis_y: transform.up(),
+                    half_size: [radius, radius],
+                    two_sided: l.two_sided,
+                    ..Default::default()
+                }
+            });
+        let local_lights: Vec<LocalLight> = points.chain(spots).chain(rects).chain(discs).collect();
         let aspect = self.width as f32 / self.height as f32;
         let camera_2d = world
             .query_ref::<(
@@ -3122,7 +4095,7 @@ impl Renderer {
             (Some((transform, camera)), _) => {
                 // wgpu clip space matches DirectX: depth in [0, 1], Y up.
                 let proj = ackee_core::math::camera::rh::proj::directx::perspective(
-                    camera.fov_y_radians,
+                    camera.fov_y(),
                     aspect,
                     camera.near,
                     camera.far,
@@ -3199,8 +4172,12 @@ impl Renderer {
                     Option<&GlobalTransform>,
                     Option<&Interpolated>,
                     &MeshRenderer,
+                    Option<&crate::components::MeshLods>,
                 )>()
-                .map(|(e, t, g, i, r)| (Some(e), render_transform(t, g, i, alpha).matrix(), *r))
+                .flat_map(|(e, t, g, i, r, lods)| {
+                    let model = render_transform(t, g, i, alpha).matrix();
+                    self.levels_for(&view, Some(e), model, *r, lods)
+                })
                 .collect(),
             virtual_meshes: world
                 .query_ref::<(
@@ -3260,6 +4237,45 @@ impl Renderer {
                     position: render_transform(t, g, i, alpha).translation,
                     half_extents: probe.half_extents,
                     blend: probe.blend,
+                })
+                .collect(),
+            fog_volumes: world
+                .query_ref::<(
+                    &Transform,
+                    Option<&GlobalTransform>,
+                    Option<&Interpolated>,
+                    &crate::components::FogVolume,
+                )>()
+                .filter_map(|(t, g, i, volume)| {
+                    let (half_extents, sphere) = match volume.shape {
+                        // A global fog volume is the scene's own fog written twice.
+                        ackee_scene::volume::VolumeShapeDesc::Global => return None,
+                        ackee_scene::volume::VolumeShapeDesc::Box { size } => {
+                            (Vec3::from(size) * 0.5, false)
+                        }
+                        ackee_scene::volume::VolumeShapeDesc::Sphere { radius } => {
+                            (Vec3::splat(radius), true)
+                        }
+                    };
+                    Some(crate::fog::PlacedFogVolume {
+                        transform: render_transform(t, g, i, alpha).matrix(),
+                        half_extents,
+                        sphere,
+                        blend: volume.blend,
+                        fog: volume.fog,
+                    })
+                })
+                .collect(),
+            decals: world
+                .query_ref::<(
+                    &Transform,
+                    Option<&GlobalTransform>,
+                    Option<&Interpolated>,
+                    &crate::components::Decal,
+                )>()
+                .map(|(t, g, i, decal)| crate::decals::PlacedDecal {
+                    transform: render_transform(t, g, i, alpha).matrix(),
+                    desc: decal.desc,
                 })
                 .collect(),
         };
@@ -3550,6 +4566,9 @@ impl Renderer {
         if let Some(timer) = self.gpu_timer.as_mut() {
             timer.collect(&self.device);
         }
+        // The global material parameters, where any changed. Every material bind group already
+        // points at this buffer, so a change is four floats and nothing else.
+        self.parameters.upload(&self.queue);
         // Acquire the frame first so a skipped frame does no work.
         let surface_texture = match &mut self.target {
             Target::Surface { surface, config } => match surface.get_current_texture() {
@@ -3584,7 +4603,34 @@ impl Renderer {
             virtual_geometry.stream(&self.device, &self.queue, &virtual_requests);
         }
 
+        // The sun's own colour, through the air between it and the camera.
+        //
+        // The sky has been the real sky since 19j and the light falling out of it had stayed
+        // white, so a sun four degrees up lit a red sky and a neutral floor. Every photograph
+        // ever taken at that hour says otherwise: what reddens the sky is the same air the
+        // sunlight came through, and the model already computes it -- `sun_transmittance` is
+        // what the sky-view table itself is built on.
+        //
+        // Without an atmosphere the scene's own light colour stands, as it did before: a
+        // scene lit by a cooked HDR sky says what colour its sun is and means it.
         let color = light.color.map(|c| c * light.intensity);
+        // What reaches a *surface*, which is not what reaches the sky. The sky-view table
+        // holds scattering per unit of sun irradiance and the disc applies its own
+        // transmittance (`atmosphere.wgsl`), so the atmosphere is given `color` as it is;
+        // attenuating it here as well would count the same air twice and darken the sky.
+        let surface_light = match &self.atmosphere_settings {
+            Some(settings) => {
+                let through = settings
+                    .air
+                    .sun_transmittance(settings.altitude_km, -light_transform.forward());
+                [
+                    color[0] * through.x,
+                    color[1] * through.y,
+                    color[2] * through.z,
+                ]
+            }
+            None => color,
+        };
         let (view_proj, camera_position, clear_color) =
             (camera.view_proj, camera.position, camera.clear_color);
         // The main light's cascades.
@@ -3593,6 +4639,7 @@ impl Renderer {
         } else {
             0
         };
+        let shadow_settings = self.shadow_settings;
         let cascades = if !light.shadows {
             Vec::new()
         } else if camera.perspective {
@@ -3603,10 +4650,16 @@ impl Renderer {
                 camera.far,
                 light_transform.forward(),
                 cascade_count,
+                &shadow_settings,
             )
         } else {
             let focus = camera.position + camera.forward * SHADOW_FOCUS_DISTANCE;
-            crate::shadows::orthographic_cascades(focus, light_transform.forward(), cascade_count)
+            crate::shadows::orthographic_cascades(
+                focus,
+                light_transform.forward(),
+                cascade_count,
+                &shadow_settings,
+            )
         };
         // Point and spot lights whose range reaches into the view (perspective cameras only),
         // nearest first when there are more than the tier's budget, binned into clusters.
@@ -3704,7 +4757,9 @@ impl Renderer {
                 .iter()
                 .map(|l| {
                     let spot = l.cone.map(|(_, cos_outer)| (l.direction, cos_outer));
-                    CullLight::new(&view, l.position, l.range, spot)
+                    // The bounding sphere, not the range: an area light reaches its own
+                    // extent further than a point at its centre would.
+                    CullLight::new(&view, l.position, l.cull_radius(), spot)
                 })
                 .collect();
             let inputs = BoundsInputs::new(&camera.projection, camera.near, camera.far);
@@ -3734,12 +4789,57 @@ impl Renderer {
                     .then(crate::post::Reflections::default)
             })
             .filter(|_| self.caps.tier == Tier::Full && camera.perspective);
-        let pre_pass = taa || ambient_occlusion.is_some() || reflections.is_some();
+        // The camera effects read the depth and the velocity, so asking for either asks for
+        // the pre-pass; so does either of their debug views, the way the reflection views do.
+        let effects = crate::camera_effects::EffectsFrame {
+            camera: self.frame_camera_physical.unwrap_or_default(),
+            near: camera.near,
+            far: camera.far,
+            depth_of_field: settings.depth_of_field.filter(|_| camera.perspective),
+            motion_blur: settings.motion_blur.filter(|_| camera.perspective),
+            debug: match self.debug_view {
+                DebugView::CircleOfConfusion => 1,
+                DebugView::Velocity => 2,
+                _ => 0,
+            },
+        };
+        // A surface that scatters is marked in the pre-pass's normal target, and the blur
+        // reads that mark: asking for subsurface scattering asks for the pre-pass, the way
+        // every other screen-space effect does. The Full tier only -- the Downlevel one wraps
+        // its lighting in the forward shader instead and needs no pass at all.
+        let subsurface = self.caps.tier == Tier::Full && self.subsurface.any();
+        // The soft filter and the contact march are the Full tier's: Downlevel has neither the
+        // texture loads one needs nor the depth copy the other marches. The contact march also
+        // needs the pre-pass, which it therefore asks for.
+        // The frame's decals, written before the uniform that says how many there are.
+        let decal_count = match self.decals.as_ref() {
+            Some(decals) => decals.prepare(&self.queue, &content.decals),
+            None => 0,
+        };
+        let atmosphere = self.atmosphere_settings;
+        let atmosphere_sky = atmosphere.is_some();
+        let fog_settings = self.fog_settings;
+        let fog_on = fog_settings.any();
+        let soft_shadows = self.caps.tier == Tier::Full && self.shadow_settings.soft;
+        let coloured_shadows = self.caps.tier == Tier::Full;
+        let contact_shadows = self.caps.tier == Tier::Full && self.shadow_settings.contact;
+        let pre_pass = taa
+            || ambient_occlusion.is_some()
+            || reflections.is_some()
+            || effects.wanted()
+            || subsurface
+            || contact_shadows;
+        if effects.wanted() {
+            self.camera_effects
+                .ensure_targets(&self.device, self.width, self.height);
+        }
         if pre_pass {
             self.screen_space
                 .ensure_targets(&self.device, self.width, self.height);
         }
-        if !taa && self.screen_space.history.view_proj.is_some() {
+        // A frame with no pre-pass has no motion vectors, so the next one has nothing to
+        // reproject from: forget the history rather than compare against a stale one.
+        if !pre_pass && self.screen_space.history.view_proj.is_some() {
             self.screen_space.reset_history();
         }
         // Two gates, not one. The reflections trace when the scene asks for it; the probes
@@ -3765,6 +4865,7 @@ impl Renderer {
         }
         let frame_textures = FrameTextures {
             ambient_occlusion: ambient_occlusion.is_some(),
+            contact_shadows,
             reflections: reflections.is_some(),
             screen_generation: self.screen_space.generation,
             traced_reflections,
@@ -3774,11 +4875,16 @@ impl Renderer {
             self.frame_textures = frame_textures;
             self.rebuild_frame_bind_group();
         }
-        let draw_view_proj = if taa {
-            let jitter = self.screen_space.jitter(self.width, self.height);
-            Mat4::from_translation(jitter.extend(0.0)) * view_proj
-        } else {
-            view_proj
+        let draw_view_proj = match (taa, self.capture_jitter) {
+            // An offline capture places the sub-frame itself: the temporal filter's own
+            // sequence is eight phases long and a capture may want sixteen samples or
+            // sixty-four, and they have to be the same every run.
+            (_, Some(jitter)) => Mat4::from_translation(jitter.extend(0.0)) * view_proj,
+            (true, None) => {
+                let jitter = self.screen_space.jitter(self.width, self.height);
+                Mat4::from_translation(jitter.extend(0.0)) * view_proj
+            }
+            (false, None) => view_proj,
         };
         let [tiles_x, tiles_y, slices] = CLUSTER_DIMS.map(|d| d as f32);
         let cluster_params = [
@@ -3800,7 +4906,7 @@ impl Renderer {
             light_counts: [
                 content.extra_directional.len() as u32,
                 local_lights.len() as u32,
-                0,
+                decal_count,
                 0,
             ],
             extra_directions,
@@ -3808,7 +4914,7 @@ impl Renderer {
             view_proj: draw_view_proj.to_cols_array_2d(),
             camera_position: camera_position.extend(1.0).to_array(),
             light_direction: light_transform.forward().extend(0.0).to_array(),
-            light_color: [color[0], color[1], color[2], 1.0],
+            light_color: [surface_light[0], surface_light[1], surface_light[2], 1.0],
             ambient_color: [light.ambient[0], light.ambient[1], light.ambient[2], 1.0],
             cascade_view_proj: std::array::from_fn(|i| {
                 cascades
@@ -3851,15 +4957,99 @@ impl Renderer {
             shadow_params: [
                 f32::from(u8::from(light.shadows)),
                 cascades.len() as f32,
-                1.0 / CASCADE_SIZE as f32,
+                1.0 / self.shadow_maps.size as f32,
                 1.0 / LOCAL_SHADOW_SIZE as f32,
+            ],
+            soft_shadows: [
+                // The sun's own width, as the metres of penumbra a metre of gap opens up:
+                // twice the tangent of its half angle. The filter is off without it.
+                match soft_shadows {
+                    true => 2.0 * (light.angular_diameter.max(0.0).to_radians() * 0.5).tan(),
+                    false => 0.0,
+                },
+                f32::from(u8::from(soft_shadows)),
+                match contact_shadows {
+                    true => crate::screen_space::CONTACT_DISTANCE,
+                    false => 0.0,
+                },
+                crate::shadows::LOCAL_SHADOW_NEAR,
+            ],
+            atmosphere: [
+                f32::from(u8::from(atmosphere.is_some())),
+                // The froxels are laid out in kilometres, and the scene is in metres.
+                crate::atmosphere::AERIAL_DISTANCE_KM * 1000.0,
+                // The mip whose texels are wide enough to stand for a hemisphere: two levels
+                // above the bottom is the sky over eight patches of sky, which is as blurred
+                // as a diffuse lookup wants and not so blurred that a bright horizon is lost.
+                (crate::atmosphere::SKY_VIEW_MIPS - 3) as f32,
+                (crate::atmosphere::SKY_VIEW_MIPS - 1) as f32,
+            ],
+            fog: [
+                fog_settings.density.max(0.0),
+                fog_settings.height,
+                fog_settings.falloff.max(0.0),
+                fog_settings.anisotropy,
+            ],
+            fog_albedo: [
+                fog_settings.albedo[0],
+                fog_settings.albedo[1],
+                fog_settings.albedo[2],
+                match fog_on {
+                    // The Downlevel path integrates to the surface itself, so its reach is
+                    // only a flag; the Full path reads the froxels, which end where they end.
+                    true => crate::fog::FOG_DISTANCE,
+                    false => 0.0,
+                },
             ],
         };
         self.queue
             .write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&frame));
         if self.environment.present {
-            self.environment
-                .prepare_sky(&self.queue, &draw_view_proj, camera_position);
+            self.environment.prepare_sky(
+                &self.queue,
+                &draw_view_proj,
+                camera_position,
+                (self.width, self.height),
+                fog_on,
+            );
+        }
+        if fog_on && let Some(fog) = self.fog.as_mut() {
+            fog.prepare(
+                &self.queue,
+                &crate::fog::FogFrame {
+                    settings: fog_settings,
+                    volumes: &content.fog_volumes,
+                    view_proj: draw_view_proj,
+                    previous_view_proj: self.screen_space.history.view_proj,
+                    camera: camera_position,
+                    frame: self.screen_space.frame_counter(),
+                },
+            );
+        }
+        if let Some(settings) = atmosphere {
+            // The second directional light, where a scene has one, is the moon: the same disc
+            // in the same sky, and the scene says which by spawning it second.
+            let moon = content
+                .extra_directional
+                .iter()
+                .find(|(_, light)| light.intensity > 0.0)
+                .map(|(transform, light)| {
+                    let colour = tinted(light.color, light.temperature);
+                    (-transform.forward(), colour.map(|c| c * light.intensity))
+                });
+            self.atmosphere.prepare(
+                &self.queue,
+                &crate::atmosphere::AtmosphereFrame {
+                    settings,
+                    view_proj: draw_view_proj,
+                    camera: camera_position,
+                    sun: -light_transform.forward(),
+                    sun_colour: color,
+                    moon,
+                    size: (self.width, self.height),
+                    fog: fog_on,
+                },
+            );
         }
         self.queue.write_buffer(
             &self.overlay.view_buffer,
@@ -3873,10 +5063,12 @@ impl Renderer {
 
         // Per-object uniforms, packed at the dynamic-offset stride: static meshes first, then
         // skinned ones (which also get a block of joint matrices).
-        let visible: Vec<(Option<Entity>, Mat4, MeshRenderer)> = content
+        let visible: Vec<(Option<Entity>, Mat4, MeshRenderer, f32)> = content
             .meshes
             .iter()
-            .filter(|(_, _, r)| self.meshes.contains(r.mesh) && self.materials.contains(r.material))
+            .filter(|(_, _, r, _)| {
+                self.meshes.contains(r.mesh) && self.materials.contains(r.material)
+            })
             .copied()
             .collect();
         let skinned: Vec<(Option<Entity>, Mat4, &SkinnedMeshRenderer)> = content
@@ -3925,6 +5117,10 @@ impl Renderer {
         let mut transparent = Vec::new();
         // Opaque meshes (with their bounds) that may cast shadows into some shadow view.
         let mut shadow_candidates: Vec<(Draw, Aabb)> = Vec::new();
+        // Transparent casters, for the coloured shadow layer. They are gathered here rather
+        // than taken from the forward list because a stained window can be off screen and
+        // still colour the floor it lights: the camera's frustum has nothing to say about it.
+        let mut tint_candidates: Vec<(Draw, Aabb)> = Vec::new();
         // Meshes to voxelize: opaque ones wherever they are, since indirect light comes from
         // what the camera can't see as much as from what it can.
         // Where the probes trace, the clipmap has nothing left to do: it is built only if the
@@ -3961,16 +5157,14 @@ impl Renderer {
                 && key.takes_meshlets()
                 && meshes.get(mesh).is_some_and(|m| m.meshlets().is_some())
         };
-        let entries = visible
-            .iter()
-            .map(|(entity, model, r)| (*entity, model, r.mesh, r.material, None))
-            .chain(
-                skinned
-                    .iter()
-                    .enumerate()
-                    .map(|(i, (entity, model, r))| (*entity, model, r.mesh, r.material, Some(i))),
-            );
-        for (entity, model, mesh, material, skin) in entries {
+        let entries =
+            visible
+                .iter()
+                .map(|(entity, model, r, fade)| (*entity, model, r.mesh, r.material, None, *fade))
+                .chain(skinned.iter().enumerate().map(|(i, (entity, model, r))| {
+                    (*entity, model, r.mesh, r.material, Some(i), 1.0)
+                }));
+        for (entity, model, mesh, material, skin, fade) in entries {
             let desc = &self.materials.get(material).expect("filtered above").desc;
             let bounds = self.meshes.get(mesh).expect("filtered above").bounds;
             let draw = Draw {
@@ -3984,6 +5178,7 @@ impl Renderer {
                 },
                 model: *model,
                 skin_offset: skin.map(|i| (i as u64 * self.skin_stride) as u32),
+                fade,
             };
             let transparent_template = desc.template == MaterialTemplate::Transparent;
             // Skinned meshes stand still in the clipmap: the voxelizer reads a mesh's vertices
@@ -4043,6 +5238,9 @@ impl Renderer {
             }
             if !shadow_views.is_empty() && !transparent_template {
                 shadow_candidates.push((draw, bounds));
+            }
+            if coloured_shadows && transparent_template && !shadow_views.is_empty() {
+                tint_candidates.push((draw, bounds));
             }
         }
         let handle_order = |material: Handle<Material>, mesh: Handle<GpuMesh>| {
@@ -4125,12 +5323,39 @@ impl Renderer {
             .chain(on_foot)
             .chain(transparent.into_iter().map(|(_, draw)| draw))
             .collect();
+        // The coloured shadow layer's casters, per cascade, each carrying the object slot it
+        // will be uploaded into: after the forward draws and the depth casters, in the order
+        // the cascades are drawn.
+        let mut tint_object =
+            (forward.len() + shadow_casters.iter().map(Vec::len).sum::<usize>()) as u32;
+        let tint_casters: Vec<Vec<(u32, Draw)>> = cascades
+            .iter()
+            .enumerate()
+            .map(|(index, _)| {
+                let frustum = Frustum::new(&shadow_views[index]);
+                let casters: Vec<(u32, Draw)> = tint_candidates
+                    .iter()
+                    .filter(|(d, bounds)| d.key.skinned || frustum.intersects(&d.model, bounds))
+                    .map(|(d, _)| {
+                        let object = tint_object;
+                        tint_object += 1;
+                        (object, *d)
+                    })
+                    .collect();
+                casters
+            })
+            .collect();
+        let tint_models: Vec<Mat4> = tint_casters
+            .iter()
+            .flatten()
+            .map(|(_, draw)| draw.model)
+            .collect();
 
         // Virtual geometry's instances. They take no part in the draw lists above: nothing
         // about them is decided on the CPU, down to which clusters exist, so all the frame
         // does is say where each one is and hand the traversal its DAG.
         let virtual_object_base =
-            forward.len() + shadow_casters.iter().map(Vec::len).sum::<usize>();
+            forward.len() + shadow_casters.iter().map(Vec::len).sum::<usize>() + tint_models.len();
         // Kept with their entities: the pre-pass needs last frame's matrix for each of them,
         // which is what makes a turning statue's velocity its own and not the camera's.
         let virtual_placed: Vec<(Option<Entity>, Mat4)> = content
@@ -4216,11 +5441,13 @@ impl Renderer {
             }
         }
 
-        // Objects: the forward draws, then each shadow view's casters, then the virtual models.
+        // Objects: the forward draws, then each shadow view's casters, then the coloured
+        // shadow layer's, then the virtual models.
         let objects: Vec<ObjectUniform> = forward
             .iter()
             .chain(shadow_casters.iter().flatten())
-            .map(|d| ObjectUniform::new(&d.model))
+            .map(|d| ObjectUniform::faded(&d.model, d.fade))
+            .chain(tint_models.iter().map(ObjectUniform::new))
             .chain(virtual_models.iter().map(ObjectUniform::new))
             .collect();
         let object_layout = match (&self.object_storage_layout, self.caps.tier) {
@@ -4246,6 +5473,7 @@ impl Renderer {
                 .iter()
                 .map(|d| previous(d.entity, d.model))
                 .chain(shadow_casters.iter().flatten().map(|d| d.model))
+                .chain(tint_models.iter().copied())
                 .chain(
                     virtual_placed
                         .iter()
@@ -4280,6 +5508,15 @@ impl Renderer {
             if let Some(settings) = ambient_occlusion {
                 self.screen_space
                     .prepare_ao(&self.queue, &camera.projection, settings);
+            }
+            if contact_shadows {
+                self.screen_space.prepare_contact(
+                    &self.queue,
+                    &camera.projection,
+                    &view_proj_view(camera).inverse(),
+                    light_transform.forward(),
+                    shadow_settings,
+                );
             }
             if let Some(settings) = reflections {
                 self.screen_space
@@ -4792,12 +6029,19 @@ impl Renderer {
             &self.queued_debug_lines,
         ) as u32;
         self.queued_debug_lines.clear();
+        // The camera's photographic settings and the frame's step: the exposure the composite
+        // applies follows both, and neither is known when the settings were last written.
+        self.post
+            .write_frame_params(&self.queue, self.frame_camera_physical.as_ref());
+        let delta = self.frame_delta;
         let Self {
             ref device,
             ref queue,
             ref mut graph_pool,
             ref mut ui,
             ref post,
+            ref camera_effects,
+            subsurface: ref mut subsurface_gpu,
             ref meshes,
             ref materials,
             ref shadow_maps,
@@ -4819,6 +6063,8 @@ impl Renderer {
             ref particle_compute,
             ref mut gpu_timer,
             ref environment,
+            ref fog,
+            atmosphere: ref atmosphere_gpu,
             ref screen_space,
             ref debug_lines,
             ref terrain,
@@ -5099,6 +6345,7 @@ impl Renderer {
             .filter(|_| trace_probes)
             .and_then(|volumes| {
                 let ray_textures = &ray_textures;
+                let parameters_buffer = self.parameters.buffer();
                 // A frame that traces reads the structures; one that doesn't needs a clipmap,
                 // and without either there is nothing for a probe to see.
                 let source = match probes_trace_rays {
@@ -5118,6 +6365,7 @@ impl Renderer {
                                 device,
                                 arena.expect("the ray scene has an arena"),
                                 ray_textures,
+                                parameters_buffer,
                             )
                         });
                     volumes.record(ctx.encoder, frame_bind_group, scene.as_ref());
@@ -5138,6 +6386,87 @@ impl Renderer {
         }
         let overdraw = self.debug_view == DebugView::Overdraw;
         let mut forward_reads = vec![shadow_map, local_shadow_maps, light_clusters];
+        // The fog's froxels: what scatters in each one, then the march along the view. It
+        // reads the shadow maps and the cluster lists through the frame group, which is why it
+        // comes after them and before the forward pass.
+        if let (Some(fog), true) = (fog.as_ref(), fog_on && self.caps.tier == Tier::Full) {
+            let froxels = graph.declare("fog froxels");
+            let reads = [shadow_map, local_shadow_maps, light_clusters];
+            graph.add_pass("volumetric fog", &reads, &[froxels], |ctx| {
+                fog.record(ctx.encoder, frame_bind_group);
+            });
+            forward_reads.push(froxels);
+        }
+        // The sky's four tables, in the order each depends on the one before. They come before
+        // the forward pass because the sky is not only the background: it is the ambient light,
+        // the reflection in a wet road and the haze over a distant hill.
+        if atmosphere_sky {
+            let sky_tables = graph.declare("sky tables");
+            graph.add_pass("atmosphere", &[], &[sky_tables], |ctx| {
+                atmosphere_gpu.record(ctx.encoder);
+            });
+            forward_reads.push(sky_tables);
+        }
+        // The coloured shadow layer, one pass per cascade: cleared to white, then every
+        // transparent caster the cascade can see multiplying what it transmits into it. It
+        // runs even with nothing to draw, because a layer left over from last frame would
+        // tint this one; a clear of a quarter-size map is what being correct costs.
+        if let (Some(tints), true) = (shadow_maps.tint_array.as_ref(), cascade_passes > 0) {
+            let layer_count = cascade_passes.min(shadow_maps.tint_layers.len());
+            let tint_target = graph.import("coloured shadows", tints);
+            graph.add_pass("coloured shadows", &[], &[tint_target], move |ctx| {
+                for (cascade, casters) in tint_casters.iter().enumerate().take(layer_count) {
+                    let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("ackee coloured shadow view"),
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view: &shadow_maps.tint_layers[cascade],
+                            depth_slice: None,
+                            resolve_target: None,
+                            ops: wgpu::Operations {
+                                load: wgpu::LoadOp::Clear(wgpu::Color::WHITE),
+                                store: wgpu::StoreOp::Store,
+                            },
+                        })],
+                        depth_stencil_attachment: None,
+                        timestamp_writes: None,
+                        occlusion_query_set: None,
+                        multiview_mask: None,
+                    });
+                    let view_offset = (cascade as u64 * shadow_view_stride) as u32;
+                    let mut current = None;
+                    for &(object, draw) in casters {
+                        let (Some(pipeline), Some(mesh), Some(material)) = (
+                            scene.tint(draw.key.skinned),
+                            meshes.get(draw.mesh),
+                            materials.get(draw.material),
+                        ) else {
+                            continue;
+                        };
+                        if current != Some(draw.key.skinned) {
+                            pass.set_pipeline(pipeline);
+                            pass.set_bind_group(0, shadow_bind_group, &[view_offset]);
+                            current = Some(draw.key.skinned);
+                        }
+                        pass.set_bind_group(1, &material.bind_group, &[]);
+                        let (offset, instance) = objects.locate(object);
+                        pass.set_bind_group(2, &objects.bind_group, offset.as_slice());
+                        pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
+                        if let Some(skin) = draw.skin_offset {
+                            pass.set_bind_group(3, skin_bind_group, &[skin]);
+                            let skin_buffer =
+                                mesh.skin_buffer.as_ref().expect("a skinned draw has one");
+                            pass.set_vertex_buffer(1, skin_buffer.slice(..));
+                        }
+                        pass.set_index_buffer(
+                            mesh.index_buffer.slice(..),
+                            wgpu::IndexFormat::Uint32,
+                        );
+                        pass.draw_indexed(0..mesh.index_count, 0, instance..instance + 1);
+                    }
+                }
+            });
+            forward_reads.push(tint_target);
+        }
         if let Some(compute) = particle_compute {
             let particles = graph.declare("particle instances");
             graph.add_pass("particle simulation", &[], &[particles], |ctx| {
@@ -5287,6 +6616,7 @@ impl Renderer {
             ) {
                 let target = graph.import("traced reflections", traced_pass.resolved_view(true));
                 let ray_textures = &ray_textures;
+                let parameters_buffer = self.parameters.buffer();
                 graph.add_pass(
                     "ray-traced reflections",
                     &[structures, scene_depth, normals, light_clusters, shadow_map],
@@ -5299,6 +6629,7 @@ impl Renderer {
                             device,
                             arena.expect("the ray scene has an arena"),
                             ray_textures,
+                            parameters_buffer,
                         );
                         traced_pass.record(
                             device,
@@ -5327,6 +6658,13 @@ impl Renderer {
                     screen_space.run_ao(ctx.encoder);
                 });
                 forward_reads.push(ao);
+            }
+            if contact_shadows {
+                let contact = graph.import("contact shadows", screen_space.contact_view(true));
+                graph.add_pass("contact shadows", &[scene_depth], &[contact], |ctx| {
+                    screen_space.run_contact(ctx.encoder);
+                });
+                forward_reads.push(contact);
             }
             // The depth pyramid, from the depth the pre-pass has just drawn — which is every
             // static mesh, so it is this frame's whole opaque depth rather than a phase of it.
@@ -5490,11 +6828,15 @@ impl Renderer {
             let mut current = None;
             // The sky goes after opaque geometry (so depth rejects most of it) and before
             // transparent geometry (which blends over it).
-            let mut sky_drawn = !environment.present;
+            let mut sky_drawn = !environment.present && !atmosphere_sky;
+            let draw_sky = |pass: &mut wgpu::RenderPass<'_>| match atmosphere_sky {
+                true => atmosphere_gpu.draw_background(pass),
+                false => environment.draw_sky(pass),
+            };
             for (i, b) in forward_batches.iter().enumerate() {
                 let (key, material, mesh, skin) = b.key;
                 if !sky_drawn && key.template == MaterialTemplate::Transparent {
-                    environment.draw_sky(&mut pass);
+                    draw_sky(&mut pass);
                     sky_drawn = true;
                     current = None;
                 }
@@ -5526,7 +6868,7 @@ impl Renderer {
                 }
             }
             if !sky_drawn {
-                environment.draw_sky(&mut pass);
+                draw_sky(&mut pass);
             }
             if !sprite_batches.is_empty() {
                 pass.set_pipeline(&overlay.sprite_pipeline);
@@ -5560,6 +6902,63 @@ impl Renderer {
                 &[hdr],
                 |ctx| {
                     screen_space.run_taa(device, ctx.encoder, &post.hdr_view);
+                },
+            );
+        }
+        // Light that went into a surface and came out a little way away: the lit frame blurred
+        // across the pixels that share a diffusion profile. Before TAA, because it is part of
+        // what the surface looks like rather than something done to the picture of it.
+        if let (true, Some((scene_depth, _, normals))) = (subsurface, motion_targets) {
+            let (width, height) = (self.width, self.height);
+            let (near, far) = (camera.near, camera.far);
+            // The vertical field of view, back out of the projection: the blur is in world
+            // millimeters, and how many pixels one covers depends on how much world the frame
+            // sees.
+            let fov_y = 2.0 * (1.0 / camera.projection.y_axis.y).atan();
+            let packed = screen_space.packed_depth();
+            graph.add_pass(
+                "subsurface scattering",
+                &[hdr, scene_depth, normals],
+                &[hdr],
+                move |ctx| {
+                    subsurface_gpu.record(
+                        device,
+                        queue,
+                        ctx.encoder,
+                        crate::subsurface::SubsurfaceView {
+                            hdr: &post.hdr_view,
+                            depth: screen_space.depth_view(),
+                            normal: screen_space.normal_view(),
+                            width,
+                            height,
+                            near,
+                            far,
+                            fov_y,
+                            packed_depth: packed,
+                        },
+                    );
+                },
+            );
+        }
+        // The lens and the shutter, after TAA so the history stays sharp, and before the
+        // composite so the grade and the bloom see a blurred frame rather than making one.
+        if let (true, Some((scene_depth, velocity, _))) = (effects.wanted(), motion_targets) {
+            graph.add_pass(
+                "camera effects",
+                &[hdr, scene_depth, velocity],
+                &[hdr],
+                move |ctx| {
+                    camera_effects.record(
+                        device,
+                        queue,
+                        ctx.encoder,
+                        &effects,
+                        crate::camera_effects::EffectsTargets {
+                            hdr: &post.hdr_view,
+                            depth: screen_space.depth_view(),
+                            velocity: screen_space.velocity_view(),
+                        },
+                    );
                 },
             );
         }
@@ -5597,7 +6996,7 @@ impl Renderer {
         }
         graph.add_pass("post-processing", &[hdr], &[output], |ctx| {
             let target = ctx.view(output);
-            post.run(ctx.encoder, target);
+            post.run(queue, ctx.encoder, target, delta);
         });
         if debug_lines.has_lines() {
             graph.add_pass("debug lines", &[depth], &[output], |ctx| {
@@ -5678,7 +7077,11 @@ impl Renderer {
         if let Some(texture) = surface_texture {
             self.queue.present(texture);
         }
-        if taa {
+        // Whatever ran the pre-pass wants motion vectors, and a motion vector is the
+        // difference between this frame's transforms and the last one's -- so the history is
+        // kept for the pre-pass, not for TAA. Before the camera effects, TAA was the only
+        // thing that asked, which is why this used to be inside the `taa` branch.
+        if pre_pass {
             let history = &mut self.screen_space.history;
             history.models.clear();
             history.joints.clear();
@@ -5698,6 +7101,8 @@ impl Renderer {
                 }
             }
             history.view_proj = Some(view_proj);
+        }
+        if taa {
             self.screen_space.finish_taa_frame();
         }
         if reflections.is_some() {
@@ -6014,14 +7419,19 @@ async fn request_device(
         limits.max_binding_array_elements_per_shader_stage = adapter_limits
             .max_binding_array_elements_per_shader_stage
             .min(MAX_BINDLESS_TEXTURES);
-        // The traced reflections are a seventeenth sampled texture in the frame bind group,
-        // and WebGPU-class GPUs are promised sixteen. That promise is what the Full tier is
-        // written to; ray queries exist only past it, on desktop Vulkan, where the adapter has
-        // far more, so the limit is raised here and nowhere else.
-        limits.max_sampled_textures_per_shader_stage = limits
-            .max_sampled_textures_per_shader_stage
-            .max(adapter_limits.max_sampled_textures_per_shader_stage.min(24));
     }
+    // The WebGPU-class guarantee is sixteen sampled textures a stage, and the forward pass is
+    // past it: eleven in the frame group on the Full tier, eight in the material group once a
+    // material can have layers over its base slab. Every device that runs the Full tier has
+    // far more -- the guarantee is a floor, not a ceiling -- so the limit is raised to what
+    // the adapter offers, up to what the forward pass can use.
+    limits.max_sampled_textures_per_shader_stage =
+        limits.max_sampled_textures_per_shader_stage.max(
+            adapter
+                .limits()
+                .max_sampled_textures_per_shader_stage
+                .min(32),
+        );
     // wgpu gates its `EXPERIMENTAL_*` features behind a token the caller constructs unsafely,
     // as an acknowledgement that the implementation may still have soundness bugs. Ray queries
     // are one of them; the token permits asking for them and nothing else.
@@ -6153,7 +7563,18 @@ struct BuiltShaders {
     shadow: String,
     cluster_bounds: String,
     cluster_cull: String,
+    contact_shadows: String,
+    fog: String,
+    /// `atmosphere.wgsl` four times over: each pass may read the tables above it and no
+    /// others, which is what keeps one from sampling the target it is writing.
+    atmosphere_transmittance: String,
+    atmosphere_multiscatter: String,
+    atmosphere_sky: String,
+    atmosphere_background: String,
     post: String,
+    exposure: String,
+    camera_effects: String,
+    subsurface: String,
     overlay: String,
     ui: String,
     debug_lines: String,
@@ -6205,6 +7626,14 @@ struct BuiltShaders {
     packed_depth: bool,
 }
 
+/// A define list with more added: the atmosphere builds one shader four ways, and each way is
+/// the tier's own defines plus the tables that pass is allowed to read.
+fn with_defines<'a>(base: &[&'a str], extra: &[&'a str]) -> Vec<&'a str> {
+    let mut all = base.to_vec();
+    all.extend_from_slice(extra);
+    all
+}
+
 impl BuiltShaders {
     fn build(sources: &ShaderSources, caps: &RenderCaps) -> Result<Self, ShaderError> {
         let packed_depth = !caps.float_render_targets;
@@ -6218,13 +7647,42 @@ impl BuiltShaders {
         if caps.mesh_shaders {
             define_list.push("MESH_SHADERS");
         }
+        // The metering has a compute path and a fragment path, and which one is built is the
+        // one thing about it that is not the same on both tiers.
+        if caps.compute_shaders {
+            define_list.push("EXPOSURE_COMPUTE");
+        }
         let defines: &[&str] = &define_list;
         Ok(Self {
             forward: sources.build("forward.wgsl", defines)?,
             shadow: sources.build("shadow.wgsl", defines)?,
             cluster_bounds: sources.build("clustered/bounds.wgsl", defines)?,
             cluster_cull: sources.build("clustered/cull.wgsl", defines)?,
+            contact_shadows: sources.build("contact_shadows.wgsl", defines)?,
+            fog: sources.build("fog.wgsl", defines)?,
+            atmosphere_transmittance: sources.build("atmosphere.wgsl", defines)?,
+            atmosphere_multiscatter: sources.build(
+                "atmosphere.wgsl",
+                &with_defines(defines, &["ATMOSPHERE_TRANSMITTANCE"]),
+            )?,
+            atmosphere_sky: sources.build(
+                "atmosphere.wgsl",
+                &with_defines(
+                    defines,
+                    &["ATMOSPHERE_TRANSMITTANCE", "ATMOSPHERE_MULTISCATTER"],
+                ),
+            )?,
+            atmosphere_background: sources.build(
+                "atmosphere.wgsl",
+                &with_defines(
+                    defines,
+                    &["ATMOSPHERE_TRANSMITTANCE", "ATMOSPHERE_SKY_VIEW"],
+                ),
+            )?,
             post: sources.build("post.wgsl", defines)?,
+            exposure: sources.build("exposure.wgsl", defines)?,
+            camera_effects: sources.build("camera_effects.wgsl", defines)?,
+            subsurface: sources.build("subsurface.wgsl", defines)?,
             overlay: sources.build("overlay.wgsl", defines)?,
             ui: sources.build("ui.wgsl", defines)?,
             debug_lines: sources.build("debug_lines.wgsl", defines)?,
@@ -6313,8 +7771,18 @@ impl BuiltShaders {
         })
     }
 
+    fn atmosphere(&self) -> crate::atmosphere::AtmosphereShaders<'_> {
+        crate::atmosphere::AtmosphereShaders {
+            transmittance: &self.atmosphere_transmittance,
+            multiscatter: &self.atmosphere_multiscatter,
+            sky: &self.atmosphere_sky,
+            background: &self.atmosphere_background,
+        }
+    }
+
     fn screen(&self) -> ScreenShaders<'_> {
         ScreenShaders {
+            contact_shadows: &self.contact_shadows,
             motion: &self.motion,
             ao: &self.ao,
             ssr: &self.ssr,
@@ -6713,6 +8181,8 @@ struct SceneLayouts<'a> {
     meshlet: Option<&'a wgpu::BindGroupLayout>,
     /// Whether a mesh pipeline can be built beside every meshlet one.
     mesh_shaders: bool,
+    /// Whether the tier has a coloured shadow layer to draw into.
+    coloured_shadows: bool,
 }
 
 struct ScenePipelines {
@@ -6728,11 +8198,18 @@ struct ScenePipelines {
     overdraw: [wgpu::RenderPipeline; 2],
     /// Shadow pipelines: `[opaque, masked]` × `[static, skinned]`.
     shadows: [[wgpu::RenderPipeline; 2]; 2],
+    /// The coloured shadow layer's, `[static, skinned]`. Empty on Downlevel, which has no
+    /// layer to draw into.
+    tints: Vec<wgpu::RenderPipeline>,
 }
 
 impl ScenePipelines {
     fn shadow(&self, masked: bool, skinned: bool) -> &wgpu::RenderPipeline {
         &self.shadows[usize::from(masked)][usize::from(skinned)]
+    }
+
+    fn tint(&self, skinned: bool) -> Option<&wgpu::RenderPipeline> {
+        self.tints.get(usize::from(skinned))
     }
 }
 
@@ -7057,6 +8534,71 @@ fn create_scene_pipelines(
             cache,
         })
     };
+    // The coloured shadow layer. It reads the same vertices and material as a masked shadow
+    // -- UVs and the base colour texture -- and writes a colour rather than only a depth, so
+    // it borrows the masked vertex entry points and multiplies into the target.
+    let tint = |skinned: bool| {
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("ackee coloured shadow layout"),
+            bind_group_layouts: &[
+                Some(layouts.shadow_light),
+                Some(layouts.material),
+                Some(layouts.object),
+                skinned.then_some(layouts.skin),
+            ],
+            immediate_size: 0,
+        });
+        let vertex = wgpu::VertexBufferLayout {
+            array_stride: size_of::<Vertex>() as u64,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &masked_attributes,
+        };
+        let buffers = [Some(vertex), Some(skin_vertex_layout.clone())];
+        // result = source * destination: every caster in the way multiplies what it lets
+        // through, and two panes tint twice.
+        let multiply = wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::Dst,
+            dst_factor: wgpu::BlendFactor::Zero,
+            operation: wgpu::BlendOperation::Add,
+        };
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("ackee coloured shadow pipeline"),
+            layout: Some(&layout),
+            vertex: wgpu::VertexState {
+                module: &shadow_shader,
+                entry_point: Some(match skinned {
+                    true => "vs_shadow_masked_skinned",
+                    false => "vs_shadow_masked",
+                }),
+                compilation_options: Default::default(),
+                buffers: &buffers[..1 + usize::from(skinned)],
+            },
+            primitive: wgpu::PrimitiveState {
+                cull_mode: None,
+                ..Default::default()
+            },
+            // No depth: the layer is half the cascade's size, and a render pass wants every
+            // attachment the same. A caster hidden behind a wall tints a shadow the wall has
+            // already made black, so the test buys nothing here.
+            depth_stencil: None,
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &shadow_shader,
+                entry_point: Some("fs_shadow_tint"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: crate::shadows::TINT_FORMAT,
+                    blend: Some(wgpu::BlendState {
+                        color: multiply,
+                        alpha: multiply,
+                    }),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache,
+        })
+    };
     let overdraw = |skinned: bool| {
         let (layout, vertex_entry, buffers): (_, _, &[Option<wgpu::VertexBufferLayout<'_>>]) =
             if skinned {
@@ -7123,6 +8665,10 @@ fn create_scene_pipelines(
             [shadow(false, false), shadow(false, true)],
             [shadow(true, false), shadow(true, true)],
         ],
+        tints: match layouts.coloured_shadows {
+            true => vec![tint(false), tint(true)],
+            false => Vec::new(),
+        },
     }
 }
 
@@ -7134,11 +8680,75 @@ fn rgba8_format(color_space: ColorSpace) -> wgpu::TextureFormat {
 }
 
 /// The camera's view matrix, recovered from its projection and view-projection.
+/// The largest a transform scales anything by: a bounding sphere scaled unevenly still has to
+/// hold the model, so the biggest axis is the one that counts.
+fn model_scale(model: &Mat4) -> f32 {
+    model
+        .x_axis
+        .truncate()
+        .length()
+        .max(model.y_axis.truncate().length())
+        .max(model.z_axis.truncate().length())
+}
+
 fn view_proj_view(camera: &FrameCamera) -> Mat4 {
     camera.projection.inverse() * camera.view_proj
 }
 
 /// A filterable 2D texture visible to fragment shaders.
+/// The material group's entries.
+///
+/// The Downlevel tier is promised sixteen sampled textures a fragment stage, and the forward
+/// pass binds this group and the frame group, so between them they have to fit. The frame
+/// group spends nine of it; this spends seven, and the three maps the Full tier adds are the
+/// ones it has room for.
+///
+/// The Downlevel tier keeps every material extension and loses only the per-texel variation of
+/// four of them: without the packed layer map a material's transmission, thickness, iridescence
+/// thickness and anisotropy are its factors alone, so its glass is still glass and its brushed
+/// metal still stretches -- uniformly. Parallax and the detail normal go with it. That is the
+/// same trade the tier makes for decals, the aerial perspective and the fog's shadows.
+pub(crate) fn material_layout_entries(full: bool) -> Vec<wgpu::BindGroupLayoutEntry> {
+    let uniform = |binding| wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Buffer {
+            ty: wgpu::BufferBindingType::Uniform,
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        },
+        count: None,
+    };
+    let mut entries = vec![
+        uniform(0),
+        material_texture_entry(1),
+        wgpu::BindGroupLayoutEntry {
+            binding: 2,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+            count: None,
+        },
+        material_texture_entry(3),
+        material_texture_entry(4),
+        material_texture_entry(5),
+        material_texture_entry(6),
+        // The global material parameters: one buffer every material points at.
+        uniform(7),
+        // The extension maps a material of any tier can have: clearcoat and sheen.
+        material_texture_entry(8),
+        material_texture_entry(9),
+    ];
+    if full {
+        // The packed layer map, the height map parallax walks, and the detail normal over it.
+        entries.extend([
+            material_texture_entry(10),
+            material_texture_entry(11),
+            material_texture_entry(12),
+        ]);
+    }
+    entries
+}
+
 fn material_texture_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry {
         binding,

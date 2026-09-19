@@ -22,6 +22,7 @@ pub mod engine_components;
 mod error;
 pub mod game;
 pub mod netplay;
+pub mod render_volumes;
 pub mod replication;
 mod runner;
 pub mod schedule;

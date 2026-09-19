@@ -1,0 +1,142 @@
+//! Global material parameters: named vectors every material shader reads.
+//!
+//! A material's roughness is a number in a file, and changing it means rebuilding the
+//! material's uniform. That is right for a material and wrong for a thing the whole scene
+//! shares — how wet the street is, how far into the night it is, how much dust is on
+//! everything — which wants to be one value that many materials multiply by.
+//!
+//! This is Unreal's Material Parameter Collection: a small table of `vec4` slots, uploaded
+//! into one uniform buffer that every material bind group points at. A material names the
+//! parameters it multiplies by, at creation, and keeps their slots; writing a parameter writes
+//! four floats into the buffer and nothing else, so the change is visible on the next frame
+//! without a single bind group being built again.
+//!
+//! Slots are handed out on first mention and never move, so a material created before a
+//! parameter was ever set still reads the right slot once it is.
+
+use bytemuck::{Pod, Zeroable};
+
+/// Parameter slots a frame has. Thirty-two `vec4`s is 512 bytes of uniform — small enough to
+/// sit in every material bind group, large enough that no scene has wanted more.
+pub const MAX_MATERIAL_PARAMETERS: usize = 32;
+
+/// The uniform the shaders read (`common/parameters.wgsl`).
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct ParametersUniform {
+    values: [[f32; 4]; MAX_MATERIAL_PARAMETERS],
+}
+
+/// The parameter table and the buffer it is uploaded into.
+pub(crate) struct MaterialParameterTable {
+    /// Slot to name. A name keeps its slot for the life of the renderer.
+    names: Vec<String>,
+    values: [[f32; 4]; MAX_MATERIAL_PARAMETERS],
+    buffer: wgpu::Buffer,
+    /// A value changed since the last upload.
+    dirty: bool,
+}
+
+impl MaterialParameterTable {
+    pub fn new(device: &wgpu::Device) -> Self {
+        Self {
+            names: Vec::new(),
+            // A parameter nobody set is one, not zero: a material that multiplies by an unset
+            // parameter is a material that has not changed.
+            values: [[1.0; 4]; MAX_MATERIAL_PARAMETERS],
+            buffer: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("ackee material parameters"),
+                size: size_of::<ParametersUniform>() as u64,
+                // The rasterized path binds it as a uniform; the ray path, whose group also
+                // holds the bindless texture array, has to bind it as storage.
+                usage: wgpu::BufferUsages::UNIFORM
+                    | wgpu::BufferUsages::STORAGE
+                    | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+            dirty: true,
+        }
+    }
+
+    pub fn buffer(&self) -> &wgpu::Buffer {
+        &self.buffer
+    }
+
+    /// The slot a name has, giving it one if it has none. `None` when the table is full.
+    pub fn slot(&mut self, name: &str) -> Option<u32> {
+        if let Some(index) = self.names.iter().position(|n| n == name) {
+            return Some(index as u32);
+        }
+        if self.names.len() == MAX_MATERIAL_PARAMETERS {
+            ackee_core::log::warn!(
+                name,
+                limit = MAX_MATERIAL_PARAMETERS,
+                "too many global material parameters; this one is ignored"
+            );
+            return None;
+        }
+        self.names.push(name.to_owned());
+        Some((self.names.len() - 1) as u32)
+    }
+
+    /// The slot a name already has, without giving it one.
+    pub fn existing_slot(&self, name: &str) -> Option<u32> {
+        self.names.iter().position(|n| n == name).map(|i| i as u32)
+    }
+
+    /// Sets a parameter, giving it a slot if it has none. Returns whether the value changed.
+    pub fn set(&mut self, name: &str, value: [f32; 4]) -> bool {
+        let Some(slot) = self.slot(name) else {
+            return false;
+        };
+        let slot = slot as usize;
+        if self.values[slot] == value {
+            return false;
+        }
+        self.values[slot] = value;
+        self.dirty = true;
+        true
+    }
+
+    pub fn get(&self, name: &str) -> Option<[f32; 4]> {
+        self.existing_slot(name)
+            .map(|slot| self.values[slot as usize])
+    }
+
+    /// Every parameter with a slot, in the order the slots were handed out.
+    pub fn iter(&self) -> impl Iterator<Item = (&str, [f32; 4])> {
+        self.names
+            .iter()
+            .enumerate()
+            .map(|(slot, name)| (name.as_str(), self.values[slot]))
+    }
+
+    /// Writes the table where a value has changed. Called once a frame, before drawing.
+    pub fn upload(&mut self, queue: &wgpu::Queue) {
+        if !self.dirty {
+            return;
+        }
+        queue.write_buffer(
+            &self.buffer,
+            0,
+            bytemuck::bytes_of(&ParametersUniform {
+                values: self.values,
+            }),
+        );
+        self.dirty = false;
+    }
+}
+
+impl std::fmt::Debug for MaterialParameterTable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MaterialParameterTable")
+            .field("names", &self.names)
+            .finish_non_exhaustive()
+    }
+}
+
+/// How a material's uniform names the parameters it multiplies by: the slot plus one, so that
+/// zero means "no parameter" without spending a slot on saying so.
+pub(crate) fn slot_code(slot: Option<u32>) -> u32 {
+    slot.map_or(0, |slot| slot + 1)
+}

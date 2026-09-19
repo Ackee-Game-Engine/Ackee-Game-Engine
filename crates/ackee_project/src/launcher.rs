@@ -107,6 +107,8 @@ pub struct LauncherWindow {
     /// Present to an HDR surface where the display offers one (`[window] hdr = "auto"`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hdr: bool,
+    /// Whether Escape closes the player; a game with its own pause menu turns this off.
+    pub close_on_escape: bool,
 }
 
 impl Default for LauncherWindow {
@@ -117,6 +119,7 @@ impl Default for LauncherWindow {
             height: 720,
             vsync: true,
             hdr: false,
+            close_on_escape: true,
         }
     }
 }

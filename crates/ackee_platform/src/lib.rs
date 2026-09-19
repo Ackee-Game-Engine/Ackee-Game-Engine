@@ -8,7 +8,9 @@ mod actions;
 use std::collections::HashSet;
 
 use ackee_core::math::Vec2;
-pub use actions::{AxisBinding, Binding, InputMap, InputRecording, KeyEvent};
+pub use actions::{
+    AxisBinding, Binding, InputMap, InputRecording, KeyEvent, MouseEvent, MouseInput,
+};
 pub use winit::event::MouseButton;
 use winit::event::{ElementState, WindowEvent};
 pub use winit::keyboard::KeyCode;
@@ -52,6 +54,8 @@ pub struct Input {
     buttons_released: HashSet<MouseButton>,
     cursor_position: Option<Vec2>,
     cursor_delta: Vec2,
+    /// Raw device motion this frame, which keeps coming when the cursor cannot move.
+    mouse_motion: Vec2,
     scroll_delta: Vec2,
     window_size: Option<Vec2>,
 }
@@ -94,9 +98,34 @@ impl Input {
         self.cursor_delta
     }
 
+    /// Raw mouse motion this frame, in device counts. Unlike [`Input::cursor_delta`] it does
+    /// not stop when a captured cursor reaches the edge of the window.
+    pub fn mouse_motion(&self) -> Vec2 {
+        self.mouse_motion
+    }
+
+    /// Feeds raw device motion (`DeviceEvent::MouseMotion`).
+    pub fn add_mouse_motion(&mut self, delta: Vec2) {
+        self.mouse_motion += delta;
+    }
+
     /// Scroll since last frame, in lines.
     pub fn scroll_delta(&self) -> Vec2 {
         self.scroll_delta
+    }
+
+    /// Mouse buttons pressed this frame, in a stable order.
+    pub fn pressed_buttons(&self) -> Vec<MouseButton> {
+        let mut buttons: Vec<_> = self.buttons_pressed.iter().copied().collect();
+        buttons.sort_by_key(|b| format!("{b:?}"));
+        buttons
+    }
+
+    /// Mouse buttons released this frame, in a stable order.
+    pub fn released_buttons(&self) -> Vec<MouseButton> {
+        let mut buttons: Vec<_> = self.buttons_released.iter().copied().collect();
+        buttons.sort_by_key(|b| format!("{b:?}"));
+        buttons
     }
 
     /// Keys pressed this frame, in a stable order.
@@ -198,6 +227,7 @@ impl Input {
         self.buttons_pressed.clear();
         self.buttons_released.clear();
         self.cursor_delta = Vec2::ZERO;
+        self.mouse_motion = Vec2::ZERO;
         self.scroll_delta = Vec2::ZERO;
     }
 }

@@ -192,3 +192,59 @@ fn a_volume_blends_the_global_material_parameters_it_names() {
     assert_eq!(active.settings.parameters["wetness"], [1.0; 4]);
     assert_eq!(active.sources["parameters"], "Rain");
 }
+
+/// What gameplay sets with `set_graphics` is the blend's last layer: over the scene and over
+/// any volume, in the frame it is set, and still there after a load brings the scene back.
+#[test]
+fn gameplay_overrides_have_the_last_word() {
+    use ackee_engine::scene::GraphicsOverrides;
+
+    // Deep inside the volume, which says 0.25.
+    let mut world = world_with(&scene_with_volume(0.0));
+    assert_eq!(settings(&mut world).settings.exposure, 0.25);
+    let mut overrides = GraphicsOverrides::default();
+    overrides.0.insert("exposure".into(), 1.5);
+    overrides.0.insert("dynamic_gi".into(), 0.0);
+    world.insert_resource(overrides);
+    let active = settings(&mut world);
+    assert_eq!(active.settings.exposure, 1.5);
+    assert!(!active.settings.dynamic_gi);
+
+    // A load puts the scene's environment back; the player's options stay on top of it.
+    let file = SceneFile::parse(&scene_with_volume(9.0), Path::new("volumes.ron")).unwrap();
+    clear_scene(&mut world);
+    spawn_scene(&mut world, &file, Path::new(".")).unwrap();
+    assert_eq!(settings(&mut world).settings.exposure, 1.5);
+}
+
+/// Turning reflections off and on again gives back the scene's reflections, not the engine's
+/// defaults, and how they are traced is the player's to say.
+#[test]
+fn reflections_switched_back_on_are_the_scenes_own() {
+    use ackee_engine::scene::GraphicsOverrides;
+    use ackee_engine::scene::format::{ReflectionModeDesc, ReflectionResolutionDesc};
+
+    let mut world = world_with(
+        r#"(
+    environment: (reflections: Some((mode: Auto, resolution: Half, distance: 42.0, max_roughness: 0.3))),
+    entities: [(camera: Some(()))],
+)"#,
+    );
+    let mut overrides = GraphicsOverrides::default();
+    overrides.0.insert("reflections".into(), 0.0);
+    world.insert_resource(overrides);
+    assert_eq!(settings(&mut world).settings.reflections, None);
+
+    let overrides = world.resource_mut::<GraphicsOverrides>().unwrap();
+    overrides.0.insert("reflections".into(), 1.0);
+    overrides.0.insert("ray_traced_reflections".into(), 0.0);
+    overrides.0.insert("reflection_resolution".into(), 1.0);
+    let reflections = settings(&mut world)
+        .settings
+        .reflections
+        .expect("switched back on");
+    assert_eq!(reflections.distance, 42.0);
+    assert_eq!(reflections.max_roughness, 0.3);
+    assert_eq!(reflections.mode, ReflectionModeDesc::ScreenSpace);
+    assert_eq!(reflections.resolution, ReflectionResolutionDesc::Full);
+}

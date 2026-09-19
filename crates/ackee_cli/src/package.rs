@@ -189,6 +189,7 @@ pub fn package(project: &Project, player: &Player, out: &Path) -> Result<Package
             height: window.height,
             vsync: window.vsync,
             hdr: window.hdr.wanted(),
+            close_on_escape: window.close_on_escape,
         },
         physics: LauncherPhysics {
             layers: project.manifest.physics.layers.clone(),

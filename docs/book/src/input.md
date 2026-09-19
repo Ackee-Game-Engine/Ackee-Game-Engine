@@ -68,6 +68,30 @@ target/debug/ackee run my_game --record session.ron
 target/debug/ackee run my_game --replay session.ron
 ```
 
-A recording lists key events by frame number. During a replay the engine runs at a fixed 60 Hz
+A recording lists key events by frame number, and what the mouse did: where the cursor
+went, how far the mouse itself moved (which is what `mouse_delta` reads while the cursor is
+captured), and its buttons.
+
+```ron
+(
+    events: [
+        (frame: 300, key: Escape, down: true), (frame: 302, key: Escape, down: false),
+    ],
+    mouse: [
+        (frame: 20, input: Move(x: 640.0, y: 369.0)),
+        (frame: 22, input: Button(button: Left, down: true)),
+        (frame: 24, input: Button(button: Left, down: false)),
+        (frame: 200, input: Motion(dx: -150.0, dy: 20.0)),
+        (frame: 320, input: Leave),
+    ],
+)
+```
+
+A cursor position is in [UI units](ui.md) - 720 tall, (0, 0) at the top left - which is
+what gameplay reads and what a menu is laid out in, so a recording made in one window plays
+in any window of the same shape, and one can be written by hand from a menu's own
+coordinates. A run without a window (`--simulate`, `--screenshot`) takes the size it renders
+at, or 1280 by 720 where it renders nothing. A recording with no `mouse` in it is one from
+before there was one, and means what it always did. During a replay the engine runs at a fixed 60 Hz
 step, so physics, randomness and gameplay play out exactly the same way on any machine. The
 sample tests use this to check that the C++ and Rust versions of a game behave identically.

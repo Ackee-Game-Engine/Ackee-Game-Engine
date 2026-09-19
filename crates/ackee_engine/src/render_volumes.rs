@@ -93,8 +93,77 @@ pub fn blended_settings_at(world: &World, viewpoint: Option<Vec3>) -> Option<Act
             }
         })
         .collect();
-    let (settings, sources) = blend(&base, &volumes);
+    let (mut settings, sources) = blend(&base, &volumes);
+    if let Some(overrides) = world.resource::<ackee_scene::GraphicsOverrides>() {
+        apply_overrides(&mut settings, &base, overrides);
+    }
     Some(ActiveRenderSettings { settings, sources })
+}
+
+/// Lays gameplay's graphics settings over the blend: the player's options have the last word.
+///
+/// A switch that turns something back on takes the blend's own settings for it, then the
+/// scene's, then the defaults, so turning reflections off and on again gives back the
+/// reflections the scene was set up with rather than the engine's.
+fn apply_overrides(
+    settings: &mut RenderSettings,
+    base: &RenderSettings,
+    overrides: &ackee_scene::GraphicsOverrides,
+) {
+    use ackee_scene::format::{AntiAliasingDesc, ReflectionModeDesc, ReflectionResolutionDesc};
+    for (name, value) in &overrides.0 {
+        let (value, on) = (*value, *value != 0.0);
+        match name.as_str() {
+            "dynamic_gi" => settings.dynamic_gi = on,
+            "reflections" => {
+                settings.reflections = on.then(|| {
+                    settings
+                        .reflections
+                        .or(base.reflections)
+                        .unwrap_or_default()
+                });
+            }
+            "ambient_occlusion" => {
+                settings.ambient_occlusion = on.then(|| {
+                    settings
+                        .ambient_occlusion
+                        .or(base.ambient_occlusion)
+                        .unwrap_or_default()
+                });
+            }
+            "bloom" => settings.bloom_intensity = value.max(0.0),
+            "tonemapping" => settings.tonemapping = on,
+            "anti_aliasing" => {
+                settings.anti_aliasing = match value as i32 {
+                    0 => AntiAliasingDesc::None,
+                    1 => AntiAliasingDesc::Fxaa,
+                    _ => AntiAliasingDesc::Taa,
+                };
+            }
+            "exposure" => {
+                settings.exposure = value.max(0.0);
+                settings.exposure_mode = None;
+            }
+            _ => {}
+        }
+    }
+    // After the switch, whatever order the names sort in: these only say how.
+    if let Some(reflections) = settings.reflections.as_mut() {
+        if let Some(traced) = overrides.0.get("ray_traced_reflections") {
+            reflections.mode = if *traced != 0.0 {
+                ReflectionModeDesc::RayTraced
+            } else {
+                ReflectionModeDesc::ScreenSpace
+            };
+        }
+        if let Some(full) = overrides.0.get("reflection_resolution") {
+            reflections.resolution = if *full != 0.0 {
+                ReflectionResolutionDesc::Full
+            } else {
+                ReflectionResolutionDesc::Half
+            };
+        }
+    }
 }
 
 /// [`blended_settings_at`] from the active camera.

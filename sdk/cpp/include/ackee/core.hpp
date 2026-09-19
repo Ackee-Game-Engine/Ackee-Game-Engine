@@ -16,6 +16,7 @@
 #include <exception>
 #include <format>
 #include <initializer_list>
+#include <limits>
 #include <new>
 #include <optional>
 #include <stdexcept>
@@ -612,6 +613,96 @@ protected:
     float random_range(float min, float max) {
         return min + (max - min) * static_cast<float>(random());
     }
+
+    // ----- ABI 1.11: graphics settings and the window ----------------------------------------
+
+    /// A named graphics setting, for a game that puts its own options menu on screen.
+    ///
+    /// `dynamic_gi`, `reflections`, `ray_traced_reflections`, `ambient_occlusion` and
+    /// `tonemapping` read back 0 or 1; `reflection_resolution` is 0 half, 1 full; `bloom`,
+    /// `exposure` and `virtual_geometry_error` read their value; `anti_aliasing` is 0 off,
+    /// 1 FXAA, 2 TAA; `render_scale` is the scene's size over the window's (0.25 to 2), which
+    /// the composite scales up while the UI stays at the window's size. An unknown name reads 0.
+    [[nodiscard]] float graphics(std::string_view name) const {
+        return api().graphics_get(context().host, name.data(), name.size());
+    }
+    /// Sets a named graphics setting, in force from this frame on and over whatever the scene
+    /// or a render volume says. False for a name the engine does not know, or a setting this
+    /// GPU cannot do - ray tracing without ray queries, or anything but the Full tier for
+    /// global illumination and reflections.
+    bool set_graphics(std::string_view name, float value) {
+        return api().graphics_set(context().host, name.data(), name.size(), value);
+    }
+    /// The size of the window the game is drawing into, in physical pixels.
+    [[nodiscard]] Vec2 resolution() const {
+        AckeeVec2 out{};
+        api().resolution_get(context().host, &out);
+        return Vec2{out.x, out.y};
+    }
+    /// Asks the window for a size, in physical pixels. The request reaches the window at the end
+    /// of the frame, so reading the resolution back in the same frame still gives the old one.
+    /// False without a window: a headless run, a server, or the editor's viewport.
+    bool set_resolution(std::uint32_t width, std::uint32_t height) {
+        return api().resolution_set(context().host, width, height);
+    }
+
+    // ----- ABI 1.12: mouse look, save slots and quitting -------------------------------------
+
+    /// How far the mouse moved this frame, in the device's own counts. Raw motion rather than
+    /// the cursor, so it keeps arriving while a captured cursor is pinned to the window's edge:
+    /// what a first-person camera turns with.
+    [[nodiscard]] Vec2 mouse_delta() const {
+        AckeeVec2 out{};
+        api().mouse_delta(context().host, &out);
+        return Vec2{out.x, out.y};
+    }
+    /// Captures the mouse for the window - confined and hidden - or releases it. Release it
+    /// while a menu is up.
+    void capture_mouse(bool captured) { api().mouse_capture(context().host, captured); }
+    /// Whether a save slot holds a save.
+    [[nodiscard]] bool save_exists(std::string_view slot) const {
+        return api().save_peek(context().host, slot.data(), slot.size(), nullptr, 0, nullptr);
+    }
+    /// A global as a save slot holds it, without loading the save: nothing when the slot is
+    /// empty, 0 when the save has no such global. What a slot menu shows beside each slot.
+    [[nodiscard]] std::optional<double> save_peek(std::string_view slot, std::string_view name) const {
+        double out = 0.0;
+        if (!api().save_peek(context().host, slot.data(), slot.size(), name.data(), name.size(), &out)) {
+            return std::nullopt;
+        }
+        return out;
+    }
+    /// Closes the game after this frame.
+    void quit() { api().quit(context().host); }
+
+    // ----- ABI 1.13: settings that outlive saves, and putting the scene back -----------------
+
+    /// A player setting: a number kept between runs, apart from any save - a key binding, a
+    /// volume, a graphics choice. Nothing when nothing has been stored under the name, which is
+    /// how a game tells "never set" from zero and knows to use its default.
+    [[nodiscard]] std::optional<double> setting(std::string_view name) const {
+        double out = 0.0;
+        if (!api().setting_get(context().host, name.data(), name.size(), &out)) {
+            return std::nullopt;
+        }
+        return out;
+    }
+    /// Stores a player setting. It reads back at once, and the engine writes it beside the
+    /// saves at the end of the frame, so it is there the next time the game starts, whatever is
+    /// loaded or reloaded in between.
+    void set_setting(std::string_view name, double value) {
+        api().setting_set(context().host, name.data(), name.size(), value);
+    }
+    /// Forgets a player setting, so that `setting` has nothing for it again.
+    void clear_setting(std::string_view name) {
+        set_setting(name, std::numeric_limits<double>::quiet_NaN());
+    }
+    /// Puts the startup scene back as it was, at the end of the frame: every entity the scene
+    /// file has, where the file has it, and the globals it names at the values it gives them.
+    /// This component goes with the rest and begins play again. Globals the scene does not name
+    /// keep their values, which is how to tell the fresh scene why it was reloaded: set one
+    /// before calling this and read it in `on_begin_play`.
+    void reload_scene() { api().scene_reload(context().host); }
 
     /// Screen size in UI units (the height is always 720).
     [[nodiscard]] Vec2 ui_screen_size() const {

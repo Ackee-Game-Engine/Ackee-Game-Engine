@@ -28,7 +28,11 @@ const MOTION_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// quieter and slower to react; 32 settles in about half a second at 60 Hz.
 const MAX_ACCUMULATED_FRAMES: f32 = 32.0;
 /// The widest the spatial blur reaches, in traced texels, at the roughness the trace stops at.
-const MAX_BLUR_RADIUS: f32 = 3.0;
+const MAX_BLUR_RADIUS: f32 = 4.0;
+/// The a-trous filter's passes, by the step each takes between its taps, in traced texels. Each
+/// pass reaches two steps out, so three of them cover a 29-texel footprint for the price of
+/// seventy-five taps; a pass whose step the radius does not reach copies its input through.
+const ATROUS_STEPS: [f32; 3] = [1.0, 2.0, 4.0];
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -77,10 +81,15 @@ struct Targets {
     accumulated_view: wgpu::TextureView,
     history: wgpu::Texture,
     history_view: wgpu::TextureView,
+    /// Where the a-trous passes hand their work on to each other: the first writes one, the
+    /// second reads it and writes the other, and the last writes `resolved`.
+    scratch: [wgpu::TextureView; 2],
     /// What the shading reads.
     resolved: wgpu::TextureView,
     trace_params: wgpu::Buffer,
     denoise_params: wgpu::Buffer,
+    /// One a pass: they differ in the step they take.
+    atrous_params: [wgpu::Buffer; 3],
 }
 
 /// The pipelines, layouts and targets of the traced reflections.
@@ -294,6 +303,13 @@ impl RayReflections {
         }
     }
 
+    /// How the image in each reflection moved since last frame, in normalized device
+    /// coordinates, with 1 in blue where a ray was traced. The temporal anti-aliasing reads it:
+    /// a reflection's history is where the reflection was, not where the mirror was.
+    pub fn motion_view(&self) -> Option<&wgpu::TextureView> {
+        self.targets.as_ref().map(|targets| &targets.motion)
+    }
+
     /// Creates the size-dependent targets. `scale` is pixels per traced pixel.
     pub fn ensure_targets(&mut self, device: &wgpu::Device, width: u32, height: u32, scale: u32) {
         let (traced_width, traced_height) =
@@ -347,6 +363,14 @@ impl RayReflections {
             REFLECTION_FORMAT,
             U::STORAGE_BINDING | U::TEXTURE_BINDING,
         );
+        let scratch = [0, 1].map(|_| {
+            texture(
+                "ackee reflection denoiser scratch",
+                REFLECTION_FORMAT,
+                U::STORAGE_BINDING | U::TEXTURE_BINDING,
+            )
+            .create_view(&Default::default())
+        });
         let uniform_buffer = |label, size| {
             device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some(label),
@@ -365,7 +389,14 @@ impl RayReflections {
             accumulated,
             history_view: history.create_view(&Default::default()),
             history,
+            scratch,
             resolved: resolved.create_view(&Default::default()),
+            atrous_params: [0, 1, 2].map(|_| {
+                uniform_buffer(
+                    "ackee reflection a-trous params",
+                    size_of::<DenoiseParams>() as u64,
+                )
+            }),
             trace_params: uniform_buffer(
                 "ackee ray reflection params",
                 size_of::<ReflectionParams>() as u64,
@@ -426,6 +457,13 @@ impl RayReflections {
             ],
         };
         queue.write_buffer(&targets.denoise_params, 0, bytemuck::bytes_of(&denoise));
+        for (index, (buffer, step)) in targets.atrous_params.iter().zip(ATROUS_STEPS).enumerate() {
+            // Negative on the last pass, which is how it knows to hand the hit distance on.
+            let last = index + 1 == ATROUS_STEPS.len();
+            let mut pass = denoise;
+            pass.settings[3] = if last { -step } else { step };
+            queue.write_buffer(buffer, 0, bytemuck::bytes_of(&pass));
+        }
         self.previous_view_proj = Some(frame.view_proj);
         self.frame = self.frame.wrapping_add(1);
     }
@@ -474,54 +512,65 @@ impl RayReflections {
                 },
             ],
         });
-        // The denoiser's two passes share a layout and bind different textures through it: the
+        // The denoiser's passes share a layout and bind different textures through it: the
         // temporal one filters the frame's rays against the history, with their motion beside
-        // them; the spatial one filters the temporal result, with the frame's rays beside it
-        // for the hit distance it carries through to the shading.
-        let denoise_group =
-            |input: &wgpu::TextureView, extra: &wgpu::TextureView, output: &wgpu::TextureView| {
-                device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("ackee reflection denoiser"),
-                    layout: &self.denoise_layout,
-                    entries: &[
-                        wgpu::BindGroupEntry {
-                            binding: 0,
-                            resource: targets.denoise_params.as_entire_binding(),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 1,
-                            resource: wgpu::BindingResource::TextureView(depth),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 2,
-                            resource: wgpu::BindingResource::TextureView(normals),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 3,
-                            resource: wgpu::BindingResource::TextureView(input),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 4,
-                            resource: wgpu::BindingResource::TextureView(extra),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 5,
-                            resource: wgpu::BindingResource::TextureView(&targets.history_view),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 6,
-                            resource: wgpu::BindingResource::TextureView(output),
-                        },
-                    ],
-                })
-            };
-        let temporal_group =
-            denoise_group(&targets.traced, &targets.motion, &targets.accumulated_view);
-        let atrous_group = denoise_group(
-            &targets.accumulated_view,
+        // them; the spatial ones filter the pass before, with the frame's rays beside it for
+        // the hit distance the last of them carries through to the shading.
+        let denoise_group = |params: &wgpu::Buffer,
+                             input: &wgpu::TextureView,
+                             extra: &wgpu::TextureView,
+                             output: &wgpu::TextureView| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("ackee reflection denoiser"),
+                layout: &self.denoise_layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: params.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(depth),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::TextureView(normals),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: wgpu::BindingResource::TextureView(input),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: wgpu::BindingResource::TextureView(extra),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 5,
+                        resource: wgpu::BindingResource::TextureView(&targets.history_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 6,
+                        resource: wgpu::BindingResource::TextureView(output),
+                    },
+                ],
+            })
+        };
+        let temporal_group = denoise_group(
+            &targets.denoise_params,
             &targets.traced,
-            &targets.resolved,
+            &targets.motion,
+            &targets.accumulated_view,
         );
+        let chain = [
+            (&targets.accumulated_view, &targets.scratch[0]),
+            (&targets.scratch[0], &targets.scratch[1]),
+            (&targets.scratch[1], &targets.resolved),
+        ];
+        let atrous_groups: Vec<wgpu::BindGroup> = chain
+            .iter()
+            .zip(&targets.atrous_params)
+            .map(|((input, output), params)| denoise_group(params, input, &targets.traced, output))
+            .collect();
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("ackee ray-traced reflections"),
@@ -543,8 +592,10 @@ impl RayReflections {
             pass.set_bind_group(0, &temporal_group, &[]);
             pass.dispatch_workgroups(groups.0, groups.1, 1);
             pass.set_pipeline(&self.atrous);
-            pass.set_bind_group(0, &atrous_group, &[]);
-            pass.dispatch_workgroups(groups.0, groups.1, 1);
+            for group in &atrous_groups {
+                pass.set_bind_group(0, group, &[]);
+                pass.dispatch_workgroups(groups.0, groups.1, 1);
+            }
         }
         // The temporal result, not the blurred one, is what next frame reprojects: feeding a
         // blur back into itself smears a reflection across the screen over a few seconds.

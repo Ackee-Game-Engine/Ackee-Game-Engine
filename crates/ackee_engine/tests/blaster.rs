@@ -33,6 +33,7 @@ fn idle_then_restart(restart_frame: u32) -> InputRecording {
                 down: false,
             },
         ],
+        ..Default::default()
     }
 }
 

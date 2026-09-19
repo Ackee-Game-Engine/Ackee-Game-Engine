@@ -44,7 +44,7 @@ scene).
 | `--headless-size WxH` | The size a `--screenshot` run renders at (default 1280x720) |
 | `--frame-times WARMUP` | Time every headless frame past the first WARMUP and print mean, median, 99th percentile and worst. Each frame waits for the GPU to finish, so the times cover its work too |
 | `--release` | Build the gameplay module in release, like a shipped game, and don't hot reload |
-| `--replay` / `--record` | Play back or record keyboard input ([Input](../input.md)) |
+| `--replay` / `--record` | Play back or record keyboard and mouse input ([Input](../input.md)) |
 | `--report report.json` | Write globals, entity positions and sounds played when the game exits |
 | `--profile trace.json` | Record a Chrome trace ([Profiling](../profiling.md)) |
 | `--mute` | No audio output |

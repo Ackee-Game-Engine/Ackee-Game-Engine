@@ -1,0 +1,22 @@
+// Scripted input (frames at 60 Hz): New Game, pause, Options, the graphics tab, Reflections
+// from Ray traced round to Off, and Back without Apply: nothing changes. Played against `level_dev.ron`.
+(
+    events: [
+        (frame: 20, key: Enter, down: true), (frame: 22, key: Enter, down: false),
+        (frame: 120, key: Escape, down: true), (frame: 122, key: Escape, down: false),
+        (frame: 130, key: ArrowDown, down: true), (frame: 132, key: ArrowDown, down: false),
+        (frame: 140, key: ArrowDown, down: true), (frame: 142, key: ArrowDown, down: false),
+        (frame: 150, key: Enter, down: true), (frame: 152, key: Enter, down: false),
+        (frame: 170, key: ArrowDown, down: true), (frame: 172, key: ArrowDown, down: false),
+        (frame: 180, key: Enter, down: true), (frame: 182, key: Enter, down: false),
+        (frame: 190, key: ArrowDown, down: true), (frame: 192, key: ArrowDown, down: false),
+        (frame: 200, key: ArrowDown, down: true), (frame: 202, key: ArrowDown, down: false),
+        (frame: 210, key: ArrowDown, down: true), (frame: 212, key: ArrowDown, down: false),
+        (frame: 220, key: ArrowDown, down: true), (frame: 222, key: ArrowDown, down: false),
+        (frame: 230, key: ArrowDown, down: true), (frame: 232, key: ArrowDown, down: false),
+        (frame: 240, key: ArrowDown, down: true), (frame: 242, key: ArrowDown, down: false),
+        (frame: 250, key: ArrowRight, down: true), (frame: 252, key: ArrowRight, down: false),
+        (frame: 360, key: Escape, down: true), (frame: 362, key: Escape, down: false),
+        (frame: 372, key: Escape, down: true), (frame: 374, key: Escape, down: false),
+    ],
+)

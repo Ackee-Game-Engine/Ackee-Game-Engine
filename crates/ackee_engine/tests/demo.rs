@@ -93,6 +93,7 @@ fn save_and_load_restore_the_level() {
             key(200, KeyCode::F9, true),
             key(201, KeyCode::F9, false),
         ],
+        ..Default::default()
     };
     let dir = scratch("save_load");
 

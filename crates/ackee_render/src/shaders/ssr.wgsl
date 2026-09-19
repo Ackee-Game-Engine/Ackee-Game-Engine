@@ -7,20 +7,41 @@
 // no double counting, no composite pass, and one frame of latency, which is what screen-space
 // reflections always have.
 //
-// A pixel reconstructs its view-space position and normal from depth (the same way ao.wgsl
-// does; there is no normal buffer), reflects the view direction, marches the depth buffer in
-// view space, and on a hit reprojects that pixel into the previous frame with its motion
-// vector. Roughness never comes into it: this traces the mirror direction and reports what it
-// found, and the forward shader decides how much of it a surface takes.
+// A pixel takes its position from the depth pre-pass and its normal and roughness from the
+// normal one, reflects the view direction, and marches the depth buffer. The march is across
+// the *screen*, a fixed number of pixels at a time, with the ray's depth carried along it
+// perspective-correctly (McGuire and Mara, "Efficient GPU Screen-Space Ray Tracing", 2014).
+// Marching in view space a fixed distance at a time, which this used to do, spends its steps
+// by the metre rather than by the pixel: a ray across a floor toward the horizon covers a few
+// pixels in dozens of steps, and one up to a lamp overhead covers hundreds of pixels in the
+// same dozens, passes clean under the lamp between two of them, and leaves a black slash
+// through its reflection.
+//
+// A step is a hit when the ray's depth *over the step* reaches the surface in that pixel and
+// was not already more than a thickness behind it: testing the span rather than its end is
+// what catches a ray that went from in front of a thin thing to behind it in one stride. The
+// hit is then halved between the step before and the step after until it sits on the surface.
+// The first stride is shortened by a fraction that changes with the pixel and the frame, so
+// what banding the stride leaves is grain the temporal anti-aliasing takes out, not contours.
+//
+// Roughness never bends the ray: this traces the mirror direction and reports what it found,
+// and the forward shader decides how much of it a surface takes. What it found is written
+// premultiplied by how much it is to be believed, because the forward shader reads this at
+// twice the resolution through a filter, and a filter across the edge of a reflection
+// otherwise mixes in the black of the texel beside it that found nothing.
 
 struct SsrParams {
     inverse_projection: mat4x4<f32>,
     projection: mat4x4<f32>,
+    // The rotation from world space to view space, for the pre-pass normals.
+    view: mat4x4<f32>,
     // x: steps, y: thickness in meters, z: how far a ray may travel, w: 1 when the previous
     // frame's colour is worth reading
     settings: vec4<f32>,
     // xy: size of a reflection texel in UV, zw: depth texture size in pixels
     texel: vec4<f32>,
+    // x: the frame counter, for the jitter
+    frame: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> params: SsrParams;
@@ -30,8 +51,11 @@ struct SsrParams {
 @group(0) @binding(2) var previous_colour: texture_2d<f32>;
 @group(0) @binding(3) var velocity_texture: texture_2d<f32>;
 @group(0) @binding(4) var colour_sampler: sampler;
+// The pre-pass normals: octahedral in rg, roughness in b.
+@group(0) @binding(5) var normal_texture: texture_2d<f32>;
 
 #include "common/depth.wgsl"
+#include "common/octahedral.wgsl"
 
 fn depth_texel(pixel: vec2<i32>) -> f32 {
     return unpack_depth(textureLoad(depth_texture, pixel, 0));
@@ -65,33 +89,16 @@ fn position_at(pixel: vec2<i32>) -> vec3<f32> {
     return position.xyz / position.w;
 }
 
-// The view-space normal from neighbouring depths, using the neighbour on the flatter side so
-// edges don't bend it. The same reconstruction ao.wgsl does: there is no normal buffer, and a
-// pre-pass that wrote one would cost every frame that uses the depth for anything else.
-fn view_normal(pixel: vec2<i32>, center: vec3<f32>) -> vec3<f32> {
-    let right = position_at(pixel + vec2<i32>(1, 0)) - center;
-    let left = center - position_at(pixel - vec2<i32>(1, 0));
-    let down = position_at(pixel + vec2<i32>(0, 1)) - center;
-    let up = center - position_at(pixel - vec2<i32>(0, 1));
-    // At the screen's edges only the inner neighbour exists.
-    let last = vec2<i32>(params.texel.zw) - vec2<i32>(1);
-    let use_right = pixel.x <= 0 || (pixel.x < last.x && abs(right.z) < abs(left.z));
-    let use_down = pixel.y <= 0 || (pixel.y < last.y && abs(down.z) < abs(up.z));
-    let horizontal = select(left, right, use_right);
-    let vertical = select(up, down, use_down);
-    let n = normalize(cross(vertical, horizontal));
-    return select(-n, n, dot(n, -center) > 0.0);
+// How far in front of the camera the surface in a pixel is, in meters.
+fn scene_distance(pixel: vec2<f32>) -> f32 {
+    return -position_at(vec2<i32>(pixel)).z;
 }
 
-// Where a view-space point lands on the screen, in UV.
-fn project(position: vec3<f32>) -> vec3<f32> {
-    let clip = params.projection * vec4<f32>(position, 1.0);
-    let ndc = clip.xyz / max(clip.w, 1e-6);
-    return vec3<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5, ndc.z);
-}
-
-fn on_screen(uv: vec2<f32>) -> bool {
-    return all(uv >= vec2<f32>(0.0)) && all(uv <= vec2<f32>(1.0));
+// Interleaved gradient noise (Jimenez 2014), turned by the frame: a different fraction of a
+// stride in every pixel and every frame, with no two neighbours alike.
+fn stride_jitter(pixel: vec2<f32>) -> f32 {
+    let turned = pixel + 5.588238 * (params.frame.x % 64.0);
+    return fract(52.9829189 * fract(dot(turned, vec2<f32>(0.06711056, 0.00583715))));
 }
 
 @fragment
@@ -103,65 +110,122 @@ fn fs_reflect(in: VertexOut) -> @location(0) vec4<f32> {
         return vec4<f32>(0.0);
     }
     let origin = position_at(pixel);
-    let normal = view_normal(pixel, origin);
-    let direction = reflect(normalize(origin), normal);
+    let packed = textureLoad(normal_texture, pixel, 0);
+    let normal = normalize((params.view * vec4<f32>(octahedral_decode(packed.rg), 0.0)).xyz);
+    let incident = normalize(origin);
+    if dot(normal, incident) >= 0.0 {
+        return vec4<f32>(0.0);
+    }
+    let direction = reflect(incident, normal);
     // A ray coming back toward the camera has nothing on screen to show, and is where
     // screen-space reflections look worst.
     let toward_camera = clamp(direction.z, 0.0, 1.0);
     if toward_camera > 0.75 {
         return vec4<f32>(0.0);
     }
-    let steps = i32(params.settings.x);
+
+    // The ray, from just off the surface to as far as it may go, stopped short of the camera's
+    // own plane if it is headed there: behind the eye there is no screen to march across.
+    let start = origin + normal * (0.01 + 0.002 * -origin.z);
+    var reach = params.settings.z;
+    if direction.z > 0.0 {
+        reach = min(reach, (-start.z - 0.05) / direction.z);
+    }
+    if reach <= 0.0 {
+        return vec4<f32>(0.0);
+    }
+    let end = start + direction * reach;
+
+    // Both ends on the screen, in pixels, with what is needed to carry depth between them:
+    // 1/w is linear across the screen, and so is z/w, so z is their quotient at any point.
+    let size = params.texel.zw;
+    let clip0 = params.projection * vec4<f32>(start, 1.0);
+    let clip1 = params.projection * vec4<f32>(end, 1.0);
+    let k0 = 1.0 / clip0.w;
+    let k1 = 1.0 / clip1.w;
+    let p0 = (clip0.xy * k0 * vec2<f32>(0.5, -0.5) + vec2<f32>(0.5)) * size;
+    let p1 = (clip1.xy * k1 * vec2<f32>(0.5, -0.5) + vec2<f32>(0.5)) * size;
+    let q0 = start.z * k0;
+    let q1 = end.z * k1;
+    let span = p1 - p0;
+    let pixels = max(abs(span.x), abs(span.y));
+    if pixels < 1.0 {
+        return vec4<f32>(0.0);
+    }
+    // How much of the ray is on the screen: the rest is not worth a step.
+    var visible = 1.0;
+    if span.x > 0.0 { visible = min(visible, (size.x - 1.0 - p0.x) / span.x); }
+    if span.x < 0.0 { visible = min(visible, (0.0 - p0.x) / span.x); }
+    if span.y > 0.0 { visible = min(visible, (size.y - 1.0 - p0.y) / span.y); }
+    if span.y < 0.0 { visible = min(visible, (0.0 - p0.y) / span.y); }
+    visible = clamp(visible, 0.0, 1.0);
+
+    let steps = max(params.settings.x, 1.0);
     let thickness = params.settings.y;
-    let reach = params.settings.z;
-    let step = reach / f32(steps);
-    var travelled = step;
-    var hit = vec2<f32>(0.0);
+    // As many pixels a step as it takes to cover what is visible, and never less than one.
+    let stride = max(pixels * visible / steps, 1.0);
+    let count = i32(min(steps, pixels * visible / stride));
+    let dt = stride / pixels;
+
+    var t = dt * (0.25 + 0.75 * stride_jitter(in.position.xy));
+    var before = -start.z;
     var found = false;
-    for (var i = 0; i < steps; i++) {
-        let point = origin + direction * travelled;
-        let screen = project(point);
-        if !on_screen(screen.xy) || screen.z <= 0.0 {
-            break;
-        }
-        let surface = position_at(vec2<i32>(screen.xy * params.texel.zw));
-        // The camera looks down -Z, so a surface in front of the ray has the greater z.
-        let behind = surface.z - point.z;
-        if behind > 0.0 && behind < thickness {
-            // Halve the last step a few times, so the hit lands on the surface rather than
-            // wherever the march happened to stop.
-            var near = travelled - step;
-            var far = travelled;
-            for (var refine = 0; refine < 5; refine++) {
-                let middle = (near + far) * 0.5;
-                let at = project(origin + direction * middle);
-                let between = position_at(vec2<i32>(at.xy * params.texel.zw)).z
-                    - (origin + direction * middle).z;
-                if between > 0.0 && between < thickness {
-                    far = middle;
-                } else {
-                    near = middle;
-                }
-            }
-            hit = project(origin + direction * far).xy;
+    var low = 0.0;
+    var high = 0.0;
+    for (var i = 0; i < count; i++) {
+        let p = p0 + span * t;
+        let ray = -(mix(q0, q1, t) / mix(k0, k1, t));
+        let surface = scene_distance(p);
+        // The ray's depth over this step, against the surface: reached it, and was not
+        // already more than a thickness past it. The thickness grows with the stride's own
+        // depth, since a long step may honestly pass that far behind a thin edge.
+        let nearer = min(before, ray);
+        let further = max(before, ray);
+        if further >= surface && nearer <= surface + thickness + (further - nearer) {
+            low = t - dt;
+            high = t;
             found = true;
             break;
         }
-        travelled += step;
+        before = ray;
+        t += dt;
     }
     if !found {
         return vec4<f32>(0.0);
     }
-    // What was at that pixel in the previous frame, which is the colour the hit surface had.
-    let motion = textureLoad(velocity_texture, clamp_pixel(vec2<i32>(hit * params.texel.zw)), 0).rg;
-    let previous = hit - motion;
-    if !on_screen(previous) {
+    // Halve the step until the hit sits on the surface rather than wherever the march stopped.
+    low = max(low, 0.0);
+    for (var refine = 0; refine < 6; refine++) {
+        let middle = (low + high) * 0.5;
+        let p = p0 + span * middle;
+        let ray = -(mix(q0, q1, middle) / mix(k0, k1, middle));
+        if ray >= scene_distance(p) {
+            high = middle;
+        } else {
+            low = middle;
+        }
+    }
+    let hit_pixel = p0 + span * high;
+    let hit_ray = -(mix(q0, q1, high) / mix(k0, k1, high));
+    // A hit that is still well behind what is there went behind it, not into it.
+    if hit_ray - scene_distance(hit_pixel) > thickness {
         return vec4<f32>(0.0);
     }
-    // Confidence: out over the screen's edges, and down as the ray turns back toward the
-    // camera, so reflections fade instead of cutting off.
+    let hit = hit_pixel / size;
+
+    // What was at that pixel in the previous frame, which is the colour the hit surface had.
+    // The motion is in normalized device coordinates: twice a UV's span, and y the other way.
+    let motion = textureLoad(velocity_texture, clamp_pixel(vec2<i32>(hit_pixel)), 0).rg;
+    let previous = hit - motion * vec2<f32>(0.5, -0.5);
+    if any(previous < vec2<f32>(0.0)) || any(previous > vec2<f32>(1.0)) {
+        return vec4<f32>(0.0);
+    }
+    // Confidence: out over the screen's edges, down as the ray turns back toward the camera,
+    // and out over the last of its reach, so reflections fade instead of cutting off.
     let edge = min(min(hit.x, 1.0 - hit.x), min(hit.y, 1.0 - hit.y));
-    let confidence = clamp(edge * 10.0, 0.0, 1.0) * (1.0 - toward_camera / 0.75);
+    let confidence = clamp(edge * 10.0, 0.0, 1.0)
+        * (1.0 - toward_camera / 0.75)
+        * clamp((1.0 - high) * 8.0, 0.0, 1.0);
     let colour = textureSampleLevel(previous_colour, colour_sampler, previous, 0.0).rgb;
-    return vec4<f32>(colour, confidence);
+    return vec4<f32>(colour * confidence, confidence);
 }

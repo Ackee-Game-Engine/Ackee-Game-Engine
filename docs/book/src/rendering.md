@@ -774,6 +774,15 @@ Without ray queries — and with `mode: ScreenSpace`, on any GPU — the engine 
 depth of the frame it is about to draw and the colours of the one before it, so what a
 reflection shows is one frame old. That is what screen-space reflections always are.
 
+The march is across the screen, a fixed number of pixels at a time, with the ray's depth
+carried along it perspective-correctly; `steps` is how many strides a ray gets, and the stride
+is whatever covers the part of it that is on screen, never less than a pixel. A stride is a hit
+when the ray's depth *over* it reaches the surface in that pixel without already being more
+than `thickness` behind it, and the hit is then halved back onto the surface. The first stride
+is shortened by an amount that changes with the pixel and the frame, so what banding a long
+stride leaves is grain, which temporal anti-aliasing takes out. The surface's normal and
+roughness come from the pre-pass, normal maps included.
+
 They are only ever part of the answer. A ray that leaves the screen, finds nothing, or points
 back at the camera has nothing to show, and the surface falls back to the reflection probes and
 then the sky. Where both paths are on, the traced result comes first and the screen-space one
@@ -788,6 +797,41 @@ denoiser widens with roughness, so it carries to 0.8 whatever this says. Past th
 and the prefiltered sky say much the same thing for a fraction of the cost.
 
 Ambient occlusion, if you have it on, also dims the sky's reflection in creases.
+
+#### Keeping them still
+
+One ray a pixel a frame is grain, and grain that changes every frame is flicker. Three things
+stand between the rays and the picture.
+
+**The denoiser** takes the traced frame and last frame's result. A ray far brighter than its
+neighbours found - one sample of a lobe that happened to land on a lamp - is pulled back to
+them before it can get into the history. The history is looked up where the reflection's
+*image* was, which is not where the thing reflected was: the image of a lamp in a floor lies
+under the floor, on the line of sight, as far past the surface as the ray went to reach the
+lamp, and that point is what is reprojected. It is read through a filter, clamped to the spread
+of this frame's neighbourhood so that a history that does not belong is thrown out, trusted less
+the further the clamp had to move it, and blended so that bright samples move the result less
+than dim ones. Then an a-trous filter runs three times at steps of one, two and four texels,
+wider on rougher surfaces and on pixels with little history, stopped at edges in depth, in
+normal, and in the reflection's own brightness - scaled by how grainy the neighbourhood is, so
+the grain goes and a lamp's reflection keeps a lamp's shape.
+
+**At half resolution** each traced texel stands for four pixels, and traces a different one of
+them each frame. Always tracing the same one would leave every edge in a reflection stepped two
+pixels at a time however long it accumulated.
+
+**Temporal anti-aliasing** clips a pixel's history to the mean and spread of its
+neighbourhood, and where reflections were traced it looks for a smooth surface's history in two
+places: where the surface was, and where the reflection in it was. Walk toward a lamp's
+reflection in a polished floor and the floor streams past while the image hardly moves; fetched
+as floor, the image fails the clip and is thrown away for as long as you keep walking. The
+reflection's history is kept only where it fits much better than the surface's.
+
+What the content can do is most of it, all the same. A reflection ray scattered by a rough
+surface has to *find* the lights, and the smaller and brighter they are the more rarely it
+does: a floor of roughness 0.2 under light strips a few pixels wide and several times brighter
+than white is speckle no denoiser will settle. Make what should mirror nearly a mirror, make
+lights wide and let bloom do the glowing, and put everything else past `max_roughness`.
 
 #### Seeing what the rays did
 

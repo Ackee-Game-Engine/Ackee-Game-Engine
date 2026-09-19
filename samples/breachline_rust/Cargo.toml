@@ -1,0 +1,18 @@
+[package]
+name = "breachline_rust"
+description = "Breachline, a first-person shooter with menus, key bindings, graphics options and save games: gameplay written in Rust."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+# rlib too, so `ackee package --static` can link the module into a player.
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+ackee.workspace = true
+
+[lints]
+workspace = true

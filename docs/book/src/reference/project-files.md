@@ -18,6 +18,7 @@ title = "Ackee Blaster (Rust)"          # default: the project name
 width = 1280
 height = 720
 vsync = true
+close_on_escape = true     # false for a game with a pause menu of its own, which then offers quitting
 
 [engine]
 threads = 8                # engine worker threads; omitted, available parallelism minus one.

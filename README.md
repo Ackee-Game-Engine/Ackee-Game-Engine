@@ -5,7 +5,7 @@
 
 A 3D and 2D game engine written in Rust, inspired by Unity and Unreal. Write gameplay code in **C++** or **Rust**, whichever you prefer.
 
-> **Status:** Phases 0–10 and 12–19 are done, and Phase 20 (digital humans) is next. macOS and Web (Phase 11) are deferred while development focuses on Windows. The most recent phase is **19, photorealistic rendering**: a computed sky and atmosphere, volumetric fog, soft and contact shadows, area lights with IES profiles, the glTF material extensions, subsurface scattering, a physical camera with exposure, depth of field and motion blur, tonemapping and colour grading, render volumes, decals, mesh LODs and `ackee render` for offline capture. Its sample, the villa, renders at 1080p in a mean of 5.5 ms on an RTX 4070 ([docs/perf.md](docs/perf.md)). The scripting API is at **1.10**. See [docs/ROADMAP.md](docs/ROADMAP.md) for every phase and what each left open.
+> **Status:** Phases 0–10 and 12–19 are done, and Phase 20 (digital humans) is next. macOS and Web (Phase 11) are deferred while development focuses on Windows. The most recent phase is **19, photorealistic rendering**: a computed sky and atmosphere, volumetric fog, soft and contact shadows, area lights with IES profiles, the glTF material extensions, subsurface scattering, a physical camera with exposure, depth of field and motion blur, tonemapping and colour grading, render volumes, decals, mesh LODs and `ackee render` for offline capture. Its sample, the villa, renders at 1080p in a mean of 5.5 ms on an RTX 4070 ([docs/perf.md](docs/perf.md)). The scripting API is at **1.13**. See [docs/ROADMAP.md](docs/ROADMAP.md) for every phase and what each left open.
 
 **Documentation:** [the Ackee book](docs/book/src/SUMMARY.md) (build it with `mdbook build docs/book`, or run the *Publish the book* workflow to put it on GitHub Pages).
 
@@ -27,7 +27,7 @@ A 3D and 2D game engine written in Rust, inspired by Unity and Unreal. Write gam
 
 ## Play the samples
 
-Each sample is the same game written twice, and CI checks that both versions play and render identically.
+Each sample is the same game written twice, and CI checks that both versions play and render identically. The exception is Breachline, a work in progress that is in Rust only so far.
 
 ![Ackee Blaster running in the editor](docs/book/src/images/blaster.png)
 
@@ -61,6 +61,12 @@ Each sample is the same game written twice, and CI checks that both versions pla
 
 ![The night market sample](docs/book/src/images/night_market.png)
 
+**Breachline** (a whole game, *work in progress*): [samples/breachline_rust](samples/breachline_rust/src/lib.rs), with [samples/breachline_assets](samples/breachline_assets/level.ron). A first-person shooter aboard a derelict freighter: five sectors of machines to clear on the way to the reactor and the Warden that runs them, three weapons, door consoles that checkpoint the game, and a HUD with a compass, shields and hit indicators. It is the one sample that is a game from its title screen to its end screen, and what it is for is everything round the shooting: a main menu with Continue, New Game and Load; a pause menu with three save slots that say what is in them; an options menu with rebindable keys, graphics settings, window size and a render resolution apart from the window's, where nothing changes until Apply; and every widget answering to the mouse and the keyboard alike. It is also where the engine's graphics settings, mouse look, player settings, scene reload and mouse recordings (scripting API 1.11 to 1.13) came from.
+
+Still open: it is in Rust only, so it is not yet in `samples/parity.toml`; the sectors past the cargo bay and the Warden fight have been built but not played through; and the level is primitives with materials on them, with no art pass.
+
+![Breachline](docs/book/src/images/breachline.png)
+
 ```bash
 cargo build -p ackee_cli -p ackee_player
 ```
@@ -77,7 +83,11 @@ target/debug/ackee run samples/lights_rust
 target/debug/ackee run samples/villa_rust
 ```
 
-Blaster: **arrows/WASD** to fly, **Space** to fire, **R** to restart. Demo: **WASD** or arrows to move, **Space** to jump, **Q/E** to orbit the camera, **F5** quick save, **F9** quick load. **Esc** quits any of them. [The samples](docs/book/src/samples.md) chapter of the book covers each one.
+```bash
+target/debug/ackee run samples/breachline_rust
+```
+
+Blaster: **arrows/WASD** to fly, **Space** to fire, **R** to restart. Demo: **WASD** or arrows to move, **Space** to jump, **Q/E** to orbit the camera, **F5** quick save, **F9** quick load. **Esc** quits any of them but Breachline, where it pauses and the pause menu has the way out: **WASD** and the mouse, **Space** to jump, **Shift** to sprint, **Mouse 1** to fire, **R** to reload, **E** for door consoles, **1 2 3** and **Q** for weapons, all of which its options menu can rebind. [The samples](docs/book/src/samples.md) chapter of the book covers each one.
 
 Watch a recorded run instead of playing:
 ```bash
@@ -187,7 +197,7 @@ The running game swaps in the new code. Properties you changed at runtime keep t
 | `sdk/cpp/` | C++20+ SDK (headers, optional `import ackee;` module, CMake package) |
 | `runtime/ackee_player/` | Standalone game player |
 | `runtime/ackee_server/` | Dedicated server for networked games |
-| `samples/` | Samples and demos, each in both Rust and C++; `samples/parity.toml` lists the ones CI compares |
+| `samples/` | Samples and demos, each in both Rust and C++ (Breachline, a work in progress, in Rust only so far); `samples/parity.toml` lists the ones CI compares |
 | `scripts/` | Local CI (`ci-local.sh`), the C++ compiler matrix and the Downlevel tier run |
 | `docs/` | The Ackee book (`docs/book`), architecture, roadmap, performance measurements (`perf.md`) and decision records (`adr/`) |
 

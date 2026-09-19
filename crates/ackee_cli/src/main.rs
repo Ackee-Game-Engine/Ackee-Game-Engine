@@ -296,6 +296,9 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
     if !window.vsync {
         command.arg("--no-vsync");
     }
+    if !window.close_on_escape {
+        command.arg("--keep-open-on-escape");
+    }
     if project.manifest.physics.deterministic {
         command.arg("--require-deterministic");
     }

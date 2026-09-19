@@ -1,6 +1,6 @@
 # The samples
 
-Every sample exists in both languages. The two versions share their assets and scene, and CI
+Every sample but the newest exists in both languages. The two versions share their assets and scene, and CI
 checks that they play and render identically. The demo also exists as graphs alone
 (`samples/demo_graph`), held to the same check.
 
@@ -20,6 +20,7 @@ checks that they play and render identically. The demo also exists as graphs alo
 | Gallery (virtual geometry) | `samples/gallery_rust` | `samples/gallery_cpp` | Sixteen statues of a quarter of a million triangles each, streamed a page at a time and drawn at whatever detail the frame can resolve: a cluster DAG cut on the GPU, a visibility buffer shaded once a pixel, statues turning on their pedestals and a spot light sweeping the hall |
 | Villa (photoreal) | `samples/villa_rust` | `samples/villa_cpp` | A terrace at golden hour under a computed sky: volumetric shafts through a colonnade, soft and contact shadows from a four-degree sun, the glTF material extensions one prop at a time, a rect panel and an IES downlight indoors, a render volume that takes two stops off on the way in, and a physical camera pulling focus |
 | Character studio | `samples/character_rust` | `samples/character_cpp` | A skinned figure under portrait lighting: a procedural body and face with baked base colour, normal, roughness and occlusion maps, alpha-cut hair, image-based lighting from a studio HDR, three shadowing spot lights, ambient occlusion and TAA, and a turntable camera |
+| Breachline (FPS, work in progress) | `samples/breachline_rust` | not yet | A whole small game: a main menu with New Game, Continue and Load, a pause menu with save slots, an options menu with rebindable keys, graphics settings, window size and a render resolution apart from the window's, all clickable; mouse look, three weapons, four kinds of machine and a boss, a HUD with a compass, checkpoints |
 
 ## Demo
 
@@ -379,6 +380,70 @@ target/debug/ackee render samples/villa_rust --out frames/ \
 
 Components: `Photographer`, `FanSpin`, `Stroll`.
 Assets: `samples/villa_assets`.
+
+## Breachline
+
+```bash
+target/debug/ackee run samples/breachline_rust
+```
+
+![Breachline](images/breachline.png)
+
+A first-person shooter, and the one sample that is a game from its title screen to its end
+screen rather than a demonstration of one thing. You board the freighter *Halcyon Drift* at its
+docking ring and fight the ship's machines sector by sector - cargo bay, spine, crew deck - to
+the reactor, where the Warden that runs them lives. Clearing a sector unlocks the console by its
+door; opening the door checkpoints the game.
+
+WASD and the mouse, Space to jump, Shift to sprint, Mouse 1 (or Left Ctrl) to fire, R to
+reload, E for door consoles, F for the flashlight, 1 2 3 and Q for weapons, Esc to pause. All of
+them but Esc are the player's to change.
+
+What it is for is everything round the shooting:
+
+- **It starts at a main menu**: Continue, New Game, Load Game, Options, Quit to Desktop, with
+  the ship turning slowly behind it. `Continue` loads whichever slot was saved last, which it
+  finds by reading a stamp out of each with `save_peek`.
+- **The pause menu** has Continue, Save Game, Load Game, Options, Return to Main Menu and Close
+  to Desktop. Three slots and the checkpoint; each row says where that save is, how long in,
+  and the score, read out of the file without loading it.
+- **Every widget takes the mouse and the keyboard.** `ui.rs` is a small immediate-mode layer
+  over `ui_rect` and `ui_text` - buttons, cyclers, sliders you can drag - in which moving the
+  mouse over a widget and arrowing to it are the same thing, so the two never disagree.
+- **Key bindings**: two per action, keys or mouse buttons. Click a cell and press something; a
+  key already in use moves to the new action. The HUD's prompts name whatever is bound.
+- **Nothing changes until Apply.** The options screens edit a copy; Apply puts it in force in
+  the frame it is pressed - from the pause menu the ship behind the menu changes as you watch -
+  and Back without Apply throws the copy away.
+- **Graphics options**: quality presets and the settings under them through `set_graphics` -
+  reflections off, screen-space or ray traced, and at half or full detail - with anything the
+  GPU refuses shown as refused; the window's size through `set_resolution`;
+  and a **render resolution** - 540p to 2160p, or native - which sets `render_scale` to that
+  height over the window's. The scene is rendered at that size and scaled up, and the menus and
+  HUD stay at the window's, so dropping the render resolution never blurs the text.
+- **Options outlive saves.** They are the engine's player settings (`ctx.setting`), kept
+  beside the saves and not in them, and go back on top of whatever rendering settings a
+  loaded save brings with its scene.
+- **New Game and Return to Main Menu reload the scene** (`ctx.reload_scene`) rather than put
+  the ship back by hand. A global the scene does not name, `boot`, is carried across the
+  reload and tells the component that wakes up in the fresh scene which of the two it was.
+- **Its replays use the mouse.** `replays/mouse.ron` clicks through Options, the graphics tab,
+  the render resolution and Apply, then New Game, turns and fires with the mouse, pauses, and
+  clicks Close to Desktop - which ends the run.
+
+The whole game is one component, `Game`, on the player. Everything that moves - 21 machines,
+40 bolts, tracers, explosions - is in the scene from the start and parked below the deck, so
+nothing is spawned while playing and a save is just where things are plus a few dozen globals.
+`scripts/make_breachline_level.py` writes the scene and the code's layout tables from one
+description, so they cannot disagree; `scripts/make_breachline_sounds.py` synthesizes every
+sound.
+
+It is a work in progress. It is in Rust only so far, so it is not yet in
+`samples/parity.toml`; the sectors past the cargo bay and the Warden fight have been built but
+not played through; and the level is primitives with materials on them, with no art pass.
+
+Components: `Game`.
+Assets: `samples/breachline_assets`.
 
 ## Watching a recorded run
 

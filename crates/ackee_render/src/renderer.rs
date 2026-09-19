@@ -1047,6 +1047,14 @@ pub struct Renderer {
     last_cluster_inputs: Option<(BoundsInputs, Vec<CullLight>)>,
     shadow_light_layout: wgpu::BindGroupLayout,
     material_layout: wgpu::BindGroupLayout,
+    /// Whether [`Self::material_layout`] has the packed layer map, the height map and the
+    /// detail normal in it -- the three the Downlevel tier has no sampled-texture slots for.
+    ///
+    /// Decided once, when the layout is built, and never read from `caps` again.
+    /// `set_tier(Downlevel)` on a device that detected Full moves the tier and leaves the
+    /// layout where it was, so a bind group that followed the tier would be built with ten
+    /// entries against a layout of thirteen and the device would refuse it.
+    material_surface_maps: bool,
     /// Named values every material shader reads, in one uniform every material points at.
     parameters: crate::parameters::MaterialParameterTable,
     /// Depth of field and motion blur.
@@ -1391,7 +1399,8 @@ impl Renderer {
             .as_ref()
             .unwrap_or(&frame_layout_downlevel);
         let parameters = crate::parameters::MaterialParameterTable::new(&device);
-        let material_entries = material_layout_entries(caps.tier == Tier::Full);
+        let material_surface_maps = caps.tier == Tier::Full;
+        let material_entries = material_layout_entries(material_surface_maps);
         let material_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("ackee material layout"),
             entries: &material_entries,
@@ -1862,6 +1871,7 @@ impl Renderer {
             height,
             scene,
             material_layout,
+            material_surface_maps,
             parameters,
             camera_effects,
             subsurface,
@@ -3776,8 +3786,8 @@ impl Renderer {
                 resource: wgpu::BindingResource::TextureView(views[6]),
             },
         ];
-        // The three the Downlevel tier's layout leaves out (see `material_layout`).
-        if self.caps.tier == Tier::Full {
+        // The three the Downlevel tier's layout leaves out (see `material_surface_maps`).
+        if self.material_surface_maps {
             entries.extend((10..=12).map(|binding| wgpu::BindGroupEntry {
                 binding,
                 resource: wgpu::BindingResource::TextureView(views[binding as usize - 3]),

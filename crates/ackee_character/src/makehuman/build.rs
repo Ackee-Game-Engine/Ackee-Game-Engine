@@ -880,17 +880,21 @@ impl Library {
             part.mesh.positions = to_world(&gather(&part.source, fitted), figure.lift);
         }
         let mut iris_centre = [0.5, 0.5];
-        let mut iris_span = 1.0f32;
+        let mut iris_pupil = crate::skin::PAINTED_PUPIL;
         if let Some(index) = PARTS.iter().position(|part| part.kind == PartKind::Eyes) {
             let part = &mut parts[index];
             let island = eyeball_island(&part.mesh);
-            close_eyeballs(&mut part.mesh, &mut part.source);
-            project_eye_uvs(&mut part.mesh);
-            // The painting is read only to find the eyeball in it; the pack crops every eye map
-            // to that and the character wears those.
+            let corneas = close_eyeballs(&mut part.mesh, &mut part.source);
+            project_eye_uvs(&mut part.mesh, &corneas);
+            // The painting is read to find the eyeball in it and to measure the pupil somebody
+            // painted, which is the number the template dilates the iris around. The pack
+            // rewrites every eye map into the same chart and the character wears those.
+            if let Some(painting) = &part.image {
+                let found = painted_iris(painting, island);
+                iris_pupil = (found.pupil / found.iris.max(1e-3)).clamp(0.12, 0.60);
+            }
             part.image = None;
             iris_centre = crate::figure::IRIS_CENTRE;
-            iris_span = 1.0;
             self.eye_crop = Some(island);
         }
 
@@ -946,6 +950,11 @@ impl Library {
             );
         }
 
+        open_the_lids(&mut body, &targets[0]);
+        for (part, list) in parts.iter_mut().zip(&targets[1..]) {
+            open_the_lids(&mut part.mesh, list);
+        }
+
         crate::surface::smooth_normals(&mut body);
         crate::surface::finish(&mut body);
         for part in &mut parts {
@@ -962,8 +971,11 @@ impl Library {
             parts,
             skeleton,
             morph_names,
-            iris_centre,
-            crate::figure::IRIS_RADIUS[0] * iris_span,
+            IrisChart {
+                centre: iris_centre,
+                radius: crate::figure::IRIS_RADIUS[0],
+                pupil: iris_pupil,
+            },
         );
         let mut base = HumanBase::from_model(name, model).map_err(|error| MakeHumanError::Rig {
             message: error.to_string(),
@@ -1090,7 +1102,8 @@ fn eyeball_island(mesh: &MeshData) -> ([f32; 2], [f32; 2]) {
 /// So the domes go, and the hole each leaves is capped with a fan to a point on the sphere the
 /// rest of the shell describes. What is left is a closed eyeball with an iris on the front of
 /// it, which is what an eye is and what the `Eye` template shades.
-fn close_eyeballs(mesh: &mut MeshData, source: &mut Vec<u32>) {
+fn close_eyeballs(mesh: &mut MeshData, source: &mut Vec<u32>) -> Vec<Cornea> {
+    let mut corneas: Vec<Cornea> = Vec::new();
     let islands = islands(mesh);
     let count = islands.iter().copied().max().map_or(0, |last| last + 1);
     let mut sizes: Vec<(usize, usize)> = (0..count)
@@ -1103,7 +1116,7 @@ fn close_eyeballs(mesh: &mut MeshData, source: &mut Vec<u32>) {
         .collect();
     sizes.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
     if sizes.len() < 2 {
-        return;
+        return corneas;
     }
     let keep = [sizes[0].1, sizes[1].1];
 
@@ -1121,7 +1134,9 @@ fn close_eyeballs(mesh: &mut MeshData, source: &mut Vec<u32>) {
     }
     let mut indices: Vec<u32> = mesh
         .indices
-        .as_chunks::<3>().0.iter()
+        .as_chunks::<3>()
+        .0
+        .iter()
         .filter_map(|triangle| {
             let moved: Vec<u32> = triangle
                 .iter()
@@ -1195,6 +1210,30 @@ fn close_eyeballs(mesh: &mut MeshData, source: &mut Vec<u32>) {
             .sum::<f32>()
             / loop_of.len() as f32;
         let apex = ball + (centre - ball).normalize_or(Vec3::NEG_Z) * radius;
+        // Where this eye looks, which is the one thing about an eyeball that cannot be guessed
+        // from its bounding box. The hole the cornea plugged is the pupil, so the plane its rim
+        // lies in is square to the optical axis and the rim's own normal *is* that axis --
+        // measured rather than assumed, because MakeHuman's eyeballs are not modelled looking
+        // straight down -Z and a chart drawn as though they were puts the pupil behind a lid.
+        // Newell's method, which needs no vertex to be in general position.
+        let mut normal = Vec3::ZERO;
+        for corner in 0..loop_of.len() {
+            let a = Vec3::from(positions[loop_of[corner] as usize]);
+            let b = Vec3::from(positions[loop_of[(corner + 1) % loop_of.len()] as usize]);
+            normal += Vec3::new(
+                (a.y - b.y) * (a.z + b.z),
+                (a.z - b.z) * (a.x + b.x),
+                (a.x - b.x) * (a.y + b.y),
+            );
+        }
+        let normal = normal.normalize_or(Vec3::NEG_Z);
+        corneas.push(Cornea {
+            centre,
+            forward: match normal.dot(centre - ball) >= 0.0 {
+                true => normal,
+                false => -normal,
+            },
+        });
         let slot = positions.len() as u32;
         positions.push(apex.to_array());
         uvs.push([0.0, 0.0]);
@@ -1211,18 +1250,57 @@ fn close_eyeballs(mesh: &mut MeshData, source: &mut Vec<u32>) {
     mesh.uvs = uvs;
     mesh.indices = indices;
     *source = kept;
+    corneas.sort_by(|a, b| a.centre.x.total_cmp(&b.centre.x));
+    corneas
 }
 
-/// How far round an eyeball MakeHuman's painting of it reaches, in degrees.
+/// How far open the base's lids are baked, as a weight on the two `eyeWide` shapes.
 ///
-/// Its iris is 0.269 of that painting across, so 0.538 of the way from the middle to the edge.
-/// The chart the eye is rewritten into puts the iris 0.105 of the way round the eyeball, which
-/// is 37.8 degrees off the pupil, so the painting's edge is at 37.8 / 0.538 of that.
-const EYE_REACH: f32 = 70.3;
+/// MakeHuman's neutral face has the upper lid sitting **on the pupil**: measured on the eye
+/// mesh, the highest point of the eyeball a lid leaves showing is eleven degrees below the
+/// optical axis, so the whole of the pupil and the top half of the iris are behind a lid before
+/// anything has blinked. What that looks like is a person who is falling asleep, and what it
+/// does to the `Eye` template is worse -- the mask the template calls the iris lands on the
+/// white, the pupil is never drawn at all, and the eye reads as a boiled egg however good the
+/// painting behind it is.
+///
+/// So the base is baked with the lids part way towards MakeHuman's own `eyeWide` and the shapes
+/// are left as they are: every expression is a delta from wherever the neutral is, so a blink
+/// still shuts the eye and a raise still raises it. The one thing it costs is that a full blink
+/// now travels a little further than the shape was authored to, which nothing can see.
+const LIDS_OPEN: f32 = 0.60;
 
-/// Gives each eyeball the texture coordinates the `Eye` template expects: **`u` once round the
-/// eyeball and `v` from its top to its bottom**, with the pupil at three quarters across and
-/// halfway down.
+/// Opens the lids of one mesh by [`LIDS_OPEN`] of its own `eyeWide` shapes.
+///
+/// A primitive with no such shape -- the eyeballs, the teeth, the tongue -- is left alone, which
+/// is the point: the lids move and the eye behind them does not.
+fn open_the_lids(mesh: &mut MeshData, targets: &[MorphTarget]) {
+    for target in targets {
+        if target.name != "eyeWideLeft" && target.name != "eyeWideRight" {
+            continue;
+        }
+        for (vertex, delta) in target.indices.iter().zip(&target.positions) {
+            let Some(position) = mesh.positions.get_mut(*vertex as usize) else {
+                continue;
+            };
+            for axis in 0..3 {
+                position[axis] += delta[axis] * LIDS_OPEN;
+            }
+        }
+    }
+}
+
+/// Where one eyeball's cornea was, and so which way that eye looks: the middle of the hole the
+/// dome plugged and the normal of the plane its rim lies in.
+#[derive(Debug, Clone, Copy)]
+struct Cornea {
+    centre: Vec3,
+    forward: Vec3,
+}
+
+/// Gives each eyeball the texture coordinates the `Eye` template expects: the ball **seen face
+/// on**, with the pupil in the middle of the chart. [`crate::figure::eye_uv`] is the projection
+/// and says why it is that one.
 ///
 /// MakeHuman's own layout cannot be used as it stands, and it is worth writing down why,
 /// because the failure is silent and looks like a shading bug. Its high-poly eye is a sclera
@@ -1233,7 +1311,7 @@ const EYE_REACH: f32 = 70.3;
 /// the sclera and the cornea in front of it -- read an eye map the way the template reads one,
 /// and [`remap_eye_chart`] rewrites MakeHuman's painting into that same chart so that what is
 /// on it is still the iris somebody painted.
-fn project_eye_uvs(mesh: &mut MeshData) {
+fn project_eye_uvs(mesh: &mut MeshData, corneas: &[Cornea]) {
     for side in [-1.0f32, 1.0] {
         let mut low = Vec3::splat(f32::MAX);
         let mut high = Vec3::splat(f32::MIN);
@@ -1248,60 +1326,260 @@ fn project_eye_uvs(mesh: &mut MeshData) {
         if low.x > high.x {
             continue;
         }
-        let centre = (low + high) * 0.5;
+        // The middle of the ball, not the middle of its bounding box: the shell is capped at
+        // the front and the cap bulges, so the box leans forward.
+        let centre = eyeball_centre(&mesh.positions, side, (low + high) * 0.5);
+        // Which way this eye looks. The cornea's rim is the measurement; -Z is only the
+        // fallback for a mesh that had no hole to cap, and it is the wrong answer for hm08 by
+        // eleven degrees -- which is the whole width of an iris, and is why the pupil used to
+        // sit behind the upper lid with the white of the eye where the iris should have been.
+        let forward = corneas
+            .iter()
+            .filter(|cornea| cornea.centre.x * side > 0.0)
+            .map(|cornea| cornea.forward)
+            .next()
+            .unwrap_or(Vec3::NEG_Z);
+        // The chart's own frame: the eye looks along -Z of it, +Y is up and +X is to its right.
+        let up = (Vec3::Y - forward * forward.dot(Vec3::Y)).normalize_or(Vec3::Y);
+        let right = forward.cross(up);
         for (position, uv) in mesh.positions.iter().zip(&mut mesh.uvs) {
             if position[0] * side <= 0.0 {
                 continue;
             }
-            let direction = (Vec3::from(*position) - centre).normalize_or(Vec3::NEG_Z);
-            // `u` is the way round about the figure's own up axis, with the face -- which is
-            // -Z -- at three quarters; `v` is the way down from the eyeball's top.
-            let around = direction.z.atan2(direction.x) / std::f32::consts::TAU;
-            uv[0] = around.rem_euclid(1.0);
-            uv[1] = (direction.y.clamp(-1.0, 1.0).acos()) / std::f32::consts::PI;
+            let direction = (Vec3::from(*position) - centre).normalize_or(forward);
+            *uv = crate::figure::eye_uv(Vec3::new(
+                direction.dot(right),
+                direction.dot(up),
+                -direction.dot(forward),
+            ));
         }
     }
 }
 
+/// The middle of an eyeball, as the point that makes its vertices most nearly a sphere.
+///
+/// Three rounds of Gauss-Newton from the bounding box's middle, which is plenty: the shell is
+/// already a sphere with a lid on it and the start is within a millimetre. It is worth doing at
+/// all because the whole eye chart is drawn about this point -- a millimetre out on an eleven
+/// millimetre ball is five degrees, and five degrees is the difference between two eyes looking
+/// at the lens and two eyes looking past it.
+fn eyeball_centre(positions: &[[f32; 3]], side: f32, start: Vec3) -> Vec3 {
+    let mut centre = start;
+    for _ in 0..3 {
+        let mut count = 0.0f32;
+        let mut mean_radius = 0.0f32;
+        let mut mean_direction = Vec3::ZERO;
+        let mut mean_position = Vec3::ZERO;
+        for position in positions.iter().filter(|p| p[0] * side > 0.0) {
+            let to = Vec3::from(*position) - centre;
+            let radius = to.length();
+            if radius < 1e-6 {
+                continue;
+            }
+            count += 1.0;
+            mean_radius += radius;
+            mean_direction += to / radius;
+            mean_position += Vec3::from(*position);
+        }
+        if count < 4.0 {
+            return centre;
+        }
+        mean_radius /= count;
+        mean_direction /= count;
+        mean_position /= count;
+        centre = mean_position - mean_radius * mean_direction;
+    }
+    centre
+}
+
+/// Where the pupil and the rim of the iris are in a painting of an eyeball, in its own pixels.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct PaintedIris {
+    centre: [f32; 2],
+    pupil: f32,
+    iris: f32,
+}
+
+/// Finds them, so that the chart can be drawn around the iris somebody painted rather than
+/// around the middle of the box its texture coordinates happen to fill.
+///
+/// The old chart trusted that box and it was 0.043 of the sheet out in `v`, which is eight
+/// degrees of eyeball -- enough that the mask the template calls the iris sat off the iris. The
+/// pupil is the one feature every one of these nine paintings has in the same form: a disc of
+/// near-black in the middle of a ring of colour. Finding it, and then the step up to the white
+/// around it, pins the chart to the painting rather than to the layout.
+fn painted_iris(painting: &ImageData, island: ([f32; 2], [f32; 2])) -> PaintedIris {
+    let (low, high) = island;
+    let width = painting.width as f32;
+    let height = painting.height as f32;
+    let box_low = [
+        (low[0] * width).floor().max(0.0) as u32,
+        (low[1] * height).floor().max(0.0) as u32,
+    ];
+    let box_high = [
+        (high[0] * width).ceil().min(width) as u32,
+        (high[1] * height).ceil().min(height) as u32,
+    ];
+    let luma = |x: u32, y: u32| {
+        let [r, g, b, _] = painting.pixel(x, y);
+        (f32::from(r) * 0.299 + f32::from(g) * 0.587 + f32::from(b) * 0.114) / 255.0
+    };
+    // The pupil: every pixel of the eyeball that is a hole rather than a colour. The threshold
+    // is low because a brown iris is dark -- at a sixth of white, the whole of one is under it
+    // and the "pupil" comes out three times the size it is.
+    let mut sum = [0.0f32; 2];
+    let mut count = 0.0f32;
+    let mut brightest: Vec<f32> = Vec::new();
+    for y in box_low[1]..box_high[1] {
+        for x in box_low[0]..box_high[0] {
+            let level = luma(x, y);
+            if level < PUPIL_BLACK {
+                sum[0] += x as f32 + 0.5;
+                sum[1] += y as f32 + 0.5;
+                count += 1.0;
+            }
+            brightest.push(level);
+        }
+    }
+    // What the white of this painting reads, as the level nine tenths of the eyeball is under.
+    brightest.sort_by(f32::total_cmp);
+    let sclera = brightest
+        .get(brightest.len() * 9 / 10)
+        .copied()
+        .unwrap_or(1.0);
+    let half = [
+        (high[0] - low[0]).max(1e-6) * width * 0.5,
+        (high[1] - low[1]).max(1e-6) * height * 0.5,
+    ];
+    let reach = half[0].min(half[1]);
+    if count < 16.0 {
+        // No hole to find: fall back to the middle of the box, and an iris of the proportions
+        // the rest of the library is painted at.
+        return PaintedIris {
+            centre: [
+                (low[0] + high[0]) * 0.5 * width,
+                (low[1] + high[1]) * 0.5 * height,
+            ],
+            pupil: reach * PAINTED_PUPIL_FALLBACK * ISLAND_IRIS,
+            iris: reach * ISLAND_IRIS,
+        };
+    }
+    let centre = [sum[0] / count, sum[1] / count];
+    let ray_at = |ray: u32| {
+        let angle = std::f32::consts::TAU * (f32::from(ray as u16) + 0.5) / 64.0;
+        angle.sin_cos()
+    };
+    let along = |sin: f32, cos: f32, at: f32| {
+        let x = (centre[0] + cos * at).clamp(0.0, width - 1.0) as u32;
+        let y = (centre[1] + sin * at).clamp(0.0, height - 1.0) as u32;
+        luma(x, y)
+    };
+    // The rim of the pupil, ray by ray: where the hole stops being a hole. Counting the dark
+    // pixels and calling the square root of it a radius would be a radius of the limbus too,
+    // because a dark ring is dark pixels; walking out until the black ends is not.
+    let mut edges: Vec<f32> = Vec::with_capacity(64);
+    for ray in 0..64u32 {
+        let (sin, cos) = ray_at(ray);
+        let mut step = 1.0f32;
+        while step < reach && along(sin, cos, step) < PUPIL_BLACK {
+            step += 1.0;
+        }
+        edges.push(step);
+    }
+    edges.sort_by(f32::total_cmp);
+    let pupil = edges[edges.len() / 2];
+    // The rim of the iris: where the limbus gives way to the white, which is the one level in
+    // the picture that is the same whatever colour the eye is. Taken along the same sixty-four
+    // rays and averaged by the median, so that a vein or a highlight on one side moves nothing.
+    let white = sclera * LIMBUS_LEVEL;
+    edges.clear();
+    for ray in 0..64u32 {
+        let (sin, cos) = ray_at(ray);
+        let mut step = pupil * 1.4;
+        while step < reach
+            && !(along(sin, cos, step) > white
+                && along(sin, cos, step + 2.0) > white
+                && along(sin, cos, step + 4.0) > white)
+        {
+            step += 1.0;
+        }
+        edges.push(step.min(reach));
+    }
+    edges.sort_by(f32::total_cmp);
+    PaintedIris {
+        centre,
+        pupil,
+        iris: edges[edges.len() / 2],
+    }
+}
+
+/// How much of the painted eyeball the iris takes across its radius, for a painting with no
+/// pupil to find. None of the nine in the library needs it; it is here so that one that did
+/// would still come out an eye.
+const ISLAND_IRIS: f32 = 0.40;
+
+/// How dark a texel of an eye painting has to be to be the hole in the middle of the iris
+/// rather than the iris. MakeHuman paints the pupil at zero and the darkest brown iris of the
+/// nine still reads a sixth of white, so anywhere between is safe and this is the middle of it.
+const PUPIL_BLACK: f32 = 0.05;
+
+/// The pupil an eye painting with no hole to measure is assumed to have been painted with.
+const PAINTED_PUPIL_FALLBACK: f32 = 0.30;
+
+/// Where between the limbus and the white the rim of the iris is called, as a fraction of what
+/// the white of that painting reads.
+const LIMBUS_LEVEL: f32 = 0.78;
+
+/// How much darker the white of the eye is at the rim of the chart than beside the iris, and
+/// where that darkening runs from and to across the chart's own disc.
+///
+/// The same lid shadow [`crate::skin::iris`] paints into the generated eye, for the same reason:
+/// a sclera shaded only by the lamps is the brightest thing in a lit face and reads as porcelain.
+const SCLERA_SHADING: f32 = 0.52;
+const SCLERA_SHADE_FROM: f32 = 0.30;
+const SCLERA_SHADE_TO: f32 = 0.72;
+
 /// Rewrites MakeHuman's painting of an eyeball -- a disc of it seen head on -- into the chart
 /// [`project_eye_uvs`] gives the mesh.
 ///
-/// `island` is the part of the sheet the eyeball is painted in. Everything further round the
-/// eyeball than the painting reaches is the sclera at its rim, which is what the back of an eye
-/// looks like and is behind a lid in every frame there is anyway.
+/// The painting is read as a map of the ball whose radius is the angle off the pupil, scaled so
+/// that the iris [`painted_iris`] measured lands on the [`crate::figure::IRIS_ANGLE`] an iris
+/// of that size actually subtends. Everything further round the ball than the painting reaches
+/// is the sclera at its rim, which is what the back of an eye looks like and is behind a lid in
+/// every frame there is anyway.
 fn remap_eye_chart(painting: &ImageData, island: ([f32; 2], [f32; 2]), size: u32) -> ImageData {
+    let found = painted_iris(painting, island);
+    let per_degree = found.iris / crate::figure::IRIS_ANGLE;
     let (low, high) = island;
-    let middle = [(low[0] + high[0]) * 0.5, (low[1] + high[1]) * 0.5];
-    let half = [
-        (high[0] - low[0]).max(1e-6) * 0.5,
-        (high[1] - low[1]).max(1e-6) * 0.5,
-    ];
-    let reach = EYE_REACH.to_radians();
+    let reach = ((high[0] - low[0]) * painting.width as f32)
+        .min((high[1] - low[1]) * painting.height as f32)
+        * 0.5;
     let mut rgba8 = Vec::with_capacity((size * size * 4) as usize);
     for row in 0..size {
         for column in 0..size {
-            let u = (column as f32 + 0.5) / size as f32;
-            let v = (row as f32 + 0.5) / size as f32;
-            let latitude = v * std::f32::consts::PI;
-            let longitude = u * std::f32::consts::TAU;
-            let direction = Vec3::new(
-                longitude.cos() * latitude.sin(),
-                latitude.cos(),
-                longitude.sin() * latitude.sin(),
-            );
-            // How far off the pupil, and which way round from it.
-            let angle = (-direction.z).clamp(-1.0, 1.0).acos();
-            let radius = (angle / reach).min(1.0);
-            let sideways = glam::Vec2::new(direction.x, direction.y).normalize_or(glam::Vec2::X);
             let uv = [
-                middle[0] + radius * half[0] * sideways.x,
-                middle[1] - radius * half[1] * sideways.y,
+                (column as f32 + 0.5) / size as f32,
+                (row as f32 + 0.5) / size as f32,
             ];
-            let x =
-                ((uv[0] * painting.width as f32) as i64).clamp(0, i64::from(painting.width) - 1);
-            let y =
-                ((uv[1] * painting.height as f32) as i64).clamp(0, i64::from(painting.height) - 1);
-            rgba8.extend_from_slice(&painting.pixel(x as u32, y as u32));
+            let direction = crate::figure::eye_direction(uv);
+            let angle = (-direction.z).clamp(-1.0, 1.0).acos().to_degrees();
+            let radius = (angle * per_degree).min(reach);
+            let sideways = glam::Vec2::new(direction.x, direction.y).normalize_or(glam::Vec2::X);
+            let x = ((found.centre[0] + radius * sideways.x) as i64)
+                .clamp(0, i64::from(painting.width) - 1);
+            let y = ((found.centre[1] - radius * sideways.y) as i64)
+                .clamp(0, i64::from(painting.height) - 1);
+            let mut pixel = painting.pixel(x as u32, y as u32);
+            // The lids' shadow on the white, which is where on the ball a texel is rather than
+            // where the light is, so it belongs in the map.
+            let across = (glam::Vec2::new(uv[0] - 0.5, uv[1] - 0.5).length() * 2.0).min(1.0);
+            let shade = 1.0
+                - SCLERA_SHADING
+                    * crate::surface::smoothstep(SCLERA_SHADE_FROM, SCLERA_SHADE_TO, across);
+            for channel in &mut pixel[..3] {
+                *channel = shade_srgb(*channel, shade);
+            }
+            rgba8.extend_from_slice(&pixel);
         }
     }
     ImageData {
@@ -1309,6 +1587,23 @@ fn remap_eye_chart(painting: &ImageData, island: ([f32; 2], [f32; 2]), size: u32
         height: size,
         rgba8,
     }
+}
+
+/// Multiplies an sRGB byte by a factor in the light rather than in the encoding, because half
+/// the light is not half the byte.
+fn shade_srgb(value: u8, factor: f32) -> u8 {
+    let encoded = f32::from(value) / 255.0;
+    let linear = if encoded <= 0.040_45 {
+        encoded / 12.92
+    } else {
+        ((encoded + 0.055) / 1.055).powf(2.4)
+    } * factor;
+    let back = if linear <= 0.003_130_8 {
+        linear * 12.92
+    } else {
+        1.055 * linear.powf(1.0 / 2.4) - 0.055
+    };
+    (back.clamp(0.0, 1.0) * 255.0 + 0.5) as u8
 }
 
 /// Which connected piece of the mesh each vertex belongs to, numbered in the order the pieces
@@ -1341,7 +1636,21 @@ fn islands(mesh: &MeshData) -> Vec<usize> {
         .collect()
 }
 
-const IRIS_PUPIL: f32 = 0.48;
+/// What the `Eye` template has to be told about the chart the eye map is drawn in: where the
+/// iris is, how far it reaches, and what pupil the painting behind it was drawn with.
+#[derive(Debug, Clone, Copy)]
+struct IrisChart {
+    centre: [f32; 2],
+    radius: f32,
+    pupil: f32,
+}
+
+/// How far behind the cornea the iris sits, as a fraction of the iris's own radius. The same
+/// measurement [`crate::bake`] makes of the generated figure, and for the same reason.
+const ANTERIOR_CHAMBER: f32 = 0.70;
+
+/// What the white of the eye is multiplied down to. See the `Eyes` arm of [`assemble`].
+const SCLERA_LEVEL: f32 = 0.60;
 
 /// Puts the body, the parts, the skeleton and the targets together into a model, and says which
 /// material files go beside it.
@@ -1351,8 +1660,7 @@ fn assemble(
     parts: Vec<Part>,
     skeleton: Skeleton,
     morph_names: Vec<String>,
-    iris_centre: [f32; 2],
-    iris_radius: f32,
+    iris: IrisChart,
 ) -> (ModelData, Vec<PartMaterial>) {
     use ackee_scene::format::{EyeDesc, MaterialTemplate};
 
@@ -1409,22 +1717,46 @@ fn assemble(
         match part.spec.kind {
             PartKind::Eyes => {
                 // A painted sclera is white, and a white ball under a portrait key is a white
-                // ball: three quarters is what keeps the eye an eye and the iris readable.
-                data.base_color_factor = [0.74, 0.74, 0.74, 1.0];
+                // ball. The map already carries the lids' own shadow on the white; this takes
+                // the rest of the way down, so that the brightest thing in the picture is the
+                // lit cheek and not the eye. It was three quarters and the eye out-read the
+                // skin at every exposure the scene was graded for.
+                data.base_color_factor = [SCLERA_LEVEL, SCLERA_LEVEL, SCLERA_LEVEL, 1.0];
                 data.roughness_factor = 0.22;
                 desc.template = MaterialTemplate::Eye;
-                desc.base_color = [0.74, 0.74, 0.74, 1.0];
+                desc.base_color = [SCLERA_LEVEL, SCLERA_LEVEL, SCLERA_LEVEL, 1.0];
                 desc.roughness = 0.22;
                 desc.eye = Some(EyeDesc {
-                    iris_centre,
-                    iris_radius,
-                    texture_pupil: IRIS_PUPIL,
+                    iris_centre: iris.centre,
+                    iris_radius: iris.radius,
+                    iris_depth: iris.radius * ANTERIOR_CHAMBER,
+                    texture_pupil: iris.pupil,
                     // A painted iris already has its own caustic and its own dark limbus in it;
                     // the shader adding a second set of both over the top is what washes a real
                     // eye out to a boiled egg where a generated chart of flat colour needs them.
                     caustic: 0.15,
-                    limbus_width: 0.02,
+                    limbus_width: iris.radius * 0.11,
                     veins: 0.0,
+                    // How far the pupil goes, as a fraction of the iris's radius, and it is a
+                    // narrow range on purpose. The renderer's own 0.17 to 0.66 is the whole
+                    // physiological span, and the template dilates by **stretching the
+                    // painting**: everything inside the live pupil is pulled out to it. A
+                    // painted eye already has its pupil where the painter put it, so a live
+                    // pupil far from `texture_pupil` does not open an eye, it smears one. At
+                    // the 0.60 this scene's light was asking for, the painted iris came out at
+                    // twice its size with its outer half clipped away and its middle a black
+                    // disc filled in by the reflection of the room -- which is exactly what
+                    // "the eyes look dead" looks like. Kept near the painting, the warp is a
+                    // nudge: 3.0 mm of pupil in the light and 5.2 mm in the dark, against an
+                    // iris 11.7 mm across.
+                    pupil_min: 0.26,
+                    pupil_max: 0.44,
+                    // And, for this pack, pinned: the pupil the painter drew is the pupil the
+                    // eye has. Dilation is a real thing an eye does and the template does it
+                    // well on a chart it generated itself; on somebody's painting it is a
+                    // resampling of that painting, and a resampling of a photograph of an iris
+                    // is worth less than the photograph.
+                    pupil_override: Some(iris.pupil),
                     ..Default::default()
                 });
             }
@@ -1550,8 +1882,10 @@ fn credits(parts: &[Part]) -> Vec<String> {
 /// fifth of it across, so 2,048 leaves the face four hundred texels wide — which is what a lens
 /// two and a half metres from a head resolves, and no more.
 const SKIN_MAP: u32 = 2048;
-/// An eye is a centimetre across on screen at that distance, and its chart holds two of them.
-const EYE_MAP: u32 = 512;
+/// An eye chart is one eyeball with the iris a fifth of the way across it, so a 1,024 map gives
+/// the iris four hundred texels -- which is what a close-up of a face asks for and what the
+/// library paints its eyes at anyway, so nothing is invented to fill it.
+const EYE_MAP: u32 = 1024;
 
 /// A painted skin of the library, and which of the creator's presets wears it.
 struct SkinSpec {

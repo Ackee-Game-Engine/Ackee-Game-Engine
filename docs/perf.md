@@ -900,6 +900,21 @@ line ticked with the frame that shows it. The frames are in `docs/book/src/image
 from the committed scene at 1920x1080 along `samples/portrait_assets/replays/portrait.ron` and
 scaled down for the book.
 
+Four of them are **true close-ups** rather than crops of the wide shot, because a crop of a
+head-and-shoulders frame cannot answer a question about an eye: `head-front.png`,
+`head-three-quarter.png` and `eyes-close.png` are rendered from a scratch copy of the level with
+the camera moved in to one metre (and 0.62 m for the eyes) on an 85 mm and a 135 mm lens at f/16,
+focused on her eyes; `full-body.png` is the same copy with the camera pulled back to three metres
+forty. **The committed scene's own camera is not touched by any of them** -- the copy is written
+beside `level.ron`, used and deleted, which is what keeps the shipped shot and the parity frame
+what they were.
+
+> **The timings above were taken before the eye work below and have not been re-taken.** What
+> changed is a texture chart, five maps that went from 512² to 1024², and a handful of material
+> numbers; no pass was added or removed and the eye is the same two hundred triangles it was. The
+> figures are therefore stale by whatever a larger eye map costs a pass that was already 0.38 ms,
+> and they should be re-run before they are quoted again.
+
 This is the list against **Ada as she is now** -- built out of MakeHuman's CC0 library rather than
 generated -- and two of its lines moved because of that. Five of the seven are ticked and two are
 not. What follows is what the frames show, not what the scene switches on; a feature whose pass
@@ -908,7 +923,7 @@ runs and whose effect the picture does not carry is written down as not shown.
 | Line | Frame | What is visible |
 |---|---|---|
 | Strand hair with self-shadow | `frame-240-hair.png` (4 s, magnified) | **Ticked.** The crown is separate fibres at this magnification, each one catching the key along its length, and the mass darkens from the lit parting outwards into black at the temple -- which is the deep opacity map and not the shading model; a groom drawn without one is flat through. The hairline is the other thing this crop is here for: it runs above the brow and the temples and no strand is in front of the face. What it also shows is the groom's remaining fault: a strip a few millimetres wide along the parting itself, where the roots stop and the scalp shows through. |
-| Eye refraction | `frame-240-eyes.png` and `frame-150-eyes.png` (4 s and 2.5 s, magnified) | **Ticked, thinly.** The iris is a coloured disc with a dark limbus around it and the key's highlight on the surface in front. It took a rewrite of the eye's texture coordinates to get there and the reason is worth the line: MakeHuman's eye is a sclera shell with a **hole** in the front and a clear cornea plugging it, and its iris is painted across that hole, so a template that expects an eyeball with an iris on its surface finds white and shades white. The importer drops the cornea, caps the hole and rewrites the painting into the chart the template reads. The iris still reads paler than a photograph of one, and the two frames cannot separate parallax from gaze because the eyes are tracking the lens between them. |
+| Eye refraction | `eyes-close.png` (a 135 mm lens 0.62 m from her face) | **Not ticked, and it is the line this pass spent itself on.** The eye map is right now and the shading of it is not. Three things were wrong and are fixed: the chart was a longitude and a latitude, so the circle the template calls the iris was an ellipse twice as wide as tall on the ball and swallowed the whole of the white; the iris and the pupil were taken from the layout's bounding box rather than measured in the painting, so `iris_centre` sat 0.043 of the sheet off the pupil and `texture_pupil` was 0.48 against a painted 0.32; and MakeHuman's neutral lid sits **on the pupil** -- the highest point of the eyeball a lid left showing was eleven degrees below the optical axis, so the pupil was behind the upper lid before anything had blinked. The chart is now the ball seen face on, drawn about the normal of the cornea's own rim, calibrated so that the painted iris lands on the thirty degrees an 11.7 mm iris subtends; the lids are baked 0.6 of the way to `eyeWide`; the maps are 1024�. **What the close-up still shows is a pale olive disc with no dark pupil in it.** Rendering the same eye on the plain `Lit` template instead reproduces the painting exactly -- saturated green, crisp black pupil, white sclera -- so what is left is in the template's iris path and not in the asset. Instrumenting the shader showed the pupil dilation stretching the painting (the live pupil reached 0.60 of the iris radius against a painted 0.32, which pulls the inner 60% of the iris out to twice its size and leaves a black disc the room's reflection fills in); narrowing the range and then pinning it with `pupil_override` moved the picture a little and did not fix it. That is where it stands. |
 | A facial performance | `frame-240.png` (4 s) against `frame-500.png` (8.3 s) | **Ticked.** The jaw is open at 4 s, part way through the performance, and shut at 8.3 s, where the face has fallen back to blinking; the lids are at a different aperture in each. This is the line the new base improved most: where the generated figure had teeth and no lips, so an open mouth was a pale rectangle, this one has lips with colour in them, teeth and a tongue behind them, and forty-four of the fifty-two shapes with real content. |
 | Subsurface on skin | `frame-240-face.png` (4 s, magnified) | **Ticked.** The terminator runs down the middle of the face and the light carries round it: the nose wings, the corners of the mouth and the edge of the shadow are warm where the lit skin beside them is neutral. Rendering the same frame on a scratch copy with the skin material's template switched to plain `Lit` settles what is doing it -- that frame is grey where this one is warm, and its terminator is an edge rather than a gradient. That comparison is not in the repository; it is a two-line change to `Ada.Skin.material.ron` on a copy. |
 | Brows and lashes | `frame-240-face.png` (4 s, magnified) | **Ticked, and new.** Both are geometry now -- alpha-cut card sheets from MakeHuman's library, fitted through their own `.mhclo` and carrying every one of the fifty-two shapes, so a brow raise lifts the brow and a blink takes the lashes down with the lid. They were strand grooms before and read as a pencil line and a dotted one. The cut is at 0.06 rather than the usual half, because nine texels in ten of a painted brow are under a twentieth of opaque and any higher threshold keeps the core of the stroke and throws the hair away. |
@@ -921,13 +936,29 @@ off here rather than for lighting the scene again. The tearline is content nobod
 that the eyes are somebody's asset rather than arithmetic, it is a small piece of modelling rather
 than a shader question.
 
-**What is still wrong with her, honestly.** The face is soft: MakeHuman's UV layout gives the face
-about a fifth of the skin atlas across, so at 2K a portrait lens two and a half metres away is
-resolving about one and a half texels to the pixel, and no amount of sharpening puts detail back.
-Faceting is visible along the jaw and the outer cheek, because hm08 is 13,380 vertices over a whole
-body and nothing subdivides the head. The sclera is brighter than a photograph's. And the parting
-still shows a strip of scalp. None of those is a regression -- all four are better than what was
-there -- but none of them is finished either.
+**What is still wrong with her, honestly.** Judged from the close-ups rather than the wide shot,
+which is the only way any of this can be judged:
+
+- **The eyes have no pupil.** The asset is right and the template's iris path is not; the line in
+  the table above sets out what was measured and where it stopped.
+- **The arms are held out in an A-pose** through the whole idle -- see `full-body.png`. The clips
+  do not drive the MakeHuman arm chain after retargeting, and nothing in this pass touched it.
+- **The skirt tears open** at the hip in the same frame, with the cloth region's edge separating
+  into spikes. That is a new observation and is not tracked anywhere else.
+- **The pore micro-normal is a woven canvas.** At 0.6 m it is unmistakably a fabric weave over the
+  whole face and neck rather than skin, which is worse than no detail at all.
+- **The face is soft.** MakeHuman's UV layout gives the face about a fifth of the skin atlas
+  across, so at 2K a portrait lens is resolving one and a half texels to the pixel and no amount of
+  sharpening puts detail back. The head has no map of its own.
+- **Faceting** is visible along the jaw and the outer cheek, because hm08 is 13,380 vertices over a
+  whole body and nothing subdivides the head.
+- **The hair** is a helmet with a pale parting: the roots stop short of a strip a few millimetres
+  wide and the scalp shows through it, and the silhouette is unbroken.
+- **The shirt** is a flat white shape with a black wedge at the collar opening and no fabric in it
+  at all.
+
+The sclera is no longer the brightest thing in the face, which it was: the eye map carries the
+lids' own shadow now and the material's base colour is 0.60 rather than 0.74.
 
 ### What this sample does not measure
 

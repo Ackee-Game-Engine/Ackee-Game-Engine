@@ -250,13 +250,79 @@ pub const HEAD_CHART: Chart = chart(0.005, 0.005, 0.425, 0.425);
 pub const TORSO_CHART: Chart = chart(0.430, 0.005, 0.750, 0.425);
 pub const HIPS_CHART: Chart = chart(0.755, 0.005, 0.995, 0.245);
 pub const NECK_CHART: Chart = chart(0.755, 0.250, 0.915, 0.410);
-/// The eyes have a material and a texture of their own, so their chart is the whole image:
-/// `u` runs once around the eyeball and `v` from its top to its bottom, which puts the iris
-/// at three quarters across and halfway down.
+/// The eyes have a material and a texture of their own, so their chart is the whole image: the
+/// eyeball seen **face on**, with the pupil in the middle of it and the back of the ball spread
+/// around the rim. [`eye_uv`] is the projection and [`eye_direction`] its inverse.
+///
+/// It is drawn this way rather than as a longitude and a latitude, and the reason is the whole
+/// of why the eyes read as boiled eggs before: the `Eye` template measures the iris as a
+/// **circle** in the mesh's own texture coordinates -- `iris_radius` is one number, and the
+/// shader compares it against `length(uv - iris_centre)`. A longitude-latitude chart covers
+/// twice as much of the eyeball per unit of `u` as it does per unit of `v`, so a circle in it
+/// is an ellipse twice as wide as it is tall on the ball itself. The mask that was meant to be
+/// the iris swallowed the whole of the white, and the iris somebody painted came out as a flat
+/// smear across it with no pupil in the middle. A chart that is the same scale whichever way
+/// round you leave the pupil is a chart the template's one number is true of.
 pub const EYE_CHART: Chart = chart(0.0, 0.0, 1.0, 1.0);
 /// Where the iris sits in the eye's chart, and how far it reaches.
-pub const IRIS_CENTRE: [f32; 2] = [0.75, 0.5];
-pub const IRIS_RADIUS: [f32; 2] = [0.105, 0.210];
+///
+/// The middle, because that is where the pupil is. The two radii are equal because the chart is
+/// the same scale in every direction; they stay a pair so that a chart which is not can still be
+/// described.
+pub const IRIS_CENTRE: [f32; 2] = [0.5, 0.5];
+pub const IRIS_RADIUS: [f32; 2] = [IRIS_CHART_RADIUS, IRIS_CHART_RADIUS];
+
+/// How far off the pupil the edge of the iris is, in degrees around the eyeball.
+///
+/// An iris is about 11.7 mm across and MakeHuman's eyeball is 22.7 mm, so the rim of the iris
+/// sits `asin(5.85 / 11.36)` -- a shade over thirty degrees -- off the way the eye looks. The
+/// figure this crate generates is built to the same measurement.
+pub const IRIS_ANGLE: f32 = 30.0;
+
+/// Where the rim of the iris falls in the chart, and so what a material's `iris_radius` is.
+pub const IRIS_CHART_RADIUS: f32 = 0.2;
+
+/// How much of the chart the front of the eyeball takes.
+///
+/// [`eye_uv`] is linear in the angle off the pupil near the pupil and slows down away from it,
+/// so that the back of the ball -- which is inside the head in every frame there will ever be --
+/// is squeezed into the rim and the iris gets the texels instead. `EYE_CHART_SPREAD` is what
+/// sets the rate: it is chosen so that the iris's thirty degrees land exactly on
+/// [`IRIS_CHART_RADIUS`].
+const EYE_CHART_SPREAD: f32 = 2.333_333_3;
+
+/// Where a direction out of the middle of an eyeball lands in the eye chart.
+///
+/// `direction` is in the figure's own space, where an eye looks along -Z. The pupil is the
+/// middle of the chart, +X is to the right of it and +Y is up, which in a texture is towards
+/// `v = 0`.
+pub fn eye_uv(direction: Vec3) -> [f32; 2] {
+    let angle = (-direction.z).clamp(-1.0, 1.0).acos() / PI;
+    let radius = 0.5 * eye_chart_spread(angle);
+    let sideways = glam::Vec2::new(direction.x, direction.y).normalize_or(glam::Vec2::X);
+    [0.5 + radius * sideways.x, 0.5 - radius * sideways.y]
+}
+
+/// Which direction out of the middle of an eyeball a point of the eye chart is.
+pub fn eye_direction(uv: [f32; 2]) -> Vec3 {
+    let sideways = glam::Vec2::new(uv[0] - 0.5, 0.5 - uv[1]);
+    let angle = eye_chart_gather((sideways.length() * 2.0).min(1.0)) * PI;
+    let (sin, cos) = angle.sin_cos();
+    let round = sideways.normalize_or(glam::Vec2::X);
+    Vec3::new(round.x * sin, round.y * sin, -cos)
+}
+
+/// The chart's own easing and its inverse: `0` at the pupil and `1` at the back of the ball,
+/// both ways round. `angle` and what comes back are fractions of half a turn.
+fn eye_chart_spread(angle: f32) -> f32 {
+    let k = EYE_CHART_SPREAD;
+    angle * (1.0 + k) / (1.0 + k * angle)
+}
+
+fn eye_chart_gather(radius: f32) -> f32 {
+    let k = EYE_CHART_SPREAD;
+    radius / (1.0 + k - k * radius)
+}
 pub const LID_CHART: Chart = chart(0.920, 0.320, 0.985, 0.385);
 pub const ARM_CHART: [Chart; 2] = [
     chart(0.005, 0.430, 0.205, 0.830),
@@ -976,7 +1042,15 @@ fn eyes(build: &mut Build, detail: Detail) {
                 )
             })
             .collect();
+        let first = build.positions.len();
         build.add_grid(&grid, EYE_CHART, 12 + index as u16);
+        // The grid's own chart is a longitude and a latitude; the eye's is the ball seen face
+        // on. Drawing it from the positions is the only way to get it, because a grid row is a
+        // latitude and the chart's rings are not.
+        for vertex in first..build.positions.len() {
+            let direction = (build.positions[vertex] - centre).normalize_or(Vec3::NEG_Z);
+            build.uvs[vertex] = eye_uv(direction);
+        }
     }
 }
 

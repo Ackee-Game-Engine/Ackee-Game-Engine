@@ -412,8 +412,27 @@ pub fn micro_normal(size: u32) -> ImageData {
     }
 }
 
+/// The pupil this crate paints, and the one it measures in somebody else's painting, as a
+/// fraction of the iris's radius. It is what a material's `texture_pupil` is: the shader
+/// stretches the disc inside it and squeezes the ring outside it to dilate the eye, and gets
+/// the wrong answer for both if it is told the wrong number.
+pub const PAINTED_PUPIL: f32 = 0.40;
+
+/// How much darker the white of the eye is at the rim of the chart than at the pupil.
+///
+/// The white a lid leaves showing sits in the shadow of that lid, and no shadow map at this
+/// scale resolves a millimetre of overhang. It is painted in rather than shaded because the
+/// darkening is the same in every frame: it is where the eyeball is, not where the light is.
+/// Without it the sclera is the brightest thing in a lit face, which is the single loudest tell
+/// that a head is not a photograph.
+const SCLERA_SHADING: f32 = 0.52;
+
 /// The eye: a white with a hint of blood in it, an iris of radial fibres, a dark limbus around
 /// the iris and a black pupil in the middle.
+///
+/// Painted into the chart [`crate::figure::eye_uv`] gives an eyeball: the pupil in the middle,
+/// the iris a circle of [`crate::figure::IRIS_CHART_RADIUS`] around it and the back of the ball
+/// spread around the rim.
 pub fn iris(colour: [f32; 3], size: u32) -> ImageData {
     let colour = Vec3::from(colour);
     let sclera = Vec3::new(0.780, 0.755, 0.730);
@@ -428,7 +447,12 @@ pub fn iris(colour: [f32; 3], size: u32) -> ImageData {
             let angle = dy.atan2(dx);
             // Veins in the white, faint and away from the iris.
             let veins = (fbm3(Vec3::new(u * 40.0, v * 40.0, 7.0), 3, 61) - 0.62).max(0.0);
-            let mut pixel = sclera + Vec3::new(0.30, -0.06, -0.06) * veins * 1.6;
+            // The lids' own shadow on the white, which falls off the further round the ball a
+            // point is from the pupil. `chart` is where in the chart's own disc the point sits,
+            // 0 at the pupil and 1 at the back of the ball.
+            let chart = ((u - IRIS_CENTRE[0]).hypot(v - IRIS_CENTRE[1]) * 2.0).min(1.0);
+            let lids = 1.0 - SCLERA_SHADING * smoothstep(0.30, 0.72, chart);
+            let mut pixel = (sclera + Vec3::new(0.30, -0.06, -0.06) * veins * 1.6) * lids;
             if radius < 1.06 {
                 // Fibres: a fixed number of spokes, roughened by noise so they are not a fan.
                 let fibre = noise2(angle.cos() * 6.0, angle.sin() * 6.0, 71);
@@ -437,7 +461,10 @@ pub fn iris(colour: [f32; 3], size: u32) -> ImageData {
                 // The limbus: a dark ring where the iris meets the white.
                 eye = eye.lerp(colour * 0.25, smoothstep(0.72, 1.02, radius));
                 // The pupil.
-                eye = eye.lerp(Vec3::splat(0.012), smoothstep(0.46, 0.34, radius));
+                eye = eye.lerp(
+                    Vec3::splat(0.012),
+                    smoothstep(PAINTED_PUPIL + 0.06, PAINTED_PUPIL - 0.06, radius),
+                );
                 pixel = pixel.lerp(eye, smoothstep(1.06, 0.98, radius));
             }
             rgba8.extend_from_slice(&[to_srgb(pixel.x), to_srgb(pixel.y), to_srgb(pixel.z), 255]);

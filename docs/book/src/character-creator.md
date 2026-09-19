@@ -100,9 +100,10 @@ cargo run --release -p ackee_engine --example make_human_assets
 
 It prints the base's vertex, triangle, joint, primitive and morph-target counts, each groom's
 strands, each outfit's pieces and vertices and how much of the body it hides, then every file it
-wrote with its size, and asserts the whole pack stays inside 40 MiB — it is committed, so it has
+wrote with its size, and asserts the whole pack stays inside 48 MiB — it is committed, so it has
 to stay small. It then bakes one sample character as a check that it can be, and writes nothing.
-The pack as committed is 37.14 MiB, 30 of which are the six 2048² skins.
+The pack as committed is 39.36 MiB: 30 of that is the six 2048² skins and 3.4 the five 1024² eye
+charts.
 
 With no library on the disk the generator falls back to the base `ackee_character` builds out of
 arithmetic: a figure whose surface, skin, eyes, clothes and hair are all computed, which needs
@@ -256,7 +257,7 @@ For a recipe named `Ada`, a default bake writes:
 | `Ada.character.ron` | The list that names all of the above |
 | `LICENSES.md` | What each file is and that it is CC0 |
 
-A character at 1K maps comes to 18.84 MiB across 24 files, the images being most of it — they are
+A character at 1K maps comes to 19.89 MiB across 24 files, the images being most of it — they are
 embedded in the `.glb` and written loose beside it, the loose copies being what the material files
 point at.
 
@@ -305,6 +306,23 @@ colour generate a base colour atlas and an iris chart instead, which is how a sk
 its preset still has a map. The occlusion-and-roughness map (occlusion in red, roughness in
 green), the tiling pore normal map, and the brow and lash sheets the base carries are written
 either way. The eye image is both the sclera and the iris the `Eye` template wants.
+
+**The eye chart is the eyeball seen face on**, with the pupil in the middle of the image and the
+back of the ball spread around the rim, and it is drawn that way because the `Eye` template
+measures the iris as a *circle*: `iris_radius` is one number compared against
+`length(uv - iris_centre)`. A longitude-and-latitude chart covers twice as much of the ball per
+unit of `u` as it does per unit of `v`, so that circle is an ellipse on the eyeball, and the mask
+meant to be the iris swallows the white. Three numbers come out of measuring MakeHuman's painting
+rather than its layout -- where the pupil is, how wide it is and where the iris ends -- so the
+chart is calibrated to the iris somebody painted and `texture_pupil` is the pupil they painted.
+The chart is drawn about the normal of the cornea's own rim, which is the one thing in the mesh
+that says which way that eye looks.
+
+**The lids are baked part way open.** MakeHuman's neutral face has the upper lid sitting on the
+pupil -- eleven degrees of the eyeball, measured from the optical axis to the highest point a lid
+leaves showing -- so the base applies 0.6 of its own `eyeWide` shapes to the neutral and leaves the
+fifty-two alone. Every expression is a delta from wherever the neutral is, so a blink still shuts
+and a brow raise still raises.
 
 The lower levels come from a simplifier of the creator's own, not the engine's. The virtual
 geometry simplifier is free to put the survivor of an edge collapse at the midpoint of the edge,

@@ -435,6 +435,14 @@ pub fn bake(
 /// The material index the skin wears, which is the one the generated base gives it.
 const SKIN_MATERIAL: usize = 0;
 
+/// How far behind the front of the cornea the iris sits, as a fraction of the iris's own radius.
+///
+/// The chamber between the two is about 3 mm deep, which is 0.264 of the way round an 11.36 mm
+/// eyeball, against the iris's own 30 degrees -- so 0.264 / 0.524, and the ratio holds whatever
+/// size the eyeball is because both ends of it are angles. This is what gives the iris its
+/// parallax: look at an eye from the side and the pupil is not under the middle of the cornea.
+const ANTERIOR_CHAMBER: f32 = 0.70;
+
 /// The `*.material.ron` files a baked character wears, and the PNGs they name.
 ///
 /// The glTF materials say metallic-roughness, which is what glTF has; these say skin, an eye
@@ -502,11 +510,12 @@ fn face_materials(
         region_map: Some(eye),
         roughness: 0.12,
         eye: Some(ackee_scene::format::EyeDesc {
-            // Where the generated chart actually puts the iris, rather than the middle of a
-            // square. The chart is an ellipse and the shader's iris is a circle, so the
-            // narrower of the two radii is the one that keeps the iris inside the eye.
+            // The eye chart is the ball seen face on, so the iris is a circle in the middle of
+            // it and one radius describes it -- which is the one number the template has.
             iris_centre: crate::figure::IRIS_CENTRE,
             iris_radius: crate::figure::IRIS_RADIUS[0],
+            iris_depth: crate::figure::IRIS_RADIUS[0] * ANTERIOR_CHAMBER,
+            texture_pupil: crate::skin::PAINTED_PUPIL,
             veins: 0.0,
             ..Default::default()
         }),

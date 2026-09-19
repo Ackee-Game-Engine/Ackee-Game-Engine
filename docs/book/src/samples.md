@@ -405,7 +405,7 @@ from a few hundred bytes of recipe (`Ada.creator.ron`), baked into a glTF and co
 cargo run --release -p ackee_engine --example make_portrait_assets
 ```
 
-writes the whole of `samples/portrait_assets` -- 15.79 MiB of it -- the same bytes every time.
+writes the whole of `samples/portrait_assets` -- 16.67 MiB of it -- the same bytes every time.
 
 Six of the seven components are each one thing the phase added, and each leaves a number in the
 report; the seventh, `PortraitCamera`, swings the lens through a thirty-degree arc in front of

@@ -26,8 +26,9 @@ use ackee_character::pack::{HumanPack, PackOptions};
 use ackee_character::recipe::{CharacterRecipe, HairChoice};
 
 /// How large the whole pack may be. It is committed, so it has to stay small: the six painted
-/// skins are most of it and each is a 2K atlas.
-const BUDGET: usize = 40 * 1024 * 1024;
+/// skins are most of it and each is a 2K atlas, and the five eye charts are 1K each because a
+/// close-up of a face is mostly the iris.
+const BUDGET: usize = 48 * 1024 * 1024;
 
 fn main() {
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));

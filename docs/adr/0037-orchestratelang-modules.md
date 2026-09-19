@@ -100,7 +100,7 @@ module libraries over the C ABI.
   `scripts`). Cargo hashes a path package's artifacts from its name and workspace-relative path,
   so two projects' crates both called `scripts` collide in one target directory (a global
   `CARGO_TARGET_DIR`), and the second build would link the first project's program.
-- **Cost:** building needs OrchestrateLang 0.7.0 or newer, tested against 0.7.0 (`ACKEE_ORCHESTRATE` or the `PATH`),
+- **Cost:** building needs OrchestrateLang 0.7.0 or newer, tested against 0.8.1 (`ACKEE_ORCHESTRATE` or the `PATH`),
   checked before generation. Its generated crates require Rust 1.89, covered by the engine's
   1.96 minimum. Version 0.3.1 also fixed self-triggering events hanging a tick.
 - **Cost:** a program's state isn't saved, and restarts with its component (on hot reload, loading

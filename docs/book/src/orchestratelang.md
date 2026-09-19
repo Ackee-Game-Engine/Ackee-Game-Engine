@@ -10,12 +10,12 @@ compile to native Rust. In Ackee Game Engine it is both:
 
 ## Setting up
 
-Install OrchestrateLang **0.7.0 or newer** (the engine is tested against 0.7.0) so
+Install OrchestrateLang **0.7.0 or newer** (the engine is tested against 0.8.1) so
 `orchestrate` is on the `PATH`, or point
 `ACKEE_ORCHESTRATE` at it. Ackee checks the compiler version before generating a module.
 
 ```sh
-cargo install --git https://github.com/Immanuel-Fowler/OrchestrateLang --tag v0.7.0 --locked --force orchestrate
+cargo install --git https://github.com/Immanuel-Fowler/OrchestrateLang --tag v0.8.1 --locked --force orchestrate
 orchestrate --help
 ```
 

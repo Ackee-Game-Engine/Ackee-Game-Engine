@@ -118,7 +118,7 @@ fn check_compiler(compiler: &Path) -> Result<(), String> {
         return Ok(());
     }
     Err(format!(
-        "`{}` must be OrchestrateLang 0.7.0 or newer; install with `cargo install --git https://github.com/Immanuel-Fowler/OrchestrateLang --tag v0.7.0 --locked --force orchestrate`, or set ACKEE_ORCHESTRATE to a compatible compiler",
+        "`{}` must be OrchestrateLang 0.7.0 or newer; install with `cargo install --git https://github.com/Immanuel-Fowler/OrchestrateLang --tag v0.8.1 --locked --force orchestrate`, or set ACKEE_ORCHESTRATE to a compatible compiler",
         compiler.display()
     ))
 }

@@ -1,0 +1,11 @@
+(
+    version: 1,
+    tiles: (1, 1),
+    layers: [
+        (name: "stone", albedo: (0.185, 0.18, 0.172)),
+        (name: "lawn", albedo: (0.118, 0.155, 0.078)),
+    ],
+    hashes: [
+        "5fb6a38666c301c8",
+    ],
+)

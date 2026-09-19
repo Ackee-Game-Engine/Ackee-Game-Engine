@@ -1,0 +1,33 @@
+(
+    name: "Ada",
+    sliders: {
+        "browHeight": 0.2,
+        "cheekbones": 0.45,
+        "chinLength": -0.15,
+        "eyeSize": 0.3,
+        "eyeSpacing": 0.1,
+        "headSize": 0.05,
+        "height": 0.15,
+        "jawWidth": -0.35,
+        "lipFullness": 0.4,
+        "noseLength": -0.2,
+        "noseWidth": -0.25,
+        "shoulderWidth": -0.2,
+        "weight": -0.1,
+    },
+    skin: (
+        preset: "olive",
+        roughness: Some(0.42),
+    ),
+    eyes: (
+        colour: "green",
+    ),
+    hair: Some((
+        groom: "bob",
+        root: Some((0.045, 0.03, 0.022)),
+        tip: Some((0.105, 0.07, 0.048)),
+    )),
+    outfits: [
+        "dress",
+    ],
+)

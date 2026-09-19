@@ -1,0 +1,239 @@
+// The portrait, shared by samples/portrait_rust and samples/portrait_cpp.
+//
+// A room with one light in it and a lawn where its far wall would be. Ada stands on the
+// flagstones in front of a paper backdrop, lit by a rect panel high on the camera's left and a
+// dim second panel opposite it, and behind her the ground rises: she walks off the stone and up
+// the slope with her feet on it.
+//
+// Everything here is generated. Ada is a character built in the creator and baked into the
+// repository by
+//
+//     cargo run --release -p ackee_engine --example make_portrait_assets
+//
+// which also writes her animation graph, the performance she plays and the lawn's one tile.
+// The room is primitives with materials on them, the way the villa's is; the sky is computed.
+// samples/portrait_assets/LICENSES.md says where every file came from, which is: here.
+//
+// `hair: Cpu` is the setting the scene could not do without: the strands are simulated on the
+// fixed step instead of on the GPU, which costs a few hundred microseconds a head and buys a
+// number the report can carry -- so two runs of this scene can be held to the same hair, and
+// C++ and Rust to each other's. `cloth: Cpu` asks for the same of the dress and does not get
+// it: the skirt the bake paints is 3,475 particles and the CPU cloth path carries 2,000, so
+// the engine says so once and draws it skinned. The line stays because the day the budget or
+// the dress changes it is the right one.
+//
+// The wind is the fan's, and it is the scene's rather than the fan's: `environment.wind` sets
+// the engine's wind resource when the scene loads, and there is no call in either SDK for
+// gameplay to change it, so the blades turning are for the look of the thing.
+(
+    environment: (
+        exposure: 0.45,
+        bloom_threshold: 1.5,
+        bloom_intensity: 0.16,
+        ambient_occlusion: Some((radius: 0.35, intensity: 1.05)),
+        anti_aliasing: Taa,
+        shadows: (distance: 40.0, soft: true, contact: true),
+        grading: (
+            tonemapper: AgX,
+            temperature: 6200.0,
+            contrast: 1.03,
+            saturation: 1.02,
+        ),
+        // The strands on the fixed step, hashed into the report; the skirt asks for the same.
+        hair: Cpu,
+        cloth: Cpu,
+        // A metre or two a second off the fan, towards the camera and a little to her left.
+        wind: Some((-0.5, 0.0, 2.2)),
+        seed: 20,
+    ),
+    globals: {
+        "orbit": 0.0,
+        "face": 0.0,
+        "speaking": 0.0,
+        "look": 0.0,
+        "outfit": 0.0,
+        "down": 0.0,
+        "knockdowns": 0.0,
+        "get_ups": 0.0,
+        "state": 0.0,
+        "speed": 0.0,
+        "steps": 0.0,
+        "fan": 0.0,
+    },
+    entities: [
+        // ----- Sky and sun ---------------------------------------------------------------------
+        (
+            name: Some("Sky"),
+            sky_atmosphere: Some((
+                mie: 3.0e-3,
+                mie_anisotropy: 0.72,
+                sun_angular_diameter: 0.545,
+            )),
+        ),
+        (
+            name: Some("Sun"),
+            // Low and behind the room, so the lawn is lit and the portrait is not: the panel
+            // is what lights her, and this is what stops the ground going black behind her.
+            transform: (rotation: (-16.0, 168.0, 0.0)),
+            directional_light: Some((
+                color: (1.0, 0.98, 0.93),
+                intensity: 0.22,
+                ambient: (0.012, 0.015, 0.020),
+                shadows: true,
+                temperature: 5600.0,
+                angular_diameter: 0.545,
+            )),
+        ),
+
+        // ----- The camera ----------------------------------------------------------------------
+        (
+            name: Some("Camera"),
+            transform: (translation: (0.34, 1.58, -2.42), look_at: Some((0.0, 1.55, 0.0))),
+            camera: Some((
+                fov_degrees: 34.0,
+                near: 0.05,
+                far: 120.0,
+                // An 85 mm portrait lens at f/2.8 on a full frame: the backdrop goes soft and
+                // the eyelashes do not.
+                physical: Some((
+                    aperture: 2.8,
+                    shutter: 0.008,
+                    iso: 200.0,
+                    focal_length: 85.0,
+                    sensor_height: 24.0,
+                    focus_distance: 2.45,
+                    exposure_compensation: 0.0,
+                )),
+            )),
+            components: [(type: "PortraitCamera", properties: {
+                "radius": 2.60,
+                "height": 1.640,
+                "target_height": 1.615,
+                "sweep": 30.0,
+                "sweep_seconds": 22.0,
+                "start_degrees": 8.0,
+            })],
+        ),
+
+        // ----- The light -------------------------------------------------------------------------
+        (
+            name: Some("Panel"),
+            // A softbox a metre and a half up on the camera's left, turned down onto her face.
+            // It is an area light, so the shadow under her chin has a penumbra the size of the
+            // panel and her skin has a highlight with a shape rather than a point.
+            transform: (translation: (-1.10, 2.16, -1.62), look_at: Some((0.0, 1.55, 0.0))),
+            rect_light: Some((
+                color: (1.0, 0.98, 0.96),
+                intensity: 1250.0,
+                size: (1.35, 0.95),
+                range: 9.0,
+                temperature: 5200.0,
+            )),
+        ),
+        (
+            name: Some("Fill"),
+            // Four stops down and the other side: enough to keep the shadow side from closing
+            // up, not enough to have an opinion.
+            transform: (translation: (1.55, 1.62, -1.10), look_at: Some((0.0, 1.45, 0.0))),
+            rect_light: Some((
+                color: (0.94, 0.96, 1.0),
+                intensity: 55.0,
+                size: (1.05, 1.05),
+                range: 7.0,
+                temperature: 6400.0,
+            )),
+        ),
+
+        // ----- The room ----------------------------------------------------------------------------
+        (
+            name: Some("Lawn"),
+            // One tile, 48 m across, flat where the flagstones are and rising past them. The
+            // camera keeps it streamed in and collidable, which is what the foot rays hit.
+            terrain: Some((
+                asset: "terrain/portrait.terrain.ron",
+                world_size: 48.0,
+                height_scale: 4.0,
+                friction: 0.85,
+                load_radius: 120.0,
+                tile_budget: 4,
+            )),
+        ),
+        (
+            name: Some("Backdrop"),
+            // A roll of paper on a stand: wide enough to fill the frame through the whole of
+            // the camera's arc, and far enough back to be soft at f/2.8.
+            transform: (translation: (0.0, 1.70, 2.35), scale: (6.20, 3.40, 0.06)),
+            mesh: Some(Cube),
+            material: Some((base_color: (0.088, 0.086, 0.092, 1.0), roughness: 0.94)),
+        ),
+        (
+            name: Some("Backdrop rail"),
+            transform: (translation: (0.0, 3.44, 2.35), scale: (6.40, 0.09, 0.09)),
+            mesh: Some(Cube),
+            material: Some((base_color: (0.09, 0.09, 0.10, 1.0), roughness: 0.42, metallic: 0.8)),
+        ),
+        (
+            name: Some("Flagstones"),
+            // The floor of the room, laid on the flat of the terrain and stopping at its brow.
+            transform: (translation: (0.0, 0.004, 0.0), scale: (7.0, 1.0, 6.0)),
+            mesh: Some(Plane(uv_repeat: 1.0)),
+            material: Some((base_color: (0.128, 0.126, 0.121, 1.0), roughness: 0.62)),
+        ),
+        (
+            name: Some("Stand"),
+            transform: (translation: (1.72, 0.44, -0.55), scale: (0.06, 0.88, 0.06)),
+            mesh: Some(Cube),
+            material: Some((base_color: (0.08, 0.08, 0.09, 1.0), roughness: 0.38, metallic: 0.85)),
+        ),
+        (
+            name: Some("Fan"),
+            // A pedestal fan turned on her: its blades lie in the XY plane and turn about Z,
+            // which is the way it faces, so `FanSpin` owns the whole rotation and the scene
+            // does not set one. The wind it stands for is `environment.wind` above; the fan
+            // itself only turns.
+            transform: (translation: (1.72, 0.92, -0.55)),
+            components: [(type: "FanSpin", properties: { "turns_per_second": 1.35 })],
+            children: [
+                (
+                    name: Some("Fan hub"),
+                    transform: (scale: (0.10, 0.10, 0.08)),
+                    mesh: Some(Sphere),
+                    material: Some((base_color: (0.10, 0.10, 0.11, 1.0), roughness: 0.35, metallic: 0.8)),
+                ),
+                (
+                    name: Some("Fan blade A"),
+                    transform: (translation: (0.0, 0.16, 0.0), scale: (0.09, 0.30, 0.012)),
+                    mesh: Some(Cube),
+                    material: Some((base_color: (0.72, 0.73, 0.75, 1.0), roughness: 0.28, metallic: 0.6)),
+                ),
+                (
+                    name: Some("Fan blade B"),
+                    transform: (translation: (0.0, -0.16, 0.0), scale: (0.09, 0.30, 0.012)),
+                    mesh: Some(Cube),
+                    material: Some((base_color: (0.72, 0.73, 0.75, 1.0), roughness: 0.28, metallic: 0.6)),
+                ),
+            ],
+        ),
+
+        // ----- Ada ----------------------------------------------------------------------------------
+        (
+            name: Some("Ada"),
+            transform: (translation: (0.0, 0.0, 0.85)),
+            // The whole person in one line: her model, her skin, eye and teeth materials, her
+            // ragdoll, her rig, her grooms, the dress's cloth region, the fifty-two shapes and
+            // the animation graph she plays. `Wardrobe` changes the variant from here.
+            character: Some((asset: "Ada.character.ron")),
+            // Kinematic to start with: the bodies follow the animation until `Knockdown` hands
+            // them over. The get-up clips are the two the generator adds to her model, which
+            // are the names a ragdoll looks for.
+            ragdoll: Some((mode: Kinematic, total_mass: Some(62.0))),
+            components: [
+                (type: "Performance", properties: { "start_at": 1.2 }),
+                (type: "LookAt", properties: { "weight": 0.85, "speed": 1.4 }),
+                (type: "Wardrobe"),
+                (type: "Knockdown", properties: { "down_seconds": 1.6, "get_up_seconds": 1.0 }),
+                (type: "Stroll", properties: { "speed": 1.1, "stop_at": -6.5 }),
+            ],
+        ),
+    ],
+)

@@ -1,0 +1,475 @@
+//! The portrait sample, held to what it promises: a performance that opens her jaw, a look-at
+//! that turns her head onto the lens, a wardrobe that changes what she wears, a stroll that
+//! counts its own footsteps and keeps her soles on a slope, and a knockdown that ends with her
+//! standing again.
+//!
+//! Builds `samples/portrait_rust` and simulates `samples/portrait_assets` without a GPU. The
+//! run is stepped rather than handed to `run_simulation`, because most of what is checked here
+//! is a thing that is only true for a few of the twelve hundred frames. `ackee parity` and
+//! `crates/ackee_engine/tests/parity.rs` check the C++ half against this one.
+
+mod support;
+
+use std::path::PathBuf;
+use std::sync::OnceLock;
+
+use ackee_engine::characters::{Character, MorphNames, socket_transform};
+use ackee_engine::game::{GameAssets, GamePlugin, GameReport, InputReplay};
+use ackee_engine::physics::CollisionLayers;
+use ackee_engine::platform::InputRecording;
+use ackee_engine::prelude::*;
+use ackee_engine::ragdoll::{Ragdoll, RagdollMode};
+use ackee_engine::render::MorphWeights;
+use ackee_engine::script_host::terrain_sample;
+
+/// The whole replay, at 60 Hz.
+const FRAMES: u64 = 1200;
+/// The frames the stroll is under way: it is started at 8 s and stops itself when she reaches
+/// the end of the path, a little before the knockdown at 15 s.
+const STROLL: std::ops::Range<u64> = 500..870;
+
+fn assets() -> PathBuf {
+    support::root().join("samples/portrait_assets")
+}
+
+fn replay() -> InputRecording {
+    InputRecording::load(&assets().join("replays/portrait.ron")).unwrap()
+}
+
+/// Everything the tests below look at, gathered in one stepped run.
+#[derive(Debug, Default)]
+struct Observed {
+    /// The largest `jawOpen` weight seen while the first performance plays, and when.
+    jaw_peak: f32,
+    jaw_peak_frame: u64,
+    /// `speaking` at the frame the jaw was widest.
+    speaking_at_peak: f64,
+    /// Degrees between where her head points and where the lens is, at the first frame and
+    /// once the look-at has eased all the way in.
+    head_off_lens_first: f32,
+    head_off_lens_settled: f32,
+    /// The largest angle between her head and her body over the whole run, in degrees.
+    head_off_body_worst: f32,
+    /// Each variant she wore, in the order she wore them.
+    worn: Vec<String>,
+    /// How far the lower of the two soles was off the ground, one entry per frame of the
+    /// stroll, in metres.
+    soles: Vec<f32>,
+    /// How far the stroll carried her along Z before the knockdown, in metres.
+    walked: f32,
+    /// Her hips above the ground under her, before the knockdown, at their lowest while she is
+    /// down, and at the end. Above the ground rather than above the sea, because the ragdoll
+    /// moves her while she falls and the lawn is a slope.
+    hips_standing: f32,
+    hips_down: f32,
+    hips_recovered: f32,
+    /// Whether the ragdoll was loose at any point, and whether it was back on the animation at
+    /// the end.
+    went_limp: bool,
+    animated_at_the_end: bool,
+    /// The states the machine was seen in, hashed the way the module hashes them.
+    states: Vec<f64>,
+    report: GameReport,
+}
+
+fn observed() -> &'static Observed {
+    static ONCE: OnceLock<Observed> = OnceLock::new();
+    ONCE.get_or_init(run)
+}
+
+/// FNV-1a, the same hash `hashed` uses in `samples/portrait_rust/src/lib.rs`.
+fn hashed(name: &str) -> f64 {
+    let mut hash: u32 = 0x811c_9dc5;
+    for byte in name.as_bytes() {
+        hash ^= u32::from(*byte);
+        hash = hash.wrapping_mul(0x0100_0193);
+    }
+    f64::from(hash)
+}
+
+/// Degrees between two directions.
+fn between(a: Vec3, b: Vec3) -> f32 {
+    let (a, b) = (a.normalize_or_zero(), b.normalize_or_zero());
+    a.dot(b).clamp(-1.0, 1.0).acos().to_degrees()
+}
+
+fn run() -> Observed {
+    let dir = support::scratch("portrait", "stepped");
+    let assets = assets();
+    let mut app = App::new();
+    app.load_module(support::rust_module("portrait_rust"))
+        .unwrap_or_else(|e| panic!("{e}"));
+    app.add_plugin(GamePlugin {
+        assets: GameAssets {
+            root: assets.clone(),
+            scene: assets.join("level.ron"),
+            save_dir: dir,
+        },
+        input_map: Some(assets.join("input.ron")),
+        audio_output: false,
+        hot_reload: false,
+        physics_layers: CollisionLayers::default(),
+        net: Default::default(),
+    });
+    app.world_mut().insert_resource(InputReplay(replay()));
+    let mut game = app.into_simulation().unwrap();
+
+    let mut out = Observed {
+        head_off_body_worst: 0.0,
+        hips_down: f32::INFINITY,
+        ..Default::default()
+    };
+    let mut start_z = 0.0f32;
+    for frame in 0..FRAMES {
+        game.step().unwrap();
+        let world = game.world();
+        let ada = support::named(world, "Ada");
+        let camera = support::named(world, "Camera");
+        let here = world.get::<Transform>(ada).copied().unwrap_or_default();
+        if frame == 0 {
+            start_z = here.translation.z;
+        }
+
+        // The face. The jaw is one of the fifty-two, so it is a morph weight by name.
+        if let (Some(names), Some(weights)) =
+            (world.get::<MorphNames>(ada), world.get::<MorphWeights>(ada))
+            && let Some(slot) = names.index("jawOpen")
+            && let Some(&weight) = weights.weights.get(slot)
+            && frame < 500
+            && weight > out.jaw_peak
+        {
+            out.jaw_peak = weight;
+            out.jaw_peak_frame = frame;
+            out.speaking_at_peak = global(world, "speaking");
+        }
+
+        // The look-at. Her head's forward is -Z in its own space, and the lens is where the
+        // camera is; the angle between the two is what the chains are closing.
+        if let (Some((head, rotation)), Some(lens)) = (
+            socket_transform(world, ada, "head"),
+            world.get::<Transform>(camera).map(|t| t.translation),
+        ) {
+            let facing = rotation * Vec3::NEG_Z;
+            let off_lens = between(facing, lens - head);
+            // Only while she is on her feet: a head on a body lying face down is pointing
+            // wherever the ragdoll put it, and the look-at has let go of it by then.
+            if global(world, "down") < 0.5 {
+                let off_body = between(facing, here.rotation * Vec3::NEG_Z);
+                out.head_off_body_worst = out.head_off_body_worst.max(off_body);
+            }
+            if frame == 0 {
+                out.head_off_lens_first = off_lens;
+            }
+            // Two seconds in: the ease has run and the performance is playing.
+            if frame == 120 {
+                out.head_off_lens_settled = off_lens;
+            }
+        }
+
+        // The wardrobe.
+        if let Some(variant) = world.get::<Character>(ada).and_then(|c| c.variant.clone())
+            && out.worn.last() != Some(&variant)
+        {
+            out.worn.push(variant);
+        }
+
+        // The feet, while she is walking up the slope. The lower of the two is the planted
+        // one, and the ground under it is the heightfield the foot rays hit.
+        if STROLL.contains(&frame) {
+            let planted = ["leftFoot", "rightFoot"]
+                .iter()
+                .filter_map(|joint| socket_transform(world, ada, joint))
+                .map(|(position, _)| position)
+                .min_by(|a, b| a.y.partial_cmp(&b.y).expect("a foot is somewhere"));
+            if let Some(planted) = planted
+                && let Some(ground) = terrain_sample(world, planted.x, planted.z)
+            {
+                // The ankle joint rides 85 mm above the sole in the base's rest pose.
+                out.soles.push(planted.y - ground.height - 0.085);
+            }
+        }
+
+        // The knockdown, measured from the ground under her hips rather than from zero.
+        if let Some((hips, _)) = socket_transform(world, ada, "hips")
+            && let Some(ground) = terrain_sample(world, hips.x, hips.z)
+        {
+            let above = hips.y - ground.height;
+            if frame == 890 {
+                out.hips_standing = above;
+            }
+            if (900..1010).contains(&frame) {
+                out.hips_down = out.hips_down.min(above);
+            }
+            if frame == FRAMES - 1 {
+                out.hips_recovered = above;
+            }
+        }
+        if let Some(ragdoll) = world.get::<Ragdoll>(ada) {
+            if *ragdoll.mode() == RagdollMode::Dynamic {
+                out.went_limp = true;
+            }
+            if frame == FRAMES - 1 {
+                out.animated_at_the_end = *ragdoll.mode() == RagdollMode::Kinematic;
+            }
+        }
+
+        let state = global(world, "state");
+        if !out.states.contains(&state) {
+            out.states.push(state);
+        }
+        // Just before the knockdown, which moves her again: this is what the stroll did.
+        if frame == 890 {
+            out.walked = start_z - here.translation.z;
+        }
+    }
+    out.report = GameReport::capture(game.world());
+    out
+}
+
+fn global(world: &World, name: &str) -> f64 {
+    GameReport::capture(world)
+        .globals
+        .get(name)
+        .copied()
+        .unwrap_or_default()
+}
+
+#[test]
+fn the_performance_opens_her_jaw_and_the_report_says_she_is_speaking() {
+    let observed = observed();
+    assert!(
+        observed.jaw_peak > 0.2,
+        "the visemes open the jaw: {} at frame {}",
+        observed.jaw_peak,
+        observed.jaw_peak_frame
+    );
+    // The performance starts at 1.2 s and lasts six, so the widest the mouth gets is inside it.
+    assert!(
+        (72..=432).contains(&observed.jaw_peak_frame),
+        "inside the performance: frame {}",
+        observed.jaw_peak_frame
+    );
+    assert_eq!(
+        observed.speaking_at_peak, 1.0,
+        "the report says she is speaking while her mouth is open"
+    );
+}
+
+#[test]
+fn the_look_at_turns_her_head_onto_the_lens() {
+    let observed = observed();
+    assert!(
+        observed.head_off_lens_settled + 6.0 < observed.head_off_lens_first,
+        "the head closes on the lens: {}° at the start, {}° once the ease has run",
+        observed.head_off_lens_first,
+        observed.head_off_lens_settled
+    );
+    // The rig's chains each stop at their own limit, which is what keeps this a look and not a
+    // head on backwards.
+    assert!(
+        observed.head_off_body_worst < 75.0,
+        "the head stays within the chain's limits: {}° off her body at worst",
+        observed.head_off_body_worst
+    );
+}
+
+#[test]
+fn the_wardrobe_changes_what_she_is_wearing() {
+    let observed = observed();
+    assert_eq!(
+        observed.worn,
+        ["Ivory", "Indigo", "Ivory"],
+        "she starts in the ivory dress, changes at 7 s and changes back at 19 s"
+    );
+}
+
+#[test]
+fn the_stroll_counts_its_footsteps_and_keeps_her_soles_on_the_slope() {
+    let observed = observed();
+    let steps = observed.report.globals["steps"];
+    // Seven metres at 1.10 m/s is six and a half seconds of a one-second cycle with two
+    // notifies in it, so a dozen is the floor and there is no ceiling worth writing down.
+    assert!(steps >= 10.0, "footsteps heard through the graph: {steps}");
+    assert!(
+        observed.walked > 6.5,
+        "she walks off the flagstones and up the lawn: {} m",
+        observed.walked
+    );
+
+    // Where the cycle plants a foot, the sole is on the ground. It is measured per plant
+    // rather than per frame on purpose: the base's walk swings both legs a long way and has
+    // one foot in the air half the time, and what foot placement promises is where a planted
+    // foot goes, not how a filter tracks one that is not planted (the engine's own test in
+    // `rigs.rs` stops the clip for the same reason). Every half-cycle of the walk, all the way
+    // up the slope, has a frame where the sole is within two centimetres of the lawn.
+    assert!(
+        observed.soles.len() > 300,
+        "the stroll was measured: {} frames",
+        observed.soles.len()
+    );
+    for (index, half_cycle) in observed.soles.as_chunks::<30>().0.iter().enumerate() {
+        let planted = half_cycle
+            .iter()
+            .map(|error| error.abs())
+            .fold(f32::INFINITY, f32::min);
+        assert!(
+            planted < 0.02,
+            "the sole reaches the lawn in half-cycle {index}: {planted} m at its nearest"
+        );
+    }
+    // And it never floats or sinks in between, which is what a foot ray stopping somewhere it
+    // should not (in her own ragdoll, say) looks like.
+    let worst = observed
+        .soles
+        .iter()
+        .map(|error| error.abs())
+        .fold(0.0f32, f32::max);
+    assert!(worst < 0.12, "and never leaves it: {worst} m at worst");
+}
+
+#[test]
+fn the_knockdown_ends_with_her_standing() {
+    let observed = observed();
+    assert!(observed.went_limp, "the ragdoll took over");
+    assert!(
+        observed.hips_down < observed.hips_standing - 0.3,
+        "she goes down: hips {} m standing, {} m at the lowest",
+        observed.hips_standing,
+        observed.hips_down
+    );
+    assert!(
+        (observed.hips_recovered - observed.hips_standing).abs() < 0.12,
+        "and gets back up: hips {} m standing, {} m at the end",
+        observed.hips_standing,
+        observed.hips_recovered
+    );
+    assert!(
+        observed.animated_at_the_end,
+        "the ragdoll is back on the animation at the end"
+    );
+    for state in ["Idle", "Stroll", "GetUp"] {
+        assert!(
+            observed.states.contains(&hashed(state)),
+            "the machine reaches {state}: saw {:?}",
+            observed.states
+        );
+    }
+}
+
+#[test]
+fn the_report_carries_her_pose_and_her_hair() {
+    let observed = observed();
+    assert!(
+        observed.report.poses.contains_key("Ada"),
+        "a graph and a rig put her final pose in the report: {:?}",
+        observed.report.poses.keys().collect::<Vec<_>>()
+    );
+    // `hair: Cpu` in the scene is what makes these numbers exist at all; the bob swings and the
+    // brows and lashes hold their groomed shape, so it is the bob that is hashed.
+    assert!(
+        observed.report.hair.contains_key("Ada/Ada.bob"),
+        "the strands are simulated on the fixed step and hashed: {:?}",
+        observed.report.hair.keys().collect::<Vec<_>>()
+    );
+    // Her dress is not in the report, and the scene asks for `cloth: Cpu`. A bake at the
+    // creator's own detail paints a dress of some thousands of particles, and the CPU cloth
+    // path carries `ackee_render::cloth::MAX_DOWNLEVEL_CLOTH_VERTICES` (2,000) of them; past
+    // that the engine says so once in the log and draws the garment skinned. So no character
+    // the creator bakes has cloth a report can carry, which is what this asserts until the
+    // budget or the dress changes -- and why the skirt in the sample hangs rather than blows.
+    assert!(
+        observed.report.cloth.is_empty(),
+        "a baked dress is over the CPU cloth budget and follows the skin; if this fails the          budget or the dress has changed and the sample should be hashing it: {:?}",
+        observed.report.cloth.keys().collect::<Vec<_>>()
+    );
+}
+
+/// The whole point of the sample: two runs of it are the same run, down to the bytes of the
+/// report. `ackee parity` says the same of C++ against Rust and of a packaged build against
+/// loose files; this is the cheap half of it, and the half that runs without a GPU.
+#[test]
+fn two_runs_write_the_same_report() {
+    let module = support::rust_module("portrait_rust");
+    let reports: Vec<String> = ["first", "second"]
+        .iter()
+        .map(|which| {
+            let dir = support::scratch("portrait", which);
+            support::simulate(&module, &assets(), replay(), 600, &dir).to_json()
+        })
+        .collect();
+    assert_eq!(reports[0], reports[1]);
+    assert!(
+        reports[0].contains("\"hair\""),
+        "with the hair hashes in it: {}",
+        reports[0]
+    );
+}
+
+/// **A known engine bug, kept here as the smallest thing that shows it.**
+///
+/// Foot placement casts one ray per foot straight down from `max_step` above the animated
+/// ankle (`crates/ackee_engine/src/rigs.rs`, `ground_under_feet`), and
+/// `ackee_physics::Physics::raycast_layers` excludes only the ray's own entity's rigid body —
+/// not the ragdoll bone bodies it keeps for that same entity in `Physics::bones`. So a
+/// character that carries a ragdoll starts every foot ray inside its own shin capsule, which
+/// answers a hit at the ray's origin, and the sole is planted `max_step + ankle_height`
+/// (0.435 m with the rig's defaults) above the ground it is standing on.
+///
+/// `samples/portrait_assets` works around it by leaving the shins and feet out of the ragdoll
+/// the scene names (see `RAGDOLL_LEAVES_OUT` in the generator) and shipping the bake's whole
+/// one beside it as `Ada.full.ragdoll.ron`. This test stands Ada on the flat with that whole
+/// ragdoll on her and measures the sole. Un-ignore it when the ray excludes a character's own
+/// bones; the sample then drops the workaround and names the whole ragdoll instead.
+#[test]
+#[ignore = "engine bug: a foot ray stops inside the character's own ragdoll"]
+fn a_foot_ray_should_not_stop_in_the_characters_own_ragdoll() {
+    let assets = assets();
+    let dir = support::scratch("portrait", "own_ragdoll");
+    // The sample's own character and lawn, with the bake's whole ragdoll on her and nothing
+    // else happening: no components, no replay, no walking.
+    let scene = dir.join("standing.ron");
+    std::fs::write(
+        &scene,
+        r#"(
+    entities: [
+        (name: Some("Camera"), transform: (translation: (0.0, 1.6, -2.5), look_at: Some((0.0, 1.5, 0.0))), camera: Some(())),
+        (name: Some("Lawn"), terrain: Some((asset: "terrain/portrait.terrain.ron", world_size: 48.0, height_scale: 4.0, load_radius: 120.0, tile_budget: 4))),
+        (name: Some("Ada"),
+         transform: (translation: (0.0, 0.0, 0.85)),
+         character: Some((asset: "Ada.character.ron", foot_placement: true)),
+         ragdoll: Some((mode: Kinematic, asset: Some("Ada.full.ragdoll.ron")))),
+    ],
+)
+"#,
+    )
+    .unwrap();
+
+    let mut app = App::new();
+    app.add_plugin(GamePlugin {
+        assets: GameAssets {
+            root: assets,
+            scene,
+            save_dir: dir,
+        },
+        input_map: None,
+        audio_output: false,
+        hot_reload: false,
+        physics_layers: CollisionLayers::default(),
+        net: Default::default(),
+    });
+    let mut game = app.into_simulation().unwrap();
+    for _ in 0..90 {
+        game.step().unwrap();
+    }
+    let world = game.world();
+    let ada = support::named(world, "Ada");
+    for joint in ["leftFoot", "rightFoot"] {
+        let (ankle, _) = socket_transform(world, ada, joint).expect("an ankle");
+        let ground = terrain_sample(world, ankle.x, ankle.z).expect("ground under her");
+        let sole = ankle.y - 0.085 - ground.height;
+        assert!(
+            sole.abs() < 0.02,
+            "the {joint} sole is {sole} m off the flat lawn she is standing on"
+        );
+    }
+}

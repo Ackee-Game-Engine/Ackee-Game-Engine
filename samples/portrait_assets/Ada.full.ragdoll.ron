@@ -1,0 +1,316 @@
+(
+    total_mass: 70.0,
+    bones: [
+        (
+            bone: "hips",
+            shape: Box(
+                half_extents: (0.14000043, 0.054316696, 0.11023732),
+            ),
+            offset: (-0.000004684728, 0.05428055, -0.0019813064),
+            rotation: (-2.090438, -0.00009015845, 0.0049416693),
+            mass_share: 0.12931038,
+            joint: None,
+            drive: 1.0,
+        ),
+        (
+            bone: "spine",
+            shape: Box(
+                half_extents: (0.14478034, 0.07133736, 0.10692591),
+            ),
+            offset: (-0.0000024017572, 0.071309924, 0.0019782078),
+            rotation: (1.5890341, 0.000026751193, 0.0019290111),
+            mass_share: 0.08620692,
+            joint: Some((
+                swing1: 25.0,
+                swing2: 25.0,
+                twist: (-20.0, 20.0),
+            )),
+            drive: 1.0,
+        ),
+        (
+            bone: "chest",
+            shape: Box(
+                half_extents: (0.14710802, 0.05656697, 0.110159025),
+            ),
+            offset: (-0.0000019044738, 0.056545213, 0.0015686202),
+            rotation: (1.5890341, 0.000026751193, 0.0019290111),
+            mass_share: 0.12931038,
+            joint: Some((
+                swing1: 20.0,
+                swing2: 20.0,
+                twist: (-20.0, 20.0),
+            )),
+            drive: 1.0,
+        ),
+        (
+            bone: "upperChest",
+            shape: Box(
+                half_extents: (0.1110973, 0.040548142, 0.042855747),
+            ),
+            offset: (0.000018118897, 0.04043728, 0.002996298),
+            rotation: (4.2377243, -0.00094724353, -0.025602562),
+            mass_share: 0.12931038,
+            joint: Some((
+                swing1: 20.0,
+                swing2: 20.0,
+                twist: (-20.0, 20.0),
+            )),
+            drive: 1.0,
+        ),
+        (
+            bone: "neck",
+            shape: Capsule(
+                half_height: 0.019473674,
+                radius: 0.03,
+            ),
+            offset: (0.000021566955, 0.049429953, -0.002079341),
+            rotation: (-2.4088078, 0.00052511063, -0.02497683),
+            mass_share: 0.017241383,
+            joint: Some((
+                swing1: 30.0,
+                swing2: 30.0,
+                twist: (-40.0, 40.0),
+            )),
+            drive: 0.7,
+        ),
+        (
+            bone: "head",
+            shape: Sphere(
+                radius: 0.03957894,
+            ),
+            offset: (0.000017253566, 0.039543964, -0.001663473),
+            rotation: (-2.4088078, 0.00052511063, -0.02497683),
+            mass_share: 0.06034484,
+            joint: Some((
+                swing1: 40.0,
+                swing2: 40.0,
+                twist: (-50.0, 50.0),
+            )),
+            drive: 0.7,
+        ),
+        (
+            bone: "leftShoulder",
+            shape: Capsule(
+                half_height: 0.0,
+                radius: 0.18106529,
+            ),
+            offset: (-0.024830049, 0.038896035, -0.0015743002),
+            rotation: (-1.9540308, -0.5702178, 32.53347),
+            mass_share: 0.025862074,
+            joint: Some((
+                swing1: 90.0,
+                swing2: 80.0,
+                twist: (-70.0, 70.0),
+            )),
+            drive: 1.0,
+        ),
+        (
+            bone: "leftUpperArm",
+            shape: Capsule(
+                half_height: 0.0664472,
+                radius: 0.06671421,
+            ),
+            offset: (-0.016482733, -0.13212216, -0.0020040136),
+            rotation: (-0.88797325, -13.809116, 172.67691),
+            mass_share: 0.025862074,
+            joint: Some((
+                swing1: 90.0,
+                swing2: 80.0,
+                twist: (-70.0, 70.0),
+            )),
+            drive: 1.0,
+        ),
+        (
+            bone: "leftLowerArm",
+            shape: Capsule(
+                half_height: 0.086557835,
+                radius: 0.03926842,
+            ),
+            offset: (-0.01278033, -0.12507603, 0.00498965),
+            rotation: (3.0830002, 42.495808, 172.08194),
+            mass_share: 0.017241383,
+            joint: Some((
+                swing1: 80.0,
+                swing2: 80.0,
+                twist: (-20.0, 20.0),
+            )),
+            drive: 1.0,
+        ),
+        (
+            bone: "leftHand",
+            shape: Capsule(
+                half_height: 0.022805985,
+                radius: 0.062492084,
+            ),
+            offset: (-0.008663832, -0.084789485, 0.0033825017),
+            rotation: (3.0830002, 42.495808, 172.08194),
+            mass_share: 0.0086206915,
+            joint: Some((
+                swing1: 30.0,
+                swing2: 30.0,
+                twist: (-30.0, 30.0),
+            )),
+            drive: 0.5,
+        ),
+        (
+            bone: "rightShoulder",
+            shape: Capsule(
+                half_height: 0.0,
+                radius: 0.18119617,
+            ),
+            offset: (0.024952648, 0.03893653, -0.0015762439),
+            rotation: (-1.9522071, 0.5715535, -32.634476),
+            mass_share: 0.025862074,
+            joint: Some((
+                swing1: 90.0,
+                swing2: 80.0,
+                twist: (-70.0, 70.0),
+            )),
+            drive: 1.0,
+        ),
+        (
+            bone: "rightUpperArm",
+            shape: Capsule(
+                half_height: 0.06633246,
+                radius: 0.06682752,
+            ),
+            offset: (0.016488805, -0.13211995, -0.0020041696),
+            rotation: (-0.8880395, 13.805103, -172.67424),
+            mass_share: 0.025862074,
+            joint: Some((
+                swing1: 90.0,
+                swing2: 80.0,
+                twist: (-70.0, 70.0),
+            )),
+            drive: 1.0,
+        ),
+        (
+            bone: "rightLowerArm",
+            shape: Capsule(
+                half_height: 0.08660504,
+                radius: 0.03921451,
+            ),
+            offset: (0.012719847, -0.12507546, 0.004989378),
+            rotation: (3.0920484, -42.678448, -172.09596),
+            mass_share: 0.017241383,
+            joint: Some((
+                swing1: 80.0,
+                swing2: 80.0,
+                twist: (-20.0, 20.0),
+            )),
+            drive: 1.0,
+        ),
+        (
+            bone: "rightHand",
+            shape: Capsule(
+                half_height: 0.022820093,
+                radius: 0.062480167,
+            ),
+            offset: (0.008623511, -0.084795795, 0.0033825843),
+            rotation: (3.0920484, -42.678448, -172.09596),
+            mass_share: 0.0086206915,
+            joint: Some((
+                swing1: 30.0,
+                swing2: 30.0,
+                twist: (-30.0, 30.0),
+            )),
+            drive: 0.5,
+        ),
+        (
+            bone: "leftUpperLeg",
+            shape: Capsule(
+                half_height: 0.073488235,
+                radius: 0.14029828,
+            ),
+            offset: (-0.0033913332, -0.21375018, 0.0020073273),
+            rotation: (1.1180795, 61.23364, 178.11081),
+            mass_share: 0.08620692,
+            joint: Some((
+                swing1: 80.0,
+                swing2: 60.0,
+                twist: (-30.0, 30.0),
+            )),
+            drive: 1.0,
+        ),
+        (
+            bone: "leftLowerLeg",
+            shape: Capsule(
+                half_height: 0.1435402,
+                radius: 0.067218296,
+            ),
+            offset: (-0.0011694395, -0.21063866, -0.007010119),
+            rotation: (-177.9851, -18.936335, 0.3360588),
+            mass_share: 0.04310346,
+            joint: Some((
+                swing1: 80.0,
+                swing2: 80.0,
+                twist: (-10.0, 10.0),
+            )),
+            drive: 1.0,
+        ),
+        (
+            bone: "leftFoot",
+            shape: Capsule(
+                half_height: 0.0,
+                radius: 0.11231554,
+            ),
+            offset: (-0.00024163567, -0.043523256, -0.0014484673),
+            rotation: (-177.9851, -18.936335, 0.3360588),
+            mass_share: 0.017241383,
+            joint: Some((
+                swing1: 30.0,
+                swing2: 30.0,
+                twist: (-15.0, 15.0),
+            )),
+            drive: 0.5,
+        ),
+        (
+            bone: "rightUpperLeg",
+            shape: Capsule(
+                half_height: 0.07684666,
+                radius: 0.1369435,
+            ),
+            offset: (0.0033980345, -0.21375372, 0.0020077974),
+            rotation: (1.1153815, -61.146286, -178.11209),
+            mass_share: 0.08620692,
+            joint: Some((
+                swing1: 80.0,
+                swing2: 60.0,
+                twist: (-30.0, 30.0),
+            )),
+            drive: 1.0,
+        ),
+        (
+            bone: "rightLowerLeg",
+            shape: Capsule(
+                half_height: 0.14353964,
+                radius: 0.06721894,
+            ),
+            offset: (0.0011693649, -0.2106387, -0.007010693),
+            rotation: (-177.98466, 18.933626, -0.3360853),
+            mass_share: 0.04310346,
+            joint: Some((
+                swing1: 80.0,
+                swing2: 80.0,
+                twist: (-10.0, 10.0),
+            )),
+            drive: 1.0,
+        ),
+        (
+            bone: "rightFoot",
+            shape: Capsule(
+                half_height: 0.0,
+                radius: 0.11231559,
+            ),
+            offset: (0.00024162007, -0.04352323, -0.0014485847),
+            rotation: (-177.98466, 18.933626, -0.3360853),
+            mass_share: 0.017241383,
+            joint: Some((
+                swing1: 30.0,
+                swing2: 30.0,
+                twist: (-15.0, 15.0),
+            )),
+            drive: 0.5,
+        ),
+    ],
+)

@@ -1,0 +1,12 @@
+(
+    template: Teeth,
+    base_color: (0.94, 0.92, 0.88, 1.0),
+    texture: None,
+    metallic: 0.0,
+    roughness: 0.3,
+    emissive: (0.0, 0.0, 0.0),
+    teeth: Some((
+        back_darkening: 0.75,
+        gradient: (0.35, 0.95),
+    )),
+)

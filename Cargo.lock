@@ -3116,6 +3116,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "portrait_rust"
+version = "0.1.0"
+dependencies = [
+ "ackee",
+]
+
+[[package]]
 name = "potential_utf"
 version = "0.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"

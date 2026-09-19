@@ -1,0 +1,49 @@
+(
+    model: "Ada.glb",
+    ragdoll: Some("Ada.ragdoll.ron"),
+    animation_graph: Some("portrait.animgraph.ron"),
+    rig: Some("Ada.rig.ron"),
+    retarget: Some("Ada.retarget.ron"),
+    events: {
+        "Walk": [
+            (
+                time: 0.04,
+                name: "Footstep",
+            ),
+            (
+                time: 0.54,
+                name: "Footstep",
+            ),
+        ],
+    },
+    hair: [
+        (
+            groom: "Ada.bob.ackhair",
+            joint: "head",
+        ),
+        (
+            groom: "Ada.brows.ackhair",
+            joint: "head",
+        ),
+        (
+            groom: "Ada.lashes.ackhair",
+            joint: "head",
+        ),
+    ],
+    cloth: [
+        "Ada.cloth.ron",
+    ],
+    materials: {
+        "Eyes": "Ada.Eyes.material.ron",
+        "Skin": "Ada.Skin.material.ron",
+        "Teeth": "Ada.Teeth.material.ron",
+    },
+    variant: Some("Ivory"),
+    face: Some((
+        jaw: Some("jaw"),
+        left_eye: Some("leftEye"),
+        right_eye: Some("rightEye"),
+    )),
+    recipe: Some("Ada.creator.ron"),
+    shapes: Some("Ada.shapes.ron"),
+)

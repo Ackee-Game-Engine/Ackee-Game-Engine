@@ -46,7 +46,7 @@ use std::ffi::{c_char, c_void};
 /// Major ABI version. Bumped only for breaking changes.
 pub const ACKEE_API_VERSION_MAJOR: u32 = 1;
 /// Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-pub const ACKEE_API_VERSION_MINOR: u32 = 11;
+pub const ACKEE_API_VERSION_MINOR: u32 = 12;
 
 /// First minor version whose [`AckeeModuleDesc`] has the `ext` field.
 pub const ACKEE_MODULE_EXT_MINOR: u32 = 3;
@@ -1285,7 +1285,8 @@ pub struct AckeeApi {
     ///
     /// Settings are named rather than enumerated because the renderer keeps gaining them and a
     /// name costs no ABI. The names are `dynamic_gi`, `reflections`, `ray_traced_reflections`,
-    /// `ambient_occlusion`, `bloom`, `tonemapping`, `anti_aliasing` and `exposure`; a switch
+    /// `ambient_occlusion`, `bloom`, `tonemapping`, `anti_aliasing`, `exposure` and `render_scale`
+    /// (the scene's size over the window's, 0.25 to 2; the UI keeps the window's); a switch
     /// reads back 0 or 1. An unknown name reads 0 and writes false, so a game built against a
     /// later engine degrades rather than breaking.
     pub graphics_get:

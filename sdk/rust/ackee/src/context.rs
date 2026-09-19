@@ -409,7 +409,9 @@ impl<'a> Context<'a> {
     ///
     /// `dynamic_gi`, `reflections`, `ray_traced_reflections`, `ambient_occlusion`,
     /// `tonemapping` read back 0 or 1; `bloom`, `exposure` and `virtual_geometry_error` read
-    /// their value; `anti_aliasing` is 0 off, 1 FXAA, 2 TAA. An unknown name reads 0.
+    /// their value; `anti_aliasing` is 0 off, 1 FXAA, 2 TAA; `render_scale` is the scene's size
+    /// over the window's (0.25 to 2), which the composite scales up while the UI stays at the
+    /// window's size. An unknown name reads 0.
     pub fn graphics(&self, name: &str) -> f32 {
         // SAFETY: `name` is valid for its length.
         unsafe { (self.api().graphics_get)(self.raw.host, name.as_ptr().cast(), name.len()) }

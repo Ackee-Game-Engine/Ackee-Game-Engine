@@ -39,8 +39,14 @@ fn get(world: &World, name: &str) -> f32 {
             ackee_render::AntiAliasing::Fxaa => 1.0,
             ackee_render::AntiAliasing::Taa => 2.0,
         },
-        "exposure" => post.exposure,
+        // The multiplier of a manual exposure. A physical or a metered one has no single
+        // number to give, and reads 0.
+        "exposure" => match post.exposure {
+            ackee_render::Exposure::Manual(value) => value,
+            _ => 0.0,
+        },
         "virtual_geometry_error" => renderer.virtual_geometry_settings().error,
+        "render_scale" => renderer.render_scale(),
         _ => 0.0,
     }
 }
@@ -105,11 +111,17 @@ fn set(world: &mut World, name: &str, value: f32) -> bool {
                 _ => return false,
             };
         }
-        "exposure" => post.exposure = value.max(0.0),
+        "exposure" => post.exposure = ackee_render::Exposure::Manual(value.max(0.0)),
         "virtual_geometry_error" => {
             let mut settings = renderer.virtual_geometry_settings();
             settings.error = value.max(0.0);
             renderer.set_virtual_geometry(settings);
+            return true;
+        }
+        // The scene's size over the window's. A game offering "render at 1080p" divides by the
+        // window's height; the UI stays at the window's size either way.
+        "render_scale" => {
+            renderer.set_render_scale(value);
             return true;
         }
         _ => return false,

@@ -1020,8 +1020,16 @@ pub struct Renderer {
     /// Incremented whenever the offscreen target texture is recreated.
     target_generation: u64,
     color_format: wgpu::TextureFormat,
+    /// The size the scene is rendered at: the output's size times `render_scale`. Everything
+    /// up to the composite works at this size.
     width: u32,
     height: u32,
+    /// The size of the window or offscreen target. The composite scales the scene to it, and
+    /// the UI is drawn at it, so text stays sharp at any render scale.
+    output_width: u32,
+    output_height: u32,
+    /// Render size over output size, along each axis. 1 renders at the output's own size.
+    render_scale: f32,
     caps: RenderCaps,
     /// What the adapter supports, before any [`Renderer::set_tier`].
     detected_caps: RenderCaps,
@@ -1869,6 +1877,9 @@ impl Renderer {
             color_format,
             width,
             height,
+            output_width: width,
+            output_height: height,
+            render_scale: 1.0,
             scene,
             material_layout,
             material_surface_maps,
@@ -2975,8 +2986,45 @@ impl Renderer {
         self.stats
     }
 
+    /// The size of the window or offscreen target, which is what the UI is laid out in.
     pub fn size(&self) -> (u32, u32) {
+        (self.output_width, self.output_height)
+    }
+
+    /// The size the scene is rendered at, before the composite scales it to [`Renderer::size`].
+    pub fn render_size(&self) -> (u32, u32) {
         (self.width, self.height)
+    }
+
+    /// Render size over output size, along each axis.
+    pub fn render_scale(&self) -> f32 {
+        self.render_scale
+    }
+
+    /// Renders the scene at a fraction (or a multiple) of the output's size. The composite
+    /// scales it to the output with a linear filter and the UI is drawn after, at the output's
+    /// size. Clamped to 0.25..=2. Debug lines are not drawn at any scale but 1: they test
+    /// against the scene's depth buffer, which is no longer the output's size.
+    pub fn set_render_scale(&mut self, scale: f32) {
+        let scale = if scale.is_finite() { scale.clamp(0.25, 2.0) } else { 1.0 };
+        if scale == self.render_scale {
+            return;
+        }
+        self.render_scale = scale;
+        self.apply_render_size();
+    }
+
+    /// Works the render size out from the output's and the scale, and resizes what is sized
+    /// by it. Everything but the post chain sizes itself on the frame it is next used.
+    fn apply_render_size(&mut self) {
+        let scaled = |v: u32| ((v as f32 * self.render_scale).round() as u32).clamp(1, 16384);
+        let (width, height) = (scaled(self.output_width), scaled(self.output_height));
+        if (width, height) == (self.width, self.height) {
+            return;
+        }
+        self.width = width;
+        self.height = height;
+        self.post.resize(&self.device, width, height);
     }
 
     pub fn adapter(&self) -> &wgpu::Adapter {
@@ -3015,11 +3063,14 @@ impl Renderer {
 
     /// Resizes the render target. Zero sizes (minimized windows) are ignored.
     pub fn resize(&mut self, width: u32, height: u32) {
-        if width == 0 || height == 0 || (width, height) == (self.width, self.height) {
+        if width == 0
+            || height == 0
+            || (width, height) == (self.output_width, self.output_height)
+        {
             return;
         }
-        self.width = width;
-        self.height = height;
+        self.output_width = width;
+        self.output_height = height;
         match &mut self.target {
             Target::Surface { surface, config } => {
                 config.width = width;
@@ -3031,7 +3082,7 @@ impl Renderer {
                 self.target_generation += 1;
             }
         }
-        self.post.resize(&self.device, width, height);
+        self.apply_render_size();
     }
 
     /// What the surface takes: sRGB, or one of the two HDR encodings.
@@ -6009,7 +6060,9 @@ impl Renderer {
                 },
             );
         }
-        let size = (self.width, self.height);
+        // The UI is laid out in, and drawn at, the output's size.
+        let size = (self.output_width, self.output_height);
+        let native_scale = size == (self.width, self.height);
         let depth_desc = TextureDesc {
             label: "ackee depth",
             width: self.width,
@@ -6998,7 +7051,7 @@ impl Renderer {
             let target = ctx.view(output);
             post.run(queue, ctx.encoder, target, delta);
         });
-        if debug_lines.has_lines() {
+        if debug_lines.has_lines() && native_scale {
             graph.add_pass("debug lines", &[depth], &[output], |ctx| {
                 let (target, depth) = (ctx.view(output), ctx.view(depth));
                 debug_lines.draw(ctx.encoder, target, depth);

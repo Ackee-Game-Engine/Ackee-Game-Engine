@@ -264,6 +264,7 @@ impl Program {
             ticks: 0,
             debug: None,
             spare: Vec::new(),
+            scratch: Vec::new(),
         }
     }
 }
@@ -313,6 +314,9 @@ pub struct Instance {
     debug: Option<Box<Debugger>>,
     /// A call stack kept between runs, so running an event doesn't allocate one.
     spare: Vec<Frame>,
+    /// Operands gathered for a call or a math node, kept between nodes and runs: a graph of
+    /// twenty nodes allocated and freed a vector for most of them, half of a tick's cost.
+    scratch: Vec<Value>,
 }
 
 impl Instance {
@@ -1049,6 +1053,20 @@ impl Exec<'_> {
         ops.iter().map(|op| self.get(frame, *op)).collect()
     }
 
+    /// The operands' values in the instance's scratch buffer, which the caller hands back with
+    /// [`Self::release_args`] once it is done, so gathering them allocates nothing.
+    fn gather_args(&self, instance: &mut Instance, frame: &Frame, ops: &[Operand]) -> Vec<Value> {
+        let mut values = std::mem::take(&mut instance.scratch);
+        values.clear();
+        values.extend(ops.iter().map(|op| self.get(frame, *op)));
+        values
+    }
+
+    fn release_args(instance: &mut Instance, mut values: Vec<Value>) {
+        values.clear();
+        instance.scratch = values;
+    }
+
     #[inline]
     fn name(&self, id: crate::compile::NameId) -> &str {
         &self.program.graph.names[id.0 as usize]
@@ -1252,12 +1270,12 @@ impl Exec<'_> {
                 }))));
             }
             Instr::CallNative { name, args, out } => {
-                let values = self.args(frame, args);
-                let name = self.name(*name).to_owned();
-                let result = self
-                    .host
-                    .call_native(&name, &values)
-                    .map_err(|e| self.error(frame, RuntimeErrorKind::Host(e)))?;
+                let program = self.program;
+                let name: &str = &program.graph.names[name.0 as usize];
+                let values = self.gather_args(instance, frame, args);
+                let result = self.host.call_native(name, &values);
+                Self::release_args(instance, values);
+                let result = result.map_err(|e| self.error(frame, RuntimeErrorKind::Host(e)))?;
                 if let (Some(out), Some(value)) = (out, result) {
                     Self::set(frame, *out, value);
                 }
@@ -1270,15 +1288,17 @@ impl Exec<'_> {
                 outs,
             } => {
                 let target = self.entity(frame, *target)?;
-                let values = self.args(frame, args);
-                let (component, function) = (
-                    self.name(*component).to_owned(),
-                    self.name(*function).to_owned(),
+                let program = self.program;
+                let (component, function): (&str, &str) = (
+                    &program.graph.names[component.0 as usize],
+                    &program.graph.names[function.0 as usize],
                 );
+                let values = self.gather_args(instance, frame, args);
                 let results = self
                     .host
-                    .call_component(target, &component, &function, &values)
-                    .map_err(|e| self.error(frame, RuntimeErrorKind::Host(e)))?;
+                    .call_component(target, component, function, &values);
+                Self::release_args(instance, values);
+                let results = results.map_err(|e| self.error(frame, RuntimeErrorKind::Host(e)))?;
                 for (out, value) in outs.iter().zip(results) {
                     Self::set(frame, *out, value);
                 }
@@ -1289,15 +1309,15 @@ impl Exec<'_> {
                 args,
                 outs,
             } => {
-                let values = self.args(frame, args);
-                let (library, function) = (
-                    self.name(*library).to_owned(),
-                    self.name(*function).to_owned(),
+                let program = self.program;
+                let (library, function): (&str, &str) = (
+                    &program.graph.names[library.0 as usize],
+                    &program.graph.names[function.0 as usize],
                 );
-                let results = self
-                    .host
-                    .call_library(&library, &function, &values)
-                    .map_err(|e| self.error(frame, RuntimeErrorKind::Host(e)))?;
+                let values = self.gather_args(instance, frame, args);
+                let results = self.host.call_library(library, function, &values);
+                Self::release_args(instance, values);
+                let results = results.map_err(|e| self.error(frame, RuntimeErrorKind::Host(e)))?;
                 for (out, value) in outs.iter().zip(results) {
                     Self::set(frame, *out, value);
                 }

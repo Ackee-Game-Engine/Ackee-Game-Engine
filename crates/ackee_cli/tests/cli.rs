@@ -737,6 +737,47 @@ fn orchestrate_projects_sharing_a_target_directory_keep_their_own_programs() {
     }
 }
 
+/// Ticks the graph spinner for `ACKEE_PROFILE_SECONDS` (default 20) so a sampling profiler
+/// can be attached, as `profile_native_empty_tick` does for a native component.
+/// `cargo test -p ackee_cli --release --test cli profile_graph_spinner_tick -- --ignored --nocapture`
+#[test]
+#[ignore = "profiling aid; run with --release --ignored --nocapture and attach a profiler"]
+fn profile_graph_spinner_tick() {
+    use std::time::{Duration, Instant};
+
+    use ackee_engine::prelude::{ScriptHost, Transform, World};
+
+    let seconds: u64 = std::env::var("ACKEE_PROFILE_SECONDS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(20);
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_graph_module(
+        &mut world,
+        "spinner_graph",
+        repo().join("samples/spinner_graph/graphs"),
+    )
+    .unwrap();
+    let entity = world.spawn_bundle(Transform::default());
+    host.add_script(&mut world, entity, "spinner_graph.Spinner")
+        .unwrap();
+    eprintln!(
+        "PROFILE pid {} ticking the graph spinner for {seconds}s -- attach now",
+        std::process::id()
+    );
+    let deadline = Instant::now() + Duration::from_secs(seconds);
+    let mut updates = 0u64;
+    while Instant::now() < deadline {
+        for _ in 0..1000 {
+            host.update(&mut world, 1.0 / 60.0);
+        }
+        updates += 1000;
+    }
+    eprintln!("PROFILE {updates} updates");
+    host.unload_all(&mut world);
+}
+
 /// Compare actual transforms each frame as well as the screenshot check in `ackee parity`.
 #[test]
 fn spinner_orchestrate_matches_native_transforms() {

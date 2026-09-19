@@ -81,6 +81,20 @@ fn vec3(value: &PropertyValue) -> Vec3 {
 }
 
 /// Every engine function, in a stable order.
+/// The engine function called `name`, found in one hash rather than a walk over every
+/// native comparing strings -- graphs call these tens of times a frame.
+pub(crate) fn native_by_name(name: &str) -> Option<&'static Native> {
+    static BY_NAME: OnceLock<std::collections::HashMap<&'static str, usize>> = OnceLock::new();
+    let index = BY_NAME.get_or_init(|| {
+        natives()
+            .iter()
+            .enumerate()
+            .map(|(index, native)| (native.desc.name.as_str(), index))
+            .collect()
+    });
+    natives().get(*index.get(name)?)
+}
+
 pub(crate) fn natives() -> &'static [Native] {
     static NATIVES: OnceLock<Vec<Native>> = OnceLock::new();
     NATIVES.get_or_init(|| {

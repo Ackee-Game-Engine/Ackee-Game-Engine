@@ -421,9 +421,15 @@ What it is for is everything round the shooting:
   and a **render resolution** - 540p to 2160p, or native - which sets `render_scale` to that
   height over the window's. The scene is rendered at that size and scaled up, and the menus and
   HUD stay at the window's, so dropping the render resolution never blurs the text.
-- **Options outlive saves.** They are kept in a slot of their own that is only ever peeked
-  into, never loaded, and go back on top of whatever rendering settings a loaded save brings
-  with its scene.
+- **Options outlive saves.** They are the engine's player settings (`ctx.setting`), kept
+  beside the saves and not in them, and go back on top of whatever rendering settings a
+  loaded save brings with its scene.
+- **New Game and Return to Main Menu reload the scene** (`ctx.reload_scene`) rather than put
+  the ship back by hand. A global the scene does not name, `boot`, is carried across the
+  reload and tells the component that wakes up in the fresh scene which of the two it was.
+- **Its replays use the mouse.** `replays/mouse.ron` clicks through Options, the graphics tab,
+  the render resolution and Apply, then New Game, turns and fires with the mouse, pauses, and
+  clicks Close to Desktop - which ends the run.
 
 The whole game is one component, `Game`, on the player. Everything that moves - 21 machines,
 40 bolts, tracers, explosions - is in the scene from the start and parked below the deck, so

@@ -1,14 +1,12 @@
 //! What the options menu changes: key bindings, the mouse, graphics, difficulty and volume.
 //!
-//! Settings outlive any one game, so they are not part of a save. They are kept in a slot of
-//! their own, `settings`, which is only ever looked into with `save_peek` and never loaded: a
-//! save file is the one thing gameplay can write, and its globals are the part that can be read
-//! back without loading it.
+//! Settings outlive any one game, so they are not part of a save. They are the engine's player
+//! settings (`Context::setting`): numbers it keeps beside the saves, reads before the first
+//! frame, and writes back at the end of any frame that changed one.
 
 use ackee::prelude::*;
 
-pub const SETTINGS_SLOT: &str = "settings";
-/// Raised when what a saved number means changes; an older file is left unread.
+/// Raised when what a stored number means changes; older ones are left unread.
 const SETTINGS_VERSION: f64 = 2.0;
 
 /// Things the player does, in the order the controls menu lists them.
@@ -333,7 +331,7 @@ impl Settings {
         self.bloom = bloom;
     }
 
-    /// Reads the settings slot, or keeps the defaults where there is none. Called on begin
+    /// Reads the player settings, or keeps the defaults where there are none. Called on begin
     /// play, which is also what follows a loaded save: a load brings back the save's own
     /// rendering settings, and the player's go back on top.
     pub fn load(ctx: &mut Context<'_>) -> Self {
@@ -346,13 +344,10 @@ impl Settings {
             },
             ..Self::default()
         };
-        let peek = |ctx: &Context<'_>, name: &str| ctx.save_peek(SETTINGS_SLOT, name);
-        if !ctx.save_exists(SETTINGS_SLOT)
-            || peek(ctx, "opt_version").unwrap_or(0.0) < SETTINGS_VERSION
-        {
+        if ctx.setting("opt_version").unwrap_or(0.0) < SETTINGS_VERSION {
             return settings;
         }
-        let number = |ctx: &Context<'_>, name: &str| peek(ctx, name).unwrap_or(0.0);
+        let number = |ctx: &Context<'_>, name: &str| ctx.setting(name).unwrap_or(0.0);
         let index = |ctx: &Context<'_>, name: &str, count: usize| {
             (number(ctx, name).max(0.0) as usize).min(count - 1)
         };
@@ -382,32 +377,31 @@ impl Settings {
         settings
     }
 
-    /// Writes the settings slot. The save holds the whole scene as every save does, but only
-    /// these globals are ever read back out of it.
+    /// Stores the settings. The engine writes them out at the end of the frame, and only if
+    /// one of them is not what it already had.
     pub fn save(&self, ctx: &mut Context<'_>) {
-        ctx.set_global("opt_version", SETTINGS_VERSION);
+        ctx.set_setting("opt_version", SETTINGS_VERSION);
         for action in 0..ACTION_COUNT {
             for column in 0..2 {
                 let code = f64::from(self.bindings[action][column].0);
-                ctx.set_global(&format!("opt_bind_{action}_{column}"), code);
+                ctx.set_setting(&format!("opt_bind_{action}_{column}"), code);
             }
         }
         let flag = |on: bool| if on { 1.0 } else { 0.0 };
-        ctx.set_global("opt_sensitivity", f64::from(self.sensitivity));
-        ctx.set_global("opt_invert_y", flag(self.invert_y));
-        ctx.set_global("opt_preset", self.preset as f64);
-        ctx.set_global("opt_gi", flag(self.dynamic_gi));
-        ctx.set_global("opt_reflections", self.reflections as f64);
-        ctx.set_global("opt_reflection_detail", self.reflection_detail as f64);
-        ctx.set_global("opt_ao", flag(self.ambient_occlusion));
-        ctx.set_global("opt_aa", self.anti_aliasing as f64);
-        ctx.set_global("opt_bloom", self.bloom as f64);
-        ctx.set_global("opt_brightness", f64::from(self.brightness));
-        ctx.set_global("opt_render_target", self.render_target as f64);
-        ctx.set_global("opt_window_size", self.window_size as f64);
-        ctx.set_global("opt_difficulty", self.difficulty as f64);
-        ctx.set_global("opt_volume", f64::from(self.volume));
-        ctx.save_game(SETTINGS_SLOT);
+        ctx.set_setting("opt_sensitivity", f64::from(self.sensitivity));
+        ctx.set_setting("opt_invert_y", flag(self.invert_y));
+        ctx.set_setting("opt_preset", self.preset as f64);
+        ctx.set_setting("opt_gi", flag(self.dynamic_gi));
+        ctx.set_setting("opt_reflections", self.reflections as f64);
+        ctx.set_setting("opt_reflection_detail", self.reflection_detail as f64);
+        ctx.set_setting("opt_ao", flag(self.ambient_occlusion));
+        ctx.set_setting("opt_aa", self.anti_aliasing as f64);
+        ctx.set_setting("opt_bloom", self.bloom as f64);
+        ctx.set_setting("opt_brightness", f64::from(self.brightness));
+        ctx.set_setting("opt_render_target", self.render_target as f64);
+        ctx.set_setting("opt_window_size", self.window_size as f64);
+        ctx.set_setting("opt_difficulty", self.difficulty as f64);
+        ctx.set_setting("opt_volume", f64::from(self.volume));
     }
 
     /// Hands the graphics settings to the engine, and notes what it refused. They take hold in

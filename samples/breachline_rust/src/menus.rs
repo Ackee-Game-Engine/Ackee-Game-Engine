@@ -386,7 +386,7 @@ impl Game {
     //
     // The options screens edit a copy, `pending`. Nothing a player changes here is in force
     // until Apply is pressed, which puts the copy in force at once - in the frame it is
-    // pressed, mid-game as much as from the main menu - and writes it to the settings slot.
+    // pressed, mid-game as much as from the main menu - and stores it as player settings.
     // Back without Apply throws the copy away.
 
     fn options_menu(&mut self, ctx: &mut Context<'_>, w: f32, back: bool) {

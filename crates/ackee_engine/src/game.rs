@@ -587,6 +587,7 @@ impl GamePlugin {
         world.insert_resource(Globals::default());
         world.insert_resource(EngineRequests::default());
         world.insert_resource(save_peeker(self.assets.clone()));
+        world.insert_resource(load_player_settings(&self.assets));
         world.insert_resource(StatusText::default());
         world.insert_resource(SceneEnvironment::default());
         world.insert_resource(GameRandom(Rng::new(1)));
@@ -615,7 +616,13 @@ pub fn apply_input_replay(world: &mut World) {
         .map_or(0, Time::frame)
         .saturating_sub(1);
     if let Some(replay) = world.remove_resource::<InputReplay>() {
+        // A recorded cursor is in UI units and has to be put back into pixels, which needs a
+        // window's size. A headless run has no window; what it renders into stands in.
+        let rendered = world.resource::<Renderer>().map(Renderer::size);
         if let Some(input) = world.resource_mut::<Input>() {
+            if let (None, Some((width, height))) = (input.window_size(), rendered) {
+                input.set_window_size(ackee_core::math::Vec2::new(width as f32, height as f32));
+            }
             replay.0.apply(frame, input);
         }
         world.insert_resource(replay);
@@ -747,6 +754,47 @@ fn save_peeker(assets: GameAssets) -> ackee_scene::SavePeek {
     }))
 }
 
+/// Where a game's player settings are kept: beside its saves, and not one of them.
+fn player_settings_path(assets: &GameAssets) -> PathBuf {
+    assets.save_dir.join("player_settings.ron")
+}
+
+/// The settings as the file has them, or none: a first run has no file, and a file that does
+/// not parse is a file to write over, not a reason to refuse to start.
+fn load_player_settings(assets: &GameAssets) -> ackee_scene::PlayerSettings {
+    let path = player_settings_path(assets);
+    std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|text| match ackee_scene::PlayerSettings::parse(&text) {
+            Ok(settings) => Some(settings),
+            Err(error) => {
+                ackee_core::log::warn!(path = %path.display(), %error, "unreadable player settings");
+                None
+            }
+        })
+        .unwrap_or_default()
+}
+
+/// Writes the player settings if gameplay changed them this frame.
+fn save_player_settings(world: &mut World, assets: &GameAssets) {
+    let Some(settings) = world
+        .resource_mut::<ackee_scene::PlayerSettings>()
+        .filter(|settings| settings.dirty)
+    else {
+        return;
+    };
+    settings.dirty = false;
+    let text = settings.to_text();
+    let path = player_settings_path(assets);
+    let written = std::fs::create_dir_all(&assets.save_dir)
+        .and_then(|()| std::fs::write(&path, text))
+        .map_err(|e| e.to_string());
+    match written {
+        Ok(()) => ackee_core::log::info!(path = %path.display(), "player settings saved"),
+        Err(error) => ackee_core::log::error!(%error, "cannot save player settings"),
+    }
+}
+
 /// Applies [`EngineRequests`] made by gameplay code this frame.
 pub fn process_requests(world: &mut World) {
     let Some(requests) = world.resource_mut::<EngineRequests>().map(std::mem::take) else {
@@ -805,11 +853,46 @@ pub fn process_requests(world: &mut World) {
         ackee_core::log::info!(status = %text, "status");
         world.insert_resource(StatusText(text));
     }
+    save_player_settings(world, &assets);
     if let Some(slot) = requests.save {
         let path = assets.save_path(&slot);
         match capture_scene(world).save(&path) {
             Ok(()) => ackee_core::log::info!(path = %path.display(), "game saved"),
             Err(error) => ackee_core::log::error!(%error, "save failed"),
+        }
+    }
+    // The startup scene, as its file has it. After a save asked for in the same frame, which
+    // is of the scene as it was, and before a load, which replaces it again.
+    if requests.reload {
+        match SceneFile::load(&assets.scene) {
+            Ok(scene) => {
+                // Clearing a scene clears its globals with it. The ones the scene file names
+                // come back at the file's values; the rest are gameplay's own, and the only
+                // word the code that asked for the reload can leave for the code that wakes
+                // up in the fresh scene, so they are carried over.
+                let carried: Vec<(String, f64)> = world
+                    .resource::<Globals>()
+                    .map(|globals| {
+                        globals
+                            .0
+                            .iter()
+                            .filter(|(name, _)| !scene.globals.contains_key(*name))
+                            .map(|(name, value)| (name.clone(), *value))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                clear_scene(world);
+                match spawn_scene(world, &scene, &assets.root) {
+                    Ok(_) => {
+                        ackee_core::log::info!(path = %assets.scene.display(), "scene reloaded")
+                    }
+                    Err(error) => ackee_core::log::error!(%error, "reload failed"),
+                }
+                if let Some(globals) = world.resource_mut::<Globals>() {
+                    globals.0.extend(carried);
+                }
+            }
+            Err(error) => ackee_core::log::error!(%error, "reload failed"),
         }
     }
     if let Some(slot) = requests.load {

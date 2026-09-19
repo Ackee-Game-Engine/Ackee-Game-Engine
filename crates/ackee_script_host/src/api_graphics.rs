@@ -12,7 +12,8 @@ use ackee_ecs::World;
 use ackee_platform::Input;
 use ackee_render::{ReflectionMode, Renderer};
 use ackee_scene::{
-    GraphicsOverrides, PendingMouseCapture, PendingResolution, QuitRequested, SavePeek,
+    EngineRequests, GraphicsOverrides, PendingMouseCapture, PendingResolution, PlayerSettings,
+    QuitRequested, SavePeek,
 };
 use ackee_script_api::*;
 
@@ -252,5 +253,70 @@ pub(crate) unsafe extern "C" fn save_peek(
 pub(crate) unsafe extern "C" fn quit(host: *mut c_void) {
     with_host(host, (), |_, world| {
         world.insert_resource(QuitRequested);
+    });
+}
+
+// ----- ABI 1.13: settings that outlive saves, and putting the scene back ---------------------
+
+pub(crate) unsafe extern "C" fn setting_get(
+    host: *mut c_void,
+    name: *const c_char,
+    length: usize,
+    out: *mut f64,
+) -> bool {
+    // SAFETY: the module passes a readable name of `length` bytes.
+    let Some(name) = (unsafe { text(name, length) }) else {
+        return false;
+    };
+    let found = with_host(host, None, |_, world| {
+        world
+            .resource::<PlayerSettings>()
+            .and_then(|settings| settings.values.get(name).copied())
+    });
+    match found {
+        Some(value) => {
+            if !out.is_null() {
+                // SAFETY: the module passes null or a writable f64.
+                unsafe { *out = value };
+            }
+            true
+        }
+        None => false,
+    }
+}
+
+pub(crate) unsafe extern "C" fn setting_set(
+    host: *mut c_void,
+    name: *const c_char,
+    length: usize,
+    value: f64,
+) {
+    // SAFETY: the module passes a readable name of `length` bytes.
+    let Some(name) = (unsafe { text(name, length) }) else {
+        return;
+    };
+    with_host(host, (), |_, world| {
+        if world.resource::<PlayerSettings>().is_none() {
+            world.insert_resource(PlayerSettings::default());
+        }
+        let settings = world
+            .resource_mut::<PlayerSettings>()
+            .expect("inserted above");
+        // Only a change is worth a write to disk: a game may well store all it has each time
+        // an options screen is left.
+        let changed = if value.is_nan() {
+            settings.values.remove(name).is_some()
+        } else {
+            settings.values.insert(name.to_owned(), value) != Some(value)
+        };
+        settings.dirty |= changed;
+    });
+}
+
+pub(crate) unsafe extern "C" fn scene_reload(host: *mut c_void) {
+    with_host(host, (), |_, world| {
+        if let Some(requests) = world.resource_mut::<EngineRequests>() {
+            requests.reload = true;
+        }
     });
 }

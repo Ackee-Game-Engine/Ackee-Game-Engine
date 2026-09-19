@@ -498,6 +498,43 @@ impl<'a> Context<'a> {
         unsafe { (self.api().quit)(self.raw.host) };
     }
 
+    // ----- ABI 1.13: settings that outlive saves, and putting the scene back ---------------
+
+    /// A player setting: a number kept between runs, apart from any save - a key binding, a
+    /// volume, a graphics choice. `None` when nothing has been stored under the name, which is
+    /// how a game tells "never set" from zero and knows to use its default.
+    pub fn setting(&self, name: &str) -> Option<f64> {
+        let mut out = 0.0;
+        // SAFETY: `name` is valid for its length and `out` is writable.
+        let found = unsafe {
+            (self.api().setting_get)(self.raw.host, name.as_ptr().cast(), name.len(), &mut out)
+        };
+        found.then_some(out)
+    }
+
+    /// Stores a player setting. It reads back at once, and the engine writes it beside the
+    /// saves at the end of the frame, so it is there the next time the game starts, whatever
+    /// is loaded or reloaded in between.
+    pub fn set_setting(&mut self, name: &str, value: f64) {
+        // SAFETY: `name` is valid for its length.
+        unsafe { (self.api().setting_set)(self.raw.host, name.as_ptr().cast(), name.len(), value) };
+    }
+
+    /// Forgets a player setting, so that [`Context::setting`] is `None` for it again.
+    pub fn clear_setting(&mut self, name: &str) {
+        self.set_setting(name, f64::NAN);
+    }
+
+    /// Puts the startup scene back as it was, at the end of the frame: every entity the scene
+    /// file has, where the file has it, and the globals it names at the values it gives them.
+    /// This component goes with the rest and begins play again. Globals the scene does not
+    /// name keep their values, which is how to tell the fresh scene why it was reloaded: set
+    /// one before calling this and read it in `on_begin_play`.
+    pub fn reload_scene(&mut self) {
+        // SAFETY: no pointers.
+        unsafe { (self.api().scene_reload)(self.raw.host) };
+    }
+
     /// Spawns a prefab; its components are added at the end of this frame's script update.
     pub fn spawn_prefab(&mut self, path: &str, transform: &Transform) -> Entity {
         let raw = transform.to_raw();

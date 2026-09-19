@@ -48,6 +48,10 @@ pub(crate) enum Screen {
     Won,
 }
 
+/// What the `boot` global says a fresh scene is for.
+const BOOT_MENU: f64 = 0.0;
+const BOOT_NEW_GAME: f64 = 1.0;
+
 pub(crate) const SLOTS: [&str; 4] = ["slot1", "slot2", "slot3", "checkpoint"];
 pub(crate) const CHECKPOINT: usize = 3;
 
@@ -355,8 +359,15 @@ impl Game {
         self.banner_timer = 0.0;
     }
 
+    /// A new game starts from the ship as its scene file has it: the engine puts the scene
+    /// back, this component with it, and `begin_run` is what the new one does on finding out
+    /// why. Putting the ship back by hand would mean knowing everything a fight can disturb.
     pub(crate) fn new_game(&mut self, ctx: &mut Context<'_>) {
-        self.reset_world(ctx);
+        ctx.set_global("boot", BOOT_NEW_GAME);
+        ctx.reload_scene();
+    }
+
+    fn begin_run(&mut self, ctx: &mut Context<'_>) {
         self.running = true;
         self.health = MAX_HEALTH;
         self.shield = MAX_SHIELD;
@@ -389,9 +400,8 @@ impl Game {
     }
 
     pub(crate) fn to_main_menu(&mut self, ctx: &mut Context<'_>) {
-        self.reset_world(ctx);
-        self.running = false;
-        self.open_menu(ctx, Screen::Main);
+        ctx.set_global("boot", BOOT_MENU);
+        ctx.reload_scene();
     }
 
     /// The slot with the newest save in it, if any holds one.
@@ -533,8 +543,17 @@ impl Behaviour for Game {
             self.resume(ctx);
             self.say("Game loaded");
         } else {
+            // A fresh scene, either because the game has just started or because this
+            // component asked for one. `boot` is a global the scene does not name, so it is
+            // the one thing a reload leaves alone: it says what the reload was for.
             self.reset_world(ctx);
-            self.open_menu(ctx, Screen::Main);
+            let boot = ctx.global("boot");
+            ctx.set_global("boot", BOOT_MENU);
+            if boot == BOOT_NEW_GAME {
+                self.begin_run(ctx);
+            } else {
+                self.open_menu(ctx, Screen::Main);
+            }
         }
     }
 

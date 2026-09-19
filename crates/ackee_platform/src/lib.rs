@@ -8,7 +8,9 @@ mod actions;
 use std::collections::HashSet;
 
 use ackee_core::math::Vec2;
-pub use actions::{AxisBinding, Binding, InputMap, InputRecording, KeyEvent};
+pub use actions::{
+    AxisBinding, Binding, InputMap, InputRecording, KeyEvent, MouseEvent, MouseInput,
+};
 pub use winit::event::MouseButton;
 use winit::event::{ElementState, WindowEvent};
 pub use winit::keyboard::KeyCode;
@@ -110,6 +112,20 @@ impl Input {
     /// Scroll since last frame, in lines.
     pub fn scroll_delta(&self) -> Vec2 {
         self.scroll_delta
+    }
+
+    /// Mouse buttons pressed this frame, in a stable order.
+    pub fn pressed_buttons(&self) -> Vec<MouseButton> {
+        let mut buttons: Vec<_> = self.buttons_pressed.iter().copied().collect();
+        buttons.sort_by_key(|b| format!("{b:?}"));
+        buttons
+    }
+
+    /// Mouse buttons released this frame, in a stable order.
+    pub fn released_buttons(&self) -> Vec<MouseButton> {
+        let mut buttons: Vec<_> = self.buttons_released.iter().copied().collect();
+        buttons.sort_by_key(|b| format!("{b:?}"));
+        buttons
     }
 
     /// Keys pressed this frame, in a stable order.

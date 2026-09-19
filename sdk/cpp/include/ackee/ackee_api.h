@@ -16,7 +16,7 @@
 #define ACKEE_API_VERSION_MAJOR 1
 
 // Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-#define ACKEE_API_VERSION_MINOR 12
+#define ACKEE_API_VERSION_MINOR 13
 
 // First minor version whose [`AckeeModuleDesc`] has the `ext` field.
 #define ACKEE_MODULE_EXT_MINOR 3
@@ -889,6 +889,19 @@ typedef struct {
     // Closes the game after this frame (ABI 1.12). A game that keeps Escape for its own menu
     // (`close_on_escape = false`) has no other way out.
     void (*quit)(void *host);
+    // Reads a player setting (ABI 1.13): a number kept between runs, apart from any save.
+    // False when nothing has been stored under the name, with `out` untouched, which is how a
+    // game tells "never set" from zero and knows to use its default.
+    bool (*setting_get)(void *host, const char *name, size_t length, double *out);
+    // Stores a player setting (ABI 1.13). It can be read back at once, and is written to the
+    // save directory at the end of the frame. Not a number (NaN) removes it.
+    void (*setting_set)(void *host, const char *name, size_t length, double value);
+    // Puts the startup scene back as it was, at the end of the frame (ABI 1.13): every entity
+    // the scene file has, where the file has it, and the globals it names at the values it
+    // gives them. Globals the scene does not name keep their values, which is how gameplay
+    // tells the fresh scene why it was reloaded - a new game, or back to the menu. Player
+    // settings and graphics settings are not part of a scene and are untouched.
+    void (*scene_reload)(void *host);
 } AckeeApi;
 
 // Per-call context handed to component callbacks.

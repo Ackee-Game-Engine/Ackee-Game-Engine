@@ -46,7 +46,7 @@ use std::ffi::{c_char, c_void};
 /// Major ABI version. Bumped only for breaking changes.
 pub const ACKEE_API_VERSION_MAJOR: u32 = 1;
 /// Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-pub const ACKEE_API_VERSION_MINOR: u32 = 12;
+pub const ACKEE_API_VERSION_MINOR: u32 = 13;
 
 /// First minor version whose [`AckeeModuleDesc`] has the `ext` field.
 pub const ACKEE_MODULE_EXT_MINOR: u32 = 3;
@@ -1332,6 +1332,25 @@ pub struct AckeeApi {
     /// Closes the game after this frame (ABI 1.12). A game that keeps Escape for its own menu
     /// (`close_on_escape = false`) has no other way out.
     pub quit: unsafe extern "C" fn(host: *mut c_void),
+    /// Reads a player setting (ABI 1.13): a number kept between runs, apart from any save.
+    /// False when nothing has been stored under the name, with `out` untouched, which is how a
+    /// game tells "never set" from zero and knows to use its default.
+    pub setting_get: unsafe extern "C" fn(
+        host: *mut c_void,
+        name: *const c_char,
+        length: usize,
+        out: *mut f64,
+    ) -> bool,
+    /// Stores a player setting (ABI 1.13). It can be read back at once, and is written to the
+    /// save directory at the end of the frame. Not a number (NaN) removes it.
+    pub setting_set:
+        unsafe extern "C" fn(host: *mut c_void, name: *const c_char, length: usize, value: f64),
+    /// Puts the startup scene back as it was, at the end of the frame (ABI 1.13): every entity
+    /// the scene file has, where the file has it, and the globals it names at the values it
+    /// gives them. Globals the scene does not name keep their values, which is how gameplay
+    /// tells the fresh scene why it was reloaded - a new game, or back to the menu. Player
+    /// settings and graphics settings are not part of a scene and are untouched.
+    pub scene_reload: unsafe extern "C" fn(host: *mut c_void),
 }
 
 /// Result of [`AckeeApi::move_character`].

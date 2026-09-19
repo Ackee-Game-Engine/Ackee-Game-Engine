@@ -67,6 +67,41 @@ pub struct EngineRequests {
     pub load: Option<String>,
     /// Particle bursts: entity and particle count.
     pub particle_bursts: Vec<(ackee_ecs::Entity, u32)>,
+    /// Put the startup scene back as it was (ABI 1.13). A load, if one was asked for in the
+    /// same frame, comes after it and wins.
+    pub reload: bool,
+}
+
+/// Numbers a game keeps between runs, apart from any save (ABI 1.13): its options.
+///
+/// A save is the state of a game; this is the state of the player's copy of it - key
+/// bindings, volume, the graphics they chose - and it has to outlive every save, survive a
+/// load, and be there before there is a save at all. The engine reads it from
+/// `player_settings.ron` in the save directory before the first frame and writes it back at
+/// the end of any frame that changed it.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct PlayerSettings {
+    pub values: std::collections::BTreeMap<String, f64>,
+    /// Whether `values` has changed since it was last written.
+    pub dirty: bool,
+}
+
+impl PlayerSettings {
+    /// The settings a file's text holds: a map of names to numbers, in RON.
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let values = ron::from_str(text).map_err(|e| e.to_string())?;
+        Ok(Self {
+            values,
+            dirty: false,
+        })
+    }
+
+    /// The text to write to the file: one setting a line, in name order, so that two runs that
+    /// end with the same settings write the same bytes.
+    pub fn to_text(&self) -> String {
+        ron::ser::to_string_pretty(&self.values, ron::ser::PrettyConfig::new())
+            .expect("a map of strings to numbers always serializes")
+    }
 }
 
 /// A window size gameplay asked for, in physical pixels (ABI 1.11).

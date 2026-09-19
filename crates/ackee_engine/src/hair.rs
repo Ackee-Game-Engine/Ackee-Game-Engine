@@ -38,7 +38,7 @@ use ackee_asset::animation::Skeleton;
 use ackee_core::FixedTime;
 use ackee_core::math::{Mat4, Vec3};
 use ackee_ecs::{Component, Entity, World};
-use ackee_ragdoll::{HumanoidBone, RagdollShape, Side};
+use ackee_ragdoll::{HumanoidBone, Side};
 use ackee_render::animation::Animator;
 use ackee_render::{
     GroomData, HAIR_POINTS, HairCapsule, HairMaterial, HairPhysics, HairRenderer, HairRoot,
@@ -49,6 +49,13 @@ use ackee_scene::format::{EntityDesc, HairDesc, HairMaterialDesc, HairModeDesc, 
 use ackee_scene::{Name, Transform};
 
 use crate::characters::{Character, world_matrix};
+use crate::simulation::{BoneCapsule, RendererStepped, bone_capsules, model_scale};
+
+/// The wind every groom and every garment feels: [`crate::simulation::Wind`].
+///
+/// Re-exported here because this is where it was introduced and where the engine's own code
+/// still reaches for it. Cloth feels the same resource.
+pub use crate::simulation::Wind;
 
 /// How far a root may move in one fixed tick before it counts as a teleport rather than a walk.
 ///
@@ -59,14 +66,6 @@ use crate::characters::{Character, world_matrix};
 /// an unconstrained distance constraint would do with the old positions.
 const TELEPORT: f32 = 0.25;
 
-/// The wind every groom (and, in Phase 21, every cloth) feels, in metres a second, world space.
-///
-/// A resource rather than a scene setting because it is weather: Phase 21 drives it from the
-/// sky and the time of day. Zero -- the default -- is still air, which is what every scene
-/// written before there was weather gets.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
-pub struct Wind(pub Vec3);
-
 /// What the hair did this tick, for tests and for the profiler.
 ///
 /// The renderer has [`ackee_render::HairStats`] for what a *frame* drew; this is the engine's
@@ -74,7 +73,7 @@ pub struct Wind(pub Vec3);
 /// rather than once per frame.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct HairCounters {
-    /// Fixed ticks the engine handed to [`Renderer::step_hair`].
+    /// Fixed ticks the engine advanced the renderer's own simulations on.
     pub gpu_steps: u64,
     /// Fixed ticks the engine stepped a [`StrandSim`] on.
     pub cpu_steps: u64,
@@ -82,19 +81,6 @@ pub struct HairCounters {
     pub grooms: u32,
     /// Of those, the ones the CPU moves and the report hashes.
     pub cpu_grooms: u32,
-}
-
-/// A capsule of the ragdoll, in its own bone's space.
-///
-/// Kept per bone rather than per groom because the pose moves every tick and the shape does
-/// not: the tick multiplies these by the joint's model-space transform and has its collision
-/// volumes, without going near the physics world.
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct BoneCapsule {
-    joint: usize,
-    a: Vec3,
-    b: Vec3,
-    radius: f32,
 }
 
 /// What a groom's root turned out to be.
@@ -254,15 +240,7 @@ impl HairMode {
     /// WebGL2-class device, and in a player built for deterministic physics, where a hash that
     /// two machines agree on is the whole point of the build.
     pub fn on_cpu(&self, world: &World) -> bool {
-        let compute = world.resource::<Renderer>().is_some_and(|renderer| {
-            let caps = renderer.caps();
-            caps.compute_shaders && caps.storage_buffers
-        });
-        match self.wanted {
-            HairModeDesc::Cpu => true,
-            HairModeDesc::Gpu => !compute,
-            HairModeDesc::Auto => !compute || cfg!(feature = "deterministic"),
-        }
+        crate::simulation::on_cpu(world, self.wanted)
     }
 }
 
@@ -552,7 +530,8 @@ struct HairInput {
 /// tick's pose is final: the animation graph has played, the rig has corrected it and a limp
 /// character's bones have been read back out of the physics world. Hair follows the head, and
 /// the head is not where it ends up until all three have happened. Sockets are hung off the
-/// same pose for the same reason, one stage later in the frame.
+/// same pose for the same reason, one stage later in the frame. [`crate::cloth::update_cloth`]
+/// runs straight after this, off the same final pose and for the same reason.
 pub fn update_hair(world: &mut World) {
     let mut entities: Vec<Entity> = world
         .query_ref::<(Entity, &HairSimulation)>()
@@ -670,15 +649,21 @@ pub fn update_hair(world: &mut World) {
     if counters.cpu_grooms > 0 {
         counters.cpu_steps = 1;
     }
-    // The compute simulation is advanced once per fixed tick, by the tick's own step, rather
-    // than by however long a frame took: `step_hair` accumulates, so several ticks in one
+    // The compute simulations are advanced once per fixed tick, by the tick's own step, rather
+    // than by however long a frame took: the renderer accumulates, so several ticks in one
     // frame come out as one longer step and a frame with none leaves the hair still.
+    //
+    // Both of them, from here: `step_simulations` advances the cloth solver as well, because a
+    // game with hair and cloth steps them by one clock. `update_cloth` runs straight after this
+    // and looks at [`RendererStepped`] rather than calling again, which is what keeps a tick
+    // with both from stepping either twice.
     if on_the_gpu
         && step > 0.0
         && let Some(renderer) = world.resource_mut::<Renderer>()
     {
-        renderer.step_hair(step);
+        renderer.step_simulations(step);
         counters.gpu_steps = 1;
+        world.insert_resource(RendererStepped(true));
     }
     match world.resource_mut::<HairCounters>() {
         Some(totals) => {
@@ -721,11 +706,6 @@ fn step_one(
     hair.hash = particle_hash(&points);
     hair.positions = Some(points.clone());
     Some(points)
-}
-
-/// The scale a world matrix applies, for the capsule radii that go with it.
-fn model_scale(matrix: Mat4) -> f32 {
-    matrix.x_axis.truncate().length()
 }
 
 /// Resolves a groom's joint against its owner, and builds the capsules it collides with.
@@ -780,43 +760,15 @@ fn bind(world: &mut World, entity: Entity) {
 /// The bones a groom collides with: the head, the neck, the chest and spine, and both upper
 /// arms, from the character's ragdoll file or from the one its skeleton suggests.
 ///
-/// Those six and no more. A groom whose simulation collided with a whole skeleton would cost
-/// what the rig costs rather than what the hair costs, and a hand is not something hair ever
-/// reaches. A skeleton whose joints play no recognisable humanoid role gets none, and its hair
-/// simulates and passes through whatever it is growing on -- which is the right answer for a
-/// creature nobody has told the engine the shape of.
+/// Those six and no more. A hand is not something hair ever reaches, and
+/// [`crate::simulation::bone_capsules`] says why the list is kept short at all.
 fn collision_capsules(world: &World, owner: Entity, skeleton: &Skeleton) -> Vec<BoneCapsule> {
-    let generated;
-    let asset = match world.get::<ackee_ragdoll::Ragdoll>(owner) {
-        Some(ragdoll) => ragdoll.asset.as_ref(),
-        None => {
-            generated = ackee_ragdoll::generate(skeleton, None, &Default::default());
-            match &generated {
-                Some(asset) => asset,
-                None => return Vec::new(),
-            }
-        }
-    };
-    let mut found: Vec<(u8, BoneCapsule)> = Vec::new();
-    for bone in &asset.bones {
-        let Some(rank) = rank(HumanoidBone::from_name(&bone.bone)) else {
-            continue;
-        };
-        let Some(joint) = skeleton.joint_index(&bone.bone) else {
-            continue;
-        };
-        found.push((rank, capsule_of(bone, joint)));
-    }
-    // Nearest the scalp first, so the truncation below keeps the head and drops an arm rather
-    // than the other way about.
-    found.sort_by_key(|(rank, capsule)| (*rank, capsule.joint));
-    found.truncate(MAX_HAIR_CAPSULES);
-    found.into_iter().map(|(_, capsule)| capsule).collect()
+    bone_capsules(world, owner, skeleton, rank, MAX_HAIR_CAPSULES)
 }
 
 /// How close to the scalp a humanoid bone is, and `None` for one hair never touches.
-fn rank(bone: Option<HumanoidBone>) -> Option<u8> {
-    Some(match bone? {
+fn rank(bone: HumanoidBone) -> Option<u8> {
+    Some(match bone {
         HumanoidBone::Head => 0,
         HumanoidBone::Neck => 1,
         HumanoidBone::Chest => 2,
@@ -825,42 +777,6 @@ fn rank(bone: Option<HumanoidBone>) -> Option<u8> {
         HumanoidBone::UpperArm(Side::Right) => 5,
         _ => return None,
     })
-}
-
-/// One ragdoll bone's shape as a capsule in that bone's space.
-///
-/// A box (the hips, the spine and the chest are boxes) becomes a capsule along its longest
-/// axis, as thick as the mean of the other two half extents: hair sliding over a chest wants a
-/// rounded obstacle, and the corners a box would add are corners no strand should catch on.
-fn capsule_of(bone: &ackee_ragdoll::RagdollBoneDesc, joint: usize) -> BoneCapsule {
-    let offset = Vec3::from(bone.offset);
-    let [x, y, z] = bone.rotation.map(f32::to_radians);
-    let rotation = ackee_core::math::Quat::from_euler(ackee_core::math::EulerRot::XYZ, x, y, z);
-    let (half, radius) = match bone.shape {
-        RagdollShape::Capsule {
-            half_height,
-            radius,
-        } => (Vec3::Y * half_height, radius),
-        RagdollShape::Sphere { radius } => (Vec3::ZERO, radius),
-        RagdollShape::Box { half_extents } => {
-            let extents = Vec3::from(half_extents);
-            let axis = match (extents.x, extents.y, extents.z) {
-                (x, y, z) if x >= y && x >= z => Vec3::X,
-                (_, y, z) if y >= z => Vec3::Y,
-                _ => Vec3::Z,
-            };
-            let along = extents.dot(axis);
-            let across = (extents.dot(Vec3::ONE) - along) * 0.5;
-            (axis * (along - across).max(0.0), across)
-        }
-    };
-    let along = rotation * half;
-    BoneCapsule {
-        joint,
-        a: offset - along,
-        b: offset + along,
-        radius,
-    }
 }
 
 // ----- What the report records ------------------------------------------------------------
@@ -939,30 +855,16 @@ mod tests {
         assert!(first_points(0).is_empty());
     }
 
-    /// A box becomes a capsule that fits inside it: as long as its longest axis and as thick
-    /// as the other two, so hair slides over a chest instead of catching on a corner.
+    /// The bones hair collides with, and the ones it does not: a hand is not something a strand
+    /// ever reaches, and the ranking is what keeps the head rather than an arm when the list is
+    /// cut to [`MAX_HAIR_CAPSULES`].
     #[test]
-    fn a_boxy_bone_is_rounded_into_a_capsule() {
-        let bone = ackee_ragdoll::RagdollBoneDesc {
-            bone: "chest".into(),
-            shape: RagdollShape::Box {
-                half_extents: [0.1, 0.2, 0.08],
-            },
-            ..Default::default()
-        };
-        let capsule = capsule_of(&bone, 3);
-        assert_eq!(capsule.joint, 3);
-        assert!((capsule.radius - 0.09).abs() < 1e-6, "{}", capsule.radius);
-        assert!((capsule.b.y - 0.11).abs() < 1e-6, "{}", capsule.b.y);
-        assert_eq!(capsule.a, -capsule.b);
-
-        let sphere = ackee_ragdoll::RagdollBoneDesc {
-            shape: RagdollShape::Sphere { radius: 0.09 },
-            offset: [0.0, 0.05, 0.0],
-            ..Default::default()
-        };
-        let capsule = capsule_of(&sphere, 0);
-        assert_eq!((capsule.a, capsule.b), (Vec3::Y * 0.05, Vec3::Y * 0.05));
+    fn hair_collides_with_the_head_first_and_with_a_hand_never() {
+        assert_eq!(rank(HumanoidBone::Head), Some(0));
+        assert!(rank(HumanoidBone::Head) < rank(HumanoidBone::Spine));
+        assert!(rank(HumanoidBone::UpperArm(Side::Left)).is_some());
+        assert_eq!(rank(HumanoidBone::Hand(Side::Left)), None);
+        assert_eq!(rank(HumanoidBone::UpperLeg(Side::Right)), None);
     }
 
     /// The scene's descriptions and the renderer's structs are two spellings of one thing, and

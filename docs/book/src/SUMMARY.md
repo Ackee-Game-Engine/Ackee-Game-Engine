@@ -27,6 +27,7 @@
 - [Animation graphs](animation-graphs.md)
 - [Rigs and IK](rigs-and-ik.md)
 - [Faces and capture](faces-and-capture.md)
+- [Hair and cloth](hair-and-cloth.md)
 - [The character creator](character-creator.md)
 - [Terrain](terrain.md)
 - [Networking](networking.md)

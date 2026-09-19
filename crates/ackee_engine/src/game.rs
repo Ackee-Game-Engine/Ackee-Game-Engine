@@ -162,6 +162,13 @@ pub mod labels {
     /// of them inside the frame: the head is not where it ends up until the graph has played,
     /// the rig has corrected it and a limp character's bones have come back from physics.
     pub const HAIR: &str = "hair";
+    /// Fixed update, straight after the hair: cloth follows the same final pose.
+    ///
+    /// The two want the pose for the same reason and neither wants anything of the other, so
+    /// the order between them is a choice rather than a dependency. Cloth goes second because
+    /// the renderer's two compute solvers are advanced by one call: whichever system runs first
+    /// makes it, and the second makes it only on a tick where the first did not.
+    pub const CLOTH: &str = "cloth";
     /// Update: gameplay `on_begin_play` / `on_tick` callbacks (and module hot reload).
     pub const SCRIPTS: &str = "scripts";
     /// Update: sounds, prefab spawns, particle bursts, status text, save and load.
@@ -384,6 +391,13 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
             Stage::FixedUpdate,
             system(crate::hair::update_hair)
                 .label(HAIR)
+                .after(RAGDOLL_READBACK),
+        )
+        .add_system(
+            Stage::FixedUpdate,
+            system(crate::cloth::update_cloth)
+                .label(CLOTH)
+                .after(HAIR)
                 .after(RAGDOLL_READBACK),
         )
         .add_system(
@@ -1175,12 +1189,21 @@ fn apply_environment_in(world: &mut World, environment: EnvironmentDesc, asset_r
         renderer.set_grading(grade);
     }
     world.insert_resource(GameRandom(Rng::new(u64::from(environment.seed))));
-    // Before the entities spawn, because a groom decides which simulation moves it when it is
-    // installed and never changes its mind afterwards: a strand simulation that swapped engines
-    // mid-scene would be a head of hair that jumped.
+    // Before the entities spawn, because a groom and a garment each decide which simulation
+    // moves them when they are installed and never change their minds afterwards: a simulation
+    // that swapped engines mid-scene would be a head of hair, or a cape, that jumped.
     world.insert_resource(crate::hair::HairMode {
         wanted: environment.hair,
     });
+    world.insert_resource(crate::cloth::ClothMode {
+        wanted: environment.cloth,
+    });
+    // The weather the scene starts in. Only where the scene says so: a scene that says nothing
+    // leaves whatever gameplay has already set, which is how a wind that is blowing survives a
+    // load into the next level.
+    if let Some(wind) = environment.wind {
+        crate::simulation::set_wind(world, Vec3::from(wind));
+    }
     world.insert_resource(SceneEnvironment(environment));
     // And *not* `ActiveRenderSettings`. Seeding it here with `base` used to look like a
     // helpful head start and was the opposite: `update_render_volumes` skips its work when the
@@ -1972,8 +1995,10 @@ pub fn attach_entity(world: &mut World, entity: Entity, desc: &EntityDesc, asset
     }
     // The grooms the character and the entity name, after the character is on the entity and
     // after the animator is, so a groom's joint is looked up against the skeleton it will be
-    // posed with.
+    // posed with. Cloth follows for the same reason: its particles are skinned against that
+    // skeleton and its capsules come from the ragdoll the mesh path has just attached.
     crate::hair::attach_hair(world, entity, desc, asset_root);
+    crate::cloth::attach_cloth(world, entity, desc, asset_root);
     if let Some(camera) = desc.camera_2d {
         let _ = world.insert(
             entity,
@@ -4401,6 +4426,28 @@ fn load_model<'a>(cache: &'a mut RenderAssetCache, path: &Path) -> Option<&'a Mo
     load_gltf_into(cache, path)
 }
 
+/// Runs `f` over a model's imported data, loading it into the render asset cache once.
+///
+/// The cloth spawn needs a primitive's *mesh* -- its positions, its `_CLOTH` paint and its skin
+/// weights -- which is the one thing in a model that nothing else on the spawn path hands out.
+/// It goes through the same cache and the same proxy rule as everything that draws, so a
+/// headless world and a windowed one weld the same particles out of the same triangles.
+pub(crate) fn with_model<R>(
+    world: &mut World,
+    path: &Path,
+    f: impl FnOnce(&ModelData) -> R,
+) -> Option<R> {
+    if world.resource::<RenderAssetCache>().is_none() {
+        world.insert_resource(RenderAssetCache::default());
+    }
+    let mut cache = world
+        .remove_resource::<RenderAssetCache>()
+        .expect("inserted above");
+    let out = load_model(&mut cache, path).map(f);
+    world.insert_resource(cache);
+    out
+}
+
 /// The mesh a model path resolves to: the **proxy** cooked beside a virtual model, or the model
 /// itself.
 ///
@@ -4572,6 +4619,12 @@ pub struct GameReport {
     /// a GPU and has nothing the engine could hash, which is exactly why a run that wants to
     /// be compared asks for the CPU one.
     pub hair: std::collections::BTreeMap<String, u64>,
+    /// A hash of the particles of every garment the engine steps, by the name
+    /// [`crate::cloth::cloth_hashes`] gives it: the entity's own where the scene put cloth on
+    /// one, and the character's name and the mesh's for a garment a side-car named.
+    ///
+    /// The CPU path only, for the same reason hair's is.
+    pub cloth: std::collections::BTreeMap<String, u64>,
 }
 
 impl GameReport {
@@ -4603,6 +4656,7 @@ impl GameReport {
                 .map(|(_, name, animator)| (name.0.clone(), joint_pose_hash(animator)))
                 .collect(),
             hair: crate::hair::hair_hashes(world),
+            cloth: crate::cloth::cloth_hashes(world),
             sounds: world
                 .resource::<Audio>()
                 .map(|a| {
@@ -4634,8 +4688,8 @@ impl GameReport {
             .map(|(k, v)| format!("    {k:?}: [{}, {}, {}]", v.x, v.y, v.z))
             .collect();
         let sounds: Vec<String> = self.sounds.iter().map(|s| format!("{s:?}")).collect();
-        // Ragdolls, poses and hair only appear when there are any, so older reports read the
-        // same and a scene with no hair in it writes exactly the bytes it always did.
+        // Ragdolls, poses, hair and cloth only appear when there are any, so older reports read
+        // the same and a scene with none of them writes exactly the bytes it always did.
         let hashes = |name: &str, map: &std::collections::BTreeMap<String, u64>| {
             if map.is_empty() {
                 return String::new();
@@ -4646,15 +4700,17 @@ impl GameReport {
         let ragdolls = hashes("ragdolls", &self.ragdolls);
         let poses = hashes("poses", &self.poses);
         let hair = hashes("hair", &self.hair);
+        let cloth = hashes("cloth", &self.cloth);
         format!(
-            "{{\n  \"frames\": {},\n  \"globals\": {{\n{}\n  }},\n  \"positions\": {{\n{}\n  }},\n  \"sounds\": [{}]{}{}{}\n}}\n",
+            "{{\n  \"frames\": {},\n  \"globals\": {{\n{}\n  }},\n  \"positions\": {{\n{}\n  }},\n  \"sounds\": [{}]{}{}{}{}\n}}\n",
             self.frames,
             globals.join(",\n"),
             positions.join(",\n"),
             sounds.join(", "),
             ragdolls,
             poses,
-            hair
+            hair,
+            cloth
         )
     }
 }

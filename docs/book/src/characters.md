@@ -379,6 +379,83 @@ environment: (hair: Cpu),
 numbers and the same capsules, so a groom looks the same under either; what differs is who pays
 for it and whether two runs can be compared.
 
+[Hair and cloth](hair-and-cloth.md) is the chapter on authoring both, the wind that blows on them
+and what they cost.
+
+## Cloth
+
+A garment is not a file. It is a **painted mesh** of the character's own model: the vertices carry
+a weight in glTF's `_CLOTH` attribute, where zero pins a vertex to wherever skinning puts it and
+one lets the simulation have it. The character names the side-cars that say how the painted meshes
+behave:
+
+```ron
+cloth: ["Ada.cloth.ron"],
+```
+
+and a side-car is one entry per simulated mesh, by the glTF mesh's name:
+
+```ron
+(
+    regions: [
+        (mesh: "dress", stiffness: 0.85, bending: 0.12, damping: 0.03, max_distance: 0.22, self_collision: false, wind: 1.0),
+    ],
+)
+```
+
+The paint is what turns simulation on and the side-car only says how, so a painted mesh no region
+names still simulates — on the defaults in
+[the side-car reference](reference/character-sidecars.md) — and a region naming an unpainted mesh
+does nothing but warn. The one field that is not what it looks like is `damping`, which counts
+velocity lost per step where the solvers count velocity kept per second; the engine converts with a
+fixed 60 Hz exponent.
+
+Cloth that belongs to no person — a flag, a curtain, a banner — goes on an entity of its own and
+names a primitive rather than a mesh:
+
+```ron
+(
+    name: Some("Banner"),
+    mesh: Some(Gltf("props/banner.glb")),
+    cloth: Some((part: Some(1), params: (stiffness: 0.7, max_distance: 2.0, wind: 2.0))),
+),
+```
+
+`part` is the primitive: leave it out for the entity's own mesh and `Some(i)` for the `i`th after
+it. `simulate: false` draws the garment skinned and `blend` fades the simulation out, where 0 is
+the skinned mesh byte for byte and costs nothing.
+
+**One garment an entity.** An entity holds one cloth component and that component names one
+primitive, so a character whose model has several painted meshes simulates the **first** — the
+order its side-cars and their regions were written in, then any painted mesh no region mentioned,
+in the model's own order — draws the rest skinned, and says so once. Hair got round the same limit
+with a child entity per groom and cloth cannot, because the component indexes the *drawing*
+entity's model and a child entity draws nothing.
+
+**What it is pinned to.** Both the compute pass and the CPU simulation need this tick's *skinned*
+position of every particle: a pinned one sits there exactly and a painted one stays within
+`paint × max_distance` of it. The renderer reads them out of the posed copy the skinning pass has
+just written. The engine, where it is the one stepping, skins the particles itself — linear blend
+skinning of each particle's rest position by the eight influences of the vertex it was welded from,
+against the same final pose — which is a few thousand multiplications for a cape. Morph targets are
+left out of it: a blendshape moves the skin under a garment, not the garment.
+
+**What it collides with.** The ragdoll's hips, spine, chest, both upper and lower legs, both upper
+and lower arms and the head — twelve, posed each tick. Hair takes six from the head outwards; cloth
+takes twelve from the hips outwards, because a cape that could not feel a shin would walk through a
+leg. A skeleton with no recognisable humanoid bones gets none.
+
+**Which simulation**, and a teleport, work exactly as they do for hair:
+
+```ron
+environment: (cloth: Cpu),
+```
+
+The CPU path is capped at 2,000 particles (particles are *welded* positions, so a seamed mesh has
+fewer than it has vertices); past that the engine warns once and the garment follows the skin. A
+move of more than `teleport_distance` — half a metre by default — in one tick puts the cloth back
+on the skin at rest rather than dragging it across the room.
+
 ## Morph weights
 
 A model's morph targets are named on the model, not per mesh, so one weight drives the shape of

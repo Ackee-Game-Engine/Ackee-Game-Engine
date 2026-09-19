@@ -118,7 +118,23 @@ pub struct EnvironmentDesc {
     /// Which simulation moves the scene's strand hair.
     #[reflect(label = "Hair simulation")]
     #[serde(skip_serializing_if = "is_default")]
-    pub hair: HairModeDesc,
+    pub hair: SimulationModeDesc,
+    /// Which simulation moves the scene's cloth.
+    ///
+    /// A field of its own rather than one setting for both, because the two are paid for
+    /// separately: a scene may want the hair it can hash and the cape the GPU gives away, or a
+    /// garment stepped on the CPU over a hundred heads of compute-simulated hair. Scenes
+    /// written before there was cloth say `hair:` and nothing else, and mean it.
+    #[reflect(label = "Cloth simulation")]
+    #[serde(skip_serializing_if = "is_default")]
+    pub cloth: SimulationModeDesc,
+    /// The weather's wind, in metres a second, world space: what hair and cloth are blown by.
+    ///
+    /// It initialises the engine's `Wind` resource when the scene loads and is not read again,
+    /// so gameplay that drives the weather sets the resource rather than rewriting the scene.
+    /// Left out is still air, which is what every scene written before there was weather gets.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wind: Option<[f32; 3]>,
     /// Global material parameters the scene starts with: named `vec4`s that materials,
     /// terrain and gameplay share (see [`crate::volume`] for overriding them per volume).
     /// A parameter nobody sets reads one, so naming a parameter changes nothing by itself.
@@ -310,25 +326,35 @@ pub enum AntiAliasingDesc {
     Taa,
 }
 
-/// Which simulation moves a scene's strand hair.
+/// Which simulation moves a scene's strand hair, and which moves its cloth.
 ///
 /// The two agree on the numbers and very nearly on the answer, and they differ in who pays and
 /// in what can be said about the result. The renderer's compute simulation is free on a Full
 /// tier GPU and is not something the engine can hash; the CPU one costs a few hundred
-/// microseconds a head and repeats bit for bit, which is what a replay, a parity test and a
-/// simulation report need.
+/// microseconds a head or a garment and repeats bit for bit, which is what a replay, a parity
+/// test and a simulation report need.
+///
+/// One enum for both because the choice is the same choice: `ackee_anim::xpbd` holds both
+/// simulations and the renderer holds both compute passes, so a scene that can say `hair: Cpu`
+/// has no reason to spell `cloth: Cpu` differently.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Reflect)]
-pub enum HairModeDesc {
+pub enum SimulationModeDesc {
     /// The renderer's compute simulation where there is one, and the CPU otherwise: headless,
     /// on a WebGL2-class device, and in a player built for deterministic physics.
     #[default]
     Auto,
     /// The renderer's, wherever the device can. Falls back to the CPU where it cannot, because
-    /// the alternative is hair that does not move at all.
+    /// the alternative is hair and cloth that do not move at all.
     Gpu,
-    /// `ackee_anim::xpbd::StrandSim`, on the fixed step, hashed into the simulation report.
+    /// `ackee_anim::xpbd`'s, on the fixed step, hashed into the simulation report.
     Cpu,
 }
+
+/// What [`SimulationModeDesc`] was called while it only governed hair.
+///
+/// Kept because the name is in the engine's and the tools' signatures, and renaming a public
+/// type is not worth a breaking change to say a thing the new name already says.
+pub type HairModeDesc = SimulationModeDesc;
 
 impl Default for EnvironmentDesc {
     fn default() -> Self {
@@ -351,7 +377,9 @@ impl Default for EnvironmentDesc {
             motion_blur: None,
             shadows: ShadowsDesc::default(),
             fog: FogDesc::default(),
-            hair: HairModeDesc::default(),
+            hair: SimulationModeDesc::default(),
+            cloth: SimulationModeDesc::default(),
+            wind: None,
             parameters: BTreeMap::new(),
             seed: 1,
         }
@@ -451,6 +479,10 @@ pub struct EntityDesc {
     /// mane (see [`HairDesc`]). A character names its own grooms in its file.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hair: Option<HairDesc>,
+    /// Cloth that is not part of a character: a flag, a curtain, a banner (see [`ClothDesc`]).
+    /// A character names its garments in its `*.cloth.ron` side-cars.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cloth: Option<ClothDesc>,
     /// Physics bodies for the skinned mesh's bones.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ragdoll: Option<RagdollDesc>,
@@ -2697,6 +2729,127 @@ impl Default for HairPhysicsDesc {
     }
 }
 
+/// Cloth on an entity that is not a character: a flag, a curtain, a banner.
+///
+/// Cloth that belongs to a person is named in that person's `*.cloth.ron` side-cars, because
+/// the garment is part of the outfit and the side-car is what the character bake writes. This
+/// is for the rest of it, and it names a *primitive* rather than a file: the paint that says
+/// which vertices simulate is already in the model, in glTF's `_CLOTH` attribute, so all a
+/// scene has left to say is which of the model's meshes is the cloth and how it behaves.
+///
+/// A `cloth:` block on a mesh with no paint at all does nothing, as a side-car naming an
+/// unpainted mesh does: the attribute is what turns simulation on.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Reflect)]
+#[serde(default, deny_unknown_fields)]
+pub struct ClothDesc {
+    /// Which primitive of the model is the cloth: `None` is the entity's own mesh (the model's
+    /// first primitive) and `Some(i)` is the `i`th primitive after it, which is the same index
+    /// the renderer's `MeshParts` are in.
+    ///
+    /// Not reflected, and so not in the editor's inspector: it is a `usize` because that is
+    /// what the renderer's `ClothRenderer::part` is, and `ackee_reflect` has no `usize`. An
+    /// index into a model's primitives is not a number a person should be typing anyway; the
+    /// editor's cloth tool picks the primitive by name.
+    #[reflect(skip)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub part: Option<usize>,
+    /// Whole or not at all: the parameters take their defaults from the struct, so a block
+    /// that sets one number gets the renderer's own for the other thirteen, but a block that
+    /// differs anywhere is written out in full. Thirteen `Option`s would have let the editor
+    /// write `stiffness: Some(0.4)` and nothing else, at the cost of thirteen unwraps between
+    /// here and the solver and a second spelling of every default.
+    #[serde(skip_serializing_if = "is_default")]
+    pub params: ClothParamsDesc,
+    /// Whether the cloth moves. False draws the garment skinned, which is what a far level of
+    /// detail and a paused cut-scene want, and costs nothing per tick.
+    #[serde(skip_serializing_if = "is_true")]
+    pub simulate: bool,
+    /// How much of the simulation is drawn: 0 is the skinned mesh untouched, 1 is the cloth.
+    #[reflect(range(0.0, 1.0))]
+    #[serde(skip_serializing_if = "is_one_f32")]
+    pub blend: f32,
+}
+
+impl Default for ClothDesc {
+    fn default() -> Self {
+        Self {
+            part: None,
+            params: ClothParamsDesc::default(),
+            simulate: true,
+            blend: 1.0,
+        }
+    }
+}
+
+/// What a cloth is made of and how it is stepped: `ackee_render::ClothParams`, field for
+/// field, which is in turn `ackee_anim::xpbd::ClothSettings` and its `StepSettings`.
+///
+/// Written out here rather than reached for, because the scene crate sits below the renderer
+/// and a scene file has to be readable by the editor and by the cook without either of them
+/// opening a device. The same numbers drive the compute simulation and the CPU one, because
+/// the two are meant to end up in the same place and a difference here would be the first
+/// reason they did not; an engine test holds the defaults to the renderer's own.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Reflect)]
+#[serde(default, deny_unknown_fields)]
+pub struct ClothParamsDesc {
+    /// How hard the distance constraints hold their rest length: 0 is rubber, 1 is canvas.
+    #[reflect(range(0.0, 1.0))]
+    pub stiffness: f32,
+    /// Resistance to folding, 0 to 1.
+    #[reflect(range(0.0, 1.0))]
+    pub bending: f32,
+    /// A fully painted vertex may move this far from its skinned position, metres.
+    pub max_distance: f32,
+    /// How strongly the wind pushes, a multiplier.
+    pub wind: f32,
+    /// What the gust is drawn from, so two runs blow the same way.
+    pub seed: u32,
+    /// Metres per second squared.
+    pub gravity: [f32; 3],
+    /// The fraction of its velocity a particle keeps per second in still air.
+    #[reflect(range(0.0, 1.0))]
+    pub damping: f32,
+    pub substeps: u32,
+    pub iterations: u32,
+    /// Kept between a particle and a capsule's surface, metres.
+    pub collision_margin: f32,
+    /// How much of its sliding a particle loses where it touches a capsule, 0 to 1.
+    #[reflect(range(0.0, 1.0))]
+    pub friction: f32,
+    /// Whether particles push each other apart. Off by default: it costs about as much again
+    /// as the rest of the solve, and a cape over a body rarely needs it -- a skirt with a slit
+    /// does.
+    pub self_collision: bool,
+    /// How far apart self-collision holds two particles, metres.
+    pub self_collision_distance: f32,
+    /// How far the entity may move between two fixed ticks before the cloth is put back where
+    /// skinning has it rather than dragged there. A door-to-door teleport is metres; a sprint
+    /// is centimetres a tick.
+    pub teleport_distance: f32,
+}
+
+impl Default for ClothParamsDesc {
+    /// `ackee_render::ClothParams`'s defaults.
+    fn default() -> Self {
+        Self {
+            stiffness: 0.9,
+            bending: 0.2,
+            max_distance: 0.15,
+            wind: 1.0,
+            seed: 0,
+            gravity: [0.0, -9.81, 0.0],
+            damping: 0.6,
+            substeps: 2,
+            iterations: 4,
+            collision_margin: 0.004,
+            friction: 0.5,
+            self_collision: false,
+            self_collision_distance: 0.01,
+            teleport_distance: 0.5,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, Reflect)]
 pub enum BodyKind {
     #[default]
@@ -3590,6 +3743,7 @@ pub fn merge_prefab(template: EntityDesc, instance: &EntityDesc) -> EntityDesc {
         character,
         socket,
         hair,
+        cloth,
         ragdoll,
         replicated
     );
@@ -3648,6 +3802,8 @@ mod tests {
                 "shadows",
                 "fog",
                 "hair",
+                "cloth",
+                "wind",
                 "seed",
             ],
         );
@@ -4061,9 +4217,13 @@ mod tests {
                 "`{}` writes different text the second time",
                 path.display()
             );
+            // A material that was not authored as a face must not become one, and a face's own
+            // blocks belong to a face's template. The samples ship both kinds now that there is
+            // a portrait among them, so this is a rule about each file rather than about the
+            // list of them.
             assert!(
-                !material.template.is_face() && material.skin.is_none(),
-                "`{}` is not a face and should not have become one",
+                material.template.is_face() || material.skin.is_none(),
+                "`{}` carries a skin block on a template that is not a face",
                 path.display()
             );
         }
@@ -4255,13 +4415,16 @@ mod tests {
         );
     }
 
-    /// Every scene and prefab the repository ships still writes the text it parsed from.
+    /// Every scene and prefab the repository ships still writes the text it parsed from, and a
+    /// scene with no hair, no cloth and no wind writes not a word about any of them.
     ///
-    /// The hair fields are all optional and all skipped at their defaults, and the point of
-    /// this is that saying so is checked rather than believed: a `hair:` that crept into a
-    /// written scene would be a diff in every sample the first time anybody opened the editor.
+    /// The fields are all optional and all skipped at their defaults, and the point of this is
+    /// that saying so is checked rather than believed: a `hair:` that crept into a written scene
+    /// would be a diff in every sample the first time anybody opened the editor. A sample that
+    /// really does wear hair says so, which is why the check is on what the scene parsed to
+    /// rather than on the sample list.
     #[test]
-    fn every_scene_the_samples_ship_writes_the_same_text_without_a_word_about_hair() {
+    fn every_scene_the_samples_ship_writes_the_text_it_parsed_and_invents_no_hair_or_cloth() {
         fn scenes(dir: &Path, found: &mut Vec<std::path::PathBuf>) {
             let Ok(entries) = std::fs::read_dir(dir) else {
                 return;
@@ -4294,12 +4457,35 @@ mod tests {
                 "`{}` does not survive a round trip",
                 path.display()
             );
-            assert!(
-                !written.contains("hair"),
-                "`{}` writes hair it has none of",
-                path.display()
-            );
+            // The field spellings rather than the bare words, so that a material file called
+            // `cloth.material.ron` is not mistaken for a garment.
+            for (field, present) in [
+                (
+                    "hair:",
+                    worn(&scene, |e| e.hair.is_some()) || !is_default(&scene.environment.hair),
+                ),
+                (
+                    "cloth:",
+                    worn(&scene, |e| e.cloth.is_some()) || !is_default(&scene.environment.cloth),
+                ),
+                ("wind:", scene.environment.wind.is_some()),
+            ] {
+                assert_eq!(
+                    written.contains(field),
+                    present,
+                    "`{}` writes `{field}` it has none of, or leaves out one it has",
+                    path.display(),
+                );
+            }
         }
+    }
+
+    /// Whether any entity of a scene, at any depth, answers `yes`.
+    fn worn(scene: &SceneFile, yes: fn(&EntityDesc) -> bool) -> bool {
+        fn any(entity: &EntityDesc, yes: fn(&EntityDesc) -> bool) -> bool {
+            yes(entity) || entity.children.iter().any(|child| any(child, yes))
+        }
+        scene.entities.iter().any(|entity| any(entity, yes))
     }
 
     /// The scene-wide choice of which simulation moves the hair, and the promise that a scene
@@ -4312,6 +4498,84 @@ mod tests {
         assert_eq!(SceneFile::parse(&scene.to_ron(), path).unwrap(), scene);
         assert_eq!(HairModeDesc::default(), HairModeDesc::Auto);
         assert!(!SceneFile::default().to_ron().contains("hair"));
+    }
+
+    /// Cloth has a mode of its own beside hair's, and a scene that chose one before there was
+    /// cloth still reads as the scene it was: `hair:` alone leaves the cloth on `Auto`.
+    #[test]
+    fn cloth_chooses_its_simulation_without_disturbing_a_scene_that_only_chose_hairs() {
+        let path = Path::new("level.ron");
+        let scene = SceneFile::parse("(environment: (hair: Cpu))", path).unwrap();
+        assert_eq!(scene.environment.hair, SimulationModeDesc::Cpu);
+        assert_eq!(scene.environment.cloth, SimulationModeDesc::Auto);
+
+        let both = SceneFile::parse("(environment: (hair: Gpu, cloth: Cpu))", path).unwrap();
+        assert_eq!(both.environment.cloth, SimulationModeDesc::Cpu);
+        assert_eq!(SceneFile::parse(&both.to_ron(), path).unwrap(), both);
+        assert!(both.to_ron().contains("cloth: Cpu"), "{}", both.to_ron());
+        assert!(!SceneFile::default().to_ron().contains("cloth"));
+    }
+
+    /// The wind the scene starts the weather at: three numbers, skipped when there is no
+    /// weather, and the same three after a round trip.
+    #[test]
+    fn a_scene_may_start_the_wind_blowing() {
+        let path = Path::new("level.ron");
+        let scene =
+            SceneFile::parse("(environment: (wind: Some((3.0, 0.0, -1.5))))", path).unwrap();
+        assert_eq!(scene.environment.wind, Some([3.0, 0.0, -1.5]));
+        assert_eq!(SceneFile::parse(&scene.to_ron(), path).unwrap(), scene);
+        assert!(!SceneFile::default().to_ron().contains("wind"));
+    }
+
+    /// Cloth on an entity of its own: everything but the block itself is optional, everything
+    /// left out is left out of the text as well, and a misspelt parameter is a mistake rather
+    /// than a field to be quietly ignored.
+    #[test]
+    fn an_entity_may_wear_cloth_that_belongs_to_no_character() {
+        let path = Path::new("level.ron");
+        let scene = SceneFile::parse(
+            r#"(entities: [
+                (name: Some("Flag"), mesh: Some(Gltf("flag.glb")), cloth: Some(())),
+                (name: Some("Curtain"), cloth: Some((
+                    part: Some(2),
+                    simulate: false,
+                    blend: 0.5,
+                    params: (stiffness: 0.4, self_collision: true),
+                ))),
+            ])"#,
+            path,
+        )
+        .unwrap();
+        let flag = scene.entities[0].cloth.expect("a flag is cloth");
+        assert_eq!(flag, ClothDesc::default());
+        assert_eq!(flag.blend, 1.0);
+        assert!(flag.simulate);
+        let curtain = scene.entities[1].cloth.expect("so is a curtain");
+        assert_eq!(curtain.part, Some(2));
+        assert_eq!(curtain.params.stiffness, 0.4);
+        assert!(curtain.params.self_collision);
+        // Everything the block did not say is what the renderer would have chosen anyway.
+        assert_eq!(curtain.params.bending, ClothParamsDesc::default().bending);
+
+        let written = scene.to_ron();
+        assert_eq!(SceneFile::parse(&written, path).unwrap(), scene);
+        assert!(
+            written.contains("cloth: Some(())"),
+            "a cloth that says nothing writes nothing: {written}",
+        );
+        assert!(
+            SceneFile::parse("(entities: [(cloth: Some((prat: Some(1))))])", path).is_err(),
+            "a misspelt cloth field is a mistake",
+        );
+        assert!(
+            SceneFile::parse(
+                "(entities: [(cloth: Some((params: (stifness: 0.4))))])",
+                path
+            )
+            .is_err(),
+            "and so is a misspelt parameter",
+        );
     }
 
     #[test]

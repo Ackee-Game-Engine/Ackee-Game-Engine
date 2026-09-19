@@ -198,8 +198,15 @@ impl From<Handle<GpuTexture>> for MaterialTexture {
 #[derive(Debug)]
 pub struct Material {
     bind_group: wgpu::BindGroup,
-    _uniform: wgpu::Buffer,
+    uniform: wgpu::Buffer,
     desc: MaterialDesc,
+    /// Skin only: which morph slot drives each wrinkle map, resolved from the names the
+    /// material gave when the model's own were known.
+    wrinkles: [crate::faces::ResolvedWrinkle; crate::faces::WRINKLE_MAPS],
+    /// The last values written into the uniform's per-frame words, so a frame in which nothing
+    /// moved writes nothing. A face holds still for most of a conversation.
+    written_wrinkles: [f32; 4],
+    written_pupil: [f32; 4],
 }
 
 impl Material {
@@ -209,6 +216,30 @@ impl Material {
 
     pub(crate) fn desc(&self) -> &MaterialDesc {
         &self.desc
+    }
+
+    /// This frame's wrinkle weights, from the entity's morph weights. Returns whether anything
+    /// moved, so an unchanged face costs no write.
+    fn set_wrinkle_weights(&mut self, weights: &[f32]) -> bool {
+        let mut next = self.written_wrinkles;
+        for (slot, drive) in next.iter_mut().zip(self.wrinkles) {
+            *slot = drive
+                .slot
+                .and_then(|s| weights.get(s as usize).copied())
+                .unwrap_or(0.0)
+                .clamp(0.0, 1.0)
+                * drive.gain;
+        }
+        let changed = next[..3] != self.written_wrinkles[..3];
+        self.written_wrinkles = next;
+        changed
+    }
+
+    /// This frame's pupil radius, as a fraction of the iris radius.
+    fn set_pupil(&mut self, radius: f32) -> bool {
+        let changed = (self.written_pupil[2] - radius).abs() > 1e-6;
+        self.written_pupil[2] = radius;
+        changed
     }
 }
 
@@ -282,6 +313,29 @@ pub struct MaterialDesc {
     /// How light scatters inside this surface. `None` is a surface light bounces off rather
     /// than a volume it enters, which is what every material was before there were profiles.
     pub subsurface: Option<crate::subsurface::DiffusionProfile>,
+    /// What this material is a surface *of*: skin, an eye, teeth, or -- as every material
+    /// written before this was -- none of them. See [`crate::faces`] for what each one does
+    /// with the three slots below.
+    pub surface_kind: crate::faces::SurfaceKind,
+    /// Skin's own parameters. Read only where `surface_kind` is
+    /// [`SurfaceKind::Skin`](crate::faces::SurfaceKind::Skin).
+    pub skin: crate::faces::SkinParams,
+    /// The eye's, shared by the eye, the tearline and the occlusion shell.
+    pub eye: crate::faces::EyeParams,
+    /// Teeth's.
+    pub teeth: crate::faces::TeethParams,
+    /// The slot the emissive map would have taken. Skin: the region mask, a region per
+    /// channel. Eye: the iris, sampled where the refracted view lands on it. Teeth and the
+    /// standard material: nothing.
+    pub region_texture: Option<MaterialTexture>,
+    /// The slot the clearcoat map would have taken. Skin: the tiling pore normal (X and Y).
+    /// Eye: the vein map, in red.
+    pub micro_texture: Option<MaterialTexture>,
+    /// The slot the sheen map would have taken. Skin: the wrinkle normals, stacked one above
+    /// another in [`WRINKLE_MAPS`](crate::faces::WRINKLE_MAPS) rows -- X and Y of each row are
+    /// its normal and the blue is its region mask, so three maps and three masks cost one
+    /// binding.
+    pub wrinkle_texture: Option<MaterialTexture>,
 }
 
 impl Default for MaterialDesc {
@@ -315,6 +369,13 @@ impl Default for MaterialDesc {
             layer_texture: None,
             texture_transform: Default::default(),
             subsurface: None,
+            surface_kind: Default::default(),
+            skin: Default::default(),
+            eye: Default::default(),
+            teeth: Default::default(),
+            region_texture: None,
+            micro_texture: None,
+            wrinkle_texture: None,
         }
     }
 }
@@ -322,15 +383,25 @@ impl Default for MaterialDesc {
 impl MaterialDesc {
     /// The maps in bind order: the five core ones, then clearcoat, sheen, the packed layer
     /// map, the height map parallax steps through and the detail normal over it.
+    ///
+    /// A face takes over three of those slots rather than adding to them, because the Downlevel
+    /// tier has none to add: the emissive slot carries the region mask or the iris, the
+    /// clearcoat slot the pores or the veins, and the sheen slot the wrinkles. A skin material
+    /// therefore has no emissive, no clearcoat and no sheen map, which is a limit worth stating
+    /// and not one worth a binding.
     pub(crate) fn maps(&self) -> [Option<MaterialTexture>; MATERIAL_MAPS] {
+        let character = self.surface_kind.repurposes_slots();
+        let pick = |repurposed: Option<MaterialTexture>, standard: Option<MaterialTexture>| {
+            if character { repurposed } else { standard }
+        };
         [
             self.base_color_texture,
             self.normal_texture,
             self.metallic_roughness_texture,
             self.occlusion_texture,
-            self.emissive_texture,
-            self.clearcoat_texture,
-            self.sheen_texture,
+            pick(self.region_texture, self.emissive_texture),
+            pick(self.micro_texture, self.clearcoat_texture),
+            pick(self.wrinkle_texture, self.sheen_texture),
             self.layer_texture,
             self.height_texture,
             self.detail_normal_texture,
@@ -704,6 +775,10 @@ fn tinted(color: [f32; 3], temperature: f32) -> [f32; 3] {
 /// The renderer's light unit is the kilolux; lumens and candela convert with this.
 const LUX_PER_LIGHT_UNIT: f32 = 1000.0;
 
+/// Rec. 709's luminance weights, for the one place the CPU has to reduce a colour to how
+/// bright it is: the light an eye's pupil is adapting to.
+const LUMINANCE_WEIGHTS: [f32; 3] = [0.2126, 0.7152, 0.0722];
+
 /// A point or spot light as the shaders see it.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
@@ -870,6 +945,30 @@ struct MaterialUniform {
     /// x: how deep the height map goes in UV units (0: no parallax), y: how many times the
     /// detail normal tiles, z: how strongly it counts
     surface: [f32; 4],
+    /// Skin: x the second specular lobe's roughness as a fraction of the first's, y how much
+    /// of the specular it is, z how many times the pore normal tiles, w how strongly it counts
+    skin_lobes: [f32; 4],
+    /// Skin: x cavity strength, y specular occlusion, z peach fuzz, w how tightly the fuzz is
+    /// held to grazing angles
+    skin_detail: [f32; 4],
+    /// Skin: what each channel of the region mask multiplies the roughness by
+    skin_regions: [f32; 4],
+    /// Skin: xyz this frame's three wrinkle weights, already driven by the morphs that own
+    /// them, w how strongly the wrinkle normals count
+    skin_wrinkles: [f32; 4],
+    /// Eye: x how far behind the cornea the iris sits in UV units, y the cornea's index of
+    /// refraction, z the iris radius in UV units, w the limbus band's width
+    eye_iris: [f32; 4],
+    /// Eye: xy where the iris sits in the mesh's UVs, z this frame's pupil radius as a
+    /// fraction of the iris radius, w how bright the caustic on the far side of the iris is
+    eye_pupil: [f32; 4],
+    /// x: which surface this is ([`crate::faces::SurfaceKind::code`]), y: the metres at which
+    /// the pores have faded out, z: the vein strength, w: how much darker the back of the
+    /// mouth is (teeth) or how much the occlusion shell darkens what is behind it
+    character: [f32; 4],
+    /// x and y: where along the second UV the teeth's darkening begins and is complete,
+    /// z: the pupil radius the iris texture was painted with, as a fraction of the iris radius
+    character_extra: [f32; 4],
 }
 
 /// Maps a material binds: the five core ones plus clearcoat, sheen and the packed layer map.
@@ -883,6 +982,20 @@ const LAYER_ANISOTROPY: u32 = 4;
 const LAYER_TRANSMISSION: u32 = 8;
 const LAYER_IRIDESCENCE: u32 = 16;
 const LAYER_TRANSFORM: u32 = 32;
+/// Skin's second specular lobe. A flag like the rest of them, because the lobe is a layer of
+/// the shading in exactly the sense the others are -- and because the layered path is what has
+/// to run for it to exist at all.
+const LAYER_DUAL_LOBE: u32 = 64;
+
+/// How rough skin's peach-fuzz lobe is. Vellus hair is soft and unaligned, so the lobe it
+/// makes is wide; a fabric's sheen is much tighter and is where the extension's own roughness
+/// still applies.
+const FUZZ_ROUGHNESS: f32 = 0.6;
+
+/// Where `MaterialUniform::skin_wrinkles` begins, for the per-frame write that drives it.
+const WRINKLE_OFFSET: u64 = std::mem::offset_of!(MaterialUniform, skin_wrinkles) as u64;
+/// Where `MaterialUniform::eye_pupil` begins, likewise.
+const PUPIL_OFFSET: u64 = std::mem::offset_of!(MaterialUniform, eye_pupil) as u64;
 
 /// Which forward pipeline draws a mesh.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -1119,6 +1232,13 @@ pub struct Renderer {
     /// The frame's time step in seconds, for anything that adapts over time (auto-exposure).
     /// Read from the world's `Time`, so a fixed-step replay adapts in fixed steps.
     frame_delta: f32,
+    /// Where every pupil in the scene is, and how it got there. One adaptation for the frame
+    /// rather than one per eye: two characters in a room are looking at the same light.
+    pupil: crate::faces::PupilAdaptation,
+    /// A fixed pupil for a shot that wants one.
+    pupil_override: Option<f32>,
+    /// The openness the last frame settled on, which is what `pupil()` reports.
+    pupil_radius: f32,
     /// The active camera's photographic settings this frame, for a physical exposure.
     frame_camera_physical: Option<crate::exposure::PhysicalCamera>,
 
@@ -1962,6 +2082,9 @@ impl Renderer {
             shader_sources,
             shader_stamp: None,
             frame_delta: 1.0 / 60.0,
+            pupil: Default::default(),
+            pupil_override: None,
+            pupil_radius: 1.0,
             frame_camera_physical: None,
             frame_layout_full,
             frame_layout_downlevel,
@@ -3884,10 +4007,208 @@ impl Renderer {
             return false;
         }
         let profile = self.subsurface_index(&desc);
-        let rebuilt = self.build_material(desc, profile);
-        *self.materials.get_mut(handle).expect("checked above") = rebuilt;
+        let mut rebuilt = self.build_material(desc, profile);
+        let slot = self.materials.get_mut(handle).expect("checked above");
+        // A hot reload replaces what the file said and not what the model did: the wrinkle
+        // names were resolved against a model this material never mentions, and resolving them
+        // again would need it back.
+        rebuilt.wrinkles = slot.wrinkles;
+        *slot = rebuilt;
         self.material_table_dirty = true;
         true
+    }
+
+    /// Tells a skin material which morph target drives each of its wrinkle maps.
+    ///
+    /// The names are resolved against the model's own list here, once, exactly as a primitive's
+    /// morph targets are when it is uploaded -- `morph_names` is
+    /// [`ackee_asset::ModelData::morph_names`], the same list a
+    /// [`MorphWeights`](crate::MorphWeights) is indexed by. Afterwards a frame reads an index,
+    /// which is what lets a crowd of faces crease without a string comparison in it.
+    ///
+    /// A drive naming a shape the model has not got is kept and reads as zero, so a character
+    /// whose rig is missing a brow shape loses the brow wrinkle and nothing else. Returns
+    /// whether the material exists.
+    pub fn set_material_wrinkles(
+        &mut self,
+        handle: Handle<Material>,
+        drives: &[crate::faces::WrinkleDrive],
+        morph_names: &[String],
+    ) -> bool {
+        let Some(material) = self.materials.get_mut(handle) else {
+            return false;
+        };
+        material.wrinkles = Default::default();
+        for drive in drives {
+            let Some(slot) = material.wrinkles.get_mut(drive.map) else {
+                ackee_core::log::warn!(
+                    map = drive.map,
+                    limit = crate::faces::WRINKLE_MAPS,
+                    "a wrinkle drive names a map this material has no room for",
+                );
+                continue;
+            };
+            let resolved = morph_names.iter().position(|name| *name == drive.morph);
+            if resolved.is_none() {
+                ackee_core::log::warn!(
+                    morph = drive.morph.as_str(),
+                    "a wrinkle map is driven by a shape this model has not got; it stays flat",
+                );
+            }
+            *slot = crate::faces::ResolvedWrinkle {
+                slot: resolved.map(|index| index as u32),
+                gain: drive.gain,
+            };
+        }
+        true
+    }
+
+    /// Fixes the pupil at a fraction of the iris radius instead of letting the light decide,
+    /// or hands it back to the light with `None`.
+    ///
+    /// A shot is directed. A close-up cutting from a window to a candle wants the pupil the
+    /// storyboard says, not the one a second and a half of adaptation would have reached by
+    /// the frame the cut lands on, and an eye in a photograph of a lighting setup wants the
+    /// pupil the photograph had. This is the override; everything else follows the scene.
+    pub fn set_pupil(&mut self, radius: Option<f32>) {
+        self.pupil_override = radius;
+        if radius.is_none() {
+            self.pupil.reset();
+        }
+    }
+
+    /// Where the pupil is now, as a fraction of an eye material's own iris radius.
+    pub fn pupil(&self) -> f32 {
+        self.pupil_radius
+    }
+
+    /// The pupils and the wrinkles of every face in the frame.
+    ///
+    /// Pupil first: an eye adapts to the light that is there, not to the exposure the image is
+    /// developed at, so the meter is the scene's own key illuminance -- the directional lights,
+    /// the ambient, and what the local lights deliver where the camera is standing, which is
+    /// close enough to where the face is for a portrait and is a number the CPU already has.
+    /// Metering it on the GPU beside the auto-exposure histogram would be more faithful and
+    /// would cost a readback, and a readback is a frame of latency in the one place a frame of
+    /// latency is visible.
+    fn update_character_materials(
+        &mut self,
+        content: &FrameContent<'_>,
+        local_lights: &[&LocalLight],
+        camera: Vec3,
+        surface_light: [f32; 3],
+        ambient: [f32; 3],
+    ) {
+        let mut luminance = LUMINANCE_WEIGHTS
+            .iter()
+            .zip(surface_light.iter().zip(ambient))
+            .map(|(weight, (direct, ambient))| weight * (direct + ambient))
+            .sum::<f32>();
+        for (transform, extra) in &content.extra_directional {
+            let _ = transform;
+            luminance += LUMINANCE_WEIGHTS
+                .iter()
+                .zip(extra.color)
+                .map(|(weight, colour)| weight * colour * extra.intensity)
+                .sum::<f32>();
+        }
+        for light in local_lights {
+            // Candela over the square of the distance is lux, windowed by the light's range
+            // the way the shader windows it, and the renderer's unit is the kilolux.
+            let distance = (light.position - camera).length().max(0.1);
+            if distance > light.range {
+                continue;
+            }
+            let grey = LUMINANCE_WEIGHTS
+                .iter()
+                .zip(light.color)
+                .map(|(weight, colour)| weight * colour)
+                .sum::<f32>();
+            luminance += grey * light.intensity / (distance * distance) / LUX_PER_LIGHT_UNIT;
+        }
+        self.pupil_radius = match self.pupil_override {
+            Some(fixed) => fixed,
+            None => self.pupil.advance(luminance, self.frame_delta),
+        };
+
+        // Which entity's shapes drive which material's wrinkles. A material is shared, so what
+        // a frame can do is drive it from the faces that wear it; two characters sharing one
+        // skin material and making different expressions is one material and two expressions,
+        // and the last one written is the one both wear. Faces are authored per character, so
+        // the case is a warning in a book rather than a mechanism in a renderer.
+        let mut updates: Vec<(Handle<Material>, Option<&[f32]>)> = Vec::new();
+        let weights_of = |entity: Option<Entity>| -> Option<&[f32]> {
+            let entity = entity?;
+            content
+                .morphs
+                .iter()
+                .find(|(e, _)| *e == entity)
+                .map(|(_, w)| w.weights.as_slice())
+        };
+        for (entity, _, renderer, _) in &content.meshes {
+            updates.push((renderer.material, weights_of(*entity)));
+        }
+        for (entity, _, renderer, parts, _, levels) in &content.skinned {
+            let weights = weights_of(*entity);
+            updates.push((renderer.material, weights));
+            updates.extend(parts.iter().map(|part| (part.material, weights)));
+            updates.extend(
+                levels
+                    .iter()
+                    .map(|(_, _, material, _)| (*material, weights)),
+            );
+        }
+        let pupil = self.pupil_radius;
+        for (handle, weights) in updates {
+            let Some(material) = self.materials.get_mut(handle) else {
+                continue;
+            };
+            match material.desc.surface_kind {
+                crate::faces::SurfaceKind::Skin => {
+                    if material.desc.wrinkle_texture.is_none() {
+                        continue;
+                    }
+                    if material.set_wrinkle_weights(weights.unwrap_or(&[])) {
+                        self.queue.write_buffer(
+                            &material.uniform,
+                            WRINKLE_OFFSET,
+                            bytemuck::bytes_of(&material.written_wrinkles),
+                        );
+                    }
+                }
+                kind if kind.is_eye() => {
+                    // The pupil is the eye's alone; the tearline and the occlusion shell have
+                    // no iris to put one in.
+                    if kind != crate::faces::SurfaceKind::Eye {
+                        continue;
+                    }
+                    let radius = material.desc.eye.pupil_override.unwrap_or_else(|| {
+                        let (low, high) =
+                            (material.desc.eye.pupil_min, material.desc.eye.pupil_max);
+                        low + (high - low) * pupil.clamp(0.0, 1.0)
+                    });
+                    if material.set_pupil(radius) {
+                        self.queue.write_buffer(
+                            &material.uniform,
+                            PUPIL_OFFSET,
+                            bytemuck::bytes_of(&material.written_pupil),
+                        );
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Which morph slot drives each of a skin material's wrinkle maps, as
+    /// [`Renderer::set_material_wrinkles`] resolved them. `None` in a slot is a drive whose
+    /// shape the model has not got, or a map nothing drives.
+    pub fn material_wrinkle_slots(
+        &self,
+        handle: Handle<Material>,
+    ) -> Option<[Option<u32>; crate::faces::WRINKLE_MAPS]> {
+        let material = self.materials.get(handle)?;
+        Some(std::array::from_fn(|i| material.wrinkles[i].slot))
     }
 
     /// The parameters a material was created with.
@@ -3939,11 +4260,17 @@ impl Renderer {
         let transform = desc.texture_transform;
         // Which layers the shader has to run at all. A plain material sets none of them and
         // takes exactly the path it took before there were layers.
+        //
+        // A face's maps ride in the clearcoat and sheen slots and are not those layers, so the
+        // flags a face sets are its own: skin's peach fuzz is the sheen lobe, and nothing here
+        // is ever lacquered.
+        let character = desc.surface_kind.repurposes_slots();
         let mut layer_flags = 0u32;
-        if e.clearcoat > 0.0 || desc.clearcoat_texture.is_some() {
+        if !character && (e.clearcoat > 0.0 || desc.clearcoat_texture.is_some()) {
             layer_flags |= LAYER_CLEARCOAT;
         }
-        if e.sheen_color != [0.0; 3] || desc.sheen_texture.is_some() {
+        let fuzz = desc.surface_kind == crate::faces::SurfaceKind::Skin && desc.skin.fuzz > 0.0;
+        if fuzz || (!character && (e.sheen_color != [0.0; 3] || desc.sheen_texture.is_some())) {
             layer_flags |= LAYER_SHEEN;
         }
         if e.anisotropy != 0.0 {
@@ -3957,6 +4284,9 @@ impl Renderer {
         }
         if !transform.is_identity() {
             layer_flags |= LAYER_TRANSFORM;
+        }
+        if desc.surface_kind == crate::faces::SurfaceKind::Skin && desc.skin.lobe_mix > 0.0 {
+            layer_flags |= LAYER_DUAL_LOBE;
         }
         let uniform = self
             .device
@@ -3985,15 +4315,23 @@ impl Renderer {
                     layers: [
                         e.clearcoat.clamp(0.0, 1.0),
                         e.clearcoat_roughness.clamp(0.0, 1.0),
-                        e.sheen_roughness.clamp(0.0, 1.0),
+                        // Vellus hair is a soft wide lobe, not a fabric's tight one.
+                        match fuzz {
+                            true => FUZZ_ROUGHNESS,
+                            false => e.sheen_roughness.clamp(0.0, 1.0),
+                        },
                         e.specular.clamp(0.0, 1.0),
                     ],
-                    sheen: [
-                        e.sheen_color[0],
-                        e.sheen_color[1],
-                        e.sheen_color[2],
-                        e.dielectric_f0(),
-                    ],
+                    sheen: {
+                        // Peach fuzz is the sheen lobe with a grazing bias on it, so skin
+                        // writes its weight where a sheen colour would have gone. It is
+                        // colourless: the hair is unpigmented and takes the light's own colour.
+                        let colour = match fuzz {
+                            true => [desc.skin.fuzz.clamp(0.0, 1.0); 3],
+                            false => e.sheen_color,
+                        };
+                        [colour[0], colour[1], colour[2], e.dielectric_f0()]
+                    },
                     specular: [
                         e.specular_color[0],
                         e.specular_color[1],
@@ -4046,6 +4384,73 @@ impl Renderer {
                         },
                         0.0,
                     ],
+                    skin_lobes: [
+                        desc.skin.lobe_ratio.clamp(0.05, 8.0),
+                        desc.skin.lobe_mix.clamp(0.0, 1.0),
+                        desc.skin.micro_tiling.max(1e-3),
+                        match desc.micro_texture.is_some() {
+                            true => desc.skin.micro_strength.clamp(0.0, 1.0),
+                            false => 0.0,
+                        },
+                    ],
+                    skin_detail: [
+                        desc.skin.cavity_strength.clamp(0.0, 1.0),
+                        desc.skin.specular_occlusion.clamp(0.0, 1.0),
+                        desc.skin.fuzz.clamp(0.0, 1.0),
+                        desc.skin.fuzz_bias.max(0.0),
+                    ],
+                    skin_regions: match desc.region_texture.is_some() {
+                        true => desc.skin.region_roughness,
+                        // No mask is every region at once, which has to come out as the
+                        // roughness the material already had rather than as four of them
+                        // multiplied together.
+                        false => [1.0; 4],
+                    },
+                    // The weights are this frame's and are written again each frame the morphs
+                    // that drive them move; what is built here is the material at rest.
+                    skin_wrinkles: [
+                        0.0,
+                        0.0,
+                        0.0,
+                        match desc.wrinkle_texture.is_some() {
+                            true => desc.skin.wrinkle_strength.max(0.0),
+                            false => 0.0,
+                        },
+                    ],
+                    eye_iris: [
+                        desc.eye.iris_depth.max(0.0),
+                        desc.eye.cornea_ior.max(1.0),
+                        desc.eye.iris_radius.max(1e-4),
+                        desc.eye.limbus_width.max(0.0),
+                    ],
+                    eye_pupil: [
+                        desc.eye.iris_centre[0],
+                        desc.eye.iris_centre[1],
+                        // As the material at rest: a frame with an eye in it writes the pupil
+                        // the light asked for over this.
+                        desc.eye.pupil_override.unwrap_or(desc.eye.texture_pupil),
+                        desc.eye.caustic.max(0.0),
+                    ],
+                    character: [
+                        desc.surface_kind.code(),
+                        desc.skin.micro_fade.max(1e-3),
+                        match desc.micro_texture.is_some() {
+                            true => desc.eye.veins.clamp(0.0, 1.0),
+                            false => 0.0,
+                        },
+                        match desc.surface_kind {
+                            crate::faces::SurfaceKind::EyeOcclusion => {
+                                desc.eye.occlusion_strength.clamp(0.0, 1.0)
+                            }
+                            _ => desc.teeth.back_darkening.clamp(0.0, 1.0),
+                        },
+                    ],
+                    character_extra: [
+                        desc.teeth.gradient[0],
+                        desc.teeth.gradient[1],
+                        desc.eye.texture_pupil.clamp(1e-3, 1.0),
+                        0.0,
+                    ],
                     transform_extra: [
                         transform.rotation.sin(),
                         transform.rotation.cos(),
@@ -4056,7 +4461,9 @@ impl Renderer {
                         0.0,
                     ],
                 }),
-                usage: wgpu::BufferUsages::UNIFORM,
+                // Written to after creation as well as at it: an eye's pupil and a face's
+                // wrinkles are what the frame is doing, not what the material was made with.
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             });
         let mut entries = vec![
             wgpu::BindGroupEntry {
@@ -4114,8 +4521,24 @@ impl Renderer {
         });
         Material {
             bind_group,
-            _uniform: uniform,
+            uniform,
+            written_wrinkles: [
+                0.0,
+                0.0,
+                0.0,
+                match desc.wrinkle_texture.is_some() {
+                    true => desc.skin.wrinkle_strength.max(0.0),
+                    false => 0.0,
+                },
+            ],
+            written_pupil: [
+                desc.eye.iris_centre[0],
+                desc.eye.iris_centre[1],
+                desc.eye.pupil_override.unwrap_or(desc.eye.texture_pupil),
+                desc.eye.caustic.max(0.0),
+            ],
             desc,
+            wrinkles: Default::default(),
         }
     }
 
@@ -5430,6 +5853,17 @@ impl Renderer {
                 right: camera.right.extend(0.0).to_array(),
                 up: camera.up.extend(0.0).to_array(),
             }),
+        );
+
+        // The faces in the frame: the pupils dilate to the light there is, and the wrinkle maps
+        // follow the shapes that drive them. Both are per frame rather than per material,
+        // because both are what the character is doing rather than what it is made of.
+        self.update_character_materials(
+            &content,
+            &local_lights,
+            camera_position,
+            surface_light,
+            light.ambient,
         );
 
         // Per-object uniforms, packed at the dynamic-offset stride: static meshes first, then

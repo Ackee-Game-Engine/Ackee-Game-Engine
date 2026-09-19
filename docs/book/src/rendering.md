@@ -383,6 +383,89 @@ does, and that is what `scattering_distance` says. On Full-tier GPUs the lit fra
 across the pixels sharing a profile; on WebGL2-class ones the lighting wraps round the
 terminator instead, which is the same idea done in one place rather than across a neighbourhood.
 
+### Skin, eyes and teeth
+
+A face shaded as metallic-roughness reads as painted plastic, however good its maps are. Three
+more templates shade it as what it is:
+
+```ron
+material: Some((
+    template: Skin,
+    base_color: (0.78, 0.6, 0.52, 1.0),
+    roughness: 0.42,
+    diffusion: Some("materials/skin.diffusion.ron"),
+    skin: Some((
+        lobe_ratio: 2.5,        // the broad lobe, as a multiple of `roughness`
+        lobe_mix: 0.15,         // how much of the specular it is
+        micro_tiling: 24.0,     // how many times the pore normal tiles
+        micro_strength: 0.6,
+        micro_fade: 2.0,        // metres at which the pores have faded out
+        cavity_strength: 1.0,
+        specular_occlusion: 1.0,
+        fuzz: 0.2,              // peach fuzz, and how tightly it hugs the silhouette
+        fuzz_bias: 3.0,
+        region_roughness: (0.75, 1.0, 1.15, 1.0),
+        wrinkle_strength: 1.0,
+        wrinkles: [             // which shape drives which of the three wrinkle maps
+            (map: 0, morph: "browInnerUp", gain: 1.0),
+            (map: 1, morph: "noseSneerLeft", gain: 1.2),
+        ],
+    )),
+    region_map: Some("face/regions.png"),
+    micro_map: Some("face/pores.png"),
+    wrinkle_map: Some("face/wrinkles.png"),
+)),
+```
+
+**`Skin`** scatters through a diffusion profile (`DiffusionProfile::skin()` is the built-in one:
+4.4, 1.6 and 0.9 millimetres per channel, from d'Eon and Luebke's three-layer fit and
+Christensen and Burley's per-channel profile). Its specular is two GGX lobes rather than one --
+the oil film's tight highlight at `roughness`, and the broad skirt the rough layer under it puts
+around that, at `roughness * lobe_ratio`, weighted `lobe_mix`. A tiling pore normal adds the
+grain a base map has no resolution for and fades out over `micro_fade` metres so it cannot
+alias. A cavity factor darkens the highlight in the creases and a specular-occlusion term
+darkens the environment's reflection in them. A region mask scales the roughness per region --
+forehead and nose, cheeks, lips -- by `region_roughness`, one number per channel. Up to three
+wrinkle normal maps blend in as the shapes that drive them fire. And a sheen lobe biased to
+grazing angles is the peach fuzz on a cheek.
+
+**`Eye`** is one mesh and one material: no separate cornea. The view refracts at the cornea
+(index 1.376), travels `iris_depth` to the iris plane and samples the iris there, so the iris
+slides under the cornea as the head turns. A limbus band darkens the iris where it meets the
+sclera, a caustic brightens the far side of the iris from the light, a vein map reddens the
+sclera, and the pupil dilates between `pupil_min` and `pupil_max` with the light in the scene,
+smoothed over time. `pupil_override` fixes it for a shot; so does `Renderer::set_pupil`.
+
+**`Teeth`** scatters through a short profile and darkens towards the back of the mouth along
+`v`, so a molar behind a closed lip does not glow.
+
+**`Tearline`** and **`EyeOcclusion`** are the two small primitives around an eye: a wet,
+fully smooth, specular-only strip where the lid meets the eye, and a transparent shell that
+darkens what is behind it, standing in for the contact shadow the lid casts. Both are optional
+and a character without them looks right.
+
+A WebGL2-class GPU is promised sixteen sampled textures a fragment stage and the renderer
+already binds exactly sixteen, so none of these maps is a new binding: they ride in the slots a
+face was never going to use for what they were named after.
+
+| Slot | `Lit` | `Skin` | `Eye` |
+|---|---|---|---|
+| `texture` | albedo | albedo | sclera albedo |
+| `normal_map` | normal | normal | normal |
+| `metallic_roughness_map` | roughness G, metallic B | roughness G | roughness G |
+| `occlusion_map` | AO in R | AO in R, cavity in G | AO in R |
+| `emissive_map` | emissive | region mask, one region per channel | the iris |
+| `clearcoat_map` | coat R, its roughness G | the tiling pore normal, in X and Y | the vein map, in R |
+| `sheen_map` | sheen RGB, roughness A | three wrinkle maps stacked in rows: X and Y are the normal, B is that map's region | -- |
+
+So a `Skin` material has no emissive, no clearcoat and no sheen map of its own, and an `Eye` has
+no emissive or clearcoat. `Teeth`, `Tearline` and `EyeOcclusion` use only the first four slots.
+
+On the Downlevel tier the maps are the same and three things stand in: the lighting wraps round
+the terminator rather than blurring across a neighbourhood, the iris is offset by the view
+vector's tangent-space direction rather than truly refracted (which is the same formula to first
+order), and the two specular lobes become one at the roughness they average to.
+
 ### Decals
 
 A bullet hole, a puddle, a scorch mark, a stencilled number on a crate. A decal is a box that

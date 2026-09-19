@@ -41,7 +41,48 @@ struct Material {
     // x: how deep the height map goes in UV units (0: no parallax), y: how many times the
     // detail normal tiles, z: how strongly it counts
     surface: vec4<f32>,
+    // Skin: x the second specular lobe's roughness as a fraction of the first's, y how much of
+    // the specular it is, z how many times the pore normal tiles, w how strongly it counts
+    skin_lobes: vec4<f32>,
+    // Skin: x cavity strength, y specular occlusion, z peach fuzz, w how tightly the fuzz is
+    // held to grazing angles
+    skin_detail: vec4<f32>,
+    // Skin: what each channel of the region mask multiplies the roughness by
+    skin_regions: vec4<f32>,
+    // Skin: xyz this frame's three wrinkle weights, w how strongly the wrinkle normals count
+    skin_wrinkles: vec4<f32>,
+    // Eye: x how far behind the cornea the iris sits in UV units, y the cornea's index of
+    // refraction, z the iris radius in UV units, w the limbus band's width
+    eye_iris: vec4<f32>,
+    // Eye: xy where the iris sits in the mesh's UVs, z this frame's pupil radius as a fraction
+    // of the iris radius, w how bright the caustic on the far side of the iris is
+    eye_pupil: vec4<f32>,
+    // x: which surface this is (SurfaceKind in faces.rs), y: the metres at which the pores have
+    // faded out, z: the vein strength, w: how much darker the back of the mouth is, or how much
+    // the occlusion shell darkens what is behind it
+    character: vec4<f32>,
+    // x and y: where along v the teeth's darkening begins and is complete, z: the pupil radius
+    // the iris texture was painted with
+    character_extra: vec4<f32>,
 };
+
+// What a material is a surface of (SurfaceKind in faces.rs). A face's maps ride in the slots
+// the emissive, clearcoat and sheen maps would have taken, because a WebGL2-class device has no
+// seventeenth sampled texture to give them: this is what says which is which.
+const SURFACE_STANDARD: u32 = 0u;
+const SURFACE_SKIN: u32 = 1u;
+const SURFACE_EYE: u32 = 2u;
+const SURFACE_TEETH: u32 = 3u;
+const SURFACE_TEARLINE: u32 = 4u;
+const SURFACE_EYE_OCCLUSION: u32 = 5u;
+
+// A number rather than a bit pattern, for the reason the layer flags are.
+fn surface_kind() -> u32 {
+    return u32(material.character.x + 0.5);
+}
+
+// Wrinkle maps stacked in the rows of the sheen slot's texture (WRINKLE_MAPS in faces.rs).
+const WRINKLE_ROWS: f32 = 3.0;
 
 // Which layers this material has (renderer.rs). A material with none of them takes exactly
 // the path it took before there were layers, which is what keeps a plain scene identical.
@@ -51,6 +92,7 @@ const LAYER_ANISOTROPY: u32 = 4u;
 const LAYER_TRANSMISSION: u32 = 8u;
 const LAYER_IRIDESCENCE: u32 = 16u;
 const LAYER_TRANSFORM: u32 = 32u;
+const LAYER_DUAL_LOBE: u32 = 64u;
 
 fn material_layers() -> u32 {
     return u32(material.transform_extra.z + 0.5);
@@ -284,6 +326,11 @@ fn material_sheen(uv: vec2<f32>, uv1: vec2<f32>) -> vec4<f32> {
     if !material_has(LAYER_SHEEN) {
         return vec4<f32>(0.0);
     }
+    if surface_kind() != SURFACE_STANDARD {
+        // Skin's peach fuzz is this lobe with a grazing bias on it, and it has no map: the
+        // sheen slot on a face is carrying the wrinkle normals.
+        return vec4<f32>(material.sheen.rgb, clamp(material.layers.z, 0.0, 1.0));
+    }
     let map = material_map(sheen_texture, MAP_SHEEN, uv, uv1);
     return vec4<f32>(
         material.sheen.rgb * map.rgb,
@@ -368,4 +415,162 @@ fn material_thickness_scale() -> f32 {
 fn material_f0(albedo: vec3<f32>, metallic: f32) -> vec3<f32> {
     let dielectric = material.sheen.w * material.layers.w * material.specular.rgb;
     return mix(dielectric, albedo, metallic);
+}
+
+// ----- skin, eyes and teeth ----------------------------------------------------------------
+//
+// Which slot carries what, per surface (the table is repeated in docs/book/src/rendering.md):
+//
+//   slot              standard             Skin                  Eye
+//   base colour       albedo               albedo                sclera albedo
+//   normal            normal               normal                normal
+//   metallic-rough.   roughness, metal     roughness in G        roughness in G
+//   occlusion         AO in R              AO in R, cavity in G  AO in R
+//   emissive          emissive             region mask, RGBA     iris
+//   clearcoat         coat in R, rough G   pore normal, XY       vein map in R
+//   sheen             sheen RGB, rough A   wrinkles: XY normal,  --
+//                                          B region, per row
+//
+// Teeth, the tearline and the occlusion shell use only the first four.
+
+// The pore normal over the base one, tiled and faded out with distance.
+//
+// A pore map tiled two dozen times over a face is far below a pixel by the time the face is
+// across a room, and a normal map below a pixel is noise that crawls under a temporal filter.
+// It fades to nothing over `micro_fade` metres instead, which costs exactly what it was worth
+// at that range.
+fn skin_micro_normal(base: vec3<f32>, uv: vec2<f32>, view_depth: f32) -> vec3<f32> {
+    let strength = material.skin_lobes.w;
+    if strength <= 0.0 {
+        return base;
+    }
+    let fade = clamp(1.0 - view_depth / max(material.character.y, 1e-3), 0.0, 1.0);
+    let weight = strength * fade;
+    if weight <= 0.0 {
+        return base;
+    }
+    let tiling = material.skin_lobes.z;
+    let sampled = textureSampleGrad(
+        clearcoat_texture,
+        material_sampler,
+        uv * tiling,
+        material_uv_ddx * tiling,
+        material_uv_ddy * tiling,
+    ).xy * 2.0 - 1.0;
+    // Whiteout blending, as the detail normal uses: the slopes add, so the pores sit on the
+    // base normal rather than flattening it.
+    let detail = vec3<f32>(sampled * weight, 1.0);
+    return normalize(vec3<f32>(base.xy + detail.xy, base.z * detail.z));
+}
+
+// One wrinkle map, blended in where its own region mask and its own driving shape agree.
+//
+// The three maps are the rows of one texture -- row `row` covers v in [row/3, (row+1)/3) --
+// because three bindings is three the Downlevel tier has not got. X and Y of a row are its
+// tangent-space normal and the blue is the region it belongs to, so a brow shape creases a brow
+// and leaves the cheek under it alone.
+fn skin_wrinkle_row(base: vec3<f32>, uv: vec2<f32>, row: f32, weight: f32) -> vec3<f32> {
+    if weight <= 0.0 {
+        return base;
+    }
+    let row_uv = vec2<f32>(uv.x, (fract(uv.y) + row) / WRINKLE_ROWS);
+    let ddx = vec2<f32>(material_uv_ddx.x, material_uv_ddx.y / WRINKLE_ROWS);
+    let ddy = vec2<f32>(material_uv_ddy.x, material_uv_ddy.y / WRINKLE_ROWS);
+    let sampled = textureSampleGrad(sheen_texture, material_sampler, row_uv, ddx, ddy);
+    let amount = clamp(weight, 0.0, 1.0) * sampled.b;
+    if amount <= 0.0 {
+        return base;
+    }
+    let wrinkle = vec3<f32>((sampled.xy * 2.0 - 1.0) * amount, 1.0);
+    return normalize(vec3<f32>(base.xy + wrinkle.xy, base.z * wrinkle.z));
+}
+
+// All three of them, in order.
+fn skin_wrinkle_normal(base: vec3<f32>, uv: vec2<f32>) -> vec3<f32> {
+    let strength = material.skin_wrinkles.w;
+    if strength <= 0.0 {
+        return base;
+    }
+    var n = skin_wrinkle_row(base, uv, 0.0, material.skin_wrinkles.x * strength);
+    n = skin_wrinkle_row(n, uv, 1.0, material.skin_wrinkles.y * strength);
+    return skin_wrinkle_row(n, uv, 2.0, material.skin_wrinkles.z * strength);
+}
+
+// The roughness a region mask asks for.
+//
+// A forehead is shinier than a cheek and a cheek is shinier than a lip, and a roughness map
+// that says so per texel is a map somebody has to paint and nobody can tune afterwards. A mask
+// with a region in each channel and four numbers beside it says the same thing and can be moved
+// at runtime. The channels are normalized by their own sum, so a texel two regions both claim
+// blends between them rather than multiplying both; a texel no region claims keeps the
+// material's own roughness, which is what makes an unpainted mask cost nothing.
+fn skin_region_roughness(roughness: f32, mask: vec4<f32>) -> f32 {
+    let total = mask.r + mask.g + mask.b + mask.a;
+    if total <= 1e-4 {
+        return roughness;
+    }
+    return roughness * dot(mask, material.skin_regions) / total;
+}
+
+// How much of the environment's reflection a crease can actually see.
+//
+// Ambient occlusion answers the question for diffuse light arriving from everywhere; a
+// reflection comes from one direction and a crease hides a different amount of it. Lagarde and
+// de Rousiers' term ("Moving Frostbite to Physically Based Rendering", SIGGRAPH 2014) is the
+// one every engine settled on: it falls off with the occlusion and with how far the view is
+// from the normal, and it leaves a smooth surface alone.
+fn skin_specular_occlusion(n_dot_v: f32, occlusion: f32, roughness: f32) -> f32 {
+    return clamp(
+        pow(n_dot_v + occlusion, exp2(-16.0 * roughness - 1.0)) - 1.0 + occlusion,
+        0.0,
+        1.0,
+    );
+}
+
+// Where the iris really is, seen through the cornea.
+//
+// The cornea is a clear dome of index 1.376 over an anterior chamber about three millimetres
+// deep, and the iris hangs at the back of that chamber. So the view ray does not reach the iris
+// in a straight line: it refracts as it enters and travels the depth of the chamber before it
+// lands, which is why a real iris slides under the cornea as the head turns and a flat iris
+// texture painted on the front of the eye never does. In tangent space, with the surface normal
+// at (0, 0, 1) and `view_tangent` pointing from the surface towards the eye:
+//
+//     r   = refract(-view_tangent, (0, 0, 1), 1 / ior)
+//     t   = iris_depth / max(-r.z, 1e-4)
+//     uv' = uv + r.xy * t
+//
+// The Downlevel tier takes the same shift to first order. Expanding `refract` for a small angle
+// gives r.xy = -view_tangent.xy / ior and -r.z close to one, so the offset is the view vector's
+// own tangent-space xy times the depth over the index -- one multiply against a refraction, and
+// within a texel of it everywhere but the very rim of the cornea.
+fn eye_iris_uv(uv: vec2<f32>, view_tangent: vec3<f32>) -> vec2<f32> {
+    let depth = material.eye_iris.x;
+    if depth <= 0.0 {
+        return uv;
+    }
+    let v = normalize(view_tangent);
+    let ior = max(material.eye_iris.y, 1.0);
+#ifdef TIER_FULL
+    let r = refract(-v, vec3<f32>(0.0, 0.0, 1.0), 1.0 / ior);
+    return uv + r.xy * depth / max(-r.z, 1e-4);
+#else
+    return uv - v.xy * depth / ior;
+#endif
+}
+
+// Where a texel of the iris reads from once the pupil has dilated.
+//
+// The texture was painted with a pupil of `character_extra.z` and the light is asking for
+// `eye_pupil.z`. Dilating stretches the disc inside the pupil and compresses the ring outside
+// it, so the pattern moves with the sphincter and the limbus -- which is anatomy, not muscle --
+// stays exactly where it is. `radius` is the distance from the iris centre in units of the iris
+// radius, and what comes back is the same thing at the radius the texture has it at.
+fn eye_pupil_warp(radius: f32) -> f32 {
+    let painted = clamp(material.character_extra.z, 1e-3, 0.95);
+    let pupil = clamp(material.eye_pupil.z, 1e-3, 0.95);
+    if radius < pupil {
+        return radius / pupil * painted;
+    }
+    return painted + (radius - pupil) / max(1.0 - pupil, 1e-3) * (1.0 - painted);
 }

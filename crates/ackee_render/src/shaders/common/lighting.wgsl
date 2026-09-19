@@ -925,6 +925,13 @@ struct LayeredSurface {
     // The sheen: its colour and its roughness.
     sheen_color: vec3<f32>,
     sheen_roughness: f32,
+    // Skin's second specular lobe: its roughness as a fraction of the first's, and how much of
+    // the specular it is. A mix of zero is the one lobe every other material has.
+    lobe_ratio: f32,
+    lobe_mix: f32,
+    // How tightly the sheen lobe is held to grazing angles. Zero is a fabric, whose sheen is
+    // there face on as well; skin's peach fuzz is only at the silhouette.
+    fuzz_bias: f32,
 };
 
 // One light on a layered surface.
@@ -959,18 +966,31 @@ fn layered_light_contribution(
             ab.y,
         );
     }
-    var specular = distribution
-        * visibility_smith(n_dot_v, n_dot_l, surface.roughness)
-        * fresnel
-        * energy_compensation(surface.f0, dfg);
+    var lobe = distribution * visibility_smith(n_dot_v, n_dot_l, surface.roughness);
+    if surface.lobe_mix > 0.0 {
+        // Two lobes rather than one. Skin's specular is a thin oil film over a much rougher
+        // surface and does not fit a single GGX: `roughness` is the film's, tight and wet, and
+        // this is the broad skirt the layer under it puts around it. d'Eon and Luebke fit two
+        // (GPU Gems 3, chapter 14) and every skin shader since has. A single lobe can only get
+        // the skirt by being rough everywhere, which loses the point of light in the middle.
+        let broad = clamp(surface.roughness * surface.lobe_ratio, 0.02, 1.0);
+        let second = distribution_ggx(n_dot_h, broad) * visibility_smith(n_dot_v, n_dot_l, broad);
+        lobe = mix(lobe, second, surface.lobe_mix);
+    }
+    var specular = lobe * fresnel * energy_compensation(surface.f0, dfg);
     var diffuse = (vec3<f32>(1.0) - fresnel) * (1.0 - surface.metallic) * surface.albedo / PI;
     var color = (diffuse + specular) * n_dot_l;
 
     // The sheen, over the base slab. Its own lobe, and the base dimmed by what it took.
     if any(surface.sheen_color > vec3<f32>(0.0)) {
-        let sheen = surface.sheen_color
+        var sheen = surface.sheen_color
             * distribution_charlie(n_dot_h, surface.sheen_roughness)
             * visibility_sheen(n_dot_v, n_dot_l);
+        if surface.fuzz_bias > 0.0 {
+            // Peach fuzz: the vellus hair on a cheek is invisible face on and a bright rim at
+            // the silhouette, because that is where the view crosses the most of it.
+            sheen *= pow(clamp(1.0 - n_dot_v, 0.0, 1.0), surface.fuzz_bias);
+        }
         // The albedo-scaling a sheen lobe owes the layer under it: what the fuzz reflects is
         // not available to the slab.
         let taken = max(max(surface.sheen_color.r, surface.sheen_color.g), surface.sheen_color.b);

@@ -23,6 +23,7 @@ pub mod decals;
 mod environment;
 mod error;
 pub mod exposure;
+pub mod faces;
 pub mod fog;
 pub mod foliage;
 mod geometry;
@@ -69,6 +70,7 @@ pub use error::RenderError;
 pub use exposure::{
     AutoExposure, Exposure, MIDDLE_GREY, PhysicalCamera, ev100_from_luminance, exposure_from_ev100,
 };
+pub use faces::{EyeParams, SkinParams, SurfaceKind, TeethParams, WRINKLE_MAPS, WrinkleDrive};
 pub use foliage::{
     FoliageDesc, FoliageInstanceDesc, FoliageLayerDesc, FoliageLodDesc, FoliageRenderer,
     GpuFoliage, MAX_FOLIAGE_LODS,

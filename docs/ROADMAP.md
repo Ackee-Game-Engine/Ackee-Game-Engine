@@ -103,7 +103,7 @@ The demo is a small third-person physics game: move and jump, push crates, colle
 Phases 6–22 turn the former stretch list into scheduled work: networking and replication, visual scripting, terrain, clustered lighting and GI, advanced physics and ragdolls, an MCP server for AI assistants, parallel execution, ray-traced reflections, mesh shaders and virtual geometry, photorealistic rendering, digital humans, weather, and pipelined rendering. macOS and Web (Phase 11) is deferred while development focuses on Windows; its plan is kept at the end of the roadmap.
 
 They build on what Phase 5 shipped:
-- skeletal animation (`Animator` with cross-fades, GPU skinning up to 64 joints)
+- skeletal animation (`Animator` with cross-fades, GPU skinning up to 256 joints since Phase 20)
 - 2D sprites, CPU particles, and immediate-mode UI (ADR 0007)
 - scripting API 1.2
 - the frame profiler (editor Profiler tab, Chrome traces)

@@ -66,7 +66,7 @@ API exposes:
 
 ## What is supported
 
-- One skin per glTF file, up to 64 joints, 4 weights per vertex.
+- Every skin of a glTF file, merged into one skeleton of up to 256 joints (the Downlevel tier poses a deeper rig with its first 192), and up to 8 weights per vertex. A model with several primitives draws all of them; see [Characters](characters.md).
 - Translation, rotation and scale channels with linear or step interpolation (cubic spline
   channels use their key values, interpolated linearly).
 - Skinned meshes cast shadows.

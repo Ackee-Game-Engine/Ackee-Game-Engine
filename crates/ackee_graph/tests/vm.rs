@@ -19,7 +19,12 @@ struct Recorder {
 }
 
 impl Host for Recorder {
-    fn call_native(&mut self, _: u32, name: &str, args: &[Value]) -> Result<Option<Value>, String> {
+    fn call_native(
+        &mut self,
+        _: u32,
+        name: &str,
+        args: &[&Value],
+    ) -> Result<Option<Value>, String> {
         match name {
             "log" => {
                 self.log.push(args[0].to_string());

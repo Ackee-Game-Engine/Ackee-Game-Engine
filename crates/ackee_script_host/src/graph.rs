@@ -922,7 +922,7 @@ impl vm::Host for GraphHost<'_> {
         &mut self,
         native: u32,
         name: &str,
-        args: &[Value],
+        args: &[&Value],
     ) -> Result<Option<Value>, String> {
         thread_local! {
             /// The converted arguments, kept between calls so converting them allocates
@@ -939,7 +939,7 @@ impl vm::Host for GraphHost<'_> {
             .ok_or_else(|| format!("no engine function `{name}`"))?;
         let mut converted = ARGS.take();
         converted.clear();
-        converted.extend(args.iter().map(PropertyValue::from));
+        converted.extend(args.iter().map(|value| PropertyValue::from(*value)));
         // The compiler typed every pin against the function's signature, so the arguments
         // are right by construction; the check stays for debug builds.
         debug_assert!(

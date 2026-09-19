@@ -46,7 +46,7 @@ pub trait Host {
         &mut self,
         native: u32,
         name: &str,
-        args: &[Value],
+        args: &[&Value],
     ) -> Result<Option<Value>, String>;
 
     fn call_component(
@@ -109,7 +109,7 @@ pub trait Host {
 pub struct NoHost;
 
 impl Host for NoHost {
-    fn call_native(&mut self, _: u32, name: &str, _: &[Value]) -> Result<Option<Value>, String> {
+    fn call_native(&mut self, _: u32, name: &str, _: &[&Value]) -> Result<Option<Value>, String> {
         Err(format!("no engine function `{name}`"))
     }
 
@@ -1284,9 +1284,25 @@ impl Exec<'_> {
             } => {
                 let program = self.program;
                 let name: &str = &program.graph.names[name.0 as usize];
-                let values = self.gather_args(instance, frame, args);
-                let result = self.host.call_native(*native, name, &values);
-                Self::release_args(instance, values);
+                // The arguments by reference, on the stack: no clone into a vector and no drop
+                // out of it for the five or so natives a graph calls each tick.
+                static NO_VALUE: Value = Value::Bool(false);
+                let operand = |op: &Operand| -> &Value {
+                    match *op {
+                        Operand::Const(c) => &program.constants[c.0 as usize],
+                        Operand::Reg(r) => &frame.locals[r.0 as usize],
+                    }
+                };
+                let result = if args.len() <= 8 {
+                    let mut refs: [&Value; 8] = [&NO_VALUE; 8];
+                    for (slot, op) in refs.iter_mut().zip(args.iter()) {
+                        *slot = operand(op);
+                    }
+                    self.host.call_native(*native, name, &refs[..args.len()])
+                } else {
+                    let refs: Vec<&Value> = args.iter().map(operand).collect();
+                    self.host.call_native(*native, name, &refs)
+                };
                 let result = result.map_err(|e| self.error(frame, RuntimeErrorKind::Host(e)))?;
                 if let (Some(out), Some(value)) = (out, result) {
                     Self::set(frame, *out, value);

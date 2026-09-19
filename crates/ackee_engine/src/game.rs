@@ -156,6 +156,12 @@ pub mod labels {
     pub const PHYSICS: &str = "physics";
     /// Fixed update: reads ragdoll bodies back into their animators.
     pub const RAGDOLL_READBACK: &str = "ragdoll read-back";
+    /// Fixed update, after the read-back: strand hair follows the pose the tick ended with.
+    ///
+    /// Last of the pose's consumers inside the step, and for the same reason sockets are last
+    /// of them inside the frame: the head is not where it ends up until the graph has played,
+    /// the rig has corrected it and a limp character's bones have come back from physics.
+    pub const HAIR: &str = "hair";
     /// Update: gameplay `on_begin_play` / `on_tick` callbacks (and module hot reload).
     pub const SCRIPTS: &str = "scripts";
     /// Update: sounds, prefab spawns, particle bursts, status text, save and load.
@@ -373,6 +379,12 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
                 ackee_ragdoll::read_back_ragdolls(world, step);
             })
             .label(RAGDOLL_READBACK),
+        )
+        .add_system(
+            Stage::FixedUpdate,
+            system(crate::hair::update_hair)
+                .label(HAIR)
+                .after(RAGDOLL_READBACK),
         )
         .add_system(
             Stage::FixedUpdate,
@@ -1163,6 +1175,12 @@ fn apply_environment_in(world: &mut World, environment: EnvironmentDesc, asset_r
         renderer.set_grading(grade);
     }
     world.insert_resource(GameRandom(Rng::new(u64::from(environment.seed))));
+    // Before the entities spawn, because a groom decides which simulation moves it when it is
+    // installed and never changes its mind afterwards: a strand simulation that swapped engines
+    // mid-scene would be a head of hair that jumped.
+    world.insert_resource(crate::hair::HairMode {
+        wanted: environment.hair,
+    });
     world.insert_resource(SceneEnvironment(environment));
     // And *not* `ActiveRenderSettings`. Seeding it here with `base` used to look like a
     // helpful head start and was the opposite: `update_render_volumes` skips its work when the
@@ -1621,6 +1639,14 @@ pub fn despawn_entity(world: &mut World, entity: Entity) -> bool {
         for material in parts {
             release_material(world, material);
         }
+        // A groom's buffers, with its last wearer. Hair rides on children of the character it
+        // belongs to, and `with_descendants` above has those children in this list.
+        if let Some(path) = world
+            .get::<crate::hair::HairSimulation>(member)
+            .map(|hair| hair.path().to_owned())
+        {
+            release_groom(world, &path);
+        }
         if let Some(SceneId(id)) = world.get::<SceneId>(member).copied()
             && let Some(map) = world.resource_mut::<EntityMap>()
         {
@@ -1944,6 +1970,10 @@ pub fn attach_entity(world: &mut World, entity: Entity, desc: &EntityDesc, asset
     if let Some(character) = character {
         let _ = world.insert(entity, character);
     }
+    // The grooms the character and the entity name, after the character is on the entity and
+    // after the animator is, so a groom's joint is looked up against the skeleton it will be
+    // posed with.
+    crate::hair::attach_hair(world, entity, desc, asset_root);
     if let Some(camera) = desc.camera_2d {
         let _ = world.insert(
             entity,
@@ -2348,6 +2378,10 @@ struct RenderAssetCache {
     primitive_meshes: HashMap<PathBuf, Vec<Handle<GpuMesh>>>,
     /// Parsed `*.character.ron` files, shared by the entities that are that character.
     characters: HashMap<PathBuf, std::sync::Arc<CharacterAsset>>,
+    /// Grooms of strand hair, uploaded once per file: a crowd of one character wears one
+    /// groom between them. Reference counted like the materials beside them, because a groom
+    /// is the only render asset an entity holds that nothing else would ever free.
+    grooms: HashMap<PathBuf, SharedGroom>,
     /// Cluster DAGs loaded from `*.ackgeo` files, by the model they belong to.
     virtual_meshes: HashMap<PathBuf, Handle<ackee_render::VirtualMesh>>,
     models: HashMap<PathBuf, ModelData>,
@@ -2377,6 +2411,76 @@ struct SharedMaterial {
     /// Which of that model's materials it was built from.
     slot: ModelMaterial,
     asset_root: PathBuf,
+}
+
+/// An uploaded groom and the rest guides both simulations start from.
+///
+/// The guides are kept beside the handle rather than asked of the renderer, so a headless
+/// world -- which has no renderer and still simulates -- reads the same points a windowed one
+/// uploaded. `handle` is `None` on such a world.
+#[derive(Debug)]
+struct SharedGroom {
+    handle: Option<Handle<ackee_render::GpuGroom>>,
+    guides: std::sync::Arc<[Vec3]>,
+    /// Entities wearing it; the groom's buffers are given back with the last one.
+    users: usize,
+}
+
+/// What a wearer is handed for its groom: the uploaded buffers, where there are any, and the
+/// rest guides both simulations start from.
+pub(crate) type SharedGroomAsset = (
+    Option<Handle<ackee_render::GpuGroom>>,
+    std::sync::Arc<[Vec3]>,
+);
+
+/// An uploaded groom from the cache, counting the caller as a user of it.
+pub(crate) fn cached_groom(world: &mut World, path: &Path) -> Option<SharedGroomAsset> {
+    let shared = world
+        .resource_mut::<RenderAssetCache>()?
+        .grooms
+        .get_mut(path)?;
+    shared.users += 1;
+    Some((shared.handle, shared.guides.clone()))
+}
+
+/// Keeps an uploaded groom for the next entity that wears it.
+pub(crate) fn cache_groom(
+    world: &mut World,
+    path: &Path,
+    handle: Option<Handle<ackee_render::GpuGroom>>,
+    guides: std::sync::Arc<[Vec3]>,
+) {
+    if world.resource::<RenderAssetCache>().is_none() {
+        world.insert_resource(RenderAssetCache::default());
+    }
+    if let Some(cache) = world.resource_mut::<RenderAssetCache>() {
+        cache.watch(path);
+        cache.grooms.insert(
+            path.to_owned(),
+            SharedGroom {
+                handle,
+                guides,
+                users: 1,
+            },
+        );
+    }
+}
+
+/// Drops an entity's use of a groom, giving its buffers back with the last user.
+fn release_groom(world: &mut World, path: &Path) {
+    let mut free = None;
+    if let Some(cache) = world.resource_mut::<RenderAssetCache>()
+        && let Some(shared) = cache.grooms.get_mut(path)
+    {
+        shared.users = shared.users.saturating_sub(1);
+        if shared.users == 0 {
+            free = Some(shared.handle);
+            cache.grooms.remove(path);
+        }
+    }
+    if let (Some(Some(handle)), Some(renderer)) = (free, world.resource_mut::<Renderer>()) {
+        renderer.destroy_groom(handle);
+    }
 }
 
 /// A compiled animation graph from the cache, if it has been compiled.
@@ -4456,10 +4560,18 @@ pub struct GameReport {
     /// retargeted clip, a foot on a ramp and a face all end up in this one number, which is
     /// what makes two runs comparable without a picture.
     ///
-    /// Hair and cloth get hashes of their own beside this one in a later milestone; they are
-    /// separate maps rather than more of this one, so that a change to either can be told from
-    /// a change to the skeleton.
+    /// Hair and cloth get hashes of their own beside this one; they are separate maps rather
+    /// than more of this one, so that a change to either can be told from a change to the
+    /// skeleton.
     pub poses: std::collections::BTreeMap<String, u64>,
+    /// A hash of the guide points of every groom the engine steps, by the name
+    /// [`crate::hair::hair_hashes`] gives it: the entity's own where the scene named one, and
+    /// the character's name and the groom's file stem for hair on a character's children.
+    ///
+    /// Only the CPU path is in here. A groom the renderer's compute simulation moves lives on
+    /// a GPU and has nothing the engine could hash, which is exactly why a run that wants to
+    /// be compared asks for the CPU one.
+    pub hair: std::collections::BTreeMap<String, u64>,
 }
 
 impl GameReport {
@@ -4490,6 +4602,7 @@ impl GameReport {
                 })
                 .map(|(_, name, animator)| (name.0.clone(), joint_pose_hash(animator)))
                 .collect(),
+            hair: crate::hair::hair_hashes(world),
             sounds: world
                 .resource::<Audio>()
                 .map(|a| {
@@ -4521,7 +4634,8 @@ impl GameReport {
             .map(|(k, v)| format!("    {k:?}: [{}, {}, {}]", v.x, v.y, v.z))
             .collect();
         let sounds: Vec<String> = self.sounds.iter().map(|s| format!("{s:?}")).collect();
-        // Ragdolls and poses only appear when there are any, so older reports read the same.
+        // Ragdolls, poses and hair only appear when there are any, so older reports read the
+        // same and a scene with no hair in it writes exactly the bytes it always did.
         let hashes = |name: &str, map: &std::collections::BTreeMap<String, u64>| {
             if map.is_empty() {
                 return String::new();
@@ -4531,14 +4645,16 @@ impl GameReport {
         };
         let ragdolls = hashes("ragdolls", &self.ragdolls);
         let poses = hashes("poses", &self.poses);
+        let hair = hashes("hair", &self.hair);
         format!(
-            "{{\n  \"frames\": {},\n  \"globals\": {{\n{}\n  }},\n  \"positions\": {{\n{}\n  }},\n  \"sounds\": [{}]{}{}\n}}\n",
+            "{{\n  \"frames\": {},\n  \"globals\": {{\n{}\n  }},\n  \"positions\": {{\n{}\n  }},\n  \"sounds\": [{}]{}{}{}\n}}\n",
             self.frames,
             globals.join(",\n"),
             positions.join(",\n"),
             sounds.join(", "),
             ragdolls,
-            poses
+            poses,
+            hair
         )
     }
 }

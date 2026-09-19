@@ -1060,6 +1060,9 @@ fn asset_references(entity: &EntityDesc) -> Vec<&str> {
             .spot_light
             .as_ref()
             .and_then(|l| l.profile.as_deref()),
+        // A groom a scene puts on an entity of its own: a wig, a mane. A character's grooms
+        // are references of the character file and are checked where that is cooked.
+        entity.hair.as_ref().map(|hair| hair.groom.as_str()),
     ];
     std::iter::once(mesh)
         .chain(std::iter::once(character))

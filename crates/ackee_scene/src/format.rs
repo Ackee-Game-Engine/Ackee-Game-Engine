@@ -115,6 +115,10 @@ pub struct EnvironmentDesc {
     /// The fog the whole scene is under, before any volume adds to it. Density zero is none.
     #[serde(skip_serializing_if = "is_default")]
     pub fog: FogDesc,
+    /// Which simulation moves the scene's strand hair.
+    #[reflect(label = "Hair simulation")]
+    #[serde(skip_serializing_if = "is_default")]
+    pub hair: HairModeDesc,
     /// Global material parameters the scene starts with: named `vec4`s that materials,
     /// terrain and gameplay share (see [`crate::volume`] for overriding them per volume).
     /// A parameter nobody sets reads one, so naming a parameter changes nothing by itself.
@@ -306,6 +310,26 @@ pub enum AntiAliasingDesc {
     Taa,
 }
 
+/// Which simulation moves a scene's strand hair.
+///
+/// The two agree on the numbers and very nearly on the answer, and they differ in who pays and
+/// in what can be said about the result. The renderer's compute simulation is free on a Full
+/// tier GPU and is not something the engine can hash; the CPU one costs a few hundred
+/// microseconds a head and repeats bit for bit, which is what a replay, a parity test and a
+/// simulation report need.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Reflect)]
+pub enum HairModeDesc {
+    /// The renderer's compute simulation where there is one, and the CPU otherwise: headless,
+    /// on a WebGL2-class device, and in a player built for deterministic physics.
+    #[default]
+    Auto,
+    /// The renderer's, wherever the device can. Falls back to the CPU where it cannot, because
+    /// the alternative is hair that does not move at all.
+    Gpu,
+    /// `ackee_anim::xpbd::StrandSim`, on the fixed step, hashed into the simulation report.
+    Cpu,
+}
+
 impl Default for EnvironmentDesc {
     fn default() -> Self {
         Self {
@@ -327,6 +351,7 @@ impl Default for EnvironmentDesc {
             motion_blur: None,
             shadows: ShadowsDesc::default(),
             fog: FogDesc::default(),
+            hair: HairModeDesc::default(),
             parameters: BTreeMap::new(),
             seed: 1,
         }
@@ -422,6 +447,10 @@ pub struct EntityDesc {
     /// Rides on a joint of the parent entity's skeleton: a weapon in a hand, a hat on a head.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub socket: Option<SocketDesc>,
+    /// A groom of strand hair that is not part of a character: a wig on a stand, a horse's
+    /// mane (see [`HairDesc`]). A character names its own grooms in its file.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hair: Option<HairDesc>,
     /// Physics bodies for the skinned mesh's bones.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ragdoll: Option<RagdollDesc>,
@@ -2524,6 +2553,150 @@ impl Default for SocketDesc {
     }
 }
 
+/// A groom of strand hair on an entity that is not a character.
+///
+/// Hair that belongs to a person is named in that person's `*.character.ron`, because it is
+/// part of the person. This is for the rest of it: a wig on a shop dummy, a horse's mane, a
+/// pelt on a creature whose skeleton is nothing like a human's. The groom is a `.ackhair`
+/// file, the same format a character's hair uses, and everything about how it is shaded and
+/// how it moves is optional -- a `hair:` block that names a file and nothing else gets the
+/// groom's own colours and the physics the renderer and `ackee_anim` agree on.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Reflect)]
+#[serde(default, deny_unknown_fields)]
+pub struct HairDesc {
+    /// The groom, a `.ackhair` relative to the asset directory.
+    #[reflect(asset)]
+    pub groom: String,
+    /// The joint the groom rides on: one of this entity's own skeleton, or of the entity above
+    /// it where this one has no skeleton of its own. `None` roots the groom to the entity's
+    /// transform, which is what a wig on a stand wants.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub joint: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub material: Option<HairMaterialDesc>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub physics: Option<HairPhysicsDesc>,
+    /// Whether the strands move. False holds the groomed shape, which is what brows, lashes
+    /// and a wig behind glass want, and costs nothing per tick.
+    #[serde(skip_serializing_if = "is_true")]
+    pub simulate: bool,
+}
+
+impl Default for HairDesc {
+    fn default() -> Self {
+        Self {
+            groom: String::new(),
+            joint: None,
+            material: None,
+            physics: None,
+            simulate: true,
+        }
+    }
+}
+
+/// How a groom is shaded: `ackee_render::HairMaterial`, field for field.
+///
+/// Written out here rather than reached for, because the scene crate sits below the renderer
+/// and a scene file has to be readable by the editor and by the cook without either of them
+/// opening a device. The defaults are the renderer's own, so a block that sets one number
+/// leaves the other thirteen exactly where the shading model wants them; the rendering
+/// chapter's hair section is what each one means.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Reflect)]
+#[serde(default, deny_unknown_fields)]
+pub struct HairMaterialDesc {
+    /// Linear colour at the scalp and at the tip. `None` takes the groom file's own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub root_colour: Option<[f32; 3]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tip_colour: Option<[f32; 3]>,
+    /// The cuticle tilt in degrees, which separates the two highlights.
+    pub cuticle_tilt: f32,
+    /// The width of the primary lobe, in degrees.
+    pub longitudinal_roughness: f32,
+    /// How far round the fibre the secondary highlight is smeared, 0 to 1.
+    pub azimuthal_roughness: f32,
+    /// The index of refraction of the fibre; keratin's is 1.55.
+    pub ior: f32,
+    pub specular: f32,
+    /// The multiple-scattering term, and how many fibre widths of hair it assumes the light
+    /// came through. A blonde groom lives on these; a black one has almost none of them.
+    pub scatter: f32,
+    pub scatter_depth: f32,
+    /// What the strand widths in the file are multiplied by.
+    pub width_scale: f32,
+    /// How wide a generated card is, against the guides it stands for.
+    pub card_width: f32,
+    /// How opaque the groom is to the light in its own shadow.
+    pub self_shadow: f32,
+    /// The sizes on screen, in pixels, between which strands give way to cards.
+    pub lod_cards: f32,
+    pub lod_strands: f32,
+}
+
+impl Default for HairMaterialDesc {
+    /// `ackee_render::HairMaterial`'s defaults. The two are checked against each other by a
+    /// test in the engine, because a scene that says nothing must render the same as no scene
+    /// block at all.
+    fn default() -> Self {
+        Self {
+            root_colour: None,
+            tip_colour: None,
+            cuticle_tilt: -7.5,
+            longitudinal_roughness: 7.5,
+            azimuthal_roughness: 0.3,
+            ior: 1.55,
+            specular: 1.0,
+            scatter: 1.0,
+            scatter_depth: 1.4,
+            width_scale: 1.0,
+            card_width: 1.15,
+            self_shadow: 1.6,
+            lod_cards: 140.0,
+            lod_strands: 260.0,
+        }
+    }
+}
+
+/// How a groom's guides move: `ackee_render::HairPhysics`, field for field, which is in turn
+/// `ackee_anim::xpbd::StrandSettings`.
+///
+/// The same numbers drive the compute simulation and the CPU one, because the two are meant to
+/// end up in the same place and a difference here would be the first reason they did not.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Reflect)]
+#[serde(default, deny_unknown_fields)]
+pub struct HairPhysicsDesc {
+    /// How strongly a strand returns to the shape it was groomed in, 0 to 1: what keeps a bob
+    /// a bob.
+    pub shape: f32,
+    /// The fraction of its velocity a point keeps per second in still air.
+    pub damping: f32,
+    /// Metres per second squared.
+    pub gravity: [f32; 3],
+    /// How hard the wind pulls a strand towards its own speed.
+    pub wind: f32,
+    pub substeps: u32,
+    pub iterations: u32,
+    /// Kept between a point and a capsule's surface, metres.
+    pub collision_margin: f32,
+    /// How much sliding a point loses where it touches a capsule, 0 to 1.
+    pub friction: f32,
+}
+
+impl Default for HairPhysicsDesc {
+    fn default() -> Self {
+        Self {
+            shape: 0.15,
+            damping: 0.4,
+            gravity: [0.0, -9.81, 0.0],
+            wind: 1.0,
+            substeps: 2,
+            iterations: 4,
+            collision_margin: 0.004,
+            friction: 0.5,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, Reflect)]
 pub enum BodyKind {
     #[default]
@@ -3416,6 +3589,7 @@ pub fn merge_prefab(template: EntityDesc, instance: &EntityDesc) -> EntityDesc {
         animator,
         character,
         socket,
+        hair,
         ragdoll,
         replicated
     );
@@ -3473,6 +3647,7 @@ mod tests {
                 "motion_blur",
                 "shadows",
                 "fog",
+                "hair",
                 "seed",
             ],
         );
@@ -4018,6 +4193,125 @@ mod tests {
         );
         let plain = SceneFile::default().to_ron();
         assert!(!plain.contains("anti_aliasing") && !plain.contains("ambient_occlusion"));
+    }
+
+    /// Hair on an entity of its own: everything but the file is optional, everything that is
+    /// left out is left out of the text as well, and a scene with no hair in it writes exactly
+    /// what it wrote before there was any.
+    #[test]
+    fn a_groom_on_an_entity_reads_and_writes_only_what_it_says() {
+        let path = Path::new("level.ron");
+        let scene = SceneFile::parse(
+            r#"(entities: [
+                (name: Some("Wig"), hair: Some((groom: "hair/bob.ackhair"))),
+                (name: Some("Mane"),
+                 hair: Some((
+                    groom: "hair/mane.ackhair",
+                    joint: Some("neck"),
+                    material: Some((root_colour: Some((0.1, 0.06, 0.03)), scatter: 2.0)),
+                    physics: Some((shape: 0.4, substeps: 3)),
+                    simulate: false,
+                 ))),
+            ])"#,
+            path,
+        )
+        .unwrap();
+        let wig = scene.entities[0].hair.as_ref().unwrap();
+        assert_eq!(
+            wig,
+            &HairDesc {
+                groom: "hair/bob.ackhair".into(),
+                ..Default::default()
+            }
+        );
+        assert!(wig.simulate, "a groom swings unless it says not to");
+        let mane = scene.entities[1].hair.as_ref().unwrap();
+        assert_eq!(mane.joint.as_deref(), Some("neck"));
+        assert_eq!(mane.material.unwrap().root_colour, Some([0.1, 0.06, 0.03]));
+        assert_eq!(
+            mane.material.unwrap().cuticle_tilt,
+            -7.5,
+            "the rest defaults"
+        );
+        assert_eq!(mane.physics.unwrap().substeps, 3);
+        assert_eq!(mane.physics.unwrap().damping, 0.4, "the rest defaults");
+        assert!(!mane.simulate);
+
+        let text = scene.to_ron();
+        assert_eq!(SceneFile::parse(&text, path).unwrap(), scene);
+        assert!(
+            !text.contains("joint: Some") || text.matches("joint: Some").count() == 1,
+            "the wig writes no joint it never had:\n{text}"
+        );
+        let plain = SceneFile::parse("(entities: [(name: Some(\"Box\"))])", path).unwrap();
+        assert!(!plain.to_ron().contains("hair"), "{}", plain.to_ron());
+        // A misspelt field in a hair block is a mistake, not a field to be ignored.
+        assert!(
+            SceneFile::parse(
+                "(entities: [(hair: Some((groom: \"a.ackhair\", jiont: Some(\"head\"))))])",
+                path,
+            )
+            .is_err()
+        );
+    }
+
+    /// Every scene and prefab the repository ships still writes the text it parsed from.
+    ///
+    /// The hair fields are all optional and all skipped at their defaults, and the point of
+    /// this is that saying so is checked rather than believed: a `hair:` that crept into a
+    /// written scene would be a diff in every sample the first time anybody opened the editor.
+    #[test]
+    fn every_scene_the_samples_ship_writes_the_same_text_without_a_word_about_hair() {
+        fn scenes(dir: &Path, found: &mut Vec<std::path::PathBuf>) {
+            let Ok(entries) = std::fs::read_dir(dir) else {
+                return;
+            };
+            let mut entries: Vec<_> = entries.flatten().map(|e| e.path()).collect();
+            entries.sort();
+            for path in entries {
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                if path.is_dir() {
+                    if name != "replays" {
+                        scenes(&path, found);
+                    }
+                } else if name == "level.ron"
+                    || dir.file_name().is_some_and(|d| d == "prefabs") && name.ends_with(".ron")
+                {
+                    found.push(path);
+                }
+            }
+        }
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples");
+        let mut files = Vec::new();
+        scenes(&root, &mut files);
+        assert!(!files.is_empty(), "no sample scenes under {root:?}");
+        for path in files {
+            let scene = SceneFile::load(&path).unwrap();
+            let written = scene.to_ron();
+            assert_eq!(
+                SceneFile::parse(&written, &path).unwrap(),
+                scene,
+                "`{}` does not survive a round trip",
+                path.display()
+            );
+            assert!(
+                !written.contains("hair"),
+                "`{}` writes hair it has none of",
+                path.display()
+            );
+        }
+    }
+
+    /// The scene-wide choice of which simulation moves the hair, and the promise that a scene
+    /// that does not choose writes nothing about it.
+    #[test]
+    fn a_scene_may_ask_for_the_hair_it_can_hash() {
+        let path = Path::new("level.ron");
+        let scene = SceneFile::parse("(environment: (hair: Cpu))", path).unwrap();
+        assert_eq!(scene.environment.hair, HairModeDesc::Cpu);
+        assert_eq!(SceneFile::parse(&scene.to_ron(), path).unwrap(), scene);
+        assert_eq!(HairModeDesc::default(), HairModeDesc::Auto);
+        assert!(!SceneFile::default().to_ron().contains("hair"));
     }
 
     #[test]

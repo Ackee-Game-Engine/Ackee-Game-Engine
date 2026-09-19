@@ -307,6 +307,78 @@ if (const auto muzzle = socket_transform(me, "muzzle")) {
 
 See [Rigs and IK](rigs-and-ik.md) for reaching *for* another character's socket.
 
+## Hair
+
+A groom is a `.ackhair` file of guide strands, and a character names as many as it wears — scalp
+hair, brows, lashes, a beard:
+
+```ron
+hair: [
+    (
+        groom: "Ada.bob.ackhair",
+        joint: "head",
+        colour: Some((root: (0.09, 0.05, 0.03), tip: (0.20, 0.12, 0.07))),
+        physics: Some((shape: 0.2, damping: 0.4)),
+    ),
+    (groom: "Ada.brows.ackhair", joint: "head", simulate: Some(false)),
+    (groom: "Ada.lashes.ackhair", joint: "head", simulate: Some(false)),
+],
+```
+
+`groom` and `joint` are all that is required. `colour` retints the groom's own two colours, which
+is what makes one bob blonde and the next one black without a second file; `look` sets the whole
+of the shading model (the table in [Rendering](rendering.md#hair) is what each number means) and
+`physics` how the strands move. `simulate` says whether they move at all — leave it out and the
+engine decides by what the groom is, which means brows and lashes hold their groomed shape and
+everything else swings. `material` is parsed and reserved: it was meant to name a `*.material.ron`
+and hair is not shaded by the material system at all, so nothing writes it and nothing reads it.
+
+Hair that is not part of a person — a wig on a stand, a horse's mane — goes on an entity of its
+own instead, and reads the same but for the shape of the block:
+
+```ron
+(
+    name: Some("Wig"),
+    mesh: Some(Gltf("models/stand.gltf")),
+    hair: Some((
+        groom: "hair/bob.ackhair",
+        joint: Some("head"),
+        material: Some((root_colour: Some((0.6, 0.5, 0.3)), scatter: 1.4)),
+        physics: Some((shape: 0.3)),
+    )),
+),
+```
+
+`joint` names a joint of the entity's own skeleton, or of the entity above it where this one has
+none; leave it out and the groom is rooted to the entity's transform.
+
+**How it is hosted.** An entity holds one of each component, and a person has four grooms, so a
+character's hair lives on child entities of its own — one per groom, parented to the character and
+carrying nothing else. Each is rooted on the joint its entry names, and the engine writes that
+joint's model-space transform onto the groom every fixed tick. Hair on an entity that has its own
+skeleton needs none of that and is rooted straight to the joint, which the renderer resolves
+against the skinning palette it already has.
+
+**What it collides with.** The character's ragdoll — its file, or the one the skeleton suggests
+when it names none — gives the head, the neck, the chest, the spine and both upper arms, and those
+six are what the strands slide over. A skeleton whose joints play no recognisable humanoid role
+gets none, and its hair simulates and passes through whatever it grows on; that is the honest
+answer for a creature nobody has described.
+
+**Which simulation.** The renderer steps the guides in a compute pass on a Full-tier GPU. The
+engine steps `ackee_anim::xpbd::StrandSim` instead wherever that will not run or will not repeat —
+headless, on a WebGL2-class device, and in a player built for deterministic physics — and hashes
+the result into the simulation report beside the ragdolls and the poses. A scene may insist either
+way:
+
+```ron
+environment: (hair: Cpu),
+```
+
+`Auto` is the default and is what every scene written before this had. Both paths take the same
+numbers and the same capsules, so a groom looks the same under either; what differs is who pays
+for it and whether two runs can be compared.
+
 ## Morph weights
 
 A model's morph targets are named on the model, not per mesh, so one weight drives the shape of

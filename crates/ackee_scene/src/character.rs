@@ -49,15 +49,50 @@ pub struct CharacterLod {
 }
 
 /// A groom: strands (`*.ackhair`) or cards, growing from a joint.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+///
+/// A character may name several -- scalp hair, brows, lashes, a beard -- and each becomes a
+/// groom of its own rooted on the joint it names. What is optional here is everything but the
+/// file and the joint: a groom that says nothing else is shaded with the colours in its own
+/// file and moves the way the renderer and `ackee_anim` both default to.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct CharacterHair {
     pub groom: String,
     /// The joint the groom rides on; the head, for the hair of one.
     pub joint: String,
-    /// A `*.material.ron` with the hair template, or the groom's own colours if `None`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Reserved, and parsed so that a file naming one still loads.
+    ///
+    /// It was meant to be a `*.material.ron` with a hair template, and there is no such thing:
+    /// hair is not a surface and is not shaded by the material system at all. Nothing writes
+    /// it -- the character baker leaves it `None` -- and nothing reads it. Use [`colour`] for
+    /// the two colours a groom is usually retinted by, and [`look`] for the rest of the
+    /// shading model.
+    ///
+    /// [`colour`]: CharacterHair::colour
+    /// [`look`]: CharacterHair::look
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub material: Option<String>,
+    /// The colours at the scalp and at the tip, linear, over the groom file's own: what makes
+    /// one bob blonde and the next one black without a second `.ackhair`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub colour: Option<HairColourDesc>,
+    /// The whole of the shading model, for a groom that wants more than a retint.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub look: Option<crate::format::HairMaterialDesc>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub physics: Option<crate::format::HairPhysicsDesc>,
+    /// Whether the strands move. `None` lets the engine decide by what the groom is: brows and
+    /// lashes hold their groomed shape, everything else swings. Say so to override it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub simulate: Option<bool>,
+}
+
+/// The two colours a groom is retinted by, linear.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HairColourDesc {
+    pub root: [f32; 3],
+    pub tip: [f32; 3],
 }
 
 /// A named place to attach things: a joint, and an offset in that joint's space.
@@ -210,6 +245,24 @@ impl CharacterAsset {
                 ));
             }
             last = lod.screen_height;
+        }
+        for hair in &self.hair {
+            // `groom` and `joint` have serde defaults so that the optional fields beside them
+            // could be added without every older file losing them; leaving either out is still
+            // a groom that cannot be placed, and better said here than as hair at the origin.
+            if hair.groom.is_empty() {
+                return Err("a groom names no `.ackhair` file".into());
+            }
+            if hair.joint.is_empty() {
+                return Err(format!("the groom `{}` names no joint", hair.groom));
+            }
+            if !hair.groom.ends_with(GROOM_SUFFIX) {
+                return Err(format!(
+                    "the groom `{}` is not a `{GROOM_SUFFIX}`; hair is strands, and a mesh of \
+                     hair belongs to the model",
+                    hair.groom
+                ));
+            }
         }
         let mut names: Vec<&str> = self.sockets.iter().map(|s| s.name.as_str()).collect();
         names.sort_unstable();
@@ -540,11 +593,32 @@ mod tests {
             animation_graph: Some("hero.animgraph.ron".into()),
             rig: Some("hero.rig.ron".into()),
             retarget: Some("hero.retarget.ron".into()),
-            hair: vec![CharacterHair {
-                groom: "hair/bob.ackhair".into(),
-                joint: "head".into(),
-                material: Some("hair/brown.material.ron".into()),
-            }],
+            hair: vec![
+                CharacterHair {
+                    groom: "hair/bob.ackhair".into(),
+                    joint: "head".into(),
+                    material: Some("hair/brown.material.ron".into()),
+                    colour: Some(HairColourDesc {
+                        root: [0.09, 0.05, 0.03],
+                        tip: [0.2, 0.12, 0.07],
+                    }),
+                    look: Some(crate::format::HairMaterialDesc {
+                        scatter: 2.0,
+                        ..Default::default()
+                    }),
+                    physics: Some(crate::format::HairPhysicsDesc {
+                        shape: 0.3,
+                        ..Default::default()
+                    }),
+                    simulate: None,
+                },
+                CharacterHair {
+                    groom: "hair/brows.ackhair".into(),
+                    joint: "head".into(),
+                    simulate: Some(false),
+                    ..Default::default()
+                },
+            ],
             cloth: vec!["models/hero.cloth.ron".into()],
             materials: BTreeMap::from([("Skin".into(), "skin/hero.material.ron".into())]),
             variant: Some("Formal".into()),
@@ -580,9 +654,9 @@ mod tests {
         let text = full.to_ron();
         assert_eq!(CharacterAsset::parse(&text, path).unwrap(), full);
         // Model, two levels of detail, ragdoll, clip library, animation graph, rig, retarget,
-        // groom and its material, cloth, material, face map and shapes. The recipe is not a
-        // reference: a shipped game never opens it.
-        assert_eq!(full.references().len(), 14);
+        // two grooms and the first one's reserved material, cloth, material, face map and
+        // shapes. The recipe is not a reference: a shipped game never opens it.
+        assert_eq!(full.references().len(), 15);
         assert_eq!(full.models().len(), 4);
     }
 
@@ -598,6 +672,12 @@ mod tests {
         let sockets = "(model: \"a.glb\", sockets: [(name: \"hand\", joint: \"l\"), \
                        (name: \"hand\", joint: \"r\")])";
         assert!(error(sockets).contains("two sockets"));
+        let hair = "(model: \"a.glb\", hair: [(groom: \"bob.ackhair\")])";
+        assert!(error(hair).contains("names no joint"), "{}", error(hair));
+        let hair = "(model: \"a.glb\", hair: [(groom: \"bob.glb\", joint: \"head\")])";
+        assert!(error(hair).contains("not a `.ackhair`"), "{}", error(hair));
+        let hair = "(model: \"a.glb\", hair: [(joint: \"head\")])";
+        assert!(error(hair).contains("names no `.ackhair`"));
     }
 
     #[test]

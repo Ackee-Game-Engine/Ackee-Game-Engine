@@ -362,7 +362,11 @@ pub fn bake(
             .map(|(file, joint)| CharacterHair {
                 groom: file.clone(),
                 joint: joint.clone(),
-                material: None,
+                // The colour, the shading and the physics are the engine's and the artist's
+                // to set; a baked character names its grooms and leaves the rest at what the
+                // renderer and `ackee_anim` agree on. `simulate` is left unsaid on purpose, so
+                // the brows and the lashes are judged by what they are.
+                ..Default::default()
             })
             .collect(),
         cloth: if cloth.regions.is_empty() {

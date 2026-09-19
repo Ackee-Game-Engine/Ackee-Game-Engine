@@ -19,7 +19,7 @@ boundary and logged.
 
 ## Versions
 
-The API version is `major.minor` (currently **1.10**). A module records the version it was built
+The API version is `major.minor` (currently **1.12**). A module records the version it was built
 against:
 
 - the **major** version must match the engine's exactly;
@@ -57,6 +57,8 @@ Function arguments and results cross the boundary as `AckeeValue`, a tagged unio
 | 1.8 | Terrain: the height, normal and dominant splat layer (with its name) of the ground under a point |
 | 1.9 | Threads: a flags field in the component extension table, whose first flag lets a type's `on_tick` and `on_fixed_tick` run on several threads at once ([Threads](../threads.md)) |
 | 1.10 | Rendering: a physical camera's focus distance and exposure compensation, and the global material parameters, set and read |
+| 1.11 | Options menus: graphics settings read and written by name, the render scale among them, and the window's resolution |
+| 1.12 | First-person games: raw mouse motion and capturing the mouse, whether a save slot is filled and what its globals hold without loading it, and quitting |
 
 Every module also records the language standard (`__cplusplus`, or the Rust edition) and the
 compiler it was built with; the engine refuses C++ modules older than C++20, and Rust modules

@@ -138,7 +138,9 @@ impl Game {
         self.flash_timer = 0.05;
         self.sound(ctx, weapon.sound, 0.55);
         let eye = self.eye(ctx);
-        let view = self.view_direction();
+        let view = self
+            .dev_aim(ctx, eye)
+            .unwrap_or_else(|| self.view_direction());
         let right = Vec3::new(self.yaw.cos(), 0.0, -self.yaw.sin());
         let up = right.cross(view).normalize_or_zero();
         let muzzle = eye + view * 0.75 + right * 0.17 - up * 0.13;
@@ -161,6 +163,34 @@ impl Game {
         }
     }
 
+    /// In dev mode, the way to the nearest thing worth shooting that the eye can see.
+    fn dev_aim(&self, ctx: &Context<'_>, eye: Vec3) -> Option<Vec3> {
+        if !self.dev {
+            return None;
+        }
+        let mut targets: Vec<Entity> = self
+            .machines
+            .iter()
+            .filter(|m| m.alive)
+            .map(|m| m.root)
+            .collect();
+        match self.warden_phase {
+            1 => targets.extend(
+                (0..4)
+                    .filter(|i| self.node_health[*i] > 0.0)
+                    .map(|i| self.handles.nodes[i]),
+            ),
+            2 => targets.push(self.handles.warden),
+            _ => {}
+        }
+        targets
+            .into_iter()
+            .filter_map(|entity| ctx.transform_of(entity).map(|t| t.translation))
+            .filter(|at| self.sees(ctx, eye, *at))
+            .min_by(|a, b| a.distance(eye).total_cmp(&b.distance(eye)))
+            .map(|at| (at - eye).normalize_or_zero())
+    }
+
     pub(crate) fn switch_to(&mut self, slot: usize) {
         self.weapon = slot;
         self.switch_timer = SWITCH_TIME;
@@ -175,7 +205,13 @@ impl Game {
 
     /// One ray of a shot. True if it hurt something. A piercing shot carries on through the
     /// machines it hits until the ship stops it.
-    fn fire_ray(&mut self, ctx: &mut Context<'_>, eye: Vec3, muzzle: Vec3, direction: Vec3) -> bool {
+    fn fire_ray(
+        &mut self,
+        ctx: &mut Context<'_>,
+        eye: Vec3,
+        muzzle: Vec3,
+        direction: Vec3,
+    ) -> bool {
         let weapon = &WEAPONS[self.weapon];
         let mask = LayerMask(self.shot_mask);
         let mut from = eye;
@@ -238,11 +274,14 @@ impl Game {
         self.next_tracer = (index + 1) % self.handles.tracers.len();
         let length = from.distance(to).max(0.1);
         let width = if thick { 0.06 } else { 0.018 };
-        ctx.set_transform_of(self.handles.tracers[index], &Transform {
-            translation: (from + to) * 0.5,
-            rotation: facing(to - from),
-            scale: Vec3::new(width, width, length),
-        });
+        ctx.set_transform_of(
+            self.handles.tracers[index],
+            &Transform {
+                translation: (from + to) * 0.5,
+                rotation: facing(to - from),
+                scale: Vec3::new(width, width, length),
+            },
+        );
         self.tracer_timers[index] = seconds;
     }
 
@@ -256,7 +295,13 @@ impl Game {
 
     // ----- Damage --------------------------------------------------------------------------
 
-    pub(crate) fn damage_machine(&mut self, ctx: &mut Context<'_>, index: usize, amount: f32, at: Vec3) {
+    pub(crate) fn damage_machine(
+        &mut self,
+        ctx: &mut Context<'_>,
+        index: usize,
+        amount: f32,
+        at: Vec3,
+    ) {
         let machine = &mut self.machines[index];
         if !machine.alive {
             return;
@@ -349,7 +394,7 @@ impl Game {
     }
 
     pub(crate) fn hurt_player(&mut self, ctx: &mut Context<'_>, amount: f32, from: Vec3) {
-        if self.health <= 0.0 {
+        if self.health <= 0.0 || self.dev {
             return;
         }
         let amount = amount * self.settings.damage_scale();
@@ -383,7 +428,10 @@ impl Game {
         ctx.set_transform_of(emitter, &flat(at.x, at.y, at.z));
         ctx.burst_particles(emitter, particles);
         let light = index % self.handles.boom_lights.len();
-        ctx.set_transform_of(self.handles.boom_lights[light], &flat(at.x, at.y + 0.3, at.z));
+        ctx.set_transform_of(
+            self.handles.boom_lights[light],
+            &flat(at.x, at.y + 0.3, at.z),
+        );
         self.boom_timers[light] = 0.14;
     }
 
@@ -402,7 +450,12 @@ impl Game {
             let distance = centre.translation.distance(at);
             if distance < radius {
                 // Machines take it harder than the player does: their own bombs are a weapon.
-                self.damage_machine(ctx, index, damage * 2.0 * falloff(distance), centre.translation);
+                self.damage_machine(
+                    ctx,
+                    index,
+                    damage * 2.0 * falloff(distance),
+                    centre.translation,
+                );
             }
         }
         for index in 0..self.handles.barrels.len() {
@@ -420,7 +473,9 @@ impl Game {
                 let away = transform.translation - at;
                 let distance = away.length();
                 if distance < radius * 1.4 {
-                    let push = (away.normalize_or_zero() + Vec3::Y * 0.6) * 140.0 * falloff(distance / 1.4);
+                    let push = (away.normalize_or_zero() + Vec3::Y * 0.6)
+                        * 140.0
+                        * falloff(distance / 1.4);
                     ctx.apply_impulse(crate_, push);
                 }
             }
@@ -445,7 +500,14 @@ impl Game {
     }
 
     /// Puts a machine of `kind` into play, if the pool has one free.
-    pub(crate) fn spawn_machine(&mut self, ctx: &mut Context<'_>, sector: usize, kind: usize, x: f32, z: f32) {
+    pub(crate) fn spawn_machine(
+        &mut self,
+        ctx: &mut Context<'_>,
+        sector: usize,
+        kind: usize,
+        x: f32,
+        z: f32,
+    ) {
         let Some(index) = self
             .machines
             .iter()
@@ -467,10 +529,13 @@ impl Game {
         machine.fuse = 0.0;
         machine.yaw = std::f32::consts::PI;
         machine.phase = index as f32 * 1.7;
-        ctx.set_transform_of(machine.root, &Transform {
-            rotation: Quat::from_rotation_y(machine.yaw),
-            ..flat(home.x, home.y, home.z)
-        });
+        ctx.set_transform_of(
+            machine.root,
+            &Transform {
+                rotation: Quat::from_rotation_y(machine.yaw),
+                ..flat(home.x, home.y, home.z)
+            },
+        );
     }
 
     pub(crate) fn machines_left(&self, sector: usize) -> usize {
@@ -485,11 +550,24 @@ impl Game {
         let distance = gap.length();
         distance < 0.01
             || ctx
-                .raycast_layers(from, gap / distance, distance, None, LayerMask(self.world_mask))
+                .raycast_layers(
+                    from,
+                    gap / distance,
+                    distance,
+                    None,
+                    LayerMask(self.world_mask),
+                )
                 .is_none()
     }
 
-    fn launch(&mut self, ctx: &mut Context<'_>, from: Vec3, direction: Vec3, speed: f32, damage: f32) {
+    fn launch(
+        &mut self,
+        ctx: &mut Context<'_>,
+        from: Vec3,
+        direction: Vec3,
+        speed: f32,
+        damage: f32,
+    ) {
         let Some(bolt) = self.bolts.iter_mut().find(|b| !b.active) else {
             return;
         };
@@ -504,7 +582,14 @@ impl Game {
 
     /// Moves `step` along the deck unless the ship is in the way, staying inside the sector.
     /// Returns whether it moved.
-    fn advance(&self, ctx: &Context<'_>, at: &mut Vec3, step: Vec3, sector: usize, reach: f32) -> bool {
+    fn advance(
+        &self,
+        ctx: &Context<'_>,
+        at: &mut Vec3,
+        step: Vec3,
+        sector: usize,
+        reach: f32,
+    ) -> bool {
         let length = step.length();
         if length < 1e-5 {
             return false;
@@ -578,7 +663,8 @@ impl Game {
                         0.0
                     };
                     let tangent = Vec3::new(-flat_to.z, 0.0, flat_to.x) * m.side;
-                    let step = (flat_to * radial + tangent * 0.8).normalize_or_zero() * stats.speed * dt;
+                    let step =
+                        (flat_to * radial + tangent * 0.8).normalize_or_zero() * stats.speed * dt;
                     if !self.advance(ctx, &mut at, step, m.sector, 0.7) {
                         m.side = -m.side;
                         m.side_timer = 1.2;
@@ -589,9 +675,20 @@ impl Game {
                     rotation = facing(to_player);
                     if sight && m.cooldown <= 0.0 && distance < 32.0 {
                         m.cooldown = stats.interval + ctx.random_range(0.0, 0.6);
-                        let aim = chest + Vec3::new(ctx.random_range(-0.35, 0.35), ctx.random_range(-0.25, 0.25), 0.0);
+                        let aim = chest
+                            + Vec3::new(
+                                ctx.random_range(-0.35, 0.35),
+                                ctx.random_range(-0.25, 0.25),
+                                0.0,
+                            );
                         let direction = (aim - at).normalize_or_zero();
-                        self.launch(ctx, at + direction * 0.75, direction, stats.bolt_speed, stats.damage);
+                        self.launch(
+                            ctx,
+                            at + direction * 0.75,
+                            direction,
+                            stats.bolt_speed,
+                            stats.damage,
+                        );
                         self.sound_at(ctx, "bolt", 0.5, at);
                     }
                 }
@@ -602,18 +699,33 @@ impl Game {
                     let turn = 2.2 * dt;
                     m.yaw = wrap(m.yaw + error.clamp(-turn, turn));
                     let pitch = (to_player.y / distance.max(0.1)).clamp(-0.6, 0.6).asin();
-                    ctx.set_local_transform_of(m.head, &Transform {
-                        rotation: Quat::from_rotation_y(m.yaw) * Quat::from_rotation_x(pitch),
-                        ..flat(0.0, 0.3, 0.0)
-                    });
+                    ctx.set_local_transform_of(
+                        m.head,
+                        &Transform {
+                            rotation: Quat::from_rotation_y(m.yaw) * Quat::from_rotation_x(pitch),
+                            ..flat(0.0, 0.3, 0.0)
+                        },
+                    );
                     rotation = Quat::IDENTITY;
                     let aimed = error.abs() < 0.14 && sight && distance < 40.0;
                     if m.burst_left > 0 && m.cooldown <= 0.0 {
                         m.burst_left -= 1;
-                        m.cooldown = if m.burst_left == 0 { stats.interval } else { 0.13 };
+                        m.cooldown = if m.burst_left == 0 {
+                            stats.interval
+                        } else {
+                            0.13
+                        };
                         let muzzle = at + Vec3::new(0.0, 0.3, 0.0);
-                        let direction = Quat::from_rotation_y(m.yaw) * Quat::from_rotation_x(pitch) * Vec3::NEG_Z;
-                        self.launch(ctx, muzzle + direction * 1.1, direction, stats.bolt_speed, stats.damage);
+                        let direction = Quat::from_rotation_y(m.yaw)
+                            * Quat::from_rotation_x(pitch)
+                            * Vec3::NEG_Z;
+                        self.launch(
+                            ctx,
+                            muzzle + direction * 1.1,
+                            direction,
+                            stats.bolt_speed,
+                            stats.damage,
+                        );
                         self.sound_at(ctx, "bolt", 0.55, at);
                     } else if aimed && m.cooldown <= 0.0 {
                         m.burst_left = 3;
@@ -634,7 +746,8 @@ impl Game {
                         let step = flat_to * stats.speed * dt;
                         if !self.advance(ctx, &mut at, step, m.sector, 0.6) {
                             // Blocked: slide along whatever it is, one way for a while.
-                            let slide = Vec3::new(-flat_to.z, 0.0, flat_to.x) * m.side * stats.speed * dt;
+                            let slide =
+                                Vec3::new(-flat_to.z, 0.0, flat_to.x) * m.side * stats.speed * dt;
                             if !self.advance(ctx, &mut at, slide, m.sector, 0.6) {
                                 m.side = -m.side;
                             }
@@ -644,7 +757,11 @@ impl Game {
                     }
                     m.yaw = (-flat_to.x).atan2(-flat_to.z);
                     // Lit, it shakes.
-                    let shake = if m.fuse > 0.0 { (m.fuse * 60.0).sin() * 0.08 } else { 0.0 };
+                    let shake = if m.fuse > 0.0 {
+                        (m.fuse * 60.0).sin() * 0.08
+                    } else {
+                        0.0
+                    };
                     rotation = Quat::from_rotation_y(m.yaw + shake);
                 }
                 BULWARK => {
@@ -652,7 +769,8 @@ impl Game {
                     if horizontal(to_player).length() > 9.0 {
                         let step = flat_to * stats.speed * dt;
                         if !self.advance(ctx, &mut at, step, m.sector, 0.9) {
-                            let slide = Vec3::new(-flat_to.z, 0.0, flat_to.x) * m.side * stats.speed * dt;
+                            let slide =
+                                Vec3::new(-flat_to.z, 0.0, flat_to.x) * m.side * stats.speed * dt;
                             self.advance(ctx, &mut at, slide, m.sector, 0.9);
                         }
                         m.phase += dt * 4.0;
@@ -664,8 +782,15 @@ impl Game {
                         m.cooldown = stats.interval;
                         let muzzle = at + Vec3::new(0.0, 0.3, 0.0);
                         for fan in -2..=2 {
-                            let direction = Quat::from_rotation_y(fan as f32 * 0.11) * to_player.normalize_or_zero();
-                            self.launch(ctx, muzzle + direction * 1.3, direction, stats.bolt_speed, stats.damage);
+                            let direction = Quat::from_rotation_y(fan as f32 * 0.11)
+                                * to_player.normalize_or_zero();
+                            self.launch(
+                                ctx,
+                                muzzle + direction * 1.3,
+                                direction,
+                                stats.bolt_speed,
+                                stats.damage,
+                            );
                         }
                         self.sound_at(ctx, "bolt", 0.8, at);
                     }
@@ -673,11 +798,14 @@ impl Game {
                 _ => continue,
             }
 
-            ctx.set_transform_of(m.root, &Transform {
-                translation: at,
-                rotation,
-                scale: transform.scale,
-            });
+            ctx.set_transform_of(
+                m.root,
+                &Transform {
+                    translation: at,
+                    rotation,
+                    scale: transform.scale,
+                },
+            );
             self.machines[index] = m;
         }
     }
@@ -689,17 +817,27 @@ impl Game {
         self.warden_spin += dt;
         let core = Vec3::from(CORE);
         let dead = self.warden_phase == 3;
-        let hover = if dead { PARK_Y } else { core.y + (self.warden_spin * 0.8).sin() * 0.25 };
-        ctx.set_transform_of(self.handles.warden, &Transform {
-            rotation: Quat::from_rotation_y(self.warden_spin * 0.4),
-            ..flat(core.x, hover, core.z)
-        });
+        let hover = if dead {
+            PARK_Y
+        } else {
+            core.y + (self.warden_spin * 0.8).sin() * 0.25
+        };
+        ctx.set_transform_of(
+            self.handles.warden,
+            &Transform {
+                rotation: Quat::from_rotation_y(self.warden_spin * 0.4),
+                ..flat(core.x, hover, core.z)
+            },
+        );
         // The shell is a child: open, it is dropped out of sight.
         let shell_y = if self.warden_phase == 2 { -200.0 } else { 0.0 };
-        ctx.set_local_transform_of(self.handles.warden_shell, &Transform {
-            scale: Vec3::splat(3.4),
-            ..flat(0.0, shell_y, 0.0)
-        });
+        ctx.set_local_transform_of(
+            self.handles.warden_shell,
+            &Transform {
+                scale: Vec3::splat(3.4),
+                ..flat(0.0, shell_y, 0.0)
+            },
+        );
         for (index, node) in self.handles.nodes.into_iter().enumerate() {
             let up = self.warden_phase == 1 && self.node_health[index] > 0.0;
             let angle = self.warden_spin * 0.9 + index as f32 * std::f32::consts::FRAC_PI_2;
@@ -712,10 +850,13 @@ impl Game {
             } else {
                 Vec3::new(core.x + index as f32 * 2.0, PARK_Y, core.z)
             };
-            ctx.set_transform_of(node, &Transform {
-                rotation: Quat::from_rotation_y(angle * 1.5),
-                ..flat(at.x, at.y, at.z)
-            });
+            ctx.set_transform_of(
+                node,
+                &Transform {
+                    rotation: Quat::from_rotation_y(angle * 1.5),
+                    ..flat(at.x, at.y, at.z)
+                },
+            );
         }
     }
 
@@ -823,7 +964,10 @@ impl Game {
             if done {
                 bolt.active = false;
                 let slot = index as f32 * 0.5;
-                ctx.set_transform_of(bolt.entity, &moved(ctx, bolt.entity, Vec3::new(slot, PARK_Y, 8.0)));
+                ctx.set_transform_of(
+                    bolt.entity,
+                    &moved(ctx, bolt.entity, Vec3::new(slot, PARK_Y, 8.0)),
+                );
             } else {
                 bolt.at += step;
                 bolt.life -= dt;
@@ -890,7 +1034,10 @@ impl Game {
         for (index, bolt) in self.bolts.iter_mut().enumerate() {
             bolt.active = false;
             let slot = index as f32 * 0.5;
-            ctx.set_transform_of(bolt.entity, &moved(ctx, bolt.entity, Vec3::new(slot, PARK_Y, 8.0)));
+            ctx.set_transform_of(
+                bolt.entity,
+                &moved(ctx, bolt.entity, Vec3::new(slot, PARK_Y, 8.0)),
+            );
         }
         for (index, tracer) in self.handles.tracers.iter().enumerate() {
             ctx.set_transform_of(*tracer, &moved(ctx, *tracer, Vec3::new(0.0, PARK_Y, 4.0)));

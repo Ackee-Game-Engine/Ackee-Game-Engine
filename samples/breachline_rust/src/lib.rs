@@ -76,6 +76,9 @@ pub(crate) struct Handles {
 #[derive(Component, Debug, Default)]
 pub struct Game {
     pub(crate) resolved: bool,
+    /// The scene's `dev_mode` global: shots aim themselves and nothing hurts, so that a replay,
+    /// which is keys alone and cannot aim, can play. The scene that ships has it off.
+    pub(crate) dev: bool,
     pub(crate) handles: Handles,
     /// What a ray hit, from the entity it reports.
     pub(crate) targets: HashMap<Entity, Target>,
@@ -229,7 +232,8 @@ impl Game {
             for n in 1..=*count {
                 let name = format!("{}{n:02}", KIND_NAMES[kind]);
                 let root = find(ctx, &name);
-                self.targets.insert(root, Target::Machine(self.machines.len()));
+                self.targets
+                    .insert(root, Target::Machine(self.machines.len()));
                 self.machines.push(Machine {
                     root,
                     head: ctx.find_entity(&format!("{name}Head")).unwrap_or_default(),
@@ -312,10 +316,13 @@ impl Game {
         }
         for (index, crate_) in self.handles.crates.clone().into_iter().enumerate() {
             let [x, z] = CRATES[index];
-            ctx.set_transform_of(crate_, &Transform {
-                scale: Vec3::splat(0.8),
-                ..flat(x, 0.4, z)
-            });
+            ctx.set_transform_of(
+                crate_,
+                &Transform {
+                    scale: Vec3::splat(0.8),
+                    ..flat(x, 0.4, z)
+                },
+            );
             ctx.set_velocity(crate_, Vec3::ZERO);
             ctx.set_angular_velocity(crate_, Vec3::ZERO);
         }
@@ -513,10 +520,12 @@ impl Game {
 impl Behaviour for Game {
     fn on_begin_play(&mut self, ctx: &mut Context<'_>) {
         self.resolve(ctx);
+        self.dev = ctx.global("dev_mode") > 0.5;
         // A load brings back the save's own rendering settings with its scene, and makes this
         // component anew; either way the player's settings go back on top.
         self.settings = Settings::load(ctx);
         self.settings.apply_graphics(ctx);
+        self.settings.apply_window_size(ctx);
         self.window_height = ctx.resolution().1;
         if ctx.global("saved") > 0.5 {
             self.restore(ctx);
@@ -596,7 +605,8 @@ impl Game {
         let mouse = ctx.mouse_delta();
         let turn = LOOK_RADIANS * self.settings.sensitivity;
         let keys = |ctx: &Context<'_>, negative: Key, positive: Key| {
-            f32::from(u8::from(ctx.key_down(positive))) - f32::from(u8::from(ctx.key_down(negative)))
+            f32::from(u8::from(ctx.key_down(positive)))
+                - f32::from(u8::from(ctx.key_down(negative)))
         };
         self.yaw -= mouse.x * turn + keys(ctx, Key::Left, Key::Right) * KEY_LOOK_SPEED * dt;
         self.yaw = wrap(self.yaw);
@@ -615,7 +625,11 @@ impl Game {
         }
         self.sprinting =
             self.settings.down(ctx, Action::Sprint) && ahead > 0.0 && self.reload_timer <= 0.0;
-        let speed = if self.sprinting { SPRINT_SPEED } else { WALK_SPEED };
+        let speed = if self.sprinting {
+            SPRINT_SPEED
+        } else {
+            WALK_SPEED
+        };
 
         self.vertical_velocity -= GRAVITY * dt;
         if self.grounded && self.settings.pressed(ctx, Action::Jump) {
@@ -665,7 +679,7 @@ impl Game {
             for gun in handles.guns {
                 ctx.set_local_transform_of(gun, &flat(0.0, -100.0, 0.0));
             }
-            ctx.set_local_transform_of(handles.flashlight, &flat(0.15, -0.1, 0.0));
+            ctx.set_local_transform_of(handles.flashlight, &flat(-0.22, -0.05, -0.3));
             ctx.set_local_transform_of(handles.muzzle, &flat(0.0, -100.0, 0.0));
             return;
         }
@@ -691,17 +705,25 @@ impl Game {
             let held = if index == self.weapon {
                 Transform {
                     rotation: Quat::from_rotation_x(self.kick.to_radians() * 0.6 - lowered * 1.6),
-                    ..flat(0.17 + sway, -0.16 - lowered + sway.abs(), -0.5 + self.kick * 0.012)
+                    ..flat(
+                        0.2 + sway,
+                        -0.19 - lowered + sway.abs(),
+                        -0.62 + self.kick * 0.012,
+                    )
                 }
             } else {
                 flat(0.0, -100.0, 0.0)
             };
             ctx.set_local_transform_of(*gun, &held);
         }
-        let flash_y = if self.flash_timer > 0.0 { -0.12 } else { -100.0 };
+        let flash_y = if self.flash_timer > 0.0 {
+            -0.12
+        } else {
+            -100.0
+        };
         ctx.set_local_transform_of(handles.muzzle, &flat(0.17, flash_y, -1.0));
-        let light_y = if self.flashlight_on { -0.1 } else { -100.0 };
-        ctx.set_local_transform_of(handles.flashlight, &flat(0.15, light_y, 0.0));
+        let light_y = if self.flashlight_on { -0.05 } else { -100.0 };
+        ctx.set_local_transform_of(handles.flashlight, &flat(-0.22, light_y, -0.3));
     }
 }
 

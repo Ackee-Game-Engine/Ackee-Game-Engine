@@ -1,7 +1,11 @@
 #!/usr/bin/env python3
 """Writes Breachline's level and the layout tables its code reads.
 
-    python scripts/make_breachline_level.py
+    python scripts/make_breachline_level.py [--dev]
+
+With `--dev` it also writes `level_dev.ron`, the same ship with the `dev_mode` global set: every
+shot is aimed for you and nothing hurts. It is what the replays in `replays/` are played
+against, since a replay is keys alone and cannot aim; it is not checked in.
 
 Two files come out, from one description, so that they cannot disagree:
 
@@ -17,6 +21,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 SCENE = ROOT / "samples" / "breachline_assets" / "level.ron"
+DEV_SCENE = ROOT / "samples" / "breachline_assets" / "level_dev.ron"
 LAYOUT = ROOT / "samples" / "breachline_rust" / "src" / "layout.rs"
 
 PARK_Y = -50.0
@@ -35,10 +40,10 @@ SECTORS = [
 DOOR_Z = [-14.5, -49.5, -90.5, -123.5, -160.5]
 CORE = (0.0, 4.5, -142.0)
 
-HULL = "(base_color: (0.16, 0.17, 0.19, 1.0), roughness: 0.55, metallic: 0.7)"
-DECK = "(base_color: (0.085, 0.09, 0.1, 1.0), roughness: 0.22, metallic: 0.6)"
-CEILING = "(base_color: (0.1, 0.105, 0.115, 1.0), roughness: 0.7, metallic: 0.5)"
-DOOR = "(base_color: (0.32, 0.27, 0.12, 1.0), roughness: 0.4, metallic: 0.8, emissive: (0.25, 0.17, 0.02))"
+HULL = "(base_color: (0.34, 0.36, 0.4, 1.0), roughness: 0.6, metallic: 0.2)"
+DECK = "(base_color: (0.16, 0.17, 0.19, 1.0), roughness: 0.2, metallic: 0.35)"
+CEILING = "(base_color: (0.2, 0.21, 0.23, 1.0), roughness: 0.75, metallic: 0.15)"
+DOOR = "(base_color: (0.55, 0.42, 0.1, 1.0), roughness: 0.45, metallic: 0.3, emissive: (0.06, 0.04, 0.0))"
 DARK = "(base_color: (0.07, 0.07, 0.08, 1.0), roughness: 0.4, metallic: 0.85)"
 GUNMETAL = "(base_color: (0.11, 0.115, 0.13, 1.0), roughness: 0.35, metallic: 0.9)"
 
@@ -182,7 +187,7 @@ def build_shell(scene):
         count = max(2, int(depth // 10))
         for k in range(count):
             z = s["z0"] - (k + 0.5) * (depth - 1.0) / count
-            scene.light(f"Lamp{n}_{k + 1}", (cx, h - 0.9, z), s["tint"], 520.0 + 40.0 * h, 10.0 + h * 1.4, shadows=(k == 0))
+            scene.light(f"Lamp{n}_{k + 1}", (cx, h - 0.9, z), s["tint"], 1500.0 + 160.0 * h, 12.0 + h * 1.5, shadows=(k == 0))
             scene.glow(f"LampBody{n}_{k + 1}", (cx, h - 0.25, z), (1.6, 0.12, 0.5), s["tint"], 5.0)
 
     # The wall behind the start, and the dividers between sectors, each with a doorway.
@@ -296,23 +301,23 @@ def build_player(scene):
     cyan, amber, violet = (0.2, 0.9, 1.0), (1.0, 0.6, 0.1), (0.8, 0.3, 1.0)
     guns = [
         gun("GunCarbine", [
-            part("CarbineBody", GUNMETAL, (0, 0, 0), (0.06, 0.09, 0.42)),
+            part("CarbineBody", GUNMETAL, (0, 0, 0), (0.045, 0.07, 0.4)),
             part("CarbineBarrel", DARK, (0, 0.015, -0.3), (0.03, 0.03, 0.22)),
-            part("CarbineCell", emissive(cyan, 4.0), (0, 0.05, 0.02), (0.065, 0.015, 0.2)),
+            part("CarbineCell", emissive(cyan, 1.4), (0, 0.038, 0.02), (0.02, 0.008, 0.18)),
             part("CarbineGrip", DARK, (0, -0.08, 0.1), (0.045, 0.1, 0.06)),
         ]),
         gun("GunScatter", [
-            part("ScatterBody", GUNMETAL, (0, 0, 0), (0.09, 0.1, 0.36)),
+            part("ScatterBody", GUNMETAL, (0, 0, 0), (0.075, 0.08, 0.36)),
             part("ScatterBarrelL", DARK, (-0.022, 0.01, -0.28), (0.04, 0.04, 0.24)),
             part("ScatterBarrelR", DARK, (0.022, 0.01, -0.28), (0.04, 0.04, 0.24)),
-            part("ScatterCell", emissive(amber, 4.0), (0, 0.055, 0.04), (0.095, 0.015, 0.14)),
+            part("ScatterCell", emissive(amber, 1.4), (0, 0.043, 0.04), (0.03, 0.008, 0.14)),
             part("ScatterGrip", DARK, (0, -0.085, 0.1), (0.05, 0.1, 0.06)),
         ]),
         gun("GunLance", [
-            part("LanceBody", GUNMETAL, (0, 0, 0), (0.07, 0.08, 0.5)),
+            part("LanceBody", GUNMETAL, (0, 0, 0), (0.05, 0.065, 0.5)),
             part("LanceRailTop", DARK, (0, 0.04, -0.42), (0.018, 0.018, 0.5)),
             part("LanceRailLow", DARK, (0, -0.02, -0.42), (0.018, 0.018, 0.5)),
-            part("LanceCell", emissive(violet, 5.0), (0, 0.01, -0.42), (0.012, 0.03, 0.46)),
+            part("LanceCell", emissive(violet, 2.0), (0, 0.01, -0.42), (0.008, 0.02, 0.46)),
             part("LanceGrip", DARK, (0, -0.08, 0.14), (0.045, 0.1, 0.06)),
         ]),
     ]
@@ -323,7 +328,7 @@ def build_player(scene):
         children([
             entity([
                 'name: Some("Flashlight")',
-                "transform: (translation: (0.15, -0.1, 0.0))",
+                "transform: (translation: (-0.22, -0.05, -0.3))",
                 "spot_light: Some((color: (0.9, 0.95, 1.0), intensity: 3600.0, range: 34.0, inner_angle: 14.0, outer_angle: 28.0, shadows: true))",
             ], indent=5),
             entity([
@@ -505,7 +510,7 @@ def build_pickups(scene):
     scene.light("PodLamp", (0.0, 3.8, DOOR_Z[4] - 3.5), (0.3, 1.0, 0.5), 500.0, 9.0)
 
 
-def write_scene():
+def write_scene(path=SCENE, dev=False):
     scene = Scene()
     build_shell(scene)
     build_dressing(scene)
@@ -516,11 +521,12 @@ def write_scene():
     body = "".join(scene.lines)
     # `None` parts are optional fields left out.
     body = "\n".join(line for line in body.split("\n") if line.strip() != "None,")
+    dev_mode = "1.0" if dev else "0.0"
     text = f"""// Breachline: the freighter Halcyon Drift. For samples/breachline_rust.
 // Generated by scripts/make_breachline_level.py - change that, not this.
 (
     // `base_exposure` is the exposure below, where the brightness option can find it.
-    globals: {{ "saved": 0.0, "base_exposure": 1.15 }},
+    globals: {{ "saved": 0.0, "base_exposure": 1.15, "dev_mode": {dev_mode} }},
     environment: (
         exposure: 1.15,
         bloom_threshold: 1.1,
@@ -536,13 +542,13 @@ def write_scene():
             // No sun reaches the inside of a ship: this is only the ambient term.
             name: Some("Fill"),
             transform: (rotation: (-60.0, 20.0, 0.0)),
-            directional_light: Some((color: (0.6, 0.7, 1.0), intensity: 0.0, ambient: (0.02, 0.022, 0.03))),
+            directional_light: Some((color: (0.6, 0.7, 1.0), intensity: 0.0, ambient: (0.045, 0.05, 0.065))),
         ),
 {body}    ],
 )
 """
-    SCENE.parent.mkdir(parents=True, exist_ok=True)
-    SCENE.write_text(text, encoding="utf-8", newline="\n")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8", newline="\n")
 
 
 def write_layout():
@@ -622,7 +628,11 @@ def check():
 
 
 if __name__ == "__main__":
+    import sys
+
     check()
     write_scene()
     write_layout()
+    if "--dev" in sys.argv:
+        write_scene(DEV_SCENE, dev=True)
     print(f"wrote {SCENE.relative_to(ROOT)} and {LAYOUT.relative_to(ROOT)}")

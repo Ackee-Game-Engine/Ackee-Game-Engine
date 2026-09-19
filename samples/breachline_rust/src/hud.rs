@@ -16,7 +16,12 @@ const RED: Color = Color::rgb(1.0, 0.22, 0.15);
 const SHIELD: Color = Color::rgb(0.3, 0.75, 1.0);
 
 fn fade(colour: Color, alpha: f32) -> Color {
-    Color::rgba(colour.r, colour.g, colour.b, colour.a * alpha.clamp(0.0, 1.0))
+    Color::rgba(
+        colour.r,
+        colour.g,
+        colour.b,
+        colour.a * alpha.clamp(0.0, 1.0),
+    )
 }
 
 pub(crate) fn clock_text(seconds: f32) -> String {
@@ -27,7 +32,10 @@ pub(crate) fn clock_text(seconds: f32) -> String {
 fn bar(ctx: &mut Context<'_>, rect: Rect, fraction: f32, colour: Color) {
     ctx.ui_rect(rect, SHADE);
     let filled = (rect.width - 4.0) * fraction.clamp(0.0, 1.0);
-    ctx.ui_rect(Rect::new(rect.x + 2.0, rect.y + 2.0, filled, rect.height - 4.0), colour);
+    ctx.ui_rect(
+        Rect::new(rect.x + 2.0, rect.y + 2.0, filled, rect.height - 4.0),
+        colour,
+    );
 }
 
 impl Game {
@@ -43,18 +51,40 @@ impl Game {
         self.draw_weapon(ctx, w, h);
 
         // Top left: where you are and what to do about it.
-        ctx.ui_rect(Rect::new(20.0, 18.0, 360.0, 62.0), SHADE);
+        ctx.ui_rect(Rect::new(20.0, 18.0, 410.0, 62.0), SHADE);
         ctx.ui_rect(Rect::new(20.0, 18.0, 3.0, 62.0), ACCENT);
-        let sector = format!("SECTOR {}  {}", self.sector + 1, SECTORS[self.sector].name.to_uppercase());
+        let sector = format!(
+            "SECTOR {}  {}",
+            self.sector + 1,
+            SECTORS[self.sector].name.to_uppercase()
+        );
         ctx.ui_text(Vec2::new(34.0, 24.0), 17.0, &sector, ACCENT, Align::Left);
         let objective = self.objective_text();
         let done = self.sector_clear();
-        ctx.ui_text(Vec2::new(34.0, 50.0), 16.0, &objective, if done { GOOD } else { TEXT }, Align::Left);
+        ctx.ui_text(
+            Vec2::new(34.0, 50.0),
+            16.0,
+            &objective,
+            if done { GOOD } else { TEXT },
+            Align::Left,
+        );
 
         // Top right: the score and the clock.
         ctx.ui_rect(Rect::new(w - 200.0, 18.0, 180.0, 62.0), SHADE);
-        ctx.ui_text(Vec2::new(w - 32.0, 22.0), 24.0, &format!("{:06}", self.score), TEXT, Align::Right);
-        ctx.ui_text(Vec2::new(w - 32.0, 54.0), 15.0, &clock_text(self.time), DIM, Align::Right);
+        ctx.ui_text(
+            Vec2::new(w - 32.0, 22.0),
+            24.0,
+            &format!("{:06}", self.score),
+            TEXT,
+            Align::Right,
+        );
+        ctx.ui_text(
+            Vec2::new(w - 32.0, 54.0),
+            15.0,
+            &clock_text(self.time),
+            DIM,
+            Align::Right,
+        );
 
         if self.door_in_reach(ctx) {
             let key = self.settings.key_name(Action::Interact);
@@ -64,8 +94,17 @@ impl Game {
                 format!("[{key}]  Open the door")
             };
             let width = text_width_of(&prompt, 20.0) + 36.0;
-            ctx.ui_rect(Rect::new(centre.x - width / 2.0, centre.y + 90.0, width, 40.0), SHADE);
-            ctx.ui_text(Vec2::new(centre.x, centre.y + 100.0), 20.0, &prompt, GOOD, Align::Center);
+            ctx.ui_rect(
+                Rect::new(centre.x - width / 2.0, centre.y + 90.0, width, 40.0),
+                SHADE,
+            );
+            ctx.ui_text(
+                Vec2::new(centre.x, centre.y + 100.0),
+                20.0,
+                &prompt,
+                GOOD,
+                Align::Center,
+            );
         }
 
         if matches!(self.warden_phase, 1 | 2) {
@@ -73,39 +112,100 @@ impl Game {
             let x = centre.x - width / 2.0;
             let open = self.warden_phase == 2;
             let label = if open {
-                format!("THE WARDEN  -  core open {:.0}s", self.warden_timer.max(0.0))
+                format!(
+                    "THE WARDEN  -  core open {:.0}s",
+                    self.warden_timer.max(0.0)
+                )
             } else {
                 "THE WARDEN  -  shielded".to_string()
             };
-            ctx.ui_text(Vec2::new(centre.x, h - 118.0), 15.0, &label, if open { WARN } else { DIM }, Align::Center);
-            bar(ctx, Rect::new(x, h - 96.0, width, 16.0), self.warden_health / WARDEN_HEALTH, if open { WARN } else { Color::rgb(0.5, 0.3, 0.6) });
+            ctx.ui_text(
+                Vec2::new(centre.x, h - 118.0),
+                15.0,
+                &label,
+                if open { WARN } else { DIM },
+                Align::Center,
+            );
+            bar(
+                ctx,
+                Rect::new(x, h - 96.0, width, 16.0),
+                self.warden_health / WARDEN_HEALTH,
+                if open {
+                    WARN
+                } else {
+                    Color::rgb(0.5, 0.3, 0.6)
+                },
+            );
             for (index, health) in self.node_health.iter().enumerate() {
-                let node = Rect::new(x + index as f32 * (width / 4.0), h - 76.0, width / 4.0 - 4.0, 6.0);
+                let node = Rect::new(
+                    x + index as f32 * (width / 4.0),
+                    h - 76.0,
+                    width / 4.0 - 4.0,
+                    6.0,
+                );
                 bar(ctx, node, health / NODE_HEALTH, Color::rgb(1.0, 0.25, 0.8));
             }
         }
 
         if self.banner_timer > 0.0 {
-            let alpha = (self.banner_timer / 0.6).min(1.0) * ((3.5 - self.banner_timer) / 0.3).clamp(0.0, 1.0);
-            ctx.ui_rect(Rect::new(0.0, 150.0, w, 84.0), fade(Color::rgba(0.0, 0.0, 0.0, 0.5), alpha));
-            ctx.ui_text(Vec2::new(centre.x, 160.0), 38.0, &self.banner, fade(TEXT, alpha), Align::Center);
-            ctx.ui_text(Vec2::new(centre.x, 204.0), 17.0, &self.banner_sub, fade(ACCENT, alpha), Align::Center);
+            let alpha = (self.banner_timer / 0.6).min(1.0)
+                * ((3.5 - self.banner_timer) / 0.3).clamp(0.0, 1.0);
+            ctx.ui_rect(
+                Rect::new(0.0, 150.0, w, 84.0),
+                fade(Color::rgba(0.0, 0.0, 0.0, 0.5), alpha),
+            );
+            ctx.ui_text(
+                Vec2::new(centre.x, 160.0),
+                38.0,
+                &self.banner,
+                fade(TEXT, alpha),
+                Align::Center,
+            );
+            ctx.ui_text(
+                Vec2::new(centre.x, 204.0),
+                17.0,
+                &self.banner_sub,
+                fade(ACCENT, alpha),
+                Align::Center,
+            );
         }
         if self.toast_timer > 0.0 {
             let alpha = self.toast_timer.min(1.0);
-            ctx.ui_text(Vec2::new(centre.x, h - 170.0), 18.0, &self.toast, fade(TEXT, alpha), Align::Center);
+            ctx.ui_text(
+                Vec2::new(centre.x, h - 170.0),
+                18.0,
+                &self.toast,
+                fade(TEXT, alpha),
+                Align::Center,
+            );
         }
     }
 
     fn draw_crosshair(&self, ctx: &mut Context<'_>, centre: Vec2) {
         // The gap is the spread, so the crosshair never lies about where a shot may go.
         let gap = 5.0 + self.spread * 3.2;
-        let colour = if self.reload_timer > 0.0 || self.switch_timer > 0.0 { DIM } else { TEXT };
+        let colour = if self.reload_timer > 0.0 || self.switch_timer > 0.0 {
+            DIM
+        } else {
+            TEXT
+        };
         let (long, thick) = (9.0, 2.0);
-        ctx.ui_rect(Rect::new(centre.x - gap - long, centre.y - thick / 2.0, long, thick), colour);
-        ctx.ui_rect(Rect::new(centre.x + gap, centre.y - thick / 2.0, long, thick), colour);
-        ctx.ui_rect(Rect::new(centre.x - thick / 2.0, centre.y - gap - long, thick, long), colour);
-        ctx.ui_rect(Rect::new(centre.x - thick / 2.0, centre.y + gap, thick, long), colour);
+        ctx.ui_rect(
+            Rect::new(centre.x - gap - long, centre.y - thick / 2.0, long, thick),
+            colour,
+        );
+        ctx.ui_rect(
+            Rect::new(centre.x + gap, centre.y - thick / 2.0, long, thick),
+            colour,
+        );
+        ctx.ui_rect(
+            Rect::new(centre.x - thick / 2.0, centre.y - gap - long, thick, long),
+            colour,
+        );
+        ctx.ui_rect(
+            Rect::new(centre.x - thick / 2.0, centre.y + gap, thick, long),
+            colour,
+        );
         ctx.ui_rect(Rect::new(centre.x - 1.0, centre.y - 1.0, 2.0, 2.0), colour);
 
         let marker = self.hit_marker.max(self.kill_marker);
@@ -114,7 +214,15 @@ impl Game {
             for (dx, dy) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
                 for step in 0..3 {
                     let reach = 9.0 + step as f32 * 3.0;
-                    ctx.ui_rect(Rect::new(centre.x + dx * reach - 1.5, centre.y + dy * reach - 1.5, 3.0, 3.0), colour);
+                    ctx.ui_rect(
+                        Rect::new(
+                            centre.x + dx * reach - 1.5,
+                            centre.y + dy * reach - 1.5,
+                            3.0,
+                            3.0,
+                        ),
+                        colour,
+                    );
                 }
             }
         }
@@ -122,7 +230,13 @@ impl Game {
             let total = WEAPONS[self.weapon].reload;
             let rect = Rect::new(centre.x - 50.0, centre.y + 44.0, 100.0, 8.0);
             bar(ctx, rect, 1.0 - self.reload_timer / total, ACCENT);
-            ctx.ui_text(Vec2::new(centre.x, centre.y + 56.0), 13.0, "RELOADING", DIM, Align::Center);
+            ctx.ui_text(
+                Vec2::new(centre.x, centre.y + 56.0),
+                13.0,
+                "RELOADING",
+                DIM,
+                Align::Center,
+            );
         }
     }
 
@@ -176,24 +290,84 @@ impl Game {
         let x = 24.0;
         ctx.ui_rect(Rect::new(x - 4.0, h - 92.0, 300.0, 72.0), SHADE);
         let low = self.health < 30.0;
-        let pulse = if low { 0.6 + 0.4 * (self.clock * 8.0).sin() } else { 1.0 };
-        let health = if low { RED } else { Color::rgb(0.35, 0.95, 0.5) };
-        ctx.ui_text(Vec2::new(x + 6.0, h - 86.0), 13.0, "SHIELD", DIM, Align::Left);
-        bar(ctx, Rect::new(x + 70.0, h - 86.0, 180.0, 14.0), self.shield / MAX_SHIELD, SHIELD);
-        ctx.ui_text(Vec2::new(x + 288.0, h - 87.0), 14.0, &format!("{:.0}", self.shield.ceil()), SHIELD, Align::Right);
-        ctx.ui_text(Vec2::new(x + 6.0, h - 58.0), 13.0, "HEALTH", DIM, Align::Left);
-        bar(ctx, Rect::new(x + 70.0, h - 62.0, 180.0, 22.0), self.health / MAX_HEALTH, fade(health, pulse));
-        ctx.ui_text(Vec2::new(x + 288.0, h - 62.0), 20.0, &format!("{:.0}", self.health.ceil()), health, Align::Right);
+        let pulse = if low {
+            0.6 + 0.4 * (self.clock * 8.0).sin()
+        } else {
+            1.0
+        };
+        let health = if low {
+            RED
+        } else {
+            Color::rgb(0.35, 0.95, 0.5)
+        };
+        ctx.ui_text(
+            Vec2::new(x + 6.0, h - 86.0),
+            13.0,
+            "SHIELD",
+            DIM,
+            Align::Left,
+        );
+        bar(
+            ctx,
+            Rect::new(x + 70.0, h - 86.0, 180.0, 14.0),
+            self.shield / MAX_SHIELD,
+            SHIELD,
+        );
+        ctx.ui_text(
+            Vec2::new(x + 288.0, h - 87.0),
+            14.0,
+            &format!("{:.0}", self.shield.ceil()),
+            SHIELD,
+            Align::Right,
+        );
+        ctx.ui_text(
+            Vec2::new(x + 6.0, h - 58.0),
+            13.0,
+            "HEALTH",
+            DIM,
+            Align::Left,
+        );
+        bar(
+            ctx,
+            Rect::new(x + 70.0, h - 62.0, 180.0, 22.0),
+            self.health / MAX_HEALTH,
+            fade(health, pulse),
+        );
+        ctx.ui_text(
+            Vec2::new(x + 288.0, h - 62.0),
+            20.0,
+            &format!("{:.0}", self.health.ceil()),
+            health,
+            Align::Right,
+        );
     }
 
     fn draw_weapon(&self, ctx: &mut Context<'_>, w: f32, h: f32) {
         let weapon = &WEAPONS[self.weapon];
         ctx.ui_rect(Rect::new(w - 300.0, h - 112.0, 280.0, 92.0), SHADE);
-        ctx.ui_text(Vec2::new(w - 32.0, h - 106.0), 14.0, weapon.name, ACCENT, Align::Right);
+        ctx.ui_text(
+            Vec2::new(w - 32.0, h - 106.0),
+            14.0,
+            weapon.name,
+            ACCENT,
+            Align::Right,
+        );
         let mag = self.mag[self.weapon];
         let low = mag * 4 <= weapon.magazine;
-        ctx.ui_text(Vec2::new(w - 110.0, h - 86.0), 40.0, &format!("{mag}"), if low { WARN } else { TEXT }, Align::Right);
-        ctx.ui_text(Vec2::new(w - 100.0, h - 66.0), 18.0, &format!("/ {}", self.reserve[self.weapon]), DIM, Align::Left);
+        ctx.ui_text(
+            Vec2::new(w - 110.0, h - 86.0),
+            40.0,
+            &format!("{mag}"),
+            if low { WARN } else { TEXT },
+            Align::Right,
+        );
+        ctx.ui_text(
+            Vec2::new(w - 100.0, h - 66.0),
+            18.0,
+            &format!("/ {}", self.reserve[self.weapon]),
+            DIM,
+            Align::Left,
+        );
         // The three slots, lit if owned, framed if in hand.
         for slot in 0..3 {
             let x = w - 290.0 + slot as f32 * 34.0;
@@ -206,11 +380,23 @@ impl Game {
                 fade(DIM, 0.3)
             };
             ctx.ui_rect(rect, fade(colour, 0.35));
-            ctx.ui_text(Vec2::new(x + 14.0, h - 47.0), 15.0, &format!("{}", slot + 1), colour, Align::Center);
+            ctx.ui_text(
+                Vec2::new(x + 14.0, h - 47.0),
+                15.0,
+                &format!("{}", slot + 1),
+                colour,
+                Align::Center,
+            );
         }
         if low && self.reload_timer <= 0.0 && self.reserve[self.weapon] > 0 {
             let key = self.settings.key_name(Action::Reload);
-            ctx.ui_text(Vec2::new(w - 32.0, h - 136.0), 14.0, &format!("[{key}] RELOAD"), WARN, Align::Right);
+            ctx.ui_text(
+                Vec2::new(w - 32.0, h - 136.0),
+                14.0,
+                &format!("[{key}] RELOAD"),
+                WARN,
+                Align::Right,
+            );
         }
     }
 
@@ -229,17 +415,28 @@ impl Game {
             wash(ctx, Color::rgba(0.9, 0.05, 0.02, 0.4), self.hurt / 0.6);
         }
         if self.shield_flash > 0.0 {
-            wash(ctx, Color::rgba(0.2, 0.6, 1.0, 0.3), self.shield_flash / 0.5);
+            wash(
+                ctx,
+                Color::rgba(0.2, 0.6, 1.0, 0.3),
+                self.shield_flash / 0.5,
+            );
         }
         if self.health < 30.0 {
-            wash(ctx, Color::rgba(0.7, 0.0, 0.0, 0.18), 0.6 + 0.4 * (self.clock * 5.0).sin());
+            wash(
+                ctx,
+                Color::rgba(0.7, 0.0, 0.0, 0.18),
+                0.6 + 0.4 * (self.clock * 5.0).sin(),
+            );
         }
         for (bearing, left) in &self.damage_from {
             let at = centre + Vec2::new(bearing.sin(), -bearing.cos()) * 130.0;
             // Wide across the top and bottom, tall at the sides: it reads as an arc.
             let sideways = bearing.sin().abs() > 0.7;
             let (bw, bh) = if sideways { (8.0, 46.0) } else { (46.0, 8.0) };
-            ctx.ui_rect(Rect::new(at.x - bw / 2.0, at.y - bh / 2.0, bw, bh), fade(RED, *left));
+            ctx.ui_rect(
+                Rect::new(at.x - bw / 2.0, at.y - bh / 2.0, bw, bh),
+                fade(RED, *left),
+            );
         }
     }
 }

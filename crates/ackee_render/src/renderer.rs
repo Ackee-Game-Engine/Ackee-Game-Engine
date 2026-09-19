@@ -3006,7 +3006,11 @@ impl Renderer {
     /// size. Clamped to 0.25..=2. Debug lines are not drawn at any scale but 1: they test
     /// against the scene's depth buffer, which is no longer the output's size.
     pub fn set_render_scale(&mut self, scale: f32) {
-        let scale = if scale.is_finite() { scale.clamp(0.25, 2.0) } else { 1.0 };
+        let scale = if scale.is_finite() {
+            scale.clamp(0.25, 2.0)
+        } else {
+            1.0
+        };
         if scale == self.render_scale {
             return;
         }
@@ -3063,10 +3067,7 @@ impl Renderer {
 
     /// Resizes the render target. Zero sizes (minimized windows) are ignored.
     pub fn resize(&mut self, width: u32, height: u32) {
-        if width == 0
-            || height == 0
-            || (width, height) == (self.output_width, self.output_height)
-        {
+        if width == 0 || height == 0 || (width, height) == (self.output_width, self.output_height) {
             return;
         }
         self.output_width = width;

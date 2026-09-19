@@ -58,6 +58,10 @@ A focus pull is `set_camera_focus` called every tick with a number that moves; a
 |---|---|---|
 | `ctx.global(name)` / `ctx.set_global(name, v)` | `global(name)` / `set_global(name, v)` | Shared numbers, saved with the game |
 | `ctx.save_game(slot)` / `ctx.load_game(slot)` | `save_game(slot)` / `load_game(slot)` | Applied at the end of the frame |
+| `ctx.save_exists(slot)` / `ctx.save_peek(slot, name)` | `save_exists(slot)` / `save_peek(slot, name)` | A global as a slot's save holds it, without loading the save: what a slot menu shows (ABI 1.12) |
+| `ctx.quit()` | `quit()` | Closes the game at the end of the frame (ABI 1.12) |
+| `ctx.graphics(name)` / `ctx.set_graphics(name, v)` | `graphics(name)` / `set_graphics(name, v)` | A graphics setting by name, for an options menu: `dynamic_gi`, `reflections`, `ray_traced_reflections`, `ambient_occlusion`, `bloom`, `tonemapping`, `anti_aliasing`, `exposure`, `virtual_geometry_error`, `render_scale` (ABI 1.11) |
+| `ctx.resolution()` / `ctx.set_resolution(w, h)` | `resolution()` / `set_resolution(w, h)` | The window, in physical pixels; a change applies at the end of the frame (ABI 1.11) |
 | `ctx.set_status(text)` | `set_status(text)` | Status line (shown in the window title) |
 | `ctx.elapsed()` | `elapsed()` | Seconds since the game started |
 | `ctx.random()` / `ctx.random_range(min, max)` | `random()` / `random_range(min, max)` | Seeded by the scene's `environment.seed` |
@@ -74,6 +78,20 @@ recorded input plays out the same way every time, in both languages.
 | `ctx.key_down(Key::Space)` / `ctx.key_pressed(Key::Space)` | `key_down(ackee::Key::Space)` / `key_pressed(...)` |
 | `ctx.mouse_position()` | `mouse_position()` |
 | `ctx.mouse_down(MouseButton::Left)` / `ctx.mouse_pressed(...)` | `mouse_down(ackee::MouseButton::Left)` / `mouse_pressed(...)` |
+| `ctx.mouse_delta()` | `mouse_delta()` |
+| `ctx.capture_mouse(true)` | `capture_mouse(true)` |
+
+`mouse_delta` is the mouse's raw motion this frame, in counts, which keeps coming when the
+cursor is held still at the middle of the window: it is what mouse look reads.
+`capture_mouse(true)` hides the cursor and holds it in the window, and `false` lets it go, for
+menus (both ABI 1.12). A game that uses Esc for its own menu sets `close_on_escape = false`
+under `[window]` in `ackee.toml`.
+
+`render_scale` is the size the scene is rendered at over the size of the window, from 0.25 to
+2. The composite scales the scene to the window and the UI is drawn afterwards at the window's
+own size, so text stays sharp at any scale. A game that offers "render at 1080p" sets the scale
+to 1080 over the window's height, and sets it again when the window changes. Debug lines are
+only drawn at a scale of 1.
 
 See [Input](input.md).
 

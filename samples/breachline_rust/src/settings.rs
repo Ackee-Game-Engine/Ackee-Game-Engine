@@ -198,13 +198,8 @@ const fn default_bindings() -> [[Binding; 2]; ACTION_COUNT] {
 /// Heights a player can ask the scene to be rendered at. 0 is the window's own.
 pub const RENDER_TARGETS: [u32; 7] = [0, 540, 720, 900, 1080, 1440, 2160];
 /// Window sizes on offer. The first leaves the window as it is.
-pub const WINDOW_SIZES: [(u32, u32); 5] = [
-    (0, 0),
-    (1280, 720),
-    (1600, 900),
-    (1920, 1080),
-    (2560, 1440),
-];
+pub const WINDOW_SIZES: [(u32, u32); 5] =
+    [(0, 0), (1280, 720), (1600, 900), (1920, 1080), (2560, 1440)];
 pub const PRESET_NAMES: [&str; 5] = ["Low", "Medium", "High", "Ultra", "Custom"];
 pub const PRESET_CUSTOM: usize = 4;
 pub const AA_NAMES: [&str; 3] = ["Off", "FXAA", "TAA"];

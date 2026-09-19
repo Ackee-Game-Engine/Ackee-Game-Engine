@@ -44,7 +44,11 @@ impl Game {
             ),
             (4, 2) => "The core is open - destroy it".into(),
             (4, _) => "Reach the escape pod".into(),
-            _ if left > 0 => format!("Clear the {}  -  {left} hostile{}", SECTORS[self.sector].name, if left == 1 { "" } else { "s" }),
+            _ if left > 0 => format!(
+                "Clear the {}  -  {left} hostile{}",
+                SECTORS[self.sector].name,
+                if left == 1 { "" } else { "s" }
+            ),
             _ => format!("Open the door to the {}", SECTORS[self.sector + 1].name),
         }
     }
@@ -105,12 +109,19 @@ impl Game {
                 continue;
             }
             let entity = self.handles.pickups[index];
-            let at = Vec3::new(spot.x, 0.9 + (self.clock * 2.0 + index as f32).sin() * 0.12, spot.z);
+            let at = Vec3::new(
+                spot.x,
+                0.9 + (self.clock * 2.0 + index as f32).sin() * 0.12,
+                spot.z,
+            );
             if (at.z - player.z).abs() < 45.0 {
-                ctx.set_transform_of(entity, &Transform {
-                    rotation: Quat::from_rotation_y(self.clock * 1.5 + index as f32),
-                    ..flat(at.x, at.y, at.z)
-                });
+                ctx.set_transform_of(
+                    entity,
+                    &Transform {
+                        rotation: Quat::from_rotation_y(self.clock * 1.5 + index as f32),
+                        ..flat(at.x, at.y, at.z)
+                    },
+                );
             }
             let near = (spot.x - player.x).hypot(spot.z - player.z) < PICKUP_RANGE;
             if !near || !self.take(spot.kind) {
@@ -137,7 +148,8 @@ impl Game {
                 for slot in 0..3 {
                     let weapon = &WEAPONS[slot];
                     if self.owned[slot] && self.reserve[slot] < weapon.reserve_max {
-                        self.reserve[slot] = (self.reserve[slot] + weapon.pickup).min(weapon.reserve_max);
+                        self.reserve[slot] =
+                            (self.reserve[slot] + weapon.pickup).min(weapon.reserve_max);
                         any = true;
                     }
                 }
@@ -152,7 +164,9 @@ impl Game {
                 self.mag[slot] = WEAPONS[slot].magazine;
                 self.reserve[slot] = WEAPONS[slot].reserve;
                 self.switch_to(slot);
-                let key = self.settings.key_name([Action::Weapon2, Action::Weapon3][slot - 1]);
+                let key = self
+                    .settings
+                    .key_name([Action::Weapon2, Action::Weapon3][slot - 1]);
                 self.announce(WEAPONS[slot].name, format!("Press [{key}] to draw it"));
             }
         }
@@ -175,7 +189,10 @@ impl Game {
             let away = Vec3::new(door as f32 * 2.0, PARK_Y, 30.0);
             let (red, green) = if open { (away, lamp) } else { (lamp, away) };
             ctx.set_transform_of(self.handles.door_locked[door], &flat(red.x, red.y, red.z));
-            ctx.set_transform_of(self.handles.door_open[door], &flat(green.x, green.y, green.z));
+            ctx.set_transform_of(
+                self.handles.door_open[door],
+                &flat(green.x, green.y, green.z),
+            );
         }
     }
 

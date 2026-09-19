@@ -27,6 +27,9 @@ pub struct Ui {
     /// Widgets drawn so far this frame, and how many last frame drew.
     count: usize,
     last_count: usize,
+    /// Which of them could be used, this frame and last: the keyboard steps over the rest.
+    enabled: Vec<bool>,
+    last_enabled: Vec<bool>,
     mouse: Option<Vec2>,
     last_mouse: Option<Vec2>,
     mouse_moved: bool,
@@ -45,10 +48,12 @@ pub struct Ui {
 
 impl Ui {
     /// Starts a frame: reads the mouse and the keys every menu shares. Returns whether the
-    /// player asked to go back (Escape).
-    pub fn begin(&mut self, ctx: &Context<'_>) -> bool {
+    /// player asked to go back (Escape). `capturing` is for while a key is being bound: the
+    /// key is for the binding, and must not also move the focus or press a button.
+    pub fn begin(&mut self, ctx: &Context<'_>, capturing: bool) -> bool {
         self.last_count = self.count;
         self.count = 0;
+        self.last_enabled = std::mem::take(&mut self.enabled);
         self.clicked = false;
         self.hovered = false;
         self.mouse = ctx.mouse_position();
@@ -66,21 +71,42 @@ impl Ui {
         self.accept = ctx.key_pressed(Key::Enter) || ctx.key_pressed(Key::Space);
         self.left = ctx.key_pressed(Key::Left) || ctx.key_pressed(Key::A);
         self.right = ctx.key_pressed(Key::Right) || ctx.key_pressed(Key::D);
-        if self.last_count > 0 {
+        if capturing {
+            self.click = false;
+            self.accept = false;
+            self.left = false;
+            self.right = false;
+        } else if self.last_count > 0 {
             let up = ctx.key_pressed(Key::Up) || ctx.key_pressed(Key::W);
             let down =
                 ctx.key_pressed(Key::Down) || ctx.key_pressed(Key::S) || ctx.key_pressed(Key::Tab);
-            if up {
-                self.focus = (self.focus + self.last_count - 1) % self.last_count;
-                self.hovered = true;
-            }
-            if down {
-                self.focus = (self.focus + 1) % self.last_count;
-                self.hovered = true;
-            }
             self.focus = self.focus.min(self.last_count - 1);
+            if up {
+                self.step_focus(self.last_count - 1);
+                self.hovered = true;
+            } else if down {
+                self.step_focus(1);
+                self.hovered = true;
+            } else if !self.usable(self.focus) {
+                // A screen opens with the keyboard on its first widget, which may be greyed out.
+                self.step_focus(1);
+            }
         }
         ctx.key_pressed(Key::Escape)
+    }
+
+    fn usable(&self, index: usize) -> bool {
+        self.last_enabled.get(index).copied().unwrap_or(true)
+    }
+
+    /// Moves the keyboard `by` widgets on, wrapping, to the next one that can be used.
+    fn step_focus(&mut self, by: usize) {
+        for _ in 0..self.last_count {
+            self.focus = (self.focus + by) % self.last_count;
+            if self.usable(self.focus) {
+                return;
+            }
+        }
     }
 
     /// Forgets where the keyboard was: call when the screen changes.
@@ -88,21 +114,18 @@ impl Ui {
         self.focus = focus;
         self.count = 0;
         self.last_count = 0;
+        self.enabled.clear();
+        self.last_enabled.clear();
         self.dragging = None;
         self.hovered_last = None;
     }
 
-    /// While a key is being bound the menu must not also act on it.
-    pub fn swallow_input(&mut self) {
-        self.click = false;
-        self.accept = false;
-        self.left = false;
-        self.right = false;
-    }
-
     fn inside(&self, rect: Rect) -> bool {
         self.mouse.is_some_and(|m| {
-            m.x >= rect.x && m.x < rect.x + rect.width && m.y >= rect.y && m.y < rect.y + rect.height
+            m.x >= rect.x
+                && m.x < rect.x + rect.width
+                && m.y >= rect.y
+                && m.y < rect.y + rect.height
         })
     }
 
@@ -111,6 +134,7 @@ impl Ui {
     fn next(&mut self, rect: Rect, enabled: bool) -> (usize, bool, bool) {
         let index = self.count;
         self.count += 1;
+        self.enabled.push(enabled);
         let over = enabled && self.inside(rect);
         if over && (self.mouse_moved || self.click) && self.focus != index {
             self.focus = index;
@@ -146,13 +170,22 @@ impl Ui {
     }
 
     /// A button. True on the frame it is clicked, or Enter is pressed with it focused.
-    pub fn button(&mut self, ctx: &mut Context<'_>, rect: Rect, label: &str, enabled: bool) -> bool {
+    pub fn button(
+        &mut self,
+        ctx: &mut Context<'_>,
+        rect: Rect,
+        label: &str,
+        enabled: bool,
+    ) -> bool {
         let (_, lit, over) = self.next(rect, enabled);
         Self::frame(ctx, rect, lit, enabled);
         let colour = if enabled { TEXT } else { DIM };
         let size = (rect.height * 0.5).min(20.0);
         ctx.ui_text(
-            Vec2::new(rect.x + rect.width / 2.0, rect.y + (rect.height - size) / 2.0),
+            Vec2::new(
+                rect.x + rect.width / 2.0,
+                rect.y + (rect.height - size) / 2.0,
+            ),
             size,
             label,
             colour,
@@ -181,8 +214,19 @@ impl Ui {
         Self::frame(ctx, rect, lit, enabled);
         let colour = if enabled { TEXT } else { DIM };
         let y = rect.y + (rect.height - 17.0) / 2.0;
-        ctx.ui_text(Vec2::new(rect.x + 14.0, y), 17.0, label, colour, Align::Left);
-        let field = Rect::new(rect.x + rect.width * 0.5, rect.y, rect.width * 0.5, rect.height);
+        ctx.ui_text(
+            Vec2::new(rect.x + 14.0, y),
+            17.0,
+            label,
+            colour,
+            Align::Left,
+        );
+        let field = Rect::new(
+            rect.x + rect.width * 0.5,
+            rect.y,
+            rect.width * 0.5,
+            rect.height,
+        );
         let value_colour = if enabled { ACCENT } else { DIM };
         ctx.ui_text(
             Vec2::new(field.x + field.width / 2.0, y),

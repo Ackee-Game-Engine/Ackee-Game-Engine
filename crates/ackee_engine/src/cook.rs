@@ -25,6 +25,11 @@
 //!   neighbouring tiles share their edges. Tiles (`.tile`) are checked and stored. The
 //!   foliage files the manifest names must exist.
 //! - Foliage layers (`*.foliage.ron`) are parsed, and the meshes they name must exist.
+//! - A character's side-cars go in with it: grooms of strand hair (`*.ackhair`) are copied as
+//!   they are once their header and length have been checked, and the `*.shapes.ron`,
+//!   `*.lods.ron` and `*.cloth.ron` files are parsed. A `*.creator.ron` recipe is **not**
+//!   packed -- it is what a character was made from rather than part of one, so it stays on
+//!   disk beside the saves.
 //! - The character's animation files are parsed so that a broken one fails the cook rather
 //!   than the shipped game: animation graphs (`*.animgraph.ron`) are compiled against the
 //!   animation node table, and rigs (`*.rig.ron`), retarget profiles (`*.retarget.ron`),
@@ -32,7 +37,9 @@
 //!   the `*.graph.ron` modules -- which are code, and ship beside the pack so they can be
 //!   reloaded -- an animation graph is an asset of the character, so it goes **inside** the
 //!   pack with everything else the character names.
-//! - `saves/`, hidden files and unknown file types are left out.
+//! - Character meshes are quantized and animation keys reduced as `[cook]` says
+//!   ([`CookOptions::quantize_meshes`] and [`CookOptions::compress_animations`]).
+//! - `saves/`, hidden files, `*.creator.ron` recipes and unknown file types are left out.
 //!
 //! A packaged player mounts the pack with [`ackee_vfs::mount`] at the directory the scene
 //! paths are relative to, and every load reads from it.
@@ -59,6 +66,18 @@ pub struct CookOptions {
     /// Block-compress material textures (BC7 and BC5). Off stores their mip chains as RGBA8,
     /// which renders exactly like the loose files.
     pub compress_textures: bool,
+    /// Snap character meshes onto the sixteen-bit grids the cooked format stores, which is
+    /// most of what makes a character small. On by default: it touches only the meshes with
+    /// morph targets or more than four influences, and leaves every other mesh bit for bit as
+    /// it was.
+    pub quantize_meshes: bool,
+    /// Drop the animation keys a clip can be rebuilt from within a tolerance nobody can see.
+    ///
+    /// **Off** by default, and it has to be: `ackee parity` compares a packaged run against a
+    /// loose-file run byte for byte, and a clip with fewer keys samples to a slightly
+    /// different pose, so turning this on for every sample would break that comparison for all
+    /// of them. A project that wants the megabytes asks for them.
+    pub compress_animations: bool,
     /// Where to keep built virtual geometry between cooks, keyed by the content hash of the
     /// model it came from. `None` builds every DAG every time.
     ///
@@ -68,6 +87,22 @@ pub struct CookOptions {
     /// change unbearable. The cache is keyed by what the build depends on and nothing else, so
     /// a hit is exactly the bytes a build would have produced.
     pub cache: Option<PathBuf>,
+}
+
+impl Default for CookOptions {
+    /// The project defaults, with no asset directory: the settings `ackee.toml`'s `[cook]`
+    /// section starts from.
+    fn default() -> Self {
+        Self {
+            root: PathBuf::new(),
+            scene: None,
+            input: None,
+            compress_textures: true,
+            quantize_meshes: true,
+            compress_animations: false,
+            cache: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -93,6 +128,12 @@ pub enum CookKind {
     Retarget,
     FaceCapture,
     FaceMap,
+    /// A groom of strand hair (`*.ackhair`), copied into the pack as it is.
+    Groom,
+    /// One of a character's other side-cars: `*.shapes.ron`, `*.lods.ron` or `*.cloth.ron`.
+    /// They are one kind because they are one thing -- what a glTF has no place for -- and a
+    /// cook report that counted them apart would say nothing a character's own file does not.
+    CharacterSidecar,
     Foliage,
     Terrain,
     TerrainTile,
@@ -127,6 +168,8 @@ impl CookKind {
             Self::Retarget => "retarget profile",
             Self::FaceCapture => "facial performance",
             Self::FaceMap => "face map",
+            Self::Groom => "groom",
+            Self::CharacterSidecar => "character side-car",
             Self::Foliage => "foliage",
             Self::Terrain => "terrain",
             Self::TerrainTile => "terrain tile",
@@ -359,7 +402,18 @@ fn cook_one(
             // Characters are snapped onto the sixteen-bit grids the encoder can store small.
             // It leaves every other mesh exactly as it is, so the robot's cooked bytes are
             // the bytes it has always had.
-            ackee_asset::cooked::quantize_character_meshes(&mut model);
+            if context.options.quantize_meshes {
+                ackee_asset::cooked::quantize_character_meshes(&mut model);
+            }
+            // And the keys a clip can be rebuilt from without anyone seeing the difference go,
+            // for a project that has asked for that. Before the encode, so the pack holds the
+            // reduced clips rather than the originals.
+            if context.options.compress_animations {
+                ackee_asset::animation_compression::compress_animations(
+                    &mut model.animations,
+                    &ackee_asset::animation_compression::AnimationTolerance::default(),
+                );
+            }
             // The importer cut them; count them here so `ackee cook` can say what a pack costs
             // the GPU-driven path.
             meshlets = model
@@ -417,6 +471,12 @@ fn cook_one(
                 .map_err(|e| format!("`{name}`: {e}"))?;
             (CookKind::LightProbes, bytes, true)
         }
+        // A groom is strand geometry, and the pack keeps the bytes it was given: what the cook
+        // can say about one is whether it is a groom and whether the whole of it is there.
+        "ackhair" => {
+            ackee_scene::character::validate_groom(&bytes).map_err(|e| format!("`{name}`: {e}"))?;
+            (CookKind::Groom, bytes, true)
+        }
         ackee_terrain::TILE_EXTENSION => {
             ackee_terrain::TileData::decode(&bytes).map_err(|e| format!("`{name}`: {e}"))?;
             (CookKind::TerrainTile, bytes, true)
@@ -439,6 +499,7 @@ fn cook_one(
                     .chain(scene.environment.grading.lut.as_deref())
                     .collect(),
             )?;
+            check_inline_materials(name, &scene.entities)?;
             (CookKind::Scene, bytes, true)
         }
         "ron" if Some(name) == context.input_name.as_deref() => {
@@ -532,12 +593,32 @@ fn cook_one(
             )?;
             (CookKind::Terrain, bytes, true)
         }
+        "ron" if name.ends_with(ackee_scene::character::SHAPES_SUFFIX) => {
+            let text = utf8(name, &bytes)?;
+            ackee_scene::character::ShapesSidecar::parse(text, path).map_err(|e| e.to_string())?;
+            (CookKind::CharacterSidecar, bytes, true)
+        }
+        "ron" if name.ends_with(ackee_scene::character::LODS_SUFFIX) => {
+            let text = utf8(name, &bytes)?;
+            ackee_scene::character::LodsSidecar::parse(text, path).map_err(|e| e.to_string())?;
+            (CookKind::CharacterSidecar, bytes, true)
+        }
+        "ron" if name.ends_with(ackee_scene::character::CLOTH_SUFFIX) => {
+            let text = utf8(name, &bytes)?;
+            ackee_scene::character::ClothSidecar::parse(text, path).map_err(|e| e.to_string())?;
+            (CookKind::CharacterSidecar, bytes, true)
+        }
         "ron" if name.ends_with(".material.ron") => {
             let text = utf8(name, &bytes)?;
             let material = MaterialDesc::parse(text, path).map_err(|e| e.to_string())?;
             context.check_references(
                 name,
-                material.texture_files().into_iter().flatten().collect(),
+                material
+                    .texture_files()
+                    .into_iter()
+                    .chain(material.diffusion_files())
+                    .flatten()
+                    .collect(),
             )?;
             (CookKind::Material, bytes, true)
         }
@@ -560,6 +641,7 @@ fn cook_one(
                     .flat_map(asset_references)
                     .collect(),
             )?;
+            check_inline_materials(name, &resolved.entities)?;
             (CookKind::Prefab, bytes, true)
         }
         _ => {
@@ -865,6 +947,9 @@ fn texture_usages(
             emissive,
             height,
             detail_normal,
+            region,
+            micro,
+            wrinkle,
         ] = material.texture_files();
         add(base_color, color);
         add(emissive, color);
@@ -873,6 +958,16 @@ fn texture_usages(
         add(metallic_roughness, data);
         add(occlusion, data);
         add(height, data);
+        // A face's three slots carry different things per template, and the encoding follows
+        // what is in them rather than which slot they are in: skin's region mask is data,
+        // the eye's iris in the same slot is a picture of an eye; skin's pores are a normal
+        // map, the eye's veins in the same slot are a mask. The wrinkle atlas is data
+        // whatever else it is, because two of its channels are a normal and the third is a
+        // region, and a two-channel normal encoding would throw the region away.
+        let eye = material.template == ackee_scene::format::MaterialTemplate::Eye;
+        add(region, if eye { color } else { data });
+        add(micro, if eye { data } else { normal });
+        add(wrinkle, data);
     }
     for file in &sprites {
         add(Some(file), sprite);
@@ -938,9 +1033,18 @@ fn check_terrain_texture_sizes(
 fn asset_references(entity: &EntityDesc) -> Vec<&str> {
     let mesh = entity.mesh.as_ref().and_then(MeshDesc::model);
     let character = entity.character.as_ref().map(|c| c.asset.as_str());
-    let material = entity.material.as_ref().map_or([None; 8], |m| {
-        let [a, b, c, d, e, f, g] = m.texture_files();
-        [m.asset.as_deref(), a, b, c, d, e, f, g]
+    let material = entity.material.as_ref().map_or([None; 13], |m| {
+        let maps = m.texture_files();
+        let [profile, skin_profile] = m.diffusion_files();
+        std::array::from_fn(|slot| match slot {
+            0 => m.asset.as_deref(),
+            // The material's diffusion profile, and skin's override of it. A scene that names
+            // one and ships without it is a surface that stopped scattering, which says
+            // nothing at all at run time.
+            11 => profile,
+            12 => skin_profile,
+            other => maps[other - 1],
+        })
     });
     let textures = [
         entity.sprite.as_ref().and_then(|s| s.texture.as_deref()),
@@ -950,17 +1054,12 @@ fn asset_references(entity: &EntityDesc) -> Vec<&str> {
         entity.collider.as_ref().and_then(|c| c.shape.mesh()),
         entity.ragdoll.as_ref().and_then(|r| r.asset.as_deref()),
         entity.terrain.as_ref().map(|t| t.asset.as_str()),
-        // The spot light's `.ies` photometric profile, and the material's diffusion profile.
-        // A scene that names one and ships without it is a light with the wrong shape and a
-        // surface that stopped scattering, neither of which says anything at runtime.
+        // The spot light's `.ies` photometric profile. A scene that names one and ships
+        // without it is a light with the wrong shape, which says nothing at runtime.
         entity
             .spot_light
             .as_ref()
             .and_then(|l| l.profile.as_deref()),
-        entity
-            .material
-            .as_ref()
-            .and_then(|m| m.diffusion.as_deref()),
     ];
     std::iter::once(mesh)
         .chain(std::iter::once(character))
@@ -968,6 +1067,29 @@ fn asset_references(entity: &EntityDesc) -> Vec<&str> {
         .chain(textures)
         .flatten()
         .collect()
+}
+
+/// Checks the materials a scene or prefab writes inline.
+///
+/// A material *file* is checked where it is cooked, but an inline one is only ever part of an
+/// entity, and the mistakes a face template invites -- a `skin` block on a `Lit` material, a
+/// wrinkle drive naming a fourth map -- are all silent at run time. Better here than never.
+fn check_inline_materials(file: &str, entities: &[EntityDesc]) -> Result<(), String> {
+    let mut failure = None;
+    for entity in entities {
+        entity.visit(&mut |e| {
+            if let (Some(material), None) = (&e.material, &failure)
+                && let Err(message) = material.validate()
+            {
+                let named = e.name.as_deref().unwrap_or("an entity");
+                failure = Some(format!("`{file}`: `{named}`'s material: {message}"));
+            }
+        });
+    }
+    match failure {
+        Some(message) => Err(message),
+        None => Ok(()),
+    }
 }
 
 /// Cooks into a pack file.
@@ -981,7 +1103,7 @@ pub fn cook_to_file(options: &CookOptions, out: &Path) -> Result<CookReport, Str
 /// File types that go into a pack; anything else is skipped.
 const PACKED_EXTENSIONS: &[&str] = &[
     "gltf", "glb", "png", "jpg", "jpeg", "hdr", "cube", "probes", "tile", "wav", "ogg", "flac",
-    "mp3", "ttf", "otf", "ron", "txt", "json", "toml", "csv", "ies",
+    "mp3", "ttf", "otf", "ron", "txt", "json", "toml", "csv", "ies", "ackhair",
 ];
 
 fn collect(
@@ -998,6 +1120,10 @@ fn collect(
         let name = relative_name(root, &path);
         if file_name.starts_with('.') {
             skipped.push((name, "hidden"));
+        } else if file_name.ends_with(ackee_scene::character::RECIPE_SUFFIX) {
+            // A recipe is what a character was made from, not part of one: the editor reopens
+            // it and a shipped game never reads it, so it stays on disk beside the saves.
+            skipped.push((name, "character recipes are authoring files"));
         } else if file_name.ends_with(ackee_graph::GRAPH_EXTENSION) {
             // `*.animgraph.ron` deliberately does not match: a component graph is code and
             // ships beside the pack as a module, an animation graph is one of a character's
@@ -1076,6 +1202,29 @@ mod tests {
         );
         assert!(pack_name(root, Path::new("/game/other/level.ron")).is_err());
         assert!(pack_name(root, Path::new("../level.ron")).is_err());
+    }
+
+    /// A material written inline in a scene never passes through `MaterialDesc::parse`, so
+    /// without this the one place a face template's mistakes are caught would be the one place
+    /// most people write a material.
+    #[test]
+    fn a_scene_that_writes_a_face_it_cannot_mean_fails_the_cook() {
+        use ackee_scene::format::MaterialTemplate;
+        let face = |template: MaterialTemplate, skin: bool| EntityDesc {
+            name: Some("Head".into()),
+            material: Some(MaterialDesc {
+                template,
+                skin: skin.then(Default::default),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let error =
+            check_inline_materials("level.ron", &[face(MaterialTemplate::Lit, true)]).unwrap_err();
+        assert!(error.contains("`Head`'s material"), "{error}");
+        assert!(error.contains("`skin` is for a `Skin` material"), "{error}");
+        check_inline_materials("level.ron", &[face(MaterialTemplate::Skin, true)]).unwrap();
+        check_inline_materials("level.ron", &[face(MaterialTemplate::Lit, false)]).unwrap();
     }
 
     /// Quantizing is on for every model the cook touches, so this has to be true: a model

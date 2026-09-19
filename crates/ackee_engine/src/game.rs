@@ -2134,7 +2134,9 @@ pub fn set_character_variant(world: &mut World, entity: Entity, name: &str) -> b
         // Slot 0 keeps whatever the entity dressed it in; the rest take the character's
         // material file for their glTF material's name, if it names one.
         let scene = match index {
-            0 => scene_material.clone(),
+            0 => scene_material
+                .clone()
+                .or_else(|| first_character_material(&mut cache, &model, Some(&character))),
             _ => material_name
                 .as_deref()
                 .and_then(|name| character.asset.materials.get(name).cloned())
@@ -2573,6 +2575,15 @@ pub fn reload_changed_render_assets(world: &mut World) {
                             slot,
                         );
                         renderer.update_material(handle, desc);
+                        // A wrinkle drive added or renamed in the file has to be resolved
+                        // again: the material keeps indices, not names.
+                        resolve_wrinkles(
+                            &mut cache,
+                            renderer,
+                            handle,
+                            scene.as_ref(),
+                            model.as_deref(),
+                        );
                     }
                     ackee_core::log::info!(path = %path.display(), "hot reloaded material");
                 }
@@ -2970,11 +2981,17 @@ fn attach_mesh(
             Some(path) => first_slot(&mut cache, path, character),
             None => ModelMaterial::First,
         };
+        // The entity's own material, else the one the character names for this primitive's
+        // glTF material, else the glTF material itself.
+        let first_material = desc
+            .material
+            .clone()
+            .or_else(|| first_character_material(&mut cache, model_path.as_deref()?, character));
         let material = shared_material(
             &mut cache,
             renderer,
             asset_root,
-            desc.material.as_ref(),
+            first_material.as_ref(),
             model_path.as_deref(),
             slot,
         );
@@ -3126,6 +3143,38 @@ fn first_slot(
         .and_then(|c| c.variant.as_deref())
         .and_then(|name| data.variant_index(name));
     ModelMaterial::of_slot(primitive.material, primitive.material_for(variant))
+}
+
+/// The material file a character names for its model's **first** primitive, if it names one.
+///
+/// Every other primitive has taken the character's material for its glTF material's name since
+/// characters arrived; the first one did not, because the first one is the slot the scene
+/// entity dresses. That was fine while a character's materials were its clothes and not fine
+/// once they were its skin: the body is the first primitive of a generated human, so a skin
+/// material file would have reached the head and left the body plastic. The entity still wins
+/// where it says anything — this is only what fills the slot when it says nothing.
+fn first_character_material(
+    cache: &mut RenderAssetCache,
+    model: &Path,
+    character: Option<&Character>,
+) -> Option<SceneMaterial> {
+    let character = character?;
+    let data = load_model(cache, model)?;
+    let primitive = data.primitives.first()?;
+    let variant = character
+        .variant
+        .as_deref()
+        .and_then(|name| data.variant_index(name));
+    let name = data
+        .materials
+        .get(primitive.material_for(variant)?)?
+        .name
+        .clone()?;
+    let asset = character.asset.materials.get(&name)?.clone();
+    Some(SceneMaterial {
+        asset: Some(asset),
+        ..Default::default()
+    })
 }
 
 /// Every primitive of a model on the GPU, uploaded once per file and kept.
@@ -3727,6 +3776,7 @@ fn shared_material(
         slot,
     );
     let handle = renderer.create_material(desc);
+    resolve_wrinkles(cache, renderer, handle, parameters.as_ref(), model);
     cache.materials.insert(
         key,
         SharedMaterial {
@@ -3759,14 +3809,18 @@ fn build_material_desc(
     let model = model.map(mesh_source);
     let model = model.as_deref();
     let model_material = model.and_then(|path| slot.of(load_model(cache, path)?).cloned());
+    let authored = scene.map_or(MaterialTemplate::Lit, |m| m.template);
     let maps = MaterialMap::ALL.map(|map| match scene.and_then(|m| map.scene_file(m)) {
-        Some(file) => {
-            material_file_texture(cache, renderer, &asset_root.join(file), map.color_space())
-        }
+        Some(file) => material_file_texture(
+            cache,
+            renderer,
+            &asset_root.join(file),
+            map.color_space(authored),
+        ),
         None => {
             let (path, reference) =
                 model.zip(model_material.as_ref().and_then(|m| map.model_texture(m)))?;
-            model_texture(cache, renderer, path, reference, map.color_space())
+            model_texture(cache, renderer, path, reference, map.color_space(authored))
         }
     });
     let [
@@ -3777,6 +3831,9 @@ fn build_material_desc(
         emissive_texture,
         height_texture,
         detail_normal_texture,
+        region_texture,
+        micro_texture,
+        wrinkle_texture,
     ] = maps;
     let with_maps = MaterialDesc {
         base_color_texture,
@@ -3786,11 +3843,18 @@ fn build_material_desc(
         emissive_texture,
         height_texture,
         detail_normal_texture,
+        region_texture,
+        micro_texture,
+        wrinkle_texture,
         ..Default::default()
     };
     match (scene, &model_material) {
         (Some(m), _) => MaterialDesc {
-            template: m.template,
+            template: pipeline_template(m.template),
+            surface_kind: surface_kind(m.template),
+            skin: m.skin.as_ref().map(skin_params).unwrap_or_default(),
+            eye: m.eye.as_ref().map(eye_params).unwrap_or_default(),
+            teeth: m.teeth.as_ref().map(teeth_params).unwrap_or_default(),
             alpha_cutoff: m.alpha_cutoff,
             double_sided: m.double_sided,
             base_color: m.base_color,
@@ -3809,20 +3873,7 @@ fn build_material_desc(
             emissive_parameter: parameter_slot(renderer, m.emissive_parameter.as_deref()),
             // A scene's own layers win over the model's, the way every other field does.
             extensions: scene_layers(&m.layers),
-            subsurface: m.diffusion.as_deref().and_then(|file| {
-                match ackee_scene::format::DiffusionProfileDesc::load(&asset_root.join(file)) {
-                    Ok(profile) => Some(ackee_render::DiffusionProfile {
-                        scattering_distance: profile.scattering_distance,
-                        scattering_color: profile.scattering_color,
-                        transmission_tint: profile.transmission_tint,
-                        thickness_scale: profile.thickness_scale,
-                    }),
-                    Err(error) => {
-                        ackee_core::log::error!(%error, "cannot load a diffusion profile");
-                        None
-                    }
-                }
-            }),
+            subsurface: diffusion_profile(asset_root, m),
             ..with_maps
         },
         (None, Some(m)) => MaterialDesc {
@@ -3845,6 +3896,161 @@ fn build_material_desc(
         },
         (None, None) => with_maps,
     }
+}
+
+/// Which forward pipeline a scene template draws with.
+///
+/// A face is not a pipeline. Shading skin as a variant of every pass a draw appears in --
+/// forward, four cascades, the pre-pass, the motion pass -- would cost five sets of those for
+/// the five materials a head is made of, so the renderer branches on a
+/// [`SurfaceKind`](ackee_render::SurfaceKind) in the material's uniform instead. What is left
+/// for the template to say is how the surface blends: opaque for skin, an eye and teeth, and
+/// alpha blended for the wet strip at the lid and the shell that darkens the eye behind it.
+fn pipeline_template(template: MaterialTemplate) -> MaterialTemplate {
+    match template {
+        MaterialTemplate::Skin | MaterialTemplate::Eye | MaterialTemplate::Teeth => {
+            MaterialTemplate::Lit
+        }
+        MaterialTemplate::Tearline | MaterialTemplate::EyeOcclusion => {
+            MaterialTemplate::Transparent
+        }
+        other => other,
+    }
+}
+
+/// What a scene template says the surface is *of*.
+fn surface_kind(template: MaterialTemplate) -> ackee_render::SurfaceKind {
+    use ackee_render::SurfaceKind;
+    match template {
+        MaterialTemplate::Skin => SurfaceKind::Skin,
+        MaterialTemplate::Eye => SurfaceKind::Eye,
+        MaterialTemplate::Teeth => SurfaceKind::Teeth,
+        MaterialTemplate::Tearline => SurfaceKind::Tearline,
+        MaterialTemplate::EyeOcclusion => SurfaceKind::EyeOcclusion,
+        _ => SurfaceKind::Standard,
+    }
+}
+
+fn skin_params(desc: &ackee_scene::format::SkinDesc) -> ackee_render::SkinParams {
+    ackee_render::SkinParams {
+        lobe_ratio: desc.lobe_ratio,
+        lobe_mix: desc.lobe_mix,
+        micro_tiling: desc.micro_tiling,
+        micro_strength: desc.micro_strength,
+        micro_fade: desc.micro_fade,
+        cavity_strength: desc.cavity_strength,
+        specular_occlusion: desc.specular_occlusion,
+        fuzz: desc.fuzz,
+        fuzz_bias: desc.fuzz_bias,
+        region_roughness: desc.region_roughness,
+        wrinkle_strength: desc.wrinkle_strength,
+    }
+}
+
+fn eye_params(desc: &ackee_scene::format::EyeDesc) -> ackee_render::EyeParams {
+    ackee_render::EyeParams {
+        iris_depth: desc.iris_depth,
+        cornea_ior: desc.cornea_ior,
+        iris_centre: desc.iris_centre,
+        iris_radius: desc.iris_radius,
+        limbus_width: desc.limbus_width,
+        texture_pupil: desc.texture_pupil,
+        pupil_min: desc.pupil_min,
+        pupil_max: desc.pupil_max,
+        pupil_override: desc.pupil_override,
+        caustic: desc.caustic,
+        veins: desc.veins,
+        occlusion_strength: desc.occlusion_strength,
+    }
+}
+
+fn teeth_params(desc: &ackee_scene::format::TeethDesc) -> ackee_render::TeethParams {
+    ackee_render::TeethParams {
+        back_darkening: desc.back_darkening,
+        gradient: desc.gradient,
+    }
+}
+
+/// How light scatters inside a material: the profile file it names, else the one its template
+/// is *made of*.
+///
+/// A face that named no profile would be a face that does not scatter, and a face that does
+/// not scatter is the plastic head the template exists to stop. So skin, an eye and teeth fall
+/// back to the measured profiles the renderer ships rather than to `None`, and every other
+/// template keeps falling back to nothing at all, exactly as it did.
+fn diffusion_profile(
+    asset_root: &Path,
+    material: &SceneMaterial,
+) -> Option<ackee_render::DiffusionProfile> {
+    let named = material
+        .skin
+        .as_ref()
+        .and_then(|skin| skin.profile.as_deref())
+        .or(material.diffusion.as_deref());
+    if let Some(file) = named {
+        match ackee_scene::format::DiffusionProfileDesc::load(&asset_root.join(file)) {
+            Ok(profile) => {
+                return Some(ackee_render::DiffusionProfile {
+                    scattering_distance: profile.scattering_distance,
+                    scattering_color: profile.scattering_color,
+                    transmission_tint: profile.transmission_tint,
+                    thickness_scale: profile.thickness_scale,
+                });
+            }
+            Err(error) => ackee_core::log::error!(%error, "cannot load a diffusion profile"),
+        }
+    }
+    match material.template {
+        MaterialTemplate::Skin => Some(ackee_render::DiffusionProfile::skin()),
+        // The sclera, for all three of the eye's primitives: they are one surface as far as
+        // the scattering is concerned.
+        t if t.is_eye() => Some(ackee_render::DiffusionProfile::sclera()),
+        MaterialTemplate::Teeth => Some(ackee_render::DiffusionProfile::teeth()),
+        _ => None,
+    }
+}
+
+/// The wrinkle drives a material asks for, in the renderer's terms.
+fn scene_wrinkles(material: Option<&SceneMaterial>) -> Vec<ackee_render::WrinkleDrive> {
+    material
+        .and_then(|m| m.skin.as_ref())
+        .map(|skin| {
+            skin.wrinkles
+                .iter()
+                .map(|drive| ackee_render::WrinkleDrive {
+                    map: drive.map,
+                    morph: drive.morph.clone(),
+                    gain: drive.gain,
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Resolves a skin material's wrinkle drives against the morph targets of the model wearing
+/// it, once, when the material is built or rebuilt.
+///
+/// **Which model.** A GPU material is shared by every entity that asks for the same thing, and
+/// the key ([`shared_material`]) has always carried the model path — so two models wearing one
+/// `*.material.ron` already get a material each, and each resolves the drives against its own
+/// morph list. A drive naming a shape a model has not got is kept and reads as zero, so a
+/// character whose rig is missing a brow shape loses the brow wrinkle and nothing else.
+fn resolve_wrinkles(
+    cache: &mut RenderAssetCache,
+    renderer: &mut Renderer,
+    handle: Handle<Material>,
+    material: Option<&SceneMaterial>,
+    model: Option<&Path>,
+) {
+    let drives = scene_wrinkles(material);
+    if drives.is_empty() {
+        return;
+    }
+    let names = model
+        .map(mesh_source)
+        .and_then(|path| Some(load_model(cache, &path)?.morph_names.clone()))
+        .unwrap_or_default();
+    renderer.set_material_wrinkles(handle, &drives, &names);
 }
 
 /// Loads an `.ies` photometric profile into the renderer's atlas and gives back its layer.
@@ -3906,10 +4112,15 @@ enum MaterialMap {
     Height,
     /// The tiled grain over the base normal map. glTF has none of these either.
     DetailNormal,
+    /// A face's own three, which ride in the emissive, clearcoat and sheen slots: the region
+    /// mask or the iris, the pores or the veins, and the wrinkle rows.
+    Region,
+    Micro,
+    Wrinkle,
 }
 
 impl MaterialMap {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 10] = [
         Self::BaseColor,
         Self::Normal,
         Self::MetallicRoughness,
@@ -3917,16 +4128,29 @@ impl MaterialMap {
         Self::Emissive,
         Self::Height,
         Self::DetailNormal,
+        Self::Region,
+        Self::Micro,
+        Self::Wrinkle,
     ];
 
-    fn color_space(self) -> ColorSpace {
+    /// Which colour space a map is decoded in.
+    ///
+    /// The template decides one of them. The region slot carries a mask for skin, which is
+    /// data and must not be transformed on its way in, and the iris for an eye, which is a
+    /// picture of an eye and must be. Everything else means the same thing whatever the
+    /// surface is.
+    fn color_space(self, template: MaterialTemplate) -> ColorSpace {
         match self {
             Self::BaseColor | Self::Emissive => ColorSpace::Srgb,
+            Self::Region if template == MaterialTemplate::Eye => ColorSpace::Srgb,
             Self::Normal
             | Self::MetallicRoughness
             | Self::Occlusion
             | Self::Height
-            | Self::DetailNormal => ColorSpace::Linear,
+            | Self::DetailNormal
+            | Self::Region
+            | Self::Micro
+            | Self::Wrinkle => ColorSpace::Linear,
         }
     }
 
@@ -3939,6 +4163,9 @@ impl MaterialMap {
             Self::Emissive => desc.emissive_map.as_deref(),
             Self::Height => desc.height_map.as_deref(),
             Self::DetailNormal => desc.detail_normal_map.as_deref(),
+            Self::Region => desc.region_map.as_deref(),
+            Self::Micro => desc.micro_map.as_deref(),
+            Self::Wrinkle => desc.wrinkle_map.as_deref(),
         }
     }
 
@@ -3949,9 +4176,9 @@ impl MaterialMap {
             Self::MetallicRoughness => material.metallic_roughness_texture,
             Self::Occlusion => material.occlusion_texture,
             Self::Emissive => material.emissive_texture,
-            // glTF has neither, so a model never supplies one and a scene material is the
-            // only way to a bumpy surface.
-            Self::Height | Self::DetailNormal => None,
+            // glTF has none of these, so a model never supplies one and a scene material is
+            // the only way to a bumpy surface or to a face.
+            Self::Height | Self::DetailNormal | Self::Region | Self::Micro | Self::Wrinkle => None,
         }
     }
 }

@@ -21,6 +21,15 @@ not have that". A side-car is only written when it has content, so an empty
 `shapes` map or an empty `levels` list never reaches disk. The `.glb` alone is a
 complete character.
 
+## What the cook does with them
+
+`ackee cook` puts every side-car in the pack beside the character that names it. The three RON
+ones are parsed, so a file that will not read fails the cook rather than the shipped game, and a
+`.ackhair` is copied byte for byte once its magic, its version and its length have been checked
+against its own header. A `*.creator.ron` recipe is **not** packed: it is what a character was
+made from rather than part of one, so it stays on disk beside the saves, and the cook report
+says so.
+
 ## Conventions
 
 - **Coordinates.** glTF's: right-handed, **+Y up**, −Z forward, metres. Blender

@@ -328,13 +328,24 @@ impl Gathered {
             (Some(desc), _) => {
                 let [r, g, b, _] = desc.base_color;
                 match desc.template {
-                    MaterialTemplate::Transparent => return Ok(()),
+                    // The two shells around an eye are alpha blended and, like every other
+                    // transparent surface, are not in the bake at all.
+                    MaterialTemplate::Transparent
+                    | MaterialTemplate::Tearline
+                    | MaterialTemplate::EyeOcclusion => return Ok(()),
                     MaterialTemplate::Unlit => Material {
                         albedo: Vec3::ZERO,
                         emissive: Vec3::new(r, g, b),
                         double_sided: desc.double_sided,
                     },
-                    MaterialTemplate::Lit | MaterialTemplate::Masked => Material {
+                    // A face bounces light as an opaque surface of its own base colour: the
+                    // bake has no scattering and does not need one to say how much light a
+                    // cheek throws at a wall.
+                    MaterialTemplate::Lit
+                    | MaterialTemplate::Masked
+                    | MaterialTemplate::Skin
+                    | MaterialTemplate::Eye
+                    | MaterialTemplate::Teeth => Material {
                         albedo: Vec3::new(r, g, b),
                         emissive: Vec3::from(desc.emissive),
                         double_sided: desc.double_sided,

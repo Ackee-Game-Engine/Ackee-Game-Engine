@@ -389,6 +389,11 @@ impl State {
         if mesh.colors.len() == mesh.positions.len() {
             out.colors = kept.iter().map(|&i| mesh.colors[i as usize]).collect();
         }
+        // A level of detail of a cape is still a cape: without the paint the solver would
+        // have nothing to let go of and the lower level would hang stiff.
+        if mesh.cloth.len() == mesh.positions.len() {
+            out.cloth = kept.iter().map(|&i| mesh.cloth[i as usize]).collect();
+        }
         for triangle in self.triangles.iter().flatten() {
             let moved = triangle
                 .map(|corner| index_of[&self.representative[self.resolve(corner) as usize]]);

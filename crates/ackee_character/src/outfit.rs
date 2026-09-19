@@ -23,65 +23,23 @@ use std::collections::BTreeSet;
 
 use ackee_asset::{AlphaMode, MaterialData, MeshData};
 use glam::Vec3;
-use serde::{Deserialize, Serialize};
 
 use crate::base::HumanBase;
 use crate::proxy::{self, ProxyBinding};
 use crate::surface::{Build, Chart, ring, smoothstep, superellipse};
 
-/// The suffix of a cloth side-car.
-pub const CLOTH_SUFFIX: &str = ".cloth.ron";
-
-/// How a mesh with cloth weights behaves, as `<stem>.cloth.ron` holds it.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ClothRegion {
-    /// The glTF mesh's name.
-    pub mesh: String,
-    pub stiffness: f32,
-    pub bending: f32,
-    pub damping: f32,
-    pub max_distance: f32,
-    pub self_collision: bool,
-    pub wind: f32,
-}
-
-impl ClothRegion {
-    /// The defaults the side-car reference gives, for a named mesh.
-    pub fn new(mesh: impl Into<String>) -> Self {
-        Self {
-            mesh: mesh.into(),
-            stiffness: 0.9,
-            bending: 0.2,
-            damping: 0.02,
-            max_distance: 0.15,
-            self_collision: false,
-            wind: 1.0,
-        }
-    }
-}
-
-/// A `<stem>.cloth.ron`.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct ClothSidecar {
-    pub regions: Vec<ClothRegion>,
-}
-
-impl ClothSidecar {
-    pub fn to_ron(&self) -> String {
-        let config = ron::ser::PrettyConfig::new().struct_names(false);
-        ron::ser::to_string_pretty(self, config).expect("cloth side-cars always serialize")
-    }
-}
+/// The side-car format itself lives beside the character file that names it, so the cook and
+/// the engine can read one without linking the creator that wrote it.
+pub use ackee_scene::character::{CLOTH_SUFFIX, ClothRegion, ClothSidecar};
 
 /// One outfit: a mesh around the base body, what it is made of, and what it hides.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Outfit {
     pub name: String,
     pub label: String,
-    /// The cloth in the base's rest pose. `uvs1` carries the cloth weight in its first
-    /// channel: 0 pins a vertex to the skin, 1 lets the solver have it.
+    /// The cloth in the base's rest pose. [`MeshData::cloth`] carries the paint: 0 pins a
+    /// vertex to the skin, 1 lets the solver have it. It rides in glTF's `_CLOTH` attribute,
+    /// which is what the side-car reference says a painted mesh carries.
     pub mesh: MeshData,
     pub material: MaterialData,
     /// Vertices of the base body this outfit covers, sorted.
@@ -174,7 +132,6 @@ fn casual(base: &HumanBase) -> Outfit {
         &keep,
         &thickness,
     );
-    outfit.mesh.uvs1 = vec![[0.0, 0.0]; outfit.mesh.positions.len()];
     bind(base, &mut outfit);
     outfit
 }
@@ -194,17 +151,14 @@ fn dress(base: &HumanBase, options: OutfitOptions) -> Outfit {
     let shell_vertices = outfit.mesh.positions.len();
     append(&mut outfit.mesh, skirt(options));
     // The bodice is pinned to the skin; the skirt is free, more so the further down it falls.
-    outfit.mesh.uvs1 = outfit
+    outfit.mesh.cloth = outfit
         .mesh
         .positions
         .iter()
         .enumerate()
-        .map(|(vertex, p)| {
-            if vertex < shell_vertices {
-                [0.0, 0.0]
-            } else {
-                [smoothstep(0.980, 0.640, p[1]), 0.0]
-            }
+        .map(|(vertex, p)| match vertex < shell_vertices {
+            true => 0.0,
+            false => smoothstep(0.980, 0.640, p[1]),
         })
         .collect();
     outfit.cloth = Some(ClothRegion {
@@ -231,7 +185,6 @@ fn jacket(base: &HumanBase) -> Outfit {
         &keep,
         &thickness,
     );
-    outfit.mesh.uvs1 = vec![[0.0, 0.0]; outfit.mesh.positions.len()];
     bind(base, &mut outfit);
     outfit
 }
@@ -380,9 +333,9 @@ pub fn rebind(base: &HumanBase, outfit: &mut Outfit) {
     bind(base, outfit);
 }
 
-/// The cloth weight of each of an outfit's vertices, from the channel `uvs1` carries it in.
+/// The cloth paint of each of an outfit's vertices.
 pub fn cloth_weights(mesh: &MeshData) -> Vec<f32> {
-    mesh.uvs1.iter().map(|uv| uv[0]).collect()
+    mesh.cloth.clone()
 }
 
 /// The outfits of a library by name, for a recipe to be checked against.
@@ -441,7 +394,15 @@ mod tests {
                 outfit.name
             );
             assert_eq!(outfit.binding.len(), outfit.mesh.positions.len());
-            assert_eq!(outfit.mesh.uvs1.len(), outfit.mesh.positions.len());
+            // Only what simulates is painted: a mesh with no `_CLOTH` attribute does not
+            // simulate, whatever the side-car says, so an unpainted shirt costs no bytes.
+            assert_eq!(
+                outfit.mesh.cloth.len(),
+                match outfit.has_cloth() {
+                    true => outfit.mesh.positions.len(),
+                    false => 0,
+                }
+            );
             assert!(!outfit.hides.is_empty(), "{} hides nothing", outfit.name);
             assert!(outfit.hides.windows(2).all(|pair| pair[0] < pair[1]));
         }

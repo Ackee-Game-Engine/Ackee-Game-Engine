@@ -693,6 +693,38 @@ pub enum MaterialTemplate {
     /// Lit and alpha-blended, drawn after opaque surfaces from back to front. Casts no
     /// shadows.
     Transparent,
+    /// Skin: it scatters, its specular is two lobes rather than one, and it has pores,
+    /// wrinkles and peach fuzz. Drawn by the lit pipeline; what changes is the shading.
+    Skin,
+    /// An eye: one mesh, with the iris seen through a refracting cornea.
+    Eye,
+    /// Teeth: a short scattering profile, darkening towards the back of the mouth.
+    Teeth,
+    /// The wet strip where the lid meets the eye: specular only, and alpha blended.
+    Tearline,
+    /// A transparent shell over the eye that darkens what is behind it, standing in for the
+    /// contact shadow the lid casts.
+    EyeOcclusion,
+}
+
+impl MaterialTemplate {
+    /// Whether this template shades a face rather than an ordinary surface.
+    ///
+    /// The five that do take over three of the texture slots ([`MaterialDesc::region_map`] and
+    /// its two neighbours), which is why so much of the validation below turns on this one
+    /// question.
+    pub fn is_face(self) -> bool {
+        !matches!(
+            self,
+            Self::Lit | Self::Unlit | Self::Masked | Self::Transparent
+        )
+    }
+
+    /// Whether this template is one of the eye's three primitives, which share their
+    /// parameters.
+    pub fn is_eye(self) -> bool {
+        matches!(self, Self::Eye | Self::Tearline | Self::EyeOcclusion)
+    }
 }
 
 /// A material: inline in a scene or prefab, or a `*.material.ron` file named by `asset`.
@@ -804,6 +836,202 @@ pub struct MaterialDesc {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[reflect(asset, label = "Diffusion profile")]
     pub diffusion: Option<String>,
+    /// Skin's own parameters, for a `Skin` material. A material that names none still
+    /// scatters and still has two specular lobes, which is most of the difference between
+    /// skin and a plastic ball of the same colour.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[reflect(skip)]
+    pub skin: Option<SkinDesc>,
+    /// The eye's, shared by `Eye`, `Tearline` and `EyeOcclusion`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[reflect(skip)]
+    pub eye: Option<EyeDesc>,
+    /// Teeth's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[reflect(skip)]
+    pub teeth: Option<TeethDesc>,
+    /// The slot the emissive map would have taken. `Skin`: the region mask, one region per
+    /// channel. `Eye`: the iris, sampled where the refracted view lands on it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[reflect(asset, label = "Region map")]
+    pub region_map: Option<String>,
+    /// The slot the clearcoat map would have taken. `Skin`: the tiling pore normal, in X and
+    /// Y. `Eye`: the vein map, in red.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[reflect(asset, label = "Micro map")]
+    pub micro_map: Option<String>,
+    /// The slot the sheen map would have taken: three wrinkle normal maps stacked in rows,
+    /// X and Y of each row its normal and the blue its region. `Skin` only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[reflect(asset, label = "Wrinkle map")]
+    pub wrinkle_map: Option<String>,
+}
+
+/// How many wrinkle maps one skin material blends: the rows of a single wrinkle texture.
+///
+/// The same three the renderer has room for. It is repeated here rather than imported because
+/// a scene file is parsed where no renderer exists, and a number a file can be wrong about is
+/// a number this crate has to know.
+pub const WRINKLE_MAPS: usize = 3;
+
+/// `skin:` -- what a `Skin` material is, beyond its maps.
+///
+/// The defaults are a bare face with no maps at all, and they are the renderer's own: a
+/// material that writes none of these is still skin, and one that writes a few changes only
+/// those. Every length is in the units the field's comment gives, and nothing here is a
+/// texture: the maps are named on the material itself.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SkinDesc {
+    /// The second specular lobe's roughness, as a multiple of `roughness`. Skin's specular is
+    /// a thin oil film over a much rougher layer and does not fit one lobe.
+    pub lobe_ratio: f32,
+    /// How much of the specular is that broad second lobe.
+    pub lobe_mix: f32,
+    /// How many times the pore normal tiles across the base UVs.
+    pub micro_tiling: f32,
+    /// How strongly the pore normal counts, 0 to 1.
+    pub micro_strength: f32,
+    /// How far away, in metres, the pores have faded out entirely. A normal map below a pixel
+    /// is noise that crawls, so it is faded rather than filtered.
+    pub micro_fade: f32,
+    /// How strongly the cavity factor (the occlusion map's green) darkens the specular in the
+    /// creases.
+    pub cavity_strength: f32,
+    /// How strongly occlusion darkens the reflection of the environment, 0 to 1.
+    pub specular_occlusion: f32,
+    /// Peach fuzz: the weight of the sheen lobe over the skin, and how tightly it hugs the
+    /// silhouette.
+    pub fuzz: f32,
+    pub fuzz_bias: f32,
+    /// What each channel of the region mask does to the roughness, as a multiplier: red,
+    /// green, blue, alpha.
+    pub region_roughness: [f32; 4],
+    /// How strongly the wrinkle normals count once their weights have driven them.
+    pub wrinkle_strength: f32,
+    /// Which morph target drives each row of the wrinkle map. A brow furrows because a brow
+    /// shape fired, not because a slider somewhere says "furrow".
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub wrinkles: Vec<WrinkleDesc>,
+    /// A `*.diffusion.ron` profile for the scattering, overriding the material's own
+    /// `diffusion`. Without either, skin scatters through the renderer's built-in skin
+    /// profile rather than through nothing at all, which is the whole point of the template.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
+}
+
+impl Default for SkinDesc {
+    /// The renderer's `SkinParams::default`, field for field.
+    fn default() -> Self {
+        Self {
+            lobe_ratio: 2.5,
+            lobe_mix: 0.15,
+            micro_tiling: 24.0,
+            micro_strength: 0.0,
+            micro_fade: 2.0,
+            cavity_strength: 1.0,
+            specular_occlusion: 1.0,
+            fuzz: 0.0,
+            fuzz_bias: 3.0,
+            region_roughness: [1.0; 4],
+            wrinkle_strength: 1.0,
+            wrinkles: Vec::new(),
+            profile: None,
+        }
+    }
+}
+
+/// One row of the wrinkle map and the shape that drives it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WrinkleDesc {
+    /// Which of the [`WRINKLE_MAPS`] rows this drives.
+    pub map: usize,
+    /// The morph target's name, as the model spells it.
+    pub morph: String,
+    /// What the weight is multiplied by on its way to the map. A brow that creases before the
+    /// shape is halfway takes a gain above one.
+    #[serde(default = "one")]
+    pub gain: f32,
+}
+
+/// `eye:` -- the eye, and the tearline and occlusion shells around it.
+///
+/// The lengths are in the mesh's UV units rather than in metres, because what the shader
+/// offsets is a UV and an eyeball is close enough to a sphere that the two are proportional
+/// over the iris.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct EyeDesc {
+    /// How far behind the cornea the iris plane sits, in UV units.
+    pub iris_depth: f32,
+    /// The cornea's index of refraction. 1.376 is the measured human value.
+    pub cornea_ior: f32,
+    /// Where the iris sits in the mesh's UVs, and how big it is.
+    pub iris_centre: [f32; 2],
+    pub iris_radius: f32,
+    /// How wide the dark ring at the iris's edge is, in UV units.
+    pub limbus_width: f32,
+    /// The pupil radius the iris texture was painted with, as a fraction of `iris_radius`.
+    pub texture_pupil: f32,
+    /// The narrowest and widest the pupil goes, as fractions of `iris_radius`.
+    pub pupil_min: f32,
+    pub pupil_max: f32,
+    /// A fixed pupil for a shot that wants one; without it the light decides.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pupil_override: Option<f32>,
+    /// How brightly the light focused through the cornea falls on the far side of the iris.
+    pub caustic: f32,
+    /// How strongly the vein map darkens and reddens the sclera.
+    pub veins: f32,
+    /// `EyeOcclusion` only: how much of what is behind the shell survives at its darkest.
+    pub occlusion_strength: f32,
+}
+
+impl Default for EyeDesc {
+    /// The renderer's `EyeParams::default`, field for field.
+    fn default() -> Self {
+        Self {
+            iris_depth: 0.09,
+            cornea_ior: 1.376,
+            iris_centre: [0.5, 0.5],
+            iris_radius: 0.3,
+            limbus_width: 0.04,
+            texture_pupil: 0.35,
+            pupil_min: 0.17,
+            pupil_max: 0.66,
+            pupil_override: None,
+            caustic: 0.6,
+            veins: 0.0,
+            occlusion_strength: 0.6,
+        }
+    }
+}
+
+/// `teeth:` -- teeth.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TeethDesc {
+    /// How much darker the back of the mouth is than the front, 0 to 1. Without it a molar
+    /// behind a closed lip glows, which is the one thing that gives a digital head away in a
+    /// wide shot.
+    pub back_darkening: f32,
+    /// Where along the second UV coordinate the darkening begins and where it is complete.
+    pub gradient: [f32; 2],
+}
+
+impl Default for TeethDesc {
+    /// The renderer's `TeethParams::default`, field for field.
+    fn default() -> Self {
+        Self {
+            back_darkening: 0.75,
+            gradient: [0.35, 0.95],
+        }
+    }
+}
+
+fn one() -> f32 {
+    1.0
 }
 
 /// `*.diffusion.ron`: how light scatters inside a material.
@@ -980,6 +1208,10 @@ impl MaterialDesc {
                 message: "a material file can't use another material file (`asset`)".into(),
             });
         }
+        material.validate().map_err(|message| SceneError::Parse {
+            path: path.into(),
+            message,
+        })?;
         Ok(material)
     }
 
@@ -988,9 +1220,93 @@ impl MaterialDesc {
         ron::ser::to_string_pretty(self, config).expect("materials always serialize")
     }
 
+    /// What can be checked without opening the files the material names.
+    ///
+    /// The face templates are worth checking hard, because every mistake they invite is silent
+    /// at run time: a `skin` block on a `Lit` material would simply never be read, and a
+    /// wrinkle drive naming a fourth map would drive nothing. Both are typing errors, and a
+    /// typing error that shows as "the face looks slightly wrong" costs an afternoon.
+    pub fn validate(&self) -> Result<(), String> {
+        let template = self.template;
+        let only_on = |section: &str, wanted: &str| {
+            format!("`{section}` is for a `{wanted}` material, and this one is `{template:?}`")
+        };
+        if self.skin.is_some() && template != MaterialTemplate::Skin {
+            return Err(only_on("skin", "Skin"));
+        }
+        if self.eye.is_some() && !template.is_eye() {
+            return Err(only_on("eye", "Eye"));
+        }
+        if self.teeth.is_some() && template != MaterialTemplate::Teeth {
+            return Err(only_on("teeth", "Teeth"));
+        }
+        // The three repurposed slots. Teeth, the tearline and the occlusion shell shade from
+        // the first four maps alone, and a standard material has these slots under their own
+        // names (`emissive_map`, and the layers' own), so naming one here means the template
+        // is not the one that was meant.
+        let face_map = |file: &Option<String>, field: &str, kinds: &str, wanted: bool| match file
+            .is_some()
+            && !wanted
+        {
+            true => Err(format!(
+                "`{field}` is read by a {kinds} material, and this one is `{template:?}`"
+            )),
+            false => Ok(()),
+        };
+        face_map(
+            &self.region_map,
+            "region_map",
+            "`Skin` or `Eye`",
+            matches!(template, MaterialTemplate::Skin | MaterialTemplate::Eye),
+        )?;
+        face_map(
+            &self.micro_map,
+            "micro_map",
+            "`Skin` or `Eye`",
+            matches!(template, MaterialTemplate::Skin | MaterialTemplate::Eye),
+        )?;
+        face_map(
+            &self.wrinkle_map,
+            "wrinkle_map",
+            "`Skin`",
+            template == MaterialTemplate::Skin,
+        )?;
+        if let Some(skin) = &self.skin {
+            for drive in &skin.wrinkles {
+                if drive.map >= WRINKLE_MAPS {
+                    return Err(format!(
+                        "a wrinkle drive names map {}; a skin material has {WRINKLE_MAPS} of \
+                         them, numbered 0 to {}",
+                        drive.map,
+                        WRINKLE_MAPS - 1
+                    ));
+                }
+                if drive.morph.trim().is_empty() {
+                    return Err(format!(
+                        "the wrinkle drive on map {} names no morph target",
+                        drive.map
+                    ));
+                }
+                if !drive.gain.is_finite() {
+                    return Err(format!(
+                        "the wrinkle drive for `{}` has a gain of {}",
+                        drive.morph, drive.gain
+                    ));
+                }
+            }
+            if !skin.wrinkles.is_empty() && self.wrinkle_map.is_none() {
+                return Err(
+                    "a skin material drives wrinkles but names no `wrinkle_map` to drive".into(),
+                );
+            }
+        }
+        Ok(())
+    }
+
     /// The texture files the material names, in this order: base colour, normal,
-    /// metallic-roughness, occlusion, emissive, height and detail normal.
-    pub fn texture_files(&self) -> [Option<&str>; 7] {
+    /// metallic-roughness, occlusion, emissive, height, detail normal, and then the three a
+    /// face takes over -- the region mask or iris, the pores or veins, and the wrinkles.
+    pub fn texture_files(&self) -> [Option<&str>; 10] {
         [
             self.texture.as_deref(),
             self.normal_map.as_deref(),
@@ -999,6 +1315,17 @@ impl MaterialDesc {
             self.emissive_map.as_deref(),
             self.height_map.as_deref(),
             self.detail_normal_map.as_deref(),
+            self.region_map.as_deref(),
+            self.micro_map.as_deref(),
+            self.wrinkle_map.as_deref(),
+        ]
+    }
+
+    /// The `*.diffusion.ron` profiles the material names: its own, and skin's override.
+    pub fn diffusion_files(&self) -> [Option<&str>; 2] {
+        [
+            self.diffusion.as_deref(),
+            self.skin.as_ref().and_then(|s| s.profile.as_deref()),
         ]
     }
 }
@@ -1031,6 +1358,12 @@ impl Default for MaterialDesc {
             emissive_parameter: None,
             layers: MaterialLayersDesc::default(),
             diffusion: None,
+            skin: None,
+            eye: None,
+            teeth: None,
+            region_map: None,
+            micro_map: None,
+            wrinkle_map: None,
         }
     }
 }
@@ -3351,7 +3684,7 @@ mod tests {
         .unwrap();
         assert_eq!(brick.height_scale, 0.04);
         assert_eq!(
-            brick.texture_files()[5..],
+            brick.texture_files()[5..7],
             [Some("brick/height.png"), Some("brick/grain.png")],
         );
         assert_eq!(MaterialDesc::parse(&brick.to_ron(), path).unwrap(), brick);
@@ -3364,7 +3697,7 @@ mod tests {
             !text.contains("height") && !text.contains("detail"),
             "{text}",
         );
-        assert_eq!(plain.texture_files()[5..], [None, None]);
+        assert_eq!(plain.texture_files()[5..7], [None, None]);
         assert_eq!(
             (
                 plain.height_scale,
@@ -3374,6 +3707,191 @@ mod tests {
             (0.05, 8.0, 0.0),
             "the renderer's own defaults, and a detail normal off until it is asked for",
         );
+    }
+
+    /// A face is five materials, and all five have to survive the trip to disk and back with
+    /// every number they were written with.
+    #[test]
+    fn a_face_material_round_trips_through_its_file() {
+        let path = Path::new("face.material.ron");
+        let skin = MaterialDesc::parse(
+            r#"(
+                template: Skin,
+                base_color: (0.78, 0.6, 0.52, 1.0),
+                roughness: 0.42,
+                diffusion: Some("materials/skin.diffusion.ron"),
+                skin: Some((
+                    micro_strength: 0.6,
+                    fuzz: 0.2,
+                    region_roughness: (0.75, 1.0, 1.15, 1.0),
+                    wrinkles: [
+                        (map: 0, morph: "browInnerUp"),
+                        (map: 1, morph: "noseSneerLeft", gain: 1.2),
+                    ],
+                )),
+                region_map: Some("face/regions.png"),
+                micro_map: Some("face/pores.png"),
+                wrinkle_map: Some("face/wrinkles.png"),
+            )"#,
+            path,
+        )
+        .unwrap();
+        let params = skin.skin.as_ref().unwrap();
+        assert_eq!(params.micro_strength, 0.6);
+        // Everything the file left out is the renderer's own default, not zero.
+        assert_eq!((params.lobe_ratio, params.lobe_mix), (2.5, 0.15));
+        assert_eq!(params.micro_tiling, 24.0);
+        assert_eq!(params.wrinkle_strength, 1.0);
+        // And a drive that says nothing about gain drives at one.
+        assert_eq!(params.wrinkles[0].gain, 1.0);
+        assert_eq!(params.wrinkles[1].morph, "noseSneerLeft");
+        assert_eq!(
+            skin.texture_files()[7..],
+            [
+                Some("face/regions.png"),
+                Some("face/pores.png"),
+                Some("face/wrinkles.png")
+            ]
+        );
+        assert_eq!(MaterialDesc::parse(&skin.to_ron(), path).unwrap(), skin);
+
+        let eye = MaterialDesc::parse(
+            r#"(
+                template: Eye,
+                texture: Some("face/sclera.png"),
+                region_map: Some("face/iris.png"),
+                eye: Some((iris_radius: 0.28, veins: 0.4, pupil_override: Some(0.3))),
+            )"#,
+            path,
+        )
+        .unwrap();
+        let params = eye.eye.as_ref().unwrap();
+        assert_eq!((params.iris_radius, params.veins), (0.28, 0.4));
+        assert_eq!(params.pupil_override, Some(0.3));
+        assert_eq!(params.cornea_ior, 1.376);
+        assert_eq!(MaterialDesc::parse(&eye.to_ron(), path).unwrap(), eye);
+
+        let teeth = MaterialDesc::parse(
+            r#"(template: Teeth, teeth: Some((back_darkening: 0.8)))"#,
+            path,
+        )
+        .unwrap();
+        assert_eq!(teeth.teeth.as_ref().unwrap().gradient, [0.35, 0.95]);
+        assert_eq!(MaterialDesc::parse(&teeth.to_ron(), path).unwrap(), teeth);
+
+        // The two shells around an eye share the eye's parameters and add no maps.
+        for template in ["Tearline", "EyeOcclusion"] {
+            let shell = MaterialDesc::parse(
+                &format!("(template: {template}, eye: Some((occlusion_strength: 0.4)))"),
+                path,
+            )
+            .unwrap();
+            assert!(shell.template.is_eye() && shell.template.is_face());
+            assert_eq!(MaterialDesc::parse(&shell.to_ron(), path).unwrap(), shell);
+        }
+    }
+
+    /// Every one of these is silent at run time, which is why it is loud at parse time.
+    #[test]
+    fn a_face_material_that_cannot_mean_what_it_says_is_refused() {
+        let path = Path::new("wrong.material.ron");
+        let refused = |text: &str, wanted: &str| {
+            let error = MaterialDesc::parse(text, path).unwrap_err().to_string();
+            assert!(error.contains(wanted), "{error}");
+        };
+        refused("(skin: Some(()))", "`skin` is for a `Skin` material");
+        refused("(template: Skin, eye: Some(()))", "`eye` is for a `Eye`");
+        refused(
+            "(template: Lit, teeth: Some(()))",
+            "`teeth` is for a `Teeth`",
+        );
+        refused(
+            r#"(template: Teeth, wrinkle_map: Some("w.png"))"#,
+            "`wrinkle_map` is read by a `Skin` material",
+        );
+        refused(
+            r#"(template: Lit, region_map: Some("r.png"))"#,
+            "`region_map` is read by a `Skin` or `Eye` material",
+        );
+        refused(
+            r#"(template: Skin, wrinkle_map: Some("w.png"),
+                skin: Some((wrinkles: [(map: 3, morph: "browInnerUp")])))"#,
+            "a wrinkle drive names map 3",
+        );
+        refused(
+            r#"(template: Skin, skin: Some((wrinkles: [(map: 0, morph: "browInnerUp")])))"#,
+            "names no `wrinkle_map`",
+        );
+        refused(
+            r#"(template: Skin, wrinkle_map: Some("w.png"),
+                skin: Some((wrinkles: [(map: 0, morph: "")])))"#,
+            "names no morph target",
+        );
+        // The eye's own shells may carry the eye block, and a plain material carries none.
+        assert!(MaterialDesc::parse("(template: Tearline, eye: Some(()))", path).is_ok());
+        assert!(MaterialDesc::parse("(roughness: 0.9)", path).is_ok());
+    }
+
+    /// A material written before any of this existed writes exactly what it wrote before: the
+    /// new sections are all optional and none of them appears until a face asks for one.
+    #[test]
+    fn a_material_without_a_face_says_nothing_about_faces() {
+        let path = Path::new("gold.material.ron");
+        let gold = MaterialDesc::parse("(metallic: 1.0, roughness: 0.25)", path).unwrap();
+        let text = gold.to_ron();
+        for absent in ["skin", "eye", "teeth", "region_map", "micro_map", "wrinkle"] {
+            assert!(!text.contains(absent), "`{absent}` in {text}");
+        }
+        assert_eq!(gold.texture_files()[7..], [None, None, None]);
+        assert_eq!(gold.diffusion_files(), [None, None]);
+    }
+
+    /// The materials the samples ship are the compatibility test that matters: a face template
+    /// nobody asked for must not change a single one of them. Each still parses, and the text
+    /// it serializes to is the text it serialized to before -- which is what a round trip
+    /// through the editor writes back to disk.
+    #[test]
+    fn every_material_the_samples_ship_still_parses_and_writes_the_same_text() {
+        fn material_files(dir: &Path, found: &mut Vec<std::path::PathBuf>) {
+            let Ok(entries) = std::fs::read_dir(dir) else {
+                return;
+            };
+            let mut entries: Vec<_> = entries.flatten().map(|e| e.path()).collect();
+            entries.sort();
+            for path in entries {
+                if path.is_dir() {
+                    material_files(&path, found);
+                } else if path.to_string_lossy().ends_with(".material.ron") {
+                    found.push(path);
+                }
+            }
+        }
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples");
+        let mut files = Vec::new();
+        material_files(&root, &mut files);
+        assert!(!files.is_empty(), "no sample materials under {root:?}");
+        for path in files {
+            let text = std::fs::read_to_string(&path).unwrap();
+            let material = MaterialDesc::parse(&text, &path).unwrap();
+            let written = material.to_ron();
+            assert_eq!(
+                MaterialDesc::parse(&written, &path).unwrap(),
+                material,
+                "`{}` does not survive a round trip",
+                path.display()
+            );
+            assert_eq!(
+                MaterialDesc::parse(&written, &path).unwrap().to_ron(),
+                written,
+                "`{}` writes different text the second time",
+                path.display()
+            );
+            assert!(
+                !material.template.is_face() && material.skin.is_none(),
+                "`{}` is not a face and should not have become one",
+                path.display()
+            );
+        }
     }
 
     const SCENE: &str = r#"(

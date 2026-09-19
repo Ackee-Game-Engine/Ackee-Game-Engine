@@ -261,6 +261,8 @@ material: Some((
 | `Unlit` | Opaque, base color plus emissive, ignoring lights |
 | `Masked` | Lit, with texels whose alpha is below `alpha_cutoff` (default 0.5) cut out, in its shadow too |
 | `Transparent` | Lit and alpha-blended by base color alpha, after opaque surfaces, back to front; casts no shadow |
+| `Skin`, `Eye`, `Teeth` | Opaque, shaded as what a face is made of rather than as metallic-roughness; see [Skin, eyes and teeth](#skin-eyes-and-teeth) |
+| `Tearline`, `EyeOcclusion` | The two alpha-blended shells around an eye |
 
 `double_sided: true` draws back faces too, shaded as if they faced the camera. glTF files map
 `OPAQUE`, `MASK` and `BLEND` to `Lit`, `Masked` and `Transparent`. `normal_scale` and
@@ -416,6 +418,17 @@ material: Some((
     wrinkle_map: Some("face/wrinkles.png"),
 )),
 ```
+
+Every field of `skin`, `eye` and `teeth` has a default, so a material writes only what it
+changes; a file that names the block and nothing in it is still skin. `skin` belongs to a `Skin`
+material, `eye` to an `Eye`, a `Tearline` or an `EyeOcclusion` and `teeth` to a `Teeth`, and
+naming one on any other template is refused when the file is read rather than ignored when it is
+drawn. So is a wrinkle drive naming a map above 2, or drives with no `wrinkle_map` to drive.
+
+A face scatters whether or not it names a profile: `diffusion` (or `skin: (profile: ...)`, which
+overrides it) names a `*.diffusion.ron`, and without one the material takes the built-in profile
+of what it is — skin, sclera or teeth. A `Skin` material with no profile still scatters like
+skin, which is the point of the template.
 
 **`Skin`** scatters through a diffusion profile (`DiffusionProfile::skin()` is the built-in one:
 4.4, 1.6 and 0.9 millimetres per channel, from d'Eon and Luebke's three-layer fit and

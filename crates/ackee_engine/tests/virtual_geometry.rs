@@ -45,6 +45,7 @@ fn cook(assets: &Path, pack: &Path, cache: Option<&Path>) -> Result<CookReport, 
             input: None,
             compress_textures: false,
             cache: cache.map(Path::to_owned),
+            ..Default::default()
         },
         pack,
     )
@@ -298,6 +299,7 @@ fn the_gallery_cooks_and_draws() {
             // The statues take a while to cluster; a second run of the test should not pay for
             // it again.
             cache: Some(scratch.parent().unwrap().join("gallery-cache")),
+            ..Default::default()
         },
         &pack,
     )

@@ -124,7 +124,11 @@ Cooking reads everything in the asset directory (the startup scene's directory) 
 - **Other textures** (sprites, particles, UI images) are checked and stored as they are.
   **Sounds**, fonts and other data files are copied. Text and uncompressed data is compressed
   with LZ4.
-- **`saves/`**, hidden files and unknown file types are left out; the cook output lists them.
+- **Characters** take their side-cars with them: `*.shapes.ron`, `*.lods.ron` and `*.cloth.ron`
+  are parsed, and a `*.ackhair` groom is copied byte for byte once its magic, version and length
+  have been checked against its own header. Every file a `*.character.ron` names must exist.
+- **`saves/`**, hidden files, `*.creator.ron` character recipes and unknown file types are left
+  out; the cook output lists them with the reason.
 
 Block compression is lossy: packaged frames differ slightly from the loose files. To ship
 uncompressed textures, which render exactly like the loose files, set this in `ackee.toml`:
@@ -132,7 +136,15 @@ uncompressed textures, which render exactly like the loose files, set this in `a
 ```toml
 [cook]
 compress_textures = false
+quantize_meshes = true      # snap character meshes onto the cooked format's 16-bit grids
+compress_animations = false # drop animation keys nobody can see; lossy, so off by default
 ```
+
+`quantize_meshes` touches only character meshes — those with morph targets or more than four
+influences — and is most of what makes a character small. `compress_animations` is lossy in the
+same way block compression is, and defaults to **off** because `ackee parity` compares a
+packaged run against a loose-file run byte for byte; see
+[project files](reference/project-files.md#cook).
 
 Cooking is deterministic: the same assets always produce the same pack.
 

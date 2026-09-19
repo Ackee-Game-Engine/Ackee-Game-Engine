@@ -5,8 +5,13 @@
 //! the morphed body with the hidden triangles taken out, the outfits fitted to it, the
 //! generated skin and eyes as embedded images, the fifty-two ARKit shapes, the skeleton and the
 //! base's clips. Beside it go the levels of detail, a ragdoll, a retarget profile, a rig, the
-//! grooms re-rooted onto the new scalp, the shape and cloth side-cars, a `*.character.ron` that
+//! grooms re-rooted onto the new scalp, the shape and cloth side-cars, the skin, eye and teeth
+//! materials with the maps they name, the recipe it was baked from, a `*.character.ron` that
 //! names all of it, and a `LICENSES.md`.
+//!
+//! **Where it goes.** A `*.character.ron` and a `*.material.ron` name their files relative to
+//! the *asset directory*, and a bake names its own by their bare names, so what comes out is a
+//! group of files that belongs at the root of one.
 //!
 //! **Byte-identical, twice and everywhere.** Nothing in the path from a recipe to these bytes
 //! reads the clock, draws from a random source, starts a thread or iterates a hash map, and
@@ -14,9 +19,10 @@
 //! and a character can be committed.
 //!
 //! **Size.** The budget is 8 MiB for a character at 1K maps: the glTF, its two levels of
-//! detail and every side-car together. The pack's own sample comes to 6.3 MiB of that, most of
-//! it the three embedded PNGs at each level. [`BakedCharacter::total_bytes`] is what to measure
-//! it with, and the generator prints it.
+//! detail and every side-car together. The pack's own sample comes to 6.78 MiB of that across
+//! 21 files: the embedded PNGs at each level, and the four written loose beside the character
+//! for its material files to name. [`BakedCharacter::total_bytes`] is what to measure it with,
+//! and the generator prints it.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -323,6 +329,18 @@ pub fn bake(
         grooms.push((file, pack.groom_joint(&groom.name).to_owned()));
     }
 
+    // The skin, eyes and teeth as materials the engine can shade as what they are. The maps go
+    // beside them as PNGs, because a `*.material.ron` names files rather than reaching into a
+    // glTF's image list; the glb keeps its own embedded copies so that the `.glb` on its own is
+    // still a whole character.
+    let materials = face_materials(&stem, &maps, options, &mut files);
+
+    // The recipe it was baked from, so the creator can reopen this character rather than
+    // rebuild it from memory. The cook leaves it out of the pack: it is what a character was
+    // made from, not part of one.
+    let recipe_file = format!("{stem}{}", crate::recipe::CREATOR_SUFFIX);
+    files.insert(recipe_file.clone(), recipe.to_ron().into_bytes());
+
     // The file that names all of it.
     let asset = CharacterAsset {
         model: format!("{stem}.glb"),
@@ -352,7 +370,7 @@ pub fn bake(
         } else {
             vec![format!("{stem}{}", outfit::CLOTH_SUFFIX)]
         },
-        materials: BTreeMap::new(),
+        materials,
         variant: None,
         face: Some(CharacterFace {
             map: None,
@@ -364,7 +382,7 @@ pub fn bake(
         morphs: BTreeMap::new(),
         events: BTreeMap::new(),
         root_motion: false,
-        recipe: None,
+        recipe: Some(recipe_file),
         shapes: Some(format!("{stem}{}", crate::arkit::SHAPES_SUFFIX)),
     };
     files.insert(
@@ -387,6 +405,115 @@ pub fn bake(
 
 /// The material index the skin wears, which is the one the generated base gives it.
 const SKIN_MATERIAL: usize = 0;
+
+/// The `*.material.ron` files a baked character wears, and the PNGs they name.
+///
+/// The glTF materials say metallic-roughness, which is what glTF has; these say skin, an eye
+/// and teeth, which is what a face is. The difference is the whole of the difference between a
+/// head and a mannequin's head, and it cannot live in the glb because glTF has no word for it.
+///
+/// The maps are written beside the material files rather than pulled out of the glb, because a
+/// material file names files. The glb keeps its embedded copies: a `.glb` opened on its own is
+/// still a whole character, and the copies cost a fraction of what the levels of detail do.
+///
+/// Returns the map for `CharacterAsset::materials`, keyed by the glTF material's name -- which
+/// is how a character says "whatever wears `Skin`, wear this instead", and is why a level of
+/// detail gets the same treatment without naming anything.
+fn face_materials(
+    stem: &str,
+    maps: &skin::SkinMaps,
+    options: &BakeOptions,
+    files: &mut BTreeMap<String, Vec<u8>>,
+) -> BTreeMap<String, String> {
+    let base_colour = format!("{stem}_skin_base_colour.png");
+    let orm = format!("{stem}_skin_occlusion_roughness.png");
+    let pores = format!("{stem}_skin_pores.png");
+    let eye = format!("{stem}_eye.png");
+    for (name, image) in [
+        (&base_colour, &maps.base_colour),
+        (&orm, &maps.occlusion_roughness),
+        (&pores, &maps.micro_normal),
+        (&eye, &maps.iris),
+    ] {
+        files.insert(name.clone(), png(image));
+    }
+
+    let skin = ackee_scene::format::MaterialDesc {
+        template: ackee_scene::format::MaterialTemplate::Skin,
+        base_color: [1.0; 4],
+        texture: Some(base_colour),
+        // Occlusion in red and roughness in green, which is one image read twice.
+        metallic_roughness_map: Some(orm.clone()),
+        occlusion_map: Some(orm),
+        metallic: 0.0,
+        // The preset's roughness is painted into the map's green, varying over the body, so
+        // the factor is one and the map decides.
+        roughness: 1.0,
+        micro_map: Some(pores),
+        skin: Some(ackee_scene::format::SkinDesc {
+            // The same repeat the glb's second UV set bakes in, done in the shader instead.
+            micro_tiling: options.micro_tiling,
+            micro_strength: 0.6,
+            // A cheek is oilier than a forehead by a little, and this is the little. Without a
+            // region mask the four numbers all apply at once, so they stay at one.
+            fuzz: 0.25,
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let eyes = ackee_scene::format::MaterialDesc {
+        template: ackee_scene::format::MaterialTemplate::Eye,
+        base_color: [1.0; 4],
+        // One generated image is both: the white of the eye where the shader wants a sclera,
+        // and the iris where it wants an iris, painted in the place the eye's own chart puts
+        // it. So the same file goes in both slots and each samples its own part of it.
+        texture: Some(eye.clone()),
+        region_map: Some(eye),
+        roughness: 0.12,
+        eye: Some(ackee_scene::format::EyeDesc {
+            // Where the generated chart actually puts the iris, rather than the middle of a
+            // square. The chart is an ellipse and the shader's iris is a circle, so the
+            // narrower of the two radii is the one that keeps the iris inside the eye.
+            iris_centre: crate::figure::IRIS_CENTRE,
+            iris_radius: crate::figure::IRIS_RADIUS[0],
+            veins: 0.0,
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let teeth = ackee_scene::format::MaterialDesc {
+        template: ackee_scene::format::MaterialTemplate::Teeth,
+        base_color: [0.94, 0.92, 0.88, 1.0],
+        metallic: 0.0,
+        roughness: 0.30,
+        teeth: Some(Default::default()),
+        ..Default::default()
+    };
+    let mut named = BTreeMap::new();
+    for (material_name, desc) in [("Skin", skin), ("Eyes", eyes), ("Teeth", teeth)] {
+        let file = format!("{stem}.{material_name}.material.ron");
+        files.insert(file.clone(), desc.to_ron().into_bytes());
+        named.insert(material_name.to_owned(), file);
+    }
+    named
+}
+
+/// An image as PNG bytes, encoded exactly the way `ackee_asset::export_glb` encodes the copies
+/// it embeds -- the same encoder with the same settings -- so a map written twice is written
+/// the same twice and two bakes of one recipe stay byte-identical.
+fn png(image: &ImageData) -> Vec<u8> {
+    use image::ImageEncoder;
+    let mut bytes = Vec::new();
+    image::codecs::png::PngEncoder::new(&mut bytes)
+        .write_image(
+            &image.rgba8,
+            image.width,
+            image.height,
+            image::ExtendedColorType::Rgba8,
+        )
+        .expect("writing a PNG into memory cannot fail");
+    bytes
+}
 
 /// Hangs the generated maps on the base's materials.
 fn dress_materials(materials: &mut [MaterialData]) {
@@ -562,6 +689,12 @@ pub fn licenses(baked: &BakedCharacter, recipe: &CharacterRecipe) -> String {
             "A groom of guide strands, grown on this character's own scalp. Generated; CC0."
         } else if name.ends_with(".character.ron") {
             "The character file: what all of the above adds up to. Generated; CC0."
+        } else if name.ends_with(".material.ron") {
+            "How a face is shaded: skin, an eye or teeth, rather than metallic-roughness              plastic. Generated; CC0."
+        } else if name.ends_with(".creator.ron") {
+            "The recipe this character was baked from, so the creator can reopen it.              Generated; CC0."
+        } else if name.ends_with(".png") {
+            "A generated texture map: skin colour, occlusion and roughness, pores, or the              eye. CC0."
         } else if name.ends_with(".glb") {
             "A binary glTF: meshes, skeleton, morph targets and embedded textures, all \
              generated. CC0."
@@ -644,6 +777,14 @@ mod tests {
             "Ada.bob.ackhair",
             "Ada.brows.ackhair",
             "Ada.lashes.ackhair",
+            "Ada.creator.ron",
+            "Ada.Skin.material.ron",
+            "Ada.Eyes.material.ron",
+            "Ada.Teeth.material.ron",
+            "Ada_skin_base_colour.png",
+            "Ada_skin_occlusion_roughness.png",
+            "Ada_skin_pores.png",
+            "Ada_eye.png",
             "Ada_lod1.glb",
             "LICENSES.md",
         ] {
@@ -662,6 +803,18 @@ mod tests {
         assert_eq!(asset.hair.len(), 3);
         assert_eq!(asset.cloth, ["Ada.cloth.ron"]);
         assert!(asset.ragdoll.is_some() && asset.rig.is_some() && asset.retarget.is_some());
+        // The recipe is named so the creator can reopen the character; the cook leaves it out
+        // of the pack, which is why it is not one of the references.
+        assert_eq!(asset.recipe.as_deref(), Some("Ada.creator.ron"));
+        assert!(!asset.references().contains(&"Ada.creator.ron"));
+        assert_eq!(
+            CharacterRecipe::parse(
+                std::str::from_utf8(&baked.files["Ada.creator.ron"]).unwrap(),
+                Path::new("Ada.creator.ron"),
+            )
+            .unwrap(),
+            recipe()
+        );
         let licences = String::from_utf8(baked.files["LICENSES.md"].clone()).unwrap();
         assert!(licences.contains("CC0"));
         assert!(licences.contains("AGPL-3.0"));
@@ -713,14 +866,18 @@ mod tests {
             model.copyright.as_deref(),
             Some("Generated by Ackee Engine's character creator; CC0")
         );
-        // The dress came through with its cloth weights on the second texture coordinate.
+        // The dress came through with its cloth paint in glTF's `_CLOTH` attribute, which is
+        // where the side-car reference says a painted mesh carries it -- and its second UV
+        // set is free for what a second UV set is for.
         let dress = model
             .primitives
             .iter()
             .find(|p| p.name.as_deref() == Some("dress"))
             .unwrap();
-        assert_eq!(dress.mesh.uvs1.len(), dress.mesh.positions.len());
-        assert!(dress.mesh.uvs1.iter().any(|uv| uv[0] > 0.5));
+        assert_eq!(dress.mesh.cloth.len(), dress.mesh.positions.len());
+        assert!(dress.mesh.cloth.iter().any(|&weight| weight > 0.5));
+        assert!(dress.mesh.cloth.contains(&0.0), "the bodice is pinned");
+        assert!(dress.mesh.uvs1.is_empty());
         assert!(dress.mesh.is_skinned());
 
         // The level of detail is smaller and still carries the shapes and the skeleton.
@@ -740,6 +897,70 @@ mod tests {
             lod.skeleton.as_ref().map(|s| s.joints.len()),
             Some(crate::figure::JOINTS)
         );
+    }
+
+    /// A face shaded as metallic-roughness reads as painted plastic however good the maps are,
+    /// and glTF has no word for what it is instead. So the bake writes the word down: three
+    /// material files, the maps they name beside them, and the character file saying which
+    /// glTF material each one replaces.
+    #[test]
+    fn a_baked_character_is_shaded_as_skin_eyes_and_teeth_rather_than_plastic() {
+        use ackee_scene::format::{MaterialDesc, MaterialTemplate};
+        let pack = pack();
+        let baked = bake(&pack.base, &recipe(), &pack, &BakeOptions::small()).unwrap();
+        let asset = CharacterAsset::parse(
+            std::str::from_utf8(&baked.files["Ada.character.ron"]).unwrap(),
+            Path::new("Ada.character.ron"),
+        )
+        .unwrap();
+        // By glTF material name, which is how a level of detail gets the same treatment
+        // without naming anything of its own.
+        assert_eq!(asset.materials["Skin"], "Ada.Skin.material.ron");
+        assert_eq!(asset.materials["Eyes"], "Ada.Eyes.material.ron");
+        assert_eq!(asset.materials["Teeth"], "Ada.Teeth.material.ron");
+        let read = |name: &str| {
+            MaterialDesc::parse(
+                std::str::from_utf8(&baked.files[name]).unwrap(),
+                Path::new(name),
+            )
+            .unwrap()
+        };
+        let skin = read("Ada.Skin.material.ron");
+        assert_eq!(skin.template, MaterialTemplate::Skin);
+        assert_eq!(skin.texture.as_deref(), Some("Ada_skin_base_colour.png"));
+        assert_eq!(skin.micro_map.as_deref(), Some("Ada_skin_pores.png"));
+        assert_eq!(
+            skin.occlusion_map, skin.metallic_roughness_map,
+            "occlusion in red and roughness in green is one image read twice"
+        );
+        assert_eq!(skin.skin.as_ref().unwrap().micro_tiling, 16.0);
+        let eyes = read("Ada.Eyes.material.ron");
+        assert_eq!(eyes.template, MaterialTemplate::Eye);
+        assert_eq!(eyes.texture, eyes.region_map, "the sclera and the iris");
+        assert_eq!(
+            eyes.eye.as_ref().unwrap().iris_centre,
+            crate::figure::IRIS_CENTRE
+        );
+        assert_eq!(
+            read("Ada.Teeth.material.ron").template,
+            MaterialTemplate::Teeth
+        );
+        // Every file a material names is beside it, so the cook can find them all.
+        for material in ["Ada.Skin.material.ron", "Ada.Eyes.material.ron"] {
+            for file in read(material).texture_files().into_iter().flatten() {
+                assert!(baked.files.contains_key(file), "`{file}` was not written");
+            }
+        }
+        // And the maps are the bytes the glb embedded, not a second encoding of them.
+        let model = ackee_asset::load_gltf_slice(Path::new("Ada.glb"), &baked.glb).unwrap();
+        assert_eq!(*model.images[0].image(), maps_of(&baked, "base_colour"));
+    }
+
+    /// The images a `.glb` carries and the loose PNGs beside it are one picture, so a
+    /// character whose material files were deleted still looks like itself.
+    fn maps_of(baked: &BakedCharacter, which: &str) -> ImageData {
+        let name = format!("{}_skin_{which}.png", baked.stem);
+        ackee_asset::decode_image(Path::new(&name), &baked.files[&name]).unwrap()
     }
 
     #[test]

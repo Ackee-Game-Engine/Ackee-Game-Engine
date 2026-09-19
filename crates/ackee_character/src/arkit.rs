@@ -19,8 +19,9 @@ use ackee_asset::MorphTarget;
 use ackee_asset::face::ARKIT_SHAPES;
 use serde::{Deserialize, Serialize};
 
-/// The suffix of a shapes side-car, written beside a baked character.
-pub const SHAPES_SUFFIX: &str = ".shapes.ron";
+/// The side-car format itself lives beside the character file that names it, so the cook and
+/// the engine can read one without linking the creator that wrote it.
+pub use ackee_scene::character::{SHAPES_SUFFIX, ShapesSidecar};
 
 /// Which of the base's expression targets make up each ARKit shape, and how much of each.
 ///
@@ -125,36 +126,21 @@ pub fn missing(targets: &[MorphTarget]) -> Vec<String> {
         .collect()
 }
 
-/// A `<stem>.shapes.ron`: the model's morph target names mapped to ARKit names, and the ARKit
-/// shapes the model has nothing for.
+/// The shapes side-car for a baked model's targets: each shape the model has, standing for
+/// itself, and the ones it has nothing for.
 ///
-/// A baked character names its targets after the ARKit shapes, so the map is each present
-/// shape standing for itself. The file is still written, because it is where the loader looks
-/// and because `missing` is the only place the silence is recorded.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct ShapesSidecar {
-    pub shapes: BTreeMap<String, String>,
-    pub missing: Vec<String>,
-}
-
-impl ShapesSidecar {
-    /// The side-car for a baked model's targets.
-    pub fn of(targets: &[MorphTarget]) -> Self {
-        let absent = missing(targets);
-        Self {
-            shapes: ARKIT_SHAPES
-                .iter()
-                .filter(|&&name| !absent.iter().any(|m| m == name))
-                .map(|&name| (name.to_owned(), name.to_owned()))
-                .collect(),
-            missing: absent,
-        }
-    }
-
-    pub fn to_ron(&self) -> String {
-        let config = ron::ser::PrettyConfig::new().struct_names(false);
-        ron::ser::to_string_pretty(self, config).expect("shape side-cars always serialize")
+/// A baked character names its targets after the ARKit shapes, so the map is the identity.
+/// The file is still written, because it is where the loader looks and because `missing` is
+/// the only place the silence is recorded.
+pub fn shapes_sidecar(targets: &[MorphTarget]) -> ShapesSidecar {
+    let absent = missing(targets);
+    ShapesSidecar {
+        shapes: ARKIT_SHAPES
+            .iter()
+            .filter(|&&name| !absent.iter().any(|m| m == name))
+            .map(|&name| (name.to_owned(), name.to_owned()))
+            .collect(),
+        missing: absent,
     }
 }
 
@@ -219,7 +205,7 @@ mod tests {
         let jaw = resolved.iter().find(|t| t.name == "jawOpen").unwrap();
         assert_eq!(jaw.positions, [[0.0, -2.0, 0.0]]);
         // Fifty of the fifty-two had nothing behind them and are reported as such.
-        let side_car = ShapesSidecar::of(&resolved);
+        let side_car = shapes_sidecar(&resolved);
         assert_eq!(side_car.missing.len(), 50);
         assert_eq!(side_car.shapes.len(), 2);
         assert!(!side_car.missing.contains(&"jawOpen".to_owned()));

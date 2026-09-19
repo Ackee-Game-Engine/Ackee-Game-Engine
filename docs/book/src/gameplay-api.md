@@ -190,8 +190,10 @@ They answer nothing off the terrain, over holes, or where a tile hasn't streamed
 | `ctx.play_face_performance(e, path, looping)` / `ctx.stop_face(e)` | `play_face_performance(...)` / `stop_face(e)` | A `*.facecap.ron` on the face; stopping falls back to blinking |
 | `ctx.set_character_variant(e, "Winter")` | `set_character_variant(e, "Winter")` | Wears one of the model's material variants |
 
-Everything here is simulation, so a `--simulate` run does what a windowed one does — with one
-exception: `set_character_variant` rebuilds materials and so needs a renderer.
+Everything here is simulation, so a `--simulate` run does what a windowed one does.
+`set_character_variant` included: which outfit a character has on is recorded on the character
+either way, and the name is checked against the model's own variants either way; a run that is
+drawing rebuilds the entity's materials as well.
 
 A blendshape held by name goes on the face's manual layer where the target is one of the ARKit
 shapes and the entity has a face, so it holds over a clip and over a performance; any other

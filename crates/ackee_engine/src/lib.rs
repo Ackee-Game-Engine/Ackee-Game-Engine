@@ -18,6 +18,7 @@
 
 pub mod animation_graph;
 mod app;
+pub mod character_api;
 pub mod characters;
 pub mod cook;
 pub mod engine_components;

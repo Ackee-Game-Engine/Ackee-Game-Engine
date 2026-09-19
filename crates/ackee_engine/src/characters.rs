@@ -12,11 +12,11 @@ use std::sync::Arc;
 
 use ackee_asset::animation::Skeleton;
 use ackee_core::math::{Mat4, Quat, Vec3};
-use ackee_ecs::{Component, Entity, SystemAccess, WorldView};
+use ackee_ecs::{Component, Entity, SystemAccess, World, WorldView};
 use ackee_render::animation::Animator;
 use ackee_scene::character::CharacterAsset;
 use ackee_scene::format::SocketDesc;
-use ackee_scene::{Parent, Transform};
+use ackee_scene::{GlobalTransform, Parent, Transform};
 
 /// The character an entity is.
 #[derive(Debug, Clone, PartialEq)]
@@ -33,6 +33,26 @@ pub struct Character {
 }
 
 impl Component for Character {}
+
+/// The names of an entity's morph targets, in the order its
+/// [`MorphWeights`](ackee_render::MorphWeights) are in.
+///
+/// The list is taken off the model when the entity spawns and kept on the entity, because the
+/// only other copy is inside the render asset cache: gameplay that holds a blendshape by name
+/// would otherwise have to open the glTF again to learn which slot the name is, once per name
+/// per model. Attached by both spawn paths, so a headless run answers the same names a
+/// windowed one does.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MorphNames(pub Arc<[String]>);
+
+impl Component for MorphNames {}
+
+impl MorphNames {
+    /// Which slot of the weights a target's name is, if the model has that target.
+    pub fn index(&self, name: &str) -> Option<usize> {
+        self.0.iter().position(|target| target == name)
+    }
+}
 
 /// Where a child entity rides on the skeleton of the entity above it.
 ///
@@ -194,32 +214,76 @@ pub fn update_sockets(world: &mut impl WorldView) {
 
 /// Resolves a socket's name against its host: a joint of the skeleton, or a socket the host's
 /// character names (which is itself a joint and an offset in that joint's space).
+fn bind(name: &str, host: &Host) -> Binding {
+    match resolve_socket(name, &host.skeleton, host.character.as_deref()) {
+        Some((joint, offset)) => Binding::Joint { joint, offset },
+        None => Binding::Missing,
+    }
+}
+
+/// What a socket name means on a skeleton: the joint it rides, and the offset in that joint's
+/// space the name itself carries (the identity for a joint's own name).
 ///
 /// Joints are looked at first, so a character that names a socket after one of its own joints
 /// cannot change where something already hangs.
-fn bind(name: &str, host: &Host) -> Binding {
-    if let Some(joint) = host.skeleton.joint_index(name) {
-        return Binding::Joint {
-            joint,
-            offset: Mat4::IDENTITY,
-        };
+///
+/// Everything that resolves a socket name goes through here -- the sockets things hang off,
+/// the rigs' socket targets, and [`socket_transform`] -- so a name cannot mean one place to a
+/// held torch and another to the hand reaching for it.
+pub(crate) fn resolve_socket(
+    name: &str,
+    skeleton: &Skeleton,
+    character: Option<&CharacterAsset>,
+) -> Option<(usize, Mat4)> {
+    if let Some(joint) = skeleton.joint_index(name) {
+        return Some((joint, Mat4::IDENTITY));
     }
-    let named = host
-        .character
-        .as_ref()
-        .and_then(|asset| asset.sockets.iter().find(|socket| socket.name == name));
-    match named.and_then(|socket| {
-        host.skeleton
-            .joint_index(&socket.joint)
-            .map(|joint| (joint, socket))
-    }) {
-        Some((joint, socket)) => Binding::Joint {
-            joint,
-            offset: Mat4::from_rotation_translation(
-                Quat::from_array(socket.rotation).normalize(),
-                Vec3::from(socket.translation),
-            ),
-        },
-        None => Binding::Missing,
-    }
+    let socket = character?
+        .sockets
+        .iter()
+        .find(|socket| socket.name == name)?;
+    let joint = skeleton.joint_index(&socket.joint)?;
+    Some((
+        joint,
+        Mat4::from_rotation_translation(
+            Quat::from_array(socket.rotation).normalize(),
+            Vec3::from(socket.translation),
+        ),
+    ))
+}
+
+/// Where an entity is in the world, as everything that reads a pose out of the simulation
+/// works it out.
+///
+/// An entity with no parent is where its own transform says, whether or not the hierarchy has
+/// run yet; only a child needs the propagated one, and on the first fixed step of a scene there
+/// is not one to have.
+pub(crate) fn world_matrix(world: &World, entity: Entity) -> Mat4 {
+    let parented = world.get::<Parent>(entity).is_some();
+    let transform = parented
+        .then(|| world.get::<GlobalTransform>(entity).map(|global| global.0))
+        .flatten()
+        .or_else(|| world.get::<Transform>(entity).copied());
+    transform
+        .map(|t| Mat4::from_scale_rotation_translation(t.scale, t.rotation, t.translation))
+        .unwrap_or(Mat4::IDENTITY)
+}
+
+/// Where a joint or a named character socket of `entity` is in the world, and which way it
+/// faces.
+///
+/// The pose it reads is the animator's final one, so the rig's correction and a ragdoll's
+/// read-back are both in it -- the same pose [`update_sockets`] hangs things off, and the same
+/// one the rigs aim at. `None` for an entity with no animator, and for a name that is neither a
+/// joint of its skeleton nor a socket its character file names.
+pub fn socket_transform(world: &World, entity: Entity, name: &str) -> Option<(Vec3, Quat)> {
+    let animator = world.get::<Animator>(entity)?;
+    let skeleton = animator.skeleton().clone();
+    let character = world.get::<Character>(entity).map(|c| c.asset.clone());
+    let (joint, offset) = resolve_socket(name, &skeleton, character.as_deref())?;
+    let globals = skeleton.global_poses(&animator.final_pose());
+    let global = globals.get(joint)?;
+    let (_, rotation, translation) =
+        (world_matrix(world, entity) * *global * offset).to_scale_rotation_translation();
+    Some((translation, rotation))
 }

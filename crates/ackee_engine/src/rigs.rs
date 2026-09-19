@@ -30,7 +30,8 @@ use ackee_core::math::{Mat4, Quat, Vec3};
 use ackee_ecs::{Component, Entity, World};
 use ackee_physics::{LayerMask, Physics};
 use ackee_render::animation::Animator;
-use ackee_scene::{GlobalTransform, Transform};
+
+use crate::characters::{socket_transform, world_matrix};
 
 /// How fast a foot's ground offset catches up, as the time constant of a critically damped
 /// filter in seconds. A tenth of a second is quick enough to follow a step onto a kerb and
@@ -242,23 +243,6 @@ pub fn set_foot_placement(world: &mut World, entity: Entity, enabled: bool) -> b
 
 // ----- The system ------------------------------------------------------------------------
 
-/// The world matrix of an entity, from its global transform where the hierarchy has worked one
-/// out and from its own transform otherwise (the transforms are propagated in `PostUpdate`, so
-/// the first fixed step of a scene has only the local one).
-fn world_matrix(world: &World, entity: Entity) -> Mat4 {
-    // An entity with no parent is where its own transform says, whether or not the hierarchy
-    // has run yet; only a child needs the propagated one, and on the first fixed step of a
-    // scene there is not one to have.
-    let parented = world.get::<ackee_scene::Parent>(entity).is_some();
-    let transform = parented
-        .then(|| world.get::<GlobalTransform>(entity).map(|global| global.0))
-        .flatten()
-        .or_else(|| world.get::<Transform>(entity).copied());
-    transform
-        .map(|t| Mat4::from_scale_rotation_translation(t.scale, t.rotation, t.translation))
-        .unwrap_or(Mat4::IDENTITY)
-}
-
 /// What one entity's rig needs from the world before it can be solved.
 struct RigInput {
     entity: Entity,
@@ -370,38 +354,19 @@ fn apply_world_targets(
 }
 
 /// The world-space point of every socket target an entity's rig is holding.
+///
+/// Through [`socket_transform`], so a hand reaching for a socket arrives exactly where a torch
+/// hung on that socket would be. That includes the offset a named character socket carries,
+/// which this resolved for itself and dropped before now.
 fn socket_points(world: &World, entity: Entity) -> BTreeMap<String, (Vec3, f32)> {
     let Some(rig) = world.get::<CharacterRig>(entity) else {
         return BTreeMap::new();
     };
     let mut out = BTreeMap::new();
     for (chain, (other, socket, weight)) in &rig.socket_targets {
-        let Some(animator) = world.get::<Animator>(*other) else {
-            continue;
-        };
-        let skeleton = animator.skeleton();
-        let joint = match skeleton.joint_index(socket) {
-            Some(joint) => joint,
-            // A socket the character names rather than a joint of the skeleton.
-            None => {
-                let named = world
-                    .get::<crate::characters::Character>(*other)
-                    .and_then(|c| c.asset.sockets.iter().find(|s| &s.name == socket))
-                    .and_then(|s| skeleton.joint_index(&s.joint));
-                match named {
-                    Some(joint) => joint,
-                    None => continue,
-                }
-            }
-        };
-        let globals = skeleton.global_poses(&animator.final_pose());
-        let Some(matrix) = globals.get(joint) else {
-            continue;
-        };
-        let point = world_matrix(world, *other)
-            .mul_mat4(matrix)
-            .transform_point3(Vec3::ZERO);
-        out.insert(chain.clone(), (point, *weight));
+        if let Some((point, _)) = socket_transform(world, *other, socket) {
+            out.insert(chain.clone(), (point, *weight));
+        }
     }
     out
 }

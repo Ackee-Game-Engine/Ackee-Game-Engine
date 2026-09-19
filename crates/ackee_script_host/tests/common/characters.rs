@@ -1,9 +1,10 @@
 //! The ABI 1.14 character scenario, run identically from the Rust and C++ probes.
 //!
-//! The host's character calls go through a [`CharacterApi`] the engine installs (see the trait's
-//! own docs for why). [`EngineCharacters`] below is that implementation, written against
-//! `ackee_engine`'s public gameplay functions; the engine is a dev-dependency here, which Cargo
-//! allows because it is a cycle only in the test build.
+//! The host's character calls go through a [`CharacterApi`](ackee_script_host::CharacterApi)
+//! the engine installs (see the trait's own docs for why). That implementation is
+//! [`ackee_engine::character_api::EngineCharacters`], which is what a real game gets, so this
+//! scenario exercises the engine's own bridge rather than a copy of it; the engine is a
+//! dev-dependency here, which Cargo allows because it is a cycle only in the test build.
 //!
 //! The character is `ackee_asset::test_human` written into a scratch asset directory as a
 //! `.glb`, with a tiny `.animgraph.ron`, a detected `.rig.ron` and a `.character.ron` naming a
@@ -12,260 +13,22 @@
 
 #![allow(dead_code)]
 
-use std::collections::HashMap;
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::path::Path;
 
 use ackee_core::FixedTime;
-use ackee_core::math::{Mat4, Quat, Vec3};
+use ackee_core::math::{Quat, Vec3};
 use ackee_ecs::{Entity, World};
 use ackee_engine::animation_graph::{self, ParameterValue};
-use ackee_engine::characters::Character;
-use ackee_engine::faces::{self, FacePlayer};
+use ackee_engine::character_api;
+use ackee_engine::characters;
+use ackee_engine::faces;
 use ackee_engine::rigs;
 use ackee_reflect::PropertyValue;
 use ackee_render::MorphWeights;
-use ackee_render::animation::Animator;
-use ackee_scene::{GlobalTransform, Parent, Transform};
-use ackee_script_host::{CharacterApi, CharacterParameter, ScriptHost};
+use ackee_script_host::ScriptHost;
 
 /// The fixed step the whole scenario runs at, which is the engine's own.
 const STEP: f32 = 1.0 / 60.0;
-
-/// The engine's character systems behind the ABI 1.14 calls.
-///
-/// One thing the engine has no public helper for is a socket's world transform: `update_sockets`
-/// works it out for the entities that hang off a skeleton and keeps nothing. It is computed here
-/// the same way, from the animator's final pose (so a rig's correction and a ragdoll's read-back
-/// are in it) and the entity's world matrix.
-#[derive(Default)]
-pub struct EngineCharacters {
-    /// Morph target names by model file. The engine resolves them through its render asset
-    /// cache, which is private, so they are read once through the importer and kept.
-    morph_names: Mutex<HashMap<PathBuf, Arc<Vec<String>>>>,
-}
-
-impl std::fmt::Debug for EngineCharacters {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("EngineCharacters")
-    }
-}
-
-impl EngineCharacters {
-    pub fn install(host: &mut ScriptHost) {
-        host.set_character_api(Some(Box::new(Self::default())));
-    }
-
-    /// The index of a morph target of the entity's model, by name.
-    fn morph_index(&self, world: &World, entity: Entity, name: &str) -> Option<usize> {
-        let character = world.get::<Character>(entity)?;
-        let path = character.asset_root.join(&character.model);
-        let mut cache = self.morph_names.lock().unwrap_or_else(|e| e.into_inner());
-        let names = match cache.get(&path) {
-            Some(names) => names.clone(),
-            None => {
-                let names = Arc::new(
-                    ackee_asset::load_gltf(&path)
-                        .map(|model| model.morph_names)
-                        .unwrap_or_default(),
-                );
-                cache.insert(path, names.clone());
-                names
-            }
-        };
-        names.iter().position(|n| n == name)
-    }
-}
-
-/// The world matrix of an entity, as `ackee_engine::rigs` works it out.
-fn world_matrix(world: &World, entity: Entity) -> Mat4 {
-    let parented = world.get::<Parent>(entity).is_some();
-    let transform = parented
-        .then(|| world.get::<GlobalTransform>(entity).map(|global| global.0))
-        .flatten()
-        .or_else(|| world.get::<Transform>(entity).copied());
-    transform
-        .map(|t| Mat4::from_scale_rotation_translation(t.scale, t.rotation, t.translation))
-        .unwrap_or(Mat4::IDENTITY)
-}
-
-fn to_engine(value: CharacterParameter) -> ParameterValue {
-    match value {
-        CharacterParameter::Bool(v) => ParameterValue::Bool(v),
-        CharacterParameter::Int(v) => ParameterValue::Int(v),
-        CharacterParameter::Float(v) => ParameterValue::Float(v),
-        CharacterParameter::Vec2(v) => ParameterValue::Vec2(v),
-        CharacterParameter::Vec3(v) => ParameterValue::Vec3(v),
-        CharacterParameter::Text(v) => ParameterValue::Text(v),
-    }
-}
-
-fn from_engine(value: ParameterValue) -> CharacterParameter {
-    match value {
-        ParameterValue::Bool(v) => CharacterParameter::Bool(v),
-        ParameterValue::Int(v) => CharacterParameter::Int(v),
-        ParameterValue::Float(v) => CharacterParameter::Float(v),
-        ParameterValue::Vec2(v) => CharacterParameter::Vec2(v),
-        ParameterValue::Vec3(v) => CharacterParameter::Vec3(v),
-        ParameterValue::Text(v) => CharacterParameter::Text(v),
-    }
-}
-
-impl CharacterApi for EngineCharacters {
-    fn set_parameter(
-        &self,
-        world: &mut World,
-        entity: Entity,
-        name: &str,
-        value: CharacterParameter,
-    ) -> bool {
-        animation_graph::set_parameter(world, entity, name, to_engine(value))
-    }
-
-    fn parameter(&self, world: &World, entity: Entity, name: &str) -> Option<CharacterParameter> {
-        animation_graph::parameter(world, entity, name).map(from_engine)
-    }
-
-    fn play_graph(&self, world: &mut World, entity: Entity, path: &str) -> bool {
-        animation_graph::play_graph(world, entity, path)
-    }
-
-    fn current_state(&self, world: &World, entity: Entity, machine: &str) -> Option<String> {
-        animation_graph::current_state(world, entity, machine)
-    }
-
-    fn ik_set_target(
-        &self,
-        world: &mut World,
-        entity: Entity,
-        chain: &str,
-        position: Vec3,
-        rotation: Option<Quat>,
-        weight: f32,
-    ) -> bool {
-        rigs::ik_set_target(world, entity, chain, position, rotation, weight)
-    }
-
-    fn ik_clear_target(&self, world: &mut World, entity: Entity, chain: &str) -> bool {
-        rigs::ik_clear_target(world, entity, chain)
-    }
-
-    fn ik_set_target_socket(
-        &self,
-        world: &mut World,
-        entity: Entity,
-        chain: &str,
-        other: Entity,
-        socket: &str,
-        weight: f32,
-    ) -> bool {
-        rigs::ik_set_target_socket(world, entity, chain, other, socket, weight)
-    }
-
-    fn look_at(
-        &self,
-        world: &mut World,
-        entity: Entity,
-        chain: &str,
-        target: Vec3,
-        weight: f32,
-    ) -> bool {
-        rigs::look_at(world, entity, chain, target, weight)
-    }
-
-    fn clear_look_at(&self, world: &mut World, entity: Entity, chain: &str) -> bool {
-        rigs::clear_look_at(world, entity, chain)
-    }
-
-    fn set_foot_placement(&self, world: &mut World, entity: Entity, enabled: bool) -> bool {
-        rigs::set_foot_placement(world, entity, enabled)
-    }
-
-    fn socket_transform(&self, world: &World, entity: Entity, name: &str) -> Option<(Vec3, Quat)> {
-        let animator = world.get::<Animator>(entity)?;
-        let skeleton = animator.skeleton().clone();
-        // A joint of the skeleton first, so a character that names a socket after one of its own
-        // joints cannot change where something already hangs; then a socket its file names,
-        // which is a joint and an offset in that joint's space.
-        let (joint, offset) = match skeleton.joint_index(name) {
-            Some(joint) => (joint, Mat4::IDENTITY),
-            None => {
-                let character = world.get::<Character>(entity)?;
-                let socket = character.asset.sockets.iter().find(|s| s.name == name)?;
-                let joint = skeleton.joint_index(&socket.joint)?;
-                (
-                    joint,
-                    Mat4::from_rotation_translation(
-                        Quat::from_array(socket.rotation).normalize(),
-                        Vec3::from(socket.translation),
-                    ),
-                )
-            }
-        };
-        let globals = skeleton.global_poses(&animator.final_pose());
-        let matrix = globals.get(joint)?;
-        let (_, rotation, translation) =
-            (world_matrix(world, entity) * *matrix * offset).to_scale_rotation_translation();
-        Some((translation, rotation))
-    }
-
-    fn set_morph_weight(&self, world: &mut World, entity: Entity, name: &str, weight: f32) -> bool {
-        // A shape the face can hold goes on the face's manual layer, which is written after the
-        // animation every step and so holds over a clip and a performance. Anything else is
-        // written straight into the weights, where only a clip that drives that same target
-        // could take it back.
-        if world.get::<FacePlayer>(entity).is_some()
-            && ackee_asset::face::arkit_index(name).is_some()
-        {
-            return faces::face_set_weight(world, entity, name, weight);
-        }
-        let Some(index) = self.morph_index(world, entity, name) else {
-            return false;
-        };
-        match world
-            .get_mut::<MorphWeights>(entity)
-            .and_then(|weights| weights.weights.get_mut(index))
-        {
-            Some(slot) => {
-                *slot = weight.max(0.0);
-                true
-            }
-            None => false,
-        }
-    }
-
-    fn morph_weight(&self, world: &World, entity: Entity, name: &str) -> f32 {
-        let Some(index) = self.morph_index(world, entity, name) else {
-            return 0.0;
-        };
-        world
-            .get::<MorphWeights>(entity)
-            .and_then(|weights| weights.weights.get(index).copied())
-            .unwrap_or(0.0)
-    }
-
-    fn set_face_weight(&self, world: &mut World, entity: Entity, name: &str, weight: f32) -> bool {
-        faces::face_set_weight(world, entity, name, weight)
-    }
-
-    fn play_face_performance(
-        &self,
-        world: &mut World,
-        entity: Entity,
-        path: &str,
-        looping: bool,
-    ) -> bool {
-        faces::face_play_performance(world, entity, path, looping)
-    }
-
-    fn stop_face(&self, world: &mut World, entity: Entity) -> bool {
-        faces::face_stop(world, entity)
-    }
-
-    fn set_variant(&self, world: &mut World, entity: Entity, name: &str) -> bool {
-        ackee_engine::game::set_character_variant(world, entity, name)
-    }
-}
 
 // ----- The scenario ---------------------------------------------------------------------------
 
@@ -447,7 +210,7 @@ pub fn check_character(host: &mut ScriptHost, world: &mut World, type_name: &str
     write_assets(&dir);
 
     spawn(world, &dir);
-    EngineCharacters::install(host);
+    character_api::install(host);
     let hero = named(world, "Hero");
     let mate = named(world, "Mate");
     host.add_script(world, hero, type_name).unwrap();
@@ -505,8 +268,7 @@ pub fn check_character(host: &mut ScriptHost, world: &mut World, type_name: &str
         float(host, world, "socket_y"),
         float(host, world, "socket_z"),
     );
-    let expected = EngineCharacters::default()
-        .socket_transform(world, hero, "Grip")
+    let expected = characters::socket_transform(world, hero, "Grip")
         .expect("the character names a Grip socket");
     assert!(
         socket.distance(expected.0) < 1e-4,
@@ -527,11 +289,12 @@ pub fn check_character(host: &mut ScriptHost, world: &mut World, type_name: &str
         1.0,
         "{type_name}: set_face_weight"
     );
-    // No renderer here, so the variant cannot be built: the one character call that is not pure
-    // simulation says so rather than pretending.
+    // The figure's outfits are Casual and Formal, so the probe's "Winter" is a name its model
+    // has not got -- refused here for that reason and for no other, because wearing a variant is
+    // simulation and a run with no renderer answers this call like any other.
     assert!(
         !flag(host, world, "variant"),
-        "{type_name}: a variant needs a renderer"
+        "{type_name}: a variant the model has not got"
     );
     assert!(
         flag(host, world, "missing_is_refused"),

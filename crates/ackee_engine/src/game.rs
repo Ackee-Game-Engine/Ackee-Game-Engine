@@ -39,7 +39,7 @@ use ackee_render::shader::ShaderSources;
 use ackee_script_host::ScriptHost;
 
 use crate::app::{App, Plugin};
-use crate::characters::{Character, Socket};
+use crate::characters::{Character, MorphNames, Socket};
 use crate::schedule::{Schedule, Stage, parallel_system, system};
 
 /// Where the current game's files live.
@@ -653,9 +653,7 @@ impl GamePlugin {
             None => InputMap::default(),
         };
         world.insert_resource(map);
-        if world.resource::<ScriptHost>().is_none() {
-            world.insert_resource(ScriptHost::new());
-        }
+        crate::character_api::ensure_script_host(world);
     }
 }
 
@@ -2087,9 +2085,16 @@ fn load_character(world: &mut World, desc: &CharacterDesc, asset_root: &Path) ->
 /// one material. Slot 0 follows the variant only where the entity has no `material` of its
 /// own, which is the rule the spawn goes by too.
 ///
-/// Returns whether anything happened: false for an entity that is not a character, for a
-/// variant the model has not got, and in a world with no renderer (there is no material to
-/// swap in a headless simulation, and the entity keeps the variant it spawned with).
+/// Returns whether anything happened: false for an entity that is not a character and for a
+/// variant the model has not got, true otherwise -- including in a world with no renderer,
+/// where the entity records the variant it is wearing and there are no materials to rebuild.
+///
+/// Which outfit a character has on is simulation, not drawing, so a `--simulate` run answers
+/// this call exactly as a windowed one does and both end with the same [`Character`]. The
+/// model is read through [`RenderAssetCache`], which exists without a renderer, so the name is
+/// checked against the model's real variants either way. Nothing gives a world a renderer
+/// after it has started -- a headless run never has one and a windowed one has it before the
+/// first scene loads -- so there is no "later shown" case to apply the materials at.
 pub fn set_character_variant(world: &mut World, entity: Entity, name: &str) -> bool {
     let Some(character) = world.get::<Character>(entity).cloned() else {
         return false;
@@ -2097,27 +2102,59 @@ pub fn set_character_variant(world: &mut World, entity: Entity, name: &str) -> b
     if character.variant.as_deref() == Some(name) {
         return true;
     }
-    if world.resource::<Renderer>().is_none() {
-        return false;
-    }
-    // Taken out only once there is a renderer to build materials with: a cache removed and
-    // dropped would cost every entity in the scene its shared meshes.
-    let Some(mut cache) = world.remove_resource::<RenderAssetCache>() else {
-        return false;
-    };
     let asset_root = character.asset_root.clone();
     let model = asset_root.join(&character.model);
+    if world.resource::<RenderAssetCache>().is_none() {
+        world.insert_resource(RenderAssetCache::default());
+    }
+    // Taken out rather than borrowed: the materials below need the cache and the renderer at
+    // once. It goes back before this function returns down any path -- a cache dropped would
+    // cost every entity in the scene its shared meshes.
+    let mut cache = world
+        .remove_resource::<RenderAssetCache>()
+        .expect("inserted above");
+    let variant = load_model(&mut cache, &model).and_then(|data| data.variant_index(name));
+    let Some(variant) = variant else {
+        world.insert_resource(cache);
+        return false;
+    };
+    if world.resource::<Renderer>().is_some() {
+        wear_variant_materials(world, &mut cache, entity, &character, &model, variant);
+    }
+    world.insert_resource(cache);
+
+    if let Some(character) = world.get_mut::<Character>(entity) {
+        character.variant = Some(name.to_owned());
+    }
+    if let Some(scene) = world.get_mut::<SceneEntity>(entity)
+        && let Some(desc) = &mut scene.source.character
+    {
+        desc.variant = Some(name.to_owned());
+    }
+    true
+}
+
+/// Rebuilds a character entity's materials for the variant it has just put on.
+///
+/// Only called where there is a renderer to build them with; the variant itself is recorded by
+/// [`set_character_variant`] either way.
+fn wear_variant_materials(
+    world: &mut World,
+    cache: &mut RenderAssetCache,
+    entity: Entity,
+    character: &Character,
+    model: &Path,
+    variant: usize,
+) {
+    let asset_root = character.asset_root.clone();
     let scene_material = world
         .get::<SceneEntity>(entity)
         .and_then(|scene| scene.source.material.clone());
-    let renderer = world.resource_mut::<Renderer>().expect("checked above");
-    let Some(data) = load_model(&mut cache, &model) else {
-        world.insert_resource(cache);
-        return false;
-    };
-    let Some(variant) = data.variant_index(name) else {
-        world.insert_resource(cache);
-        return false;
+    let renderer = world
+        .resource_mut::<Renderer>()
+        .expect("only called with a renderer");
+    let Some(data) = load_model(cache, model) else {
+        return;
     };
     let first = data.primitives[0].material;
     let slots: Vec<(ModelMaterial, Option<String>)> = data
@@ -2136,7 +2173,7 @@ pub fn set_character_variant(world: &mut World, entity: Entity, name: &str) -> b
         let scene = match index {
             0 => scene_material
                 .clone()
-                .or_else(|| first_character_material(&mut cache, &model, Some(&character))),
+                .or_else(|| first_character_material(cache, model, Some(character))),
             _ => material_name
                 .as_deref()
                 .and_then(|name| character.asset.materials.get(name).cloned())
@@ -2146,15 +2183,14 @@ pub fn set_character_variant(world: &mut World, entity: Entity, name: &str) -> b
                 }),
         };
         materials.push(shared_material(
-            &mut cache,
+            cache,
             renderer,
             &asset_root,
             scene.as_ref(),
-            Some(&model),
+            Some(model),
             *slot,
         ));
     }
-    world.insert_resource(cache);
 
     let mut previous = Vec::with_capacity(materials.len());
     if let Some(renderer) = world.get_mut::<SkinnedMeshRenderer>(entity) {
@@ -2170,15 +2206,6 @@ pub fn set_character_variant(world: &mut World, entity: Entity, name: &str) -> b
     for material in previous {
         release_material(world, material);
     }
-    if let Some(character) = world.get_mut::<Character>(entity) {
-        character.variant = Some(name.to_owned());
-    }
-    if let Some(scene) = world.get_mut::<SceneEntity>(entity)
-        && let Some(desc) = &mut scene.source.character
-    {
-        desc.variant = Some(name.to_owned());
-    }
-    true
 }
 
 /// Physics materials and collision geometry loaded for colliders, shared by the entities
@@ -3057,8 +3084,9 @@ fn attach_mesh(
         if !parts.parts.is_empty() {
             let _ = world.insert(entity, parts);
         }
-        if let Some(morphs) = morphs {
-            let _ = world.insert(entity, morphs);
+        if let Some((weights, names)) = morphs {
+            let _ = world.insert(entity, weights);
+            let _ = world.insert(entity, names);
         }
     }
     world.insert_resource(cache);
@@ -3210,18 +3238,23 @@ fn primitive_meshes(
     all.clone()
 }
 
-/// The morph weights a model starts at: the file's own defaults, with the character's
-/// starting shapes over them. `None` where the model has no morph targets, which is every
-/// model that is not a face.
+/// The morph weights a model starts at -- the file's own defaults, with the character's
+/// starting shapes over them -- and the names those weights are in the order of. `None` where
+/// the model has no morph targets, which is every model that is not a face.
+///
+/// The names come back with the weights so they can go on the entity beside them: gameplay
+/// setting a blendshape by name needs the order, and the only other copy of it is inside the
+/// asset cache.
 fn starting_morphs(
     cache: &mut RenderAssetCache,
     model: &Path,
     character: Option<&Character>,
-) -> Option<MorphWeights> {
+) -> Option<(MorphWeights, MorphNames)> {
     let data = load_model(cache, model)?;
     if data.morph_names.is_empty() {
         return None;
     }
+    let names = MorphNames(std::sync::Arc::from(data.morph_names.clone()));
     let mut weights: Vec<f32> = (0..data.morph_names.len())
         .map(|i| data.morph_defaults.get(i).copied().unwrap_or(0.0))
         .collect();
@@ -3235,7 +3268,7 @@ fn starting_morphs(
             ),
         }
     }
-    Some(MorphWeights { weights })
+    Some((MorphWeights { weights }, names))
 }
 
 /// A skinned model's animator as the scene asks for it: the starting clip (or the first),
@@ -3327,8 +3360,9 @@ fn attach_headless_animator(
         .expect("inserted above");
     let path = asset_root.join(path);
     let _ = load_model(&mut cache, &path);
-    if let Some(morphs) = starting_morphs(&mut cache, &path, character) {
-        let _ = world.insert(entity, morphs);
+    if let Some((weights, names)) = starting_morphs(&mut cache, &path, character) {
+        let _ = world.insert(entity, weights);
+        let _ = world.insert(entity, names);
     }
     if let Some((skeleton, clips)) = cache.skinned.get(&path).cloned() {
         let mut animator = new_animator(desc, skeleton, clips);
@@ -3412,7 +3446,7 @@ fn attach_character_runtime(
     });
 
     if let Some(file) = graph_file {
-        let morph_names = model_morph_names(world, character);
+        let morph_names = model_morph_names(world, entity, character);
         let libraries = clip_libraries(world, asset, asset_root);
         let set = std::sync::Arc::new(crate::animation_graph::build_clip_set(
             skeleton.clone(),
@@ -3490,7 +3524,7 @@ fn attach_face(
 ) {
     use ackee_anim::HumanoidRole;
 
-    let morph_names = model_morph_names(world, character);
+    let morph_names = model_morph_names(world, entity, character);
     if morph_names.is_empty() {
         return;
     }
@@ -3524,8 +3558,16 @@ fn attach_face(
     );
 }
 
-/// The morph target names of a character's model, from the cache.
-fn model_morph_names(world: &mut World, character: Option<&Character>) -> Vec<String> {
+/// The morph target names of a character's model: off the entity where the spawn has already
+/// put them there, else out of the cache.
+fn model_morph_names(
+    world: &mut World,
+    entity: Entity,
+    character: Option<&Character>,
+) -> Vec<String> {
+    if let Some(names) = world.get::<MorphNames>(entity) {
+        return names.0.to_vec();
+    }
     let Some(character) = character else {
         return Vec::new();
     };

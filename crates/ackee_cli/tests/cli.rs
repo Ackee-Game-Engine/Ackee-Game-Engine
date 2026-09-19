@@ -391,11 +391,53 @@ impl Behaviour for Elapsed {
     }
 }
 
+/// The cheapest engine call there is: it crosses the ABI and reads one field of the host,
+/// touching no world and no entity. What it costs over `Empty` is the crossing itself.
+#[derive(Component, Debug, Default)]
+pub struct WorldId;
+impl Behaviour for WorldId {
+    fn on_tick(&mut self, ctx: &mut Context<'_>, _dt: f32) {
+        std::hint::black_box(ctx.world_id());
+    }
+}
+
+/// A call that crosses, reaches the world and finds one entity, but touches no component.
+#[derive(Component, Debug, Default)]
+pub struct IsAlive;
+impl Behaviour for IsAlive {
+    fn on_tick(&mut self, ctx: &mut Context<'_>, _dt: f32) {
+        let me = ctx.entity();
+        std::hint::black_box(ctx.is_alive(me));
+    }
+}
+
 #[derive(Component, Debug, Default)]
 pub struct ReadTransform;
 impl Behaviour for ReadTransform {
     fn on_tick(&mut self, ctx: &mut Context<'_>, _dt: f32) {
         std::hint::black_box(ctx.transform());
+    }
+}
+
+/// `rotate_y` on its own, touching no engine: `Quat::from_rotation_y` is a `sin` and a
+/// `cos`, so the arithmetic has to be priced before any of it is blamed on the engine.
+#[derive(Component, Debug, Default)]
+pub struct RotateMath;
+impl Behaviour for RotateMath {
+    fn on_tick(&mut self, _ctx: &mut Context<'_>, dt: f32) {
+        let mut transform = std::hint::black_box(Transform::default());
+        transform.rotate_y(std::hint::black_box(dt));
+        std::hint::black_box(transform);
+    }
+}
+
+/// The write on its own: `transform_mut` reads before it writes, so the difference between
+/// this and `ReadTransform` is what a write costs that a read does not.
+#[derive(Component, Debug, Default)]
+pub struct WriteOnly;
+impl Behaviour for WriteOnly {
+    fn on_tick(&mut self, ctx: &mut Context<'_>, _dt: f32) {
+        ctx.set_transform(&Transform::default());
     }
 }
 
@@ -407,7 +449,10 @@ impl Behaviour for WriteTransform {
     }
 }
 
-ackee::module!("dispatch_probe", [Empty, Elapsed, ReadTransform, WriteTransform]);
+ackee::module!(
+    "dispatch_probe",
+    [Empty, Elapsed, WorldId, IsAlive, RotateMath, ReadTransform, WriteOnly, WriteTransform]
+);
 "#;
 
     let modules = [native_probe_module(PROBES)];
@@ -423,8 +468,12 @@ ackee::module!("dispatch_probe", [Empty, Elapsed, ReadTransform, WriteTransform]
         ("no instances", "Empty", 0),
         ("one empty tick", "Empty", 1),
         ("two empty ticks", "Empty", 2),
+        ("world_id() -- the crossing", "WorldId", 1),
+        ("is_alive() -- crossing + entity", "IsAlive", 1),
         ("elapsed()", "Elapsed", 1),
+        ("rotate_y() math only", "RotateMath", 1),
         ("transform()", "ReadTransform", 1),
+        ("set_transform()", "WriteOnly", 1),
         ("transform_mut().rotate_y()", "WriteTransform", 1),
     ] {
         let mut world = World::new();
@@ -470,27 +519,50 @@ ackee::module!("dispatch_probe", [Empty, Elapsed, ReadTransform, WriteTransform]
         );
         medians.push(per_frame(case.samples[SAMPLES / 2]));
     }
+    // By name, not by position, so adding a case cannot silently re-point a difference.
+    let at = |name: &str| {
+        let index = cases
+            .iter()
+            .position(|case| case.name == name)
+            .unwrap_or_else(|| panic!("no case named {name}"));
+        medians[index]
+    };
+    let empty = at("one empty tick");
     eprintln!("BENCH breakdown (medians):");
-    eprintln!("BENCH   update with nothing to run: {:.1} ns", medians[0]);
+    eprintln!(
+        "BENCH   update with nothing to run: {:.1} ns",
+        at("no instances")
+    );
     eprintln!(
         "BENCH   one empty instance: {:+.1} ns",
-        medians[1] - medians[0]
+        empty - at("no instances")
     );
     eprintln!(
         "BENCH   a second empty instance: {:+.1} ns",
-        medians[2] - medians[1]
+        at("two empty ticks") - empty
     );
+    // What each engine call costs over ticking the same instance with an empty body. The
+    // first is the cheapest call there is, so it prices the crossing on its own: the C ABI
+    // hop, the unwind guard and the host's checks, with no world and no entity touched.
+    for name in [
+        "world_id() -- the crossing",
+        "is_alive() -- crossing + entity",
+        "elapsed()",
+        "rotate_y() math only",
+        "transform()",
+        "set_transform()",
+        "transform_mut().rotate_y()",
+    ] {
+        eprintln!("BENCH   {name}: {:+.1} ns", at(name) - empty);
+    }
+    // What the guard costs beyond the parts it is made of: a read, a write and the
+    // arithmetic in between.
     eprintln!(
-        "BENCH   one elapsed() call: {:+.1} ns",
-        medians[3] - medians[1]
-    );
-    eprintln!(
-        "BENCH   one transform() read: {:+.1} ns",
-        medians[4] - medians[1]
-    );
-    eprintln!(
-        "BENCH   transform_mut() read + write: {:+.1} ns",
-        medians[5] - medians[1]
+        "BENCH   transform_mut() over its own read + write + math: {:+.1} ns",
+        at("transform_mut().rotate_y()")
+            - at("transform()")
+            - (at("set_transform()") - empty)
+            - (at("rotate_y() math only") - empty)
     );
 }
 

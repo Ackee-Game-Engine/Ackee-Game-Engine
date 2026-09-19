@@ -13,6 +13,8 @@
 //!   chains, as corrections to a pose.
 //! - [`rig`] -- `*.rig.ron`: which chains of a skeleton those solvers work on, their targets
 //!   and their state.
+//! - [`face`] -- facial performances (`*.facecap.ron`), capture CSVs, face maps, Rhubarb's
+//!   mouth cues and the face on the wire.
 //! - [`xpbd`] -- cloth and hair strands on the CPU: fixed-step, seeded, bit-for-bit repeatable.
 //!
 //! The crate knows nothing of the ECS, the renderer or the graph VM: it takes a skeleton and
@@ -20,6 +22,7 @@
 //! usable from the engine, the editor's previews and the tools alike.
 
 pub mod blend_space;
+pub mod face;
 pub mod graph;
 pub mod humanoid;
 pub mod ik;

@@ -2,9 +2,13 @@
 //!
 //! - glTF models are imported and stored as cooked models (no glTF parsing, base64 or PNG
 //!   decoding at load time), with the images their materials use as cooked textures.
-//! - The startup scene, its prefabs, the material files (`*.material.ron`) and the input map
-//!   are parsed, and the models, materials and textures they use must be in the asset
-//!   directory, so broken files fail the cook instead of the shipped game.
+//! - The startup scene, its prefabs, the character files (`*.character.ron`), the material
+//!   files (`*.material.ron`) and the input map are parsed, and the models, materials and
+//!   textures they use must be in the asset directory, so broken files fail the cook instead
+//!   of the shipped game.
+//! - Character meshes (the ones with morph targets or eight influences) are snapped onto the
+//!   grids the cooked format stores in sixteen bits, which is most of what makes a character
+//!   small; every other mesh is stored bit for bit as it always was.
 //! - Textures the scene's and prefabs' materials use become cooked textures (a mip chain in
 //!   BC7, BC5 or RGBA8; see [`ackee_asset::CookedTexture`]) under the same name. Other
 //!   textures are decoded once to check them and stored as they are; sounds, fonts and other
@@ -30,6 +34,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use ackee_asset::{CookedTexture, TextureUsage};
+use ackee_scene::character::CharacterAsset;
 use ackee_scene::format::{
     EntityDesc, MaterialDesc, MeshDesc, ModelSettings, PhysicsMaterialDesc, SceneFile, ShapeDesc,
 };
@@ -74,6 +79,7 @@ pub enum CookKind {
     Prefab,
     Material,
     PhysicsMaterial,
+    Character,
     Ragdoll,
     Foliage,
     Terrain,
@@ -102,6 +108,7 @@ impl CookKind {
             Self::Prefab => "prefab",
             Self::Material => "material",
             Self::PhysicsMaterial => "physics material",
+            Self::Character => "character",
             Self::Ragdoll => "ragdoll",
             Self::Foliage => "foliage",
             Self::Terrain => "terrain",
@@ -332,6 +339,10 @@ fn cook_one(
                 out.extend(cook_virtual_geometry(context, name, &model, &bytes)?);
             }
             ackee_asset::cooked::cook_model_textures(&mut model, context.options.compress_textures);
+            // Characters are snapped onto the sixteen-bit grids the encoder can store small.
+            // It leaves every other mesh exactly as it is, so the robot's cooked bytes are
+            // the bytes it has always had.
+            ackee_asset::cooked::quantize_character_meshes(&mut model);
             // The importer cut them; count them here so `ackee cook` can say what a pack costs
             // the GPU-driven path.
             meshlets = model
@@ -426,6 +437,12 @@ fn cook_one(
             let text = utf8(name, &bytes)?;
             PhysicsMaterialDesc::parse(text, path).map_err(|e| e.to_string())?;
             (CookKind::PhysicsMaterial, bytes, true)
+        }
+        "ron" if name.ends_with(ackee_scene::character::CHARACTER_SUFFIX) => {
+            let text = utf8(name, &bytes)?;
+            let character = CharacterAsset::parse(text, path).map_err(|e| e.to_string())?;
+            context.check_references(name, character.references())?;
+            (CookKind::Character, bytes, true)
         }
         "ron" if name.ends_with(".ragdoll.ron") => {
             let text = utf8(name, &bytes)?;
@@ -866,11 +883,16 @@ fn check_terrain_texture_sizes(
     Ok(())
 }
 
-/// Files an entity loads: its glTF mesh, its material file or its material's texture maps,
-/// its sprite and particle textures, its baked light probes, and its collider's physics
-/// material and mesh.
+/// Files an entity loads: its glTF mesh, its character, its material file or its material's
+/// texture maps, its sprite and particle textures, its baked light probes, and its collider's
+/// physics material and mesh.
+///
+/// A character's own list (the model, the levels of detail, the clip libraries, the materials
+/// and the rest) is checked where the character file itself is cooked; what the entity pulls
+/// in is the character file, which then has to exist.
 fn asset_references(entity: &EntityDesc) -> Vec<&str> {
     let mesh = entity.mesh.as_ref().and_then(MeshDesc::model);
+    let character = entity.character.as_ref().map(|c| c.asset.as_str());
     let material = entity.material.as_ref().map_or([None; 8], |m| {
         let [a, b, c, d, e, f, g] = m.texture_files();
         [m.asset.as_deref(), a, b, c, d, e, f, g]
@@ -896,6 +918,7 @@ fn asset_references(entity: &EntityDesc) -> Vec<&str> {
             .and_then(|m| m.diffusion.as_deref()),
     ];
     std::iter::once(mesh)
+        .chain(std::iter::once(character))
         .chain(material)
         .chain(textures)
         .flatten()
@@ -1005,5 +1028,36 @@ mod tests {
         );
         assert!(pack_name(root, Path::new("/game/other/level.ron")).is_err());
         assert!(pack_name(root, Path::new("../level.ron")).is_err());
+    }
+
+    /// Quantizing is on for every model the cook touches, so this has to be true: a model
+    /// that is not a character -- one primitive, four influences, no morph targets -- comes
+    /// out of the cook as the bytes it came out as before, to the byte.
+    #[test]
+    fn quantizing_leaves_an_ordinary_model_alone() {
+        let mut mesh = ackee_asset::MeshData::sphere(0.5, 12, 8);
+        let count = mesh.vertex_count();
+        mesh.joints = vec![[0, 1, 0, 0]; count];
+        mesh.weights = vec![[0.7, 0.3, 0.0, 0.0]; count];
+        assert_eq!(mesh.max_influences(), 2);
+        let identity = [
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+            [0.0, 0.0, 0.0, 1.0],
+        ];
+        let model = ackee_asset::ModelData {
+            primitives: vec![ackee_asset::Primitive::new(mesh, None, identity)],
+            ..Default::default()
+        };
+        let before = ackee_asset::cooked::encode_model(&model);
+        let mut quantized = model.clone();
+        ackee_asset::cooked::quantize_character_meshes(&mut quantized);
+        assert_eq!(quantized, model, "the mesh itself is untouched");
+        assert_eq!(
+            ackee_asset::cooked::encode_model(&quantized),
+            before,
+            "and so are its cooked bytes"
+        );
     }
 }

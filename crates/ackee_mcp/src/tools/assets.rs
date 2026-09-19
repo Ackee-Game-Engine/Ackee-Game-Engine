@@ -335,6 +335,9 @@ fn check(kind: AssetKind, text: &str, path: &Path) -> Result<(), ToolError> {
         AssetKind::PhysicsMaterial => PhysicsMaterialDesc::parse(text, path)
             .map(drop)
             .or_else(|e| refuse(e.to_string())),
+        AssetKind::Character => ackee_engine::scene::character::CharacterAsset::parse(text, path)
+            .map(drop)
+            .or_else(|e| refuse(e.to_string())),
         AssetKind::Ragdoll => ackee_engine::ragdoll::RagdollAsset::parse(text, path)
             .map(drop)
             .or_else(|e| refuse(e.to_string())),

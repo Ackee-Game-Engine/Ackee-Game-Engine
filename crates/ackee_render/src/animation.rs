@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use crate::{MAX_JOINTS, SkinnedMeshRenderer, Sprite};
+use crate::{MAX_JOINTS, MorphWeights, SkinnedMeshRenderer, Sprite};
 use ackee_asset::animation::{AnimationClip, JointMask, JointPose, Skeleton};
 use ackee_core::math::Mat4;
 use ackee_ecs::{Component, WorldView};
@@ -70,6 +70,10 @@ pub struct Animator {
     pub playing: bool,
     /// Sample on fixed simulation steps instead of frames (see the type docs).
     pub fixed_step: bool,
+    /// Whether any clip keys morph weights at all, worked out once. The animation system asks
+    /// before it touches an entity's [`MorphWeights`], so a model whose clips move joints only
+    /// costs nothing per frame for the face it has not got.
+    morph_keys: bool,
 }
 
 impl Component for Animator {}
@@ -78,6 +82,7 @@ impl Animator {
     pub fn new(skeleton: Arc<Skeleton>, clips: Arc<Vec<AnimationClip>>) -> Self {
         let pose = skeleton.rest_pose();
         let overrides = vec![None; skeleton.joints.len()];
+        let morph_keys = clips.iter().any(|clip| !clip.morph_channels.is_empty());
         Self {
             skeleton,
             clips,
@@ -87,6 +92,7 @@ impl Animator {
             speed: 1.0,
             playing: true,
             fixed_step: false,
+            morph_keys,
         }
     }
 
@@ -268,10 +274,15 @@ impl Animator {
                 self.layers[index].current = Some(current);
             }
             if let Some((mut previous, elapsed, duration)) = self.layers[index].fading {
+                // A fade is dropped on the step *after* it reached its length, so that it is
+                // always sampled once at the end of it. For joints that changes nothing (a
+                // fade at one is the new clip exactly); for morph weights it is the
+                // difference between a shape reaching zero and stopping a frame short of it,
+                // because nothing keys a target once the clip that did has gone.
+                let finished = elapsed >= duration;
                 self.advance_playback(&mut previous, delta);
                 let elapsed = elapsed + delta.abs();
-                self.layers[index].fading =
-                    (elapsed < duration).then_some((previous, elapsed, duration));
+                self.layers[index].fading = (!finished).then_some((previous, elapsed, duration));
             }
         }
     }
@@ -317,6 +328,81 @@ impl Animator {
     /// overrides. What a ragdoll's motors track.
     pub fn pose(&self) -> &[JointPose] {
         &self.pose
+    }
+
+    /// Whether any of the model's clips keys morph weights at all.
+    pub fn has_morph_keys(&self) -> bool {
+        self.morph_keys
+    }
+
+    /// Writes the playing clips' morph weights over `weights` (indexed like the model's
+    /// [`morph_names`](ackee_asset::ModelData::morph_names)).
+    ///
+    /// The shape of it follows [`Animator::sample`]: each layer's clip, cross-faded with the
+    /// clip it is replacing, blended over what is already there by the layer's weight. What
+    /// differs is which targets are touched at all, and there are two rules.
+    ///
+    /// A target no clip in the blend keys is left exactly as it came in. There is no rest
+    /// weight to fall back to, and a character's resting expression -- a body shape, a face
+    /// set once when it spawned -- has to survive a walk cycle that says nothing about it.
+    ///
+    /// Within one layer, a target the clip being faded *out* keys counts as keyed to zero by
+    /// the clip coming in, so it fades out of the way instead of staying where it was. (glTF
+    /// keys morph weights as one vector over every target of a mesh, so a face clip usually
+    /// keys all of them; this matters where one hand-made clip touches a shape the next does
+    /// not.)
+    ///
+    /// A joint mask limits joints and does not reach here; naming parts of a face is the face
+    /// map's job, in a later milestone.
+    ///
+    /// Reads only, and allocates nothing, so it is safe to call every frame.
+    pub fn sample_morphs(&self, weights: &mut [f32]) {
+        for layer in &self.layers {
+            let Some(current) = layer.current else {
+                continue;
+            };
+            let weight = layer.weight.clamp(0.0, 1.0);
+            if weight <= 0.0 {
+                continue;
+            }
+            let clip = &self.clips[current.clip];
+            let fading = layer.fading.map(|(previous, elapsed, duration)| {
+                let t = match duration > 0.0 {
+                    true => (elapsed / duration).clamp(0.0, 1.0),
+                    false => 1.0,
+                };
+                (&self.clips[previous.clip], previous.time, t)
+            });
+            let blend = |target: usize, weights: &mut [f32]| {
+                let Some(slot) = weights.get_mut(target) else {
+                    return;
+                };
+                let to = morph_weight(clip, target, current.time).unwrap_or(0.0);
+                let value = match fading {
+                    Some((previous, time, t)) => {
+                        let from = morph_weight(previous, target, time).unwrap_or(0.0);
+                        from + (to - from) * t
+                    }
+                    None => to,
+                };
+                *slot += (value - *slot) * weight;
+            };
+            for channel in &clip.morph_channels {
+                blend(channel.target, weights);
+            }
+            // Targets only the outgoing clip keys still have to fade out of the way.
+            if let Some((previous, ..)) = fading {
+                for channel in &previous.morph_channels {
+                    if !clip
+                        .morph_channels
+                        .iter()
+                        .any(|c| c.target == channel.target)
+                    {
+                        blend(channel.target, weights);
+                    }
+                }
+            }
+        }
     }
 
     /// Puts an override on a joint, applied from the next palette on until cleared.
@@ -378,6 +464,15 @@ impl Animator {
     }
 }
 
+/// One clip's weight for one morph target at `time`, or `None` where the clip does not key it.
+fn morph_weight(clip: &AnimationClip, target: usize, time: f32) -> Option<f32> {
+    let time = time.clamp(0.0, clip.duration.max(0.0));
+    clip.morph_channels
+        .iter()
+        .find(|channel| channel.target == target)
+        .and_then(|channel| channel.sample(time))
+}
+
 /// Rows per chunk when a walk is split across the pool. Sampling a skeleton is a few hundred
 /// nanoseconds, so chunks are large enough that the split costs less than the work.
 const ANIMATOR_CHUNK: usize = 128;
@@ -386,7 +481,10 @@ const SPRITE_CHUNK: usize = 512;
 
 /// Advances and samples every frame-driven animator (fixed-step ones were sampled by
 /// [`update_animations_fixed`]), and writes every animator's joint matrices into its skinned
-/// mesh.
+/// mesh and its morph weights into its [`MorphWeights`].
+///
+/// Both writes happen here for every animator, fixed-step or not, so that what the renderer
+/// draws is one consistent pose per frame however the animator is stepped.
 pub fn update_animations(world: &mut impl WorldView, delta: f32) {
     world
         .query::<&mut Animator>()
@@ -403,6 +501,15 @@ pub fn update_animations(world: &mut impl WorldView, delta: f32) {
         .par_for_each(ANIMATOR_CHUNK, |chunk| {
             for (animator, renderer) in chunk {
                 renderer.joints = animator.palette();
+            }
+        });
+    world
+        .query::<(&Animator, &mut MorphWeights)>()
+        .par_for_each(ANIMATOR_CHUNK, |chunk| {
+            for (animator, morphs) in chunk {
+                if animator.has_morph_keys() {
+                    animator.sample_morphs(&mut morphs.weights);
+                }
             }
         });
 }
@@ -520,7 +627,7 @@ pub fn update_sprite_animations(world: &mut impl WorldView, delta: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ackee_asset::animation::{Channel, Joint, Keyframes};
+    use ackee_asset::animation::{Channel, Joint, Keyframes, MorphChannel};
     use ackee_core::math::{Quat, Vec3};
     use ackee_ecs::World;
 
@@ -756,6 +863,147 @@ mod tests {
             (x(&world, frame) - 1.0).abs() < 1e-5,
             "not advanced by the fixed update"
         );
+    }
+
+    /// An animator with a face: the clip's targets follow its curves, the ones it says
+    /// nothing about keep the expression the character spawned with, and a cross-fade moves
+    /// between two faces without either of them jumping.
+    #[test]
+    fn morph_weights_follow_the_clips_and_leave_the_rest_alone() {
+        let skeleton = Skeleton {
+            joints: vec![Joint {
+                name: "head".into(),
+                parent: None,
+                rest: JointPose::default(),
+            }],
+            inverse_bind: vec![Mat4::IDENTITY],
+            root: Mat4::IDENTITY,
+        };
+        let channel = |target: usize, peak: f32| MorphChannel {
+            target,
+            times: vec![0.0, 1.0],
+            values: vec![0.0, peak],
+            tangents: Vec::new(),
+            step: false,
+        };
+        let face = |name: &str, channels: Vec<MorphChannel>| AnimationClip {
+            name: name.into(),
+            duration: 1.0,
+            channels: Vec::new(),
+            morph_channels: channels,
+        };
+        let clips = vec![
+            face("Talk", vec![channel(0, 1.0)]),
+            face("Smile", vec![channel(1, 0.8)]),
+            face("Still", Vec::new()),
+        ];
+        let mut a = Animator::new(Arc::new(skeleton), Arc::new(clips));
+        assert!(a.has_morph_keys());
+
+        // Three targets: the third is the resting shape nothing keys.
+        let mut weights = vec![0.0, 0.0, 0.25];
+        a.play("Talk", 0.0, false);
+        a.update(0.5);
+        a.sample_morphs(&mut weights);
+        assert!((weights[0] - 0.5).abs() < 1e-6, "{weights:?}");
+        assert_eq!(weights[1], 0.0);
+        assert_eq!(weights[2], 0.25, "a target no clip keys is left alone");
+
+        // Sampling again at the same time gives the same answer: it reads the animator only.
+        let repeated = {
+            let mut copy = weights.clone();
+            a.sample_morphs(&mut copy);
+            copy
+        };
+        assert_eq!(repeated, weights);
+
+        // A quarter of the way into a one-second fade to Smile: Talk is at 0.75 on its way
+        // out and Smile at 0.25 on its way in, and each target is a quarter of the way from
+        // where the outgoing clip puts it to where the incoming one does -- which for a
+        // target the incoming clip says nothing about is zero, not where it was left.
+        a.play("Smile", 1.0, false);
+        a.update(0.25);
+        a.sample_morphs(&mut weights);
+        assert!((weights[0] - 0.75 * 0.75).abs() < 1e-5, "{weights:?}");
+        assert!((weights[1] - 0.8 * 0.25 * 0.25).abs() < 1e-5, "{weights:?}");
+        assert_eq!(weights[2], 0.25);
+        a.update(1.0);
+        a.sample_morphs(&mut weights);
+        assert!(weights[0].abs() < 1e-5, "Talk faded out: {weights:?}");
+        assert!((weights[1] - 0.8).abs() < 1e-5, "{weights:?}");
+        assert_eq!(
+            weights[2], 0.25,
+            "still nobody's business but the character's"
+        );
+
+        // A layer's weight scales what it puts there, as it does for joints: the base layer
+        // holds the smile and the one over it opens the jaw half way.
+        let layer = a.add_layer(0.5, None);
+        a.play_layer(layer, "Talk", 0.0, false);
+        a.update(1.0);
+        let mut weights = vec![0.0; 3];
+        a.sample_morphs(&mut weights);
+        assert!((weights[0] - 0.5).abs() < 1e-5, "{weights:?}");
+        assert!(
+            (weights[1] - 0.8).abs() < 1e-5,
+            "the layer says nothing about the smile, so the base layer's stands: {weights:?}"
+        );
+
+        // And a model whose clips move joints only never asks for any of this.
+        let mut slider = animator();
+        slider.play("Right", 0.0, true);
+        assert!(!slider.has_morph_keys());
+    }
+
+    /// The animation system writes the sampled weights into the entity's `MorphWeights`,
+    /// and an entity without clips that key any keeps the weights it was given.
+    #[test]
+    fn the_animation_system_drives_morph_weights() {
+        let skeleton = Arc::new(Skeleton {
+            joints: vec![Joint {
+                name: "head".into(),
+                parent: None,
+                rest: JointPose::default(),
+            }],
+            inverse_bind: vec![Mat4::IDENTITY],
+            root: Mat4::IDENTITY,
+        });
+        let talk = AnimationClip {
+            name: "Talk".into(),
+            duration: 1.0,
+            channels: Vec::new(),
+            morph_channels: vec![MorphChannel {
+                target: 0,
+                times: vec![0.0, 1.0],
+                values: vec![0.0, 1.0],
+                tangents: Vec::new(),
+                step: false,
+            }],
+        };
+        let mut face = Animator::new(skeleton.clone(), Arc::new(vec![talk]));
+        face.play("Talk", 0.0, false);
+        let mut quiet = animator();
+        quiet.play("Right", 0.0, true);
+
+        let mut world = World::new();
+        let face = world.spawn_bundle((
+            face,
+            MorphWeights {
+                weights: vec![0.0, 0.4],
+            },
+        ));
+        let quiet = world.spawn_bundle((
+            quiet,
+            MorphWeights {
+                weights: vec![0.4, 0.4],
+            },
+        ));
+        update_animations(&mut world, 0.5);
+        let weights = |world: &World, e| world.get::<MorphWeights>(e).unwrap().weights.clone();
+        let driven = weights(&world, face);
+        assert!((driven[0] - 0.5).abs() < 1e-6, "{driven:?}");
+        assert_eq!(driven[1], 0.4, "the shape the clip says nothing about");
+        assert_eq!(weights(&world, quiet), vec![0.4, 0.4]);
     }
 
     #[test]

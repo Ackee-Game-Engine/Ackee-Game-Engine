@@ -82,6 +82,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "ackee_character"
+version = "0.1.0"
+dependencies = [
+ "ackee_anim",
+ "ackee_asset",
+ "ackee_ragdoll",
+ "ackee_scene",
+ "glam 0.33.7",
+ "ron",
+ "serde",
+]
+
+[[package]]
 name = "ackee_cli"
 version = "0.1.0"
 dependencies = [

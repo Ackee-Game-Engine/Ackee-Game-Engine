@@ -111,6 +111,8 @@ pub fn instance_overrides(template: &EntityDesc, prefab: &str, edited: &EntityDe
         camera_2d: differs(&template.camera_2d, &edited.camera_2d),
         particles: differs(&template.particles, &edited.particles),
         animator: differs(&template.animator, &edited.animator),
+        character: differs(&template.character, &edited.character),
+        socket: differs(&template.socket, &edited.socket),
         ragdoll: differs(&template.ragdoll, &edited.ragdoll),
         replicated: differs(&template.replicated, &edited.replicated),
         components,

@@ -9,6 +9,7 @@
 //!           [--server | --listen addr:port | --connect host:port]
 //! ackee edit [project-dir] [--scene level.ron] [--screenshot out.png] [--select Name]
 //!            [--mcp [--allow <list>]]
+//! ackee import <model.glb | file.character.ron> [--json]
 //! ackee bake [project-dir] [--scene level.ron]
 //! ackee cook [project-dir] [--out game.ackpak]
 //! ackee package [project-dir] [--out dir] [--static | --server]
@@ -25,9 +26,11 @@ mod paths;
 mod static_player;
 mod templates;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use ackee_engine::import_report::ImportReport;
+use ackee_engine::scene::character::{CHARACTER_SUFFIX, CharacterAsset};
 use ackee_project::{Language, Project};
 
 const USAGE: &str = "\
@@ -66,6 +69,14 @@ USAGE:
         is several steps of it averaged together. One sample is the frame the player
         would have shown. Default: 1920x1080, 60 frames, 1 sample, into --out.
         Nothing here reads a clock, so two runs write the same files.
+    ackee import <model.glb | character.character.ron> [--json]
+        Import a model and report on it without putting it in a scene: joints, primitives
+        with their vertex and triangle counts, materials, variants, morph targets (and how
+        many of the 52 ARKit shapes are among them), animations, textures, what it cooks
+        to, and who owns it. Given a character file, every model the character names.
+        A model that cannot be imported is an error; anything that merely wants looking at
+        -- too many joints for the Downlevel tier, a texture over 4096, no line in
+        LICENSES.md -- is a warning and still exits zero. --json prints the same reports.
     ackee bake [project-dir] [--scene level.ron]
         Bake the light probe volumes of the startup scene (or --scene, relative to the
         project): trace the scene's light at every probe and write each volume's file.
@@ -117,6 +128,7 @@ fn run(args: &[String]) -> Result<(), String> {
         "run" => cmd_run(rest),
         "edit" => cmd_edit(rest),
         "render" => cmd_render(rest),
+        "import" => cmd_import(rest),
         "bake" => cmd_bake(rest),
         "cook" => cmd_cook(rest),
         "package" => cmd_package(rest),
@@ -495,6 +507,85 @@ fn cmd_render(args: &[String]) -> Result<(), String> {
         true => Ok(()),
         false => Err(format!("player exited with {status}")),
     }
+}
+
+/// `ackee import`: what is in a model, before it is in a scene.
+///
+/// Importing is where a character is refused or accepted, and it is worth being able to ask
+/// that question of a file on its own -- a model downloaded from a free library, an export
+/// from Blender -- rather than by putting it in a scene and seeing what the log says. An
+/// import error (a skeleton over the joint limit, a file that will not parse) is this
+/// command's error, with the importer's own message; everything else is a warning, and the
+/// command succeeds, because a model with too many joints for one GPU tier is still a model.
+fn cmd_import(args: &[String]) -> Result<(), String> {
+    let parsed = parse(args, &["--json"], &[])?;
+    let [file] = parsed.positional.as_slice() else {
+        return Err(format!(
+            "`ackee import` needs one model or character file\n\n{USAGE}"
+        ));
+    };
+    let file = PathBuf::from(file);
+    let reports = import_reports(&file)?;
+    if parsed.has("--json") {
+        let json = serde_json::to_string_pretty(&reports).map_err(|e| e.to_string())?;
+        println!("{json}");
+        return Ok(());
+    }
+    for report in &reports {
+        println!("{}", report.to_text());
+    }
+    let warnings: usize = reports.iter().map(|report| report.warnings.len()).sum();
+    match warnings {
+        0 => println!("imported {} model(s): nothing to report", reports.len()),
+        n => println!("imported {} model(s) with {n} warning(s)", reports.len()),
+    }
+    Ok(())
+}
+
+/// The reports for what `ackee import` was pointed at: one model, or every model a character
+/// names (its own, its levels of detail and the libraries whose clips it plays).
+fn import_reports(file: &Path) -> Result<Vec<ImportReport>, String> {
+    let root = project_root(file);
+    if !file.to_string_lossy().ends_with(CHARACTER_SUFFIX) {
+        return Ok(vec![ImportReport::of(file, root.as_deref())?]);
+    }
+    let character = CharacterAsset::load(file).map_err(|e| e.to_string())?;
+    let asset_root = asset_root_for(file, root.as_deref());
+    let mut reports = Vec::new();
+    for model in character.models() {
+        let path = match asset_root.join(model) {
+            path if path.is_file() => path,
+            // A character kept beside its models rather than under the game's asset root.
+            _ => file.parent().unwrap_or(Path::new(".")).join(model),
+        };
+        let mut report = ImportReport::of(&path, root.as_deref())?;
+        report.character = Some(file.display().to_string().replace('\\', "/"));
+        reports.push(report);
+    }
+    Ok(reports)
+}
+
+/// The project a file belongs to: the nearest directory above it with an `ackee.toml`.
+fn project_root(file: &Path) -> Option<PathBuf> {
+    let mut dir = file.canonicalize().ok()?;
+    dir.pop();
+    loop {
+        if dir.join("ackee.toml").is_file() {
+            return Some(dir);
+        }
+        if !dir.pop() {
+            return None;
+        }
+    }
+}
+
+/// Where a character file's paths are relative to: the directory of the project's startup
+/// scene, or the character's own directory outside a project.
+fn asset_root_for(file: &Path, root: Option<&Path>) -> PathBuf {
+    root.and_then(|root| Project::load(root).ok())
+        .and_then(|project| project.scene_path())
+        .and_then(|scene| scene.parent().map(Path::to_owned))
+        .unwrap_or_else(|| file.parent().unwrap_or(Path::new(".")).to_owned())
 }
 
 fn cmd_bake(args: &[String]) -> Result<(), String> {

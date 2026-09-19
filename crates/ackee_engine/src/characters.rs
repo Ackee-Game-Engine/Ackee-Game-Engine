@@ -1,0 +1,220 @@
+//! Characters in a running world: the character an entity wears, and the sockets things
+//! attach to.
+//!
+//! A `*.character.ron` ([`ackee_scene::character`]) is read once when the entity spawns and
+//! kept here, so the milestones that follow -- the animation graph, the rig, the grooms, the
+//! cloth -- find the whole person on the entity rather than opening the file again. What the
+//! spawn itself does with the file (the model, its primitives, the materials and the variant)
+//! lives in [`crate::game`], beside the rest of the scene loading.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use ackee_asset::animation::Skeleton;
+use ackee_core::math::{Mat4, Quat, Vec3};
+use ackee_ecs::{Component, Entity, SystemAccess, WorldView};
+use ackee_render::animation::Animator;
+use ackee_scene::character::CharacterAsset;
+use ackee_scene::format::SocketDesc;
+use ackee_scene::{Parent, Transform};
+
+/// The character an entity is.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Character {
+    /// The parsed character file.
+    pub asset: Arc<CharacterAsset>,
+    /// Its model, relative to the asset directory: the path a `MeshDesc::Gltf` would name.
+    pub model: String,
+    /// The asset directory those paths are relative to, kept so that changing the outfit
+    /// later can find the model without the world having to say where the game's assets are.
+    pub asset_root: std::path::PathBuf,
+    /// The `KHR_materials_variants` variant worn, if the model has variants and one is on.
+    pub variant: Option<String>,
+}
+
+impl Component for Character {}
+
+/// Where a child entity rides on the skeleton of the entity above it.
+///
+/// The child's local [`Transform`] is overwritten every frame by [`update_sockets`] with the
+/// joint's model-space transform and this offset. That is a deliberate takeover: an entity
+/// with a socket is not placed by the scene, it is carried.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Socket {
+    /// A joint of the parent's skeleton, or a socket the parent's character names.
+    pub joint: String,
+    /// In the joint's space (after a named character socket's own offset).
+    pub translation: Vec3,
+    pub rotation: Quat,
+    /// What the name resolved to, worked out on the first frame the parent has a skeleton.
+    binding: Binding,
+}
+
+impl Component for Socket {}
+
+/// What a socket's name turned out to mean on the entity above it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Binding {
+    /// Not looked up yet, or looked up before the parent had a skeleton.
+    Pending,
+    /// A joint of the parent's skeleton, with the offset the name itself carries: the
+    /// identity where the name was a joint, the character socket's own where it was one.
+    Joint { joint: usize, offset: Mat4 },
+    /// Neither a joint nor a socket of the parent's character. Said once, then left alone:
+    /// a mistyped joint name should be one line in the log, not one a frame.
+    Missing,
+}
+
+impl Socket {
+    pub fn new(joint: impl Into<String>, translation: Vec3, rotation: Quat) -> Self {
+        Self {
+            joint: joint.into(),
+            translation,
+            rotation,
+            binding: Binding::Pending,
+        }
+    }
+
+    /// The socket a scene entity asks for.
+    pub fn from_desc(desc: &SocketDesc) -> Self {
+        Self::new(
+            desc.joint.clone(),
+            Vec3::from(desc.translation),
+            Quat::from_array(desc.rotation).normalize(),
+        )
+    }
+
+    /// The joint of the parent's skeleton this socket settled on, once it has.
+    pub fn joint_index(&self) -> Option<usize> {
+        match self.binding {
+            Binding::Joint { joint, .. } => Some(joint),
+            _ => None,
+        }
+    }
+
+    /// Looks the name up again the next time the sockets are updated -- after the parent's
+    /// model or character changed, say.
+    pub fn rebind(&mut self) {
+        self.binding = Binding::Pending;
+    }
+
+    /// This socket's own offset, in the space of whatever the name resolved to.
+    fn offset(&self) -> Mat4 {
+        Mat4::from_rotation_translation(self.rotation, self.translation)
+    }
+}
+
+/// A parent an entity is socketed to: its joints in model space, and the character whose
+/// sockets its children may name.
+struct Host {
+    joints: Vec<Mat4>,
+    skeleton: Arc<Skeleton>,
+    character: Option<Arc<CharacterAsset>>,
+}
+
+/// What [`update_sockets`] reaches.
+pub fn socket_access() -> SystemAccess {
+    SystemAccess::new()
+        .writes::<Socket>()
+        .writes::<Transform>()
+        .reads::<Parent>()
+        .reads::<Animator>()
+        .reads::<Character>()
+}
+
+/// Puts every socketed entity on its joint: the joint's model-space transform (from the
+/// parent's final pose, so a ragdoll's read-back is in it) times the socket's offset.
+///
+/// Runs in the update stage after the animation, which is after the fixed steps and so after
+/// the ragdoll read-back -- a torch held by a character that has just gone limp follows the
+/// hand down in the same frame.
+///
+/// The work is done in passes because a system view reaches components by query rather than
+/// by entity: which parents carry sockets, then those parents' poses, then the children.
+/// A world with no sockets stops after the first query, which is every scene that has none.
+pub fn update_sockets(world: &mut impl WorldView) {
+    let parents: Vec<Entity> = world
+        .query::<(&Parent, &Socket)>()
+        .map(|(parent, _)| parent.0)
+        .collect();
+    if parents.is_empty() {
+        return;
+    }
+    let mut hosts: HashMap<Entity, Host> = world
+        .query::<(Entity, &Animator)>()
+        .filter(|(entity, _)| parents.contains(entity))
+        .map(|(entity, animator)| {
+            let host = Host {
+                joints: animator.skeleton().global_poses(&animator.final_pose()),
+                skeleton: animator.skeleton().clone(),
+                character: None,
+            };
+            (entity, host)
+        })
+        .collect();
+    for (entity, character) in world.query::<(Entity, &Character)>() {
+        if let Some(host) = hosts.get_mut(&entity) {
+            host.character = Some(character.asset.clone());
+        }
+    }
+
+    for (parent, socket, transform) in world.query::<(&Parent, &mut Socket, &mut Transform)>() {
+        let Some(host) = hosts.get(&parent.0) else {
+            continue;
+        };
+        if socket.binding == Binding::Pending {
+            socket.binding = bind(&socket.joint, host);
+            if socket.binding == Binding::Missing {
+                ackee_core::log::warn!(
+                    socket = %socket.joint,
+                    "no joint or character socket of that name; the entity stays where it is",
+                );
+            }
+        }
+        let Binding::Joint { joint, offset } = socket.binding else {
+            continue;
+        };
+        let Some(global) = host.joints.get(joint) else {
+            continue;
+        };
+        let (scale, rotation, translation) =
+            (*global * offset * socket.offset()).to_scale_rotation_translation();
+        *transform = Transform {
+            translation,
+            rotation,
+            scale,
+        };
+    }
+}
+
+/// Resolves a socket's name against its host: a joint of the skeleton, or a socket the host's
+/// character names (which is itself a joint and an offset in that joint's space).
+///
+/// Joints are looked at first, so a character that names a socket after one of its own joints
+/// cannot change where something already hangs.
+fn bind(name: &str, host: &Host) -> Binding {
+    if let Some(joint) = host.skeleton.joint_index(name) {
+        return Binding::Joint {
+            joint,
+            offset: Mat4::IDENTITY,
+        };
+    }
+    let named = host
+        .character
+        .as_ref()
+        .and_then(|asset| asset.sockets.iter().find(|socket| socket.name == name));
+    match named.and_then(|socket| {
+        host.skeleton
+            .joint_index(&socket.joint)
+            .map(|joint| (joint, socket))
+    }) {
+        Some((joint, socket)) => Binding::Joint {
+            joint,
+            offset: Mat4::from_rotation_translation(
+                Quat::from_array(socket.rotation).normalize(),
+                Vec3::from(socket.translation),
+            ),
+        },
+        None => Binding::Missing,
+    }
+}

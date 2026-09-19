@@ -392,8 +392,13 @@ pub fn summary(report: &CookReport, pack: &Path) -> String {
     } else {
         String::new()
     };
+    // Characters are named only where there are any, so a pack without them reads as it did.
+    let characters = match report.count(CookKind::Character) {
+        0 => String::new(),
+        n => format!(", {n} character{}", if n == 1 { "" } else { "s" }),
+    };
     format!(
-        "{} files ({}, {}, {}{meshlets}{clusters}): {} -> {} in {}",
+        "{} files ({}, {}, {}{characters}{meshlets}{clusters}): {} -> {} in {}",
         report.files.len(),
         count(CookKind::Model, "model"),
         count(CookKind::Texture, "texture"),

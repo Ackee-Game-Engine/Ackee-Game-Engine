@@ -64,6 +64,35 @@ Builds, then opens the project in the editor. With `--screenshot`, it renders th
 headless and exits (`--graph` opens a graph file in a graph tab first); `--frames` quits after
 N frames.
 
+## `ackee import`
+
+```text
+ackee import <model.glb | file.character.ron> [--json]
+```
+
+Imports a model and reports on it without putting it in a scene. Given a `*.character.ron`, it
+reports on every model the character names: its own, its levels of detail and the libraries
+whose clips it plays.
+
+The report covers the joints (against the 256-joint limit), the primitives with their vertex
+and triangle counts, material and influences each, the materials and `KHR_materials_variants`
+variants, the morph targets (and how many of the 52 ARKit shapes are among them, and which are
+not), the animations and whether they key morph weights, the textures, what the model comes to
+as a cooked model as it is and quantized, and who owns it.
+
+A model that will not import is an error and the command exits non-zero with the importer's
+own message — a skeleton of 300 joints says how many it has. Everything else is a warning and
+the command still succeeds:
+
+| Warning | |
+|---|---|
+| Over 192 joints | The Downlevel tier keeps its palette in a uniform block and cannot skin the model |
+| A texture over 4096 on a side | More memory than most machines have to spare on one character |
+| No `asset.copyright` | Nothing in the file says who made it |
+| No `LICENSES.md` above the model mentions it | Every asset the engine ships has to be listed with its licence |
+
+`--json` prints the same thing as a JSON array of reports, one per model.
+
 ## `ackee bake`
 
 ```text

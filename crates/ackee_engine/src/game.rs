@@ -17,15 +17,16 @@ use ackee_platform::{Input, InputMap, InputRecording};
 use ackee_ragdoll::Ragdoll;
 use ackee_render::{
     Camera, Camera2d, DirectionalLight, GpuMesh, GpuTexture, Material, MaterialDesc,
-    MaterialTemplate, MaterialTexture, MeshRenderer, ParticleEmitter, PointLight, Renderer,
-    SkinnedMeshRenderer, SpotLight, Sprite, TerrainDesc, TerrainLayerLook, TerrainLayerTextures,
-    TerrainRenderer, TextureOptions, VirtualMeshRenderer,
+    MaterialTemplate, MaterialTexture, MeshPart, MeshParts, MeshRenderer, MorphWeights,
+    ParticleEmitter, PointLight, Renderer, SkinnedMeshRenderer, SpotLight, Sprite, TerrainDesc,
+    TerrainLayerLook, TerrainLayerTextures, TerrainRenderer, TextureOptions, VirtualMeshRenderer,
 };
+use ackee_scene::character::CharacterAsset;
 use ackee_scene::format::MaterialDesc as SceneMaterial;
 use ackee_scene::format::{
-    AntiAliasingDesc, EntityDesc, EnvironmentDesc, ExposureModeDesc, MeshDesc, PropertyLiteral,
-    RagdollDesc, RagdollModeDesc, ReflectionModeDesc, ReflectionResolutionDesc, SceneFile,
-    TransformDesc,
+    AntiAliasingDesc, CharacterDesc, EntityDesc, EnvironmentDesc, ExposureModeDesc, MeshDesc,
+    PropertyLiteral, RagdollDesc, RagdollModeDesc, ReflectionModeDesc, ReflectionResolutionDesc,
+    SceneFile, TransformDesc,
 };
 use ackee_scene::ui::{UiCanvas, UiCommand};
 use ackee_scene::{
@@ -38,6 +39,7 @@ use ackee_render::shader::ShaderSources;
 use ackee_script_host::ScriptHost;
 
 use crate::app::{App, Plugin};
+use crate::characters::{Character, Socket};
 use crate::schedule::{Schedule, Stage, parallel_system, system};
 
 /// Where the current game's files live.
@@ -153,6 +155,8 @@ pub mod labels {
     pub const NET_IDS: &str = "net ids";
     /// Update: skeletal animation, sprite animation and particles.
     pub const ANIMATION: &str = "animation and particles";
+    /// Update, after the animation: puts socketed children on their parents' joints.
+    pub const SOCKETS: &str = "sockets";
     /// Update: loads textures for this frame's UI images.
     pub const UI_IMAGES: &str = "ui images";
     /// Update: reloads changed textures and models (hot reload only).
@@ -184,8 +188,8 @@ pub mod labels {
 /// - **fixed update** (per fixed step): interpolation snapshot, scripts' `on_fixed_tick`,
 ///   fixed-step animation sampling, ragdoll drive, physics step, ragdoll read-back;
 /// - **update:** scripts' `on_begin_play` / `on_tick` (reloading changed modules when
-///   `hot_reload` is on), engine requests, animation and particles, UI images, changed
-///   textures and models (when `hot_reload` is on);
+///   `hot_reload` is on), engine requests, animation and particles, sockets, UI images,
+///   changed textures and models (when `hot_reload` is on);
 /// - **post-update:** transform propagation.
 ///
 /// With a frame time equal to the fixed step (as in replays and headless runs), this is
@@ -382,6 +386,7 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
                     .writes::<ackee_render::SkinnedMeshRenderer>()
                     .writes::<ackee_render::animation::SpriteAnimator>()
                     .writes::<ackee_render::Sprite>()
+                    .writes::<MorphWeights>()
                     .writes::<ParticleEmitter>()
                     .reads::<Transform>()
                     .reads::<ackee_scene::Parent>()
@@ -395,6 +400,17 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
                 },
             )
             .label(ANIMATION),
+        )
+        .add_system(
+            Stage::Update,
+            parallel_system(
+                crate::characters::socket_access(),
+                |view: &mut ackee_ecs::SystemWorld<'_>| {
+                    crate::characters::update_sockets(view);
+                },
+            )
+            .label(SOCKETS)
+            .after(ANIMATION),
         )
         .add_system(Stage::Update, system(prepare_ui_images).label(UI_IMAGES))
         .add_system(
@@ -1391,6 +1407,14 @@ pub fn despawn_entity(world: &mut World, entity: Entity) -> bool {
         if let Some(material) = material {
             release_material(world, material);
         }
+        // A character's further primitives each hold a material of their own.
+        let parts: Vec<Handle<Material>> = world
+            .get::<MeshParts>(member)
+            .map(|parts| parts.parts.iter().map(|part| part.material).collect())
+            .unwrap_or_default();
+        for material in parts {
+            release_material(world, material);
+        }
         if let Some(SceneId(id)) = world.get::<SceneId>(member).copied()
             && let Some(map) = world.resource_mut::<EntityMap>()
         {
@@ -1695,8 +1719,24 @@ pub fn attach_entity(world: &mut World, entity: Entity, desc: &EntityDesc, asset
     if let Some(replicated) = &desc.replicated {
         let _ = world.insert(entity, ackee_net::Replicated::from_desc(replicated));
     }
-    if let Some(mesh) = &desc.mesh {
-        attach_mesh(world, entity, mesh, desc, asset_root);
+    if let Some(socket) = &desc.socket {
+        let _ = world.insert(entity, Socket::from_desc(socket));
+    }
+    // The character, if the entity is one: its model stands in for a `mesh` the entity does
+    // not have, so a scene that names a character names nothing else.
+    let character = desc
+        .character
+        .as_ref()
+        .and_then(|character| load_character(world, character, asset_root));
+    let mesh = desc
+        .mesh
+        .clone()
+        .or_else(|| character.as_ref().map(|c| MeshDesc::Gltf(c.model.clone())));
+    if let Some(mesh) = &mesh {
+        attach_mesh(world, entity, mesh, desc, asset_root, character.as_ref());
+    }
+    if let Some(character) = character {
+        let _ = world.insert(entity, character);
     }
     if let Some(camera) = desc.camera_2d {
         let _ = world.insert(
@@ -1794,6 +1834,141 @@ pub fn attach_entity(world: &mut World, entity: Entity, desc: &EntityDesc, asset
                 .extend(pending);
         }
     }
+}
+
+/// The character a scene entity is, parsed once per file and shared. `None` (logged) when the
+/// file can't be read: an entity whose character is missing is better as an entity with
+/// nothing on it than as a scene that refuses to load.
+fn load_character(world: &mut World, desc: &CharacterDesc, asset_root: &Path) -> Option<Character> {
+    if world.resource::<RenderAssetCache>().is_none() {
+        world.insert_resource(RenderAssetCache::default());
+    }
+    let cache = world
+        .resource_mut::<RenderAssetCache>()
+        .expect("inserted above");
+    let path = asset_root.join(&desc.asset);
+    let asset = match cache.characters.get(&path) {
+        Some(asset) => asset.clone(),
+        None => match CharacterAsset::load(&path) {
+            Ok(asset) => {
+                let asset = std::sync::Arc::new(asset);
+                cache.characters.insert(path.clone(), asset.clone());
+                cache.watch(&path);
+                asset
+            }
+            Err(error) => {
+                ackee_core::log::error!(%error, "cannot load a character");
+                return None;
+            }
+        },
+    };
+    Some(Character {
+        model: asset.model.clone(),
+        asset_root: asset_root.to_owned(),
+        // The scene's outfit over the character file's own.
+        variant: desc.variant.clone().or_else(|| asset.variant.clone()),
+        asset,
+    })
+}
+
+/// Puts a character entity into another `KHR_materials_variants` variant: the outfit changes,
+/// nothing else does.
+///
+/// Every primitive whose material the variant names is given the material for the variant,
+/// through the same sharing the spawn used -- two guards in the same outfit still draw with
+/// one material. Slot 0 follows the variant only where the entity has no `material` of its
+/// own, which is the rule the spawn goes by too.
+///
+/// Returns whether anything happened: false for an entity that is not a character, for a
+/// variant the model has not got, and in a world with no renderer (there is no material to
+/// swap in a headless simulation, and the entity keeps the variant it spawned with).
+pub fn set_character_variant(world: &mut World, entity: Entity, name: &str) -> bool {
+    let Some(character) = world.get::<Character>(entity).cloned() else {
+        return false;
+    };
+    if character.variant.as_deref() == Some(name) {
+        return true;
+    }
+    if world.resource::<Renderer>().is_none() {
+        return false;
+    }
+    // Taken out only once there is a renderer to build materials with: a cache removed and
+    // dropped would cost every entity in the scene its shared meshes.
+    let Some(mut cache) = world.remove_resource::<RenderAssetCache>() else {
+        return false;
+    };
+    let asset_root = character.asset_root.clone();
+    let model = asset_root.join(&character.model);
+    let scene_material = world
+        .get::<SceneEntity>(entity)
+        .and_then(|scene| scene.source.material.clone());
+    let renderer = world.resource_mut::<Renderer>().expect("checked above");
+    let Some(data) = load_model(&mut cache, &model) else {
+        world.insert_resource(cache);
+        return false;
+    };
+    let Some(variant) = data.variant_index(name) else {
+        world.insert_resource(cache);
+        return false;
+    };
+    let first = data.primitives[0].material;
+    let slots: Vec<(ModelMaterial, Option<String>)> = data
+        .primitives
+        .iter()
+        .map(|primitive| {
+            let slot = primitive.material_for(Some(variant));
+            let material_name = slot.and_then(|i| data.materials.get(i)?.name.clone());
+            (ModelMaterial::of_slot(first, slot), material_name)
+        })
+        .collect();
+    let mut materials: Vec<Handle<Material>> = Vec::with_capacity(slots.len());
+    for (index, (slot, material_name)) in slots.iter().enumerate() {
+        // Slot 0 keeps whatever the entity dressed it in; the rest take the character's
+        // material file for their glTF material's name, if it names one.
+        let scene = match index {
+            0 => scene_material.clone(),
+            _ => material_name
+                .as_deref()
+                .and_then(|name| character.asset.materials.get(name).cloned())
+                .map(|asset| SceneMaterial {
+                    asset: Some(asset),
+                    ..Default::default()
+                }),
+        };
+        materials.push(shared_material(
+            &mut cache,
+            renderer,
+            &asset_root,
+            scene.as_ref(),
+            Some(&model),
+            *slot,
+        ));
+    }
+    world.insert_resource(cache);
+
+    let mut previous = Vec::with_capacity(materials.len());
+    if let Some(renderer) = world.get_mut::<SkinnedMeshRenderer>(entity) {
+        previous.push(std::mem::replace(&mut renderer.material, materials[0]));
+    } else if let Some(renderer) = world.get_mut::<MeshRenderer>(entity) {
+        previous.push(std::mem::replace(&mut renderer.material, materials[0]));
+    }
+    if let Some(parts) = world.get_mut::<MeshParts>(entity) {
+        for (part, &material) in parts.parts.iter_mut().zip(materials.iter().skip(1)) {
+            previous.push(std::mem::replace(&mut part.material, material));
+        }
+    }
+    for material in previous {
+        release_material(world, material);
+    }
+    if let Some(character) = world.get_mut::<Character>(entity) {
+        character.variant = Some(name.to_owned());
+    }
+    if let Some(scene) = world.get_mut::<SceneEntity>(entity)
+        && let Some(desc) = &mut scene.source.character
+    {
+        desc.variant = Some(name.to_owned());
+    }
+    true
 }
 
 /// Physics materials and collision geometry loaded for colliders, shared by the entities
@@ -1927,8 +2102,15 @@ struct RenderAssetCache {
     materials: HashMap<String, SharedMaterial>,
     /// Loaded `*.material.ron` files.
     material_files: HashMap<PathBuf, SceneMaterial>,
-    /// Meshes loaded from glTF files.
+    /// Meshes loaded from glTF files: the first primitive, which is the one a level of
+    /// detail and a foliage layer mean by "the model".
     model_meshes: HashMap<PathBuf, Handle<GpuMesh>>,
+    /// Every primitive of a glTF file, in the model's order, for the files that were spawned
+    /// whole. What `MeshParts` draw, and what hot reload has to replace: a character whose
+    /// clothes changed on disk should not come back with the old trousers.
+    primitive_meshes: HashMap<PathBuf, Vec<Handle<GpuMesh>>>,
+    /// Parsed `*.character.ron` files, shared by the entities that are that character.
+    characters: HashMap<PathBuf, std::sync::Arc<CharacterAsset>>,
     /// Cluster DAGs loaded from `*.ackgeo` files, by the model they belong to.
     virtual_meshes: HashMap<PathBuf, Handle<ackee_render::VirtualMesh>>,
     models: HashMap<PathBuf, ModelData>,
@@ -1949,6 +2131,8 @@ struct SharedMaterial {
     /// The glTF file the mesh came from (its maps and, without scene parameters, its
     /// material).
     model: Option<PathBuf>,
+    /// Which of that model's materials it was built from.
+    slot: ModelMaterial,
     asset_root: PathBuf,
 }
 
@@ -2107,9 +2291,10 @@ pub fn reload_changed_render_assets(world: &mut World) {
                         .collect();
                     for key in users {
                         let shared = &cache.materials[&key];
-                        let (handle, model, root) = (
+                        let (handle, model, slot, root) = (
                             shared.handle,
                             shared.model.clone(),
+                            shared.slot,
                             shared.asset_root.clone(),
                         );
                         let scene = cache.material_files.get(&path).cloned();
@@ -2119,6 +2304,7 @@ pub fn reload_changed_render_assets(world: &mut World) {
                             &root,
                             scene.as_ref(),
                             model.as_deref(),
+                            slot,
                         );
                         renderer.update_material(handle, desc);
                     }
@@ -2133,8 +2319,17 @@ pub fn reload_changed_render_assets(world: &mut World) {
         if cache.models.contains_key(&path) {
             match ackee_asset::load_gltf(&path) {
                 Ok(model) if !model.primitives.is_empty() => {
-                    if let Some(&mesh) = cache.model_meshes.get(&path) {
-                        renderer.replace_mesh(mesh, &model.primitives[0].mesh);
+                    // Every primitive that was uploaded, in the model's order. A file spawned
+                    // as a whole model has the list; one uploaded as a level of detail or a
+                    // foliage mesh has only its first primitive, which is all it ever drew.
+                    let meshes = cache
+                        .primitive_meshes
+                        .get(&path)
+                        .cloned()
+                        .or_else(|| cache.model_meshes.get(&path).map(|&mesh| vec![mesh]))
+                        .unwrap_or_default();
+                    for (primitive, &mesh) in model.primitives.iter().zip(&meshes) {
+                        renderer.replace_mesh(mesh, &primitive.mesh);
                     }
                     for ((_, image, _), &texture) in cache
                         .model_textures
@@ -2399,7 +2594,14 @@ fn foliage_lod(
             }),
     };
     let result = handle.map(|mesh| {
-        let material = shared_material(&mut cache, renderer, asset_root, None, Some(&path));
+        let material = shared_material(
+            &mut cache,
+            renderer,
+            asset_root,
+            None,
+            Some(&path),
+            ModelMaterial::First,
+        );
         (mesh, material)
     });
     world.insert_resource(cache);
@@ -2412,12 +2614,13 @@ fn attach_mesh(
     mesh_desc: &MeshDesc,
     desc: &EntityDesc,
     asset_root: &Path,
+    character: Option<&Character>,
 ) {
     let mesh = mesh_desc;
     if world.resource::<Renderer>().is_none() {
         // Headless simulation: nothing to draw, but a skinned model's animator and ragdoll
         // still run, so replays and parity tests play out as they do on screen.
-        attach_headless_animator(world, entity, mesh, desc, asset_root);
+        attach_headless_animator(world, entity, mesh, desc, asset_root, character);
         return;
     }
     if world.resource::<RenderAssetCache>().is_none() {
@@ -2442,6 +2645,7 @@ fn attach_mesh(
             asset_root,
             desc.material.as_ref(),
             Some(&model_path),
+            ModelMaterial::First,
         );
         let _ = world.insert(entity, VirtualMeshRenderer { asset, material });
         world.insert_resource(cache);
@@ -2479,18 +2683,45 @@ fn attach_mesh(
         }
     };
     let model_path = mesh_desc_path(mesh).map(|path| asset_root.join(path));
+    // The handle above is the model's first primitive, whether it was uploaded just now or
+    // came from the cache; saying so here keeps `primitive_meshes` in step with what is drawn.
+    if let (Some(handle), Some(path)) = (mesh_handle, model_path.as_deref()) {
+        cache
+            .primitive_meshes
+            .entry(path.to_owned())
+            .or_insert_with(|| vec![handle]);
+    }
     if let Some(mesh) = mesh_handle {
+        // Which of the model's materials slot 0 wears: the first primitive's, under the
+        // variant the character has on. Without a character it is `First`, the key an entity
+        // with a mesh has always had.
+        let slot = match model_path.as_deref() {
+            Some(path) => first_slot(&mut cache, path, character),
+            None => ModelMaterial::First,
+        };
         let material = shared_material(
             &mut cache,
             renderer,
             asset_root,
             desc.material.as_ref(),
             model_path.as_deref(),
+            slot,
         );
-        let skinned = match mesh_desc_path(mesh_desc) {
-            Some(path) => cache.skinned.get(&asset_root.join(path)).cloned(),
-            None => None,
-        };
+        // Whether the model is skinned is the model's business, not its first primitive's: a
+        // character's body carries the weights and its teeth are bound rigidly to the jaw, and
+        // which of the two the file happens to list first says nothing about either.
+        let skinned = model_path
+            .as_deref()
+            .and_then(|path| cache.skinned.get(path).cloned());
+        // The primitives beyond the first, each wearing its own material, and the morph
+        // weights the model starts at. Both are prepared while the renderer is still borrowed
+        // and inserted after it is not.
+        let mut parts = MeshParts::default();
+        let mut morphs = None;
+        if let Some(path) = model_path.as_deref() {
+            parts = mesh_parts(&mut cache, renderer, asset_root, path, character);
+            morphs = starting_morphs(&mut cache, path, character);
+        }
         match skinned {
             Some((skeleton, clips)) => {
                 let mut animator = new_animator(desc, skeleton, clips);
@@ -2503,14 +2734,24 @@ fn attach_mesh(
                         joints,
                     },
                 );
-                attach_ragdoll(world, entity, desc, &animator, &cache, asset_root);
+                attach_ragdoll(
+                    world,
+                    entity,
+                    desc,
+                    &animator,
+                    &cache,
+                    asset_root,
+                    model_path.as_deref(),
+                    character,
+                );
                 let _ = world.insert(entity, animator);
             }
             None => {
                 // The coarser versions of the model, if it has any beside it. A skinned mesh
-                // gets none: its levels would each need their own palette, and that is Phase
-                // 20's problem. The meshes are uploaded first, while the renderer is still
-                // borrowed, and inserted after -- the world cannot be touched until it is not.
+                // gets none: its levels would each need their own palette, and that is the
+                // next milestone's problem. The meshes are uploaded first, while the renderer
+                // is still borrowed, and inserted after -- the world cannot be touched until
+                // it is not.
                 let lods = model_path
                     .as_deref()
                     .and_then(|path| load_lods(&mut cache, renderer, asset_root, path, mesh));
@@ -2520,8 +2761,150 @@ fn attach_mesh(
                 }
             }
         }
+        if !parts.parts.is_empty() {
+            let _ = world.insert(entity, parts);
+        }
+        if let Some(morphs) = morphs {
+            let _ = world.insert(entity, morphs);
+        }
     }
     world.insert_resource(cache);
+}
+
+/// The primitives of a model beyond its first: each one's mesh uploaded once per file, and
+/// the material it wears.
+///
+/// The rule for that material, in order: the `*.material.ron` the character names for the
+/// glTF material's own name, else the material the `KHR_materials_variants` variant on show
+/// puts on the primitive, else the primitive's own. The entity's `material` is deliberately
+/// not in that list -- it dresses slot 0, as it always has, and a scene that set one colour
+/// for a whole person would otherwise paint their eyes with it.
+fn mesh_parts(
+    cache: &mut RenderAssetCache,
+    renderer: &mut Renderer,
+    asset_root: &Path,
+    model: &Path,
+    character: Option<&Character>,
+) -> MeshParts {
+    let Some(model_data) = load_model(cache, model) else {
+        return MeshParts::default();
+    };
+    let count = model_data.primitives.len();
+    if count < 2 {
+        return MeshParts::default();
+    }
+    let variant = character
+        .and_then(|c| c.variant.as_deref())
+        .and_then(|name| model_data.variant_index(name));
+    let first = model_data.primitives[0].material;
+    // Taken out of the cache before the renderer is touched: uploading borrows both.
+    let slots: Vec<(ModelMaterial, Option<String>)> = (0..count)
+        .map(|index| {
+            let primitive = &model_data.primitives[index];
+            let slot = primitive.material_for(variant);
+            let name = slot.and_then(|i| model_data.materials.get(i)?.name.clone());
+            (ModelMaterial::of_slot(first, slot), name)
+        })
+        .collect();
+    let meshes = primitive_meshes(cache, renderer, model);
+    let mut parts = Vec::with_capacity(count.saturating_sub(1));
+    for (index, (slot, name)) in slots.into_iter().enumerate().skip(1) {
+        let Some(&mesh) = meshes.get(index) else {
+            continue;
+        };
+        let file = character.and_then(|c| {
+            let name = name.as_deref()?;
+            c.asset.materials.get(name).cloned()
+        });
+        let scene = file.map(|asset| SceneMaterial {
+            asset: Some(asset),
+            ..Default::default()
+        });
+        let material = shared_material(
+            cache,
+            renderer,
+            asset_root,
+            scene.as_ref(),
+            Some(model),
+            slot,
+        );
+        parts.push(MeshPart { mesh, material });
+    }
+    MeshParts { parts }
+}
+
+/// The material slot the first primitive of a model wears under the variant on show.
+fn first_slot(
+    cache: &mut RenderAssetCache,
+    model: &Path,
+    character: Option<&Character>,
+) -> ModelMaterial {
+    let Some(data) = load_model(cache, model) else {
+        return ModelMaterial::First;
+    };
+    let Some(primitive) = data.primitives.first() else {
+        return ModelMaterial::First;
+    };
+    let variant = character
+        .and_then(|c| c.variant.as_deref())
+        .and_then(|name| data.variant_index(name));
+    ModelMaterial::of_slot(primitive.material, primitive.material_for(variant))
+}
+
+/// Every primitive of a model on the GPU, uploaded once per file and kept.
+fn primitive_meshes(
+    cache: &mut RenderAssetCache,
+    renderer: &mut Renderer,
+    model: &Path,
+) -> Vec<Handle<GpuMesh>> {
+    let uploaded = cache.primitive_meshes.get(model).map_or(0, Vec::len);
+    let Some(data) = load_model(cache, model) else {
+        return Vec::new();
+    };
+    if data.primitives.len() <= uploaded {
+        return cache
+            .primitive_meshes
+            .get(model)
+            .cloned()
+            .unwrap_or_default();
+    }
+    let rest: Vec<MeshData> = data.primitives[uploaded..]
+        .iter()
+        .map(|primitive| primitive.mesh.clone())
+        .collect();
+    let handles: Vec<Handle<GpuMesh>> =
+        rest.iter().map(|mesh| renderer.upload_mesh(mesh)).collect();
+    let all = cache.primitive_meshes.entry(model.to_owned()).or_default();
+    all.extend(handles);
+    all.clone()
+}
+
+/// The morph weights a model starts at: the file's own defaults, with the character's
+/// starting shapes over them. `None` where the model has no morph targets, which is every
+/// model that is not a face.
+fn starting_morphs(
+    cache: &mut RenderAssetCache,
+    model: &Path,
+    character: Option<&Character>,
+) -> Option<MorphWeights> {
+    let data = load_model(cache, model)?;
+    if data.morph_names.is_empty() {
+        return None;
+    }
+    let mut weights: Vec<f32> = (0..data.morph_names.len())
+        .map(|i| data.morph_defaults.get(i).copied().unwrap_or(0.0))
+        .collect();
+    for (name, value) in character.iter().flat_map(|c| c.asset.morphs.iter()) {
+        match data.morph_index(name) {
+            Some(index) => weights[index] = *value,
+            None => ackee_core::log::warn!(
+                morph = %name,
+                model = %model.display(),
+                "the character sets a morph target the model has not got",
+            ),
+        }
+    }
+    Some(MorphWeights { weights })
 }
 
 /// A skinned model's animator as the scene asks for it: the starting clip (or the first),
@@ -2547,8 +2930,10 @@ fn new_animator(
     animator
 }
 
-/// Adds the ragdoll a scene entity asks for, built from its file or the animator's skeleton
-/// and the model's skin weights (from the cache).
+/// Adds the ragdoll a scene entity asks for, built from its file -- the entity's, or the one
+/// its character names when the entity names none -- or from the animator's skeleton and the
+/// model's skin weights (from the cache).
+#[allow(clippy::too_many_arguments)]
 fn attach_ragdoll(
     world: &mut World,
     entity: Entity,
@@ -2556,21 +2941,31 @@ fn attach_ragdoll(
     animator: &Animator,
     cache: &RenderAssetCache,
     asset_root: &Path,
+    model_path: Option<&Path>,
+    character: Option<&Character>,
 ) {
     let Some(ragdoll) = &desc.ragdoll else {
         return;
     };
-    let model_path = desc
-        .mesh
-        .as_ref()
-        .and_then(mesh_desc_path)
-        .map(|path| asset_root.join(path));
+    let mut ragdoll = ragdoll.clone();
+    if ragdoll.asset.is_none() {
+        ragdoll.asset = character.and_then(|c| c.asset.ragdoll.clone());
+    }
+    // The primitive with the most skinned vertices: a body, not the eyelashes. Generation
+    // reads the weights to work out how thick a bone's body should be, and the primitive that
+    // covers the skeleton is the one that has anything to say about it.
     let mesh_data = model_path
-        .as_deref()
         .and_then(|path| cache.models.get(path))
-        .and_then(|model| model.primitives.first())
+        .and_then(|model| {
+            model
+                .primitives
+                .iter()
+                .filter(|primitive| primitive.mesh.is_skinned())
+                .max_by_key(|primitive| primitive.mesh.vertex_count())
+                .or_else(|| model.primitives.first())
+        })
         .map(|primitive| &primitive.mesh);
-    match ragdoll_component(asset_root, ragdoll, animator.skeleton(), mesh_data) {
+    match ragdoll_component(asset_root, &ragdoll, animator.skeleton(), mesh_data) {
         Ok(ragdoll) => {
             let _ = world.insert(entity, ragdoll);
         }
@@ -2580,14 +2975,15 @@ fn attach_ragdoll(
     }
 }
 
-/// Without a renderer, a skinned glTF model still gets its animator (and ragdoll) so that
-/// gameplay driving them plays out the same headless.
+/// Without a renderer, a skinned glTF model still gets its animator (and ragdoll, and the
+/// morph weights it starts at) so that gameplay driving them plays out the same headless.
 fn attach_headless_animator(
     world: &mut World,
     entity: Entity,
     mesh: &MeshDesc,
     desc: &EntityDesc,
     asset_root: &Path,
+    character: Option<&Character>,
 ) {
     let Some(path) = mesh_desc_path(mesh) else {
         return;
@@ -2600,10 +2996,22 @@ fn attach_headless_animator(
         .expect("inserted above");
     let path = asset_root.join(path);
     let _ = load_model(&mut cache, &path);
+    if let Some(morphs) = starting_morphs(&mut cache, &path, character) {
+        let _ = world.insert(entity, morphs);
+    }
     if let Some((skeleton, clips)) = cache.skinned.get(&path).cloned() {
         let mut animator = new_animator(desc, skeleton, clips);
         animator.update(0.0);
-        attach_ragdoll(world, entity, desc, &animator, &cache, asset_root);
+        attach_ragdoll(
+            world,
+            entity,
+            desc,
+            &animator,
+            &cache,
+            asset_root,
+            Some(&path),
+            character,
+        );
         let _ = world.insert(entity, animator);
     }
     world.insert_resource(cache);
@@ -2676,16 +3084,69 @@ fn ragdoll_component(
     Ok(ragdoll)
 }
 
+/// Which of a model's materials a render material is built from.
+///
+/// Everything that draws one mesh from a file means [`ModelMaterial::First`], and always
+/// has; a character's further primitives each name their own, because the eyes are not made
+/// of the same thing as the coat.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ModelMaterial {
+    /// The material the model's first primitive wears.
+    First,
+    /// A material by index into the model's materials. `None` is glTF's default material,
+    /// which a primitive that names none wears.
+    Slot(Option<usize>),
+}
+
+impl ModelMaterial {
+    /// A model material as a slot, collapsing the first primitive's own material back to
+    /// [`ModelMaterial::First`].
+    ///
+    /// The two mean the same thing, and saying so twice would cost a render material twice:
+    /// a character's body and its head are two primitives wearing one skin. It also keeps
+    /// every entity that has nothing to do with characters on the key it always had.
+    fn of_slot(first: Option<usize>, slot: Option<usize>) -> Self {
+        match slot == first {
+            true => Self::First,
+            false => Self::Slot(slot),
+        }
+    }
+
+    /// What the slot adds to a material's cache key. `First` adds nothing, so every key a
+    /// scene without characters produces is the key it produced before this existed -- and
+    /// the materials shared before are shared now.
+    fn key(self) -> String {
+        match self {
+            Self::First => String::new(),
+            Self::Slot(slot) => format!(" | slot {slot:?}"),
+        }
+    }
+
+    /// The material of `model` this slot points at.
+    fn of(self, model: &ModelData) -> Option<&MaterialData> {
+        match self {
+            Self::First => model
+                .primitives
+                .first()
+                .and_then(|p| p.material)
+                .and_then(|i| model.materials.get(i)),
+            Self::Slot(slot) => slot.and_then(|i| model.materials.get(i)),
+        }
+    }
+}
+
 /// The GPU material for an entity: an existing one with the same source, or a new one.
 ///
 /// Parameters come from the material file the scene names, else the scene's inline
-/// material, else the glTF material of the mesh, else the defaults.
+/// material, else the glTF material of the mesh (the one `slot` points at), else the
+/// defaults.
 fn shared_material(
     cache: &mut RenderAssetCache,
     renderer: &mut Renderer,
     asset_root: &Path,
     scene: Option<&SceneMaterial>,
     model: Option<&Path>,
+    slot: ModelMaterial,
 ) -> Handle<Material> {
     let file = scene
         .and_then(|m| m.asset.as_deref())
@@ -2694,7 +3155,7 @@ fn shared_material(
         (Some(file), _) => format!("file {} | {model:?}", file.display()),
         (None, Some(inline)) => format!("inline {inline:?} | {model:?}"),
         (None, None) => format!("model {model:?}"),
-    };
+    } + &slot.key();
     if let Some(shared) = cache.materials.get_mut(&key) {
         shared.users += 1;
         return shared.handle;
@@ -2719,7 +3180,14 @@ fn shared_material(
         }
         None => scene.cloned(),
     };
-    let desc = build_material_desc(cache, renderer, asset_root, parameters.as_ref(), model);
+    let desc = build_material_desc(
+        cache,
+        renderer,
+        asset_root,
+        parameters.as_ref(),
+        model,
+        slot,
+    );
     let handle = renderer.create_material(desc);
     cache.materials.insert(
         key,
@@ -2728,6 +3196,7 @@ fn shared_material(
             users: 1,
             file,
             model: model.map(Path::to_owned),
+            slot,
             asset_root: asset_root.to_owned(),
         },
     );
@@ -2743,6 +3212,7 @@ fn build_material_desc(
     asset_root: &Path,
     scene: Option<&SceneMaterial>,
     model: Option<&Path>,
+    slot: ModelMaterial,
 ) -> MaterialDesc {
     // Resolve the proxy here rather than leaving it to `load_model`. It caches a model under
     // the path it actually loaded, and the image lookups below ask the cache by name — so a
@@ -2750,13 +3220,7 @@ fn build_material_desc(
     // and then found none of its images. A statue came out white.
     let model = model.map(mesh_source);
     let model = model.as_deref();
-    let model_material = model.and_then(|path| {
-        let model = load_model(cache, path)?;
-        model.primitives[0]
-            .material
-            .and_then(|i| model.materials.get(i))
-            .cloned()
-    });
+    let model_material = model.and_then(|path| slot.of(load_model(cache, path)?).cloned());
     let maps = MaterialMap::ALL.map(|map| match scene.and_then(|m| map.scene_file(m)) {
         Some(file) => {
             material_file_texture(cache, renderer, &asset_root.join(file), map.color_space())
@@ -3048,9 +3512,12 @@ fn load_gltf_into<'a>(cache: &'a mut RenderAssetCache, path: &Path) -> Option<&'
         match ackee_asset::load_gltf(path) {
             Ok(model) if !model.primitives.is_empty() => {
                 cache.watch(path);
-                if let (Some(skeleton), true) =
-                    (&model.skeleton, model.primitives[0].mesh.is_skinned())
-                {
+                // Any skinned primitive makes the model a skinned one. A character's first
+                // primitive may well be a pair of eyes bound rigidly to a socket.
+                if let (Some(skeleton), true) = (
+                    &model.skeleton,
+                    model.primitives.iter().any(|p| p.mesh.is_skinned()),
+                ) {
                     cache.skinned.insert(
                         path.to_owned(),
                         (

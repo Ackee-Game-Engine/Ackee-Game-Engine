@@ -15,6 +15,8 @@ pub enum AssetKind {
     ModelSettings,
     Material,
     PhysicsMaterial,
+    /// Everything one character is made of, by name (`*.character.ron`).
+    Character,
     Ragdoll,
     Foliage,
     Terrain,
@@ -38,6 +40,7 @@ impl AssetKind {
             Self::ModelSettings => "Model settings",
             Self::Material => "Material",
             Self::PhysicsMaterial => "Physics material",
+            Self::Character => "Character",
             Self::Ragdoll => "Ragdoll",
             Self::Foliage => "Foliage",
             Self::Terrain => "Terrain",
@@ -94,6 +97,13 @@ pub fn classify(path: &Path) -> AssetKind {
                 .ends_with(ackee_engine::scene::format::MODEL_SETTINGS_SUFFIX) =>
         {
             AssetKind::ModelSettings
+        }
+        "ron"
+            if path
+                .to_string_lossy()
+                .ends_with(ackee_engine::scene::character::CHARACTER_SUFFIX) =>
+        {
+            AssetKind::Character
         }
         "ron" if path.to_string_lossy().ends_with(".material.ron") => AssetKind::Material,
         "ron" if path.to_string_lossy().ends_with(".physmat.ron") => AssetKind::PhysicsMaterial,
@@ -158,6 +168,8 @@ pub fn classify_ron(text: &str) -> AssetKind {
         "camera_2d",
         "particles",
         "animator",
+        "character",
+        "socket",
     ]
     .iter()
     .any(|key| has(key))
@@ -239,6 +251,11 @@ mod tests {
             AssetKind::Ragdoll
         );
         assert!(!AssetKind::Ragdoll.is_placeable());
+        assert_eq!(
+            classify(Path::new("characters/hero.character.ron")),
+            AssetKind::Character
+        );
+        assert_eq!(AssetKind::Character.label(), "Character");
         assert_eq!(
             classify(Path::new("terrain/island.terrain.ron")),
             AssetKind::Terrain

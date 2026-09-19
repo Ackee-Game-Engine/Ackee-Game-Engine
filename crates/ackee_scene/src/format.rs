@@ -414,6 +414,14 @@ pub struct EntityDesc {
     /// Plays the skeletal animations of a skinned glTF mesh.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub animator: Option<AnimatorDesc>,
+    /// The character the entity is: a `*.character.ron` naming its model, materials, ragdoll
+    /// and the rest (see [`crate::character`]). An entity with a character and no `mesh`
+    /// draws the character's model.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub character: Option<CharacterDesc>,
+    /// Rides on a joint of the parent entity's skeleton: a weapon in a hand, a hat on a head.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub socket: Option<SocketDesc>,
     /// Physics bodies for the skinned mesh's bones.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ragdoll: Option<RagdollDesc>,
@@ -2129,6 +2137,48 @@ impl Default for AnimatorDesc {
     }
 }
 
+/// The character an entity is: a `*.character.ron` and the outfit it wears.
+///
+/// The file is the whole person -- model, materials, ragdoll, sockets, starting morph weights
+/// -- so a scene names one path instead of repeating all of it on every entity that is this
+/// character. Everything else on the entity still wins: an entity that names a `mesh` draws
+/// that mesh, and an entity that names a `material` keeps it on the first primitive.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, Reflect)]
+#[serde(default)]
+pub struct CharacterDesc {
+    /// The character file, relative to the asset directory.
+    pub asset: String,
+    /// The `KHR_materials_variants` variant worn, overriding the file's own.
+    pub variant: Option<String>,
+}
+
+/// Where a child entity rides on the skeleton of the entity above it.
+///
+/// The child's local transform is overwritten every frame with the joint's model-space
+/// transform and this offset, after the animation and after a ragdoll has been read back --
+/// so a torch in a hand follows the hand whether the hand is animated or falling.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Reflect)]
+#[serde(default)]
+pub struct SocketDesc {
+    /// A joint of the parent's skeleton, or a socket the parent's character names (whose own
+    /// offset then applies before this one).
+    pub joint: String,
+    /// In the joint's space, metres.
+    pub translation: [f32; 3],
+    /// A quaternion, `[x, y, z, w]`.
+    pub rotation: [f32; 4],
+}
+
+impl Default for SocketDesc {
+    fn default() -> Self {
+        Self {
+            joint: String::new(),
+            translation: [0.0; 3],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, Reflect)]
 pub enum BodyKind {
     #[default]
@@ -2977,8 +3027,8 @@ fn resolve_entity(
 
 /// Applies an instance on top of a prefab template.
 ///
-/// - `name` and every optional section (mesh, material, camera, lights, physics, ragdoll,
-///   replication and the rest): the instance wins when set.
+/// - `name` and every optional section (mesh, material, camera, lights, physics, character,
+///   socket, ragdoll, replication and the rest): the instance wins when set.
 /// - Transform: the instance's placement, with scales multiplied.
 /// - Components: the template's, with the instance's property overrides merged by type;
 ///   component types only on the instance are appended.
@@ -3019,6 +3069,8 @@ pub fn merge_prefab(template: EntityDesc, instance: &EntityDesc) -> EntityDesc {
         camera_2d,
         particles,
         animator,
+        character,
+        socket,
         ragdoll,
         replicated
     );
@@ -3780,6 +3832,52 @@ mod tests {
         let inherited = merge_prefab(instance.clone(), &EntityDesc::default());
         assert_eq!(inherited.ragdoll, instance.ragdoll);
         assert_eq!(inherited.replicated, instance.replicated);
+    }
+
+    /// A character (and a socket) is a section like any other: written only when set, so
+    /// every scene written before they existed round-trips to the bytes it had, and taken
+    /// from the instance when a prefab is placed -- which is how one guard prefab becomes a
+    /// crowd in different outfits.
+    #[test]
+    fn characters_and_sockets_round_trip_and_override() {
+        let scene = "(entities: [(name: Some(\"Box\"), mesh: Some(Cube))])";
+        let file = SceneFile::parse(scene, Path::new("level.ron")).unwrap();
+        assert_eq!(file.entities[0].character, None);
+        assert_eq!(file.entities[0].socket, None);
+        assert!(!file.to_ron().contains("character"));
+
+        let text = "(entities: [(
+            name: Some(\"Guard\"),
+            character: Some((asset: \"characters/guard.character.ron\")),
+            children: [(name: Some(\"Torch\"), socket: Some((joint: \"right_hand\")))],
+        )])";
+        let file = SceneFile::parse(text, Path::new("level.ron")).unwrap();
+        let guard = &file.entities[0];
+        assert_eq!(
+            guard.character,
+            Some(CharacterDesc {
+                asset: "characters/guard.character.ron".into(),
+                variant: None,
+            })
+        );
+        assert_eq!(
+            guard.children[0].socket.as_ref().unwrap().rotation,
+            [0.0, 0.0, 0.0, 1.0]
+        );
+        let again = SceneFile::parse(&file.to_ron(), Path::new("level.ron")).unwrap();
+        assert_eq!(again, file);
+
+        let instance = EntityDesc {
+            character: Some(CharacterDesc {
+                asset: "characters/guard.character.ron".into(),
+                variant: Some("Formal".into()),
+            }),
+            ..Default::default()
+        };
+        let merged = merge_prefab(guard.without_children(), &instance);
+        assert_eq!(merged.character, instance.character, "the instance's wins");
+        let inherited = merge_prefab(guard.without_children(), &EntityDesc::default());
+        assert_eq!(inherited.character, guard.character);
     }
 
     #[test]

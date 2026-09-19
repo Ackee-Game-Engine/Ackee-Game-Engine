@@ -208,8 +208,9 @@ mod tests {
         let path = Path::new("hero.character.ron");
         let minimal = CharacterAsset::parse("(model: \"models/hero.glb\")", path).unwrap();
         assert_eq!(minimal.references(), ["models/hero.glb"]);
+        // Everything optional is left out of the file (RON ends lines the platform's way).
         assert_eq!(
-            minimal.to_ron().trim(),
+            minimal.to_ron().replace("\r\n", "\n").trim(),
             "(\n    model: \"models/hero.glb\",\n)"
         );
 
@@ -253,7 +254,9 @@ mod tests {
         };
         let text = full.to_ron();
         assert_eq!(CharacterAsset::parse(&text, path).unwrap(), full);
-        assert_eq!(full.references().len(), 12);
+        // Model, two levels of detail, ragdoll, clip library, animation graph, rig, retarget,
+        // groom and its material, cloth, material and face map.
+        assert_eq!(full.references().len(), 13);
         assert_eq!(full.models().len(), 4);
     }
 

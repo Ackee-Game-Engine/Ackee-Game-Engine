@@ -135,6 +135,7 @@ fn badge(kind: AssetKind) -> (&'static str, Color32) {
         AssetKind::ModelSettings => ("[model cfg]", Color32::from_rgb(180, 170, 210)),
         AssetKind::Material => ("[material]", Color32::from_rgb(230, 200, 120)),
         AssetKind::PhysicsMaterial => ("[physmat]", Color32::from_rgb(160, 210, 120)),
+        AssetKind::Character => ("[character]", Color32::from_rgb(235, 175, 150)),
         AssetKind::Ragdoll => ("[ragdoll]", Color32::from_rgb(210, 160, 120)),
         AssetKind::Terrain => ("[terrain]", Color32::from_rgb(140, 190, 110)),
         AssetKind::Foliage => ("[foliage]", Color32::from_rgb(110, 170, 90)),

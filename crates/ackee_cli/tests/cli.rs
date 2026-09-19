@@ -1096,3 +1096,91 @@ fn mcp_takes_its_permissions_from_the_project() {
     let live = listed(&["--allow", "read,live"]);
     assert!(live.contains("editor.play"), "{live}");
 }
+
+/// `ackee import` on the generated figure: everything a character is made of, counted, and a
+/// missing credit said out loud without failing the command.
+#[test]
+fn import_reports_what_a_character_is_made_of() {
+    use ackee_engine::asset::test_human::{TestHumanOptions, test_human_glb};
+
+    let dir = scratch("import");
+    let model = dir.join("human.glb");
+    std::fs::write(
+        &model,
+        test_human_glb(TestHumanOptions {
+            joints: 150,
+            segments: 4,
+        }),
+    )
+    .unwrap();
+
+    let out = ackee(&["import", "human.glb"], &dir);
+    let report = text(&out);
+    assert!(out.status.success(), "warnings are not failures: {report}");
+    assert!(report.contains("joints:     150 of 256"), "{report}");
+    assert!(report.contains("primitives: 6"), "{report}");
+    assert!(
+        report.contains("Skin, Eyes, Teeth, Hair, Cloth"),
+        "the five materials: {report}"
+    );
+    assert!(report.contains("Casual, Formal"), "the variants: {report}");
+    assert!(report.contains("8 influences"), "{report}");
+    assert!(
+        report.contains("52 targets, 52/52 ARKit shapes"),
+        "{report}"
+    );
+    assert!(
+        report.contains("morph weight channels"),
+        "Talk keys morph weights: {report}"
+    );
+    // Nothing credits it, and the rule says every shipped asset is credited.
+    assert!(report.contains("LICENSES.md"), "{report}");
+    assert!(report.contains("warning:"), "{report}");
+
+    // The same thing as JSON, for the editor and for scripts.
+    let out = ackee(&["import", "human.glb", "--json"], &dir);
+    assert!(out.status.success(), "{}", text(&out));
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).expect("valid JSON");
+    let report = &json[0];
+    assert_eq!(report["joints"], 150);
+    assert_eq!(report["primitives"].as_array().unwrap().len(), 6);
+    assert_eq!(report["materials"].as_array().unwrap().len(), 5);
+    assert_eq!(report["morphs"]["arkit"], 52);
+    assert!(report["quantized_bytes"].as_u64().unwrap() < report["cooked_bytes"].as_u64().unwrap());
+
+    // A LICENSES.md that names the file settles it.
+    std::fs::write(dir.join("LICENSES.md"), "- human.glb: generated, CC0\n").unwrap();
+    let out = ackee(&["import", "human.glb"], &dir);
+    let report = text(&out);
+    assert!(report.contains("credited:   yes"), "{report}");
+    assert!(
+        !report.contains("warning:"),
+        "nothing left to report: {report}"
+    );
+}
+
+/// A skeleton over the limit is an import error, and the message says how many joints it has.
+#[test]
+fn import_fails_on_a_skeleton_over_the_joint_limit() {
+    use ackee_engine::asset::test_human::{TestHumanOptions, test_human_glb};
+
+    let dir = scratch("import_joints");
+    std::fs::write(
+        dir.join("crowd.glb"),
+        test_human_glb(TestHumanOptions {
+            joints: 300,
+            segments: 3,
+        }),
+    )
+    .unwrap();
+    let out = ackee(&["import", "crowd.glb"], &dir);
+    assert!(!out.status.success(), "{}", text(&out));
+    let message = text(&out);
+    assert!(message.contains("300 joints"), "{message}");
+    assert!(message.contains("256"), "{message}");
+
+    // And it needs something to import.
+    let out = ackee(&["import"], &dir);
+    assert!(!out.status.success());
+    assert!(text(&out).contains("needs one model"), "{}", text(&out));
+}

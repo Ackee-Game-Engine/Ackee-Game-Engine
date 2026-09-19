@@ -400,7 +400,7 @@ fn fold_header(cell: &str) -> String {
 fn check_cell(cells: &[&str], at: usize, row: usize) -> Result<(), String> {
     match cells.get(at) {
         None => Err(format!("row {}: has fewer cells than the header", row + 2)),
-        Some(cell) if cell.is_empty() => Ok(()),
+        Some(&"") => Ok(()),
         Some(cell) => match cell.parse::<f32>() {
             Ok(value) if value.is_finite() => Ok(()),
             _ => Err(format!("row {}: `{cell}` is not a number", row + 2)),

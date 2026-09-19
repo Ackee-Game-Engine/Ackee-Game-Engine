@@ -268,7 +268,7 @@ fn header(
         let response = ui.add_enabled(
             editor.is_editing(),
             egui::TextEdit::singleline(&mut buffer)
-                .font(egui::FontId::proportional(13.5))
+                .font(theme::semibold(13.5))
                 .margin(egui::Margin::symmetric(8, 5))
                 .desired_width(f32::INFINITY),
         );
@@ -308,6 +308,11 @@ fn header(
                 );
             });
     }
+    // With a dozen components on an entity, finding one is a matter of typing its name.
+    let mut filter: String = ui.data(|data| data.get_temp(filter_id()).unwrap_or_default());
+    let width = ui.available_width();
+    widgets::filter_field(ui, &mut filter, "Filter components", width);
+    ui.data_mut(|data| data.insert_temp(filter_id(), filter));
     ui.add_space(4.0);
 }
 
@@ -378,7 +383,22 @@ fn component_icon(title: &str) -> (Icon, Color32) {
     }
 }
 
+/// Where the inspector's component filter lives between frames.
+fn filter_id() -> egui::Id {
+    egui::Id::new("ackee_inspector_filter")
+}
+
+/// Whether the filter above the components hides the one titled `title`.
+fn filtered_out(ui: &Ui, title: &str) -> bool {
+    let filter: String = ui.data(|data| data.get_temp(filter_id()).unwrap_or_default());
+    let filter = filter.trim().to_lowercase();
+    !filter.is_empty() && !title.to_lowercase().contains(&filter)
+}
+
 fn section(ui: &mut Ui, title: &str, enabled: bool, add: impl FnOnce(&mut Ui)) {
+    if filtered_out(ui, title) {
+        return;
+    }
     let (icon, tint) = component_icon(title);
     widgets::card(
         ui,
@@ -404,6 +424,9 @@ fn optional<T>(
     let Some(inner) = value.as_mut() else {
         return;
     };
+    if filtered_out(ui, title) {
+        return;
+    }
     let mut remove = false;
     let (icon, tint) = component_icon(title);
     widgets::card(
@@ -1198,7 +1221,7 @@ fn ragdoll_ui(
                 asset
             }
             Err(error) => {
-                ui.label(RichText::new(error).color(Color32::from_rgb(255, 120, 120)));
+                ui.label(RichText::new(error).color(theme::ERROR));
                 return;
             }
         },
@@ -1711,6 +1734,9 @@ fn gameplay_component(
             (language, theme::GRAPH)
         }
     });
+    if filtered_out(ui, &component.type_name) {
+        return;
+    }
     let mut remove = false;
     let removable = editing && !component.inherited;
     widgets::card(
@@ -2076,7 +2102,13 @@ fn add_component_menu(
     entity: Entity,
     desc: &mut EntityDesc,
 ) {
-    ui.menu_button("Add Component", |ui| {
+    let add = widgets::button(
+        ui,
+        Some(Icon::Plus),
+        "Add component",
+        widgets::ButtonKind::Accent,
+    );
+    egui::Popup::menu(&add).show(|ui| {
         ui.label(RichText::new("Engine").weak());
         type AddComponent = fn(&mut EntityDesc);
         let engine: [(&str, bool, AddComponent); 19] = [

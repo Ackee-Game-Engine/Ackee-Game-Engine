@@ -8,6 +8,9 @@ use ackee_engine::scene::format::{AutoExposureDesc, ExposureModeDesc};
 use egui::RichText;
 
 use crate::app::{UiState, scene_files};
+use crate::icons::Icon;
+use crate::theme;
+use crate::widgets::{self, ButtonKind};
 
 /// What the renderer is actually being given, and why.
 ///
@@ -21,10 +24,15 @@ fn settings_in_force(ui: &mut egui::Ui, editor: &Editor) {
         return;
     };
     let volumes = editor.world().query_ref::<&RenderVolume>().count();
-    egui::CollapsingHeader::new(RichText::new("In force").strong())
-        .id_salt("settings in force")
-        .default_open(volumes > 0)
-        .show(ui, |ui| {
+    widgets::card(
+        ui,
+        "settings in force",
+        Icon::Eye,
+        theme::gizmo::VOLUME,
+        "In force at the camera",
+        None,
+        |_| {},
+        |ui| {
             if volumes == 0 {
                 ui.label(
                     RichText::new("No render volumes: the scene's environment, as written.")
@@ -106,15 +114,16 @@ fn settings_in_force(ui: &mut egui::Ui, editor: &Editor) {
                     );
                     row("dynamic_gi", "Dynamic GI", settings.dynamic_gi.to_string());
                 });
-        });
+        },
+    );
 }
 
 pub fn scene_settings(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
     let editing = editor.is_editing();
     ui.add_enabled_ui(editing, |ui| {
-        ui.label(RichText::new("Environment").strong());
         let mut environment = editor.environment();
         let before = environment.clone();
+        widgets::card(ui, "scene environment", Icon::Sun, theme::ACCENT, "Environment", None, |_| {}, |ui| {
         // Every field of `EnvironmentDesc`, out of its own description: the labels, tooltips
         // and limits are the attributes on the struct, so a setting added to the scene format
         // is editable here without anyone remembering to add a row for it. That is the point
@@ -197,6 +206,7 @@ pub fn scene_settings(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiStat
                     editor.asset_root(),
                 );
             });
+        });
 
         if environment != before {
             let result = editor.set_environment(environment, Some("environment".into()));
@@ -204,51 +214,68 @@ pub fn scene_settings(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiStat
         }
     });
 
-    ui.add_space(8.0);
     settings_in_force(ui, editor);
 
-    ui.add_enabled_ui(editing, |ui| {
-        ui.add_space(8.0);
-        ui.label(RichText::new("Globals").strong())
-            .on_hover_text("Named numbers gameplay code reads and writes (score, flags, ...)");
-    });
     let mut globals = editor.globals();
     let before = globals.clone();
     let mut remove = None;
-    egui::Grid::new("globals").num_columns(3).show(ui, |ui| {
-        for (name, value) in &mut globals {
-            ui.label(name);
-            ui.add_enabled(editing, egui::DragValue::new(value).speed(0.1));
-            if editing && ui.small_button("x").clicked() {
-                remove = Some(name.clone());
-            }
-            ui.end_row();
-        }
-    });
-    if editing {
-        ui.horizontal(|ui| {
-            let id = egui::Id::new("new_global_name");
-            let mut name: String = ui.data_mut(|d| d.get_temp(id).unwrap_or_default());
-            ui.add(
-                egui::TextEdit::singleline(&mut name)
-                    .hint_text("new global")
-                    .desired_width(120.0),
+    widgets::card(
+        ui,
+        "scene globals",
+        Icon::Code,
+        theme::TEXT_SECONDARY,
+        "Globals",
+        None,
+        |_| {},
+        |ui| {
+            ui.label(
+                RichText::new("Named numbers gameplay code reads and writes: a score, a flag.")
+                    .size(11.0)
+                    .color(theme::TEXT_TERTIARY),
             );
-            if ui
-                .add_enabled(
-                    !name.trim().is_empty() && !globals.contains_key(name.trim()),
-                    egui::Button::new("Add"),
-                )
-                .clicked()
-            {
-                globals.insert(name.trim().to_owned(), 0.0);
-                name.clear();
+            egui::Grid::new("globals").num_columns(3).show(ui, |ui| {
+                for (name, value) in &mut globals {
+                    ui.label(name);
+                    ui.add_enabled(editing, egui::DragValue::new(value).speed(0.1));
+                    if editing
+                        && widgets::icon_button(ui, Icon::Close, "Remove this global").clicked()
+                    {
+                        remove = Some(name.clone());
+                    }
+                    ui.end_row();
+                }
+            });
+            if editing {
+                ui.horizontal(|ui| {
+                    let id = egui::Id::new("new_global_name");
+                    let mut name: String = ui.data_mut(|d| d.get_temp(id).unwrap_or_default());
+                    ui.add(
+                        egui::TextEdit::singleline(&mut name)
+                            .hint_text("new global")
+                            .desired_width(120.0),
+                    );
+                    let addable = !name.trim().is_empty() && !globals.contains_key(name.trim());
+                    if ui
+                        .add_enabled_ui(addable, |ui| {
+                            widgets::button(ui, Some(Icon::Plus), "Add", ButtonKind::Normal)
+                        })
+                        .inner
+                        .clicked()
+                    {
+                        globals.insert(name.trim().to_owned(), 0.0);
+                        name.clear();
+                    }
+                    ui.data_mut(|d| d.insert_temp(id, name));
+                });
+            } else {
+                ui.label(
+                    RichText::new("Live values while playing")
+                        .size(11.0)
+                        .color(theme::LIVE),
+                );
             }
-            ui.data_mut(|d| d.insert_temp(id, name));
-        });
-    } else {
-        ui.label(RichText::new("Live values while playing").small().weak());
-    }
+        },
+    );
     if let Some(name) = remove {
         globals.remove(&name);
     }
@@ -350,7 +377,7 @@ fn collision_layers(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState)
         Ok(layers) => layers,
         Err(error) => {
             ui.colored_label(
-                egui::Color32::from_rgb(230, 110, 90),
+                theme::ERROR,
                 format!("[physics.layers] in ackee.toml is invalid: {error}"),
             );
             return;

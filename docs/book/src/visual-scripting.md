@@ -363,7 +363,8 @@ values and settings, and compile problems; the canvas shows the nodes.
   fit the whole graph.
 - **Adding nodes:** press **Space** or **Tab**, or double-click empty canvas, and type: the
   search matches loosely ("gcnt" finds Get count). Drag a wire out of a pin and let go on empty
-  canvas to search only nodes that connect to it; the new node comes wired.
+  canvas to search only nodes that connect to it; the new node comes wired. The results are
+  grouped by category, and the first row, the one **Enter** takes, is lit.
 - **Wiring:** drag from a pin to another. Outputs connect to inputs, execution to execution,
   and values to the same type (or one that widens, like `i32` to `f32`). A value input and an
   execution output hold one wire, so a new one replaces it. Double-click a wire to add a

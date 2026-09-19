@@ -327,7 +327,11 @@ pub fn empty_state(ui: &mut Ui, icon: Icon, title: &str, detail: &str) {
             theme::TEXT_TERTIARY,
         );
         ui.add_space(4.0);
-        ui.label(egui::RichText::new(title).color(theme::TEXT).strong());
+        ui.label(
+            egui::RichText::new(title)
+                .font(theme::semibold(12.5))
+                .color(theme::TEXT),
+        );
         ui.label(egui::RichText::new(detail).color(theme::TEXT_TERTIARY));
     });
 }
@@ -385,7 +389,7 @@ pub fn card(
         egui::pos2(rect.left() + 42.0, middle),
         Align2::LEFT_CENTER,
         title,
-        FontId::proportional(12.5),
+        theme::semibold(12.5),
         theme::TEXT,
     );
     if let Some((tag, color)) = tag {

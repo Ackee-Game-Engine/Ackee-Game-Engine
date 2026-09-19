@@ -84,8 +84,109 @@ pub const RADIUS: u8 = 4;
 /// The side of an icon in a row or a button.
 pub const ICON: f32 = 14.0;
 
+/// The family of the heavier cut of the UI face: card titles, panel headings.
+const SEMIBOLD: &str = "ackee-semibold";
+
+/// The UI face at its heavier weight, at `size`. (egui picks a face by family, not weight.)
+pub fn semibold(size: f32) -> egui::FontId {
+    egui::FontId::new(size, egui::FontFamily::Name(SEMIBOLD.into()))
+}
+
+/// The editor's typefaces, both under the SIL Open Font License (see `fonts/`): Hanken
+/// Grotesk for the interface, and Azeret Mono, the face of the Ackee wordmark, for numbers,
+/// paths and code. egui's own fonts stay behind them for the glyphs they lack.
+fn fonts() -> egui::FontDefinitions {
+    use egui::{FontData, FontFamily};
+    let mut fonts = egui::FontDefinitions::default();
+    for (name, bytes) in [
+        (
+            "hanken-grotesk",
+            &include_bytes!("../fonts/HankenGrotesk-Regular.ttf")[..],
+        ),
+        (
+            "hanken-grotesk-semibold",
+            &include_bytes!("../fonts/HankenGrotesk-SemiBold.ttf")[..],
+        ),
+        (
+            "azeret-mono",
+            &include_bytes!("../fonts/AzeretMono-Regular.ttf")[..],
+        ),
+    ] {
+        fonts
+            .font_data
+            .insert(name.to_owned(), FontData::from_static(bytes).into());
+    }
+    let fallback = fonts
+        .families
+        .get(&FontFamily::Proportional)
+        .cloned()
+        .unwrap_or_default();
+    fonts
+        .families
+        .entry(FontFamily::Proportional)
+        .or_default()
+        .insert(0, "hanken-grotesk".to_owned());
+    fonts
+        .families
+        .entry(FontFamily::Monospace)
+        .or_default()
+        .insert(0, "azeret-mono".to_owned());
+    let mut semibold = vec!["hanken-grotesk-semibold".to_owned()];
+    semibold.extend(fallback);
+    fonts
+        .families
+        .insert(FontFamily::Name(SEMIBOLD.into()), semibold);
+    fonts
+}
+
+/// The graph editor's own colors: the canvas, a node's header by what kind of node it is, and
+/// the debugger's marks. (A pin's color is its type's, which the canvas decides.)
+pub mod graph {
+    use egui::Color32;
+
+    pub const CANVAS: Color32 = Color32::from_rgb(0x18, 0x14, 0x10);
+    pub const GRID: Color32 = Color32::from_rgb(0x24, 0x1F, 0x19);
+    pub const NODE: Color32 = Color32::from_rgba_premultiplied(0x15, 0x13, 0x10, 0xF0);
+    /// An event: where execution enters the graph.
+    pub const ENTRY: Color32 = Color32::from_rgb(0x96, 0x2D, 0x2D);
+    /// A node with an exec pin: it does something.
+    pub const IMPURE: Color32 = Color32::from_rgb(0x2D, 0x55, 0x8C);
+    /// A node that only computes a value.
+    pub const PURE: Color32 = Color32::from_rgb(0x37, 0x6E, 0x3C);
+    /// A node that finishes on a later frame.
+    pub const LATENT: Color32 = Color32::from_rgb(0x6E, 0x3C, 0x8C);
+    pub const UNKNOWN: Color32 = Color32::from_rgb(0x5A, 0x54, 0x4C);
+    pub const BREAKPOINT: Color32 = Color32::from_rgb(0xE6, 0x32, 0x32);
+    /// The node execution has stopped on.
+    pub const PAUSED: Color32 = Color32::from_rgb(0xFF, 0xDC, 0x3C);
+    /// A node further up the call stack.
+    pub const CALLER: Color32 = Color32::from_rgb(0xF0, 0x96, 0x3C);
+    /// A node that ran this frame.
+    pub const TRACED: Color32 = Color32::from_rgb(0x78, 0xFF, 0x8C);
+}
+
+/// What the viewport draws over the scene for the selection: one color per kind of thing, so
+/// a collider is never mistaken for a light's reach.
+pub mod gizmo {
+    use egui::Color32;
+
+    pub const LIGHT: Color32 = Color32::from_rgb(0xFF, 0xD6, 0x5A);
+    pub const CAMERA: Color32 = Color32::from_rgb(0x96, 0xC8, 0xFF);
+    pub const PROBE: Color32 = Color32::from_rgb(0x5A, 0xDC, 0xE6);
+    pub const VOLUME: Color32 = Color32::from_rgb(0xC8, 0xA0, 0xFF);
+    pub const COLLIDER: Color32 = Color32::from_rgb(0x78, 0xE6, 0x78);
+    /// Joints, and particle emitters' markers.
+    pub const JOINT: Color32 = Color32::from_rgb(0xFF, 0x96, 0x3C);
+    pub const RAGDOLL: Color32 = Color32::from_rgb(0xE6, 0x78, 0xE6);
+    /// Where a previewed ragdoll's bones go.
+    pub const PREVIEW: Color32 = Color32::from_rgb(0x5A, 0xE6, 0xFF);
+    /// Where a dragged asset will land.
+    pub const DROP: Color32 = Color32::from_rgb(0x78, 0xDC, 0x8C);
+}
+
 /// Applies the Workbench look to `context`.
 pub fn apply(context: &egui::Context) {
+    context.set_fonts(fonts());
     context.set_visuals(visuals());
     context.global_style_mut(|style| {
         let spacing = &mut style.spacing;

@@ -153,7 +153,7 @@ pub fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
         draw_light_gizmos(&painter, editor, entity, rect);
     }
     if let Some(preview) = &state.ragdoll_preview {
-        let stroke = Stroke::new(1.5, Color32::from_rgb(90, 230, 255));
+        let stroke = Stroke::new(1.5, theme::gizmo::PREVIEW);
         for line in &preview.lines {
             if let Some((p, q)) = project_segment(&editor.camera, rect, line.from, line.to) {
                 painter.line_segment([p, q], stroke);
@@ -428,10 +428,7 @@ fn draw_grid(painter: &egui::Painter, camera: &EditorCamera, rect: Rect) {
         }
     }
     let e = extent as f32;
-    for (axis, color) in [
-        (Vec3::X, Color32::from_rgb(200, 70, 90)),
-        (Vec3::Z, Color32::from_rgb(70, 120, 220)),
-    ] {
+    for (axis, color) in [(Vec3::X, theme::AXIS_X), (Vec3::Z, theme::AXIS_Z)] {
         if let Some((p, q)) = project_segment(camera, rect, -axis * e, axis * e) {
             painter.line_segment([p, q], Stroke::new(1.5, color.gamma_multiply(0.8)));
         }
@@ -453,9 +450,9 @@ fn draw_markers(painter: &egui::Painter, editor: &Editor, rect: Rect) {
         }
         let selected = editor.is_selected(entity);
         let color = match kind {
-            EntityKind::Light => Color32::from_rgb(255, 214, 90),
-            EntityKind::Particles => Color32::from_rgb(255, 150, 60),
-            _ => Color32::from_rgb(150, 200, 255),
+            EntityKind::Light => theme::gizmo::LIGHT,
+            EntityKind::Particles => theme::gizmo::JOINT,
+            _ => theme::gizmo::CAMERA,
         };
         let color = if selected { Color32::WHITE } else { color };
         painter.circle_stroke(pos, 9.0, Stroke::new(2.0, color));
@@ -486,24 +483,16 @@ fn draw_markers(painter: &egui::Painter, editor: &Editor, rect: Rect) {
 /// The stroke for a gizmo line.
 pub(crate) fn gizmo_stroke(shape: GizmoShape) -> Stroke {
     match shape {
-        GizmoShape::LightRange => Stroke::new(1.2, Color32::from_rgb(255, 214, 90)),
-        GizmoShape::InnerCone => {
-            Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 214, 90, 120))
-        }
-        GizmoShape::ProbeVolume => Stroke::new(1.5, Color32::from_rgb(90, 220, 230)),
-        GizmoShape::RenderVolume => Stroke::new(1.5, Color32::from_rgb(200, 160, 255)),
-        GizmoShape::RenderVolumeInner => {
-            Stroke::new(1.0, Color32::from_rgb(200, 160, 255).gamma_multiply(0.5))
-        }
-        GizmoShape::Collider => Stroke::new(1.2, Color32::from_rgb(120, 230, 120)),
-        GizmoShape::JointAnchor => Stroke::new(1.8, Color32::from_rgb(255, 150, 60)),
-        GizmoShape::JointLimit => {
-            Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 150, 60, 170))
-        }
-        GizmoShape::RagdollBone => Stroke::new(1.2, Color32::from_rgb(230, 120, 230)),
-        GizmoShape::RagdollLimit => {
-            Stroke::new(1.0, Color32::from_rgba_unmultiplied(230, 120, 230, 150))
-        }
+        GizmoShape::LightRange => Stroke::new(1.2, theme::gizmo::LIGHT),
+        GizmoShape::InnerCone => Stroke::new(1.0, theme::gizmo::LIGHT.gamma_multiply(0.47)),
+        GizmoShape::ProbeVolume => Stroke::new(1.5, theme::gizmo::PROBE),
+        GizmoShape::RenderVolume => Stroke::new(1.5, theme::gizmo::VOLUME),
+        GizmoShape::RenderVolumeInner => Stroke::new(1.0, theme::gizmo::VOLUME.gamma_multiply(0.5)),
+        GizmoShape::Collider => Stroke::new(1.2, theme::gizmo::COLLIDER),
+        GizmoShape::JointAnchor => Stroke::new(1.8, theme::gizmo::JOINT),
+        GizmoShape::JointLimit => Stroke::new(1.0, theme::gizmo::JOINT.gamma_multiply(0.67)),
+        GizmoShape::RagdollBone => Stroke::new(1.2, theme::gizmo::RAGDOLL),
+        GizmoShape::RagdollLimit => Stroke::new(1.0, theme::gizmo::RAGDOLL.gamma_multiply(0.59)),
         GizmoShape::TerrainBrush => Stroke::new(1.8, Color32::from_rgb(255, 255, 255)),
         GizmoShape::TerrainBrushInner => {
             Stroke::new(1.2, Color32::from_rgba_unmultiplied(255, 255, 255, 140))
@@ -536,7 +525,7 @@ fn draw_light_gizmos(
             rect.top() + uv.y * rect.height(),
         );
         if rect.contains(pos) {
-            painter.circle_filled(pos, 2.0, Color32::from_rgba_unmultiplied(90, 220, 230, 170));
+            painter.circle_filled(pos, 2.0, theme::gizmo::PROBE.gamma_multiply(0.67));
         }
     }
 }
@@ -601,11 +590,8 @@ fn handle_drop(
             rect.left() + uv.x * rect.width(),
             rect.top() + uv.y * rect.height(),
         );
-        ui.painter_at(rect).circle_stroke(
-            at,
-            12.0,
-            Stroke::new(2.0, Color32::from_rgb(120, 220, 140)),
-        );
+        ui.painter_at(rect)
+            .circle_stroke(at, 12.0, Stroke::new(2.0, theme::gizmo::DROP));
     }
     if ui.input(|i| i.pointer.any_released())
         && let Some(payload) = egui::DragAndDrop::take_payload::<AssetPayload>(ctx)

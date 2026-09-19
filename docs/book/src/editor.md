@@ -20,7 +20,9 @@ mistaken for the scene.
 
 Its colors are the Ackee mark's: seed black panels, the aril yellow for the selection and
 the active tool, Rust orange for play mode, and the C++ blue for prefabs and links. They
-live in one module, `ackee_editor::theme`, which every panel draws from.
+live in one module, `ackee_editor::theme`, which every panel draws from. The interface is set
+in Hanken Grotesk, and numbers, paths and code in Azeret Mono, the face of the Ackee wordmark;
+both are bundled under the SIL Open Font License (`crates/ackee_editor/fonts/`).
 
 ## Panels
 
@@ -77,8 +79,9 @@ live in one module, `ackee_editor::theme`, which every panel draws from.
   component properties. Each component is a card that folds away, with its icon, a language
   tag on gameplay components (Rust in the mark's orange, C++ in its blue) and a menu at its
   right end that removes it; a component that comes from a prefab is tagged **PREFAB** and
-  stays. Prefab instances show overridden values, which you can reset. **Add Component** adds
-  any of them except a joint.
+  stays. The filter above the cards narrows them by name, which is the quick way to one
+  component among a dozen. Prefab instances show overridden values, which you can reset. **Add
+  component** adds any of them except a joint.
   - Engine components are drawn from their reflected fields (ranges become sliders, colors
     color pickers, asset paths drop targets).
   - To set an entity property, drag an entity from the hierarchy onto the field. Copies made with

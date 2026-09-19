@@ -6,25 +6,32 @@ use ackee_engine::core::profile;
 use egui::{Color32, RichText, Stroke};
 
 use crate::app::UiState;
+use crate::icons::Icon;
+use crate::theme;
+use crate::widgets::{self, ButtonKind};
 
 pub fn show(ui: &mut egui::Ui, state: &mut UiState) {
     let mut recording = profile::is_enabled();
     let label = if recording { "Recording" } else { "Record" };
     ui.horizontal(|ui| {
-        if ui
-            .toggle_value(&mut recording, label)
+        let kind = if recording {
+            ButtonKind::Solid(theme::STOP, egui::Color32::WHITE)
+        } else {
+            ButtonKind::Normal
+        };
+        if widgets::button(ui, Some(Icon::Chart), label, kind)
             .on_hover_text(
                 "Time every frame (engine systems, scripts per component type, render passes)",
             )
-            .changed()
+            .clicked()
         {
+            recording = !recording;
             profile::set_enabled(recording);
         }
-        if ui.button("Clear").clicked() {
+        if widgets::icon_button(ui, Icon::Trash, "Clear the captured frames").clicked() {
             profile::clear();
         }
-        if ui
-            .button("Save Chrome trace")
+        if widgets::button(ui, None, "Save Chrome trace", ButtonKind::Quiet)
             .on_hover_text("Open the file in chrome://tracing or ui.perfetto.dev")
             .clicked()
         {
@@ -35,11 +42,16 @@ pub fn show(ui: &mut egui::Ui, state: &mut UiState) {
             }
         }
     });
-    ui.separator();
+    ui.add_space(2.0);
 
     let frames = profile::frames();
     if frames.is_empty() {
-        ui.label(RichText::new("Press Record to capture frames.").weak());
+        widgets::empty_state(
+            ui,
+            Icon::Chart,
+            "No frames captured",
+            "Press Record, then play or move the camera, to see where each frame's time goes.",
+        );
         return;
     }
 
@@ -50,7 +62,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut UiState) {
         egui::Sense::hover(),
     );
     let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, 2.0, Color32::from_gray(20));
+    painter.rect_filled(rect, 2.0, theme::INSET);
     let scale_ms = 50.0;
     let y_for = |ms: f32| rect.bottom() - (ms / scale_ms).min(1.0) * rect.height();
     for (ms, label) in [(16.7, "60 fps"), (33.3, "30 fps")] {
@@ -72,11 +84,11 @@ pub fn show(ui: &mut egui::Ui, state: &mut UiState) {
     for (i, frame) in frames[frames.len() - visible..].iter().enumerate() {
         let ms = frame.duration.as_secs_f32() * 1000.0;
         let color = if ms > 33.3 {
-            Color32::from_rgb(230, 90, 80)
+            theme::ERROR
         } else if ms > 16.7 {
-            Color32::from_rgb(230, 190, 80)
+            theme::WARNING
         } else {
-            Color32::from_rgb(100, 200, 120)
+            theme::OK
         };
         let x = rect.left() + i as f32 * bar;
         painter.rect_filled(
@@ -146,14 +158,14 @@ pub fn show(ui: &mut egui::Ui, state: &mut UiState) {
                 if i > 0 {
                     ui.add_space(8.0);
                 }
-                scope_table(ui, &format!("profile_totals_{i}"), heading, rows, frame_time, Color32::from_rgb(110, 160, 255));
+                scope_table(ui, &format!("profile_totals_{i}"), heading, rows, frame_time, theme::BLUE);
             }
             match gpu_frame {
                 Some(frame) => {
                     ui.add_space(8.0);
                     let rows = totals(frame.scopes.iter().filter(|s| is_gpu(s)));
                     let label = format!("GPU pass (frame {})", frame.index);
-                    scope_table(ui, "profile_gpu_totals", &label, &rows, frame.duration, Color32::from_rgb(120, 210, 150));
+                    scope_table(ui, "profile_gpu_totals", &label, &rows, frame.duration, theme::OK);
                 }
                 None => {
                     ui.add_space(8.0);
@@ -207,7 +219,7 @@ fn scope_table(
                 ui.horizontal(|ui| {
                     let (bar, _) =
                         ui.allocate_exact_size(egui::vec2(60.0, 10.0), egui::Sense::hover());
-                    ui.painter().rect_filled(bar, 1.0, Color32::from_gray(40));
+                    ui.painter().rect_filled(bar, 1.0, theme::LINE);
                     ui.painter().rect_filled(
                         egui::Rect::from_min_size(bar.min, egui::vec2(60.0 * share.min(1.0), 10.0)),
                         1.0,

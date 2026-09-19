@@ -7,9 +7,12 @@ use ackee_editor_core::graph_editor::{Reference, section_name};
 use ackee_engine::graph::{
     NodeId, NodeRegistry, PinDir, PropertyLiteral, Section, TypeExpr, VariableFlag,
 };
-use egui::{Color32, RichText};
+use egui::RichText;
 
 use super::{GraphTab, Naming, RenameKind};
+use crate::icons::Icon;
+use crate::theme;
+use crate::widgets::{self, ButtonKind};
 
 /// A text field bound to `buffers[key]`, starting from `current`; returns the text when
 /// the user commits it (Enter or leaving the field).
@@ -63,17 +66,30 @@ pub fn show(ui: &mut egui::Ui, editor: &mut Editor, tab: &mut GraphTab, registry
 
 fn header(ui: &mut egui::Ui, tab: &mut GraphTab, registry: &NodeRegistry) {
     ui.horizontal(|ui| {
-        ui.strong(tab.title());
+        widgets::icon(ui, Icon::Graph, theme::GRAPH);
+        ui.label(
+            RichText::new(tab.title())
+                .font(theme::semibold(13.5))
+                .color(theme::TEXT),
+        );
         if let Some(type_name) = &tab.type_name {
-            ui.weak(type_name);
+            ui.label(
+                RichText::new(type_name)
+                    .monospace()
+                    .size(10.5)
+                    .color(theme::TEXT_TERTIARY),
+            );
         }
     });
     ui.horizontal(|ui| {
-        if ui.button("Save").on_hover_text("Ctrl+S").clicked() {
+        if widgets::button(ui, None, "Save", ButtonKind::Normal)
+            .on_hover_text("Ctrl+S")
+            .clicked()
+        {
             let result = tab.doc.save();
             tab.report(result, "Saved");
         }
-        if ui.button("Compile").clicked() {
+        if widgets::button(ui, Some(Icon::Check), "Compile", ButtonKind::Normal).clicked() {
             tab.diagnostics = tab.doc.compile(registry);
             let errors = tab.diagnostics.iter().filter(|d| d.is_error()).count();
             tab.message = Some(if errors == 0 {
@@ -82,35 +98,31 @@ fn header(ui: &mut egui::Ui, tab: &mut GraphTab, registry: &NodeRegistry) {
                 Err(format!("{errors} error(s)"))
             });
         }
-        if ui
-            .add_enabled(
-                tab.doc.history().undo_label().is_some(),
-                egui::Button::new("Undo"),
-            )
-            .clicked()
-        {
-            tab.doc.undo();
-        }
-        if ui
-            .add_enabled(
-                tab.doc.history().redo_label().is_some(),
-                egui::Button::new("Redo"),
-            )
-            .clicked()
-        {
-            tab.doc.redo();
-        }
+        let can_undo = tab.doc.history().undo_label().is_some();
+        let can_redo = tab.doc.history().redo_label().is_some();
+        ui.add_enabled_ui(can_undo, |ui| {
+            if widgets::icon_button(ui, Icon::Undo, "Undo (Ctrl+Z)").clicked() {
+                tab.doc.undo();
+            }
+        });
+        ui.add_enabled_ui(can_redo, |ui| {
+            if widgets::icon_button(ui, Icon::Redo, "Redo (Ctrl+Y)").clicked() {
+                tab.doc.redo();
+            }
+        });
     });
-    match &tab.message {
-        Some(Ok(text)) => {
-            ui.label(RichText::new(text).color(Color32::from_rgb(140, 210, 140)));
-        }
-        Some(Err(text)) => {
-            ui.label(RichText::new(text).color(Color32::from_rgb(240, 120, 120)));
-        }
-        None => {}
+    if let Some(message) = &tab.message {
+        let (text, color) = match message {
+            Ok(text) => (text, theme::OK),
+            Err(text) => (text, theme::ERROR),
+        };
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 5.0;
+            widgets::dot(ui, color);
+            ui.label(RichText::new(text).color(color));
+        });
     }
-    ui.separator();
+    ui.add_space(4.0);
 }
 
 fn naming_prompt(ui: &mut egui::Ui, tab: &mut GraphTab, registry: &NodeRegistry) {
@@ -193,9 +205,15 @@ fn naming_prompt(ui: &mut egui::Ui, tab: &mut GraphTab, registry: &NodeRegistry)
 }
 
 fn sections(ui: &mut egui::Ui, tab: &mut GraphTab) {
-    egui::CollapsingHeader::new("Graphs")
-        .default_open(true)
-        .show(ui, |ui| {
+    widgets::card(
+        ui,
+        "Graphs",
+        Icon::Graph,
+        theme::GRAPH,
+        "Graphs",
+        None,
+        |_| {},
+        |ui| {
             let asset = tab.doc.asset().clone();
             let mut open = None;
             for (section, _) in asset.bodies() {
@@ -228,24 +246,43 @@ fn sections(ui: &mut egui::Ui, tab: &mut GraphTab) {
                 tab.open_section(section);
             }
             ui.horizontal(|ui| {
-                if ui.small_button("+ Event Graph").clicked() {
+                if widgets::button(ui, Some(Icon::Plus), "Event graph", ButtonKind::Quiet).clicked()
+                {
                     tab.naming = Some((Naming::EventGraph, "EventGraph2".into()));
                 }
-                if ui.small_button("+ Function").clicked() {
+                if widgets::button(ui, Some(Icon::Plus), "Function", ButtonKind::Quiet).clicked() {
                     tab.naming = Some((Naming::Function, "NewFunction".into()));
                 }
             });
-        });
+        },
+    );
 }
 
 fn variables(ui: &mut egui::Ui, tab: &mut GraphTab) {
-    egui::CollapsingHeader::new("Variables")
-        .default_open(true)
-        .show(ui, |ui| {
+    widgets::card(
+        ui,
+        "Variables",
+        Icon::Box,
+        theme::TEXT_SECONDARY,
+        "Variables",
+        None,
+        |_| {},
+        |ui| {
             let variables = tab.doc.asset().variables.clone();
             for variable in &variables {
                 let name = variable.name.clone();
-                egui::CollapsingHeader::new(format!("{}: {}", variable.name, variable.ty))
+                let mut title = egui::text::LayoutJob::default();
+                title.append(
+                    &variable.name,
+                    0.0,
+                    egui::TextFormat::simple(egui::FontId::proportional(12.5), theme::TEXT),
+                );
+                title.append(
+                    &variable.ty.to_string(),
+                    8.0,
+                    egui::TextFormat::simple(egui::FontId::monospace(10.5), theme::TEXT_TERTIARY),
+                );
+                egui::CollapsingHeader::new(title)
                     .id_salt(("variable", &name))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
@@ -328,10 +365,11 @@ fn variables(ui: &mut egui::Ui, tab: &mut GraphTab) {
                         });
                     });
             }
-            if ui.small_button("+ Variable").clicked() {
+            if widgets::button(ui, Some(Icon::Plus), "Variable", ButtonKind::Quiet).clicked() {
                 tab.naming = Some((Naming::Variable, "value: f32".into()));
             }
-        });
+        },
+    );
 }
 
 fn details(ui: &mut egui::Ui, editor: &mut Editor, tab: &mut GraphTab, registry: &NodeRegistry) {
@@ -351,9 +389,15 @@ fn details(ui: &mut egui::Ui, editor: &mut Editor, tab: &mut GraphTab, registry:
     else {
         return;
     };
-    egui::CollapsingHeader::new("Selected Node")
-        .default_open(true)
-        .show(ui, |ui| {
+    widgets::card(
+        ui,
+        "Selected Node",
+        Icon::Cube,
+        theme::TEXT_SECONDARY,
+        "Selected node",
+        None,
+        |_| {},
+        |ui| {
             let def = tab.doc.resolve(registry, &section, id);
             ui.label(
                 RichText::new(def.as_ref().map_or("Unknown node", |d| d.title.as_str())).strong(),
@@ -433,7 +477,8 @@ fn details(ui: &mut egui::Ui, editor: &mut Editor, tab: &mut GraphTab, registry:
                     editor.set_graph_breakpoint(breakpoint, on);
                 }
             }
-        });
+        },
+    );
 }
 
 fn go_to(tab: &mut GraphTab, section: &Section, node: Option<NodeId>) {
@@ -450,15 +495,22 @@ fn problems(ui: &mut egui::Ui, tab: &mut GraphTab) {
     if tab.diagnostics.is_empty() {
         return;
     }
-    egui::CollapsingHeader::new(format!("Problems ({})", tab.diagnostics.len()))
-        .default_open(true)
-        .show(ui, |ui| {
+    let errors = tab.diagnostics.iter().any(|d| d.is_error());
+    widgets::card(
+        ui,
+        "Problems",
+        Icon::Warning,
+        if errors { theme::ERROR } else { theme::WARNING },
+        &format!("Problems ({})", tab.diagnostics.len()),
+        None,
+        |_| {},
+        |ui| {
             let mut target = None;
             for diagnostic in &tab.diagnostics {
                 let color = if diagnostic.is_error() {
-                    Color32::from_rgb(240, 120, 120)
+                    theme::ERROR
                 } else {
-                    Color32::from_rgb(230, 200, 110)
+                    theme::WARNING
                 };
                 if ui
                     .add(
@@ -476,16 +528,23 @@ fn problems(ui: &mut egui::Ui, tab: &mut GraphTab) {
             if let Some((section, node)) = target {
                 go_to(tab, &section, node);
             }
-        });
+        },
+    );
 }
 
 fn references(ui: &mut egui::Ui, tab: &mut GraphTab) {
     if tab.references.is_empty() {
         return;
     }
-    egui::CollapsingHeader::new(format!("References ({})", tab.references.len()))
-        .default_open(true)
-        .show(ui, |ui| {
+    widgets::card(
+        ui,
+        "References",
+        Icon::Search,
+        theme::BLUE,
+        &format!("References ({})", tab.references.len()),
+        None,
+        |_| {},
+        |ui| {
             let mut target = None;
             for (section, node) in &tab.references {
                 if ui
@@ -501,5 +560,6 @@ fn references(ui: &mut egui::Ui, tab: &mut GraphTab) {
             if ui.small_button("Clear").clicked() {
                 tab.references.clear();
             }
-        });
+        },
+    );
 }

@@ -93,6 +93,48 @@ fn editor_renders_panels_and_the_scene() {
     );
 }
 
+/// Every panel the Window menu opens draws, in front of the others, without a panic: the
+/// panels that sit behind another tab by default are otherwise never drawn by a test.
+#[test]
+fn every_panel_draws() {
+    use ackee_editor::Tab;
+
+    for tab in [
+        Tab::Scene,
+        Tab::Terrain,
+        Tab::Console,
+        Tab::Profiler,
+        Tab::Network,
+        Tab::History,
+    ] {
+        let Some(image) = render(
+            |app| {
+                if app.dock.find_tab(&tab).is_none() {
+                    app.dock.push_to_focused_leaf(tab);
+                }
+                let found = app.dock.find_tab(&tab).unwrap();
+                let _ = app.dock.set_active_tab(found);
+                // Something in the history, and something for the console to say.
+                let first = app.editor.hierarchy().first().map(|row| row.entity);
+                app.editor.select(first);
+                app.editor.duplicate_selection().unwrap();
+                app.ui.log.push("WARN the same line".to_owned());
+                app.ui.log.push("WARN the same line".to_owned());
+            },
+            3,
+        ) else {
+            return;
+        };
+        save(
+            &image,
+            &format!(
+                "editor_{}.png",
+                tab.title().to_lowercase().replace(' ', "_")
+            ),
+        );
+    }
+}
+
 #[test]
 fn play_mode_shows_the_game_camera() {
     let Some(editing) = render(|_| {}, 3) else {

@@ -106,6 +106,8 @@ fn every_panel_draws() {
         Tab::Profiler,
         Tab::Network,
         Tab::History,
+        Tab::Debugger,
+        Tab::Problems,
     ] {
         let Some(image) = render(
             |app| {
@@ -120,6 +122,10 @@ fn every_panel_draws() {
                 app.editor.duplicate_selection().unwrap();
                 app.ui.log.push("WARN the same line".to_owned());
                 app.ui.log.push("WARN the same line".to_owned());
+                app.ui
+                    .log
+                    .push("ERROR something the problems panel should keep".to_owned());
+                app.ui.notify("Saved level.ron");
             },
             3,
         ) else {
@@ -133,6 +139,38 @@ fn every_panel_draws() {
             ),
         );
     }
+}
+
+/// A prefab instance's overridden property is marked in the inspector, and the content
+/// browser shows a folder of textures as the textures themselves.
+#[test]
+fn overrides_are_marked_and_textures_show_themselves() {
+    let Some(image) = render(
+        |app| {
+            let crate3 = app
+                .editor
+                .hierarchy()
+                .into_iter()
+                .find(|row| row.label == "Crate3")
+                .map(|row| row.entity)
+                .unwrap();
+            app.editor.select(Some(crate3));
+            app.editor
+                .modify(crate3, "Roughness", None, |desc| {
+                    desc.material
+                        .as_mut()
+                        .expect("the crate has a material")
+                        .roughness = 0.25;
+                })
+                .unwrap();
+            app.ui.content_dir = Some(app.editor.asset_root().join("textures"));
+        },
+        // Long enough for the thumbnail's worker to have decoded it.
+        40,
+    ) else {
+        return;
+    };
+    save(&image, "editor_overrides.png");
 }
 
 /// The command palette draws over the editor, and its rows do what they say.

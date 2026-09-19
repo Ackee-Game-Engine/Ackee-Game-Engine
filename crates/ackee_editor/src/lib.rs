@@ -19,10 +19,12 @@ pub mod icons;
 mod inspector;
 mod network;
 mod palette;
+mod problems;
 mod profiler;
 mod settings;
 mod terrain;
 pub mod theme;
+mod thumbnails;
 mod viewport;
 pub mod widgets;
 mod window;
@@ -79,6 +81,8 @@ pub fn screenshot(
     world.insert_resource(renderer);
     let editor = Editor::new(world, options)?;
     let mut app = EditorApp::new(editor, log);
+    // A picture for the docs shows the editor as it ships, not as its last user left it.
+    app.dock = app::default_layout();
     setup(&mut app);
 
     let context = egui::Context::default();

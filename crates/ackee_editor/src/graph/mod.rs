@@ -291,13 +291,26 @@ impl GraphTabs {
             .map(|def| def.title.clone())
     }
 
-    /// Saves a tab's graph; the running game reloads graph modules that change on disk.
-    pub fn save(&mut self, id: u32) -> Result<(), String> {
+    /// Saves a tab's graph, and compiles it so its problems are current; the running game
+    /// reloads graph modules that change on disk.
+    pub fn save(&mut self, editor: &Editor, id: u32) -> Result<(), String> {
         let tab = self.tab_mut(id).ok_or("the graph is closed")?;
         tab.doc.save()?;
         tab.message = Some(Ok("Saved".into()));
         self.registry = None;
+        let registry = self.registry(editor).clone();
+        if let Some(tab) = self.tab_mut(id) {
+            tab.diagnostics = tab.doc.compile(&registry);
+        }
         Ok(())
+    }
+
+    /// Compiles every open graph, for the problems panel.
+    pub fn compile_all(&mut self, editor: &Editor) {
+        let registry = self.registry(editor).clone();
+        for tab in &mut self.tabs {
+            tab.diagnostics = tab.doc.compile(&registry);
+        }
     }
 }
 

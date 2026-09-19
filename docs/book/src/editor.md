@@ -24,6 +24,15 @@ live in one module, `ackee_editor::theme`, which every panel draws from. The int
 in Hanken Grotesk, and numbers, paths and code in Azeret Mono, the face of the Ackee wordmark;
 both are bundled under the SIL Open Font License (`crates/ackee_editor/fonts/`).
 
+The bell at the right of the menu bar keeps every notice the status bar has shown (saves,
+builds, bakes, errors), newest first, with a dot while there are ones you have not seen; the
+status bar itself forgets a notice after six seconds.
+
+How the panels are arranged is yours, not the project's: the layout is saved when the editor
+closes, in `<project>/.ackee/layout.ron` beside your breakpoints and out of version control,
+and restored the next time the project opens. Graph tabs and client views belong to a session
+and are not part of it. **Window > Reset Layout** goes back to the default.
+
 ## The command palette
 
 **Ctrl+K** (or **Search or run** in the menu bar) opens one field that does anything with a
@@ -91,21 +100,28 @@ as it is everywhere else.
   tag on gameplay components (Rust in the mark's orange, C++ in its blue) and a menu at its
   right end that removes it; a component that comes from a prefab is tagged **PREFAB** and
   stays. The filter above the cards narrows them by name, which is the quick way to one
-  component among a dozen. Prefab instances show overridden values, which you can reset. **Add
-  component** adds any of them except a joint.
+  component among a dozen. On a prefab instance, a property the instance overrides is marked
+  with a dot in the accent color; the arrow at the end of its row, or a right-click on its
+  label, puts it back to what the prefab says. **Add component** adds any of them except a
+  joint.
   - Engine components are drawn from their reflected fields (ranges become sliders, colors
     color pickers, asset paths drop targets).
   - To set an entity property, drag an entity from the hierarchy onto the field. Copies made with
     Duplicate point at each other's copies.
 - **Scene Settings:** the environment (sky and sky intensity, exposure, bloom, anti-aliasing,
   ambient occlusion, gravity) and globals.
-- **Content:** the asset directory, as tiles colored by kind, with the path above them and
-  chips that narrow the folder to models, textures, materials, prefabs, scenes, graphs or
-  sounds (folders always show). Open scenes, place prefabs and models, and drag textures onto
+- **Content:** the asset directory: its folders as a tree down the left, and the open folder
+  as tiles colored by kind, with the path above them and chips that narrow the folder to
+  models, textures, materials, prefabs, scenes, graphs or sounds (folders always show). A
+  texture's tile is the texture itself; thumbnails are made off the UI thread and remade when
+  the file changes. Open scenes, place prefabs and models, and drag textures onto
   material or sprite texture fields.
 - **Console:** the engine log and build output. Each severity (info, warnings, errors, build
   output) has a switch with its count, **Collapse** folds a run of the same line into one with
   a count, and the filter narrows by text.
+- **Problems:** what is wrong, in a list that stays: the compile errors and warnings of every
+  open graph (a graph is compiled when it is saved, and **Compile open graphs** does them
+  all), each a link to its node, and the latest errors the log has seen.
 - **History:** the scene's undo steps, newest first, with undone steps above the current one.
   Click a step to undo or redo as far as it. Steps an attached
   [assistant](assistants.md) made carry its mark, and the menu bar shows when one is

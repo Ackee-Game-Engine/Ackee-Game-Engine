@@ -87,7 +87,10 @@ fn header(ui: &mut egui::Ui, tab: &mut GraphTab, registry: &NodeRegistry) {
             .clicked()
         {
             let result = tab.doc.save();
-            tab.report(result, "Saved");
+            if tab.report(result, "Saved").is_some() {
+                // Saved graphs are compiled, so the problems panel is never a save behind.
+                tab.diagnostics = tab.doc.compile(registry);
+            }
         }
         if widgets::button(ui, Some(Icon::Check), "Compile", ButtonKind::Normal).clicked() {
             tab.diagnostics = tab.doc.compile(registry);

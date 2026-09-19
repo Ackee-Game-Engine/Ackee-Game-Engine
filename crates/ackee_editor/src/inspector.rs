@@ -74,7 +74,10 @@ pub fn show(ui: &mut Ui, editor: &mut Editor, state: &mut UiState) {
                     "Material",
                     &mut desc.material,
                     !inherited(|t| t.material.is_some()),
-                    |ui, material| reflected_ui(ui, "material", material, editor.asset_root()),
+                    |ui, material| {
+                        with_baseline(ui, template.as_ref().and_then(|t| t.material.as_ref()));
+                        reflected_ui(ui, "material", material, editor.asset_root())
+                    },
                 );
                 optional(
                     ui,
@@ -91,28 +94,43 @@ pub fn show(ui: &mut Ui, editor: &mut Editor, state: &mut UiState) {
                     "Directional Light",
                     &mut desc.directional_light,
                     !inherited(|t| t.directional_light.is_some()),
-                    |ui, light| reflected_ui(ui, "light", light, editor.asset_root()),
+                    |ui, light| {
+                        with_baseline(
+                            ui,
+                            template.as_ref().and_then(|t| t.directional_light.as_ref()),
+                        );
+                        reflected_ui(ui, "light", light, editor.asset_root())
+                    },
                 );
                 optional(
                     ui,
                     "Point Light",
                     &mut desc.point_light,
                     !inherited(|t| t.point_light.is_some()),
-                    |ui, light| reflected_ui(ui, "point light", light, editor.asset_root()),
+                    |ui, light| {
+                        with_baseline(ui, template.as_ref().and_then(|t| t.point_light.as_ref()));
+                        reflected_ui(ui, "point light", light, editor.asset_root())
+                    },
                 );
                 optional(
                     ui,
                     "Spot Light",
                     &mut desc.spot_light,
                     !inherited(|t| t.spot_light.is_some()),
-                    |ui, light| reflected_ui(ui, "spot light", light, editor.asset_root()),
+                    |ui, light| {
+                        with_baseline(ui, template.as_ref().and_then(|t| t.spot_light.as_ref()));
+                        reflected_ui(ui, "spot light", light, editor.asset_root())
+                    },
                 );
                 optional(
                     ui,
                     "Light Probes",
                     &mut desc.light_probes,
                     !inherited(|t| t.light_probes.is_some()),
-                    |ui, probes| reflected_ui(ui, "light probes", probes, editor.asset_root()),
+                    |ui, probes| {
+                        with_baseline(ui, template.as_ref().and_then(|t| t.light_probes.as_ref()));
+                        reflected_ui(ui, "light probes", probes, editor.asset_root())
+                    },
                 );
                 optional(
                     ui,
@@ -126,21 +144,33 @@ pub fn show(ui: &mut Ui, editor: &mut Editor, state: &mut UiState) {
                     "Terrain",
                     &mut desc.terrain,
                     !inherited(|t| t.terrain.is_some()),
-                    |ui, terrain| reflected_ui(ui, "terrain", terrain, editor.asset_root()),
+                    |ui, terrain| {
+                        with_baseline(ui, template.as_ref().and_then(|t| t.terrain.as_ref()));
+                        reflected_ui(ui, "terrain", terrain, editor.asset_root())
+                    },
                 );
                 optional(
                     ui,
                     "Streaming Source",
                     &mut desc.streaming_source,
                     !inherited(|t| t.streaming_source.is_some()),
-                    |ui, source| reflected_ui(ui, "streaming source", source, editor.asset_root()),
+                    |ui, source| {
+                        with_baseline(
+                            ui,
+                            template.as_ref().and_then(|t| t.streaming_source.as_ref()),
+                        );
+                        reflected_ui(ui, "streaming source", source, editor.asset_root())
+                    },
                 );
                 optional(
                     ui,
                     "Rigid Body",
                     &mut desc.rigid_body,
                     !inherited(|t| t.rigid_body.is_some()),
-                    |ui, body| reflected_ui(ui, "body", body, editor.asset_root()),
+                    |ui, body| {
+                        with_baseline(ui, template.as_ref().and_then(|t| t.rigid_body.as_ref()));
+                        reflected_ui(ui, "body", body, editor.asset_root())
+                    },
                 );
                 optional(
                     ui,
@@ -162,6 +192,12 @@ pub fn show(ui: &mut Ui, editor: &mut Editor, state: &mut UiState) {
                     &mut desc.character_controller,
                     !inherited(|t| t.character_controller.is_some()),
                     |ui, controller| {
+                        with_baseline(
+                            ui,
+                            template
+                                .as_ref()
+                                .and_then(|t| t.character_controller.as_ref()),
+                        );
                         reflected_ui(ui, "controller", controller, editor.asset_root())
                     },
                 );
@@ -171,6 +207,7 @@ pub fn show(ui: &mut Ui, editor: &mut Editor, state: &mut UiState) {
                     &mut desc.replicated,
                     !inherited(|t| t.replicated.is_some()),
                     |ui, replicated| {
+                        with_baseline(ui, template.as_ref().and_then(|t| t.replicated.as_ref()));
                         reflected_ui(ui, "replicated", replicated, editor.asset_root())
                     },
                 );
@@ -179,28 +216,40 @@ pub fn show(ui: &mut Ui, editor: &mut Editor, state: &mut UiState) {
                     "Sprite",
                     &mut desc.sprite,
                     !inherited(|t| t.sprite.is_some()),
-                    |ui, sprite| reflected_ui(ui, "sprite", sprite, editor.asset_root()),
+                    |ui, sprite| {
+                        with_baseline(ui, template.as_ref().and_then(|t| t.sprite.as_ref()));
+                        reflected_ui(ui, "sprite", sprite, editor.asset_root())
+                    },
                 );
                 optional(
                     ui,
                     "2D Camera",
                     &mut desc.camera_2d,
                     !inherited(|t| t.camera_2d.is_some()),
-                    |ui, camera| reflected_ui(ui, "camera_2d", camera, editor.asset_root()),
+                    |ui, camera| {
+                        with_baseline(ui, template.as_ref().and_then(|t| t.camera_2d.as_ref()));
+                        reflected_ui(ui, "camera_2d", camera, editor.asset_root())
+                    },
                 );
                 optional(
                     ui,
                     "Particles",
                     &mut desc.particles,
                     !inherited(|t| t.particles.is_some()),
-                    |ui, particles| reflected_ui(ui, "particles", particles, editor.asset_root()),
+                    |ui, particles| {
+                        with_baseline(ui, template.as_ref().and_then(|t| t.particles.as_ref()));
+                        reflected_ui(ui, "particles", particles, editor.asset_root())
+                    },
                 );
                 optional(
                     ui,
                     "Animator",
                     &mut desc.animator,
                     !inherited(|t| t.animator.is_some()),
-                    |ui, animator| reflected_ui(ui, "animator", animator, editor.asset_root()),
+                    |ui, animator| {
+                        with_baseline(ui, template.as_ref().and_then(|t| t.animator.as_ref()));
+                        reflected_ui(ui, "animator", animator, editor.asset_root())
+                    },
                 );
                 optional(
                     ui,
@@ -1645,6 +1694,19 @@ fn combine_rule_ui(ui: &mut Ui, label: &str, id: &str, rule: &mut CombineRule) {
     ui.end_row();
 }
 
+/// Where the prefab's copy of the next reflected component waits between a card's body
+/// starting and `reflected_ui` drawing it.
+fn baseline_id() -> egui::Id {
+    egui::Id::new("ackee_inspector_baseline")
+}
+
+/// Tells the next `reflected_ui` what the entity's prefab says for the component it is about
+/// to draw, so the rows the instance overrides can be marked and reset. `None` clears it.
+fn with_baseline<T: Reflect>(ui: &Ui, baseline: Option<&T>) {
+    let value: Option<PropertyValue> = baseline.map(Reflect::to_value);
+    ui.data_mut(|data| data.insert_temp(baseline_id(), value));
+}
+
 /// An engine component edited through its reflected description. Mesh and collider shapes
 /// keep their own editors; everything else comes from the fields' types and metadata.
 pub(crate) fn reflected_ui<T: Reflect>(ui: &mut Ui, id: &str, target: &mut T, asset_root: &Path) {
@@ -1674,6 +1736,16 @@ pub(crate) fn reflected_ui_except<T: Reflect>(
     let PropertyValue::Struct(mut fields) = target.to_value() else {
         return;
     };
+    // What the prefab says, when this is an instance's copy of a prefab's component: taken,
+    // so a struct drawn inside this one doesn't mistake it for its own.
+    let baseline: Vec<(String, PropertyValue)> = match ui.data_mut(|data| {
+        let taken: Option<PropertyValue> = data.get_temp(baseline_id()).flatten();
+        data.insert_temp(baseline_id(), None::<PropertyValue>);
+        taken
+    }) {
+        Some(PropertyValue::Struct(fields)) => fields,
+        _ => Vec::new(),
+    };
     let mut changed = false;
     grid(ui, id, |ui| {
         for (name, value) in fields.iter_mut() {
@@ -1683,16 +1755,65 @@ pub(crate) fn reflected_ui_except<T: Reflect>(
             if field.meta.flags.contains(FieldFlags::HIDDEN) || except.contains(&name.as_str()) {
                 continue;
             }
-            let label = ui.label(field_label(field));
+            let prefab_value = baseline
+                .iter()
+                .find(|(baseline_name, _)| baseline_name == name)
+                .map(|(_, value)| value);
+            let overridden = prefab_value.is_some_and(|prefab| prefab != &*value);
+            let mut label = ui.label(if overridden {
+                RichText::new(field_label(field)).color(theme::TEXT)
+            } else {
+                RichText::new(field_label(field))
+            });
+            // The label resets an overridden row too: in a narrow inspector the button at the
+            // row's end can be off the panel's edge.
+            if let Some(prefab) = prefab_value.filter(|_| overridden) {
+                label = label.interact(egui::Sense::click());
+                let mut reset = false;
+                label.context_menu(|ui| {
+                    if ui
+                        .button(format!("Reset to the prefab's {prefab}"))
+                        .clicked()
+                    {
+                        reset = true;
+                        ui.close();
+                    }
+                });
+                if reset {
+                    *value = prefab.clone();
+                    changed = true;
+                }
+            }
+            if overridden {
+                // In the card's margin, so marked and unmarked labels stay aligned.
+                ui.painter().circle_filled(
+                    egui::pos2(label.rect.left() - 6.0, label.rect.center().y),
+                    2.5,
+                    theme::ACCENT,
+                );
+            }
             if let Some(tooltip) = &field.meta.tooltip {
                 label.on_hover_text(tooltip);
             }
             let read_only = field.meta.flags.contains(FieldFlags::EDIT_READ_ONLY);
-            changed |= ui
-                .add_enabled_ui(!read_only, |ui| {
-                    value_widget(ui, &field.ty, &field.meta, value, &env)
-                })
-                .inner;
+            ui.horizontal(|ui| {
+                changed |= ui
+                    .add_enabled_ui(!read_only, |ui| {
+                        value_widget(ui, &field.ty, &field.meta, value, &env)
+                    })
+                    .inner;
+                if let Some(prefab) = prefab_value.filter(|_| overridden)
+                    && widgets::icon_button(
+                        ui,
+                        Icon::Undo,
+                        &format!("Overrides the prefab's {prefab}. Click to go back to it."),
+                    )
+                    .clicked()
+                {
+                    *value = prefab.clone();
+                    changed = true;
+                }
+            });
             ui.end_row();
         }
     });

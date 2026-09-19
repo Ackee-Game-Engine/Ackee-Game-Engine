@@ -183,6 +183,117 @@ fn the_debugger_panel_follows_a_pause() {
     h.app.editor.stop();
 }
 
+/// The dock layout is the user's: it is saved beside the project's breakpoints and comes
+/// back the next time the project opens, without the tabs that belong to a session.
+#[test]
+fn the_layout_is_saved_with_the_project() {
+    let dir = root().join("target/ackee-test-scratch/editor-ui/layout");
+    let _ = std::fs::remove_dir_all(&dir);
+    copy_dir(
+        &root().join("samples/demo_assets"),
+        &dir.join("demo_assets"),
+    );
+    copy_dir(&root().join("samples/demo_graph"), &dir.join("demo_graph"));
+    let open = || {
+        let editor = Editor::new(
+            World::new(),
+            EditorOptions {
+                project: Some(dir.join("demo_graph")),
+                ..Default::default()
+            },
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        EditorApp::new(editor, LogBuffer::new(100))
+    };
+
+    let mut app = open();
+    assert!(
+        app.dock.find_tab(&Tab::History).is_some(),
+        "the default layout"
+    );
+    let history = app.dock.find_tab(&Tab::History).unwrap();
+    app.dock.remove_tab(history);
+    let graph = app.editor.graph_files()[0].1.clone();
+    let id = app.open_graph(&graph).unwrap();
+    app.save_layout();
+    assert!(dir.join("demo_graph/.ackee/layout.ron").is_file());
+
+    let app = open();
+    assert!(
+        app.dock.find_tab(&Tab::History).is_none(),
+        "History stayed closed"
+    );
+    assert!(app.dock.find_tab(&Tab::Viewport).is_some());
+    assert!(
+        app.dock.find_tab(&Tab::Graph(id)).is_none(),
+        "a graph tab belongs to the session that opened it"
+    );
+}
+
+/// Saving a graph compiles it, and a problem's row goes to its node.
+#[test]
+fn saving_compiles_and_a_problem_goes_to_its_node() {
+    use ackee_editor::PendingAction;
+
+    let dir = root().join("target/ackee-test-scratch/editor-ui/problems");
+    let _ = std::fs::remove_dir_all(&dir);
+    copy_dir(
+        &root().join("samples/demo_assets"),
+        &dir.join("demo_assets"),
+    );
+    copy_dir(&root().join("samples/demo_graph"), &dir.join("demo_graph"));
+    let editor = Editor::new(
+        World::new(),
+        EditorOptions {
+            project: Some(dir.join("demo_graph")),
+            ..Default::default()
+        },
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    let context = egui::Context::default();
+    ackee_editor::style(&context);
+    let mut h = Harness {
+        context,
+        app: EditorApp::new(editor, LogBuffer::new(100)),
+        frame: 0,
+    };
+    let path = h
+        .app
+        .editor
+        .graph_files()
+        .into_iter()
+        .map(|(_, path)| path)
+        .find(|path| path.ends_with("ScoreManager.graph.ron"))
+        .unwrap();
+    let id = h.app.open_graph(&path).unwrap();
+    h.app.ui.graphs.save(&h.app.editor, id).unwrap();
+    assert!(
+        h.app
+            .ui
+            .graphs
+            .tab(id)
+            .unwrap()
+            .diagnostics
+            .iter()
+            .all(|d| !d.is_error()),
+        "the demo's graph compiles"
+    );
+
+    // Bring the problems panel forward and draw it, then go where a row would.
+    h.app.ui.pending = Some(PendingAction::ShowTab(Tab::Problems));
+    h.run(Vec::new());
+    h.run(Vec::new());
+    let section = h.app.ui.graphs.tab(id).unwrap().section.clone();
+    h.app.ui.pending = Some(PendingAction::FocusGraphNode {
+        tab: id,
+        section,
+        node: Some(ackee_engine::graph::NodeId(4)),
+    });
+    h.run(Vec::new());
+    let tab = h.app.ui.graphs.tab(id).unwrap();
+    assert!(tab.selection.contains(&ackee_engine::graph::NodeId(4)));
+}
+
 #[test]
 fn graphs_edit_through_the_editor_ui() {
     let dir = root().join("target/ackee-test-scratch/editor-ui/graph");

@@ -17,7 +17,7 @@ use crate::gpu::UiPainter;
 use crate::theme;
 
 /// The docked panels.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum Tab {
     Viewport,
     Hierarchy,
@@ -34,6 +34,8 @@ pub enum Tab {
     History,
     /// The graph debugger: call stack, variables, breakpoints and stepping.
     Debugger,
+    /// Compile problems in the open graphs, and the errors the log has seen.
+    Problems,
     /// A client world's view in networked play (opened by Play, closed by Stop).
     Client(u8),
     /// A graph open in the graph editor, by its id in `UiState::graphs`.
@@ -42,7 +44,7 @@ pub enum Tab {
 
 impl Tab {
     /// The panels the Window menu opens (client views come and go with networked play).
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::Viewport,
         Self::Hierarchy,
         Self::Inspector,
@@ -54,6 +56,7 @@ impl Tab {
         Self::Terrain,
         Self::History,
         Self::Debugger,
+        Self::Problems,
     ];
 
     pub fn title(self) -> &'static str {
@@ -69,6 +72,7 @@ impl Tab {
             Self::Terrain => "Terrain",
             Self::History => "History",
             Self::Debugger => "Debugger",
+            Self::Problems => "Problems",
             Self::Client(_) => "Client",
             Self::Graph(_) => "Graph",
         }
@@ -87,7 +91,13 @@ pub fn default_layout() -> DockState<Tab> {
     let [_viewport, _bottom] = surface.split_below(
         center,
         0.7,
-        vec![Tab::Content, Tab::Console, Tab::Profiler, Tab::Debugger],
+        vec![
+            Tab::Content,
+            Tab::Console,
+            Tab::Problems,
+            Tab::Profiler,
+            Tab::Debugger,
+        ],
     );
     dock
 }
@@ -129,6 +139,14 @@ pub enum PendingAction {
     PreviewRagdoll(Entity),
     /// Drop the selected bodies into place with two seconds of physics.
     SimulateSelection,
+    /// Bring a panel forward, opening it if it was closed.
+    ShowTab(Tab),
+    /// Show a node (or just a section) of a graph that is open in a tab.
+    FocusGraphNode {
+        tab: u32,
+        section: ackee_engine::graph::Section,
+        node: Option<ackee_engine::graph::NodeId>,
+    },
     /// Open the graph that defines a component type, at one of its nodes.
     ShowGraphNode {
         /// The component type's name, as a breakpoint or a paused run has it.
@@ -177,6 +195,17 @@ pub struct ClientView {
     pub texture: Option<egui::TextureId>,
 }
 
+/// Something the editor told the user: what the status bar showed, kept for the bell.
+#[derive(Debug, Clone)]
+pub struct Notice {
+    pub message: String,
+    pub error: bool,
+    pub at: Instant,
+}
+
+/// How many notices the bell remembers.
+const NOTICE_HISTORY: usize = 100;
+
 /// UI state that isn't part of the editor model.
 pub struct UiState {
     pub gizmo: transform_gizmo_egui::Gizmo,
@@ -207,6 +236,10 @@ pub struct UiState {
     pub navigation: Option<crate::viewport::Navigation>,
     pub content_dir: Option<PathBuf>,
     pub content_listing: Option<(PathBuf, Instant, Vec<AssetEntry>)>,
+    /// The asset directory's folders, for the content browser's tree: depth, path and name.
+    pub content_tree: Option<(Instant, Vec<(usize, PathBuf, String)>)>,
+    /// Thumbnails of the textures the content browser has shown.
+    pub thumbnails: crate::thumbnails::Thumbnails,
     pub hierarchy_filter: String,
     pub renaming: Option<(Entity, String)>,
     /// Hierarchy rows whose children are hidden.
@@ -238,6 +271,10 @@ pub struct UiState {
     /// Graphs open in the graph editor.
     pub graphs: crate::graph::GraphTabs,
     pub notice: Option<(String, bool, Instant)>,
+    /// Every notice, oldest first: the status bar forgets one after six seconds, this doesn't.
+    pub notices: Vec<Notice>,
+    /// Notices since the bell was last opened.
+    pub unread: usize,
     pub frame_time: Duration,
     pub exit: bool,
 }
@@ -254,13 +291,24 @@ impl std::fmt::Debug for UiState {
 
 impl UiState {
     pub fn notify(&mut self, message: impl Into<String>) {
-        self.notice = Some((message.into(), false, Instant::now()));
+        self.push_notice(message.into(), false);
     }
 
     pub fn error(&mut self, message: impl Into<String>) {
         let message = message.into();
         ackee_engine::core::log::error!("{message}");
-        self.notice = Some((message, true, Instant::now()));
+        self.push_notice(message, true);
+    }
+
+    /// Shows a notice in the status bar and keeps it for the bell.
+    pub fn push_notice(&mut self, message: String, error: bool) {
+        let at = Instant::now();
+        self.notice = Some((message.clone(), error, at));
+        self.notices.push(Notice { message, error, at });
+        if self.notices.len() > NOTICE_HISTORY {
+            self.notices.remove(0);
+        }
+        self.unread += 1;
     }
 
     /// Whether the undo step with this id was an attached assistant's doing.
@@ -346,7 +394,7 @@ pub struct EditorApp {
 
 impl EditorApp {
     pub fn new(editor: Editor, log: LogBuffer) -> Self {
-        Self {
+        let mut app = Self {
             editor: EditorSlot(Some(editor)),
             assistant: None,
             dock: default_layout(),
@@ -370,6 +418,8 @@ impl EditorApp {
                 navigation: None,
                 content_dir: None,
                 content_listing: None,
+                content_tree: None,
+                thumbnails: Default::default(),
                 hierarchy_filter: String::new(),
                 renaming: None,
                 collapsed: Default::default(),
@@ -389,10 +439,14 @@ impl EditorApp {
                 dialog: None,
                 graphs: Default::default(),
                 notice: None,
+                notices: Vec::new(),
+                unread: 0,
                 frame_time: Duration::ZERO,
                 exit: false,
             },
-        }
+        };
+        app.load_layout();
+        app
     }
 
     /// The window title for the current scene.
@@ -648,7 +702,7 @@ impl EditorApp {
                         } else {
                             "Build succeeded; the module reloads automatically"
                         };
-                        self.ui.notice = Some((message.into(), false, Instant::now()));
+                        self.ui.push_notice(message.into(), false);
                     }
                     BuildEvent::Finished(false) => {
                         let message = if self.ui.packaging {
@@ -656,7 +710,7 @@ impl EditorApp {
                         } else {
                             "Build failed; see the console"
                         };
-                        self.ui.notice = Some((message.into(), true, Instant::now()));
+                        self.ui.push_notice(message.into(), true);
                     }
                 }
             }
@@ -910,7 +964,10 @@ impl EditorApp {
                     self.ui.notify(format!("Opened {}", path.display()));
                 }
             }
-            PendingAction::Exit => self.ui.exit = true,
+            PendingAction::Exit => {
+                self.save_layout();
+                self.ui.exit = true;
+            }
             PendingAction::OpenGraph(path) => {
                 let _ = self.open_graph(&path);
             }
@@ -919,6 +976,22 @@ impl EditorApp {
                 section,
                 node,
             } => self.show_graph_node(&graph, section, node),
+            PendingAction::ShowTab(tab) => self.show_tab(tab),
+            PendingAction::FocusGraphNode { tab, section, node } => {
+                self.show_tab(Tab::Graph(tab));
+                if let Some(graph) = self.ui.graphs.tab_mut(tab)
+                    && matches!(
+                        section,
+                        ackee_engine::graph::Section::EventGraph(_)
+                            | ackee_engine::graph::Section::Function(_)
+                            | ackee_engine::graph::Section::Macro(_)
+                    )
+                {
+                    graph.open_section(section);
+                    graph.selection = node.into_iter().collect();
+                    graph.focus_node = node;
+                }
+            }
             PendingAction::GenerateRagdoll(entity) => {
                 self.ui.ragdoll_panel = None;
                 if let Some(path) = self.ui.report(self.editor.generate_ragdoll(entity)) {
@@ -1062,7 +1135,7 @@ impl EditorApp {
         // In a graph tab, saving and undo work on the graph; its canvas handles the rest.
         if let Some(id) = self.focused_graph() {
             if pressed(command(Key::S)) {
-                let result = self.ui.graphs.save(id);
+                let result = self.ui.graphs.save(&self.editor, id);
                 self.ui.report(result);
             }
             if let Some(tab) = self.ui.graphs.tab_mut(id) {
@@ -1359,6 +1432,7 @@ impl EditorApp {
 
         self.breadcrumb(ui, bar);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            self.bell(ui);
             if crate::widgets::button(
                 ui,
                 Some(crate::icons::Icon::Search),
@@ -1541,6 +1615,160 @@ impl EditorApp {
                 3.0,
                 theme::ACCENT,
             );
+        }
+    }
+
+    /// The bell: every notice the status bar has shown, newest first, with a count of the
+    /// ones since it was last opened. The status bar forgets; this is where to look back.
+    fn bell(&mut self, ui: &mut egui::Ui) {
+        let response = crate::widgets::icon_button(ui, crate::icons::Icon::Bell, "Notices");
+        if self.ui.unread > 0 {
+            let errors = self
+                .ui
+                .notices
+                .iter()
+                .rev()
+                .take(self.ui.unread)
+                .any(|notice| notice.error);
+            ui.painter().circle_filled(
+                response.rect.right_top() + egui::vec2(-6.0, 6.0),
+                3.5,
+                if errors { theme::ERROR } else { theme::ACCENT },
+            );
+        }
+        if response.clicked() {
+            self.ui.unread = 0;
+        }
+        let mut clear = false;
+        egui::Popup::menu(&response)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .show(|ui| {
+                ui.set_width(380.0);
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new("Notices")
+                            .font(theme::semibold(12.5))
+                            .color(theme::TEXT),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.add_enabled_ui(!self.ui.notices.is_empty(), |ui| {
+                            clear = crate::widgets::button(
+                                ui,
+                                None,
+                                "Clear",
+                                crate::widgets::ButtonKind::Quiet,
+                            )
+                            .clicked();
+                        });
+                    });
+                });
+                if self.ui.notices.is_empty() {
+                    ui.label(
+                        RichText::new("Nothing yet. Saves, builds, bakes and errors list here.")
+                            .size(11.5)
+                            .color(theme::TEXT_TERTIARY),
+                    );
+                }
+                egui::ScrollArea::vertical()
+                    .max_height(320.0)
+                    .show(ui, |ui| {
+                        for notice in self.ui.notices.iter().rev() {
+                            ui.horizontal_top(|ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                ui.add_space(2.0);
+                                crate::widgets::dot(
+                                    ui,
+                                    if notice.error {
+                                        theme::ERROR
+                                    } else {
+                                        theme::OK
+                                    },
+                                );
+                                let seconds = notice.at.elapsed().as_secs();
+                                let age = match seconds {
+                                    0..=4 => "now".to_owned(),
+                                    5..=59 => format!("{seconds} s"),
+                                    60..=3599 => format!("{} min", seconds / 60),
+                                    _ => format!("{} h", seconds / 3600),
+                                };
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Min),
+                                    |ui| {
+                                        ui.label(
+                                            RichText::new(age)
+                                                .monospace()
+                                                .size(10.0)
+                                                .color(theme::TEXT_TERTIARY),
+                                        );
+                                        ui.with_layout(
+                                            egui::Layout::left_to_right(egui::Align::Min)
+                                                .with_main_wrap(true),
+                                            |ui| {
+                                                ui.label(RichText::new(&notice.message).color(
+                                                    if notice.error {
+                                                        theme::ERROR
+                                                    } else {
+                                                        theme::TEXT_SECONDARY
+                                                    },
+                                                ));
+                                            },
+                                        );
+                                    },
+                                );
+                            });
+                        }
+                    });
+            });
+        if clear {
+            self.ui.notices.clear();
+        }
+    }
+
+    /// Where this project keeps the dock layout: beside the breakpoints, out of version
+    /// control, because how the panels are arranged is the user's and not the project's.
+    fn layout_path(&self) -> Option<PathBuf> {
+        self.editor
+            .project()
+            .map(|project| project.dir.join(".ackee").join("layout.ron"))
+    }
+
+    /// Saves the dock layout for the next time the project opens. Graph tabs and client
+    /// views come and go with what is open and what is playing, so they are left out.
+    pub fn save_layout(&self) {
+        let Some(path) = self.layout_path() else {
+            return;
+        };
+        let layout = self
+            .dock
+            .filter_tabs(|tab| !matches!(tab, Tab::Graph(_) | Tab::Client(_)));
+        let written = ron::to_string(&layout)
+            .map_err(|error| error.to_string())
+            .and_then(|text| {
+                if let Some(parent) = path.parent() {
+                    std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+                }
+                std::fs::write(&path, text).map_err(|error| error.to_string())
+            });
+        if let Err(error) = written {
+            ackee_engine::core::log::warn!(%error, "cannot save the editor layout");
+        }
+    }
+
+    /// Restores the layout the project was last closed with, if it still makes sense.
+    fn load_layout(&mut self) {
+        let Some(text) = self
+            .layout_path()
+            .and_then(|path| std::fs::read_to_string(path).ok())
+        else {
+            return;
+        };
+        match ron::from_str::<DockState<Tab>>(&text) {
+            // A layout without a viewport is not one anybody saved on purpose.
+            Ok(dock) if dock.find_tab(&Tab::Viewport).is_some() => self.dock = dock,
+            Ok(_) => {}
+            Err(error) => {
+                ackee_engine::core::log::warn!(%error, "ignoring a saved editor layout that does not read");
+            }
         }
     }
 
@@ -1881,7 +2109,7 @@ impl EditorApp {
                     ui.horizontal(|ui| {
                         let mut closing = false;
                         if ui.button("Save").clicked() {
-                            let result = self.ui.graphs.save(id);
+                            let result = self.ui.graphs.save(&self.editor, id);
                             closing = self.ui.report(result).is_some();
                         }
                         if ui.button("Don't Save").clicked() {
@@ -1986,6 +2214,7 @@ impl TabViewer for Panels<'_> {
             Tab::Terrain => crate::terrain::panel(ui, self.editor, self.ui),
             Tab::History => crate::history::show(ui, self.editor, self.ui),
             Tab::Debugger => crate::debugger::show(ui, self.editor, self.ui),
+            Tab::Problems => crate::problems::show(ui, self.editor, self.ui),
             Tab::Client(index) => {
                 crate::network::client_view(ui, self.editor, self.ui, usize::from(*index))
             }
@@ -2037,7 +2266,8 @@ impl TabViewer for Panels<'_> {
             | Tab::Content
             | Tab::Console
             | Tab::History
-            | Tab::Debugger => [false, false],
+            | Tab::Debugger
+            | Tab::Problems => [false, false],
             _ => [true, true],
         }
     }

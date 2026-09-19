@@ -41,9 +41,16 @@ pub fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
         .filter(|d| d.starts_with(&root) && d.is_dir())
         .unwrap_or_else(|| root.clone());
 
-    ui.horizontal(|ui| {
+    folder_tree(ui, state, &root, &dir);
+
+    // Wrapped, so a narrow dock gets a second row of chips rather than half a chip.
+    ui.horizontal_wrapped(|ui| {
         breadcrumbs(ui, state, &root, &dir);
-        ui.add_space(8.0);
+        if widgets::icon_button(ui, Icon::Refresh, "List the folder again").clicked() {
+            state.content_listing = None;
+            state.content_tree = None;
+        }
+        ui.add_space(4.0);
         if widgets::chip(ui, state.content_kind.is_none(), "All").clicked() {
             state.content_kind = None;
         }
@@ -53,11 +60,6 @@ pub fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
                 state.content_kind = (!selected).then_some(kinds[0]);
             }
         }
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if widgets::icon_button(ui, Icon::Refresh, "List the folder again").clicked() {
-                state.content_listing = None;
-            }
-        });
     });
     ui.add_space(2.0);
 
@@ -113,7 +115,7 @@ pub fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
                 for entry in visible {
-                    let response = tile(ui, entry).on_hover_text(format!(
+                    let response = tile(ui, entry, &mut state.thumbnails).on_hover_text(format!(
                         "{}\n{}{}",
                         entry.name,
                         entry.kind.label(),
@@ -175,9 +177,114 @@ fn breadcrumbs(ui: &mut egui::Ui, state: &mut UiState, root: &Path, dir: &Path) 
     }
 }
 
-fn tile(ui: &mut egui::Ui, entry: &AssetEntry) -> egui::Response {
+/// The asset directory's folders down the panel's left side, the open one lit. The tree is
+/// walked when the listing is, every couple of seconds, not every frame.
+fn folder_tree(ui: &mut egui::Ui, state: &mut UiState, root: &Path, dir: &Path) {
+    let stale = state
+        .content_tree
+        .as_ref()
+        .is_none_or(|(at, _)| at.elapsed() > Duration::from_secs(2));
+    if stale {
+        let root_name = root
+            .file_name()
+            .map_or_else(|| "assets".into(), |n| n.to_string_lossy().into_owned());
+        let mut folders = vec![(0, root.to_path_buf(), root_name)];
+        collect_folders(root, 1, &mut folders);
+        state.content_tree = Some((Instant::now(), folders));
+    }
+    let folders = state
+        .content_tree
+        .as_ref()
+        .map(|(_, folders)| folders.clone())
+        .unwrap_or_default();
+    egui::Panel::left("ackee_content_tree")
+        .resizable(true)
+        .default_size(168.0)
+        .size_range(110.0..=320.0)
+        .frame(egui::Frame::new().inner_margin(egui::Margin {
+            left: 0,
+            right: 6,
+            top: 0,
+            bottom: 0,
+        }))
+        .show(ui, |ui| {
+            egui::ScrollArea::vertical()
+                .auto_shrink(false)
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 1.0;
+                    for (depth, path, name) in &folders {
+                        let (rect, response) = ui.allocate_exact_size(
+                            egui::vec2(ui.available_width(), theme::ROW - 1.0),
+                            Sense::click(),
+                        );
+                        let open = path == dir;
+                        if open {
+                            ui.painter()
+                                .rect_filled(rect, theme::RADIUS, theme::ACCENT_TINT);
+                        } else if response.hovered() {
+                            ui.painter().rect_filled(rect, theme::RADIUS, theme::HOVER);
+                        }
+                        let left = rect.left() + 8.0 + *depth as f32 * 12.0;
+                        icons::paint(
+                            ui.painter(),
+                            Rect::from_center_size(
+                                egui::pos2(left + 6.0, rect.center().y),
+                                Vec2::splat(12.0),
+                            ),
+                            Icon::Folder,
+                            if open {
+                                theme::ACCENT
+                            } else {
+                                look(AssetKind::Folder).1
+                            },
+                        );
+                        ui.painter().with_clip_rect(rect).text(
+                            egui::pos2(left + 18.0, rect.center().y),
+                            Align2::LEFT_CENTER,
+                            name,
+                            FontId::proportional(12.0),
+                            if open {
+                                theme::TEXT
+                            } else {
+                                theme::TEXT_SECONDARY
+                            },
+                        );
+                        if response.clicked() {
+                            state.content_dir = Some(path.clone());
+                        }
+                    }
+                });
+        });
+}
+
+/// The folders under `dir`, depth first, to a depth and a count no project should reach.
+fn collect_folders(dir: &Path, depth: usize, out: &mut Vec<(usize, PathBuf, String)>) {
+    if depth > 6 {
+        return;
+    }
+    for entry in list_directory(dir).unwrap_or_default() {
+        if out.len() >= 400 {
+            return;
+        }
+        if entry.kind == AssetKind::Folder {
+            out.push((depth, entry.path.clone(), entry.name.clone()));
+            collect_folders(&entry.path, depth + 1, out);
+        }
+    }
+}
+
+fn tile(
+    ui: &mut egui::Ui,
+    entry: &AssetEntry,
+    thumbnails: &mut crate::thumbnails::Thumbnails,
+) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(TILE, Sense::click_and_drag());
     let (icon, color) = look(entry.kind);
+    // A texture shows itself; everything else, its kind's icon (and a texture too, until its
+    // thumbnail has been made).
+    let picture = (entry.kind == AssetKind::Texture && ui.is_rect_visible(rect))
+        .then(|| thumbnails.get(ui.ctx(), &entry.path))
+        .flatten();
     let painter = ui.painter();
     if response.hovered() || response.dragged() {
         painter.rect_filled(rect, CornerRadius::same(6), theme::HOVER);
@@ -187,12 +294,22 @@ fn tile(ui: &mut egui::Ui, entry: &AssetEntry) -> egui::Response {
         egui::vec2(rect.width() - 8.0, THUMBNAIL),
     );
     painter.rect_filled(thumbnail, CornerRadius::same(4), theme::RAISED);
-    icons::paint(
-        painter,
-        Rect::from_center_size(thumbnail.center(), Vec2::splat(28.0)),
-        icon,
-        color,
-    );
+    match &picture {
+        Some(texture) => {
+            // Fitted inside the thumbnail at the image's own shape.
+            let size = texture.size_vec2();
+            let scale = (thumbnail.width() / size.x).min(thumbnail.height() / size.y);
+            egui::Image::new(texture)
+                .corner_radius(3)
+                .paint_at(ui, Rect::from_center_size(thumbnail.center(), size * scale));
+        }
+        None => icons::paint(
+            painter,
+            Rect::from_center_size(thumbnail.center(), Vec2::splat(28.0)),
+            icon,
+            color,
+        ),
+    }
     // The kind's color runs along the thumbnail's foot, so a folder of one kind still reads
     // at a glance beside a folder of another.
     painter.rect_filled(

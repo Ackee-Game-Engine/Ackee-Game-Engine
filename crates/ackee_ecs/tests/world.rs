@@ -781,3 +781,30 @@ fn benchmark_component_lookup() {
         w.get::<Pose>(e).map_or(0, |p| p.0[0] as u64)
     });
 }
+
+#[test]
+fn any_with_answers_without_collecting() {
+    let mut world = World::new();
+    let id = world.register_component::<Position>();
+    let other = world.register_component::<Velocity>();
+    assert!(!world.any_with(id), "no entity has it yet");
+
+    let a = world.spawn_bundle((Position(1.0, 0.0),));
+    let b = world.spawn_bundle((Position(2.0, 0.0), Velocity(0.0, 0.0)));
+    assert!(world.any_with(id));
+    assert!(world.any_with(other));
+
+    // An archetype stays indexed after its last entity leaves, so the answer has to come
+    // from the rows rather than from the index alone.
+    world.despawn(b);
+    assert!(world.any_with(id), "`a` still has it");
+    assert!(!world.any_with(other), "the archetype is indexed but empty");
+
+    world.remove::<Position>(a);
+    assert!(!world.any_with(id));
+    assert!(world.entities_with(id).is_empty(), "and it agrees");
+
+    // A component nothing ever registered an archetype for.
+    let unused = world.register_component::<Name>();
+    assert!(!world.any_with(unused));
+}

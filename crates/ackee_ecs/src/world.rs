@@ -482,6 +482,23 @@ impl World {
         entities
     }
 
+    /// Whether any live entity has the component, without collecting them.
+    ///
+    /// For a caller that asks every frame about a component nothing has -- a script type a
+    /// project registered but never put on an entity -- this is the whole answer, and it
+    /// costs a look at the archetypes holding that component rather than a walk of their
+    /// rows. An archetype that has been emptied stays indexed, so this looks at each one's
+    /// length rather than trusting the index to be exact.
+    pub fn any_with(&self, id: ComponentId) -> bool {
+        self.component_archetypes
+            .get(id.index() as usize)
+            .is_some_and(|archetypes| {
+                archetypes
+                    .iter()
+                    .any(|&archetype| !self.archetypes[archetype.index()].entities.is_empty())
+            })
+    }
+
     /// [`World::entities_with`] into a vector the caller keeps (cleared first), so a caller
     /// that asks every frame allocates nothing once it has grown.
     pub fn entities_with_into(&self, id: ComponentId, out: &mut Vec<Entity>) {

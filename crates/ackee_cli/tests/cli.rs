@@ -338,14 +338,14 @@ fn orchestrate_projects_and_layers_build_into_modules() {
         });
 }
 
-/// Builds a Rust module whose source is `source` (a `dispatch_probe` project with the engine's
+/// Builds a Rust module named `name` whose source is `source` (a project with the engine's
 /// development profile) and returns the library, for the benchmarks that need native
 /// components to compare against.
-fn native_probe_module(source: &str) -> String {
-    let dir = scratch("native-probe");
-    let out = ackee(&["new", "dispatch_probe", "--lang", "rust"], &dir);
+fn native_probe_module_named(name: &str, source: &str) -> String {
+    let dir = scratch(&format!("native-probe-{name}"));
+    let out = ackee(&["new", name, "--lang", "rust"], &dir);
     assert!(out.status.success(), "{}", text(&out));
-    let project = dir.join("dispatch_probe");
+    let project = dir.join(name);
     std::fs::write(project.join("src/lib.rs"), source).unwrap();
     // The engine's development profile, as the in-workspace samples and OrchestrateLang
     // modules get, so this compares with the layers benchmark.
@@ -360,6 +360,87 @@ fn native_probe_module(source: &str) -> String {
     let modules = built_modules(&out);
     assert_eq!(modules.len(), 1, "{}", text(&out));
     modules.into_iter().next().unwrap()
+}
+
+fn native_probe_module(source: &str) -> String {
+    native_probe_module_named("dispatch_probe", source)
+}
+
+/// A module of `count` empty components, for measuring what a registered type costs a frame
+/// when nothing instantiates it.
+fn many_types_source(name: &str, count: usize) -> String {
+    let mut source = String::from("use ackee::prelude::*;\n\n");
+    for i in 0..count {
+        source.push_str(&format!(
+            "#[derive(Component, Debug, Default)]\n\
+             pub struct T{i};\n\
+             impl Behaviour for T{i} {{\n\
+             \x20   fn on_tick(&mut self, _ctx: &mut Context<'_>, _dt: f32) {{}}\n\
+             }}\n\n"
+        ));
+    }
+    let list = (0..count)
+        .map(|i| format!("T{i}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    source.push_str(&format!("ackee::module!(\"{name}\", [{list}]);\n"));
+    source
+}
+
+/// What a script type costs every frame while nothing instantiates it.
+///
+/// `dispatch` walks every registered type on every frame, so this is the part of the host's
+/// per-frame cost that grows with the size of a project rather than with what is on screen.
+/// Both worlds tick exactly one instance; the only difference is how many other types the
+/// project has defined.
+/// `cargo test -p ackee_cli --release --test cli benchmark_dispatch_unused_types -- --ignored --nocapture`
+#[test]
+#[ignore = "benchmark; run with --release --ignored --nocapture"]
+fn benchmark_dispatch_unused_types() {
+    use std::time::{Duration, Instant};
+
+    use ackee_engine::prelude::{ScriptHost, Transform, World};
+
+    const WARMUP: usize = 2_000;
+    const FRAMES: usize = 100_000;
+    const SAMPLES: usize = 5;
+    const MANY: usize = 64;
+
+    let cases = [
+        ("1 type, 1 instance", "probe_one", 1usize),
+        ("64 types, 1 instance", "probe_many", MANY),
+    ];
+    let mut medians = Vec::new();
+    for (name, module, count) in cases {
+        let library = native_probe_module_named(module, &many_types_source(module, count));
+        let mut world = World::new();
+        let mut host = ScriptHost::new();
+        host.load_module(&mut world, &library).unwrap();
+        let entity = world.spawn_bundle(Transform::default());
+        host.add_script(&mut world, entity, &format!("{module}.T0"))
+            .unwrap();
+        for _ in 0..WARMUP {
+            host.update(&mut world, 1.0 / 60.0);
+        }
+        let mut samples: Vec<Duration> = Vec::new();
+        for _ in 0..SAMPLES {
+            let start = Instant::now();
+            for _ in 0..FRAMES {
+                host.update(&mut world, 1.0 / 60.0);
+            }
+            samples.push(start.elapsed());
+        }
+        samples.sort_unstable();
+        let median = samples[SAMPLES / 2].as_secs_f64() * 1e9 / FRAMES as f64;
+        eprintln!("BENCH dispatch {name}: median {median:.1} ns/frame");
+        medians.push(median);
+    }
+    let extra = medians[1] - medians[0];
+    eprintln!(
+        "BENCH   {} unused registered types: {extra:+.1} ns/frame ({:.2} ns each)",
+        MANY - 1,
+        extra / (MANY - 1) as f64
+    );
 }
 
 /// Where a native tick's time goes: the host's update with nothing to run, an empty instance,

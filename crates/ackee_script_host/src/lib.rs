@@ -117,6 +117,13 @@ pub struct ScriptHost {
     /// Type records are heap-allocated and never freed or moved, because script
     /// slots in the ECS point at them (see [`ScriptSlot`]).
     types: Vec<NonNull<ScriptType>>,
+    /// The component id of each entry in `types`, in the same order.
+    ///
+    /// `dispatch` asks, for every registered type on every frame, whether anything has it.
+    /// Reading the id out of a packed array keeps that question off the heap: the records
+    /// are separate allocations, so asking each one costs a scattered load per type whether
+    /// or not the project uses it.
+    type_component_ids: Vec<ackee_ecs::ComponentId>,
     type_by_name: HashMap<String, usize>,
     elapsed: f64,
     /// Events delivered since the start of the last frame update.
@@ -278,6 +285,7 @@ impl ScriptHost {
             id: NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             modules: Vec::new(),
             types: Vec::new(),
+            type_component_ids: Vec::new(),
             type_by_name: HashMap::new(),
             elapsed: 0.0,
             events: Vec::new(),
@@ -671,7 +679,13 @@ impl ScriptHost {
         });
         let index = self.types.len();
         let ticks_in_parallel = record.parallel && record.graph.is_none();
+        self.type_component_ids.push(record.component_id);
         self.types.push(NonNull::from(Box::leak(record)));
+        debug_assert_eq!(
+            self.type_component_ids.len(),
+            self.types.len(),
+            "`type_component_ids` is indexed by the same index as `types`"
+        );
         if ticks_in_parallel {
             self.parallel_types += 1;
         }
@@ -1279,6 +1293,9 @@ impl ScriptHost {
             let Some(function) = ty.vtable.as_ref().and_then(&callback) else {
                 continue;
             };
+            if !world.any_with(ty.component_id) {
+                continue;
+            }
             for entity in world.entities_with(ty.component_id) {
                 let Some(slot_ptr) = world.get_mut_by_id(entity, ty.component_id) else {
                     continue;
@@ -1452,7 +1469,15 @@ impl ScriptHost {
         // it cannot happen on a worker. The parallel pass then ticks everything that has begun,
         // including instances that began a moment ago, so a parallel type gets its begin-play
         // and its first tick in the same frame, exactly as a serial one does.
-        for &ty_ptr in &self.types {
+        for (index, &ty_ptr) in self.types.iter().enumerate() {
+            // Before the type's record is touched at all: a registered type nothing
+            // instantiates is skipped by reading one id out of a packed array, rather than
+            // by chasing a pointer to a record that will turn out to have nothing to run.
+            // `dispatch` walks every type the project has loaded on every frame, so this is
+            // the cost that grows with the size of a project instead of with the scene.
+            if !world.any_with(self.type_component_ids[index]) {
+                continue;
+            }
             // SAFETY: type records are never freed and not mutated during update.
             let ty = unsafe { ty_ptr.as_ref() };
             let Some(vtable) = ty.vtable else { continue };
@@ -1569,6 +1594,10 @@ impl ScriptHost {
         callback_name: &str,
         tick: ackee_script_api::AckeeTickFn,
     ) {
+        // Before allocating: a parallel type nothing instantiates is also walked every frame.
+        if !world.any_with(ty.component_id) {
+            return;
+        }
         let entities: Vec<Entity> = world
             .entities_with(ty.component_id)
             .into_iter()

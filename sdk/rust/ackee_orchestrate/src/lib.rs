@@ -415,35 +415,50 @@ macro_rules! module {
             }
         }
 
-        impl Orchestrator {
-            fn settings(&self) -> $crate::Settings {
-                $crate::Settings {
-                    module: $name,
-                    io_driver: $io_driver || ::scripts::NEEDS_IO_DRIVER,
-                    deterministic: self.deterministic,
-                    python: (!self.python.is_empty())
-                        .then(|| ::std::path::PathBuf::from(&*self.python)),
-                    shutdown_grace: ::std::time::Duration::from_millis(
-                        u64::try_from(self.shutdown_grace_ms).unwrap_or(0),
-                    ),
-                }
+        /// The session's start-up settings from the component's properties. Built only when
+        /// the program starts; a running program's ticks never construct them.
+        fn __settings(
+            deterministic: bool,
+            python: &::ackee::AString,
+            shutdown_grace_ms: i32,
+        ) -> $crate::Settings {
+            $crate::Settings {
+                module: $name,
+                io_driver: $io_driver || ::scripts::NEEDS_IO_DRIVER,
+                deterministic,
+                python: (!python.is_empty()).then(|| ::std::path::PathBuf::from(&**python)),
+                shutdown_grace: ::std::time::Duration::from_millis(
+                    u64::try_from(shutdown_grace_ms).unwrap_or(0),
+                ),
             }
         }
 
         impl ::ackee::Behaviour for Orchestrator {
             fn on_begin_play(&mut self, ctx: &mut ::ackee::Context<'_>) {
-                let settings = self.settings();
-                self.session.begin(ctx, &settings);
+                let (deterministic, python, grace) =
+                    (self.deterministic, &self.python, self.shutdown_grace_ms);
+                self.session
+                    .begin(ctx, || __settings(deterministic, python, grace));
             }
 
             fn on_tick(&mut self, ctx: &mut ::ackee::Context<'_>, delta_seconds: f32) {
-                let settings = self.settings();
-                self.session.tick(ctx, &settings, delta_seconds);
+                let (deterministic, python, grace) =
+                    (self.deterministic, &self.python, self.shutdown_grace_ms);
+                self.session.tick(
+                    ctx,
+                    || __settings(deterministic, python, grace),
+                    delta_seconds,
+                );
             }
 
             fn on_fixed_tick(&mut self, ctx: &mut ::ackee::Context<'_>, step_seconds: f32) {
-                let settings = self.settings();
-                self.session.fixed_tick(ctx, &settings, step_seconds);
+                let (deterministic, python, grace) =
+                    (self.deterministic, &self.python, self.shutdown_grace_ms);
+                self.session.fixed_tick(
+                    ctx,
+                    || __settings(deterministic, python, grace),
+                    step_seconds,
+                );
             }
 
             fn on_end_play(&mut self, ctx: &mut ::ackee::Context<'_>) {

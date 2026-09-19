@@ -132,20 +132,33 @@ fn module_name(settings: &Settings) -> &str {
 impl<H: ScriptsHandle> Session<H> {
     /// Starts the program if it hasn't started yet, unless another Orchestrator in this world
     /// already owns it.
-    pub fn begin(&mut self, ctx: &mut Context<'_>, settings: &Settings) {
+    ///
+    /// `settings` is asked for only when the program actually starts, so a running session's
+    /// callbacks build nothing per frame.
+    pub fn begin(&mut self, ctx: &mut Context<'_>, settings: impl FnOnce() -> Settings) {
         let owner = self.owner_if_starting(ctx);
         self.begin_in(Some(ctx), owner, settings);
     }
 
     /// Runs the program's `on_tick` hooks and events, starting it first if needed (a component
     /// recreated by hot reload has already begun play, so it starts here).
-    pub fn tick(&mut self, ctx: &mut Context<'_>, settings: &Settings, delta_seconds: f32) {
+    pub fn tick(
+        &mut self,
+        ctx: &mut Context<'_>,
+        settings: impl FnOnce() -> Settings,
+        delta_seconds: f32,
+    ) {
         let owner = self.owner_if_starting(ctx);
         self.tick_in(Some(ctx), owner, settings, delta_seconds);
     }
 
     /// Runs the program's `on_fixed_tick` hooks and events, starting it first if needed.
-    pub fn fixed_tick(&mut self, ctx: &mut Context<'_>, settings: &Settings, step_seconds: f32) {
+    pub fn fixed_tick(
+        &mut self,
+        ctx: &mut Context<'_>,
+        settings: impl FnOnce() -> Settings,
+        step_seconds: f32,
+    ) {
         let owner = self.owner_if_starting(ctx);
         self.fixed_tick_in(Some(ctx), owner, settings, step_seconds);
     }
@@ -206,11 +219,13 @@ impl<H: ScriptsHandle> Session<H> {
         &mut self,
         ctx: Option<&mut Context<'_>>,
         owner: Option<Owned>,
-        settings: &Settings,
+        settings: impl FnOnce() -> Settings,
     ) {
         if !matches!(self.state, State::Idle) {
             return;
         }
+        let settings = settings();
+        let settings = &settings;
         // One program, one runtime, per module per world. A second Orchestrator says so once
         // and stays out of the way rather than quietly starting a runtime of its own.
         if let Some(owner) = owner {
@@ -293,7 +308,7 @@ impl<H: ScriptsHandle> Session<H> {
         &mut self,
         mut ctx: Option<&mut Context<'_>>,
         owner: Option<Owned>,
-        settings: &Settings,
+        settings: impl FnOnce() -> Settings,
         dt: f32,
     ) {
         self.begin_in(ctx.as_deref_mut(), owner, settings);
@@ -306,7 +321,7 @@ impl<H: ScriptsHandle> Session<H> {
         &mut self,
         mut ctx: Option<&mut Context<'_>>,
         owner: Option<Owned>,
-        settings: &Settings,
+        settings: impl FnOnce() -> Settings,
         step: f32,
     ) {
         self.begin_in(ctx.as_deref_mut(), owner, settings);
@@ -491,13 +506,13 @@ mod tests {
         let mut session = Session::<FakeScripts>::default();
         assert!(!session.send("hello", "x"), "not running yet");
         // A component recreated by hot reload never sees on_begin_play: ticking starts it.
-        session.tick_in(None, None, &settings, 0.5);
-        session.fixed_tick_in(None, None, &settings, 0.25);
+        session.tick_in(None, None, || settings.clone(), 0.5);
+        session.fixed_tick_in(None, None, || settings.clone(), 0.25);
         assert!(session.is_running());
         assert!(session.send("hello", "world"));
-        session.begin_in(None, None, &settings);
+        session.begin_in(None, None, || settings.clone());
         session.stop_in(None);
-        session.tick_in(None, None, &settings, 0.5);
+        session.tick_in(None, None, || settings.clone(), 0.5);
         assert!(!session.is_running());
         drop(session);
         assert_eq!(
@@ -521,8 +536,8 @@ mod tests {
             ..Fake::default()
         });
         let mut session = Session::<FakeScripts>::default();
-        session.tick_in(None, None, &Settings::default(), 0.25);
-        session.tick_in(None, None, &Settings::default(), 0.25);
+        session.tick_in(None, None, Settings::default, 0.25);
+        session.tick_in(None, None, Settings::default, 0.25);
         assert!(!session.is_running());
         assert_eq!(events(&log), ["start deterministic=false"]);
 
@@ -532,7 +547,7 @@ mod tests {
         });
         let mut session = Session::<FakeScripts>::default();
         for _ in 0..4 {
-            session.tick_in(None, None, &Settings::default(), 0.25);
+            session.tick_in(None, None, Settings::default, 0.25);
         }
         assert_eq!(
             events(&log),
@@ -568,15 +583,15 @@ mod tests {
         let second = owned(1, 20);
 
         let mut owner = Session::<FakeScripts>::default();
-        owner.begin_in(None, first, &settings());
+        owner.begin_in(None, first, settings);
         assert!(owner.is_running());
 
         // The duplicate must not build a runtime, and must not look running to gameplay code.
         let mut duplicate = Session::<FakeScripts>::default();
-        duplicate.begin_in(None, second, &settings());
+        duplicate.begin_in(None, second, settings);
         assert!(duplicate.is_duplicate() && !duplicate.is_running());
         // Ticking it again changes nothing: it stays out of the way and stays quiet.
-        duplicate.tick_in(None, second, &settings(), 0.25);
+        duplicate.tick_in(None, second, settings, 0.25);
         assert!(duplicate.is_duplicate() && !duplicate.is_running());
         assert!(
             !duplicate.send("hello", "x"),
@@ -605,7 +620,7 @@ mod tests {
         let (first, second) = (owned(2, 10), owned(2, 20));
 
         let mut owner = Session::<FakeScripts>::default();
-        owner.begin_in(None, first, &settings());
+        owner.begin_in(None, first, settings);
         owner.stop_in(None);
         assert_eq!(
             registry::owner(first.unwrap().world),
@@ -615,7 +630,7 @@ mod tests {
 
         // What would have been refused a moment ago now owns the world's program.
         let mut next = Session::<FakeScripts>::default();
-        next.begin_in(None, second, &settings());
+        next.begin_in(None, second, settings);
         assert!(next.is_running() && !next.is_duplicate());
         assert_eq!(
             events(&log),
@@ -638,9 +653,9 @@ mod tests {
 
         let mut a = Session::<FakeScripts>::default();
         let mut b = Session::<FakeScripts>::default();
-        a.begin_in(None, in_a, &settings());
+        a.begin_in(None, in_a, settings);
         // The same entity id in another world is a different claim, not a duplicate.
-        b.begin_in(None, in_b, &settings());
+        b.begin_in(None, in_b, settings);
         assert!(a.is_running() && b.is_running());
         assert!(!a.is_duplicate() && !b.is_duplicate());
         assert_eq!(
@@ -673,14 +688,14 @@ mod tests {
         let here = owned(5, 42);
 
         let mut before = Session::<FakeScripts>::default();
-        before.tick_in(None, here, &settings(), 0.25);
+        before.tick_in(None, here, settings, 0.25);
         assert!(before.is_running());
         drop(before);
         assert_eq!(registry::owner(here.unwrap().world), None);
 
         // The recreated component never sees on_begin_play; its first tick starts it.
         let mut after = Session::<FakeScripts>::default();
-        after.tick_in(None, here, &settings(), 0.25);
+        after.tick_in(None, here, settings, 0.25);
         assert!(after.is_running() && !after.is_duplicate());
         assert_eq!(
             events(&log),
@@ -709,7 +724,7 @@ mod tests {
         });
         let here = owned(6, 1);
         let mut session = Session::<FakeScripts>::default();
-        session.begin_in(None, here, &settings());
+        session.begin_in(None, here, settings);
         assert!(!session.is_running());
         assert_eq!(registry::owner(here.unwrap().world), None, "a failed start");
 
@@ -720,7 +735,7 @@ mod tests {
         });
         let here = owned(7, 1);
         let mut session = Session::<FakeScripts>::default();
-        session.tick_in(None, here, &settings(), 0.25);
+        session.tick_in(None, here, settings, 0.25);
         assert_eq!(registry::owner(here.unwrap().world), None, "a failed tick");
 
         // stop_orch().
@@ -730,14 +745,14 @@ mod tests {
         });
         let here = owned(8, 1);
         let mut session = Session::<FakeScripts>::default();
-        session.tick_in(None, here, &settings(), 0.25);
+        session.tick_in(None, here, settings, 0.25);
         assert_eq!(registry::owner(here.unwrap().world), None, "stop_orch()");
 
         // End of play, then dropping the component afterwards.
         let log = fake(Fake::default());
         let here = owned(9, 1);
         let mut session = Session::<FakeScripts>::default();
-        session.begin_in(None, here, &settings());
+        session.begin_in(None, here, settings);
         session.stop_in(None);
         assert_eq!(registry::owner(here.unwrap().world), None, "end of play");
         drop(session);
@@ -755,8 +770,8 @@ mod tests {
             ..Fake::default()
         });
         let mut session = Session::<FakeScripts>::default();
-        session.tick_in(None, None, &Settings::default(), 0.25);
-        session.tick_in(None, None, &Settings::default(), 0.25);
+        session.tick_in(None, None, Settings::default, 0.25);
+        session.tick_in(None, None, Settings::default, 0.25);
         assert_eq!(
             events(&log),
             [
@@ -769,7 +784,7 @@ mod tests {
 
         let log = fake(Fake::default());
         let mut session = Session::<FakeScripts>::default();
-        session.tick_in(None, None, &Settings::default(), 0.25);
+        session.tick_in(None, None, Settings::default, 0.25);
         drop(session);
         assert_eq!(events(&log).last().map(String::as_str), Some("shutdown"));
     }

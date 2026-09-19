@@ -338,6 +338,30 @@ fn orchestrate_projects_and_layers_build_into_modules() {
         });
 }
 
+/// Builds a Rust module whose source is `source` (a `dispatch_probe` project with the engine's
+/// development profile) and returns the library, for the benchmarks that need native
+/// components to compare against.
+fn native_probe_module(source: &str) -> String {
+    let dir = scratch("native-probe");
+    let out = ackee(&["new", "dispatch_probe", "--lang", "rust"], &dir);
+    assert!(out.status.success(), "{}", text(&out));
+    let project = dir.join("dispatch_probe");
+    std::fs::write(project.join("src/lib.rs"), source).unwrap();
+    // The engine's development profile, as the in-workspace samples and OrchestrateLang
+    // modules get, so this compares with the layers benchmark.
+    let manifest = std::fs::read_to_string(project.join("Cargo.toml")).unwrap();
+    std::fs::write(
+        project.join("Cargo.toml"),
+        format!("{manifest}\n[profile.dev]\nopt-level = 1\n\n[profile.dev.package.\"*\"]\nopt-level = 3\n"),
+    )
+    .unwrap();
+    let out = ackee(&["build", project.to_str().unwrap()], &repo());
+    assert!(out.status.success(), "{}", text(&out));
+    let modules = built_modules(&out);
+    assert_eq!(modules.len(), 1, "{}", text(&out));
+    modules.into_iter().next().unwrap()
+}
+
 /// Where a native tick's time goes: the host's update with nothing to run, an empty instance,
 /// then one engine call at a time. The differences are what the layers benchmark's C++ and
 /// Rust columns are made of, and what every language pays per call.
@@ -386,23 +410,7 @@ impl Behaviour for WriteTransform {
 ackee::module!("dispatch_probe", [Empty, Elapsed, ReadTransform, WriteTransform]);
 "#;
 
-    let dir = scratch("native-breakdown");
-    let out = ackee(&["new", "dispatch_probe", "--lang", "rust"], &dir);
-    assert!(out.status.success(), "{}", text(&out));
-    let project = dir.join("dispatch_probe");
-    std::fs::write(project.join("src/lib.rs"), PROBES).unwrap();
-    // The engine's development profile, as the in-workspace samples and OrchestrateLang
-    // modules get, so this compares with the layers benchmark.
-    let manifest = std::fs::read_to_string(project.join("Cargo.toml")).unwrap();
-    std::fs::write(
-        project.join("Cargo.toml"),
-        format!("{manifest}\n[profile.dev]\nopt-level = 1\n\n[profile.dev.package.\"*\"]\nopt-level = 3\n"),
-    )
-    .unwrap();
-    let out = ackee(&["build", project.to_str().unwrap()], &repo());
-    assert!(out.status.success(), "{}", text(&out));
-    let modules = built_modules(&out);
-    assert_eq!(modules.len(), 1, "{}", text(&out));
+    let modules = [native_probe_module(PROBES)];
 
     struct Case {
         name: &'static str,
@@ -1082,6 +1090,44 @@ fn benchmark_orchestrate_overhead_breakdown() {
         let (from, to) = (&window[0], &window[1]);
         eprintln!("BENCH   {} -> {}: {:+.1} ns", from.0, to.0, to.1 - from.1);
     }
+
+    // The same host ticking an empty native component: what the generated lifecycle costs
+    // over the engine's own dispatch, which is the number the compiler's side can act on.
+    let native = native_probe_module(
+        "use ackee::prelude::*;\n\n#[derive(Component, Debug, Default)]\npub struct Empty;\n\
+         impl Behaviour for Empty {}\n\nackee::module!(\"dispatch_probe\", [Empty]);\n",
+    );
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, &native).unwrap();
+    let entity = world.spawn_bundle(Transform::default());
+    host.add_script(&mut world, entity, "dispatch_probe.Empty")
+        .unwrap();
+    for _ in 0..WARMUP {
+        host.update(&mut world, 1.0 / 60.0);
+    }
+    let mut samples = Vec::with_capacity(SAMPLES);
+    for _ in 0..SAMPLES {
+        let started = Instant::now();
+        for _ in 0..FRAMES {
+            host.update(&mut world, 1.0 / 60.0);
+        }
+        samples.push(started.elapsed());
+    }
+    samples.sort_unstable();
+    let native_empty = samples[0].as_nanos() as f64 / FRAMES as f64;
+    let one_call = results[1].1;
+    eprintln!("BENCH for the compiler (upstream targets):");
+    eprintln!("BENCH   native empty tick, same host: {native_empty:.1} ns");
+    eprintln!(
+        "BENCH   generated lifecycle over native (tick_sync entry/exit): {:+.1} ns",
+        empty - native_empty
+    );
+    eprintln!(
+        "BENCH   one `engine.*` call's glue (elapsed(), a ~1 ns crossing): {:+.1} ns",
+        one_call - empty
+    );
+    host.unload_all(&mut world);
 }
 
 /// Runs an Orchestrate program with an empty tick in a long loop, so a sampling profiler can

@@ -1,5 +1,6 @@
 // Spins its entity around the Y axis and bobs it up and down.
-// The graph version of Spinner in samples/spinner_rust/src/lib.rs, operation for operation:
+// The graph version of Spinner in samples/spinner_rust/src/lib.rs, operation for operation
+// (`set_pose` writes the new rotation and position in one call, as the Rust `transform_mut` does):
 // rotation = normalize(rotation_y(to_radians(degrees_per_second) * dt) * rotation)
 // translation.y = bob_height * sin(f32(elapsed) * bob_speed)
 (
@@ -23,7 +24,7 @@
                 (id: 6, key: "native.rotation", pos: (40.0, 320.0)),
                 (id: 7, key: "math.Multiply.quat", pos: (280.0, 200.0)),
                 (id: 8, key: "math.Normalize.quat", pos: (520.0, 200.0)),
-                (id: 9, key: "native.set_rotation", pos: (760.0, 0.0)),
+                (id: 9, key: "native.set_pose", pos: (760.0, 0.0)),
                 // Bob.
                 (id: 10, key: "native.elapsed", pos: (-920.0, 520.0)),
                 (id: 11, key: "convert.f64.f32", pos: (-680.0, 520.0)),
@@ -35,7 +36,6 @@
                 (id: 17, key: "native.location", pos: (40.0, 760.0)),
                 (id: 18, key: "math.Break.vec3", pos: (280.0, 760.0)),
                 (id: 19, key: "math.Make.vec3", pos: (520.0, 520.0)),
-                (id: 20, key: "native.set_location", pos: (1040.0, 0.0)),
             ],
             links: [
                 (from: (2, "Value"), to: (3, "Value")),
@@ -56,9 +56,8 @@
                 (from: (18, "X"), to: (19, "X")),
                 (from: (16, "Result"), to: (19, "Y")),
                 (from: (18, "Z"), to: (19, "Z")),
-                (from: (19, "Result"), to: (20, "location")),
+                (from: (19, "Result"), to: (9, "location")),
                 (from: (1, "then"), to: (9, "exec")),
-                (from: (9, "then"), to: (20, "exec")),
             ],
         ),
     ],

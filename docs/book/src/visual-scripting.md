@@ -165,7 +165,7 @@ functions; an `entity` pin left empty means the graph's own entity.
 | `log`, `set_status` | Writes to the log; sets the player's status line |
 | `global`, `set_global` | Reads and writes a global number |
 | `find_entity`, `entity_name` | The first entity with a name; an entity's name |
-| `location`, `rotation`, `set_location`, `set_rotation` | An entity's world transform, as the SDKs' `transform` and `transform_mut` |
+| `location`, `rotation`, `set_location`, `set_rotation`, `set_pose` | An entity's world transform, as the SDKs' `transform` and `transform_mut`; `set_pose` writes location and rotation in one call |
 | `axis`, `action_pressed`, `action_down` | Input axes and actions (from the input map, or a networked player's input) |
 | `move_character` | Moves a character controller and returns whether it is on the ground |
 | `overlaps`, `raycast` | Entities in the entity's sensor; the first entity along a ray |

@@ -288,6 +288,34 @@ pub(crate) fn natives() -> Vec<Native> {
                 }
             },
         ),
+        // Both at once: one read and one write of the transform instead of two of each, for
+        // the graphs that move and turn an entity every tick.
+        context(
+            "set_pose",
+            impure,
+            &[
+                entity(),
+                ("location", TypeDesc::Vec3),
+                ("rotation", TypeDesc::Quat),
+            ],
+            None,
+            |host, me, args| {
+                let [x, y, z, _] = vec(&args[1]);
+                let [qx, qy, qz, qw] = vec(&args[2]);
+                // SAFETY: context function contract.
+                unsafe {
+                    modify_transform(host, target(me, &args[0]), |t| {
+                        t.translation = AckeeVec3 { x, y, z };
+                        t.rotation = AckeeQuat {
+                            x: qx,
+                            y: qy,
+                            z: qz,
+                            w: qw,
+                        };
+                    })
+                }
+            },
+        ),
         context(
             "move_character",
             impure,

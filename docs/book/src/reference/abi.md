@@ -19,7 +19,7 @@ boundary and logged.
 
 ## Versions
 
-The API version is `major.minor` (currently **1.13**). A module records the version it was built
+The API version is `major.minor` (currently **1.14**). A module records the version it was built
 against:
 
 - the **major** version must match the engine's exactly;
@@ -60,6 +60,7 @@ Function arguments and results cross the boundary as `AckeeValue`, a tagged unio
 | 1.11 | Options menus: graphics settings read and written by name, the render scale among them, and the window's resolution |
 | 1.12 | First-person games: raw mouse motion and capturing the mouse, whether a save slot is filled and what its globals hold without loading it, and quitting |
 | 1.13 | Games with a front end: player settings, kept between runs apart from any save, and reloading the startup scene |
+| 1.14 | Characters: animation-graph parameters (as `AckeeValue`) and machine states, rigs (inverse kinematics, targets on another entity's socket, look-at, foot placement), socket transforms in world space, blendshape weights by target name, ARKit face weights and performances, and character variants |
 
 Every module also records the language standard (`__cplusplus`, or the Rust edition) and the
 compiler it was built with; the engine refuses C++ modules older than C++20, and Rust modules

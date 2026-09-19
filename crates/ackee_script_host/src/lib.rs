@@ -17,6 +17,7 @@
 //! 4. Construct new objects and restore properties by name and type.
 
 mod api;
+mod api_characters;
 mod api_gameplay;
 mod api_graphics;
 mod api_hierarchy;
@@ -42,6 +43,7 @@ use std::ptr::NonNull;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
+use ackee_core::math::{Quat, Vec3};
 use ackee_ecs::{ComponentDescriptor, ComponentId, Entity, World};
 use ackee_reflect::{
     EventDesc, FieldDesc, FieldFlags, FunctionDesc, FunctionFlags, PropertySnapshot, PropertyValue,
@@ -127,6 +129,8 @@ pub struct ScriptHost {
     input_source: Option<Box<dyn EntityInputSource>>,
     /// Decides where calls to RPC-flagged functions run (networking).
     function_router: Option<Box<dyn FunctionRouter>>,
+    /// Answers the ABI 1.14 character calls (see [`CharacterApi`]).
+    character_api: Option<Box<dyn CharacterApi>>,
     /// Function libraries of graph modules, by name.
     graph_libraries: HashMap<String, Arc<ackee_graph::vm::Program>>,
     /// The assets of loaded graph modules by the name graphs use for them, with their module.
@@ -173,6 +177,104 @@ pub trait FunctionRouter: Send + Sync + std::fmt::Debug {
         function: &FunctionDesc,
         args: &[PropertyValue],
     ) -> CallRoute;
+}
+
+/// A value an animation-graph parameter can hold, in the shapes the ABI carries by value.
+///
+/// The same set as the engine's own `ParameterValue`; it is repeated here because the character
+/// systems live in a crate that depends on this one, so the ABI side cannot name their types.
+#[derive(Debug, Clone, PartialEq)]
+pub enum CharacterParameter {
+    Bool(bool),
+    Int(i32),
+    Float(f32),
+    Vec2([f32; 2]),
+    Vec3([f32; 3]),
+    /// Text, and the name of an enumerator.
+    Text(String),
+}
+
+/// The character systems (animation graphs, rigs, sockets, blendshapes, faces and variants), as
+/// the ABI 1.14 calls need them.
+///
+/// **Why a trait.** Those systems live in `ackee_engine`, which depends on this crate to run
+/// scripts at all, so this crate cannot call them directly and a shared crate would have to
+/// carry the whole animation stack. The engine installs an implementation with
+/// [`ScriptHost::set_character_api`] once, the same way it installs an
+/// [`EntityInputSource`] for networked input, and every ABI 1.14 call goes through it.
+///
+/// Without one installed, every call answers exactly as it does for an entity that has none of
+/// those components: `false`, `None` or zero. That is deliberate — a host that cannot reach the
+/// character systems must not look different from a character that has not got them.
+///
+/// Every method works on the simulation alone. None of them may read the renderer, so a
+/// `--simulate` run and a windowed one do the same thing.
+pub trait CharacterApi: Send + Sync + std::fmt::Debug {
+    /// Sets a parameter of the entity's animation graph. False for an entity with no graph, a
+    /// name the graph has not got, and a value of the wrong type.
+    fn set_parameter(
+        &self,
+        world: &mut World,
+        entity: Entity,
+        name: &str,
+        value: CharacterParameter,
+    ) -> bool;
+    /// A parameter of the entity's animation graph.
+    fn parameter(&self, world: &World, entity: Entity, name: &str) -> Option<CharacterParameter>;
+    /// Swaps the graph the entity plays, keeping its clips.
+    fn play_graph(&self, world: &mut World, entity: Entity, path: &str) -> bool;
+    /// The state one of the graph's machines is in, once a tick has reached it.
+    fn current_state(&self, world: &World, entity: Entity, machine: &str) -> Option<String>;
+    /// Points a rig chain at a world-space position, and at a rotation where one is given.
+    fn ik_set_target(
+        &self,
+        world: &mut World,
+        entity: Entity,
+        chain: &str,
+        position: Vec3,
+        rotation: Option<Quat>,
+        weight: f32,
+    ) -> bool;
+    fn ik_clear_target(&self, world: &mut World, entity: Entity, chain: &str) -> bool;
+    /// Puts a chain's end on another entity's socket and keeps it there as both move.
+    fn ik_set_target_socket(
+        &self,
+        world: &mut World,
+        entity: Entity,
+        chain: &str,
+        other: Entity,
+        socket: &str,
+        weight: f32,
+    ) -> bool;
+    fn look_at(
+        &self,
+        world: &mut World,
+        entity: Entity,
+        chain: &str,
+        target: Vec3,
+        weight: f32,
+    ) -> bool;
+    fn clear_look_at(&self, world: &mut World, entity: Entity, chain: &str) -> bool;
+    fn set_foot_placement(&self, world: &mut World, entity: Entity, enabled: bool) -> bool;
+    /// A socket's world-space position and rotation, from the pose after everything that
+    /// changes it. The name is a joint of the skeleton or a socket the character file names.
+    fn socket_transform(&self, world: &World, entity: Entity, name: &str) -> Option<(Vec3, Quat)>;
+    /// Holds a blendshape at a weight by the target's own name; a negative weight releases it.
+    fn set_morph_weight(&self, world: &mut World, entity: Entity, name: &str, weight: f32) -> bool;
+    /// The weight a blendshape is at, whatever set it; zero when there is no such target.
+    fn morph_weight(&self, world: &World, entity: Entity, name: &str) -> f32;
+    /// Holds one ARKit shape of the entity's face at a weight; a negative weight releases it.
+    fn set_face_weight(&self, world: &mut World, entity: Entity, name: &str, weight: f32) -> bool;
+    fn play_face_performance(
+        &self,
+        world: &mut World,
+        entity: Entity,
+        path: &str,
+        looping: bool,
+    ) -> bool;
+    fn stop_face(&self, world: &mut World, entity: Entity) -> bool;
+    /// Wears one of the model's material variants.
+    fn set_variant(&self, world: &mut World, entity: Entity, name: &str) -> bool;
 }
 
 /// Whether `desc` is flagged as any kind of RPC.
@@ -269,6 +371,7 @@ impl ScriptHost {
             reload_settle_time: Duration::from_millis(300),
             input_source: None,
             function_router: None,
+            character_api: None,
             graph_libraries: HashMap::new(),
             graph_assets: HashMap::new(),
             graph_events: Vec::new(),
@@ -310,6 +413,17 @@ impl ScriptHost {
 
     pub fn input_source(&self) -> Option<&dyn EntityInputSource> {
         self.input_source.as_deref()
+    }
+
+    /// Answers the ABI 1.14 character calls through `api` (see [`CharacterApi`]). The engine
+    /// installs one once, when it starts the scripts; `None` makes every one of those calls
+    /// answer as it does for an entity with none of the character components.
+    pub fn set_character_api(&mut self, api: Option<Box<dyn CharacterApi>>) {
+        self.character_api = api;
+    }
+
+    pub fn character_api(&self) -> Option<&dyn CharacterApi> {
+        self.character_api.as_deref()
     }
 
     pub fn modules(&self) -> impl Iterator<Item = (ModuleId, &ModuleInfo)> {

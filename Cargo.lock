@@ -90,6 +90,7 @@ dependencies = [
  "ackee_ragdoll",
  "ackee_scene",
  "glam 0.33.7",
+ "image",
  "ron",
  "serde",
 ]
@@ -321,6 +322,7 @@ dependencies = [
 name = "ackee_render"
 version = "0.1.0"
 dependencies = [
+ "ackee_anim",
  "ackee_asset",
  "ackee_core",
  "ackee_ecs",
@@ -330,6 +332,7 @@ dependencies = [
  "ackee_vfs",
  "bytemuck",
  "fontdue",
+ "glam 0.33.7",
  "naga",
  "pollster",
  "tracing",
@@ -363,6 +366,7 @@ dependencies = [
  "ackee_asset",
  "ackee_core",
  "ackee_ecs",
+ "ackee_engine",
  "ackee_graph",
  "ackee_net",
  "ackee_physics",

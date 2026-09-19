@@ -37,7 +37,11 @@
 //! terrain queries: the height, normal and dominant layer of the ground under a point.
 //! 1.9 adds the component extension table's `flags`, whose first flag lets a type's callbacks
 //! run on several threads, and 1.10 the physical camera's focus distance and exposure
-//! compensation and the global material parameters.
+//! compensation and the global material parameters. 1.11 adds named graphics settings and the
+//! window's resolution, 1.12 raw mouse motion, mouse capture, looking inside a save slot and
+//! quitting, and 1.13 player settings and reloading the startup scene. 1.14 adds characters:
+//! animation-graph parameters and states, rigs (inverse kinematics, look-at and foot placement),
+//! socket transforms, blendshape weights, facial performances and character variants.
 
 #![allow(non_camel_case_types)]
 
@@ -46,7 +50,12 @@ use std::ffi::{c_char, c_void};
 /// Major ABI version. Bumped only for breaking changes.
 pub const ACKEE_API_VERSION_MAJOR: u32 = 1;
 /// Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-pub const ACKEE_API_VERSION_MINOR: u32 = 13;
+pub const ACKEE_API_VERSION_MINOR: u32 = 14;
+
+/// First minor version with the character calls (animation graphs, rigs, sockets, blendshapes,
+/// faces and variants). A module that may be loaded by an older host checks
+/// [`AckeeApi::abi_minor`] against this before calling them; the SDKs do it for you.
+pub const ACKEE_CHARACTERS_MINOR: u32 = 14;
 
 /// First minor version whose [`AckeeModuleDesc`] has the `ext` field.
 pub const ACKEE_MODULE_EXT_MINOR: u32 = 3;
@@ -1351,6 +1360,213 @@ pub struct AckeeApi {
     /// tells the fresh scene why it was reloaded - a new game, or back to the menu. Player
     /// settings and graphics settings are not part of a scene and are untouched.
     pub scene_reload: unsafe extern "C" fn(host: *mut c_void),
+
+    // ----- ABI 1.14 -------------------------------------------------------------------------
+    // Characters: the animation graph an entity plays, the rig that corrects its pose, the
+    // sockets things hang off, its blendshapes, its face and the variant it wears. Names and
+    // paths are UTF-8 (pointer and length, not NUL-terminated), and paths are relative to the
+    // asset directory as every path in a scene is.
+    //
+    // All of it is simulation, not drawing: none of these calls reads the renderer, so a
+    // `--simulate` run does exactly what a windowed one does. The one exception is
+    // [`AckeeApi::character_set_variant`], which rebuilds materials and says so. Every call
+    // fails with [`ACKEE_ERROR`] for a name that is not UTF-8, and each says below which
+    // component the entity must have.
+    /// Sets one parameter of the entity's animation graph, by the name the graph gives it.
+    ///
+    /// The value is an [`AckeeValue`], as reflection v2's `component_set_field` takes one, rather
+    /// than a setter per type: a graph parameter is a named variable of one of a handful of
+    /// types, which is the problem [`AckeeValue`] already exists for, and a union carries the
+    /// text an enumerator's name needs where typed setters would not. `BOOL`, `I32`, `F32`,
+    /// `VEC2`, `VEC3` and `STRING` are the types a parameter can hold; an enumerator is set by
+    /// its name as a `STRING`.
+    ///
+    /// Fails for an entity with no animation graph, a name the graph has not got, a value of
+    /// the wrong type for that parameter, and a type this call does not carry.
+    pub animation_set_parameter: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        name: *const c_char,
+        length: usize,
+        value: *const AckeeValue,
+    ) -> AckeeStatus,
+    /// Reads one parameter back into `out`. A `STRING` value points at text the engine keeps
+    /// until the current script update finishes, exactly as `component_get_field` does.
+    ///
+    /// Fails for an entity with no animation graph and a name the graph has not got; `out` is
+    /// then untouched.
+    pub animation_get_parameter: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        name: *const c_char,
+        length: usize,
+        out: *mut AckeeValue,
+    ) -> AckeeStatus,
+    /// Swaps the animation graph the entity plays, keeping the clips it can play. Parameters
+    /// start at the new graph's defaults, because the two graphs are different programs and a
+    /// name that is in both may mean something else.
+    ///
+    /// Fails for an entity with no animation graph, and for a file that will not load or
+    /// compile (which is logged); the entity then keeps the graph it had.
+    pub animation_play_graph: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        path: *const c_char,
+        length: usize,
+    ) -> AckeeStatus,
+    /// The state a machine of the entity's animation graph is in, by the name the graph gives
+    /// the machine. Writes up to `capacity` bytes of the state's UTF-8 name to `out` (which may
+    /// be null to ask only for the length) and returns the full length.
+    ///
+    /// Zero for an entity with no animation graph, a machine the graph has not got, and a
+    /// machine no tick has reached yet — the same answer for all three, because a name that is
+    /// not being played is not a name to act on.
+    pub animation_state: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        machine: *const c_char,
+        length: usize,
+        out: *mut c_char,
+        capacity: usize,
+    ) -> usize,
+    /// Points a chain of the entity's rig at a world-space position, and at a world-space
+    /// rotation when `rotation` is not null. `weight` is how much of the way there the chain
+    /// goes; zero releases it, as [`AckeeApi::ik_clear_target`] does.
+    ///
+    /// The target is held in world space and converted into the character's space every step, so
+    /// a character walking past a handle keeps reaching for the handle. Fails for an entity with
+    /// no rig, a chain the rig has not got, and a null `position`.
+    pub ik_set_target: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        chain: *const c_char,
+        length: usize,
+        position: *const AckeeVec3,
+        rotation: *const AckeeQuat,
+        weight: f32,
+    ) -> AckeeStatus,
+    /// Releases a chain, so the animation alone decides where it is again. Fails for an entity
+    /// with no rig and a chain the rig has not got.
+    pub ik_clear_target: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        chain: *const c_char,
+        length: usize,
+    ) -> AckeeStatus,
+    /// Puts a chain's end on another entity's socket — a hand on the grip of a rifle another
+    /// character is holding — and keeps it there as both move. The socket is resolved every
+    /// step, so the two entities need not spawn in any particular order and `other` may not
+    /// exist yet.
+    ///
+    /// Fails for an entity with no rig and a chain the rig has not got.
+    pub ik_set_target_socket: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        chain: *const c_char,
+        chain_length: usize,
+        other: AckeeEntity,
+        socket: *const c_char,
+        socket_length: usize,
+        weight: f32,
+    ) -> AckeeStatus,
+    /// Turns a look-at chain of the entity's rig towards a world-space point, by `weight` of the
+    /// way and within the chain's own limits. Fails for an entity with no rig, a chain the rig
+    /// has not got, and a null `target`.
+    pub look_at: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        chain: *const c_char,
+        length: usize,
+        target: *const AckeeVec3,
+        weight: f32,
+    ) -> AckeeStatus,
+    /// Stops a look-at chain looking. Fails only for an entity with no rig: clearing a chain
+    /// that is not looking is what the caller asked for either way.
+    pub look_at_clear: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        chain: *const c_char,
+        length: usize,
+    ) -> AckeeStatus,
+    /// Turns foot placement on or off: the feet follow the ground under them rather than the
+    /// clip's flat floor. Fails for an entity with no rig.
+    pub foot_placement_set:
+        unsafe extern "C" fn(host: *mut c_void, entity: AckeeEntity, enabled: bool) -> AckeeStatus,
+    /// Where one of the entity's sockets is in world space, from the pose after everything that
+    /// changes it (the graph, the face, the rig and a ragdoll's read-back). `name` is a joint of
+    /// the entity's skeleton or a socket its character file names; either output may be null.
+    ///
+    /// This is what to ask before spawning a muzzle flash or parenting a torch. Fails for an
+    /// entity with no animator, and for a name that is neither a joint nor a named socket.
+    pub socket_transform: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        name: *const c_char,
+        length: usize,
+        out_position: *mut AckeeVec3,
+        out_rotation: *mut AckeeQuat,
+    ) -> AckeeStatus,
+    /// Holds one of the model's blendshapes at `weight`, by the target's own name. A negative
+    /// weight releases it.
+    ///
+    /// Where the target is one of the fifty-two ARKit shapes and the entity has a face, the
+    /// weight goes on the face's manual layer, which is written after the animation every step,
+    /// so it holds over a clip and over a performance. Any other target is written straight into
+    /// the entity's weights, where the next clip- or face-driven write to that target replaces
+    /// it — which is no loss for a body slider, because nothing else drives one.
+    ///
+    /// Fails for an entity with no blendshapes and a target the model has not got.
+    pub morph_set_weight: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        name: *const c_char,
+        length: usize,
+        weight: f32,
+    ) -> AckeeStatus,
+    /// The weight a blendshape is at after the last step, whatever set it. Zero for an entity
+    /// with no blendshapes and a target the model has not got, because a shape nobody is driving
+    /// and a shape that does not exist look the same on the character.
+    pub morph_get_weight: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        name: *const c_char,
+        length: usize,
+    ) -> f32,
+    /// Holds one ARKit shape of the entity's face at `weight`, over whatever is playing. A
+    /// negative weight releases it. Fails for an entity with no face, and for a name that is not
+    /// one of the fifty-two ARKit shapes.
+    pub face_set_weight: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        name: *const c_char,
+        length: usize,
+        weight: f32,
+    ) -> AckeeStatus,
+    /// Plays a `*.facecap.ron` on the entity's face from its start. Fails for an entity with no
+    /// face, and for a file that will not load (which is logged); the face then keeps doing what
+    /// it was doing.
+    pub face_play_performance: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        path: *const c_char,
+        length: usize,
+        looping: bool,
+    ) -> AckeeStatus,
+    /// Stops whatever the face is playing; it falls back to blinking. Fails for an entity with
+    /// no face.
+    pub face_stop: unsafe extern "C" fn(host: *mut c_void, entity: AckeeEntity) -> AckeeStatus,
+    /// Wears one of the model's material variants — a uniform, a season, a faction's colours.
+    ///
+    /// The one call in this block that is not pure simulation: wearing a variant rebuilds the
+    /// entity's materials, so it needs a renderer. Fails for an entity that is not a character,
+    /// for a variant its model has not got, and in a run that is drawing nothing at all (a
+    /// dedicated server, `--simulate`), where there are no materials to rebuild.
+    pub character_set_variant: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        name: *const c_char,
+        length: usize,
+    ) -> AckeeStatus,
 }
 
 /// Result of [`AckeeApi::move_character`].

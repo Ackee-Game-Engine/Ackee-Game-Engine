@@ -171,6 +171,36 @@ See [Networking](networking.md).
 They answer nothing off the terrain, over holes, or where a tile hasn't streamed in. See
 [Terrain](terrain.md).
 
+## Characters
+
+| Rust | C++ | |
+|---|---|---|
+| `ctx.set_animation_parameter(e, "Speed", 3.2f32)` | `set_animation_parameter(e, "Speed", 3.2f)` | One parameter of the entity's animation graph. Takes `f32`, `bool`, `i32`, `Vec2`, `Vec3` or text (ABI 1.14) |
+| `ctx.animation_parameter(e, "Speed")` | `animation_parameter(e, "Speed")` | Reads one back as an `AnimationParameter`: `as_f32()`, `as_bool()`, `as_str()` and so on |
+| `ctx.play_animation_graph(e, path)` | `play_animation_graph(e, path)` | Swaps the graph, keeping the clips; parameters start at the new graph's defaults |
+| `ctx.animation_state(e, "Locomotion")` | `animation_state(e, "Locomotion")` | The state a machine is in, once a tick has reached it |
+| `ctx.ik_target(e, "RightHand", position, rotation, weight)` | `ik_target(e, "RightHand", position, rotation, weight)` | Points a chain at a world-space position; the rotation is optional |
+| `ctx.clear_ik_target(e, chain)` | `clear_ik_target(e, chain)` | Gives the chain back to the animation |
+| `ctx.ik_target_socket(e, chain, other, "Grip", weight)` | `ik_target_socket(e, chain, other, "Grip", weight)` | A hand on another character's socket, resolved every step |
+| `ctx.look_at(e, "Head", target, weight)` / `ctx.clear_look_at(e, "Head")` | `look_at(...)` / `clear_look_at(...)` | A look-at chain, within its own limits |
+| `ctx.set_foot_placement(e, true)` | `set_foot_placement(e, true)` | The feet follow the ground under them |
+| `ctx.socket_transform(e, "Grip")` | `socket_transform(e, "Grip")` | A socket's world position and rotation, after everything that changes the pose |
+| `ctx.set_morph_weight(e, name, w)` / `ctx.morph_weight(e, name)` | `set_morph_weight(e, name, w)` / `morph_weight(e, name)` | A blendshape by target name; a negative weight releases it |
+| `ctx.set_face_weight(e, "jawOpen", 0.8)` | `set_face_weight(e, "jawOpen", 0.8)` | One of the fifty-two ARKit shapes, over whatever is playing |
+| `ctx.play_face_performance(e, path, looping)` / `ctx.stop_face(e)` | `play_face_performance(...)` / `stop_face(e)` | A `*.facecap.ron` on the face; stopping falls back to blinking |
+| `ctx.set_character_variant(e, "Winter")` | `set_character_variant(e, "Winter")` | Wears one of the model's material variants |
+
+Everything here is simulation, so a `--simulate` run does what a windowed one does — with one
+exception: `set_character_variant` rebuilds materials and so needs a renderer.
+
+A blendshape held by name goes on the face's manual layer where the target is one of the ARKit
+shapes and the entity has a face, so it holds over a clip and over a performance; any other
+target is written straight into the entity's weights, where the next clip- or face-driven write
+to that same target replaces it. Nothing else drives a body slider, so a body slider holds.
+
+Animation events need no call of their own: a clip's named moments arrive through the ordinary
+event tables under the component name `animation`, with the clip's name as their one argument.
+
 ## Sound, sprites, particles, animation and UI
 
 | Rust | C++ |

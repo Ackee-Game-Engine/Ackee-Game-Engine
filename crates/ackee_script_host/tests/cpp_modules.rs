@@ -37,6 +37,7 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
     assert_eq!(
         host.type_names(),
         [
+            "probe_cpp20.CppActor",
             "probe_cpp20.CppInventory",
             "probe_cpp20.CppNetter",
             "probe_cpp20.CppParallel",
@@ -45,6 +46,7 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
             "probe_cpp20.CppRig",
             "probe_cpp20.CppSurveyor",
             "probe_cpp20.CppThruster",
+            "probe_cpp23.CppActor",
             "probe_cpp23.CppInventory",
             "probe_cpp23.CppNetter",
             "probe_cpp23.CppParallel",
@@ -147,6 +149,21 @@ fn cpp_networking_from_gameplay_code() {
         host.load_module(&mut world, module_path(&bin, target))
             .unwrap();
         common::check_net(&mut host, &mut world, &format!("{target}.CppNetter"));
+        host.unload_all(&mut world);
+    }
+}
+
+/// ABI 1.14: a real character driven from C++ gameplay code, through the same scenario the
+/// Rust probe runs (`characters_from_gameplay_code` in `rust_modules.rs`).
+#[test]
+fn cpp_characters_from_gameplay_code() {
+    let Some(bin) = probe_cpp_bin() else { return };
+    for target in ["probe_cpp20", "probe_cpp23"] {
+        let mut world = World::new();
+        let mut host = ScriptHost::new();
+        host.load_module(&mut world, module_path(&bin, target))
+            .unwrap();
+        common::check_character(&mut host, &mut world, &format!("{target}.CppActor"));
         host.unload_all(&mut world);
     }
 }

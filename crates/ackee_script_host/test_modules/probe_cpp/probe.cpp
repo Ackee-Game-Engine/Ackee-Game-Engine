@@ -500,3 +500,88 @@ class CppParallel : public ackee::Component {
     void on_fixed_tick(float) override { fixed_ticks += 1; }
 };
 ACKEE_REGISTER(CppParallel, ackee::parallel);
+
+// Every ABI 1.14 character call from gameplay code, like `Actor` in the Rust probe. Must give
+// the same report as it does on the same character, in the same order.
+class CppActor : public ackee::Component {
+    ACKEE_COMPONENT(CppActor)
+public:
+    ACKEE_PROPERTY(float, speed) = 0.0f;
+    ACKEE_PROPERTY(bool, moving) = false;
+    ACKEE_PROPERTY(ackee::String, weapon);
+    ACKEE_PROPERTY(ackee::String, state);
+    ACKEE_PROPERTY(bool, graph_swapped) = false;
+    ACKEE_PROPERTY(bool, reached) = false;
+    ACKEE_PROPERTY(bool, looked) = false;
+    ACKEE_PROPERTY(bool, feet) = false;
+    ACKEE_PROPERTY(float, socket_x) = 0.0f;
+    ACKEE_PROPERTY(float, socket_y) = 0.0f;
+    ACKEE_PROPERTY(float, socket_z) = 0.0f;
+    ACKEE_PROPERTY(float, socket_w) = 0.0f;
+    ACKEE_PROPERTY(float, morph) = 0.0f;
+    ACKEE_PROPERTY(float, face) = 0.0f;
+    ACKEE_PROPERTY(bool, variant) = false;
+    ACKEE_PROPERTY(bool, missing_is_refused) = false;
+
+    void perform() {
+        const ackee::Entity me = entity();
+        set_animation_parameter(me, "speed", 3.5f);
+        set_animation_parameter(me, "is_moving", true);
+        set_animation_parameter(me, "weapon", "Rifle");
+        const auto read_speed = animation_parameter(me, "speed");
+        speed = read_speed ? read_speed->as_float().value_or(-1.0f) : -1.0f;
+        const auto read_moving = animation_parameter(me, "is_moving");
+        moving = read_moving && read_moving->as_bool().value_or(false);
+        const auto read_weapon = animation_parameter(me, "weapon");
+        weapon = std::string(read_weapon ? read_weapon->as_text().value_or("") : "");
+        state = animation_state(me, "Locomotion").value_or(std::string());
+        graph_swapped = play_animation_graph(me, "hero.animgraph.ron");
+
+        reached = ik_target(me, "left_arm", {0.4f, 1.2f, -0.3f}, std::nullopt, 1.0f);
+        looked = look_at(me, "head", {0.0f, 1.6f, -5.0f}, 1.0f);
+        feet = set_foot_placement(me, true);
+
+        const auto grip = socket_transform(me, "Grip");
+        socket_x = grip ? grip->position.x : 0.0f;
+        socket_y = grip ? grip->position.y : 0.0f;
+        socket_z = grip ? grip->position.z : 0.0f;
+        socket_w = grip ? grip->rotation.w : 1.0f;
+
+        set_morph_weight(me, "jawOpen", 0.25f);
+        face = set_face_weight(me, "eyeBlinkLeft", 0.8f) ? 1.0f : 0.0f;
+        variant = set_character_variant(me, "Winter");
+
+        // Names nothing has: every one of them is refused rather than quietly accepted.
+        missing_is_refused = !set_animation_parameter(me, "nope", 1.0f) &&
+                             !animation_parameter(me, "nope") && !animation_state(me, "NoSuchMachine") &&
+                             !ik_target(me, "tail", {}, std::nullopt, 1.0f) && !clear_ik_target(me, "tail") &&
+                             !socket_transform(me, "NoSuchSocket") &&
+                             !set_face_weight(me, "notAnArkitShape", 0.5f) &&
+                             !set_character_variant(me, "NoSuchVariant");
+    }
+
+    // Reads back what only shows after a step: a blendshape held on the face's manual layer is
+    // written into the entity's weights when the faces are advanced, not when it is set.
+    void observe() {
+        const ackee::Entity me = entity();
+        morph = morph_weight(me, "jawOpen");
+        state = animation_state(me, "Locomotion").value_or(std::string());
+    }
+
+    void release() {
+        const ackee::Entity me = entity();
+        clear_ik_target(me, "left_arm");
+        clear_look_at(me, "head");
+        set_foot_placement(me, false);
+        set_morph_weight(me, "jawOpen", -1.0f);
+        stop_face(me);
+    }
+
+    bool hold(ackee::Entity other) { return ik_target_socket(entity(), "right_arm", other, "Grip", 1.0f); }
+
+    bool speak(std::string_view path) { return play_face_performance(entity(), path, false); }
+
+    ACKEE_FUNCTIONS(ACKEE_FUNCTION(perform), ACKEE_FUNCTION(observe), ACKEE_FUNCTION(release),
+                    ACKEE_FUNCTION(hold, ackee::params("other")), ACKEE_FUNCTION(speak, ackee::params("path")))
+};
+ACKEE_REGISTER(CppActor);

@@ -2,8 +2,11 @@
 
 #![allow(dead_code)]
 
+mod characters;
 mod inventory;
 
+#[allow(unused_imports)]
+pub use characters::check_character;
 #[allow(unused_imports)]
 pub use inventory::inventory_transcript;
 

@@ -174,6 +174,16 @@ functions; an `entity` pin left empty means the graph's own entity.
 | `ui_screen_size`, `ui_rect`, `ui_text` | Draws the HUD this frame, in UI units (the screen is 720 tall); `align` is 0 left, 1 center, 2 right |
 | `save_game`, `load_game` | Saves or loads a slot at the end of the frame |
 | `elapsed`, `random` | Seconds since the game started; the game's seeded random numbers |
+| `set_animation_parameter_f32`, `_bool`, `_i32`, `_vec3`, `_text` | One parameter of the entity's animation graph; a pin has one type, so there is one node per type |
+| `animation_parameter_f32`, `_bool`, `_i32`, `_vec3`, `_text` | Reads one back; a parameter the graph holds as another type reads as that type's zero |
+| `play_animation_graph`, `animation_state` | Swaps the graph; the state a machine is in |
+| `set_ik_target`, `set_ik_target_rotated`, `clear_ik_target` | Points a rig chain at a world position, with or without a rotation, and releases it |
+| `set_ik_target_socket` | A chain's end on another entity's socket, kept there as both move |
+| `look_at`, `clear_look_at`, `set_foot_placement` | A look-at chain; feet that follow the ground |
+| `socket_position`, `socket_rotation` | Where a socket is in world space (two nodes, because a node returns one value) |
+| `set_morph_weight`, `morph_weight` | A blendshape by target name; a negative weight releases it |
+| `set_face_weight`, `play_face_performance`, `stop_face` | An ARKit shape held over what is playing; a `*.facecap.ron`; back to blinking |
+| `set_character_variant` | Wears one of the model's material variants |
 
 Settings change a node's shape:
 

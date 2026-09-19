@@ -16,7 +16,12 @@
 #define ACKEE_API_VERSION_MAJOR 1
 
 // Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-#define ACKEE_API_VERSION_MINOR 13
+#define ACKEE_API_VERSION_MINOR 14
+
+// First minor version with the character calls (animation graphs, rigs, sockets, blendshapes,
+// faces and variants). A module that may be loaded by an older host checks
+// [`AckeeApi::abi_minor`] against this before calling them; the SDKs do it for you.
+#define ACKEE_CHARACTERS_MINOR 14
 
 // First minor version whose [`AckeeModuleDesc`] has the `ext` field.
 #define ACKEE_MODULE_EXT_MINOR 3
@@ -902,6 +907,161 @@ typedef struct {
     // tells the fresh scene why it was reloaded - a new game, or back to the menu. Player
     // settings and graphics settings are not part of a scene and are untouched.
     void (*scene_reload)(void *host);
+    // Sets one parameter of the entity's animation graph, by the name the graph gives it.
+    //
+    // The value is an [`AckeeValue`], as reflection v2's `component_set_field` takes one, rather
+    // than a setter per type: a graph parameter is a named variable of one of a handful of
+    // types, which is the problem [`AckeeValue`] already exists for, and a union carries the
+    // text an enumerator's name needs where typed setters would not. `BOOL`, `I32`, `F32`,
+    // `VEC2`, `VEC3` and `STRING` are the types a parameter can hold; an enumerator is set by
+    // its name as a `STRING`.
+    //
+    // Fails for an entity with no animation graph, a name the graph has not got, a value of
+    // the wrong type for that parameter, and a type this call does not carry.
+    AckeeStatus (*animation_set_parameter)(void *host,
+                                           AckeeEntity entity,
+                                           const char *name,
+                                           size_t length,
+                                           const AckeeValue *value);
+    // Reads one parameter back into `out`. A `STRING` value points at text the engine keeps
+    // until the current script update finishes, exactly as `component_get_field` does.
+    //
+    // Fails for an entity with no animation graph and a name the graph has not got; `out` is
+    // then untouched.
+    AckeeStatus (*animation_get_parameter)(void *host,
+                                           AckeeEntity entity,
+                                           const char *name,
+                                           size_t length,
+                                           AckeeValue *out);
+    // Swaps the animation graph the entity plays, keeping the clips it can play. Parameters
+    // start at the new graph's defaults, because the two graphs are different programs and a
+    // name that is in both may mean something else.
+    //
+    // Fails for an entity with no animation graph, and for a file that will not load or
+    // compile (which is logged); the entity then keeps the graph it had.
+    AckeeStatus (*animation_play_graph)(void *host,
+                                        AckeeEntity entity,
+                                        const char *path,
+                                        size_t length);
+    // The state a machine of the entity's animation graph is in, by the name the graph gives
+    // the machine. Writes up to `capacity` bytes of the state's UTF-8 name to `out` (which may
+    // be null to ask only for the length) and returns the full length.
+    //
+    // Zero for an entity with no animation graph, a machine the graph has not got, and a
+    // machine no tick has reached yet — the same answer for all three, because a name that is
+    // not being played is not a name to act on.
+    size_t (*animation_state)(void *host,
+                              AckeeEntity entity,
+                              const char *machine,
+                              size_t length,
+                              char *out,
+                              size_t capacity);
+    // Points a chain of the entity's rig at a world-space position, and at a world-space
+    // rotation when `rotation` is not null. `weight` is how much of the way there the chain
+    // goes; zero releases it, as [`AckeeApi::ik_clear_target`] does.
+    //
+    // The target is held in world space and converted into the character's space every step, so
+    // a character walking past a handle keeps reaching for the handle. Fails for an entity with
+    // no rig, a chain the rig has not got, and a null `position`.
+    AckeeStatus (*ik_set_target)(void *host,
+                                 AckeeEntity entity,
+                                 const char *chain,
+                                 size_t length,
+                                 const AckeeVec3 *position,
+                                 const AckeeQuat *rotation,
+                                 float weight);
+    // Releases a chain, so the animation alone decides where it is again. Fails for an entity
+    // with no rig and a chain the rig has not got.
+    AckeeStatus (*ik_clear_target)(void *host, AckeeEntity entity, const char *chain, size_t length);
+    // Puts a chain's end on another entity's socket — a hand on the grip of a rifle another
+    // character is holding — and keeps it there as both move. The socket is resolved every
+    // step, so the two entities need not spawn in any particular order and `other` may not
+    // exist yet.
+    //
+    // Fails for an entity with no rig and a chain the rig has not got.
+    AckeeStatus (*ik_set_target_socket)(void *host,
+                                        AckeeEntity entity,
+                                        const char *chain,
+                                        size_t chain_length,
+                                        AckeeEntity other,
+                                        const char *socket,
+                                        size_t socket_length,
+                                        float weight);
+    // Turns a look-at chain of the entity's rig towards a world-space point, by `weight` of the
+    // way and within the chain's own limits. Fails for an entity with no rig, a chain the rig
+    // has not got, and a null `target`.
+    AckeeStatus (*look_at)(void *host,
+                           AckeeEntity entity,
+                           const char *chain,
+                           size_t length,
+                           const AckeeVec3 *target,
+                           float weight);
+    // Stops a look-at chain looking. Fails only for an entity with no rig: clearing a chain
+    // that is not looking is what the caller asked for either way.
+    AckeeStatus (*look_at_clear)(void *host, AckeeEntity entity, const char *chain, size_t length);
+    // Turns foot placement on or off: the feet follow the ground under them rather than the
+    // clip's flat floor. Fails for an entity with no rig.
+    AckeeStatus (*foot_placement_set)(void *host, AckeeEntity entity, bool enabled);
+    // Where one of the entity's sockets is in world space, from the pose after everything that
+    // changes it (the graph, the face, the rig and a ragdoll's read-back). `name` is a joint of
+    // the entity's skeleton or a socket its character file names; either output may be null.
+    //
+    // This is what to ask before spawning a muzzle flash or parenting a torch. Fails for an
+    // entity with no animator, and for a name that is neither a joint nor a named socket.
+    AckeeStatus (*socket_transform)(void *host,
+                                    AckeeEntity entity,
+                                    const char *name,
+                                    size_t length,
+                                    AckeeVec3 *out_position,
+                                    AckeeQuat *out_rotation);
+    // Holds one of the model's blendshapes at `weight`, by the target's own name. A negative
+    // weight releases it.
+    //
+    // Where the target is one of the fifty-two ARKit shapes and the entity has a face, the
+    // weight goes on the face's manual layer, which is written after the animation every step,
+    // so it holds over a clip and over a performance. Any other target is written straight into
+    // the entity's weights, where the next clip- or face-driven write to that target replaces
+    // it — which is no loss for a body slider, because nothing else drives one.
+    //
+    // Fails for an entity with no blendshapes and a target the model has not got.
+    AckeeStatus (*morph_set_weight)(void *host,
+                                    AckeeEntity entity,
+                                    const char *name,
+                                    size_t length,
+                                    float weight);
+    // The weight a blendshape is at after the last step, whatever set it. Zero for an entity
+    // with no blendshapes and a target the model has not got, because a shape nobody is driving
+    // and a shape that does not exist look the same on the character.
+    float (*morph_get_weight)(void *host, AckeeEntity entity, const char *name, size_t length);
+    // Holds one ARKit shape of the entity's face at `weight`, over whatever is playing. A
+    // negative weight releases it. Fails for an entity with no face, and for a name that is not
+    // one of the fifty-two ARKit shapes.
+    AckeeStatus (*face_set_weight)(void *host,
+                                   AckeeEntity entity,
+                                   const char *name,
+                                   size_t length,
+                                   float weight);
+    // Plays a `*.facecap.ron` on the entity's face from its start. Fails for an entity with no
+    // face, and for a file that will not load (which is logged); the face then keeps doing what
+    // it was doing.
+    AckeeStatus (*face_play_performance)(void *host,
+                                         AckeeEntity entity,
+                                         const char *path,
+                                         size_t length,
+                                         bool looping);
+    // Stops whatever the face is playing; it falls back to blinking. Fails for an entity with
+    // no face.
+    AckeeStatus (*face_stop)(void *host, AckeeEntity entity);
+    // Wears one of the model's material variants — a uniform, a season, a faction's colours.
+    //
+    // The one call in this block that is not pure simulation: wearing a variant rebuilds the
+    // entity's materials, so it needs a renderer. Fails for an entity that is not a character,
+    // for a variant its model has not got, and in a run that is drawing nothing at all (a
+    // dedicated server, `--simulate`), where there are no materials to rebuild.
+    AckeeStatus (*character_set_variant)(void *host,
+                                         AckeeEntity entity,
+                                         const char *name,
+                                         size_t length);
 } AckeeApi;
 
 // Per-call context handed to component callbacks.

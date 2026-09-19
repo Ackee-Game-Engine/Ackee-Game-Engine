@@ -137,8 +137,11 @@ Phases that run in parallel take the next free minor when they merge, so the num
 | 1.8 | 12 (done) | Terrain height, normal and layer queries (Phase 10's `ACKEE_LANGUAGE_GRAPH` is informational and needed no minor) |
 | 1.9 | 15 (done) | Parallel component flag in the component extension table: callbacks that may run off the main thread, with the API refused by default inside one (Phases 14, 16, 17, 18 and 22 need no minor) |
 | 1.10 | 19 (done) | The physical camera's focus distance and exposure compensation, and the global material parameters, set and read |
-| 1.11 | 20 | Characters: animation graph parameters and events, IK and look-at targets, sockets, blendshape weights, facial performances, character assets |
-| 1.12 | 21 | Weather and time of day: the weather state and presets, sun and moon, lightning and weather events; looping sounds with handles, volume and fades |
+| 1.11 | 19 (done) | Options menus: graphics settings read and written by name, the render scale among them, and the window's resolution |
+| 1.12 | 19 (done) | First-person games: raw mouse motion and capturing the mouse, looking inside a save slot without loading it, and quitting |
+| 1.13 | 19 (done) | Games with a front end: player settings, kept between runs apart from any save, and reloading the startup scene (taken by the Breachline sample) |
+| 1.14 | 20 | Characters: animation graph parameters and states, IK, socket and look-at targets, foot placement, socket transforms, blendshape weights, facial performances, character variants (events needed no minor: they arrive through the 1.4 event tables under the component name `animation`) |
+| 1.15 | 21 | Weather and time of day: the weather state and presets, sun and moon, lightning and weather events; looping sounds with handles, volume and fades |
 | later | 11 (deferred) | Platform queries, save-store access |
 
 ### Dependencies

@@ -17,8 +17,8 @@ use crate::clustered::gpu::{ClusterData, ClusterShaders, FrameResources, frame_l
 use crate::clustered::{BoundsInputs, CLUSTER_DIMS, CullLight, LightClusters};
 use crate::components::{
     Camera, Camera2d, DirectionalLight, DiscLight, MAX_DIRECTIONAL_LIGHTS, MAX_JOINTS,
-    MeshRenderer, PointLight, RectLight, SkinnedMeshRenderer, SpotLight, Sprite,
-    VirtualMeshRenderer,
+    MAX_JOINTS_DOWNLEVEL, MeshPart, MeshParts, MeshRenderer, PointLight, RectLight,
+    SkinnedMeshRenderer, SpotLight, Sprite, VirtualMeshRenderer,
 };
 use crate::ddgi::{ProbeSettings, ProbeShaders, ProbeSnapshot, ProbeVolumes};
 use crate::error::RenderError;
@@ -352,11 +352,19 @@ const VERTEX_ATTRIBUTES: [wgpu::VertexAttribute; 5] = wgpu::vertex_attr_array![
     0 => Float32x3, 1 => Float32x3, 2 => Float32x2, 5 => Float32x4, 6 => Float32x2
 ];
 
+/// What a skinned vertex is bound to: eight joints, in two sets of four.
+///
+/// A body needs four; a shoulder, a jaw or a hand that closes needs more, and glTF says so with
+/// a second pair of attributes. The second set is zeros for a mesh that has none, and a zero
+/// weight on joint zero adds nothing, so a four-influence mesh deforms to exactly the sum it
+/// always did.
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct SkinVertex {
     joints: [u16; 4],
     weights: [f32; 4],
+    joints1: [u16; 4],
+    weights1: [f32; 4],
 }
 
 #[repr(C)]
@@ -956,6 +964,16 @@ pub(crate) struct FramePacket<'w> {
     pub(crate) content: FrameContent<'w>,
 }
 
+/// One skinned entity as a frame sees it: where it is, the renderer that holds its palette and
+/// its first mesh, and the rest of the model's primitives, which draw at the same transform
+/// with the same joints.
+type SkinnedEntry<'w> = (
+    Option<Entity>,
+    Mat4,
+    &'w SkinnedMeshRenderer,
+    &'w [MeshPart],
+);
+
 /// Everything drawn in a frame, gathered from the world.
 #[derive(Default)]
 pub(crate) struct FrameContent<'w> {
@@ -964,7 +982,7 @@ pub(crate) struct FrameContent<'w> {
     meshes: Vec<(Option<Entity>, Mat4, MeshRenderer, f32)>,
     /// Virtual geometry instances: the DAG each one names, and where it is.
     virtual_meshes: Vec<(Option<Entity>, Mat4, VirtualMeshRenderer)>,
-    skinned: Vec<(Option<Entity>, Mat4, &'w SkinnedMeshRenderer)>,
+    skinned: Vec<SkinnedEntry<'w>>,
     sprites: Vec<(Mat4, Sprite)>,
     particles: Vec<&'w ParticleEmitter>,
     ui: Option<&'w ackee_scene::ui::UiCanvas>,
@@ -1128,6 +1146,13 @@ pub struct Renderer {
     skin_bind_group: wgpu::BindGroup,
     skin_capacity: usize,
     skin_stride: u64,
+    /// Whether the palettes above are a storage buffer, which the Full tier's are. The layout
+    /// and the buffer's usage follow the tier, so this is what [`Renderer::reload_shaders`]
+    /// compares against to know they have to be made again.
+    skin_storage: bool,
+    /// Meshes whose skeleton overflowed the tier's palette, so the warning is one a mesh and
+    /// not one a frame.
+    skin_overflow_warned: std::collections::HashSet<u64>,
 
     overlay: Overlay,
     /// The Full tier's particle simulation.
@@ -1483,10 +1508,7 @@ impl Renderer {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let skin_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("ackee skin layout"),
-            entries: &[uniform_entry(0, wgpu::ShaderStages::VERTEX, true)],
-        });
+        let skin_layout = create_skin_layout(&device, caps.tier == Tier::Full);
         let pipeline_cache =
             crate::pipeline_cache::PipelineCacheFile::open(&device, &adapter.get_info());
         let cache = pipeline_cache.as_ref().map(|file| &file.cache);
@@ -1799,14 +1821,19 @@ impl Renderer {
             },
         );
 
-        let alignment = u64::from(device.limits().min_uniform_buffer_offset_alignment);
         let objects = ObjectBuffers::new(&device, object_layout, caps.tier == Tier::Full, 64);
         let indirect_capacity = 64;
         let indirect_buffer = create_indirect_buffer(&device, indirect_capacity);
-        let skin_stride = ((MAX_JOINTS * 64) as u64).div_ceil(alignment) * alignment;
+        let skin_stride = skin_stride(&device);
         let skin_capacity = 4;
-        let (skin_buffer, skin_bind_group) =
-            create_skin_buffer(&device, &skin_layout, skin_capacity, skin_stride);
+        let skin_storage = caps.tier == Tier::Full;
+        let (skin_buffer, skin_bind_group) = create_skin_buffer(
+            &device,
+            &skin_layout,
+            skin_storage,
+            skin_capacity,
+            skin_stride,
+        );
 
         // wgpu lowers the anisotropy to 1 where the GPU doesn't support it.
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
@@ -1901,6 +1928,8 @@ impl Renderer {
             skin_bind_group,
             skin_capacity,
             skin_stride,
+            skin_storage,
+            skin_overflow_warned: std::collections::HashSet::new(),
             overlay,
             particle_compute,
             gpu_timer,
@@ -2410,6 +2439,23 @@ impl Renderer {
             BuiltShaders::build(&self.shader_sources, &self.caps).map_err(|e| e.to_string())?;
         let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
         let full = self.caps.tier == Tier::Full;
+        // A joint palette is a storage block on the Full tier and a uniform one below it, so a
+        // tier that moves takes the layout and the buffer's usage with it. The pipelines below
+        // are built against this layout, which is why it is remade first.
+        if self.skin_storage != full {
+            self.skin_storage = full;
+            self.skin_layout = create_skin_layout(&self.device, full);
+            (self.skin_buffer, self.skin_bind_group) = create_skin_buffer(
+                &self.device,
+                &self.skin_layout,
+                full,
+                self.skin_capacity,
+                self.skin_stride,
+            );
+            // A palette that fitted one tier may not fit the other, and the warning is about
+            // the tier as much as about the mesh.
+            self.skin_overflow_warned.clear();
+        }
         let cache = self.pipeline_cache.as_ref().map(|file| &file.cache);
         let frame_layout = match (&self.frame_layout_full, full) {
             (Some(layout), true) => layout,
@@ -3399,11 +3445,19 @@ impl Renderer {
             _ => None,
         };
         let skin_buffer = mesh.is_skinned().then(|| {
+            // A mesh whose vertices stop at four influences has no second set at all, and gets
+            // zeros for it: the same deformation, at the cost of the attributes.
             let skin: Vec<SkinVertex> = mesh
                 .joints
                 .iter()
                 .zip(&mesh.weights)
-                .map(|(&joints, &weights)| SkinVertex { joints, weights })
+                .enumerate()
+                .map(|(vertex, (&joints, &weights))| SkinVertex {
+                    joints,
+                    weights,
+                    joints1: mesh.joints1.get(vertex).copied().unwrap_or_default(),
+                    weights1: mesh.weights1.get(vertex).copied().unwrap_or_default(),
+                })
                 .collect();
             self.device
                 .create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -3455,6 +3509,43 @@ impl Renderer {
         texture: &CookedTexture,
         color_space: ColorSpace,
     ) -> Handle<GpuTexture> {
+        // A map larger than the device can hold is not a reason to lose the frame. A cooked
+        // texture already carries the smaller versions of itself, so the top levels are simply
+        // not uploaded and the first one that fits becomes level zero.
+        let limit = self.caps.max_texture_size;
+        let dropped = levels_over_limit(texture.width, texture.height, texture.levels.len(), limit);
+        if dropped > 0 {
+            let (width, height) = (texture.width, texture.height);
+            let kept = mip_size(width, height, dropped);
+            tracing::warn!(
+                width,
+                height,
+                limit,
+                "the texture is larger than this GPU allows; its top {dropped} mip levels are \
+                 dropped, leaving {}x{}",
+                kept.0,
+                kept.1,
+            );
+            if !fits_texture_limit(kept.0, kept.1, limit) {
+                // A chain that stops before a level that fits (a cooked texture with only some
+                // of its mips): decode what is left and shrink it the way a raw image is.
+                let smallest = texture.decode_level(texture.levels.len() - 1);
+                return self.upload_texture_with(
+                    &smallest,
+                    TextureOptions {
+                        color_space,
+                        mipmaps: true,
+                    },
+                );
+            }
+            let trimmed = CookedTexture {
+                width: kept.0,
+                height: kept.1,
+                encoding: texture.encoding,
+                levels: texture.levels[dropped..].to_vec(),
+            };
+            return self.upload_cooked_texture(&trimmed, color_space);
+        }
         let srgb = color_space == ColorSpace::Srgb;
         let compressed = self.caps.compressed_textures;
         let (format, data): (wgpu::TextureFormat, Vec<u8>) = match texture.encoding {
@@ -3503,6 +3594,21 @@ impl Renderer {
             (image.width * image.height * 4) as usize,
             "image data size mismatch"
         );
+        // A raw image has no smaller version of itself to fall back on, so one is made: halved,
+        // averaging each 2x2 block, until both sides fit what the device allows.
+        let limit = self.caps.max_texture_size;
+        if !fits_texture_limit(image.width, image.height, limit) {
+            let fitted = downsample_to_fit(image, options.color_space, limit);
+            tracing::warn!(
+                width = image.width,
+                height = image.height,
+                limit,
+                "the image is larger than this GPU allows; it is downsampled to {}x{}",
+                fitted.width,
+                fitted.height,
+            );
+            return self.upload_texture_with(&fitted, options);
+        }
         let levels = if options.mipmaps {
             image.mip_chain(options.color_space)
         } else {
@@ -4190,10 +4296,21 @@ impl Renderer {
                     Option<&Interpolated>,
                     &MeshRenderer,
                     Option<&crate::components::MeshLods>,
+                    Option<&MeshParts>,
                 )>()
-                .flat_map(|(e, t, g, i, r, lods)| {
+                .flat_map(|(e, t, g, i, r, lods, parts)| {
                     let model = render_transform(t, g, i, alpha).matrix();
-                    self.levels_for(&view, Some(e), model, *r, lods)
+                    let mut levels = self.levels_for(&view, Some(e), model, *r, lods);
+                    // Levels are the *model's*: a second primitive is another part of the same
+                    // object, not a coarser version of it, so it draws at every distance.
+                    levels.extend(parts.iter().flat_map(|p| &p.parts).map(|part| {
+                        let renderer = MeshRenderer {
+                            mesh: part.mesh,
+                            material: part.material,
+                        };
+                        (Some(e), model, renderer, 1.0)
+                    }));
+                    levels
                 })
                 .collect(),
             virtual_meshes: world
@@ -4213,8 +4330,12 @@ impl Renderer {
                     Option<&GlobalTransform>,
                     Option<&Interpolated>,
                     &SkinnedMeshRenderer,
+                    Option<&MeshParts>,
                 )>()
-                .map(|(e, t, g, i, r)| (Some(e), render_transform(t, g, i, alpha).matrix(), r))
+                .map(|(e, t, g, i, r, parts)| {
+                    let parts = parts.map_or(&[][..], |parts| parts.parts.as_slice());
+                    (Some(e), render_transform(t, g, i, alpha).matrix(), r, parts)
+                })
                 .collect(),
             sprites: world
                 .query_ref::<(
@@ -5088,16 +5209,19 @@ impl Renderer {
             })
             .copied()
             .collect();
-        let skinned: Vec<(Option<Entity>, Mat4, &SkinnedMeshRenderer)> = content
+        // Whether a mesh and a material are both still there to draw with. A part of a model
+        // whose handle has gone stale is dropped exactly as the model's own first mesh is.
+        let skin_drawable = |mesh: Handle<GpuMesh>, material: Handle<Material>| {
+            self.materials.contains(material)
+                && self
+                    .meshes
+                    .get(mesh)
+                    .is_some_and(|m| m.skin_buffer.is_some())
+        };
+        let skinned: Vec<SkinnedEntry<'_>> = content
             .skinned
             .iter()
-            .filter(|(_, _, r)| {
-                self.materials.contains(r.material)
-                    && self
-                        .meshes
-                        .get(r.mesh)
-                        .is_some_and(|m| m.skin_buffer.is_some())
-            })
+            .filter(|(_, _, r, _)| skin_drawable(r.mesh, r.material))
             .copied()
             .collect();
         if skinned.len() > self.skin_capacity {
@@ -5105,15 +5229,17 @@ impl Renderer {
             (self.skin_buffer, self.skin_bind_group) = create_skin_buffer(
                 &self.device,
                 &self.skin_layout,
+                self.skin_storage,
                 self.skin_capacity,
                 self.skin_stride,
             );
         }
+        let palette = palette_joints(self.skin_storage);
         if !skinned.is_empty() {
             let mut bytes = vec![0u8; skinned.len() * self.skin_stride as usize];
-            for (i, (_, _, renderer)) in skinned.iter().enumerate() {
+            for (i, (_, _, renderer, _)) in skinned.iter().enumerate() {
                 let offset = i * self.skin_stride as usize;
-                for joint in 0..MAX_JOINTS {
+                for joint in 0..palette {
                     let matrix = renderer
                         .joints
                         .get(joint)
@@ -5124,6 +5250,21 @@ impl Renderer {
                 }
             }
             self.queue.write_buffer(&self.skin_buffer, 0, &bytes);
+            // A rig too deep for the tier is drawn by the joints that fit rather than refused;
+            // what it costs is said once per mesh, not once a frame.
+            for (_, _, renderer, _) in &skinned {
+                if renderer.joints.len() > palette
+                    && self.skin_overflow_warned.insert(renderer.mesh.to_bits())
+                {
+                    tracing::warn!(
+                        joints = renderer.joints.len(),
+                        limit = palette,
+                        tier = self.caps.tier.name(),
+                        "the skinned mesh has more joints than this tier's palette holds; \
+                         it is posed by the first {palette}",
+                    );
+                }
+            }
         }
 
         // Draw lists. Meshes outside the camera's frustum are culled (skinned meshes leave their
@@ -5174,13 +5315,27 @@ impl Renderer {
                 && key.takes_meshlets()
                 && meshes.get(mesh).is_some_and(|m| m.meshlets().is_some())
         };
-        let entries =
-            visible
-                .iter()
-                .map(|(entity, model, r, fade)| (*entity, model, r.mesh, r.material, None, *fade))
-                .chain(skinned.iter().enumerate().map(|(i, (entity, model, r))| {
-                    (*entity, model, r.mesh, r.material, Some(i), 1.0)
-                }));
+        // A skinned entry carries its palette's index *and* which primitive of the model it is,
+        // because a character is several draws sharing one palette and anything keyed per draw
+        // (the ray scene's posed copies) would otherwise have them collide.
+        let entries = visible
+            .iter()
+            .map(|(entity, model, r, fade)| (*entity, model, r.mesh, r.material, None, *fade))
+            .chain(
+                skinned
+                    .iter()
+                    .enumerate()
+                    .flat_map(|(i, (entity, model, r, parts))| {
+                        std::iter::once((r.mesh, r.material))
+                            .chain(parts.iter().map(|part| (part.mesh, part.material)))
+                            .enumerate()
+                            .map(move |(part, (mesh, material))| {
+                                (*entity, model, mesh, material, Some((i, part)), 1.0)
+                            })
+                    })
+                    // The renderer's own mesh passed this above; its parts have not.
+                    .filter(|&(_, _, mesh, material, ..)| skin_drawable(mesh, material)),
+            );
         for (entity, model, mesh, material, skin, fade) in entries {
             let desc = &self.materials.get(material).expect("filtered above").desc;
             let bounds = self.meshes.get(mesh).expect("filtered above").bounds;
@@ -5194,7 +5349,7 @@ impl Renderer {
                     double_sided: desc.double_sided,
                 },
                 model: *model,
-                skin_offset: skin.map(|i| (i as u64 * self.skin_stride) as u32),
+                skin_offset: skin.map(|(i, _)| (i as u64 * self.skin_stride) as u32),
                 fade,
             };
             let transparent_template = desc.template == MaterialTemplate::Transparent;
@@ -5225,12 +5380,14 @@ impl Renderer {
                     double_sided: desc.double_sided,
                 };
                 match (skin, entity) {
-                    // A skinned mesh is posed into an arena copy of its own, keyed by entity:
-                    // two characters sharing a mesh are in different poses. One without an
-                    // entity has nothing to key that on and stays out.
-                    (Some(index), Some(entity)) => {
+                    // A skinned mesh is posed into an arena copy of its own, keyed by entity
+                    // and primitive: two characters sharing a mesh are in different poses, and
+                    // one character's head and body are two copies of one palette. A mesh
+                    // without an entity has nothing to key that on and stays out.
+                    (Some((index, part)), Some(entity)) => {
                         ray_skinned.push(crate::ray_scene::RaySkinned {
                             entity,
+                            part: u32::try_from(part).expect("a model has few primitives"),
                             instance,
                             skin_offset: index as u64 * self.skin_stride,
                         });
@@ -5498,11 +5655,11 @@ impl Renderer {
                 )
                 .collect();
             let mut previous_joints = vec![0u8; skinned.len() * self.skin_stride as usize];
-            for (i, (entity, _, renderer)) in skinned.iter().enumerate() {
+            for (i, (entity, _, renderer, _)) in skinned.iter().enumerate() {
                 let joints = entity
                     .and_then(|e| history.joints.get(&e))
                     .unwrap_or(&renderer.joints);
-                for joint in 0..MAX_JOINTS {
+                for joint in 0..palette {
                     let matrix = joints.get(joint).copied().unwrap_or(Mat4::IDENTITY);
                     let at = i * self.skin_stride as usize + joint * 64;
                     previous_joints[at..at + 64]
@@ -7112,8 +7269,10 @@ impl Renderer {
                     history.models.insert(entity, model);
                 }
             }
-            for (entity, _, renderer) in &skinned {
+            for (entity, _, renderer, _) in &skinned {
                 if let Some(entity) = entity {
+                    // Keyed by entity, not by draw: the palette is the entity's, and every
+                    // primitive of the model is posed by the same one.
                     history.joints.insert(*entity, renderer.joints.clone());
                 }
             }
@@ -7411,13 +7570,18 @@ async fn request_device(
     }
     // Eight storage buffers a stage, which is what the Full tier's own detection insists the
     // adapter has ([`RenderCaps::FULL_STORAGE_BUFFERS`]) and twice the downlevel default the
-    // rest of these limits start from. Two passes need them: the meshlet cull binds eight
-    // tables at once, and a traced frame binds the three cluster buffers beside the ray
-    // scene's four. Asked for unconditionally rather than beside one of those features,
-    // because `RenderCaps` decides both from the *adapter* — a device built to the downlevel
-    // default while the caps say Full is a validation error waiting for the first frame that
-    // culls, which is what it was. An adapter that has only four (WebGL2, GL) keeps four and
-    // is the Downlevel tier, which binds neither.
+    // rest of these limits start from. Three passes need them: the meshlet cull binds eight
+    // tables at once, a traced frame binds the three cluster buffers beside the ray scene's
+    // four, and the pre-pass's *vertex* stage binds four — the objects and their previous
+    // matrices, and a skinned draw's joint palette and its previous one, which are storage
+    // blocks on this tier because a 256-joint palette does not fit a uniform block. The
+    // pipeline layouts stay inside the four dynamic storage bindings
+    // `max_dynamic_storage_buffers_per_pipeline_layout` promises: the pre-pass uses two of
+    // them, the forward and shadow passes one. Asked for unconditionally rather than beside one
+    // of those features, because `RenderCaps` decides both from the *adapter* — a device built
+    // to the downlevel default while the caps say Full is a validation error waiting for the
+    // first frame that culls, which is what it was. An adapter that has only four (WebGL2, GL)
+    // keeps four and is the Downlevel tier, which binds none of them.
     limits.max_storage_buffers_per_shader_stage = limits
         .max_storage_buffers_per_shader_stage
         .max(adapter.limits().max_storage_buffers_per_shader_stage.min(8));
@@ -7518,16 +7682,130 @@ fn create_offscreen_target(
     (texture, view)
 }
 
+/// Whether a texture of this size can be created at all: `max_texture_dimension_2d` is a square
+/// limit, so it is the larger side that decides.
+fn fits_texture_limit(width: u32, height: u32, limit: u32) -> bool {
+    width <= limit && height <= limit
+}
+
+/// A mip level's size, the way the graphics APIs round it: halved each level, never below one.
+fn mip_size(width: u32, height: u32, level: usize) -> (u32, u32) {
+    let shift = u32::try_from(level).unwrap_or(u32::MAX).min(31);
+    ((width >> shift).max(1), (height >> shift).max(1))
+}
+
+/// How many of a mip chain's top levels a device of this limit cannot hold.
+///
+/// Dropping a level is what makes an oversized cooked texture usable: level one is half the
+/// size and already in the file, so the map arrives at the resolution the device allows instead
+/// of the upload failing. The answer never takes the whole chain -- a texture has to have at
+/// least one level -- so a chain that stops short of a level that fits says so by leaving one
+/// too large, which the caller sees and shrinks another way.
+fn levels_over_limit(width: u32, height: u32, levels: usize, limit: u32) -> usize {
+    let mut dropped = 0;
+    while dropped + 1 < levels.max(1) {
+        let (w, h) = mip_size(width, height, dropped);
+        if fits_texture_limit(w, h, limit) {
+            break;
+        }
+        dropped += 1;
+    }
+    dropped
+}
+
+/// The image, halved (averaging each 2x2 block) until both sides fit `limit`.
+fn downsample_to_fit(image: &ImageData, space: ColorSpace, limit: u32) -> ImageData {
+    let mut fitted = image.downsample(space);
+    // A 1x1 image downsamples to itself, so a limit of zero would never be reached: stop when
+    // there is nothing left to halve, which no real device ever gets to.
+    while !fits_texture_limit(fitted.width, fitted.height, limit)
+        && (fitted.width > 1 || fitted.height > 1)
+    {
+        fitted = fitted.downsample(space);
+    }
+    fitted
+}
+
+/// Matrices in one bound joint palette. The Full tier reads the block out of a storage buffer
+/// and carries every joint the asset layer allows; a WebGL2-class device reads a uniform block,
+/// and sixteen kilobytes -- all such a device promises -- is 192 matrices.
+pub(crate) fn palette_joints(storage: bool) -> usize {
+    if storage {
+        MAX_JOINTS
+    } else {
+        MAX_JOINTS_DOWNLEVEL
+    }
+}
+
+/// Bytes of a palette block a shader sees.
+pub(crate) fn palette_bytes(storage: bool) -> u64 {
+    (palette_joints(storage) * 64) as u64
+}
+
+/// The distance between two characters' palettes in the skin buffer.
+///
+/// One number for both tiers, so that nothing between here and the draw has to know which one
+/// is bound: a block is always [`MAX_JOINTS`] matrices wide even where only the first 192 of
+/// them are read, and the offset it is bound at has to suit a uniform *and* a storage binding,
+/// since the tier can move under a running renderer.
+fn skin_stride(device: &wgpu::Device) -> u64 {
+    let limits = device.limits();
+    let alignment = u64::from(
+        limits
+            .min_uniform_buffer_offset_alignment
+            .max(limits.min_storage_buffer_offset_alignment),
+    );
+    ((MAX_JOINTS * 64) as u64).div_ceil(alignment) * alignment
+}
+
+/// Bind group 3: one character's joint palette, at a dynamic offset.
+fn create_skin_layout(device: &wgpu::Device, storage: bool) -> wgpu::BindGroupLayout {
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("ackee skin layout"),
+        entries: &[wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::VERTEX,
+            ty: wgpu::BindingType::Buffer {
+                ty: skin_binding_type(storage),
+                has_dynamic_offset: true,
+                min_binding_size: wgpu::BufferSize::new(palette_bytes(storage)),
+            },
+            count: None,
+        }],
+    })
+}
+
+/// How a palette is read on a tier: a read-only storage block where there are storage buffers
+/// in the vertex stage, a uniform block where there are not.
+pub(crate) fn skin_binding_type(storage: bool) -> wgpu::BufferBindingType {
+    if storage {
+        wgpu::BufferBindingType::Storage { read_only: true }
+    } else {
+        wgpu::BufferBindingType::Uniform
+    }
+}
+
+/// What a buffer of joint palettes is used as on a tier.
+pub(crate) fn skin_buffer_usage(storage: bool) -> wgpu::BufferUsages {
+    let kind = if storage {
+        wgpu::BufferUsages::STORAGE
+    } else {
+        wgpu::BufferUsages::UNIFORM
+    };
+    kind | wgpu::BufferUsages::COPY_DST
+}
+
 fn create_skin_buffer(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
+    storage: bool,
     capacity: usize,
     stride: u64,
 ) -> (wgpu::Buffer, wgpu::BindGroup) {
     let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("ackee skin uniforms"),
+        label: Some("ackee skin palettes"),
         size: capacity as u64 * stride,
-        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        usage: skin_buffer_usage(storage),
         mapped_at_creation: false,
     });
     let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -7538,7 +7816,7 @@ fn create_skin_buffer(
             resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
                 buffer: &buffer,
                 offset: 0,
-                size: wgpu::BufferSize::new((MAX_JOINTS * 64) as u64),
+                size: wgpu::BufferSize::new(palette_bytes(storage)),
             }),
         }],
     });
@@ -7562,8 +7840,10 @@ fn motion_vertex_layouts() -> MotionVertexLayouts<'static> {
     }
 }
 
-const SKIN_ATTRIBUTES: [wgpu::VertexAttribute; 2] =
-    wgpu::vertex_attr_array![3 => Uint16x4, 4 => Float32x4];
+/// The skin vertex buffer's attributes. Locations 0, 1, 2, 5 and 6 are the mesh's own, so the
+/// second set of influences takes the first two free ones after them.
+const SKIN_ATTRIBUTES: [wgpu::VertexAttribute; 4] =
+    wgpu::vertex_attr_array![3 => Uint16x4, 4 => Float32x4, 7 => Uint16x4, 8 => Float32x4];
 
 fn create_indirect_buffer(device: &wgpu::Device, batches: usize) -> wgpu::Buffer {
     device.create_buffer(&wgpu::BufferDescriptor {
@@ -8275,7 +8555,7 @@ fn create_scene_pipelines(
     let skin_vertex_layout = wgpu::VertexBufferLayout {
         array_stride: size_of::<SkinVertex>() as u64,
         step_mode: wgpu::VertexStepMode::Vertex,
-        attributes: &wgpu::vertex_attr_array![3 => Uint16x4, 4 => Float32x4],
+        attributes: &SKIN_ATTRIBUTES,
     };
 
     let meshlet_shader = shaders.meshlet_draw.as_ref().map(|source| {
@@ -8797,4 +9077,54 @@ fn newest_modification(dir: &std::path::Path) -> Option<std::time::SystemTime> {
         }
     }
     newest
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An oversized texture is a bug in an asset, not in the GPU, and the renderer's answer is
+    /// to draw the biggest version of it the device can hold rather than to fail validating.
+    #[test]
+    fn textures_too_large_for_the_device_are_cut_down_to_it() {
+        assert!(fits_texture_limit(2048, 2048, 2048));
+        assert!(!fits_texture_limit(4096, 16, 2048));
+        assert!(!fits_texture_limit(16, 4096, 2048));
+
+        assert_eq!(mip_size(8192, 2048, 0), (8192, 2048));
+        assert_eq!(mip_size(8192, 2048, 2), (2048, 512));
+        // Never below one texel, however deep the chain goes.
+        assert_eq!(mip_size(8, 1, 9), (1, 1));
+
+        // A full chain down to 1x1: 8192 needs two levels dropped to reach 2048.
+        let chain = 14;
+        assert_eq!(levels_over_limit(8192, 8192, chain, 2048), 2);
+        assert_eq!(levels_over_limit(8192, 128, chain, 2048), 2);
+        // Already small enough: nothing is dropped, whatever the chain holds.
+        assert_eq!(levels_over_limit(1024, 2048, chain, 2048), 0);
+        assert_eq!(levels_over_limit(1024, 2048, 1, 2048), 0);
+        // A chain that stops before a level that fits keeps its last one, and the caller can
+        // see that it is still too big.
+        assert_eq!(levels_over_limit(8192, 8192, 2, 2048), 1);
+        assert!(!fits_texture_limit(4096, 4096, 2048));
+    }
+
+    /// A raw image has no smaller version of itself in the file, so one is averaged out of it.
+    #[test]
+    fn oversized_images_are_box_downsampled_until_they_fit() {
+        let image = ImageData {
+            width: 8,
+            height: 4,
+            rgba8: (0..8 * 4).flat_map(|_| [10u8, 20, 30, 255]).collect(),
+        };
+        let fitted = downsample_to_fit(&image, ColorSpace::Linear, 2);
+        assert_eq!((fitted.width, fitted.height), (2, 1));
+        assert_eq!(fitted.rgba8.len(), 2 * 4);
+        // A flat image averages to itself: the filter is a box, not a blur towards black.
+        assert_eq!(&fitted.rgba8[..4], &[10, 20, 30, 255]);
+
+        // Halved at least once even when one side already fitted, because the other did not.
+        let wide = downsample_to_fit(&image, ColorSpace::Linear, 4);
+        assert_eq!((wide.width, wide.height), (4, 2));
+    }
 }

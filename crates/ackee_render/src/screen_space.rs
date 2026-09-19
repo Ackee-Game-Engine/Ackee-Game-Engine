@@ -281,11 +281,15 @@ impl ScreenSpace {
                 buffer_entry(1, object_type, !full, mesh_stage),
             ],
         });
+        // This frame's palettes and last frame's, both at the renderer's skin stride. They are
+        // storage blocks wherever the objects are, for the same reason: a character's palette
+        // is larger than a uniform block a WebGL2-class device promises.
+        let skin_type = crate::renderer::skin_binding_type(full);
         let skin_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("ackee motion skin layout"),
             entries: &[
-                buffer_entry(0, uniform, true, vertex_stage),
-                buffer_entry(1, uniform, true, vertex_stage),
+                buffer_entry(0, skin_type, true, vertex_stage),
+                buffer_entry(1, skin_type, true, vertex_stage),
             ],
         });
         let texture = |binding, sample_type| wgpu::BindGroupLayoutEntry {
@@ -1017,10 +1021,10 @@ impl ScreenSpace {
             let buffer = device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("ackee previous skins"),
                 size: skin_capacity as u64 * skin_stride,
-                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                usage: crate::renderer::skin_buffer_usage(self.full),
                 mapped_at_creation: false,
             });
-            let palette = wgpu::BufferSize::new((crate::components::MAX_JOINTS * 64) as u64);
+            let palette = wgpu::BufferSize::new(crate::renderer::palette_bytes(self.full));
             let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("ackee motion skins"),
                 layout: &self.skin_layout,

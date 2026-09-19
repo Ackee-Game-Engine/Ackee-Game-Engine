@@ -2,8 +2,8 @@
 //
 // The forward pass skins in the vertex shader and never keeps the result: there is nothing to
 // keep it in, and nothing that would read it. A ray has no vertex shader. So a skinned mesh
-// that joins the ray scene gets a second range in the arena of its own -- one per entity, not
-// per mesh, since two characters in different poses are different geometry -- and this pass
+// that joins the ray scene gets a second range in the arena of its own -- one per entity and
+// primitive, since two characters in different poses are different geometry -- and this pass
 // fills it each frame from the bind-pose vertices and the entity's joint palette. The BLAS
 // over that range is then refitted rather than rebuilt, which is what makes it affordable.
 //
@@ -18,29 +18,27 @@ struct SkinParams {
     range: vec4<u32>,
 };
 
-// MAX_JOINTS in components.rs.
+// MAX_JOINTS in components.rs. Tracing is a Full-tier feature, so the palette is the same
+// storage block the vertex shaders read and there is no downlevel spelling of it.
 struct Joints {
-    matrices: array<mat4x4<f32>, 64>,
+    matrices: array<mat4x4<f32>, 256>,
 };
 
 @group(0) @binding(0) var<uniform> params: SkinParams;
 @group(0) @binding(1) var<storage, read_write> vertices: array<f32>;
-// The mesh's joint indices and weights: six words a vertex (two packed `u16x4`, four floats).
+// The mesh's joint indices and weights: twelve words a vertex, the four-influence set then the
+// second one (two packed `u16x4` and four floats each; SkinVertex in renderer.rs).
 @group(0) @binding(2) var<storage, read> skin: array<u32>;
-@group(0) @binding(3) var<uniform> joints: Joints;
+@group(0) @binding(3) var<storage, read> joints: Joints;
 
 // ARENA_VERTEX_FLOATS in ray_scene.rs.
 const FLOATS: u32 = 14u;
 
-@compute @workgroup_size(64)
-fn cs_skin(@builtin(global_invocation_id) id: vec3<u32>) {
-    if id.x >= params.range.z {
-        return;
-    }
-    let source = (params.range.x + id.x) * FLOATS;
-    let destination = (params.range.y + id.x) * FLOATS;
+// Words of `skin` a vertex takes.
+const SKIN_WORDS: u32 = 12u;
 
-    let at = id.x * 6u;
+// One set of four influences, unpacked from `skin` at `at`.
+fn influence(at: u32) -> mat4x4<f32> {
     let packed = vec2<u32>(skin[at], skin[at + 1u]);
     let index = vec4<u32>(
         packed.x & 0xffffu,
@@ -54,10 +52,22 @@ fn cs_skin(@builtin(global_invocation_id) id: vec3<u32>) {
         bitcast<f32>(skin[at + 4u]),
         bitcast<f32>(skin[at + 5u]),
     );
-    let deform = joints.matrices[index.x] * weight.x
+    return joints.matrices[index.x] * weight.x
         + joints.matrices[index.y] * weight.y
         + joints.matrices[index.z] * weight.z
         + joints.matrices[index.w] * weight.w;
+}
+
+@compute @workgroup_size(64)
+fn cs_skin(@builtin(global_invocation_id) id: vec3<u32>) {
+    if id.x >= params.range.z {
+        return;
+    }
+    let source = (params.range.x + id.x) * FLOATS;
+    let destination = (params.range.y + id.x) * FLOATS;
+
+    let at = id.x * SKIN_WORDS;
+    let deform = influence(at) + influence(at + 6u);
 
     let position = vec3<f32>(vertices[source], vertices[source + 1u], vertices[source + 2u]);
     let normal = vec3<f32>(vertices[source + 3u], vertices[source + 4u], vertices[source + 5u]);

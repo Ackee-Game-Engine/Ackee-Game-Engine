@@ -10,6 +10,7 @@
 // every draw here rather than for the masked ones alone.
 
 #define SKINNING
+#define SKIN_PREVIOUS
 #include "common/object.wgsl"
 #include "common/material.wgsl"
 #include "common/depth.wgsl"
@@ -43,9 +44,6 @@ fn previous_model(instance: u32) -> mat4x4<f32> {
     return previous_models.models[instance];
 }
 #endif
-
-@group(3) @binding(0) var<uniform> skin: Skin;
-@group(3) @binding(1) var<uniform> previous_skin: Skin;
 
 struct MotionOut {
     @builtin(position) clip_position: vec4<f32>,
@@ -140,15 +138,14 @@ fn vs_motion_skinned(
     @location(6) uv1: vec2<f32>,
     @location(3) joints: vec4<u32>,
     @location(4) weights: vec4<f32>,
+    @location(7) joints1: vec4<u32>,
+    @location(8) weights1: vec4<f32>,
     @builtin(instance_index) instance: u32,
 ) -> MotionOut {
     let object = objects[instance];
     let local = vec4<f32>(position, 1.0);
-    let deform = skin_deform(joints, weights);
-    let previous_deform = previous_skin.joints[joints.x] * weights.x
-        + previous_skin.joints[joints.y] * weights.y
-        + previous_skin.joints[joints.z] * weights.z
-        + previous_skin.joints[joints.w] * weights.w;
+    let deform = skin_deform(joints, weights, joints1, weights1);
+    let previous_deform = previous_skin_deform(joints, weights, joints1, weights1);
     let posed = object.model * deform;
     return motion_out(
         posed * local,

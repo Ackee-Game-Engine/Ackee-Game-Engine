@@ -11,17 +11,17 @@ struct Light {
 
 @group(0) @binding(0) var<uniform> light: Light;
 
-@group(3) @binding(0) var<uniform> skin: Skin;
-
 @vertex
 fn vs_shadow_skinned(
     @location(0) position: vec3<f32>,
     @location(3) joints: vec4<u32>,
     @location(4) weights: vec4<f32>,
+    @location(7) joints1: vec4<u32>,
+    @location(8) weights1: vec4<f32>,
     @builtin(instance_index) instance: u32,
 ) -> @builtin(position) vec4<f32> {
     let object = objects[instance];
-    let deform = skin_deform(joints, weights);
+    let deform = skin_deform(joints, weights, joints1, weights1);
     return light.view_proj * object.model * deform * vec4<f32>(position, 1.0);
 }
 
@@ -62,10 +62,12 @@ fn vs_shadow_masked_skinned(
     @location(6) uv1: vec2<f32>,
     @location(3) joints: vec4<u32>,
     @location(4) weights: vec4<f32>,
+    @location(7) joints1: vec4<u32>,
+    @location(8) weights1: vec4<f32>,
     @builtin(instance_index) instance: u32,
 ) -> MaskedOut {
     let object = objects[instance];
-    let deform = skin_deform(joints, weights);
+    let deform = skin_deform(joints, weights, joints1, weights1);
     var out: MaskedOut;
     out.clip_position = light.view_proj * object.model * deform * vec4<f32>(position, 1.0);
     out.uv = uv;

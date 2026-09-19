@@ -14,8 +14,6 @@
 #include "common/lighting.wgsl"
 #include "common/forward_shading.wgsl"
 
-@group(3) @binding(0) var<uniform> skin: Skin;
-
 struct VertexIn {
     @location(0) position: vec3<f32>,
     @location(1) normal: vec3<f32>,
@@ -48,9 +46,11 @@ fn vs_skinned(
     in: VertexIn,
     @location(3) joints: vec4<u32>,
     @location(4) weights: vec4<f32>,
+    @location(7) joints1: vec4<u32>,
+    @location(8) weights1: vec4<f32>,
 ) -> VertexOut {
     let object = objects[in.instance];
-    let deform = skin_deform(joints, weights);
+    let deform = skin_deform(joints, weights, joints1, weights1);
     let local = deform * vec4<f32>(in.position, 1.0);
     let world = object.model * local;
     var out: VertexOut;

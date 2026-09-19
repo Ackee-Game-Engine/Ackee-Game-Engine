@@ -59,9 +59,9 @@ pub use camera_effects::{DepthOfField, MotionBlur, circle_of_confusion};
 pub use caps::{RenderCaps, Tier};
 pub use components::{
     Camera, Camera2d, Decal, DirectionalLight, DiscLight, FogVolume, LodLevel,
-    MAX_DIRECTIONAL_LIGHTS, MAX_JOINTS, MaterialParameter, MeshLods, MeshPart, MeshParts,
-    MeshRenderer, MorphWeights, PointLight, RectLight, ReflectionProbe, RenderVolume,
-    SkinnedMeshRenderer, SpotLight, Sprite, VirtualMeshRenderer,
+    MAX_DIRECTIONAL_LIGHTS, MAX_JOINTS, MAX_JOINTS_DOWNLEVEL, MaterialParameter, MeshLods,
+    MeshPart, MeshParts, MeshRenderer, MorphWeights, PointLight, RectLight, ReflectionProbe,
+    RenderVolume, SkinnedMeshRenderer, SpotLight, Sprite, VirtualMeshRenderer,
 };
 pub use debug_lines::DebugLine;
 pub use error::RenderError;

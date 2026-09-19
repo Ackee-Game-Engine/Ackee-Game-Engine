@@ -306,14 +306,24 @@ pub(crate) struct RayInstance {
 }
 
 /// A skinned mesh in this frame's ray scene. It needs a copy of its own in the arena, since
-/// two characters sharing a mesh are in different poses, so it is keyed by its entity.
+/// two characters sharing a mesh are in different poses, so it is keyed by its entity and which
+/// primitive of the model it is: a character's body, head and clothes are one entity, one
+/// palette and three copies.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct RaySkinned {
     pub entity: Entity,
+    /// The primitive's place in the model: 0 is the [`SkinnedMeshRenderer`]'s own mesh and the
+    /// rest are its [`MeshParts`](crate::MeshParts), in order.
+    ///
+    /// [`SkinnedMeshRenderer`]: crate::SkinnedMeshRenderer
+    pub part: u32,
     pub instance: RayInstance,
     /// The joint palette's byte offset in the renderer's skin buffer.
     pub skin_offset: u64,
 }
+
+/// What a posed copy in the arena is keyed by: the entity and its primitive.
+type SkinnedKey = (Entity, u32);
 
 /// A streamed terrain tile in this frame's ray scene.
 #[derive(Debug, Clone)]
@@ -447,7 +457,7 @@ pub(crate) struct RayFrame<'a> {
 pub(crate) struct RayScene {
     materials: MaterialTable,
     blas: HashMap<Handle<GpuMesh>, MeshBlas>,
-    skinned: HashMap<Entity, SkinnedInstance>,
+    skinned: HashMap<SkinnedKey, SkinnedInstance>,
     terrain: HashMap<(u64, u32, u32), TerrainBlas>,
     /// The index range every terrain tile's grid shares, written the first time one appears.
     terrain_indices: Option<ArenaRange>,
@@ -459,7 +469,7 @@ pub(crate) struct RayScene {
     pending: Vec<Handle<GpuMesh>>,
     /// Skinned entities and terrain tiles whose structures this frame builds or refits, and
     /// the compute dispatches that fill their vertices first.
-    pending_skinned: Vec<Entity>,
+    pending_skinned: Vec<SkinnedKey>,
     pending_terrain: Vec<(u64, u32, u32)>,
     dispatches: Vec<Dispatch>,
     compute: RaySceneCompute,
@@ -684,7 +694,7 @@ impl RayScene {
             });
         }
         for skinned in frame.skinned {
-            let Some(posed) = self.skinned.get(&skinned.entity) else {
+            let Some(posed) = self.skinned.get(&(skinned.entity, skinned.part)) else {
                 continue;
             };
             let Some(source) = frame
@@ -813,14 +823,15 @@ impl RayScene {
             };
             // A mesh replaced under the same handle changes its vertex count, so the copy is
             // made again rather than written past its end.
-            let stale = self.skinned.get(&skinned.entity).is_some_and(|posed| {
+            let key = (skinned.entity, skinned.part);
+            let stale = self.skinned.get(&key).is_some_and(|posed| {
                 posed.mesh != skinned.instance.mesh
                     || posed.vertices.vertex_count != source.vertex_count
             });
-            if stale && let Some(posed) = self.skinned.remove(&skinned.entity) {
+            if stale && let Some(posed) = self.skinned.remove(&key) {
                 arena.remove(posed.vertices);
             }
-            self.skinned.entry(skinned.entity).or_insert_with(|| {
+            self.skinned.entry(key).or_insert_with(|| {
                 let range = arena.reserve(device, queue, &source);
                 SkinnedInstance {
                     mesh: skinned.instance.mesh,
@@ -833,10 +844,7 @@ impl RayScene {
             });
             let params_index = u32::try_from(self.dispatches.len()).expect("a dispatch a mesh");
             self.reserve_params(device, params_index + 1);
-            let posed = self
-                .skinned
-                .get_mut(&skinned.entity)
-                .expect("inserted above");
+            let posed = self.skinned.get_mut(&key).expect("inserted above");
             posed.seen = frame.frame;
             posed.built = true;
             let destination = posed.vertices.vertex_offset;
@@ -895,18 +903,18 @@ impl RayScene {
                 workgroups: (source.vertex_count.div_ceil(64), 1),
             });
             // A posed mesh moves every frame, so its structure is refitted every frame.
-            self.pending_skinned.push(skinned.entity);
+            self.pending_skinned.push(key);
         }
         // Characters nobody offered this frame are gone; their arena space goes back.
         let frame_number = frame.frame;
-        let stale: Vec<Entity> = self
+        let stale: Vec<SkinnedKey> = self
             .skinned
             .iter()
             .filter(|(_, posed)| posed.seen != frame_number)
-            .map(|(entity, _)| *entity)
+            .map(|(key, _)| *key)
             .collect();
-        for entity in stale {
-            let posed = self.skinned.remove(&entity).expect("listed above");
+        for key in stale {
+            let posed = self.skinned.remove(&key).expect("listed above");
             arena.remove(posed.vertices);
         }
     }
@@ -1082,8 +1090,8 @@ impl RayScene {
             let mesh = &self.blas[handle];
             entries.push(Self::triangles(arena, &mesh.blas, &mesh.size, &mesh.range));
         }
-        for entity in &self.pending_skinned {
-            let posed = &self.skinned[entity];
+        for key in &self.pending_skinned {
+            let posed = &self.skinned[key];
             entries.push(Self::triangles(
                 arena,
                 &posed.blas,
@@ -1141,8 +1149,9 @@ struct Placement {
 
 /// Bytes of one dispatch's parameters (`vec4` twice, as both shaders declare them).
 const PARAMS_BYTES: u64 = 32;
-/// Bytes of one joint palette (`MAX_JOINTS` 4x4 matrices, see components.rs).
-const SKIN_PALETTE_BYTES: u64 = 64 * 64;
+/// Bytes of one joint palette (`MAX_JOINTS` 4x4 matrices, see components.rs). Tracing is a
+/// Full-tier feature, so this is always the storage block's full width.
+const SKIN_PALETTE_BYTES: u64 = (ackee_asset::animation::MAX_JOINTS * 64) as u64;
 
 impl RaySceneCompute {
     fn new(
@@ -1171,7 +1180,7 @@ impl RaySceneCompute {
                 buffer(0, uniform, true, wgpu::BufferSize::new(PARAMS_BYTES)),
                 buffer(1, write, false, None),
                 buffer(2, read, false, None),
-                buffer(3, uniform, true, wgpu::BufferSize::new(SKIN_PALETTE_BYTES)),
+                buffer(3, read, true, wgpu::BufferSize::new(SKIN_PALETTE_BYTES)),
             ],
         });
         let params_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {

@@ -519,15 +519,21 @@ impl Default for Sprite {
     }
 }
 
-/// The most joints a skinned mesh can use.
-pub const MAX_JOINTS: usize = 64;
+/// The most joints a skinned mesh can use. The asset layer refuses a skeleton above it at
+/// import, so what the renderer draws and what a file may hold are one number.
+pub use ackee_asset::animation::MAX_JOINTS;
+/// The most a WebGL2-class device carries, because its palette is a uniform block and sixteen
+/// kilobytes is all such a device promises one. A character with more joints than this still
+/// draws on the Downlevel tier, posed by the first [`MAX_JOINTS_DOWNLEVEL`] of them.
+pub use ackee_asset::animation::MAX_JOINTS_DOWNLEVEL;
 
 /// Draws a skinned mesh, deformed by joint matrices the animation system updates.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SkinnedMeshRenderer {
     pub mesh: Handle<GpuMesh>,
     pub material: Handle<Material>,
-    /// Model-space skinning matrices, one per joint (at most [`MAX_JOINTS`]).
+    /// Model-space skinning matrices, one per joint (at most [`MAX_JOINTS`], or
+    /// [`MAX_JOINTS_DOWNLEVEL`] of them on the Downlevel tier).
     pub joints: Vec<ackee_core::math::Mat4>,
 }
 

@@ -237,6 +237,22 @@ pub struct MaterialData {
     pub alpha_mode: AlphaMode,
     pub alpha_cutoff: f32,
     pub double_sided: bool,
+    /// The glTF material extensions: clearcoat, sheen, specular, ior, anisotropy,
+    /// transmission and its volume, iridescence. Defaults mean "not present", so a plain
+    /// metallic-roughness material is the material it always was.
+    pub extensions: crate::extensions::MaterialExtensions,
+    /// Linear: clearcoat in R, its roughness in G.
+    pub clearcoat_texture: Option<TextureRef>,
+    /// sRGB colour, linear roughness in A.
+    pub sheen_texture: Option<TextureRef>,
+    /// Linear: transmission in R, volume thickness in G, iridescence thickness in B,
+    /// anisotropy strength in A. One map for four extensions, the way the ORM map is one map
+    /// for three channels.
+    pub layer_texture: Option<TextureRef>,
+    /// `KHR_texture_transform` on the base colour map, which every other map follows. glTF
+    /// allows a transform per map; a model that uses different ones per map is rare enough
+    /// that Ackee takes the base colour's and warns.
+    pub texture_transform: crate::extensions::TextureTransform,
 }
 
 impl Default for MaterialData {
@@ -258,6 +274,11 @@ impl Default for MaterialData {
             alpha_mode: AlphaMode::Opaque,
             alpha_cutoff: 0.5,
             double_sided: false,
+            extensions: Default::default(),
+            clearcoat_texture: None,
+            sheen_texture: None,
+            layer_texture: None,
+            texture_transform: Default::default(),
         }
     }
 }

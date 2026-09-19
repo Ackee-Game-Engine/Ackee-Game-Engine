@@ -546,3 +546,134 @@ roadmap's scale, and a cut deep enough for the coarse levels to be visible from 
 curator never gets far enough from a statue for its cut to reach the top of an eleven-level DAG.
 `crates/ackee_render/tests/virtual_geometry.rs` covers the cut, the eviction and the streaming
 directly instead.
+
+## The villa at 1080p (Phase 19)
+
+Target: the villa at 1920×1080 in at most 6 ms on the reference RTX 4070 with everything on,
+and the Downlevel tier within SSIM 0.9 of the Full one.
+
+```bash
+cargo build --release -p ackee_cli -p ackee_player -p villa_rust
+target/release/ackee cook samples/villa_rust
+target/release/ackee_player --module target/release/villa_rust.dll \
+    --pack samples/villa_rust/dist/villa_rust.ackpak --scene level.ron --input input.ron \
+    --headless-size 1920x1080 --frames 400 --frame-times 200 \
+    --profile villa.json --screenshot villa.png
+# The Downlevel tier, on the same GPU:
+ACKEE_RENDER_TIER=downlevel target/release/ackee_player ... --screenshot villa_downlevel.png
+# And with the soft and contact shadows off, for what they cost:
+# `shadows: (distance: 90.0, soft: false, contact: false)` in the scene, then cook again.
+```
+
+No `--replay`, for the reason the gallery gives above: the villa drives itself from the elapsed
+time, so the camera dollies and the robot walks either way.
+
+Measured 2026-09-19 on Windows 11 with an NVIDIA GeForce RTX 4070, Vulkan and a release build,
+timing 200 frames after 200 of warm-up.
+
+### The scene
+
+A terrace at golden hour and the room behind it: a computed sky with the sun four degrees up, a
+colonnade throwing shafts through height fog, seven columns, six props carrying one material
+extension each, a rect panel and an IES downlight indoors, a render volume across the doorway,
+a physical camera pulling focus, and the demo robot walking through it. Soft shadows, the
+contact march, depth of field, motion blur, subsurface scattering, the atmosphere and the fog
+are all on; there are no decals and no LOD lists in it, so those two are measured by their tests
+rather than here.
+
+| Tier | Frame (mean) | Median | 99th percentile | GPU total |
+|---|---|---|---|---|
+| Full, as the sample ships | 5.52 ms | 5.51 ms | 6.83 ms | 3.36 ms |
+| Full, soft and contact shadows off | 3.98 ms | 3.88 ms | 4.97 ms | 2.48 ms |
+| Downlevel (`ACKEE_RENDER_TIER=downlevel`) | 3.21 ms | 3.11 ms | 4.17 ms | — |
+
+**The 6 ms target is met on the mean and the median and missed at the 99th percentile**, which
+is 6.83 ms. The frame is part CPU-bound — 3.36 ms of GPU work inside a 5.52 ms frame — so the
+tail is the CPU's, as it is for the warehouse and the gallery.
+
+The GPU passes, per frame:
+
+| Pass | As it ships | Shadows hard |
+|---|---|---|
+| forward pass | 1.444 ms | 0.868 ms |
+| camera effects (depth of field, motion blur) | 0.410 ms | 0.408 ms |
+| volumetric fog | 0.347 ms | 0.346 ms |
+| ambient occlusion | 0.285 ms | 0.284 ms |
+| atmosphere (four tables) | 0.277 ms | 0.277 ms |
+| contact shadows | 0.133 ms | — |
+| post-processing | 0.127 ms | 0.126 ms |
+| depth and motion | 0.089 ms | 0.088 ms |
+| subsurface scattering | 0.065 ms | 0.065 ms |
+| depth pyramid | 0.056 ms | 0.055 ms |
+| meshlet cull | 0.043 ms | 0.043 ms |
+| shadow cascades | 0.041 ms | 0.041 ms |
+| everything else | 0.043 ms | 0.042 ms |
+| **GPU total** | **3.360 ms** | **2.475 ms** |
+
+Against the budget the roadmap set, every line is inside it:
+
+| Budget | Allowed | Measured |
+|---|---|---|
+| atmosphere and fog | 1.5 ms | **0.62 ms** (0.277 + 0.347) |
+| subsurface | 0.5 ms | **0.07 ms** |
+| depth of field and motion blur | 1.0 ms | **0.41 ms** |
+| exposure | 0.1 ms | **0 ms** |
+| area lights and PCSS | 1.0 ms | **0.71 ms** (PCSS and the contact march) |
+
+**The exposure costs nothing because this camera is physical.** `Exposure::Physical` works the
+frame's exposure out from the aperture, shutter and ISO on the CPU; there is no histogram and
+no 1×1 target to write. A scene on `Auto` pays for the meter and that is what the 0.1 ms was
+for.
+
+**Soft shadows are the single most expensive thing in the frame**, and they are not a pass:
+0.576 ms of the forward pass, which is two thirds of what that pass costs at all. A blocker
+search and a Vogel disk per shaded pixel is what a penumbra costs, and a sun four degrees up
+throws the longest shadows a scene can have. The contact march is 0.133 ms beside it. Both ship
+**off** for that reason, and the villa turns them on because the villa is the sample that shows
+what they do.
+
+### The Downlevel tier
+
+**SSIM 0.9025** against the Full tier's frame, at 1920×1080, measured over 8×8 luminance
+windows — over the 0.9 target, and only just.
+
+That is the honest number and the margin is thin. The Downlevel tier stands in analytic
+exponential height fog for the froxel volume, PCF for the soft shadows, wrapped lighting for
+the subsurface blur, and nothing at all for the aerial perspective, the contact march and the
+packed layer map. On a frame that is mostly fog-lit colonnade, the fog is most of the
+difference: the shafts between the columns exist on one tier and not the other, and a shaft is
+exactly the kind of local structure SSIM is built to notice.
+
+It is also **faster**, at 3.21 ms against 5.52 ms, which is what all of that standing-in buys.
+
+### What taking these numbers found
+
+Three things, all of them things only a measurement was ever going to find:
+
+- **`ackee render` could not run.** It passes `--headless-size` with `--capture`, and the
+  player rejected that size unless `--screenshot` came with it. The command had never been run
+  end to end; the 19m tests cover `App::run_capture` and the CLI's own argument handling, and
+  nothing joined the two. At one sample it now reproduces the player's screenshot of the same
+  frame byte for byte, which is the property the whole capture path rests on.
+- **A scene's fog and shadow settings never reached the renderer.** The load path pre-seeded
+  the resource that the render-volume blend compares against, so the blend decided it had
+  nothing to do and never called `set_fog` or `set_shadow_settings`. A scene with no volumes --
+  which is every scene in the repository but this one -- therefore had no fog and hard shadows,
+  whatever its `environment` said. `crates/ackee_engine/tests/environment_reaches_the_renderer.rs`
+  now asks the renderer directly.
+- **`.ies` files were not packed.** `PACKED_EXTENSIONS` did not list the extension, and
+  `asset_references` did not list the spot light's `profile`, so a packaged game lost its
+  photometric profiles and the cook said nothing. Both are fixed, and a scene naming a profile
+  that is not there now fails the cook rather than the frame.
+
+And one thing the measurement did not find but the picture did: the sun was not being coloured
+by its own sky. A four-degree sun lit a red sky and a neutral floor until the main light started
+taking the atmosphere's transmittance, which is what `docs/adr/0040-atmosphere-and-volumetrics.md`
+means by the sky lighting the scene.
+
+### What this sample does not measure
+
+Decals and mesh LODs, neither of which the villa uses; the auto-exposure meter, since this
+camera is physical; and a scene with enough area lights for the linearly-transformed-cosine
+path to be the cost rather than a rounding error. The renderer's own tests cover each of those
+directly.

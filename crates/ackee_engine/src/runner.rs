@@ -104,14 +104,31 @@ impl ApplicationHandler for Runner {
 
         let size = window.inner_size();
         let vsync = self.app.window.vsync;
-        let future = Box::pin(Renderer::with_surface(
+        let hdr = self.app.window.hdr;
+        let future = Box::pin(Renderer::with_surface_hdr(
             window.clone(),
             size.width,
             size.height,
             vsync,
+            hdr,
         ));
         self.pending = Some((window, future));
         self.poll_renderer(event_loop);
+    }
+
+    fn device_event(
+        &mut self,
+        _event_loop: &ActiveEventLoop,
+        _id: winit::event::DeviceId,
+        event: winit::event::DeviceEvent,
+    ) {
+        // Raw motion keeps arriving while a captured cursor is pinned to the window's edge,
+        // which is what a first-person camera turns with (ABI 1.12).
+        if let winit::event::DeviceEvent::MouseMotion { delta } = event
+            && let Some(input) = self.app.world.resource_mut::<Input>()
+        {
+            input.add_mouse_motion(ackee_core::math::Vec2::new(delta.0 as f32, delta.1 as f32));
+        }
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
@@ -142,11 +159,51 @@ impl ApplicationHandler for Runner {
                     };
                     window.set_title(&title);
                 }
+                // A size gameplay asked for this frame (ABI 1.11). The window answers with its
+                // own resize event, which is what actually reconfigures the surface, so a
+                // request that the platform trims or refuses still leaves everything agreeing.
+                if let Some((width, height)) = self
+                    .app
+                    .world
+                    .resource_mut::<ackee_scene::PendingResolution>()
+                    .and_then(|pending| pending.0.take())
+                    && let Some(window) = &self.window
+                {
+                    let _ = window.request_inner_size(winit::dpi::PhysicalSize::new(width, height));
+                }
+                // Capture or release the mouse (ABI 1.12). Locked is the better mode where the
+                // platform has it; Windows only confines, which raw motion makes just as good.
+                if let Some(captured) = self
+                    .app
+                    .world
+                    .resource_mut::<ackee_scene::PendingMouseCapture>()
+                    .and_then(|pending| pending.0.take())
+                    && let Some(window) = &self.window
+                {
+                    use winit::window::CursorGrabMode;
+                    let grabbed = match captured {
+                        true => window
+                            .set_cursor_grab(CursorGrabMode::Locked)
+                            .or_else(|_| window.set_cursor_grab(CursorGrabMode::Confined)),
+                        false => window.set_cursor_grab(CursorGrabMode::None),
+                    };
+                    if let Err(error) = grabbed {
+                        ackee_core::log::warn!(%error, "could not change the mouse capture");
+                    }
+                    window.set_cursor_visible(!captured);
+                }
                 let limit_reached = self
                     .app
                     .frame_limit
                     .is_some_and(|limit| self.app.frame_count() >= limit);
-                if limit_reached || self.app.world.resource::<AppExit>().is_some() {
+                if limit_reached
+                    || self.app.world.resource::<AppExit>().is_some()
+                    || self
+                        .app
+                        .world
+                        .resource::<ackee_scene::QuitRequested>()
+                        .is_some()
+                {
                     event_loop.exit();
                 }
             }

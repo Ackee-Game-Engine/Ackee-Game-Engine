@@ -35,6 +35,7 @@ fn walk_north(frames: u64) -> InputRecording {
                 down: false,
             },
         ],
+        ..Default::default()
     }
 }
 

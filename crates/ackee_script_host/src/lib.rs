@@ -18,6 +18,7 @@
 
 mod api;
 mod api_gameplay;
+mod api_graphics;
 mod api_hierarchy;
 mod api_media;
 mod api_net;

@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <map>
 #include <memory>
 #include <source_location>
 #include <span>
@@ -277,6 +278,7 @@ void fake_log(void*, std::uint32_t level, const char* message, std::size_t lengt
     g_engine.logs.push_back(std::to_string(level) + ":" + std::string(message, length));
 }
 double fake_elapsed(void* host) { return host != nullptr ? 42.5 : -1.0; }
+std::uint64_t fake_world_id(void* host) { return host != nullptr ? 7 : 0; }
 bool fake_alive(void*, AckeeEntity) { return true; }
 AckeeEntity fake_spawn(void*) { return AckeeEntity{99, 1}; }
 AckeeStatus fake_despawn(void*, AckeeEntity e) {
@@ -612,6 +614,147 @@ std::int32_t fake_terrain_layer(void*, float x, float, char* name, std::size_t c
     return x > 50.0f ? 3 : 1;
 }
 
+// ABI 1.10
+struct FakeRender {
+    float focus = 0.0f;
+    float compensation = 0.0f;
+    std::string parameter;
+    std::array<float, 4> value{};
+    bool has_camera = true;
+};
+FakeRender g_render;
+
+AckeeStatus fake_camera_focus(void*, AckeeEntity, float metres) {
+    if (!g_render.has_camera) {
+        return ACKEE_ERROR;
+    }
+    g_render.focus = metres;
+    return ACKEE_OK;
+}
+AckeeStatus fake_camera_compensation(void*, AckeeEntity, float stops) {
+    if (!g_render.has_camera) {
+        return ACKEE_ERROR;
+    }
+    g_render.compensation = stops;
+    return ACKEE_OK;
+}
+AckeeStatus fake_parameter_set(void*, const char* name, std::size_t length, const float* value) {
+    g_render.parameter.assign(name, length);
+    std::memcpy(g_render.value.data(), value, sizeof(g_render.value));
+    return ACKEE_OK;
+}
+AckeeStatus fake_parameter_get(void*, const char* name, std::size_t length, float* value) {
+    if (g_render.parameter != std::string_view(name, length)) {
+        // A parameter nobody has set reads as ones, which is what the host does.
+        for (std::size_t i = 0; i < 4; ++i) {
+            value[i] = 1.0f;
+        }
+        return ACKEE_OK;
+    }
+    std::memcpy(value, g_render.value.data(), sizeof(g_render.value));
+    return ACKEE_OK;
+}
+
+// ABI 1.11 to 1.13: graphics settings and the window, mouse look, save slots, quitting, player
+// settings and reloading the scene.
+struct FakeFrontEnd {
+    std::map<std::string, float, std::less<>> graphics;
+    std::map<std::string, double, std::less<>> settings;
+    AckeeVec2 resolution{1600.0f, 900.0f};
+    bool has_window = true;
+    bool captured = false;
+    bool quit = false;
+    bool reloaded = false;
+};
+FakeFrontEnd g_front;
+
+float fake_graphics_get(void*, const char* name, std::size_t length) {
+    const auto found = g_front.graphics.find(std::string_view(name, length));
+    return found == g_front.graphics.end() ? 0.0f : found->second;
+}
+bool fake_graphics_set(void*, const char* name, std::size_t length, float value) {
+    const std::string_view setting(name, length);
+    if (setting == "no_such_setting") {
+        return false;
+    }
+    g_front.graphics[std::string(setting)] = value;
+    return true;
+}
+void fake_resolution_get(void*, AckeeVec2* out) { *out = g_front.resolution; }
+bool fake_resolution_set(void*, std::uint32_t width, std::uint32_t height) {
+    if (!g_front.has_window) {
+        return false;
+    }
+    g_front.resolution = AckeeVec2{static_cast<float>(width), static_cast<float>(height)};
+    return true;
+}
+void fake_mouse_delta(void*, AckeeVec2* out) { *out = AckeeVec2{3.0f, -2.0f}; }
+void fake_mouse_capture(void*, bool captured) { g_front.captured = captured; }
+bool fake_save_peek(void*,
+                    const char* slot,
+                    std::size_t slot_length,
+                    const char* name,
+                    std::size_t name_length,
+                    double* out) {
+    // One slot holds a save, with one global in it.
+    if (std::string_view(slot, slot_length) != "slot1") {
+        return false;
+    }
+    if (out != nullptr) {
+        *out = std::string_view(name, name_length) == "score" ? 4250.0 : 0.0;
+    }
+    return true;
+}
+void fake_quit(void*) { g_front.quit = true; }
+bool fake_setting_get(void*, const char* name, std::size_t length, double* out) {
+    const auto found = g_front.settings.find(std::string_view(name, length));
+    if (found == g_front.settings.end()) {
+        return false;
+    }
+    *out = found->second;
+    return true;
+}
+void fake_setting_set(void*, const char* name, std::size_t length, double value) {
+    // Not a number removes it, as the host does.
+    if (std::isnan(value)) {
+        g_front.settings.erase(std::string(name, length));
+    } else {
+        g_front.settings[std::string(name, length)] = value;
+    }
+}
+void fake_scene_reload(void*) { g_front.reloaded = true; }
+
+// A component of its own, unregistered: every engine call on `ackee::Component` is
+// protected, because only a component's own code has a context to make one with. A derived
+// class is how gameplay reaches them and so is how a test does.
+struct RenderProbe : ackee::Component {
+    bool focus(ackee::Entity e, float metres) { return set_camera_focus(e, metres); }
+    bool compensate(ackee::Entity e, float stops) {
+        return set_camera_exposure_compensation(e, stops);
+    }
+    bool write(std::string_view name, const float (&value)[4]) {
+        return set_material_parameter(name, value);
+    }
+    std::array<float, 4> read(std::string_view name) { return material_parameter(name); }
+};
+
+struct FrontEndProbe : ackee::Component {
+    using ackee::Component::capture_mouse;
+    using ackee::Component::clear_setting;
+    using ackee::Component::graphics;
+    using ackee::Component::mouse_delta;
+    using ackee::Component::quit;
+    using ackee::Component::reload_scene;
+    using ackee::Component::resolution;
+    using ackee::Component::save_exists;
+    using ackee::Component::save_peek;
+    using ackee::Component::set_graphics;
+    using ackee::Component::set_resolution;
+    using ackee::Component::set_setting;
+    using ackee::Component::setting;
+    using ackee::Component::world_id;
+};
+
 const AckeeApi g_api{
     ACKEE_API_VERSION_MAJOR,
     ACKEE_API_VERSION_MINOR,
@@ -711,6 +854,22 @@ const AckeeApi g_api{
     fake_terrain_height,
     fake_terrain_normal,
     fake_terrain_layer,
+    fake_camera_focus,
+    fake_camera_compensation,
+    fake_parameter_set,
+    fake_parameter_get,
+    fake_graphics_get,
+    fake_graphics_set,
+    fake_resolution_get,
+    fake_resolution_set,
+    fake_mouse_delta,
+    fake_mouse_capture,
+    fake_save_peek,
+    fake_quit,
+    fake_setting_get,
+    fake_setting_set,
+    fake_scene_reload,
+    fake_world_id,
 };
 
 const AckeeComponentInfo* find(const AckeeModuleDesc& desc, std::string_view name) {
@@ -809,6 +968,79 @@ int main() {
     check(mover->on_tick(memory.get(), &ctx, 0.5f) == ACKEE_ERROR, "exception becomes ACKEE_ERROR");
     check(!g_engine.logs.empty() && g_engine.logs.back().find("Mover::on_tick threw: boom") != std::string::npos,
           "exception message logged");
+
+    // ABI 1.10: the physical camera, and the global material parameters.
+    {
+        RenderProbe probe;
+        ackee::detail::ComponentAccess::set_context(probe, &ctx);
+        const ackee::Entity camera{AckeeEntity{7, 1}};
+        check(probe.focus(camera, 4.5f) && g_render.focus == 4.5f,
+              "set_camera_focus passes the distance through");
+        check(probe.compensate(camera, -1.5f) && g_render.compensation == -1.5f,
+              "set_camera_exposure_compensation passes the stops through");
+        g_render.has_camera = false;
+        check(!probe.focus(camera, 4.5f), "a camera with no lens cannot be focused");
+        g_render.has_camera = true;
+
+        const float wetness[4]{0.25f, 0.5f, 0.75f, 1.0f};
+        const std::array<float, 4> expected{0.25f, 0.5f, 0.75f, 1.0f};
+        check(probe.write("wetness", wetness) && g_render.parameter == "wetness" &&
+                  g_render.value == expected,
+              "set_material_parameter passes the name and the four floats");
+        check(probe.read("wetness") == expected, "material_parameter reads one back");
+        check(probe.read("dustiness") == std::array<float, 4>{1.0f, 1.0f, 1.0f, 1.0f},
+              "a parameter nobody has set reads as ones");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+    }
+
+    // ABI 1.11 to 1.13: what a game with a front end needs.
+    {
+        FrontEndProbe probe;
+        ackee::detail::ComponentAccess::set_context(probe, &ctx);
+        check(probe.set_graphics("render_scale", 0.5f) && probe.graphics("render_scale") == 0.5f,
+              "a graphics setting is set and read back by name");
+        check(!probe.set_graphics("no_such_setting", 1.0f) && probe.graphics("no_such_setting") == 0.0f,
+              "an unknown graphics setting writes false and reads 0");
+        check(probe.set_resolution(1280, 720) && probe.resolution().x == 1280.0f &&
+                  probe.resolution().y == 720.0f,
+              "set_resolution asks the window for a size");
+        g_front.has_window = false;
+        check(!probe.set_resolution(640, 360), "without a window there is nothing to resize");
+        g_front.has_window = true;
+
+        const ackee::Vec2 moved = probe.mouse_delta();
+        check(moved.x == 3.0f && moved.y == -2.0f, "mouse_delta is the raw motion");
+        probe.capture_mouse(true);
+        check(g_front.captured, "capture_mouse reaches the engine");
+
+        check(probe.save_exists("slot1") && !probe.save_exists("slot2"),
+              "save_exists tells a filled slot from an empty one");
+        check(probe.save_peek("slot1", "score") == 4250.0, "save_peek reads a global out of a save");
+        check(probe.save_peek("slot1", "missing") == 0.0, "a global the save lacks reads as 0");
+        check(!probe.save_peek("slot2", "score").has_value(), "an empty slot has nothing to peek at");
+
+        check(!probe.setting("volume").has_value(), "a setting nobody stored is nothing, not 0");
+        probe.set_setting("volume", 0.0);
+        check(probe.setting("volume") == 0.0, "a stored zero is a zero");
+        probe.set_setting("volume", 0.8);
+        check(probe.setting("volume") == 0.8, "set_setting reads back at once");
+        probe.clear_setting("volume");
+        check(!probe.setting("volume").has_value(), "clear_setting forgets it");
+
+        probe.reload_scene();
+        check(g_front.reloaded, "reload_scene reaches the engine");
+        probe.quit();
+        check(g_front.quit, "quit reaches the engine");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+    }
+
+    // ABI 1.14: which world the callback belongs to.
+    {
+        FrontEndProbe probe;
+        ackee::detail::ComponentAccess::set_context(probe, &ctx);
+        check(probe.world_id() == 7, "world_id comes back from the engine through the wrapper");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+    }
 
     check(mover->on_end_play(memory.get(), &ctx) == ACKEE_OK, "end play");
     check(g_engine.despawned.size() == 1 && g_engine.despawned[0].index == 7, "despawn used the context entity");

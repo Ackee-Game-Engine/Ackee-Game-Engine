@@ -14,6 +14,7 @@
 //! width = 1280
 //! height = 720
 //! vsync = true
+//! hdr = "off"       # or "auto", to present to an HDR display
 //!
 //! # Graph modules, loaded after the project's module in this order.
 //! [[graphs]]
@@ -354,6 +355,12 @@ pub struct WindowSection {
     pub width: u32,
     pub height: u32,
     pub vsync: bool,
+    /// `auto` presents to an HDR surface where the display offers one, `off` keeps the sRGB
+    /// surface. Off by default: HDR output is a decision about the picture, not a free win.
+    pub hdr: HdrOutput,
+    /// Whether Escape closes the player. A game with a pause menu of its own wants Escape,
+    /// so it turns this off and handles the key itself.
+    pub close_on_escape: bool,
 }
 
 impl Default for WindowSection {
@@ -363,7 +370,26 @@ impl Default for WindowSection {
             width: 1280,
             height: 720,
             vsync: true,
+            hdr: HdrOutput::Off,
+            close_on_escape: true,
         }
+    }
+}
+
+/// `[window] hdr`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum HdrOutput {
+    /// Present to an HDR surface where the display offers one.
+    Auto,
+    /// Always the sRGB surface.
+    #[default]
+    Off,
+}
+
+impl HdrOutput {
+    pub fn wanted(self) -> bool {
+        matches!(self, Self::Auto)
     }
 }
 
@@ -558,6 +584,10 @@ pub fn update_settings(text: &str, manifest: &Manifest) -> Result<String, String
     table["width"] = value(i64::from(window.width));
     table["height"] = value(i64::from(window.height));
     table["vsync"] = value(window.vsync);
+    table["hdr"] = value(match window.hdr {
+        HdrOutput::Auto => "auto",
+        HdrOutput::Off => "off",
+    });
 
     fn section<'a>(document: &'a mut DocumentMut, name: &str) -> &'a mut Table {
         if !document.get(name).is_some_and(Item::is_table) {

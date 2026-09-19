@@ -1,0 +1,19 @@
+[project]
+name = "breachline_rust"
+language = "rust"
+
+[game]
+scene = "../breachline_assets/level.ron"
+input = "../breachline_assets/input.ron"
+
+[window]
+title = "Breachline"
+width = 1600
+height = 900
+# Esc opens the pause menu; closing to the desktop is in it.
+close_on_escape = false
+
+[physics.layers]
+names = ["player", "enemy", "debris"]
+# Enemies are moved by the game and keep their own distance, so nothing needs them to collide.
+ignore = [["enemy", "enemy"], ["player", "enemy"], ["enemy", "debris"]]

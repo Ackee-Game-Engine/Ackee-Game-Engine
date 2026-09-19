@@ -23,9 +23,24 @@ struct Terrain {
 struct TerrainLayer {
     // rgb: linear albedo multiplier, w: roughness multiplier
     look: vec4<f32>,
-    // x: texture repeats per meter, y: normal scale
+    // x: texture repeats per meter, y: normal scale, z and w: the global material parameter
+    // codes for this layer's albedo and roughness, as bits of a float (0: no parameter)
     tiling: vec4<f32>,
 };
+
+// The terrain's group has no binding array, so the parameters are a uniform here as they are
+// for a material -- at binding 9, after the layer textures.
+#define PARAMETERS_TERRAIN
+#include "common/parameters.wgsl"
+
+// The albedo and roughness multipliers of a layer, with the global parameters it names.
+fn terrain_layer_albedo(layer: TerrainLayer) -> vec3<f32> {
+    return layer.look.rgb * material_parameter(bitcast<u32>(layer.tiling.z)).rgb;
+}
+
+fn terrain_layer_roughness(layer: TerrainLayer) -> f32 {
+    return layer.look.w * material_parameter(bitcast<u32>(layer.tiling.w)).x;
+}
 
 @group(1) @binding(0) var<uniform> terrain: Terrain;
 // 257 × 257 height samples per tile slot.

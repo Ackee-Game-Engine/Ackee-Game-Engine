@@ -93,6 +93,185 @@ fn editor_renders_panels_and_the_scene() {
     );
 }
 
+/// Every panel the Window menu opens draws, in front of the others, without a panic: the
+/// panels that sit behind another tab by default are otherwise never drawn by a test.
+#[test]
+fn every_panel_draws() {
+    use ackee_editor::Tab;
+
+    for tab in [
+        Tab::Scene,
+        Tab::Terrain,
+        Tab::Console,
+        Tab::Profiler,
+        Tab::Network,
+        Tab::History,
+        Tab::Debugger,
+        Tab::Problems,
+    ] {
+        let Some(image) = render(
+            |app| {
+                if app.dock.find_tab(&tab).is_none() {
+                    app.dock.push_to_focused_leaf(tab);
+                }
+                let found = app.dock.find_tab(&tab).unwrap();
+                let _ = app.dock.set_active_tab(found);
+                // Something in the history, and something for the console to say.
+                let first = app.editor.hierarchy().first().map(|row| row.entity);
+                app.editor.select(first);
+                app.editor.duplicate_selection().unwrap();
+                app.ui.log.push("WARN the same line".to_owned());
+                app.ui.log.push("WARN the same line".to_owned());
+                app.ui
+                    .log
+                    .push("ERROR something the problems panel should keep".to_owned());
+                app.ui.notify("Saved level.ron");
+            },
+            3,
+        ) else {
+            return;
+        };
+        save(
+            &image,
+            &format!(
+                "editor_{}.png",
+                tab.title().to_lowercase().replace(' ', "_")
+            ),
+        );
+    }
+}
+
+/// A prefab instance's overridden property is marked in the inspector, and the content
+/// browser shows a folder of textures as the textures themselves.
+#[test]
+fn overrides_are_marked_and_textures_show_themselves() {
+    let Some(image) = render(
+        |app| {
+            let crate3 = app
+                .editor
+                .hierarchy()
+                .into_iter()
+                .find(|row| row.label == "Crate3")
+                .map(|row| row.entity)
+                .unwrap();
+            app.editor.select(Some(crate3));
+            app.editor
+                .modify(crate3, "Roughness", None, |desc| {
+                    desc.material
+                        .as_mut()
+                        .expect("the crate has a material")
+                        .roughness = 0.25;
+                })
+                .unwrap();
+            app.ui.content_dir = Some(app.editor.asset_root().join("textures"));
+        },
+        // Long enough for the thumbnail's worker to have decoded it.
+        40,
+    ) else {
+        return;
+    };
+    save(&image, "editor_overrides.png");
+}
+
+/// The command palette draws over the editor, and its rows do what they say.
+#[test]
+fn the_command_palette_runs_what_it_lists() {
+    use ackee_editor::{Command, PaletteAction, Tab};
+
+    let Some(image) = render(
+        |app| {
+            let before = app.editor.hierarchy().len();
+            app.run_palette(PaletteAction::Create(ackee_editor_core::Preset::PointLight));
+            assert_eq!(app.editor.hierarchy().len(), before + 1, "created a light");
+            app.run_palette(PaletteAction::Run(Command::Undo));
+            assert_eq!(app.editor.hierarchy().len(), before, "and undid it");
+
+            app.run_palette(PaletteAction::Run(Command::RotateTool));
+            assert_eq!(app.ui.gizmo_kind, ackee_editor::GizmoKind::Rotate);
+
+            // The debugger sits behind the content browser until something shows it.
+            app.run_palette(PaletteAction::Show(Tab::Debugger));
+            assert!(app.dock.find_tab(&Tab::Debugger).is_some());
+
+            app.toggle_palette();
+            app.ui.palette.as_mut().unwrap().set_query("point");
+        },
+        // Long enough for the palette to have faded in.
+        20,
+    ) else {
+        return;
+    };
+    save(&image, "editor_palette.png");
+    // The palette's panel is lighter than the dimmed editor around it.
+    let panel = image.pixel(640, 110);
+    let beside = image.pixel(60, 110);
+    assert!(
+        panel[..3].iter().map(|&c| u32::from(c)).sum::<u32>()
+            > beside[..3].iter().map(|&c| u32::from(c)).sum::<u32>(),
+        "the palette stands out from the backdrop: {panel:?} against {beside:?}"
+    );
+}
+
+/// The debugger panel with a graph stopped at a breakpoint: a call stack, live variables
+/// and the breakpoint, drawn from a real pause.
+#[test]
+fn the_debugger_draws_a_paused_graph() {
+    use ackee_editor_core::graph_debug::{GraphBreakpoint, GraphSection};
+
+    // A private copy of the project: breakpoints are saved into it.
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let dir = root.join("target/ackee-test-scratch/editor-ui/debugger-shot");
+    let _ = std::fs::remove_dir_all(&dir);
+    copy_dir(&root.join("samples/demo_assets"), &dir.join("demo_assets"));
+    copy_dir(&root.join("samples/demo_graph"), &dir.join("demo_graph"));
+    let options = EditorOptions {
+        project: Some(dir.join("demo_graph")),
+        ..Default::default()
+    };
+    let setup = |app: &mut EditorApp| {
+        app.editor.set_graph_breakpoint(
+            GraphBreakpoint {
+                graph: "demo_graph.ScoreManager".into(),
+                section: GraphSection::EventGraph("EventGraph".into()),
+                node: 4,
+            },
+            true,
+        );
+        let graph = app
+            .editor
+            .graph_files()
+            .into_iter()
+            .map(|(_, path)| path)
+            .find(|path| path.ends_with("ScoreManager.graph.ron"))
+            .unwrap();
+        app.open_graph(&graph).unwrap();
+        app.toggle_play();
+    };
+    match ackee_editor::screenshot(options, [1600, 900], 8, LogBuffer::new(100), setup) {
+        Ok(image) => save(&image, "editor_debugger.png"),
+        Err(error)
+            if error.contains("no suitable GPU adapter")
+                && std::env::var_os("ACKEE_REQUIRE_GPU").is_none() =>
+        {
+            eprintln!("skipping GPU test: {error}");
+        }
+        Err(error) => panic!("{error}"),
+    }
+}
+
+fn copy_dir(from: &std::path::Path, to: &std::path::Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_dir(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
+
 #[test]
 fn play_mode_shows_the_game_camera() {
     let Some(editing) = render(|_| {}, 3) else {

@@ -94,7 +94,10 @@ impl Script {
     pub fn recording(&self) -> InputRecording {
         let mut events = self.events.clone();
         events.sort_by_key(|e| e.frame);
-        InputRecording { events }
+        InputRecording {
+            events,
+            ..Default::default()
+        }
     }
 
     /// Makes `game` (a client) play this script.

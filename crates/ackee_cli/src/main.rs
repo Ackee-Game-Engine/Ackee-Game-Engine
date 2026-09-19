@@ -60,6 +60,15 @@ USAGE:
         rebuilds and hot-reloads the gameplay module. With --mcp the editor also listens
         on a localhost socket (written to <project>/.ackee/mcp.json) that
         `ackee mcp --attach` bridges an assistant to.
+    ackee render [project-dir] --out <dir> [--replay input.ron] [--frames N]
+                 [--size WxH] [--samples N]
+        Render a replay offline, one PNG a frame, as fast or as slowly as it takes: no
+        window, no frame budget, and none of the temporal filtering a game leans on.
+        --samples accumulates that many jittered sub-frames into each frame, which is
+        both the anti-aliasing and the motion blur -- a shutter open for the whole frame
+        is several steps of it averaged together. One sample is the frame the player
+        would have shown. Default: 1920x1080, 60 frames, 1 sample, into --out.
+        Nothing here reads a clock, so two runs write the same files.
     ackee bake [project-dir] [--scene level.ron]
         Bake the light probe volumes of the startup scene (or --scene, relative to the
         project): trace the scene's light at every probe and write each volume's file.
@@ -110,6 +119,7 @@ fn run(args: &[String]) -> Result<(), String> {
         "build" => cmd_build(rest),
         "run" => cmd_run(rest),
         "edit" => cmd_edit(rest),
+        "render" => cmd_render(rest),
         "bake" => cmd_bake(rest),
         "cook" => cmd_cook(rest),
         "package" => cmd_package(rest),
@@ -281,6 +291,9 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
     if !window.vsync {
         command.arg("--no-vsync");
     }
+    if !window.close_on_escape {
+        command.arg("--keep-open-on-escape");
+    }
     if project.manifest.physics.deterministic {
         command.arg("--require-deterministic");
     }
@@ -432,6 +445,67 @@ fn cmd_mcp(args: &[String]) -> Result<(), String> {
         return mcp::attach(&dir);
     }
     mcp::run(&dir, parsed.value("--scene"), parsed.value("--allow"))
+}
+
+/// `ackee render`: the player, headless, keeping every frame.
+fn cmd_render(args: &[String]) -> Result<(), String> {
+    let parsed = parse(
+        args,
+        &["--release"],
+        &["--out", "--replay", "--frames", "--size", "--samples"],
+    )?;
+    let out = parsed
+        .value("--out")
+        .ok_or("ackee render needs --out <dir> to write the frames into")?;
+    let project = Project::load(&parsed.project_dir()?)?;
+    // Release by default: a capture is a measurement or a deliverable, and neither wants a
+    // debug module. Hot reload means nothing here -- nothing is going to edit it mid-render.
+    let modules = builder::build_profile(&project, builder::Profile::Release)?;
+    let player = paths::player_executable()?;
+    let mut command = std::process::Command::new(&player);
+    for module in &modules {
+        command.arg("--module").arg(module);
+    }
+    graph_arguments(&mut command, &project);
+    command.arg("--no-hot-reload").arg("--mute");
+    if let Some(game) = &project.manifest.game {
+        command.arg("--scene").arg(project.dir.join(&game.scene));
+        if let Some(input) = &game.input {
+            command.arg("--input").arg(project.dir.join(input));
+        }
+    }
+    for component in project
+        .manifest
+        .game
+        .is_none()
+        .then_some(&project.manifest.demo.components)
+        .into_iter()
+        .flatten()
+    {
+        command
+            .arg("--component")
+            .arg(format!("{}.{component}", project.manifest.project.name));
+    }
+    command.args(["--capture", out]);
+    command.args([
+        "--headless-size",
+        parsed.value("--size").unwrap_or("1920x1080"),
+    ]);
+    command.args(["--frames", parsed.value("--frames").unwrap_or("60")]);
+    command.args([
+        "--capture-samples",
+        parsed.value("--samples").unwrap_or("1"),
+    ]);
+    if let Some(replay) = parsed.value("--replay") {
+        command.args(["--replay", replay]);
+    }
+    let status = command
+        .status()
+        .map_err(|e| format!("failed to start {}: {e}", player.display()))?;
+    match status.success() {
+        true => Ok(()),
+        false => Err(format!("player exited with {status}")),
+    }
 }
 
 fn cmd_bake(args: &[String]) -> Result<(), String> {

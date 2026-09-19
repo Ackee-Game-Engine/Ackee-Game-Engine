@@ -1416,3 +1416,59 @@ fn graph_breakpoints_pause_play_step_and_resume() {
     editor.stop();
     assert!(UserFile::load(&project).graph_breakpoints.is_empty());
 }
+
+#[test]
+fn render_volumes_draw_their_shape_and_their_blend() {
+    use ackee_editor_core::gizmos::GizmoShape;
+
+    let dir = root().join("target/ackee-test-scratch/editor/render-volumes");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("level.ron"),
+        r#"(entities: [
+    (name: Some("Interior"), transform: (translation: (0.0, 2.0, 0.0)), render_volume: Some((
+        overrides: (exposure: Some(0.25)), shape: Box(size: (8.0, 4.0, 8.0)), blend: 1.0))),
+    (name: Some("Bubble"), render_volume: Some((shape: Sphere(radius: 5.0), blend: 0.0))),
+    (name: Some("Everywhere"), render_volume: Some((overrides: (exposure: Some(2.0))))),
+])"#,
+    )
+    .unwrap();
+    let editor = Editor::new(
+        World::new(),
+        EditorOptions {
+            scene: Some(dir.join("level.ron")),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    // A box, and the inner box its profile applies in full inside.
+    let interior = editor.gizmo_lines(find(&editor, "Interior"));
+    assert_eq!(interior.len(), 24, "two boxes of twelve edges");
+    assert_eq!(
+        interior
+            .iter()
+            .filter(|l| l.shape == GizmoShape::RenderVolumeInner)
+            .count(),
+        12
+    );
+    assert!(
+        interior
+            .iter()
+            .all(|l| (l.from.y - 2.0).abs() <= 2.0 + 1e-3),
+        "the box follows the entity"
+    );
+
+    // No blend distance, so there is nothing inside to draw.
+    let bubble = editor.gizmo_lines(find(&editor, "Bubble"));
+    assert!(!bubble.is_empty());
+    assert!(
+        bubble
+            .iter()
+            .all(|l| l.shape == GizmoShape::RenderVolume && (l.from.length() - 5.0).abs() < 1e-3)
+    );
+
+    // A global volume has no bounds to draw.
+    assert!(editor.gizmo_lines(find(&editor, "Everywhere")).is_empty());
+}

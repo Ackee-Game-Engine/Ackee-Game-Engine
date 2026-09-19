@@ -188,7 +188,12 @@ impl App {
                     .wait_for_gpu()?;
                 times.push(started.elapsed());
             }
-            if self.world.resource::<AppExit>().is_some() {
+            if self.world.resource::<AppExit>().is_some()
+                || self
+                    .world
+                    .resource::<ackee_scene::QuitRequested>()
+                    .is_some()
+            {
                 break;
             }
         }
@@ -201,6 +206,95 @@ impl App {
         Ok(image)
     }
 
+    /// Renders `frames` frames offline, each accumulated from `samples` sub-frames, handing
+    /// every finished frame to `on_frame`.
+    ///
+    /// This is what `ackee render` runs: a replay, at whatever resolution and however many
+    /// samples someone is willing to wait for, rather than whatever the window happened to be
+    /// and whatever the temporal filter managed in one frame.
+    ///
+    /// Each sub-frame is a real step of the simulation, of `1 / samples` of the frame's own
+    /// step, jittered inside its pixel by a Halton pair. Averaging them is both the
+    /// anti-aliasing and the motion blur: a shutter open for the whole frame is exactly what
+    /// several steps averaged together are. At one sample the step is the frame's own and the
+    /// jitter is nothing, so a capture of one sample is the frame the player would have shown.
+    ///
+    /// The accumulation is in linear light. Averaging the eight-bit values a frame is stored
+    /// as would brighten every edge, because halfway between black and white in that encoding
+    /// is not half the light.
+    ///
+    /// Nothing here reads a clock: the step is fixed, the jitter is a function of the sample's
+    /// index, and two runs of the same replay write the same files.
+    pub fn run_capture(
+        mut self,
+        width: u32,
+        height: u32,
+        frames: u64,
+        samples: u32,
+        mut on_frame: impl FnMut(u64, &ImageData) -> Result<(), EngineError>,
+    ) -> Result<(), EngineError> {
+        let samples = samples.max(1);
+        let renderer = pollster::block_on(Renderer::headless(width, height))?;
+        let frame_delta = self
+            .fixed_delta
+            .unwrap_or(Duration::from_secs_f64(1.0 / 60.0));
+        // The simulation steps once per sub-frame, so its step is the frame's divided.
+        self.fixed_delta = Some(frame_delta / samples);
+        self.world.insert_resource(renderer);
+        self.run_startup();
+
+        let texels = (width as usize) * (height as usize) * 4;
+        let mut accumulator = vec![0.0f32; texels];
+        let mut finished = ImageData {
+            width,
+            height,
+            rgba8: vec![0; texels],
+        };
+        for frame in 0..frames {
+            accumulator.fill(0.0);
+            let mut taken = 0.0f32;
+            for sample in 0..samples {
+                let jitter = match samples {
+                    // One sample sits where the pixel is, which is what makes a capture of one
+                    // sample the frame the player would have shown.
+                    1 => None,
+                    _ => Some(ackee_core::math::Vec2::new(
+                        (halton(sample + 1, 2) - 0.5) * 2.0 / width as f32,
+                        (halton(sample + 1, 3) - 0.5) * 2.0 / height as f32,
+                    )),
+                };
+                if let Some(renderer) = self.world.resource_mut::<Renderer>() {
+                    renderer.set_capture_jitter(jitter);
+                }
+                self.frame()?;
+                let image = self
+                    .world
+                    .resource::<Renderer>()
+                    .expect("renderer resource exists")
+                    .read_pixels()?;
+                for (into, &byte) in accumulator.iter_mut().zip(image.rgba8.iter()) {
+                    *into += srgb_to_linear(byte);
+                }
+                taken += 1.0;
+                if self.world.resource::<AppExit>().is_some() {
+                    break;
+                }
+            }
+            for (byte, &total) in finished.rgba8.iter_mut().zip(accumulator.iter()) {
+                *byte = linear_to_srgb(total / taken.max(1.0));
+            }
+            on_frame(frame, &finished)?;
+            if self.world.resource::<AppExit>().is_some() {
+                break;
+            }
+        }
+        if let Some(renderer) = self.world.resource_mut::<Renderer>() {
+            renderer.set_capture_jitter(None);
+        }
+        self.run_shutdown();
+        Ok(())
+    }
+
     /// Runs `frames` frames without a window or GPU (gameplay, physics and scripts only),
     /// with a fixed 1/60 s time step unless another was set. Returns the final world.
     pub fn run_simulation(mut self, frames: u64) -> Result<World, EngineError> {
@@ -209,7 +303,12 @@ impl App {
         self.run_startup();
         for _ in 0..frames {
             self.frame()?;
-            if self.world.resource::<AppExit>().is_some() {
+            if self.world.resource::<AppExit>().is_some()
+                || self
+                    .world
+                    .resource::<ackee_scene::QuitRequested>()
+                    .is_some()
+            {
                 break;
             }
         }
@@ -323,6 +422,38 @@ impl Simulation {
         self.app.run_shutdown();
         self.app.world
     }
+}
+
+/// The Halton sequence's `index`-th value in `base`: an even spread with no clumping, which is
+/// what a capture's sub-frames want inside their pixel.
+fn halton(mut index: u32, base: u32) -> f32 {
+    let mut result = 0.0;
+    let mut fraction = 1.0 / base as f32;
+    while index > 0 {
+        result += fraction * (index % base) as f32;
+        index /= base;
+        fraction /= base as f32;
+    }
+    result
+}
+
+/// One channel of a stored frame, as light.
+fn srgb_to_linear(byte: u8) -> f32 {
+    let c = f32::from(byte) / 255.0;
+    match c <= 0.04045 {
+        true => c / 12.92,
+        false => ((c + 0.055) / 1.055).powf(2.4),
+    }
+}
+
+/// And back again.
+fn linear_to_srgb(value: f32) -> u8 {
+    let c = value.clamp(0.0, 1.0);
+    let encoded = match c <= 0.0031308 {
+        true => c * 12.92,
+        false => 1.055 * c.powf(1.0 / 2.4) - 0.055,
+    };
+    (encoded * 255.0).round().clamp(0.0, 255.0) as u8
 }
 
 #[cfg(test)]

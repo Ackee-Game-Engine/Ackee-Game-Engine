@@ -47,7 +47,7 @@ scene).
 | `--headless-size WxH` | The size a `--screenshot` run renders at (default 1280x720) |
 | `--frame-times WARMUP` | Time every headless frame past the first WARMUP and print mean, median, 99th percentile and worst. Each frame waits for the GPU to finish, so the times cover its work too |
 | `--release` | Build the gameplay module in release, like a shipped game, and don't hot reload |
-| `--replay` / `--record` | Play back or record keyboard input ([Input](../input.md)) |
+| `--replay` / `--record` | Play back or record keyboard and mouse input ([Input](../input.md)) |
 | `--report report.json` | Write globals, entity positions and sounds played when the game exits |
 | `--profile trace.json` | Record a Chrome trace ([Profiling](../profiling.md)) |
 | `--mute` | No audio output |
@@ -76,6 +76,18 @@ ackee bake [project-dir] [--scene level.ron]
 Bakes the light probe volumes of the startup scene (or `--scene`, relative to the project
 directory) and writes each volume's `file` ([Baked lighting](../rendering.md#baked-lighting)).
 Bakes are deterministic: the same scene gives the same files.
+
+## `ackee render`
+
+```text
+ackee render [project-dir] --out <dir> [--replay r.ron]
+             [--frames N] [--size WxH] [--samples N] [--release]
+```
+
+Renders the project's startup scene offline, with no window and no frame budget, as a PNG
+sequence (`frame_00000.png` onward) in `--out`. Defaults: 1920x1080, 60 frames, 1 sample.
+
+Each output frame is accumulated from `--samples` sub-frames, each a real step of the simulation jittered inside its pixel, averaged in linear light — so the anti-aliasing and the motion blur are the same operation. At `--samples 1` it is the player's `--screenshot` byte for byte. It reads no clock: two runs of the same replay write the same files. See [Cinematic capture](../rendering.md#cinematic-capture).
 
 ## `ackee cook`
 
@@ -135,6 +147,7 @@ ackee_player --module <path>... [--graph name=dir]... [--scene level.ron [--inpu
              [--frames N] [--screenshot out.png | --simulate] [--no-hot-reload] [--mute]
              [--title T] [--window-size WxH] [--no-vsync] [--profile trace.json]
              [--headless-size WxH] [--frame-times WARMUP]   (with --screenshot)
+             [--capture dir [--capture-samples N]]
              [--project ackee.toml] [--physics-debug] [--require-deterministic]
              [--listen addr:port | --connect host:port]
 ackee_player [--game game.toml] [options]
@@ -161,6 +174,8 @@ pack.
 for windows only, so a packaged game's configured size doesn't change what a screenshot run
 renders. `--frame-times WARMUP` also times each of those frames, waiting for the GPU before it
 does, and prints a summary — how `docs/perf.md` measures whole samples.
+
+`--capture dir` writes every frame as a PNG while the game runs, accumulating `--capture-samples` sub-frames into each one; it is `ackee render`'s loop in the player, for capturing a replay at the window's own size.
 
 ## `ackee mcp`
 

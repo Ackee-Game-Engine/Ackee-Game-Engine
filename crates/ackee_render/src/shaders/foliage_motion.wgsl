@@ -54,8 +54,8 @@ fn motion_targets(in: MotionOut) -> MotionTargets {
     // enough to sit past the reflection cut either way.
     out.normal = vec4<f32>(
         octahedral_encode(normalize(in.normal)),
-        clamp(material.params.y, 0.0, 1.0),
-        1.0,
+        clamp(material_roughness_factor(), 0.0, 1.0),
+        material_subsurface_code(),
     );
     return out;
 }

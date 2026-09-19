@@ -1,0 +1,10 @@
+// The villa drives itself: the camera dollies along the terrace and pulls focus from the
+// colonnade to the robot, the robot walks in through the doorway and the fan turns, all from
+// the elapsed time. There is nothing to press, so the replay is empty and its job is to say
+// how long a run is -- `ackee parity` takes its screenshot at frame 420, seven seconds in,
+// which is part way through the focus pull with the robot still on the terrace and the shafts
+// across it; the engine's test simulates 900 so the whole pull and the walk indoors are in the
+// report.
+(
+    events: [],
+)

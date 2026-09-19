@@ -1,5 +1,13 @@
 # Phase 15 draft: All Cores
 
+> **These are working notes, kept as they were written.** Phase 15 has since been built and
+> merged, so "nothing here is compiled" below describes the day they were drafted and not the
+> tree: the schedule, `SystemAccess`, the worker pool, parallel components (ABI 1.9) and render
+> extraction are all in. What is still a plan is the render thread at the end, which became
+> **Phase 22** in `docs/ROADMAP.md`; the measurements for it here are the ones the roadmap
+> cites. For how the threads work today, read `docs/book/src/threads.md` and
+> `docs/adr/0034-parallel-schedule.md`.
+
 Drafted on `phase-15-all-cores` off main (ac76431, Phase 13h merged). Nothing here is
 compiled. CI is held until every item below is in the tree — this phase is split across
 commits 15a..15j on one branch rather than a PR per milestone.

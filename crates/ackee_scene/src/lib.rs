@@ -9,6 +9,7 @@ pub mod hierarchy;
 pub mod ids;
 pub mod reflected;
 pub mod ui;
+pub mod volume;
 
 use ackee_core::math::{Mat4, Quat, Vec3};
 use ackee_ecs::Component;
@@ -66,6 +67,84 @@ pub struct EngineRequests {
     pub load: Option<String>,
     /// Particle bursts: entity and particle count.
     pub particle_bursts: Vec<(ackee_ecs::Entity, u32)>,
+    /// Put the startup scene back as it was (ABI 1.13). A load, if one was asked for in the
+    /// same frame, comes after it and wins.
+    pub reload: bool,
+}
+
+/// Numbers a game keeps between runs, apart from any save (ABI 1.13): its options.
+///
+/// A save is the state of a game; this is the state of the player's copy of it - key
+/// bindings, volume, the graphics they chose - and it has to outlive every save, survive a
+/// load, and be there before there is a save at all. The engine reads it from
+/// `player_settings.ron` in the save directory before the first frame and writes it back at
+/// the end of any frame that changed it.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct PlayerSettings {
+    pub values: std::collections::BTreeMap<String, f64>,
+    /// Whether `values` has changed since it was last written.
+    pub dirty: bool,
+}
+
+impl PlayerSettings {
+    /// The settings a file's text holds: a map of names to numbers, in RON.
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let values = ron::from_str(text).map_err(|e| e.to_string())?;
+        Ok(Self {
+            values,
+            dirty: false,
+        })
+    }
+
+    /// The text to write to the file: one setting a line, in name order, so that two runs that
+    /// end with the same settings write the same bytes.
+    pub fn to_text(&self) -> String {
+        ron::ser::to_string_pretty(&self.values, ron::ser::PrettyConfig::new())
+            .expect("a map of strings to numbers always serializes")
+    }
+}
+
+/// A window size gameplay asked for, in physical pixels (ABI 1.11).
+///
+/// This is deliberately not a field of [`EngineRequests`]: that is drained with `mem::take`
+/// part way through the frame, and skipped entirely when the game has no assets, so a request
+/// parked there would never reach the runner that owns the window.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct PendingResolution(pub Option<(u32, u32)>);
+
+/// Graphics settings gameplay has set by name (ABI 1.11): an options menu's choices.
+///
+/// They are not written to the renderer. The renderer's settings belong to the blend of the
+/// scene's `environment` and the render volumes the camera is inside, which is worked out
+/// again every frame; anything written past it lasts until the blend next changes, and a
+/// setting applied on begin play does not survive the frame. So these are the blend's last
+/// layer: whatever the scene and its volumes say, the player's choice is on top. They outlive
+/// a scene load, which a player's options should.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct GraphicsOverrides(pub std::collections::BTreeMap<String, f32>);
+
+/// Whether gameplay wants the mouse captured - confined to the window and hidden (ABI 1.12).
+/// The runner owns the window and applies it at the end of the frame.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct PendingMouseCapture(pub Option<bool>);
+
+/// Gameplay asked to close the game (ABI 1.12). The runner and the headless loops treat it as
+/// they treat the engine's own exit request.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct QuitRequested;
+
+/// A function that looks inside a save slot: `None` when the slot is empty, otherwise the named
+/// global as saved.
+pub type SavePeekFn = Box<dyn Fn(&str, &str) -> Option<f64> + Send + Sync>;
+
+/// Looks inside a save slot without loading it (ABI 1.12). The engine provides it, because only
+/// the engine knows where saves live; the script host calls it on gameplay's behalf.
+pub struct SavePeek(pub SavePeekFn);
+
+impl std::fmt::Debug for SavePeek {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SavePeek")
+    }
 }
 
 /// The seeded random number generator gameplay code draws from (so replays repeat).

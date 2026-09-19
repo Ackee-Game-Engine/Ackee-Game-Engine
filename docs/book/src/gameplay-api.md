@@ -41,12 +41,29 @@ child relative to its parent. Despawning an entity despawns its children too.
 
 See [Properties, functions and events](reflection.md).
 
+## Rendering
+
+| Rust | C++ | |
+|---|---|---|
+| `ctx.set_camera_focus(e, metres)` | `set_camera_focus(e, metres)` | Where the lens is focused. `false` without a [physical camera](rendering.md#a-physical-camera) |
+| `ctx.set_camera_exposure_compensation(e, stops)` | `set_camera_exposure_compensation(e, stops)` | The compensation dial, in stops |
+| `ctx.set_material_parameter(name, [r, g, b, a])` | `set_material_parameter(name, value)` | One `vec4` every material that names it multiplies by |
+| `ctx.material_parameter(name)` | `material_parameter(name)` | Reads one back; unset reads as ones |
+
+A focus pull is `set_camera_focus` called every tick with a number that moves; a street getting wet is one material parameter changing, which every material that names it follows on the next frame without any of them being rebuilt. See [Volumes and profiles](rendering.md#volumes-and-profiles) for setting the same things from the scene instead, and [Global material parameters](rendering.md#global-material-parameters) for how a material names one.
+
 ## Game state
 
 | Rust | C++ | |
 |---|---|---|
 | `ctx.global(name)` / `ctx.set_global(name, v)` | `global(name)` / `set_global(name, v)` | Shared numbers, saved with the game |
 | `ctx.save_game(slot)` / `ctx.load_game(slot)` | `save_game(slot)` / `load_game(slot)` | Applied at the end of the frame |
+| `ctx.save_exists(slot)` / `ctx.save_peek(slot, name)` | `save_exists(slot)` / `save_peek(slot, name)` | A global as a slot's save holds it, without loading the save: what a slot menu shows (ABI 1.12) |
+| `ctx.quit()` | `quit()` | Closes the game at the end of the frame (ABI 1.12) |
+| `ctx.setting(name)` / `ctx.set_setting(name, v)` / `ctx.clear_setting(name)` | `setting(name)` / `set_setting(name, v)` / `clear_setting(name)` | Player settings: numbers kept between runs, apart from any save (ABI 1.13) |
+| `ctx.reload_scene()` | `reload_scene()` | Puts the startup scene back as its file has it, at the end of the frame (ABI 1.13) |
+| `ctx.graphics(name)` / `ctx.set_graphics(name, v)` | `graphics(name)` / `set_graphics(name, v)` | A graphics setting by name, for an options menu: `dynamic_gi`, `reflections`, `ray_traced_reflections`, `ambient_occlusion`, `bloom`, `tonemapping`, `reflection_resolution`, `anti_aliasing`, `exposure`, `virtual_geometry_error`, `render_scale` (ABI 1.11) |
+| `ctx.resolution()` / `ctx.set_resolution(w, h)` | `resolution()` / `set_resolution(w, h)` | The window, in physical pixels; a change applies at the end of the frame (ABI 1.11) |
 | `ctx.set_status(text)` | `set_status(text)` | Status line (shown in the window title) |
 | `ctx.elapsed()` | `elapsed()` | Seconds since the game started |
 | `ctx.random()` / `ctx.random_range(min, max)` | `random()` / `random_range(min, max)` | Seeded by the scene's `environment.seed` |
@@ -63,6 +80,44 @@ recorded input plays out the same way every time, in both languages.
 | `ctx.key_down(Key::Space)` / `ctx.key_pressed(Key::Space)` | `key_down(ackee::Key::Space)` / `key_pressed(...)` |
 | `ctx.mouse_position()` | `mouse_position()` |
 | `ctx.mouse_down(MouseButton::Left)` / `ctx.mouse_pressed(...)` | `mouse_down(ackee::MouseButton::Left)` / `mouse_pressed(...)` |
+| `ctx.mouse_delta()` | `mouse_delta()` |
+| `ctx.capture_mouse(true)` | `capture_mouse(true)` |
+
+`mouse_delta` is the mouse's raw motion this frame, in counts, which keeps coming when the
+cursor is held still at the middle of the window: it is what mouse look reads.
+`capture_mouse(true)` hides the cursor and holds it in the window, and `false` lets it go, for
+menus (both ABI 1.12). A game that uses Esc for its own menu sets `close_on_escape = false`
+under `[window]` in `ackee.toml`.
+
+**Player settings** are what an options menu keeps: key bindings, volume, the graphics a
+player chose. They are not globals, because globals belong to a save - they are written
+into every save and replaced by every load - and a player's options have to outlive every
+save, survive a load, and be there before there is a save at all. `setting(name)` is nothing
+until something has been stored under the name, which is how to tell "never set" from zero and
+fall back to a default. The engine reads them from `player_settings.ron` in the save
+directory before the first frame and writes the file at the end of any frame that changed
+one; storing what is already there writes nothing.
+
+**`reload_scene`** is for New Game and for going back to a title screen: everything the
+scene file has, where the file has it, whatever a fight has done to it since. The scripts go
+with the rest and begin play again, so the code that asks is not the code that wakes up.
+What passes between them is a global the scene does not name: the globals the scene names
+go back to the file's values, and any others are carried over. Set one before the reload,
+read it in `on_begin_play`. Player settings and graphics settings are not part of a scene
+and are untouched. If a save and a reload are asked for in the same frame the save is of
+the scene as it was; if a load is, the load comes last and wins.
+
+A graphics setting is not written to the renderer. The renderer's settings belong to the blend
+of the scene's `environment` and the [render volumes](rendering.md) the camera is inside, which
+is worked out every frame; what `set_graphics` sets is that blend's last layer, so the player's
+choice is on top of whatever the scene and its volumes say. It takes hold in the frame it is
+set in, and it outlives a `load_game`, which brings a scene's own `environment` back with it.
+
+`render_scale` is the size the scene is rendered at over the size of the window, from 0.25 to
+2. The composite scales the scene to the window and the UI is drawn afterwards at the window's
+own size, so text stays sharp at any scale. A game that offers "render at 1080p" sets the scale
+to 1080 over the window's height, and sets it again when the window changes. Debug lines are
+only drawn at a scale of 1.
 
 See [Input](input.md).
 

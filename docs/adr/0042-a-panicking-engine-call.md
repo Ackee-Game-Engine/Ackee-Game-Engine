@@ -1,4 +1,4 @@
-# ADR 0038: What a script should see when an engine call panics
+# ADR 0042: What a script should see when an engine call panics
 
 - **Status:** Proposed — the reporting below is in the tree; the question in [Open question](#open-question) is not settled
 - **Date:** 2026-09-19

@@ -1,0 +1,6 @@
+// Breachline reads keys and mouse buttons itself, because its bindings are the player's to
+// change in the options menu. The map is here because a project has one.
+(
+    actions: {},
+    axes: {},
+)

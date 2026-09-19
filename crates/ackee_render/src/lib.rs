@@ -12,20 +12,27 @@
 //! development.
 
 pub mod animation;
+pub mod atmosphere;
+mod camera_effects;
 mod caps;
 pub mod clustered;
 mod components;
 pub mod ddgi;
 pub mod debug_lines;
+pub mod decals;
 mod environment;
 mod error;
+pub mod exposure;
+pub mod fog;
 pub mod foliage;
 mod geometry;
 mod gpu_scene;
 mod gpu_timing;
+pub mod grading;
 pub mod graph;
 pub mod meshlets;
 mod overlay;
+mod parameters;
 pub mod particles;
 mod pipeline_cache;
 mod post;
@@ -37,7 +44,9 @@ mod renderer;
 mod screen_space;
 pub mod shader;
 pub mod shadows;
+mod subsurface;
 pub mod terrain;
+pub mod testing;
 pub mod ui;
 mod virtual_cull;
 pub mod virtual_geometry;
@@ -46,30 +55,43 @@ mod virtual_raster;
 mod virtual_software;
 pub mod voxel;
 
+pub use camera_effects::{DepthOfField, MotionBlur, circle_of_confusion};
 pub use caps::{RenderCaps, Tier};
 pub use components::{
-    Camera, Camera2d, DirectionalLight, MAX_DIRECTIONAL_LIGHTS, MAX_JOINTS, MeshRenderer,
-    PointLight, ReflectionProbe, SkinnedMeshRenderer, SpotLight, Sprite, VirtualMeshRenderer,
+    Camera, Camera2d, Decal, DirectionalLight, DiscLight, FogVolume, LodLevel,
+    MAX_DIRECTIONAL_LIGHTS, MAX_JOINTS, MaterialParameter, MeshLods, MeshRenderer, PointLight,
+    RectLight, ReflectionProbe, RenderVolume, SkinnedMeshRenderer, SpotLight, Sprite,
+    VirtualMeshRenderer,
 };
 pub use debug_lines::DebugLine;
 pub use error::RenderError;
+pub use exposure::{
+    AutoExposure, Exposure, MIDDLE_GREY, PhysicalCamera, ev100_from_luminance, exposure_from_ev100,
+};
 pub use foliage::{
     FoliageDesc, FoliageInstanceDesc, FoliageLayerDesc, FoliageLodDesc, FoliageRenderer,
     GpuFoliage, MAX_FOLIAGE_LODS,
 };
 pub use gpu_scene::{OBJECT_CHUNK, RenderStats};
+pub use grading::{
+    ColorGrading, DisplayBrightness, DisplayOutput, FilmEffects, LiftGammaGain,
+    NEUTRAL_TEMPERATURE, ShadowsMidtonesHighlights, Tonemapper, color_from_temperature,
+    white_balance,
+};
+pub use parameters::MAX_MATERIAL_PARAMETERS;
 pub use particles::ParticleEmitter;
 pub use pipeline_cache::set_pipeline_cache_directory;
 pub use post::{
     AmbientOcclusion, AntiAliasing, PostSettings, RAY_TRACED_MAX_ROUGHNESS, ReflectionMode,
     ReflectionResolution, Reflections,
 };
-pub use reflection_probes::{MAX_REFLECTION_PROBES, REFLECTION_PROBE_SIZE};
-pub use renderer::{DebugView, MaterialTemplate};
+pub use reflection_probes::{MAX_REFLECTION_PROBES, REFLECTION_PROBE_MIPS, REFLECTION_PROBE_SIZE};
+pub use renderer::{DebugView, MAX_PHOTOMETRIC_PROFILES, MaterialTemplate};
 pub use renderer::{
     GpuMesh, GpuTexture, Material, MaterialDesc, MaterialTexture, Readback, Renderer, RendererInfo,
     TextureOptions, read_texture, read_texture_async,
 };
+pub use subsurface::{DiffusionProfile, MAX_DIFFUSION_PROFILES};
 pub use terrain::{
     GpuTerrain, TerrainDesc, TerrainLayerLook, TerrainLayerTextures, TerrainRenderer,
     TerrainTextureMisfit,

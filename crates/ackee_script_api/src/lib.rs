@@ -34,7 +34,12 @@
 //! angular velocity, layer masks, shape casts and joints. 1.6 adds ragdoll control, and 1.7
 //! networking: roles, authority and ownership, networked spawns, RPC calls, and the
 //! `on_rep_notify`, `on_client_connected` and `on_client_disconnected` callbacks. 1.8 adds
-//! terrain queries: the height, normal and dominant layer of the ground under a point, and 1.9
+//! terrain queries: the height, normal and dominant layer of the ground under a point.
+//! 1.9 adds the component extension table's `flags`, whose first flag lets a type's callbacks
+//! run on several threads, and 1.10 the physical camera's focus distance and exposure
+//! compensation and the global material parameters. 1.11 to 1.13 add what a game's own front
+//! end needs: graphics settings and the window's resolution, raw mouse motion, save-slot
+//! inspection and quitting, and player settings with reloading the startup scene. 1.14 adds
 //! `world_id`, which tells a module which world a callback belongs to, so a module library
 //! shared by several worlds can keep its state apart.
 
@@ -45,7 +50,7 @@ use std::ffi::{c_char, c_void};
 /// Major ABI version. Bumped only for breaking changes.
 pub const ACKEE_API_VERSION_MAJOR: u32 = 1;
 /// Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-pub const ACKEE_API_VERSION_MINOR: u32 = 10;
+pub const ACKEE_API_VERSION_MINOR: u32 = 14;
 
 /// First minor version whose [`AckeeModuleDesc`] has the `ext` field.
 pub const ACKEE_MODULE_EXT_MINOR: u32 = 3;
@@ -1257,8 +1262,104 @@ pub struct AckeeApi {
         capacity: usize,
         out_name_length: *mut usize,
     ) -> i32,
+    /// ABI 1.10: sets the physical camera's focus distance, in metres, on `entity`. Fails
+    /// where the entity has no camera or the camera has no physical section: a lens that does
+    /// not exist cannot be focused.
+    pub camera_set_focus_distance:
+        unsafe extern "C" fn(host: *mut c_void, entity: AckeeEntity, metres: f32) -> AckeeStatus,
+    /// ABI 1.10: sets the camera's exposure compensation, in stops. Positive opens up.
+    pub camera_set_exposure_compensation:
+        unsafe extern "C" fn(host: *mut c_void, entity: AckeeEntity, stops: f32) -> AckeeStatus,
+    /// ABI 1.10: sets a global material parameter, the four floats at `value`. Every material
+    /// that names it multiplies by the new value on the next frame, and none of them is
+    /// rebuilt. A name nobody has used yet takes a slot of its own.
+    pub material_parameter_set: unsafe extern "C" fn(
+        host: *mut c_void,
+        name: *const c_char,
+        length: usize,
+        value: *const f32,
+    ) -> AckeeStatus,
+    /// ABI 1.10: reads one back into the four floats at `value`. A parameter nobody has set
+    /// reads as ones, because a material multiplying by an unset parameter is a material that
+    /// has not changed.
+    pub material_parameter_get: unsafe extern "C" fn(
+        host: *mut c_void,
+        name: *const c_char,
+        length: usize,
+        value: *mut f32,
+    ) -> AckeeStatus,
+    /// A named graphics setting, so a game can put its own options menu on screen (ABI 1.11).
+    ///
+    /// Settings are named rather than enumerated because the renderer keeps gaining them and a
+    /// name costs no ABI. The names are `dynamic_gi`, `reflections`, `ray_traced_reflections`,
+    /// `reflection_resolution` (0 half, 1 full), `ambient_occlusion`, `bloom`, `tonemapping`,
+    /// `anti_aliasing`, `exposure` and `render_scale`
+    /// (the scene's size over the window's, 0.25 to 2; the UI keeps the window's); a switch
+    /// reads back 0 or 1. An unknown name reads 0 and writes false, so a game built against a
+    /// later engine degrades rather than breaking.
+    pub graphics_get:
+        unsafe extern "C" fn(host: *mut c_void, name: *const c_char, length: usize) -> f32,
+    /// Sets a named graphics setting. False if the name is unknown, or the GPU cannot do it
+    /// (ray tracing without ray queries, anything but the Full tier for GI and reflections).
+    pub graphics_set: unsafe extern "C" fn(
+        host: *mut c_void,
+        name: *const c_char,
+        length: usize,
+        value: f32,
+    ) -> bool,
+    /// The size of the window the game is drawing into, in physical pixels (ABI 1.11).
+    pub resolution_get: unsafe extern "C" fn(host: *mut c_void, out: *mut AckeeVec2),
+    /// Asks the window for a size, in physical pixels. The request reaches the window at the
+    /// end of the frame and the change arrives with the platform's own resize, so reading the
+    /// resolution back in the same frame still gives the old one. False when the game has no
+    /// window (a headless run, a server, or the editor's viewport).
+    pub resolution_set: unsafe extern "C" fn(host: *mut c_void, width: u32, height: u32) -> bool,
+    /// How far the mouse moved this frame, in the device's own counts (ABI 1.12).
+    ///
+    /// This is raw motion, not the cursor: it keeps arriving when the cursor is captured and
+    /// pinned against the window's edge, which is what a first-person camera needs and what
+    /// `mouse_position` cannot give.
+    pub mouse_delta: unsafe extern "C" fn(host: *mut c_void, out: *mut AckeeVec2),
+    /// Captures the mouse for the window - confined and hidden - or releases it. A game with
+    /// menus releases it while they are up. The request reaches the window at the end of the
+    /// frame; without a window it does nothing.
+    pub mouse_capture: unsafe extern "C" fn(host: *mut c_void, captured: bool),
+    /// Looks inside a save slot without loading it (ABI 1.12): false when the slot holds no
+    /// save, otherwise true with the named global as it was saved (0 if the save has no such
+    /// global) in `out`. A slot menu uses it to tell empty from used and to say what is in
+    /// each. `name` may be empty and `out` null to ask only whether the slot exists.
+    pub save_peek: unsafe extern "C" fn(
+        host: *mut c_void,
+        slot: *const c_char,
+        slot_length: usize,
+        name: *const c_char,
+        name_length: usize,
+        out: *mut f64,
+    ) -> bool,
+    /// Closes the game after this frame (ABI 1.12). A game that keeps Escape for its own menu
+    /// (`close_on_escape = false`) has no other way out.
+    pub quit: unsafe extern "C" fn(host: *mut c_void),
+    /// Reads a player setting (ABI 1.13): a number kept between runs, apart from any save.
+    /// False when nothing has been stored under the name, with `out` untouched, which is how a
+    /// game tells "never set" from zero and knows to use its default.
+    pub setting_get: unsafe extern "C" fn(
+        host: *mut c_void,
+        name: *const c_char,
+        length: usize,
+        out: *mut f64,
+    ) -> bool,
+    /// Stores a player setting (ABI 1.13). It can be read back at once, and is written to the
+    /// save directory at the end of the frame. Not a number (NaN) removes it.
+    pub setting_set:
+        unsafe extern "C" fn(host: *mut c_void, name: *const c_char, length: usize, value: f64),
+    /// Puts the startup scene back as it was, at the end of the frame (ABI 1.13): every entity
+    /// the scene file has, where the file has it, and the globals it names at the values it
+    /// gives them. Globals the scene does not name keep their values, which is how gameplay
+    /// tells the fresh scene why it was reloaded - a new game, or back to the menu. Player
+    /// settings and graphics settings are not part of a scene and are untouched.
+    pub scene_reload: unsafe extern "C" fn(host: *mut c_void),
 
-    // ----- ABI 1.10 -------------------------------------------------------------------------
+    // ----- ABI 1.14 -------------------------------------------------------------------------
     /// Which world this callback belongs to: a number that is unique among the worlds of this
     /// process and is never reused, and that stays the same for the world's whole life,
     /// including across hot reloads.

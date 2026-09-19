@@ -52,6 +52,17 @@ pub(crate) static HOST_API: AckeeApi = AckeeApi {
     mouse_pressed: api_media::mouse_pressed,
     random: api_media::random,
     ui_screen_size: api_media::ui_screen_size,
+    graphics_get: crate::api_graphics::graphics_get,
+    graphics_set: crate::api_graphics::graphics_set,
+    resolution_get: crate::api_graphics::resolution_get,
+    resolution_set: crate::api_graphics::resolution_set,
+    mouse_delta: crate::api_graphics::mouse_delta,
+    mouse_capture: crate::api_graphics::mouse_capture,
+    save_peek: crate::api_graphics::save_peek,
+    quit: crate::api_graphics::quit,
+    setting_get: crate::api_graphics::setting_get,
+    setting_set: crate::api_graphics::setting_set,
+    scene_reload: crate::api_graphics::scene_reload,
     ui_rect: api_media::ui_rect,
     ui_text: api_media::ui_text,
     ui_image: api_media::ui_image,
@@ -115,6 +126,10 @@ pub(crate) static HOST_API: AckeeApi = AckeeApi {
     terrain_height_at: api_terrain::terrain_height_at,
     terrain_normal_at: api_terrain::terrain_normal_at,
     terrain_layer_at: api_terrain::terrain_layer_at,
+    camera_set_focus_distance: api_gameplay::camera_set_focus_distance,
+    camera_set_exposure_compensation: api_gameplay::camera_set_exposure_compensation,
+    material_parameter_set: api_gameplay::material_parameter_set,
+    material_parameter_get: api_gameplay::material_parameter_get,
     world_id: host_world_id,
 };
 
@@ -740,6 +755,61 @@ mod tests {
                 ACKEE_ERROR
             );
             (HOST_API.log)(std::ptr::null_mut(), ACKEE_LOG_INFO, c"hi".as_ptr(), 2);
+        }
+    }
+
+    /// The calls ABI 1.10 added, which take pointers of their own on top of the host's.
+    #[test]
+    fn the_phase_19_calls_are_safe_with_null_pointers() {
+        let mut value = [0.0f32; 4];
+        // SAFETY: every one of these is a null the call is documented to reject.
+        unsafe {
+            assert_eq!(
+                (HOST_API.camera_set_focus_distance)(
+                    std::ptr::null_mut(),
+                    AckeeEntity::default(),
+                    4.0
+                ),
+                ACKEE_ERROR
+            );
+            assert_eq!(
+                (HOST_API.camera_set_exposure_compensation)(
+                    std::ptr::null_mut(),
+                    AckeeEntity::default(),
+                    1.0
+                ),
+                ACKEE_ERROR
+            );
+            // A null host, then a valid-looking name with a null value: the second is the one
+            // that would read four floats out of nothing.
+            assert_eq!(
+                (HOST_API.material_parameter_set)(
+                    std::ptr::null_mut(),
+                    c"wetness".as_ptr(),
+                    7,
+                    [1.0f32; 4].as_ptr()
+                ),
+                ACKEE_ERROR
+            );
+            assert_eq!(
+                (HOST_API.material_parameter_set)(
+                    std::ptr::null_mut(),
+                    c"wetness".as_ptr(),
+                    7,
+                    std::ptr::null()
+                ),
+                ACKEE_ERROR
+            );
+            assert_eq!(
+                (HOST_API.material_parameter_get)(
+                    std::ptr::null_mut(),
+                    c"wetness".as_ptr(),
+                    7,
+                    value.as_mut_ptr()
+                ),
+                ACKEE_ERROR
+            );
+            assert_eq!(value, [0.0; 4], "and it wrote nothing");
         }
     }
 }

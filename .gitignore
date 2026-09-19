@@ -29,3 +29,4 @@ samples/*/build-static/
 # OrchestrateLang's compile cache, and entry files merged with the engine prelude.
 .orch_cache/
 .*.ackee.orch
+samples/breachline_assets/level_dev.ron

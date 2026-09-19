@@ -14,6 +14,7 @@
 //! width = 1280
 //! height = 720
 //! vsync = true
+//! hdr = "off"
 //! ```
 //!
 //! `modules` and `pack` are relative to the file; `scene` and `input` are names inside the pack.
@@ -103,6 +104,11 @@ pub struct LauncherWindow {
     pub width: u32,
     pub height: u32,
     pub vsync: bool,
+    /// Present to an HDR surface where the display offers one (`[window] hdr = "auto"`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hdr: bool,
+    /// Whether Escape closes the player; a game with its own pause menu turns this off.
+    pub close_on_escape: bool,
 }
 
 impl Default for LauncherWindow {
@@ -112,6 +118,8 @@ impl Default for LauncherWindow {
             width: 1280,
             height: 720,
             vsync: true,
+            hdr: false,
+            close_on_escape: true,
         }
     }
 }

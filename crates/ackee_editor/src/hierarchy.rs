@@ -4,9 +4,12 @@
 
 use ackee_editor_core::{DropTarget, Editor, EntityKind, HierarchyRow, Preset};
 use ackee_engine::ecs::Entity;
-use egui::{Color32, RichText, Stroke};
+use egui::{Color32, Stroke};
 
 use crate::app::UiState;
+use crate::icons::{self, Icon};
+use crate::theme;
+use crate::widgets;
 
 /// A hierarchy row being dragged (onto other rows, or onto entity fields in the inspector).
 #[derive(Debug, Clone, Copy)]
@@ -15,11 +18,27 @@ pub struct RowPayload(pub Entity);
 /// Pixels of indentation per level.
 const INDENT: f32 = 14.0;
 
+/// The icon an entity of this kind wears in the hierarchy and the inspector, and its color.
+pub fn kind_icon(kind: EntityKind) -> (Icon, Color32) {
+    match kind {
+        EntityKind::Camera => (Icon::Camera, Color32::from_rgb(0x8C, 0xC3, 0xF5)),
+        EntityKind::Light => (Icon::Sun, theme::ACCENT),
+        EntityKind::Mesh => (Icon::Cube, theme::TEXT_SECONDARY),
+        EntityKind::Sprite => (Icon::Image, Color32::from_rgb(0xF0, 0x96, 0x6E)),
+        EntityKind::Particles => (Icon::Particles, Color32::from_rgb(0xFF, 0x96, 0x3C)),
+        EntityKind::Physics => (Icon::Capsule, Color32::from_rgb(0x8F, 0xD6, 0x94)),
+        EntityKind::Script => (Icon::Code, Color32::from_rgb(0xE2, 0xA0, 0xF0)),
+        EntityKind::Empty => (Icon::Empty, theme::TEXT_TERTIARY),
+    }
+}
+
 pub fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
     let editing = editor.is_editing();
     ui.horizontal(|ui| {
         ui.add_enabled_ui(editing, |ui| {
-            ui.menu_button("+ Create", |ui| {
+            let create =
+                widgets::button(ui, Some(Icon::Plus), "Create", widgets::ButtonKind::Normal);
+            egui::Popup::menu(&create).show(|ui| {
                 for preset in Preset::ALL {
                     if ui.button(preset.label()).clicked() {
                         let mut desc = preset.entity();
@@ -36,27 +55,33 @@ pub fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
                 }
             });
         });
-        ui.add(
-            egui::TextEdit::singleline(&mut state.hierarchy_filter)
-                .hint_text("Filter")
-                .desired_width(f32::INFINITY),
-        );
+        let width = ui.available_width();
+        widgets::filter_field(ui, &mut state.hierarchy_filter, "Filter entities", width);
     });
     if !editing {
-        ui.label(
-            RichText::new("Playing: showing the live game world")
-                .small()
-                .weak(),
-        );
+        egui::Frame::new()
+            .fill(theme::STOP.gamma_multiply(0.18))
+            .corner_radius(theme::RADIUS)
+            .inner_margin(egui::Margin::symmetric(8, 4))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(
+                    egui::RichText::new("Live world: what the running game has made of the scene")
+                        .size(11.5)
+                        .color(theme::LIVE),
+                );
+            });
     }
-    ui.separator();
+    ui.add_space(2.0);
 
     let filter = state.hierarchy_filter.to_lowercase();
     let rows = editor.hierarchy();
     let mut dropped = None;
+    let mut shown = 0;
     egui::ScrollArea::vertical()
         .auto_shrink(false)
         .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 1.0;
             // Rows deeper than this belong to a collapsed entity.
             let mut collapsed_below: Option<usize> = None;
             for row in &rows {
@@ -72,8 +97,26 @@ pub fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
                     continue;
                 }
                 let depth = if filter.is_empty() { row.depth } else { 0 };
+                shown += 1;
                 if let Some(drop) = show_row(ui, editor, state, row, depth, editing) {
                     dropped = Some(drop);
+                }
+            }
+            if shown == 0 {
+                if rows.is_empty() {
+                    widgets::empty_state(
+                        ui,
+                        Icon::Empty,
+                        "The scene is empty",
+                        "Create an entity, or drag a prefab or a model into the viewport.",
+                    );
+                } else {
+                    widgets::empty_state(
+                        ui,
+                        Icon::Search,
+                        "No entity matches the filter",
+                        "Clear it to see the whole scene.",
+                    );
                 }
             }
             // Clicking empty space clears the selection; dropping there moves entities to
@@ -110,7 +153,7 @@ pub fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
 }
 
 fn drop_color() -> Color32 {
-    Color32::from_rgb(120, 200, 255)
+    theme::INFO
 }
 
 /// Draws one row. Returns a drop of a dragged row onto this one.
@@ -125,7 +168,19 @@ fn show_row(
     let mut dropped = None;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 2.0;
-        ui.add_space(depth as f32 * INDENT);
+        // The row's background runs the panel's width, behind the arrow and the label.
+        let band = egui::Rect::from_min_size(
+            egui::pos2(ui.max_rect().left(), ui.cursor().top()),
+            egui::vec2(ui.max_rect().width(), theme::ROW),
+        );
+        let selected = editor.is_selected(row.entity);
+        if selected {
+            ui.painter()
+                .rect_filled(band, theme::RADIUS, theme::ACCENT_TINT);
+        } else if ui.rect_contains_pointer(band) {
+            ui.painter().rect_filled(band, theme::RADIUS, theme::HOVER);
+        }
+        ui.add_space(4.0 + depth as f32 * INDENT);
         if row.has_children {
             let collapsed = state.collapsed.contains(&row.entity);
             if collapse_toggle(ui, collapsed)
@@ -154,52 +209,48 @@ fn show_row(
             return;
         }
 
-        let (icon, color) = match row.kind {
-            EntityKind::Camera => ("C", Color32::from_rgb(150, 200, 255)),
-            EntityKind::Light => ("L", Color32::from_rgb(255, 214, 90)),
-            EntityKind::Mesh => ("M", Color32::from_rgb(180, 180, 190)),
-            EntityKind::Sprite => ("I", Color32::from_rgb(240, 170, 120)),
-            EntityKind::Particles => ("*", Color32::from_rgb(255, 150, 60)),
-            EntityKind::Physics => ("P", Color32::from_rgb(140, 220, 150)),
-            EntityKind::Script => ("S", Color32::from_rgb(220, 150, 240)),
-            EntityKind::Empty => ("-", Color32::GRAY),
-        };
+        let (icon, tint) = kind_icon(row.kind);
         // Children a prefab defines are part of their instance: shown, not editable alone.
         let inherited = editing && row.path.is_none();
-        let mut text = egui::text::LayoutJob::default();
-        text.append(
-            icon,
-            0.0,
-            egui::TextFormat::simple(egui::FontId::monospace(12.0), color),
-        );
-        let label_color = if row.prefab.is_some() {
-            Color32::from_rgb(120, 190, 255)
+        let label_color = if selected {
+            theme::TEXT
+        } else if row.prefab.is_some() {
+            theme::BLUE
         } else if inherited {
-            ui.visuals().weak_text_color()
+            theme::TEXT_TERTIARY
         } else {
-            ui.visuals().text_color()
+            Color32::from_rgb(0xD9, 0xD1, 0xC3)
         };
-        text.append(
-            &row.label,
-            8.0,
-            egui::TextFormat::simple(egui::FontId::proportional(14.0), label_color),
-        );
         let movable = editing && !inherited;
-        let response = ui
-            .add(egui::Button::selectable(
-                editor.is_selected(row.entity),
-                text,
-            ))
-            .interact(if movable {
+        let (rect, response) = ui.allocate_exact_size(
+            egui::vec2(ui.available_width(), theme::ROW),
+            if movable {
                 egui::Sense::click_and_drag()
             } else {
                 egui::Sense::click()
-            })
-            .on_hover_text(match (&row.prefab, inherited) {
-                (Some(prefab), _) => format!("Instance of {prefab}"),
-                (None, true) => "Defined by the parent's prefab".to_owned(),
-                (None, false) => "Scene entity".to_owned(),
-            });
+            },
+        );
+        icons::paint(
+            ui.painter(),
+            egui::Rect::from_center_size(
+                egui::pos2(rect.left() + 9.0, rect.center().y),
+                egui::Vec2::splat(13.0),
+            ),
+            icon,
+            if selected { theme::ACCENT } else { tint },
+        );
+        ui.painter().with_clip_rect(rect).text(
+            egui::pos2(rect.left() + 22.0, rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            &row.label,
+            egui::FontId::proportional(12.5),
+            label_color,
+        );
+        let response = response.on_hover_text(match (&row.prefab, inherited) {
+            (Some(prefab), _) => format!("Instance of {prefab}"),
+            (None, true) => "Defined by the parent's prefab".to_owned(),
+            (None, false) => "Scene entity".to_owned(),
+        });
 
         if movable {
             response.dnd_set_drag_payload(RowPayload(row.entity));
@@ -303,14 +354,15 @@ fn show_row(
 
 /// A triangle pointing right (collapsed) or down (expanded).
 fn collapse_toggle(ui: &mut egui::Ui, collapsed: bool) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(INDENT, 18.0), egui::Sense::click());
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(INDENT, theme::ROW), egui::Sense::click());
     let color = if response.hovered() {
-        ui.visuals().strong_text_color()
+        theme::TEXT
     } else {
-        ui.visuals().text_color()
+        theme::TEXT_TERTIARY
     };
     let c = rect.center();
-    let r = 4.0;
+    let r = 3.5;
     let points = if collapsed {
         vec![
             c + egui::vec2(-r * 0.6, -r),

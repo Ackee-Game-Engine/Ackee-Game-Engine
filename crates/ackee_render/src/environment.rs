@@ -39,6 +39,74 @@ pub(crate) fn half(value: f32) -> u16 {
 }
 
 /// Uploads cube map mips as one `Rgba16Float` cube texture.
+/// A 1x1 black texture: what a shader samples where a feature is off, so the binding is
+/// always there and the shading reads a zero rather than branching around it.
+pub(crate) fn empty_texture(device: &wgpu::Device, queue: &wgpu::Queue) -> wgpu::TextureView {
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("ackee empty table"),
+        size: wgpu::Extent3d {
+            width: 1,
+            height: 1,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba16Float,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    write_empty(queue, &texture, 1);
+    texture.create_view(&Default::default())
+}
+
+/// The same, three-dimensional: the aerial-perspective froxels where there is no atmosphere.
+/// Black adds nothing, and the fourth channel is one, which takes nothing away.
+pub(crate) fn empty_3d_texture(device: &wgpu::Device, queue: &wgpu::Queue) -> wgpu::TextureView {
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("ackee empty froxels"),
+        size: wgpu::Extent3d {
+            width: 1,
+            height: 1,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D3,
+        format: wgpu::TextureFormat::Rgba16Float,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    write_empty(queue, &texture, 1);
+    texture.create_view(&wgpu::TextureViewDescriptor {
+        dimension: Some(wgpu::TextureViewDimension::D3),
+        ..Default::default()
+    })
+}
+
+fn write_empty(queue: &wgpu::Queue, texture: &wgpu::Texture, depth: u32) {
+    let texels = [half(0.0), half(0.0), half(0.0), half(1.0)];
+    queue.write_texture(
+        wgpu::TexelCopyTextureInfo {
+            texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        bytemuck::cast_slice(&texels),
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(8),
+            rows_per_image: Some(1),
+        },
+        wgpu::Extent3d {
+            width: 1,
+            height: 1,
+            depth_or_array_layers: depth,
+        },
+    );
+}
+
 fn upload_cube(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
@@ -104,6 +172,8 @@ struct SkyUniform {
     inverse_view_proj: [[f32; 4]; 4],
     /// xyz: camera position, w: intensity
     camera: [f32; 4],
+    /// xy: one over the frame's size, z: 1 when there is fog in front of the sky
+    fog: [f32; 4],
 }
 
 /// Image-based lighting resources: an environment's (or black placeholders').
@@ -115,6 +185,9 @@ pub(crate) struct EnvironmentGpu {
     sky_uniform: wgpu::Buffer,
     sky_layout: wgpu::BindGroupLayout,
     sky_bind_group: wgpu::BindGroup,
+    /// The volumetric fog the sky is seen through. Held so the group can be rebuilt when the
+    /// environment changes, which is the only time it is.
+    fog_volume: wgpu::TextureView,
     pub sky_pipeline: wgpu::RenderPipeline,
     /// Irradiance spherical harmonics, as the frame uniform takes them.
     pub sh: [[f32; 4]; 9],
@@ -130,6 +203,7 @@ impl EnvironmentGpu {
     pub fn new(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
+        fog: &wgpu::TextureView,
         sky_shader: &str,
         cache: Option<&wgpu::PipelineCache>,
     ) -> Self {
@@ -182,16 +256,35 @@ impl EnvironmentGpu {
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D3,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
             ],
         });
         let sky_pipeline = sky_pipeline(device, &sky_layout, sky_shader, cache);
-        let sky_bind_group = sky_bind_group(device, &sky_layout, &sky_uniform, &skybox, &sampler);
+        let fog_volume = fog.clone();
+        let sky_bind_group = sky_bind_group(
+            device,
+            &sky_layout,
+            &sky_uniform,
+            &skybox,
+            &sampler,
+            &fog_volume,
+        );
         Self {
             specular,
             brdf_lut: lut,
             sampler,
             skybox,
             sky_uniform,
+            fog_volume,
             sky_layout,
             sky_bind_group,
             sky_pipeline,
@@ -236,6 +329,7 @@ impl EnvironmentGpu {
             &self.sky_uniform,
             &self.skybox,
             &self.sampler,
+            &self.fog_volume,
         );
     }
 
@@ -259,10 +353,23 @@ impl EnvironmentGpu {
     }
 
     /// Writes this frame's sky uniform.
-    pub fn prepare_sky(&self, queue: &wgpu::Queue, view_proj: &Mat4, camera: Vec3) {
+    pub fn prepare_sky(
+        &self,
+        queue: &wgpu::Queue,
+        view_proj: &Mat4,
+        camera: Vec3,
+        size: (u32, u32),
+        fog: bool,
+    ) {
         let uniform = SkyUniform {
             inverse_view_proj: view_proj.inverse().to_cols_array_2d(),
             camera: camera.extend(self.intensity).to_array(),
+            fog: [
+                1.0 / size.0.max(1) as f32,
+                1.0 / size.1.max(1) as f32,
+                f32::from(u8::from(fog)),
+                0.0,
+            ],
         };
         queue.write_buffer(&self.sky_uniform, 0, bytemuck::bytes_of(&uniform));
     }
@@ -321,6 +428,7 @@ fn sky_bind_group(
     uniform: &wgpu::Buffer,
     skybox: &wgpu::TextureView,
     sampler: &wgpu::Sampler,
+    fog: &wgpu::TextureView,
 ) -> wgpu::BindGroup {
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("ackee sky bind group"),
@@ -337,6 +445,10 @@ fn sky_bind_group(
             wgpu::BindGroupEntry {
                 binding: 2,
                 resource: wgpu::BindingResource::Sampler(sampler),
+            },
+            wgpu::BindGroupEntry {
+                binding: 3,
+                resource: wgpu::BindingResource::TextureView(fog),
             },
         ],
     })

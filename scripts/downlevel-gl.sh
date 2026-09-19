@@ -21,8 +21,11 @@ shift || true
 target=${CARGO_TARGET_DIR:-target}
 
 # Every sample this script can run, with the frames it renders and the replay it plays.
-SAMPLES=(lights terrain)
-declare -A FRAMES=([lights]=60 [terrain]=45)
+# The villa is here for the tier split Phase 19 made: it is the sample whose analytic fog, PCF
+# and wrapped lighting stand in for a froxel volume, PCSS and a screen-space blur, and it has
+# no replay because it drives itself from the elapsed time.
+SAMPLES=(lights terrain villa)
+declare -A FRAMES=([lights]=60 [terrain]=45 [villa]=60)
 declare -A REPLAYS=([terrain]=samples/terrain_assets/replays/walk.ron)
 
 samples=("$@")

@@ -867,7 +867,10 @@ fn write_recording(session: &Session, args: &Args) -> Result<ToolOutput, ToolErr
         events.push(KeyEvent { frame, key, down });
     }
     events.sort_by_key(|event| event.frame);
-    let recording = InputRecording { events };
+    let recording = InputRecording {
+        events,
+        ..Default::default()
+    };
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
             .map_err(|error| ToolError::new(format!("cannot create `{relative}`: {error}")))?;

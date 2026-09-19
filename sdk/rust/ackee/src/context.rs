@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicPtr, Ordering};
 
 use ackee_script_api::*;
 
-use glam::Vec3;
+use glam::{Vec2, Vec3};
 
 use crate::{Key, Transform};
 
@@ -378,9 +378,195 @@ impl<'a> Context<'a> {
     }
 
     /// Replaces the status line shown by the player.
+    /// Focuses an entity's physical camera, in metres. A focus pull is this called every
+    /// tick with a number that moves.
+    ///
+    /// False where the entity has no camera, or where its camera has no `physical` section:
+    /// a lens that does not exist cannot be focused, and the scene is where one is given.
+    pub fn set_camera_focus(&mut self, entity: Entity, metres: f32) -> bool {
+        // SAFETY: the host validates the entity.
+        unsafe {
+            (self.api().camera_set_focus_distance)(self.raw.host, entity.0, metres) == ACKEE_OK
+        }
+    }
+
+    /// Turns an entity's exposure compensation dial, in stops. Positive opens up.
+    pub fn set_camera_exposure_compensation(&mut self, entity: Entity, stops: f32) -> bool {
+        // SAFETY: the host validates the entity.
+        unsafe {
+            (self.api().camera_set_exposure_compensation)(self.raw.host, entity.0, stops)
+                == ACKEE_OK
+        }
+    }
+
+    /// Sets a global material parameter: one `vec4` every material that names it
+    /// multiplies by, changed for the next frame without a material being rebuilt.
+    ///
+    /// This is how gameplay says how wet the street is, or how far into the night it is, in
+    /// one place for the whole scene. Materials name the parameters they use in their own
+    /// files; see the rendering chapter of the book.
+    pub fn set_material_parameter(&mut self, name: &str, value: [f32; 4]) -> bool {
+        // SAFETY: the host copies the name and reads four floats.
+        let status = unsafe {
+            (self.api().material_parameter_set)(
+                self.raw.host,
+                name.as_ptr().cast(),
+                name.len(),
+                value.as_ptr(),
+            )
+        };
+        status == ackee_script_api::ACKEE_OK
+    }
+
+    /// Reads one back. A parameter nobody has set reads as ones, because a material
+    /// multiplying by an unset parameter is a material that has not changed.
+    pub fn material_parameter(&mut self, name: &str) -> [f32; 4] {
+        let mut value = [1.0f32; 4];
+        // SAFETY: the host copies the name and writes four floats.
+        unsafe {
+            (self.api().material_parameter_get)(
+                self.raw.host,
+                name.as_ptr().cast(),
+                name.len(),
+                value.as_mut_ptr(),
+            );
+        }
+        value
+    }
+
     pub fn set_status(&mut self, text: &str) {
         // SAFETY: `text` is valid for its length.
         unsafe { (self.api().set_status_text)(self.raw.host, text.as_ptr().cast(), text.len()) };
+    }
+
+    /// A named graphics setting, for a game that puts its own options menu on screen.
+    ///
+    /// `dynamic_gi`, `reflections`, `ray_traced_reflections`, `ambient_occlusion`,
+    /// `tonemapping` read back 0 or 1; `reflection_resolution` is 0 half, 1 full; `bloom`, `exposure` and `virtual_geometry_error` read
+    /// their value; `anti_aliasing` is 0 off, 1 FXAA, 2 TAA; `render_scale` is the scene's size
+    /// over the window's (0.25 to 2), which the composite scales up while the UI stays at the
+    /// window's size. An unknown name reads 0.
+    pub fn graphics(&self, name: &str) -> f32 {
+        // SAFETY: `name` is valid for its length.
+        unsafe { (self.api().graphics_get)(self.raw.host, name.as_ptr().cast(), name.len()) }
+    }
+
+    /// Sets a named graphics setting. False for a name the engine doesn't know, or a setting
+    /// this GPU can't do — ray tracing without ray queries, or anything but the Full tier for
+    /// global illumination and reflections.
+    pub fn set_graphics(&mut self, name: &str, value: f32) -> bool {
+        // SAFETY: `name` is valid for its length.
+        unsafe { (self.api().graphics_set)(self.raw.host, name.as_ptr().cast(), name.len(), value) }
+    }
+
+    /// The size of the window the game is drawing into, in physical pixels.
+    pub fn resolution(&self) -> (u32, u32) {
+        let mut out = AckeeVec2 { x: 0.0, y: 0.0 };
+        // SAFETY: `out` is writable.
+        unsafe { (self.api().resolution_get)(self.raw.host, &mut out) };
+        (out.x as u32, out.y as u32)
+    }
+
+    /// Asks the window for a size, in physical pixels. The request reaches the window at the
+    /// end of the frame, so reading the resolution back in the same frame still gives the old
+    /// one. False without a window: a headless run, a server, or the editor's viewport.
+    pub fn set_resolution(&mut self, width: u32, height: u32) -> bool {
+        // SAFETY: no pointers.
+        unsafe { (self.api().resolution_set)(self.raw.host, width, height) }
+    }
+
+    /// How far the mouse moved this frame, in the device's own counts. Raw motion rather than
+    /// the cursor, so it keeps arriving while a captured cursor is pinned to the window's edge:
+    /// what a first-person camera turns with.
+    pub fn mouse_delta(&self) -> Vec2 {
+        let mut out = AckeeVec2 { x: 0.0, y: 0.0 };
+        // SAFETY: `out` is writable.
+        unsafe { (self.api().mouse_delta)(self.raw.host, &mut out) };
+        Vec2::new(out.x, out.y)
+    }
+
+    /// Captures the mouse for the window - confined and hidden - or releases it. Release it
+    /// while a menu is up.
+    pub fn capture_mouse(&mut self, captured: bool) {
+        // SAFETY: no pointers.
+        unsafe { (self.api().mouse_capture)(self.raw.host, captured) };
+    }
+
+    /// Whether a save slot holds a save.
+    pub fn save_exists(&self, slot: &str) -> bool {
+        // SAFETY: `slot` is valid for its length; an empty name and a null `out` only ask
+        // whether the slot exists.
+        unsafe {
+            (self.api().save_peek)(
+                self.raw.host,
+                slot.as_ptr().cast(),
+                slot.len(),
+                std::ptr::null(),
+                0,
+                std::ptr::null_mut(),
+            )
+        }
+    }
+
+    /// A global as a save slot holds it, without loading the save: `None` when the slot is
+    /// empty, 0 when the save has no such global. What a slot menu shows beside each slot.
+    pub fn save_peek(&self, slot: &str, name: &str) -> Option<f64> {
+        let mut out = 0.0;
+        // SAFETY: both strings are valid for their lengths and `out` is writable.
+        let found = unsafe {
+            (self.api().save_peek)(
+                self.raw.host,
+                slot.as_ptr().cast(),
+                slot.len(),
+                name.as_ptr().cast(),
+                name.len(),
+                &mut out,
+            )
+        };
+        found.then_some(out)
+    }
+
+    /// Closes the game after this frame.
+    pub fn quit(&mut self) {
+        // SAFETY: no pointers.
+        unsafe { (self.api().quit)(self.raw.host) };
+    }
+
+    // ----- ABI 1.13: settings that outlive saves, and putting the scene back ---------------
+
+    /// A player setting: a number kept between runs, apart from any save - a key binding, a
+    /// volume, a graphics choice. `None` when nothing has been stored under the name, which is
+    /// how a game tells "never set" from zero and knows to use its default.
+    pub fn setting(&self, name: &str) -> Option<f64> {
+        let mut out = 0.0;
+        // SAFETY: `name` is valid for its length and `out` is writable.
+        let found = unsafe {
+            (self.api().setting_get)(self.raw.host, name.as_ptr().cast(), name.len(), &mut out)
+        };
+        found.then_some(out)
+    }
+
+    /// Stores a player setting. It reads back at once, and the engine writes it beside the
+    /// saves at the end of the frame, so it is there the next time the game starts, whatever
+    /// is loaded or reloaded in between.
+    pub fn set_setting(&mut self, name: &str, value: f64) {
+        // SAFETY: `name` is valid for its length.
+        unsafe { (self.api().setting_set)(self.raw.host, name.as_ptr().cast(), name.len(), value) };
+    }
+
+    /// Forgets a player setting, so that [`Context::setting`] is `None` for it again.
+    pub fn clear_setting(&mut self, name: &str) {
+        self.set_setting(name, f64::NAN);
+    }
+
+    /// Puts the startup scene back as it was, at the end of the frame: every entity the scene
+    /// file has, where the file has it, and the globals it names at the values it gives them.
+    /// This component goes with the rest and begins play again. Globals the scene does not
+    /// name keep their values, which is how to tell the fresh scene why it was reloaded: set
+    /// one before calling this and read it in `on_begin_play`.
+    pub fn reload_scene(&mut self) {
+        // SAFETY: no pointers.
+        unsafe { (self.api().scene_reload)(self.raw.host) };
     }
 
     /// Spawns a prefab; its components are added at the end of this frame's script update.

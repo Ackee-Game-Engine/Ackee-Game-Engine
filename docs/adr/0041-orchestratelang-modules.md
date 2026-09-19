@@ -1,4 +1,4 @@
-# ADR 0037: OrchestrateLang modules
+# ADR 0041: OrchestrateLang modules
 
 - **Status:** Accepted
 - **Date:** 2026-09-15

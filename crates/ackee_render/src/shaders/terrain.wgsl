@@ -239,9 +239,9 @@ fn fs_terrain(in: TerrainOut) -> @location(0) vec4<f32> {
         }
         let w = blended[i] / total;
         let layer = terrain.layers[i];
-        albedo += albedos[i].rgb * layer.look.rgb * w;
+        albedo += albedos[i].rgb * terrain_layer_albedo(layer) * w;
         let texel = blend(pr, project(KIND_ORM, pr, i));
-        orm += vec3<f32>(texel.r, texel.g * layer.look.w, texel.b) * w;
+        orm += vec3<f32>(texel.r, texel.g * terrain_layer_roughness(layer), texel.b) * w;
         offset += normal_offset(pr, project(KIND_NORMAL, pr, i), layer.tiling.y) * w;
     }
     let macro_noise = value_noise(position.xz / 47.0) * 0.6 + value_noise(position.xz / 173.0 + 31.7) * 0.4;
@@ -280,7 +280,7 @@ fn fs_terrain(in: TerrainOut) -> @location(0) vec4<f32> {
     var ambient: vec3<f32>;
     if frame.probe_min.w > 0.0 {
         ambient = probe_ambient(in.clip_position, position, n, v, albedo, metallic, roughness, f0);
-    } else if frame.environment.x > 0.0 {
+    } else if frame.environment.x > 0.0 || has_atmosphere() {
         ambient = environment_light(in.clip_position, position, n, v, albedo, metallic, roughness, f0);
     } else {
         let sky = 0.6 + 0.4 * n.y;
@@ -289,5 +289,12 @@ fn fs_terrain(in: TerrainOut) -> @location(0) vec4<f32> {
     }
     // The dynamic probes, where they reach, over whichever of those answered.
     ambient = dynamic_ambient(ambient, in.clip_position, position, n, v, albedo, metallic, roughness, f0) * occlusion;
-    return vec4<f32>(direct * PI + ambient, 1.0);
+    // The air in front of the ground: the fog near to hand, and the atmosphere's haze over
+    // the kilometres beyond it. A distant ridge is made of these two and nothing else.
+    var colour = direct * PI + ambient;
+    let haze = aerial_haze(in.clip_position, view_depth);
+    colour = colour * haze.a + haze.rgb;
+    let fog = fog_at(in.clip_position, position, view_depth);
+    colour = colour * fog.a + fog.rgb;
+    return vec4<f32>(colour, 1.0);
 }

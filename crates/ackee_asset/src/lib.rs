@@ -4,11 +4,15 @@
 //! [`AssetLoader`] loads and decodes in the background instead of blocking the caller.
 
 pub mod animation;
+pub mod atmosphere;
 pub mod cooked;
 mod cooked_texture;
 pub mod environment;
+pub mod extensions;
 mod gltf_import;
+pub mod ies;
 mod loader;
+pub mod lut;
 mod mesh;
 pub mod meshlets;
 pub mod probes;
@@ -17,6 +21,7 @@ mod texture;
 pub mod virtual_geometry;
 
 pub use cooked_texture::{CookedTexture, TextureData, TextureEncoding, TextureUsage};
+pub use extensions::{MaterialExtensions, TextureTransform};
 pub use gltf_import::load_gltf;
 pub use loader::{AssetLoader, Decode, LoadState};
 pub use tangents::generate_tangents;

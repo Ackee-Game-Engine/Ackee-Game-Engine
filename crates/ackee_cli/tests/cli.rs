@@ -34,6 +34,26 @@ fn text(output: &Output) -> String {
 }
 
 #[test]
+fn render_needs_somewhere_to_put_the_frames() {
+    let dir = scratch("render_args");
+    // The one argument `ackee render` cannot guess: a capture that wrote its frames somewhere
+    // chosen for you would be a capture nobody could find.
+    let output = ackee(&["render"], &dir);
+    assert!(!output.status.success());
+    assert!(
+        text(&output).contains("--out"),
+        "and it says so: {}",
+        text(&output)
+    );
+    // It is in the usage text, where someone looking for it would look.
+    let usage = ackee(&["--help"], &dir);
+    assert!(usage.status.success());
+    let usage = text(&usage);
+    assert!(usage.contains("ackee render"), "{usage}");
+    assert!(usage.contains("--samples"), "{usage}");
+}
+
+#[test]
 fn rejects_invalid_names_and_languages() {
     let dir = scratch("invalid");
     let out = ackee(&["new", "my-game", "--lang", "rust"], &dir);

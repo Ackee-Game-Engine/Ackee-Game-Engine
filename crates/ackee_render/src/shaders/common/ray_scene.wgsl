@@ -45,6 +45,9 @@ struct RayMaterial {
     // x: the emissive slot, y: a bit per map using the second UV set, z: the template,
     // w: 1 when double sided
     extra: vec4<u32>,
+    // Global material parameters, as slot + 1 (0: none): x base colour, y roughness,
+    // z emissive. The same codes the rasterized path uses.
+    parameters: vec4<u32>,
 };
 
 // What `textures`/`extra.x` hold where the material has no map of that kind.
@@ -62,6 +65,9 @@ const RAY_VERTEX_FLOATS: u32 = 14u;
 @group(1) @binding(4) var ray_textures: binding_array<texture_2d<f32>>;
 @group(1) @binding(5) var ray_sampler: sampler;
 @group(1) @binding(6) var ray_scene: acceleration_structure;
+
+#define PARAMETERS_STORAGE
+#include "common/parameters.wgsl"
 
 struct RayVertex {
     position: vec3<f32>,
@@ -262,14 +268,15 @@ fn ray_hit_surface(hit: RayHit, direction: vec3<f32>, spread: f32) -> RaySurface
 
     let base_uv = ray_map_uv(material, 1u, uv, uv1);
     let base_mip = ray_cone_mip(material.textures.x, uv_area, world_area, hit.t, spread);
-    let base = ray_map(material.textures.x, base_uv, base_mip, vec4<f32>(1.0)) * material.base_color;
+    let base = ray_map(material.textures.x, base_uv, base_mip, vec4<f32>(1.0)) * material.base_color
+        * material_parameter(material.parameters.x);
     out.albedo = base.rgb;
 
     let mr_uv = ray_map_uv(material, 4u, uv, uv1);
     let mr_mip = ray_cone_mip(material.textures.z, uv_area, world_area, hit.t, spread);
     let mr = ray_map(material.textures.z, mr_uv, mr_mip, vec4<f32>(1.0));
     out.metallic = clamp(material.params.x * mr.b, 0.0, 1.0);
-    out.roughness = clamp(material.params.y * mr.g, 0.04, 1.0);
+    out.roughness = clamp(material.params.y * material_parameter(material.parameters.y).x * mr.g, 0.04, 1.0);
 
     let occlusion_uv = ray_map_uv(material, 8u, uv, uv1);
     let occlusion_mip = ray_cone_mip(material.textures.w, uv_area, world_area, hit.t, spread);
@@ -279,6 +286,7 @@ fn ray_hit_surface(hit: RayHit, direction: vec3<f32>, spread: f32) -> RaySurface
     let emissive_uv = ray_map_uv(material, 16u, uv, uv1);
     let emissive_mip = ray_cone_mip(material.extra.x, uv_area, world_area, hit.t, spread);
     out.emissive = material.emissive.rgb
+        * material_parameter(material.parameters.z).rgb
         * ray_map(material.extra.x, emissive_uv, emissive_mip, vec4<f32>(1.0)).rgb;
 
     // The normal map, with the interpolated tangent. A reflection at a distance rarely needs

@@ -141,6 +141,7 @@ fn scene(renderer: &mut Renderer, count: usize) -> World {
                     inner_angle: 0.4,
                     outer_angle: 0.7,
                     shadows: false,
+                    ..Default::default()
                 },
             ));
         } else {
@@ -151,6 +152,7 @@ fn scene(renderer: &mut Renderer, count: usize) -> World {
                     intensity: random.range(500.0, 3000.0),
                     range,
                     shadows: false,
+                    ..Default::default()
                 },
             ));
         }
@@ -168,7 +170,7 @@ fn main() {
             .expect("every GPU has the Downlevel tier");
     }
     renderer.set_post_settings(PostSettings {
-        exposure: 1.5,
+        exposure: ackee_render::Exposure::Manual(1.5),
         anti_aliasing: AntiAliasing::Taa,
         ambient_occlusion: Some(AmbientOcclusion::default()),
         ..Default::default()

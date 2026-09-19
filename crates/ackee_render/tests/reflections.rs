@@ -318,3 +318,260 @@ fn a_reflection_probe_shows_the_room_where_the_screen_cannot() {
     let up = renderer.read_reflection_probe(0, 2).expect("a probe");
     assert_eq!(up, [0.0; 4], "the face looking at the sky is empty");
 }
+
+/// Renders a world until the voxel clipmap has the scene in it, then stands probes in it and
+/// renders on: a probe traces all six faces the frame it appears, and that frame should have
+/// something to trace.
+fn render_with_probes(
+    renderer: &mut Renderer,
+    world: &mut World,
+    probes: &[(Vec3, ackee_render::ReflectionProbe)],
+) {
+    for _ in 0..12 {
+        renderer.render_world(world).unwrap();
+    }
+    for (position, probe) in probes {
+        world.spawn_bundle((Transform::from_translation(*position), *probe));
+    }
+    for _ in 0..4 {
+        renderer.render_world(world).unwrap();
+    }
+}
+
+#[test]
+fn a_scene_holds_as_many_probes_as_the_renderer_does() {
+    let Some(mut renderer) = headless_renderer() else {
+        return;
+    };
+    renderer.set_post_settings(settings(false));
+    let mut world = red_room(&mut renderer, false);
+    // Every slot filled at once, which is the most a frame ever traces and filters: the
+    // buffer of dispatches was once sized for a single probe, and a second overran it.
+    let probes: Vec<_> = (0..ackee_render::MAX_REFLECTION_PROBES)
+        .map(|slot| {
+            let x = -2.8 + 0.8 * slot as f32;
+            (
+                Vec3::new(x, 1.5, 0.0),
+                ackee_render::ReflectionProbe {
+                    half_extents: Vec3::new(0.4, 1.5, 3.5),
+                    blend: 0.1,
+                },
+            )
+        })
+        .collect();
+    render_with_probes(&mut renderer, &mut world, &probes);
+    if renderer.caps().tier != Tier::Full {
+        return;
+    }
+    for slot in 0..probes.len() {
+        // The faces that look along the room at its end walls.
+        for face in [4, 5] {
+            let colour = renderer.read_reflection_probe(slot, face).expect("a probe");
+            assert!(
+                colour[3] > 0.5 && colour[0] > 0.0,
+                "probe {slot} traced face {face}: {colour:?}"
+            );
+        }
+    }
+}
+
+/// A closed grey room, dark but for two small bright panels: one on the far wall beside the
+/// corner, so its glow falls across the edge between two of a probe's faces, and one overhead.
+/// The scene the box-filtered mips showed as quadrants of light.
+fn panel_room(renderer: &mut Renderer) -> World {
+    renderer.set_voxel_settings(VoxelSettings {
+        enabled: true,
+        ..Default::default()
+    });
+    renderer.set_probe_settings(ProbeSettings {
+        enabled: true,
+        spacing: 1.0,
+    });
+    let mut world = World::new();
+    world.spawn_bundle((
+        Transform::from_xyz(0.0, 2.0, 3.0).looking_at(Vec3::new(0.0, 1.5, -4.0), Vec3::Y),
+        Camera {
+            far: 100.0,
+            ..Default::default()
+        },
+    ));
+    let cube = renderer.upload_mesh(&MeshData::cube(1.0));
+    let grey = renderer.create_material(MaterialDesc {
+        base_color: [0.2, 0.2, 0.2, 1.0],
+        roughness: 0.6,
+        ..Default::default()
+    });
+    let panel = renderer.create_material(MaterialDesc {
+        base_color: [1.0, 1.0, 1.0, 1.0],
+        emissive: [40.0, 40.0, 40.0],
+        ..Default::default()
+    });
+    for (position, scale, material) in [
+        (Vec3::new(0.0, -0.25, 0.0), Vec3::new(8.5, 0.5, 8.5), grey),
+        (Vec3::new(0.0, 4.25, 0.0), Vec3::new(8.5, 0.5, 8.5), grey),
+        (Vec3::new(-4.25, 2.0, 0.0), Vec3::new(0.5, 4.0, 8.5), grey),
+        (Vec3::new(4.25, 2.0, 0.0), Vec3::new(0.5, 4.0, 8.5), grey),
+        (Vec3::new(0.0, 2.0, -4.25), Vec3::new(8.5, 4.0, 0.5), grey),
+        (Vec3::new(0.0, 2.0, 4.25), Vec3::new(8.5, 4.0, 0.5), grey),
+        (Vec3::new(3.0, 2.0, -3.9), Vec3::new(1.0, 1.0, 0.25), panel),
+        (Vec3::new(-1.0, 3.9, 1.0), Vec3::new(1.0, 0.25, 1.0), panel),
+    ] {
+        world.spawn_bundle((
+            Transform::from_translation(position).with_scale(scale),
+            MeshRenderer {
+                mesh: cube,
+                material,
+            },
+        ));
+    }
+    world
+}
+
+/// The direction a point of a cube face looks along, in the face's own coordinates (-1 to 1
+/// across it, and beyond where a step has left the face), as reflection_probe.wgsl lays the
+/// faces out.
+fn face_direction(face: u32, a: [f32; 2]) -> Vec3 {
+    match face {
+        0 => Vec3::new(1.0, -a[1], -a[0]),
+        1 => Vec3::new(-1.0, -a[1], a[0]),
+        2 => Vec3::new(a[0], 1.0, a[1]),
+        3 => Vec3::new(a[0], -1.0, -a[1]),
+        4 => Vec3::new(a[0], -a[1], 1.0),
+        _ => Vec3::new(-a[0], -a[1], -1.0),
+    }
+}
+
+/// The face and texel a direction lands in: `face_direction` the other way.
+fn texel_towards(d: Vec3, size: u32) -> (u32, u32, u32) {
+    let (x, y, z) = (d.x.abs(), d.y.abs(), d.z.abs());
+    let (face, a) = if x >= y && x >= z {
+        if d.x > 0.0 {
+            (0, [-d.z / x, -d.y / x])
+        } else {
+            (1, [d.z / x, -d.y / x])
+        }
+    } else if y >= z {
+        if d.y > 0.0 {
+            (2, [d.x / y, d.z / y])
+        } else {
+            (3, [d.x / y, -d.z / y])
+        }
+    } else if d.z > 0.0 {
+        (4, [d.x / z, -d.y / z])
+    } else {
+        (5, [-d.x / z, -d.y / z])
+    };
+    let texel = |a: f32| (((a + 1.0) * 0.5 * size as f32) as u32).min(size - 1);
+    (face, texel(a[0]), texel(a[1]))
+}
+
+#[test]
+fn a_probes_rough_mips_carry_a_glow_across_the_faces_edges() {
+    let Some(mut renderer) = headless_renderer() else {
+        return;
+    };
+    renderer.set_post_settings(settings(false));
+    let mut world = panel_room(&mut renderer);
+    let probe = ackee_render::ReflectionProbe {
+        half_extents: Vec3::new(4.0, 2.0, 4.0),
+        blend: 0.5,
+    };
+    render_with_probes(
+        &mut renderer,
+        &mut world,
+        &[(Vec3::new(0.0, 2.0, 0.0), probe)],
+    );
+    save(
+        &renderer.read_pixels().unwrap(),
+        "reflection_probe_panels.png",
+    );
+    if renderer.caps().tier != Tier::Full {
+        return;
+    }
+    let luminance = |texel: &[f32; 4]| 0.2126 * texel[0] + 0.7152 * texel[1] + 0.0722 * texel[2];
+    for mip in 0..ackee_render::REFLECTION_PROBE_MIPS {
+        let size = ackee_render::REFLECTION_PROBE_SIZE >> mip;
+        let faces: Vec<Vec<f32>> = (0..6)
+            .map(|face| {
+                let texels = renderer
+                    .read_reflection_probe_mip(0, face, mip)
+                    .expect("a probe");
+                assert_eq!(texels.len(), (size * size) as usize);
+                texels.iter().map(luminance).collect()
+            })
+            .collect();
+        save(
+            &strip(&faces, size),
+            &format!("reflection_probe_mip{mip}.png"),
+        );
+        // The mips a rough wall reads: roughness 0.5 and up. The ones before them are as sharp
+        // as what they show.
+        if mip < 2 {
+            continue;
+        }
+        let at = |face: u32, x: u32, y: u32| faces[face as usize][(y * size + x) as usize];
+        let brightest = faces.iter().flatten().fold(0.0f32, |a, b| a.max(*b));
+        assert!(brightest > 0.05, "mip {mip} sees the panels: {brightest}");
+        // The biggest step between neighbouring texels within a face, and the biggest between
+        // texels that are neighbours across an edge.
+        let mut within = 0.0f32;
+        let mut across = 0.0f32;
+        let texels = 0..size as i32;
+        for face in 0..6 {
+            for y in 0..size {
+                for x in 0..size {
+                    let here = at(face, x, y);
+                    for (dx, dy) in [(1, 0), (0, 1), (-1, 0), (0, -1)] {
+                        let (nx, ny) = (x as i32 + dx, y as i32 + dy);
+                        if texels.contains(&nx) && texels.contains(&ny) {
+                            within = within.max((here - at(face, nx as u32, ny as u32)).abs());
+                            continue;
+                        }
+                        // One texel out past the edge, as a direction, lands in the texel
+                        // that touches this one on the face next door.
+                        let a = [
+                            (nx as f32 + 0.5) / size as f32 * 2.0 - 1.0,
+                            (ny as f32 + 0.5) / size as f32 * 2.0 - 1.0,
+                        ];
+                        let (other, ox, oy) = texel_towards(face_direction(face, a), size);
+                        assert_ne!(other, face, "a step off a face leaves it");
+                        across = across.max((here - at(other, ox, oy)).abs());
+                    }
+                }
+            }
+        }
+        // A lobe this wide cannot change by much of its peak from one texel to the next. A
+        // box filter of each face alone fails both of these: a panel is a texel or two at full
+        // strength beside ones at none, and the face next door never heard of it.
+        assert!(
+            within < 0.5 * brightest,
+            "mip {mip} is smooth within a face: a step of {within} under a peak of {brightest}"
+        );
+        assert!(
+            across <= within * 1.5 + 0.02 * brightest,
+            "mip {mip}'s faces agree along their edges: {across} across against {within} within"
+        );
+    }
+}
+
+/// A mip's six faces side by side, the brightest texel white, for looking at.
+fn strip(faces: &[Vec<f32>], size: u32) -> ImageData {
+    let brightest = faces.iter().flatten().fold(1e-6f32, |a, b| a.max(*b));
+    let scale = 16;
+    let (width, height) = (size * scale * 6, size * scale);
+    let mut rgba8 = Vec::with_capacity((width * height * 4) as usize);
+    for y in 0..height {
+        for x in 0..width {
+            let face = (x / (size * scale)) as usize;
+            let texel = (y / scale) * size + (x / scale) % size;
+            let value = (faces[face][texel as usize] / brightest).sqrt();
+            let byte = (value * 255.0) as u8;
+            rgba8.extend_from_slice(&[byte, byte, byte, 255]);
+        }
+    }
+    ImageData {
+        width,
+        height,
+        rgba8,
+    }
+}

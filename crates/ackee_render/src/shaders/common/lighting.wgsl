@@ -1354,9 +1354,14 @@ fn probe_reflection(position: vec3<f32>, direction: vec3<f32>, roughness: f32) -
         / max(abs(direction), vec3<f32>(1e-4));
     let travel = min(to_edge.x, min(to_edge.y, to_edge.z));
     let corrected = position + direction * travel - probe.position.xyz;
-    // Roughness picks the mip, as it does for the sky's cube map.
-    let mip = clamp(roughness, 0.0, 1.0) * 5.0;
-    let probed = textureSampleLevel(reflection_cubes, environment_sampler, corrected, best, mip);
+    // Roughness picks the mip, as it does for the sky's cube map: the probe's mips are
+    // prefiltered for roughness 0 to 1 in even steps (reflection_probe.wgsl), and the sampler
+    // blends between the two nearest.
+    let mip = clamp(roughness, 0.0, 1.0) * f32(textureNumLevels(reflection_cubes) - 1u);
+    var probed = textureSampleLevel(reflection_cubes, environment_sampler, corrected, best, mip);
+    // Filtering weighted the colour by the alpha beside it, a ray that met nothing having left
+    // zero in both; the alpha is applied once, by whoever blends this in.
+    probed = vec4<f32>(probed.rgb / max(probed.a, 1e-4), probed.a);
     // Fade out over the last stretch inside the box, so leaving one doesn't pop, and where the
     // probe's own rays met nothing (its alpha), so the sky shows through instead of a hole.
     let inside = probe.extents.xyz - abs(position - probe.position.xyz);

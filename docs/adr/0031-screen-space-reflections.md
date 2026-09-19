@@ -74,15 +74,25 @@ back to a skybox the room cannot see.
   scene six times from where it stands — six cameras, six passes, the forward pipeline
   reentered, and a result that is only as fresh as its capture. The voxel clipmap is already
   the scene around the camera with the light in it, and `voxel_trace` marches it, so a face is
-  32 × 32 rays (about 6,000 for a whole probe, against the 65,000 the DDGI probes already
+  64 × 64 rays (about 25,000 for a whole probe, against the 65,000 the DDGI probes already
   trace each frame) and it *follows the scene*. The resolution is the voxels', not the
   triangles'; behind a screen-space trace that is the right trade.
 - One face of one probe is retraced a frame, round robin, so the cost is flat however many
   probes a scene has. A probe traces all six the first time it appears, or a scene would open
   with black mirrors.
-- The mip chain is a box filter of the level above, not the GGX prefilter the sky's cube map
-  gets on the CPU. At a voxel's resolution, behind a screen-space trace, the difference is not
-  what anyone will notice.
+- **The mips are a GGX prefilter, as the sky's cube map's are**, run on the GPU: five of them,
+  64² down to 4² a face, for roughness 0 to 1 in even steps. The rays land in a second cube
+  that is box filtered down to one texel and never shaded from; each texel of a prefiltered
+  mip gathers 64 to 256 importance samples out of it *by direction*, each at the mip as wide
+  as its share of the lobe. A retraced face refilters its whole probe, since a rough lobe on
+  any face reaches into it (about 700,000 texture samples, all told).
+
+  This was first a 2 × 2 box filter of each face on its own, down to a single texel, on the
+  reasoning that nobody would notice behind a screen-space trace. With reflections off, in a
+  dark room with a few bright panels, everybody did: a wall of roughness 0.6 read 4 × 4
+  faces that knew nothing of each other, a panel was one texel at full strength beside
+  texels at none, and the room came out in quadrants of light with seams between them. The
+  last mip stops at 4² for the same reason: six texels can only be blended three at a time.
 - **Parallax:** the reflection ray is intersected with the probe's box and the cube map is read
   toward that point, not toward infinity — otherwise a mirror on a wall shows the room from the
   probe's position rather than its own.

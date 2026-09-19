@@ -123,7 +123,7 @@ fn importance_sample_ggx(xi: vec2<f32>, n: vec3<f32>, a: f32) -> vec3<f32> {
 // by direction out of the whole cube, not out of the face being written, so it carries across
 // a face's edge as if the edge were not there -- a box filter of each face on its own leaves a
 // rough wall reading four-texel faces that disagree along every edge, which a room with a few
-// bright panels in it shows as quadrants of light. All six faces in one dispatch, down z.
+// bright panels in it shows as hard blocks of light. All six faces in one dispatch, down z.
 @compute @workgroup_size(8, 8, 1)
 fn cs_filter(@builtin(global_invocation_id) id: vec3<u32>) {
     let size = face.face.y;

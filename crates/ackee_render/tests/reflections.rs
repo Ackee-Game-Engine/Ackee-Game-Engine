@@ -377,7 +377,7 @@ fn a_scene_holds_as_many_probes_as_the_renderer_does() {
 
 /// A closed grey room, dark but for two small bright panels: one on the far wall beside the
 /// corner, so its glow falls across the edge between two of a probe's faces, and one overhead.
-/// The scene the box-filtered mips showed as quadrants of light.
+/// The scene the box-filtered mips showed as hard blocks of light.
 fn panel_room(renderer: &mut Renderer) -> World {
     renderer.set_voxel_settings(VoxelSettings {
         enabled: true,
@@ -574,4 +574,134 @@ fn strip(faces: &[Vec<f32>], size: u32) -> ImageData {
         height,
         rgba8,
     }
+}
+
+/// A shaft of four glowing walls, each its own colour, over a mirror floor seen from straight
+/// above: a floor's reflection heads up and out toward whichever wall is on its side of the
+/// picture, so the four sides of the frame take every sign a reflected ray's x and z can have.
+fn coloured_shaft(renderer: &mut Renderer) -> World {
+    renderer.set_voxel_settings(VoxelSettings {
+        enabled: true,
+        ..Default::default()
+    });
+    renderer.set_probe_settings(ProbeSettings {
+        enabled: true,
+        spacing: 1.0,
+    });
+    let mut world = World::new();
+    // Looking down, with -Z up the screen: +X is to the right and +Z at the bottom.
+    world.spawn_bundle((
+        Transform::from_xyz(0.0, 1.0, 0.0).looking_at(Vec3::ZERO, Vec3::NEG_Z),
+        Camera {
+            far: 100.0,
+            ..Default::default()
+        },
+    ));
+    let cube = renderer.upload_mesh(&MeshData::cube(1.0));
+    let mirror = renderer.create_material(MaterialDesc {
+        base_color: [0.9, 0.9, 0.9, 1.0],
+        metallic: 1.0,
+        roughness: 0.1,
+        ..Default::default()
+    });
+    world.spawn_bundle((
+        Transform::from_xyz(0.0, -0.25, 0.0).with_scale(Vec3::new(4.0, 0.5, 4.0)),
+        MeshRenderer {
+            mesh: cube,
+            material: mirror,
+        },
+    ));
+    for (position, scale, colour) in [
+        (
+            Vec3::new(1.75, 3.0, 0.0),
+            Vec3::new(0.5, 6.0, 4.0),
+            [4.0, 0.0, 0.0],
+        ),
+        (
+            Vec3::new(-1.75, 3.0, 0.0),
+            Vec3::new(0.5, 6.0, 4.0),
+            [0.0, 4.0, 0.0],
+        ),
+        (
+            Vec3::new(0.0, 3.0, 1.75),
+            Vec3::new(4.0, 6.0, 0.5),
+            [0.0, 0.0, 4.0],
+        ),
+        (
+            Vec3::new(0.0, 3.0, -1.75),
+            Vec3::new(4.0, 6.0, 0.5),
+            [4.0, 4.0, 0.0],
+        ),
+    ] {
+        let material = renderer.create_material(MaterialDesc {
+            base_color: [0.0, 0.0, 0.0, 1.0],
+            emissive: colour,
+            ..Default::default()
+        });
+        world.spawn_bundle((
+            Transform::from_translation(position).with_scale(scale),
+            MeshRenderer {
+                mesh: cube,
+                material,
+            },
+        ));
+    }
+    world
+}
+
+#[test]
+fn a_probes_reflection_heads_the_way_the_ray_does_on_every_side() {
+    let Some(mut renderer) = headless_renderer() else {
+        return;
+    };
+    renderer.set_post_settings(settings(false));
+    let mut world = coloured_shaft(&mut renderer);
+    // A little bigger than the shaft, so the floor is inside the box and not on its edge,
+    // where a probe has faded out.
+    let probe = ackee_render::ReflectionProbe {
+        half_extents: Vec3::new(1.75, 3.25, 1.75),
+        blend: 0.2,
+    };
+    render_with_probes(
+        &mut renderer,
+        &mut world,
+        &[(Vec3::new(0.0, 3.0, 0.0), probe)],
+    );
+    let image = renderer.read_pixels().unwrap();
+    save(&image, "reflection_probe_parallax.png");
+    if renderer.caps().tier != Tier::Full {
+        return;
+    }
+    // The parallax correction once divided a signed distance by an unsigned speed, and a ray
+    // heading down an axis was sent backwards through the floor: right of the middle the floor
+    // showed the right wall, and left of it anything but the left one.
+    let [right, left, bottom, top] = [
+        image.pixel(WIDTH - 20, HEIGHT / 2),
+        image.pixel(20, HEIGHT / 2),
+        image.pixel(WIDTH / 2, HEIGHT - 12),
+        image.pixel(WIDTH / 2, 12),
+    ]
+    .map(|pixel| {
+        [
+            i32::from(pixel[0]),
+            i32::from(pixel[1]),
+            i32::from(pixel[2]),
+        ]
+    });
+    assert!(
+        right[0] > right[1] + 40 && right[0] > right[2] + 40,
+        "toward +X the floor mirrors the red wall: {right:?}"
+    );
+    assert!(
+        left[1] > left[0] + 40 && left[1] > left[2] + 40,
+        "toward -X the floor mirrors the green wall: {left:?}"
+    );
+    assert!(
+        bottom[2] > bottom[0] + 40 && bottom[2] > bottom[1] + 40,
+        "toward +Z the floor mirrors the blue wall: {bottom:?}"
+    );
+    assert!(
+        top[0] > top[2] + 40 && top[1] > top[2] + 40,
+        "toward -Z the floor mirrors the yellow wall: {top:?}"
+    );
 }

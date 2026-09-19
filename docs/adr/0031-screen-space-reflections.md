@@ -91,11 +91,19 @@ back to a skybox the room cannot see.
   reasoning that nobody would notice behind a screen-space trace. With reflections off, in a
   dark room with a few bright panels, everybody did: a wall of roughness 0.6 read 4 × 4
   faces that knew nothing of each other, a panel was one texel at full strength beside
-  texels at none, and the room came out in quadrants of light with seams between them. The
+  texels at none, and the room came out in hard blocks of light with seams between them. The
   last mip stops at 4² for the same reason: six texels can only be blended three at a time.
 - **Parallax:** the reflection ray is intersected with the probe's box and the cube map is read
   toward that point, not toward infinity — otherwise a mirror on a wall shows the room from the
-  probe's position rather than its own.
+  probe's position rather than its own. The distance to the box's side is taken per axis with
+  the ray's sign out of both the distance and the speed; the first version left it in the
+  distance alone, a ray heading down any axis went *backwards* through the surface, and a wall
+  came out in four differently lit quadrants around the point facing the camera. A test now
+  looks down a shaft of four coloured walls at a mirror and wants each side of the frame to
+  show its own.
+- A probe has faded to nothing at its box's edge, so **a box drawn along a room's walls shows
+  on none of them**: make it the room and a little of the walls, and keep `blend` under the
+  margin.
 - The smallest box containing a surface wins, so a probe inside another nests the way a level
   expects; a probe fades out over the last `blend` metres inside its box, and where its own
   rays met nothing (the face's alpha) the sky shows through instead of a hole.

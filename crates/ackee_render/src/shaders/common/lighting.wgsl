@@ -1349,8 +1349,13 @@ fn probe_reflection(position: vec3<f32>, direction: vec3<f32>, roughness: f32) -
         return vec4<f32>(0.0);
     }
     let probe = reflection_probes.probes[best];
-    // Where the ray leaves the box, seen from the probe: the parallax correction.
-    let to_edge = (sign(direction) * probe.extents.xyz - (position - probe.position.xyz))
+    // Where the ray leaves the box, seen from the probe: the parallax correction. Each axis is
+    // the distance to the side the ray is heading for, over its speed along that axis, with
+    // the sign taken out of both. Dividing the signed distance by the unsigned speed, as this
+    // once did, makes the distance negative wherever the ray heads down an axis: the smallest
+    // of the three then sent it backwards through the surface, and a wall came out in four
+    // differently lit quadrants around the point that reflects straight back at the camera.
+    let to_edge = (probe.extents.xyz - sign(direction) * (position - probe.position.xyz))
         / max(abs(direction), vec3<f32>(1e-4));
     let travel = min(to_edge.x, min(to_edge.y, to_edge.z));
     let corrected = position + direction * travel - probe.position.xyz;

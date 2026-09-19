@@ -53,6 +53,8 @@ Each sample is the same game written twice, and CI checks that both versions pla
 
 **The villa** (photoreal rendering): [samples/villa_cpp](samples/villa_cpp/src) and [samples/villa_rust](samples/villa_rust/src/lib.rs), sharing [samples/villa_assets](samples/villa_assets/level.ron). A terrace at golden hour under a computed sky: volumetric shafts through a colonnade, soft and contact shadows, the glTF material extensions one prop at a time, a rect panel and an IES downlight indoors, a render volume across the doorway and a physical camera pulling focus.
 
+![The villa sample](docs/book/src/images/villa.png)
+
 **The character studio** (characters): [samples/character_cpp](samples/character_cpp/src) and [samples/character_rust](samples/character_rust/src/lib.rs), sharing [samples/character_assets](samples/character_assets/level.ron). A procedural skinned figure — body, face, hair and clothes, with baked colour, normal, roughness and occlusion maps — turning under a three-point studio rig with image-based lighting, shadows, ambient occlusion and TAA.
 
 **Graph interop** (visual scripting): [samples/graph_interop_cpp](samples/graph_interop_cpp/src) and [samples/graph_interop_rust](samples/graph_interop_rust/src/lib.rs), sharing the door graphs in [samples/graph_interop_assets](samples/graph_interop_assets/graphs). A native keypad that graphs call and listen to, and that calls the graph back.

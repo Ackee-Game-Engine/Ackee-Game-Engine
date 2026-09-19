@@ -355,6 +355,8 @@ Assets: `samples/character_assets`.
 target/debug/ackee run samples/villa_rust
 ```
 
+![The villa](images/villa.png)
+
 Nothing to press. The villa drives itself — the camera dollies along the terrace and pulls focus from the colonnade to the robot, the robot walks in and out through the doorway, the ceiling fan turns — and all three are functions of the elapsed time, so every run is the same run. It is a sample to look at rather than to play, which is the point: everything in the frame is the renderer doing its work, and none of it is scripted.
 
 What to look for, roughly in the order the phase built it:

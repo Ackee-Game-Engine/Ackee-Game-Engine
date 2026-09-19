@@ -587,9 +587,22 @@ pub(super) fn event(
     registry: &NodeRegistry,
     rest: &str,
     settings: &BTreeMap<String, PropertyLiteral>,
+    ctx: &GraphContext<'_>,
 ) -> Result<NodeDef, ResolveError> {
     let key = format!("event.{rest}");
     match rest {
+        // The only entry point of an animation graph, and unknown anywhere else.
+        "Evaluate" if ctx.asset.is_animation() => Ok(def(
+            &key,
+            "Evaluate",
+            "Animation",
+            NodeKind::Entry,
+            vec![
+                PinDef::exec_out("then"),
+                PinDef::output("DeltaSeconds", TypeDesc::F32),
+            ],
+            NodeOp::Event(EventOp::Evaluate),
+        )),
         "InputPressed" | "InputReleased" => {
             let action = setting(
                 settings,
@@ -659,6 +672,7 @@ fn param_pins(
                 dir,
                 match &p.ty {
                     PinType::Exec => PinKind::Exec,
+                    PinType::Pose => PinKind::Pose,
                     PinType::Wildcard => {
                         let kind = PinKind::Wildcard(Wildcard::any(group));
                         group = group.saturating_add(1);

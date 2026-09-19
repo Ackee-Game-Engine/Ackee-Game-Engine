@@ -8,7 +8,7 @@ use ackee_reflect::FunctionFlags;
 
 use super::{
     EventOp, GraphContext, NodeDef, NodeKind, NodeOp, NodeRegistry, PinDir, PinKind, ResolveError,
-    custom_events,
+    animation, custom_events,
 };
 use crate::asset::{GraphAsset, GraphBody, GraphKind, NodeId, literal_value};
 use crate::diagnostic::{Diagnostic, Location, Section};
@@ -52,6 +52,7 @@ impl GraphAsset {
                         EventOp::Tick => Some("Tick".to_owned()),
                         EventOp::FixedTick => Some("FixedTick".to_owned()),
                         EventOp::EndPlay => Some("EndPlay".to_owned()),
+                        EventOp::Evaluate => Some("Evaluate".to_owned()),
                         EventOp::Custom(name) => Some(format!("custom event `{name}`")),
                         EventOp::RepNotify(name) => Some(format!("RepNotify of `{name}`")),
                         _ => None,
@@ -75,6 +76,10 @@ impl GraphAsset {
                         Some(p) => match &p.kind {
                             PinKind::Exec => out
                                 .push(Diagnostic::error(there(), "an execution pin has no value")),
+                            PinKind::Pose => out.push(Diagnostic::error(
+                                there(),
+                                "a pose pin has no value: leave it for the rest pose",
+                            )),
                             PinKind::Value(ty) => {
                                 if literal_value(Some(literal), ty).is_none() {
                                     out.push(Diagnostic::error(
@@ -131,19 +136,100 @@ impl GraphAsset {
                 ));
             }
         }
+        if self.is_animation() {
+            self.check_animation_nodes(registry, &mut out);
+        }
         out
+    }
+
+    /// An animation graph has one Output Pose node, and its State Machine nodes name machines
+    /// it has.
+    fn check_animation_nodes(&self, registry: &NodeRegistry, out: &mut Vec<Diagnostic>) {
+        let mut outputs = 0;
+        for (section, body) in self.bodies() {
+            let ctx = GraphContext::new(self, &section);
+            for node in body.nodes() {
+                let Ok(def) = registry.resolve(node, &ctx) else {
+                    continue;
+                };
+                let NodeOp::Anim(op) = &def.op else { continue };
+                if op.native == animation::OUTPUT_NATIVE {
+                    outputs += 1;
+                }
+                if let Some(machine) = &op.machine
+                    && self.state_machine(machine).is_none()
+                {
+                    out.push(Diagnostic::error(
+                        Location::section(section.clone()).node(node.id),
+                        format!("this graph has no state machine `{machine}`"),
+                    ));
+                }
+            }
+        }
+        if outputs != 1 {
+            out.push(Diagnostic::error(
+                Location::asset(),
+                format!("an animation graph has exactly one Output Pose node, not {outputs}"),
+            ));
+        }
+    }
+}
+
+/// Whether a node may sit in an animation graph at all. An animation graph reads parameters
+/// and produces a pose, deterministically, so nothing that waits, talks to entities or sends
+/// a message over the network belongs in one.
+pub(super) fn allowed_in_animation(def: &NodeDef) -> bool {
+    if def.key.starts_with("native.") {
+        return false;
+    }
+    match &def.op {
+        NodeOp::Event(op) => *op == EventOp::Evaluate,
+        NodeOp::Latent(_)
+        | NodeOp::SetVariable(_)
+        | NodeOp::CallRpc { .. }
+        | NodeOp::CallComponent { .. }
+        | NodeOp::GetField { .. }
+        | NodeOp::SetField { .. }
+        | NodeOp::Net(_)
+        | NodeOp::CallNative(_) => false,
+        _ => true,
     }
 }
 
 /// Why a node can't be where it is, if it can't.
 fn placement(asset: &GraphAsset, ctx: &GraphContext<'_>, def: &NodeDef) -> Option<String> {
     let is_component = asset.kind == GraphKind::Component;
+    if asset.is_animation() && !allowed_in_animation(def) {
+        return Some(match &def.op {
+            NodeOp::SetVariable(name) => format!(
+                "`{name}` is a parameter of the animation graph: the engine sets it, the graph \
+                 reads it"
+            ),
+            NodeOp::Event(_) => {
+                "an animation graph has one event, Evaluate, and no others".to_owned()
+            }
+            NodeOp::Latent(_) => {
+                "an animation graph is evaluated in one tick: latent nodes can't wait in one"
+                    .to_owned()
+            }
+            _ => format!(
+                "`{}` doesn't belong in an animation graph, which only reads parameters and \
+                 builds a pose",
+                def.title
+            ),
+        });
+    }
     match &def.op {
+        NodeOp::Anim(_) | NodeOp::RestPose if !asset.is_animation() => {
+            Some("pose nodes belong in animation graphs".into())
+        }
         NodeOp::Event(_) if !ctx.in_event_graph() => Some("events belong in event graphs".into()),
         NodeOp::Latent(_) if matches!(ctx.section, Section::Function(_)) => {
             Some("functions run to completion: latent nodes belong in event graphs".into())
         }
-        NodeOp::GetVariable(_) | NodeOp::SetVariable(_) | NodeOp::Event(_) if !is_component => {
+        NodeOp::GetVariable(_) | NodeOp::SetVariable(_) | NodeOp::Event(_)
+            if !is_component && !asset.is_animation() =>
+        {
             Some("only components have variables and events".into())
         }
         NodeOp::SetVariable(_) | NodeOp::SetLocal(_) | NodeOp::SetField { .. }

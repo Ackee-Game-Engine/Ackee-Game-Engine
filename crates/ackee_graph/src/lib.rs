@@ -23,6 +23,12 @@
 //!   [`RuntimeError`]s that name the node.
 //! - [`fuzzing`]: fuzz targets for the loader, compiler and VM, with seeds and mutations.
 //!
+//! Phase 20 adds animation graphs ([`GraphKind::Animation`], `*.animgraph.ron`): the same
+//! files, compiler, VM and editor, with a pose pin type. A pose pin carries a handle, not a
+//! pose, so running the graph builds an expression tree in the host through `anim.*` native
+//! calls and the engine evaluates only what the output pose reaches. See
+//! [`registry::animation_nodes`] for the pose nodes and [`vm::evaluate`] for running one.
+//!
 //! The crate has no UI and no `unsafe`, and builds for the web.
 
 #![forbid(unsafe_code)]
@@ -39,16 +45,17 @@ mod validate;
 
 pub use ackee_scene::format::PropertyLiteral;
 pub use asset::{
-    Comment, EventGraph, Function, FunctionFlag, GRAPH_EXTENSION, GRAPH_VERSION, GraphAsset,
-    GraphBody, GraphError, GraphKind, Link, Local, Macro, Node, NodeId, Param, PinRef,
-    QuantizationDesc, Variable, VariableFlag,
+    ANIMATION_GRAPH_EXTENSION, Comment, EventGraph, Function, FunctionFlag, GRAPH_EXTENSION,
+    GRAPH_VERSION, GraphAsset, GraphBody, GraphError, GraphKind, Link, Local, Macro, Node, NodeId,
+    Param, PinRef, QuantizationDesc, State, StateMachine, Transition, Variable, VariableFlag,
 };
 pub use compile::{CompileOutput, CompiledGraph, compile};
 pub use diagnostic::{Diagnostic, Location, Section, Severity};
 pub use registry::{
-    Accepts, CatalogEntry, ComponentDesc, CustomEvent, EventOp, FlowOp, GraphContext, LatentOp,
-    MathFn, MathOp, NetQuery, NodeDef, NodeKind, NodeOp, NodeRegistry, PinDef, PinDir, PinKind,
-    ResolveError, RpcKind, Wildcard, custom_events,
+    Accepts, AnimOp, AnimPin, AnimSetting, AnimValue, AnimationNode, CatalogEntry, ComponentDesc,
+    CustomEvent, EventOp, FlowOp, GraphContext, LatentOp, MathFn, MathOp, NetQuery, NodeDef,
+    NodeKind, NodeOp, NodeRegistry, PinDef, PinDir, PinKind, ResolveError, RpcKind, SettingKind,
+    Wildcard, animation_nodes, custom_events,
 };
-pub use types::{PinType, TypeError, TypeExpr, is_identifier};
+pub use types::{POSE, PinType, TypeError, TypeExpr, is_identifier};
 pub use vm::{Host, Instance, Program, RuntimeError, Value};

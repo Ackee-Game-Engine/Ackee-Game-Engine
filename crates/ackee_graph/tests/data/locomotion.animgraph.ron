@@ -1,0 +1,106 @@
+(
+    version: 1,
+    kind: Animation,
+    variables: [
+        (name: "speed", type: "f32", range: Some((0.0, 6.0)), tooltip: Some("Metres per second")),
+        (name: "is_moving", type: "bool"),
+    ],
+    state_machines: [
+        (
+            name: "Locomotion",
+            entry: "Idle",
+            states: [
+                (name: "Idle", pose: "IdlePose"),
+                (name: "Move", pose: "MovePose"),
+            ],
+            transitions: [
+                (from: "Idle", to: "Move", condition: "IsMoving", duration: 0.2),
+                (from: "Move", to: "Idle", condition: "IsStill", duration: 0.25, priority: 1),
+            ],
+        ),
+    ],
+    event_graphs: [
+        (
+            name: "EventGraph",
+            nodes: [
+                (id: 1, key: "event.Evaluate", pos: (0.0, 0.0)),
+                (id: 2, key: "anim.StateMachine", pos: (280.0, 120.0), settings: {"machine": "Locomotion"}),
+                (id: 3, key: "anim.Output", pos: (600.0, 0.0)),
+            ],
+            links: [
+                (from: (1, "then"), to: (3, "exec")),
+                (from: (2, "Pose"), to: (3, "Pose")),
+            ],
+        ),
+    ],
+    functions: [
+        (
+            name: "IdlePose",
+            outputs: [
+                (name: "Pose", type: "pose"),
+            ],
+            flags: [pure],
+            nodes: [
+                (id: 1, key: "function.Entry", pos: (0.0, 0.0)),
+                (id: 2, key: "anim.Clip", pos: (240.0, 120.0), pins: {"Clip": "idle"}),
+                (id: 3, key: "function.Return", pos: (560.0, 0.0)),
+            ],
+            links: [
+                (from: (1, "then"), to: (3, "exec")),
+                (from: (2, "Pose"), to: (3, "Pose")),
+            ],
+        ),
+        (
+            name: "MovePose",
+            outputs: [
+                (name: "Pose", type: "pose"),
+            ],
+            flags: [pure],
+            nodes: [
+                (id: 1, key: "function.Entry", pos: (0.0, 0.0)),
+                (id: 2, key: "self.get.speed", pos: (0.0, 200.0)),
+                (id: 3, key: "anim.BlendSpace1D", pos: (240.0, 120.0), settings: {"samples": [{"clip": "walk", "position": 1.5}, {"clip": "run", "position": 5.0}]}),
+                (id: 4, key: "function.Return", pos: (560.0, 0.0)),
+            ],
+            links: [
+                (from: (1, "then"), to: (4, "exec")),
+                (from: (2, "Value"), to: (3, "X")),
+                (from: (3, "Pose"), to: (4, "Pose")),
+            ],
+        ),
+        (
+            name: "IsMoving",
+            outputs: [
+                (name: "Result", type: "bool"),
+            ],
+            flags: [pure],
+            nodes: [
+                (id: 1, key: "function.Entry", pos: (0.0, 0.0)),
+                (id: 2, key: "self.get.is_moving", pos: (160.0, 120.0)),
+                (id: 3, key: "function.Return", pos: (480.0, 0.0)),
+            ],
+            links: [
+                (from: (1, "then"), to: (3, "exec")),
+                (from: (2, "Value"), to: (3, "Result")),
+            ],
+        ),
+        (
+            name: "IsStill",
+            outputs: [
+                (name: "Result", type: "bool"),
+            ],
+            flags: [pure],
+            nodes: [
+                (id: 1, key: "function.Entry", pos: (0.0, 0.0)),
+                (id: 2, key: "self.get.is_moving", pos: (160.0, 120.0)),
+                (id: 3, key: "logic.Not", pos: (320.0, 120.0)),
+                (id: 4, key: "function.Return", pos: (480.0, 0.0)),
+            ],
+            links: [
+                (from: (1, "then"), to: (4, "exec")),
+                (from: (2, "Value"), to: (3, "Value")),
+                (from: (3, "Result"), to: (4, "Result")),
+            ],
+        ),
+    ],
+)

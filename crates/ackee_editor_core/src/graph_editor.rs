@@ -4,6 +4,10 @@
 //! boxes, copy and paste as RON, collapsing a selection into a function, variables,
 //! functions and event graphs, references, compiling, and searching the node registry.
 //!
+//! An animation graph (`*.animgraph.ron`) is the same document with pose pins, which join
+//! pose pins only, and state machines, whose states and transitions are edited through the
+//! same undo history as everything else.
+//!
 //! Operations that need to know what a node is take the [`NodeRegistry`] of the loaded game
 //! (`ScriptHost::graph_registry`); the graph's own variables, functions and macros come from
 //! the document itself.
@@ -15,7 +19,7 @@ use ackee_engine::graph::compile::implicit_conversion;
 use ackee_engine::graph::{
     CatalogEntry, Comment, Diagnostic, EventGraph, Function, GraphAsset, GraphBody, GraphContext,
     GraphKind, Link, Node, NodeDef, NodeId, NodeKind, NodeRegistry, Param, PinDir, PinKind, PinRef,
-    PinType, PropertyLiteral, Section, TypeExpr, Variable,
+    PinType, PropertyLiteral, Section, State, StateMachine, Transition, TypeExpr, Variable,
 };
 use serde::{Deserialize, Serialize};
 
@@ -100,6 +104,7 @@ pub fn section_name(section: &Section) -> String {
         Section::Function(name) => format!("function `{name}`"),
         Section::Macro(name) => format!("macro `{name}`"),
         Section::Variable(name) => format!("variable `{name}`"),
+        Section::StateMachine(name) => format!("state machine `{name}`"),
         Section::Asset => "asset".into(),
     }
 }
@@ -109,6 +114,10 @@ pub fn pins_connect(from: &PinKind, to: &PinKind) -> bool {
     match (from, to) {
         (PinKind::Exec, PinKind::Exec) => true,
         (PinKind::Exec, _) | (_, PinKind::Exec) => false,
+        // A pose is a handle into the animator's arena, so it converts to nothing and a
+        // wildcard can't take one either.
+        (PinKind::Pose, PinKind::Pose) => true,
+        (PinKind::Pose, _) | (_, PinKind::Pose) => false,
         (PinKind::Wildcard(_), _) | (_, PinKind::Wildcard(_)) => true,
         (PinKind::Value(a), PinKind::Value(b)) => a == b || implicit_conversion(a, b),
     }
@@ -856,10 +865,16 @@ impl GraphDocument {
         if exec_out.len() > 1 {
             return Err("the selection has more than one execution wire out".into());
         }
-        let value_type = |a: &PinRef, b: &PinRef| -> Result<TypeExpr, String> {
+        let value_type = |a: &PinRef, b: &PinRef| -> Result<PinType, String> {
             for (pin, dir) in [(a, PinDir::Out), (b, PinDir::In)] {
-                if let Some(PinKind::Value(ty)) = pin_kind(pin, dir) {
-                    return Ok(TypeExpr::from_desc(&ty));
+                match pin_kind(pin, dir) {
+                    Some(PinKind::Value(ty)) => {
+                        return Ok(PinType::Value(TypeExpr::from_desc(&ty)));
+                    }
+                    // A pose crosses the boundary as a pose: the new function takes or
+                    // returns one, which only an animation graph's functions may.
+                    Some(PinKind::Pose) => return Ok(PinType::Pose),
+                    _ => {}
                 }
             }
             Err(format!(
@@ -878,7 +893,7 @@ impl GraphDocument {
             taken.insert(param.clone());
             inputs.push((
                 link.from.clone(),
-                Param::new(param, PinType::Value(value_type(&link.from, &link.to)?)),
+                Param::new(param, value_type(&link.from, &link.to)?),
             ));
         }
         // One function output per selected pin read outside.
@@ -892,7 +907,7 @@ impl GraphDocument {
             taken.insert(param.clone());
             outputs.push((
                 link.from.clone(),
-                Param::new(param, PinType::Value(value_type(&link.from, &link.to)?)),
+                Param::new(param, value_type(&link.from, &link.to)?),
             ));
         }
         let has_exec = selected
@@ -1161,6 +1176,9 @@ impl GraphDocument {
     }
 
     pub fn add_event_graph(&mut self, name: &str) -> Result<Section, String> {
+        if self.asset.kind == GraphKind::Animation {
+            return Err("an animation graph has one event graph, Evaluate".into());
+        }
         if self.asset.kind != GraphKind::Component {
             return Err("only components have event graphs".into());
         }
@@ -1175,6 +1193,269 @@ impl GraphDocument {
             Ok(Section::EventGraph(name.to_owned()))
         })
     }
+
+    // ----- State machines (animation graphs) ---------------------------------------------
+
+    /// Whether this is an animation graph, which has state machines and pose pins and no
+    /// component operations.
+    pub fn is_animation(&self) -> bool {
+        self.asset.kind == GraphKind::Animation
+    }
+
+    fn animation_only(&self) -> Result<(), String> {
+        if self.is_animation() {
+            Ok(())
+        } else {
+            Err("only an animation graph has state machines".into())
+        }
+    }
+
+    /// Adds an empty state machine.
+    pub fn add_state_machine(&mut self, name: &str) -> Result<(), String> {
+        self.animation_only()?;
+        if !ackee_engine::graph::is_identifier(name) {
+            return Err(format!("`{name}` may only use letters, digits and `_`"));
+        }
+        if self.asset.state_machine(name).is_some() {
+            return Err(format!("there is already a state machine `{name}`"));
+        }
+        self.edit("Add State Machine", None, |asset| {
+            asset.state_machines.push(StateMachine {
+                name: name.to_owned(),
+                ..StateMachine::default()
+            });
+            Ok(())
+        })
+    }
+
+    /// Renames a state machine and every State Machine node that names it.
+    pub fn rename_state_machine(&mut self, old: &str, new: &str) -> Result<(), String> {
+        self.animation_only()?;
+        if !ackee_engine::graph::is_identifier(new) {
+            return Err(format!("`{new}` may only use letters, digits and `_`"));
+        }
+        if self.asset.state_machine(new).is_some() {
+            return Err(format!("there is already a state machine `{new}`"));
+        }
+        let old = old.to_owned();
+        self.edit("Rename State Machine", None, move |asset| {
+            asset
+                .state_machines
+                .iter_mut()
+                .find(|m| m.name == old)
+                .ok_or_else(|| format!("no state machine `{old}`"))?
+                .name = new.to_owned();
+            for_each_node(asset, |node| {
+                if node.key == "anim.StateMachine"
+                    && node.settings.get("machine") == Some(&PropertyLiteral::Text(old.clone()))
+                {
+                    node.settings
+                        .insert("machine".into(), PropertyLiteral::Text(new.to_owned()));
+                }
+            });
+            Ok(())
+        })
+    }
+
+    /// Removes a state machine no node names.
+    pub fn remove_state_machine(&mut self, name: &str) -> Result<(), String> {
+        self.animation_only()?;
+        let uses = self.state_machine_nodes(name).len();
+        if uses > 0 {
+            return Err(format!("`{name}` is used by {uses} node(s)"));
+        }
+        self.edit("Delete State Machine", None, |asset| {
+            let before = asset.state_machines.len();
+            asset.state_machines.retain(|m| m.name != name);
+            if asset.state_machines.len() == before {
+                return Err(format!("no state machine `{name}`"));
+            }
+            Ok(())
+        })
+    }
+
+    /// The State Machine nodes that drive `name`.
+    pub fn state_machine_nodes(&self, name: &str) -> Vec<(Section, NodeId)> {
+        let wanted = PropertyLiteral::Text(name.to_owned());
+        let mut found = Vec::new();
+        for (section, body) in self.asset.bodies() {
+            for node in body.nodes() {
+                if node.key == "anim.StateMachine" && node.settings.get("machine") == Some(&wanted)
+                {
+                    found.push((section.clone(), node.id));
+                }
+            }
+        }
+        found
+    }
+
+    /// Adds a state playing the pose of function `pose`.
+    pub fn add_state(&mut self, machine: &str, name: &str, pose: &str) -> Result<(), String> {
+        self.animation_only()?;
+        let (name, pose) = (name.to_owned(), pose.to_owned());
+        self.edit("Add State", None, move |asset| {
+            let machine = state_machine_mut(asset, machine)?;
+            if machine.state(&name).is_some() {
+                return Err(format!("there is already a state `{name}`"));
+            }
+            if machine.states.is_empty() {
+                machine.entry.clone_from(&name);
+            }
+            machine.states.push(State::new(name, pose));
+            Ok(())
+        })
+    }
+
+    /// Renames a state, and the entry and transitions that name it.
+    pub fn rename_state(&mut self, machine: &str, old: &str, new: &str) -> Result<(), String> {
+        self.animation_only()?;
+        let (old, new) = (old.to_owned(), new.to_owned());
+        self.edit("Rename State", None, move |asset| {
+            let machine = state_machine_mut(asset, machine)?;
+            if machine.state(&new).is_some() {
+                return Err(format!("there is already a state `{new}`"));
+            }
+            machine
+                .states
+                .iter_mut()
+                .find(|s| s.name == old)
+                .ok_or_else(|| format!("no state `{old}`"))?
+                .name
+                .clone_from(&new);
+            if machine.entry == old {
+                machine.entry.clone_from(&new);
+            }
+            for transition in &mut machine.transitions {
+                for end in [&mut transition.from, &mut transition.to] {
+                    if *end == old {
+                        end.clone_from(&new);
+                    }
+                }
+            }
+            Ok(())
+        })
+    }
+
+    /// Removes a state and every transition that touches it.
+    pub fn remove_state(&mut self, machine: &str, name: &str) -> Result<(), String> {
+        self.animation_only()?;
+        let name = name.to_owned();
+        self.edit("Delete State", None, move |asset| {
+            let machine = state_machine_mut(asset, machine)?;
+            let before = machine.states.len();
+            machine.states.retain(|s| s.name != name);
+            if machine.states.len() == before {
+                return Err(format!("no state `{name}`"));
+            }
+            machine
+                .transitions
+                .retain(|t| t.from != name && t.to != name);
+            if machine.entry == name {
+                machine.entry = machine
+                    .states
+                    .first()
+                    .map(|s| s.name.clone())
+                    .unwrap_or_default();
+            }
+            Ok(())
+        })
+    }
+
+    /// Changes a state's pose function (its name stays: rename it with [`Self::rename_state`]).
+    pub fn set_state(
+        &mut self,
+        machine: &str,
+        name: &str,
+        change: impl FnOnce(&mut State),
+    ) -> Result<(), String> {
+        self.animation_only()?;
+        let key = format!("state {machine} {name}");
+        let name = name.to_owned();
+        self.edit("Edit State", Some(&key), move |asset| {
+            let machine = state_machine_mut(asset, machine)?;
+            let state = machine
+                .states
+                .iter_mut()
+                .find(|s| s.name == name)
+                .ok_or_else(|| format!("no state `{name}`"))?;
+            change(state);
+            state.name = name;
+            Ok(())
+        })
+    }
+
+    /// The state the machine starts in.
+    pub fn set_entry_state(&mut self, machine: &str, name: &str) -> Result<(), String> {
+        self.animation_only()?;
+        let name = name.to_owned();
+        self.edit("Set Entry State", None, move |asset| {
+            let machine = state_machine_mut(asset, machine)?;
+            if machine.state(&name).is_none() {
+                return Err(format!("no state `{name}`"));
+            }
+            machine.entry = name;
+            Ok(())
+        })
+    }
+
+    /// Adds a transition at the end, where it is tried last among equal priorities.
+    pub fn add_transition(&mut self, machine: &str, transition: Transition) -> Result<(), String> {
+        self.animation_only()?;
+        self.edit("Add Transition", None, move |asset| {
+            let machine = state_machine_mut(asset, machine)?;
+            for name in [&transition.from, &transition.to] {
+                if machine.state(name).is_none() {
+                    return Err(format!("no state `{name}`"));
+                }
+            }
+            machine.transitions.push(transition);
+            Ok(())
+        })
+    }
+
+    /// Changes one transition, by its place in the list (which decides who wins at equal
+    /// priority).
+    pub fn set_transition(
+        &mut self,
+        machine: &str,
+        index: usize,
+        change: impl FnOnce(&mut Transition),
+    ) -> Result<(), String> {
+        self.animation_only()?;
+        let key = format!("transition {machine} {index}");
+        self.edit("Edit Transition", Some(&key), move |asset| {
+            let machine = state_machine_mut(asset, machine)?;
+            let transition = machine
+                .transitions
+                .get_mut(index)
+                .ok_or_else(|| format!("no transition {index}"))?;
+            change(transition);
+            Ok(())
+        })
+    }
+
+    pub fn remove_transition(&mut self, machine: &str, index: usize) -> Result<(), String> {
+        self.animation_only()?;
+        self.edit("Delete Transition", None, move |asset| {
+            let machine = state_machine_mut(asset, machine)?;
+            if index >= machine.transitions.len() {
+                return Err(format!("no transition {index}"));
+            }
+            machine.transitions.remove(index);
+            Ok(())
+        })
+    }
+}
+
+fn state_machine_mut<'a>(
+    asset: &'a mut GraphAsset,
+    name: &str,
+) -> Result<&'a mut StateMachine, String> {
+    asset
+        .state_machines
+        .iter_mut()
+        .find(|m| m.name == name)
+        .ok_or_else(|| format!("no state machine `{name}`"))
 }
 
 /// A free name for a variable or function of the graph.

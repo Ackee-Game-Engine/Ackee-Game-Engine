@@ -30,7 +30,8 @@ use std::time::SystemTime;
 use ackee_ecs::{Entity, World};
 use ackee_graph::vm::{self, RuntimeError, Value};
 use ackee_graph::{
-    ComponentDesc, EventOp, GRAPH_EXTENSION, GraphAsset, GraphKind, NodeRegistry, custom_events,
+    ANIMATION_GRAPH_EXTENSION, ComponentDesc, EventOp, GRAPH_EXTENSION, GraphAsset, GraphKind,
+    NodeRegistry, custom_events,
 };
 use ackee_reflect::{
     FieldDesc, FieldFlags, FunctionDesc, FunctionFlags, ParamDesc, PropertyValue, TypeDesc,
@@ -119,7 +120,9 @@ pub(crate) const VTABLE: ScriptVTable = ScriptVTable {
     on_client_disconnected: None,
 };
 
-/// Every `*.graph.ron` under `dir`, sorted.
+/// Every `*.graph.ron` under `dir`, sorted. Animation graphs (`*.animgraph.ron`) are assets
+/// the engine loads for an animator, not module components, so they are not among them: the
+/// suffix carries the dot, and `Locomotion.animgraph.ron` doesn't end in `.graph.ron`.
 fn graph_files(dir: &Path) -> Result<Vec<PathBuf>, ScriptError> {
     fn walk(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), ScriptError> {
         let entries = std::fs::read_dir(dir).map_err(|source| ScriptError::Io {
@@ -277,11 +280,24 @@ pub(crate) fn load_module(
                 messages: vec![format!("two graphs are named `{stem}`")],
             });
         }
+        // An animation graph is an asset the engine runs for an animator, not a component of
+        // a module, so it belongs in an `*.animgraph.ron` file the engine loads instead.
+        if asset.kind == GraphKind::Animation {
+            return Err(ScriptError::GraphInvalid {
+                path,
+                messages: vec![format!(
+                    "an animation graph is an asset, not a module component: name it \
+                     `{stem}{ANIMATION_GRAPH_EXTENSION}`"
+                )],
+            });
+        }
         assets.push((path, stem, asset));
     }
     let registered = |stem: &str, asset: &GraphAsset| match asset.kind {
         GraphKind::Component => format!("{name}.{stem}"),
-        GraphKind::FunctionLibrary | GraphKind::MacroLibrary => stem.to_owned(),
+        GraphKind::FunctionLibrary | GraphKind::MacroLibrary | GraphKind::Animation => {
+            stem.to_owned()
+        }
     };
     let mut registry = registry(host, world, name);
     for (_, stem, asset) in &assets {
@@ -308,7 +324,9 @@ pub(crate) fn load_module(
             GraphKind::FunctionLibrary => {
                 libraries.push((stem.clone(), Arc::new(vm::Program::new(graph))));
             }
-            GraphKind::MacroLibrary => {}
+            // Macro libraries compile where they are used, and animation graphs are refused
+            // above.
+            GraphKind::MacroLibrary | GraphKind::Animation => {}
         }
     }
     components.sort_by(|a, b| a.name.cmp(&b.name));
@@ -1151,5 +1169,33 @@ impl vm::Host for GraphHost<'_> {
         } else {
             Err(format!("the RPC `{component}.{function}` was refused"))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn animation_graphs_are_not_module_components() {
+        let dir = std::env::temp_dir().join(format!("ackee_graph_files_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("poses")).unwrap();
+        for name in [
+            "Door.graph.ron",
+            "poses/Helpers.graph.ron",
+            "Locomotion.animgraph.ron",
+            "poses/Upper.animgraph.ron",
+            "notes.txt",
+        ] {
+            std::fs::write(dir.join(name), "(version: 1, kind: Component)").unwrap();
+        }
+        let found: Vec<String> = graph_files(&dir)
+            .unwrap()
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(found, ["Door.graph.ron", "Helpers.graph.ron"]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

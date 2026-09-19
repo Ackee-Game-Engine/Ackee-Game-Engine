@@ -123,7 +123,9 @@ impl GraphTab {
             .path()
             .file_name()
             .map(|n| {
+                // An animation graph's suffix goes too, so its tab reads `Locomotion`.
                 n.to_string_lossy()
+                    .replace(ackee_engine::graph::ANIMATION_GRAPH_EXTENSION, "")
                     .replace(ackee_engine::graph::GRAPH_EXTENSION, "")
             })
             .unwrap_or_default();

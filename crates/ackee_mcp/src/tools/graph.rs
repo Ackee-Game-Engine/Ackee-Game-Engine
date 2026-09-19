@@ -24,7 +24,12 @@ use crate::tools::{compact, failed, maybe, page};
 use crate::toolset::{ToolError, ToolOutput, ToolSet};
 use crate::value;
 
-const KINDS: &[&str] = &["component", "function_library", "macro_library"];
+const KINDS: &[&str] = &[
+    "component",
+    "function_library",
+    "macro_library",
+    "animation",
+];
 const POS: ParamType = ParamType::Array(&ParamType::Number);
 const IDS: ParamType = ParamType::Array(&ParamType::COUNT);
 
@@ -68,7 +73,7 @@ pub const TOOLS: &[ToolDesc] = &[
         params: &[Param::required(
             "path",
             ParamType::Path,
-            "The `*.graph.ron` file, relative to the project",
+            "The `*.graph.ron` or `*.animgraph.ron` file, relative to the project",
         )],
         result: "the graph as `graph.describe` reports it.",
         read_only: true,
@@ -79,7 +84,9 @@ pub const TOOLS: &[ToolDesc] = &[
         title: "Create a graph",
         summary: "Writes a new graph asset and opens it.",
         details: "A component graph is a gameplay component: its variables are its \
-                  properties. A function or macro library holds pieces other graphs use.",
+                  properties. A function or macro library holds pieces other graphs use. An \
+                  animation graph reads parameters and produces one pose, and is written as \
+                  `*.animgraph.ron`.",
         permission: Permission::Edit,
         params: &[
             Param::required("path", ParamType::Path, "Where to write it"),
@@ -636,12 +643,22 @@ fn section_of(document: &GraphDocument, text: Option<&str>) -> Result<Section, T
     Ok(section)
 }
 
+/// A list, or nothing when it is empty, so a graph reports only what it has.
+fn maybe_list(items: Vec<Value>) -> Value {
+    if items.is_empty() {
+        Value::Null
+    } else {
+        Value::Array(items)
+    }
+}
+
 fn section_name(section: &Section) -> String {
     match section {
         Section::EventGraph(name) => format!("event:{name}"),
         Section::Function(name) => format!("function:{name}"),
         Section::Macro(name) => format!("macro:{name}"),
         Section::Variable(name) => format!("variable:{name}"),
+        Section::StateMachine(name) => format!("machine:{name}"),
         Section::Asset => "asset".to_string(),
     }
 }
@@ -1011,20 +1028,27 @@ impl GraphTools {
             None | Some("component") => GraphKind::Component,
             Some("function_library") => GraphKind::FunctionLibrary,
             Some("macro_library") => GraphKind::MacroLibrary,
+            Some("animation") => GraphKind::Animation,
             Some(other) => return Err(ToolError::new(format!("`{other}` is not a kind"))),
         };
         let path = self.session.borrow().project_path(&relative)?;
-        if !relative.ends_with(ackee_engine::graph::GRAPH_EXTENSION) {
+        // The suffix says what the file holds, so an animation graph can't be written as
+        // a module component or the other way round.
+        if !relative.ends_with(kind.extension()) {
             return Err(ToolError::new(format!(
-                "a graph file's name ends with `{}`",
-                ackee_engine::graph::GRAPH_EXTENSION
+                "a {} file's name ends with `{}`",
+                match kind {
+                    GraphKind::Animation => "animation graph",
+                    _ => "graph",
+                },
+                kind.extension()
             )));
         }
         if path.exists() {
             return Err(ToolError::new(format!("`{relative}` already exists")));
         }
         let mut asset = GraphAsset::new(kind);
-        if kind == GraphKind::Component {
+        if matches!(kind, GraphKind::Component | GraphKind::Animation) {
             asset
                 .event_graphs
                 .push(ackee_engine::graph::asset::EventGraph {
@@ -1243,6 +1267,7 @@ fn describe(
                 GraphKind::Component => "component",
                 GraphKind::FunctionLibrary => "function_library",
                 GraphKind::MacroLibrary => "macro_library",
+                GraphKind::Animation => "animation",
             }),
         ),
         ("dirty", json!(document.is_dirty())),
@@ -1275,6 +1300,39 @@ fn describe(
                     .iter()
                     .map(|macro_def| macro_def.name.clone())
                     .collect::<Vec<_>>()
+            ),
+        ),
+        (
+            // Only animation graphs have any, and a graph without them says nothing.
+            "stateMachines",
+            maybe_list(
+                asset
+                    .state_machines
+                    .iter()
+                    .map(|machine| {
+                        json!({
+                            "name": machine.name,
+                            "entry": machine.entry,
+                            "states": machine
+                                .states
+                                .iter()
+                                .map(|state| json!({ "name": state.name, "pose": state.pose }))
+                                .collect::<Vec<_>>(),
+                            "transitions": machine
+                                .transitions
+                                .iter()
+                                .map(|transition| json!({
+                                    "from": transition.from,
+                                    "to": transition.to,
+                                    "condition": transition.condition,
+                                    "duration": transition.duration,
+                                    "priority": transition.priority,
+                                    "automatic": transition.automatic,
+                                }))
+                                .collect::<Vec<_>>(),
+                        })
+                    })
+                    .collect::<Vec<_>>(),
             ),
         ),
         ("section", maybe(section.map(section_name))),

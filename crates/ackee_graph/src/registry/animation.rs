@@ -1,0 +1,438 @@
+//! The pose nodes of animation graphs, as one table.
+//!
+//! Every entry names a host function, its input pins with their defaults, and the settings the
+//! editor's panel edits. A node compiles to a single [`Host::call_native`](crate::vm::Host)
+//! whose first argument is the node's own id, so the host can keep that node's state — a clip
+//! player's playback time — from one tick to the next. Adding a pose node in a later milestone
+//! (inverse kinematics, look-at, a face layer) is one entry here plus the host's side of it.
+//!
+//! A pose pin carries a handle, never a pose: running the graph builds a small expression tree
+//! in the host, which then evaluates only what the output pose reaches, so an inactive state's
+//! clip is never sampled.
+
+use std::collections::BTreeMap;
+
+use ackee_reflect::PropertyValue;
+use ackee_scene::format::PropertyLiteral;
+
+use super::{AnimOp, NodeDef, NodeKind, NodeOp, PinDef, PinDir, PinKind, ResolveError, invalid};
+
+/// One input pin of a pose node.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AnimPin {
+    pub name: &'static str,
+    pub value: AnimValue,
+}
+
+/// What an input pin carries, with the value it has when nothing is connected.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum AnimValue {
+    Pose,
+    Bool(bool),
+    F32(f32),
+    Vec2([f32; 2]),
+    Text(&'static str),
+}
+
+/// A setting of a pose node: configuration the panel edits rather than a pin, because it is a
+/// list or names another part of the asset.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AnimSetting {
+    pub name: &'static str,
+    pub what: SettingKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingKind {
+    /// A list of `(clip: "walk", position: 0.0)`: two constant arguments, the clip names and
+    /// their positions along the axis.
+    Samples1D,
+    /// A list of `(clip: "walk", position: (1.0, 0.0))`: the clip names and their points.
+    Samples2D,
+    /// The name of one of the asset's state machines: one constant argument, after which the
+    /// compiler passes the states' poses and the transitions' conditions as two arrays.
+    Machine,
+}
+
+/// A pose node: what it looks like on the canvas and what it asks of the host.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AnimationNode {
+    /// The registry key, `anim.<Name>`.
+    pub key: &'static str,
+    pub title: &'static str,
+    pub category: &'static str,
+    /// The host function, or `None` for the rest pose, which is the constant handle 0 and
+    /// needs no call.
+    pub native: Option<&'static str>,
+    pub settings: &'static [AnimSetting],
+    pub pins: &'static [AnimPin],
+    /// An impure node takes an execution wire and produces no pose. Only `Output Pose` is.
+    pub impure: bool,
+}
+
+const fn pose(name: &'static str) -> AnimPin {
+    AnimPin {
+        name,
+        value: AnimValue::Pose,
+    }
+}
+
+const fn weight(name: &'static str, default: f32) -> AnimPin {
+    AnimPin {
+        name,
+        value: AnimValue::F32(default),
+    }
+}
+
+/// Every animation node this build knows, in catalog order.
+pub fn animation_nodes() -> &'static [AnimationNode] {
+    const ANIMATION: &str = "Animation";
+    const BLENDING: &str = "Animation|Blending";
+    static NODES: &[AnimationNode] = &[
+        AnimationNode {
+            key: "anim.Clip",
+            title: "Clip Player",
+            category: ANIMATION,
+            native: Some("anim.clip"),
+            settings: &[],
+            pins: &[
+                AnimPin {
+                    name: "Clip",
+                    value: AnimValue::Text(""),
+                },
+                weight("Speed", 1.0),
+                AnimPin {
+                    name: "Looping",
+                    value: AnimValue::Bool(true),
+                },
+                weight("Start", 0.0),
+            ],
+            impure: false,
+        },
+        AnimationNode {
+            key: "anim.BlendSpace1D",
+            title: "Blend Space 1D",
+            category: ANIMATION,
+            native: Some("anim.blend_space_1d"),
+            settings: &[AnimSetting {
+                name: "samples",
+                what: SettingKind::Samples1D,
+            }],
+            pins: &[weight("X", 0.0), weight("Speed", 1.0)],
+            impure: false,
+        },
+        AnimationNode {
+            key: "anim.BlendSpace2D",
+            title: "Blend Space 2D",
+            category: ANIMATION,
+            native: Some("anim.blend_space_2d"),
+            settings: &[AnimSetting {
+                name: "samples",
+                what: SettingKind::Samples2D,
+            }],
+            pins: &[
+                AnimPin {
+                    name: "Point",
+                    value: AnimValue::Vec2([0.0, 0.0]),
+                },
+                weight("Speed", 1.0),
+            ],
+            impure: false,
+        },
+        AnimationNode {
+            key: "anim.Blend",
+            title: "Blend",
+            category: BLENDING,
+            native: Some("anim.blend"),
+            settings: &[],
+            pins: &[pose("A"), pose("B"), weight("Alpha", 0.0)],
+            impure: false,
+        },
+        AnimationNode {
+            key: "anim.LayeredBlend",
+            title: "Layered Blend",
+            category: BLENDING,
+            native: Some("anim.layer"),
+            settings: &[],
+            pins: &[
+                pose("Base"),
+                pose("Layer"),
+                weight("Weight", 1.0),
+                AnimPin {
+                    name: "MaskRoot",
+                    value: AnimValue::Text(""),
+                },
+            ],
+            impure: false,
+        },
+        AnimationNode {
+            key: "anim.Additive",
+            title: "Additive",
+            category: BLENDING,
+            native: Some("anim.additive"),
+            settings: &[],
+            pins: &[pose("Base"), pose("Additive"), weight("Weight", 1.0)],
+            impure: false,
+        },
+        AnimationNode {
+            key: "anim.StateMachine",
+            title: "State Machine",
+            category: ANIMATION,
+            native: Some("anim.state_machine"),
+            settings: &[AnimSetting {
+                name: "machine",
+                what: SettingKind::Machine,
+            }],
+            pins: &[],
+            impure: false,
+        },
+        AnimationNode {
+            key: "anim.RagdollBlend",
+            title: "Ragdoll Blend",
+            category: BLENDING,
+            native: Some("anim.ragdoll_blend"),
+            settings: &[],
+            pins: &[pose("Pose"), weight("Weight", 0.0)],
+            impure: false,
+        },
+        AnimationNode {
+            key: "anim.RestPose",
+            title: "Rest Pose",
+            category: ANIMATION,
+            native: None,
+            settings: &[],
+            pins: &[],
+            impure: false,
+        },
+        AnimationNode {
+            key: "anim.Output",
+            title: "Output Pose",
+            category: ANIMATION,
+            native: Some("anim.output"),
+            settings: &[],
+            pins: &[pose("Pose")],
+            impure: true,
+        },
+    ];
+    NODES
+}
+
+/// The native of the `Output Pose` node, which the compiler and validation both single out.
+pub const OUTPUT_NATIVE: &str = "anim.output";
+
+/// The name of the pose output pin every pose node but `Output Pose` has.
+pub const POSE_OUT: &str = "Pose";
+
+/// The node with this key, if there is one.
+pub fn find(key: &str) -> Option<&'static AnimationNode> {
+    animation_nodes().iter().find(|n| n.key == key)
+}
+
+/// The settings a freshly placed node starts with, so the catalog offers something that
+/// resolves.
+pub fn default_settings(node: &AnimationNode) -> BTreeMap<String, PropertyLiteral> {
+    node.settings
+        .iter()
+        .map(|setting| {
+            let value = match setting.what {
+                SettingKind::Samples1D => sample_literal(&[("", 0.0)]),
+                SettingKind::Samples2D => PropertyLiteral::List(vec![PropertyLiteral::Map(
+                    [
+                        ("clip".to_owned(), PropertyLiteral::Text(String::new())),
+                        (
+                            "position".to_owned(),
+                            PropertyLiteral::Vector(vec![0.0, 0.0]),
+                        ),
+                    ]
+                    .into_iter()
+                    .collect(),
+                )]),
+                // A placeholder name: the catalog offers one entry per state machine the
+                // asset has, and compiling says so when the name matches none of them.
+                SettingKind::Machine => PropertyLiteral::Text("Machine".to_owned()),
+            };
+            (setting.name.to_owned(), value)
+        })
+        .collect()
+}
+
+/// A 1D samples setting, for defaults and tests.
+pub fn sample_literal(samples: &[(&str, f64)]) -> PropertyLiteral {
+    PropertyLiteral::List(
+        samples
+            .iter()
+            .map(|(clip, position)| {
+                PropertyLiteral::Map(
+                    [
+                        ("clip".to_owned(), PropertyLiteral::Text((*clip).to_owned())),
+                        ("position".to_owned(), PropertyLiteral::Number(*position)),
+                    ]
+                    .into_iter()
+                    .collect(),
+                )
+            })
+            .collect(),
+    )
+}
+
+fn pin_kind(value: AnimValue) -> PinKind {
+    use ackee_reflect::TypeDesc;
+    match value {
+        AnimValue::Pose => PinKind::Pose,
+        AnimValue::Bool(_) => PinKind::Value(TypeDesc::Bool),
+        AnimValue::F32(_) => PinKind::Value(TypeDesc::F32),
+        AnimValue::Vec2(_) => PinKind::Value(TypeDesc::Vec2),
+        AnimValue::Text(_) => PinKind::Value(TypeDesc::String),
+    }
+}
+
+fn pin_default(value: AnimValue) -> Option<PropertyValue> {
+    Some(match value {
+        AnimValue::Pose => return None,
+        AnimValue::Bool(b) => PropertyValue::Bool(b),
+        AnimValue::F32(v) => PropertyValue::F32(v),
+        AnimValue::Vec2(v) => PropertyValue::Vec2(v),
+        AnimValue::Text(t) => PropertyValue::String(t.to_owned()),
+    })
+}
+
+/// One sample of a blend space, read from the `samples` setting.
+fn samples(
+    settings: &BTreeMap<String, PropertyLiteral>,
+    name: &str,
+    two_dimensional: bool,
+) -> Result<(Vec<PropertyValue>, Vec<PropertyValue>), ResolveError> {
+    let Some(PropertyLiteral::List(items)) = settings.get(name) else {
+        return Err(invalid(format!(
+            "the setting `{name}` must be a list of (clip: \"walk\", position: ...)"
+        )));
+    };
+    let mut clips = Vec::new();
+    let mut positions = Vec::new();
+    for item in items {
+        let PropertyLiteral::Map(entries) = item else {
+            return Err(invalid(format!(
+                "each of `{name}` must be a map with `clip` and `position`"
+            )));
+        };
+        let Some(PropertyLiteral::Text(clip)) = entries.get("clip") else {
+            return Err(invalid(format!("each of `{name}` needs a `clip` name")));
+        };
+        let position = match (two_dimensional, entries.get("position")) {
+            (false, Some(PropertyLiteral::Number(x))) => PropertyValue::F32(*x as f32),
+            (true, Some(PropertyLiteral::Vector(parts))) if parts.len() == 2 => {
+                PropertyValue::Vec2([parts[0] as f32, parts[1] as f32])
+            }
+            _ if two_dimensional => {
+                return Err(invalid(format!(
+                    "each of `{name}` needs a `position` like (1.0, 0.0)"
+                )));
+            }
+            _ => {
+                return Err(invalid(format!(
+                    "each of `{name}` needs a number `position`"
+                )));
+            }
+        };
+        clips.push(PropertyValue::String(clip.clone()));
+        positions.push(position);
+    }
+    if clips.is_empty() {
+        return Err(invalid(format!("the setting `{name}` lists no clips")));
+    }
+    Ok((clips, positions))
+}
+
+/// The definition of an animation node, with the constant arguments its settings decide.
+pub(super) fn node(
+    rest: &str,
+    settings: &BTreeMap<String, PropertyLiteral>,
+) -> Result<NodeDef, ResolveError> {
+    let key = format!("anim.{rest}");
+    let entry = find(&key).ok_or(ResolveError::Unknown)?;
+    let mut constants = Vec::new();
+    let mut machine = None;
+    for setting in entry.settings {
+        match setting.what {
+            SettingKind::Samples1D | SettingKind::Samples2D => {
+                let (clips, positions) = samples(
+                    settings,
+                    setting.name,
+                    setting.what == SettingKind::Samples2D,
+                )?;
+                constants.push(PropertyValue::Array(clips));
+                constants.push(PropertyValue::Array(positions));
+            }
+            SettingKind::Machine => {
+                let name = match settings.get(setting.name) {
+                    Some(PropertyLiteral::Text(name)) if !name.is_empty() => name.clone(),
+                    _ => {
+                        return Err(invalid(format!(
+                            "the setting `{}` must name a state machine of this graph",
+                            setting.name
+                        )));
+                    }
+                };
+                constants.push(PropertyValue::String(name.clone()));
+                machine = Some(name);
+            }
+        }
+    }
+    let mut pins = Vec::new();
+    if entry.impure {
+        pins.push(PinDef::exec_in("exec"));
+    }
+    for pin in entry.pins {
+        let def = PinDef::new(pin.name, PinDir::In, pin_kind(pin.value));
+        pins.push(match pin_default(pin.value) {
+            Some(value) => def.with_default(value),
+            None => def,
+        });
+    }
+    if !entry.impure {
+        pins.push(PinDef::pose(POSE_OUT, PinDir::Out));
+    }
+    let op = match entry.native {
+        None => NodeOp::RestPose,
+        Some(native) => NodeOp::Anim(AnimOp {
+            native: native.to_owned(),
+            constants,
+            machine,
+        }),
+    };
+    Ok(NodeDef {
+        key,
+        title: entry.title.to_owned(),
+        category: entry.category.to_owned(),
+        tooltip: None,
+        kind: if entry.impure {
+            NodeKind::Impure
+        } else {
+            NodeKind::Pure
+        },
+        pins,
+        op,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_node_resolves_from_its_default_settings() {
+        for entry in animation_nodes() {
+            let rest = entry.key.strip_prefix("anim.").expect("keys are `anim.*`");
+            let def = node(rest, &default_settings(entry)).expect(entry.key);
+            assert_eq!(def.key, entry.key);
+            assert_eq!(def.pins.iter().any(|p| p.kind.is_exec()), entry.impure);
+            assert_eq!(
+                def.pins.iter().any(|p| p.dir == PinDir::Out),
+                !entry.impure,
+                "{}",
+                entry.key
+            );
+        }
+        assert!(node("Nope", &BTreeMap::new()).is_err());
+    }
+}

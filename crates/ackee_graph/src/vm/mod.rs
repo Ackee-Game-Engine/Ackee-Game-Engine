@@ -208,7 +208,7 @@ impl Program {
         let registers = graph
             .bodies
             .iter()
-            .map(|b| b.registers.iter().map(Value::default_for).collect())
+            .map(|b| b.registers.iter().map(Value::default_for_slot).collect())
             .collect();
         let stops = graph
             .bodies
@@ -457,6 +457,23 @@ pub fn fire(
 ) -> Result<(), RuntimeError> {
     let mut exec = Exec::new(program, host, true);
     exec.fire(instance, event, args).map_err(|e| *e)
+}
+
+/// Runs an animation graph's `Evaluate` event for one tick. The graph reads its parameters
+/// ([`Instance::variable`] and [`Instance::set_variable`]) and calls the host's `anim.*`
+/// functions, ending with `anim.output`; what the host does with the pose it has built is the
+/// engine's business. Does nothing (and is not an error) for a graph without the event, which
+/// only a graph of another kind can be.
+pub fn evaluate(
+    program: &Program,
+    instance: &mut Instance,
+    host: &mut dyn Host,
+    delta_seconds: f32,
+) -> Result<(), RuntimeError> {
+    let Some(event) = program.event(&EventOp::Evaluate) else {
+        return Ok(());
+    };
+    fire(program, instance, host, event, &[Value::F32(delta_seconds)])
 }
 
 /// Calls a function of the graph and returns its outputs.
@@ -1140,7 +1157,9 @@ impl Exec<'_> {
     /// zero values (a `Return` node gives the real ones).
     fn finished(body: &Body) -> Transfer {
         Transfer::Return(match &body.kind {
-            BodyKind::Function { outputs, .. } => outputs.iter().map(Value::default_for).collect(),
+            BodyKind::Function { outputs, .. } => {
+                outputs.iter().map(Value::default_for_slot).collect()
+            }
             BodyKind::EventGraph => Vec::new(),
         })
     }
@@ -1172,6 +1191,10 @@ impl Exec<'_> {
                 let at = usize::try_from(index).unwrap_or(0).min(last);
                 let value = self.get(frame, options[at]);
                 Self::set(frame, *dst, value);
+            }
+            Instr::MakeArray { dst, items } => {
+                let values = self.args(frame, items);
+                Self::set(frame, *dst, Value::Array(std::sync::Arc::new(values)));
             }
             Instr::ArrayLen { dst, array } => {
                 let len = match self.get(frame, *array) {

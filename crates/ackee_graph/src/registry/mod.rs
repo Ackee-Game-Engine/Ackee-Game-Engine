@@ -25,6 +25,7 @@
 //! The registry is plain data filled from descriptions ([`FunctionDesc`], [`FieldDesc`],
 //! [`EventDesc`], [`GraphAsset`]s), so it doesn't depend on the script host.
 
+mod animation;
 mod builtins;
 mod check;
 mod math;
@@ -44,6 +45,10 @@ use crate::asset::{Function, GraphAsset, GraphKind, Macro, Node, Param, literal_
 use crate::diagnostic::Section;
 use crate::types::{PinType, TypeError, TypeExpr, is_identifier};
 
+pub use animation::{
+    AnimPin, AnimSetting, AnimValue, AnimationNode, OUTPUT_NATIVE, POSE_OUT, SettingKind,
+    animation_nodes,
+};
 pub use builtins::{DEFAULT_MAX_ITERATIONS, MAX_BRANCHES, PHYSICS_COMPONENT};
 pub use math::{MathFn, MathOp};
 
@@ -90,11 +95,18 @@ pub enum PinKind {
     Exec,
     Value(TypeDesc),
     Wildcard(Wildcard),
+    /// A pose handle (animation graphs only). It has no [`TypeDesc`] because a pose is not a
+    /// reflected value: it names a node of the pose expression the host builds this tick.
+    Pose,
 }
 
 impl PinKind {
     pub const fn is_exec(&self) -> bool {
         matches!(self, Self::Exec)
+    }
+
+    pub const fn is_pose(&self) -> bool {
+        matches!(self, Self::Pose)
     }
 }
 
@@ -102,6 +114,7 @@ impl fmt::Display for PinKind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Exec => f.write_str("exec"),
+            Self::Pose => f.write_str(crate::types::POSE),
             Self::Value(ty) => ty.fmt(f),
             Self::Wildcard(w) => {
                 let accepts = match w.accepts {
@@ -152,6 +165,11 @@ impl PinDef {
             kind,
             default: None,
         }
+    }
+
+    /// A pose pin. Unconnected pose inputs are the rest pose, which needs no literal.
+    pub fn pose(name: &str, dir: PinDir) -> Self {
+        Self::new(name, dir, PinKind::Pose)
     }
 
     #[must_use]
@@ -275,6 +293,8 @@ pub enum EventOp {
     Custom(String),
     /// A new value of this replicated variable arrived (on clients).
     RepNotify(String),
+    /// An animation graph is asked for this tick's pose. Its only entry point.
+    Evaluate,
 }
 
 /// What a node does, for the compiler.
@@ -331,6 +351,23 @@ pub enum NodeOp {
         library: String,
         name: String,
     },
+    /// A pose node: one host call with the node's id first (see [`animation`]).
+    Anim(AnimOp),
+    /// The rest pose, handle 0. It needs no host call at all.
+    RestPose,
+}
+
+/// What a pose node asks of the host.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AnimOp {
+    /// The host function: `anim.clip`, `anim.blend`, ...
+    pub native: String,
+    /// Arguments the node's settings decide, passed after the node's id and before the
+    /// values of its pins.
+    pub constants: Vec<PropertyValue>,
+    /// The `State Machine` node's machine. The compiler follows the constants with an array
+    /// of every state's pose and an array of every transition's condition.
+    pub machine: Option<String>,
 }
 
 /// Everything the compiler and editor need to know about a node.
@@ -643,6 +680,10 @@ impl NodeRegistry {
                 self.macro_libraries
                     .insert(name.to_owned(), asset.macros.clone());
             }
+            // An animation graph offers nothing to other graphs: it is an asset the engine
+            // runs for an animator, not a component, library or macro library. Its own
+            // functions and macros still resolve inside it, through `ctx.asset`.
+            GraphKind::Animation => {}
         }
     }
 
@@ -683,6 +724,54 @@ impl NodeRegistry {
         })
     }
 
+    /// A call node built straight from one of the asset's own functions. A function with a
+    /// pose parameter can't be described as a [`FunctionDesc`], whose parameters are
+    /// reflected types, so its pins come from the parameters themselves.
+    fn graph_function_node(
+        &self,
+        function: &Function,
+        key: String,
+        op: NodeOp,
+    ) -> Result<NodeDef, ResolveError> {
+        let pure = function.function_flags().contains(FunctionFlags::PURE);
+        let mut pins = Vec::new();
+        if !pure {
+            pins.push(PinDef::exec_in("exec"));
+            pins.push(PinDef::exec_out("then"));
+        }
+        let mut group = 0u8;
+        for (dir, params) in [
+            (PinDir::In, &function.inputs),
+            (PinDir::Out, &function.outputs),
+        ] {
+            for param in params {
+                let kind = self.pin_kind(&param.ty, &mut group)?;
+                let default = match (&kind, dir) {
+                    (PinKind::Value(ty), PinDir::In) => Some(PropertyValue::default_for(ty)),
+                    _ => None,
+                };
+                let pin = PinDef::new(&param.name, dir, kind);
+                pins.push(match default {
+                    Some(value) => pin.with_default(value),
+                    None => pin,
+                });
+            }
+        }
+        Ok(NodeDef {
+            key,
+            title: function.name.clone(),
+            category: "Functions".to_owned(),
+            tooltip: function.tooltip.clone(),
+            kind: if pure {
+                NodeKind::Pure
+            } else {
+                NodeKind::Impure
+            },
+            pins,
+            op,
+        })
+    }
+
     fn custom_event_desc(&self, event: &CustomEvent) -> Option<FunctionDesc> {
         let mut flags = FunctionFlags::GRAPH_CALLABLE;
         if let Some(rpc) = event.rpc {
@@ -715,9 +804,12 @@ impl NodeRegistry {
         }
         let (family, rest) = node.key.split_once('.').ok_or(ResolveError::Unknown)?;
         match family {
+            // Pose nodes exist only where poses do.
+            "anim" if ctx.asset.is_animation() => animation::node(rest, &node.settings),
+            "anim" => Err(ResolveError::Unknown),
             "event" if rest == "RepNotify" => builtins::rep_notify(&node.settings, ctx),
             "flow" => builtins::flow(self, rest, &node.settings),
-            "event" => builtins::event(self, rest, &node.settings),
+            "event" => builtins::event(self, rest, &node.settings, ctx),
             "function" => builtins::function_end(self, rest, ctx),
             "macro" => match rest {
                 "Entry" | "Exit" => builtins::macro_end(self, rest, ctx),
@@ -993,6 +1085,7 @@ impl NodeRegistry {
     fn pin_kind(&self, ty: &PinType, group: &mut u8) -> Result<PinKind, ResolveError> {
         Ok(match ty {
             PinType::Exec => PinKind::Exec,
+            PinType::Pose => PinKind::Pose,
             PinType::Wildcard => {
                 let kind = PinKind::Wildcard(Wildcard::any(*group));
                 *group = group.saturating_add(1);
@@ -1027,6 +1120,19 @@ impl NodeRegistry {
                 ))
             }
             "call" => {
+                if let Some(function) = asset.function(name)
+                    && function
+                        .inputs
+                        .iter()
+                        .chain(&function.outputs)
+                        .any(|p| p.ty.is_pose())
+                {
+                    return self.graph_function_node(
+                        function,
+                        format!("self.{rest}"),
+                        NodeOp::CallSelf(name.to_owned()),
+                    );
+                }
                 let desc = if let Some(function) = asset.function(name) {
                     self.graph_function_desc(function).ok_or_else(|| {
                         invalid(format!("a parameter type of `{name}` doesn't resolve"))
@@ -1108,8 +1214,14 @@ impl NodeRegistry {
     /// registered components, libraries and the asset itself.
     pub fn catalog(&self, ctx: &GraphContext<'_>) -> Vec<CatalogEntry> {
         let mut out: Vec<CatalogEntry> = Vec::new();
+        let animation = ctx.asset.is_animation();
         let mut push = |node: Node| {
             if let Ok(def) = self.resolve(&node, ctx) {
+                // An animation graph reads parameters and produces a pose: offering nodes it
+                // may not hold would only lead to an error on the next compile.
+                if animation && !check::allowed_in_animation(&def) {
+                    return;
+                }
                 out.push(CatalogEntry {
                     key: def.key,
                     title: def.title,
@@ -1126,6 +1238,23 @@ impl NodeRegistry {
             let mut n = node(key.to_owned());
             n.settings = settings;
             push(n);
+        }
+        if animation {
+            push(node("event.Evaluate".to_owned()));
+            for entry in animation::animation_nodes() {
+                let mut n = node(entry.key.to_owned());
+                n.settings = animation::default_settings(entry);
+                push(n);
+            }
+            // One State Machine entry per machine, so placing one needs no typing.
+            for machine in &ctx.asset.state_machines {
+                let mut n = node("anim.StateMachine".to_owned());
+                n.settings.insert(
+                    "machine".into(),
+                    PropertyLiteral::Text(machine.name.clone()),
+                );
+                push(n);
+            }
         }
         for name in self.types.keys() {
             if matches!(self.types[name], TypeDesc::Enum(_)) {

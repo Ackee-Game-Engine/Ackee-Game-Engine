@@ -706,3 +706,78 @@ fn entities_with_follows_components_across_archetypes() {
     world.despawn(b);
     assert_eq!(world.entities_with(id), vec![c]);
 }
+
+/// What a script's transform write costs in lookups. `host_set_transform` asks
+/// `has::<Parent>` and then `get_mut::<Transform>` for the same entity in the same
+/// archetype, so each of the two pays a `TypeId` hash, an entity location and a binary
+/// search over the archetype's components. This prints what each step costs, so a fused
+/// lookup can be judged against the crossing it would sit in.
+///
+/// `cargo test -p ackee_ecs --release --test world benchmark_component_lookup -- --ignored --nocapture`
+#[test]
+#[ignore = "a benchmark"]
+fn benchmark_component_lookup() {
+    /// The size of a `Transform`: three vectors and a quaternion.
+    #[derive(Debug, Clone, Copy, Default)]
+    struct Pose([f32; 10]);
+    impl Component for Pose {}
+
+    /// Stands in for `Parent`: what the write checks for and a root does not have.
+    #[derive(Debug, Clone, Copy)]
+    struct Parented;
+    impl Component for Parented {}
+
+    // Enough entities across a few archetypes that a lookup is not answered from one cache
+    // line, as a scene's would not be.
+    let mut world = World::new();
+    world.register_component::<Pose>();
+    world.register_component::<Parented>();
+    let mut roots = Vec::new();
+    for i in 0..10_000u64 {
+        match i % 4 {
+            0 => roots.push(world.spawn_bundle((Pose::default(),))),
+            1 => {
+                world.spawn_bundle((Pose::default(), Parented));
+            }
+            2 => {
+                world.spawn_bundle((Pose::default(), Position(1.0, 2.0)));
+            }
+            _ => {
+                world.spawn_bundle((Position(1.0, 2.0), Velocity(0.0, 0.0)));
+            }
+        }
+    }
+
+    let mut time = |name: &str, f: &mut dyn FnMut(&mut World, Entity) -> u64| {
+        let mut best = f64::MAX;
+        for _ in 0..7 {
+            let start = std::time::Instant::now();
+            let mut acc = 0u64;
+            for &entity in &roots {
+                acc += f(&mut world, entity);
+            }
+            let ns = start.elapsed().as_nanos() as f64 / roots.len() as f64;
+            std::hint::black_box(acc);
+            best = best.min(ns);
+        }
+        println!("BENCH {name:34} {best:.2} ns");
+    };
+
+    time("has::<Parented> (absent)", &mut |w, e| {
+        u64::from(w.has::<Parented>(e))
+    });
+    time("get_mut::<Pose>", &mut |w, e| {
+        w.get_mut::<Pose>(e).map_or(0, |p| p.0[0] as u64)
+    });
+    time("both, as set_transform does", &mut |w, e| {
+        let parented = w.has::<Parented>(e);
+        let wrote = w.get_mut::<Pose>(e).map_or(0, |p| {
+            p.0[0] += 1.0;
+            1
+        });
+        u64::from(parented) + wrote
+    });
+    time("get::<Pose> (shared, no mark)", &mut |w, e| {
+        w.get::<Pose>(e).map_or(0, |p| p.0[0] as u64)
+    });
+}

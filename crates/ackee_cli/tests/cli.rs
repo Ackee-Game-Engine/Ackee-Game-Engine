@@ -464,6 +464,22 @@ ackee::module!(
         samples: Vec<Duration>,
     }
     let mut cases: Vec<Case> = Vec::new();
+    // Nothing loaded at all: what `update` costs before any type is registered. The
+    // difference to "no instances" is what the probe module's types cost per frame while
+    // none of them is instantiated, which is the part that grows with a project's size.
+    {
+        let mut world = World::new();
+        let mut host = ScriptHost::new();
+        for _ in 0..WARMUP {
+            host.update(&mut world, 1.0 / 60.0);
+        }
+        cases.push(Case {
+            name: "no module loaded",
+            world,
+            host,
+            samples: Vec::new(),
+        });
+    }
     for (name, component, instances) in [
         ("no instances", "Empty", 0),
         ("one empty tick", "Empty", 1),
@@ -530,8 +546,14 @@ ackee::module!(
     let empty = at("one empty tick");
     eprintln!("BENCH breakdown (medians):");
     eprintln!(
-        "BENCH   update with nothing to run: {:.1} ns",
-        at("no instances")
+        "BENCH   update with no module loaded: {:.1} ns",
+        at("no module loaded")
+    );
+    let types = PROBES.matches("impl Behaviour for").count() as f64;
+    eprintln!(
+        "BENCH   {types:.0} registered types, none instantiated: {:+.1} ns ({:.2} ns each)",
+        at("no instances") - at("no module loaded"),
+        (at("no instances") - at("no module loaded")) / types
     );
     eprintln!(
         "BENCH   one empty instance: {:+.1} ns",

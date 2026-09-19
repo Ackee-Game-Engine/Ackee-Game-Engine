@@ -120,8 +120,6 @@ pub(crate) struct MorphTable {
     ranges: wgpu::Buffer,
     /// Records the table holds, for the frame statistic.
     pub count: u32,
-    /// The furthest any one target moves a vertex, for the bounds a posed draw is culled by.
-    pub displacement: f32,
 }
 
 /// Vertices the position buffers start with.
@@ -304,10 +302,6 @@ pub(crate) fn upload_morphs(
         ranges[vertex * 2] = start as u32;
         ranges[vertex * 2 + 1] = (at - start) as u32;
     }
-    let displacement = records
-        .iter()
-        .map(|record| Vec3::from(record.position).length())
-        .fold(0.0f32, f32::max);
     for record in &records {
         floats.push(f32::from_bits(record.slot));
         floats.extend_from_slice(&record.position);
@@ -327,7 +321,6 @@ pub(crate) fn upload_morphs(
             usage: wgpu::BufferUsages::STORAGE,
         }),
         count: records.len() as u32,
-        displacement,
     })
 }
 

@@ -65,3 +65,55 @@ fn vs_skinned(
     out.fade = object_fade(object);
     return out;
 }
+
+// A morphing mesh with no skeleton behind it. The deltas move the position and the normal and
+// leave the tangent alone: the fragment stage re-orthogonalises the tangent against the shading
+// normal anyway, so a tangent delta would be re-derived away in most of the surface and cost a
+// third of the table everywhere.
+@vertex
+fn vs_morphed(in: VertexIn, @location(9) morph_row: u32) -> VertexOut {
+    let object = objects[in.instance];
+    let delta = morph_delta(morph_row);
+    let world = object.model * vec4<f32>(in.position + delta.position, 1.0);
+    var out: VertexOut;
+    out.clip_position = frame.view_proj * world;
+    out.world_position = world.xyz;
+    out.world_normal = (object.normal_matrix * vec4<f32>(in.normal + delta.normal, 0.0)).xyz;
+    out.uv = in.uv;
+    out.world_tangent = vec4<f32>((object.model * vec4<f32>(in.tangent.xyz, 0.0)).xyz, in.tangent.w);
+    out.uv1 = in.uv1;
+    out.meshlet = MESHLET_NONE;
+    out.fade = object_fade(object);
+    return out;
+}
+
+// A face: the shapes first, then the joints, which is the order the compute path applies them
+// in and the order the format means. A jaw that has dropped is carried by the jaw bone, not the
+// other way round.
+@vertex
+fn vs_skinned_morphed(
+    in: VertexIn,
+    @location(3) joints: vec4<u32>,
+    @location(4) weights: vec4<f32>,
+    @location(7) joints1: vec4<u32>,
+    @location(8) weights1: vec4<f32>,
+    @location(9) morph_row: u32,
+) -> VertexOut {
+    let object = objects[in.instance];
+    let delta = morph_delta(morph_row);
+    let deform = skin_deform(joints, weights, joints1, weights1);
+    let local = deform * vec4<f32>(in.position + delta.position, 1.0);
+    let world = object.model * local;
+    var out: VertexOut;
+    out.clip_position = frame.view_proj * world;
+    out.world_position = world.xyz;
+    out.world_normal =
+        (object.normal_matrix * (deform * vec4<f32>(in.normal + delta.normal, 0.0))).xyz;
+    out.uv = in.uv;
+    let tangent = object.model * (deform * vec4<f32>(in.tangent.xyz, 0.0));
+    out.world_tangent = vec4<f32>(tangent.xyz, in.tangent.w);
+    out.uv1 = in.uv1;
+    out.meshlet = MESHLET_NONE;
+    out.fade = object_fade(object);
+    return out;
+}

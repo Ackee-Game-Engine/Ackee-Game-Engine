@@ -90,4 +90,100 @@ fn previous_skin_deform(
         + previous_skin.joints[joints1.w] * weights1.w;
 }
 #endif
+
+// Blendshapes for a shader that has to apply them itself (morphs.rs). The Full tier poses a
+// morphing mesh in a compute pass and hands this shader an ordinary mesh; a WebGL2-class
+// device has no compute pass, and the Full tier lands here too whenever GPU skinning is off or
+// the arena had no room for a copy.
+//
+// The deltas are a texture: a column per vertex some shape moves, a slot per shape, two texels
+// a pair -- position then normal. The vertex carries the start of its own column, so the only
+// arithmetic here is `row + slot * 2`, and the width comes back from the texture rather than
+// from a per-mesh constant nobody would have anywhere to put.
+//
+// Eight shapes reach a draw; which eight is decided on the CPU each frame, largest absolute
+// weight first. A pair at zero is skipped, so a face at rest costs eight comparisons.
+struct MorphPairs {
+    // Two (slot, weight) pairs to a vector.
+    pairs: array<vec4<f32>, 4>,
+};
+
+#ifdef SKIN_PREVIOUS
+@group(3) @binding(2) var<uniform> morph_pairs: MorphPairs;
+@group(3) @binding(3) var<uniform> previous_morph_pairs: MorphPairs;
+@group(3) @binding(4) var morph_deltas: texture_2d<f32>;
+#else
+@group(3) @binding(1) var<uniform> morph_pairs: MorphPairs;
+@group(3) @binding(2) var morph_deltas: texture_2d<f32>;
+#endif
+
+// A vertex no shape moves (NO_MORPH_ROW in morphs.rs).
+const MORPH_NO_ROW: u32 = 0xffffffffu;
+
+struct MorphDelta {
+    position: vec3<f32>,
+    normal: vec3<f32>,
+};
+
+fn morph_texel(index: u32, width: u32) -> vec3<f32> {
+    return textureLoad(morph_deltas, vec2<u32>(index % width, index / width), 0).xyz;
+}
+
+// The pairs arrive one vector at a time rather than as the block itself: a uniform struct
+// copied into a function is more than the GL backend has to be asked for when four vectors say
+// the same thing.
+fn morph_delta_of(
+    row: u32,
+    p0: vec4<f32>,
+    p1: vec4<f32>,
+    p2: vec4<f32>,
+    p3: vec4<f32>,
+) -> MorphDelta {
+    var out: MorphDelta;
+    out.position = vec3<f32>(0.0);
+    out.normal = vec3<f32>(0.0);
+    if row == MORPH_NO_ROW {
+        return out;
+    }
+    let width = textureDimensions(morph_deltas).x;
+    var pairs = array<vec4<f32>, 4>(p0, p1, p2, p3);
+    for (var i = 0u; i < 4u; i = i + 1u) {
+        let pair = pairs[i];
+        if pair.y != 0.0 {
+            let at = row + u32(pair.x) * 2u;
+            out.position = out.position + morph_texel(at, width) * pair.y;
+            out.normal = out.normal + morph_texel(at + 1u, width) * pair.y;
+        }
+        if pair.w != 0.0 {
+            let at = row + u32(pair.z) * 2u;
+            out.position = out.position + morph_texel(at, width) * pair.w;
+            out.normal = out.normal + morph_texel(at + 1u, width) * pair.w;
+        }
+    }
+    return out;
+}
+
+fn morph_delta(row: u32) -> MorphDelta {
+    return morph_delta_of(
+        row,
+        morph_pairs.pairs[0],
+        morph_pairs.pairs[1],
+        morph_pairs.pairs[2],
+        morph_pairs.pairs[3],
+    );
+}
+
+#ifdef SKIN_PREVIOUS
+// Last frame's eight shapes, which is where a talking face's own motion vectors come from: the
+// model matrix and the palette both say the head stood still.
+fn previous_morph_delta(row: u32) -> MorphDelta {
+    return morph_delta_of(
+        row,
+        previous_morph_pairs.pairs[0],
+        previous_morph_pairs.pairs[1],
+        previous_morph_pairs.pairs[2],
+        previous_morph_pairs.pairs[3],
+    );
+}
+#endif
 #endif

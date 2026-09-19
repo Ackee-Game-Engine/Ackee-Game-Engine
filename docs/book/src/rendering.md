@@ -1331,6 +1331,35 @@ Downlevel device renders on a desktop GPU:
 ACKEE_RENDER_TIER=downlevel ackee run my_game
 ```
 
+### Blendshapes on the Downlevel tier
+
+A morphing mesh is normally posed once a frame in a compute pass: every shape the file carries
+is applied, into a copy of the mesh, and what the raster passes draw is an ordinary mesh. A
+WebGL2-class device has no compute pass and no storage buffer to read a delta table with, so it
+applies the shapes in the vertex shader instead — and so does the Full tier whenever GPU
+skinning is off (`ACKEE_GPU_SKINNING=off`) or the geometry arena has no room left for a copy.
+
+**Eight shapes reach a draw**, chosen each frame from `MorphWeights` by absolute weight, largest
+first, ties to the lower index. An ARKit face at rest drives two or three and a talking one
+rarely more than six, so eight is usually every shape that is doing anything; a face driven
+harder than that loses its smallest contributions rather than its expression. The choice is made
+per draw, not per character, because a head and its eyelashes carry different target lists.
+
+The deltas are a per-mesh `Rgba16Float` texture read with `textureLoad`: a column per vertex some
+shape moves, a slot per shape, two texels a pair — the position delta and the normal delta.
+Tangent deltas are not carried on this path; the fragment stage re-orthogonalises the tangent
+against the shaded normal, which is where most of a tangent delta would have gone anyway. Half
+precision costs about a twenty-thousandth of each delta, which on a jaw dropping two centimetres
+is a few microns.
+
+What this does not change: a mesh with no shapes draws exactly as it did, through exactly the
+pipelines it did. Morphing meshes get pipeline variants of their own, built the first frame one
+is drawn this way, and a bind group of their own — the delta texture rides with the joint
+palette in group 3, because four bind groups is all a Downlevel device promises and the forward
+pass already binds all four. Supplied cloth is unaffected: a garment whose vertices an engine
+writes itself is drawn as written, shapes and all already in it. The coloured shadow layer (a
+Full-tier feature) tints from the neutral shape.
+
 ### Hardware ray tracing
 
 Ray tracing is not a third tier. It is a capability *on top of* Full, the way compressed

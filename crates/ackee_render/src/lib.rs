@@ -36,6 +36,7 @@ pub mod graph;
 pub mod hair;
 mod hair_pass;
 pub mod meshlets;
+mod morphs;
 mod overlay;
 mod parameters;
 pub mod particles;

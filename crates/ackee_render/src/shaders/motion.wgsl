@@ -158,6 +158,68 @@ fn vs_motion_skinned(
     );
 }
 
+// A face on the vertex path. Last frame's shapes are bound beside this frame's, because a
+// talking head has motion of its own: the model matrix says where it stood and the palette says
+// how it was carried, and neither of them says the mouth opened. Without this a face that is
+// only morphing hands the temporal filter a zero velocity and ghosts across its own lips.
+@vertex
+fn vs_motion_morphed(
+    @location(0) position: vec3<f32>,
+    @location(1) normal: vec3<f32>,
+    @location(2) uv: vec2<f32>,
+    @location(5) tangent: vec4<f32>,
+    @location(6) uv1: vec2<f32>,
+    @location(9) morph_row: u32,
+    @builtin(instance_index) instance: u32,
+) -> MotionOut {
+    let object = objects[instance];
+    let delta = morph_delta(morph_row);
+    let previous_delta = previous_morph_delta(morph_row);
+    let local = vec4<f32>(position + delta.position, 1.0);
+    return motion_out(
+        object.model * local,
+        previous_model(instance) * vec4<f32>(position + previous_delta.position, 1.0),
+        uv,
+        uv1,
+        (object.normal_matrix * vec4<f32>(normal + delta.normal, 0.0)).xyz,
+        vec4<f32>((object.model * vec4<f32>(tangent.xyz, 0.0)).xyz, tangent.w),
+        object_fade(object),
+    );
+}
+
+@vertex
+fn vs_motion_skinned_morphed(
+    @location(0) position: vec3<f32>,
+    @location(1) normal: vec3<f32>,
+    @location(2) uv: vec2<f32>,
+    @location(5) tangent: vec4<f32>,
+    @location(6) uv1: vec2<f32>,
+    @location(3) joints: vec4<u32>,
+    @location(4) weights: vec4<f32>,
+    @location(7) joints1: vec4<u32>,
+    @location(8) weights1: vec4<f32>,
+    @location(9) morph_row: u32,
+    @builtin(instance_index) instance: u32,
+) -> MotionOut {
+    let object = objects[instance];
+    let delta = morph_delta(morph_row);
+    let previous_delta = previous_morph_delta(morph_row);
+    let deform = skin_deform(joints, weights, joints1, weights1);
+    let previous_deform = previous_skin_deform(joints, weights, joints1, weights1);
+    let posed = object.model * deform;
+    return motion_out(
+        posed * vec4<f32>(position + delta.position, 1.0),
+        previous_model(instance)
+            * previous_deform
+            * vec4<f32>(position + previous_delta.position, 1.0),
+        uv,
+        uv1,
+        (posed * vec4<f32>(normal + delta.normal, 0.0)).xyz,
+        vec4<f32>((posed * vec4<f32>(tangent.xyz, 0.0)).xyz, tangent.w),
+        object_fade(object),
+    );
+}
+
 // A copy the skinning pass posed (skinning.rs). Its vertices are already deformed, so this is
 // the static path in every way but one: where the vertex *was*. Last frame's model matrix does
 // not say — the character's own motion is in the vertices, not in the matrix — so last frame's

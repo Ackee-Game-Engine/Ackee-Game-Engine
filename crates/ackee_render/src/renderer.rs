@@ -27,6 +27,8 @@ use crate::gpu_scene::{
     Aabb, Batch, DrawItem, Frustum, OBJECT_CHUNK, ObjectBuffers, ObjectUniform, RenderStats, batch,
 };
 use crate::graph::{RenderGraph, TextureDesc, TexturePool};
+use crate::hair::{GpuGroom, GroomData, HairRenderer, HairRoot, HairSettings};
+use crate::hair_pass::{HairEntry, HairFrameInputs};
 use crate::meshlets::{MeshletDraw, MeshletFrame, MeshletMesh, MeshletRenderer, MeshletView};
 use crate::overlay::{Overlay, OverlayTexture, ViewUniform};
 use crate::particles::{ParticleCompute, ParticleEmitter};
@@ -1172,6 +1174,13 @@ pub(crate) struct FrameContent<'w> {
     /// Blendshape weights by entity, in the world's order, for every entity that drives any.
     /// One set drives every primitive of the model, skinned or not.
     morphs: Vec<(Entity, &'w crate::components::MorphWeights)>,
+    /// Hair, where it is, and the palette of whatever it is rooted to.
+    ///
+    /// The palette rather than a matrix, because [`HairRoot::Joint`](crate::HairRoot) is the
+    /// self-contained way to say where a groom's root is: the renderer already has a
+    /// character's skinning matrices, and multiplying one by the joint's bind-space global
+    /// gives that joint's model-space transform without the engine pushing anything in.
+    hair: Vec<(Entity, Mat4, &'w HairRenderer, Option<&'w [Mat4]>)>,
 }
 
 enum Target {
@@ -1428,6 +1437,14 @@ pub struct Renderer {
     meshlet_views: Option<MeshletViewPipelines>,
     /// Whether the material table is behind the pools (a material or texture changed).
     material_table_dirty: bool,
+    /// Hair: the passes that expand, simulate, shadow and draw grooms.
+    hair: crate::hair_pass::HairGpu,
+    /// Every groom uploaded, with its rest guides, child offsets and generated cards.
+    grooms: Pool<GpuGroom>,
+    hair_settings: HairSettings,
+    /// The step the hair simulation advances by, where a caller has said
+    /// (see [`Renderer::step_hair`]). `None` takes the frame's own step.
+    hair_step: Option<f32>,
 }
 
 impl Drop for Renderer {
@@ -1912,6 +1929,14 @@ impl Renderer {
         let skinning = geometry
             .is_some()
             .then(|| crate::skinning::SkinningPass::new(&device, &shaders.skin, cache));
+        let hair = crate::hair_pass::HairGpu::new(
+            &device,
+            &queue,
+            &caps,
+            &shaders.hair(),
+            cache,
+            !caps.float_render_targets,
+        );
         let morph_weights = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("ackee morph weights"),
             size: (crate::skinning::MORPH_WEIGHT_SLOTS * 4) as u64,
@@ -2195,6 +2220,10 @@ impl Renderer {
             ray_tracing: caps.ray_query,
             frame_number: 0,
             material_table_dirty: true,
+            hair,
+            grooms: Pool::new(),
+            hair_settings: HairSettings::default(),
+            hair_step: None,
         };
         renderer.white_texture = renderer.upload_texture(&ImageData {
             width: 1,
@@ -3078,6 +3107,17 @@ impl Renderer {
             self.subsurface.profile_index(profile);
         }
         self.environment.sky_pipeline = sky_pipeline;
+        // The grooms themselves are buffers rather than pipelines and survive; what is rebuilt
+        // is the passes that draw them, and the per-entity state, which the next frame makes
+        // again from the groom.
+        self.hair = crate::hair_pass::HairGpu::new(
+            &self.device,
+            &self.queue,
+            &self.caps,
+            &shaders.hair(),
+            cache,
+            !self.caps.float_render_targets,
+        );
         if particle_compute.is_some() {
             self.particle_compute = particle_compute;
         } else if !self.caps.compute_shaders {
@@ -3793,6 +3833,211 @@ impl Renderer {
             joint_spheres,
             morph_displacement,
         })
+    }
+
+    /// Uploads a groom: the guides resampled, the children grown around them, and a card mesh
+    /// built over a subset of the guides so that every groom has a far level of detail and a
+    /// Downlevel representation without an artist having made one.
+    ///
+    /// The children are generated here rather than stored, from an integer hash of the guide
+    /// and child indices, so two uploads of one groom -- in two runs, on two machines -- give
+    /// the same strands. [`GroomData::cards`] replaces the generated card mesh with an
+    /// authored one.
+    pub fn upload_groom(&mut self, groom: &GroomData) -> Handle<GpuGroom> {
+        use wgpu::BufferUsages as U;
+        let built = crate::hair::build_groom(groom);
+        // The buffers are only ever bound where the device has storage buffers at all; a
+        // WebGL2-class device draws the cards and never looks at them.
+        let storage = match self.detected_caps.storage_buffers {
+            true => U::STORAGE,
+            false => U::COPY_DST,
+        };
+        let vec4s = |points: &[Vec3]| -> Vec<[f32; 4]> {
+            match points.is_empty() {
+                // A buffer of nothing cannot be created, let alone bound.
+                true => vec![[0.0; 4]],
+                false => points.iter().map(|p| [p.x, p.y, p.z, 0.0]).collect(),
+            }
+        };
+        let buffer = |label: &str, contents: &[u8], usage: U| {
+            self.device
+                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some(label),
+                    contents,
+                    usage,
+                })
+        };
+        let rest = buffer(
+            "ackee groom guides",
+            bytemuck::cast_slice(&vec4s(&built.guides)),
+            storage,
+        );
+        let offsets = buffer(
+            "ackee groom child offsets",
+            bytemuck::cast_slice(&vec4s(&built.offsets)),
+            storage,
+        );
+        let strands = match built.strands.is_empty() {
+            true => vec![crate::hair::StrandRecord::default()],
+            false => built.strands.clone(),
+        };
+        let strands = buffer(
+            "ackee groom strands",
+            bytemuck::cast_slice(&strands),
+            storage,
+        );
+        let card_vertices = match built.cards.vertices.is_empty() {
+            true => vec![crate::hair::HairCardVertex::default()],
+            false => built.cards.vertices.clone(),
+        };
+        let cards = buffer(
+            "ackee groom cards",
+            bytemuck::cast_slice(&card_vertices),
+            U::VERTEX,
+        );
+        let card_indices = buffer(
+            "ackee groom card indices",
+            bytemuck::cast_slice(match built.cards.indices.is_empty() {
+                true => &[0u32][..],
+                false => &built.cards.indices,
+            }),
+            U::INDEX,
+        );
+        if groom.children > crate::hair::MAX_CHILDREN {
+            tracing::warn!(
+                groom = %groom.name,
+                children = groom.children,
+                limit = crate::hair::MAX_CHILDREN,
+                "a groom asks for more children per guide than the renderer grows",
+            );
+        }
+        self.grooms.insert(GpuGroom {
+            name: groom.name.clone(),
+            rest,
+            offsets,
+            strands,
+            cards,
+            card_indices,
+            card_index_count: built.cards.indices.len() as u32,
+            guide_count: built.guide_count,
+            strand_count: built.strands.len() as u32,
+            spacing: built.spacing,
+            card_spacing: built.spacing * built.card_stride as f32,
+            clump_coverage: built.clump_coverage,
+            radius: built.radius,
+            centre: built.centre,
+            root_width: groom.root_width,
+            tip_width: groom.tip_width,
+            root_colour: groom.root_colour,
+            tip_colour: groom.tip_colour,
+            rest_points: built.guides,
+            child_offsets: built.offsets,
+            card_points: built.cards.vertices,
+            card_guides: built.card_guides,
+        })
+    }
+
+    /// Gives a groom's buffers back. Hair still naming it draws nothing.
+    pub fn destroy_groom(&mut self, groom: Handle<GpuGroom>) -> bool {
+        self.grooms.remove(groom).is_some()
+    }
+
+    pub fn groom(&self, groom: Handle<GpuGroom>) -> Option<&GpuGroom> {
+        self.grooms.get(groom)
+    }
+
+    /// The guides a groom was uploaded with, resampled to [`HAIR_POINTS`](crate::HAIR_POINTS)
+    /// points each, in the root's space.
+    ///
+    /// Here so that a test can compare what two uploads produced without a read-back: the
+    /// buffers are written from exactly these.
+    pub fn groom_guides(&self, groom: Handle<GpuGroom>) -> Option<&[Vec3]> {
+        self.grooms.get(groom).map(|groom| &groom.rest_points[..])
+    }
+
+    /// Every strand's offset from its guide, point by point, as it was uploaded. The guides
+    /// come first and are offset from themselves by nothing.
+    pub fn groom_child_offsets(&self, groom: Handle<GpuGroom>) -> Option<&[Vec3]> {
+        self.grooms.get(groom).map(|groom| &groom.child_offsets[..])
+    }
+
+    /// How many strands a groom came to, guides and children together.
+    pub fn groom_strands(&self, groom: Handle<GpuGroom>) -> Option<(u32, u32)> {
+        self.grooms
+            .get(groom)
+            .map(|groom| (groom.guide_count, groom.strand_count))
+    }
+
+    pub fn hair_settings(&self) -> HairSettings {
+        self.hair_settings
+    }
+
+    pub fn set_hair_settings(&mut self, settings: HairSettings) {
+        self.hair_settings = settings;
+    }
+
+    /// Advances the hair simulation by a fixed step on the next frame.
+    ///
+    /// The renderer has no notion of fixed time of its own: it reads the world's `Time` for the
+    /// frame's step, and that is a frame's step rather than a tick's. A game that steps its
+    /// physics at a fixed rate calls this once a tick with that rate, and the next frame's
+    /// simulation advances by the sum of what it was told rather than by however long the frame
+    /// took. Never calling it leaves hair on the frame's own step, which is what a scene that
+    /// has no fixed step wants.
+    pub fn step_hair(&mut self, delta: f32) {
+        if delta.is_finite() && delta > 0.0 {
+            *self.hair_step.get_or_insert(0.0) += delta;
+        }
+    }
+
+    /// What one frame's hair came to, which is also in [`RenderStats::hair`].
+    pub fn hair_stats(&self) -> crate::hair::HairStats {
+        self.hair.stats()
+    }
+
+    /// This frame's grooms, as the hair passes want them: the world-space root each one is
+    /// pinned to, its capsules in world space, and how big it is on screen.
+    fn hair_entries<'w>(
+        &self,
+        content: &[(Entity, Mat4, &'w HairRenderer, Option<&'w [Mat4]>)],
+        view: &FrameCamera,
+    ) -> Vec<HairEntry<'w>> {
+        content
+            .iter()
+            .filter_map(|(entity, model, hair, palette)| {
+                let groom = self.grooms.get(hair.groom)?;
+                // `Joint` recovers the joint's model-space transform from the palette the
+                // character is already skinned by: a palette entry is the joint's global times
+                // its inverse bind, so multiplying by the bind-space global undoes the second
+                // and leaves the first.
+                let local = match hair.root {
+                    HairRoot::Transform(matrix) => matrix,
+                    HairRoot::Joint { index, bind_global } => palette
+                        .and_then(|palette| palette.get(index as usize))
+                        .map_or(bind_global, |skinning| *skinning * bind_global),
+                };
+                let root = *model * local;
+                let bounds = Aabb {
+                    min: groom.centre - Vec3::splat(groom.radius),
+                    max: groom.centre + Vec3::splat(groom.radius),
+                };
+                Some(HairEntry {
+                    entity: *entity,
+                    hair,
+                    root,
+                    capsules: hair
+                        .capsules
+                        .iter()
+                        .map(|capsule| crate::hair::HairCapsule {
+                            a: model.transform_point3(capsule.a),
+                            b: model.transform_point3(capsule.b),
+                            radius: capsule.radius * model_scale(model),
+                        })
+                        .collect(),
+                    screen_size: screen_size(view, &root, &bounds),
+                })
+            })
+            .collect()
     }
 
     /// Uploads an sRGB color texture with a single level, for sprites and UI images. Material
@@ -4992,6 +5237,24 @@ impl Renderer {
             morphs: world
                 .query_ref::<(Entity, &crate::components::MorphWeights)>()
                 .filter(|(_, weights)| !weights.weights.is_empty())
+                .collect(),
+            hair: world
+                .query_ref::<(
+                    Entity,
+                    &Transform,
+                    Option<&GlobalTransform>,
+                    Option<&Interpolated>,
+                    &HairRenderer,
+                    Option<&SkinnedMeshRenderer>,
+                )>()
+                .map(|(e, t, g, i, hair, skinned)| {
+                    (
+                        e,
+                        render_transform(t, g, i, alpha).matrix(),
+                        hair,
+                        skinned.map(|skinned| skinned.joints.as_slice()),
+                    )
+                })
                 .collect(),
             sprites: world
                 .query_ref::<(
@@ -6752,7 +7015,39 @@ impl Renderer {
             (camera.position, &view_proj),
             &cascade_view_projs,
         );
+        // Hair, decided before the statistics and before the graph: what the passes will draw
+        // is laid out here, on the CPU, and the passes below only record it. A frame with no
+        // grooms lays out nothing and adds no passes at all, which is what keeps a scene
+        // without hair the frame it always was.
+        let hair_entries = self.hair_entries(&content.hair, camera);
+        let hair_inputs = HairFrameInputs {
+            view_proj: draw_view_proj,
+            motion_view_proj: view_proj,
+            previous_view_proj: self.screen_space.history.view_proj.unwrap_or(view_proj),
+            camera_position,
+            // World units one pixel covers a metre from the camera, which is what a strand's
+            // width is clamped against so a fibre thinner than a pixel still draws.
+            pixel_scale: 2.0 / (camera.projection.y_axis.y * self.height.max(1) as f32),
+            light_direction: light_transform.forward(),
+            light_colour: surface_light,
+            ambient: light.ambient,
+            width: self.width,
+            height: self.height,
+            // The dither follows the temporal filter's own jitter phase rather than a frame
+            // counter of its own, so eight frames of a card average to its alpha.
+            frame: u64::from(self.screen_space.frame_counter()),
+            settings: self.hair_settings,
+            delta: self.hair_step.take().unwrap_or(self.frame_delta),
+        };
+        self.hair.prepare(
+            &self.device,
+            &self.queue,
+            &hair_inputs,
+            &hair_entries,
+            &self.grooms,
+        );
         self.stats = RenderStats {
+            hair: self.hair.stats(),
             terrain_nodes,
             terrain_shadow_nodes,
             foliage_candidates: foliage_frame.candidates,
@@ -7135,6 +7430,8 @@ impl Renderer {
             ref meshlet_views,
             ref ray_scene,
             ref ray_reflections,
+            ref hair,
+            grooms: ref hair_grooms,
             ..
         } = *self;
         // Every pass below that reaches into the arena also needs the ray scene, which only
@@ -7165,6 +7462,46 @@ impl Renderer {
             });
             visible
         });
+        // Hair, before anything that reads it: the guides are stepped, the strands are grown
+        // into the points every later pass draws ribbons over, and the main light's deep
+        // opacity maps are built from the guides alone.
+        let hair_drawn = !hair.is_empty();
+        let hair_points = graph.declare("hair points");
+        let mut hair_reads: Vec<crate::graph::TextureId> = Vec::new();
+        if hair_drawn && hair.has_strands() {
+            if hair.has_live() {
+                let guides = graph.declare("hair guides");
+                graph.add_pass("hair simulation", &[], &[guides], move |ctx| {
+                    hair.record_simulate(ctx.encoder);
+                });
+                graph.add_pass("hair expansion", &[guides], &[hair_points], move |ctx| {
+                    hair.record_expand(ctx.encoder);
+                });
+            } else {
+                graph.add_pass("hair expansion", &[], &[hair_points], move |ctx| {
+                    hair.record_expand(ctx.encoder);
+                });
+            }
+            hair_reads.push(hair_points);
+            if let (true, Some(front), Some(layers)) = (
+                hair.deep_opacity(),
+                hair.opacity_front_view(),
+                hair.opacity_layers_view(),
+            ) {
+                let front = graph.import("hair opacity depth", front);
+                let layers = graph.import("hair opacity layers", layers);
+                graph.add_pass(
+                    "hair opacity",
+                    &[hair_points],
+                    &[front, layers],
+                    move |ctx| {
+                        hair.record_opacity(ctx.encoder);
+                    },
+                );
+                hair_reads.push(front);
+                hair_reads.push(layers);
+            }
+        }
         let shadow_map = graph.import("cascade shadow maps", &shadow_maps.cascade_array);
         let local_shadow_maps =
             graph.import("spot and point shadow maps", &shadow_maps.local_array);
@@ -7705,6 +8042,55 @@ impl Renderer {
                     );
                 },
             );
+            if hair_drawn {
+                // Hair in the pre-pass, loading rather than clearing: the temporal filter, the
+                // lens and the ambient occlusion all read these, and hair that was not in them
+                // would be filtered around rather than filtered. Only the opaque core of a
+                // groom goes in -- a fibre covering a tenth of a pixel has no business writing
+                // that pixel's depth.
+                let mut reads = hair_reads.clone();
+                reads.push(scene_depth);
+                graph.add_pass(
+                    "hair depth and motion",
+                    &reads,
+                    &[scene_depth, velocity, normals],
+                    move |ctx| {
+                        let keep = |view| {
+                            Some(wgpu::RenderPassColorAttachment {
+                                view,
+                                depth_slice: None,
+                                resolve_target: None,
+                                ops: wgpu::Operations {
+                                    load: wgpu::LoadOp::Load,
+                                    store: wgpu::StoreOp::Store,
+                                },
+                            })
+                        };
+                        let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                            label: Some("ackee hair depth and motion"),
+                            color_attachments: &[
+                                keep(ctx.view(velocity)),
+                                keep(ctx.view(scene_depth)),
+                                keep(ctx.view(normals)),
+                            ],
+                            depth_stencil_attachment: Some(
+                                wgpu::RenderPassDepthStencilAttachment {
+                                    view: screen_space.depth_buffer_view(),
+                                    depth_ops: Some(wgpu::Operations {
+                                        load: wgpu::LoadOp::Load,
+                                        store: wgpu::StoreOp::Store,
+                                    }),
+                                    stencil_ops: None,
+                                },
+                            ),
+                            timestamp_writes: None,
+                            occlusion_query_set: None,
+                            multiview_mask: None,
+                        });
+                        hair.record_motion(&mut pass, hair_grooms);
+                    },
+                );
+            }
             if let (Some(scene), Some(traced_pass), Some(structures)) = (
                 ray_scene.as_ref().filter(|_| traced_reflections),
                 ray_reflections.as_ref().filter(|_| traced_reflections),
@@ -7996,6 +8382,67 @@ impl Renderer {
                 }
             }
         });
+        // Hair over the lit frame: the cards first, as an ordinary dithered cutout that writes
+        // depth, then the strands into the transparency targets, then the resolve. All of it
+        // before the temporal filter, so hair is part of the image the filter averages rather
+        // than something painted on afterwards, and before the lens, so it goes out of focus
+        // with everything else at its depth.
+        if hair_drawn && hair.has_cards() {
+            let mut reads = hair_reads.clone();
+            reads.push(hdr);
+            graph.add_pass("hair cards", &reads, &[hdr, depth], move |ctx| {
+                let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("ackee hair cards"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: ctx.view(hdr),
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Load,
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: ctx.view(depth),
+                        depth_ops: Some(wgpu::Operations {
+                            load: wgpu::LoadOp::Load,
+                            store: wgpu::StoreOp::Store,
+                        }),
+                        stencil_ops: None,
+                    }),
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                hair.record_cards(&mut pass, hair_grooms);
+            });
+        }
+        if let (true, Some(accumulation), Some(revealage)) = (
+            hair_drawn && hair.has_strands(),
+            hair.accumulation_view(),
+            hair.revealage_view(),
+        ) {
+            let accumulation = graph.import("hair accumulation", accumulation);
+            let revealage = graph.import("hair revealage", revealage);
+            let mut reads = hair_reads.clone();
+            reads.push(depth);
+            graph.add_pass(
+                "hair strands",
+                &reads,
+                &[accumulation, revealage],
+                move |ctx| {
+                    hair.record_strands(ctx.encoder, ctx.view(depth));
+                },
+            );
+            graph.add_pass(
+                "hair resolve",
+                &[accumulation, revealage, hdr],
+                &[hdr],
+                move |ctx| {
+                    hair.record_resolve(ctx.encoder, ctx.view(hdr));
+                },
+            );
+        }
         if let (true, Some((scene_depth, velocity, _))) = (taa, motion_targets) {
             graph.add_pass(
                 "temporal anti-aliasing",
@@ -8310,6 +8757,44 @@ impl Renderer {
         drop(view);
         staging.unmap();
         Some(positions)
+    }
+
+    /// Where one entity's hair guides ended up, in world space, after the last frame.
+    ///
+    /// The Full tier steps the guides in a compute pass and nothing else reads them back, so
+    /// this is how a test compares the GPU simulation against `ackee_anim`'s CPU one. `None`
+    /// where the groom was not drawn, or where nothing is moving its guides at all.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn read_hair_guides(&self, entity: Entity) -> Option<Vec<Vec3>> {
+        let (buffer, bytes) = self.hair.guide_buffer(entity)?;
+        let staging = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("ackee hair readback"),
+            size: bytes,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("ackee hair readback"),
+            });
+        encoder.copy_buffer_to_buffer(buffer, 0, &staging, 0, bytes);
+        self.queue.submit([encoder.finish()]);
+        staging.slice(..).map_async(wgpu::MapMode::Read, |_| {});
+        self.device.poll(wgpu::PollType::wait_indefinitely()).ok()?;
+        let view = staging.slice(..).get_mapped_range().ok()?;
+        let floats: &[f32] = bytemuck::cast_slice(&view);
+        // The buffer holds a `vec4` per point, because that is what a storage array of
+        // positions is aligned to.
+        let points = floats
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|point| Vec3::new(point[0], point[1], point[2]))
+            .collect();
+        drop(view);
+        staging.unmap();
+        Some(points)
     }
 
     /// Like [`Renderer::read_pixels`], without blocking: poll or await the result (from a
@@ -8908,6 +9393,11 @@ struct BuiltShaders {
     /// The frame's skinning pass. Plain WGSL with no tier in it: it is only ever built where
     /// there is an arena to pose into.
     skin: String,
+    /// Hair: the ribbon draw on both tiers, and the two compute passes the Full tier adds.
+    hair: String,
+    hair_resolve: String,
+    hair_expand: Option<String>,
+    hair_sim: Option<String>,
     /// The ray-tracing shaders, built only where the device has ray queries: they ask for
     /// `enable wgpu_ray_query;`, which a device without the feature refuses to compile.
     ray_reflections: Option<String>,
@@ -9016,6 +9506,16 @@ impl BuiltShaders {
             voxel_inject: sources.build("voxel_inject.wgsl", defines)?,
             voxel_debug: sources.build("voxel_debug.wgsl", defines)?,
             skin: sources.build("skin.wgsl", defines)?,
+            hair: sources.build("hair.wgsl", defines)?,
+            hair_resolve: sources.build("hair_resolve.wgsl", defines)?,
+            hair_expand: caps
+                .compute_shaders
+                .then(|| sources.build("hair_expand.wgsl", defines))
+                .transpose()?,
+            hair_sim: caps
+                .compute_shaders
+                .then(|| sources.build("hair_sim.wgsl", defines))
+                .transpose()?,
             ray_reflections: caps
                 .ray_query
                 .then(|| sources.build("ray_reflections.wgsl", defines))
@@ -9114,6 +9614,17 @@ impl BuiltShaders {
                 .ray_terrain
                 .as_deref()
                 .expect("built where ray queries are"),
+        }
+    }
+
+    fn hair(&self) -> crate::hair_pass::HairShaders<'_> {
+        crate::hair_pass::HairShaders {
+            draw: &self.hair,
+            resolve: &self.hair_resolve,
+            // The compute passes are the Full tier's; without them `HairGpu` builds the card
+            // pipelines and nothing else, and the strings it is handed are never compiled.
+            expand: self.hair_expand.as_deref().unwrap_or(""),
+            simulate: self.hair_sim.as_deref().unwrap_or(""),
         }
     }
 
@@ -9579,11 +10090,15 @@ fn create_scene_pipelines(
     let forward = PipelineKey::all()
         .map(|key| {
             let transparent = key.template == MaterialTemplate::Transparent;
+            // A face is not a pipeline: `PipelineKey::all` builds these four and nothing else,
+            // and a skin or eye material reaches the renderer as `Lit` or `Transparent` with a
+            // `SurfaceKind` in its uniform. The arm is written the way the pre-pass and shadow
+            // pipelines below write theirs.
             let fragment_entry = match key.template {
                 MaterialTemplate::Unlit => "fs_unlit",
                 MaterialTemplate::Masked => "fs_masked",
-                MaterialTemplate::Lit => "fs_main",
                 MaterialTemplate::Transparent => "fs_transparent",
+                _ => "fs_main",
             };
             let (layout, vertex_entry, buffers): (_, _, &[Option<wgpu::VertexBufferLayout<'_>>]) =
                 if key.skinned {

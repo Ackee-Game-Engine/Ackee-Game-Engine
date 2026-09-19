@@ -37,6 +37,9 @@ const NEEDS_FULL: &[&str] = &[
     "meshlet_motion.wgsl",
     "meshlet_shadow.wgsl",
     "hzb.wgsl",
+    // Hair's own compute passes: the Downlevel tier draws cards and steps nothing.
+    "hair_expand.wgsl",
+    "hair_sim.wgsl",
 ];
 
 /// Shaders the renderer only builds where the adapter has task and mesh shaders: they ask for

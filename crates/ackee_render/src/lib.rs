@@ -31,6 +31,8 @@ mod gpu_scene;
 mod gpu_timing;
 pub mod grading;
 pub mod graph;
+pub mod hair;
+mod hair_pass;
 pub mod meshlets;
 mod overlay;
 mod parameters;
@@ -80,6 +82,11 @@ pub use grading::{
     ColorGrading, DisplayBrightness, DisplayOutput, FilmEffects, LiftGammaGain,
     NEUTRAL_TEMPERATURE, ShadowsMidtonesHighlights, Tonemapper, color_from_temperature,
     white_balance,
+};
+pub use hair::{
+    BuiltGroom, GpuGroom, GroomData, HAIR_POINTS, HAIR_SEGMENTS, HairCapsule, HairCardMesh,
+    HairCardVertex, HairMaterial, HairPhysics, HairRenderer, HairRoot, HairSettings, HairStats,
+    MAX_CHILDREN, MAX_HAIR_CAPSULES, build_groom,
 };
 pub use parameters::MAX_MATERIAL_PARAMETERS;
 pub use particles::ParticleEmitter;

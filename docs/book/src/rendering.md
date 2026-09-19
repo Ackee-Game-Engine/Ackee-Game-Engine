@@ -1045,6 +1045,83 @@ the surfaces in it, and **Fog froxels** to see what the fog has taken out of wha
 `density: 0.0` takes the fog passes out of the frame entirely, so a scene that does not ask for
 fog costs nothing for it.
 
+## Hair
+
+Hair is not a surface, so it is not shaded as one and is not drawn with the rest of the frame. A
+groom is a `.ackhair` file of **guide strands** and the numbers the **child strands** around them
+are grown from; `Renderer::upload_groom` reads it, resamples every guide to eight points, grows
+the children from an integer hash of their indices (so two uploads give the same hair), and
+builds a card mesh over the guides so that every groom has a far level of detail without an
+artist having made one. An entity wears one through a `HairRenderer`: which groom, how it is
+shaded (`HairMaterial`), how it moves (`HairPhysics`), what it is rooted to (`HairRoot`), and
+the capsules it collides with.
+
+**Where the root is.** Hair rides on a joint of a character that is being animated.
+`HairRoot::Joint { index, bind_global }` is the usual answer: the renderer already has the
+character's skinning palette, and a palette entry times the joint's bind-space global is that
+joint's model-space transform, so nothing has to be pushed in per frame.
+`HairRoot::Transform` is there for hair on something that is not skinned.
+
+**Strands, on the Full tier.** A compute pass grows the guides and their stored child offsets
+into points, with last frame's position beside each one; a second pass draws each strand as a
+camera-facing ribbon. A fibre is eighty microns across and a pixel is a third of a millimetre at
+arm's length, so a ribbon thinner than a pixel is drawn one pixel wide with proportionally lower
+coverage -- the same hair over more of the pixel, and an alpha that is a smooth function of
+distance rather than something that flickers under the temporal filter. The ribbons go into a
+**weighted, blended order-independent transparency** pair of targets and are resolved over the
+lit frame before anti-aliasing and before the lens, so hair is part of what the filter averages
+and goes out of focus with everything at its depth. Nothing is sorted; a hundred thousand fibres
+have no order worth finding.
+
+**Shading** is Marschner's three lobes -- light off the surface (R), through the fibre (TT), and
+through, off the back and out again (TRT) -- each a Gaussian in the half angle shifted by the
+cuticle tilt, which is what puts the primary and secondary highlights in different places along
+a strand. On top of them is a local stand-in for multiple scattering, without which a blonde
+groom is a dark groom with highlights on it. What an artist sets:
+
+| Parameter | Default | What it does |
+| --- | --- | --- |
+| `root_colour`, `tip_colour` | the groom's own | Linear colour at the scalp and at the tip. |
+| `cuticle_tilt` | -7.5° | The scale tilt. It separates the two highlights; measurements put it between -5 and -10. |
+| `longitudinal_roughness` | 7.5° | The width of the primary lobe. TT is half as wide, TRT twice. |
+| `azimuthal_roughness` | 0.3 | How far round the fibre the secondary highlight is smeared. |
+| `ior` | 1.55 | Keratin's index of refraction. |
+| `specular` | 1.0 | How strongly the three lobes count. |
+| `scatter`, `scatter_depth` | 1.0, 1.4 | The multiple-scattering term, and how many fibres the light is assumed to have crossed. |
+| `self_shadow` | 1.6 | How opaque the groom is to its own shadow. |
+| `width_scale`, `card_width` | 1.0, 1.15 | Strand widths, and how wide a generated card is against the guides it stands for. |
+| `lod_cards`, `lod_strands` | 140, 260 px | The sizes on screen between which strands give way to cards. |
+
+**Self-shadow** is a pair of **deep opacity maps** from the main light: the front-most hair, then
+four layers of coverage accumulated behind it, so a point's transmittance is a lookup rather than
+a march. Only the guides are drawn into them, each standing for the clump of children around it:
+the light does not care which fibre of a clump it went through, only how much hair was in the
+way. `HairSettings` turns it off, sets the map's resolution and sets how thick a layer is.
+
+**Cards, on both tiers.** A card is a ribbon over a guide, several clumps wide, with its coverage
+from a generated strand-alpha texture; it is expanded around its centre line exactly as a strand
+is, so the two agree on the silhouette as well as on the colour. Cards are a cutout resolved by
+the temporal filter -- the dither is ordered and advances with the filter's own jitter phase, so
+eight frames average to the alpha rather than to noise. They are the far level of detail
+everywhere and the whole of hair on a WebGL2-class device, which has neither the compute pass
+that grows the strands nor the storage buffer it writes into. `GroomData::cards` replaces the
+generated mesh with an authored one.
+
+**Physics.** The Full tier steps the guides itself, in a compute pass of extended
+position-based dynamics: a distance constraint on every segment, a second across every other
+point so a strand cannot fold onto itself, a pull back towards the groomed shape, gravity,
+damping, wind and capsule collision with friction. `Renderer::step_hair(delta)` advances it by a
+fixed step rather than by however long a frame took. Where a game needs a simulation it can hash
+into its report -- and on the Downlevel tier, which has no compute pass -- the engine steps
+`ackee_anim::xpbd::StrandSim` on the CPU and hands the world-space points in through
+`HairRenderer::guides`; the renderer takes them as given and touches nothing, so two runs of one
+list are the same frame byte for byte. Eyebrows, lashes and beards set `simulate: false` and hold
+their groomed shape.
+
+A hundred thousand strands over a head at 1080p, with self-shadow and the simulation running,
+cost about 3 ms on an RTX 4070; `cargo run --release -p ackee_render --example hair` prints the
+breakdown. A scene with no grooms in it adds no passes at all.
+
 ## Ambient occlusion and anti-aliasing
 
 Both are off by default and set in the scene's `environment`:

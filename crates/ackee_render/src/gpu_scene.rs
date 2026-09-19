@@ -266,6 +266,8 @@ pub struct RenderStats {
     pub posed_bytes: u64,
     /// Terrain tiles in the ray scene.
     pub ray_terrain_tiles: u32,
+    /// What the hair passes came to: grooms, strands, points, and which paths ran.
+    pub hair: crate::hair::HairStats,
 }
 
 /// Where per-object data lives on the GPU.

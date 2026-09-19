@@ -165,6 +165,7 @@ dependencies = [
  "ackee_asset",
  "ackee_audio",
  "ackee_bake",
+ "ackee_character",
  "ackee_core",
  "ackee_ecs",
  "ackee_geometry",

@@ -1,0 +1,531 @@
+//! The content pack: the base, the grooms, the outfits and the index that lists them.
+//!
+//! `content/humans` is a directory of ordinary assets — one glTF for the base, one glTF per
+//! outfit, one `.ackhair` per groom, a `pack.ron` that lists them and a `LICENSES.md` that says
+//! where they came from — so the editor loads it with the same code that loads anything else
+//! and a game can ship it as it is.
+//!
+//! **An outfit has no file of its own beyond its mesh.** Its proxy binding to the base body and
+//! the list of body vertices it covers are both functions of the two meshes, so they are
+//! rebuilt when the pack is loaded rather than stored. That is one fewer format to specify and
+//! one fewer thing to fall out of step with the base.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::ackhair::{self, Groom};
+use crate::base::{BaseOptions, HumanBase};
+use crate::figure::Detail;
+use crate::hair::{self, GroomOptions};
+use crate::outfit::{self, ClothRegion, Outfit, OutfitOptions};
+use crate::recipe::{CharacterRecipe, RecipeError};
+use crate::skin::{EYE_COLOURS, SKIN_PRESETS};
+use crate::sliders::{Group, Region};
+
+/// The pack's index.
+pub const PACK_INDEX: &str = "pack.ron";
+/// The base's file inside the pack.
+pub const BASE_FILE: &str = "base.humanbase.glb";
+
+/// One slider, as the index lists it for the editor's panel.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SliderEntry {
+    pub name: String,
+    pub label: String,
+    pub group: Group,
+    pub region: Region,
+    pub minimum: f32,
+    pub maximum: f32,
+    pub two_sided: bool,
+}
+
+/// One skin preset.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SkinEntry {
+    pub name: String,
+    pub label: String,
+    pub melanin: f32,
+    pub redness: f32,
+    pub roughness: f32,
+}
+
+/// One eye colour, as linear RGB.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EyeEntry {
+    pub name: String,
+    pub colour: [f32; 3],
+}
+
+/// One groom.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GroomEntry {
+    pub name: String,
+    pub file: String,
+    /// The joint it rides on.
+    pub joint: String,
+    /// Whether every character wears it, whatever the recipe says: brows and lashes.
+    pub always: bool,
+}
+
+/// One outfit.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OutfitEntry {
+    pub name: String,
+    pub label: String,
+    pub file: String,
+    /// How the cloth behaves, where any of it simulates.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cloth: Option<ClothRegion>,
+}
+
+/// `pack.ron`: what is in the pack and what the editor should show.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PackIndex {
+    pub name: String,
+    pub base: String,
+    pub sliders: Vec<SliderEntry>,
+    pub skins: Vec<SkinEntry>,
+    pub eyes: Vec<EyeEntry>,
+    pub grooms: Vec<GroomEntry>,
+    pub outfits: Vec<OutfitEntry>,
+}
+
+impl PackIndex {
+    pub fn parse(text: &str, path: &Path) -> Result<Self, PackError> {
+        ron::from_str(text).map_err(|e| PackError::Parse {
+            path: path.to_owned(),
+            message: e.to_string(),
+        })
+    }
+
+    pub fn to_ron(&self) -> String {
+        let config = ron::ser::PrettyConfig::new().struct_names(false);
+        ron::ser::to_string_pretty(self, config).expect("pack indexes always serialize")
+    }
+}
+
+/// What can go wrong reading a pack.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PackError {
+    Io { path: PathBuf, message: String },
+    Parse { path: PathBuf, message: String },
+}
+
+impl std::fmt::Display for PackError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Io { path, message } => write!(f, "cannot read `{}`: {message}", path.display()),
+            Self::Parse { path, message } => write!(f, "`{}`: {message}", path.display()),
+        }
+    }
+}
+
+impl std::error::Error for PackError {}
+
+/// How the pack is generated.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PackOptions {
+    pub name: String,
+    pub detail: Detail,
+    pub grooms: GroomOptions,
+    pub outfits: OutfitOptions,
+}
+
+impl Default for PackOptions {
+    fn default() -> Self {
+        Self {
+            name: "ackee".into(),
+            detail: Detail::default(),
+            grooms: GroomOptions::default(),
+            outfits: OutfitOptions::detailed(),
+        }
+    }
+}
+
+impl PackOptions {
+    /// A pack small enough to build inside a test.
+    pub fn coarse() -> Self {
+        Self {
+            name: "test".into(),
+            detail: Detail::coarse(),
+            grooms: GroomOptions::coarse(),
+            outfits: OutfitOptions::coarse(),
+        }
+    }
+}
+
+/// Everything the creator draws on.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HumanPack {
+    pub index: PackIndex,
+    pub base: HumanBase,
+    pub grooms: BTreeMap<String, Groom>,
+    pub outfits: BTreeMap<String, Outfit>,
+}
+
+impl HumanPack {
+    /// Builds the pack from nothing but arithmetic.
+    pub fn generate(options: &PackOptions) -> Self {
+        let base = HumanBase::generate(&BaseOptions {
+            name: options.name.clone(),
+            detail: options.detail,
+        });
+        let grooms: BTreeMap<String, Groom> = hair::library(options.grooms)
+            .into_iter()
+            .map(|groom| (groom.name.clone(), groom))
+            .collect();
+        let outfits: BTreeMap<String, Outfit> = outfit::library(&base, options.outfits)
+            .into_iter()
+            .map(|outfit| (outfit.name.clone(), outfit))
+            .collect();
+        let index = PackIndex {
+            name: options.name.clone(),
+            base: BASE_FILE.into(),
+            sliders: base
+                .sliders
+                .iter()
+                .map(|slider| SliderEntry {
+                    name: slider.name.clone(),
+                    label: slider.label.clone(),
+                    group: slider.group,
+                    region: slider.region,
+                    minimum: slider.minimum,
+                    maximum: slider.maximum,
+                    two_sided: slider.two_sided,
+                })
+                .collect(),
+            skins: SKIN_PRESETS
+                .iter()
+                .map(|preset| SkinEntry {
+                    name: preset.name.into(),
+                    label: preset.label.into(),
+                    melanin: preset.melanin,
+                    redness: preset.redness,
+                    roughness: preset.roughness,
+                })
+                .collect(),
+            eyes: EYE_COLOURS
+                .iter()
+                .map(|(name, colour)| EyeEntry {
+                    name: (*name).into(),
+                    colour: *colour,
+                })
+                .collect(),
+            grooms: hair::STYLES
+                .iter()
+                .map(|(name, style)| GroomEntry {
+                    name: (*name).into(),
+                    file: format!("hair/{name}{}", ackhair::SUFFIX),
+                    joint: hair::joint_of(*style).into(),
+                    always: hair::ALWAYS.contains(name),
+                })
+                .collect(),
+            outfits: outfits
+                .values()
+                .map(|outfit| OutfitEntry {
+                    name: outfit.name.clone(),
+                    label: outfit.label.clone(),
+                    file: format!("outfits/{}.glb", outfit.name),
+                    cloth: outfit.cloth.clone(),
+                })
+                .collect(),
+        };
+        Self {
+            index,
+            base,
+            grooms,
+            outfits,
+        }
+    }
+
+    /// The grooms a recipe may choose from.
+    pub fn groom_names(&self) -> Vec<String> {
+        self.grooms.keys().cloned().collect()
+    }
+
+    /// The outfits a recipe may choose from.
+    pub fn outfit_names(&self) -> Vec<String> {
+        self.outfits.keys().cloned().collect()
+    }
+
+    /// The grooms every character wears whatever its recipe says: brows and lashes.
+    pub fn always_worn(&self) -> Vec<&Groom> {
+        self.index
+            .grooms
+            .iter()
+            .filter(|entry| entry.always)
+            .filter_map(|entry| self.grooms.get(&entry.name))
+            .collect()
+    }
+
+    /// The joint a groom rides on, from the index.
+    pub fn groom_joint(&self, name: &str) -> &str {
+        self.index
+            .grooms
+            .iter()
+            .find(|entry| entry.name == name)
+            .map_or("head", |entry| entry.joint.as_str())
+    }
+
+    /// Checks a recipe against this pack.
+    pub fn validate(&self, recipe: &CharacterRecipe) -> Result<(), RecipeError> {
+        recipe.validate(&self.base, &self.groom_names(), &self.outfit_names())
+    }
+
+    /// Every file of the pack, by the path it takes inside the pack's directory.
+    ///
+    /// Writing the pack is writing this map, which is also what makes the pack reproducible:
+    /// the bytes are a pure function of the options.
+    pub fn files(&self) -> BTreeMap<String, Vec<u8>> {
+        let mut files = BTreeMap::new();
+        files.insert(
+            BASE_FILE.to_owned(),
+            ackee_asset::export_glb(&self.base.model),
+        );
+        for entry in &self.index.grooms {
+            if let Some(groom) = self.grooms.get(&entry.name) {
+                files.insert(entry.file.clone(), ackhair::encode(groom));
+            }
+        }
+        for entry in &self.index.outfits {
+            if let Some(outfit) = self.outfits.get(&entry.name) {
+                files.insert(
+                    entry.file.clone(),
+                    ackee_asset::export_glb(&outfit_model(outfit)),
+                );
+            }
+        }
+        files.insert(PACK_INDEX.to_owned(), self.index.to_ron().into_bytes());
+        files.insert("LICENSES.md".to_owned(), licenses(&self.index).into_bytes());
+        files
+    }
+
+    /// Writes the pack into a directory, returning each file's path and size.
+    pub fn write(&self, root: &Path) -> Result<Vec<(PathBuf, usize)>, PackError> {
+        let mut written = Vec::new();
+        for (name, bytes) in self.files() {
+            let path = root.join(&name);
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).map_err(|e| PackError::Io {
+                    path: parent.to_owned(),
+                    message: e.to_string(),
+                })?;
+            }
+            std::fs::write(&path, &bytes).map_err(|e| PackError::Io {
+                path: path.clone(),
+                message: e.to_string(),
+            })?;
+            written.push((path, bytes.len()));
+        }
+        Ok(written)
+    }
+
+    /// Reads a pack back out of a directory.
+    pub fn load(root: &Path) -> Result<Self, PackError> {
+        let read = |path: &Path| -> Result<Vec<u8>, PackError> {
+            std::fs::read(path).map_err(|e| PackError::Io {
+                path: path.to_owned(),
+                message: e.to_string(),
+            })
+        };
+        let index_path = root.join(PACK_INDEX);
+        let text = String::from_utf8(read(&index_path)?).map_err(|e| PackError::Parse {
+            path: index_path.clone(),
+            message: e.to_string(),
+        })?;
+        let index = PackIndex::parse(&text, &index_path)?;
+
+        let base_path = root.join(&index.base);
+        let model = ackee_asset::load_gltf_slice(&base_path, &read(&base_path)?).map_err(|e| {
+            PackError::Parse {
+                path: base_path.clone(),
+                message: e.to_string(),
+            }
+        })?;
+        let base =
+            HumanBase::from_model(index.name.clone(), model).map_err(|e| PackError::Parse {
+                path: base_path.clone(),
+                message: e.to_string(),
+            })?;
+
+        let mut grooms = BTreeMap::new();
+        for entry in &index.grooms {
+            let path = root.join(&entry.file);
+            let groom = ackhair::decode(&read(&path)?, entry.name.clone()).map_err(|e| {
+                PackError::Parse {
+                    path: path.clone(),
+                    message: e.to_string(),
+                }
+            })?;
+            grooms.insert(entry.name.clone(), groom);
+        }
+
+        let mut outfits = BTreeMap::new();
+        for entry in &index.outfits {
+            let path = root.join(&entry.file);
+            let model = ackee_asset::load_gltf_slice(&path, &read(&path)?).map_err(|e| {
+                PackError::Parse {
+                    path: path.clone(),
+                    message: e.to_string(),
+                }
+            })?;
+            let primitive = model.primitives.first().ok_or_else(|| PackError::Parse {
+                path: path.clone(),
+                message: "an outfit is one mesh, and this file has none".into(),
+            })?;
+            let mut outfit = Outfit {
+                name: entry.name.clone(),
+                label: entry.label.clone(),
+                mesh: primitive.mesh.clone(),
+                material: model.materials.first().cloned().unwrap_or_default(),
+                hides: Vec::new(),
+                cloth: entry.cloth.clone(),
+                binding: Default::default(),
+            };
+            outfit::rebind(&base, &mut outfit);
+            outfits.insert(entry.name.clone(), outfit);
+        }
+
+        Ok(Self {
+            index,
+            base,
+            grooms,
+            outfits,
+        })
+    }
+}
+
+/// An outfit as a model of its own, which is how it lives in the pack.
+fn outfit_model(outfit: &Outfit) -> ackee_asset::ModelData {
+    ackee_asset::ModelData {
+        primitives: vec![ackee_asset::Primitive {
+            mesh: outfit.mesh.clone(),
+            material: Some(0),
+            transform: [
+                [1.0, 0.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0, 0.0],
+                [0.0, 0.0, 0.0, 1.0],
+            ],
+            name: Some(outfit.name.clone()),
+            variant_materials: Vec::new(),
+        }],
+        materials: vec![outfit.material.clone()],
+        copyright: Some(crate::base::COPYRIGHT.into()),
+        ..Default::default()
+    }
+}
+
+/// The pack's `LICENSES.md`.
+pub fn licenses(index: &PackIndex) -> String {
+    let mut text = String::new();
+    text.push_str("# What is in `content/humans`, and where it came from\n\n");
+    text.push_str(
+        "Everything here was generated by \
+         `crates/ackee_engine/examples/make_human_assets`, which is code in this repository. \
+         Nothing was downloaded, scanned, bought or adapted from anywhere else: the base human \
+         is arithmetic, its skin and its eyes are arithmetic, its clothes are offset shells of \
+         its own surface and its hair is curves grown on its scalp. Every file below is \
+         therefore this repository's own work and is released under \
+         [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/): use it for anything, \
+         with or without credit.\n\n",
+    );
+    text.push_str("| File | What it is |\n|---|---|\n");
+    text.push_str(&format!(
+        "| `{}` | The base human: a 1.75 m figure in five meshes with {} sliders and the \
+         fifty-two ARKit expression shapes. Generated and CC0. |\n",
+        index.base,
+        index.sliders.len()
+    ));
+    for groom in &index.grooms {
+        text.push_str(&format!(
+            "| `{}` | The `{}` groom: guide strands grown on the base's scalp. Generated and \
+             CC0. |\n",
+            groom.file, groom.name
+        ));
+    }
+    for outfit in &index.outfits {
+        text.push_str(&format!(
+            "| `{}` | The `{}` outfit, built around the base body. Generated and CC0. |\n",
+            outfit.file, outfit.label
+        ));
+    }
+    text.push_str(&format!(
+        "| `{PACK_INDEX}` | The index: the sliders with their ranges and panels, the skin \
+         presets, the eye colours, the grooms and the outfits. |\n"
+    ));
+    text.push_str("| `LICENSES.md` | This file. |\n");
+    text.push_str(
+        "\n## Bases this pack does not ship\n\n\
+         MakeHuman's base mesh and target library and Blender Studio's human base meshes are \
+         CC0, and either makes a fine base for the creator — but they are not here. Fetch them \
+         yourself and point `ackee_character::makehuman_import` at them with a \
+         `*.humanbase.ron` table: it reads a Wavefront OBJ and a directory of `.target` files, \
+         both plain text formats, and maps each target onto a slider or an expression.\n\n\
+         MakeHuman's **application code** is AGPL-3.0 and MPFB's is GPL. None of it was read \
+         and none of it was ported into this engine; what the importer implements is two file \
+         formats, from their documentation. Community-made clothes and hair are licensed one \
+         by one and are never assumed to be free, which is the other reason the outfits and \
+         grooms here are generated rather than collected.\n",
+    );
+    text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_generated_pack_lists_everything_it_holds() {
+        let pack = HumanPack::generate(&PackOptions::coarse());
+        assert_eq!(pack.index.sliders.len(), 16);
+        assert_eq!(pack.index.skins.len(), 6);
+        assert_eq!(pack.index.eyes.len(), 6);
+        assert_eq!(pack.index.grooms.len(), 6);
+        assert_eq!(pack.index.outfits.len(), 3);
+        assert_eq!(pack.groom_names().len(), 6);
+        assert_eq!(pack.always_worn().len(), 2);
+        assert_eq!(pack.groom_joint("bob"), "head");
+        let files = pack.files();
+        assert!(files.contains_key(BASE_FILE));
+        assert!(files.contains_key(PACK_INDEX));
+        assert!(files.contains_key("LICENSES.md"));
+        assert!(files.contains_key("hair/bob.ackhair"));
+        assert!(files.contains_key("outfits/dress.glb"));
+        let licences = String::from_utf8(files["LICENSES.md"].clone()).unwrap();
+        assert!(licences.contains("CC0"));
+        assert!(licences.contains("AGPL-3.0"));
+        assert!(licences.contains("| File | What it is |"));
+    }
+
+    #[test]
+    fn a_pack_written_out_reads_back_as_the_pack_it_was() {
+        let pack = HumanPack::generate(&PackOptions::coarse());
+        let root = std::env::temp_dir().join("ackee_character_pack_round_trip");
+        let _ = std::fs::remove_dir_all(&root);
+        pack.write(&root).unwrap();
+        let read = HumanPack::load(&root).unwrap();
+        assert_eq!(read.index, pack.index);
+        assert_eq!(read.groom_names(), pack.groom_names());
+        assert_eq!(read.grooms["bob"], pack.grooms["bob"]);
+        assert_eq!(read.outfit_names(), pack.outfit_names());
+        assert_eq!(read.base.sliders, pack.base.sliders);
+        // The binding is rebuilt from the two meshes and comes back the same.
+        assert_eq!(read.outfits["dress"].binding, pack.outfits["dress"].binding);
+        assert_eq!(read.outfits["dress"].hides, pack.outfits["dress"].hides);
+        // Writing it again writes the same bytes.
+        assert_eq!(
+            pack.files(),
+            HumanPack::generate(&PackOptions::coarse()).files()
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}

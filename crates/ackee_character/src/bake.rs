@@ -1,0 +1,781 @@
+//! "Bake character": a recipe and a pack in, a self-contained character out.
+//!
+//! What comes back is a binary glTF and a handful of side-cars, as bytes rather than files, so
+//! the same function serves the editor's button, the command line and a test. The glTF holds
+//! the morphed body with the hidden triangles taken out, the outfits fitted to it, the
+//! generated skin and eyes as embedded images, the fifty-two ARKit shapes, the skeleton and the
+//! base's clips. Beside it go the levels of detail, a ragdoll, a retarget profile, a rig, the
+//! grooms re-rooted onto the new scalp, the shape and cloth side-cars, a `*.character.ron` that
+//! names all of it, and a `LICENSES.md`.
+//!
+//! **Byte-identical, twice and everywhere.** Nothing in the path from a recipe to these bytes
+//! reads the clock, draws from a random source, starts a thread or iterates a hash map, and
+//! every sum of floats happens in a fixed order, so two bakes of one recipe are the same bytes
+//! and a character can be committed.
+//!
+//! **Size.** The budget is 8 MiB for a character at 1K maps: the glTF, its two levels of
+//! detail and every side-car together. The pack's own sample comes to 6.3 MiB of that, most of
+//! it the three embedded PNGs at each level. [`BakedCharacter::total_bytes`] is what to measure
+//! it with, and the generator prints it.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+
+use ackee_anim::retarget::RetargetProfile;
+use ackee_anim::rig::RigAsset;
+use ackee_asset::face::ARKIT_SHAPES;
+use ackee_asset::{
+    ImageData, MaterialData, ModelData, MorphTarget, Primitive, TextureData, TextureRef,
+};
+use ackee_scene::character::{CharacterAsset, CharacterFace, CharacterHair, CharacterLod};
+
+use crate::arkit::ShapesSidecar;
+use crate::base::{COPYRIGHT, HumanBase};
+use crate::morph;
+use crate::outfit::{self, ClothRegion, ClothSidecar, Outfit};
+use crate::pack::HumanPack;
+use crate::recipe::{CharacterRecipe, RecipeError};
+use crate::skin::{self, MapSizes};
+use crate::{ackhair, hair, simplify};
+
+/// How the bake is done.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BakeOptions {
+    pub sizes: MapSizes,
+    /// The fraction of the triangles each level below the first keeps.
+    pub levels: Vec<f32>,
+    /// The screen height each level starts being used at, the first included. One longer than
+    /// `levels`.
+    pub screen_heights: Vec<f32>,
+    /// How many times the pore map repeats across the skin atlas.
+    pub micro_tiling: f32,
+    /// What the ragdoll weighs, in kilograms.
+    pub mass: f32,
+}
+
+impl Default for BakeOptions {
+    fn default() -> Self {
+        Self {
+            sizes: MapSizes::default(),
+            levels: vec![0.5, 0.2],
+            screen_heights: vec![1.0, 0.4, 0.15],
+            micro_tiling: 16.0,
+            mass: 70.0,
+        }
+    }
+}
+
+impl BakeOptions {
+    /// Small maps and one level: a bake a test can afford.
+    pub fn small() -> Self {
+        Self {
+            sizes: MapSizes::small(),
+            levels: vec![0.5],
+            screen_heights: vec![1.0, 0.4],
+            ..Default::default()
+        }
+    }
+}
+
+/// A character, as bytes.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BakedCharacter {
+    /// The name every file shares.
+    pub stem: String,
+    /// The character itself, `<stem>.glb`.
+    pub glb: Vec<u8>,
+    /// Everything beside it, by file name.
+    pub files: BTreeMap<String, Vec<u8>>,
+}
+
+impl BakedCharacter {
+    /// The `.glb` and every side-car together.
+    pub fn total_bytes(&self) -> usize {
+        self.glb.len() + self.files.values().map(Vec::len).sum::<usize>()
+    }
+
+    /// Every file including the character itself, by name.
+    pub fn all(&self) -> BTreeMap<String, Vec<u8>> {
+        let mut all = self.files.clone();
+        all.insert(format!("{}.glb", self.stem), self.glb.clone());
+        all
+    }
+
+    /// Writes the character into a directory, returning each file's path and size.
+    pub fn write(&self, root: &Path) -> std::io::Result<Vec<(PathBuf, usize)>> {
+        std::fs::create_dir_all(root)?;
+        let mut written = Vec::new();
+        for (name, bytes) in self.all() {
+            let path = root.join(&name);
+            std::fs::write(&path, &bytes)?;
+            written.push((path, bytes.len()));
+        }
+        Ok(written)
+    }
+}
+
+const IDENTITY: [[f32; 4]; 4] = [
+    [1.0, 0.0, 0.0, 0.0],
+    [0.0, 1.0, 0.0, 0.0],
+    [0.0, 0.0, 1.0, 0.0],
+    [0.0, 0.0, 0.0, 1.0],
+];
+
+/// Bakes a character.
+pub fn bake(
+    base: &HumanBase,
+    recipe: &CharacterRecipe,
+    pack: &HumanPack,
+    options: &BakeOptions,
+) -> Result<BakedCharacter, RecipeError> {
+    recipe.validate(base, &pack.groom_names(), &pack.outfit_names())?;
+    let stem = recipe.stem();
+    let morphed = morph::apply(base, &recipe.sliders);
+    let body_index = base.body_primitive();
+    let head_index = base
+        .model
+        .primitives
+        .iter()
+        .position(|p| p.name.as_deref() == Some("Head"))
+        .unwrap_or(body_index);
+
+    // The body's rest positions before and after, which is what everything fitted follows.
+    let before = morphed.before[body_index].clone();
+    let after = morphed.model.primitives[body_index].mesh.positions.clone();
+    let mut model = morphed.model.clone();
+
+    // The outfits, fitted and then worn.
+    let worn: Vec<&Outfit> = recipe
+        .outfits
+        .iter()
+        .filter_map(|name| pack.outfits.get(name))
+        .collect();
+    let hidden: BTreeSet<u32> = outfit::hidden(&worn);
+    if !hidden.is_empty() {
+        outfit::strip_hidden(&mut model.primitives[body_index].mesh, &hidden);
+    }
+    let body_mesh = model.primitives[body_index].mesh.clone();
+    let mut cloth = ClothSidecar::default();
+    for outfit in &worn {
+        let fitted = outfit.fit(&body_mesh, &before, &after);
+        let material = model.materials.len();
+        model.materials.push(outfit.material.clone());
+        model.primitives.push(Primitive {
+            mesh: fitted,
+            material: Some(material),
+            transform: IDENTITY,
+            name: Some(outfit.name.clone()),
+            variant_materials: Vec::new(),
+        });
+        if let Some(region) = &outfit.cloth {
+            cloth.regions.push(ClothRegion {
+                mesh: outfit.name.clone(),
+                ..region.clone()
+            });
+        }
+    }
+    cloth.regions.sort_by(|a, b| a.mesh.cmp(&b.mesh));
+
+    // Skin and eyes.
+    let settings = recipe.skin.settings().expect("the recipe has been checked");
+    let iris = recipe.eyes.rgb().expect("the recipe has been checked");
+    let maps = skin::bake(&settings, iris, options.sizes);
+    model.images = vec![
+        TextureData::Image(maps.base_colour.clone()),
+        TextureData::Image(maps.occlusion_roughness.clone()),
+        TextureData::Image(maps.micro_normal.clone()),
+        TextureData::Image(maps.iris.clone()),
+    ];
+    dress_materials(&mut model.materials);
+    // The pore map repeats through the second texture coordinate; the atlas keeps the first.
+    for primitive in &mut model.primitives {
+        if primitive.material == Some(SKIN_MATERIAL) {
+            primitive.mesh.uvs1 = primitive
+                .mesh
+                .uvs
+                .iter()
+                .map(|uv| [uv[0] * options.micro_tiling, uv[1] * options.micro_tiling])
+                .collect();
+        }
+    }
+
+    // The fifty-two, through the table.
+    let missing = resolve_shapes(base, &mut model);
+    model.morph_names = ARKIT_SHAPES.iter().map(|&name| name.to_owned()).collect();
+    model.morph_defaults = vec![0.0; ARKIT_SHAPES.len()];
+    model.copyright = Some(COPYRIGHT.into());
+
+    let glb = ackee_asset::export_glb(&model);
+    let mut files: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+
+    // Levels of detail: the same meshes with fewer triangles, the same skeleton, the same
+    // shapes, and maps a power of two smaller each time.
+    let mut levels: Vec<(u32, Vec<String>, f32)> = vec![(
+        0,
+        sorted_names(&model),
+        *options.screen_heights.first().unwrap_or(&1.0),
+    )];
+    for (step, &fraction) in options.levels.iter().enumerate() {
+        let level = step as u32 + 1;
+        let mut lod = model.clone();
+        for primitive in &mut lod.primitives {
+            let target = ((primitive.mesh.indices.len() / 3) as f32 * fraction).ceil() as usize;
+            primitive.mesh = simplify::simplify(&primitive.mesh, target.max(4));
+            primitive.name = primitive
+                .name
+                .as_ref()
+                .map(|name| format!("{name}_LOD{level}"));
+        }
+        let shrink = 1 << level;
+        lod.images = lod
+            .images
+            .iter()
+            .map(|image| TextureData::Image(downscale(&image.image(), shrink)))
+            .collect();
+        // A level plays no clips of its own; the character's skeleton drives it.
+        lod.animations.clear();
+        let name = format!("{stem}_lod{level}.glb");
+        files.insert(name, ackee_asset::export_glb(&lod));
+        levels.push((
+            level,
+            sorted_names(&lod),
+            options
+                .screen_heights
+                .get(level as usize)
+                .copied()
+                .unwrap_or(0.1),
+        ));
+    }
+    files.insert(format!("{stem}.lods.ron"), lods_ron(&levels).into_bytes());
+
+    // The shapes side-car: which targets are the ARKit ones, and which of them are silent.
+    let shapes = ShapesSidecar {
+        shapes: ARKIT_SHAPES
+            .iter()
+            .filter(|name| !missing.contains(**name))
+            .map(|&name| (name.to_owned(), name.to_owned()))
+            .collect(),
+        missing: missing.iter().cloned().collect(),
+    };
+    files.insert(
+        format!("{stem}{}", crate::arkit::SHAPES_SUFFIX),
+        shapes.to_ron().into_bytes(),
+    );
+    if !cloth.regions.is_empty() {
+        files.insert(
+            format!("{stem}{}", outfit::CLOTH_SUFFIX),
+            cloth.to_ron().into_bytes(),
+        );
+    }
+
+    // The skeleton's three descriptions.
+    let mut ragdoll_file = None;
+    if let Some(skeleton) = &model.skeleton {
+        files.insert(
+            format!("{stem}.retarget.ron"),
+            RetargetProfile::detect(skeleton).to_ron().into_bytes(),
+        );
+        files.insert(
+            format!("{stem}.rig.ron"),
+            RigAsset::detect(skeleton).to_ron().into_bytes(),
+        );
+        let generate = ackee_ragdoll::generate::GenerateOptions {
+            total_mass: options.mass,
+            ..Default::default()
+        };
+        if let Some(ragdoll) = ackee_ragdoll::generate(skeleton, Some(&body_mesh), &generate) {
+            let name = format!("{stem}.ragdoll.ron");
+            files.insert(name.clone(), ragdoll.to_ron().into_bytes());
+            ragdoll_file = Some(name);
+        }
+    }
+
+    // The grooms, re-rooted onto the scalp where it now is.
+    let head_before = &morphed.before[head_index];
+    let head_after = &morphed.model.primitives[head_index].mesh.positions;
+    let mut grooms: Vec<(String, String)> = Vec::new();
+    let mut chosen: Vec<&ackhair::Groom> = pack.always_worn();
+    if let Some(choice) = &recipe.hair
+        && let Some(groom) = pack.grooms.get(&choice.groom)
+    {
+        chosen.push(groom);
+    }
+    chosen.sort_by(|a, b| a.name.cmp(&b.name));
+    for groom in chosen {
+        let mut groom = groom.clone();
+        if let Some(choice) = &recipe.hair
+            && choice.groom == groom.name
+        {
+            if let Some(root) = choice.root {
+                groom.root_colour = root;
+            }
+            if let Some(tip) = choice.tip {
+                groom.tip_colour = tip;
+            }
+        }
+        hair::refit(&mut groom, head_before, head_after);
+        let file = format!(
+            "{stem}.{}{}",
+            ackhair::safe_name(&groom.name),
+            ackhair::SUFFIX
+        );
+        files.insert(file.clone(), ackhair::encode(&groom));
+        grooms.push((file, pack.groom_joint(&groom.name).to_owned()));
+    }
+
+    // The file that names all of it.
+    let asset = CharacterAsset {
+        model: format!("{stem}.glb"),
+        lods: levels
+            .iter()
+            .skip(1)
+            .map(|(level, _, screen_height)| CharacterLod {
+                model: format!("{stem}_lod{level}.glb"),
+                screen_height: *screen_height,
+            })
+            .collect(),
+        ragdoll: ragdoll_file,
+        animations: Vec::new(),
+        animation_graph: None,
+        rig: Some(format!("{stem}.rig.ron")),
+        retarget: Some(format!("{stem}.retarget.ron")),
+        hair: grooms
+            .iter()
+            .map(|(file, joint)| CharacterHair {
+                groom: file.clone(),
+                joint: joint.clone(),
+                material: None,
+            })
+            .collect(),
+        cloth: if cloth.regions.is_empty() {
+            Vec::new()
+        } else {
+            vec![format!("{stem}{}", outfit::CLOTH_SUFFIX)]
+        },
+        materials: BTreeMap::new(),
+        variant: None,
+        face: Some(CharacterFace {
+            map: None,
+            jaw: Some("jaw".into()),
+            left_eye: Some("leftEye".into()),
+            right_eye: Some("rightEye".into()),
+        }),
+        sockets: Vec::new(),
+        morphs: BTreeMap::new(),
+    };
+    files.insert(
+        format!("{stem}{}", ackee_scene::character::CHARACTER_SUFFIX),
+        asset.to_ron().into_bytes(),
+    );
+
+    let baked = BakedCharacter {
+        stem: stem.clone(),
+        glb,
+        files,
+    };
+    let mut baked = baked;
+    baked.files.insert(
+        "LICENSES.md".to_owned(),
+        licenses(&baked, recipe).into_bytes(),
+    );
+    Ok(baked)
+}
+
+/// The material index the skin wears, which is the one the generated base gives it.
+const SKIN_MATERIAL: usize = 0;
+
+/// Hangs the generated maps on the base's materials.
+fn dress_materials(materials: &mut [MaterialData]) {
+    if let Some(skin) = materials.get_mut(0) {
+        skin.base_color_factor = [1.0, 1.0, 1.0, 1.0];
+        skin.base_color_texture = Some(TextureRef::new(0));
+        skin.metallic_factor = 0.0;
+        skin.roughness_factor = 1.0;
+        skin.metallic_roughness_texture = Some(TextureRef::new(1));
+        skin.occlusion_texture = Some(TextureRef::new(1));
+        skin.occlusion_strength = 1.0;
+        // The pores tile, so they are sampled with the second set.
+        skin.normal_texture = Some(TextureRef {
+            image: 2,
+            uv_set: 1,
+        });
+        skin.normal_scale = 0.6;
+    }
+    if let Some(eyes) = materials.get_mut(1) {
+        eyes.base_color_factor = [1.0, 1.0, 1.0, 1.0];
+        eyes.base_color_texture = Some(TextureRef::new(3));
+        eyes.roughness_factor = 0.08;
+    }
+}
+
+/// Turns each primitive's expression targets into the fifty-two, and returns the ARKit shapes
+/// nothing on the character has anything for.
+///
+/// The shapes with no content anywhere are still carried, on the smallest primitive, so a
+/// character always has the whole vocabulary and a performance never fails to find a name.
+fn resolve_shapes(base: &HumanBase, model: &mut ModelData) -> BTreeSet<String> {
+    let mut resolved: Vec<Vec<MorphTarget>> = Vec::new();
+    for primitive in &model.primitives {
+        let count = primitive.mesh.positions.len();
+        resolved.push(base.arkit.resolve(&primitive.mesh.morph_targets, count));
+    }
+    let missing: BTreeSet<String> = ARKIT_SHAPES
+        .iter()
+        .filter(|&&name| {
+            resolved.iter().all(|targets| {
+                targets
+                    .iter()
+                    .find(|target| target.name == name)
+                    .is_none_or(|target| target.indices.is_empty())
+            })
+        })
+        .map(|&name| name.to_owned())
+        .collect();
+    let smallest = model
+        .primitives
+        .iter()
+        .enumerate()
+        .min_by_key(|(_, primitive)| primitive.mesh.positions.len())
+        .map(|(index, _)| index)
+        .unwrap_or(0);
+    for (index, primitive) in model.primitives.iter_mut().enumerate() {
+        let targets = std::mem::take(&mut resolved[index]);
+        primitive.mesh.morph_targets = targets
+            .into_iter()
+            .filter(|target| {
+                !target.indices.is_empty() || (index == smallest && missing.contains(&target.name))
+            })
+            .collect();
+    }
+    missing
+}
+
+/// The glTF mesh names of a model, sorted, as a level of detail group lists them.
+fn sorted_names(model: &ModelData) -> Vec<String> {
+    let mut names: Vec<String> = model
+        .primitives
+        .iter()
+        .filter_map(|primitive| primitive.name.clone())
+        .collect();
+    names.sort();
+    names
+}
+
+/// `<stem>.lods.ron`, written by hand so that the floats come out the way the reference asks.
+fn lods_ron(levels: &[(u32, Vec<String>, f32)]) -> String {
+    let mut text = String::from("(\n    levels: [\n");
+    for (level, meshes, screen_height) in levels {
+        let names: Vec<String> = meshes.iter().map(|name| format!("\"{name}\"")).collect();
+        text.push_str(&format!(
+            "        (level: {level}, meshes: [{}], screen_height: {}),\n",
+            names.join(", "),
+            decimal(*screen_height)
+        ));
+    }
+    text.push_str("    ],\n)\n");
+    text
+}
+
+/// A float with a decimal point in it, as the side-car reference requires.
+fn decimal(value: f32) -> String {
+    let text = format!("{value:.6}");
+    let trimmed = text.trim_end_matches('0');
+    if trimmed.ends_with('.') {
+        format!("{trimmed}0")
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+/// An image a whole number of times smaller, by averaging each block of texels.
+fn downscale(image: &ImageData, factor: u32) -> ImageData {
+    let factor = factor.max(1);
+    let width = (image.width / factor).max(1);
+    let height = (image.height / factor).max(1);
+    if width == image.width && height == image.height {
+        return image.clone();
+    }
+    let mut rgba8 = Vec::with_capacity((width * height * 4) as usize);
+    for y in 0..height {
+        for x in 0..width {
+            let mut total = [0u32; 4];
+            let mut count = 0u32;
+            for dy in 0..factor {
+                for dx in 0..factor {
+                    let (sx, sy) = (x * factor + dx, y * factor + dy);
+                    if sx >= image.width || sy >= image.height {
+                        continue;
+                    }
+                    let pixel = image.pixel(sx, sy);
+                    for k in 0..4 {
+                        total[k] += pixel[k] as u32;
+                    }
+                    count += 1;
+                }
+            }
+            let count = count.max(1);
+            for value in total {
+                rgba8.push((value / count) as u8);
+            }
+        }
+    }
+    ImageData {
+        width,
+        height,
+        rgba8,
+    }
+}
+
+/// The `LICENSES.md` a baked character carries.
+pub fn licenses(baked: &BakedCharacter, recipe: &CharacterRecipe) -> String {
+    let mut text = format!("# `{}`, and where it came from\n\n", recipe.name);
+    text.push_str(
+        "This character was baked by Ackee Engine's character creator out of the generated \
+         content pack in `content/humans`. Every file below — the mesh, the skeleton, the \
+         skin and eye textures, the clothes, the hair, the ragdoll and the rig — was produced \
+         by code in this repository from a recipe of numbers. Nothing was downloaded, scanned \
+         or adapted from anywhere else, so all of it is this repository's own work and is \
+         released under \
+         [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/).\n\n",
+    );
+    text.push_str("| File | What it is |\n|---|---|\n");
+    let describe = |name: &str| -> &'static str {
+        if name.ends_with(".lods.ron") {
+            "Which meshes are drawn at which level of detail. Generated; CC0."
+        } else if name.ends_with(".shapes.ron") {
+            "Which morph targets are the ARKit expressions, and which of the fifty-two this \
+             character has nothing for. Generated; CC0."
+        } else if name.ends_with(".cloth.ron") {
+            "How the simulated parts of the outfit behave. Generated; CC0."
+        } else if name.ends_with(".ragdoll.ron") {
+            "The ragdoll, generated from the skeleton and the body's own bounds. CC0."
+        } else if name.ends_with(".retarget.ron") {
+            "Which joint plays which humanoid role, so the character can play any free clip. \
+             Generated; CC0."
+        } else if name.ends_with(".rig.ron") {
+            "The IK chains and look-at chains the skeleton's names suggest. Generated; CC0."
+        } else if name.ends_with(".ackhair") {
+            "A groom of guide strands, grown on this character's own scalp. Generated; CC0."
+        } else if name.ends_with(".character.ron") {
+            "The character file: what all of the above adds up to. Generated; CC0."
+        } else if name.ends_with(".glb") {
+            "A binary glTF: meshes, skeleton, morph targets and embedded textures, all \
+             generated. CC0."
+        } else {
+            "This file."
+        }
+    };
+    for name in baked.all().keys() {
+        text.push_str(&format!("| `{name}` | {} |\n", describe(name)));
+    }
+    text.push_str("| `LICENSES.md` | This file. |\n");
+    text.push_str(
+        "\n## The base it was made from\n\n\
+         `content/humans` ships a base this engine generates, for the same reason: it is ours \
+         to give away. MakeHuman's and Blender Studio's CC0 base meshes make fine bases too and \
+         are **not** in this repository; `ackee_character::makehuman_import` reads them off \
+         your own disk. MakeHuman's application code is AGPL-3.0 and MPFB's is GPL, and none of \
+         either was read or used to build any of this.\n",
+    );
+    text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pack::{HumanPack, PackOptions};
+    use crate::recipe::HairChoice;
+    use std::path::Path;
+
+    fn pack() -> HumanPack {
+        HumanPack::generate(&PackOptions::coarse())
+    }
+
+    fn recipe() -> CharacterRecipe {
+        CharacterRecipe {
+            name: "Ada".into(),
+            sliders: BTreeMap::from([
+                ("height".into(), 0.4),
+                ("weight".into(), -0.3),
+                ("jawWidth".into(), 0.6),
+            ]),
+            hair: Some(HairChoice {
+                groom: "bob".into(),
+                ..Default::default()
+            }),
+            outfits: vec!["dress".into()],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn two_bakes_of_one_recipe_are_the_same_bytes() {
+        let pack = pack();
+        let options = BakeOptions::small();
+        let first = bake(&pack.base, &recipe(), &pack, &options).unwrap();
+        let second = bake(&pack.base, &recipe(), &pack, &options).unwrap();
+        assert_eq!(first.glb, second.glb);
+        assert_eq!(
+            first.files.keys().collect::<Vec<_>>(),
+            second.files.keys().collect::<Vec<_>>()
+        );
+        for (name, bytes) in &first.files {
+            assert_eq!(bytes, &second.files[name], "`{name}` differs between bakes");
+        }
+    }
+
+    #[test]
+    fn a_baked_character_names_everything_a_character_needs() {
+        let pack = pack();
+        let baked = bake(&pack.base, &recipe(), &pack, &BakeOptions::small()).unwrap();
+        let names: Vec<&str> = baked.files.keys().map(String::as_str).collect();
+        for wanted in [
+            "Ada.lods.ron",
+            "Ada.shapes.ron",
+            "Ada.cloth.ron",
+            "Ada.ragdoll.ron",
+            "Ada.retarget.ron",
+            "Ada.rig.ron",
+            "Ada.character.ron",
+            "Ada.bob.ackhair",
+            "Ada.brows.ackhair",
+            "Ada.lashes.ackhair",
+            "Ada_lod1.glb",
+            "LICENSES.md",
+        ] {
+            assert!(
+                names.contains(&wanted),
+                "`{wanted}` was not written: {names:?}"
+            );
+        }
+        let asset = CharacterAsset::parse(
+            std::str::from_utf8(&baked.files["Ada.character.ron"]).unwrap(),
+            Path::new("Ada.character.ron"),
+        )
+        .unwrap();
+        assert_eq!(asset.model, "Ada.glb");
+        assert_eq!(asset.lods.len(), 1);
+        assert_eq!(asset.hair.len(), 3);
+        assert_eq!(asset.cloth, ["Ada.cloth.ron"]);
+        assert!(asset.ragdoll.is_some() && asset.rig.is_some() && asset.retarget.is_some());
+        let licences = String::from_utf8(baked.files["LICENSES.md"].clone()).unwrap();
+        assert!(licences.contains("CC0"));
+        assert!(licences.contains("AGPL-3.0"));
+        assert!(licences.contains("Ada.glb"));
+        // The shapes side-car reports the nine the base cannot make.
+        let shapes: ShapesSidecar =
+            ron::from_str(std::str::from_utf8(&baked.files["Ada.shapes.ron"]).unwrap()).unwrap();
+        assert_eq!(shapes.missing.len() + shapes.shapes.len(), 52);
+        assert!(shapes.missing.contains(&"tongueOut".to_owned()));
+    }
+
+    #[test]
+    fn the_baked_gltf_imports_with_its_skeleton_shapes_and_clips_intact() {
+        let pack = pack();
+        let baked = bake(&pack.base, &recipe(), &pack, &BakeOptions::small()).unwrap();
+        let model = ackee_asset::load_gltf_slice(Path::new("Ada.glb"), &baked.glb).unwrap();
+        // Five primitives of the base plus the dress.
+        assert_eq!(model.primitives.len(), 6);
+        assert_eq!(model.morph_names.len(), 52);
+        assert!(
+            model
+                .morph_names
+                .iter()
+                .all(|n| ARKIT_SHAPES.contains(&n.as_str()))
+        );
+        let skeleton = model.skeleton.as_ref().unwrap();
+        assert_eq!(skeleton.joints.len(), crate::figure::JOINTS);
+        assert!(skeleton.joint_index("leftHand").is_some());
+        // The walk came through and plays: a sixth of the way in the legs have swung and the
+        // skeleton is somewhere the rest pose is not. (Halfway between the first two keys the
+        // legs pass through the rest pose, which is what a walk does.)
+        let walk = model
+            .animations
+            .iter()
+            .find(|clip| clip.name == "Walk")
+            .expect("the base's walk clip");
+        let mut pose = skeleton.rest_pose();
+        walk.sample(0.15, &mut pose);
+        let palette = skeleton.palette(&pose);
+        let moved = palette
+            .iter()
+            .filter(|matrix| !matrix.abs_diff_eq(glam::Mat4::IDENTITY, 1e-4))
+            .count();
+        assert!(moved >= 8, "the walk moved {moved} joints");
+        let thigh = skeleton.joint_index("leftUpperLeg").unwrap();
+        assert_ne!(pose[thigh].rotation, skeleton.joints[thigh].rest.rotation);
+        assert_eq!(model.images.len(), 4);
+        assert_eq!(
+            model.copyright.as_deref(),
+            Some("Generated by Ackee Engine's character creator; CC0")
+        );
+        // The dress came through with its cloth weights on the second texture coordinate.
+        let dress = model
+            .primitives
+            .iter()
+            .find(|p| p.name.as_deref() == Some("dress"))
+            .unwrap();
+        assert_eq!(dress.mesh.uvs1.len(), dress.mesh.positions.len());
+        assert!(dress.mesh.uvs1.iter().any(|uv| uv[0] > 0.5));
+        assert!(dress.mesh.is_skinned());
+
+        // The level of detail is smaller and still carries the shapes and the skeleton.
+        let lod =
+            ackee_asset::load_gltf_slice(Path::new("Ada_lod1.glb"), &baked.files["Ada_lod1.glb"])
+                .unwrap();
+        let triangles = |model: &ModelData| {
+            model
+                .primitives
+                .iter()
+                .map(|p| p.mesh.indices.len() / 3)
+                .sum::<usize>()
+        };
+        assert!(triangles(&lod) < triangles(&model), "a level is smaller");
+        assert_eq!(lod.morph_names.len(), 52);
+        assert_eq!(
+            lod.skeleton.as_ref().map(|s| s.joints.len()),
+            Some(crate::figure::JOINTS)
+        );
+    }
+
+    #[test]
+    fn a_character_stands_on_the_ground_and_stays_inside_its_budget() {
+        let pack = pack();
+        let baked = bake(&pack.base, &recipe(), &pack, &BakeOptions::small()).unwrap();
+        let model = ackee_asset::load_gltf_slice(Path::new("Ada.glb"), &baked.glb).unwrap();
+        let lowest = model
+            .primitives
+            .iter()
+            .flat_map(|p| p.mesh.positions.iter().map(|p| p[1]))
+            .fold(f32::MAX, f32::min);
+        assert!(lowest.abs() < 1e-3, "the feet are at {lowest}");
+        let skeleton = model.skeleton.as_ref().unwrap();
+        for matrix in skeleton.palette(&skeleton.rest_pose()) {
+            assert!(matrix.abs_diff_eq(glam::Mat4::IDENTITY, 1e-3));
+        }
+        assert!(
+            baked.total_bytes() < 8 * 1024 * 1024,
+            "a coarse character is {} bytes",
+            baked.total_bytes()
+        );
+    }
+
+    #[test]
+    fn a_recipe_the_pack_cannot_fill_is_refused_before_anything_is_baked() {
+        let pack = pack();
+        let mut recipe = recipe();
+        recipe.sliders.insert("height".into(), 2.0);
+        let error = bake(&pack.base, &recipe, &pack, &BakeOptions::small()).unwrap_err();
+        assert!(error.to_string().contains("height"), "{error}");
+    }
+
+    #[test]
+    fn a_level_of_detail_side_car_reads_the_way_the_reference_writes_it() {
+        let pack = pack();
+        let baked = bake(&pack.base, &recipe(), &pack, &BakeOptions::small()).unwrap();
+        let text = String::from_utf8(baked.files["Ada.lods.ron"].clone()).unwrap();
+        assert!(text.contains("(level: 0, meshes: ["), "{text}");
+        assert!(text.contains("screen_height: 1.0"), "{text}");
+        assert!(text.contains("\"Body_LOD1\""), "{text}");
+    }
+}
